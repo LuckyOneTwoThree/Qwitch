@@ -147,11 +147,8 @@ impl QwitchDatabase {
         }
         let now = Utc::now().to_rfc3339();
 
-        let (id, existing) = if let Some(explicit_id) = input
-            .id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let (id, existing) = if let Some(explicit_id) =
+            input.id.as_deref().map(str::trim).filter(|s| !s.is_empty())
         {
             if !is_api_provider_tool_id(explicit_id) {
                 return Err(StorageError::Validation(format!(
@@ -161,9 +158,8 @@ impl QwitchDatabase {
             let found = self.get_api_provider(explicit_id)?;
             (explicit_id.to_string(), found)
         } else {
-            let base_slug = normalize_api_provider_slug(
-                input.preset_id.as_deref().unwrap_or(name.as_str()),
-            );
+            let base_slug =
+                normalize_api_provider_slug(input.preset_id.as_deref().unwrap_or(name.as_str()));
             let existing_list = self.list_api_providers()?;
             let mut candidate = base_slug.clone();
             let mut idx = 2usize;
@@ -573,59 +569,149 @@ impl QwitchDatabase {
             return Ok(0);
         }
 
-        let target_id = "api_custom";
         let now = Utc::now().to_rfc3339();
-        let mut first_base_url = "https://api.openai.com".to_string();
-        let mut decrypted_items: Vec<(String, String, CredentialEnvelope)> = Vec::new();
 
+        // 第一遍：解密存量账号，收集 base_url 与协议启发式——缓存模型含 claude-*
+        // 的账号，旧版实际按 Anthropic Messages + x-api-key 出站，迁移必须保留
+        // 该行为（否则 anthropic 兼容中转升级后请求格式全错）。
+        struct LegacyItem {
+            account_id: String,
+            uid_masked_empty: bool,
+            env: CredentialEnvelope,
+            base_url: String,
+            is_anthropic: bool,
+        }
+        let mut items: Vec<LegacyItem> = Vec::new();
         for acc in &legacy_accounts {
-            if let Ok((_, mut env)) = self.get_account_credential(master_key, &acc.id) {
-                if let CredentialPayload::Token { extra, .. } = &env.payload {
-                    if let Some(b) = extra.get("base_url").filter(|s| !s.trim().is_empty()) {
-                        first_base_url = b.clone();
-                    }
+            let Ok((_, env)) = self.get_account_credential(master_key, &acc.id) else {
+                continue;
+            };
+            let mut base_url = "https://api.openai.com".to_string();
+            if let CredentialPayload::Token { extra, .. } = &env.payload {
+                if let Some(b) = extra.get("base_url").filter(|s| !s.trim().is_empty()) {
+                    base_url = b.trim().to_string();
                 }
-                env.tool_id = target_id.to_string();
-                let new_uid_hash = if acc.uid_masked.is_empty() {
-                    crypto::compute_uid_hash_hmac(master_key, target_id, &env.uid)
-                } else {
-                    match &env.payload {
-                        CredentialPayload::Token { access_token, .. } => {
-                            crypto::compute_uid_hash_hmac(master_key, target_id, access_token)
-                        }
-                        _ => crypto::compute_uid_hash_hmac(master_key, target_id, &env.uid),
-                    }
-                };
-                decrypted_items.push((acc.id.clone(), new_uid_hash, env));
             }
+            let is_anthropic = {
+                let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+                conn.query_row(
+                    "SELECT models_json FROM account_discovered_models WHERE account_id = ?1",
+                    params![&acc.id],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
+                .map(|v| {
+                    serde_json::to_string(&v)
+                        .unwrap_or_default()
+                        .to_lowercase()
+                        .contains("\"claude-")
+                })
+                .unwrap_or(false)
+            };
+            items.push(LegacyItem {
+                account_id: acc.id.clone(),
+                uid_masked_empty: acc.uid_masked.is_empty(),
+                env,
+                base_url,
+                is_anthropic,
+            });
         }
 
-        if self.get_api_provider(target_id)?.is_none() {
+        // 第二遍：按 (base_url, 协议) 分组建厂商——不同中转各一把 key 是典型
+        // 用法，折叠到同一个厂商会让保存操作把第一个 base_url 扩散覆盖全部账号。
+        // 组 id 依次为 api_custom / api_custom_2 / api_custom_3 …
+        let mut groups: Vec<(String, bool, String, String)> = Vec::new();
+        for item in &items {
+            if !groups
+                .iter()
+                .any(|(b, a, _, _)| *b == item.base_url && *a == item.is_anthropic)
+            {
+                groups.push((
+                    item.base_url.clone(),
+                    item.is_anthropic,
+                    String::new(),
+                    String::new(),
+                ));
+            }
+        }
+        for (idx, (base_url, is_anthropic, provider_id, provider_name)) in
+            groups.iter_mut().enumerate()
+        {
+            let mut suffix = idx + 1;
+            let mut candidate = if idx == 0 {
+                "api_custom".to_string()
+            } else {
+                format!("api_custom_{suffix}")
+            };
+            while self
+                .get_api_provider(&candidate)
+                .map(|p| p.is_some())
+                .unwrap_or(true)
+            {
+                suffix += 1;
+                candidate = format!("api_custom_{suffix}");
+            }
+            *provider_id = candidate;
+            *provider_name = if idx == 0 {
+                "自定义 API".to_string()
+            } else {
+                format!("自定义 API {suffix}")
+            };
+            let protocol = if *is_anthropic {
+                "anthropic_messages"
+            } else {
+                "openai_chat"
+            };
+            let scheme = if *is_anthropic { "x_api_key" } else { "bearer" };
             let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
             conn.execute(
                 "INSERT INTO api_providers (
                     id, name, preset_id, base_url, wire_protocol, auth_scheme,
                     auth_header_name, extra_headers_json, models_path, manual_models_json,
                     allow_lan_http, accent_color, icon, enabled, created_at, updated_at
-                 ) VALUES (?1, '自定义 API', 'custom', ?2, 'openai_chat', 'bearer', NULL, '{}', NULL, '[]', 0, '#71717a', NULL, 1, ?3, ?3)",
-                params![target_id, first_base_url, now],
+                 ) VALUES (?1, ?2, 'custom', ?3, ?4, ?5, NULL, '{}', NULL, '[]', 0, '#71717a', NULL, 1, ?6, ?6)",
+                params![
+                    provider_id.as_str(),
+                    provider_name.as_str(),
+                    base_url.as_str(),
+                    protocol,
+                    scheme,
+                    now
+                ],
             )?;
         }
 
         let mut migrated = 0usize;
-        for (account_id, new_uid_hash, env) in decrypted_items {
-            let new_aad = crypto::credential_aad(target_id, &account_id);
-            let encrypted = crypto::encrypt_credential(master_key, &new_aad, &env)?;
+        for mut item in items {
+            let provider_id = groups
+                .iter()
+                .find(|(b, a, _, _)| *b == item.base_url && *a == item.is_anthropic)
+                .map(|(_, _, id, _)| id.clone())
+                .unwrap_or_else(|| "api_custom".to_string());
+            item.env.tool_id = provider_id.clone();
+            let new_uid_hash = if item.uid_masked_empty {
+                crypto::compute_uid_hash_hmac(master_key, &provider_id, &item.env.uid)
+            } else {
+                match &item.env.payload {
+                    CredentialPayload::Token { access_token, .. } => {
+                        crypto::compute_uid_hash_hmac(master_key, &provider_id, access_token)
+                    }
+                    _ => crypto::compute_uid_hash_hmac(master_key, &provider_id, &item.env.uid),
+                }
+            };
+            let new_aad = crypto::credential_aad(&provider_id, &item.account_id);
+            let encrypted = crypto::encrypt_credential(master_key, &new_aad, &item.env)?;
             let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
             conn.execute(
                 "UPDATE accounts
                  SET tool_id = ?1, uid_hash = ?2, encrypted_credential = ?3, updated_at = ?4
                  WHERE id = ?5",
-                params![target_id, new_uid_hash, encrypted, now, account_id],
+                params![provider_id, new_uid_hash, encrypted, now, item.account_id],
             )?;
             conn.execute(
                 "UPDATE account_discovered_models SET tool_id = ?1 WHERE account_id = ?2",
-                params![target_id, account_id],
+                params![provider_id, item.account_id],
             )?;
             migrated += 1;
         }
@@ -752,7 +838,10 @@ mod tests {
     fn migrates_legacy_custom_api_key_accounts() {
         let (db, key, dir) = temp_db_and_key();
         let mut extra = HashMap::new();
-        extra.insert("base_url".to_string(), "https://relay.example.com".to_string());
+        extra.insert(
+            "base_url".to_string(),
+            "https://relay.example.com".to_string(),
+        );
         let env = CredentialEnvelope {
             tool_id: "custom_api_key".into(),
             uid: "legacy-key-1".into(),

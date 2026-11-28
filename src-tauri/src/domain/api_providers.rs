@@ -34,6 +34,10 @@ pub fn normalize_api_provider_slug(raw: &str) -> String {
     let clean = truncated.trim_end_matches('_');
     if clean.is_empty() {
         format!("{API_PROVIDER_PREFIX}custom")
+    } else if clean == "assets" {
+        // "api_assets" 是前端 API 资产总览页的保留路由：厂商 id 撞上会导致
+        // 导航错位（前端 isApiProviderToolId 明确排除该 id）
+        format!("{API_PROVIDER_PREFIX}{clean}_provider")
     } else {
         format!("{API_PROVIDER_PREFIX}{clean}")
     }
@@ -296,7 +300,10 @@ mod tests {
             "https://api.anthropic.com/v1/messages"
         );
         assert_eq!(
-            build_upstream_endpoint("https://api.openai.com/v1", WireProtocolKind::OpenaiResponses),
+            build_upstream_endpoint(
+                "https://api.openai.com/v1",
+                WireProtocolKind::OpenaiResponses
+            ),
             "https://api.openai.com/v1/responses"
         );
         assert_eq!(

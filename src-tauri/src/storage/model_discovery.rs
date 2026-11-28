@@ -1538,12 +1538,28 @@ async fn try_probe_live_models(
                 .ok_or_else(|| "API 资产缺少 Base URL".to_string())?;
             let (auth_scheme, auth_header_name, models_path, extra_headers) =
                 extract_api_provider_probe_meta(cred);
+            // 凭据 extra 由 build_provider_extra 写入 wire_protocol 字符串；
+            // try_probe_live_models 无 db 句柄，直接从凭据解析
+            let wire_protocol = match &cred.payload {
+                CredentialPayload::Token { extra, .. } => match extra
+                    .get("wire_protocol")
+                    .map(String::as_str)
+                {
+                    Some("anthropic_messages") => {
+                        crate::domain::WireProtocolKind::AnthropicMessages
+                    }
+                    Some("openai_responses") => crate::domain::WireProtocolKind::OpenaiResponses,
+                    _ => crate::domain::WireProtocolKind::OpenaiChat,
+                },
+                _ => crate::domain::WireProtocolKind::OpenaiChat,
+            };
             probe_standard_models_list(
                 &client,
                 other,
                 &base,
                 &token,
                 auth_scheme,
+                wire_protocol,
                 auth_header_name.as_deref(),
                 models_path.as_deref(),
                 &extra_headers,
@@ -1591,8 +1607,12 @@ fn extract_api_provider_probe_meta(
 
 fn build_models_url_with_override(base: &str, models_path: Option<&str>) -> String {
     if let Some(mp) = models_path.map(str::trim).filter(|s| !s.is_empty()) {
-        if mp.starts_with("http://") || mp.starts_with("https://") {
-            return mp.to_string();
+        // 仅接受路径形态（以 / 开头）：绝对 URL 会让本机进程绕过 base_url 的
+        // 白名单（https/loopback/局域网开关），向任意地址发起携带 API Key 的探测
+        if !mp.starts_with('/') {
+            let b = base.trim().trim_end_matches('#').trim_end_matches('/');
+            let p = mp.trim_start_matches('/');
+            return format!("{b}/{p}");
         }
         let b = base.trim().trim_end_matches('#').trim_end_matches('/');
         let p = mp.trim_start_matches('/');
@@ -1608,6 +1628,7 @@ async fn probe_standard_models_list(
     base: &str,
     token: &str,
     auth_scheme: crate::domain::ApiAuthScheme,
+    wire_protocol: crate::domain::WireProtocolKind,
     auth_header_name: Option<&str>,
     models_path: Option<&str>,
     extra_headers: &HashMap<String, String>,
@@ -1619,9 +1640,12 @@ async fn probe_standard_models_list(
         let mut req = client.get(&url).header("Accept", "application/json");
         match auth_scheme {
             crate::domain::ApiAuthScheme::XApiKey => {
-                req = req
-                    .header("x-api-key", token)
-                    .header("anthropic-version", "2023-06-01");
+                req = req.header("x-api-key", token);
+                // anthropic-version 仅对 Anthropic Messages 上游有意义，
+                // 与网关 apply_standard_http_auth 同口径
+                if wire_protocol == crate::domain::WireProtocolKind::AnthropicMessages {
+                    req = req.header("anthropic-version", "2023-06-01");
+                }
             }
             crate::domain::ApiAuthScheme::CustomHeader => {
                 let hdr = auth_header_name
@@ -1730,19 +1754,22 @@ pub async fn test_api_provider_connection(
     };
 
     let base = input.base_url.trim();
-    if !(base.starts_with("https://")
-        || base.starts_with("http://127.0.0.1")
-        || base.starts_with("http://localhost")
-        || base.starts_with("http://[::1]")
-        || (input.allow_lan_http && base.starts_with("http://")))
-    {
+    // 与网关 base_url 校验完全同口径（精确主机解析，防 127.0.0.1.evil.com
+    // 前缀绕过；局域网需开启开关），避免「测试通过、实际路由被拒」
+    let base_ok = base.starts_with("https://")
+        || crate::gateway::is_loopback_http_url(base)
+        || (input.allow_lan_http && crate::gateway::is_lan_http_url(base));
+    if !base_ok {
         return crate::domain::ApiProviderTestResult {
             ok: false,
             latency_ms: 0,
             discovered_models: Vec::new(),
             model_count: 0,
             endpoint_preview,
-            error: Some("Base URL 仅支持 https:// 或本机 http://（局域网地址需开启「允许局域网 HTTP」）".into()),
+            error: Some(
+                "Base URL 仅支持 https:// 或本机 http://（局域网地址需开启「允许局域网 HTTP」）"
+                    .into(),
+            ),
         };
     }
 
@@ -1763,6 +1790,7 @@ pub async fn test_api_provider_connection(
         base,
         token,
         input.auth_scheme,
+        input.wire_protocol,
         input.auth_header_name.as_deref(),
         input.models_path.as_deref(),
         &input.extra_headers,

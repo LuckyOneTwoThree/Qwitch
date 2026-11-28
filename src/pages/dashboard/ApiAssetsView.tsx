@@ -71,8 +71,10 @@ export function ApiAssetsView({
   const [keySecret, setKeySecret] = useState("");
   const [keySaving, setKeySaving] = useState(false);
 
-  // 单厂商下手动模型维护
-  const [manualInput, setManualInput] = useState("");
+  // 单厂商下手动模型维护：按 provider id 分桶存储，避免「全部厂商」视图下
+  // 多个输入框共享同一 state 导致互相串扰
+  const [manualInputs, setManualInputs] = useState<Record<string, string>>({});
+  const manualInputFor = (providerId: string) => manualInputs[providerId] ?? "";
 
   const keysByProvider = useMemo(() => {
     const map = new Map<string, AccountSummary[]>();
@@ -165,7 +167,7 @@ export function ApiAssetsView({
   };
 
   const handleAddManualModels = async (provider: ApiProviderRecord) => {
-    const tokens = manualInput
+    const tokens = manualInputFor(provider.id)
       .split(/[\n,]+/)
       .map((s) => s.trim())
       .filter(Boolean);
@@ -183,7 +185,7 @@ export function ApiAssetsView({
     }
     const ok = await saveApiProviderModels(provider.id, next);
     if (ok) {
-      setManualInput("");
+      setManualInputs((m) => ({ ...m, [provider.id]: "" }));
     }
   };
 
@@ -197,7 +199,7 @@ export function ApiAssetsView({
 
   return (
     <div className="space-y-4">
-      {apiProviders.length === 0 ? (
+      {apiProviders.length === 0 && !selectedProviderId ? (
         <div className="rounded-2xl border border-dashed border-zinc-300/90 bg-white/70 p-6 dark:border-white/12 dark:bg-zinc-900/40">
           <div className="mb-4 flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-600/12 text-brand-700 dark:bg-brand-400/15 dark:text-brand-300">
@@ -449,8 +451,13 @@ export function ApiAssetsView({
                     <div className="flex flex-wrap items-center gap-2">
                       <input
                         type="text"
-                        value={manualInput}
-                        onChange={(e) => setManualInput(e.target.value)}
+                        value={manualInputFor(provider.id)}
+                        onChange={(e) =>
+                          setManualInputs((m) => ({
+                            ...m,
+                            [provider.id]: e.target.value,
+                          }))
+                        }
                         placeholder="手动添加模型 ID（多个用逗号分隔，例如 deepseek-chat, gpt-5.4）"
                         className="field-input min-w-[240px] flex-1 font-mono text-xs"
                       />

@@ -1463,22 +1463,47 @@ fn is_workbuddy_channel_blocked(status: u16, body: &str) -> bool {
 #[allow(clippy::type_complexity)]
 const MAX_UPSTREAM_BODY: u64 = 64 * 1024 * 1024;
 
-fn is_lan_http_url(raw: &str) -> bool {
-    let Some(rest) = raw.strip_prefix("http://") else {
+/// 精确解析 http(s) URL 的主机名（处理端口 / userinfo / IPv6 方括号），
+/// 防 `http://127.0.0.1.evil.com` 这类 starts_with 前缀绕过。
+fn http_host_of(raw: &str) -> Option<String> {
+    let rest = raw
+        .strip_prefix("http://")
+        .or_else(|| raw.strip_prefix("https://"))?;
+    let authority = rest.split('/').next().unwrap_or("");
+    let host_port = authority.split('@').next_back().unwrap_or("");
+    let host = if let Some(stripped) = host_port.strip_prefix('[') {
+        stripped.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_ascii_lowercase())
+    }
+}
+
+pub(crate) fn is_loopback_http_url(raw: &str) -> bool {
+    match http_host_of(raw) {
+        Some(host) => {
+            host == "localhost"
+                || host
+                    .parse::<std::net::Ipv4Addr>()
+                    .map(|ip| ip.is_loopback())
+                    .unwrap_or(false)
+                || host
+                    .parse::<std::net::Ipv6Addr>()
+                    .map(|ip| ip.is_loopback())
+                    .unwrap_or(false)
+        }
+        None => false,
+    }
+}
+
+pub(crate) fn is_lan_http_url(raw: &str) -> bool {
+    let Some(host) = http_host_of(raw) else {
         return false;
     };
-    let host_port = rest.split('/').next().unwrap_or("");
-    let host = host_port
-        .split('@')
-        .next_back()
-        .unwrap_or("")
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if host.is_empty() {
-        return false;
-    }
     if host.ends_with(".local") || host == "host.docker.internal" {
         return true;
     }
@@ -1488,6 +1513,10 @@ fn is_lan_http_url(raw: &str) -> bool {
             || (octets[0] == 172 && (16..=31).contains(&octets[1]))
             || (octets[0] == 192 && octets[1] == 168)
             || octets[0] == 127;
+    }
+    if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
+        // 唯一本地 fc00::/7、链路本地 fe80::/10、回环 ::1 视为局域网可达
+        return ip.is_unique_local() || ip.is_loopback() || (ip.segments()[0] & 0xffc0) == 0xfe80;
     }
     false
 }
@@ -1500,9 +1529,7 @@ fn validate_custom_base_url_with_lan(
 ) -> Result<String, String> {
     match custom_base {
         Some(b) => {
-            let is_loopback_http = b.starts_with("http://127.0.0.1")
-                || b.starts_with("http://localhost")
-                || b.starts_with("http://[::1]");
+            let is_loopback_http = is_loopback_http_url(&b);
             let is_allowed_lan = allow_lan_http && is_lan_http_url(&b);
             if !(b.starts_with("https://") || is_loopback_http || is_allowed_lan) {
                 return Err(format!(
@@ -1611,9 +1638,23 @@ fn resolve_standard_http_auth(
             if let Ok(map) =
                 serde_json::from_str::<std::collections::HashMap<String, String>>(raw_json)
             {
+                // 危险头 denylist：这些头由内核按协议/鉴权方案统一注入或由传输层
+                // 控制，用户自定义值会破坏鉴权/分帧语义（reqwest header() 是
+                // append 语义，同名头会出现两个值）
+                const DENYLIST: [&str; 5] = [
+                    "authorization",
+                    "x-api-key",
+                    "anthropic-version",
+                    "host",
+                    "content-length",
+                ];
                 for (k, v) in map {
-                    if !k.trim().is_empty() && !v.trim().is_empty() {
-                        cred_extra_headers.push((k, v));
+                    let lower = k.trim().to_ascii_lowercase();
+                    if !k.trim().is_empty()
+                        && !v.trim().is_empty()
+                        && !DENYLIST.contains(&lower.as_str())
+                    {
+                        cred_extra_headers.push((k.trim().to_string(), v));
                     }
                 }
             }
@@ -1731,7 +1772,16 @@ pub(crate) async fn send_standard_http_stream(
     for (k, v) in opts.plugin_headers {
         req = req.header(k.as_str(), v.as_str());
     }
+    // 厂商级 extra_headers（plugin_headers）与凭据级 extra_headers_json 可能是
+    // 同一份配置（两路下发）：同名头去重，避免 reqwest append 语义出现重复值
     for (k, v) in &cred_extra_headers {
+        if opts
+            .plugin_headers
+            .iter()
+            .any(|(pk, _)| pk.eq_ignore_ascii_case(k))
+        {
+            continue;
+        }
         req = req.header(k.as_str(), v.as_str());
     }
     for (k, v) in &extra_headers {
@@ -3549,7 +3599,16 @@ pub(crate) async fn call_standard_http_buffered(
     for (k, v) in opts.plugin_headers {
         req = req.header(k.as_str(), v.as_str());
     }
+    // 厂商级 extra_headers（plugin_headers）与凭据级 extra_headers_json 可能是
+    // 同一份配置（两路下发）：同名头去重，避免 reqwest append 语义出现重复值
     for (k, v) in &cred_extra_headers {
+        if opts
+            .plugin_headers
+            .iter()
+            .any(|(pk, _)| pk.eq_ignore_ascii_case(k))
+        {
+            continue;
+        }
         req = req.header(k.as_str(), v.as_str());
     }
     for (k, v) in &extra_headers {

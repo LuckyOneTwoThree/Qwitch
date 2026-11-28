@@ -10,10 +10,7 @@ use crate::plugins::sync_global_registry_snapshot;
 use super::AppState;
 
 fn sync_api_providers_to_registry(state: &AppState) -> Result<Vec<ApiProviderRecord>, String> {
-    let providers = state
-        .db
-        .list_api_providers()
-        .map_err(|e| e.to_string())?;
+    let providers = state.db.list_api_providers().map_err(|e| e.to_string())?;
     let mut reg = state
         .plugins
         .write()
@@ -30,7 +27,9 @@ fn emit_api_provider_events(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub fn list_api_providers_cmd(state: State<'_, AppState>) -> Result<Vec<ApiProviderRecord>, String> {
+pub fn list_api_providers_cmd(
+    state: State<'_, AppState>,
+) -> Result<Vec<ApiProviderRecord>, String> {
     state.db.list_api_providers().map_err(|e| e.to_string())
 }
 
@@ -112,9 +111,11 @@ pub async fn test_api_provider_cmd(
         }
     }
 
-    let result =
-        crate::storage::model_discovery::test_api_provider_connection(&input, fallback_key.as_deref())
-            .await;
+    let result = crate::storage::model_discovery::test_api_provider_connection(
+        &input,
+        fallback_key.as_deref(),
+    )
+    .await;
 
     if let Some(pid) = input
         .provider_id

@@ -309,7 +309,11 @@ pub fn run() {
                     tokio::time::sleep(std::time::Duration::from_secs(45)).await;
                     let mut failed_until: std::collections::HashMap<String, std::time::Instant> =
                         std::collections::HashMap::new();
+                    // 鉴权失效（refreshToken 已死）→ 6 小时长退避；网络/服务端瞬时
+                    // 错误 → 10 分钟短退避（真机实测：华为云 STS 接口偶发网络抖动，
+                    // 6 小时退避会让账号在瞬时故障后整整一天显示「凭据过期」）
                     let retry_backoff = std::time::Duration::from_secs(6 * 3600);
+                    let retry_backoff_transient = std::time::Duration::from_secs(10 * 60);
                     loop {
                         if let Ok(accounts) = db_ka.list_accounts(None) {
                             let now_inst = std::time::Instant::now();
@@ -444,12 +448,14 @@ pub fn run() {
                                     Err(err) => {
                                         // 非鉴权类失败（网络/服务端异常）此前完全静默退避，
                                         // 用户看不到任何痕迹。仅在「新进入退避」时写一条日志，
-                                        // 6 小时退避期内不重复刷屏。
+                                        // 退避期内不重复刷屏。
                                         let newly_backoff = failed_until
                                             .get(&acc.id)
                                             .is_none_or(|until| now_inst >= *until);
-                                        failed_until
-                                            .insert(acc.id.clone(), now_inst + retry_backoff);
+                                        failed_until.insert(
+                                            acc.id.clone(),
+                                            now_inst + retry_backoff_transient,
+                                        );
                                         if newly_backoff {
                                             let _ = db_ka.append_action_log(
                                                 Some(&acc.id),

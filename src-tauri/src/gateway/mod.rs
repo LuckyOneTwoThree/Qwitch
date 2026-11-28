@@ -1585,11 +1585,20 @@ impl<'a> StandardHttpOptions<'a> {
     }
 }
 
+/// 标准 HTTP 上游的鉴权解析结果：
+/// `(base_url, token, 协议级固定头, 凭据 extra 声明的追加头)`
+type StandardHttpAuthParts = (
+    String,
+    String,
+    Vec<(&'static str, String)>,
+    Vec<(String, String)>,
+);
+
 fn resolve_standard_http_auth(
     member: &PoolMember,
     cred: &CredentialEnvelope,
     opts: &StandardHttpOptions<'_>,
-) -> Result<(String, String, Vec<(&'static str, String)>, Vec<(String, String)>), String> {
+) -> Result<StandardHttpAuthParts, String> {
     let (token_opt, custom_base, extra_headers) = extract_bearer_and_base_url(cred);
     let token = token_opt.ok_or_else(|| format!("账号 {} 缺少有效 API Token", member.label))?;
     let mut allow_lan = opts.allow_lan_http;
@@ -1706,7 +1715,9 @@ pub(crate) async fn send_standard_http_stream(
         crate::plugins::registry::global_egress_profile(&member.tool_id).map(|p| p.constraints);
     let url = crate::domain::build_upstream_endpoint(&base_url, protocol);
     let body = match protocol {
-        WireProtocolKind::AnthropicMessages => to_upstream_anthropic_body(ir_req, &wire_model, true),
+        WireProtocolKind::AnthropicMessages => {
+            to_upstream_anthropic_body(ir_req, &wire_model, true)
+        }
         WireProtocolKind::OpenaiResponses => {
             to_upstream_openai_responses_body(ir_req, &wire_model, true, constraints.as_ref())
         }
@@ -3525,7 +3536,9 @@ pub(crate) async fn call_standard_http_buffered(
         crate::plugins::registry::global_egress_profile(&member.tool_id).map(|p| p.constraints);
     let url = crate::domain::build_upstream_endpoint(&base_url, protocol);
     let body = match protocol {
-        WireProtocolKind::AnthropicMessages => to_upstream_anthropic_body(ir_req, &wire_model, false),
+        WireProtocolKind::AnthropicMessages => {
+            to_upstream_anthropic_body(ir_req, &wire_model, false)
+        }
         WireProtocolKind::OpenaiResponses => {
             to_upstream_openai_responses_body(ir_req, &wire_model, false, constraints.as_ref())
         }

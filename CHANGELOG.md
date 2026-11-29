@@ -17,6 +17,20 @@
 - **安全**：凭据、权限、依赖漏洞相关
 - **升级注意**：升级到该版本时必须知道的事
 
+## [0.9.5] - 2026-11-29
+
+聚焦 macOS 开机自启稳定性、静默驻留与系统登录项状态对账的修复版本。
+
+### 修复
+
+- **消除启动时重复拉起与静默自启失效**：启动不再无条件执行 `launchctl bootout` + `bootstrap`，改为仅在 plist 缺失或应用路径变更时幂等同步；同时 `tauri_plugin_single_instance` 收到 `--autostart` 参数时直接忽略，不再强行弹出主窗口。
+- **重构 macOS LaunchAgent plist**：`ProgramArguments` 改为直接执行 `.app/Contents/MacOS/... --autostart`（移除 `/usr/bin/open -a` 避免抢焦点、闪 Dock 和触发 `Reopen` 弹窗），并补齐 `AssociatedBundleIdentifiers`（`dev.qwitch.app`），让 macOS 13+「系统设置 → 通用 → 登录项与扩展」准确归属到 Qwitch。
+- **修复 `launchctl bootout` / `bootstrap` 异步竞态**：`bootout` 后轮询确认服务已卸载，并在 `bootstrap` 遇到 `exit code 5 / 37` 竞态错误时退避重试；关闭自启改为先卸载再删 plist；开发模式（`cargo tauri dev`）下不再误删已安装 `.app` 的自启配置。
+
+### 新增
+
+- **系统侧自启状态实时对账**：`get_app_settings` / `save_app_settings` 会实时探测 LaunchAgents 配置及 `launchctl print-disabled` 状态，并在设置页「开机自动启动」下方直接展示系统登录项禁用或路径漂移告警。
+
 ## [0.9.4] - 2026-11-29
 
 以「多厂商 API 资产管理」为主的新功能版本，附发版前深度审查的安全与正确性修复。

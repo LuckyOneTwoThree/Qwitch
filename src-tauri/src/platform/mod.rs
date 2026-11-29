@@ -1877,8 +1877,7 @@ impl PlatformHost for NativePlatformHost {
         }
         #[cfg(target_os = "macos")]
         {
-            let exe =
-                std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+            let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
             // 开发模式运行 cargo tauri dev 时，不要误删用户已安装 Qwitch.app 的自启配置
             if macos_app_bundle(&exe).is_none() {
                 return Ok(());
@@ -1888,22 +1887,21 @@ impl PlatformHost for NativePlatformHost {
             if std::fs::read_to_string(&plist_path).ok().as_deref() == Some(expected.as_str()) {
                 return Ok(());
             }
-            return self.set_launch_at_login(true);
+            self.set_launch_at_login(true)
         }
         #[cfg(target_os = "linux")]
         {
-            let exe =
-                std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+            let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
             let desktop_path = linux_autostart_desktop_path()?;
             let expected = render_linux_autostart_desktop(&exe);
             if std::fs::read_to_string(&desktop_path).ok().as_deref() == Some(expected.as_str()) {
                 return Ok(());
             }
-            return self.set_launch_at_login(true);
+            self.set_launch_at_login(true)
         }
         #[cfg(target_os = "windows")]
         {
-            return self.set_launch_at_login(true);
+            self.set_launch_at_login(true)
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         {
@@ -2212,9 +2210,12 @@ mod tests {
         let plist = render_macos_launch_agent_plist(&exe);
         assert!(plist.contains("<string>dev.qwitch.app</string>"));
         assert!(!plist.contains("/usr/bin/open"));
-        assert!(plist.contains("<string>/Applications/Qwitch &amp; Tools.app/Contents/MacOS/qwitch</string>"));
+        assert!(plist.contains(
+            "<string>/Applications/Qwitch &amp; Tools.app/Contents/MacOS/qwitch</string>"
+        ));
         assert!(plist.contains("<string>--autostart</string>"));
-        assert!(plist.contains("<key>AssociatedBundleIdentifiers</key>\n  <string>dev.qwitch.app</string>"));
+        assert!(plist
+            .contains("<key>AssociatedBundleIdentifiers</key>\n  <string>dev.qwitch.app</string>"));
         assert!(plist.contains("<key>RunAtLoad</key>\n  <true/>"));
         assert!(plist.contains("<key>LimitLoadToSessionType</key>\n  <string>Aqua</string>"));
 
@@ -2238,7 +2239,10 @@ disabled services = {
         assert!(!is_macos_launch_agent_disabled(sample, "dev.other.app"));
 
         let sample_true = r#"    "dev.qwitch.app" => true,"#;
-        assert!(is_macos_launch_agent_disabled(sample_true, "dev.qwitch.app"));
+        assert!(is_macos_launch_agent_disabled(
+            sample_true,
+            "dev.qwitch.app"
+        ));
 
         let sample_enabled = r#"
 disabled services = {
@@ -2246,10 +2250,16 @@ disabled services = {
     "com.other.disabled" => disabled
 }
 "#;
-        assert!(!is_macos_launch_agent_disabled(sample_enabled, "dev.qwitch.app"));
+        assert!(!is_macos_launch_agent_disabled(
+            sample_enabled,
+            "dev.qwitch.app"
+        ));
 
         let sample_false = r#"    "dev.qwitch.app" => false"#;
-        assert!(!is_macos_launch_agent_disabled(sample_false, "dev.qwitch.app"));
+        assert!(!is_macos_launch_agent_disabled(
+            sample_false,
+            "dev.qwitch.app"
+        ));
     }
 
     #[test]

@@ -45,10 +45,16 @@ const LOBSTERAI_SERVER_BASE: &str = "https://lobsterai-server.youdao.com";
 const LOBSTERAI_USER_AGENT: &str = "LobsterAI/2026.11.20";
 
 fn discovery_http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(DISCOVERY_TIMEOUT_SECS))
-        .build()
-        .map_err(|e| format!("构造模型探测 HTTP 客户端失败: {e}"))
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
+        std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(DISCOVERY_TIMEOUT_SECS))
+                .build()
+                .map_err(|e| format!("构造模型探测 HTTP 客户端失败: {e}"))
+        })
+        .clone()
 }
 
 /// 判断是否为应被过滤的噪声变体。
@@ -1662,8 +1668,16 @@ async fn probe_standard_models_list(
                 req = req.bearer_auth(token);
             }
         }
+        if wire_protocol == crate::domain::WireProtocolKind::AnthropicMessages
+            && auth_scheme != crate::domain::ApiAuthScheme::XApiKey
+        {
+            req = req.header("anthropic-version", "2023-06-01");
+        }
         for (k, v) in extra_headers {
-            if !k.trim().is_empty() && !v.trim().is_empty() {
+            if !k.trim().is_empty()
+                && !v.trim().is_empty()
+                && !crate::gateway::is_denied_custom_header(k)
+            {
                 req = req.header(k.as_str(), v.as_str());
             }
         }
@@ -1779,10 +1793,7 @@ pub async fn test_api_provider_connection(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("api_preview");
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let client = discovery_http_client().unwrap_or_else(|_| reqwest::Client::new());
     let started = std::time::Instant::now();
     let res = probe_standard_models_list(
         &client,

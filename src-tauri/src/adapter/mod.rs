@@ -430,6 +430,7 @@ pub const RESERVED_ADAPTER_IDS: &[&str] = &[
     "minimax_code_cn",
     "lobsterai",
     "doubaowork",
+    "codearts",
 ];
 
 #[cfg(test)]

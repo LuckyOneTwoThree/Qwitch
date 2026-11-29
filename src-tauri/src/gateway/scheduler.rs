@@ -108,7 +108,13 @@ fn collect_for_model(
         if !m.enabled {
             continue;
         }
-        if m.tool_id == "custom_api_key" && !pool.fallback_api_key_enabled {
+        if !crate::plugins::registry::global_is_plugin_enabled(&m.tool_id) {
+            continue;
+        }
+        let is_fallback_api_key = m.tool_id == "custom_api_key"
+            || (crate::domain::is_api_provider_tool_id(&m.tool_id)
+                && m.tier == MemberTier::T3Fallback);
+        if is_fallback_api_key && !pool.fallback_api_key_enabled {
             continue;
         }
         if matches!(

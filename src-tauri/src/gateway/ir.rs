@@ -472,9 +472,9 @@ pub fn parse_openai_responses_request(body: &Value) -> Result<IrRequest, String>
                     _ => {
                         let role_str = item.get("role").and_then(|v| v.as_str()).unwrap_or("user");
                         let text = extract_text_from_value(item.get("content"));
-                        if !text.is_empty() {
-                            match role_str {
-                                "system" | "developer" => {
+                        match role_str {
+                            "system" | "developer" => {
+                                if !text.is_empty() {
                                     system_prompt = Some(match system_prompt {
                                         Some(existing) if !existing.is_empty() => {
                                             format!("{existing}\n\n{text}")
@@ -482,7 +482,9 @@ pub fn parse_openai_responses_request(body: &Value) -> Result<IrRequest, String>
                                         _ => text,
                                     });
                                 }
-                                "assistant" => {
+                            }
+                            "assistant" => {
+                                if !text.is_empty() {
                                     let part = IrPart::Text(text);
                                     if let Some(last) =
                                         messages.last_mut().filter(|m| m.role == IrRole::Assistant)
@@ -495,34 +497,36 @@ pub fn parse_openai_responses_request(body: &Value) -> Result<IrRequest, String>
                                         });
                                     }
                                 }
-                                _ => {
-                                    let mut parts = Vec::new();
-                                    if let Some(Value::Array(blocks)) = item.get("content") {
-                                        for b in blocks {
-                                            match b.get("type").and_then(|v| v.as_str()) {
-                                                Some("input_text") | Some("text") => {
-                                                    if let Some(t) =
-                                                        b.get("text").and_then(|v| v.as_str())
-                                                    {
-                                                        if !t.is_empty() {
-                                                            parts.push(IrPart::Text(t.to_string()));
-                                                        }
+                            }
+                            _ => {
+                                let mut parts = Vec::new();
+                                if let Some(Value::Array(blocks)) = item.get("content") {
+                                    for b in blocks {
+                                        match b.get("type").and_then(|v| v.as_str()) {
+                                            Some("input_text") | Some("text") => {
+                                                if let Some(t) =
+                                                    b.get("text").and_then(|v| v.as_str())
+                                                {
+                                                    if !t.is_empty() {
+                                                        parts.push(IrPart::Text(t.to_string()));
                                                     }
                                                 }
-                                                Some("input_image") => {
-                                                    if let Some(img) = parse_image_url_part(
-                                                        b.get("image_url").or(Some(b)),
-                                                    ) {
-                                                        parts.push(img);
-                                                    }
-                                                }
-                                                _ => {}
                                             }
+                                            Some("input_image") => {
+                                                if let Some(img) = parse_image_url_part(
+                                                    b.get("image_url").or(Some(b)),
+                                                ) {
+                                                    parts.push(img);
+                                                }
+                                            }
+                                            _ => {}
                                         }
                                     }
-                                    if parts.is_empty() {
-                                        parts.push(IrPart::Text(text));
-                                    }
+                                }
+                                if parts.is_empty() && !text.is_empty() {
+                                    parts.push(IrPart::Text(text));
+                                }
+                                if !parts.is_empty() {
                                     messages.push(IrMessage {
                                         role: IrRole::User,
                                         parts,
@@ -961,6 +965,9 @@ pub fn to_upstream_anthropic_body(ir: &IrRequest, upstream_model: &str, stream: 
     });
     if let Some(sys) = &ir.system_prompt {
         body["system"] = json!(sys);
+    }
+    if let Some(t) = ir.temperature {
+        body["temperature"] = json!(t);
     }
     let tools = tools_to_anthropic(&ir.tools);
     if !tools.is_empty() {

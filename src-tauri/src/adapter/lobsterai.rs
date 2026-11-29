@@ -791,11 +791,16 @@ impl LobsterAiAdapter {
                 .and_then(non_empty_str)
                 .unwrap_or_else(|| kind.clone());
             let reset_at = parse_timestamp_rfc3339(item.get("expiresAt"));
-            // 同名同期同类目合并，避免「每日登录奖励」刷出七八条重复明细
-            let key = format!("{kind}::{}", reset_at.clone().unwrap_or_default());
+            // 按类型 + 名称合并（同一类每日签到不同天过期时间不同，必须累加到同一行，并保留最早过期时间）
+            let key = format!("{kind}::{label}");
             if let Some(existing) = out.iter_mut().find(|b| b.key == key) {
                 existing.total += credits;
                 existing.remaining += credits;
+                match (&existing.reset_at, &reset_at) {
+                    (None, Some(r)) => existing.reset_at = Some(r.clone()),
+                    (Some(cur), Some(r)) if r < cur => existing.reset_at = Some(r.clone()),
+                    _ => {}
+                }
                 continue;
             }
             out.push(QuotaBucket {
@@ -2017,9 +2022,9 @@ mod tests {
                 { "type": "free", "label": "新用户赠送", "creditsRemaining": 104.21328,
                   "expiresAt": "2026-12-05T23:51:14" },
                 { "type": "campaign", "label": "每日登录奖励", "creditsRemaining": 100.0,
-                  "expiresAt": "2026-12-21T23:51:14" },
+                  "expiresAt": "2026-12-22T10:15:00" },
                 { "type": "campaign", "label": "每日登录奖励", "creditsRemaining": 100.0,
-                  "expiresAt": "2026-12-21T23:51:14" },
+                  "expiresAt": "2026-12-21T08:30:00" },
                 { "type": "invitation", "label": "邀请奖励", "creditsRemaining": 300.0,
                   "expiresAt": "2026-12-26T13:28:55" }
             ],
@@ -2046,11 +2051,19 @@ mod tests {
             Some("2026-12-05T15:59:59+00:00")
         );
 
-        // 明细：同类型同到期日的签到奖励合并，过期早的排前面
+        // 明细：同类型同名称的签到奖励跨天自动累加，并保留最早过期时间，过期早的排前面
         let detail_keys: Vec<&str> = snap.buckets[1..].iter().map(|b| b.key.as_str()).collect();
         assert_eq!(detail_keys.len(), 3, "got {detail_keys:?}");
         assert!((snap.buckets[1].remaining - 104.21328).abs() < 1e-6);
         assert!((snap.buckets[2].remaining - 200.0).abs() < 1e-6);
+        assert!(
+            snap.buckets[2]
+                .reset_at
+                .as_deref()
+                .is_some_and(|t| t.starts_with("2026-12-21T00:30:00")),
+            "expected earliest reset_at, got {:?}",
+            snap.buckets[2].reset_at
+        );
         assert!((snap.buckets[3].remaining - 300.0).abs() < 1e-6);
         assert_eq!(snap.buckets[3].label, "邀请奖励");
         assert!(snap.buckets[1..].iter().all(|b| !b.has_total));

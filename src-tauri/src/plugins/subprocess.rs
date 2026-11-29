@@ -87,7 +87,7 @@ impl SubprocessPluginHost {
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .kill_on_drop(true);
         for key in ALLOWED_PLUGIN_ENV_VARS {
             if let Some(val) = std::env::var_os(key) {

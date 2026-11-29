@@ -85,6 +85,7 @@ import { RoutingTraceView } from "./dashboard/RoutingTraceView";
 import { ApiAssetsView } from "./dashboard/ApiAssetsView";
 import { isApiProviderToolId } from "../types/apiProvider";
 import { PoolSimulationModal } from "../components/pool/PoolSimulationModal";
+import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { usePoolPrototype } from "../context/usePoolPrototypeStore";
 import type { TargetAgentId, TrayNavigateTarget } from "../types/pool";
 
@@ -259,6 +260,9 @@ export function Dashboard({
 
   useEffect(() => {
     if (!externalNavTarget) return;
+    if (externalNavTarget.settingsTab) {
+      setSettingsInitialTab(externalNavTarget.settingsTab);
+    }
     if (externalNavTarget.nav) {
       setNav(externalNavTarget.nav);
     }
@@ -283,6 +287,9 @@ export function Dashboard({
         const fn = await listen<TrayNavigateTarget>("qwitch://navigate", (event) => {
           if (disposed) return;
           const payload = event.payload;
+          if (payload?.settingsTab) {
+            setSettingsInitialTab(payload.settingsTab);
+          }
           if (payload?.nav) {
             setNav(payload.nav);
           }
@@ -395,21 +402,33 @@ export function Dashboard({
     }
   }, [customClientPaths, pathDraftsDirty]);
 
-  useEffect(() => {
-    void refreshClientStatuses();
-  }, [refreshClientStatuses]);
+  const lastClientProbeAtRef = useRef(0);
+
+  const probeClientsThrottled = useCallback(
+    (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastClientProbeAtRef.current < 5_000) return;
+      lastClientProbeAtRef.current = now;
+      void refreshClientStatuses();
+    },
+    [refreshClientStatuses]
+  );
 
   useEffect(() => {
-    const onFocus = () => void refreshClientStatuses();
+    probeClientsThrottled(true);
+  }, [probeClientsThrottled]);
+
+  useEffect(() => {
+    const onFocus = () => probeClientsThrottled();
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [refreshClientStatuses]);
+  }, [probeClientsThrottled]);
 
   useEffect(() => {
     if (nav === "settings") {
-      void refreshClientStatuses();
+      probeClientsThrottled(true);
     }
-  }, [nav, refreshClientStatuses]);
+  }, [nav, probeClientsThrottled]);
 
   // 客户端启停轮询：此前只在挂载 / 窗口重新聚焦 / 进入设置页时探测，
   // 用户在 Qwitch 里关掉某个客户端（或客户端自己退出）后，界面会一直停在
@@ -418,7 +437,7 @@ export function Dashboard({
     if (!isTauriRuntime) return;
     const tick = () => {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-      void refreshClientStatuses();
+      probeClientsThrottled();
     };
     const timer = window.setInterval(tick, CLIENT_STATUS_POLL_MS);
     const onVisible = () => {
@@ -429,7 +448,7 @@ export function Dashboard({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [isTauriRuntime, refreshClientStatuses]);
+  }, [isTauriRuntime, probeClientsThrottled]);
 
   const isAccountSection =
     nav !== "pools" &&
@@ -1605,6 +1624,7 @@ export function Dashboard({
                 : "overflow-y-auto px-5 py-3.5"
           }`}
         >
+          <ErrorBoundary key={nav}>
           {isAccountSection && (
             <>
               {/* 统一吸顶控制区（紧贴顶栏无缝衔接，内部包含工具切换 / 核心指标 / 搜索筛选，且全区支持滚轮滚动） */}
@@ -2207,6 +2227,7 @@ export function Dashboard({
               selectedProviderId={selectedApiProviderId}
               onSelectProvider={(id) => setNav(id ?? "api_assets")}
               createTriggerSeq={apiCreateSeq}
+              onCreateTriggerConsumed={() => setApiCreateSeq(0)}
             />
           )}
 
@@ -2256,6 +2277,7 @@ export function Dashboard({
               onInitialTabConsumed={() => setSettingsInitialTab(undefined)}
             />
           )}
+          </ErrorBoundary>
         </main>
       </div>
 

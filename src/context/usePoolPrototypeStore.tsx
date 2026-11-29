@@ -824,12 +824,17 @@ export function PoolPrototypeProvider({
           notify("原型预览模式已按最新上游协议目录对齐各账号模型", "info");
           return;
         }
+        const seq = ++opSeqRef.current;
         const { invoke } = await import("@tauri-apps/api/core");
         const result = await invoke<RefreshUpstreamModelsResult>(
           "refresh_upstream_models_cmd",
           { accountId: accountId ?? null }
         );
-        applyWorkspaceState(result.workspace);
+        if (seq >= appliedSeqRef.current) {
+          appliedSeqRef.current = seq;
+          selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
+          applyWorkspaceState(result.workspace);
+        }
         notify(
           describeProbeResult(result, accountId),
           probeTone(result)
@@ -882,8 +887,8 @@ export function PoolPrototypeProvider({
   );
 
   const syncWorkspaceCommand = useCallback(
-    async (command: string, args?: Record<string, unknown>) => {
-      if (!isTauriRuntime) return;
+    async (command: string, args?: Record<string, unknown>): Promise<boolean> => {
+      if (!isTauriRuntime) return true;
       const seq = ++opSeqRef.current;
       try {
         const { invoke } = await import("@tauri-apps/api/core");
@@ -895,9 +900,11 @@ export function PoolPrototypeProvider({
           selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
           applyWorkspaceState(ws);
         }
+        return true;
       } catch (err) {
         notify(`操作同步失败：${err instanceof Error ? err.message : String(err)}`, "error");
         void refreshWorkspace();
+        return false;
       }
     },
     [applyWorkspaceState, isTauriRuntime, notify, refreshWorkspace]
@@ -917,15 +924,19 @@ export function PoolPrototypeProvider({
     if (pendingModelWritesRef.current.size === 0) return;
     const pending = Array.from(pendingModelWritesRef.current.values());
     pendingModelWritesRef.current.clear();
-    for (const write of pending) {
-      if (!write.silent) notify(write.message, "success");
-      void syncWorkspaceCommand("set_agent_tool_models_cmd", {
-        agentId: write.agentId,
-        toolId: write.toolId,
-        modelIds: write.modelIds,
-        defaultModelKey: write.defaultModelKey,
-      });
-    }
+    void (async () => {
+      for (const write of pending) {
+        const ok = await syncWorkspaceCommand("set_agent_tool_models_cmd", {
+          agentId: write.agentId,
+          toolId: write.toolId,
+          modelIds: write.modelIds,
+          defaultModelKey: write.defaultModelKey,
+        });
+        if (ok && !write.silent) {
+          notify(write.message, "success");
+        }
+      }
+    })();
   }, [notify, syncWorkspaceCommand]);
 
   const queueModelWrite = useCallback(
@@ -986,19 +997,28 @@ export function PoolPrototypeProvider({
       }, 80);
     };
 
+    const isTrayWindow =
+      typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).get("view") === "tray";
+
     void refreshWorkspace();
     // 启动时补一次 TTL 感知的探测：缓存缺失或已过期的账号在这里被拉齐，
-    // 用户不必先点一次「刷新真实模型」才能看到完整目录。
-    void ensureUpstreamModels();
+    // 用户不必先点一次「刷新真实模型」才能看到完整目录（托盘窗口跳过以防重复探测）。
+    if (!isTrayWindow) {
+      void ensureUpstreamModels();
+    }
 
     void (async () => {
       try {
         const { listen } = await import("@tauri-apps/api/event");
-        const register = async (eventName: string, onEvent?: () => void) => {
-          const fn = await listen(eventName, () => {
+        const register = async <T = unknown>(
+          eventName: string,
+          onEvent?: (payload: T) => void
+        ) => {
+          const fn = await listen<T>(eventName, (event) => {
             if (disposed) return;
             scheduleRefresh();
-            onEvent?.();
+            onEvent?.(event.payload);
           });
           if (disposed) fn();
           else unlisteners.push(fn);
@@ -1006,7 +1026,12 @@ export function PoolPrototypeProvider({
         await Promise.all([
           register("qwitch://pool-workspace-updated"),
           // 账号导入 / OAuth 授权完成 → 立刻探测该账号的真实模型目录
-          register("qwitch://account-updated", () => void ensureUpstreamModels()),
+          register<string>("qwitch://account-updated", (payload) => {
+            if (isTrayWindow) return;
+            const accountId =
+              typeof payload === "string" && payload.trim() ? payload.trim() : undefined;
+            void ensureUpstreamModels(accountId);
+          }),
         ]);
       } catch {
         // Ignore event subscription errors in non-Tauri environments.
@@ -1081,9 +1106,14 @@ export function PoolPrototypeProvider({
         );
         return;
       }
+      const seq = ++opSeqRef.current;
       const { invoke } = await import("@tauri-apps/api/core");
       const ws = await invoke<PoolWorkspaceState>("toggle_gateway_server");
-      applyWorkspaceState(ws);
+      if (seq >= appliedSeqRef.current) {
+        appliedSeqRef.current = seq;
+        selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
+        applyWorkspaceState(ws);
+      }
       if (ws.gateway.running) {
         notify(`本地多协议网关已启动 (${ws.gateway.host}:${ws.gateway.port})`, "success");
       } else {
@@ -1112,9 +1142,14 @@ export function PoolPrototypeProvider({
         return { ok: false, message: "仅桌面端支持" };
       }
       try {
+        const seq = ++opSeqRef.current;
         const { invoke } = await import("@tauri-apps/api/core");
         const ws = await invoke<PoolWorkspaceState>("update_gateway_port_cmd", { port });
-        applyWorkspaceState(ws);
+        if (seq >= appliedSeqRef.current) {
+          appliedSeqRef.current = seq;
+          selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
+          applyWorkspaceState(ws);
+        }
         const desktopIds: TargetAgentId[] = [
           "claude_desktop",
           "codex_desktop",

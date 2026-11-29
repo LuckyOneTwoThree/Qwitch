@@ -76,8 +76,7 @@ pub fn run() {
             let expectation = platform::KeyExpectation {
                 fingerprint: std::fs::read_to_string(data_dir.join("key_id"))
                     .ok()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty()),
+                    .and_then(|s| QwitchDatabase::parse_key_fingerprint(&s)),
                 has_encrypted_data: !sample_blobs.is_empty(),
                 sample_blobs,
             };
@@ -309,6 +308,7 @@ pub fn run() {
                 let host_ka = Arc::clone(&st.host);
                 let adapters_ka = Arc::clone(&st.adapters);
                 let gateway_ka = Arc::clone(&st.gateway);
+                let switching_ka = Arc::clone(&st.switching_in_progress);
                 let app_ka = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_secs(45)).await;
@@ -347,6 +347,7 @@ pub fn run() {
                                 let _guard = lock.lock().await;
 
                                 if acc.is_active_on_client
+                                    && !switching_ka.load(std::sync::atomic::Ordering::SeqCst)
                                     && adapter
                                         .manifest()
                                         .capabilities

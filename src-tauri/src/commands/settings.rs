@@ -473,6 +473,9 @@ pub async fn reconcile_active_accounts(
         if trimmed.is_empty() || crate::domain::CredentialEnvelope::is_fallback_uid(trimmed) {
             continue;
         }
+        if state.switching_in_progress.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let current_active = state.db.get_active_account_id(&tool_id).ok().flatten();
         match state
             .db
@@ -514,6 +517,9 @@ pub async fn reconcile_active_accounts(
 
     // 客户端明确登出的工具：清掉遗留的「本机使用中」，让「关联本机 / 切至桌面端」重新出现
     for tool_id in logged_out {
+        if state.switching_in_progress.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         if let Ok(cleared) = state.db.clear_active_on_client(&tool_id) {
             if cleared > 0 {
                 let _ = state.db.append_action_log(
@@ -625,7 +631,7 @@ pub(crate) async fn sync_active_local_credential_if_fresher(
         && !CredentialEnvelope::is_fallback_uid(&stored_cred.uid);
     let incoming_real =
         !incoming.uid.trim().is_empty() && !CredentialEnvelope::is_fallback_uid(&incoming.uid);
-    if stored_real && incoming_real && stored_cred.uid != incoming.uid {
+    if stored_real && (!incoming_real || stored_cred.uid != incoming.uid) {
         return false;
     }
 

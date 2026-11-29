@@ -31,8 +31,15 @@ impl DeclarativeEgressPlugin {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        let inner = StandardHttpEgress::new(manifest.id.clone(), http_spec.base_url.clone())
-            .with_headers(headers);
+        let mut inner = StandardHttpEgress::new(manifest.id.clone(), http_spec.base_url.clone())
+            .with_headers(headers)
+            .with_auth(
+                crate::domain::ApiAuthScheme::from_str_lossy(&http_spec.auth_scheme),
+                None,
+            );
+        if let Some(wire) = profile.wire_protocols.first().copied() {
+            inner = inner.with_protocol(wire);
+        }
         Ok(Self { inner })
     }
 }

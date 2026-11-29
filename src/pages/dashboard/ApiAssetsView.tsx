@@ -28,10 +28,12 @@ export function ApiAssetsView({
   selectedProviderId,
   onSelectProvider,
   createTriggerSeq = 0,
+  onCreateTriggerConsumed,
 }: {
   selectedProviderId: string | null;
   onSelectProvider: (id: string | null) => void;
   createTriggerSeq?: number;
+  onCreateTriggerConsumed?: () => void;
 }) {
   const {
     apiProviders = [],
@@ -56,10 +58,12 @@ export function ApiAssetsView({
       setEditingProvider(null);
       setInitialPresetId("deepseek");
       setProviderModalOpen(true);
+      onCreateTriggerConsumed?.();
     }
-  }, [createTriggerSeq]);
+  }, [createTriggerSeq, onCreateTriggerConsumed]);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ApiProviderRecord | null>(null);
+  const [deleteKeyTarget, setDeleteKeyTarget] = useState<AccountSummary | null>(null);
 
   // 追加/编辑 Key 弹窗
   const [keyModal, setKeyModal] = useState<{
@@ -150,16 +154,18 @@ export function ApiAssetsView({
           label: keyLabel.trim() || undefined,
           apiKey: keySecret.trim(),
         });
-        if (ok !== null || keySecret.trim()) {
+        if (ok !== null) {
           setKeyModal(null);
         }
       } else if (keyModal.account) {
-        await updateApiProviderKey({
+        const ok = await updateApiProviderKey({
           accountId: keyModal.account.id,
           label: keyLabel.trim() || undefined,
           apiKey: keySecret.trim() || undefined,
         });
-        setKeyModal(null);
+        if (ok !== null) {
+          setKeyModal(null);
+        }
       }
     } finally {
       setKeySaving(false);
@@ -408,7 +414,7 @@ export function ApiAssetsView({
                           </button>
                           <button
                             type="button"
-                            onClick={() => deleteAccount(acc.id)}
+                            onClick={() => setDeleteKeyTarget(acc)}
                             className="btn btn-xs btn-ghost text-rose-600 dark:text-rose-400"
                           >
                             移除
@@ -559,6 +565,22 @@ export function ApiAssetsView({
                 onSelectProvider(null);
               }
             });
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteKeyTarget)}
+        title={`移除 API Key「${deleteKeyTarget?.label ?? ""}」？`}
+        description="移除后将删除该密钥及其在号池中的成员配置，且无法撤销。"
+        confirmLabel="确认移除"
+        danger
+        onCancel={() => setDeleteKeyTarget(null)}
+        onConfirm={() => {
+          if (deleteKeyTarget) {
+            const id = deleteKeyTarget.id;
+            setDeleteKeyTarget(null);
+            void deleteAccount(id);
           }
         }}
       />

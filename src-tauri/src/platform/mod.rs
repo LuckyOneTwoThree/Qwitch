@@ -905,7 +905,8 @@ impl NativePlatformHost {
         const HELPER_MARKERS: &[&str] = &[
             "native-messaging-host",
             "--type=",
-            "Helper",
+            ".app/Contents/Frameworks/",
+            "Helper.app/",
             "crashpad",
             "GPU Process",
         ];

@@ -423,6 +423,12 @@ pub async fn refresh_account_quota(
     let cred = {
         let refresh_lock = state.gateway.refresh_lock_for(&summary.id);
         let _refresh_guard = refresh_lock.lock().await;
+        // 在拿到单飞锁后再重读一次最新凭据，避免并发保活/网关刷新刚轮换过 refresh_token 后拿到旧副本
+        let cred = state
+            .db
+            .get_account_credential(&state.master_key, &summary.id)
+            .map(|(_, latest)| latest)
+            .unwrap_or(cred);
         match adapter.refresh_credential(&cred).await {
             Ok(Some(updated)) => {
                 if let Err(e) =

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   Globe,
@@ -75,8 +75,11 @@ export function ApiProviderModal({
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ApiProviderTestResult | null>(null);
+  const testSeqRef = useRef(0);
 
   const applyPreset = (preset: ApiProviderPreset) => {
+    testSeqRef.current += 1;
+    setTesting(false);
     setPresetId(preset.id);
     setName(preset.name);
     setBaseUrl(preset.baseUrl);
@@ -133,6 +136,7 @@ export function ApiProviderModal({
       showToast("请先填写 Base URL", "warning");
       return;
     }
+    const seq = ++testSeqRef.current;
     setTesting(true);
     setTestResult(null);
     try {
@@ -148,6 +152,7 @@ export function ApiProviderModal({
         allowLanHttp,
         apiKey: initialApiKey.trim() || undefined,
       });
+      if (seq !== testSeqRef.current) return;
       setTestResult(res);
       if (res.ok && res.discoveredModels.length > 0 && manualModels.length === 0) {
         setManualModels(
@@ -161,6 +166,7 @@ export function ApiProviderModal({
         );
       }
     } catch (err) {
+      if (seq !== testSeqRef.current) return;
       setTestResult({
         ok: false,
         latencyMs: 0,
@@ -170,7 +176,9 @@ export function ApiProviderModal({
         error: String(err),
       });
     } finally {
-      setTesting(false);
+      if (seq === testSeqRef.current) {
+        setTesting(false);
+      }
     }
   };
 
@@ -185,7 +193,7 @@ export function ApiProviderModal({
       showToast("请填写 Base URL", "warning");
       return;
     }
-    if (!editingProvider && !initialApiKey.trim()) {
+    if (!editingProvider && !initialApiKey.trim() && presetId !== "ollama") {
       showToast("请至少填写第一把 API Key", "warning");
       return;
     }
@@ -351,7 +359,7 @@ export function ApiProviderModal({
                 />
               </div>
 
-              {authScheme === "custom_header" ? (
+              {authScheme === "custom_header" && (
                 <div>
                   <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-200">
                     自定义请求头名称
@@ -364,20 +372,20 @@ export function ApiProviderModal({
                     className="field-input w-full font-mono text-xs"
                   />
                 </div>
-              ) : (
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-200">
-                    模型列表路径（可选）
-                  </label>
-                  <input
-                    type="text"
-                    value={modelsPath}
-                    onChange={(e) => setModelsPath(e.target.value)}
-                    placeholder="默认自动推算 /v1/models"
-                    className="field-input w-full font-mono text-xs"
-                  />
-                </div>
               )}
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-200">
+                  模型列表路径（可选）
+                </label>
+                <input
+                  type="text"
+                  value={modelsPath}
+                  onChange={(e) => setModelsPath(e.target.value)}
+                  placeholder="默认自动推算 /v1/models"
+                  className="field-input w-full font-mono text-xs"
+                />
+              </div>
             </div>
 
             <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">

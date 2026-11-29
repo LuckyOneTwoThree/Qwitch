@@ -788,10 +788,13 @@ impl MiniMaxAdapter {
             for row in rows {
                 total += amount_field(row.get("granted_amount"));
                 used += amount_field(row.get("consumed_amount"));
-                remaining += amount_field(row.get("remaining_amount"));
-                if let Some(expire) = row.get("expire_at_ms").and_then(int_field) {
-                    if expire > 0 {
-                        next_expiry = Some(next_expiry.map_or(expire, |cur| cur.min(expire)));
+                let row_remaining = amount_field(row.get("remaining_amount"));
+                remaining += row_remaining;
+                if row_remaining > 0.0 {
+                    if let Some(expire) = row.get("expire_at_ms").and_then(int_field) {
+                        if expire > 0 {
+                            next_expiry = Some(next_expiry.map_or(expire, |cur| cur.min(expire)));
+                        }
                     }
                 }
             }

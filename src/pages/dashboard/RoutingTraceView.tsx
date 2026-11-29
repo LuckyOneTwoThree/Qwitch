@@ -287,6 +287,14 @@ export function RoutingTraceView({
     [agentBindings]
   );
 
+  const traceCountByAgent = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of traces) {
+      counts.set(t.agentId, (counts.get(t.agentId) ?? 0) + 1);
+    }
+    return counts;
+  }, [traces]);
+
   const hasActiveFilter =
     Boolean(search.trim()) ||
     agentFilter !== "all" ||
@@ -399,7 +407,7 @@ export function RoutingTraceView({
               value: ab.agentId,
               label: ab.name,
               icon: <AgentBrandIcon agentId={ab.agentId} size="xs" />,
-              badge: traces.filter((t) => t.agentId === ab.agentId).length,
+              badge: traceCountByAgent.get(ab.agentId) ?? 0,
             })),
           ]}
         />

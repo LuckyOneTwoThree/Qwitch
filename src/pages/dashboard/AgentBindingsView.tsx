@@ -340,13 +340,15 @@ export function AgentBindingsView({
     [orderedToolIds, selectedToolId]
   );
 
+  const orderedToolIdsKey = useMemo(() => orderedToolIds.join(","), [orderedToolIds]);
+
   useEffect(() => {
     const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-    if (!isTauri || !activeBinding?.agentId || orderedToolIds.length === 0) return;
+    if (!isTauri || !activeBinding?.agentId || !orderedToolIdsKey) return;
     let cancelled = false;
     invoke<Record<string, CompatibilityReport>>("check_agent_egress_compatibility_cmd", {
       agentId: activeBinding.agentId,
-      egressPluginIds: orderedToolIds,
+      egressPluginIds: orderedToolIdsKey.split(","),
     })
       .then((res) => {
         if (!cancelled) setCompatMap(res);
@@ -357,7 +359,7 @@ export function AgentBindingsView({
     return () => {
       cancelled = true;
     };
-  }, [activeBinding?.agentId, orderedToolIds]);
+  }, [activeBinding?.agentId, orderedToolIdsKey]);
 
   // 实时探测到的模型展示名优先于静态兜底目录
   const liveModelLabels = useMemo(() => buildLiveModelLabels(candidates), [candidates]);

@@ -292,6 +292,11 @@ impl AntiRiskScheduler {
                     Some(lock) => Some(lock.lock().await),
                     None => None,
                 };
+                // 拿锁后重读最新凭据，防止等锁期间保活/网关刚轮换过 refresh_token
+                let cred = db
+                    .get_account_credential(master_key, &summary.id)
+                    .map(|(_, latest)| latest)
+                    .unwrap_or(cred);
                 match adapter.refresh_credential(&cred).await {
                     Ok(Some(updated)) => {
                         if let Err(e) =
@@ -1156,6 +1161,11 @@ impl AntiRiskScheduler {
                     Some(lock) => Some(lock.lock().await),
                     None => None,
                 };
+                // 拿锁后重读最新凭据，防止等锁期间保活/网关刚轮换过 refresh_token
+                let cred = db
+                    .get_account_credential(master_key, &summary.id)
+                    .map(|(_, latest)| latest)
+                    .unwrap_or(cred);
                 match adapter.refresh_credential(&cred).await {
                     Ok(Some(updated)) => {
                         if let Err(e) =

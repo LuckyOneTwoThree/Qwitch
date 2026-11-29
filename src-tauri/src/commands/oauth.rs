@@ -650,6 +650,7 @@ pub async fn start_webview_oauth(
         let expected_port = flow.port;
         let code_verifier = flow.code_verifier.clone();
         let dpop_pkcs8 = flow.dpop_pkcs8.clone();
+        let handled_callback = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
         builder = builder.on_navigation(move |nav_url| {
             let is_cb = nav_url.scheme() == "http"
@@ -658,6 +659,9 @@ pub async fn start_webview_oauth(
                 && nav_url.path() == "/oauth/callback";
             if is_cb {
                 if flow_seq_nav.load(Ordering::SeqCst) != flow_id {
+                    return false;
+                }
+                if handled_callback.swap(true, Ordering::SeqCst) {
                     return false;
                 }
                 let find_param = |key: &str| -> Option<String> {
@@ -759,7 +763,6 @@ pub async fn start_webview_oauth(
         OAuthMode::TraeCallback { flow, listener } => {
             tauri::async_runtime::spawn(async move {
                 let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
-                let cors_headers = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Allow-Private-Network: true\r\n";
                 let mut finished = false;
 
                 while tokio::time::Instant::now() < deadline {
@@ -803,6 +806,13 @@ pub async fn start_webview_oauth(
                     let Some(req_line) = req_str.lines().next() else {
                         continue;
                     };
+                    let Ok(allowed_origin) = validate_trae_callback_origin(&req_str) else {
+                        let resp =
+                            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        continue;
+                    };
+                    let cors_headers = trae_cors_headers(allowed_origin.as_deref());
                     let mut parts = req_line.split_whitespace();
                     let method = parts.next().unwrap_or("");
                     let target = parts.next().unwrap_or("/");
@@ -1317,6 +1327,64 @@ pub(crate) fn consume_oauth_nonce(
     Ok(guard.insert(nonce.to_string()))
 }
 
+fn is_allowed_trae_callback_source(raw_url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    if parsed.scheme() == "http" {
+        return matches!(host.as_str(), "127.0.0.1" | "localhost");
+    }
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    matches!(host.as_str(), "trae.cn" | "trae.ai" | "bytedance.com")
+        || host.ends_with(".trae.cn")
+        || host.ends_with(".trae.ai")
+        || host.ends_with(".bytedance.com")
+}
+
+fn validate_trae_callback_origin(req_str: &str) -> Result<Option<String>, ()> {
+    let mut origin: Option<String> = None;
+    let mut referer: Option<String> = None;
+    for line in req_str.lines().skip(1) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((name, val)) = trimmed.split_once(':') {
+            if name.eq_ignore_ascii_case("origin") {
+                origin = Some(val.trim().to_string());
+            } else if name.eq_ignore_ascii_case("referer") {
+                referer = Some(val.trim().to_string());
+            }
+        }
+    }
+    if let Some(orig) = origin {
+        if !is_allowed_trae_callback_source(&orig) {
+            return Err(());
+        }
+        return Ok(Some(orig));
+    }
+    if let Some(ref_url) = referer {
+        if !is_allowed_trae_callback_source(&ref_url) {
+            return Err(());
+        }
+    }
+    Ok(None)
+}
+
+fn trae_cors_headers(allowed_origin: Option<&str>) -> String {
+    match allowed_origin {
+        Some(origin) => format!(
+            "Access-Control-Allow-Origin: {origin}\r\nVary: Origin\r\nAccess-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Allow-Private-Network: true\r\n"
+        ),
+        None => "Access-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\n".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1566,5 +1634,33 @@ mod tests {
         assert!(!header.contains("expired-sid"));
         assert!(!header.contains("cn_banner"));
         assert!(!header.contains("evil-sid"));
+    }
+
+    #[test]
+    fn trae_callback_origin_allows_official_and_blocks_cross_origin_injection() {
+        let ok_trae = "GET /authorize?userJwt=x HTTP/1.1\r\nOrigin: https://www.trae.cn\r\n\r\n";
+        assert_eq!(
+            validate_trae_callback_origin(ok_trae).unwrap().as_deref(),
+            Some("https://www.trae.cn")
+        );
+
+        let ok_no_origin = "GET /authorize?userJwt=x HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n";
+        assert_eq!(validate_trae_callback_origin(ok_no_origin).unwrap(), None);
+
+        let bad_origin =
+            "GET /authorize?userJwt=evil HTTP/1.1\r\nOrigin: https://evil.example\r\n\r\n";
+        assert!(validate_trae_callback_origin(bad_origin).is_err());
+
+        let bad_http_trae =
+            "GET /authorize?userJwt=evil HTTP/1.1\r\nOrigin: http://www.trae.cn\r\n\r\n";
+        assert!(validate_trae_callback_origin(bad_http_trae).is_err());
+
+        let bad_referer =
+            "GET /authorize?userJwt=evil HTTP/1.1\r\nReferer: https://evil.example/pwn\r\n\r\n";
+        assert!(validate_trae_callback_origin(bad_referer).is_err());
+
+        let hdrs = trae_cors_headers(Some("https://www.trae.cn"));
+        assert!(hdrs.contains("Access-Control-Allow-Origin: https://www.trae.cn"));
+        assert!(!hdrs.contains("Access-Control-Allow-Origin: *"));
     }
 }

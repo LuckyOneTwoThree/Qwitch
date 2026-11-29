@@ -1466,21 +1466,16 @@ const MAX_UPSTREAM_BODY: u64 = 64 * 1024 * 1024;
 /// 精确解析 http(s) URL 的主机名（处理端口 / userinfo / IPv6 方括号），
 /// 防 `http://127.0.0.1.evil.com` 这类 starts_with 前缀绕过。
 fn http_host_of(raw: &str) -> Option<String> {
-    let rest = raw
-        .strip_prefix("http://")
-        .or_else(|| raw.strip_prefix("https://"))?;
-    let authority = rest.split('/').next().unwrap_or("");
-    let host_port = authority.split('@').next_back().unwrap_or("");
-    let host = if let Some(stripped) = host_port.strip_prefix('[') {
-        stripped.split(']').next().unwrap_or("")
-    } else {
-        host_port.split(':').next().unwrap_or("")
-    };
-    if host.is_empty() {
-        None
-    } else {
-        Some(host.to_ascii_lowercase())
+    let url = reqwest::Url::parse(raw.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
     }
+    url.host_str()
+        .map(|h| {
+            h.trim_matches(|c| c == '[' || c == ']')
+                .to_ascii_lowercase()
+        })
+        .filter(|h| !h.is_empty())
 }
 
 pub(crate) fn is_loopback_http_url(raw: &str) -> bool {
@@ -1527,20 +1522,21 @@ fn validate_custom_base_url_with_lan(
     default_base: String,
     allow_lan_http: bool,
 ) -> Result<String, String> {
-    match custom_base {
-        Some(b) => {
-            let is_loopback_http = is_loopback_http_url(&b);
-            let is_allowed_lan = allow_lan_http && is_lan_http_url(&b);
-            if !(b.starts_with("https://") || is_loopback_http || is_allowed_lan) {
-                return Err(format!(
-                    "账号 {} 的 base_url 非法（仅支持 https 或本机 http；如需局域网 http 请在该厂商开启「允许局域网 HTTP」）",
-                    label
-                ));
-            }
-            Ok(b)
-        }
-        None => Ok(default_base),
+    let candidate = custom_base.unwrap_or(default_base);
+    let trimmed = candidate.trim();
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return Err(format!("账号 {} 的 base_url 格式非法", label));
+    };
+    let is_https = parsed.scheme() == "https" && parsed.host_str().is_some();
+    let is_loopback_http = parsed.scheme() == "http" && is_loopback_http_url(trimmed);
+    let is_allowed_lan = parsed.scheme() == "http" && allow_lan_http && is_lan_http_url(trimmed);
+    if !(is_https || is_loopback_http || is_allowed_lan) {
+        return Err(format!(
+            "账号 {} 的 base_url 非法（仅支持 https 或本机 http；如需局域网 http 请在该厂商开启「允许局域网 HTTP」）",
+            label
+        ));
     }
+    Ok(trimmed.to_string())
 }
 
 fn validate_custom_base_url(
@@ -1552,7 +1548,7 @@ fn validate_custom_base_url(
 }
 
 pub(super) async fn read_bounded_response_text(
-    resp: reqwest::Response,
+    mut resp: reqwest::Response,
     label: &str,
 ) -> Result<String, String> {
     if resp
@@ -1564,17 +1560,36 @@ pub(super) async fn read_bounded_response_text(
             MAX_UPSTREAM_BODY / (1024 * 1024)
         ));
     }
-    let bytes = resp
-        .bytes()
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| format!("读取 {label} 响应失败: {}", e.without_url()))?;
-    if bytes.len() as u64 > MAX_UPSTREAM_BODY {
-        return Err(format!(
-            "{label} 上游响应体过大（>{} MB）已拒绝",
-            MAX_UPSTREAM_BODY / (1024 * 1024)
-        ));
+        .map_err(|e| format!("读取 {label} 响应失败: {}", e.without_url()))?
+    {
+        if bytes.len() as u64 + chunk.len() as u64 > MAX_UPSTREAM_BODY {
+            return Err(format!(
+                "{label} 上游响应体过大（>{} MB）已拒绝",
+                MAX_UPSTREAM_BODY / (1024 * 1024)
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
     }
     Ok(String::from_utf8_lossy(&bytes).to_string())
+}
+
+pub(crate) fn is_denied_custom_header(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "authorization"
+            | "x-api-key"
+            | "anthropic-version"
+            | "host"
+            | "content-length"
+            | "transfer-encoding"
+            | "connection"
+            | "content-type"
+    )
 }
 
 type UpstreamAuthResult = (String, String, Vec<(&'static str, String)>);
@@ -1641,18 +1656,8 @@ fn resolve_standard_http_auth(
                 // 危险头 denylist：这些头由内核按协议/鉴权方案统一注入或由传输层
                 // 控制，用户自定义值会破坏鉴权/分帧语义（reqwest header() 是
                 // append 语义，同名头会出现两个值）
-                const DENYLIST: [&str; 5] = [
-                    "authorization",
-                    "x-api-key",
-                    "anthropic-version",
-                    "host",
-                    "content-length",
-                ];
                 for (k, v) in map {
-                    let lower = k.trim().to_ascii_lowercase();
-                    if !k.trim().is_empty()
-                        && !v.trim().is_empty()
-                        && !DENYLIST.contains(&lower.as_str())
+                    if !k.trim().is_empty() && !v.trim().is_empty() && !is_denied_custom_header(&k)
                     {
                         cred_extra_headers.push((k.trim().to_string(), v));
                     }
@@ -1722,6 +1727,12 @@ async fn send_upstream_stream(
     ir_req: &IrRequest,
     upstream_model: &str,
 ) -> Result<reqwest::Response, String> {
+    if !crate::plugins::registry::global_is_plugin_enabled(&member.tool_id) {
+        return Err(format!(
+            "出口通道 {} 已被停用，拒绝转发请求",
+            member.tool_id
+        ));
+    }
     if let Some(transport) = crate::plugins::registry::global_egress_transport(&member.tool_id) {
         return transport
             .send_stream(member, cred, ir_req, upstream_model)
@@ -1770,7 +1781,9 @@ pub(crate) async fn send_standard_http_stream(
         .header("Accept", "text/event-stream");
     req = apply_standard_http_auth(req, protocol, &token, &opts);
     for (k, v) in opts.plugin_headers {
-        req = req.header(k.as_str(), v.as_str());
+        if !k.trim().is_empty() && !v.trim().is_empty() && !is_denied_custom_header(k) {
+            req = req.header(k.as_str(), v.as_str());
+        }
     }
     // 厂商级 extra_headers（plugin_headers）与凭据级 extra_headers_json 可能是
     // 同一份配置（两路下发）：同名头去重，避免 reqwest append 语义出现重复值
@@ -3552,6 +3565,12 @@ async fn call_upstream_member(
     ir_req: &IrRequest,
     upstream_model: &str,
 ) -> Result<(u16, String), String> {
+    if !crate::plugins::registry::global_is_plugin_enabled(&member.tool_id) {
+        return Err(format!(
+            "出口通道 {} 已被停用，拒绝转发请求",
+            member.tool_id
+        ));
+    }
     if let Some(transport) = crate::plugins::registry::global_egress_transport(&member.tool_id) {
         return transport
             .call_buffered(member, cred, ir_req, upstream_model)
@@ -3597,7 +3616,9 @@ pub(crate) async fn call_standard_http_buffered(
     let mut req = client.post(&url).json(&body);
     req = apply_standard_http_auth(req, protocol, &token, &opts);
     for (k, v) in opts.plugin_headers {
-        req = req.header(k.as_str(), v.as_str());
+        if !k.trim().is_empty() && !v.trim().is_empty() && !is_denied_custom_header(k) {
+            req = req.header(k.as_str(), v.as_str());
+        }
     }
     // 厂商级 extra_headers（plugin_headers）与凭据级 extra_headers_json 可能是
     // 同一份配置（两路下发）：同名头去重，避免 reqwest append 语义出现重复值
@@ -3616,17 +3637,7 @@ pub(crate) async fn call_standard_http_buffered(
     }
     let resp = req.send().await.map_err(|e| format!("上游请求失败: {e}"))?;
     let code = resp.status().as_u16();
-    const MAX_UPSTREAM_BODY: u64 = 64 * 1024 * 1024;
-    if resp
-        .content_length()
-        .is_some_and(|len| len > MAX_UPSTREAM_BODY)
-    {
-        return Err(format!(
-            "上游响应体过大（>{} MB）已拒绝",
-            MAX_UPSTREAM_BODY / (1024 * 1024)
-        ));
-    }
-    let text = resp.text().await.unwrap_or_default();
+    let text = read_bounded_response_text(resp, "standard_http").await?;
     Ok((code, text))
 }
 
@@ -3659,7 +3670,7 @@ pub(crate) async fn call_minimax_buffered(
     }
     let resp = req.send().await.map_err(|e| format!("上游请求失败: {e}"))?;
     let code = resp.status().as_u16();
-    let text = resp.text().await.unwrap_or_default();
+    let text = read_bounded_response_text(resp, "minimax").await?;
     Ok((code, text))
 }
 
@@ -3701,17 +3712,7 @@ pub(crate) async fn call_workbuddy_buffered(
 
         let resp = req.send().await.map_err(|e| format!("上游请求失败: {e}"))?;
         let code = resp.status().as_u16();
-        const MAX_UPSTREAM_BODY: u64 = 64 * 1024 * 1024;
-        if resp
-            .content_length()
-            .is_some_and(|len| len > MAX_UPSTREAM_BODY)
-        {
-            return Err(format!(
-                "上游响应体过大（>{} MB）已拒绝",
-                MAX_UPSTREAM_BODY / (1024 * 1024)
-            ));
-        }
-        let text = resp.text().await.unwrap_or_default();
+        let text = read_bounded_response_text(resp, "workbuddy").await?;
         if attempt == 0
             && is_workbuddy_channel_blocked(code, &text)
             && move_system_to_user_for_workbuddy(&mut body)
@@ -4370,9 +4371,8 @@ async fn handle_http_connection(
     };
 
     if method == "GET" && path == "/v1/models" {
-        let bindings = db.get_stored_agent_bindings().unwrap_or_default();
         let target_agent = caller_agent.unwrap_or(TargetAgentId::Opencode);
-        let mounted_ids = bindings
+        let mounted_ids = stored_bindings
             .iter()
             .find(|b| b.agent_id == target_agent)
             .map(|b| b.mounted_pool_ids.clone())
@@ -6757,5 +6757,64 @@ mod tests {
             400,
             r#"{"error_code":"TM.00001041","error_msg":"并发会话数已达上限(3个)，请关闭部分会话后重试。"}"#,
         ));
+    }
+
+    #[test]
+    fn url_validation_blocks_authority_confusion_and_invalid_defaults() {
+        for bad in [
+            "http://attacker.com?@127.0.0.1",
+            "http://attacker.com#@127.0.0.1",
+            "http://attacker.com?@192.168.1.1",
+            "http://attacker.com#@localhost",
+            "ftp://127.0.0.1/file",
+        ] {
+            assert!(!is_loopback_http_url(bad), "loopback must reject {bad}");
+            assert!(!is_lan_http_url(bad), "lan must reject {bad}");
+            assert!(
+                validate_custom_base_url_with_lan(
+                    "test",
+                    Some(bad.to_string()),
+                    "https://api.deepseek.com".to_string(),
+                    true,
+                )
+                .is_err(),
+                "validate must reject {bad}"
+            );
+        }
+
+        // default_base must also be validated when custom_base is None
+        assert!(validate_custom_base_url_with_lan(
+            "test",
+            None,
+            "http://attacker.com".to_string(),
+            true,
+        )
+        .is_err());
+
+        // Valid loopback, LAN (when enabled), and HTTPS URLs pass
+        assert!(is_loopback_http_url("http://127.0.0.1:11434"));
+        assert!(is_loopback_http_url("http://[::1]:11434"));
+        assert!(is_lan_http_url("http://192.168.1.10:8080"));
+        assert!(validate_custom_base_url_with_lan(
+            "ollama",
+            Some("http://127.0.0.1:11434".to_string()),
+            "https://api.openai.com".to_string(),
+            false,
+        )
+        .is_ok());
+        assert!(validate_custom_base_url_with_lan(
+            "lan",
+            Some("http://192.168.1.10:8080".to_string()),
+            "https://api.openai.com".to_string(),
+            true,
+        )
+        .is_ok());
+        assert!(validate_custom_base_url_with_lan(
+            "deepseek",
+            None,
+            "https://api.deepseek.com".to_string(),
+            false,
+        )
+        .is_ok());
     }
 }

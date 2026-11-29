@@ -1223,7 +1223,7 @@ impl ToolAdapter for QoderAdapter {
             if idx > 0 {
                 tokio::time::sleep(Duration::from_millis(400)).await;
             }
-            let url = format!("{DEFAULT_BASE_URL}/sash/api/v1/me/campaigns/{cid}/claim");
+            let url = format!("{}/sash/api/v1/me/campaigns/{cid}/claim", self.base_url);
             let resp = match self.http.post(&url).headers(headers.clone()).send().await {
                 Ok(r) => r,
                 Err(e) => {

@@ -1928,6 +1928,15 @@ impl ToolAdapter for CodeArtsAdapter {
                     ClaimStatus::Claimed
                 }
             }
+            Err(
+                e @ AdapterError::Unified {
+                    code:
+                        UnifiedErrorCode::AuthExpired
+                        | UnifiedErrorCode::RiskTriggered
+                        | UnifiedErrorCode::RateLimited,
+                    ..
+                },
+            ) => return Err(e),
             Err(_) => ClaimStatus::Unknown,
         };
         Ok(QuotaSnapshot {
@@ -1967,15 +1976,24 @@ impl ToolAdapter for CodeArtsAdapter {
         let Some(activity) = daily else {
             // 没有可领的每日签到：可能今日已领，或该账号无此活动
             let any_daily = items.iter().any(is_daily_checkin);
-            let msg = if any_daily {
-                "码道每日签到：今日已领取"
+            let (msg, updated_quota) = if any_daily {
+                let quota = self
+                    .inspect_quota(cred)
+                    .await
+                    .ok()
+                    .or_else(|| _precheck.cloned())
+                    .map(|mut q| {
+                        q.claim_status = ClaimStatus::Claimed;
+                        q
+                    });
+                ("码道每日签到：今日已领取", quota)
             } else {
-                "码道当前无可领取的每日签到活动"
+                ("码道当前无可领取的每日签到活动", None)
             };
             return Ok(ClaimResult {
                 claimed: false,
                 reward_summary: msg.into(),
-                updated_quota: None,
+                updated_quota,
             });
         };
 

@@ -116,6 +116,7 @@ export function useAccountStore({
   const syncDebounceTimerRef = useRef<number | null>(null);
   const accountSyncTimerRef = useRef<number | null>(null);
   const pendingAccountIdsRef = useRef<Set<string>>(new Set());
+  const pendingFullAccountSyncRef = useRef(false);
   const accountsRef = useRef(accounts);
   accountsRef.current = accounts;
   const adaptersRef = useRef(adapters);
@@ -289,7 +290,6 @@ export function useAccountStore({
           return;
         }
         const list = fetched as AccountSummary[];
-        accountSyncSeqRef.current += 1;
         setAccounts((prev) => {
           const byId = new Map(list.map((a) => [a.id, a] as const));
           // 若本次更新含某个工具新的本机使用中账号，清除本地同工具下其他账号的旧标记，
@@ -386,15 +386,25 @@ export function useAccountStore({
     });
 
     register<string>("qwitch://account-updated", (payload) => {
-      if (payload) pendingAccountIdsRef.current.add(payload);
+      if (payload) {
+        pendingAccountIdsRef.current.add(payload);
+      } else {
+        pendingFullAccountSyncRef.current = true;
+      }
       if (accountSyncTimerRef.current !== null) {
         window.clearTimeout(accountSyncTimerRef.current);
       }
       accountSyncTimerRef.current = window.setTimeout(() => {
         accountSyncTimerRef.current = null;
+        const needFull = pendingFullAccountSyncRef.current;
+        pendingFullAccountSyncRef.current = false;
         const ids = Array.from(pendingAccountIdsRef.current);
         pendingAccountIdsRef.current.clear();
-        void refreshAccountSummaries(ids);
+        if (needFull || ids.length === 0) {
+          void syncFromBackend();
+        } else {
+          void refreshAccountSummaries(ids);
+        }
       }, 100);
     });
 

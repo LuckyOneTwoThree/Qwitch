@@ -609,7 +609,24 @@ impl QwitchDatabase {
             )));
         }
 
-        let merged = old_env.merge_from(incoming);
+        let incoming_isolated = incoming_codearts_isolated(incoming);
+        let mut merged = old_env.merge_from(incoming);
+        if merged.tool_id == "codearts" && incoming_isolated {
+            if let CredentialPayload::LocalSnapshot { files } = &mut merged.payload {
+                if !files.contains_key(ISOLATED_OAUTH_MARKER_FILE) {
+                    let marker = serde_json::json!({
+                        "mode": "isolated_oauth",
+                        "authorized_at": now,
+                    });
+                    if let Ok(bytes) = serde_json::to_vec(&marker) {
+                        files.insert(ISOLATED_OAUTH_MARKER_FILE.to_string(), {
+                            use base64::Engine as _;
+                            base64::engine::general_purpose::STANDARD.encode(bytes)
+                        });
+                    }
+                }
+            }
+        }
         let uid_hash = crypto::compute_uid_hash_hmac(master_key, &merged.tool_id, &merged.uid);
 
         let conflict: Option<String> = conn
@@ -1286,7 +1303,7 @@ impl QwitchDatabase {
     /// 只有「32 位小写十六进制」才被视为有效指纹；空文件、截断内容、编码损坏、
     /// 写入中途断电留下的半截数据一律返回 `None`，按「指纹缺失」处理。
     /// 这避免了把损坏文件误判成「指纹冲突」而拒绝启动（密钥其实完全正确）。
-    fn parse_key_fingerprint(raw: &str) -> Option<String> {
+    pub(crate) fn parse_key_fingerprint(raw: &str) -> Option<String> {
         let trimmed = raw.trim();
         if trimmed.len() == 32 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
             Some(trimmed.to_ascii_lowercase())
@@ -1620,11 +1637,33 @@ pub fn doubaowork_claim_reject_key(account_id: &str) -> String {
 ///
 /// 命中即填充 `claim_block_reason`，前端据此提示并禁用领取按钮。
 fn apply_doubaowork_claim_block(db: &QwitchDatabase, accounts: &mut [AccountSummary]) {
+    if !accounts.iter().any(|a| a.tool_id == "doubaowork") {
+        return;
+    }
     let device_marker = crate::scheduler::device_claim_marker_key(
         "doubaowork",
         crate::adapter::doubaowork::DOUBAOWORK_DEVICE_CLAIM_KEY,
     );
     let device_used_today = crate::scheduler::device_claim_limit_used_today(db, &device_marker);
+    let reject_map: std::collections::HashMap<String, String> = if device_used_today {
+        std::collections::HashMap::new()
+    } else if let Ok(conn) = db.conn.lock() {
+        let mut map = std::collections::HashMap::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT key, value_json FROM app_settings WHERE key LIKE 'doubaowork_claim_reject:%'",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            }) {
+                for row in rows.flatten() {
+                    map.insert(row.0, row.1);
+                }
+            }
+        }
+        map
+    } else {
+        std::collections::HashMap::new()
+    };
     for acc in accounts.iter_mut() {
         if acc.tool_id != "doubaowork" {
             continue;
@@ -1644,11 +1683,9 @@ fn apply_doubaowork_claim_block(db: &QwitchDatabase, accounts: &mut [AccountSumm
         // 注意：设置值是 JSON 字符串（serde_json::to_string 写入，带引号），
         // 必须反序列化后再解析日期——直接把原始 JSON 喂给 is_today_cst 会
         // 因引号解析失败，阻断提示永远不会生效。
-        let rejected_today = db
-            .get_setting(&doubaowork_claim_reject_key(&acc.id))
-            .ok()
-            .flatten()
-            .and_then(|json| serde_json::from_str::<String>(&json).ok())
+        let rejected_today = reject_map
+            .get(&doubaowork_claim_reject_key(&acc.id))
+            .and_then(|json| serde_json::from_str::<String>(json).ok())
             .is_some_and(|rejected_at| is_today_cst(&rejected_at));
         if rejected_today {
             acc.claim_block_reason = Some(

@@ -1027,6 +1027,7 @@ impl TraeAdapter {
                             .pointer("/entitlement_base_info/end_time")
                             .or_else(|| pack.get("expire_time"))
                             .and_then(|v| v.as_i64())
+                            .filter(|ts| *ts > 0)
                         {
                             let secs = if end_ts > 1_000_000_000_000 {
                                 end_ts / 1000
@@ -1075,6 +1076,7 @@ impl TraeAdapter {
                         .or_else(|| pack.get("end_time"))
                         .or_else(|| pack.get("expire_time"))
                         .and_then(|v| v.as_i64())
+                        .filter(|ts| *ts > 0)
                     {
                         let secs = if end_ts > 1_000_000_000_000 {
                             end_ts / 1000

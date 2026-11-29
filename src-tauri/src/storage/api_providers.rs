@@ -363,15 +363,17 @@ impl QwitchDatabase {
 
     pub fn delete_api_provider(&self, id: &str) -> Result<(), StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
             "DELETE FROM account_discovered_models WHERE tool_id = ?1",
             params![id],
         )?;
-        conn.execute("DELETE FROM accounts WHERE tool_id = ?1", params![id])?;
-        let deleted = conn.execute("DELETE FROM api_providers WHERE id = ?1", params![id])?;
+        tx.execute("DELETE FROM accounts WHERE tool_id = ?1", params![id])?;
+        let deleted = tx.execute("DELETE FROM api_providers WHERE id = ?1", params![id])?;
         if deleted == 0 {
             return Err(StorageError::NotFound(format!("api_provider {id}")));
         }
+        tx.commit()?;
         Ok(())
     }
 

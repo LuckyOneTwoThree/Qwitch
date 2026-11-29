@@ -579,6 +579,7 @@ impl PluginRegistry {
         if !is_ext {
             return false;
         }
+        self.egress_transports.remove(plugin_id);
         if let Some(builtin) = self.builtins.get(plugin_id) {
             self.records.insert(
                 plugin_id.to_string(),
@@ -591,6 +592,13 @@ impl PluginRegistry {
                     plugin_dir: None,
                 },
             );
+            for (tid, transport) in super::create_builtin_egress_transports() {
+                if tid == plugin_id {
+                    self.egress_transports
+                        .insert(plugin_id.to_string(), transport);
+                    break;
+                }
+            }
         } else {
             self.records.remove(plugin_id);
         }

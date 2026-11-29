@@ -346,7 +346,7 @@ export function TrayPopover({
           {onOpenMain && (
             <button
               type="button"
-              onClick={() => onOpenMain({ nav: "settings" })}
+              onClick={() => onOpenMain({ nav: "settings", settingsTab: "plugins" })}
               title="查看更新详情"
               aria-label="查看更新详情"
               className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-brand-700 transition hover:bg-brand-500/15 dark:text-brand-200"

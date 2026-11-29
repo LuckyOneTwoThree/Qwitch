@@ -423,6 +423,12 @@ pub trait PlatformHost: Send + Sync {
     fn get_or_create_master_key(&self, expectation: &KeyExpectation)
         -> Result<[u8; 32], HostError>;
     fn set_launch_at_login(&self, enabled: bool) -> Result<(), String>;
+    fn sync_launch_at_login_on_startup(&self, enabled: bool) -> Result<(), String> {
+        self.set_launch_at_login(enabled)
+    }
+    fn inspect_launch_at_login_warning(&self, _enabled: bool) -> Option<String> {
+        None
+    }
 }
 
 /// 多实例 profile 作用域宿主：仅覆盖目标工具的 `client_config_dir`，
@@ -493,6 +499,14 @@ impl PlatformHost for ScopedPlatformHost {
 
     fn set_launch_at_login(&self, enabled: bool) -> Result<(), String> {
         self.inner.set_launch_at_login(enabled)
+    }
+
+    fn sync_launch_at_login_on_startup(&self, enabled: bool) -> Result<(), String> {
+        self.inner.sync_launch_at_login_on_startup(enabled)
+    }
+
+    fn inspect_launch_at_login_warning(&self, enabled: bool) -> Option<String> {
+        self.inner.inspect_launch_at_login_warning(enabled)
     }
 }
 
@@ -1753,73 +1767,45 @@ impl PlatformHost for NativePlatformHost {
     fn set_launch_at_login(&self, enabled: bool) -> Result<(), String> {
         #[cfg(target_os = "macos")]
         {
-            let home = std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .ok_or_else(|| "无法读取 HOME 目录，不能配置 macOS 开机自启".to_string())?;
-            let agents_dir = home.join("Library").join("LaunchAgents");
-            let plist_path = agents_dir.join("dev.qwitch.app.plist");
-            let bootout = || {
-                if let Some(uid) = macos_current_uid() {
-                    let _ = Command::new("launchctl")
-                        .args(["bootout", &format!("gui/{uid}/dev.qwitch.app")])
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status();
-                }
-            };
+            let plist_path = macos_launch_agent_plist_path()?;
+            let agents_dir = plist_path
+                .parent()
+                .ok_or_else(|| "无法定位 LaunchAgents 目录".to_string())?;
             if enabled {
                 let exe =
                     std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
                 // 仅 .app 包支持真正的开机自启；开发模式(裸二进制、需 Vite)会拉起坏实例，
                 // 直接拒绝并清理可能遗留的坏自启。
                 if macos_app_bundle(&exe).is_none() {
+                    if let Some(uid) = macos_current_uid() {
+                        macos_bootout_and_wait(&uid);
+                    }
                     let _ = std::fs::remove_file(&plist_path);
-                    bootout();
                     return Err(
                         "当前为开发模式（非 .app 包），不支持开机自启；请用打包后的 Qwitch.app 开启"
                             .to_string(),
                     );
                 }
-                std::fs::create_dir_all(&agents_dir)
+                std::fs::create_dir_all(agents_dir)
                     .map_err(|e| format!("创建 LaunchAgents 目录失败: {e}"))?;
                 let plist = render_macos_launch_agent_plist(&exe);
                 std::fs::write(&plist_path, plist.as_bytes())
                     .map_err(|e| format!("写入开机自启配置失败: {e}"))?;
-                // 旧 job 若已加载，先卸下；随后立即 bootstrap：
-                // 1) 本次设置即时生效，不必等下次登录；
-                // 2) 把 launchd / 系统策略的拒绝当场暴露为错误——macOS 13+ 的后台任务
-                //    管理（BTM）会在应用更新后重新登记登录项，若用户忽略了系统弹出的
-                //    「后台项目已添加」确认，登录时加载会被静默拦截（开关开了却不自启）。
-                //    只写 plist 不校验结果的旧实现完全无法发现这类失效。
-                bootout();
+                // 先确认旧 job 完全卸载，再带退避重试 bootstrap，避免 launchd 异步竞态
+                // 返回 exit code 5 / 37，同时把 BTM 禁用等系统拦截当场暴露为明确错误。
                 if let Some(uid) = macos_current_uid() {
-                    let out = Command::new("launchctl")
-                        .args([
-                            "bootstrap",
-                            &format!("gui/{uid}"),
-                            &plist_path.to_string_lossy(),
-                        ])
-                        .output()
-                        .map_err(|e| format!("执行 launchctl bootstrap 失败: {e}"))?;
-                    if !out.status.success() {
-                        let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                        let detail = if detail.is_empty() {
-                            format!("launchctl 退出码 {}", out.status.code().unwrap_or(-1))
-                        } else {
-                            detail
-                        };
-                        return Err(format!(
-                            "注册开机自启失败（{detail}）。请到「系统设置 → 通用 → 登录项与扩展」检查 Qwitch 是否被禁用，或在弹出的系统确认里选择允许"
-                        ));
-                    }
+                    macos_bootout_and_wait(&uid);
+                    macos_bootstrap_with_retry(&uid, &plist_path)?;
                 }
                 Ok(())
             } else {
+                if let Some(uid) = macos_current_uid() {
+                    macos_bootout_and_wait(&uid);
+                }
                 if plist_path.exists() {
                     std::fs::remove_file(&plist_path)
                         .map_err(|e| format!("移除开机自启配置失败: {e}"))?;
                 }
-                bootout();
                 Ok(())
             }
         }
@@ -1859,27 +1845,16 @@ impl PlatformHost for NativePlatformHost {
 
         #[cfg(target_os = "linux")]
         {
-            let base = std::env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-                .ok_or_else(|| "无法定位用户配置目录，不能配置 Linux 开机自启".to_string())?;
-            let autostart_dir = base.join("autostart");
-            let desktop_path = autostart_dir.join("dev.qwitch.app.desktop");
+            let desktop_path = linux_autostart_desktop_path()?;
+            let autostart_dir = desktop_path
+                .parent()
+                .ok_or_else(|| "无法定位 autostart 目录".to_string())?;
             if enabled {
                 let exe =
                     std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
-                std::fs::create_dir_all(&autostart_dir)
+                std::fs::create_dir_all(autostart_dir)
                     .map_err(|e| format!("创建 autostart 目录失败: {e}"))?;
-                let escaped_exe = exe
-                    .to_string_lossy()
-                    .replace('\\', "\\\\")
-                    .replace('"', "\\\"")
-                    .replace('`', "\\`")
-                    .replace('$', "\\$")
-                    .replace('%', "%%");
-                let content = format!(
-                    "[Desktop Entry]\nType=Application\nName=Qwitch\nExec=\"{escaped_exe}\" --autostart\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
-                );
+                let content = render_linux_autostart_desktop(&exe);
                 std::fs::write(&desktop_path, content.as_bytes())
                     .map_err(|e| format!("写入开机自启配置失败: {e}"))?;
             } else if desktop_path.exists() {
@@ -1895,6 +1870,108 @@ impl PlatformHost for NativePlatformHost {
             Ok(())
         }
     }
+
+    fn sync_launch_at_login_on_startup(&self, enabled: bool) -> Result<(), String> {
+        if !enabled {
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let exe =
+                std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+            // 开发模式运行 cargo tauri dev 时，不要误删用户已安装 Qwitch.app 的自启配置
+            if macos_app_bundle(&exe).is_none() {
+                return Ok(());
+            }
+            let plist_path = macos_launch_agent_plist_path()?;
+            let expected = render_macos_launch_agent_plist(&exe);
+            if std::fs::read_to_string(&plist_path).ok().as_deref() == Some(expected.as_str()) {
+                return Ok(());
+            }
+            return self.set_launch_at_login(true);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let exe =
+                std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+            let desktop_path = linux_autostart_desktop_path()?;
+            let expected = render_linux_autostart_desktop(&exe);
+            if std::fs::read_to_string(&desktop_path).ok().as_deref() == Some(expected.as_str()) {
+                return Ok(());
+            }
+            return self.set_launch_at_login(true);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            return self.set_launch_at_login(true);
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        {
+            Ok(())
+        }
+    }
+
+    fn inspect_launch_at_login_warning(&self, enabled: bool) -> Option<String> {
+        if !enabled {
+            return None;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let exe = match std::env::current_exe() {
+                Ok(p) => p,
+                Err(_) => return None,
+            };
+            if macos_app_bundle(&exe).is_none() {
+                return Some(
+                    "当前为开发模式运行，开机自启仅对打包后的 Qwitch.app 生效。".to_string(),
+                );
+            }
+            let plist_path = match macos_launch_agent_plist_path() {
+                Ok(p) => p,
+                Err(_) => return None,
+            };
+            if !plist_path.exists() {
+                return Some(
+                    "未找到 macOS 开机自启配置（LaunchAgents），建议关闭后重新开启此开关。"
+                        .to_string(),
+                );
+            }
+            if let Some(uid) = macos_current_uid() {
+                if macos_is_service_disabled(&uid, "dev.qwitch.app") {
+                    return Some(
+                        "macOS 系统设置已禁用 Qwitch 的登录项，请前往「系统设置 → 通用 → 登录项与扩展」重新允许，或关闭后再开启此开关。"
+                            .to_string(),
+                    );
+                }
+            }
+            let expected = render_macos_launch_agent_plist(&exe);
+            if std::fs::read_to_string(&plist_path).ok().as_deref() != Some(expected.as_str()) {
+                return Some(
+                    "系统开机自启配置与当前应用路径不一致，建议关闭后重新开启此开关以更新。"
+                        .to_string(),
+                );
+            }
+            None
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let desktop_path = match linux_autostart_desktop_path() {
+                Ok(p) => p,
+                Err(_) => return None,
+            };
+            if !desktop_path.exists() {
+                return Some(
+                    "未找到 Linux 开机自启配置（autostart），建议关闭后重新开启此开关。"
+                        .to_string(),
+                );
+            }
+            None
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            None
+        }
+    }
 }
 
 fn escape_xml(input: &str) -> String {
@@ -1907,18 +1984,15 @@ fn escape_xml(input: &str) -> String {
 }
 
 pub fn render_macos_launch_agent_plist(exe_path: &Path) -> String {
-    // 若运行在 .app 包内，用 `open -a <bundle> --args --autostart` 启动：
-    // 走 LaunchServices 正常唤起 App（正确的激活策略/Dock/托盘），且 App 升级/移动后
-    // 只要 bundle 路径不变仍有效；否则退回直接执行当前可执行文件（仅开发/直跑场景）。
-    let program_args = match macos_app_bundle(exe_path) {
-        Some(bundle) => format!(
-            "    <string>/usr/bin/open</string>\n    <string>-a</string>\n    <string>{}</string>\n    <string>--args</string>\n    <string>--autostart</string>",
-            escape_xml(&bundle.to_string_lossy())
-        ),
-        None => format!(
-            "    <string>{}</string>\n    <string>--autostart</string>",
-            escape_xml(&exe_path.to_string_lossy())
-        ),
+    // 直接指向 .app 内主可执行文件（而非 `/usr/bin/open -a`）：
+    // 1) 不会抢前台焦点或闪一下 Dock 图标；
+    // 2) 若应用已在运行，不会触发 LaunchServices Reopen 强制弹出主窗口；
+    // 3) 配合 AssociatedBundleIdentifiers，macOS 13+ 登录项能准确归属到 Qwitch.app。
+    let escaped_exe = escape_xml(&exe_path.to_string_lossy());
+    let associated_bundle = if macos_app_bundle(exe_path).is_some() {
+        "\n  <key>AssociatedBundleIdentifiers</key>\n  <string>dev.qwitch.app</string>"
+    } else {
+        ""
     };
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1929,18 +2003,147 @@ pub fn render_macos_launch_agent_plist(exe_path: &Path) -> String {
   <string>dev.qwitch.app</string>
   <key>ProgramArguments</key>
   <array>
-{program_args}
+    <string>{escaped_exe}</string>
+    <string>--autostart</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
   <key>LimitLoadToSessionType</key>
   <string>Aqua</string>
   <key>ProcessType</key>
-  <string>Interactive</string>
+  <string>Interactive</string>{associated_bundle}
 </dict>
 </plist>
 "#
     )
+}
+
+#[cfg(target_os = "macos")]
+fn macos_launch_agent_plist_path() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| "无法读取 HOME 目录，不能配置 macOS 开机自启".to_string())?;
+    Ok(home
+        .join("Library")
+        .join("LaunchAgents")
+        .join("dev.qwitch.app.plist"))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_autostart_desktop_path() -> Result<PathBuf, String> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .ok_or_else(|| "无法定位用户配置目录，不能配置 Linux 开机自启".to_string())?;
+    Ok(base.join("autostart").join("dev.qwitch.app.desktop"))
+}
+
+#[cfg(target_os = "linux")]
+fn render_linux_autostart_desktop(exe: &Path) -> String {
+    let escaped_exe = exe
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('`', "\\`")
+        .replace('$', "\\$")
+        .replace('%', "%%");
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Qwitch\nExec=\"{escaped_exe}\" --autostart\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+    )
+}
+
+pub fn is_macos_launch_agent_disabled(print_disabled_output: &str, label: &str) -> bool {
+    let needle = format!("\"{label}\"");
+    for line in print_disabled_output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(&needle) {
+            if let Some((_, rhs)) = rest.split_once("=>") {
+                let status = rhs.trim().trim_end_matches(',').trim().to_ascii_lowercase();
+                return matches!(status.as_str(), "disabled" | "true");
+            }
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn macos_is_service_disabled(uid: &str, label: &str) -> bool {
+    let Ok(out) = Command::new("launchctl")
+        .args(["print-disabled", &format!("gui/{uid}")])
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    is_macos_launch_agent_disabled(&stdout, label)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_bootout_and_wait(uid: &str) {
+    let target = format!("gui/{uid}/dev.qwitch.app");
+    let _ = Command::new("launchctl")
+        .args(["bootout", &target])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    // launchctl bootout 为异步卸载：短轮询确认服务已从 gui/<uid> 域卸载，避免紧接着 bootstrap 报竞态错误
+    for _ in 0..10 {
+        let still_loaded = Command::new("launchctl")
+            .args(["print", &target])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !still_loaded {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_bootstrap_with_retry(uid: &str, plist_path: &Path) -> Result<(), String> {
+    let domain = format!("gui/{uid}");
+    let plist_str = plist_path.to_string_lossy().to_string();
+    let delays_ms = [150u64, 300u64, 0u64];
+    let mut last_detail = String::new();
+    for (attempt, delay_ms) in delays_ms.iter().enumerate() {
+        let out = Command::new("launchctl")
+            .args(["bootstrap", &domain, &plist_str])
+            .output()
+            .map_err(|e| format!("执行 launchctl bootstrap 失败: {e}"))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let code = out.status.code().unwrap_or(-1);
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        last_detail = if stderr.is_empty() {
+            format!("launchctl 退出码 {code}")
+        } else {
+            stderr.clone()
+        };
+        let is_transient_race = matches!(code, 5 | 37)
+            || stderr.contains("Input/output error")
+            || stderr.contains("Operation already in progress");
+        if is_transient_race && attempt + 1 < delays_ms.len() && *delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(*delay_ms));
+            continue;
+        }
+        break;
+    }
+    if macos_is_service_disabled(uid, "dev.qwitch.app") {
+        return Err(
+            "macOS 系统已禁用 Qwitch 登录项，请前往「系统设置 → 通用 → 登录项与扩展」启用 Qwitch 后再重试"
+                .to_string(),
+        );
+    }
+    Err(format!(
+        "注册开机自启失败（{last_detail}）。请到「系统设置 → 通用 → 登录项与扩展」检查 Qwitch 是否被禁用，或在弹出的系统确认里选择允许"
+    ))
 }
 
 /// 从可执行文件路径向上查找所属的 `.app` bundle（macOS）。
@@ -2004,21 +2207,49 @@ mod tests {
 
     #[test]
     fn macos_launch_agent_plist_bundle_aware_and_escaped() {
-        // .app 包内：走 `open -a <bundle> --args --autostart`，bundle 路径做 XML 转义
+        // .app 包内：直接指向主可执行文件并附带 AssociatedBundleIdentifiers，不再走 /usr/bin/open
         let exe = PathBuf::from("/Applications/Qwitch & Tools.app/Contents/MacOS/qwitch");
         let plist = render_macos_launch_agent_plist(&exe);
         assert!(plist.contains("<string>dev.qwitch.app</string>"));
-        assert!(plist.contains("<string>/usr/bin/open</string>"));
-        assert!(plist.contains("<string>/Applications/Qwitch &amp; Tools.app</string>"));
+        assert!(!plist.contains("/usr/bin/open"));
+        assert!(plist.contains("<string>/Applications/Qwitch &amp; Tools.app/Contents/MacOS/qwitch</string>"));
         assert!(plist.contains("<string>--autostart</string>"));
+        assert!(plist.contains("<key>AssociatedBundleIdentifiers</key>\n  <string>dev.qwitch.app</string>"));
         assert!(plist.contains("<key>RunAtLoad</key>\n  <true/>"));
         assert!(plist.contains("<key>LimitLoadToSessionType</key>\n  <string>Aqua</string>"));
 
-        // 非 bundle（开发/直跑）：退回直接执行当前可执行文件
+        // 非 bundle（开发/直跑）：无 AssociatedBundleIdentifiers
         let dev = PathBuf::from("/Users/x/dev/qwitch");
         let p2 = render_macos_launch_agent_plist(&dev);
         assert!(p2.contains("<string>/Users/x/dev/qwitch</string>"));
         assert!(p2.contains("<string>--autostart</string>"));
+        assert!(!p2.contains("AssociatedBundleIdentifiers"));
+    }
+
+    #[test]
+    fn macos_launch_agent_disabled_parser() {
+        let sample = r#"
+disabled services = {
+    "com.apple.other" => disabled
+    "dev.qwitch.app" => disabled
+}
+"#;
+        assert!(is_macos_launch_agent_disabled(sample, "dev.qwitch.app"));
+        assert!(!is_macos_launch_agent_disabled(sample, "dev.other.app"));
+
+        let sample_true = r#"    "dev.qwitch.app" => true,"#;
+        assert!(is_macos_launch_agent_disabled(sample_true, "dev.qwitch.app"));
+
+        let sample_enabled = r#"
+disabled services = {
+    "dev.qwitch.app" => enabled
+    "com.other.disabled" => disabled
+}
+"#;
+        assert!(!is_macos_launch_agent_disabled(sample_enabled, "dev.qwitch.app"));
+
+        let sample_false = r#"    "dev.qwitch.app" => false"#;
+        assert!(!is_macos_launch_agent_disabled(sample_false, "dev.qwitch.app"));
     }
 
     #[test]

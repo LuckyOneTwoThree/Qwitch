@@ -145,6 +145,8 @@ pub struct AppSettingsDto {
     pub close_to_tray: bool,
     #[serde(default)]
     pub launch_at_login: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_at_login_warning: Option<String>,
     #[serde(default)]
     pub start_minimized: bool,
     #[serde(default)]
@@ -176,6 +178,7 @@ impl Default for AppSettingsDto {
             log_max_active_count: default_log_max_active_count(),
             close_to_tray: true,
             launch_at_login: false,
+            launch_at_login_warning: None,
             start_minimized: false,
             auto_refresh_on_startup: false,
             auto_refresh_interval_minutes: default_auto_refresh_interval_minutes(),

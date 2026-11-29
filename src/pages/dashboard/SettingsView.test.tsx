@@ -151,4 +151,23 @@ describe("SettingsView", () => {
     );
     expect(showToast).toHaveBeenCalledWith("插件信任设置已保存，重启 Qwitch 后生效", "success");
   });
+
+  it("shows launchAtLoginWarning only when launchAtLogin is enabled", () => {
+    settings = {
+      ...settings,
+      launchAtLogin: true,
+      launchAtLoginWarning: "macOS 系统设置已禁用 Qwitch 的登录项",
+    };
+    renderView();
+    expect(screen.getByText("macOS 系统设置已禁用 Qwitch 的登录项")).toBeTruthy();
+
+    cleanup();
+    settings = {
+      ...settings,
+      launchAtLogin: false,
+      launchAtLoginWarning: "macOS 系统设置已禁用 Qwitch 的登录项",
+    };
+    renderView();
+    expect(screen.queryByText("macOS 系统设置已禁用 Qwitch 的登录项")).toBeNull();
+  });
 });

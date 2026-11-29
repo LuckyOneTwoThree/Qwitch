@@ -133,6 +133,7 @@ export interface AppSettings {
   logMaxActiveCount?: number;
   closeToTray?: boolean;
   launchAtLogin?: boolean;
+  launchAtLoginWarning?: string | null;
   startMinimized?: boolean;
   autoRefreshOnStartup?: boolean;
   autoRefreshIntervalMinutes?: number;

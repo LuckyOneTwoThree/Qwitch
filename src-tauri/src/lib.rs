@@ -50,7 +50,10 @@ pub fn run() {
     let pending_warning_setup = Arc::clone(&pending_migration_warning);
 
     let app_result = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if args.iter().any(|a| a == "--autostart") {
+                return;
+            }
             commands::present_main_window(app);
         }))
         .setup(move |app| {
@@ -143,7 +146,9 @@ pub fn run() {
                 startup_settings.log_max_active_count,
             );
             if startup_settings.launch_at_login {
-                let _ = host.set_launch_at_login(true);
+                if let Err(e) = host.sync_launch_at_login_on_startup(true) {
+                    eprintln!("Qwitch 启动同步开机自启配置失败: {e}");
+                }
             }
             // 安全迁移未完成时，先暂存告警文案，等 RunEvent::Ready 事件循环就绪后在主线程弹窗，
             // 避免 macOS 下 NSApplication::isRunning() 尚为 false 时调用 rfd 触发 panic。

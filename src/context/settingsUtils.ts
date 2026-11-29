@@ -9,6 +9,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   logMaxActiveCount: 200,
   closeToTray: true,
   launchAtLogin: false,
+  launchAtLoginWarning: null,
   startMinimized: false,
   autoRefreshOnStartup: false,
   autoRefreshIntervalMinutes: 0,
@@ -57,6 +58,7 @@ export function normalizeAppSettings(
     ),
     closeToTray: raw?.closeToTray ?? fallback.closeToTray ?? true,
     launchAtLogin: raw?.launchAtLogin ?? fallback.launchAtLogin ?? false,
+    launchAtLoginWarning: raw?.launchAtLoginWarning ?? null,
     startMinimized: raw?.startMinimized ?? fallback.startMinimized ?? false,
     autoRefreshOnStartup:
       raw?.autoRefreshOnStartup ?? fallback.autoRefreshOnStartup ?? false,

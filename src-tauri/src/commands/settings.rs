@@ -182,7 +182,11 @@ pub fn list_external_adapters(
 
 #[tauri::command]
 pub fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettingsDto, String> {
-    Ok(load_app_settings(&state.db))
+    let mut settings = load_app_settings(&state.db);
+    settings.launch_at_login_warning = state
+        .host
+        .inspect_launch_at_login_warning(settings.launch_at_login);
+    Ok(settings)
 }
 
 /// 校验并固定外部插件信任列表及内容哈希；返回需要新建/重签并经原生确认票据的插件 ID 及最终规范化后的结果。
@@ -354,12 +358,17 @@ pub fn save_app_settings(
     )?;
     settings.trusted_adapters = normalized_trusted;
     settings.trusted_adapter_hashes = resolved_hashes;
+    // 运行时探测字段不落盘，仅在返回与广播时按真实系统状态填充
+    settings.launch_at_login_warning = None;
 
     let json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
     state
         .db
         .set_setting(SETTINGS_KEY, &json)
         .map_err(|e| e.to_string())?;
+    settings.launch_at_login_warning = state
+        .host
+        .inspect_launch_at_login_warning(settings.launch_at_login);
     crate::platform::sync_custom_client_paths(&settings.custom_client_paths);
     let _ = state.db.apply_log_retention(
         settings.log_archive_after_days,

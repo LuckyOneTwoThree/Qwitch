@@ -1410,7 +1410,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                         }`}
                         title={
                           modelSourceBadge.tone === "warn"
-                            ? "该工具没有可用的探测接口，当前列表来自静态兜底表，可能与真实可用模型不一致；可点「刷新真实模型」或「套用推荐目录」"
+                            ? "该工具没有可用的探测接口，当前列表来自静态兜底表，可能与真实可用模型不一致；可点「刷新全部模型」或「套用推荐目录」"
                             : undefined
                         }
                       >
@@ -1477,12 +1477,14 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                         disabled={isRefreshingModels}
                         onClick={() => void refreshUpstreamModels()}
                         className="btn btn-xs btn-secondary gap-1"
+                        title="向全部已接入订阅工具的上游账号重新探测真实模型目录（含本机客户端目录）"
+                        aria-label="刷新全部订阅工具的真实模型目录"
                       >
                         <RefreshCw
                           className={`h-3 w-3 ${isRefreshingModels ? "animate-spin" : ""}`}
                           aria-hidden="true"
                         />
-                        刷新真实模型
+                        刷新全部模型
                       </button>
                     </div>
                   </div>
@@ -1632,7 +1634,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                             {activeToolName} 暂无模型目录：该工具没有可用的自动探测接口
                           </span>
                           <span className="text-[11px] text-zinc-400">
-                            可先点「刷新真实模型」读取上游目录；仍为空时用「套用推荐目录」按真实账号核对后的内置清单
+                            可先点「刷新全部模型」读取上游目录；仍为空时用「套用推荐目录」按真实账号核对后的内置清单
                           </span>
                           <div className="flex flex-wrap items-center justify-center gap-1.5">
                             {presetAvailable && toolAccountsForScope[0] && (

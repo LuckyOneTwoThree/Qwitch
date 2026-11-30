@@ -90,6 +90,14 @@
       {
         "id": "qwen-3.8-flash",
         "name": "Qwen 3.8 Flash"
+      },
+      {
+        "id": "mimo-v2.6-pro",
+        "name": "MiMo V2.6 Pro"
+      },
+      {
+        "id": "mimo-v2.6-flash",
+        "name": "MiMo V2.6 Flash"
       }
     ]
   }

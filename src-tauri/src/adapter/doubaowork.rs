@@ -57,7 +57,7 @@ const DAILY_SIGNIN_ITEM_CODE: &str = "daily_signin";
 /// 账号持有超过该天数的活动赠送套餐时，服务端发放校验会失败（AGW 兜底码 710010702），
 /// 因此本地直接判定为不可领，避免无意义地反复打写接口。
 const CAMPAIGN_TRIAL_CAP_DAYS: i64 = 20;
-const DOUBAO_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+pub(crate) const DOUBAO_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const SNAPSHOT_ZIP_KEY: &str = "doubaowork_profile.zip";
 const SNAPSHOT_TOKEN_FILE: &str = "decrypted_token.txt";
@@ -837,32 +837,12 @@ impl DoubaoWorkAdapter {
     /// 读取本机豆包工作 `Local State` 中的桌面设备标识（`/aha/device/device_id`、`install_id`）。
     fn read_local_device_params(&self) -> DoubaoDeviceParams {
         let Some(host) = self.host.as_deref() else {
-            return DoubaoDeviceParams::default();
+            return default_local_device_params();
         };
         let Ok(profile_root) = Self::resolve_profile_root(host) else {
-            return DoubaoDeviceParams::default();
+            return default_local_device_params();
         };
-        let state_path = profile_root.join("Local State");
-        if !Self::is_real_file(&state_path) {
-            return DoubaoDeviceParams::default();
-        }
-        let Ok(bytes) = std::fs::read(&state_path) else {
-            return DoubaoDeviceParams::default();
-        };
-        let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
-            return DoubaoDeviceParams::default();
-        };
-        DoubaoDeviceParams {
-            device_id: val
-                .pointer("/aha/device/device_id")
-                .and_then(|v| v.as_str())
-                .and_then(sanitize_device_param),
-            install_id: val
-                .pointer("/aha/device/install_id")
-                .and_then(|v| v.as_str())
-                .and_then(sanitize_device_param),
-            web_id: None,
-        }
+        read_device_params_from_state_file(&profile_root.join("Local State"))
     }
 
     /// 从客户端 Cookies 库读出豆包域的在线 Cookie 头（macOS safeStorage 解密）。
@@ -979,40 +959,7 @@ impl DoubaoWorkAdapter {
     /// 构造与官方 `DoubaoWork.app` 2.37.19 (`local_web`) 对齐的公共查询串，
     /// 优先从凭据 `extra` 提取设备标识，缺失时回退本机 `Local State`。
     fn build_doubao_query(&self, cred: Option<&CredentialEnvelope>) -> String {
-        let extra = cred.and_then(|c| match &c.payload {
-            CredentialPayload::Token { extra, .. } => Some(extra),
-            _ => None,
-        });
-        let extra_param = |key: &str| {
-            extra
-                .and_then(|map| map.get(key))
-                .and_then(|v| sanitize_device_param(v))
-        };
-
-        let local = self.read_local_device_params();
-        let device_id = extra_param("device_id").or(local.device_id);
-        let install_id = extra_param("iid").or(local.install_id);
-        let web_id = extra_param("web_id").or(local.web_id);
-        let web_tab_id = Uuid::new_v4().to_string();
-
-        let mut params: Vec<(&str, &str)> = DOUBAO_BASE_QUERY_PARAMS.to_vec();
-        params.push(("web_tab_id", &web_tab_id));
-        if let Some(did) = device_id.as_deref() {
-            params.push(("device_id", did));
-            params.push(("web_id", web_id.as_deref().unwrap_or(did)));
-            params.push(("tea_uuid", did));
-        } else if let Some(wid) = web_id.as_deref() {
-            params.push(("web_id", wid));
-            params.push(("tea_uuid", wid));
-        }
-        if let Some(iid) = install_id.as_deref() {
-            params.push(("iid", iid));
-        }
-
-        reqwest::Url::parse_with_params(DEFAULT_WEB_BASE, &params)
-            .ok()
-            .and_then(|u| u.query().map(str::to_string))
-            .unwrap_or_default()
+        build_doubao_query_with_local(cred, self.read_local_device_params())
     }
 
     async fn fetch_quota_summary(
@@ -2001,6 +1948,91 @@ fn cookie_db_path(profile_dir: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn read_device_params_from_state_file(state_path: &Path) -> DoubaoDeviceParams {
+    if !DoubaoWorkAdapter::is_real_file(state_path) {
+        return DoubaoDeviceParams::default();
+    }
+    let Ok(bytes) = std::fs::read(state_path) else {
+        return DoubaoDeviceParams::default();
+    };
+    let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
+        return DoubaoDeviceParams::default();
+    };
+    DoubaoDeviceParams {
+        device_id: val
+            .pointer("/aha/device/device_id")
+            .and_then(|v| v.as_str())
+            .and_then(sanitize_device_param),
+        install_id: val
+            .pointer("/aha/device/install_id")
+            .and_then(|v| v.as_str())
+            .and_then(sanitize_device_param),
+        web_id: None,
+    }
+}
+
+fn default_local_device_params() -> DoubaoDeviceParams {
+    let mut candidates = Vec::new();
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        candidates
+            .push(PathBuf::from(home).join("Library/Application Support/DoubaoWork/Local State"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(local).join("DoubaoWork/User Data/Local State"));
+    }
+    for path in candidates {
+        let params = read_device_params_from_state_file(&path);
+        if params.device_id.is_some() || params.install_id.is_some() {
+            return params;
+        }
+    }
+    DoubaoDeviceParams::default()
+}
+
+fn build_doubao_query_with_local(
+    cred: Option<&CredentialEnvelope>,
+    local: DoubaoDeviceParams,
+) -> String {
+    let extra = cred.and_then(|c| match &c.payload {
+        CredentialPayload::Token { extra, .. } => Some(extra),
+        _ => None,
+    });
+    let extra_param = |key: &str| {
+        extra
+            .and_then(|map| map.get(key))
+            .and_then(|v| sanitize_device_param(v))
+    };
+
+    let device_id = extra_param("device_id").or(local.device_id);
+    let install_id = extra_param("iid").or(local.install_id);
+    let web_id = extra_param("web_id").or(local.web_id);
+    let web_tab_id = Uuid::new_v4().to_string();
+
+    let mut params: Vec<(&str, &str)> = DOUBAO_BASE_QUERY_PARAMS.to_vec();
+    params.push(("web_tab_id", &web_tab_id));
+    if let Some(did) = device_id.as_deref() {
+        params.push(("device_id", did));
+        params.push(("web_id", web_id.as_deref().unwrap_or(did)));
+        params.push(("tea_uuid", did));
+    } else if let Some(wid) = web_id.as_deref() {
+        params.push(("web_id", wid));
+        params.push(("tea_uuid", wid));
+    }
+    if let Some(iid) = install_id.as_deref() {
+        params.push(("iid", iid));
+    }
+
+    reqwest::Url::parse_with_params(DEFAULT_WEB_BASE, &params)
+        .ok()
+        .and_then(|u| u.query().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// 供模型发现等跨模块请求复用豆包工作 `/alice/*` 公共查询参数。
+pub(crate) fn build_doubao_query_for_cred(cred: &CredentialEnvelope) -> String {
+    build_doubao_query_with_local(Some(cred), default_local_device_params())
 }
 
 #[async_trait]

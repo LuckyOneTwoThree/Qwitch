@@ -21,7 +21,7 @@ fn wire_registry_tool_key(tool_id: &str) -> &str {
     }
 }
 
-/// 登记一次实时探测/本机读取/人工维护得到的模型 wire ID（排除纯静态兜底 `"catalog"`）。
+/// 登记一次实时探测/本机读取/人工维护得到的模型 wire ID（排除纯静态兜底 `"catalog"` 与预设 `"preset"`）。
 pub fn register_live_wire_ids(tool_id: &str, models: &[UpstreamModelOption]) {
     let key = wire_registry_tool_key(tool_id).to_string();
     let mut guard = match LIVE_WIRE_IDS.write() {
@@ -30,10 +30,7 @@ pub fn register_live_wire_ids(tool_id: &str, models: &[UpstreamModelOption]) {
     };
     let map = guard.get_or_insert_with(HashMap::new);
     for model in models {
-        if !matches!(
-            model.source.as_str(),
-            "live" | "client" | "manual" | "preset"
-        ) {
+        if !matches!(model.source.as_str(), "live" | "client" | "manual") {
             continue;
         }
         let wire = model.vendor_wire_id.trim();
@@ -913,13 +910,16 @@ pub fn normalize_upstream_model(
 
 /// 用内嵌的 models.dev 快照补齐上下文窗口 / 最大输出。
 ///
-/// 只在 id 命中时补：未命中保持 None，UI 不显示，避免把猜的数字当成上游事实。
+/// 只在 id 命中且原字段为 `None` 时补：不覆盖实时探测/预设已给出的真实上限，
+/// 未命中保持 None，UI 不显示，避免把猜的数字当成上游事实。
 pub fn enrich_model_meta(mut model: UpstreamModelOption) -> UpstreamModelOption {
     if let Some(meta) = crate::domain::model_meta::lookup(&model.id) {
-        if meta.context > 0 {
+        if model.context_window.is_none() && meta.context > 0 {
             model.context_window = Some(meta.context);
         }
-        model.max_output_tokens = meta.output;
+        if model.max_output_tokens.is_none() {
+            model.max_output_tokens = meta.output;
+        }
     }
     model
 }
@@ -1003,14 +1003,15 @@ pub fn resolve_vendor_wire_model_id(tool_id: &str, canonical_or_raw_model_id: &s
             "doubao-seed-2.1-pro" => Some("Doubao-Seed-2.1-Pro".into()),
             "doubao-seed-2.1-turbo" => Some("Doubao-Seed-2.1-Turbo".into()),
             "doubao-seed-code" => Some("Doubao-Seed-Code".into()),
-            "glm-5.3"
+            "deepseek-v4.1-flash"
+            | "glm-5.4"
+            | "glm-5.3"
             | "glm-5.3-flash"
             | "glm-5.2"
             | "kimi-k3.1-pro"
             | "kimi-k3"
             | "kimi-k2.8-preview"
             | "kimi-k2.7-code"
-            | "deepseek-v4.1-flash"
             | "minimax-m3"
             | "minimax-m3.1-flash"
             | "mimo-v2.6-pro"
@@ -1022,7 +1023,7 @@ pub fn resolve_vendor_wire_model_id(tool_id: &str, canonical_or_raw_model_id: &s
             _ => None,
         },
         "minimax_code_cn" => match cid {
-            "minimax-m3.1-flash" => Some("MiniMax-M3.1-Flash-Preview".into()),
+            "minimax-m3.1-flash" => Some("MiniMax-M3.1-Flash".into()),
             "minimax-m3" => Some("MiniMax-M3".into()),
             "minimax-m2.7" => Some("MiniMax-M2.7".into()),
             "minimax-m2.7-highspeed" => Some("MiniMax-M2.7-highspeed".into()),
@@ -1033,6 +1034,11 @@ pub fn resolve_vendor_wire_model_id(tool_id: &str, canonical_or_raw_model_id: &s
             "glm-5.3" => Some("glm-5.3".into()),
             "glm-5.2" => Some("glm-5.2".into()),
             "deepseek-v4-pro" => Some("deepseek-v4-pro".into()),
+            "deepseek-v4.1-flash"
+            | "deepseek-v4.1-flash-1017"
+            | "glm-5.3-flash"
+            | "kimi-k3.1-pro"
+            | "kimi-k3" => Some(cid.to_string()),
             _ => None,
         },
         "doubaowork" => match cid {
@@ -1041,19 +1047,21 @@ pub fn resolve_vendor_wire_model_id(tool_id: &str, canonical_or_raw_model_id: &s
             "doubao-2.1-lite" => Some("seed-lite-7b".into()),
             "deepseek-v4.1-flash" => Some("person-deepseek-v4-1-flash-261017".into()),
             "deepseek-v4-pro" => Some("person-deepseek-v4-pro-ga-260813".into()),
+            "glm-5.4" => Some("person-glm-5-4".into()),
             "kimi-k3.1-pro" => Some("person-kimi-k3-1-pro-261111".into()),
             "kimi-k3.1-pro-fast" => Some("person-kimi-k3-1-pro-highspeed-261111".into()),
             "kimi-k3" => Some("person-kimi-k3-261111".into()),
             "glm-5.3" => Some("person-glm-5-3-261111".into()),
             "glm-5.3-flash" => Some("person-glm-5-3-flash-261111".into()),
+            "qwen4-max" | "qwen-4-max" => Some("person-qwen4-max".into()),
+            "qwen3.8-max" | "qwen-3.8-max" => Some("person-qwen3-8-max".into()),
+            "qwen3.8-flash" | "qwen-3.8-flash" => Some("person-qwen3-8-flash".into()),
+            "mimo-v2.6-pro" => Some("person-mimo-v2-6-pro".into()),
+            "mimo-v2.6-flash" => Some("person-mimo-v2-6-flash".into()),
             _ => None,
         },
         _ => None,
     }
-    // 静态映射表未命中时，退回实时探测登记的 wire ID：
-    // 静态目录之外的实时模型（如 Trae 新增的 `Qwen3.8-Max`）大小写敏感，
-    // 沿用归一化后的 ID 会被上游拒收。
-    .or_else(|| live_wire_model_id(tool_id, cid))
     .unwrap_or_else(|| trimmed.to_string())
 }
 
@@ -1104,6 +1112,7 @@ pub fn default_model_options_for_tool(tool_id: &str) -> Vec<UpstreamModelOption>
         "trae_cn" => vec![
             catalog_opt(tool_id, "DeepSeek-V4-Pro", Some(0.72), false),
             catalog_opt(tool_id, "deepseek-v4.1-flash", Some(0.12), false),
+            catalog_opt(tool_id, "glm-5.4", None, false),
             catalog_opt(tool_id, "glm-5.3", Some(0.78), false),
             catalog_opt(tool_id, "glm-5.3-flash", Some(0.08), false),
             catalog_opt(tool_id, "glm-5.2", Some(0.78), false),
@@ -1113,15 +1122,18 @@ pub fn default_model_options_for_tool(tool_id: &str) -> Vec<UpstreamModelOption>
             catalog_opt(tool_id, "kimi-k2.7-code", Some(0.83), false),
             catalog_opt(tool_id, "minimax-m3.1-flash", Some(0.09), false),
             catalog_opt(tool_id, "minimax-m3", Some(0.26), false),
+            catalog_opt(tool_id, "qwen4-max", None, false),
+            catalog_opt(tool_id, "qwen3.8-max", None, false),
             catalog_opt(tool_id, "qwen3.8-flash", Some(0.08), false),
             catalog_opt(tool_id, "step-5-preview", Some(0.48), false),
             catalog_opt(tool_id, "mimo-v2.6-pro", Some(0.15), false),
+            catalog_opt(tool_id, "mimo-v2.6-flash", None, false),
             catalog_opt(tool_id, "Doubao-Seed-2.1-Pro", Some(0.8), false),
             catalog_opt(tool_id, "Doubao-Seed-2.1-Turbo", Some(0.2), false),
             catalog_opt(tool_id, "Doubao-Seed-Code", Some(0.06), false),
         ],
         "minimax_code_cn" => vec![
-            catalog_opt(tool_id, "MiniMax-M3.1-Flash-Preview", Some(0.0), false),
+            catalog_opt(tool_id, "MiniMax-M3.1-Flash", Some(0.0), false),
             catalog_opt(tool_id, "MiniMax-M3", Some(0.0), false),
             catalog_opt(tool_id, "MiniMax-M2.7", Some(0.0), false),
             catalog_opt(tool_id, "MiniMax-M2.7-highspeed", Some(0.0), false),
@@ -1133,11 +1145,22 @@ pub fn default_model_options_for_tool(tool_id: &str) -> Vec<UpstreamModelOption>
         // 真实目录由客户端内核日志探测（source=client）或用户一键套用内置预设。
         "codearts" => vec![],
         "doubaowork" => vec![
-            catalog_opt(tool_id, "Doubao-Seed-2.1-Pro", None, false),
-            catalog_opt(tool_id, "Doubao-Seed-Code", None, false),
-            catalog_opt(tool_id, "DeepSeek-V4-Pro", None, false),
-            catalog_opt(tool_id, "GLM-5.3", None, false),
-            catalog_opt(tool_id, "Kimi-K3.1-Pro", None, false),
+            catalog_opt(tool_id, "auto", None, false),
+            catalog_opt(tool_id, "doubao-2.1-pro", None, false),
+            catalog_opt(tool_id, "doubao-2.1-lite", None, false),
+            catalog_opt(tool_id, "deepseek-v4.1-flash", None, false),
+            catalog_opt(tool_id, "deepseek-v4-pro", None, false),
+            catalog_opt(tool_id, "glm-5.4", None, false),
+            catalog_opt(tool_id, "glm-5.3", None, false),
+            catalog_opt(tool_id, "glm-5.3-flash", None, false),
+            catalog_opt(tool_id, "kimi-k3.1-pro", None, false),
+            catalog_opt(tool_id, "kimi-k3.1-pro-fast", None, false),
+            catalog_opt(tool_id, "kimi-k3", None, false),
+            catalog_opt(tool_id, "qwen-4-max", None, false),
+            catalog_opt(tool_id, "qwen-3.8-max", None, false),
+            catalog_opt(tool_id, "qwen-3.8-flash", None, false),
+            catalog_opt(tool_id, "mimo-v2.6-pro", None, false),
+            catalog_opt(tool_id, "mimo-v2.6-flash", None, false),
         ],
         "lobsterai" => vec![
             catalog_opt(tool_id, "deepseek-v4-pro", None, false),
@@ -1522,8 +1545,44 @@ mod tests {
             "DeepSeek-V4-Pro"
         );
         assert_eq!(
+            resolve_vendor_wire_model_id("trae_cn", "deepseek-v4.1-flash"),
+            "deepseek-v4.1-flash"
+        );
+        assert_eq!(
             resolve_vendor_wire_model_id("minimax_code_cn", "minimax-m3.1-flash"),
-            "MiniMax-M3.1-Flash-Preview"
+            "MiniMax-M3.1-Flash"
+        );
+        assert_eq!(
+            resolve_vendor_wire_model_id("codearts", "deepseek-v4.1-flash"),
+            "deepseek-v4.1-flash"
+        );
+        assert_eq!(
+            resolve_vendor_wire_model_id("codearts", "kimi-k3.1-pro"),
+            "kimi-k3.1-pro"
+        );
+        assert_eq!(
+            resolve_vendor_wire_model_id("doubaowork", "glm-5.4"),
+            "person-glm-5-4"
+        );
+        assert_eq!(
+            resolve_vendor_wire_model_id("doubaowork", "qwen4-max"),
+            "person-qwen4-max"
+        );
+        assert_eq!(
+            resolve_vendor_wire_model_id("doubaowork", "qwen3.8-max"),
+            "person-qwen3-8-max"
+        );
+        assert_eq!(
+            resolve_vendor_wire_model_id("doubaowork", "qwen3.8-flash"),
+            "person-qwen3-8-flash"
+        );
+        assert_eq!(
+            resolve_vendor_wire_model_id("doubaowork", "mimo-v2.6-pro"),
+            "person-mimo-v2-6-pro"
+        );
+        assert_eq!(
+            resolve_vendor_wire_model_id("doubaowork", "mimo-v2.6-flash"),
+            "person-mimo-v2-6-flash"
         );
 
         let wb_defaults = default_models_for_tool("workbuddy");
@@ -1743,5 +1802,55 @@ mod tests {
         // 没有预设的工具返回空，UI 会退到静态兜底
         assert!(recommended_model_options_for_tool("workbuddy").is_empty());
         assert!(crate::domain::model_meta::known_model_count() > 20);
+    }
+
+    #[test]
+    fn enrich_model_meta_preserves_existing_live_limits() {
+        let live_with_limits = UpstreamModelOption {
+            id: "deepseek-v4.1-flash".into(),
+            display_name: "DeepSeek-V4.1-Flash".into(),
+            vendor_wire_id: "deepseek-v4.1-flash".into(),
+            credit_multiplier: None,
+            is_free: false,
+            context_window: Some(128_000),
+            max_output_tokens: Some(16_384),
+            family: "DeepSeek".into(),
+            source: "live".into(),
+        };
+        let enriched = enrich_model_meta(live_with_limits);
+        assert_eq!(enriched.context_window, Some(128_000));
+        assert_eq!(enriched.max_output_tokens, Some(16_384));
+
+        let without_limits = UpstreamModelOption {
+            id: "deepseek-v4.1-flash".into(),
+            display_name: "DeepSeek-V4.1-Flash".into(),
+            vendor_wire_id: "deepseek-v4.1-flash".into(),
+            credit_multiplier: None,
+            is_free: false,
+            context_window: None,
+            max_output_tokens: None,
+            family: "DeepSeek".into(),
+            source: "live".into(),
+        };
+        let filled = enrich_model_meta(without_limits);
+        assert_eq!(filled.context_window, Some(1_000_000));
+        assert_eq!(filled.max_output_tokens, Some(384_000));
+    }
+
+    #[test]
+    fn live_wire_registry_ignores_preset_entries() {
+        let preset = UpstreamModelOption {
+            id: "preset-only-model".into(),
+            display_name: "Preset Only".into(),
+            vendor_wire_id: "preset-wire-id".into(),
+            credit_multiplier: None,
+            is_free: false,
+            context_window: None,
+            max_output_tokens: None,
+            family: "Test".into(),
+            source: "preset".into(),
+        };
+        register_live_wire_ids("doubaowork", std::slice::from_ref(&preset));
+        assert_eq!(live_wire_model_id("doubaowork", "preset-only-model"), None);
     }
 }

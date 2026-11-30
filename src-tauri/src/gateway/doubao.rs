@@ -64,6 +64,20 @@ pub(crate) fn resolve_doubao_model_spec(wire_model: &str) -> DoubaoModelSpec {
         "person-glm-5-3-flash-261111" | "glm-5.3-flash" => {
             ("person-glm-5-3-flash-261111".to_string(), 10001, 5)
         }
+        "person-glm-5-4" | "glm-5.4" => ("person-glm-5-4".to_string(), 10001, 5),
+        "person-qwen4-max" | "qwen4-max" | "qwen-4-max" => {
+            ("person-qwen4-max".to_string(), 10001, 5)
+        }
+        "person-qwen3-8-max" | "qwen3.8-max" | "qwen-3.8-max" => {
+            ("person-qwen3-8-max".to_string(), 10001, 5)
+        }
+        "person-qwen3-8-flash" | "qwen3.8-flash" | "qwen-3.8-flash" => {
+            ("person-qwen3-8-flash".to_string(), 10001, 5)
+        }
+        "person-mimo-v2-6-pro" | "mimo-v2.6-pro" => ("person-mimo-v2-6-pro".to_string(), 10001, 5),
+        "person-mimo-v2-6-flash" | "mimo-v2.6-flash" => {
+            ("person-mimo-v2-6-flash".to_string(), 10001, 5)
+        }
         _ => (trimmed.to_string(), 10001, 5),
     };
     DoubaoModelSpec {
@@ -644,6 +658,7 @@ struct DoubaoStreamState {
     conversation_id: Option<String>,
     error: Option<(u16, String)>,
     finished: bool,
+    seen_events: Vec<String>,
 }
 
 impl DoubaoStreamState {
@@ -751,7 +766,22 @@ impl DoubaoStreamState {
         }
     }
 
+    fn record_event(&mut self, event_name: &str) {
+        if self.seen_events.len() < 12 && !self.seen_events.iter().any(|e| e == event_name) {
+            self.seen_events.push(event_name.to_string());
+        }
+    }
+
+    fn events_summary(&self) -> String {
+        if self.seen_events.is_empty() {
+            "无".to_string()
+        } else {
+            self.seen_events.join(",")
+        }
+    }
+
     fn on_event(&mut self, event_name: &str, data: &Value, out: &mut Vec<DoubaoDelta>) {
+        self.record_event(event_name);
         if event_name == "gateway-error" || event_name == "STREAM_ERROR" {
             let code = data
                 .get("error_code")
@@ -799,7 +829,10 @@ impl DoubaoStreamState {
                 }
             }
             "SSE_REPLY_END" => {
-                if data.get("end_type").and_then(Value::as_u64) == Some(3) {
+                if matches!(
+                    data.get("end_type").and_then(Value::as_u64),
+                    None | Some(1..=4)
+                ) {
                     self.finished = true;
                 }
             }
@@ -844,8 +877,13 @@ impl DoubaoStreamState {
                             .and_then(Value::as_array)
                         {
                             self.apply_updates(&mid, cbs, op, out);
-                            if cbs.len() == 1 {
-                                self.last_chunk = Some((mid.clone(), cbs[0].clone()));
+                            if let Some(chosen) = cbs
+                                .iter()
+                                .rev()
+                                .find(|b| b.pointer("/content/text_block").is_some())
+                                .or_else(|| cbs.last())
+                            {
+                                self.last_chunk = Some((mid.clone(), chosen.clone()));
                             }
                         }
                     }
@@ -1292,6 +1330,10 @@ fn spawn_cleanup_conversation(
 /// 豆包每次请求都会新建会话，串行并非上游要求，只需要限制并发压力。
 const MAX_CONCURRENT_PER_ACCOUNT: usize = 2;
 
+/// 首帧预读超时：在此时间内必须拿到首个有效增量或明确错误，
+/// 否则返回 502 让网关触发账号冷却或故障转移，而不是先吐假 200。
+const FIRST_EVENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+
 /// 上游空闲超时：这么久没有任何数据就判定流已死，给客户端一个明确错误，
 /// 而不是让它无限等待。
 const STREAM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
@@ -1429,9 +1471,23 @@ impl ContentGate {
                 self.scanned = idx;
                 return None;
             }
-            if rest.starts_with("```") {
-                self.json_head = true;
-                return None;
+            if let Some(after) = rest.strip_prefix("```") {
+                if let Some(nl) = after.find('\n') {
+                    let lang = after[..nl].trim();
+                    if lang.is_empty() || lang.eq_ignore_ascii_case("json") {
+                        self.json_head = true;
+                        return None;
+                    }
+                    self.hold = false;
+                    return Some(std::mem::take(&mut self.buffered));
+                }
+                let lang = after.trim_start().to_ascii_lowercase();
+                if lang.is_empty() || "json".starts_with(&lang) {
+                    self.scanned = idx;
+                    return None;
+                }
+                self.hold = false;
+                return Some(std::mem::take(&mut self.buffered));
             }
         }
         self.hold = false;
@@ -1445,20 +1501,12 @@ enum EventOutcome {
     Failed,
 }
 
-async fn apply_stream_event(
+async fn emit_deltas(
     emitter: &SseEmitter,
-    state: &mut DoubaoStreamState,
     gate: &mut ContentGate,
     flags: &mut RelayFlags,
-    account_id: &str,
-    name: &str,
-    data_str: &str,
-) -> EventOutcome {
-    let Ok(data) = serde_json::from_str::<Value>(data_str) else {
-        return EventOutcome::Continue;
-    };
-    let mut deltas: Vec<DoubaoDelta> = Vec::new();
-    state.on_event(name, &data, &mut deltas);
+    deltas: Vec<DoubaoDelta>,
+) {
     for delta in deltas {
         match delta {
             DoubaoDelta::Reasoning(t) => {
@@ -1475,6 +1523,23 @@ async fn apply_stream_event(
             }
         }
     }
+}
+
+async fn apply_stream_event(
+    emitter: &SseEmitter,
+    state: &mut DoubaoStreamState,
+    gate: &mut ContentGate,
+    flags: &mut RelayFlags,
+    account_id: &str,
+    name: &str,
+    data_str: &str,
+) -> EventOutcome {
+    let Ok(data) = serde_json::from_str::<Value>(data_str) else {
+        return EventOutcome::Continue;
+    };
+    let mut deltas: Vec<DoubaoDelta> = Vec::new();
+    state.on_event(name, &data, &mut deltas);
+    emit_deltas(emitter, gate, flags, deltas).await;
     if let Some((status, msg)) = state.error.clone() {
         if status == 403 {
             note_challenge(account_id);
@@ -1570,69 +1635,229 @@ async fn finish_doubao_stream(emitter: &SseEmitter, gate: ContentGate, flags: &m
     emitter.finish(reason).await;
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Debug, Default)]
+struct PeekedDoubaoStream {
+    buffer: SseEventBuffer,
+    state: DoubaoStreamState,
+    pending_deltas: Vec<DoubaoDelta>,
+    eof: bool,
+}
+
+async fn peek_doubao_stream(
+    resp: &mut reqwest::Response,
+    account_id: &str,
+) -> Result<PeekedDoubaoStream, (u16, String)> {
+    let mut buffer = SseEventBuffer::default();
+    let mut state = DoubaoStreamState::default();
+    let mut pending_deltas: Vec<DoubaoDelta> = Vec::new();
+    let deadline = tokio::time::Instant::now() + FIRST_EVENT_TIMEOUT;
+
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err((
+                502,
+                format!(
+                    "豆包工作等待首字响应超时（{}s，收到事件：{}）",
+                    FIRST_EVENT_TIMEOUT.as_secs(),
+                    state.events_summary()
+                ),
+            ));
+        }
+        let remain = deadline - now;
+        let chunk = match tokio::time::timeout(remain, resp.chunk()).await {
+            Err(_) => {
+                return Err((
+                    502,
+                    format!(
+                        "豆包工作等待首字响应超时（{}s，收到事件：{}）",
+                        FIRST_EVENT_TIMEOUT.as_secs(),
+                        state.events_summary()
+                    ),
+                ));
+            }
+            Ok(Err(e)) => {
+                return Err((502, format!("豆包工作流式读取失败：{}", e.without_url())));
+            }
+            Ok(Ok(Some(c))) => c,
+            Ok(Ok(None)) => {
+                for (name, data_str) in buffer.flush() {
+                    if let Ok(data) = serde_json::from_str::<Value>(&data_str) {
+                        state.on_event(&name, &data, &mut pending_deltas);
+                    }
+                }
+                if let Some((status, msg)) = state.error.clone() {
+                    if status == 403 {
+                        note_challenge(account_id);
+                    }
+                    return Err((status, msg));
+                }
+                if pending_deltas.is_empty() {
+                    return Err((
+                        502,
+                        format!(
+                            "豆包工作未返回任何内容（收到事件：{}）：可能触发了风控校验、账号额度不足或会话已失效",
+                            state.events_summary()
+                        ),
+                    ));
+                }
+                return Ok(PeekedDoubaoStream {
+                    buffer,
+                    state,
+                    pending_deltas,
+                    eof: true,
+                });
+            }
+        };
+
+        for (name, data_str) in buffer.push_bytes(&chunk) {
+            if let Ok(data) = serde_json::from_str::<Value>(&data_str) {
+                state.on_event(&name, &data, &mut pending_deltas);
+                if let Some((status, msg)) = state.error.clone() {
+                    if status == 403 {
+                        note_challenge(account_id);
+                    }
+                    return Err((status, msg));
+                }
+                if state.finished {
+                    break;
+                }
+            }
+        }
+
+        if !pending_deltas.is_empty() || state.finished {
+            if state.finished && pending_deltas.is_empty() {
+                return Err((
+                    502,
+                    format!(
+                        "豆包工作未返回任何内容（收到事件：{}）：可能触发了风控校验、账号额度不足或会话已失效",
+                        state.events_summary()
+                    ),
+                ));
+            }
+            let eof = state.finished;
+            return Ok(PeekedDoubaoStream {
+                buffer,
+                state,
+                pending_deltas,
+                eof,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
 async fn relay_doubao_stream(
-    mut resp: reqwest::Response,
+    resp: reqwest::Response,
     emitter: SseEmitter,
     has_tools: bool,
     account_id: String,
     cleanup: Option<(reqwest::Client, DoubaoSessionState, String)>,
 ) {
-    let mut buffer = SseEventBuffer::default();
-    let mut state = DoubaoStreamState::default();
+    relay_doubao_stream_from_peeked(
+        resp,
+        PeekedDoubaoStream::default(),
+        emitter,
+        has_tools,
+        account_id,
+        cleanup,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn relay_doubao_stream_from_peeked(
+    mut resp: reqwest::Response,
+    peeked: PeekedDoubaoStream,
+    emitter: SseEmitter,
+    has_tools: bool,
+    account_id: String,
+    cleanup: Option<(reqwest::Client, DoubaoSessionState, String)>,
+) {
+    let mut buffer = peeked.buffer;
+    let mut state = peeked.state;
     let mut gate = ContentGate::new(has_tools);
     let mut flags = RelayFlags::default();
 
     emitter
         .chunk(json!({ "role": "assistant", "content": "" }), None)
         .await;
+    emit_deltas(&emitter, &mut gate, &mut flags, peeked.pending_deltas).await;
 
-    // 工具调用场景下正文要憋到整段结束才能判定（见 ContentGate），这段时间可能
-    // 长达数十秒到数分钟。用独立任务定期下发 SSE 注释帧保活——单独起任务而不是
-    // 在 select! 里和 `resp.chunk()` 竞争，是因为取消 `chunk()` 的 future 可能
-    // 丢掉已经读到的数据。
-    let ping_tx = emitter.tx.clone();
-    let ping_task = tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(KEEPALIVE_INTERVAL);
-        ticker.tick().await;
-        loop {
+    if !peeked.eof && !state.finished {
+        // 工具调用场景下正文要憋到整段结束才能判定（见 ContentGate），这段时间可能
+        // 长达数十秒到数分钟。用独立任务定期下发 SSE 注释帧保活。
+        let ping_tx = emitter.tx.clone();
+        let ping_task = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(KEEPALIVE_INTERVAL);
             ticker.tick().await;
-            if ping_tx
-                .send(Ok(b": keep-alive\n\n".to_vec()))
-                .await
-                .is_err()
-            {
+            loop {
+                ticker.tick().await;
+                if ping_tx
+                    .send(Ok(b": keep-alive\n\n".to_vec()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        'outer: loop {
+            if emitter.is_closed() {
                 break;
             }
+            let chunk = tokio::select! {
+                _ = emitter.tx.closed() => {
+                    ping_task.abort();
+                    return;
+                }
+                res = tokio::time::timeout(STREAM_IDLE_TIMEOUT, resp.chunk()) => match res {
+                    Err(_) => {
+                        emitter
+                            .fail(&format!(
+                                "豆包工作上游超过 {} 秒没有返回数据，已中断本次生成",
+                                STREAM_IDLE_TIMEOUT.as_secs()
+                            ))
+                            .await;
+                        ping_task.abort();
+                        return;
+                    }
+                    Ok(Ok(Some(chunk))) => chunk,
+                    Ok(Ok(None)) => break,
+                    Ok(Err(e)) => {
+                        emitter
+                            .fail(&format!("豆包工作流式传输中断：{}", e.without_url()))
+                            .await;
+                        ping_task.abort();
+                        return;
+                    }
+                }
+            };
+            for (name, data_str) in buffer.push_bytes(&chunk) {
+                match apply_stream_event(
+                    &emitter,
+                    &mut state,
+                    &mut gate,
+                    &mut flags,
+                    &account_id,
+                    &name,
+                    &data_str,
+                )
+                .await
+                {
+                    EventOutcome::Continue => {}
+                    EventOutcome::Stop => break 'outer,
+                    EventOutcome::Failed => {
+                        ping_task.abort();
+                        return;
+                    }
+                }
+            }
         }
-    });
+        ping_task.abort();
 
-    'outer: loop {
-        if emitter.is_closed() {
-            break;
-        }
-        let chunk = match tokio::time::timeout(STREAM_IDLE_TIMEOUT, resp.chunk()).await {
-            Err(_) => {
-                emitter
-                    .fail(&format!(
-                        "豆包工作上游超过 {} 秒没有返回数据，已中断本次生成",
-                        STREAM_IDLE_TIMEOUT.as_secs()
-                    ))
-                    .await;
-                ping_task.abort();
-                return;
-            }
-            Ok(Ok(Some(chunk))) => chunk,
-            Ok(Ok(None)) => break,
-            Ok(Err(e)) => {
-                emitter
-                    .fail(&format!("豆包工作流式传输中断：{}", e.without_url()))
-                    .await;
-                ping_task.abort();
-                return;
-            }
-        };
-        for (name, data_str) in buffer.push_bytes(&chunk) {
+        for (name, data_str) in buffer.flush() {
             match apply_stream_event(
                 &emitter,
                 &mut state,
@@ -1644,31 +1869,9 @@ async fn relay_doubao_stream(
             )
             .await
             {
-                EventOutcome::Continue => {}
-                EventOutcome::Stop => break 'outer,
-                EventOutcome::Failed => {
-                    ping_task.abort();
-                    return;
-                }
+                EventOutcome::Continue | EventOutcome::Stop => {}
+                EventOutcome::Failed => return,
             }
-        }
-    }
-    ping_task.abort();
-
-    for (name, data_str) in buffer.flush() {
-        match apply_stream_event(
-            &emitter,
-            &mut state,
-            &mut gate,
-            &mut flags,
-            &account_id,
-            &name,
-            &data_str,
-        )
-        .await
-        {
-            EventOutcome::Continue | EventOutcome::Stop => {}
-            EventOutcome::Failed => return,
         }
     }
 
@@ -1715,7 +1918,7 @@ pub(crate) async fn send_doubao_stream(
     let body = build_doubao_chat_body(&state.bot_id, &local_conv_id, &prompt, &spec);
     let url = build_doubao_url("/chat/completion", &state, &cookie_header);
 
-    let resp = tokio::time::timeout(
+    let mut resp = tokio::time::timeout(
         std::time::Duration::from_secs(120),
         client
             .post(&url)
@@ -1786,6 +1989,15 @@ pub(crate) async fn send_doubao_stream(
         return synthetic_error_response(sc, &msg);
     }
 
+    let peeked = match peek_doubao_stream(&mut resp, &member.account_id).await {
+        Ok(p) => p,
+        Err((code, msg)) => {
+            let sc =
+                reqwest::StatusCode::from_u16(code).unwrap_or(reqwest::StatusCode::BAD_GATEWAY);
+            return synthetic_error_response(sc, &msg);
+        }
+    };
+
     let has_tools = !ir_req.tools.is_empty();
     let model = ir_req.model.clone();
     let account_id = member.account_id.clone();
@@ -1795,7 +2007,8 @@ pub(crate) async fn send_doubao_stream(
     tokio::spawn(async move {
         let _permit = permit;
         let emitter = SseEmitter::new(tx, &model);
-        relay_doubao_stream(resp, emitter, has_tools, account_id, cleanup).await;
+        relay_doubao_stream_from_peeked(resp, peeked, emitter, has_tools, account_id, cleanup)
+            .await;
     });
 
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
@@ -2017,5 +2230,66 @@ mod tests {
         assert!(sse.contains("\"tool_calls\""));
         assert!(sse.contains("\"name\":\"bash\""));
         assert!(sse.contains("\"finish_reason\":\"tool_calls\""));
+    }
+
+    #[test]
+    fn content_gate_streams_non_json_code_fence_immediately() {
+        let mut gate = ContentGate::new(true);
+        assert_eq!(
+            gate.on_text("```rust\nfn main() {}"),
+            Some("```rust\nfn main() {}".to_string())
+        );
+        assert!(!gate.hold);
+    }
+
+    #[test]
+    fn multi_block_stream_chunk_and_non_3_end_type_work() {
+        let raw = concat!(
+            "event: STREAM_CHUNK\ndata: {\"message_id\":\"m1\",\"patch_op\":[{\"patch_object\":1,\"patch_type\":2,\"patch_value\":{\"content_block\":[{\"block_id\":\"b_think\",\"block_type\":10040,\"content\":{\"text_block\":{\"text\":\"思\"}}},{\"block_id\":\"b_text\",\"block_type\":10000,\"content\":{\"text_block\":{\"text\":\"答\"}}}]}}]}\n\n",
+            "event: CHUNK_DELTA\ndata: {\"text\":\"案\"}\n\n",
+            "event: SSE_REPLY_END\ndata: {\"end_type\":1}\n\n",
+        );
+        let parsed = parse_doubao_sse(raw);
+        assert_eq!(parsed.reasoning, "思");
+        assert_eq!(parsed.content, "答案");
+    }
+
+    #[tokio::test]
+    async fn peek_returns_error_status_on_in_stream_error_or_empty_reply() {
+        let mut err_resp = sse_response_from(
+            "event: STREAM_ERROR\ndata: {\"error_code\":10008,\"error_msg\":\"login invalid\"}\n\n",
+        );
+        let err = peek_doubao_stream(&mut err_resp, "acc-1")
+            .await
+            .expect_err("流内错误应转成非 200 错误");
+        assert_eq!(err.0, 401);
+
+        let mut empty_resp = sse_response_from(
+            "event: SSE_ACK\ndata: {\"ack_client_meta\":{\"conversation_id\":\"1\"}}\n\nevent: SSE_REPLY_END\ndata: {\"end_type\":1}\n\n",
+        );
+        let empty_err = peek_doubao_stream(&mut empty_resp, "acc-2")
+            .await
+            .expect_err("空流应返回 502 并附带事件摘要");
+        assert_eq!(empty_err.0, 502);
+        assert!(empty_err.1.contains("SSE_ACK"));
+    }
+
+    #[test]
+    fn resolve_doubao_model_spec_maps_glm54_and_qwen_variants() {
+        for (input, expected_key) in [
+            ("glm-5.4", "person-glm-5-4"),
+            ("qwen4-max", "person-qwen4-max"),
+            ("qwen-4-max", "person-qwen4-max"),
+            ("qwen3.8-max", "person-qwen3-8-max"),
+            ("qwen-3.8-max", "person-qwen3-8-max"),
+            ("qwen3.8-flash", "person-qwen3-8-flash"),
+            ("qwen-3.8-flash", "person-qwen3-8-flash"),
+            ("mimo-v2.6-pro", "person-mimo-v2-6-pro"),
+            ("mimo-v2.6-flash", "person-mimo-v2-6-flash"),
+        ] {
+            let spec = resolve_doubao_model_spec(input);
+            assert_eq!(spec.key, expected_key, "input={input}");
+            assert_eq!(spec.item_id, 10001, "input={input}");
+        }
     }
 }

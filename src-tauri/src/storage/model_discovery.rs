@@ -43,6 +43,11 @@ const TRAE_CHAT_FUNCTIONS: &[&str] = &[
 /// 有道龙虾服务端（与 adapter/lobsterai.rs 保持一致）
 const LOBSTERAI_SERVER_BASE: &str = "https://lobsterai-server.youdao.com";
 const LOBSTERAI_USER_AGENT: &str = "LobsterAI/2026.11.20";
+const LOBSTERAI_CLIENT_VERSION: &str = "2026.11.20";
+const LOBSTERAI_CLIENT_CAPABILITIES: &str =
+    "virtual-models-v1,kimi-k3-agentic-v1,thinking-level-control-v1,upstream-error-details-v1,context-window-selection-v1";
+/// 豆包工作 `brief_list` 动作条查询使用的官方 bot_id
+const DOUBAO_BRIEF_LIST_BOT_ID: &str = "7338286299411103781";
 
 fn discovery_http_client() -> Result<reqwest::Client, String> {
     static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
@@ -66,7 +71,7 @@ fn discovery_http_client() -> Result<reqwest::Client, String> {
 /// 现已移除该规则；噪声过滤只保留自动路由、搜索/子智能体等确实不应作为
 /// 手动可选模型的伪条目。
 fn is_noise_variant_id(raw_id: &str) -> bool {
-    let lower = raw_id.to_ascii_lowercase();
+    let lower = raw_id.trim().to_ascii_lowercase();
     lower.is_empty()
         || lower == "default"
         // 纯自动路由入口（不是可选模型）
@@ -81,6 +86,28 @@ fn is_noise_variant_id(raw_id: &str) -> bool {
         || lower == "doubao-for-auto"
         || lower == "minimax-image"
         || lower.starts_with("minimax-hailuo")
+        // Trae 内部测试/变体/自定义槽位/搜索子代理
+        || lower.ends_with("__dev")
+        || lower.ends_with("__max")
+        || lower.starts_with("custom_model")
+        || lower.contains("explore-agent")
+        || lower.starts_with("file-search")
+        // WorkBuddy 多模态/补全/内部路由预设
+        || lower.contains("-video-")
+        || lower.ends_with("-video")
+        || lower.contains("-image-")
+        || lower.ends_with("-image")
+        || lower.starts_with("codewise-")
+        || lower == "completion"
+        || lower == "completions"
+        || lower.ends_with("-completion")
+        || lower.ends_with("-completions")
+        || lower.starts_with("default-1.")
+        || lower.starts_with("hy4-preview-")
+        || matches!(
+            lower.as_str(),
+            "fast-model" | "balanced-model" | "deep-model" | "quick-answer" | "wb-lite"
+        )
 }
 
 /// 一次账号模型探测的结果。
@@ -257,7 +284,7 @@ pub fn parse_workbuddy_v3_config(body: &Value) -> Vec<UpstreamModelOption> {
                 continue;
             }
             if name.eq_ignore_ascii_case("cli") {
-                cli_model_ids = ids;
+                cli_model_ids.extend(ids);
             } else {
                 fallback_agent_ids.extend(ids);
             }
@@ -312,7 +339,8 @@ pub fn parse_workbuddy_v3_config(body: &Value) -> Vec<UpstreamModelOption> {
 
     let mut out = Vec::new();
     for (raw_id, detail_opt) in ordered {
-        if raw_id.trim().is_empty() {
+        let trimmed_id = raw_id.trim();
+        if is_noise_variant_id(trimmed_id) {
             continue;
         }
         let enabled = detail_opt
@@ -320,6 +348,17 @@ pub fn parse_workbuddy_v3_config(body: &Value) -> Vec<UpstreamModelOption> {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
         if !enabled {
+            continue;
+        }
+        let kind = detail_opt
+            .and_then(|d| d.get("type"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .map(str::to_ascii_lowercase);
+        if matches!(
+            kind.as_deref(),
+            Some("image" | "video" | "audio" | "speech" | "embedding")
+        ) {
             continue;
         }
         let display = detail_opt.and_then(|d| {
@@ -359,6 +398,14 @@ pub fn parse_workbuddy_v3_config(body: &Value) -> Vec<UpstreamModelOption> {
 /// 历史实现只遍历 `["app", "chat"]` 两个写死的场景桶，`code` / `agent` / `quest` /
 /// `cli` 等桶里的模型全部被丢弃。现改为遍历 `data` 下**所有**值为数组的场景桶。
 pub fn parse_qoder_model_list(body: &Value) -> Vec<UpstreamModelOption> {
+    if body.get("success").and_then(Value::as_bool) == Some(false)
+        || body
+            .get("code")
+            .and_then(Value::as_i64)
+            .is_some_and(|c| c != 0)
+    {
+        return Vec::new();
+    }
     let listing = body.get("data").unwrap_or(body);
     let mut combined: Vec<&Value> = Vec::new();
     let mut seen_keys = HashSet::new();
@@ -406,7 +453,7 @@ pub fn parse_qoder_model_list(body: &Value) -> Vec<UpstreamModelOption> {
             let Some(key) = item.get("key").and_then(|v| v.as_str()).map(str::trim) else {
                 continue;
             };
-            if key.is_empty() || key == "auto" || key == "default" {
+            if is_noise_variant_id(key) {
                 continue;
             }
             if seen_keys.insert(key.to_string()) {
@@ -450,81 +497,160 @@ pub fn parse_qoder_model_list(body: &Value) -> Vec<UpstreamModelOption> {
     dedup_model_options(out)
 }
 
-fn collect_trae_model_objects(val: &Value, out: &mut Vec<UpstreamModelOption>) {
-    match val {
-        Value::String(s) => {
-            let t = s.trim();
-            if (t.starts_with('{') || t.starts_with('[')) && t.len() > 2 {
-                if let Ok(nested) = serde_json::from_str::<Value>(t) {
-                    collect_trae_model_objects(&nested, out);
+fn parse_trae_consumption_rate(obj: &Map<String, Value>) -> Option<f64> {
+    if let Some(raw_cfg) = obj.get("display_contact_config") {
+        let owned_cfg: Option<Value> = match raw_cfg {
+            Value::String(s) => serde_json::from_str::<Value>(s.trim()).ok(),
+            Value::Object(_) => Some(raw_cfg.clone()),
+            _ => None,
+        };
+        if let Some(cfg) = owned_cfg.as_ref().filter(|v| v.is_object()) {
+            if cfg
+                .pointer("/discount/enable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                if let Some(rate) = as_opt_f64(cfg.pointer("/discount/data/consumption_rate")) {
+                    return Some(rate);
+                }
+            }
+            if cfg
+                .pointer("/consumption_rate/enable")
+                .and_then(Value::as_bool)
+                != Some(false)
+            {
+                if let Some(rate) = as_opt_f64(cfg.pointer("/consumption_rate/data/rate")) {
+                    return Some(rate);
                 }
             }
         }
-        Value::Array(arr) => {
-            for item in arr {
-                if let Some(obj) = item.as_object() {
-                    if obj
-                        .get("is_custom_model")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false)
-                    {
-                        continue;
-                    }
-                    let id_opt = obj
-                        .get("config_name")
-                        .or_else(|| obj.get("model_name"))
-                        .or_else(|| obj.get("model"))
-                        .or_else(|| obj.get("id"))
-                        .or_else(|| obj.get("name"))
-                        .and_then(|v| v.as_str())
-                        .map(str::trim);
-                    if let Some(raw_id) = id_opt {
-                        if !is_noise_variant_id(raw_id) && !raw_id.contains(' ') {
-                            let enabled = obj
-                                .get("enabled")
-                                .or_else(|| obj.get("enable"))
-                                .or_else(|| obj.get("available"))
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(true);
-                            if enabled {
-                                let display = obj
-                                    .get("display_name")
-                                    .or_else(|| obj.get("displayName"))
-                                    .or_else(|| obj.get("name"))
-                                    .and_then(|v| v.as_str());
-                                let rate = as_opt_f64(
-                                    obj.get("rate")
-                                        .or_else(|| obj.get("price_factor"))
-                                        .or_else(|| obj.get("credit_cost")),
-                                );
-                                let is_free = obj
-                                    .get("free")
-                                    .or_else(|| obj.get("is_free"))
-                                    .and_then(|v| v.as_bool())
-                                    .unwrap_or(false);
-                                out.push(normalize_upstream_model(
-                                    "trae_cn", raw_id, display, rate, is_free, "live",
-                                ));
-                            }
-                        }
-                    }
-                }
-                collect_trae_model_objects(item, out);
-            }
-        }
-        Value::Object(map) => {
-            for v in map.values() {
-                collect_trae_model_objects(v, out);
-            }
-        }
-        _ => {}
     }
+    as_opt_f64(
+        obj.get("rate")
+            .or_else(|| obj.get("price_factor"))
+            .or_else(|| obj.get("credit_cost")),
+    )
 }
 
-/// 解析 Trae CN `/api/ide/v1/batch_get_detail_param` 响应
+fn push_trae_config_entry(obj: &Map<String, Value>, out: &mut Vec<UpstreamModelOption>) {
+    let Some(raw_id) = obj
+        .get("config_name")
+        .or_else(|| obj.get("model_name"))
+        .or_else(|| obj.get("model"))
+        .or_else(|| obj.get("id"))
+        .or_else(|| obj.get("name"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    if raw_id.contains(' ') || is_noise_variant_id(raw_id) {
+        return;
+    }
+    if let Some(usage) = obj
+        .get("usage")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if usage != "chat_completion" {
+            return;
+        }
+    }
+    if obj.get("config_switch").and_then(Value::as_bool) == Some(false)
+        || obj.get("status").and_then(Value::as_bool) == Some(false)
+        || obj.get("is_invisible_to_user").and_then(Value::as_bool) == Some(true)
+    {
+        return;
+    }
+    let enabled = obj
+        .get("enabled")
+        .or_else(|| obj.get("enable"))
+        .or_else(|| obj.get("available"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if !enabled {
+        return;
+    }
+    let is_enterprise = obj.get("config_source").and_then(Value::as_i64) == Some(2);
+    if !is_enterprise {
+        let is_custom = obj.get("is_custom_model").and_then(Value::as_bool) == Some(true)
+            || obj
+                .get("display_config")
+                .and_then(|d| d.get("is_custom_model"))
+                .and_then(Value::as_bool)
+                == Some(true);
+        if is_custom || raw_id.to_ascii_lowercase().starts_with("custom_model") {
+            return;
+        }
+    }
+
+    let display = obj
+        .get("display_name")
+        .or_else(|| obj.get("displayName"))
+        .or_else(|| {
+            obj.get("display_config")
+                .and_then(|d| d.get("display_name"))
+        })
+        .or_else(|| obj.get("name"))
+        .and_then(Value::as_str);
+    let rate = parse_trae_consumption_rate(obj);
+    let is_free = obj
+        .get("free")
+        .or_else(|| obj.get("is_free"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut opt = normalize_upstream_model("trae_cn", raw_id, display, rate, is_free, "live");
+    if let Some(ctx) = obj
+        .get("context_window_tokens")
+        .and_then(|c| c.get("dev"))
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0)
+    {
+        opt.context_window = Some(ctx);
+    }
+    out.push(opt);
+}
+
+/// 解析 Trae CN `/api/ide/v1/batch_get_detail_param` 与 `/get_detail_param` 响应。
+///
+/// 仅读取 `function_configs[].config_info_list[]` 或顶层 `config_info_list[]`，
+/// 与 Trae IDE 客户端模型选择器对齐（不递归进入 `model_detail_list`，
+/// 并剔除 `is_invisible_to_user`、非 `chat_completion`、已停用及个人自定义槽位）。
 pub fn parse_trae_detail_param(body: &Value) -> Vec<UpstreamModelOption> {
     let mut raw = Vec::new();
-    collect_trae_model_objects(body, &mut raw);
+    let collect_list = |arr: &[Value], raw: &mut Vec<UpstreamModelOption>| {
+        for item in arr {
+            if let Some(obj) = item.as_object() {
+                push_trae_config_entry(obj, raw);
+            }
+        }
+    };
+    for groups in [
+        body.get("function_configs").and_then(Value::as_array),
+        body.pointer("/data/function_configs")
+            .and_then(Value::as_array),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for group in groups {
+            if let Some(list) = group.get("config_info_list").and_then(Value::as_array) {
+                collect_list(list, &mut raw);
+            }
+        }
+    }
+    for list in [
+        body.get("config_info_list").and_then(Value::as_array),
+        body.pointer("/data/config_info_list")
+            .and_then(Value::as_array),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        collect_list(list, &mut raw);
+    }
     dedup_model_options(raw)
 }
 
@@ -541,8 +667,24 @@ pub fn parse_minimax_models(body: &Value) -> Vec<UpstreamModelOption> {
         if is_noise_variant_id(raw_id) {
             return;
         }
-        let kind = m.get("type").and_then(|v| v.as_str()).unwrap_or("");
-        if matches!(kind, "image" | "video" | "speech" | "audio") {
+        let enabled = m
+            .get("enabled")
+            .or_else(|| m.get("enable"))
+            .or_else(|| m.get("available"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        if !enabled {
+            return;
+        }
+        let kind = m
+            .get("type")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .map(str::to_ascii_lowercase);
+        if matches!(
+            kind.as_deref(),
+            Some("image" | "video" | "speech" | "audio" | "embedding")
+        ) {
             return;
         }
         let display = m.get("name").and_then(|v| v.as_str());
@@ -740,6 +882,7 @@ fn extract_workbuddy_probe_params(cred: &CredentialEnvelope) -> Option<WorkBuddy
             }
             let base = extra
                 .get("endpoint")
+                .or_else(|| extra.get("base_url"))
                 .or_else(|| extra.get("domain"))
                 .filter(|s| s.starts_with("http"))
                 .cloned()
@@ -949,13 +1092,19 @@ async fn probe_lobsterai_models(
     let (token_opt, base_opt, _) = extract_token_and_extra(cred);
     let token = token_opt.ok_or_else(|| "有道龙虾凭据缺少访问令牌".to_string())?;
     let base = base_opt
-        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| LOBSTERAI_SERVER_BASE.to_string());
     let resp = client
         .get(format!("{base}/api/models/available"))
         .bearer_auth(&token)
         .header("Accept", "application/json")
         .header("User-Agent", LOBSTERAI_USER_AGENT)
+        .header(
+            "X-LobsterAI-Client-Capabilities",
+            LOBSTERAI_CLIENT_CAPABILITIES,
+        )
+        .header("X-LobsterAI-Client-Version", LOBSTERAI_CLIENT_VERSION)
         .header("Cache-Control", "no-store")
         .send()
         .await
@@ -990,7 +1139,10 @@ fn parse_lobsterai_models(json: &Value) -> Vec<UpstreamModelOption> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for item in items {
-        if item.get("accessible").and_then(Value::as_bool) == Some(false) {
+        if item.get("accessible").and_then(Value::as_bool) == Some(false)
+            || item.get("enabled").and_then(Value::as_bool) == Some(false)
+            || item.get("enable").and_then(Value::as_bool) == Some(false)
+        {
             continue;
         }
         let id = ["modelId", "id", "model_id", "name"]
@@ -1016,10 +1168,235 @@ fn parse_lobsterai_models(json: &Value) -> Vec<UpstreamModelOption> {
             "live",
         ));
     }
-    out
+    dedup_model_options(out)
 }
 
-/// 豆包工作（DoubaoWork）的模型清单：读 magpie 插件缓存。
+fn doubao_label_to_id(label: &str) -> String {
+    let text = label.trim();
+    if text.is_empty() || text == "自动" {
+        return "auto".to_string();
+    }
+    let replaced = text.replace("豆包", "doubao ").replace("高速", " fast ");
+    let mut out = String::with_capacity(replaced.len());
+    let mut prev_dash = false;
+    for ch in replaced.chars() {
+        let lc = ch.to_ascii_lowercase();
+        if lc.is_ascii_lowercase() || lc.is_ascii_digit() || lc == '.' {
+            out.push(lc);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        let mut h: u32 = 0;
+        for ch in text.chars() {
+            h = h.wrapping_mul(31).wrapping_add(ch as u32);
+        }
+        format!("model-{h:x}")
+    } else if !trimmed.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        format!("model-{trimmed}")
+    } else {
+        trimmed
+    }
+}
+
+fn extract_doubao_rate(item: &Value) -> Option<f64> {
+    for key in [
+        "rate",
+        "credit_cost",
+        "multiple",
+        "price_factor",
+        "consumption_rate",
+    ] {
+        if let Some(v) = as_opt_f64(item.get(key)) {
+            if v > 0.0 {
+                return Some(v);
+            }
+        }
+    }
+    for key in ["tag", "badge", "sub_title", "desc"] {
+        if let Some(s) = item.get(key).and_then(Value::as_str) {
+            let trimmed = s.trim();
+            if let Some(num_part) = trimmed
+                .strip_suffix('x')
+                .or_else(|| trimmed.strip_suffix('X'))
+                .or_else(|| trimmed.strip_suffix('倍'))
+            {
+                if let Ok(v) = num_part.trim().parse::<f64>() {
+                    if v > 0.0 {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 解析豆包工作 `POST /alice/slot/action_bar_v3/brief_list` 响应。
+pub fn parse_doubao_brief_list(json: &Value) -> Vec<UpstreamModelOption> {
+    if json.get("code").and_then(Value::as_i64).unwrap_or(0) != 0 {
+        return Vec::new();
+    }
+    let Some(entries) = json.pointer("/data/entry_list").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let Some(deep_thinking) = entries
+        .iter()
+        .find(|e| e.get("action_bar_key").and_then(Value::as_str) == Some("coco_deep_thinking"))
+    else {
+        return Vec::new();
+    };
+    let Some(conf) = deep_thinking.pointer("/active_switch_conf/menu_conf_v2") else {
+        return Vec::new();
+    };
+    let modes = conf
+        .pointer("/mode_list/item_list")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mode = modes
+        .iter()
+        .find(|m| {
+            m.get("mode_id").and_then(Value::as_str) == Some("3")
+                || m.get("mode_id").and_then(Value::as_i64) == Some(3)
+        })
+        .or_else(|| {
+            modes
+                .iter()
+                .find(|m| m.get("agent_mode").and_then(Value::as_i64) == Some(1))
+        })
+        .or_else(|| {
+            modes.iter().find(|m| {
+                let has_office = m
+                    .get("conversation_mode_list")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("office")));
+                let def = m
+                    .get("default_conversation_mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("office");
+                has_office && def == "office"
+            })
+        });
+
+    let mut items: Vec<&Value> = mode
+        .and_then(|m| m.pointer("/model_list/item_list"))
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().collect())
+        .unwrap_or_default();
+
+    if items.is_empty() {
+        let all = conf
+            .pointer("/model_list/item_list")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let support_keys: HashSet<String> = mode
+            .and_then(|m| m.get("support_models"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| {
+                        m.get("model_item_key").and_then(|v| {
+                            v.as_str()
+                                .map(str::to_string)
+                                .or_else(|| v.as_i64().map(|n| n.to_string()))
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !support_keys.is_empty() {
+            items = all
+                .iter()
+                .filter(|item| {
+                    item.get("model_item_key")
+                        .and_then(|v| {
+                            v.as_str()
+                                .map(str::to_string)
+                                .or_else(|| v.as_i64().map(|n| n.to_string()))
+                        })
+                        .is_some_and(|k| support_keys.contains(&k))
+                })
+                .collect();
+        } else if mode.is_none() && modes.is_empty() {
+            items = all.iter().collect();
+        }
+    }
+
+    let mut out = Vec::new();
+    for item in items {
+        let Some(label) = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let wire_key = item
+            .get("model_item_key")
+            .and_then(|v| {
+                v.as_str()
+                    .map(|s| s.trim().to_string())
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            })
+            .filter(|s| !s.is_empty());
+        let slug = doubao_label_to_id(label);
+        let rate = extract_doubao_rate(item);
+        let mut opt =
+            normalize_upstream_model("doubaowork", &slug, Some(label), rate, false, "live");
+        if let Some(k) = wire_key {
+            opt.vendor_wire_id = k;
+        }
+        out.push(opt);
+    }
+    dedup_model_options(out)
+}
+
+async fn probe_doubao_work_live_models(
+    client: &reqwest::Client,
+    cred: &CredentialEnvelope,
+) -> Result<Vec<UpstreamModelOption>, String> {
+    let cookie = crate::adapter::doubaowork::DoubaoWorkAdapter::extract_cookie_header(cred)?;
+    let query = crate::adapter::doubaowork::build_doubao_query_for_cred(cred);
+    let url = format!("https://www.doubao.com/alice/slot/action_bar_v3/brief_list?{query}");
+    let resp = client
+        .post(&url)
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json")
+        .header("User-Agent", crate::adapter::doubaowork::DOUBAO_USER_AGENT)
+        .header("agw-js-conv", "str")
+        .header("Origin", "https://www.doubao.com")
+        .header("Referer", "https://www.doubao.com/chat/")
+        .header("Cookie", cookie)
+        .json(&json!({
+            "bot_id": DOUBAO_BRIEF_LIST_BOT_ID,
+            "language_code": "zh",
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("请求豆包工作模型目录失败: {}", e.without_url()))?;
+    if !resp.status().is_success() {
+        return Err(format!("豆包工作模型目录返回 HTTP {}", resp.status()));
+    }
+    let json: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析豆包工作模型目录失败: {e}"))?;
+    let models = parse_doubao_brief_list(&json);
+    if models.is_empty() {
+        Err("豆包工作模型目录解析结果为空".into())
+    } else {
+        Ok(models)
+    }
+}
+
+/// 豆包工作（DoubaoWork）的模型清单：优先调用实时 `brief_list` 接口，失败时回退 magpie 缓存。
 ///
 /// 豆包工作**没有给第三方用的模型接口**（magpie 也是靠 CDP 驱动桌面端），
 /// 但它自己的「工作任务」模型菜单是真实存在的：magpie 的 doubao-work 插件
@@ -1027,10 +1404,15 @@ fn parse_lobsterai_models(json: &Value) -> Vec<UpstreamModelOption> {
 /// 我们只读这份缓存（不启动、不驱动客户端），拿到的是该账号菜单里真实可选的模型。
 fn probe_doubao_work_models() -> Result<Vec<UpstreamModelOption>, String> {
     let mut roots: Vec<PathBuf> = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
-        roots.push(PathBuf::from(home).join("Library/Application Support/magpie-doubao-work"));
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        let home_dir = PathBuf::from(home);
+        roots.push(home_dir.join("Library/Application Support/magpie-doubao-work"));
+        roots.push(home_dir.join(".config/magpie-doubao-work"));
     }
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+    if let Some(roaming) = std::env::var_os("APPDATA") {
+        roots.push(PathBuf::from(roaming).join("magpie-doubao-work"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         roots.push(PathBuf::from(local).join("magpie-doubao-work"));
     }
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -1081,15 +1463,18 @@ fn doubao_models_from_cache(raw: &str) -> Option<Vec<UpstreamModelOption>> {
             .or_else(|| item.get("name").and_then(Value::as_str))
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        out.push(normalize_upstream_model(
-            "doubaowork",
-            id,
-            label,
-            None,
-            false,
-            "client",
-        ));
+        let mut opt = normalize_upstream_model("doubaowork", id, label, None, false, "client");
+        if let Some(wire_key) = item
+            .get("key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            opt.vendor_wire_id = wire_key.to_string();
+        }
+        out.push(opt);
     }
+    let mut out = dedup_model_options(out);
     if out.is_empty() {
         return None;
     }
@@ -1195,9 +1580,10 @@ fn codearts_models_from_kernel_log(text: &str) -> Option<Vec<UpstreamModelOption
     let mut seen = HashSet::new();
     let models: Vec<UpstreamModelOption> = raw_ids
         .into_iter()
-        .filter(|id| !id.is_empty() && seen.insert(id.clone()))
+        .filter(|id| !is_noise_variant_id(id) && seen.insert(id.clone()))
         .map(|id| normalize_upstream_model("codearts", &id, None, None, false, "client"))
         .collect();
+    let models = dedup_model_options(models);
     if models.is_empty() {
         None
     } else {
@@ -1534,8 +1920,11 @@ async fn try_probe_live_models(
         // 码道没有可调用的模型接口，改从本机客户端读取真实清单
         "codearts" => probe_codearts_client_models(),
         "lobsterai" => probe_lobsterai_models(&client, cred).await,
-        // 豆包工作没有模型接口：读 magpie 插件缓存里该账号真实的「工作任务」菜单
-        "doubaowork" => probe_doubao_work_models(),
+        // 豆包工作：优先实时请求 brief_list 接口，失败时回退本机 magpie 插件缓存
+        "doubaowork" => match probe_doubao_work_live_models(&client, cred).await {
+            Ok(models) => Ok(models),
+            Err(live_err) => probe_doubao_work_models().map_err(|_| live_err),
+        },
         other if crate::domain::is_api_provider_tool_id(other) => {
             let (token_opt, base_opt, _) = extract_token_and_extra(cred);
             let token = token_opt.ok_or_else(|| "API 资产缺少有效密钥".to_string())?;
@@ -1841,20 +2230,57 @@ mod tests {
         let raw = r#"{"v":2,"at":1795590825420,"models":{
             "auto":{"label":"自动","name":"自动","key":"9","efforts":["低","中","高"]},
             "doubao-2.1-pro":{"label":"豆包 2.1 Pro","key":"5"},
-            "deepseek-v4.1-flash":{"label":"DeepSeek V4.1 Flash","key":"person-deepseek-v4-1-flash-261017"}
+            "deepseek-v4.1-flash":{"label":"DeepSeek V4.1 Flash","key":"person-deepseek-v4-1-flash-261017"},
+            "glm-5.4":{"label":"GLM 5.4","key":"person-glm-5-4"},
+            "qwen-4-max":{"label":"Qwen 4 Max","key":"person-qwen4-max"}
         }}"#;
         let models = doubao_models_from_cache(raw).expect("models");
         let mut ids: Vec<_> = models.iter().map(|m| m.id.as_str()).collect();
         ids.sort();
-        assert_eq!(ids, vec!["auto", "deepseek-v4.1-flash", "doubao-2.1-pro"]);
+        assert_eq!(
+            ids,
+            vec![
+                "auto",
+                "deepseek-v4.1-flash",
+                "doubao-2.1-pro",
+                "glm-5.4",
+                "qwen4-max"
+            ]
+        );
         assert!(models.iter().all(|m| m.source == "client"));
+        assert_eq!(
+            models
+                .iter()
+                .find(|m| m.id == "auto")
+                .unwrap()
+                .vendor_wire_id,
+            "9"
+        );
         let doubao_pro = models.iter().find(|m| m.id == "doubao-2.1-pro").unwrap();
         assert_eq!(doubao_pro.display_name, "豆包 2.1 Pro");
+        assert_eq!(doubao_pro.vendor_wire_id, "5");
+        assert_eq!(
+            models
+                .iter()
+                .find(|m| m.id == "glm-5.4")
+                .unwrap()
+                .vendor_wire_id,
+            "person-glm-5-4"
+        );
+        assert_eq!(
+            models
+                .iter()
+                .find(|m| m.id == "qwen4-max")
+                .unwrap()
+                .vendor_wire_id,
+            "person-qwen4-max"
+        );
         // 上下文来自 models.dev 快照（如果有）
         let ds = models
             .iter()
             .find(|m| m.id == "deepseek-v4.1-flash")
             .unwrap();
+        assert_eq!(ds.vendor_wire_id, "person-deepseek-v4-1-flash-261017");
         assert!(
             ds.context_window.is_some(),
             "DeepSeek V4.1 Flash 应有上下文窗口"
@@ -2218,5 +2644,190 @@ mod tests {
         assert_eq!(parsed[0].max_output_tokens, Some(32000));
         assert_eq!(parsed[1].id, "minimax-m3");
         assert_eq!(parsed[1].context_window, Some(512000));
+    }
+
+    #[test]
+    fn trae_noise_variants_are_filtered_while_real_models_remain() {
+        let body = json!({
+            "function_configs": [
+                {
+                    "function": "chat_v3",
+                    "config_info_list": [
+                        { "config_name": "DeepSeek-V4.1-Flash", "enabled": true },
+                        { "config_name": "Qwen4-Max", "enabled": true },
+                        { "config_name": "glm-5.3__dev", "enabled": true },
+                        { "config_name": "glm-5.3__max", "enabled": true },
+                        { "config_name": "custom_model_123", "enabled": true },
+                        { "config_name": "file-search-v1", "enabled": true },
+                        { "config_name": "solo-explore-agent", "enabled": true }
+                    ]
+                }
+            ]
+        });
+        let parsed = parse_trae_detail_param(&body);
+        let ids: Vec<&str> = parsed.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["deepseek-v4.1-flash", "qwen4-max"]);
+    }
+
+    #[test]
+    fn workbuddy_filters_noise_and_non_chat_models() {
+        let wb_json = json!({
+            "data": {
+                "models": [
+                    { "id": "deepseek-v4-pro", "name": "DeepSeek-V4-Pro", "type": "chat" },
+                    { "id": "hy4flash-free", "name": "Hy4 Flash", "free": true },
+                    { "id": "codewise-nes-a4", "name": "Codewise" },
+                    { "id": "hunyuan-video-v2", "name": "Video" },
+                    { "id": "hunyuan-image-v1", "name": "Image" },
+                    { "id": "fast-model", "name": "Fast" },
+                    { "id": "custom-art", "name": "Art", "type": "image" }
+                ]
+            }
+        });
+        let parsed = parse_workbuddy_v3_config(&wb_json);
+        let ids: Vec<&str> = parsed.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["deepseek-v4-pro", "hy4flash-free"]);
+    }
+
+    #[test]
+    fn lobsterai_dedups_post_normalization_and_filters_disabled() {
+        let json = json!({
+            "code": 0,
+            "data": [
+                { "modelId": "DeepSeek-V4.1-Flash", "displayName": "DeepSeek V4.1 Flash" },
+                { "modelId": "deepseek-v4.1-flash", "displayName": "DeepSeek V4.1 Flash" },
+                { "modelId": "glm-5.3", "enabled": false }
+            ]
+        });
+        let parsed = parse_lobsterai_models(&json);
+        let ids: Vec<&str> = parsed.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["deepseek-v4.1-flash"]);
+    }
+
+    #[test]
+    fn qoder_respects_error_codes_and_noise_filter() {
+        assert!(parse_qoder_model_list(&json!({
+            "code": 401,
+            "data": { "chat": [{ "key": "dmodel", "enable": true }] }
+        }))
+        .is_empty());
+        assert!(parse_qoder_model_list(&json!({
+            "success": false,
+            "data": { "chat": [{ "key": "dmodel", "enable": true }] }
+        }))
+        .is_empty());
+    }
+
+    #[test]
+    fn parse_doubao_brief_list_extracts_work_task_models_including_mimo() {
+        let body = json!({
+            "code": 0,
+            "data": {
+                "entry_list": [
+                    {
+                        "action_bar_key": "coco_deep_thinking",
+                        "active_switch_conf": {
+                            "menu_conf_v2": {
+                                "mode_list": {
+                                    "item_list": [
+                                        {
+                                            "mode_id": "3",
+                                            "agent_mode": 1,
+                                            "model_list": {
+                                                "item_list": [
+                                                    { "name": "自动", "model_item_key": "9" },
+                                                    { "name": "豆包 2.1 Pro", "model_item_key": "5" },
+                                                    { "name": "MiMo V2.6 Pro", "model_item_key": "person-mimo-v2-6-pro" },
+                                                    { "name": "MiMo V2.6 Flash", "model_item_key": "person-mimo-v2-6-flash" }
+                                                ]
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        });
+        let parsed = parse_doubao_brief_list(&body);
+        let ids: Vec<&str> = parsed.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["auto", "doubao-2.1-pro", "mimo-v2.6-pro", "mimo-v2.6-flash"]
+        );
+        assert!(parsed.iter().all(|m| m.source == "live"));
+        assert_eq!(parsed[0].vendor_wire_id, "9");
+        assert_eq!(parsed[1].vendor_wire_id, "5");
+        assert_eq!(parsed[2].vendor_wire_id, "person-mimo-v2-6-pro");
+        assert_eq!(parsed[3].vendor_wire_id, "person-mimo-v2-6-flash");
+
+        assert!(parse_doubao_brief_list(&json!({ "code": 710010702 })).is_empty());
+    }
+
+    #[test]
+    fn parse_trae_detail_param_matches_ide_picker_visibility_and_ignores_model_detail_list() {
+        let body = json!({
+            "function_configs": [
+                {
+                    "function": "solo_agent",
+                    "config_info_list": [
+                        {
+                            "config_name": "DeepSeek-V4.1-Flash",
+                            "display_name": "DeepSeek V4.1 Flash",
+                            "usage": "chat_completion",
+                            "config_switch": true,
+                            "status": true,
+                            "is_invisible_to_user": false,
+                            "is_custom_model": false,
+                            "context_window_tokens": { "dev": 256000, "max": 1000000 },
+                            "display_contact_config": r#"{"consumption_rate":{"enable":true,"data":{"rate":0.12}}}"#,
+                            "model_detail_list": [
+                                { "model_name": "DeepSeek-V4.1-Flash__dev" },
+                                { "model_name": "DeepSeek-V4.1-Flash__max" }
+                            ]
+                        },
+                        {
+                            "config_name": "enterprise-qwen-max",
+                            "display_name": "Enterprise Qwen Max",
+                            "usage": "chat_completion",
+                            "config_source": 2,
+                            "is_custom_model": true,
+                            "status": true
+                        },
+                        {
+                            "config_name": "doubao-for-auto",
+                            "usage": "chat_completion",
+                            "is_invisible_to_user": true
+                        },
+                        {
+                            "config_name": "hidden-channel",
+                            "usage": "chat_completion",
+                            "is_invisible_to_user": true
+                        },
+                        {
+                            "config_name": "helper-summary",
+                            "usage": "summary",
+                            "status": true
+                        },
+                        {
+                            "config_name": "switched-off-model",
+                            "usage": "chat_completion",
+                            "config_switch": false
+                        },
+                        {
+                            "config_name": "personal-custom-slot",
+                            "usage": "chat_completion",
+                            "display_config": { "is_custom_model": true }
+                        }
+                    ]
+                }
+            ]
+        });
+        let parsed = parse_trae_detail_param(&body);
+        let ids: Vec<&str> = parsed.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["deepseek-v4.1-flash", "enterprise-qwen-max"]);
+        assert_eq!(parsed[0].credit_multiplier, Some(0.12));
+        assert_eq!(parsed[0].context_window, Some(256000));
     }
 }

@@ -604,6 +604,48 @@ fn is_concurrency_limit_response(code: u16, body: &str) -> bool {
     lower.contains("tm.00001041") || body.contains("并发会话数已达上限")
 }
 
+/// 429 的冷却时长。
+///
+/// 网页侧限流（豆包工作 / 码道这类把网页接口当 API 用的出口）恢复很快，
+/// 用号池默认的 60s 会把一次瞬时 429 放大成「整池冷却 → 后续请求秒失败」的黑洞。
+fn rate_limit_cooldown_secs(pool: &AccountPool, tool_id: &str, is_session_cap: bool) -> u64 {
+    if is_session_cap {
+        return pool.cooldown_seconds.min(15);
+    }
+    match tool_id {
+        "doubaowork" | "codearts" => pool.cooldown_seconds.min(15),
+        _ => pool.cooldown_seconds,
+    }
+}
+
+/// 传输层瞬时错误（连接被拒 / 超时 / 握手失败 / 连接被重置）。
+///
+/// 这类错误在同一个账号上重试一次往往就过（真机日志里 lobsterai 的
+/// `error sending request` 就是这种），但旧逻辑把它当终态直接 break，
+/// 于是单账号号池的每一次抖动都变成一次用户可见的报错。
+fn is_transient_transport_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    [
+        "error sending request",
+        "connection reset",
+        "connection refused",
+        "connection closed",
+        "broken pipe",
+        "timed out",
+        "timeout",
+        "tls",
+        "handshake",
+        "dns",
+        "unexpected eof",
+        "incomplete message",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// 全池冷却时的最大等待时长：在此之内宁可不报错、慢一点等账号恢复。
+const COOLDOWN_GRACE_MS: u64 = 15_000;
+
 /// 从上游错误体里提炼一段人类可读的凭据失效原因（尽量含 error_code/error_msg）。
 fn auth_expired_reason(tool_id: &str, body: &str) -> String {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
@@ -882,8 +924,10 @@ async fn forward_codex_own_signin_request(
     headers: &HashMap<String, String>,
     body_bytes: &[u8],
 ) -> Result<(u16, usize), String> {
+    // 直通全程可能持续数分钟：这里不做总超时（改用逐块读 + 空闲判定），
+    // 否则一次长回答会在 300s 处被腰斩，客户端表现为「莫名中断」。
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(300))
+        .connect_timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| format!("构造 Codex 直通客户端失败: {e}"))?;
 
@@ -914,7 +958,7 @@ async fn forward_codex_own_signin_request(
         }
     }
 
-    let resp = req
+    let mut resp = req
         .send()
         .await
         .map_err(|e| format!("Codex 自有账号直通上游失败: {e}"))?;
@@ -929,6 +973,62 @@ async fn forward_codex_own_signin_request(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
+
+    // SSE 直通流式回写：Codex 桌面端对「长时间无输出」很敏感，旧的整段缓冲
+    // 会让一次长回答在生成期间完全静默。
+    let is_sse = header_ct
+        .as_deref()
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+    if is_sse {
+        let head = format!(
+            "HTTP/1.1 {status_line}\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n"
+        );
+        stream
+            .write_all(head.as_bytes())
+            .await
+            .map_err(|e| format!("回写 Codex 客户端响应失败: {e}"))?;
+        stream.flush().await.ok();
+        let mut total = 0usize;
+        loop {
+            match tokio::time::timeout(std::time::Duration::from_secs(180), resp.chunk()).await {
+                Err(_) => {
+                    let frame = json!({
+                        "type": "error",
+                        "error": { "type": "api_error", "message": "上游超过 180 秒无数据，已中断" }
+                    });
+                    let _ = stream
+                        .write_all(format!("event: error\ndata: {frame}\n\n").as_bytes())
+                        .await;
+                    let _ = stream.flush().await;
+                    break;
+                }
+                Ok(Ok(Some(chunk))) => {
+                    total = total.saturating_add(chunk.len());
+                    if total as u64 > MAX_UPSTREAM_BODY {
+                        break;
+                    }
+                    if stream.write_all(&chunk).await.is_err() {
+                        break;
+                    }
+                    stream.flush().await.ok();
+                }
+                Ok(Ok(None)) => break,
+                Ok(Err(e)) => {
+                    let frame = json!({
+                        "type": "error",
+                        "error": { "type": "api_error", "message": format!("上游流式中断：{}", e.without_url()) }
+                    });
+                    let _ = stream
+                        .write_all(format!("event: error\ndata: {frame}\n\n").as_bytes())
+                        .await;
+                    let _ = stream.flush().await;
+                    break;
+                }
+            }
+        }
+        return Ok((status_code, total));
+    }
+
     let resp_bytes = resp
         .bytes()
         .await
@@ -3542,6 +3642,7 @@ async fn relay_anthropic_to_responses(
 async fn forward_sse_passthrough(
     mut resp: reqwest::Response,
     stream: &mut TcpStream,
+    protocol: WireProtocolKind,
 ) -> std::io::Result<()> {
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n";
     stream.write_all(head.as_bytes()).await?;
@@ -3553,7 +3654,30 @@ async fn forward_sse_passthrough(
                 stream.flush().await?;
             }
             Ok(None) => break,
-            Err(_) => break,
+            Err(e) => {
+                // 上游流中途断开时补一帧结构化错误再收尾。旧逻辑直接 break，
+                // 客户端只看到连接被截断，于是报「unexpected end of stream」
+                // 这类与真实原因无关的协议错误。
+                let msg = format!("上游流式传输中断：{}", e.without_url());
+                let frame = match protocol {
+                    WireProtocolKind::AnthropicMessages => format!(
+                        "event: error\ndata: {}\n\n",
+                        json!({
+                            "type": "error",
+                            "error": { "type": "api_error", "message": msg }
+                        })
+                    ),
+                    _ => format!(
+                        "data: {}\n\ndata: [DONE]\n\n",
+                        json!({
+                            "error": { "message": msg, "type": "stream_interrupted" }
+                        })
+                    ),
+                };
+                let _ = stream.write_all(frame.as_bytes()).await;
+                let _ = stream.flush().await;
+                break;
+            }
         }
     }
     Ok(())
@@ -4640,7 +4764,7 @@ async fn handle_http_connection(
         stream: ir_req.stream,
         incoming_protocol: ir_req.incoming_protocol,
     };
-    let plan = select_candidates_for_request_with_features(
+    let mut plan = select_candidates_for_request_with_features(
         &pool,
         &requested_model,
         session_key.as_deref(),
@@ -4649,6 +4773,57 @@ async fn handle_http_connection(
         now,
         Some(&req_features),
     );
+
+    // 冷却宽限：池内账号全在冷却时不立刻判死，而是等最早一个账号恢复再重排一次。
+    // Agent 客户端（Claude Code / Codex / opencode 等）把 5xx 当致命错误直接终止会话，
+    // 一次 15s~60s 的冷却会被放大成一条可见报错 + 用户手动重试。把它变成「慢一点但成功」。
+    let mut cooldown_retry_after_secs: Option<u64> = None;
+    if plan.candidates.is_empty()
+        && !plan.skipped_attempts.iter().any(|a| {
+            matches!(
+                a.outcome,
+                RoutingAttemptOutcome::SkippedActive | RoutingAttemptOutcome::SkippedIncompatible
+            )
+        })
+    {
+        if let Some(until) = crate::gateway::scheduler::next_available_at(
+            &pool,
+            &plan.effective_model,
+            &cooldowns,
+            now,
+        ) {
+            let wait_ms = (until - now).max(0) as u64;
+            if wait_ms <= COOLDOWN_GRACE_MS {
+                tokio::time::sleep(std::time::Duration::from_millis(wait_ms + 60)).await;
+                let cooldowns_after = runtime.cooldown_snapshot();
+                plan = select_candidates_for_request_with_features(
+                    &pool,
+                    &requested_model,
+                    session_key.as_deref(),
+                    &cooldowns_after,
+                    &affinity_snap,
+                    chrono::Utc::now().timestamp_millis(),
+                    Some(&req_features),
+                );
+            } else {
+                cooldown_retry_after_secs = Some(wait_ms.div_ceil(1000).max(1));
+            }
+            if plan.candidates.is_empty() && cooldown_retry_after_secs.is_none() {
+                // 等过一轮仍无候选：把新的恢复时间告诉客户端，避免它盲目重试
+                let now_after = chrono::Utc::now().timestamp_millis();
+                let snapshot = runtime.cooldown_snapshot();
+                if let Some(until) = crate::gateway::scheduler::next_available_at(
+                    &pool,
+                    &plan.effective_model,
+                    &snapshot,
+                    now_after,
+                ) {
+                    cooldown_retry_after_secs =
+                        Some(((until - now_after).max(0) as u64).div_ceil(1000).max(1));
+                }
+            }
+        }
+    }
 
     if plan.candidates.is_empty() {
         let msg = plan
@@ -4687,7 +4862,39 @@ async fn handle_http_connection(
             attempts,
         };
         log_db_result("append_routing_trace", db.append_routing_trace(&trace));
-        let err = json!({ "error": { "message": msg } });
+        if let Some(secs) = cooldown_retry_after_secs {
+            // 429 + Retry-After 是「可重试」语义：Claude Code / Codex / opencode 等
+            // 客户端会按退避重试，而 503 往往被当成致命错误直接终止会话。
+            let friendly = format!(
+                "{} 的账号暂时都在冷却中（约 {secs} 秒后恢复），请稍候重试；若持续出现请检查号池额度与限流",
+                pool.name
+            );
+            let err = json!({
+                "error": {
+                    "message": friendly,
+                    "type": "rate_limit_cooldown",
+                    "code": "cooldown",
+                    "retry_after": secs,
+                },
+                "message": friendly,
+                "error_type": "rate_limit_cooldown",
+                "retry_after": secs,
+            });
+            let retry_after = secs.to_string();
+            return write_http_response(
+                stream,
+                "429 Too Many Requests",
+                "application/json",
+                err.to_string().as_bytes(),
+                &[("Retry-After", retry_after.as_str())],
+            )
+            .await;
+        }
+        let err = json!({
+            "error": { "message": msg.clone(), "type": "no_available_account" },
+            "message": msg,
+            "hint": "请在号池里确认该模型仍有可用账号（未禁用/未过期），或稍后再试",
+        });
         return write_http_response(
             stream,
             "503 Service Unavailable",
@@ -4748,6 +4955,7 @@ async fn handle_http_connection(
         };
         if let Some(kind) = stream_kind {
             let mut did_auth_refresh = false;
+            let mut transient_retried = false;
             let mut stream_res =
                 send_upstream_stream(cand, &cred, &ir_req, &plan.effective_model).await;
             loop {
@@ -4835,7 +5043,10 @@ async fn handle_http_connection(
                             ),
                         );
                         return match kind {
-                            StreamKind::Passthrough => forward_sse_passthrough(resp, stream).await,
+                            StreamKind::Passthrough => {
+                                forward_sse_passthrough(resp, stream, ir_req.incoming_protocol)
+                                    .await
+                            }
                             StreamKind::OpenAiClientAnthropicUpstream => {
                                 relay_anthropic_to_openai_chat(resp, &ir_req.model, stream).await
                             }
@@ -4855,11 +5066,8 @@ async fn handle_http_connection(
                         let body_txt = resp.text().await.unwrap_or_default();
                         if is_concurrency_limit_response(code, &body_txt) {
                             let is_session_cap = is_session_cap_body(&body_txt);
-                            let cool_sec = if is_session_cap {
-                                pool.cooldown_seconds.min(15)
-                            } else {
-                                pool.cooldown_seconds
-                            };
+                            let cool_sec =
+                                rate_limit_cooldown_secs(&pool, &cand.tool_id, is_session_cap);
                             runtime.set_member_cooldown(
                                 &cand.account_id,
                                 chrono::Utc::now().timestamp_millis() + (cool_sec as i64) * 1000,
@@ -4989,6 +5197,15 @@ async fn handle_http_connection(
                             break;
                         }
                     }
+                    Err(e) if !transient_retried && is_transient_transport_error(&e) => {
+                        // 连接层抖动（握手失败 / 连接被重置 / 瞬时超时）在同一账号上
+                        // 重试一次通常就恢复；不重试会让单账号号池的每次抖动都变成报错。
+                        transient_retried = true;
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        stream_res =
+                            send_upstream_stream(cand, &cred, &ir_req, &plan.effective_model).await;
+                        continue;
+                    }
                     Err(e) => {
                         attempts.push(RoutingAttempt {
                             account_label: cand.label.clone(),
@@ -5065,6 +5282,13 @@ async fn handle_http_connection(
             }
         }
 
+        if let Err(e) = &res {
+            if is_transient_transport_error(e) {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                res = call_upstream_member(cand, &cred, &ir_req, &plan.effective_model).await;
+            }
+        }
+
         match res {
             Ok((code, body_txt)) if (200..300).contains(&code) => {
                 let ir_resp = parse_upstream_response_body(&body_txt, &ir_req.model);
@@ -5082,11 +5306,7 @@ async fn handle_http_connection(
             }
             Ok((code, err_body)) if is_concurrency_limit_response(code, &err_body) => {
                 let is_session_cap = is_session_cap_body(&err_body);
-                let cool_sec = if is_session_cap {
-                    pool.cooldown_seconds.min(15)
-                } else {
-                    pool.cooldown_seconds
-                };
+                let cool_sec = rate_limit_cooldown_secs(&pool, &cand.tool_id, is_session_cap);
                 runtime.set_member_cooldown(
                     &cand.account_id,
                     chrono::Utc::now().timestamp_millis() + (cool_sec as i64) * 1000,
@@ -6816,5 +7036,19 @@ mod tests {
             false,
         )
         .is_ok());
+    }
+
+    #[test]
+    fn classifies_transient_transport_errors() {
+        // 真机日志里 lobsterai 的原话：这类抖动重试一次往往就过
+        assert!(is_transient_transport_error(
+            "上游请求失败: error sending request for url (https://lobsterai-server.youdao.com/api/proxy/v1/chat/completions)"
+        ));
+        assert!(is_transient_transport_error("connection reset by peer"));
+        assert!(is_transient_transport_error("operation timed out"));
+        assert!(!is_transient_transport_error(
+            "上游 HTTP 400: invalid model"
+        ));
+        assert!(!is_transient_transport_error("凭据失效"));
     }
 }

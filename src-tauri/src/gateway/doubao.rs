@@ -14,7 +14,9 @@ const DOUBAO_BASE: &str = "https://www.doubao.com";
 const FALLBACK_BOT_ID: &str = "7338286299411103781";
 const DOUBAO_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36";
 const MAX_PROMPT_BYTES: usize = 100 * 1024;
-const LAUNCH_TTL_MS: i64 = 60_000;
+/// 会话（bot_id / web_id / ttwid）缓存时长。旧值 60s 意味着每个稍慢的请求前
+/// 都要多打一次 `/alice/user/launch`，既加时延又白增上游请求量。
+const LAUNCH_TTL_MS: i64 = 30 * 60_000;
 const CHALLENGE_COOLDOWN_MS: i64 = 5 * 60_000;
 
 const TOOL_INSTRUCTION: &str = concat!(
@@ -86,20 +88,6 @@ struct DoubaoSessionState {
 fn session_states() -> &'static Mutex<HashMap<String, DoubaoSessionState>> {
     static STATES: OnceLock<Mutex<HashMap<String, DoubaoSessionState>>> = OnceLock::new();
     STATES.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn account_locks() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
-    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
-    LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn lock_for_account(account_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-    let mut map = account_locks()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    map.entry(account_id.to_string())
-        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-        .clone()
 }
 
 fn cookie_value(cookie_header: &str, name: &str) -> Option<String> {
@@ -178,7 +166,7 @@ async fn ensure_session_state(
     client: &reqwest::Client,
     account_id: &str,
     cookie_header: &str,
-) -> Result<DoubaoSessionState, String> {
+) -> DoubaoSessionState {
     let now = Utc::now().timestamp_millis();
     {
         let map = session_states()
@@ -186,17 +174,25 @@ async fn ensure_session_state(
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(existing) = map.get(account_id) {
             if !existing.bot_id.is_empty() && now - existing.ready_at_ms < LAUNCH_TTL_MS {
-                return Ok(existing.clone());
+                return existing.clone();
             }
         }
     }
 
-    let base_state = DoubaoSessionState {
+    // 会话启动失败不应当让整次对话失败：缓存里的旧 state 依旧可以发 chat，
+    // 最坏情况是上游回 401/风控，那才是真正需要暴露给用户的错误。
+    let cached = {
+        let map = session_states()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.get(account_id).cloned()
+    };
+    let base_state = cached.clone().unwrap_or_else(|| DoubaoSessionState {
         bot_id: FALLBACK_BOT_ID.to_string(),
         ..Default::default()
-    };
+    });
     let url = build_doubao_url("/alice/user/launch", &base_state, cookie_header);
-    let resp = client
+    let resp = match client
         .post(&url)
         .header("Content-Type", "application/json")
         .header("Agw-Js-Conv", "str")
@@ -207,10 +203,16 @@ async fn ensure_session_state(
         .json(&json!({}))
         .send()
         .await
-        .map_err(|e| format!("豆包工作启动会话失败: {}", e.without_url()))?;
+    {
+        Ok(resp) => resp,
+        Err(_) => return base_state,
+    };
 
     let status = resp.status().as_u16();
-    let text = read_bounded_response_text(resp, "豆包工作").await?;
+    let text = match read_bounded_response_text(resp, "豆包工作").await {
+        Ok(t) => t,
+        Err(_) => return base_state,
+    };
     let mut state = base_state;
     if (200..300).contains(&status) {
         if let Ok(v) = serde_json::from_str::<Value>(&text) {
@@ -262,7 +264,7 @@ async fn ensure_session_state(
         state.challenge_until_ms = prev.challenge_until_ms;
     }
     map.insert(account_id.to_string(), state.clone());
-    Ok(state)
+    state
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -428,9 +430,20 @@ pub(crate) fn build_doubao_prompt(ir_req: &IrRequest) -> String {
                 let f = t.get("function").unwrap_or(t);
                 let name = f.get("name").and_then(Value::as_str).unwrap_or("");
                 let desc = f.get("description").and_then(Value::as_str).unwrap_or("");
+                // parameters 必须保留：旧实现在压缩时只留 name + description，
+                // 模型拿不到参数 Schema 就只能瞎编，工具调用随即失败——这是
+                // 「长上下文 + 工具」场景下报错最直接的来源。
+                let params = f
+                    .get("parameters")
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
                 json!({
-                    "name": name,
-                    "description": truncate_chars(desc, 200),
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "description": truncate_chars(desc, 120),
+                        "parameters": params,
+                    },
                 })
             })
             .collect();
@@ -459,14 +472,20 @@ pub(crate) fn build_doubao_prompt(ir_req: &IrRequest) -> String {
         .unwrap_or("");
     let minimal_tools: Vec<Value> = tools_json
         .iter()
-        .take(20)
+        .take(10)
         .map(|t| {
-            let name = t
-                .pointer("/function/name")
-                .or_else(|| t.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            json!({ "name": name })
+            let f = t.get("function").unwrap_or(t);
+            let name = f.get("name").and_then(Value::as_str).unwrap_or("");
+            // 兜底路径也不能丢 parameters：没有 Schema 的工具对模型等同于
+            // 「只能瞎猜参数」，调用必然失败。
+            let params = f
+                .get("parameters")
+                .cloned()
+                .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+            json!({
+                "type": "function",
+                "function": { "name": name, "parameters": params },
+            })
         })
         .collect();
     render_payload(
@@ -587,12 +606,362 @@ struct BlockState {
     text: String,
 }
 
+#[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct DoubaoParsedStream {
     pub content: String,
     pub reasoning: String,
     pub conversation_id: Option<String>,
     pub error: Option<(u16, String)>,
+}
+
+/// 单个事件产生的增量：正文或思考过程。
+#[derive(Debug, PartialEq, Eq)]
+enum DoubaoDelta {
+    Text(String),
+    Reasoning(String),
+}
+
+/// 豆包事件流的增量解析状态机。
+///
+/// 同一份状态既服务「整段解析」（单元测试与回退路径），也服务「边收边转」的
+/// 流式转发——后者把首字节从「整段生成结束」提前到「首个 token 到达」。
+/// 实测同一账号同一模型的 TTFB 跨度是 3.5s ~ 398s，全缓冲期间客户端完全静默，
+/// 这是「接入不流畅」最直观的来源。
+#[derive(Debug, Default)]
+struct DoubaoStreamState {
+    blocks: HashMap<String, BlockState>,
+    last_chunk: Option<(String, Value)>,
+    conversation_id: Option<String>,
+    error: Option<(u16, String)>,
+    finished: bool,
+}
+
+impl DoubaoStreamState {
+    fn apply_updates(
+        &mut self,
+        msg_id: &str,
+        updates: &[Value],
+        default_op: u64,
+        out: &mut Vec<DoubaoDelta>,
+    ) {
+        for block in updates {
+            let Some(block_id) = block.get("block_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let key = format!("{msg_id}:{block_id}");
+            let op = block
+                .get("patch_type")
+                .and_then(Value::as_u64)
+                .unwrap_or(default_op);
+            if op == 3 || block.get("is_deleted").and_then(Value::as_bool) == Some(true) {
+                self.blocks.remove(&key);
+                continue;
+            }
+            if op != 1 && op != 2 {
+                continue;
+            }
+
+            let prior = self.blocks.get(&key).cloned();
+            let block_type = block
+                .get("block_type")
+                .and_then(Value::as_u64)
+                .or_else(|| prior.as_ref().map(|p| p.block_type))
+                .unwrap_or(10000);
+            let parent_id = block
+                .get("parent_id")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .or_else(|| prior.as_ref().map(|p| p.parent_id.clone()))
+                .unwrap_or_default();
+            let mut cur_text = prior.map(|p| p.text).unwrap_or_default();
+
+            if let Some(t) = block
+                .pointer("/content/text_block/text")
+                .and_then(Value::as_str)
+            {
+                let next = if op == 1 {
+                    format!("{cur_text}{t}")
+                } else {
+                    t.to_string()
+                };
+                if next.starts_with(&cur_text) {
+                    let delta = &next[cur_text.len()..];
+                    if !delta.is_empty() {
+                        let mut is_reasoning = block_type == 10040;
+                        let mut pid = parent_id.clone();
+                        let mut seen = HashSet::new();
+                        while !pid.is_empty() && seen.insert(pid.clone()) {
+                            let pkey = format!("{msg_id}:{pid}");
+                            let Some(parent) = self.blocks.get(&pkey) else {
+                                break;
+                            };
+                            if parent.block_type == 10040 {
+                                is_reasoning = true;
+                                break;
+                            }
+                            pid = parent.parent_id.clone();
+                        }
+                        out.push(if is_reasoning {
+                            DoubaoDelta::Reasoning(delta.to_string())
+                        } else {
+                            DoubaoDelta::Text(delta.to_string())
+                        });
+                    }
+                    cur_text = next;
+                }
+            }
+
+            self.blocks.insert(
+                key,
+                BlockState {
+                    block_type,
+                    parent_id,
+                    text: cur_text,
+                },
+            );
+        }
+    }
+
+    fn on_event(&mut self, event_name: &str, data: &Value, out: &mut Vec<DoubaoDelta>) {
+        if event_name == "gateway-error" || event_name == "STREAM_ERROR" {
+            let code = data
+                .get("error_code")
+                .or_else(|| data.get("code"))
+                .map(|v| v.to_string().trim_matches('"').to_string())
+                .unwrap_or_default();
+            let msg = data
+                .get("error_msg")
+                .or_else(|| data.pointer("/error_details/error_message"))
+                .or_else(|| data.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("豆包工作流式错误")
+                .to_string();
+            self.error = Some((classify_doubao_error_status(&code, &msg), msg));
+            return;
+        }
+
+        if let Some(err_code) = data
+            .get("error_code")
+            .filter(|v| !v.is_null() && v.as_i64() != Some(0))
+        {
+            let code_s = err_code.to_string().trim_matches('"').to_string();
+            let msg = data
+                .get("error_msg")
+                .or_else(|| data.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("豆包工作上游错误")
+                .to_string();
+            self.error = Some((classify_doubao_error_status(&code_s, &msg), msg));
+            return;
+        }
+
+        match event_name {
+            "SSE_ACK" => {
+                if let Some(cid) = data
+                    .pointer("/ack_client_meta/conversation_id")
+                    .and_then(|v| {
+                        v.as_str()
+                            .map(ToOwned::to_owned)
+                            .or_else(|| v.as_u64().map(|n| n.to_string()))
+                    })
+                    .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+                {
+                    self.conversation_id = Some(cid);
+                }
+            }
+            "SSE_REPLY_END" => {
+                if data.get("end_type").and_then(Value::as_u64) == Some(3) {
+                    self.finished = true;
+                }
+            }
+            "FULL_MSG_NOTIFY" => {
+                if data.pointer("/message/user_type").and_then(Value::as_u64) == Some(2) {
+                    if let Some(msg) = data.get("message") {
+                        let mid = msg
+                            .get("message_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("full")
+                            .to_string();
+                        let updates = blocks_from_holder(msg);
+                        self.apply_updates(&mid, &updates, 2, out);
+                    }
+                }
+            }
+            "STREAM_MSG_NOTIFY" => {
+                let mid = data
+                    .pointer("/meta/message_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("stream")
+                    .to_string();
+                if let Some(content) = data.get("content") {
+                    let updates = blocks_from_holder(content);
+                    self.apply_updates(&mid, &updates, 2, out);
+                }
+            }
+            "STREAM_CHUNK" => {
+                let mid = data
+                    .get("message_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("chunk")
+                    .to_string();
+                if let Some(patches) = data.get("patch_op").and_then(Value::as_array) {
+                    for patch in patches {
+                        if patch.get("patch_object").and_then(Value::as_u64) != Some(1) {
+                            continue;
+                        }
+                        let op = patch.get("patch_type").and_then(Value::as_u64).unwrap_or(2);
+                        if let Some(cbs) = patch
+                            .pointer("/patch_value/content_block")
+                            .and_then(Value::as_array)
+                        {
+                            self.apply_updates(&mid, cbs, op, out);
+                            if cbs.len() == 1 {
+                                self.last_chunk = Some((mid.clone(), cbs[0].clone()));
+                            }
+                        }
+                    }
+                }
+            }
+            "CHUNK_DELTA" => {
+                if let Some((mid, mut block)) = self.last_chunk.clone() {
+                    if let Some(obj) = block.as_object_mut() {
+                        obj.insert("patch_type".into(), json!(1));
+                        obj.insert("content".into(), json!({ "text_block": data }));
+                        self.apply_updates(&mid, &[Value::Object(obj.clone())], 1, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn blocks_from_holder(holder: &Value) -> Vec<Value> {
+    if let Some(arr) = holder.get("content_block").and_then(Value::as_array) {
+        return arr.clone();
+    }
+    if let Some(arr) = holder.get("content").and_then(Value::as_array) {
+        return arr.clone();
+    }
+    if let Some(arr) = holder
+        .pointer("/content/content_block")
+        .and_then(Value::as_array)
+    {
+        return arr.clone();
+    }
+    if let Some(s) = holder.get("content").and_then(Value::as_str) {
+        let t = s.trim();
+        if t.starts_with('[') {
+            if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(t) {
+                return arr;
+            }
+        }
+        if !t.is_empty() {
+            return vec![json!({
+                "block_id": "text-0",
+                "block_type": 10000,
+                "content": { "text_block": { "text": s } }
+            })];
+        }
+    }
+    Vec::new()
+}
+
+/// 以空行切分 SSE 事件块，支持 CRLF，并容忍跨 chunk 的半截事件与跨 chunk 的
+/// 多字节字符（按字节切分，只在事件块完整时才解码成字符串）。
+#[derive(Debug, Default)]
+struct SseEventBuffer {
+    buf: Vec<u8>,
+}
+
+impl SseEventBuffer {
+    fn push_bytes(&mut self, chunk: &[u8]) -> Vec<(String, String)> {
+        // CR 不会出现在 UTF-8 多字节序列里，逐字节丢弃是安全的；
+        // 统一之后只需要找 "\n\n" 一种分帧符。
+        self.buf
+            .extend(chunk.iter().copied().filter(|b| *b != b'\r'));
+        let mut out = Vec::new();
+        while let Some(pos) = find_subslice(&self.buf, b"\n\n") {
+            let block: Vec<u8> = self.buf.drain(..pos + 2).collect();
+            let text = String::from_utf8_lossy(&block).to_string();
+            if let Some(ev) = parse_event_block(&text) {
+                out.push(ev);
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    fn push(&mut self, chunk: &str) -> Vec<(String, String)> {
+        self.push_bytes(chunk.as_bytes())
+    }
+
+    /// 流结束时冲刷尾部（可能没有空行结尾）的事件。
+    fn flush(&mut self) -> Vec<(String, String)> {
+        let rest = std::mem::take(&mut self.buf);
+        let text = String::from_utf8_lossy(&rest).to_string();
+        parse_event_block(&text).into_iter().collect()
+    }
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn parse_event_block(block: &str) -> Option<(String, String)> {
+    let trimmed = block.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut event_name = "message".to_string();
+    let mut data_lines: Vec<&str> = Vec::new();
+    for line in trimmed.lines() {
+        if let Some(rest) = line.strip_prefix("event:") {
+            event_name = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("data:") {
+            data_lines.push(rest.trim());
+        }
+    }
+    if data_lines.is_empty() {
+        return None;
+    }
+    Some((event_name, data_lines.join("\n")))
+}
+
+#[cfg(test)]
+pub(crate) fn parse_doubao_sse(raw: &str) -> DoubaoParsedStream {
+    let mut buffer = SseEventBuffer::default();
+    let mut state = DoubaoStreamState::default();
+    let mut deltas: Vec<DoubaoDelta> = Vec::new();
+    let mut events = buffer.push(raw);
+    events.extend(buffer.flush());
+    for (name, data_str) in events {
+        let Ok(data) = serde_json::from_str::<Value>(&data_str) else {
+            continue;
+        };
+        state.on_event(&name, &data, &mut deltas);
+        if state.error.is_some() || state.finished {
+            break;
+        }
+    }
+    let mut parsed = DoubaoParsedStream {
+        conversation_id: state.conversation_id,
+        error: state.error,
+        ..Default::default()
+    };
+    for delta in deltas {
+        match delta {
+            DoubaoDelta::Text(t) => parsed.content.push_str(&t),
+            DoubaoDelta::Reasoning(t) => parsed.reasoning.push_str(&t),
+        }
+    }
+    parsed
 }
 
 fn classify_doubao_error_status(code_str: &str, msg: &str) -> u16 {
@@ -632,253 +1001,6 @@ fn classify_doubao_error_status(code_str: &str, msg: &str) -> u16 {
     502
 }
 
-fn blocks_from_holder(holder: &Value) -> Vec<Value> {
-    if let Some(arr) = holder.get("content_block").and_then(Value::as_array) {
-        return arr.clone();
-    }
-    if let Some(arr) = holder.get("content").and_then(Value::as_array) {
-        return arr.clone();
-    }
-    if let Some(arr) = holder
-        .pointer("/content/content_block")
-        .and_then(Value::as_array)
-    {
-        return arr.clone();
-    }
-    if let Some(s) = holder.get("content").and_then(Value::as_str) {
-        let t = s.trim();
-        if t.starts_with('[') {
-            if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(t) {
-                return arr;
-            }
-        }
-        if !t.is_empty() {
-            return vec![json!({
-                "block_id": "text-0",
-                "block_type": 10000,
-                "content": { "text_block": { "text": s } }
-            })];
-        }
-    }
-    Vec::new()
-}
-
-pub(crate) fn parse_doubao_sse(raw: &str) -> DoubaoParsedStream {
-    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
-    let mut parsed = DoubaoParsedStream::default();
-    let mut blocks: HashMap<String, BlockState> = HashMap::new();
-    let mut last_chunk: Option<(String, Value)> = None;
-
-    let mut apply_updates = |msg_id: &str, updates: &[Value], default_op: u64| {
-        for block in updates {
-            let Some(block_id) = block.get("block_id").and_then(Value::as_str) else {
-                continue;
-            };
-            let key = format!("{msg_id}:{block_id}");
-            let op = block
-                .get("patch_type")
-                .and_then(Value::as_u64)
-                .unwrap_or(default_op);
-            if op == 3 || block.get("is_deleted").and_then(Value::as_bool) == Some(true) {
-                blocks.remove(&key);
-                continue;
-            }
-            if op != 1 && op != 2 {
-                continue;
-            }
-
-            let prior = blocks.get(&key).cloned();
-            let block_type = block
-                .get("block_type")
-                .and_then(Value::as_u64)
-                .or_else(|| prior.as_ref().map(|p| p.block_type))
-                .unwrap_or(10000);
-            let parent_id = block
-                .get("parent_id")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-                .or_else(|| prior.as_ref().map(|p| p.parent_id.clone()))
-                .unwrap_or_default();
-            let mut cur_text = prior.map(|p| p.text).unwrap_or_default();
-
-            if let Some(t) = block
-                .pointer("/content/text_block/text")
-                .and_then(Value::as_str)
-            {
-                let next = if op == 1 {
-                    format!("{cur_text}{t}")
-                } else {
-                    t.to_string()
-                };
-                if next.starts_with(&cur_text) {
-                    let delta = &next[cur_text.len()..];
-                    if !delta.is_empty() {
-                        let mut is_reasoning = block_type == 10040;
-                        let mut pid = parent_id.clone();
-                        let mut seen = HashSet::new();
-                        while !pid.is_empty() && seen.insert(pid.clone()) {
-                            let pkey = format!("{msg_id}:{pid}");
-                            let Some(parent) = blocks.get(&pkey) else {
-                                break;
-                            };
-                            if parent.block_type == 10040 {
-                                is_reasoning = true;
-                                break;
-                            }
-                            pid = parent.parent_id.clone();
-                        }
-                        if is_reasoning {
-                            parsed.reasoning.push_str(delta);
-                        } else {
-                            parsed.content.push_str(delta);
-                        }
-                    }
-                    cur_text = next;
-                }
-            }
-
-            blocks.insert(
-                key,
-                BlockState {
-                    block_type,
-                    parent_id,
-                    text: cur_text,
-                },
-            );
-        }
-    };
-
-    for chunk in normalized.split("\n\n") {
-        let trimmed = chunk.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let mut event_name = "message".to_string();
-        let mut data_lines: Vec<&str> = Vec::new();
-        for line in trimmed.lines() {
-            if let Some(rest) = line.strip_prefix("event:") {
-                event_name = rest.trim().to_string();
-            } else if let Some(rest) = line.strip_prefix("data:") {
-                data_lines.push(rest.trim());
-            }
-        }
-        if data_lines.is_empty() {
-            continue;
-        }
-        let data_str = data_lines.join("\n");
-        let Ok(data) = serde_json::from_str::<Value>(&data_str) else {
-            continue;
-        };
-
-        if event_name == "gateway-error" || event_name == "STREAM_ERROR" {
-            let code = data
-                .get("error_code")
-                .or_else(|| data.get("code"))
-                .map(|v| v.to_string().trim_matches('"').to_string())
-                .unwrap_or_default();
-            let msg = data
-                .get("error_msg")
-                .or_else(|| data.pointer("/error_details/error_message"))
-                .or_else(|| data.get("message"))
-                .and_then(Value::as_str)
-                .unwrap_or("豆包工作流式错误")
-                .to_string();
-            let status = classify_doubao_error_status(&code, &msg);
-            parsed.error = Some((status, msg));
-            break;
-        }
-
-        if let Some(err_code) = data
-            .get("error_code")
-            .filter(|v| !v.is_null() && v.as_i64() != Some(0))
-        {
-            let code_s = err_code.to_string().trim_matches('"').to_string();
-            let msg = data
-                .get("error_msg")
-                .or_else(|| data.get("message"))
-                .and_then(Value::as_str)
-                .unwrap_or("豆包工作上游错误")
-                .to_string();
-            parsed.error = Some((classify_doubao_error_status(&code_s, &msg), msg));
-            break;
-        }
-
-        if event_name == "SSE_ACK" {
-            if let Some(cid) = data
-                .pointer("/ack_client_meta/conversation_id")
-                .and_then(|v| {
-                    v.as_str()
-                        .map(ToOwned::to_owned)
-                        .or_else(|| v.as_u64().map(|n| n.to_string()))
-                })
-                .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
-            {
-                parsed.conversation_id = Some(cid);
-            }
-            continue;
-        }
-
-        if event_name == "SSE_REPLY_END" && data.get("end_type").and_then(Value::as_u64) == Some(3)
-        {
-            break;
-        }
-
-        if event_name == "FULL_MSG_NOTIFY"
-            && data.pointer("/message/user_type").and_then(Value::as_u64) == Some(2)
-        {
-            if let Some(msg) = data.get("message") {
-                let mid = msg
-                    .get("message_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("full");
-                let updates = blocks_from_holder(msg);
-                apply_updates(mid, &updates, 2);
-            }
-        } else if event_name == "STREAM_MSG_NOTIFY" {
-            let mid = data
-                .pointer("/meta/message_id")
-                .and_then(Value::as_str)
-                .unwrap_or("stream");
-            if let Some(content) = data.get("content") {
-                let updates = blocks_from_holder(content);
-                apply_updates(mid, &updates, 2);
-            }
-        } else if event_name == "STREAM_CHUNK" {
-            let mid = data
-                .get("message_id")
-                .and_then(Value::as_str)
-                .unwrap_or("chunk");
-            if let Some(patches) = data.get("patch_op").and_then(Value::as_array) {
-                for patch in patches {
-                    if patch.get("patch_object").and_then(Value::as_u64) != Some(1) {
-                        continue;
-                    }
-                    let op = patch.get("patch_type").and_then(Value::as_u64).unwrap_or(2);
-                    if let Some(cbs) = patch
-                        .pointer("/patch_value/content_block")
-                        .and_then(Value::as_array)
-                    {
-                        apply_updates(mid, cbs, op);
-                        if cbs.len() == 1 {
-                            last_chunk = Some((mid.to_string(), cbs[0].clone()));
-                        }
-                    }
-                }
-            }
-        } else if event_name == "CHUNK_DELTA" {
-            if let Some((mid, mut block)) = last_chunk.clone() {
-                if let Some(obj) = block.as_object_mut() {
-                    obj.insert("patch_type".into(), json!(1));
-                    obj.insert("content".into(), json!({ "text_block": data }));
-                    apply_updates(&mid, &[Value::Object(obj.clone())], 1);
-                }
-            }
-        }
-    }
-
-    parsed
-}
-
 fn extract_tool_json(text: &str) -> Option<Value> {
     let trimmed = text.trim();
     if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
@@ -912,6 +1034,7 @@ fn extract_tool_json(text: &str) -> Option<Value> {
     None
 }
 
+#[cfg(test)]
 fn build_openai_sse_response(model: &str, parsed: &DoubaoParsedStream, has_tools: bool) -> String {
     let id = format!("chatcmpl-{}", &Uuid::new_v4().simple().to_string()[..12]);
     let created = Utc::now().timestamp();
@@ -1131,6 +1254,397 @@ fn spawn_cleanup_conversation(
     });
 }
 
+/// 每个账号允许的并发上游请求数。
+///
+/// 旧实现用一把独占锁把同账号请求全部串行，Agent 并行发起子任务/多工具调用时，
+/// 第 2 个请求要等第 1 个把整段回答生成完（实测 20s~398s）才轮到，表现为「卡住」。
+/// 豆包每次请求都会新建会话，串行并非上游要求，只需要限制并发压力。
+const MAX_CONCURRENT_PER_ACCOUNT: usize = 2;
+
+/// 上游空闲超时：这么久没有任何数据就判定流已死，给客户端一个明确错误，
+/// 而不是让它无限等待。
+const STREAM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// 保活注释帧间隔。
+const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn account_sems() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>> {
+    static SEMS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>> = OnceLock::new();
+    SEMS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn semaphore_for(account_id: &str) -> Arc<tokio::sync::Semaphore> {
+    let mut map = account_sems()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.entry(account_id.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PER_ACCOUNT)))
+        .clone()
+}
+
+#[derive(Debug, Default)]
+struct RelayFlags {
+    emitted: bool,
+}
+
+/// OpenAI Chat 增量帧的下发器。
+struct SseEmitter {
+    tx: tokio::sync::mpsc::Sender<Result<Vec<u8>, std::io::Error>>,
+    id: String,
+    created: i64,
+    model: String,
+    /// 下游（网关连接）已经断开：继续读上游没有意义，还会白占账号并发额度。
+    closed: std::sync::atomic::AtomicBool,
+}
+
+impl SseEmitter {
+    fn new(tx: tokio::sync::mpsc::Sender<Result<Vec<u8>, std::io::Error>>, model: &str) -> Self {
+        Self {
+            tx,
+            id: format!("chatcmpl-{}", &Uuid::new_v4().simple().to_string()[..12]),
+            created: Utc::now().timestamp(),
+            model: model.to_string(),
+            closed: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    async fn raw(&self, text: &str) {
+        if self.is_closed() {
+            return;
+        }
+        if self.tx.send(Ok(text.as_bytes().to_vec())).await.is_err() {
+            self.closed
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    async fn chunk(&self, delta: Value, finish: Option<&str>) {
+        let frame = json!({
+            "id": self.id,
+            "object": "chat.completion.chunk",
+            "created": self.created,
+            "model": self.model,
+            "choices": [{
+                "index": 0,
+                "delta": delta,
+                "finish_reason": finish,
+            }]
+        });
+        self.raw(&format!("data: {frame}\n\n")).await;
+    }
+
+    async fn finish(&self, reason: &str) {
+        self.chunk(json!({}), Some(reason)).await;
+        self.raw("data: [DONE]\n\n").await;
+    }
+
+    async fn fail(&self, msg: &str) {
+        let frame = json!({
+            "error": { "message": msg, "type": "doubaowork_error" }
+        });
+        self.raw(&format!("data: {frame}\n\n")).await;
+        self.raw("data: [DONE]\n\n").await;
+    }
+}
+
+/// 正文闸门：带 tools 时先憋住开头，避免把工具调用 JSON 当正文吐给客户端，
+/// 同时保证普通回答的第一个 token 立刻下发。
+struct ContentGate {
+    hold: bool,
+    /// 开头已经确认是 JSON/代码块：后面全部憋住，结尾统一判定工具调用。
+    json_head: bool,
+    buffered: String,
+    /// 已经确认是空白的前缀长度，避免长 JSON 下反复扫描整个缓冲区（平方复杂度）。
+    scanned: usize,
+}
+
+impl ContentGate {
+    fn new(has_tools: bool) -> Self {
+        Self {
+            hold: has_tools,
+            json_head: false,
+            buffered: String::new(),
+            scanned: 0,
+        }
+    }
+
+    /// 返回本次可以立刻下发的正文（可能为空）。
+    fn on_text(&mut self, delta: &str) -> Option<String> {
+        if !self.hold {
+            return Some(delta.to_string());
+        }
+        self.buffered.push_str(delta);
+        if self.json_head {
+            return None;
+        }
+        let tail = &self.buffered[self.scanned..];
+        let Some((offset, ch)) = tail.char_indices().find(|(_, c)| !c.is_whitespace()) else {
+            self.scanned = self.buffered.len();
+            return None;
+        };
+        let idx = self.scanned + offset;
+        if ch == '{' {
+            self.json_head = true;
+            return None;
+        }
+        if ch == '`' {
+            let rest = &self.buffered[idx..];
+            if rest.len() < 3 && "```".starts_with(rest) {
+                // 还分不清是不是代码围栏：停在围栏起点，等下一个增量再判
+                self.scanned = idx;
+                return None;
+            }
+            if rest.starts_with("```") {
+                self.json_head = true;
+                return None;
+            }
+        }
+        self.hold = false;
+        Some(std::mem::take(&mut self.buffered))
+    }
+}
+
+enum EventOutcome {
+    Continue,
+    Stop,
+    Failed,
+}
+
+async fn apply_stream_event(
+    emitter: &SseEmitter,
+    state: &mut DoubaoStreamState,
+    gate: &mut ContentGate,
+    flags: &mut RelayFlags,
+    account_id: &str,
+    name: &str,
+    data_str: &str,
+) -> EventOutcome {
+    let Ok(data) = serde_json::from_str::<Value>(data_str) else {
+        return EventOutcome::Continue;
+    };
+    let mut deltas: Vec<DoubaoDelta> = Vec::new();
+    state.on_event(name, &data, &mut deltas);
+    for delta in deltas {
+        match delta {
+            DoubaoDelta::Reasoning(t) => {
+                flags.emitted = true;
+                emitter.chunk(json!({ "reasoning_content": t }), None).await;
+            }
+            DoubaoDelta::Text(t) => {
+                if let Some(out) = gate.on_text(&t) {
+                    if !out.is_empty() {
+                        flags.emitted = true;
+                        emitter.chunk(json!({ "content": out }), None).await;
+                    }
+                }
+            }
+        }
+    }
+    if let Some((status, msg)) = state.error.clone() {
+        if status == 403 {
+            note_challenge(account_id);
+        }
+        emitter.fail(&msg).await;
+        return EventOutcome::Failed;
+    }
+    if state.finished {
+        EventOutcome::Stop
+    } else {
+        EventOutcome::Continue
+    }
+}
+
+fn tool_call_frames(text: &str) -> Option<(String, Vec<Value>)> {
+    let payload = extract_tool_json(text)?;
+    let text_content = payload
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let calls = payload.get("tool_calls").and_then(Value::as_array)?;
+    let formatted: Vec<Value> = calls
+        .iter()
+        .filter_map(|c| {
+            let name = c.get("name").and_then(Value::as_str)?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let args = match c.get("arguments") {
+                Some(Value::String(s)) => s.clone(),
+                Some(v) => v.to_string(),
+                None => "{}".to_string(),
+            };
+            Some((name.to_string(), args))
+        })
+        .enumerate()
+        .map(|(idx, (name, args))| {
+            json!({
+                "index": idx,
+                "id": format!("call_{}", &Uuid::new_v4().simple().to_string()[..12]),
+                "type": "function",
+                "function": { "name": name, "arguments": args },
+            })
+        })
+        .collect();
+    Some((text_content, formatted))
+}
+
+/// 收尾：处理被闸门憋住的正文，必要时补发工具调用，然后写结束帧。
+async fn finish_doubao_stream(emitter: &SseEmitter, gate: ContentGate, flags: &mut RelayFlags) {
+    let mut reason = "stop";
+    if gate.hold {
+        let text = gate.buffered;
+        let mut emitted_tool_calls = false;
+        if let Some((text_content, calls)) = tool_call_frames(&text) {
+            if !calls.is_empty() {
+                if !text_content.is_empty() {
+                    flags.emitted = true;
+                    emitter
+                        .chunk(json!({ "content": text_content }), None)
+                        .await;
+                }
+                flags.emitted = true;
+                emitter.chunk(json!({ "tool_calls": calls }), None).await;
+                reason = "tool_calls";
+                emitted_tool_calls = true;
+            } else if !text_content.is_empty() {
+                flags.emitted = true;
+                emitter
+                    .chunk(json!({ "content": text_content }), None)
+                    .await;
+            }
+        }
+        if !emitted_tool_calls && !text.trim().is_empty() {
+            flags.emitted = true;
+            emitter.chunk(json!({ "content": text }), None).await;
+        }
+    }
+
+    if !flags.emitted {
+        emitter
+            .fail("豆包工作未返回任何内容：可能触发了风控校验、账号额度不足或会话已失效，请先在客户端里手动发一条消息确认可用")
+            .await;
+        return;
+    }
+    emitter.finish(reason).await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn relay_doubao_stream(
+    mut resp: reqwest::Response,
+    emitter: SseEmitter,
+    has_tools: bool,
+    account_id: String,
+    cleanup: Option<(reqwest::Client, DoubaoSessionState, String)>,
+) {
+    let mut buffer = SseEventBuffer::default();
+    let mut state = DoubaoStreamState::default();
+    let mut gate = ContentGate::new(has_tools);
+    let mut flags = RelayFlags::default();
+
+    emitter
+        .chunk(json!({ "role": "assistant", "content": "" }), None)
+        .await;
+
+    // 工具调用场景下正文要憋到整段结束才能判定（见 ContentGate），这段时间可能
+    // 长达数十秒到数分钟。用独立任务定期下发 SSE 注释帧保活——单独起任务而不是
+    // 在 select! 里和 `resp.chunk()` 竞争，是因为取消 `chunk()` 的 future 可能
+    // 丢掉已经读到的数据。
+    let ping_tx = emitter.tx.clone();
+    let ping_task = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(KEEPALIVE_INTERVAL);
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            if ping_tx
+                .send(Ok(b": keep-alive\n\n".to_vec()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    'outer: loop {
+        if emitter.is_closed() {
+            break;
+        }
+        let chunk = match tokio::time::timeout(STREAM_IDLE_TIMEOUT, resp.chunk()).await {
+            Err(_) => {
+                emitter
+                    .fail(&format!(
+                        "豆包工作上游超过 {} 秒没有返回数据，已中断本次生成",
+                        STREAM_IDLE_TIMEOUT.as_secs()
+                    ))
+                    .await;
+                ping_task.abort();
+                return;
+            }
+            Ok(Ok(Some(chunk))) => chunk,
+            Ok(Ok(None)) => break,
+            Ok(Err(e)) => {
+                emitter
+                    .fail(&format!("豆包工作流式传输中断：{}", e.without_url()))
+                    .await;
+                ping_task.abort();
+                return;
+            }
+        };
+        for (name, data_str) in buffer.push_bytes(&chunk) {
+            match apply_stream_event(
+                &emitter,
+                &mut state,
+                &mut gate,
+                &mut flags,
+                &account_id,
+                &name,
+                &data_str,
+            )
+            .await
+            {
+                EventOutcome::Continue => {}
+                EventOutcome::Stop => break 'outer,
+                EventOutcome::Failed => {
+                    ping_task.abort();
+                    return;
+                }
+            }
+        }
+    }
+    ping_task.abort();
+
+    for (name, data_str) in buffer.flush() {
+        match apply_stream_event(
+            &emitter,
+            &mut state,
+            &mut gate,
+            &mut flags,
+            &account_id,
+            &name,
+            &data_str,
+        )
+        .await
+        {
+            EventOutcome::Continue | EventOutcome::Stop => {}
+            EventOutcome::Failed => return,
+        }
+    }
+
+    if let Some((client, session, cookie)) = cleanup {
+        if let Some(cid) = state.conversation_id.clone() {
+            spawn_cleanup_conversation(client, session, cookie, cid);
+        }
+    }
+
+    finish_doubao_stream(&emitter, gate, &mut flags).await;
+}
+
 pub(crate) async fn send_doubao_stream(
     client: &reqwest::Client,
     member: &PoolMember,
@@ -1150,20 +1664,15 @@ pub(crate) async fn send_doubao_stream(
         );
     }
 
-    let lock = lock_for_account(&member.account_id);
-    let _guard = lock.lock().await;
-    let left_ms_after_lock = challenge_remaining_ms(&member.account_id);
-    if left_ms_after_lock > 0 {
-        let mins = (left_ms_after_lock + 59_999) / 60_000;
-        return synthetic_error_response(
-            reqwest::StatusCode::FORBIDDEN,
-            &format!(
-                "豆包工作风控冷却中（约 {mins} 分钟后恢复）：请先在浏览器打开 https://www.doubao.com/chat/ 完成一次人机验证"
-            ),
-        );
-    }
+    // 并发闸门在真正发请求之前就取得，并把许可搬进转发任务——否则只是「读上游」
+    // 排队，上游压力与 429 风险一点没减。
+    let semaphore = semaphore_for(&member.account_id);
+    let permit = semaphore
+        .acquire_owned()
+        .await
+        .map_err(|e| format!("豆包工作并发闸门异常: {e}"))?;
 
-    let state = ensure_session_state(client, &member.account_id, &cookie_header).await?;
+    let state = ensure_session_state(client, &member.account_id, &cookie_header).await;
     let spec = resolve_doubao_model_spec(wire_model);
     let prompt = build_doubao_prompt(ir_req);
     let local_conv_id = format!("local_{}", Uuid::new_v4().simple());
@@ -1191,9 +1700,9 @@ pub(crate) async fn send_doubao_stream(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let raw = read_bounded_response_text(resp, "豆包工作").await?;
 
     if !status.is_success() || !ctype.contains("text/event-stream") {
+        let raw = read_bounded_response_text(resp, "豆包工作").await?;
         let (code_str, msg) = if let Ok(v) = serde_json::from_str::<Value>(&raw) {
             let c = v
                 .get("code")
@@ -1223,32 +1732,26 @@ pub(crate) async fn send_doubao_stream(
         return synthetic_error_response(sc, &msg);
     }
 
-    let parsed = parse_doubao_sse(&raw);
-    if let Some(cid) = parsed.conversation_id.clone() {
-        spawn_cleanup_conversation(client.clone(), state, cookie_header, cid);
-    }
+    let has_tools = !ir_req.tools.is_empty();
+    let model = ir_req.model.clone();
+    let account_id = member.account_id.clone();
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(64);
+    let cleanup = Some((client.clone(), state, cookie_header));
 
-    if let Some((err_status, err_msg)) = parsed.error {
-        if err_status == 403 {
-            note_challenge(&member.account_id);
-        }
-        let sc =
-            reqwest::StatusCode::from_u16(err_status).unwrap_or(reqwest::StatusCode::BAD_GATEWAY);
-        return synthetic_error_response(sc, &err_msg);
-    }
+    tokio::spawn(async move {
+        let _permit = permit;
+        let emitter = SseEmitter::new(tx, &model);
+        relay_doubao_stream(resp, emitter, has_tools, account_id, cleanup).await;
+    });
 
-    if parsed.content.is_empty() && parsed.reasoning.is_empty() {
-        return synthetic_error_response(
-            reqwest::StatusCode::BAD_GATEWAY,
-            "豆包工作事件流未返回有效内容",
-        );
-    }
-
-    let sse = build_openai_sse_response(&ir_req.model, &parsed, !ir_req.tools.is_empty());
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
     let http_resp = http::Response::builder()
         .status(reqwest::StatusCode::OK)
         .header("content-type", "text/event-stream; charset=utf-8")
-        .body(sse)
+        .header("cache-control", "no-cache")
+        .body(reqwest::Body::wrap_stream(stream))
         .map_err(|e| format!("构造豆包工作 SSE 响应失败: {e}"))?;
     Ok(reqwest::Response::from(http_resp))
 }
@@ -1258,6 +1761,127 @@ mod tests {
     use super::*;
     use crate::domain::WireProtocolKind;
     use crate::gateway::ir::IrMessage;
+
+    #[test]
+    fn sse_buffer_survives_split_chunks_and_multibyte_boundaries() {
+        // 数据体里带中文，且按 5 字节一片喂入：多字节字符必然被切断，
+        // 按字节分帧 + 整块解码才不会把它解成 U+FFFD。
+        let event = "event: STREAM_CHUNK\ndata: {\"note\":\"你好世界\"}\n\n";
+        let mut buf = SseEventBuffer::default();
+        let mut events = Vec::new();
+        for chunk in event.as_bytes().chunks(5) {
+            events.extend(buf.push_bytes(chunk));
+        }
+        events.extend(buf.flush());
+        assert_eq!(events.len(), 1, "应恰好切出一个事件: {events:?}");
+        assert_eq!(events[0].0, "STREAM_CHUNK");
+        assert!(
+            events[0].1.contains("你好世界"),
+            "多字节字符不应被截断: {events:?}"
+        );
+    }
+
+    #[test]
+    fn content_gate_waits_for_full_code_fence_prefix() {
+        let mut gate = ContentGate::new(true);
+        // 逐字符到达的代码围栏不能误判成普通正文
+        assert_eq!(gate.on_text("`"), None);
+        assert_eq!(gate.on_text("``"), None);
+        assert_eq!(gate.on_text("json\n{\"tool_calls\":[]}"), None);
+        assert!(gate.json_head, "应判定为工具调用 JSON 并继续憋住");
+    }
+
+    #[test]
+    fn content_gate_skips_leading_whitespace_then_streams() {
+        let mut gate = ContentGate::new(true);
+        assert_eq!(gate.on_text("\n\n"), None);
+        assert_eq!(gate.on_text("好的"), Some("\n\n好的".to_string()));
+        assert!(!gate.hold);
+    }
+
+    #[test]
+    fn content_gate_streams_plain_answer_immediately() {
+        let mut gate = ContentGate::new(true);
+        // 普通中文回答不带工具调用：第一个增量就必须放行，否则又要等整段生成
+        assert_eq!(gate.on_text("我来").as_deref(), Some("我来"));
+        assert!(!gate.hold);
+        assert_eq!(gate.on_text("看一下").as_deref(), Some("看一下"));
+    }
+
+    #[test]
+    fn content_gate_holds_json_looking_reply_for_tool_detection() {
+        let mut gate = ContentGate::new(true);
+        assert_eq!(gate.on_text("{\"content\":\"\","), None);
+        assert!(gate.hold, "JSON 开头的正文应被憋住，等结尾判定工具调用");
+        // 没有 tools 时不应憋任何东西
+        let mut free = ContentGate::new(false);
+        assert!(free.on_text("{\"content\":\"x\"}").is_some());
+    }
+
+    #[test]
+    fn tool_call_frames_extracts_content_and_arguments() {
+        let text = "{\"content\":\"查一下\",\"tool_calls\":[{\"name\":\"bash\",\"arguments\":{\"cmd\":\"ls\"}}]}";
+        let (content, calls) = tool_call_frames(text).expect("应识别工具调用");
+        assert_eq!(content, "查一下");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["function"]["name"], "bash");
+        assert!(calls[0]["function"]["arguments"]
+            .as_str()
+            .unwrap()
+            .contains("ls"));
+    }
+
+    fn sse_response_from(raw: &str) -> reqwest::Response {
+        reqwest::Response::from(
+            http::Response::builder()
+                .status(200)
+                .body(raw.as_bytes().to_vec())
+                .expect("构造测试响应"),
+        )
+    }
+
+    async fn drain_frames(resp: reqwest::Response, has_tools: bool) -> String {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(64);
+        let emitter = SseEmitter::new(tx, "doubaowork/deepseek-v4.1-flash");
+        relay_doubao_stream(resp, emitter, has_tools, "acc-test".into(), None).await;
+        let mut out = String::new();
+        while let Ok(item) = rx.try_recv() {
+            if let Ok(bytes) = item {
+                out.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn relay_streams_plain_answer_before_finish() {
+        let raw = concat!(
+            "event: SSE_ACK\ndata: {\"ack_client_meta\":{\"conversation_id\":\"123\"}}\n\n",
+            "event: STREAM_CHUNK\ndata: {\"message_id\":\"m1\",\"patch_op\":[{\"patch_object\":1,\"patch_type\":2,\"patch_value\":{\"content_block\":[{\"block_id\":\"b1\",\"block_type\":10000,\"content\":{\"text_block\":{\"text\":\"你好\"}}}]}}]}\n\n",
+            "event: SSE_REPLY_END\ndata: {\"end_type\":3}\n\n",
+        );
+        let out = drain_frames(sse_response_from(raw), true).await;
+        let content_at = out.find("\"content\":\"你好\"").expect("正文应被下发");
+        let finish_at = out.find("\"finish_reason\":\"stop\"").expect("应有结束帧");
+        assert!(content_at < finish_at, "正文必须先于结束帧到达");
+        assert!(!out.contains("tool_calls"), "普通回答不应冒出 tool_calls");
+        assert!(out.contains("data: [DONE]"));
+    }
+
+    #[tokio::test]
+    async fn relay_holds_tool_json_and_emits_tool_calls_at_end() {
+        let text = "{\\\"content\\\":\\\"稍等\\\",\\\"tool_calls\\\":[{\\\"name\\\":\\\"bash\\\",\\\"arguments\\\":{\\\"cmd\\\":\\\"ls\\\"}}]}";
+        let raw = format!(
+            "event: STREAM_CHUNK\ndata: {{\"message_id\":\"m1\",\"patch_op\":[{{\"patch_object\":1,\"patch_type\":2,\"patch_value\":{{\"content_block\":[{{\"block_id\":\"b1\",\"block_type\":10000,\"content\":{{\"text_block\":{{\"text\":\"{text}\"}}}}}}]}}}}]}}\n\nevent: SSE_REPLY_END\ndata: {{\"end_type\":3}}\n\n"
+        );
+        let out = drain_frames(sse_response_from(&raw), true).await;
+        assert!(
+            out.contains("\"finish_reason\":\"tool_calls\""),
+            "工具调用应以 tool_calls 收尾: {out}"
+        );
+        assert!(out.contains("\"name\":\"bash\""), "{out}");
+        assert!(out.contains("稍等"), "工具调用前的正文不应丢: {out}");
+    }
 
     #[test]
     fn resolves_known_and_passthrough_doubao_models() {

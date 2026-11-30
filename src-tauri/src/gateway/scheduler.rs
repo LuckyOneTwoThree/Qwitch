@@ -312,6 +312,69 @@ pub fn select_candidates_for_request_with_features(
     }
 }
 
+/// 本次请求（含显式降级模型）候选账号里「最早恢复可用」的时间戳。
+///
+/// 只用于判冷却：当池内账号全都还在冷却时，调用方可以等一小段时间而不是
+/// 直接把请求判死——Agent 客户端把 5xx/503 当致命错误，会把「再等 8 秒就好」
+/// 变成一次可见的报错。这里刻意只做宽松匹配（不看活跃客户端避让 / 能力护栏），
+/// 因为那些是配置问题，等多久都不会自愈。
+pub fn next_available_at(
+    pool: &AccountPool,
+    requested_model: &str,
+    cooldowns: &HashMap<String, i64>,
+    now_ms: i64,
+) -> Option<i64> {
+    let mut targets: Vec<String> = vec![requested_model.to_string()];
+    if let Some(fb) = pool
+        .model_policies
+        .iter()
+        .find(|p| p.model_id == requested_model)
+        .and_then(|p| p.fallback_model_id.as_deref())
+    {
+        targets.push(fb.to_string());
+    }
+
+    let mut earliest: Option<i64> = None;
+    for m in &pool.members {
+        if matches!(
+            m.account_status.as_deref(),
+            Some("risk_paused") | Some("expired") | Some("disabled")
+        ) {
+            continue;
+        }
+        if !crate::plugins::registry::global_is_plugin_enabled(&m.tool_id) {
+            continue;
+        }
+        let (_, bare) = crate::domain::split_scoped_model_id(requested_model);
+        let model_matches = targets.iter().any(|t| {
+            let (scoped, bare_t) = crate::domain::split_scoped_model_id(t);
+            let scoped_ok = scoped.is_none_or(|tid| tid == m.tool_id);
+            scoped_ok
+                && m.supported_models.iter().any(|s| {
+                    s == t
+                        || crate::domain::split_scoped_model_id(s).1 == bare_t
+                        || crate::domain::split_scoped_model_id(s).1 == bare
+                })
+        });
+        // `enabled == false` 是用户显式关掉的，不算「等一会儿就好」；
+        // 但 `enabled == true` 且只在冷却的成员才是我们要等的那一个。
+        if !m.enabled || !model_matches {
+            continue;
+        }
+        let until = [cooldowns.get(&m.account_id).copied(), m.cooldown_until_ms]
+            .into_iter()
+            .flatten()
+            .max();
+        match until {
+            // 还有成员是热的：说明请求被别的原因挡住（配置护栏等），等冷却没用
+            Some(u) if u <= now_ms => return None,
+            None => return None,
+            Some(u) => earliest = Some(earliest.map_or(u, |cur: i64| cur.min(u))),
+        }
+    }
+    earliest
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -833,6 +896,83 @@ mod tests {
         assert_eq!(
             plan.skipped_attempts[0].outcome,
             RoutingAttemptOutcome::SkippedIncompatible
+        );
+    }
+
+    fn pool_with_members(members: Vec<PoolMember>) -> AccountPool {
+        AccountPool {
+            id: "p-cool".into(),
+            slug: "p-cool".into(),
+            name: "冷却池".into(),
+            description: "".into(),
+            scene_tag: "Coding".into(),
+            enabled: true,
+            strategy: PoolStrategy::QuotaFirst,
+            affinity_mode: AffinityMode::AutoCache,
+            skip_active_client_account: false,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: true,
+            fallback_api_key_enabled: true,
+            model_policies: vec![PoolModelPolicy {
+                model_id: "claude-sonnet-4.6".into(),
+                enabled: true,
+                fallback_model_id: None,
+                claude_alias_id: None,
+            }],
+            members,
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: "2026-01-01T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn next_available_at_picks_earliest_cooldown() {
+        let now = 1_700_000_000_000i64;
+        let mut a = make_member(
+            "a",
+            "workbuddy",
+            MemberTier::T1Primary,
+            1,
+            50,
+            &["claude-sonnet-4.6"],
+        );
+        let mut b = make_member(
+            "b",
+            "workbuddy",
+            MemberTier::T1Primary,
+            2,
+            50,
+            &["claude-sonnet-4.6"],
+        );
+        a.cooldown_until_ms = Some(now + 8_000);
+        b.cooldown_until_ms = Some(now + 3_000);
+        let mut cooldowns = HashMap::new();
+        cooldowns.insert("a".to_string(), now + 8_000);
+        cooldowns.insert("b".to_string(), now + 3_000);
+
+        let pool = pool_with_members(vec![a.clone(), b.clone()]);
+        assert_eq!(
+            next_available_at(&pool, "claude-sonnet-4.6", &cooldowns, now),
+            Some(now + 3_000),
+            "应等到最早恢复的那个账号，而不是最晚的"
+        );
+
+        // 只要还有一个健康成员，就不该让调用方去等
+        let mut hot = make_member(
+            "hot",
+            "workbuddy",
+            MemberTier::T1Primary,
+            3,
+            50,
+            &["claude-sonnet-4.6"],
+        );
+        hot.cooldown_until_ms = None;
+        let pool_hot = pool_with_members(vec![a, b, hot]);
+        assert_eq!(
+            next_available_at(&pool_hot, "claude-sonnet-4.6", &cooldowns, now),
+            None
         );
     }
 }

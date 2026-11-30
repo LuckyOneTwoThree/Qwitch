@@ -209,9 +209,15 @@ async fn ensure_session_state(
     };
 
     let status = resp.status().as_u16();
-    let text = match read_bounded_response_text(resp, "豆包工作").await {
-        Ok(t) => t,
-        Err(_) => return base_state,
+    let text = match tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        read_bounded_response_text(resp, "豆包工作"),
+    )
+    .await
+    {
+        Ok(Ok(t)) => t,
+        // 会话启动是「增强」而非「必须」：超时或读失败都退回缓存 state
+        _ => return base_state,
     };
     let mut state = base_state;
     if (200..300).contains(&status) {
@@ -1499,27 +1505,32 @@ async fn finish_doubao_stream(emitter: &SseEmitter, gate: ContentGate, flags: &m
     let mut reason = "stop";
     if gate.hold {
         let text = gate.buffered;
-        let mut emitted_tool_calls = false;
+        // 关键：正文只能下发一次。旧写法在「tool_calls 为空数组」时会先发
+        // text_content 再发一遍原文，客户端会看到重复内容。
+        let mut content_sent = false;
+        let mut tool_calls_sent = false;
         if let Some((text_content, calls)) = tool_call_frames(&text) {
             if !calls.is_empty() {
                 if !text_content.is_empty() {
                     flags.emitted = true;
+                    content_sent = true;
                     emitter
                         .chunk(json!({ "content": text_content }), None)
                         .await;
                 }
                 flags.emitted = true;
+                tool_calls_sent = true;
                 emitter.chunk(json!({ "tool_calls": calls }), None).await;
                 reason = "tool_calls";
-                emitted_tool_calls = true;
             } else if !text_content.is_empty() {
                 flags.emitted = true;
+                content_sent = true;
                 emitter
                     .chunk(json!({ "content": text_content }), None)
                     .await;
             }
         }
-        if !emitted_tool_calls && !text.trim().is_empty() {
+        if !tool_calls_sent && !content_sent && !text.trim().is_empty() {
             flags.emitted = true;
             emitter.chunk(json!({ "content": text }), None).await;
         }
@@ -1702,7 +1713,21 @@ pub(crate) async fn send_doubao_stream(
         .to_ascii_lowercase();
 
     if !status.is_success() || !ctype.contains("text/event-stream") {
-        let raw = read_bounded_response_text(resp, "豆包工作").await?;
+        // 流式客户端没有总超时，错误体读取必须自带上限，避免上游挂住连接
+        let raw = match tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            read_bounded_response_text(resp, "豆包工作"),
+        )
+        .await
+        {
+            Ok(r) => r?,
+            Err(_) => {
+                return synthetic_error_response(
+                    reqwest::StatusCode::BAD_GATEWAY,
+                    "豆包工作上游错误响应读取超时（30 秒）",
+                )
+            }
+        };
         let (code_str, msg) = if let Ok(v) = serde_json::from_str::<Value>(&raw) {
             let c = v
                 .get("code")

@@ -1647,6 +1647,43 @@ fn validate_custom_base_url(
     validate_custom_base_url_with_lan(label, custom_base, default_base, false)
 }
 
+/// 从「以 SSE 形式返回的」缓冲体里找出第一帧结构化错误。
+///
+/// 豆包工作这类出口在流式实现下会把上游错误写成 `data: {"error":…}`，
+/// 缓冲路径（如 Codex Responses 带 tools）若直接交给
+/// `parse_upstream_response_body` 会得到「成功的空回复」——比报错更难排查。
+pub(crate) fn first_sse_error_frame(raw: &str) -> Option<(u16, String)> {
+    for line in raw.lines() {
+        let Some(data) = line.trim().strip_prefix("data:") else {
+            continue;
+        };
+        let data = data.trim();
+        if data.is_empty() || data == "[DONE]" {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        // `"error": null` 在部分兼容实现里是正常帧的字段，不能当错误
+        let Some(err) = v.get("error").filter(|e| !e.is_null()) else {
+            continue;
+        };
+        let msg = err
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| err.as_str())
+            .unwrap_or("上游流式错误")
+            .to_string();
+        let code = match err.get("type").and_then(Value::as_str) {
+            Some("rate_limit_cooldown") => 429,
+            Some("auth_expired") => 401,
+            _ => 502,
+        };
+        return Some((code, msg));
+    }
+    None
+}
+
 pub(super) async fn read_bounded_response_text(
     mut resp: reqwest::Response,
     label: &str,
@@ -4794,7 +4831,14 @@ async fn handle_http_connection(
         ) {
             let wait_ms = (until - now).max(0) as u64;
             if wait_ms <= COOLDOWN_GRACE_MS {
-                tokio::time::sleep(std::time::Duration::from_millis(wait_ms + 60)).await;
+                // 并发请求会在同一时刻等完冷却、再一起打向同一个账号，形成新的
+                // 429 风暴。加一点抖动把唤醒时间摊开。
+                let jitter_ms = {
+                    use rand::Rng;
+                    rand::thread_rng().gen_range(0..=400u64)
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(wait_ms + 60 + jitter_ms))
+                    .await;
                 let cooldowns_after = runtime.cooldown_snapshot();
                 plan = select_candidates_for_request_with_features(
                     &pool,
@@ -7050,5 +7094,21 @@ mod tests {
             "上游 HTTP 400: invalid model"
         ));
         assert!(!is_transient_transport_error("凭据失效"));
+    }
+
+    #[test]
+    fn detects_error_frames_inside_buffered_sse() {
+        let raw = "data: {\"id\":\"x\",\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: {\"error\":{\"message\":\"上游超时\",\"type\":\"stream_interrupted\"}}\n\ndata: [DONE]\n\n";
+        let (code, msg) = first_sse_error_frame(raw).expect("应识别错误帧");
+        assert_eq!(code, 502);
+        assert!(msg.contains("上游超时"));
+
+        let cooldown =
+            "data: {\"error\":{\"message\":\"都在冷却\",\"type\":\"rate_limit_cooldown\"}}\n\n";
+        assert_eq!(first_sse_error_frame(cooldown).unwrap().0, 429);
+
+        // 正常流不应误报
+        let ok = "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\ndata: [DONE]\n\n";
+        assert!(first_sse_error_frame(ok).is_none());
     }
 }

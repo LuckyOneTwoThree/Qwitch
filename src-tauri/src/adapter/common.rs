@@ -33,6 +33,21 @@ pub fn long_running_http_client() -> &'static reqwest::Client {
     })
 }
 
+/// 流式出口专用 HTTP 客户端：**不设总超时**。
+///
+/// 一次 Agent 回合的生成时间没有上界（真机实测单次首字节就出现过 398s），
+/// 600s 的总超时会在生成中间把连接掐断，客户端只能看到「流意外结束」。
+/// 这里只限制建连时间，空闲判定由调用方按 chunk 自己控制。
+pub fn streaming_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
 /// 统一 HTTP 状态码到 `AdapterError` 的映射（401 过期 / 403 风控 / 429 限流 / 其余网络异常）
 pub fn map_http_status(status: reqwest::StatusCode, context: &str) -> AdapterError {
     match status.as_u16() {

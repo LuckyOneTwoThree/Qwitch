@@ -17,6 +17,21 @@
 - **安全**：凭据、权限、依赖漏洞相关
 - **升级注意**：升级到该版本时必须知道的事
 
+## [0.9.9] - 2026-11-30
+
+豆包工作网关流式稳定性与全订阅工具实时模型发现准确性加固版本。
+
+### 修复
+
+- **豆包工作网关流式首包探测与错误透传**：新增 `peek_doubao_stream`（45 秒首包超时），流内 `STREAM_ERROR` / `gateway-error` / `error_code != 0` 与空回复不再返回假 `200 OK`，而是映射真实 HTTP 状态码（`401` / `403` / `429` / `502`）并附带 `seen_events` 诊断摘要以触发自动故障转移；同步修复多块 `STREAM_CHUNK` 的 `last_chunk` 追踪、`SSE_REPLY_END`（`end_type` `1..=4`）结束判定、`ContentGate` 非 JSON 代码块直通与客户端断开立即退出。
+- **豆包工作实时模型探测与 Wire ID 补全**：新增 `POST /alice/slot/action_bar_v3/brief_list` 实时模型发现（含 `MiMo V2.6 Pro` / `MiMo V2.6 Flash` 及后续新增模型），保留真实 `model_item_key` 作为 `vendor_wire_id`，不可达时回退本机 magpie 缓存；补齐 `glm-5.4`、`qwen4-max`、`qwen3.8-max`、`qwen3.8-flash`、`mimo-v2.6-pro`、`mimo-v2.6-flash` 的路由与网关规格映射，并更新内置兜底目录。
+- **Trae CN 模型选择器对齐**：改为结构化解析 `config_info_list`，不再递归进入 `model_detail_list`，过滤 `is_invisible_to_user`、非 `chat_completion`、已停用及个人自定义槽位，并准确解析折后倍率与上下文窗口。
+- **跨工具模型发现与元数据一致性**：`enrich_model_meta` 不再覆盖实时探测已返回的 `context_window` / `max_output_tokens`；`register_live_wire_ids` 排除 `"preset"` 防止覆盖真实 Wire ID；升级 `is_noise_variant_id` 并统一接入 WorkBuddy、Qoder CN、CodeArts、MiniMax Code CN 与有道龙虾（补齐龙虾能力请求头与归一化去重，修正 MiniMax `MiniMax-M3.1-Flash` 与 CodeArts 映射）。
+
+### 变更
+
+- **刷新按钮文案明确化**：Agent 绑定页模型刷新按钮调整为「刷新全部模型」，并补充说明会刷新全部已接入订阅工具的真实模型目录。
+
 ## [0.9.8] - 2026-11-30
 
 全量深度审查后的稳定性、性能、内存与安全加固版本。

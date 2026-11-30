@@ -74,15 +74,17 @@ describe("SettingsView", () => {
     expect(saveAppSettings).toHaveBeenCalledWith({ closeToTray: false });
   });
 
-  it("switches cleanly between the 4 settings category tabs", () => {
+  it("switches cleanly between the 5 settings category tabs", () => {
     renderView();
     expect(screen.getByText("桌面常驻与启动偏好")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: /自动化与日志/ }));
     expect(screen.getByText("自动化巡检与每日签到策略")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: /客户端环境/ }));
     expect(screen.getByText("本机客户端环境探测与路径覆盖")).toBeTruthy();
-    fireEvent.click(screen.getByRole("tab", { name: /插件与关于/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /插件中心/ }));
     expect(screen.getByText("已注册适配器（内置 + 外部扩展）")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: /关于与更新/ }));
+    expect(screen.getByText("关于 Qwitch")).toBeTruthy();
   });
 
   it("requires confirmation before enabling auto daily claim", () => {
@@ -139,7 +141,7 @@ describe("SettingsView", () => {
       { id: "trae_cn", name: "Reserved", version: "1.0.0", platforms: [], trusted: false, reserved: true, contentHash: "h2", hashMismatch: false },
     ];
     const props = renderView({ externalPlugins: plugins, trustedDraft: ["ext_ok"] });
-    fireEvent.click(screen.getByRole("tab", { name: /插件与关于/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /插件中心/ }));
     expect((screen.getByRole("switch", { name: /插件 Reserved/ }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByRole("switch", { name: /停用插件 Ext OK/ }).getAttribute("aria-checked")).toBe("true");
 

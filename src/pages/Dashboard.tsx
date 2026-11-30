@@ -232,6 +232,7 @@ export function Dashboard({
   const [confirmQuitOpen, setConfirmQuitOpen] = useState(false);
   const [simModalOpen, setSimModalOpen] = useState(false);
   const [apiCreateSeq, setApiCreateSeq] = useState(0);
+  const handleApiCreateConsumed = useCallback(() => setApiCreateSeq(0), []);
   const [simDefaultPoolId, setSimDefaultPoolId] = useState<string | undefined>(undefined);
   const [simDefaultModelId, setSimDefaultModelId] = useState<string | undefined>(undefined);
   const [highlightAgentId, setHighlightAgentId] = useState<TargetAgentId | null>(null);
@@ -1096,6 +1097,7 @@ export function Dashboard({
                   type="button"
                   onClick={() => {
                     setHighlightAgentId(null);
+                    setApiCreateSeq(0);
                     setNav("api_assets");
                   }}
                   aria-current={isApiAssetsSection ? "page" : undefined}
@@ -1131,6 +1133,7 @@ export function Dashboard({
                           type="button"
                           onClick={() => {
                             setHighlightAgentId(null);
+                            setApiCreateSeq(0);
                             setNav(provider.id);
                           }}
                           aria-current={active ? "page" : undefined}
@@ -2227,7 +2230,7 @@ export function Dashboard({
               selectedProviderId={selectedApiProviderId}
               onSelectProvider={(id) => setNav(id ?? "api_assets")}
               createTriggerSeq={apiCreateSeq}
-              onCreateTriggerConsumed={() => setApiCreateSeq(0)}
+              onCreateTriggerConsumed={handleApiCreateConsumed}
             />
           )}
 

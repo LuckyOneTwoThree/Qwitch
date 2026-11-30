@@ -14,9 +14,11 @@ import {
 import { useQwitch } from "../../context/QwitchContext";
 import {
   API_PROVIDER_PRESETS,
+  API_PROVIDER_PRESET_CATEGORIES,
   buildUpstreamEndpointPreview,
   protocolShortLabel,
   type ApiManualModelEntry,
+  type ApiProviderPresetCategory,
   type ApiProviderRecord,
 } from "../../types/apiProvider";
 import type { AccountSummary } from "../../types/qwitch";
@@ -53,6 +55,9 @@ export function ApiAssetsView({
   const [editingProvider, setEditingProvider] = useState<ApiProviderRecord | null>(null);
   const [initialPresetId, setInitialPresetId] = useState<string | null>(null);
 
+  // 「新建资产」是一次性脉冲：父级把 createTriggerSeq 置为 >0 表示「请打开新建弹窗」，
+  // 这里消费后立刻回调归零。不能用「记住已消费过的序号」来去重——父级每次都是
+  // 0 → 1（归零后再 +1），序号会重复，去重反而让第二次点击彻底失效。
   useEffect(() => {
     if (createTriggerSeq > 0) {
       setEditingProvider(null);
@@ -62,6 +67,7 @@ export function ApiAssetsView({
     }
   }, [createTriggerSeq, onCreateTriggerConsumed]);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [presetCategory, setPresetCategory] = useState<"all" | ApiProviderPresetCategory>("all");
   const [deleteTarget, setDeleteTarget] = useState<ApiProviderRecord | null>(null);
   const [deleteKeyTarget, setDeleteKeyTarget] = useState<AccountSummary | null>(null);
 
@@ -220,22 +226,57 @@ export function ApiAssetsView({
               </p>
             </div>
           </div>
+          <div className="mb-3 flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => setPresetCategory("all")}
+              className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                presetCategory === "all"
+                  ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                  : "bg-zinc-100 text-zinc-600 hover:text-zinc-900 dark:bg-white/[0.06] dark:text-zinc-300"
+              }`}
+            >
+              全部 ({API_PROVIDER_PRESETS.length})
+            </button>
+            {API_PROVIDER_PRESET_CATEGORIES.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setPresetCategory(cat.id)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                  presetCategory === cat.id
+                    ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                    : "bg-zinc-100 text-zinc-600 hover:text-zinc-900 dark:bg-white/[0.06] dark:text-zinc-300"
+                }`}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-            {API_PROVIDER_PRESETS.map((preset) => (
+            {(presetCategory === "all"
+              ? API_PROVIDER_PRESETS
+              : API_PROVIDER_PRESETS.filter((p) => p.category === presetCategory)
+            ).map((preset) => (
               <button
                 key={preset.id}
                 type="button"
                 onClick={() => openCreateModal(preset.id)}
                 className="flex flex-col items-start gap-1 rounded-xl border border-zinc-200/80 bg-white p-3 text-left transition hover:border-brand-500/40 hover:shadow-xs dark:border-white/[0.08] dark:bg-zinc-900 dark:hover:border-brand-400/40"
               >
-                <div className="flex items-center gap-2">
-                  <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: preset.accentColor }}
-                    aria-hidden="true"
-                  />
-                  <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                    {preset.name}
+                <div className="flex w-full items-center justify-between gap-1.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: preset.accentColor }}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      {preset.name}
+                    </span>
+                  </div>
+                  <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 dark:bg-white/[0.06] dark:text-zinc-400">
+                    {protocolShortLabel(preset.wireProtocol)}
                   </span>
                 </div>
                 <span className="line-clamp-1 text-[11px] text-zinc-500 dark:text-zinc-400">

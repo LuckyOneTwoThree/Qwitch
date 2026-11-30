@@ -13,10 +13,12 @@ import { SelectMenu } from "../ui/SelectMenu";
 import { useQwitch } from "../../context/QwitchContext";
 import {
   API_PROVIDER_PRESETS,
+  API_PROVIDER_PRESET_CATEGORIES,
   buildUpstreamEndpointPreview,
   type ApiAuthScheme,
   type ApiManualModelEntry,
   type ApiProviderPreset,
+  type ApiProviderPresetCategory,
   type ApiProviderRecord,
   type ApiProviderTestResult,
 } from "../../types/apiProvider";
@@ -60,6 +62,7 @@ export function ApiProviderModal({
   const { saveApiProvider, testApiProvider, showToast } = useQwitch();
   const titleId = useId();
 
+  const [presetCategory, setPresetCategory] = useState<"all" | ApiProviderPresetCategory>("all");
   const [presetId, setPresetId] = useState<string>("deepseek");
   const [name, setName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
@@ -85,9 +88,9 @@ export function ApiProviderModal({
     setBaseUrl(preset.baseUrl);
     setWireProtocol(preset.wireProtocol);
     setAuthScheme(preset.authScheme);
-    setAuthHeaderName("");
-    setModelsPath("");
-    setAllowLanHttp(preset.id === "ollama");
+    setAuthHeaderName(preset.authHeaderName ?? "");
+    setModelsPath(preset.modelsPath ?? "");
+    setAllowLanHttp(Boolean(preset.allowLanHttp));
     setAccentColor(preset.accentColor);
     setManualModels(
       preset.defaultModels.map((id) => ({
@@ -96,6 +99,19 @@ export function ApiProviderModal({
     );
     setTestResult(null);
   };
+
+  const selectedPreset = useMemo(
+    () => API_PROVIDER_PRESETS.find((p) => p.id === presetId),
+    [presetId]
+  );
+
+  const visiblePresets = useMemo(
+    () =>
+      presetCategory === "all"
+        ? API_PROVIDER_PRESETS
+        : API_PROVIDER_PRESETS.filter((p) => p.category === presetCategory),
+    [presetCategory]
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -193,7 +209,7 @@ export function ApiProviderModal({
       showToast("请填写 Base URL", "warning");
       return;
     }
-    if (!editingProvider && !initialApiKey.trim() && presetId !== "ollama") {
+    if (!editingProvider && !initialApiKey.trim() && !selectedPreset?.allowEmptyKey) {
       showToast("请至少填写第一把 API Key", "warning");
       return;
     }
@@ -262,16 +278,46 @@ export function ApiProviderModal({
           <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
             {!editingProvider && (
               <div>
-                <div className="mb-1.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-                  快速选择厂商预设（均可手动覆盖）
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                    快速选择厂商预设（均可手动覆盖）
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setPresetCategory("all")}
+                      className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+                        presetCategory === "all"
+                          ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                          : "bg-zinc-100 text-zinc-600 hover:text-zinc-900 dark:bg-white/[0.06] dark:text-zinc-300"
+                      }`}
+                    >
+                      全部 ({API_PROVIDER_PRESETS.length})
+                    </button>
+                    {API_PROVIDER_PRESET_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setPresetCategory(cat.id)}
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+                          presetCategory === cat.id
+                            ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                            : "bg-zinc-100 text-zinc-600 hover:text-zinc-900 dark:bg-white/[0.06] dark:text-zinc-300"
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {API_PROVIDER_PRESETS.map((preset) => {
+                  {visiblePresets.map((preset) => {
                     const active = presetId === preset.id;
                     return (
                       <button
                         key={preset.id}
                         type="button"
+                        title={preset.tagline}
                         onClick={() => applyPreset(preset)}
                         className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
                           active
@@ -289,6 +335,14 @@ export function ApiProviderModal({
                     );
                   })}
                 </div>
+                {selectedPreset && (
+                  <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    {selectedPreset.tagline} · 默认协议：
+                    <span className="font-mono text-zinc-700 dark:text-zinc-300">
+                      {selectedPreset.wireProtocol}
+                    </span>
+                  </p>
+                )}
               </div>
             )}
 

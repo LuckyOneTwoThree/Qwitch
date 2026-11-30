@@ -13,10 +13,11 @@ import {
   CheckCircle2,
   XCircle,
   AlertTriangle,
+  Info,
 } from "lucide-react";
 import { PluginCenterCard } from "../../components/plugins/PluginCenterCard";
 
-export type SettingsTabId = "general" | "automation" | "clients" | "plugins";
+export type SettingsTabId = "general" | "automation" | "clients" | "plugins" | "about";
 type SavingSectionKey = "jitter" | "logs" | "paths" | "plugins" | null;
 
 function parsePortInput(raw: string): number | null {
@@ -35,7 +36,8 @@ const SETTINGS_TABS: ReadonlyArray<{
   { id: "general", label: "常规与外观", desc: "主题、菜单栏常驻与自启动" },
   { id: "automation", label: "自动化与日志", desc: "定时巡检、防风控延迟与日志归档" },
   { id: "clients", label: "客户端环境", desc: "桌面端进程探测与路径覆盖" },
-  { id: "plugins", label: "插件与关于", desc: "适配器清单、外部插件与版本更新" },
+  { id: "plugins", label: "插件中心", desc: "双端插件管理、适配器清单与信任控制" },
+  { id: "about", label: "关于与更新", desc: "版本检查、自动更新与项目信息" },
 ];
 import { useQwitch } from "../../context/QwitchContext";
 import { UpdateCard } from "../../components/UpdateCard";
@@ -1013,8 +1015,41 @@ export function SettingsView({
               )}
             </div>
           )}
+        </div>
+      )}
 
+      {activeTab === "about" && (
+        <div className="grid grid-cols-1 gap-4 @lg:grid-cols-2">
           <UpdateCard />
+          <div className="surface-card p-5 @lg:col-span-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              <Info className="h-4 w-4 text-brand-500" aria-hidden="true" />
+              关于 Qwitch
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+              Qwitch 是一款本地优先（Local-First）的 AI 工具多账号资产、每日签到与本地三协议聚合网关管理器。所有敏感凭据均通过系统钥匙串主密钥加密存储于本机 SQLite，不上传任何第三方服务器。
+            </p>
+            <div className="mt-3 grid grid-cols-1 gap-2 text-xs sm:grid-cols-3">
+              <div className="rounded-xl border border-zinc-100 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">本地网关协议</div>
+                <div className="mt-0.5 font-medium text-zinc-800 dark:text-zinc-200">
+                  OpenAI / Responses / Anthropic
+                </div>
+              </div>
+              <div className="rounded-xl border border-zinc-100 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">凭据安全</div>
+                <div className="mt-0.5 font-medium text-zinc-800 dark:text-zinc-200">
+                  AES-256-GCM + 系统钥匙串
+                </div>
+              </div>
+              <div className="rounded-xl border border-zinc-100 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">开源仓库</div>
+                <div className="mt-0.5 truncate font-mono text-[11px] text-zinc-800 dark:text-zinc-200">
+                  LuckyOneTwoThree/Qwitch
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

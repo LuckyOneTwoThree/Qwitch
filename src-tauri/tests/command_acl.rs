@@ -105,3 +105,90 @@ fn tray_capabilities_are_a_subset_of_registered_commands() {
         "tray.json 授权了未注册的命令：{unknown:?}"
     );
 }
+
+/// 递归收集前端源码文件。
+fn collect_frontend_sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_frontend_sources(&path, out);
+        } else if matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("ts") | Some("tsx")
+        ) && !path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.contains(".test."))
+        {
+            out.push(path);
+        }
+    }
+}
+
+/// 从 `invoke("cmd")` / `invoke<T>("cmd")` 里提取命令名。
+fn invoked_commands(source: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let bytes = source.as_bytes();
+    let mut idx = 0usize;
+    while let Some(pos) = source[idx..].find("invoke") {
+        let mut cursor = idx + pos + "invoke".len();
+        idx = cursor;
+        // 跳过泛型参数 `invoke<T>(`
+        if bytes.get(cursor) == Some(&b'<') {
+            let Some(end) = source[cursor..].find('>') else {
+                continue;
+            };
+            cursor += end + 1;
+        }
+        let rest = &source[cursor..];
+        let rest_trimmed = rest.trim_start();
+        if !rest_trimmed.starts_with('(') {
+            continue;
+        }
+        let after_paren = rest_trimmed[1..].trim_start();
+        let Some(quote) = after_paren.strip_prefix('"') else {
+            continue;
+        };
+        let name: String = quote
+            .chars()
+            .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
+            .collect();
+        if !name.is_empty() {
+            out.insert(name);
+        }
+    }
+    out
+}
+
+/// 前端实际 invoke 的命令，必须在**每个**窗口的 capability 里都被授权。
+///
+/// 这条不变式比「capability ⊆ 已注册命令」更贴近用户可见的失败：托盘与主窗口加载
+/// 同一份 bundle，任何一条命令漏在 tray.json 里，托盘上的合法操作就会在运行时被
+/// ACL 拒绝（真机踩过：托盘切换主题触发 save_app_settings 被拒，前端把错误吞成
+/// 一条 toast，表现为「按钮点了没反应」）。
+#[test]
+fn frontend_invoked_commands_are_allowed_in_every_window() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    collect_frontend_sources(&root.join("../src"), &mut files);
+    assert!(!files.is_empty(), "未找到任何前端源码");
+
+    let mut invoked = BTreeSet::new();
+    for file in files {
+        let source = fs::read_to_string(&file).unwrap_or_default();
+        invoked.extend(invoked_commands(&source));
+    }
+    assert!(!invoked.is_empty(), "未能解析出任何 invoke 调用");
+
+    for cap in ["capabilities/default.json", "capabilities/tray.json"] {
+        let allowed = allowed_commands(&read(root, cap));
+        let missing: Vec<_> = invoked.difference(&allowed).cloned().collect();
+        assert!(
+            missing.is_empty(),
+            "{cap} 缺少前端实际调用的命令授权（运行时会报 `not allowed by ACL`）：{missing:?}"
+        );
+    }
+}

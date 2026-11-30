@@ -1011,7 +1011,11 @@ fn epoch_num_to_rfc3339(n: i64) -> Option<String> {
 
 fn strip_bearer_prefix(raw: &str) -> &str {
     let trimmed = raw.trim();
-    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+    if trimmed
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"bearer "))
+    {
         trimmed[7..].trim()
     } else {
         trimmed
@@ -1732,7 +1736,7 @@ mod tests {
         assert_eq!(imported.capability_flags(), (true, true));
 
         let backup = adapter.backup_session(&scoped).await.expect("backup");
-        assert_eq!(backup.files.len(), 3);
+        assert_eq!(backup.len(), 3);
 
         // 切换到账号 B
         let at_b = make_jwt(
@@ -2460,5 +2464,11 @@ mod tests {
             Some(redirect_uri)
         );
         assert_eq!(params.get("state").map(String::as_str), Some(state));
+    }
+
+    #[test]
+    fn strip_bearer_prefix_handles_multibyte_utf8_without_panicking() {
+        assert_eq!(strip_bearer_prefix("请粘贴令牌内容"), "请粘贴令牌内容");
+        assert_eq!(strip_bearer_prefix("Bearer tok_123"), "tok_123");
     }
 }

@@ -55,6 +55,19 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
         }
     }
 
+    if let Some(ingress) = &manifest.ingress_profile {
+        if let Some(wiring) = &ingress.declarative_wiring {
+            for p in wiring
+                .detect
+                .macos_config_paths
+                .iter()
+                .chain(wiring.detect.windows_config_paths.iter())
+            {
+                crate::plugins::declarative::validate_declarative_config_path(p)?;
+            }
+        }
+    }
+
     let hash = adapter_content_hash(dir)?;
     Ok((manifest, hash))
 }
@@ -343,11 +356,29 @@ pub fn commit_staged_plugin(staged: StagedPlugin, data_dir: &Path) -> Result<Pat
         return Err("暂存插件内容哈希在确认期间发生变更，已中止安装".into());
     }
     let final_dir = plugins_root_dir(data_dir).join(&staged.manifest.id);
-    if final_dir.exists() {
-        std::fs::remove_dir_all(&final_dir).map_err(|e| format!("清理旧版插件目录失败: {e}"))?;
+    let backup_dir = if final_dir.exists() {
+        let bak = plugins_root_dir(data_dir).join(format!(
+            ".backup-{}-{}",
+            staged.manifest.id,
+            Uuid::new_v4()
+        ));
+        std::fs::rename(&final_dir, &bak).map_err(|e| format!("备份旧版插件目录失败: {e}"))?;
+        Some(bak)
+    } else {
+        None
+    };
+
+    if let Err(e) = std::fs::rename(&staged.staging_dir, &final_dir) {
+        if let Some(ref bak) = backup_dir {
+            let _ = std::fs::rename(bak, &final_dir);
+        }
+        let _ = std::fs::remove_dir_all(&staged.staging_dir);
+        return Err(format!("落盘插件目录失败: {e}"));
     }
-    std::fs::rename(&staged.staging_dir, &final_dir)
-        .map_err(|e| format!("落盘插件目录失败: {e}"))?;
+
+    if let Some(bak) = backup_dir {
+        let _ = std::fs::remove_dir_all(&bak);
+    }
     Ok(final_dir)
 }
 

@@ -371,16 +371,16 @@ pub async fn pick_file(
 /// 拉起某工具的隔离 profile（`--user-data-dir`），用于首次在该 profile 登录以注册独立设备。
 /// 返回 profile 根目录（即 `--user-data-dir` 指向目录），供后续按 profile 导入采集设备身份。
 #[tauri::command]
-pub fn launch_tool_profile(
+pub async fn launch_tool_profile(
     state: State<'_, AppState>,
     tool_id: String,
     profile_dir: String,
 ) -> Result<String, String> {
-    let dir = profile_dir.trim();
+    let dir = profile_dir.trim().to_string();
     if dir.is_empty() {
         return Err("profile_dir 不能为空".into());
     }
-    let Some(adapter) = state.adapters.get(&tool_id) else {
+    let Some(adapter) = state.adapters.get(&tool_id).cloned() else {
         return Err(format!("未知工具适配器: {tool_id}"));
     };
     if !adapter.manifest().capabilities.supports_multi_instance {
@@ -389,24 +389,27 @@ pub fn launch_tool_profile(
             adapter.manifest().name
         ));
     }
-    let settings = load_app_settings(&state.db);
-    let exe = resolve_client_executable(state.host.as_ref(), &settings, &tool_id)
-        .ok_or_else(|| format!("未检测到 {tool_id} 客户端安装路径，请先在设置中配置"))?;
-    let profile = PathBuf::from(dir);
-    std::fs::create_dir_all(&profile).map_err(|e| format!("创建 profile 目录失败: {e}"))?;
-    let extensions_dir = profile.join("extensions");
-    std::fs::create_dir_all(&extensions_dir).ok();
-    let args = vec![
-        "--user-data-dir".to_string(),
-        profile.to_string_lossy().to_string(),
-        "--extensions-dir".to_string(),
-        extensions_dir.to_string_lossy().to_string(),
-    ];
-    state
-        .host
-        .launch_client(&exe, &args)
-        .map_err(|e| e.to_string())?;
-    Ok(profile.to_string_lossy().to_string())
+    let db = Arc::clone(&state.db);
+    let host = Arc::clone(&state.host);
+    tokio::task::spawn_blocking(move || {
+        let settings = load_app_settings(&db);
+        let exe = resolve_client_executable(host.as_ref(), &settings, &tool_id)
+            .ok_or_else(|| format!("未检测到 {tool_id} 客户端安装路径，请先在设置中配置"))?;
+        let profile = PathBuf::from(dir);
+        std::fs::create_dir_all(&profile).map_err(|e| format!("创建 profile 目录失败: {e}"))?;
+        let extensions_dir = profile.join("extensions");
+        std::fs::create_dir_all(&extensions_dir).ok();
+        let args = vec![
+            "--user-data-dir".to_string(),
+            profile.to_string_lossy().to_string(),
+            "--extensions-dir".to_string(),
+            extensions_dir.to_string_lossy().to_string(),
+        ];
+        host.launch_client(&exe, &args).map_err(|e| e.to_string())?;
+        Ok(profile.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("后台任务执行失败: {e}"))?
 }
 
 #[cfg(test)]
@@ -524,13 +527,22 @@ mod profile_resolve_tests {
 /// **安全**：可执行文件经 `resolve_client_executable` → `validate_client_executable`
 /// 双重校验（名称白名单 + bundle 结构 + 受信任安装目录），与切号路径同一套约束。
 #[tauri::command]
-pub fn launch_tool_client(state: State<'_, AppState>, tool_id: String) -> Result<String, String> {
-    let settings = load_app_settings(&state.db);
-    let exe = resolve_client_executable(state.host.as_ref(), &settings, &tool_id)
-        .ok_or_else(|| format!("未检测到 {tool_id} 客户端安装路径，请先在设置中配置客户端路径"))?;
-    state
-        .host
-        .launch_client(&exe, &[])
-        .map_err(|e| format!("启动 {tool_id} 客户端失败: {e}"))?;
-    Ok(exe.to_string_lossy().to_string())
+pub async fn launch_tool_client(
+    state: State<'_, AppState>,
+    tool_id: String,
+) -> Result<String, String> {
+    let db = Arc::clone(&state.db);
+    let host = Arc::clone(&state.host);
+    tokio::task::spawn_blocking(move || {
+        let settings = load_app_settings(&db);
+        let exe =
+            resolve_client_executable(host.as_ref(), &settings, &tool_id).ok_or_else(|| {
+                format!("未检测到 {tool_id} 客户端安装路径，请先在设置中配置客户端路径")
+            })?;
+        host.launch_client(&exe, &[])
+            .map_err(|e| format!("启动 {tool_id} 客户端失败: {e}"))?;
+        Ok(exe.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("后台任务执行失败: {e}"))?
 }

@@ -179,10 +179,26 @@ export function useAccountStore({
             }
           })
         );
-        setClientStatuses((prev) => ({
-          ...prev,
-          ...Object.fromEntries(entries),
-        }));
+        setClientStatuses((prev) => {
+          let changed = false;
+          for (const [tid, status] of entries) {
+            const cur = prev[tid];
+            if (
+              !cur ||
+              cur.isRunning !== status.isRunning ||
+              cur.executablePath !== status.executablePath ||
+              cur.configDir !== status.configDir
+            ) {
+              changed = true;
+              break;
+            }
+          }
+          if (!changed) return prev;
+          return {
+            ...prev,
+            ...Object.fromEntries(entries),
+          };
+        });
         return;
       }
 
@@ -275,7 +291,7 @@ export function useAccountStore({
   const refreshAccountSummaries = useCallback(
     async (ids: string[]) => {
       if (!isTauriRuntime || ids.length === 0) return;
-      const seq = accountSyncSeqRef.current;
+      const seq = ++accountSyncSeqRef.current;
       try {
         const fetched = await Promise.all(
           ids.map((id) =>
@@ -347,13 +363,15 @@ export function useAccountStore({
       event: string,
       handler: (payload: T) => void
     ) => {
-      void listen<T>(event, (ev) => handler(ev.payload)).then((fn) => {
-        if (cancelled) {
-          fn();
-        } else {
-          unlisteners.push(fn);
-        }
-      });
+      void listen<T>(event, (ev) => handler(ev.payload))
+        .then((fn) => {
+          if (cancelled) {
+            fn();
+          } else {
+            unlisteners.push(fn);
+          }
+        })
+        .catch((err) => console.warn(`[Qwitch] 监听事件 ${event} 失败：`, err));
     };
 
     const scheduleSync = () => {

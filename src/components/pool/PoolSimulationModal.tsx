@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { Modal } from "../ui/Modal";
-import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
+import { useCooldownNowMs, usePoolPrototype } from "../../context/usePoolPrototypeStore";
 import {
   MEMBER_TIER_META,
   POOL_STRATEGY_META,
@@ -46,7 +46,8 @@ export function PoolSimulationModal({
   onOpenRoutingView?: () => void;
 }) {
   const titleId = useId();
-  const { pools, agentBindings, gateway, nowMs, runPoolSimulation } = usePoolPrototype();
+  const nowMs = useCooldownNowMs();
+  const { pools, agentBindings, gateway, runPoolSimulation } = usePoolPrototype();
 
   const [agentId, setAgentId] = useState<TargetAgentId>("dsh");
   const [poolId, setPoolId] = useState<string>(defaultPoolId || pools[0]?.id || "");

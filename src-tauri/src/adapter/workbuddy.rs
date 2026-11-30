@@ -368,6 +368,7 @@ impl WorkBuddyAdapter {
             }
             Err(_) => {
                 let _ = child.start_kill();
+                let _ = child.wait().await;
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
                     message: "WorkBuddy 解密助手执行超时".into(),

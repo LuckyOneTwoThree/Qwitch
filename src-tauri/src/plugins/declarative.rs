@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::adapter::write_private_file_atomic;
 use crate::domain::{CredentialEnvelope, PoolMember};
@@ -84,6 +84,79 @@ pub struct TemplateContext {
     pub models_map: Value,
 }
 
+pub fn validate_declarative_config_path(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("声明式入口配置路径不能为空".into());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(format!("声明式入口配置路径包含控制字符: {raw}"));
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let rest = normalized
+        .strip_prefix("~/")
+        .or_else(|| normalized.strip_prefix("%USERPROFILE%/"))
+        .or_else(|| normalized.strip_prefix("%APPDATA%/"))
+        .or_else(|| normalized.strip_prefix("%LOCALAPPDATA%/"))
+        .ok_or_else(|| {
+            format!(
+                "声明式入口配置路径必须以 ~/、%USERPROFILE%/、%APPDATA%/ 或 %LOCALAPPDATA%/ 开头: {raw}"
+            )
+        })?;
+    let mut has_normal = false;
+    for comp in Path::new(rest).components() {
+        match comp {
+            Component::Normal(_) => has_normal = true,
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("声明式入口配置路径包含非法遍历或绝对段: {raw}"));
+            }
+        }
+    }
+    if !has_normal {
+        return Err(format!("声明式入口配置路径缺少有效文件名: {raw}"));
+    }
+    Ok(())
+}
+
+fn resolve_anchor_and_rel(
+    raw: &str,
+    base_dir_override: Option<&Path>,
+) -> Result<(PathBuf, PathBuf), String> {
+    validate_declarative_config_path(raw)?;
+    let normalized = raw.trim().replace('\\', "/");
+    let (prefix_kind, rest) = if let Some(rest) = normalized.strip_prefix("~/") {
+        ("home", rest)
+    } else if let Some(rest) = normalized.strip_prefix("%USERPROFILE%/") {
+        ("home", rest)
+    } else if let Some(rest) = normalized.strip_prefix("%APPDATA%/") {
+        ("appdata", rest)
+    } else if let Some(rest) = normalized.strip_prefix("%LOCALAPPDATA%/") {
+        ("localappdata", rest)
+    } else {
+        return Err(format!("声明式入口配置路径缺少受控前缀: {raw}"));
+    };
+
+    if let Some(base) = base_dir_override {
+        return Ok((base.to_path_buf(), PathBuf::from(rest)));
+    }
+
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
+        .ok_or_else(|| "无法解析用户主目录（HOME/USERPROFILE 未设置）".to_string())?;
+    let anchor = match prefix_kind {
+        "appdata" => std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData/Roaming")),
+        "localappdata" => std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData/Local")),
+        _ => home,
+    };
+    Ok((anchor, PathBuf::from(rest)))
+}
+
 pub struct DeclarativeIngressPlugin {
     id: String,
     name: String,
@@ -118,50 +191,58 @@ impl DeclarativeIngressPlugin {
         &self.name
     }
 
-    fn resolve_path(raw: &str, base_dir_override: Option<&Path>) -> PathBuf {
-        let normalized = raw.replace('\\', "/");
-        if let Some(base) = base_dir_override {
-            let rel = normalized
-                .trim_start_matches("~/")
-                .trim_start_matches("%USERPROFILE%/")
-                .trim_start_matches("%APPDATA%/")
-                .trim_start_matches("%LOCALAPPDATA%/");
-            return base.join(rel);
+    fn configured_raw_paths(&self) -> &[String] {
+        #[cfg(target_os = "windows")]
+        return &self.spec.detect.windows_config_paths;
+        #[cfg(not(target_os = "windows"))]
+        return &self.spec.detect.macos_config_paths;
+    }
+
+    fn resolve_path_checked(
+        raw: &str,
+        base_dir_override: Option<&Path>,
+    ) -> Result<PathBuf, String> {
+        let (anchor, rel) = resolve_anchor_and_rel(raw, base_dir_override)?;
+        let target = anchor.join(&rel);
+
+        // 沿途检查 anchor 之下的相对路径段与目标本身，拒绝任何符号链接（防止通过链接跳出受控目录）
+        let mut probe = anchor.clone();
+        for comp in rel.components() {
+            probe.push(comp);
+            if let Ok(meta) = std::fs::symlink_metadata(&probe) {
+                if meta.file_type().is_symlink() {
+                    return Err(format!("配置路径包含符号链接: {}", probe.display()));
+                }
+            }
         }
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
-            .unwrap_or_else(|| PathBuf::from("."));
-        if let Some(rest) = normalized.strip_prefix("~/") {
-            return home.join(rest);
+
+        // 若 anchor 已存在，对最深已存在祖先做 canonicalize 归属校验
+        if anchor.exists() {
+            let canonical_anchor =
+                std::fs::canonicalize(&anchor).map_err(|e| format!("规范化配置根目录失败: {e}"))?;
+            let mut ancestor = target.as_path();
+            while !ancestor.exists() {
+                match ancestor.parent() {
+                    Some(p) => ancestor = p,
+                    None => break,
+                }
+            }
+            if ancestor.exists() {
+                let canonical_existing = std::fs::canonicalize(ancestor)
+                    .map_err(|e| format!("规范化目标路径失败: {e}"))?;
+                if !canonical_existing.starts_with(&canonical_anchor) {
+                    return Err(format!("目标路径越界: {}", target.display()));
+                }
+            }
         }
-        if let Some(rest) = normalized.strip_prefix("%USERPROFILE%/") {
-            return home.join(rest);
-        }
-        if let Some(rest) = normalized.strip_prefix("%APPDATA%/") {
-            let appdata = std::env::var_os("APPDATA")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join("AppData/Roaming"));
-            return appdata.join(rest);
-        }
-        if let Some(rest) = normalized.strip_prefix("%LOCALAPPDATA%/") {
-            let local = std::env::var_os("LOCALAPPDATA")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join("AppData/Local"));
-            return local.join(rest);
-        }
-        PathBuf::from(raw)
+
+        Ok(target)
     }
 
     fn configured_paths(&self, base_dir_override: Option<&Path>) -> Vec<PathBuf> {
-        #[cfg(target_os = "windows")]
-        let raw_paths = &self.spec.detect.windows_config_paths;
-        #[cfg(not(target_os = "windows"))]
-        let raw_paths = &self.spec.detect.macos_config_paths;
-
-        raw_paths
+        self.configured_raw_paths()
             .iter()
-            .map(|p| Self::resolve_path(p, base_dir_override))
+            .filter_map(|p| Self::resolve_path_checked(p, base_dir_override).ok())
             .collect()
     }
 
@@ -188,12 +269,12 @@ impl DeclarativeIngressPlugin {
         ctx: &TemplateContext,
         base_dir_override: Option<&Path>,
     ) -> Result<PathBuf, String> {
-        let files = self.configured_paths(base_dir_override);
         let idx = self.spec.patch.target_file_index;
-        let target = files
+        let raw_path = self
+            .configured_raw_paths()
             .get(idx)
-            .ok_or_else(|| format!("声明式入口 {} 缺少目标配置文件索引 {idx}", self.id))?
-            .clone();
+            .ok_or_else(|| format!("声明式入口 {} 缺少目标配置文件索引 {idx}", self.id))?;
+        let target = Self::resolve_path_checked(raw_path, base_dir_override)?;
 
         let format_lower = self.spec.patch.format.trim().to_ascii_lowercase();
         if !matches!(format_lower.as_str(), "json" | "jsonc") {
@@ -487,5 +568,21 @@ mod tests {
         assert!(plugin.is_running_in_snapshot("Qoder.exe 1234"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validates_declarative_config_paths_against_traversal_and_absolute_escapes() {
+        assert!(validate_declarative_config_path(
+            "~/Library/Application Support/MyAgent/config.json"
+        )
+        .is_ok());
+        assert!(validate_declarative_config_path("%APPDATA%\\MyAgent\\config.json").is_ok());
+        assert!(validate_declarative_config_path("~/../../etc/passwd").is_err());
+        assert!(validate_declarative_config_path("/etc/passwd").is_err());
+        assert!(
+            validate_declarative_config_path(r"C:\Windows\System32\drivers\etc\hosts").is_err()
+        );
+        assert!(validate_declarative_config_path("%APPDATA%/../evil.json").is_err());
+        assert!(validate_declarative_config_path("   ").is_err());
     }
 }

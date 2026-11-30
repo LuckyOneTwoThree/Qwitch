@@ -1484,7 +1484,8 @@ impl QwitchDatabase {
         let models_json = serde_json::to_string(&scoped_models)?;
 
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        let max_prio: i64 = conn.query_row(
+        let tx = conn.unchecked_transaction()?;
+        let max_prio: i64 = tx.query_row(
             "SELECT COALESCE(MAX(priority), 0) FROM pool_members WHERE pool_id = ?1",
             params![pool_id],
             |r| r.get(0),
@@ -1492,7 +1493,7 @@ impl QwitchDatabase {
         let mut next_prio = max_prio + 1;
 
         for cand in candidates.iter().filter(|c| c.tool_id == tool_id) {
-            let existing: Option<String> = conn
+            let existing: Option<String> = tx
                 .query_row(
                     "SELECT id FROM pool_members WHERE pool_id = ?1 AND account_id = ?2",
                     params![pool_id, cand.account_id],
@@ -1500,7 +1501,7 @@ impl QwitchDatabase {
                 )
                 .optional()?;
             if let Some(mid) = existing {
-                conn.execute(
+                tx.execute(
                     "UPDATE pool_members SET supported_models_json = ?1 WHERE id = ?2",
                     params![models_json, mid],
                 )?;
@@ -1511,7 +1512,7 @@ impl QwitchDatabase {
                 } else {
                     MemberTier::T1Primary
                 };
-                conn.execute(
+                tx.execute(
                     "INSERT INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
                     params![mid, pool_id, cand.account_id, models_json, tier.as_str(), next_prio],
@@ -1520,13 +1521,14 @@ impl QwitchDatabase {
             }
         }
 
-        Self::resync_pool_policies_locked(&conn, pool_id)?;
+        Self::resync_pool_policies_locked(&tx, pool_id)?;
         for mid in &scoped_models {
-            conn.execute(
+            tx.execute(
                 "UPDATE pool_model_policies SET enabled = 1 WHERE pool_id = ?1 AND model_id = ?2",
                 params![pool_id, mid],
             )?;
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1722,7 +1724,8 @@ impl QwitchDatabase {
             .collect();
 
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        let max_prio: i64 = conn.query_row(
+        let tx = conn.unchecked_transaction()?;
+        let max_prio: i64 = tx.query_row(
             "SELECT COALESCE(MAX(priority), 0) FROM pool_members WHERE pool_id = ?1",
             params![pool_id],
             |r| r.get(0),
@@ -1745,7 +1748,7 @@ impl QwitchDatabase {
                     .collect()
             };
 
-            let existing: Option<(String, String)> = conn
+            let existing: Option<(String, String)> = tx
                 .query_row(
                     "SELECT id, supported_models_json FROM pool_members WHERE pool_id = ?1 AND account_id = ?2",
                     params![pool_id, item.account_id],
@@ -1760,7 +1763,7 @@ impl QwitchDatabase {
                         merged.push(m);
                     }
                 }
-                conn.execute(
+                tx.execute(
                     "UPDATE pool_members SET supported_models_json = ?1 WHERE id = ?2",
                     params![serde_json::to_string(&merged)?, mid],
                 )?;
@@ -1771,7 +1774,7 @@ impl QwitchDatabase {
                 } else {
                     item.tier
                 };
-                conn.execute(
+                tx.execute(
                     "INSERT INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
                     params![
@@ -1787,39 +1790,45 @@ impl QwitchDatabase {
             }
         }
 
-        Self::resync_pool_policies_locked(&conn, pool_id)?;
+        Self::resync_pool_policies_locked(&tx, pool_id)?;
+        tx.commit()?;
         Ok(())
     }
 
     pub fn remove_pool_member(&self, pool_id: &str, member_id: &str) -> Result<(), StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        let affected = conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        let affected = tx.execute(
             "DELETE FROM pool_members WHERE id = ?1 AND pool_id = ?2",
             params![member_id, pool_id],
         )?;
         if affected == 0 {
             return Err(StorageError::NotFound(member_id.to_string()));
         }
-        let mut stmt = conn.prepare(
-            "SELECT id FROM pool_members WHERE pool_id = ?1 ORDER BY priority ASC, id ASC",
-        )?;
-        let remaining: Vec<String> = stmt
-            .query_map(params![pool_id], |r| r.get(0))?
-            .collect::<Result<Vec<_>, _>>()?;
+        let remaining: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM pool_members WHERE pool_id = ?1 ORDER BY priority ASC, id ASC",
+            )?;
+            let rows = stmt
+                .query_map(params![pool_id], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
         for (i, id) in remaining.iter().enumerate() {
-            conn.execute(
+            tx.execute(
                 "UPDATE pool_members SET priority = ?1 WHERE id = ?2",
                 params![(i + 1) as i64, id],
             )?;
         }
         // 池内已无成员时自动禁用，避免 Agent 挂载一个永不可能成功的空池
         if remaining.is_empty() {
-            conn.execute(
+            tx.execute(
                 "UPDATE account_pools SET enabled = 0 WHERE id = ?1",
                 params![pool_id],
             )?;
         }
-        Self::resync_pool_policies_locked(&conn, pool_id)?;
+        Self::resync_pool_policies_locked(&tx, pool_id)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -2063,11 +2072,18 @@ impl QwitchDatabase {
                 now
             ],
         )?;
-        let _ = conn.execute(
-            "DELETE FROM gateway_request_logs
-             WHERE id NOT IN (SELECT id FROM gateway_request_logs ORDER BY id DESC LIMIT 2000)",
-            [],
-        );
+        static TRACE_INSERT_COUNT: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        if TRACE_INSERT_COUNT
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .is_multiple_of(64)
+        {
+            let _ = conn.execute(
+                "DELETE FROM gateway_request_logs
+                 WHERE id < (SELECT id FROM gateway_request_logs ORDER BY id DESC LIMIT 1 OFFSET 1999)",
+                [],
+            );
+        }
         Ok(())
     }
 

@@ -368,7 +368,7 @@ impl QoderAdapter {
     }
 
     async fn fetch_campaigns(&self, headers: &HeaderMap) -> Result<Value, AdapterError> {
-        let url = format!("{DEFAULT_BASE_URL}/sash/api/v1/me/campaigns");
+        let url = format!("{}/sash/api/v1/me/campaigns", self.base_url);
         let resp = self
             .http
             .get(&url)

@@ -130,13 +130,24 @@ fn emit_workspace_updated(app: &AppHandle) {
     let _ = app.emit("qwitch://pool-workspace-updated", ());
 }
 
+async fn run_pool_blocking<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("后台任务执行失败: {e}"))?
+}
+
 #[tauri::command]
 pub async fn get_pool_workspace_state(
     state: State<'_, AppState>,
 ) -> Result<PoolWorkspaceState, String> {
-    // async：Tauri 的同步命令在主线程执行，全量快照（含进程探测与磁盘读）
-    // 会直接冻结窗口；改为 async 后落到运行时的线程池。
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    run_pool_blocking(move || build_workspace_state(&db, &master_key, &gateway)).await
 }
 
 /// 轻量运行状态轮询：只回 6 个 Agent 的 `运行/未运行`。
@@ -165,21 +176,25 @@ pub async fn detect_agent_running_cmd(
 
 /// 套用工具级「内置推荐目录」（码道 / 有道龙虾 / 豆包工作等无探测接口的工具）。
 #[tauri::command]
-pub fn apply_account_preset_models_cmd(
+pub async fn apply_account_preset_models_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<PoolWorkspaceState, String> {
-    let summary = state
-        .db
-        .get_account_summary(&account_id)
-        .map_err(|e| e.to_string())?;
-    state
-        .db
-        .save_preset_account_models(&account_id, &summary.tool_id)
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        let summary = db
+            .get_account_summary(&account_id)
+            .map_err(|e| e.to_string())?;
+        db.save_preset_account_models(&account_id, &summary.tool_id)
+            .map_err(|e| e.to_string())?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 /// 一轮模型探测的执行摘要。
@@ -511,316 +526,401 @@ pub async fn update_gateway_port_cmd(
 }
 
 #[tauri::command]
-pub fn cycle_bridge_runtime_cmd(
+pub async fn cycle_bridge_runtime_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<PoolWorkspaceState, String> {
-    state.gateway.cycle_bridge_runtime();
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        gateway.cycle_bridge_runtime();
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn toggle_proxy_simulation_cmd(
+pub async fn toggle_proxy_simulation_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<PoolWorkspaceState, String> {
-    state.gateway.toggle_proxy_simulation();
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        gateway.toggle_proxy_simulation();
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn create_account_pool(
+pub async fn create_account_pool(
     app: AppHandle,
     state: State<'_, AppState>,
     input: CreatePoolInput,
 ) -> Result<AccountPool, String> {
-    let created = state
-        .db
-        .create_pool(&state.master_key, &input)
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let created = run_pool_blocking(move || {
+        db.create_pool(&master_key, &input)
+            .map_err(|e| e.to_string())
+    })
+    .await?;
     emit_workspace_updated(&app);
     Ok(created)
 }
 
 #[tauri::command]
-pub fn update_account_pool(
+pub async fn update_account_pool(
     app: AppHandle,
     state: State<'_, AppState>,
     pool_id: String,
     patch: UpdatePoolPatch,
 ) -> Result<PoolWorkspaceState, String> {
-    state
-        .db
-        .update_pool(&pool_id, &patch)
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        db.update_pool(&pool_id, &patch)
+            .map_err(|e| e.to_string())?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn delete_account_pool(
+pub async fn delete_account_pool(
     app: AppHandle,
     state: State<'_, AppState>,
     pool_id: String,
 ) -> Result<PoolWorkspaceState, String> {
-    let gw = state.gateway.runtime_state();
-    let stored = state
-        .db
-        .get_stored_agent_bindings()
-        .map_err(|e| e.to_string())?;
-    state.db.delete_pool(&pool_id).map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        let gw = gateway.runtime_state();
+        let stored = db.get_stored_agent_bindings().map_err(|e| e.to_string())?;
+        db.delete_pool(&pool_id).map_err(|e| e.to_string())?;
 
-    let remaining_pools = state
-        .db
-        .list_pools(&state.master_key, &state.gateway.cooldown_snapshot())
-        .map_err(|e| e.to_string())?;
+        let remaining_pools = db
+            .list_pools(&master_key, &gateway.cooldown_snapshot())
+            .map_err(|e| e.to_string())?;
 
-    for b in stored {
-        if b.mounted_pool_ids.contains(&pool_id) {
-            let next_mounted: Vec<String> = b
-                .mounted_pool_ids
-                .into_iter()
-                .filter(|id| id != &pool_id)
-                .collect();
-            apply_agent_wiring(
-                &state.db,
-                &state.master_key,
-                b.agent_id,
-                &next_mounted,
-                b.default_model_key.as_deref(),
-                &b.options,
-                &remaining_pools,
-                &gw.host,
-                gw.port,
-                gw.global_proxy_detected,
-                None,
-            )?;
+        for b in stored {
+            if b.mounted_pool_ids.contains(&pool_id) {
+                let next_mounted: Vec<String> = b
+                    .mounted_pool_ids
+                    .into_iter()
+                    .filter(|id| id != &pool_id)
+                    .collect();
+                apply_agent_wiring(
+                    &db,
+                    &master_key,
+                    b.agent_id,
+                    &next_mounted,
+                    b.default_model_key.as_deref(),
+                    &b.options,
+                    &remaining_pools,
+                    &gw.host,
+                    gw.port,
+                    gw.global_proxy_detected,
+                    None,
+                )?;
+            }
         }
-    }
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn toggle_account_pool_enabled(
+pub async fn toggle_account_pool_enabled(
     app: AppHandle,
     state: State<'_, AppState>,
     pool_id: String,
 ) -> Result<PoolWorkspaceState, String> {
-    state
-        .db
-        .toggle_pool_enabled(&pool_id)
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        db.toggle_pool_enabled(&pool_id)
+            .map_err(|e| e.to_string())?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn reorder_account_pool_member(
+pub async fn reorder_account_pool_member(
     app: AppHandle,
     state: State<'_, AppState>,
     pool_id: String,
     member_id: String,
     direction: String,
 ) -> Result<PoolWorkspaceState, String> {
-    state
-        .db
-        .reorder_pool_member(&pool_id, &member_id, &direction)
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        db.reorder_pool_member(&pool_id, &member_id, &direction)
+            .map_err(|e| e.to_string())?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn toggle_account_pool_member(
+pub async fn toggle_account_pool_member(
     app: AppHandle,
     state: State<'_, AppState>,
     pool_id: String,
     member_id: String,
 ) -> Result<PoolWorkspaceState, String> {
-    state
-        .db
-        .toggle_pool_member(&pool_id, &member_id)
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        db.toggle_pool_member(&pool_id, &member_id)
+            .map_err(|e| e.to_string())?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn toggle_account_pool_member_model(
+pub async fn toggle_account_pool_member_model(
     app: AppHandle,
     state: State<'_, AppState>,
     pool_id: String,
     member_id: String,
     model_id: String,
 ) -> Result<PoolWorkspaceState, String> {
-    state
-        .db
-        .toggle_pool_member_model(&pool_id, &member_id, &model_id)
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        db.toggle_pool_member_model(&pool_id, &member_id, &model_id)
+            .map_err(|e| e.to_string())?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn update_account_pool_member_tier(
+pub async fn update_account_pool_member_tier(
     app: AppHandle,
     state: State<'_, AppState>,
     pool_id: String,
     member_id: String,
     tier: MemberTier,
 ) -> Result<PoolWorkspaceState, String> {
-    state
-        .db
-        .update_pool_member_tier(&pool_id, &member_id, tier)
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        db.update_pool_member_tier(&pool_id, &member_id, tier)
+            .map_err(|e| e.to_string())?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn toggle_account_pool_model_enabled(
+pub async fn toggle_account_pool_model_enabled(
     app: AppHandle,
     state: State<'_, AppState>,
     pool_id: String,
     model_id: String,
 ) -> Result<PoolWorkspaceState, String> {
-    state
-        .db
-        .toggle_pool_model_enabled(&pool_id, &model_id)
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        db.toggle_pool_model_enabled(&pool_id, &model_id)
+            .map_err(|e| e.to_string())?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn set_account_pool_model_fallback(
+pub async fn set_account_pool_model_fallback(
     app: AppHandle,
     state: State<'_, AppState>,
     pool_id: String,
     model_id: String,
     fallback_model_id: Option<String>,
 ) -> Result<PoolWorkspaceState, String> {
-    state
-        .db
-        .set_pool_model_fallback(&pool_id, &model_id, fallback_model_id.as_deref())
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        db.set_pool_model_fallback(&pool_id, &model_id, fallback_model_id.as_deref())
+            .map_err(|e| e.to_string())?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn add_account_pool_members(
+pub async fn add_account_pool_members(
     app: AppHandle,
     state: State<'_, AppState>,
     pool_id: String,
     members: Vec<crate::domain::CreatePoolMemberInput>,
 ) -> Result<PoolWorkspaceState, String> {
-    state
-        .db
-        .add_members_to_pool(&state.master_key, &pool_id, &members)
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        db.add_members_to_pool(&master_key, &pool_id, &members)
+            .map_err(|e| e.to_string())?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn remove_account_pool_member(
+pub async fn remove_account_pool_member(
     app: AppHandle,
     state: State<'_, AppState>,
     pool_id: String,
     member_id: String,
 ) -> Result<PoolWorkspaceState, String> {
-    state
-        .db
-        .remove_pool_member(&pool_id, &member_id)
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        db.remove_pool_member(&pool_id, &member_id)
+            .map_err(|e| e.to_string())?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn inject_pool_member_cooldown(
+pub async fn inject_pool_member_cooldown(
     app: AppHandle,
     state: State<'_, AppState>,
     pool_id: String,
     member_id: String,
 ) -> Result<PoolWorkspaceState, String> {
-    let cooldowns = state.gateway.cooldown_snapshot();
-    let pools = state
-        .db
-        .list_pools(&state.master_key, &cooldowns)
-        .map_err(|e| e.to_string())?;
-    let pool = pools
-        .iter()
-        .find(|p| p.id == pool_id)
-        .ok_or_else(|| format!("找不到号池 {pool_id}"))?;
-    let member = pool
-        .members
-        .iter()
-        .find(|m| m.id == member_id)
-        .ok_or_else(|| format!("找不到成员 {member_id}"))?;
-    let until = chrono::Utc::now().timestamp_millis()
-        + (pool.cooldown_seconds.clamp(10, 86_400) as i64) * 1000;
-    state.gateway.set_member_cooldown(&member.account_id, until);
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        let cooldowns = gateway.cooldown_snapshot();
+        let pools = db
+            .list_pools(&master_key, &cooldowns)
+            .map_err(|e| e.to_string())?;
+        let pool = pools
+            .iter()
+            .find(|p| p.id == pool_id)
+            .ok_or_else(|| format!("找不到号池 {pool_id}"))?;
+        let member = pool
+            .members
+            .iter()
+            .find(|m| m.id == member_id)
+            .ok_or_else(|| format!("找不到成员 {member_id}"))?;
+        let until = chrono::Utc::now().timestamp_millis()
+            + (pool.cooldown_seconds.clamp(10, 86_400) as i64) * 1000;
+        gateway.set_member_cooldown(&member.account_id, until);
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn clear_pool_member_cooldown(
+pub async fn clear_pool_member_cooldown(
     app: AppHandle,
     state: State<'_, AppState>,
     pool_id: String,
     member_id: String,
 ) -> Result<PoolWorkspaceState, String> {
-    let cooldowns = state.gateway.cooldown_snapshot();
-    let pools = state
-        .db
-        .list_pools(&state.master_key, &cooldowns)
-        .map_err(|e| e.to_string())?;
-    if let Some(member) = pools
-        .iter()
-        .find(|p| p.id == pool_id)
-        .and_then(|p| p.members.iter().find(|m| m.id == member_id))
-    {
-        state.gateway.clear_member_cooldown(&member.account_id);
-    }
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        let cooldowns = gateway.cooldown_snapshot();
+        let pools = db
+            .list_pools(&master_key, &cooldowns)
+            .map_err(|e| e.to_string())?;
+        if let Some(member) = pools
+            .iter()
+            .find(|p| p.id == pool_id)
+            .and_then(|p| p.members.iter().find(|m| m.id == member_id))
+        {
+            gateway.clear_member_cooldown(&member.account_id);
+        }
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn authorize_codearts_isolated_cmd(
+pub async fn authorize_codearts_isolated_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<PoolWorkspaceState, String> {
-    state
-        .db
-        .authorize_codearts_isolated(&state.master_key, &account_id)
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        db.authorize_codearts_isolated(&master_key, &account_id)
+            .map_err(|e| e.to_string())?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
-#[tauri::command]
-pub fn update_agent_mounted_pools_cmd(
-    app: AppHandle,
-    state: State<'_, AppState>,
+fn update_agent_mounted_pools_sync(
+    db: &QwitchDatabase,
+    master_key: &[u8; 32],
+    gateway: &GatewayRuntime,
     agent_id: TargetAgentId,
     mounted_pool_ids: Vec<String>,
     default_model_key: Option<String>,
 ) -> Result<PoolWorkspaceState, String> {
-    let gw = state.gateway.runtime_state();
-    let pools = state
-        .db
-        .list_pools(&state.master_key, &state.gateway.cooldown_snapshot())
+    let gw = gateway.runtime_state();
+    let pools = db
+        .list_pools(master_key, &gateway.cooldown_snapshot())
         .map_err(|e| e.to_string())?;
-    let existing = state
-        .db
+    let existing = db
         .get_stored_agent_bindings()
         .map_err(|e| e.to_string())?
         .into_iter()
@@ -833,8 +933,8 @@ pub fn update_agent_mounted_pools_cmd(
         default_model_key.or_else(|| existing.and_then(|b| b.default_model_key));
 
     let _binding: AgentBinding = apply_agent_wiring(
-        &state.db,
-        &state.master_key,
+        db,
+        master_key,
         agent_id,
         &mounted_pool_ids,
         effective_default.as_deref(),
@@ -845,88 +945,71 @@ pub fn update_agent_mounted_pools_cmd(
         gw.global_proxy_detected,
         None,
     )?;
-    emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    build_workspace_state(db, master_key, gateway)
 }
 
 #[tauri::command]
-pub fn set_agent_default_model_cmd(
+pub async fn update_agent_mounted_pools_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    agent_id: TargetAgentId,
+    mounted_pool_ids: Vec<String>,
+    default_model_key: Option<String>,
+) -> Result<PoolWorkspaceState, String> {
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        update_agent_mounted_pools_sync(
+            &db,
+            &master_key,
+            &gateway,
+            agent_id,
+            mounted_pool_ids,
+            default_model_key,
+        )
+    })
+    .await?;
+    emit_workspace_updated(&app);
+    Ok(ws)
+}
+
+#[tauri::command]
+pub async fn set_agent_default_model_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     agent_id: TargetAgentId,
     model_key: String,
 ) -> Result<PoolWorkspaceState, String> {
-    let gw = state.gateway.runtime_state();
-    let pools = state
-        .db
-        .list_pools(&state.master_key, &state.gateway.cooldown_snapshot())
-        .map_err(|e| e.to_string())?;
-    let existing = state
-        .db
-        .get_stored_agent_bindings()
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .find(|b| b.agent_id == agent_id);
-    let mut mounted = existing
-        .as_ref()
-        .map(|b| b.mounted_pool_ids.clone())
-        .unwrap_or_default();
-    if let Some((pid, _)) = model_key.split_once("::") {
-        if !mounted.iter().any(|id| id == pid) {
-            mounted.push(pid.to_string());
-        }
-    }
-    let options = existing.map(|b| b.options).unwrap_or_default();
-    let _ = apply_agent_wiring(
-        &state.db,
-        &state.master_key,
-        agent_id,
-        &mounted,
-        Some(&model_key),
-        &options,
-        &pools,
-        &gw.host,
-        gw.port,
-        gw.global_proxy_detected,
-        None,
-    )?;
-    emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
-}
-
-#[tauri::command]
-pub fn mount_pool_to_agents_cmd(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    pool_id: String,
-    agent_ids: Vec<TargetAgentId>,
-) -> Result<PoolWorkspaceState, String> {
-    let gw = state.gateway.runtime_state();
-    let pools = state
-        .db
-        .list_pools(&state.master_key, &state.gateway.cooldown_snapshot())
-        .map_err(|e| e.to_string())?;
-    let stored_list = state
-        .db
-        .get_stored_agent_bindings()
-        .map_err(|e| e.to_string())?;
-
-    for agent_id in agent_ids {
-        let existing = stored_list.iter().find(|b| b.agent_id == agent_id);
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        let gw = gateway.runtime_state();
+        let pools = db
+            .list_pools(&master_key, &gateway.cooldown_snapshot())
+            .map_err(|e| e.to_string())?;
+        let existing = db
+            .get_stored_agent_bindings()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|b| b.agent_id == agent_id);
         let mut mounted = existing
+            .as_ref()
             .map(|b| b.mounted_pool_ids.clone())
             .unwrap_or_default();
-        if !mounted.contains(&pool_id) {
-            mounted.push(pool_id.clone());
+        if let Some((pid, _)) = model_key.split_once("::") {
+            if !mounted.iter().any(|id| id == pid) {
+                mounted.push(pid.to_string());
+            }
         }
-        let options = existing.map(|b| b.options.clone()).unwrap_or_default();
-        let def_key = existing.and_then(|b| b.default_model_key.clone());
-        apply_agent_wiring(
-            &state.db,
-            &state.master_key,
+        let options = existing.map(|b| b.options).unwrap_or_default();
+        let _ = apply_agent_wiring(
+            &db,
+            &master_key,
             agent_id,
             &mounted,
-            def_key.as_deref(),
+            Some(&model_key),
             &options,
             &pools,
             &gw.host,
@@ -934,109 +1017,147 @@ pub fn mount_pool_to_agents_cmd(
             gw.global_proxy_detected,
             None,
         )?;
-    }
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn unmount_pool_from_agent_cmd(
+pub async fn mount_pool_to_agents_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pool_id: String,
+    agent_ids: Vec<TargetAgentId>,
+) -> Result<PoolWorkspaceState, String> {
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        let gw = gateway.runtime_state();
+        let pools = db
+            .list_pools(&master_key, &gateway.cooldown_snapshot())
+            .map_err(|e| e.to_string())?;
+        let stored_list = db.get_stored_agent_bindings().map_err(|e| e.to_string())?;
+
+        for agent_id in agent_ids {
+            let existing = stored_list.iter().find(|b| b.agent_id == agent_id);
+            let mut mounted = existing
+                .map(|b| b.mounted_pool_ids.clone())
+                .unwrap_or_default();
+            if !mounted.contains(&pool_id) {
+                mounted.push(pool_id.clone());
+            }
+            let options = existing.map(|b| b.options.clone()).unwrap_or_default();
+            let def_key = existing.and_then(|b| b.default_model_key.clone());
+            apply_agent_wiring(
+                &db,
+                &master_key,
+                agent_id,
+                &mounted,
+                def_key.as_deref(),
+                &options,
+                &pools,
+                &gw.host,
+                gw.port,
+                gw.global_proxy_detected,
+                None,
+            )?;
+        }
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
+    emit_workspace_updated(&app);
+    Ok(ws)
+}
+
+#[tauri::command]
+pub async fn unmount_pool_from_agent_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     agent_id: TargetAgentId,
     pool_id: String,
 ) -> Result<PoolWorkspaceState, String> {
-    let stored_list = state
-        .db
-        .get_stored_agent_bindings()
-        .map_err(|e| e.to_string())?;
-    let Some(existing) = stored_list.into_iter().find(|b| b.agent_id == agent_id) else {
-        return build_workspace_state(&state.db, &state.master_key, &state.gateway);
-    };
-    let next_mounted: Vec<String> = existing
-        .mounted_pool_ids
-        .into_iter()
-        .filter(|id| id != &pool_id)
-        .collect();
-    update_agent_mounted_pools_cmd(
-        app,
-        state,
-        agent_id,
-        next_mounted,
-        existing.default_model_key,
-    )
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let (ws, changed) = run_pool_blocking(move || {
+        let stored_list = db.get_stored_agent_bindings().map_err(|e| e.to_string())?;
+        let Some(existing) = stored_list.into_iter().find(|b| b.agent_id == agent_id) else {
+            return Ok((build_workspace_state(&db, &master_key, &gateway)?, false));
+        };
+        let next_mounted: Vec<String> = existing
+            .mounted_pool_ids
+            .into_iter()
+            .filter(|id| id != &pool_id)
+            .collect();
+        let ws = update_agent_mounted_pools_sync(
+            &db,
+            &master_key,
+            &gateway,
+            agent_id,
+            next_mounted,
+            existing.default_model_key,
+        )?;
+        Ok((ws, true))
+    })
+    .await?;
+    if changed {
+        emit_workspace_updated(&app);
+    }
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn unbind_agent_cmd(
+pub async fn unbind_agent_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     agent_id: TargetAgentId,
 ) -> Result<PoolWorkspaceState, String> {
-    let gw = state.gateway.runtime_state();
-    let pools = state
-        .db
-        .list_pools(&state.master_key, &state.gateway.cooldown_snapshot())
-        .map_err(|e| e.to_string())?;
-    unbind_and_restore_agent(
-        &state.db,
-        &state.master_key,
-        agent_id,
-        &pools,
-        &gw.host,
-        gw.port,
-        gw.global_proxy_detected,
-        None,
-    )?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        let gw = gateway.runtime_state();
+        let pools = db
+            .list_pools(&master_key, &gateway.cooldown_snapshot())
+            .map_err(|e| e.to_string())?;
+        unbind_and_restore_agent(
+            &db,
+            &master_key,
+            agent_id,
+            &pools,
+            &gw.host,
+            gw.port,
+            gw.global_proxy_detected,
+            None,
+        )?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn clear_agent_wiring_cmd(
+pub async fn clear_agent_wiring_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     agent_id: TargetAgentId,
     mode: String,
 ) -> Result<PoolWorkspaceState, String> {
-    let gw = state.gateway.runtime_state();
-    let pools = state
-        .db
-        .list_pools(&state.master_key, &state.gateway.cooldown_snapshot())
-        .map_err(|e| e.to_string())?;
-    clear_agent_wiring(
-        &state.db,
-        &state.master_key,
-        agent_id,
-        &pools,
-        &gw.host,
-        gw.port,
-        gw.global_proxy_detected,
-        None,
-        &mode,
-    )?;
-    emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
-}
-
-#[tauri::command]
-pub fn clear_all_agent_wiring_cmd(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    mode: String,
-    stop_gateway: bool,
-) -> Result<ClearAllAgentsResult, String> {
-    let gw = state.gateway.runtime_state();
-    let pools = state
-        .db
-        .list_pools(&state.master_key, &state.gateway.cooldown_snapshot())
-        .map_err(|e| e.to_string())?;
-    let mut cleared = Vec::new();
-    let mut failed = Vec::new();
-    for agent_id in TargetAgentId::all() {
-        match clear_agent_wiring(
-            &state.db,
-            &state.master_key,
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        let gw = gateway.runtime_state();
+        let pools = db
+            .list_pools(&master_key, &gateway.cooldown_snapshot())
+            .map_err(|e| e.to_string())?;
+        clear_agent_wiring(
+            &db,
+            &master_key,
             agent_id,
             &pools,
             &gw.host,
@@ -1044,56 +1165,100 @@ pub fn clear_all_agent_wiring_cmd(
             gw.global_proxy_detected,
             None,
             &mode,
-        ) {
-            Ok(_) => cleared.push(agent_id.as_str().to_string()),
-            Err(e) => failed.push(format!("{}: {}", agent_id.as_str(), e)),
-        }
-    }
-    if stop_gateway {
-        state.gateway.stop_server();
-    }
-    emit_workspace_updated(&app);
-    let workspace = build_workspace_state(&state.db, &state.master_key, &state.gateway)?;
-    Ok(ClearAllAgentsResult {
-        workspace,
-        cleared,
-        failed,
+        )?;
+        build_workspace_state(&db, &master_key, &gateway)
     })
+    .await?;
+    emit_workspace_updated(&app);
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn repair_agent_drift_cmd(
+pub async fn clear_all_agent_wiring_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mode: String,
+    stop_gateway: bool,
+) -> Result<ClearAllAgentsResult, String> {
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let res = run_pool_blocking(move || {
+        let gw = gateway.runtime_state();
+        let pools = db
+            .list_pools(&master_key, &gateway.cooldown_snapshot())
+            .map_err(|e| e.to_string())?;
+        let mut cleared = Vec::new();
+        let mut failed = Vec::new();
+        for agent_id in TargetAgentId::all() {
+            match clear_agent_wiring(
+                &db,
+                &master_key,
+                agent_id,
+                &pools,
+                &gw.host,
+                gw.port,
+                gw.global_proxy_detected,
+                None,
+                &mode,
+            ) {
+                Ok(_) => cleared.push(agent_id.as_str().to_string()),
+                Err(e) => failed.push(format!("{}: {}", agent_id.as_str(), e)),
+            }
+        }
+        if stop_gateway {
+            gateway.stop_server();
+        }
+        let workspace = build_workspace_state(&db, &master_key, &gateway)?;
+        Ok(ClearAllAgentsResult {
+            workspace,
+            cleared,
+            failed,
+        })
+    })
+    .await?;
+    emit_workspace_updated(&app);
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn repair_agent_drift_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     agent_id: TargetAgentId,
 ) -> Result<PoolWorkspaceState, String> {
-    let gw = state.gateway.runtime_state();
-    let pools = state
-        .db
-        .list_pools(&state.master_key, &state.gateway.cooldown_snapshot())
-        .map_err(|e| e.to_string())?;
-    let existing = state
-        .db
-        .get_stored_agent_bindings()
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .find(|b| b.agent_id == agent_id)
-        .ok_or_else(|| "Agent 尚未挂载任何号池".to_string())?;
-    apply_agent_wiring(
-        &state.db,
-        &state.master_key,
-        agent_id,
-        &existing.mounted_pool_ids,
-        existing.default_model_key.as_deref(),
-        &existing.options,
-        &pools,
-        &gw.host,
-        gw.port,
-        gw.global_proxy_detected,
-        None,
-    )?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        let gw = gateway.runtime_state();
+        let pools = db
+            .list_pools(&master_key, &gateway.cooldown_snapshot())
+            .map_err(|e| e.to_string())?;
+        let existing = db
+            .get_stored_agent_bindings()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|b| b.agent_id == agent_id)
+            .ok_or_else(|| "Agent 尚未挂载任何号池".to_string())?;
+        apply_agent_wiring(
+            &db,
+            &master_key,
+            agent_id,
+            &existing.mounted_pool_ids,
+            existing.default_model_key.as_deref(),
+            &existing.options,
+            &pools,
+            &gw.host,
+            gw.port,
+            gw.global_proxy_detected,
+            None,
+        )?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
@@ -1121,94 +1286,102 @@ pub async fn restart_agent_client_cmd(
 }
 
 #[tauri::command]
-pub fn toggle_agent_option_cmd(
+pub async fn toggle_agent_option_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     agent_id: TargetAgentId,
     key: String,
 ) -> Result<PoolWorkspaceState, String> {
-    let gw = state.gateway.runtime_state();
-    let pools = state
-        .db
-        .list_pools(&state.master_key, &state.gateway.cooldown_snapshot())
-        .map_err(|e| e.to_string())?;
-    let mut stored = state
-        .db
-        .get_stored_agent_bindings()
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .find(|b| b.agent_id == agent_id)
-        .unwrap_or(crate::storage::pools::StoredAgentBinding {
-            agent_id,
-            mounted_pool_ids: Vec::new(),
-            default_model_key: None,
-            options: Default::default(),
-            status: crate::domain::AgentBindingStatus::Unbound,
-            last_hit_at: None,
-        });
-
-    match key.as_str() {
-        "claudeIsolatedTwin" => {
-            stored.options.claude_isolated_twin =
-                Some(!stored.options.claude_isolated_twin.unwrap_or(false));
-        }
-        "codexPreserveTable" => {
-            stored.options.codex_preserve_table =
-                Some(!stored.options.codex_preserve_table.unwrap_or(true));
-        }
-        "opencodeSchemaVersion" => {
-            let next = if stored.options.opencode_schema_version.as_deref() == Some("v1") {
-                "v2"
-            } else {
-                "v1"
-            };
-            stored.options.opencode_schema_version = Some(next.to_string());
-        }
-        _ => {}
-    }
-
-    if stored.mounted_pool_ids.is_empty() {
-        state
-            .db
-            .upsert_agent_binding(&stored)
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        let gw = gateway.runtime_state();
+        let pools = db
+            .list_pools(&master_key, &gateway.cooldown_snapshot())
             .map_err(|e| e.to_string())?;
-    } else {
-        apply_agent_wiring(
-            &state.db,
-            &state.master_key,
-            agent_id,
-            &stored.mounted_pool_ids,
-            stored.default_model_key.as_deref(),
-            &stored.options,
-            &pools,
-            &gw.host,
-            gw.port,
-            gw.global_proxy_detected,
-            None,
-        )?;
-    }
+        let mut stored = db
+            .get_stored_agent_bindings()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|b| b.agent_id == agent_id)
+            .unwrap_or(crate::storage::pools::StoredAgentBinding {
+                agent_id,
+                mounted_pool_ids: Vec::new(),
+                default_model_key: None,
+                options: Default::default(),
+                status: crate::domain::AgentBindingStatus::Unbound,
+                last_hit_at: None,
+            });
+
+        match key.as_str() {
+            "claudeIsolatedTwin" => {
+                stored.options.claude_isolated_twin =
+                    Some(!stored.options.claude_isolated_twin.unwrap_or(false));
+            }
+            "codexPreserveTable" => {
+                stored.options.codex_preserve_table =
+                    Some(!stored.options.codex_preserve_table.unwrap_or(true));
+            }
+            "opencodeSchemaVersion" => {
+                let next = if stored.options.opencode_schema_version.as_deref() == Some("v1") {
+                    "v2"
+                } else {
+                    "v1"
+                };
+                stored.options.opencode_schema_version = Some(next.to_string());
+            }
+            _ => {}
+        }
+
+        if stored.mounted_pool_ids.is_empty() {
+            db.upsert_agent_binding(&stored)
+                .map_err(|e| e.to_string())?;
+        } else {
+            apply_agent_wiring(
+                &db,
+                &master_key,
+                agent_id,
+                &stored.mounted_pool_ids,
+                stored.default_model_key.as_deref(),
+                &stored.options,
+                &pools,
+                &gw.host,
+                gw.port,
+                gw.global_proxy_detected,
+                None,
+            )?;
+        }
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn detect_agent_environment_cmd(
+pub async fn detect_agent_environment_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<PoolWorkspaceState, String> {
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || build_workspace_state(&db, &master_key, &gateway)).await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
-pub fn run_pool_simulation_cmd(
+pub async fn run_pool_simulation_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     input: RunPoolSimulationInput,
 ) -> Result<RunPoolSimulationResult, String> {
-    let res = state
-        .gateway
-        .run_simulation(&state.db, &state.master_key, &input)?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let res = run_pool_blocking(move || gateway.run_simulation(&db, &master_key, &input)).await?;
     emit_workspace_updated(&app);
     Ok(res)
 }

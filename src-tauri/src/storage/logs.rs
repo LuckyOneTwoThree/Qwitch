@@ -172,25 +172,26 @@ impl QwitchDatabase {
         max_active_count: u32,
     ) -> Result<usize, StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let tx = conn.unchecked_transaction()?;
         let now = Utc::now();
         let now_str = now.to_rfc3339();
         let mut affected = 0usize;
 
         if max_age_days > 0 {
             let cutoff = (now - Duration::days(max_age_days as i64)).to_rfc3339();
-            affected += conn.execute(
+            affected += tx.execute(
                 "UPDATE action_logs SET archived_at = ?1 WHERE archived_at IS NULL AND created_at < ?2",
                 params![now_str, cutoff],
             )?;
             // 归档日志自动清底：归档超过保留窗口的记录直接清除，防止归档无限增长
-            let _ = conn.execute(
+            let _ = tx.execute(
                 "DELETE FROM action_logs WHERE archived_at IS NOT NULL AND archived_at < ?1",
                 params![cutoff],
             )?;
         }
 
         if max_active_count > 0 {
-            affected += conn.execute(
+            affected += tx.execute(
                 "UPDATE action_logs
                  SET archived_at = ?1
                  WHERE archived_at IS NULL
@@ -202,7 +203,7 @@ impl QwitchDatabase {
         }
 
         const MAX_ARCHIVED_LOGS: i64 = 5_000;
-        let _ = conn.execute(
+        let _ = tx.execute(
             "DELETE FROM action_logs
              WHERE archived_at IS NOT NULL
                AND id NOT IN (
@@ -211,6 +212,7 @@ impl QwitchDatabase {
             params![MAX_ARCHIVED_LOGS],
         )?;
 
+        tx.commit()?;
         Ok(affected)
     }
 

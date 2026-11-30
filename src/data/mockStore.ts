@@ -20,7 +20,8 @@ function nextMonthResetCst(): string {
   return `${y}-${m}-01T00:00:00+08:00`;
 }
 
-export const MOCK_ADAPTERS: AdapterManifest[] = [
+export const MOCK_ADAPTERS: AdapterManifest[] = import.meta.env.DEV
+  ? [
   {
     id: "trae_cn",
     name: "Trae CN",
@@ -120,9 +121,11 @@ export const MOCK_ADAPTERS: AdapterManifest[] = [
       supportsMultiInstance: false,
     },
   },
-];
+]
+  : [];
 
-export const INITIAL_ACCOUNTS: AccountSummary[] = [
+export const INITIAL_ACCOUNTS: AccountSummary[] = import.meta.env.DEV
+  ? [
   {
     id: "acc-trae-1",
     toolId: "trae_cn",
@@ -456,9 +459,11 @@ export const INITIAL_ACCOUNTS: AccountSummary[] = [
     },
     updatedAt: cstTimestamp(0, 9, 50),
   },
-];
+]
+  : [];
 
-export const INITIAL_LOGS: ActionLogItem[] = [
+export const INITIAL_LOGS: ActionLogItem[] = import.meta.env.DEV
+  ? [
   {
     id: 0,
     accountId: "acc-minimax-1",
@@ -505,4 +510,5 @@ export const INITIAL_LOGS: ActionLogItem[] = [
     messageSanitized: "已将本机 Trae 桌面端切换至 Trae CN · 主力工作号 并重启完成",
     createdAt: cstTimestamp(1, 18, 12),
   },
-];
+]
+  : [];

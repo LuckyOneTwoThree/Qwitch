@@ -589,9 +589,10 @@ pub async fn download_and_install_update(
             uuid::Uuid::new_v4()
         ));
         std::fs::write(&path, &bytes).map_err(|e| format!("写入临时安装包失败：{e}"))?;
-        tokio::process::Command::new(&path)
-            .spawn()
-            .map_err(|e| format!("启动安装程序失败：{e}"))?;
+        if let Err(e) = tokio::process::Command::new(&path).spawn() {
+            let _ = std::fs::remove_file(&path);
+            return Err(format!("启动安装程序失败：{e}"));
+        }
 
         let app_exit = app.clone();
         tauri::async_runtime::spawn(async move {

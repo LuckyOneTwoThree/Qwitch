@@ -80,7 +80,6 @@ export interface PoolPrototypeContextValue {
   candidates: UpstreamAccountCandidate[];
   agentBindings: AgentBinding[];
   traces: RoutingTraceItem[];
-  nowMs: number;
   isRefreshingModels: boolean;
   refreshWorkspace: () => Promise<void>;
   refreshUpstreamModels: (accountId?: string) => Promise<void>;
@@ -305,6 +304,46 @@ function probeTone(result: RefreshUpstreamModelsResult): ToastTone {
 const detectTauriRuntime = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+const FALLBACK_EMPTY_POOL: AccountPool = {
+  id: "fallback-empty-pool",
+  slug: "fallback-empty-pool",
+  name: "未命名号池",
+  description: "",
+  sceneTag: "",
+  enabled: false,
+  strategy: "order",
+  affinityMode: "auto_cache",
+  skipActiveClientAccount: true,
+  cooldownSeconds: 60,
+  autoRefreshOn401: true,
+  fallbackApiKeyEnabled: false,
+  modelPolicies: [],
+  members: [],
+  todayRequests: 0,
+  todayFailovers: 0,
+  cacheHitRate: 0,
+  createdAt: "",
+};
+
+const FALLBACK_EMPTY_TRACE: RoutingTraceItem = {
+  id: "fallback-empty-trace",
+  timestamp: "",
+  agentId: "dsh",
+  poolId: "fallback-empty-pool",
+  poolName: "未命名号池",
+  incomingProtocol: "openai_chat",
+  upstreamProtocol: "openai_chat",
+  requestedModel: "",
+  finalAccountLabel: "",
+  finalToolId: "",
+  finalModel: "",
+  status: "failed",
+  cacheAffinityHit: false,
+  ttftMs: 0,
+  totalTokens: 0,
+  attempts: [],
+};
+
 const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
   isTauriRuntime: false,
   gateway: INITIAL_GATEWAY_STATE,
@@ -314,7 +353,6 @@ const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
   candidates: [],
   agentBindings: createInitialAgentBindings([], INITIAL_GATEWAY_STATE),
   traces: [],
-  nowMs: Date.now(),
   isRefreshingModels: false,
   refreshWorkspace: async () => {},
   refreshUpstreamModels: async () => {},
@@ -330,7 +368,7 @@ const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
   restartRunningDesktopAgents: async () => ({ restarted: [], failed: [], count: 0 }),
   cycleBridgeRuntime: () => {},
   toggleProxySimulation: () => {},
-  createPool: () => INITIAL_POOLS[0],
+  createPool: () => FALLBACK_EMPTY_POOL,
   updatePool: () => {},
   deletePool: () => {},
   togglePoolEnabled: () => {},
@@ -361,7 +399,7 @@ const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
   detectingAgents: false,
   refreshAgentRunning: () => {},
   runPoolSimulation: () => ({
-    trace: INITIAL_ROUTING_TRACES[0],
+    trace: FALLBACK_EMPTY_TRACE,
   }),
   getAgentToolModelOptions: (toolId: string) =>
     getCatalogModelsForTool(toolId, AVAILABLE_UPSTREAM_CANDIDATES),
@@ -389,6 +427,11 @@ const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
 };
 
 const PoolPrototypeContext = createContext<PoolPrototypeContextValue | null>(null);
+const CooldownClockContext = createContext<number>(Date.now());
+
+export function useCooldownNowMs(): number {
+  return useContext(CooldownClockContext);
+}
 
 /** 勾选模型的合并窗口：窗口内同一 (agent, tool) 只下发一次写命令 */
 const MODEL_WRITE_DEBOUNCE_MS = 250;
@@ -763,7 +806,7 @@ export function PoolPrototypeProvider({
   const [detectingAgents, setDetectingAgents] = useState(false);
   const [restartingAgentId, setRestartingAgentId] = useState<TargetAgentId | null>(null);
   const appliedSeqRef = useRef(0);
-  const ensureInFlightRef = useRef<Promise<void> | null>(null);
+  const ensureInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
   const refreshingModelsRef = useRef(false);
 
   const hasActiveCooldown = useMemo(
@@ -862,8 +905,10 @@ export function PoolPrototypeProvider({
   const ensureUpstreamModels = useCallback(
     async (accountId?: string) => {
       if (!isTauriRuntime) return;
-      if (ensureInFlightRef.current) {
-        return ensureInFlightRef.current;
+      const key = accountId ?? "__all__";
+      const existing = ensureInFlightRef.current.get(key);
+      if (existing) {
+        return existing;
       }
       const task = (async () => {
         try {
@@ -877,10 +922,10 @@ export function PoolPrototypeProvider({
           // 自动探测失败不应打断用户操作：保留静态兜底目录即可。
           console.warn("[Qwitch] 自动模型探测失败：", err);
         } finally {
-          ensureInFlightRef.current = null;
+          ensureInFlightRef.current.delete(key);
         }
       })();
-      ensureInFlightRef.current = task;
+      ensureInFlightRef.current.set(key, task);
       return task;
     },
     [isTauriRuntime]
@@ -2219,10 +2264,14 @@ export function PoolPrototypeProvider({
         notify("原型预览：已重新对齐 Agent 安装路径与代理状态", "info");
         return;
       }
+      const seq = ++opSeqRef.current;
       const { invoke } = await import("@tauri-apps/api/core");
       // 必须等待后端探测完成再提示，避免「还没探测就说已完成」
       const ws = await invoke<PoolWorkspaceState>("detect_agent_environment_cmd");
-      applyWorkspaceState(ws);
+      if (seq >= appliedSeqRef.current) {
+        appliedSeqRef.current = seq;
+        applyWorkspaceState(ws);
+      }
       notify(
         `已完成 ${ws.agentBindings.length} 个目标 Agent 安装路径、Schema 版本与本机代理状态重新探测`,
         "success"
@@ -3492,7 +3541,6 @@ export function PoolPrototypeProvider({
       candidates,
       agentBindings,
       traces,
-      nowMs,
       isRefreshingModels,
       refreshWorkspace,
       refreshUpstreamModels,
@@ -3566,7 +3614,6 @@ export function PoolPrototypeProvider({
       candidates,
       agentBindings,
       traces,
-      nowMs,
       isRefreshingModels,
       refreshWorkspace,
       refreshUpstreamModels,
@@ -3636,7 +3683,9 @@ export function PoolPrototypeProvider({
 
   return (
     <PoolPrototypeContext.Provider value={value}>
-      {children}
+      <CooldownClockContext.Provider value={nowMs}>
+        {children}
+      </CooldownClockContext.Provider>
     </PoolPrototypeContext.Provider>
   );
 }

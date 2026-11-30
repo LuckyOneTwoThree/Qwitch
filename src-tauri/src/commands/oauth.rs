@@ -754,9 +754,10 @@ pub async fn start_webview_oauth(
         .build()
         .map_err(|e| format!("打开内置授权窗口失败: {e}"))?;
     let _ = oauth_win.clear_all_browsing_data();
-    oauth_win
-        .navigate(parsed_url)
-        .map_err(|e| format!("导航至授权页失败: {e}"))?;
+    if let Err(e) = oauth_win.navigate(parsed_url) {
+        let _ = oauth_win.close();
+        return Err(format!("导航至授权页失败: {e}"));
+    }
 
     match mode {
         OAuthMode::LobsterAiCallback | OAuthMode::CodeArtsCallback { .. } => {}

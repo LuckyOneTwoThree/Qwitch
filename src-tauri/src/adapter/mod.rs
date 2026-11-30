@@ -59,18 +59,56 @@ pub struct ClaimResult {
     pub updated_quota: Option<QuotaSnapshot>,
 }
 
-/// 切号前的客户端会话文件备份（None 表示文件原本不存在）
+const INLINE_BACKUP_THRESHOLD_BYTES: u64 = 256 * 1024;
+
+#[derive(Debug)]
+struct BackupTempDir(std::path::PathBuf);
+
+impl Drop for BackupTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Debug, Clone)]
+enum BackupEntry {
+    Absent,
+    Inline(Vec<u8>),
+    TempFile(std::path::PathBuf),
+}
+
+/// 切号前的客户端会话文件备份（超过 256 KiB 的大文件自动落盘至受控临时目录，避免高内存峰值）
 #[derive(Debug, Clone, Default)]
 pub struct SessionBackup {
-    pub files: Vec<(std::path::PathBuf, Option<Vec<u8>>)>,
+    entries: Vec<(std::path::PathBuf, BackupEntry)>,
+    _temp_dir: Option<std::sync::Arc<BackupTempDir>>,
+}
+
+impl SessionBackup {
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn backed_up_paths(&self) -> impl Iterator<Item = &std::path::Path> {
+        self.entries.iter().map(|(p, _)| p.as_path())
+    }
 }
 
 pub fn backup_files(paths: &[std::path::PathBuf]) -> Result<SessionBackup, AdapterError> {
-    let mut files = Vec::new();
-    for p in paths {
-        match std::fs::read(p) {
-            Ok(bytes) => files.push((p.clone(), Some(bytes))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => files.push((p.clone(), None)),
+    let mut entries = Vec::with_capacity(paths.len());
+    let mut temp_dir: Option<std::sync::Arc<BackupTempDir>> = None;
+
+    for (idx, p) in paths.iter().enumerate() {
+        let meta = match std::fs::metadata(p) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                entries.push((p.clone(), BackupEntry::Absent));
+                continue;
+            }
             // 读取失败 ≠ 文件不存在：中止切号，避免回滚时误删原会话文件
             Err(e) => {
                 return Err(AdapterError::Unified {
@@ -78,14 +116,70 @@ pub fn backup_files(paths: &[std::path::PathBuf]) -> Result<SessionBackup, Adapt
                     message: format!("备份会话文件失败 {}：{e}，已中止切号", p.display()),
                 });
             }
+        };
+
+        if meta.len() <= INLINE_BACKUP_THRESHOLD_BYTES {
+            let bytes = std::fs::read(p).map_err(|e| AdapterError::Unified {
+                code: UnifiedErrorCode::InternalError,
+                message: format!("备份会话文件失败 {}：{e}，已中止切号", p.display()),
+            })?;
+            entries.push((p.clone(), BackupEntry::Inline(bytes)));
+        } else {
+            let dir_arc = match &temp_dir {
+                Some(d) => std::sync::Arc::clone(d),
+                None => {
+                    let dir = std::env::temp_dir()
+                        .join(format!("qwitch-session-backup-{}", uuid::Uuid::new_v4()));
+                    std::fs::create_dir_all(&dir).map_err(|e| AdapterError::Unified {
+                        code: UnifiedErrorCode::InternalError,
+                        message: format!("创建会话备份临时目录失败 {}: {e}", dir.display()),
+                    })?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ =
+                            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+                    }
+                    let arc = std::sync::Arc::new(BackupTempDir(dir));
+                    temp_dir = Some(std::sync::Arc::clone(&arc));
+                    arc
+                }
+            };
+
+            let dst = dir_arc.0.join(format!("entry_{idx}.bak"));
+            let mut src_file = std::fs::File::open(p).map_err(|e| AdapterError::Unified {
+                code: UnifiedErrorCode::InternalError,
+                message: format!("打开会话文件失败 {}：{e}，已中止切号", p.display()),
+            })?;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut dst_file = opts.open(&dst).map_err(|e| AdapterError::Unified {
+                code: UnifiedErrorCode::InternalError,
+                message: format!("创建临时备份文件失败 {}: {e}", dst.display()),
+            })?;
+            std::io::copy(&mut src_file, &mut dst_file).map_err(|e| AdapterError::Unified {
+                code: UnifiedErrorCode::InternalError,
+                message: format!("复制会话备份失败 {}：{e}，已中止切号", p.display()),
+            })?;
+            entries.push((p.clone(), BackupEntry::TempFile(dst)));
         }
     }
-    Ok(SessionBackup { files })
+    Ok(SessionBackup {
+        entries,
+        _temp_dir: temp_dir,
+    })
 }
 
-/// 原子写入私密会话/凭据文件：Unix 下直接以 `0600` 创建临时文件再写盘，消除 `0644 -> 0600` 竞态窗口。
-pub fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), AdapterError> {
-    use std::io::Write;
+/// 从流中原子写入私密会话/凭据文件：Unix 下直接以 `0600` 创建临时文件再写盘，消除 `0644 -> 0600` 竞态窗口。
+pub fn write_private_file_atomic_from_reader<R: std::io::Read>(
+    path: &Path,
+    reader: &mut R,
+) -> Result<u64, AdapterError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
@@ -114,14 +208,20 @@ pub fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), Adapte
         message: format!("创建临时会话文件失败 {}: {e}", path.display()),
     })?;
 
-    if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) {
-        drop(file);
-        let _ = std::fs::remove_file(&tmp);
-        return Err(AdapterError::Unified {
-            code: UnifiedErrorCode::InternalError,
-            message: format!("写入临时会话文件失败 {}: {e}", path.display()),
-        });
-    }
+    let written = match std::io::copy(reader, &mut file).and_then(|n| {
+        file.sync_all()?;
+        Ok(n)
+    }) {
+        Ok(n) => n,
+        Err(e) => {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(AdapterError::Unified {
+                code: UnifiedErrorCode::InternalError,
+                message: format!("写入临时会话文件失败 {}: {e}", path.display()),
+            });
+        }
+    };
     drop(file);
 
     // 覆盖式 rename：POSIX 允许替换仍被其他进程打开的文件，Windows 则会直接返回
@@ -131,7 +231,7 @@ pub fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), Adapte
     let mut last_err = None;
     for attempt in 0..4 {
         match std::fs::rename(&tmp, path) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(written),
             Err(e) => {
                 last_err = Some(e);
                 if attempt < 3 {
@@ -151,6 +251,12 @@ pub fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), Adapte
     })
 }
 
+/// 原子写入私密会话/凭据文件：Unix 下直接以 `0600` 创建临时文件再写盘，消除 `0644 -> 0600` 竞态窗口。
+pub fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), AdapterError> {
+    write_private_file_atomic_from_reader(path, &mut std::io::Cursor::new(bytes))?;
+    Ok(())
+}
+
 fn sqlite_sidecar_base(path: &Path) -> Option<std::path::PathBuf> {
     let raw = path.as_os_str().to_string_lossy();
     for suffix in ["-wal", "-shm", "-journal"] {
@@ -161,6 +267,31 @@ fn sqlite_sidecar_base(path: &Path) -> Option<std::path::PathBuf> {
     None
 }
 
+fn restore_backup_entry(path: &Path, entry: &BackupEntry) -> Result<(), AdapterError> {
+    match entry {
+        BackupEntry::Inline(bytes) => write_private_file_atomic(path, bytes),
+        BackupEntry::TempFile(src) => {
+            let mut file = std::fs::File::open(src).map_err(|e| AdapterError::Unified {
+                code: UnifiedErrorCode::InternalError,
+                message: format!("读取临时备份失败 {}: {e}", src.display()),
+            })?;
+            write_private_file_atomic_from_reader(path, &mut file)?;
+            Ok(())
+        }
+        BackupEntry::Absent => {
+            if let Err(e) = std::fs::remove_file(path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(AdapterError::Unified {
+                        code: UnifiedErrorCode::InternalError,
+                        message: format!("清理新增会话文件失败 {}: {e}", path.display()),
+                    });
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
 pub fn restore_files(backup: &SessionBackup) -> Result<(), AdapterError> {
     let mut errors = Vec::new();
     let mut failed_bases: std::collections::HashSet<std::path::PathBuf> =
@@ -168,36 +299,22 @@ pub fn restore_files(backup: &SessionBackup) -> Result<(), AdapterError> {
 
     let mut primary = Vec::new();
     let mut sidecars = Vec::new();
-    for (path, content) in &backup.files {
+    for (path, entry) in &backup.entries {
         if let Some(base) = sqlite_sidecar_base(path) {
-            sidecars.push((path, content, base));
+            sidecars.push((path, entry, base));
         } else {
-            primary.push((path, content));
+            primary.push((path, entry));
         }
     }
 
-    for (path, content) in primary {
-        match content {
-            Some(bytes) => {
-                if let Err(AdapterError::Unified { message, .. }) =
-                    write_private_file_atomic(path, bytes)
-                {
-                    failed_bases.insert(path.clone());
-                    errors.push(format!("恢复会话文件失败 {}: {message}", path.display()));
-                }
-            }
-            None => {
-                if let Err(e) = std::fs::remove_file(path) {
-                    if e.kind() != std::io::ErrorKind::NotFound {
-                        failed_bases.insert(path.clone());
-                        errors.push(format!("清理新增会话文件失败 {}: {e}", path.display()));
-                    }
-                }
-            }
+    for (path, entry) in primary {
+        if let Err(AdapterError::Unified { message, .. }) = restore_backup_entry(path, entry) {
+            failed_bases.insert(path.clone());
+            errors.push(format!("恢复会话文件失败 {}: {message}", path.display()));
         }
     }
 
-    for (path, content, base) in sidecars {
+    for (path, entry, base) in sidecars {
         if failed_bases.contains(&base) {
             errors.push(format!(
                 "主库恢复失败，已保留附属日志 {} 以防数据库损坏",
@@ -205,21 +322,8 @@ pub fn restore_files(backup: &SessionBackup) -> Result<(), AdapterError> {
             ));
             continue;
         }
-        match content {
-            Some(bytes) => {
-                if let Err(AdapterError::Unified { message, .. }) =
-                    write_private_file_atomic(path, bytes)
-                {
-                    errors.push(format!("恢复附属日志失败 {}: {message}", path.display()));
-                }
-            }
-            None => {
-                if let Err(e) = std::fs::remove_file(path) {
-                    if e.kind() != std::io::ErrorKind::NotFound {
-                        errors.push(format!("清理新增附属日志失败 {}: {e}", path.display()));
-                    }
-                }
-            }
+        if let Err(AdapterError::Unified { message, .. }) = restore_backup_entry(path, entry) {
+            errors.push(format!("恢复附属日志失败 {}: {message}", path.display()));
         }
     }
 
@@ -571,11 +675,11 @@ mod tests {
         std::fs::write(&existing, b"original-session").unwrap();
 
         let backup = backup_files(&[existing.clone(), absent.clone()]).expect("backup");
-        assert_eq!(
-            backup.files[0].1.as_deref(),
-            Some(b"original-session".as_slice())
-        );
-        assert!(backup.files[1].1.is_none());
+        assert!(matches!(
+            &backup.entries[0].1,
+            BackupEntry::Inline(bytes) if bytes.as_slice() == b"original-session"
+        ));
+        assert!(matches!(backup.entries[1].1, BackupEntry::Absent));
 
         // 模拟切号写入
         std::fs::write(&existing, b"new-session").unwrap();
@@ -656,6 +760,36 @@ mod tests {
         );
         assert_eq!(std::fs::read(&wal).unwrap(), b"active-wal-data");
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn backup_and_restore_spills_large_files_to_temp_dir_and_cleans_up_on_drop() {
+        let root =
+            std::env::temp_dir().join(format!("qwitch_large_backup_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let big = root.join("large_state.vscdb");
+        let original = vec![0x5Au8; 300 * 1024];
+        std::fs::write(&big, &original).unwrap();
+
+        let backup = backup_files(std::slice::from_ref(&big)).expect("backup large file");
+        let temp_dir_path = backup
+            ._temp_dir
+            .as_ref()
+            .expect("spilled to disk")
+            .0
+            .clone();
+        assert!(temp_dir_path.exists());
+
+        std::fs::write(&big, b"mutated").unwrap();
+        restore_files(&backup).expect("restore large file");
+        assert_eq!(std::fs::read(&big).unwrap(), original);
+
+        drop(backup);
+        assert!(
+            !temp_dir_path.exists(),
+            "SessionBackup drop 应自动清理临时备份目录"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

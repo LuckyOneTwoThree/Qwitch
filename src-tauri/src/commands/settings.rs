@@ -134,59 +134,69 @@ pub async fn request_plugin_trust(
 }
 
 #[tauri::command]
-pub fn list_external_adapters(
+pub async fn list_external_adapters(
     state: State<'_, AppState>,
 ) -> Result<Vec<ExternalAdapterInfo>, String> {
-    let data_dir = state.host.qwitch_data_dir().map_err(|e| e.to_string())?;
-    let settings = load_app_settings(&state.db);
-    let mut list: Vec<ExternalAdapterInfo> =
-        crate::adapter::external::scan_external_manifests(&data_dir)
-            .into_iter()
-            .filter(|(_, m)| {
-                crate::adapter::is_valid_adapter_id(&m.id)
-                    && (m.platforms.is_empty()
-                        || m.platforms.iter().any(|p| {
+    let host = Arc::clone(&state.host);
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let data_dir = host.qwitch_data_dir().map_err(|e| e.to_string())?;
+        let settings = load_app_settings(&db);
+        let mut list: Vec<ExternalAdapterInfo> =
+            crate::adapter::external::scan_external_manifests(&data_dir)
+                .into_iter()
+                .filter(|(_, m)| {
+                    crate::adapter::is_valid_adapter_id(&m.id)
+                        && (m.platforms.is_empty() || m.platforms.iter().any(|p| {
                             p == crate::adapter::external::ExternalAdapter::current_platform_tag()
                         }))
-            })
-            .map(|(dir, m)| {
-                let reserved = crate::adapter::RESERVED_ADAPTER_IDS.contains(&m.id.as_str());
-                let trusted = !reserved && settings.trusted_adapters.iter().any(|t| t == &m.id);
-                let content_hash =
-                    crate::adapter::external::adapter_content_hash(&dir).unwrap_or_default();
-                let pinned_hash = settings
-                    .trusted_adapter_hashes
-                    .get(&m.id)
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty());
-                let hash_mismatch = trusted
-                    && (content_hash.is_empty()
-                        || pinned_hash.is_none_or(|h| !h.eq_ignore_ascii_case(&content_hash)));
-                ExternalAdapterInfo {
-                    trusted,
-                    reserved,
-                    content_hash,
-                    hash_mismatch,
-                    id: m.id,
-                    name: m.name,
-                    version: m.version,
-                    platforms: m.platforms,
-                }
-            })
-            .collect();
-    list.sort_by(|a, b| a.id.cmp(&b.id));
-    let mut seen = std::collections::HashSet::with_capacity(list.len());
-    list.retain(|item| seen.insert(item.id.clone()));
-    Ok(list)
+                })
+                .map(|(dir, m)| {
+                    let reserved = crate::adapter::RESERVED_ADAPTER_IDS.contains(&m.id.as_str());
+                    let trusted = !reserved && settings.trusted_adapters.iter().any(|t| t == &m.id);
+                    let content_hash =
+                        crate::adapter::external::adapter_content_hash(&dir).unwrap_or_default();
+                    let pinned_hash = settings
+                        .trusted_adapter_hashes
+                        .get(&m.id)
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty());
+                    let hash_mismatch = trusted
+                        && (content_hash.is_empty()
+                            || pinned_hash.is_none_or(|h| !h.eq_ignore_ascii_case(&content_hash)));
+                    ExternalAdapterInfo {
+                        trusted,
+                        reserved,
+                        content_hash,
+                        hash_mismatch,
+                        id: m.id,
+                        name: m.name,
+                        version: m.version,
+                        platforms: m.platforms,
+                    }
+                })
+                .collect();
+        list.sort_by(|a, b| a.id.cmp(&b.id));
+        let mut seen = std::collections::HashSet::with_capacity(list.len());
+        list.retain(|item| seen.insert(item.id.clone()));
+        Ok(list)
+    })
+    .await
+    .map_err(|e| format!("后台任务执行失败: {e}"))?
 }
 
 #[tauri::command]
-pub fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettingsDto, String> {
-    let mut settings = load_app_settings(&state.db);
-    settings.launch_at_login_warning = state
-        .host
-        .inspect_launch_at_login_warning(settings.launch_at_login);
-    Ok(settings)
+pub async fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettingsDto, String> {
+    let db = Arc::clone(&state.db);
+    let host = Arc::clone(&state.host);
+    tokio::task::spawn_blocking(move || {
+        let mut settings = load_app_settings(&db);
+        settings.launch_at_login_warning =
+            host.inspect_launch_at_login_warning(settings.launch_at_login);
+        Ok(settings)
+    })
+    .await
+    .map_err(|e| format!("后台任务执行失败: {e}"))?
 }
 
 /// 校验并固定外部插件信任列表及内容哈希；返回需要新建/重签并经原生确认票据的插件 ID 及最终规范化后的结果。
@@ -295,7 +305,7 @@ fn resolve_trusted_adapters_and_hashes(
 }
 
 #[tauri::command]
-pub fn save_app_settings(
+pub async fn save_app_settings(
     app: AppHandle,
     state: State<'_, AppState>,
     mut settings: AppSettingsDto,
@@ -303,80 +313,86 @@ pub fn save_app_settings(
     // 未提供时视为空表，等价于「无票据」，由下方逐项校验拒绝。
     trusted_adapter_tickets: Option<HashMap<String, String>>,
 ) -> Result<AppSettingsDto, String> {
-    // 防风控抖动下限：不允许 0ms 连发
-    settings.jitter_min_ms = settings.jitter_min_ms.max(500);
-    settings.jitter_max_ms = settings.jitter_max_ms.max(settings.jitter_min_ms);
-    let previous = load_app_settings(&state.db);
-    // 端口只能经由 update_gateway_port_cmd 变更；普通设置保存不得覆盖已持久化端口
-    settings.gateway_port = previous.gateway_port.max(1024);
-    for (tool, path) in &settings.custom_client_paths {
-        let trimmed = path.trim();
-        if trimmed.is_empty() {
-            continue;
+    let db = Arc::clone(&state.db);
+    let host = Arc::clone(&state.host);
+    let tickets_store = Arc::clone(&state.plugin_trust_tickets);
+    let close_to_tray_cached = Arc::clone(&state.close_to_tray_cached);
+    tokio::task::spawn_blocking(move || {
+        // 防风控抖动下限：不允许 0ms 连发
+        settings.jitter_min_ms = settings.jitter_min_ms.max(500);
+        settings.jitter_max_ms = settings.jitter_max_ms.max(settings.jitter_min_ms);
+        let previous = load_app_settings(&db);
+        // 端口只能经由 update_gateway_port_cmd 变更；普通设置保存不得覆盖已持久化端口
+        settings.gateway_port = previous.gateway_port.max(1024);
+        for (tool, path) in &settings.custom_client_paths {
+            let trimmed = path.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            // 仅校验本次新增/修改的路径；历史失效路径不阻塞无关设置保存
+            if previous.custom_client_paths.get(tool).map(|p| p.trim()) == Some(trimmed) {
+                continue;
+            }
+            let p = std::path::Path::new(trimmed);
+            if !p.is_absolute() || !p.exists() {
+                return Err(format!(
+                    "工具 {tool} 的自定义客户端路径不存在或不是绝对路径：{trimmed}"
+                ));
+            }
+            // 与启动前的复核保持一致：此处提前拒绝「指向系统二进制」等危险路径，
+            // 让用户在设置保存阶段就得到明确反馈，而不是等到切号/启动时才失败。
+            crate::platform::validate_client_executable(tool, p)
+                .map_err(|e| format!("工具 {tool} 的自定义客户端路径不可用：{e}"))?;
         }
-        // 仅校验本次新增/修改的路径；历史失效路径不阻塞无关设置保存
-        if previous.custom_client_paths.get(tool).map(|p| p.trim()) == Some(trimmed) {
-            continue;
+        // 仅当“开机自启”发生变化时才重新配置，避免每次保存设置都触碰系统注册/或误报错
+        if settings.launch_at_login != previous.launch_at_login {
+            host.set_launch_at_login(settings.launch_at_login)?;
         }
-        let p = std::path::Path::new(trimmed);
-        if !p.is_absolute() || !p.exists() {
-            return Err(format!(
-                "工具 {tool} 的自定义客户端路径不存在或不是绝对路径：{trimmed}"
-            ));
-        }
-        // 与启动前的复核保持一致：此处提前拒绝「指向系统二进制」等危险路径，
-        // 让用户在设置保存阶段就得到明确反馈，而不是等到切号/启动时才失败。
-        crate::platform::validate_client_executable(tool, p)
-            .map_err(|e| format!("工具 {tool} 的自定义客户端路径不可用：{e}"))?;
-    }
-    // 仅当“开机自启”发生变化时才重新配置，避免每次保存设置都触碰系统注册/或误报错
-    if settings.launch_at_login != previous.launch_at_login {
-        state.host.set_launch_at_login(settings.launch_at_login)?;
-    }
 
-    // 外部插件信任与内容哈希固定：规范化 trusted_adapters，并在首次信任或内容变更重签时强制票据校验
-    let mut disk_hashes = HashMap::new();
-    let has_non_empty_trusted = settings
-        .trusted_adapters
-        .iter()
-        .any(|id| !id.trim().is_empty());
-    if has_non_empty_trusted {
-        let data_dir = state.host.qwitch_data_dir().map_err(|e| e.to_string())?;
-        for (dir, m) in crate::adapter::external::scan_external_manifests(&data_dir) {
-            if let Ok(hash) = crate::adapter::external::adapter_content_hash(&dir) {
-                disk_hashes.insert(m.id, hash);
+        // 外部插件信任与内容哈希固定：规范化 trusted_adapters，并在首次信任或内容变更重签时强制票据校验
+        let mut disk_hashes = HashMap::new();
+        let has_non_empty_trusted = settings
+            .trusted_adapters
+            .iter()
+            .any(|id| !id.trim().is_empty());
+        if has_non_empty_trusted {
+            let data_dir = host.qwitch_data_dir().map_err(|e| e.to_string())?;
+            for (dir, m) in crate::adapter::external::scan_external_manifests(&data_dir) {
+                if let Ok(hash) = crate::adapter::external::adapter_content_hash(&dir) {
+                    disk_hashes.insert(m.id, hash);
+                }
             }
         }
-    }
-    let (normalized_trusted, resolved_hashes) = resolve_trusted_adapters_and_hashes(
-        &previous,
-        &settings.trusted_adapters,
-        &settings.trusted_adapter_hashes,
-        &disk_hashes,
-        trusted_adapter_tickets.as_ref(),
-        &state.plugin_trust_tickets,
-    )?;
-    settings.trusted_adapters = normalized_trusted;
-    settings.trusted_adapter_hashes = resolved_hashes;
-    // 运行时探测字段不落盘，仅在返回与广播时按真实系统状态填充
-    settings.launch_at_login_warning = None;
+        let (normalized_trusted, resolved_hashes) = resolve_trusted_adapters_and_hashes(
+            &previous,
+            &settings.trusted_adapters,
+            &settings.trusted_adapter_hashes,
+            &disk_hashes,
+            trusted_adapter_tickets.as_ref(),
+            &tickets_store,
+        )?;
+        settings.trusted_adapters = normalized_trusted;
+        settings.trusted_adapter_hashes = resolved_hashes;
+        // 运行时探测字段不落盘，仅在返回与广播时按真实系统状态填充
+        settings.launch_at_login_warning = None;
 
-    let json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
-    state
-        .db
-        .set_setting(SETTINGS_KEY, &json)
-        .map_err(|e| e.to_string())?;
-    settings.launch_at_login_warning = state
-        .host
-        .inspect_launch_at_login_warning(settings.launch_at_login);
-    crate::platform::sync_custom_client_paths(&settings.custom_client_paths);
-    let _ = state.db.apply_log_retention(
-        settings.log_archive_after_days,
-        settings.log_max_active_count,
-    );
-    let _ = app.emit("qwitch://settings-updated", &settings);
-    let _ = app.emit("qwitch://logs-updated", ());
-    Ok(settings)
+        let json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
+        db.set_setting(SETTINGS_KEY, &json)
+            .map_err(|e| e.to_string())?;
+        close_to_tray_cached.store(settings.close_to_tray, std::sync::atomic::Ordering::Relaxed);
+        settings.launch_at_login_warning =
+            host.inspect_launch_at_login_warning(settings.launch_at_login);
+        crate::platform::sync_custom_client_paths(&settings.custom_client_paths);
+        let _ = db.apply_log_retention(
+            settings.log_archive_after_days,
+            settings.log_max_active_count,
+        );
+        let _ = app.emit("qwitch://settings-updated", &settings);
+        let _ = app.emit("qwitch://logs-updated", ());
+        Ok(settings)
+    })
+    .await
+    .map_err(|e| format!("后台任务执行失败: {e}"))?
 }
 
 #[tauri::command]

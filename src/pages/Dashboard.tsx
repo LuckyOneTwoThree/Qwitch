@@ -904,6 +904,11 @@ export function Dashboard({
 
   // 手动触发窗口拖动（比 data-tauri-drag-region 更可靠，且可精确排除按钮区域）
   // 仅在鼠标真正移动超过阈值后才进入系统拖拽，避免“按下即拖”吞掉单击/双击
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    dragCleanupRef.current?.();
+  }, []);
+
   const onTitleBarMouseDown = (e: {
     button?: number;
     clientX?: number;
@@ -911,12 +916,17 @@ export function Dashboard({
     target: EventTarget | null;
   }) => {
     if (e.button !== 0 || isInteractiveTarget(e.target) || !isTauri()) return;
+    dragCleanupRef.current?.();
     const startX = e.clientX ?? 0;
     const startY = e.clientY ?? 0;
     let moved = false;
     const cleanup = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", cleanup);
+      window.removeEventListener("blur", cleanup);
+      if (dragCleanupRef.current === cleanup) {
+        dragCleanupRef.current = null;
+      }
     };
     const onMove = (ev: MouseEvent) => {
       if (moved) return;
@@ -929,8 +939,10 @@ export function Dashboard({
         /* ignore */
       }
     };
+    dragCleanupRef.current = cleanup;
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", cleanup);
+    window.addEventListener("blur", cleanup);
   };
 
   const onTitleBarDoubleClick = (e?: { target: EventTarget | null }) => {
@@ -2284,14 +2296,17 @@ export function Dashboard({
         </main>
       </div>
 
+      <ErrorBoundary>
       <ColdSwitchModal />
-      <PoolSimulationModal
-        open={simModalOpen}
-        defaultPoolId={simDefaultPoolId}
-        defaultModelId={simDefaultModelId}
-        onClose={() => setSimModalOpen(false)}
-        onOpenRoutingView={() => setNav("routing")}
-      />
+      {simModalOpen && (
+        <PoolSimulationModal
+          open={simModalOpen}
+          defaultPoolId={simDefaultPoolId}
+          defaultModelId={simDefaultModelId}
+          onClose={() => setSimModalOpen(false)}
+          onOpenRoutingView={() => setNav("routing")}
+        />
+      )}
       <ImportAccountModal
         open={importOpen || Boolean(bindTargetAccount)}
         defaultToolId={bindTargetAccount?.toolId ?? importPresetTool ?? activeToolFilter}
@@ -2360,6 +2375,7 @@ export function Dashboard({
         returnFocusTo={detailReturnFocusRef.current}
         onClose={() => setDetailAccountId(null)}
       />
+      </ErrorBoundary>
     </div>
   );
 }

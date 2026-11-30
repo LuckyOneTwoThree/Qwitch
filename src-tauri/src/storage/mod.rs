@@ -1564,7 +1564,7 @@ impl QwitchDatabase {
                AND id NOT IN (
                    SELECT id FROM quota_snapshots
                    WHERE account_id = ?1
-                   ORDER BY julianday(fetched_at) DESC, fetched_at DESC, rowid DESC
+                   ORDER BY fetched_at DESC, rowid DESC
                    LIMIT 20
                )",
             params![account_id],

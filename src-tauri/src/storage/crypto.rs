@@ -272,6 +272,9 @@ fn redact_kv_secrets(input: &str) -> String {
         "code_verifier",
         "client_secret",
         "authorization",
+        "api_key",
+        "apiKey",
+        "x-api-key",
         "password",
         "verifier",
         "secret",
@@ -694,5 +697,11 @@ mod tests {
         assert!(!standalone_session.contains("odin_secret_88"));
         assert!(standalone_session.contains("sessionid_ss=[REDACTED]"));
         assert!(standalone_session.contains("odin_tt=[REDACTED]"));
+
+        let api_key_msg = sanitize_log_message("x-api-key: sk-secret-123456789&api_key=my_key_999");
+        assert!(!api_key_msg.contains("sk-secret-123456789"));
+        assert!(!api_key_msg.contains("my_key_999"));
+        assert!(api_key_msg.contains("x-api-key: [REDACTED]"));
+        assert!(api_key_msg.contains("api_key=[REDACTED]"));
     }
 }

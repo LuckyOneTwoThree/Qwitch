@@ -192,20 +192,23 @@ async fn ensure_session_state(
         ..Default::default()
     });
     let url = build_doubao_url("/alice/user/launch", &base_state, cookie_header);
-    let resp = match client
-        .post(&url)
-        .header("Content-Type", "application/json")
-        .header("Agw-Js-Conv", "str")
-        .header("Origin", DOUBAO_BASE)
-        .header("Referer", format!("{DOUBAO_BASE}/chat/"))
-        .header("User-Agent", DOUBAO_USER_AGENT)
-        .header("Cookie", cookie_header)
-        .json(&json!({}))
-        .send()
-        .await
+    let resp = match tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Agw-Js-Conv", "str")
+            .header("Origin", DOUBAO_BASE)
+            .header("Referer", format!("{DOUBAO_BASE}/chat/"))
+            .header("User-Agent", DOUBAO_USER_AGENT)
+            .header("Cookie", cookie_header)
+            .json(&json!({}))
+            .send(),
+    )
+    .await
     {
-        Ok(resp) => resp,
-        Err(_) => return base_state,
+        Ok(Ok(resp)) => resp,
+        _ => return base_state,
     };
 
     let status = resp.status().as_u16();
@@ -668,64 +671,83 @@ impl DoubaoStreamState {
                 continue;
             }
 
-            let prior = self.blocks.get(&key).cloned();
             let block_type = block
                 .get("block_type")
                 .and_then(Value::as_u64)
-                .or_else(|| prior.as_ref().map(|p| p.block_type))
+                .or_else(|| self.blocks.get(&key).map(|p| p.block_type))
                 .unwrap_or(10000);
             let parent_id = block
                 .get("parent_id")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned)
-                .or_else(|| prior.as_ref().map(|p| p.parent_id.clone()))
+                .or_else(|| self.blocks.get(&key).map(|p| p.parent_id.clone()))
                 .unwrap_or_default();
-            let mut cur_text = prior.map(|p| p.text).unwrap_or_default();
 
+            let mut delta_to_emit: Option<String> = None;
+            let mut replace_full_text: Option<String> = None;
             if let Some(t) = block
                 .pointer("/content/text_block/text")
                 .and_then(Value::as_str)
             {
-                let next = if op == 1 {
-                    format!("{cur_text}{t}")
-                } else {
-                    t.to_string()
-                };
-                if next.starts_with(&cur_text) {
-                    let delta = &next[cur_text.len()..];
-                    if !delta.is_empty() {
-                        let mut is_reasoning = block_type == 10040;
-                        let mut pid = parent_id.clone();
-                        let mut seen = HashSet::new();
-                        while !pid.is_empty() && seen.insert(pid.clone()) {
-                            let pkey = format!("{msg_id}:{pid}");
-                            let Some(parent) = self.blocks.get(&pkey) else {
-                                break;
-                            };
-                            if parent.block_type == 10040 {
-                                is_reasoning = true;
-                                break;
-                            }
-                            pid = parent.parent_id.clone();
-                        }
-                        out.push(if is_reasoning {
-                            DoubaoDelta::Reasoning(delta.to_string())
-                        } else {
-                            DoubaoDelta::Text(delta.to_string())
-                        });
+                if op == 1 {
+                    if !t.is_empty() {
+                        delta_to_emit = Some(t.to_string());
                     }
-                    cur_text = next;
+                } else {
+                    let cur_text = self.blocks.get(&key).map(|p| p.text.as_str()).unwrap_or("");
+                    if let Some(d) = t.strip_prefix(cur_text) {
+                        if !d.is_empty() {
+                            delta_to_emit = Some(d.to_string());
+                        }
+                        replace_full_text = Some(t.to_string());
+                    }
                 }
             }
 
-            self.blocks.insert(
-                key,
-                BlockState {
+            if let Some(delta) = delta_to_emit {
+                let mut is_reasoning = block_type == 10040;
+                let mut pid = parent_id.clone();
+                let mut seen = HashSet::new();
+                while !pid.is_empty() && seen.insert(pid.clone()) {
+                    let pkey = format!("{msg_id}:{pid}");
+                    let Some(parent) = self.blocks.get(&pkey) else {
+                        break;
+                    };
+                    if parent.block_type == 10040 {
+                        is_reasoning = true;
+                        break;
+                    }
+                    pid = parent.parent_id.clone();
+                }
+                out.push(if is_reasoning {
+                    DoubaoDelta::Reasoning(delta.clone())
+                } else {
+                    DoubaoDelta::Text(delta.clone())
+                });
+                let entry = self.blocks.entry(key).or_insert_with(|| BlockState {
                     block_type,
-                    parent_id,
-                    text: cur_text,
-                },
-            );
+                    parent_id: parent_id.clone(),
+                    text: String::new(),
+                });
+                entry.block_type = block_type;
+                entry.parent_id = parent_id;
+                if let Some(full) = replace_full_text {
+                    entry.text = full;
+                } else if op == 1 {
+                    entry.text.push_str(&delta);
+                }
+            } else {
+                let entry = self.blocks.entry(key).or_insert_with(|| BlockState {
+                    block_type,
+                    parent_id: parent_id.clone(),
+                    text: String::new(),
+                });
+                entry.block_type = block_type;
+                entry.parent_id = parent_id;
+                if let Some(full) = replace_full_text {
+                    entry.text = full;
+                }
+            }
         }
     }
 
@@ -1246,17 +1268,20 @@ fn spawn_cleanup_conversation(
                 }
             }
         });
-        let _ = client
-            .post(&url)
-            .header("Content-Type", "application/json; encoding=utf-8")
-            .header("Agw-Js-Conv", "str")
-            .header("Origin", DOUBAO_BASE)
-            .header("Referer", format!("{DOUBAO_BASE}/chat/"))
-            .header("User-Agent", DOUBAO_USER_AGENT)
-            .header("Cookie", &cookie_header)
-            .json(&body)
-            .send()
-            .await;
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            client
+                .post(&url)
+                .header("Content-Type", "application/json; encoding=utf-8")
+                .header("Agw-Js-Conv", "str")
+                .header("Origin", DOUBAO_BASE)
+                .header("Referer", format!("{DOUBAO_BASE}/chat/"))
+                .header("User-Agent", DOUBAO_USER_AGENT)
+                .header("Cookie", &cookie_header)
+                .json(&body)
+                .send(),
+        )
+        .await;
     });
 }
 
@@ -1690,19 +1715,23 @@ pub(crate) async fn send_doubao_stream(
     let body = build_doubao_chat_body(&state.bot_id, &local_conv_id, &prompt, &spec);
     let url = build_doubao_url("/chat/completion", &state, &cookie_header);
 
-    let resp = client
-        .post(&url)
-        .header("Content-Type", "application/json")
-        .header("Accept", "text/event-stream")
-        .header("Agw-Js-Conv", "str")
-        .header("Origin", DOUBAO_BASE)
-        .header("Referer", format!("{DOUBAO_BASE}/chat/"))
-        .header("User-Agent", DOUBAO_USER_AGENT)
-        .header("Cookie", &cookie_header)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("豆包工作上游请求失败: {}", e.without_url()))?;
+    let resp = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
+            .header("Agw-Js-Conv", "str")
+            .header("Origin", DOUBAO_BASE)
+            .header("Referer", format!("{DOUBAO_BASE}/chat/"))
+            .header("User-Agent", DOUBAO_USER_AGENT)
+            .header("Cookie", &cookie_header)
+            .json(&body)
+            .send(),
+    )
+    .await
+    .map_err(|_| "豆包工作上游响应头超时（120s）".to_string())?
+    .map_err(|e| format!("豆包工作上游请求失败: {}", e.without_url()))?;
 
     let status = resp.status();
     let ctype = resp

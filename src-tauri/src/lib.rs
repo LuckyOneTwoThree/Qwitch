@@ -252,6 +252,7 @@ pub fn run() {
             // 批量签到/查额的凭据刷新与网关 401 刷新、保活循环共用按账号单飞锁，
             // 防止轮换型 refreshToken 被并发双消费（scheduler/mod.rs refresh_gate）。
             scheduler.set_refresh_gate(gateway.clone());
+            let initial_close_to_tray = commands::load_app_settings(&db).close_to_tray;
             let state = AppState {
                 db,
                 master_key,
@@ -265,6 +266,7 @@ pub fn run() {
                     std::collections::HashSet::new(),
                 )),
                 switching_in_progress: Arc::new(AtomicBool::new(false)),
+                close_to_tray_cached: Arc::new(AtomicBool::new(initial_close_to_tray)),
                 last_reconcile_ms: Arc::new(AtomicU64::new(0)),
                 tray_blur_suppress_until_ms: Arc::new(AtomicU64::new(0)),
                 plugin_trust_tickets: Arc::new(std::sync::Mutex::new(
@@ -694,7 +696,10 @@ pub fn run() {
                 let close_to_tray = window
                     .app_handle()
                     .try_state::<AppState>()
-                    .map(|s| commands::load_app_settings(&s.db).close_to_tray)
+                    .map(|s| {
+                        s.close_to_tray_cached
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                    })
                     .unwrap_or(true);
                 if close_to_tray {
                     api.prevent_close();
@@ -841,11 +846,14 @@ pub fn run() {
             // 也让下次启动直接读主库。覆盖所有退出路径（菜单退出 / 关闭窗口 / exit()）。
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app_handle.try_state::<commands::AppState>() {
+                    state.gateway.stop_server();
                     let db = std::sync::Arc::clone(&state.db);
-                    let _ = std::thread::spawn(move || {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
                         db.checkpoint_wal_truncate();
-                    })
-                    .join();
+                        let _ = tx.send(());
+                    });
+                    let _ = rx.recv_timeout(std::time::Duration::from_secs(3));
                 }
                 return;
             }

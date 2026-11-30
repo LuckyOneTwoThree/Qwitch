@@ -113,17 +113,20 @@ fn source_to_str(source: PluginSource) -> &'static str {
     }
 }
 
-fn list_dtos(state: &AppState) -> Result<Vec<PluginItemDto>, String> {
-    let reg = state
-        .plugins
-        .read()
-        .map_err(|_| "插件注册表锁异常".to_string())?;
+fn list_dtos_from_registry(
+    plugins: &std::sync::RwLock<crate::plugins::PluginRegistry>,
+) -> Result<Vec<PluginItemDto>, String> {
+    let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
     Ok(reg
         .list_all()
         .into_iter()
         .filter(|r| !crate::domain::is_api_provider_tool_id(&r.manifest.id))
         .map(record_to_dto)
         .collect())
+}
+
+fn list_dtos(state: &AppState) -> Result<Vec<PluginItemDto>, String> {
+    list_dtos_from_registry(&state.plugins)
 }
 
 #[tauri::command]
@@ -286,42 +289,46 @@ pub async fn install_external_plugin_cmd(
 }
 
 #[tauri::command]
-pub fn remove_external_plugin_cmd(
+pub async fn remove_external_plugin_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     plugin_id: String,
 ) -> Result<Vec<PluginItemDto>, String> {
-    let data_dir = state.host.qwitch_data_dir().map_err(|e| e.to_string())?;
-    let restored_builtin = {
-        let mut reg = state
-            .plugins
-            .write()
-            .map_err(|_| "插件注册表锁异常".to_string())?;
-        let rec = reg
-            .get(&plugin_id)
-            .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
-        if rec.source != PluginSource::External {
-            return Err("默认内置插件不可物理删除，请改用「停用」开关".into());
-        }
-        remove_external_plugin_dir(&data_dir, &plugin_id)?;
-        reg.remove_external(&plugin_id);
-        let restored = reg
-            .get(&plugin_id)
-            .is_some_and(|r| r.source == PluginSource::Builtin);
-        sync_global_registry_snapshot(&reg);
-        restored
-    };
+    let host = Arc::clone(&state.host);
+    let plugins = Arc::clone(&state.plugins);
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let data_dir = host.qwitch_data_dir().map_err(|e| e.to_string())?;
+        let restored_builtin = {
+            let mut reg = plugins
+                .write()
+                .map_err(|_| "插件注册表锁异常".to_string())?;
+            let rec = reg
+                .get(&plugin_id)
+                .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
+            if rec.source != PluginSource::External {
+                return Err("默认内置插件不可物理删除，请改用「停用」开关".into());
+            }
+            remove_external_plugin_dir(&data_dir, &plugin_id)?;
+            reg.remove_external(&plugin_id);
+            let restored = reg
+                .get(&plugin_id)
+                .is_some_and(|r| r.source == PluginSource::Builtin);
+            sync_global_registry_snapshot(&reg);
+            restored
+        };
 
-    if restored_builtin {
-        let _ = state.db.delete_plugin_state(&plugin_id);
-    } else {
-        state
-            .db
-            .delete_plugin_state(&plugin_id)
-            .map_err(|e| e.to_string())?;
-    }
-    let _ = app.emit("qwitch://pool-workspace-updated", ());
-    list_dtos(&state)
+        if restored_builtin {
+            let _ = db.delete_plugin_state(&plugin_id);
+        } else {
+            db.delete_plugin_state(&plugin_id)
+                .map_err(|e| e.to_string())?;
+        }
+        let _ = app.emit("qwitch://pool-workspace-updated", ());
+        list_dtos_from_registry(&plugins)
+    })
+    .await
+    .map_err(|e| format!("后台任务执行失败: {e}"))?
 }
 
 fn is_probe_fresh(verified_at: &str) -> bool {

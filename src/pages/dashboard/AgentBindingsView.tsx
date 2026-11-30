@@ -32,7 +32,7 @@ import {
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useOptionalQwitch } from "../../context/QwitchContext";
-import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
+import { useCooldownNowMs, usePoolPrototype } from "../../context/usePoolPrototypeStore";
 import { isApiProviderToolId } from "../../types/apiProvider";
 import {
   TOOL_SHORT_LABELS,
@@ -192,12 +192,12 @@ export function AgentBindingsView({
     [apiProviderMap]
   );
 
+  const nowMs = useCooldownNowMs();
   const {
     gateway,
     pools,
     candidates,
     agentBindings,
-    nowMs,
     isRefreshingModels,
     refreshUpstreamModels,
     cycleBridgeRuntime,

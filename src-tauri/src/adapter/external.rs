@@ -302,6 +302,7 @@ impl ExternalAdapter {
             }
             Err(_) => {
                 let _ = child.start_kill();
+                let _ = child.wait().await;
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::NetworkError,
                     message: format!(

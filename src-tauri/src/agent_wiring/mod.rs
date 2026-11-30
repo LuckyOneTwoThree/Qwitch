@@ -2621,7 +2621,7 @@ fn restart_codex_desktop_app() {
     }
     for app in ["/Applications/ChatGPT.app", "/Applications/Codex.app"] {
         if std::path::Path::new(app).exists() {
-            let _ = open_cmd().arg(app).spawn();
+            let _ = open_cmd().arg(app).status();
             break;
         }
     }
@@ -2674,7 +2674,7 @@ fn restart_claude_desktop_app(isolated: bool) {
             .args(["-n", "-a", app_path, "--args", &arg])
             .status();
         if !matches!(status, Ok(s) if s.success()) {
-            let _ = open_cmd().args(["-n", "-a", app_path]).spawn();
+            let _ = open_cmd().args(["-n", "-a", app_path]).status();
         }
     } else {
         let opened = open_cmd()
@@ -2683,7 +2683,7 @@ fn restart_claude_desktop_app(isolated: bool) {
             .map(|s| s.success())
             .unwrap_or(false);
         if !opened {
-            let _ = open_cmd().args(["-n", "-a", app_path]).spawn();
+            let _ = open_cmd().args(["-n", "-a", app_path]).status();
         }
     }
 }
@@ -2712,7 +2712,7 @@ fn restart_macos_app(app_name: &str, bundle_id: &str, app_path: &str) {
         .map(|s| s.success())
         .unwrap_or(false);
     if !opened {
-        let _ = open_cmd().arg(app_path).spawn();
+        let _ = open_cmd().arg(app_path).status();
     }
 }
 

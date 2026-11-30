@@ -13,29 +13,31 @@ import type {
 import { buildUpstreamEndpointPreview, maskApiKeyPreview } from "../types/apiProvider";
 import type { AccountSummary, ToastTone } from "../types/qwitch";
 
-const MOCK_INITIAL_PROVIDERS: ApiProviderRecord[] = [
-  {
-    id: "api_deepseek",
-    name: "DeepSeek",
-    presetId: "deepseek",
-    baseUrl: "https://api.deepseek.com",
-    wireProtocol: "openai_chat",
-    authScheme: "bearer",
-    extraHeaders: {},
-    manualModels: [
-      { id: "deepseek-chat", displayName: "DeepSeek Chat", contextWindow: 64000, maxOutputTokens: 8192 },
-      { id: "deepseek-reasoner", displayName: "DeepSeek Reasoner", contextWindow: 64000, maxOutputTokens: 8192 },
-    ],
-    allowLanHttp: false,
-    accentColor: "#4d6bfe",
-    enabled: true,
-    lastTestStatus: "ok",
-    lastTestLatencyMs: 210,
-    lastTestedAt: new Date().toISOString(),
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  },
-];
+const MOCK_INITIAL_PROVIDERS: ApiProviderRecord[] = import.meta.env.DEV
+  ? [
+      {
+        id: "api_deepseek",
+        name: "DeepSeek",
+        presetId: "deepseek",
+        baseUrl: "https://api.deepseek.com",
+        wireProtocol: "openai_chat",
+        authScheme: "bearer",
+        extraHeaders: {},
+        manualModels: [
+          { id: "deepseek-chat", displayName: "DeepSeek Chat", contextWindow: 64000, maxOutputTokens: 8192 },
+          { id: "deepseek-reasoner", displayName: "DeepSeek Reasoner", contextWindow: 64000, maxOutputTokens: 8192 },
+        ],
+        allowLanHttp: false,
+        accentColor: "#4d6bfe",
+        enabled: true,
+        lastTestStatus: "ok",
+        lastTestLatencyMs: 210,
+        lastTestedAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ]
+  : [];
 
 export function useApiProviderStore({
   isTauriRuntime,
@@ -69,10 +71,12 @@ export function useApiProviderStore({
     let unlisten: (() => void) | undefined;
     void listen("qwitch://api-providers-updated", () => {
       if (!cancelled) void refreshApiProviders();
-    }).then((fn) => {
-      if (cancelled) fn();
-      else unlisten = fn;
-    });
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch((err) => console.warn("[Qwitch] 监听 api-providers-updated 失败：", err));
     return () => {
       cancelled = true;
       unlisten?.();

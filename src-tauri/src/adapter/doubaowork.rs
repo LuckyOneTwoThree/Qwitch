@@ -17,8 +17,7 @@ use crate::adapter::common::{
     merge_post_claim_quota, shared_http_client,
 };
 use crate::adapter::{
-    write_private_file_atomic, AdapterCapabilities, AdapterError, AdapterManifest, ClaimResult,
-    SessionBackup, ToolAdapter,
+    AdapterCapabilities, AdapterError, AdapterManifest, ClaimResult, SessionBackup, ToolAdapter,
 };
 use crate::domain::{
     AuthMethod, ClaimStatus, CredentialEnvelope, CredentialPayload, QuotaBucket, QuotaSnapshot,
@@ -1646,7 +1645,11 @@ pub(crate) fn normalize_cookie_header(raw: &str) -> Result<String, AdapterError>
 
 fn strip_cookie_prefix(raw: &str) -> &str {
     let trimmed = raw.trim();
-    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("cookie:") {
+    if trimmed
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"cookie:"))
+    {
         trimmed[7..].trim()
     } else {
         trimmed
@@ -1682,7 +1685,10 @@ fn extract_cookie_from_text(raw: &str) -> String {
     }
     for line in raw.lines() {
         let l = line.trim();
-        if l.len() >= 7 && l[..7].eq_ignore_ascii_case("cookie:") {
+        if l.as_bytes()
+            .get(..7)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"cookie:"))
+        {
             return l[7..].trim().to_string();
         }
     }
@@ -2564,10 +2570,21 @@ impl ToolAdapter for DoubaoWorkAdapter {
             });
         }
 
-        let mut extracted_files: Vec<(String, Vec<u8>)> = Vec::with_capacity(archive.len());
-        let mut total_bytes: u64 = 0;
+        // 快照属于哪个 profile：老快照没有这个文件，按 Default 处理
+        let profile = files
+            .get(SNAPSHOT_PROFILE_FILE)
+            .and_then(|b64| BASE64.decode(b64).ok())
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map(|name| name.trim().to_string())
+            .filter(|name| Self::is_profile_dir_name(name))
+            .unwrap_or_else(|| DEFAULT_PROFILE_NAME.to_string());
+        let prefs_rel = format!("{profile}/Preferences");
+
+        // 第一遍：只校验路径合法性与总解压体积上限，不把全部文件读入内存
+        let mut declared_total: u64 = 0;
+        let mut has_prefs = false;
         for idx in 0..archive.len() {
-            let mut entry = archive.by_index(idx).map_err(|e| AdapterError::Unified {
+            let entry = archive.by_index(idx).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
                 message: format!("读取会话快照条目失败: {e}"),
             })?;
@@ -2587,38 +2604,19 @@ impl ToolAdapter for DoubaoWorkAdapter {
                     message: format!("豆包工作会话快照包含受限外部路径: {rel_str}"),
                 });
             }
-
-            let mut buf = Vec::new();
-            let remaining_cap = MAX_SNAPSHOT_UNCOMPRESSED_BYTES.saturating_sub(total_bytes);
-            entry
-                .by_ref()
-                .take(remaining_cap.saturating_add(1))
-                .read_to_end(&mut buf)
-                .map_err(|e| AdapterError::Unified {
-                    code: UnifiedErrorCode::InvalidCredential,
-                    message: format!("解压会话快照条目失败 ({rel_str}): {e}"),
-                })?;
-            total_bytes = total_bytes.saturating_add(buf.len() as u64);
-            if total_bytes > MAX_SNAPSHOT_UNCOMPRESSED_BYTES {
+            if rel_str == prefs_rel {
+                has_prefs = true;
+            }
+            declared_total = declared_total.saturating_add(entry.size());
+            if declared_total > MAX_SNAPSHOT_UNCOMPRESSED_BYTES {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
                     message: "豆包工作会话快照解压总大小超出限制，已拒绝写入".into(),
                 });
             }
-            extracted_files.push((rel_str, buf));
         }
 
-        // 快照属于哪个 profile：老快照没有这个文件，按 Default 处理
-        let profile = files
-            .get(SNAPSHOT_PROFILE_FILE)
-            .and_then(|b64| BASE64.decode(b64).ok())
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .map(|name| name.trim().to_string())
-            .filter(|name| Self::is_profile_dir_name(name))
-            .unwrap_or_else(|| DEFAULT_PROFILE_NAME.to_string());
-
-        let prefs_rel = format!("{profile}/Preferences");
-        if !extracted_files.iter().any(|(rel, _)| rel == &prefs_rel) {
+        if !has_prefs {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
                 message: format!(
@@ -2631,8 +2629,33 @@ impl ToolAdapter for DoubaoWorkAdapter {
         // 清理目标 profile 遗留的 LevelDB 段与 SQLite WAL 附属日志，避免跨号混用崩溃
         Self::clean_session_ephemeral_files(&profile_root, &profile)?;
 
-        for (rel, bytes) in extracted_files {
-            write_private_file_atomic(&profile_root.join(&rel), &bytes)?;
+        // 第二遍：逐条目流式解压并原子落盘，避免整包解压驻留内存
+        let mut total_bytes: u64 = 0;
+        for idx in 0..archive.len() {
+            let mut entry = archive.by_index(idx).map_err(|e| AdapterError::Unified {
+                code: UnifiedErrorCode::InvalidCredential,
+                message: format!("读取会话快照条目失败: {e}"),
+            })?;
+            if entry.is_dir() || entry.is_symlink() {
+                continue;
+            }
+            let Some(enclosed) = entry.enclosed_name() else {
+                continue;
+            };
+            let rel_str = enclosed.to_string_lossy().replace('\\', "/");
+            let remaining_cap = MAX_SNAPSHOT_UNCOMPRESSED_BYTES.saturating_sub(total_bytes);
+            let mut limited = entry.by_ref().take(remaining_cap.saturating_add(1));
+            let written = crate::adapter::write_private_file_atomic_from_reader(
+                &profile_root.join(&rel_str),
+                &mut limited,
+            )?;
+            total_bytes = total_bytes.saturating_add(written);
+            if total_bytes > MAX_SNAPSHOT_UNCOMPRESSED_BYTES {
+                return Err(AdapterError::Unified {
+                    code: UnifiedErrorCode::InvalidCredential,
+                    message: "豆包工作会话快照解压总大小超出限制，已拒绝写入".into(),
+                });
+            }
         }
 
         // 关键一步：把客户端的「当前 profile」指向这份快照，
@@ -2679,9 +2702,8 @@ impl ToolAdapter for DoubaoWorkAdapter {
         // 只清理「备份里确实存在」的 profile：备份之后新建的 profile 不归本次切号管，
         // 清它的 WAL/LevelDB 会让那个账号白白重新加载本地缓存。
         let mut profiles: Vec<String> = backup
-            .files
-            .iter()
-            .filter_map(|(path, _)| {
+            .backed_up_paths()
+            .filter_map(|path| {
                 path.strip_prefix(&profile_root)
                     .ok()
                     .and_then(|rel| rel.components().next())
@@ -4034,5 +4056,16 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn cookie_prefix_helpers_handle_multibyte_utf8_without_panicking() {
+        assert_eq!(strip_cookie_prefix("请输入Cookie值"), "请输入Cookie值");
+        assert_eq!(strip_cookie_prefix("Cookie: sid=abc"), "sid=abc");
+        assert_eq!(
+            extract_cookie_from_text("请粘贴包含非ASCII字符的说明"),
+            "请粘贴包含非ASCII字符的说明"
+        );
+        assert_eq!(extract_cookie_from_text("说明\ncookie: sid=xyz"), "sid=xyz");
     }
 }

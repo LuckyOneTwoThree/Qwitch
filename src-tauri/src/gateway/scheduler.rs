@@ -345,16 +345,13 @@ pub fn next_available_at(
         if !crate::plugins::registry::global_is_plugin_enabled(&m.tool_id) {
             continue;
         }
-        let (_, bare) = crate::domain::split_scoped_model_id(requested_model);
         let model_matches = targets.iter().any(|t| {
             let (scoped, bare_t) = crate::domain::split_scoped_model_id(t);
             let scoped_ok = scoped.is_none_or(|tid| tid == m.tool_id);
             scoped_ok
-                && m.supported_models.iter().any(|s| {
-                    s == t
-                        || crate::domain::split_scoped_model_id(s).1 == bare_t
-                        || crate::domain::split_scoped_model_id(s).1 == bare
-                })
+                && m.supported_models
+                    .iter()
+                    .any(|s| s == t || crate::domain::split_scoped_model_id(s).1 == bare_t)
         });
         // `enabled == false` 是用户显式关掉的，不算「等一会儿就好」；
         // 但 `enabled == true` 且只在冷却的成员才是我们要等的那一个。

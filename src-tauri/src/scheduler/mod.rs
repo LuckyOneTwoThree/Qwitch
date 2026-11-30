@@ -703,6 +703,8 @@ impl AntiRiskScheduler {
         let mut failed_count: usize = 0;
         let mut device_limit_skipped_count: usize = 0;
         let mut switch_failed: Vec<String> = Vec::new();
+        let mut risk_broken_tools: HashMap<String, ()> = HashMap::new();
+        let mut consecutive_network_errors: HashMap<String, u32> = HashMap::new();
 
         for (idx, account_id) in account_ids.iter().enumerate() {
             let (summary, cred) = match db.get_account_credential(master_key, account_id) {
@@ -721,6 +723,20 @@ impl AntiRiskScheduler {
                     continue;
                 }
             };
+
+            if risk_broken_tools.contains_key(&summary.tool_id) {
+                skipped_count += 1;
+                let _ = db.append_action_log(
+                    Some(&summary.id),
+                    &summary.tool_id,
+                    "claim",
+                    "skipped",
+                    None,
+                    "同工具本批次已触发熔断，已自动跳过冷切领取",
+                );
+                sink.emit_account_updated(&summary.id);
+                continue;
+            }
 
             // 若本机在登账号已是目标账号，跳过冷切，直接领取。
             // （必须在跳过判定之前计算：缺快照只拦「需要冷切」的账号，
@@ -903,6 +919,7 @@ impl AntiRiskScheduler {
             }
             match claim_res {
                 Ok(result) => {
+                    reset_tool_breaker_counter(&summary.tool_id, &mut consecutive_network_errors);
                     if result.claimed {
                         claimed_count += 1;
                         let _ = db.mark_account_claimed(&summary.id, &Utc::now().to_rfc3339());
@@ -961,6 +978,13 @@ impl AntiRiskScheduler {
                 }
                 Err(err) => {
                     failed_count += 1;
+                    let crate::adapter::AdapterError::Unified { code, .. } = &err;
+                    update_tool_breaker(
+                        code.clone(),
+                        &summary.tool_id,
+                        &mut risk_broken_tools,
+                        &mut consecutive_network_errors,
+                    );
                     handle_adapter_failure(
                         db,
                         &summary.id,

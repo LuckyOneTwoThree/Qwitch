@@ -27,12 +27,13 @@ import { getToolBrandMeta } from "../domain/toolRegistry";
 import { getEffectiveClaimStatus } from "../domain/selectors";
 import { formatRelativeSyncTime, isSnapshotStale } from "../domain/time";
 import { useQwitch } from "../context/QwitchContext";
+import { formatDateTime, formatNumber, useI18n } from "../i18n";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { OverflowMenu } from "./ui/OverflowMenu";
 
 function formatQuotaNumber(value: number): string {
   const rounded = Math.round(value * 100) / 100;
-  return rounded.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+  return formatNumber(rounded, { maximumFractionDigits: 2 });
 }
 
 export const AccountCard = React.memo(function AccountCard({
@@ -61,6 +62,7 @@ export const AccountCard = React.memo(function AccountCard({
     isTauriRuntime,
     showToast,
   } = useQwitch();
+  const { t } = useI18n();
 
   const [refreshing, setRefreshing] = useState(false);
   const [recovering, setRecovering] = useState(false);
@@ -124,8 +126,8 @@ export const AccountCard = React.memo(function AccountCard({
   const syncLabel = quotaFetchedAt
     ? formatRelativeSyncTime(quotaFetchedAt)
     : account.latestQuota
-      ? "已同步"
-      : "尚未查额";
+      ? t("time.synced")
+      : t("card.notSynced");
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -294,10 +296,10 @@ export const AccountCard = React.memo(function AccountCard({
                       }}
                       placeholder={
                         account.accountName
-                          ? `输入别名（留空恢复 ${account.accountName}）`
-                          : "输入账号别名"
+                          ? t("card.editAliasPlaceholder", { name: account.accountName })
+                          : t("card.editAliasPlaceholderSimple")
                       }
-                      aria-label="编辑账号别名"
+                      aria-label={t("card.editAlias")}
                       autoFocus
                       className="field-input min-w-0 flex-1 py-0.5 font-medium"
                     />
@@ -305,7 +307,7 @@ export const AccountCard = React.memo(function AccountCard({
                       type="button"
                       disabled={renaming}
                       onClick={() => void handleSaveRename()}
-                      aria-label="保存账号别名"
+                      aria-label={t("card.saveAliasAria")}
                       className="btn btn-icon btn-primary"
                     >
                       {renaming ? (
@@ -319,8 +321,8 @@ export const AccountCard = React.memo(function AccountCard({
                         type="button"
                         disabled={renaming}
                         onClick={() => void handleRestoreOriginalName()}
-                        title={`恢复原用户名（${account.accountName}）`}
-                        aria-label="恢复原用户名"
+                        title={t("card.restoreAliasTitle", { name: account.accountName ?? "" })}
+                        aria-label={t("card.restoreAliasAria")}
                         className="btn btn-icon btn-secondary"
                       >
                         <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -333,7 +335,7 @@ export const AccountCard = React.memo(function AccountCard({
                         setLabelDraft(account.label);
                         setEditingLabel(false);
                       }}
-                      aria-label="取消重命名"
+                      aria-label={t("card.cancelRenameAria")}
                       className="btn btn-icon btn-secondary"
                     >
                       <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -347,10 +349,10 @@ export const AccountCard = React.memo(function AccountCard({
 
                     {hasCustomAlias && (
                       <span
-                        title={`当前显示为本地别名，平台原用户名：${account.accountName}`}
+                        title={t("card.aliasBadgeTitle", { name: account.accountName ?? "" })}
                         className="shrink-0 rounded bg-zinc-100 px-1 py-0.5 text-[11px] leading-none font-medium text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
                       >
-                        别名
+                        {t("card.aliasBadge")}
                       </span>
                     )}
                     <button
@@ -359,8 +361,8 @@ export const AccountCard = React.memo(function AccountCard({
                         setLabelDraft(account.label);
                         setEditingLabel(true);
                       }}
-                      title="修改账号别名"
-                      aria-label={`修改 ${account.label} 别名`}
+                      title={t("card.editAlias")}
+                      aria-label={t("card.editAliasAria", { label: account.label })}
                       className="shrink-0 rounded p-0.5 text-zinc-400 opacity-0 transition hover:bg-zinc-100 hover:text-zinc-800 group-hover:opacity-100 focus-visible:opacity-100 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                     >
                       <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -422,7 +424,7 @@ export const AccountCard = React.memo(function AccountCard({
                     aria-hidden="true"
                   />
                   <span className="leading-snug">
-                    已绑定切号快照，授权后开启查额与签到
+                    {t("card.missingAuthHint")}
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -433,7 +435,7 @@ export const AccountCard = React.memo(function AccountCard({
                     className="btn btn-sm gap-1 whitespace-nowrap bg-amber-700 text-white transition hover:bg-amber-800 disabled:opacity-50 dark:bg-amber-400 dark:text-zinc-950 dark:hover:bg-amber-300"
                   >
                     <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    {oauthLaunching ? "授权中..." : "在线授权"}
+                    {oauthLaunching ? t("card.authorizing") : t("card.onlineAuth")}
                   </button>
                   {onOpenBindModal && (
                     <button
@@ -442,7 +444,7 @@ export const AccountCard = React.memo(function AccountCard({
                       className="btn btn-sm shrink-0 gap-1 whitespace-nowrap border border-amber-500/35 bg-white/80 font-medium text-amber-900 transition hover:bg-white dark:bg-zinc-900/70 dark:text-amber-200 dark:hover:bg-zinc-800"
                     >
                       <ClipboardPaste className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      粘贴凭据
+                      {t("card.pasteCred")}
                     </button>
                   )}
                 </div>
@@ -494,12 +496,12 @@ export const AccountCard = React.memo(function AccountCard({
                           : "text-zinc-500 dark:text-zinc-400";
 
                     const badgeText = isQoderClaimed
-                      ? "本周期已领"
+                      ? t("card.qoderClaimed")
                       : isQoderPendingVerify
-                        ? "待核实"
+                        ? t("card.qoderPending")
                         : isQoderClaimBucket
-                          ? "今日可领"
-                          : `剩余 ${pct}%`;
+                          ? t("card.qoderAvailable")
+                          : t("card.remainingPct", { pct });
 
                     return (
                       <>
@@ -509,7 +511,7 @@ export const AccountCard = React.memo(function AccountCard({
                               className="truncate text-zinc-600 dark:text-zinc-400"
                               title={
                                 isPercentBucket
-                                  ? "服务端本次只返回了百分比水位，没有给出绝对额度；点「查额」可重新获取"
+                                  ? t("card.percentOnlyHint")
                                   : undefined
                               }
                             >
@@ -532,9 +534,9 @@ export const AccountCard = React.memo(function AccountCard({
                               // 百分比桶的 total 恒为 100，再把「剩余 / 总量」原样打出来
                               // 只会得到「100 / 100 %」这种没有信息量的读数，直接给百分比。
                               <>
-                                剩余 {pct}%
+                                {t("card.remainingPct", { pct })}
                                 <span className="ml-1 font-normal text-zinc-500 dark:text-zinc-400">
-                                  · 已用 {Math.max(0, 100 - pct)}%
+                                  · {t("card.usedPct", { pct: Math.max(0, 100 - pct) })}
                                 </span>
                               </>
                             ) : isBalanceOnlyBucket ? (
@@ -593,9 +595,9 @@ export const AccountCard = React.memo(function AccountCard({
                 {account.latestQuota
                   ? account.latestQuota.claimStatus === "unsupported" &&
                     adapter?.capabilities.supportsDailyClaim
-                    ? "本周期暂无可用签到福利活动"
-                    : "已同步额度，当前套餐无细分额度桶"
-                  : "暂无额度快照，点击下方「查额」获取最新数据"}
+                    ? t("card.noClaimCampaign")
+                    : t("card.noSubBuckets")
+                  : t("card.noQuotaSnapshot")}
               </div>
             )}
           </div>
@@ -605,26 +607,26 @@ export const AccountCard = React.memo(function AccountCard({
               {needsRecovery ? (
                 <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 text-amber-700 dark:text-amber-300">
                   <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                  {account.status === "expired" ? "在线凭据已过期" : "风控暂停，需恢复"}
+                  {account.status === "expired" ? t("card.expiredOnline") : t("card.riskPaused")}
                 </span>
               ) : isDisabled ? (
                 <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 text-zinc-600 dark:text-zinc-400">
                   <PauseCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                  已停用（跳过批量任务）
+                  {t("card.disabledSkip")}
                 </span>
               ) : (
                 <span
                   className="inline-flex shrink-0 items-center gap-1 text-zinc-500 dark:text-zinc-400"
-                  title="该账号当前已具备的能力"
+                  title={t("card.capTitle")}
                 >
                   <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                   {(() => {
                     const caps = [
-                      !missingLocalSnapshot && canSwitch ? "切号" : null,
-                      !missingApiToken && canQuery ? "查额" : null,
-                      !missingApiToken && canClaim ? "签到" : null,
+                      !missingLocalSnapshot && canSwitch ? t("card.capSwitch") : null,
+                      !missingApiToken && canQuery ? t("card.capQuery") : null,
+                      !missingApiToken && canClaim ? t("card.capClaim") : null,
                     ].filter(Boolean);
-                    return caps.length ? `${caps.join(" · ")}就绪` : "就绪";
+                    return caps.length ? t("card.capReady", { caps: caps.join(" · ") }) : t("card.ready");
                   })()}
                 </span>
               )}
@@ -632,15 +634,15 @@ export const AccountCard = React.memo(function AccountCard({
                 (() => {
                   const modeLabel =
                     account.renewalMode === "auto_refresh"
-                      ? "自动续期"
+                      ? t("card.renewalAuto")
                       : account.renewalMode === "cookie_keepalive"
-                        ? "Cookie 保活"
+                        ? t("card.renewalCookie")
                         : account.renewalMode === "client_sync"
-                          ? "跟随客户端"
+                          ? t("card.renewalClient")
                           : null;
                   if (!modeLabel) return null;
                   const expTitle = account.credentialExpiresAt
-                    ? `当前令牌有效期至 ${new Date(account.credentialExpiresAt).toLocaleString("zh-CN")}`
+                    ? t("card.renewalExpires", { time: formatDateTime(account.credentialExpiresAt) })
                     : modeLabel;
                   return (
                     <span
@@ -659,13 +661,13 @@ export const AccountCard = React.memo(function AccountCard({
               }`}
               title={
                 quotaStale
-                  ? "该额度快照不是今天的同步结果，显示的额度水位可能已过期，建议重新查额"
-                  : "最近一次额度同步时间"
+                  ? t("card.staleTitle")
+                  : t("card.syncTitle")
               }
             >
               <Clock className="h-3.5 w-3.5" aria-hidden="true" />
               {syncLabel}
-              {quotaStale && <span className="font-medium">· 已过期</span>}
+              {quotaStale && <span className="font-medium">{t("card.staleSuffix")}</span>}
             </span>
           </div>
         </div>
@@ -679,11 +681,11 @@ export const AccountCard = React.memo(function AccountCard({
                     type="button"
                     disabled={launchingClient}
                     onClick={() => void handleLaunchClient()}
-                    title="该工具凭据由客户端自行刷新，打开客户端后会自动更新登录态"
+                    title={t("card.clientManagedHint")}
                     className="btn btn-sm gap-1 whitespace-nowrap bg-amber-500/12 text-amber-800 transition hover:bg-amber-500/20 disabled:opacity-50 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25"
                   >
                     <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    {launchingClient ? "启动中..." : "打开客户端"}
+                    {launchingClient ? t("card.launching") : t("card.openClient")}
                   </button>
                 )}
                 <button
@@ -693,14 +695,14 @@ export const AccountCard = React.memo(function AccountCard({
                   className="btn btn-sm gap-1 whitespace-nowrap bg-amber-500/12 text-amber-800 transition hover:bg-amber-500/20 disabled:opacity-50 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25"
                 >
                   <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  {oauthLaunching ? "授权中..." : "重新授权"}
+                  {oauthLaunching ? t("card.authorizing") : t("card.reauth")}
                 </button>
                 {onOpenBindModal && (
                   <button
                     type="button"
                     onClick={() => onOpenBindModal(account, "token_paste")}
-                    title="粘贴凭据（Token 或 JSON）"
-                    aria-label={`粘贴凭据 ${account.label}`}
+                    title={t("card.pasteCred")}
+                    aria-label={`${t("card.pasteCred")} ${account.label}`}
                     className="btn btn-icon btn-secondary shrink-0"
                   >
                     <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
@@ -710,8 +712,8 @@ export const AccountCard = React.memo(function AccountCard({
                   type="button"
                   disabled={recovering || isBatchRunning}
                   onClick={() => void handleRecover()}
-                  title={recovering ? "恢复中..." : "重试恢复"}
-                  aria-label={recovering ? "恢复中" : `重试恢复 ${account.label}`}
+                  title={recovering ? t("card.recovering") : t("card.retryRecover")}
+                  aria-label={recovering ? t("card.recovering") : `${t("card.retryRecover")} ${account.label}`}
                   className="btn btn-icon btn-secondary shrink-0 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <RotateCcw
@@ -726,22 +728,14 @@ export const AccountCard = React.memo(function AccountCard({
                   type="button"
                   onClick={() => void handleRefresh()}
                   disabled={refreshing || isDisabled || isBatchRunning || !canQuery}
-                  title={
-                    !canQuery
-                      ? "该适配器声明不支持查额"
-                      : isDisabled
-                        ? "账号已停用，恢复启用后可查额"
-                        : isBatchRunning
-                          ? "批量任务进行中，查额已排队禁用"
-                          : "刷新额度"
-                  }
+                  title={isDisabled ? t("card.switchDisabledTitle") : t("card.refreshQuota")}
                   className="btn btn-sm btn-secondary gap-1 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 shrink-0 ${refreshing ? "animate-spin" : ""}`}
                     aria-hidden="true"
                   />
-                  查额
+                  {t("card.query")}
                 </button>
 
                 {canClaim &&
@@ -757,27 +751,25 @@ export const AccountCard = React.memo(function AccountCard({
                           claimBlocked
                             ? (account.claimBlockReason ?? "")
                             : claimNeedsDesktopSession
-                              ? "豆包工作签到需本机快照自动冷切：请先在菜单「补快照」或重新导入本机后再领取"
-                              : isBatchRunning
-                                ? "批量任务进行中"
-                                : claimWillAutoSwitch
-                                  ? "将自动切换桌面端到该账号领取，完成后切回原账号"
-                                  : effectiveClaimStatus === "unknown"
-                                    ? "先核实今日签到状态，未领取则自动领取"
-                                    : "领取今日签到福利"
+                              ? t("card.claimNeedsSnapshotTitle")
+                              : claimWillAutoSwitch
+                                ? t("card.claimAutoSwitchTitle")
+                                : effectiveClaimStatus === "unknown"
+                                  ? t("card.claimVerifyTitle")
+                                  : t("card.claimTitle")
                         }
                         onClick={() => void claimDailyBatch([account.id])}
                         className="btn btn-sm btn-sky-soft gap-1 whitespace-nowrap disabled:opacity-45"
                       >
                         <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        领取
+                        {t("card.claim")}
                       </button>
                       {claimBlocked && (
                         <span
                           title={account.claimBlockReason ?? ""}
                           className="badge shrink-0 whitespace-nowrap border-amber-500/30 bg-amber-500/10 text-amber-800 dark:border-amber-400/25 dark:bg-amber-500/12 dark:text-amber-300"
                         >
-                          今日不可领
+                          {t("card.claimBlocked")}
                         </span>
                       )}
                     </>
@@ -786,19 +778,19 @@ export const AccountCard = React.memo(function AccountCard({
             )}
 
             <OverflowMenu
-              label={`账号管理 ${account.label}`}
+              label={t("card.menuManage", { label: account.label })}
               items={[
                 ...(onOpenDetail
                   ? [
                       {
-                        label: "查看详情",
+                        label: t("card.menuDetail"),
                         icon: PanelRightOpen,
                         onSelect: () => onOpenDetail(account),
                       },
                     ]
                   : []),
                 {
-                  label: "修改别名",
+                  label: t("card.menuRename"),
                   icon: Pencil,
                   onSelect: () => {
                     setLabelDraft(account.label);
@@ -806,7 +798,7 @@ export const AccountCard = React.memo(function AccountCard({
                   },
                 },
                 {
-                  label: isDisabled ? "恢复启用" : "停用账号",
+                  label: isDisabled ? t("card.menuEnable") : t("card.menuDisable"),
                   icon: isDisabled ? PlayCircle : PauseCircle,
                   disabled: togglingStatus,
                   onSelect: async () => {
@@ -820,20 +812,17 @@ export const AccountCard = React.memo(function AccountCard({
                   },
                 },
                 {
-                  label: "删除账号",
+                  label: t("card.menuDelete"),
                   icon: Trash2,
                   danger: true,
                   onSelect: () => setConfirmDeleteOpen(true),
                 },
-                // 豆包/码道即使能用 Cookie 或 safeStorage 直接切号，整份本机会话
-                // 仍然更稳（客户端可能还有 leveldb 级登录态）。这里保留补全入口，
-                // 不因为「可以直切」就把采集快照的能力藏起来。
                 ...(canSwitch &&
                 !account.isActiveOnClient &&
                 (account.toolId === "doubaowork" || account.toolId === "codearts")
                   ? [
                       {
-                        label: "补全本机会话快照",
+                        label: t("card.menuCapture"),
                         icon: Link2,
                         disabled: associating,
                         onSelect: () => void handleAssociateLocal(),
@@ -849,44 +838,31 @@ export const AccountCard = React.memo(function AccountCard({
               type="button"
               disabled={associating}
               onClick={() => void handleAssociateLocal()}
-              title={
-                account.toolId === "qoder_cn"
-                  ? `读取本机 Qoder 当前登录会话的原始字节并绑定到该账号；请先在 Qoder 客户端中登录「${account.label}」`
-                  : `读取本机 ${toolMeta.name} 当前登录的会话并合并到该账号；需要客户端已登录「${account.label}」`
-              }
               className="btn btn-sm btn-secondary gap-1 whitespace-nowrap disabled:opacity-50"
             >
               <Link2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               {associating
-                ? "关联中..."
+                ? t("card.associating")
                 : account.toolId === "qoder_cn"
-                  ? "采集本机会话"
-                  : "关联本机"}
+                  ? t("card.captureSession")
+                  : t("card.associateLocal")}
             </button>
           ) : (
             account.isActiveOnClient ? (
               <span className="badge shrink-0 whitespace-nowrap border-emerald-500/25 bg-emerald-500/12 font-semibold text-emerald-800 dark:text-emerald-300">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-                本机使用中
+                {t("card.mountedOnClient")}
               </span>
             ) : (
               <button
                 type="button"
                 disabled={!canSwitch || isDisabled || isBatchRunning}
-                title={
-                  !canSwitch
-                    ? "该适配器声明不支持切号"
-                    : isDisabled
-                      ? "账号已停用，恢复启用后可切号"
-                      : isBatchRunning
-                        ? "批量任务进行中，请稍候"
-                        : undefined
-                }
+                title={isDisabled ? t("card.switchDisabledTitle") : undefined}
                 onClick={() => requestColdSwitch(account)}
                 className="btn btn-sm btn-brand-soft gap-1 whitespace-nowrap"
               >
                 <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                切至桌面端
+                {t("card.switchToClient")}
               </button>
             )
           )}
@@ -895,9 +871,9 @@ export const AccountCard = React.memo(function AccountCard({
 
       <ConfirmDialog
         open={confirmDeleteOpen}
-        title={`确认删除账号「${account.label}」？`}
-        description={`将从本地加密库永久移除该账号（${account.uidMasked}）及其额度快照，此操作不可撤销（不会删除官方桌面端账号）。`}
-        confirmLabel="确认删除"
+        title={t("card.deleteTitle", { label: account.label })}
+        description={t("card.deleteDesc", { uid: account.uidMasked })}
+        confirmLabel={t("card.deleteConfirm")}
         danger
         onCancel={() => setConfirmDeleteOpen(false)}
         onConfirm={async () => {
@@ -908,9 +884,15 @@ export const AccountCard = React.memo(function AccountCard({
 
       <ConfirmDialog
         open={confirmImportLocalOpen && Boolean(localPreview)}
-        title="本机当前登录的是另一个账号"
-        description={`本机 ${toolMeta.name} 当前登录：${localPreview?.displayName?.trim() || "未知账号"}（${localPreview?.uidMasked ?? ""}）；这张卡片是「${account.label}」（${account.uidMasked}）。若要让「${account.label}」可切号，请先在客户端登录它；也可以把本机账号直接导入为新的 Qwitch 账号。`}
-        confirmLabel="导入本机账号"
+        title={t("card.mismatchTitle")}
+        description={t("card.mismatchDesc", {
+          tool: toolMeta.name,
+          localName: localPreview?.displayName?.trim() || "—",
+          localUid: localPreview?.uidMasked ?? "",
+          label: account.label,
+          uid: account.uidMasked,
+        })}
+        confirmLabel={t("card.mismatchConfirm")}
         onCancel={() => {
           setConfirmImportLocalOpen(false);
           setLocalPreview(null);

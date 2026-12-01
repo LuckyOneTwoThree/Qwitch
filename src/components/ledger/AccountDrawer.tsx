@@ -25,6 +25,7 @@ import { OverflowMenu } from "../ui/OverflowMenu";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { formatRelativeSyncTime, isSnapshotStale } from "../../domain/time";
 import { getToolBrandMeta } from "../../domain/toolRegistry";
+import { formatDateTime, formatTime, useI18n } from "../../i18n";
 import {
   claimAvailability,
   formatQuotaNumber,
@@ -182,6 +183,7 @@ export function AccountDrawer({
     batchProgress,
   } = useQwitch();
 
+  const { t } = useI18n();
   const [refreshing, setRefreshing] = React.useState(false);
   const [recovering, setRecovering] = React.useState(false);
   const [editingLabel, setEditingLabel] = React.useState(false);
@@ -359,7 +361,7 @@ export function AccountDrawer({
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭详情"
+            aria-label={t("drawer.closeAria")}
             className="btn btn-icon btn-ghost -mr-1 h-7 w-7 shrink-0 !p-0"
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -374,10 +376,10 @@ export function AccountDrawer({
                 <div className="min-w-0 flex-1">
                   <div className="font-medium">
                     {missingApiToken
-                      ? "仅绑定本机切号快照，授权后开启查额与签到"
+                      ? t("drawer.missingApiToken")
                       : account.status === "expired"
-                        ? "在线凭据已过期，需重新授权或粘贴新凭据"
-                        : "账号处于风控暂停状态，可尝试恢复或重新授权"}
+                        ? t("drawer.expiredHint")
+                        : t("drawer.riskHint")}
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
                     {onOpenBindModal && (
@@ -388,7 +390,7 @@ export function AccountDrawer({
                           className="btn btn-xs btn-primary gap-1"
                         >
                           <Globe className="h-3 w-3" aria-hidden="true" />
-                          {missingApiToken ? "在线授权" : "重新授权"}
+                          {missingApiToken ? t("card.onlineAuth") : t("card.reauth")}
                         </button>
                         <button
                           type="button"
@@ -396,7 +398,7 @@ export function AccountDrawer({
                           className="btn btn-xs btn-secondary gap-1"
                         >
                           <ClipboardPaste className="h-3 w-3" aria-hidden="true" />
-                          粘贴凭据
+                          {t("card.pasteCred")}
                         </button>
                       </>
                     )}
@@ -411,7 +413,7 @@ export function AccountDrawer({
                         className="btn btn-xs btn-secondary gap-1"
                       >
                         <RotateCcw className={`h-3 w-3 ${recovering ? "animate-spin" : ""}`} aria-hidden="true" />
-                        {recovering ? "恢复中…" : "重试恢复"}
+                        {recovering ? t("card.recovering") : t("card.retryRecover")}
                       </button>
                     )}
                   </div>
@@ -423,7 +425,7 @@ export function AccountDrawer({
           <section className="border-b border-zinc-200/70 px-4 py-3.5 dark:border-white/[0.07]">
             <div className="mb-2 flex items-center justify-between">
               <h3 className="text-[10.5px] font-medium tracking-[0.08em] text-zinc-500 uppercase dark:text-zinc-400">
-                额度
+                {t("drawer.sectionQuota")}
               </h3>
               <button
                 type="button"
@@ -439,7 +441,7 @@ export function AccountDrawer({
                 ) : (
                   <RefreshCw className="h-3 w-3" aria-hidden="true" />
                 )}
-                查额
+                {t("card.query")}
               </button>
             </div>
 
@@ -478,7 +480,7 @@ export function AccountDrawer({
               </div>
             ) : (
               <p className="text-[11.5px] text-zinc-500 dark:text-zinc-400">
-                尚未查询额度。点「查额」拉取当前水位。
+                {t("drawer.noQuota")}
               </p>
             )}
 
@@ -488,15 +490,15 @@ export function AccountDrawer({
               }`}
             >
               {account.latestQuota?.fetchedAt
-                ? `${formatRelativeSyncTime(account.latestQuota.fetchedAt)}同步${stale ? " · 快照已过期" : ""}`
-                : "从未同步"}
+                ? `${t("drawer.syncLabel", { time: formatRelativeSyncTime(account.latestQuota.fetchedAt) })}${stale ? t("drawer.staleSuffix") : ""}`
+                : t("drawer.neverSynced")}
             </p>
           </section>
 
           {/* 身份 */}
           <section className="border-b border-zinc-200/70 px-4 py-3.5 dark:border-white/[0.07]">
             <h3 className="mb-2 text-[10.5px] font-medium tracking-[0.08em] text-zinc-500 uppercase dark:text-zinc-400">
-              身份
+              {t("drawer.sectionIdentity")}
             </h3>
             <dl className="space-y-1.5 text-[11.5px]">
               <div className="flex items-baseline justify-between gap-3">
@@ -507,7 +509,7 @@ export function AccountDrawer({
               </div>
               {account.emailMasked && (
                 <div className="flex items-baseline justify-between gap-3">
-                  <dt className="shrink-0 text-zinc-500 dark:text-zinc-400">邮箱</dt>
+                  <dt className="shrink-0 text-zinc-500 dark:text-zinc-400">{t("drawer.email")}</dt>
                   <dd className="truncate font-mono text-zinc-800 dark:text-zinc-200">
                     {account.emailMasked}
                   </dd>
@@ -515,7 +517,7 @@ export function AccountDrawer({
               )}
               {account.deviceIdMasked && (
                 <div className="flex items-baseline justify-between gap-3">
-                  <dt className="shrink-0 text-zinc-500 dark:text-zinc-400">设备</dt>
+                  <dt className="shrink-0 text-zinc-500 dark:text-zinc-400">{t("drawer.device")}</dt>
                   <dd className="flex min-w-0 items-center gap-1 truncate font-mono text-zinc-800 dark:text-zinc-200">
                     <Cpu className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
                     {account.deviceIdMasked}
@@ -525,7 +527,7 @@ export function AccountDrawer({
               )}
               {account.renewalMode && (
                 <div className="flex items-baseline justify-between gap-3">
-                  <dt className="shrink-0 text-zinc-500 dark:text-zinc-400">续期</dt>
+                  <dt className="shrink-0 text-zinc-500 dark:text-zinc-400">{t("drawer.renewal")}</dt>
                   <dd className="truncate text-zinc-800 dark:text-zinc-200">
                     {RENEWAL_LABEL[account.renewalMode] ?? account.renewalMode}
                   </dd>
@@ -546,20 +548,20 @@ export function AccountDrawer({
                       : "text-zinc-800 dark:text-zinc-200";
                 return (
                   <div className="flex items-baseline justify-between gap-3">
-                    <dt className="shrink-0 text-zinc-500 dark:text-zinc-400">凭据</dt>
+                    <dt className="shrink-0 text-zinc-500 dark:text-zinc-400">{t("drawer.credential")}</dt>
                     <dd
                       className={`truncate ${tone}`}
-                      title={new Date(ms).toLocaleString("zh-CN")}
+                      title={formatDateTime(ms)}
                     >
-                      {leftMin <= 0 ? "已过期" : `剩余 ${humanizeMinutes(leftMin)}`}
+                      {leftMin <= 0 ? t("drawer.credExpired") : t("drawer.credRemaining", { time: humanizeMinutes(leftMin) })}
                     </dd>
                   </div>
                 );
               })()}
               <div className="flex items-baseline justify-between gap-3">
-                <dt className="shrink-0 text-zinc-500 dark:text-zinc-400">本机</dt>
+                <dt className="shrink-0 text-zinc-500 dark:text-zinc-400">{t("drawer.local")}</dt>
                 <dd className="truncate text-zinc-800 dark:text-zinc-200">
-                  {account.isActiveOnClient ? "客户端当前登录此账号" : "未挂载到客户端"}
+                  {account.isActiveOnClient ? t("drawer.localMounted") : t("drawer.localUnmounted")}
                 </dd>
               </div>
             </dl>
@@ -568,21 +570,21 @@ export function AccountDrawer({
           {/* 能力 */}
           <section className="border-b border-zinc-200/70 px-4 py-3.5 dark:border-white/[0.07]">
             <h3 className="mb-2 text-[10.5px] font-medium tracking-[0.08em] text-zinc-500 uppercase dark:text-zinc-400">
-              能力
+              {t("drawer.sectionCaps")}
             </h3>
             <div className="flex flex-wrap gap-1.5">
-              <CapabilityChip enabled={Boolean(caps?.supportsClientSwitch)} icon={ArrowLeftRight} label="切号" />
-              <CapabilityChip enabled={Boolean(caps?.supportsQuotaQuery)} icon={RefreshCw} label="查额" />
-              <CapabilityChip enabled={Boolean(caps?.supportsDailyClaim)} icon={Sparkles} label="签到" />
+              <CapabilityChip enabled={Boolean(caps?.supportsClientSwitch)} icon={ArrowLeftRight} label={t("card.capSwitch")} />
+              <CapabilityChip enabled={Boolean(caps?.supportsQuotaQuery)} icon={RefreshCw} label={t("card.capQuery")} />
+              <CapabilityChip enabled={Boolean(caps?.supportsDailyClaim)} icon={Sparkles} label={t("card.capClaim")} />
               <CapabilityChip
                 enabled={Boolean(caps?.authMethods?.includes("webview_oauth"))}
                 icon={Globe}
-                label="OAuth"
+                label={t("drawer.capOAuth")}
               />
               <CapabilityChip
                 enabled={Boolean(caps?.authMethods?.includes("token_paste"))}
                 icon={KeyRound}
-                label="粘贴凭据"
+                label={t("drawer.capPaste")}
               />
             </div>
           </section>
@@ -590,17 +592,14 @@ export function AccountDrawer({
           {/* 最近操作 */}
           <section className="px-4 py-3.5">
             <h3 className="mb-2 text-[10.5px] font-medium tracking-[0.08em] text-zinc-500 uppercase dark:text-zinc-400">
-              最近操作
+              {t("drawer.sectionLogs")}
             </h3>
             {recentLogs.length > 0 ? (
               <ul className="space-y-1.5">
                 {recentLogs.map((log) => (
                   <li key={log.id} className="flex items-baseline gap-2 text-[11px]">
                     <span className="w-9 shrink-0 font-mono text-[10px] text-zinc-400 dark:text-zinc-500">
-                      {new Date(log.createdAt).toLocaleTimeString("zh-CN", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
+                      {formatTime(log.createdAt)}
                     </span>
                     <span className="shrink-0 text-zinc-600 dark:text-zinc-300">
                       {ACTION_LABEL[log.actionType] ?? log.actionType}
@@ -615,13 +614,13 @@ export function AccountDrawer({
                       }`}
                       title={log.messageSanitized}
                     >
-                      {log.resultStatus === "success" ? "成功" : log.resultStatus === "failed" ? "失败" : "已跳过"}
+                      {log.resultStatus === "success" ? t("drawer.logSuccess") : log.resultStatus === "failed" ? t("drawer.logFailed") : t("drawer.logSkipped")}
                     </span>
                   </li>
                 ))}
               </ul>
             ) : (
-              <p className="text-[11.5px] text-zinc-500 dark:text-zinc-400">还没有针对该账号的操作记录。</p>
+              <p className="text-[11.5px] text-zinc-500 dark:text-zinc-400">{t("drawer.noLogs")}</p>
             )}
           </section>
         </div>
@@ -635,7 +634,7 @@ export function AccountDrawer({
               className="btn btn-sm btn-primary gap-1"
             >
               <Sparkles className="h-3 w-3" aria-hidden="true" />
-              领取
+              {t("card.claim")}
             </button>
           ) : caps?.supportsClientSwitch ? (
             <button
@@ -645,7 +644,7 @@ export function AccountDrawer({
               className="btn btn-sm btn-primary gap-1"
             >
               <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
-              切至桌面端
+              {t("card.switchToClient")}
             </button>
           ) : null}
 
@@ -654,21 +653,21 @@ export function AccountDrawer({
             onClick={() => void launchToolClient(account.toolId)}
             className="btn btn-sm btn-secondary gap-1"
           >
-            打开客户端
+            {t("card.openClient")}
           </button>
 
           <span className="flex-1" />
 
           <OverflowMenu
-            label={`${account.label} 更多操作`}
+            label={t("card.menuManage", { label: account.label })}
             items={[
               {
-                label: account.status === "disabled" ? "恢复启用" : "停用账号",
+                label: account.status === "disabled" ? t("card.menuEnable") : t("card.menuDisable"),
                 icon: account.status === "disabled" ? PlayCircle : PauseCircle,
                 onSelect: () => void toggleAccountDisabled(account.id),
               },
               {
-                label: "删除账号",
+                label: t("card.menuDelete"),
                 icon: Trash2,
                 danger: true,
                 onSelect: () => setConfirmDelete(true),
@@ -680,9 +679,9 @@ export function AccountDrawer({
 
       <ConfirmDialog
         open={confirmDelete}
-        title="删除账号"
-        description={`将从本地加密库中永久删除「${account.label}」（${account.uidMasked}）。该操作不可撤销。`}
-        confirmLabel="删除"
+        title={t("ledger.deleteTitle")}
+        description={t("ledger.deleteDesc", { label: account.label, uid: account.uidMasked })}
+        confirmLabel={t("common.delete")}
         danger
         onCancel={() => setConfirmDelete(false)}
         onConfirm={() => {

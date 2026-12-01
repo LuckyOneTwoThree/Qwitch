@@ -1,4 +1,5 @@
 import type { AccountStatus, ClaimStatus } from "../types/qwitch";
+import { useI18n } from "../i18n";
 
 /**
  * 状态徽标统一使用 `.badge` 基元 + 语义色调，
@@ -13,21 +14,22 @@ export function AccountStatusBadge({
   missingApiToken?: boolean;
   missingLocalSnapshot?: boolean;
 }) {
+  const { t } = useI18n();
   if (status === "active" && (missingApiToken || missingLocalSnapshot)) {
     const missingBoth = missingApiToken && missingLocalSnapshot;
     return (
       <span
         title={
           missingBoth
-            ? "缺少在线授权凭据与本机切号快照"
+            ? t("status.missingBoth")
             : missingApiToken
-              ? "缺少在线授权凭据（授权后开启查额与签到）"
-              : "未关联本机客户端会话（关联后可一键冷切换）"
+              ? t("status.missingApiToken")
+              : t("status.missingLocalSnapshot")
         }
         className="badge bg-amber-500/12 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
       >
         <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" aria-hidden="true" />
-        {missingApiToken ? "待授权" : "待关联"}
+        {missingApiToken ? t("status.authPending") : t("status.linkPending")}
       </span>
     );
   }
@@ -40,10 +42,10 @@ export function AccountStatusBadge({
   };
 
   const labels: Record<AccountStatus, string> = {
-    active: "正常",
-    expired: "凭据过期",
-    risk_paused: "风控暂停",
-    disabled: "已停用",
+    active: t("status.active"),
+    expired: t("status.expired"),
+    risk_paused: t("status.riskPaused"),
+    disabled: t("status.disabled"),
   };
 
   return (
@@ -66,12 +68,13 @@ export function AccountStatusBadge({
 }
 
 export function ClaimStatusBadge({ status }: { status: ClaimStatus }) {
+  const { t } = useI18n();
   if (status === "unsupported") return null;
 
   if (status === "unknown") {
     return (
       <span className="badge badge-neutral">
-        状态待核实
+        {t("status.claimUnknown")}
       </span>
     );
   }
@@ -79,10 +82,10 @@ export function ClaimStatusBadge({ status }: { status: ClaimStatus }) {
   if (status === "available") {
     return (
       <span className="badge bg-sky-500/12 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300">
-        今日待领
+        {t("status.claimAvailable")}
       </span>
     );
   }
 
-  return <span className="badge badge-neutral">今日已领</span>;
+  return <span className="badge badge-neutral">{t("status.claimDone")}</span>;
 }

@@ -7,6 +7,7 @@ import { PoolPrototypeProvider } from "./context/usePoolPrototypeStore";
 import { Dashboard } from "./pages/Dashboard";
 import { TrayPopover } from "./pages/TrayPopover";
 import { ToastViewport } from "./components/ui/ToastViewport";
+import { useI18n } from "./i18n";
 import type { TrayNavigateTarget } from "./types/pool";
 
 function PrototypeShell() {
@@ -17,6 +18,7 @@ function PrototypeShell() {
   const [previewMode, setPreviewMode] = useState<"dashboard" | "tray">("dashboard");
   const [previewNavTarget, setPreviewNavTarget] = useState<TrayNavigateTarget | null>(null);
   const { theme, toggleTheme } = useQwitch();
+  const { t } = useI18n();
 
   useEffect(() => {
     document.documentElement.classList.toggle("tray-window", isTauriTrayWindow);
@@ -52,10 +54,10 @@ function PrototypeShell() {
       {!isTauriRuntime && (
         <div className="z-40 flex shrink-0 items-center justify-between border-b border-zinc-200 bg-zinc-100/80 px-4 py-1.5 text-xs backdrop-blur-xl dark:border-zinc-800 dark:bg-zinc-900/80">
           <span className="font-medium text-zinc-500 dark:text-zinc-400">
-            Qwitch 浏览器预览模式（非桌面端运行时）
+            {t("app.previewBanner")}
           </span>
           <div className="flex items-center gap-2">
-            <div role="group" aria-label="预览视图切换" className="inline-flex rounded-lg bg-zinc-200/70 p-0.5 dark:bg-zinc-800">
+            <div role="group" aria-label={t("app.previewGroupAria")} className="inline-flex rounded-lg bg-zinc-200/70 p-0.5 dark:bg-zinc-800">
               <button
                 type="button"
                 aria-pressed={previewMode === "dashboard"}
@@ -67,7 +69,7 @@ function PrototypeShell() {
                 }`}
               >
                 <Monitor className="h-3 w-3" aria-hidden="true" />
-                主窗口 Dashboard
+                {t("app.previewDashboard")}
               </button>
               <button
                 type="button"
@@ -80,14 +82,14 @@ function PrototypeShell() {
                 }`}
               >
                 <PanelTop className="h-3 w-3" aria-hidden="true" />
-                系统托盘 Popover
+                {t("app.previewTray")}
               </button>
             </div>
             <button
               type="button"
               onClick={toggleTheme}
-              title="切换深色/浅色主题"
-              aria-label="切换深色或浅色主题"
+              title={t("common.toggleTheme")}
+              aria-label={t("common.toggleThemeAria")}
               className="btn btn-icon btn-secondary"
             >
               {theme === "dark" ? (

@@ -17,15 +17,16 @@ import { ToolBrandIcon } from "../ToolBrandIcon";
 import { OverflowMenu } from "../ui/OverflowMenu";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { formatRelativeSyncTime, isSnapshotStale } from "../../domain/time";
+import { useI18n } from "../../i18n";
 import {
   claimAvailability,
   formatQuotaNumber,
+  getLedgerSortLabel,
   sortLedgerAccounts,
   toQuotaView,
   toStatusView,
   toolNameOf,
   waterTone,
-  LEDGER_SORT_LABEL,
   type LedgerSortKey,
 } from "./ledgerModel";
 
@@ -77,6 +78,7 @@ export function AccountLedger({
   } = useQwitch();
 
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
+  const { t } = useI18n();
   const [batchRefreshing, setBatchRefreshing] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [deleteTarget, setDeleteTarget] = useState<AccountSummary | null>(null);
@@ -220,7 +222,7 @@ export function AccountLedger({
     <button
       type="button"
       onClick={() => onSortChange(key)}
-      aria-label={`排序：${LEDGER_SORT_LABEL[key]}`}
+      aria-label={`${getLedgerSortLabel(key)}`}
       className={`${className} inline-flex items-center gap-1 rounded px-1 py-0.5 text-left transition hover:text-zinc-800 dark:hover:text-zinc-200 ${
         sort === key ? "font-semibold text-zinc-800 dark:text-zinc-100" : ""
       }`}
@@ -235,7 +237,7 @@ export function AccountLedger({
       <div className="overflow-hidden rounded-xl border border-zinc-200/70 bg-white dark:border-white/[0.07] dark:bg-white/[0.015]">
       <div
         role="grid"
-        aria-label="账号列表"
+        aria-label={t("ledger.ariaLabel")}
         aria-rowcount={rows.length}
         aria-colcount={8}
         className="max-h-full"
@@ -243,15 +245,15 @@ export function AccountLedger({
         <div role="row" className="ledger-grid ledger-head font-medium">
           <span aria-hidden="true" />
           <span role="columnheader" aria-sort={sort === "name" ? "ascending" : "none"}>
-            {sortButton("name", "账号", "")}
+            {sortButton("name", t("ledger.colAccount"), "")}
           </span>
-          <span role="columnheader" className="ledger-col-tool">工具</span>
-          <span role="columnheader" className="ledger-col-tier">套餐</span>
-          <span role="columnheader" className="text-right">剩余额度</span>
-          <span role="columnheader">{sortButton("quota-asc", "水位", "")}</span>
-          <span role="columnheader">状态</span>
+          <span role="columnheader" className="ledger-col-tool">{t("ledger.colTool")}</span>
+          <span role="columnheader" className="ledger-col-tier">{t("ledger.colTier")}</span>
+          <span role="columnheader" className="text-right">{t("ledger.colRemaining")}</span>
+          <span role="columnheader">{sortButton("quota-asc", t("ledger.colWater"), "")}</span>
+          <span role="columnheader">{t("ledger.colStatus")}</span>
           <span role="columnheader" className="ledger-col-sync">
-            {sortButton("recent", "同步", "")}
+            {sortButton("recent", t("ledger.colSync"), "")}
           </span>
           <span aria-hidden="true" />
         </div>
@@ -269,7 +271,7 @@ export function AccountLedger({
           const stale = isSnapshotStale(account.latestQuota?.fetchedAt);
           const syncLabel = account.latestQuota?.fetchedAt
             ? formatRelativeSyncTime(account.latestQuota.fetchedAt)
-            : "未查额";
+            : t("ledger.unqueried");
 
           return (
             <div
@@ -295,7 +297,7 @@ export function AccountLedger({
                   type="button"
                   role="checkbox"
                   aria-checked={selected}
-                  aria-label={`选择 ${account.label}`}
+                  aria-label={t("ledger.selectAria", { label: account.label })}
                   data-checked={selected}
                   onClick={(e) => handleSelectClick(index, e)}
                   className="ledger-check"
@@ -310,8 +312,8 @@ export function AccountLedger({
                   <span className="flex min-w-0 items-center gap-1.5">
                     {status.mounted && (
                       <span
-                        title="本机客户端当前登录此账号"
-                        aria-label="本机在用"
+                        title={t("ledger.mountedTitle")}
+                        aria-label={t("ledger.mountedAria")}
                         className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand-500 shadow-[0_0_0_2.5px_rgba(16,185,129,0.16)]"
                       />
                     )}
@@ -364,7 +366,7 @@ export function AccountLedger({
                     )}
                     {quota.extraBuckets > 0 && (
                       <span
-                        title={`另有 ${quota.extraBuckets} 个额度桶`}
+                        title={t("ledger.extraBuckets", { count: quota.extraBuckets })}
                         className="ml-1 rounded bg-zinc-100 px-1 py-px text-[10px] text-zinc-500 dark:bg-white/[0.08] dark:text-zinc-400"
                       >
                         +{quota.extraBuckets}
@@ -382,10 +384,10 @@ export function AccountLedger({
                   </>
                 ) : quota.kind === "claim" ? (
                   <span className="text-[11.5px] text-zinc-500 dark:text-zinc-400">
-                    {claim === "done" ? "本周期已领" : "按签到计"}
+                    {claim === "done" ? t("card.qoderClaimed") : t("ledger.claimBySign")}
                   </span>
                 ) : (
-                  <span className="text-[11.5px] text-zinc-400 dark:text-zinc-500">未查额</span>
+                  <span className="text-[11.5px] text-zinc-400 dark:text-zinc-500">{t("ledger.unqueried")}</span>
                 )}
               </span>
 
@@ -478,31 +480,31 @@ export function AccountLedger({
                 )}
 
                 <OverflowMenu
-                  label={`账号管理 ${account.label}`}
+                  label={t("card.menuManage", { label: account.label })}
                   items={[
                     ...(onOpenDetail
                       ? [
                           {
-                            label: "查看详情",
+                            label: t("card.menuDetail"),
                             icon: PanelRightOpen,
                             onSelect: () => onOpenDetail(account),
                           },
                         ]
                       : []),
                     {
-                      label: "打开客户端",
+                      label: t("ledger.openClient"),
                       icon: MoreHorizontal,
                       onSelect: () => void launchToolClient(account.toolId),
                     },
                     {
-                      label: account.status === "disabled" ? "恢复启用" : "停用账号",
+                      label: account.status === "disabled" ? t("card.menuEnable") : t("card.menuDisable"),
                       icon: account.status === "disabled" ? PlayCircle : PauseCircle,
                       disabled: busy,
                       onSelect: () =>
                         void runForAccount(account, () => toggleAccountDisabled(account.id)),
                     },
                     {
-                      label: "删除账号",
+                      label: t("card.menuDelete"),
                       icon: Trash2,
                       danger: true,
                       onSelect: () => setDeleteTarget(account),
@@ -526,11 +528,11 @@ export function AccountLedger({
           <span data-checked={allVisibleSelected} className="ledger-check">
             <Check className="h-2.5 w-2.5" aria-hidden="true" strokeWidth={3} />
           </span>
-          全选当前 {rows.length} 个
+          {t("ledger.selectAll", { count: rows.length })}
         </button>
         <span className="tabular-nums">
-          共 {rows.length} 个账号
-          {hiddenSelectedCount > 0 && ` · 另有 ${hiddenSelectedCount} 个已选不在当前筛选`}
+          {t("ledger.totalCount", { count: rows.length })}
+          {hiddenSelectedCount > 0 && t("ledger.hiddenSelected", { count: hiddenSelectedCount })}
         </span>
       </div>
       </div>
@@ -548,14 +550,15 @@ export function AccountLedger({
         <div className="pointer-events-none fixed inset-x-0 bottom-5 z-[45] flex justify-center pl-[208px]">
           <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 py-1.5 shadow-float dark:border-white/[0.1] dark:bg-zinc-900">
             <span className="mr-1 text-xs text-zinc-600 dark:text-zinc-300">
-              已选 <b className="font-semibold text-zinc-900 dark:text-zinc-50">{selectedIds.size}</b> 个
+              {t("ledger.selectedCount")}{" "}
+              <b className="font-semibold text-zinc-900 dark:text-zinc-50">{selectedIds.size}</b>
+              {t("ledger.selectedUnit") ? ` ${t("ledger.selectedUnit")}` : ""}
             </span>
             <button
               type="button"
               onClick={() => {
                 if (batchRunning) return;
                 setBatchRefreshing(true);
-                // 串行：批量查额会真实打上游接口，并发容易触发限流
                 void (async () => {
                   try {
                     for (const id of selectedIds) {
@@ -574,7 +577,7 @@ export function AccountLedger({
               ) : (
                 <RefreshCw className="h-3 w-3" aria-hidden="true" />
               )}
-              {batchRefreshing ? "查额中…" : "查额"}
+              {batchRefreshing ? t("ledger.batchRefreshing") : t("card.query")}
             </button>
             <button
               type="button"
@@ -583,7 +586,7 @@ export function AccountLedger({
               className="btn btn-sm btn-brand-soft gap-1"
             >
               <Sparkles className="h-3 w-3" aria-hidden="true" />
-              领取
+              {t("card.claim")}
             </button>
             {activeSelectedIds.length > 0 && (
               <button
@@ -595,7 +598,7 @@ export function AccountLedger({
                 className="btn btn-sm btn-ghost gap-1"
               >
                 <PauseCircle className="h-3 w-3" aria-hidden="true" />
-                停用
+                {t("ledger.disable")}
               </button>
             )}
             {disabledSelectedIds.length > 0 && (
@@ -608,7 +611,7 @@ export function AccountLedger({
                 className="btn btn-sm btn-ghost gap-1"
               >
                 <PlayCircle className="h-3 w-3" aria-hidden="true" />
-                启用
+                {t("ledger.enable")}
               </button>
             )}
             <button
@@ -616,7 +619,7 @@ export function AccountLedger({
               onClick={() => onSelectedIdsChange(new Set())}
               className="ml-1 rounded px-1.5 text-xs text-zinc-500 transition hover:text-zinc-800 dark:hover:text-zinc-200"
             >
-              取消
+              {t("common.cancel")}
             </button>
           </div>
         </div>
@@ -625,13 +628,13 @@ export function AccountLedger({
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title="删除账号"
+        title={t("ledger.deleteTitle")}
         description={
           deleteTarget
-            ? `将从本地加密库中永久删除「${deleteTarget.label}」（${deleteTarget.uidMasked}）。该操作不可撤销，已加密的快照与凭据一并移除。`
+            ? t("ledger.deleteDesc", { label: deleteTarget.label, uid: deleteTarget.uidMasked })
             : ""
         }
-        confirmLabel="删除"
+        confirmLabel={t("common.delete")}
         danger
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => {

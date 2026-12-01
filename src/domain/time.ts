@@ -11,6 +11,8 @@
  * - 过期判定：快照不属于今日 CST 日时即为「过期快照」，需要显式提示。
  */
 
+import { formatTime, t } from "../i18n";
+
 const CST_OFFSET_MS = 8 * 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -68,22 +70,22 @@ export function isSnapshotStale(iso?: string, now: number = Date.now()): boolean
  * 不返回裸 `HH:MM`，因为裸时刻无法区分「今天」与「若干天前」。
  */
 export function formatRelativeSyncTime(iso?: string, now: number = Date.now()): string {
-  if (!iso) return "尚未同步";
+  if (!iso) return t("time.notSynced");
   const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) return "已同步";
+  if (Number.isNaN(ms)) return t("time.synced");
 
   const diff = now - ms;
   // 未来时间戳：视为刚刚同步，避免出现「-3 分钟前」这类荒谬表达
-  if (diff < MINUTE_MS) return "刚刚";
+  if (diff < MINUTE_MS) return t("time.justNow");
 
   const minutes = Math.floor(diff / MINUTE_MS);
-  if (minutes < 60 && isSameCstDay(iso, now)) return `${minutes} 分钟前`;
+  if (minutes < 60 && isSameCstDay(iso, now)) return t("time.minutesAgo", { count: minutes });
 
   const hours = Math.floor(diff / HOUR_MS);
-  if (hours < 24 && isSameCstDay(iso, now)) return `${hours} 小时前`;
+  if (hours < 24 && isSameCstDay(iso, now)) return t("time.hoursAgo", { count: hours });
 
   const d = new Date(ms);
-  const hhmm = d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
-  if (cstDayDistance(ms, now) === -1) return `昨天 ${hhmm}`;
-  return `${d.getMonth() + 1}月${d.getDate()}日`;
+  const hhmm = formatTime(d, { hour: "2-digit", minute: "2-digit" });
+  if (cstDayDistance(ms, now) === -1) return t("time.yesterday", { time: hhmm });
+  return t("time.monthDay", { month: d.getMonth() + 1, day: d.getDate() });
 }

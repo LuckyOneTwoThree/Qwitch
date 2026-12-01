@@ -37,12 +37,13 @@ import { toQuotaView } from "../components/ledger/ledgerModel";
 import { QwitchLogo, ToolBrandIcon } from "../components/ToolBrandIcon";
 import { AgentBrandIcon } from "../components/AgentBrandIcon";
 import { SelectMenu } from "../components/ui/SelectMenu";
+import { formatNumber, useI18n } from "../i18n";
 import type { ToolId } from "../types/qwitch";
 import type { TrayNavigateTarget } from "../types/pool";
 
 function formatCompactQuota(value: number): string {
   const rounded = Math.round(value * 100) / 100;
-  return rounded.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+  return formatNumber(rounded, { maximumFractionDigits: 2 });
 }
 
 export function TrayPopover({
@@ -50,6 +51,7 @@ export function TrayPopover({
 }: {
   onOpenMain?: (target?: TrayNavigateTarget) => void;
 }) {
+  const { t } = useI18n();
   const {
     adapters,
     accounts: allAccounts,
@@ -218,18 +220,34 @@ export function TrayPopover({
 
   const headerSubtitle = useMemo(() => {
     if (trayTab === "pools") {
-      return `${gateway.running ? "网关运行中" : "网关已关闭"} · 已接入 ${boundAgentCount}/${agentBindings.length} 个 Agent${
-        driftedAgents.length > 0 ? ` · ${driftedAgents.length} 漂移` : ""
-      }`;
+      const gw = gateway.running
+        ? t("dashboard.gatewayRunning")
+        : t("dashboard.gatewayStopped");
+      const drift =
+        driftedAgents.length > 0
+          ? t("tray.subtitlePoolsDrift", { count: driftedAgents.length })
+          : "";
+      return t("tray.subtitlePools", {
+        gw,
+        bound: boundAgentCount,
+        total: agentBindings.length,
+        drift,
+      });
     }
     if (accounts.length === 0) {
-      return "Local-First 多账号与额度快捷管理";
+      return t("tray.subtitleEmpty");
     }
-    const clientPart = `${globalStats.runningClientsCount} 客户端运行`;
     if (globalStats.eligibleClaimTotal > 0) {
-      return `${clientPart} · 今日 ${globalStats.claimedCount}/${globalStats.eligibleClaimTotal} 已签`;
+      return t("tray.subtitleAccountsClaim", {
+        clients: globalStats.runningClientsCount,
+        claimed: globalStats.claimedCount,
+        total: globalStats.eligibleClaimTotal,
+      });
     }
-    return `${clientPart} · ${accounts.length} 个纳管账号`;
+    return t("tray.subtitleAccountsCount", {
+      clients: globalStats.runningClientsCount,
+      count: accounts.length,
+    });
   }, [
     trayTab,
     gateway.running,
@@ -238,6 +256,7 @@ export function TrayPopover({
     driftedAgents.length,
     accounts.length,
     globalStats,
+    t,
   ]);
 
   const renderFooterClaimButton = () => {
@@ -249,28 +268,33 @@ export function TrayPopover({
           className="btn btn-md btn-primary min-w-0 flex-1 shrink-0 gap-1.5 whitespace-nowrap disabled:opacity-75"
         >
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
-          {batchProgress?.action === "refresh" ? "串行查额中..." : "串行领取中..."}
+          {batchProgress?.action === "refresh"
+            ? t("tray.batchRefreshing")
+            : t("tray.batchClaiming")}
         </button>
       );
     }
 
     if (globalStats.claimActionState === "all_claimed") {
+      const text =
+        globalStats.unclaimedAuthMissingCount > 0
+          ? t("tray.allClaimedAuthShort", {
+              claimed: globalStats.claimedCount,
+              total: globalStats.eligibleClaimTotal,
+              missing: globalStats.unclaimedAuthMissingCount,
+            })
+          : t("tray.allClaimedShort", {
+              claimed: globalStats.claimedCount,
+              total: globalStats.eligibleClaimTotal,
+            });
       return (
         <div
           role="status"
-          title={
-            globalStats.unclaimedAuthMissingCount > 0
-              ? `可签已全领 (${globalStats.claimedCount}/${globalStats.eligibleClaimTotal}) · ${globalStats.unclaimedAuthMissingCount} 待授权`
-              : `今日已全部签到 (${globalStats.claimedCount}/${globalStats.eligibleClaimTotal})`
-          }
+          title={text}
           className="badge min-w-0 flex-1 justify-center gap-1.5 border-emerald-500/30 bg-emerald-500/12 px-3 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-300"
         >
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span className="truncate">
-            {globalStats.unclaimedAuthMissingCount > 0
-              ? `可签已全领 (${globalStats.claimedCount}/${globalStats.eligibleClaimTotal}) · ${globalStats.unclaimedAuthMissingCount} 待授权`
-              : `今日已全部签到 (${globalStats.claimedCount}/${globalStats.eligibleClaimTotal})`}
-          </span>
+          <span className="truncate">{text}</span>
         </div>
       );
     }
@@ -283,7 +307,7 @@ export function TrayPopover({
           className="btn btn-md btn-primary min-w-0 flex-1 shrink-0 gap-1.5 whitespace-nowrap"
         >
           <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          一键领取全部待领 ({globalStats.claimableCount})
+          {t("tray.claimAllBtn", { count: globalStats.claimableCount })}
         </button>
       );
     }
@@ -296,7 +320,7 @@ export function TrayPopover({
           className="btn btn-md btn-primary min-w-0 flex-1 shrink-0 gap-1.5 whitespace-nowrap"
         >
           <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          核实并一键领取 ({globalStats.unknownClaimCount})
+          {t("tray.verifyClaimBtn", { count: globalStats.unknownClaimCount })}
         </button>
       );
     }
@@ -308,8 +332,8 @@ export function TrayPopover({
         className="btn btn-md min-w-0 flex-1 shrink-0 gap-1.5 whitespace-nowrap bg-zinc-900/[0.05] text-zinc-500 dark:bg-white/[0.06] dark:text-zinc-400"
       >
         {globalStats.unclaimedAuthMissingCount > 0
-          ? `${globalStats.unclaimedAuthMissingCount} 个账号待主面板授权`
-          : "暂无可签到账号"}
+          ? t("tray.authNeededBtn", { count: globalStats.unclaimedAuthMissingCount })
+          : t("tray.noClaimableBtn")}
       </button>
     );
   };
@@ -332,7 +356,7 @@ export function TrayPopover({
             aria-hidden="true"
           />
           <span className="min-w-0 flex-1 truncate text-[11px] leading-snug text-brand-900 dark:text-brand-100">
-            新版本{" "}
+            {t("update.found")}{" "}
             <span className="font-mono font-semibold">v{updateInfo.latestVersion}</span>
           </span>
 
@@ -355,8 +379,8 @@ export function TrayPopover({
             <button
               type="button"
               onClick={() => onOpenMain({ nav: "settings", settingsTab: "about" })}
-              title="查看更新详情"
-              aria-label="查看更新详情"
+              title={t("tray.updateDetailsAria")}
+              aria-label={t("tray.updateDetailsAria")}
               className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-brand-700 transition hover:bg-brand-500/15 dark:text-brand-200"
             >
               <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -385,8 +409,8 @@ export function TrayPopover({
                 type="button"
                 onClick={() => void detectAgentEnvironment()}
                 disabled={detectingAgents}
-                title="重新探测 Agent 安装路径与运行状态"
-                aria-label="重新探测 Agent 环境"
+                title={t("tray.redetectAria")}
+                aria-label={t("tray.redetectAria")}
                 className="btn btn-icon btn-secondary disabled:opacity-45"
               >
                 <RefreshCw
@@ -399,8 +423,8 @@ export function TrayPopover({
                 type="button"
                 onClick={() => void refreshAllQuotas()}
                 disabled={isBusy || accounts.length === 0}
-                title="刷新全部额度"
-                aria-label="刷新全部额度"
+                title={t("dashboard.refreshAll")}
+                aria-label={t("dashboard.refreshAll")}
                 className="btn btn-icon btn-secondary disabled:opacity-45"
               >
                 <RefreshCw
@@ -415,8 +439,8 @@ export function TrayPopover({
             <button
               type="button"
               onClick={toggleTheme}
-              title="切换深色/浅色主题"
-              aria-label="切换深色或浅色主题"
+              title={t("common.toggleTheme")}
+              aria-label={t("common.toggleThemeAria")}
               className="btn btn-icon btn-secondary"
             >
               {theme === "dark" ? (
@@ -431,7 +455,7 @@ export function TrayPopover({
               onClick={() => onOpenMain?.()}
               className="btn btn-xs btn-secondary shrink-0 gap-1 whitespace-nowrap"
             >
-              主面板
+              {t("tray.mainPanel")}
               <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
             </button>
           </div>
@@ -440,7 +464,7 @@ export function TrayPopover({
         {/* 托盘双态切换：账号与签到 | Agent 接入 */}
         <div
           role="tablist"
-          aria-label="托盘视图模式"
+          aria-label={t("tray.mainPanel")}
           className="mt-2 grid grid-cols-2 gap-1 rounded-xl bg-zinc-100 p-0.5 dark:bg-zinc-800/80"
         >
           <button
@@ -454,7 +478,7 @@ export function TrayPopover({
                 : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
             }`}
           >
-            账号与签到
+            {t("tray.tabAccounts")}
           </button>
           <button
             type="button"
@@ -476,7 +500,7 @@ export function TrayPopover({
                     : "bg-zinc-400"
               }`}
             />
-            <span>Agent 接入</span>
+            <span>{t("tray.tabAgents")}</span>
             <span className="tabular-nums opacity-75">
               {boundAgentCount}/{agentBindings.length}
             </span>
@@ -487,7 +511,7 @@ export function TrayPopover({
         {trayTab === "accounts" && populatedGroups.length > 1 && (
           <div
             role="tablist"
-            aria-label="快捷工具筛选"
+            aria-label={t("tray.tabAccounts")}
             className="mask-fade-r scrollbar-none mt-2 flex items-center gap-1 overflow-x-auto scroll-smooth pr-6 pb-0.5"
           >
             <button
@@ -497,7 +521,7 @@ export function TrayPopover({
               onClick={() => setToolFilter("all")}
               className={`chip ${resolvedToolFilter === "all" ? "chip-active" : ""}`}
             >
-              全部
+              {t("common.all")}
               <span className="tabular-nums opacity-80">{accounts.length}</span>
             </button>
             {populatedGroups.map((g) => {
@@ -537,7 +561,7 @@ export function TrayPopover({
                   }`}
                 />
                 <span className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
-                  {gateway.running ? "本地网关运行中" : "本地网关已关闭"}
+                  {gateway.running ? t("tray.gatewayRunning") : t("tray.gatewayStopped")}
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
@@ -553,7 +577,11 @@ export function TrayPopover({
                   {gatewayBusy ? (
                     <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
                   ) : null}
-                  {gatewayBusy ? "处理中" : gateway.running ? "关闭" : "启动"}
+                  {gatewayBusy
+                    ? t("common.processing")
+                    : gateway.running
+                      ? t("tray.stop")
+                      : t("tray.start")}
                 </button>
               </div>
             </div>
@@ -563,7 +591,9 @@ export function TrayPopover({
               <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
                 <span className="flex min-w-0 items-center gap-1.5 font-medium">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">发现 {driftedAgents.length} 个配置漂移</span>
+                  <span className="truncate">
+                    {t("tray.driftAlert", { count: driftedAgents.length })}
+                  </span>
                 </span>
                 <button
                   type="button"
@@ -574,13 +604,13 @@ export function TrayPopover({
                   }}
                   className="btn btn-xs btn-primary shrink-0"
                 >
-                  一键修复
+                  {t("tray.repairAll")}
                 </button>
               </div>
             ) : runningDesktopAgents.length > 0 ? (
               <div className="surface-card flex items-center justify-between gap-2 px-3 py-1.5 text-[11px]">
                 <span className="truncate text-zinc-600 dark:text-zinc-300">
-                  {runningDesktopAgents.length} 个桌面 Agent 运行中
+                  {t("tray.runningAgents", { count: runningDesktopAgents.length })}
                 </span>
                 <button
                   type="button"
@@ -599,16 +629,16 @@ export function TrayPopover({
                   {batchRestarting ? (
                     <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
                   ) : null}
-                  {batchRestarting ? "重启中…" : "批量重启"}
+                  {batchRestarting ? t("tray.batchRestarting") : t("tray.batchRestart")}
                 </button>
               </div>
             ) : null}
 
             {/* 各目标 Agent 快捷面板（按单 Agent 独立目录隔离，支持热切默认模型、重启、修复、解绑与直达配置） */}
-            <section className="space-y-1.5" aria-label="Agent 快捷接入列表">
+            <section className="space-y-1.5" aria-label={t("tray.sectionAgents")}>
               <div className="flex items-center justify-between px-1 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">
-                <span>Agent 状态与默认模型热切</span>
-                <span>点右侧配置完整编排</span>
+                <span>{t("tray.sectionAgents")}</span>
+                <span>{t("tray.sectionAgentsHint")}</span>
               </div>
               {agentBindings.map((b) => {
                 const isMounted = b.mountedPoolIds.length > 0;
@@ -630,10 +660,10 @@ export function TrayPopover({
                         </span>
                         <span className="badge badge-neutral shrink-0">
                           {!b.installed && b.agentId !== "opencode"
-                            ? "未安装"
+                            ? t("tray.notInstalled")
                             : b.running
-                              ? "运行中"
-                              : "未接入"}
+                              ? t("tray.running")
+                              : t("tray.unbound")}
                         </span>
                       </div>
                       <button
@@ -641,7 +671,7 @@ export function TrayPopover({
                         onClick={() => onOpenMain?.({ nav: "agents", agentId: b.agentId })}
                         className="btn btn-xs btn-secondary shrink-0"
                       >
-                        去接入
+                        {t("tray.bind")}
                       </button>
                     </div>
                   );
@@ -657,20 +687,22 @@ export function TrayPopover({
                         </span>
                         {b.running && (
                           <span
-                            title="进程运行中"
+                            title={t("tray.running")}
                             className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
                           />
                         )}
-                        <span className="badge badge-neutral shrink-0">{exposed.length} 模</span>
+                        <span className="badge badge-neutral shrink-0">
+                          {t("tray.modelCount", { count: exposed.length })}
+                        </span>
                         {b.status === "drifted" && (
                           <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-300">
                             <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
-                            漂移
+                            {t("tray.drifted")}
                           </span>
                         )}
                         {b.status === "needs_restart" && (
                           <span className="shrink-0 text-[11px] font-medium text-sky-600 dark:text-sky-300">
-                            待重启
+                            {t("tray.needsRestart")}
                           </span>
                         )}
                       </div>
@@ -681,7 +713,7 @@ export function TrayPopover({
                           onClick={() => repairAgentDrift(b.agentId)}
                           className="btn btn-xs btn-primary shrink-0"
                         >
-                          修复
+                          {t("tray.repair")}
                         </button>
                       ) : b.agentId !== "opencode" && b.installed ? (
                         <button
@@ -697,10 +729,10 @@ export function TrayPopover({
                             <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" aria-hidden="true" />
                           ) : null}
                           {restartingAgentId === b.agentId
-                            ? "处理中…"
+                            ? t("common.processing")
                             : b.running
-                              ? "重启"
-                              : "启动"}
+                              ? t("tray.restart")
+                              : t("tray.launch")}
                         </button>
                       ) : null}
                     </div>
@@ -709,12 +741,12 @@ export function TrayPopover({
                       <SelectMenu
                         value={selectedVal}
                         disabled={exposed.length === 0}
-                        ariaLabel={`切换 ${b.name} 默认模型`}
+                        ariaLabel={t("tray.switchModelAria", { name: b.name })}
                         minMenuWidth={220}
                         className="h-7 min-w-0 flex-1 bg-zinc-50 text-[11px] dark:bg-zinc-800"
                         options={
                           exposed.length === 0
-                            ? [{ value: "", label: "-- 暂无可用模型，点右侧配置 --", disabled: true }]
+                            ? [{ value: "", label: t("tray.noModelOption"), disabled: true }]
                             : exposed.map((m) => ({
                                 value: m.key,
                                 label: `★ ${m.collision ? m.displayName : `${m.displayName} · ${m.poolName}`}`,
@@ -730,8 +762,7 @@ export function TrayPopover({
                       <button
                         type="button"
                         onClick={() => onOpenMain?.({ nav: "agents", agentId: b.agentId })}
-                        title={`在主面板配置 ${b.name} 的模型与账号顺位`}
-                        aria-label={`配置 ${b.name}`}
+                        aria-label={t("tray.configureAgentAria", { name: b.name })}
                         className="btn btn-icon btn-secondary shrink-0"
                       >
                         <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
@@ -744,18 +775,16 @@ export function TrayPopover({
                             setConfirmUnbindAgentId(null);
                             unbindAgent(b.agentId);
                           }}
-                          title={`再次点击确认解绑 ${b.name} 并还原原厂配置`}
-                          aria-label={`确认解绑 ${b.name}`}
+                          aria-label={`${t("tray.confirmUnbind")} ${b.name}`}
                           className="btn btn-xs btn-danger shrink-0"
                         >
-                          确认解绑
+                          {t("tray.confirmUnbind")}
                         </button>
                       ) : (
                         <button
                           type="button"
                           onClick={() => setConfirmUnbindAgentId(b.agentId)}
-                          title={`解绑 ${b.name} 并还原原厂配置`}
-                          aria-label={`解绑 ${b.name}`}
+                          aria-label={t("tray.unbindAgentAria", { name: b.name })}
                           className="btn btn-icon btn-secondary shrink-0 hover:border-rose-500/40 hover:text-rose-600 dark:hover:text-rose-400"
                         >
                           <Unlink className="h-3 w-3" aria-hidden="true" />
@@ -772,14 +801,14 @@ export function TrayPopover({
               <div className="surface-card flex items-center justify-between gap-2 px-3 py-2 text-[11px]">
                 <span className="flex min-w-0 items-center gap-1.5 text-zinc-600 dark:text-zinc-300">
                   <Radio className="h-3.5 w-3.5 shrink-0 text-brand-600 dark:text-brand-400" aria-hidden="true" />
-                  <span className="truncate">近期路由采样 {traces.length} 条</span>
+                  <span className="truncate">{t("tray.recentTraces", { count: traces.length })}</span>
                 </span>
                 <button
                   type="button"
                   onClick={() => onOpenMain?.({ nav: "routing" })}
                   className="inline-flex shrink-0 items-center gap-1 font-medium text-brand-700 hover:underline dark:text-brand-300"
                 >
-                  查看观测
+                  {t("tray.viewTrace")}
                   <ArrowRight className="h-3 w-3" aria-hidden="true" />
                 </button>
               </div>
@@ -790,7 +819,7 @@ export function TrayPopover({
             <BatchClaimBanner compact />
 
         {isInitializing ? (
-          <div className="space-y-2.5" aria-label="正在加载账号" role="status">
+          <div className="space-y-2.5" aria-label={t("common.loading")} role="status">
             {[0, 1, 2].map((i) => (
               <div
                 key={i}
@@ -802,17 +831,17 @@ export function TrayPopover({
           <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-200 bg-white px-4 py-10 text-center dark:border-zinc-800 dark:bg-zinc-900">
             <QwitchLogo size="md" />
             <div className="mt-3 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-              尚未纳管任何 AI 工具账号
+              {t("tray.emptyTitle")}
             </div>
             <p className="mt-1 text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-400">
-              前往主面板可一键导入本机客户端登录态，或通过隔离授权窗口添加账号。
+              {t("tray.emptyDesc")}
             </p>
             <button
               type="button"
               onClick={() => onOpenMain?.()}
               className="btn btn-md btn-primary mt-3.5 gap-1.5"
             >
-              打开主面板导入
+              {t("tray.openMainImport")}
               <ExternalLink className="h-3 w-3" aria-hidden="true" />
             </button>
           </div>
@@ -847,7 +876,7 @@ export function TrayPopover({
                       {group.isRunning && (
                         <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                       )}
-                      {group.isRunning ? "运行中" : "未运行"}
+                      {group.isRunning ? t("tray.running") : t("tray.notRunning")}
                     </span>
                   </div>
 
@@ -937,7 +966,7 @@ export function TrayPopover({
                                   </span>
                                   {pct !== null && !isQoderClaimed && !isQoderClaimBucket && (
                                     <span className="shrink-0 font-semibold text-zinc-800 tabular-nums dark:text-zinc-200">
-                                      剩余 {pct}%
+                                      {t("card.remainingPct", { pct })}
                                     </span>
                                   )}
                                 </span>
@@ -945,9 +974,9 @@ export function TrayPopover({
                                   {quotaStale && (
                                     <span
                                       className="rounded bg-amber-500/15 px-1 py-0.5 font-medium text-amber-800 dark:text-amber-300"
-                                      title="该额度快照不是今天的同步结果，建议在主面板重新查额"
+                                      title={t("card.staleTitle")}
                                     >
-                                      已过期
+                                      {t("tray.stale")}
                                     </span>
                                   )}
                                   <span className="shrink-0 font-medium tabular-nums text-zinc-800 dark:text-zinc-200">
@@ -993,14 +1022,14 @@ export function TrayPopover({
                             </div>
                           ) : missingApiToken ? (
                             <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-amber-800 dark:text-amber-300">
-                              <span className="truncate">仅绑本地快照 · 授权后可查额与签到</span>
+                              <span className="truncate">{t("tray.missingTokenHint")}</span>
                               {onOpenMain && (
                                 <button
                                   type="button"
                                   onClick={() => onOpenMain({ nav: acc.toolId })}
                                   className="inline-flex shrink-0 items-center gap-0.5 font-medium underline underline-offset-2 transition hover:text-amber-950 dark:hover:text-amber-200"
                                 >
-                                  去授权
+                                  {t("tray.goAuth")}
                                   <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
                                 </button>
                               )}
@@ -1020,25 +1049,25 @@ export function TrayPopover({
                                   disabled={isBusy}
                                   title={
                                     acc.toolId === "doubaowork" && !acc.isActiveOnClient
-                                      ? "自动冷切桌面端领取今日福利，完成后切回原账号"
+                                      ? t("card.claimAutoSwitchTitle")
                                       : undefined
                                   }
                                   onClick={() => void claimDailyBatch([acc.id])}
                                   className="btn btn-xs btn-sky-soft shrink-0 gap-1 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45"
                                 >
                                   <Sparkles className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                                  领取
+                                  {t("card.claim")}
                                 </button>
                               )}
 
                               {missingLocal ? (
                                 <span className="badge badge-neutral shrink-0 whitespace-nowrap">
-                                  未关联本机
+                                  {t("tray.unlinkedLocal")}
                                 </span>
                               ) : acc.isActiveOnClient ? (
                                 <span className="badge shrink-0 whitespace-nowrap border-emerald-500/25 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300">
                                   <CheckCircle2 className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                                  使用中
+                                  {t("tray.inUse")}
                                 </span>
                               ) : (
                                 <button
@@ -1049,12 +1078,12 @@ export function TrayPopover({
                                     adapters.find((a) => a.id === acc.toolId)?.capabilities
                                       .supportsClientSwitch !== true
                                   }
-                                  title="切换本机客户端账号"
+                                  title={t("card.switchToClient")}
                                   onClick={() => requestColdSwitch(acc)}
                                   className="btn btn-xs btn-brand-soft shrink-0 gap-1 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45"
                                 >
                                   <ArrowLeftRight className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                                  切换
+                                  {t("tray.switch")}
                                 </button>
                               )}
                             </div>
@@ -1074,10 +1103,10 @@ export function TrayPopover({
                 className="flex w-full items-center justify-between gap-2 rounded-xl border border-dashed border-zinc-900/[0.1] bg-white/80 px-3 py-2 text-left text-[11px] text-zinc-600 transition hover:border-zinc-900/[0.18] hover:bg-white hover:text-zinc-900 dark:border-white/[0.1] dark:bg-white/[0.03] dark:text-zinc-400 dark:hover:border-white/[0.18] dark:hover:text-zinc-200"
               >
                 <span className="truncate">
-                  未导入：{emptyToolNames.join(" · ")}
+                  {t("tray.unimportedTools", { names: emptyToolNames.join(" · ") })}
                 </span>
                 <span className="shrink-0 font-medium text-zinc-800 dark:text-zinc-200">
-                  去主面板添加 →
+                  {t("tray.goMainAdd")}
                 </span>
               </button>
             )}
@@ -1096,7 +1125,7 @@ export function TrayPopover({
             className="btn btn-md btn-primary min-w-0 flex-1 gap-1.5 whitespace-nowrap"
           >
             <Link2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            打开 Agent 接入与调度
+            {t("tray.openAgentsWorkspace")}
           </button>
         ) : (
           renderFooterClaimButton()
@@ -1109,12 +1138,11 @@ export function TrayPopover({
               setConfirmQuit(false);
               void quitApp();
             }}
-            title="再次点击确认退出（将停止本地网关或中断任务）"
-            aria-label="确认退出 Qwitch"
+            aria-label={t("tray.confirmQuitAria")}
             className="btn btn-md btn-danger shrink-0 gap-1 whitespace-nowrap"
           >
             <Power className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            确认退出
+            {t("tray.confirmQuit")}
           </button>
         ) : (
           <button
@@ -1126,12 +1154,11 @@ export function TrayPopover({
                 void quitApp();
               }
             }}
-            title="退出 Qwitch"
-            aria-label="退出 Qwitch"
+            aria-label={t("tray.quitAria")}
             className="btn btn-md btn-secondary shrink-0 gap-1 whitespace-nowrap"
           >
             <Power className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            退出
+            {t("tray.quit")}
           </button>
         )}
       </footer>

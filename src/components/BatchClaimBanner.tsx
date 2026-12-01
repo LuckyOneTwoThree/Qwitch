@@ -1,5 +1,6 @@
 import { AlertTriangle, CheckCircle2, Info, Loader2, X } from "lucide-react";
 import { useQwitch } from "../context/QwitchContext";
+import { useI18n } from "../i18n";
 
 /** 批量完成的视觉归类：失败（异常/失败字样）、全部跳过（无一成功）、成功。
  *  旧的实现只认「异常/失败」，冷切批次全部被跳过时（如豆包缺快照、已签过）
@@ -31,6 +32,7 @@ export function BatchClaimBanner({
   inline?: boolean;
 }) {
   const { batchProgress, dismissBatchProgress } = useQwitch();
+  const { t } = useI18n();
   if (!batchProgress) return null;
 
   const pct =
@@ -43,29 +45,33 @@ export function BatchClaimBanner({
   let inlineLabel = "";
   if (batchProgress.phase === "checking") {
     const label = batchProgress.currentLabel ?? "";
-    statusLine = isRefresh ? `正在查额：${label}...` : `正在幂等检查：${label}...`;
-    inlineLabel = isRefresh ? `查额 ${label}` : `检查 ${label}`;
+    statusLine = isRefresh
+      ? t("batch.checkingRefresh", { label })
+      : t("batch.checkingClaim", { label });
+    inlineLabel = isRefresh
+      ? t("batch.checkingRefreshInline", { label })
+      : t("batch.checkingClaimInline", { label });
   } else if (batchProgress.phase === "claiming") {
     const label = batchProgress.currentLabel ?? "";
-    statusLine = `正在领取每日额度：${label}...`;
-    inlineLabel = `领取 ${label}`;
+    statusLine = t("batch.claiming", { label });
+    inlineLabel = t("batch.claimingInline", { label });
   } else if (batchProgress.phase === "jitter_wait") {
     const secs =
       typeof batchProgress.jitterSeconds === "number"
         ? batchProgress.jitterSeconds.toFixed(1)
         : "2.0";
-    statusLine = batchProgress.summaryText?.trim() || `防风控错峰等待 ${secs}s...`;
-    inlineLabel = `等待 ${secs}s`;
+    statusLine = batchProgress.summaryText?.trim() || t("batch.jitterWait", { secs });
+    inlineLabel = t("batch.jitterWaitInline", { secs });
   } else if (batchProgress.phase === "switching") {
     const label = batchProgress.currentLabel ?? "";
-    statusLine = `正在切换桌面端：${label}...`;
-    inlineLabel = `切换 ${label}`;
+    statusLine = t("batch.switching", { label });
+    inlineLabel = t("batch.switchingInline", { label });
   } else if (batchProgress.phase === "restoring") {
-    statusLine = batchProgress.summaryText?.trim() || "正在切回原桌面端账号...";
-    inlineLabel = "切回原账号";
+    statusLine = batchProgress.summaryText?.trim() || t("batch.restoring");
+    inlineLabel = t("batch.restoringInline");
   } else {
     statusLine =
-      batchProgress.summaryText ?? (isRefresh ? "批量查额已完成" : "领取队列已完成");
+      batchProgress.summaryText ?? (isRefresh ? t("batch.doneRefresh") : t("batch.doneClaim"));
     inlineLabel = statusLine;
   }
 
@@ -107,7 +113,7 @@ export function BatchClaimBanner({
           <button
             type="button"
             onClick={dismissBatchProgress}
-            aria-label="关闭任务状态提示"
+            aria-label={t("batch.dismissAria")}
             className="-mr-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md opacity-65 transition hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
           >
             <X className="h-3 w-3" aria-hidden="true" />
@@ -125,7 +131,7 @@ export function BatchClaimBanner({
       >
         <div
           role="progressbar"
-          aria-label={isRefresh ? "批量额度刷新进度" : "批量签到领取进度"}
+          aria-label={isRefresh ? t("batch.progressRefreshAria") : t("batch.progressClaimAria")}
           aria-valuenow={pct}
           aria-valuemin={0}
           aria-valuemax={100}
@@ -189,12 +195,12 @@ export function BatchClaimBanner({
 
         <div className="flex shrink-0 items-center gap-1.5">
           {!compact && (
-            <span className="text-[11px] opacity-70">自动收起</span>
+            <span className="text-[11px] opacity-70">{t("batch.autoCollapse")}</span>
           )}
           <button
             type="button"
             onClick={dismissBatchProgress}
-            aria-label="关闭任务状态提示"
+            aria-label={t("batch.dismissAria")}
             className="rounded-md p-0.5 opacity-70 transition hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />

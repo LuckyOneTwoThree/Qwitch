@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import type { LucideIcon } from "lucide-react";
 import { CornerDownLeft, Search } from "lucide-react";
 import { ToolBrandIcon } from "./ToolBrandIcon";
+import { useI18n } from "../i18n";
 
 export interface CommandItem {
   id: string;
@@ -34,6 +35,7 @@ export function CommandPalette({
   onClose: () => void;
   items: CommandItem[];
 }) {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -117,7 +119,7 @@ export function CommandPalette({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="命令面板"
+        aria-label={t("palette.label")}
         onKeyDown={onKeyDown}
         className="flex max-h-[60vh] w-full max-w-[560px] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xl dark:border-white/[0.1] dark:bg-[#15171c]"
       >
@@ -127,8 +129,8 @@ export function CommandPalette({
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索账号，或输入操作…"
-            aria-label="命令面板搜索"
+            placeholder={t("palette.placeholder")}
+            aria-label={t("palette.searchAria")}
             role="combobox"
             aria-expanded="true"
             aria-controls="command-list"
@@ -143,7 +145,7 @@ export function CommandPalette({
         <div ref={listRef} id="command-list" role="listbox" className="min-h-0 flex-1 overflow-y-auto py-1">
           {filtered.length === 0 ? (
             <p className="px-3.5 py-6 text-center text-[12px] text-zinc-500 dark:text-zinc-400">
-              没有匹配项。试试账号名、UID 或「领取」「网关」这类动作词。
+              {t("palette.empty")}
             </p>
           ) : (
             grouped.map(([group, list]) => (
@@ -197,9 +199,9 @@ export function CommandPalette({
         </div>
 
         <div className="flex shrink-0 items-center gap-3 border-t border-zinc-200/80 px-3.5 py-1.5 text-[10.5px] text-zinc-400 dark:border-white/[0.07] dark:text-zinc-500">
-          <span>↑↓ 选择</span>
-          <span>↵ 执行</span>
-          <span className="ml-auto tabular-nums">{filtered.length} 项</span>
+          <span>{t("palette.hintSelect")}</span>
+          <span>{t("palette.hintRun")}</span>
+          <span className="ml-auto tabular-nums">{t("palette.count", { count: filtered.length })}</span>
         </div>
       </div>
     </div>

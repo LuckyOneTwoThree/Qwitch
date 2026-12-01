@@ -10,16 +10,11 @@ import {
 } from "lucide-react";
 import { useQwitch } from "../context/QwitchContext";
 import { useUpdateActions } from "../context/useUpdateActions";
+import { formatDateTime, useI18n } from "../i18n";
 
 function formatSize(bytes?: number): string | null {
   if (!bytes || bytes <= 0) return null;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function formatTime(iso?: string): string | null {
-  if (!iso) return null;
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? null : d.toLocaleString("zh-CN");
 }
 
 export function UpdateCard() {
@@ -31,13 +26,14 @@ export function UpdateCard() {
     updateError: error,
     checkAppUpdate,
   } = useQwitch();
+  const { t } = useI18n();
   const { installing, runPrimaryAction, openDownloadPage } = useUpdateActions();
 
   const runCheck = useCallback(
     async (manual: boolean) => {
       if (!isTauriRuntime) {
         if (manual) {
-          showToast("浏览器预览模式无法检查桌面端更新", "info");
+          showToast(t("update.previewToast"), "info");
         }
         return;
       }
@@ -45,13 +41,13 @@ export function UpdateCard() {
       if (manual && result) {
         showToast(
           result.updateAvailable
-            ? `发现新版本 v${result.latestVersion}`
-            : `已是最新版本 v${result.currentVersion}`,
+            ? `${t("update.found")} v${result.latestVersion}`
+            : `${t("update.alreadyLatest")} v${result.currentVersion}`,
           result.updateAvailable ? "info" : "success"
         );
       }
     },
-    [checkAppUpdate, isTauriRuntime, showToast]
+    [checkAppUpdate, isTauriRuntime, showToast, t]
   );
 
   useEffect(() => {
@@ -60,7 +56,7 @@ export function UpdateCard() {
   }, [isTauriRuntime, runCheck]);
 
   const currentVersion = info?.currentVersion ?? __APP_VERSION__;
-  const publishedAt = formatTime(info?.publishedAt);
+  const publishedAt = info?.publishedAt ? formatDateTime(info.publishedAt) || null : null;
   const assetSize = formatSize(info?.assetSize);
   const notes = info?.releaseNotes?.trim();
 
@@ -70,15 +66,15 @@ export function UpdateCard() {
         <div>
           <div className="flex items-center gap-2 text-sm font-semibold">
             <Sparkles className="h-4 w-4 text-brand-600 dark:text-brand-400" aria-hidden="true" />
-            软件更新
+            {t("update.cardTitle")}
           </div>
           <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-            当前版本 <span className="font-mono">v{currentVersion}</span>
-            {info && !info.updateAvailable ? " · 已是最新版本" : ""}
+            {t("update.currentVersion")} <span className="font-mono">v{currentVersion}</span>
+            {info && !info.updateAvailable ? ` · ${t("update.alreadyLatest")}` : ""}
             {info?.updateAvailable ? (
               <>
                 {" "}
-                · 最新版本{" "}
+                · {t("update.latestVersion")}{" "}
                 <span className="font-mono text-emerald-600 dark:text-emerald-400">
                   v{info.latestVersion}
                 </span>
@@ -97,13 +93,13 @@ export function UpdateCard() {
           ) : (
             <RefreshCw className="h-3 w-3 shrink-0" aria-hidden="true" />
           )}
-          {checking ? "检查中..." : "检查更新"}
+          {checking ? t("update.checking") : t("update.check")}
         </button>
       </div>
 
       {!isTauriRuntime && (
         <p className="mt-3 rounded-xl bg-zinc-50 p-3 text-xs text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-300">
-          浏览器预览模式不发起更新检查；桌面端会读取 GitHub Releases 并分平台提供升级方案。
+          {t("update.previewNotice")}
         </p>
       )}
 
@@ -114,7 +110,7 @@ export function UpdateCard() {
         >
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <div className="min-w-0">
-            <div className="font-medium">检查更新失败</div>
+            <div className="font-medium">{t("update.checkFailed")}</div>
             <div className="mt-0.5 break-all leading-relaxed">{error}</div>
           </div>
         </div>
@@ -130,7 +126,7 @@ export function UpdateCard() {
               </span>
             )}
             {assetSize && <span>{assetSize}</span>}
-            {publishedAt && <span>发布于 {publishedAt}</span>}
+            {publishedAt && <span>{t("update.publishedAt", { time: publishedAt })}</span>}
           </div>
 
           {notes && (
@@ -153,23 +149,25 @@ export function UpdateCard() {
                   ) : (
                     <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   )}
-                  {installing ? "正在下载安装包..." : `下载并安装 v${info.latestVersion}`}
+                  {installing
+                    ? t("update.downloading")
+                    : t("update.downloadAndInstall", { version: info.latestVersion })}
                 </button>
               ) : (
                 <span className="inline-flex items-center rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-300">
-                  未提供 SHA-256 校验清单，自动安装已禁用，请点击「查看 Release」手动下载并校验
+                  {t("update.noChecksums")}
                 </span>
               )
             ) : (
               <button
                 type="button"
                 disabled={!info.assetUrl}
-                title={!info.assetUrl ? "当前平台未匹配到直接安装包，请点击「查看 Release」手动下载" : undefined}
+                title={!info.assetUrl ? t("update.noMatchedAsset") : undefined}
                 onClick={() => void openDownloadPage(info.assetUrl)}
                 className="btn btn-sm btn-primary shrink-0 gap-1.5"
               >
                 <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                下载 {info.platformLabel} 安装包
+                {t("update.downloadInstaller", { platform: info.platformLabel })}
               </button>
             )}
             <button
@@ -178,7 +176,7 @@ export function UpdateCard() {
               className="btn btn-sm btn-secondary shrink-0 gap-1"
             >
               <ArrowUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              查看 Release
+              {t("update.viewRelease")}
             </button>
           </div>
 
@@ -188,14 +186,14 @@ export function UpdateCard() {
 
           {info.strategy === "macos_dmg" && (
             <ol className="list-decimal space-y-1 pl-5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-              <li>下载与芯片架构匹配的 DMG（Apple Silicon 选 aarch64，Intel 选 x64）。</li>
-              <li>退出 Qwitch，打开 DMG，将 Qwitch 拖入「应用程序」并覆盖旧版本。</li>
+              <li>{t("update.macStep1")}</li>
+              <li>{t("update.macStep2")}</li>
               <li>
-                首次打开如被拦截，执行{" "}
+                {t("update.macStep3Prefix")}{" "}
                 <code className="rounded bg-zinc-100 px-1 py-0.5 font-mono dark:bg-zinc-800">
                   xattr -cr /Applications/Qwitch.app
                 </code>
-                ，或在「隐私与安全性」中选择「仍要打开」。
+                {t("update.macStep3Suffix")}
               </li>
             </ol>
           )}
@@ -205,7 +203,7 @@ export function UpdateCard() {
       {info && !info.updateAvailable && !error && (
         <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3 text-xs text-emerald-700 dark:text-emerald-300">
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          当前已是最新版本，无需升级。
+          {t("update.upToDateBox")}
         </div>
       )}
     </div>

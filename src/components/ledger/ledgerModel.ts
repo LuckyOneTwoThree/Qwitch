@@ -5,6 +5,7 @@ import {
   isAccountMissingLocalSnapshot,
 } from "../../domain/selectors";
 import { getToolBrandMeta } from "../../domain/toolRegistry";
+import { formatNumber, getResolvedLocale, t } from "../../i18n";
 
 /**
  * 台账（Ledger）纯逻辑层。
@@ -46,7 +47,7 @@ export const EMPTY_QUOTA_VIEW: LedgerQuotaView = {
 
 export function formatQuotaNumber(value: number): string {
   const rounded = Math.round(value * 100) / 100;
-  return rounded.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+  return formatNumber(rounded, { maximumFractionDigits: 2 });
 }
 
 /**
@@ -161,6 +162,21 @@ export const LEDGER_SORT_LABEL: Record<LedgerSortKey, string> = {
   name: "按名称",
 };
 
+export function getLedgerSortLabel(sort: LedgerSortKey): string {
+  switch (sort) {
+    case "risk":
+      return t("ledger.sort.risk");
+    case "quota-asc":
+      return t("ledger.sort.quotaAsc");
+    case "quota-desc":
+      return t("ledger.sort.quotaDesc");
+    case "recent":
+      return t("ledger.sort.recent");
+    case "name":
+      return t("ledger.sort.name");
+  }
+}
+
 function timeValue(iso?: string): number {
   if (!iso) return 0;
   const t = Date.parse(iso);
@@ -201,7 +217,8 @@ export function sortLedgerAccounts(
         return y.syncedAt - x.syncedAt || x.band - y.band || x.acc.id.localeCompare(y.acc.id);
       case "name":
         return (
-          x.acc.label.localeCompare(y.acc.label, "zh-CN") || x.acc.id.localeCompare(y.acc.id)
+          x.acc.label.localeCompare(y.acc.label, getResolvedLocale()) ||
+          x.acc.id.localeCompare(y.acc.id)
         );
       case "risk":
       default:
@@ -235,14 +252,14 @@ export function toStatusView(
   adapters?: AdapterManifest[]
 ): LedgerStatusView {
   const mounted = account.isActiveOnClient;
-  if (account.status === "expired") return { label: "凭据过期", tone: "warn", mounted };
-  if (account.status === "risk_paused") return { label: "风控暂停", tone: "danger", mounted };
-  if (account.status === "disabled") return { label: "已停用", tone: "muted", mounted };
-  if (account.hasApiToken === false) return { label: "待授权", tone: "warn", mounted };
+  if (account.status === "expired") return { label: t("status.expired"), tone: "warn", mounted };
+  if (account.status === "risk_paused") return { label: t("status.riskPaused"), tone: "danger", mounted };
+  if (account.status === "disabled") return { label: t("status.disabled"), tone: "muted", mounted };
+  if (account.hasApiToken === false) return { label: t("status.authPending"), tone: "warn", mounted };
   if (isAccountMissingLocalSnapshot(account, adapters)) {
-    return { label: "待关联", tone: "warn", mounted };
+    return { label: t("status.linkPending"), tone: "warn", mounted };
   }
-  return { label: "正常", tone: "ok", mounted };
+  return { label: t("status.active"), tone: "ok", mounted };
 }
 
 /** 行内是否应显示领取按钮（可领 / 待核实） */

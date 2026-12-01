@@ -39,11 +39,12 @@ import { AccountDrawer } from "../components/ledger/AccountDrawer";
 import { CommandPalette, type CommandItem } from "../components/CommandPalette";
 import {
   formatQuotaNumber,
+  getLedgerSortLabel,
   sortLedgerAccounts,
   toQuotaView,
-  LEDGER_SORT_LABEL,
   type LedgerSortKey,
 } from "../components/ledger/ledgerModel";
+import { useI18n } from "../i18n";
 import { BatchClaimBanner } from "../components/BatchClaimBanner";
 import { ColdSwitchModal } from "../components/ColdSwitchModal";
 import { ImportAccountModal } from "../components/ImportAccountModal";
@@ -155,6 +156,7 @@ function SecondAccountGhostCard({
   scopeHint: string;
   onClick: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <button
       type="button"
@@ -165,7 +167,7 @@ function SecondAccountGhostCard({
         <Plus className="h-4 w-4" aria-hidden="true" />
       </div>
       <span className="mt-2.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">
-        添加第 2 个 {toolName} 账号
+        {t("dashboard.addSecondAccount", { toolName })}
       </span>
       <span className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
         {scopeHint}
@@ -179,6 +181,7 @@ export function Dashboard({
 }: {
   externalNavTarget?: TrayNavigateTarget | null;
 } = {}) {
+  const { t } = useI18n();
   const {
     isInitializing,
     isTauriRuntime,
@@ -750,10 +753,10 @@ export function Dashboard({
           ? `${q.pct}%`
           : q.kind === "balance"
             ? `${formatQuotaNumber(q.remaining ?? 0)} ${q.unit}`
-            : "未查额";
+            : t("palette.noQuota");
       return {
         id: `acc:${acc.id}`,
-        group: "账号",
+        group: t("palette.group.accounts"),
         label: acc.label,
         meta,
         keywords: `${acc.uidMasked} ${acc.emailMasked ?? ""} ${getToolBrandMeta(acc.toolId, adapters).name}`,
@@ -768,9 +771,9 @@ export function Dashboard({
 
     const providerItems: CommandItem[] = apiProviders.map((provider) => ({
       id: `api:${provider.id}`,
-      group: "API 厂商",
+      group: t("palette.group.providers"),
       label: provider.name,
-      meta: `${accountCountByTool.get(provider.id) ?? 0} Key`,
+      meta: t("palette.keyCount", { count: accountCountByTool.get(provider.id) ?? 0 }),
       keywords: `api key ${provider.baseUrl} ${provider.wireProtocol}`,
       icon: KeyRound,
       run: () => setNav(provider.id),
@@ -779,42 +782,42 @@ export function Dashboard({
     const actionItems: CommandItem[] = [
       {
         id: "act:claim",
-        group: "操作",
+        group: t("palette.group.actions"),
         label: scopedStats.claimableCount > 0
-          ? `一键领取今日待领（${scopedStats.claimableCount}）`
-          : "一键领取今日待领",
+          ? `${t("dashboard.claimAll", { count: scopedStats.claimableCount })}`
+          : t("status.claimAvailable"),
         icon: Sparkles,
         keywords: "claim 签到 领取 daily",
         run: () => void claimDailyBatch(undefined, activeToolFilter),
       },
       {
         id: "act:refresh",
-        group: "操作",
-        label: "刷新全部额度",
+        group: t("palette.group.actions"),
+        label: t("dashboard.refreshQuotas"),
         icon: RefreshCw,
         keywords: "refresh 查额 quota",
         run: () => void refreshAllQuotas(activeToolFilter),
       },
       {
         id: "act:import",
-        group: "操作",
-        label: "导入账号",
+        group: t("palette.group.actions"),
+        label: t("dashboard.importAccount"),
         icon: Plus,
         keywords: "import add 新增",
         run: () => openImportModal(),
       },
       {
         id: "act:gateway",
-        group: "操作",
-        label: gateway.running ? "停止本地网关" : "启动本地网关",
+        group: t("palette.group.actions"),
+        label: gateway.running ? t("dashboard.stopGateway") : t("dashboard.startGateway"),
         icon: Power,
         keywords: "gateway 网关 proxy",
         run: () => void toggleGateway(),
       },
       {
         id: "act:theme",
-        group: "操作",
-        label: theme === "dark" ? "切换为浅色主题" : "切换为深色主题",
+        group: t("palette.group.actions"),
+        label: t("common.toggleTheme"),
         icon: theme === "dark" ? Sun : Moon,
         keywords: "theme dark light 主题 深色 浅色",
         run: () => toggleTheme(),
@@ -822,12 +825,12 @@ export function Dashboard({
     ];
 
     const navItems: CommandItem[] = [
-      { id: "nav:all", group: "导航", label: "订阅账号总览", icon: ShieldCheck, keywords: "accounts 订阅 账号", run: () => setNav("all") },
-      { id: "nav:api_assets", group: "导航", label: "API 资产管理", icon: KeyRound, keywords: "api key 厂商", run: () => setNav("api_assets") },
-      { id: "nav:agents", group: "导航", label: "Agent 接入与调度", icon: Link2, keywords: "agent pool 号池", run: () => setNav("agents") },
-      { id: "nav:routing", group: "导航", label: "路由观测", icon: Radio, keywords: "routing trace 路由", run: () => setNav("routing") },
-      { id: "nav:logs", group: "导航", label: "操作日志", icon: ScrollText, keywords: "logs 日志 审计", run: () => setNav("logs") },
-      { id: "nav:settings", group: "导航", label: "设置与环境", icon: Settings, keywords: "settings 设置 偏好", run: () => setNav("settings") },
+      { id: "nav:all", group: t("palette.group.nav"), label: t("dashboard.navSubscriptions"), icon: ShieldCheck, keywords: "accounts 订阅 账号", run: () => setNav("all") },
+      { id: "nav:api_assets", group: t("palette.group.nav"), label: t("dashboard.navApiAssets"), icon: KeyRound, keywords: "api key 厂商", run: () => setNav("api_assets") },
+      { id: "nav:agents", group: t("palette.group.nav"), label: t("dashboard.navAgents"), icon: Link2, keywords: "agent pool 号池", run: () => setNav("agents") },
+      { id: "nav:routing", group: t("palette.group.nav"), label: t("dashboard.navRouting"), icon: Radio, keywords: "routing trace 路由", run: () => setNav("routing") },
+      { id: "nav:logs", group: t("palette.group.nav"), label: t("dashboard.navLogs"), icon: ScrollText, keywords: "logs 日志 审计", run: () => setNav("logs") },
+      { id: "nav:settings", group: t("palette.group.nav"), label: t("dashboard.navSettings"), icon: Settings, keywords: "settings 设置 偏好", run: () => setNav("settings") },
     ];
 
     return [...accountItems, ...providerItems, ...actionItems, ...navItems];
@@ -845,6 +848,7 @@ export function Dashboard({
     refreshAllQuotas,
     toggleGateway,
     openImportModal,
+    t,
   ]);
 
   const boundAgentCount = useMemo(
@@ -860,19 +864,19 @@ export function Dashboard({
     if (isApiAssetsSection) {
       if (isApiProviderToolId(nav)) {
         const provider = apiProviders.find((p) => p.id === nav);
-        if (provider) return `${provider.name} · API 资产`;
+        if (provider) return t("dashboard.titleApiProvider", { name: provider.name });
       }
-      return "API 资产管理";
+      return t("dashboard.titleApiAssets");
     }
-    if (nav === "pools" || nav === "agents") return "Agent 接入与号池调度";
-    if (nav === "routing") return "网关路由观测与决策链路";
-    if (nav === "logs") return "操作审计日志";
-    if (nav === "settings") return "系统设置与客户端环境";
+    if (nav === "pools" || nav === "agents") return t("dashboard.titleAgents");
+    if (nav === "routing") return t("dashboard.titleRouting");
+    if (nav === "logs") return t("dashboard.titleLogs");
+    if (nav === "settings") return t("dashboard.titleSettings");
     if (activeToolMeta) {
-      return `${activeToolMeta.name} 账号管理`;
+      return t("dashboard.titleToolAccounts", { name: activeToolMeta.name });
     }
-    return "订阅账号与额度总览";
-  }, [nav, activeToolMeta, isApiAssetsSection, apiProviders]);
+    return t("dashboard.titleAllAccounts");
+  }, [nav, activeToolMeta, isApiAssetsSection, apiProviders, t]);
 
   // 副标题不再复述指标条里已经有的数字，改为「指标条没有的信息」：
   // 数据新鲜度与工具覆盖面。
@@ -881,41 +885,67 @@ export function Dashboard({
     for (const acc of scopeAccounts) {
       const iso = acc.latestQuota?.fetchedAt;
       if (!iso) continue;
-      const t = Date.parse(iso);
-      if (Number.isFinite(t) && t > newest) newest = t;
+      const ts = Date.parse(iso);
+      if (Number.isFinite(ts) && ts > newest) newest = ts;
     }
-    if (!newest) return "尚未同步";
+    if (!newest) return t("time.notSynced");
     return formatRelativeSyncTime(new Date(newest).toISOString());
-  }, [scopeAccounts]);
+  }, [scopeAccounts, t]);
 
   const headerSubtitle = useMemo(() => {
     // 装载期间不给「0 个工具 / 0 条采样」这类还没成立的数字，避免先显示再跳变
-    if (isInitializing) return "正在读取本地账号库…";
+    if (isInitializing) return t("dashboard.subtitleInit");
     if (isApiAssetsSection) {
-      return `${apiProviders.length} 个厂商 · ${apiKeyCount} 把 API Key · 显式协议声明与同厂商多 Key 号池`;
+      return t("dashboard.subtitleApi", {
+        providers: apiProviders.length,
+        keys: apiKeyCount,
+      });
     }
     if (nav === "pools" || nav === "agents") {
-      return `已接入 ${boundAgentCount}/${agentBindings.length} 个目标 Agent · 在每个 Agent 下直接挑选订阅工具模型并编排同工具主备顺位${
-        driftedAgentCount > 0 ? ` · ${driftedAgentCount} 个存在配置漂移待修复` : ""
-      }`;
+      const drift =
+        driftedAgentCount > 0
+          ? t("dashboard.subtitleAgentsDrift", { count: driftedAgentCount })
+          : "";
+      return `${t("dashboard.subtitleAgents", {
+        bound: boundAgentCount,
+        total: agentBindings.length,
+      })}${drift}`;
     }
     if (nav === "routing") {
-      return `本地网关 ${gateway.running ? `${gateway.host}:${gateway.port} 运行中` : "已停止"} · 共记录 ${traces.length} 条调度决策采样`;
+      const gwStatus = gateway.running
+        ? t("dashboard.subtitleRoutingRunning", { host: gateway.host, port: gateway.port })
+        : t("dashboard.subtitleRoutingStopped");
+      return t("dashboard.subtitleRouting", {
+        status: gwStatus,
+        count: traces.length,
+      });
     }
     if (nav === "logs") {
-      return `活跃 ${logStats.activeCount} 条 · 已归档 ${logStats.archivedCount} 条${
+      const noise =
         logStats.noiseActiveCount > 0
-          ? ` · 可清理日常冗余 ${logStats.noiseActiveCount} 条`
-          : ""
-      }`;
+          ? t("dashboard.subtitleLogsNoise", { count: logStats.noiseActiveCount })
+          : "";
+      return `${t("dashboard.subtitleLogs", {
+        active: logStats.activeCount,
+        archived: logStats.archivedCount,
+      })}${noise}`;
     }
     if (nav === "settings") {
-      return `已加载 ${adapters.length} 个工具适配器 · ${scopedStats.runningClientsCount} 个桌面客户端运行中`;
+      return t("dashboard.subtitleSettings", {
+        adapters: adapters.length,
+        running: scopedStats.runningClientsCount,
+      });
     }
     if (activeToolMeta) {
-      return `${activeToolMeta.tagline} · 最近同步 ${latestSyncLabel}`;
+      return t("dashboard.subtitleTool", {
+        tagline: activeToolMeta.tagline,
+        sync: latestSyncLabel,
+      });
     }
-    return `本地加密库 · ${sidebarTools.length} 个工具 · 最近同步 ${latestSyncLabel}`;
+    return t("dashboard.subtitleAll", {
+      tools: sidebarTools.length,
+      sync: latestSyncLabel,
+    });
   }, [
     nav,
     isInitializing,
@@ -933,6 +963,7 @@ export function Dashboard({
     isApiAssetsSection,
     apiProviders.length,
     apiKeyCount,
+    t,
   ]);
 
   const isInteractiveTarget = (target: EventTarget | null) => {
@@ -1030,7 +1061,7 @@ export function Dashboard({
             <div className="min-w-0">
               <div className="text-sm font-semibold tracking-tight">Qwitch</div>
               <div className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-                号池与多模型网关
+                {t("dashboard.tagline")}
               </div>
             </div>
           </div>
@@ -1038,12 +1069,12 @@ export function Dashboard({
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
-            aria-label="打开命令面板"
+            aria-label={t("dashboard.openPaletteAria")}
             className="mb-3.5 flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-zinc-50/80 px-2.5 py-1.5 text-[11.5px] text-zinc-500 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-800 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-400 dark:hover:border-white/[0.14] dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
           >
             <span className="flex min-w-0 items-center gap-1.5">
               <Search className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span className="truncate">快速搜索 / 跳转…</span>
+              <span className="truncate">{t("dashboard.quickSearch")}</span>
             </span>
             <kbd className="shrink-0 rounded border border-zinc-200 bg-white px-1 py-0.5 font-mono text-[10px] leading-none text-zinc-400 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500">
               {reservesTrafficLightSpace ? "⌘K" : "Ctrl K"}
@@ -1053,9 +1084,9 @@ export function Dashboard({
           <div className="space-y-5">
             <div>
               <div className="mb-1.5 px-1.5 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
-                工作台与路由
+                {t("dashboard.groupWorkspace")}
               </div>
-              <nav aria-label="主功能导航" className="space-y-1">
+              <nav aria-label={t("dashboard.navMainAria")} className="space-y-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -1073,7 +1104,7 @@ export function Dashboard({
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span className="truncate">订阅账号</span>
+                    <span className="truncate">{t("dashboard.navSubscriptions")}</span>
                   </span>
                   <span
                     className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
@@ -1090,7 +1121,7 @@ export function Dashboard({
                 {(isInitializing || sidebarTools.length > 0) && (
                 <div
                   role="navigation"
-                  aria-label="账号视图导航"
+                  aria-label={t("dashboard.navToolsAria")}
                   className="mt-0.5 mb-1 ml-2 space-y-px border-l border-zinc-200/70 pl-1.5 dark:border-white/[0.08]"
                 >
                   {isInitializing
@@ -1168,7 +1199,7 @@ export function Dashboard({
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span className="truncate">API 资产</span>
+                    <span className="truncate">{t("dashboard.navApiAssets")}</span>
                   </span>
                   <span
                     className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
@@ -1184,7 +1215,7 @@ export function Dashboard({
                 {apiProviders.length > 0 && (
                   <div
                     role="navigation"
-                    aria-label="API 厂商导航"
+                    aria-label={t("dashboard.navProvidersAria")}
                     className="mt-0.5 mb-1 ml-2 space-y-px border-l border-zinc-200/70 pl-1.5 dark:border-white/[0.08]"
                   >
                     {apiProviders.map((provider) => {
@@ -1238,7 +1269,7 @@ export function Dashboard({
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <Link2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span className="truncate">Agent 接入与调度</span>
+                    <span className="truncate">{t("dashboard.navAgents")}</span>
                   </span>
                   <span
                     className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
@@ -1264,7 +1295,7 @@ export function Dashboard({
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <Radio className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span className="truncate">路由观测</span>
+                    <span className="truncate">{t("dashboard.navRouting")}</span>
                   </span>
                   <span
                     className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
@@ -1284,9 +1315,9 @@ export function Dashboard({
 
         <div className="shrink-0 pt-3">
               <div className="mb-1.5 px-1.5 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
-                系统与审计
+                {t("dashboard.groupSystem")}
               </div>
-              <nav aria-label="系统管理导航" className="space-y-1">
+              <nav aria-label={t("dashboard.navSystemAria")} className="space-y-1">
                 <button
                   type="button"
                   onClick={() => setNav("logs")}
@@ -1295,7 +1326,7 @@ export function Dashboard({
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <ScrollText className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span className="truncate">操作日志</span>
+                    <span className="truncate">{t("dashboard.navLogs")}</span>
                   </span>
                   <span
                     className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
@@ -1316,13 +1347,13 @@ export function Dashboard({
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span className="truncate">设置与环境</span>
+                    <span className="truncate">{t("dashboard.navSettings")}</span>
                   </span>
                   {updateInfo?.updateAvailable && (
                     <span
                       className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-brand-500"
-                      title={`发现新版本 v${updateInfo.latestVersion}`}
-                      aria-label={`发现新版本 v${updateInfo.latestVersion}`}
+                      title={`${t("update.found")} v${updateInfo.latestVersion}`}
+                      aria-label={`${t("update.found")} v${updateInfo.latestVersion}`}
                     />
                   )}
                 </button>
@@ -1334,7 +1365,7 @@ export function Dashboard({
             <button
               type="button"
               onClick={() => setNav("agents")}
-              title={`本地网关（${gateway.host}:${gateway.port}），点击进入接入与调度`}
+              title={`${gateway.host}:${gateway.port}`}
               className="flex min-w-0 items-center gap-2 text-left font-medium text-zinc-700 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white"
             >
               <span
@@ -1346,7 +1377,7 @@ export function Dashboard({
                 }`}
               />
               <span className="truncate">
-                {gateway.running ? "网关运行中" : "网关已关闭"}
+                {gateway.running ? t("dashboard.gatewayRunning") : t("dashboard.gatewayStopped")}
               </span>
             </button>
             <button
@@ -1354,7 +1385,7 @@ export function Dashboard({
               onClick={() => void toggleGateway()}
               disabled={gatewayBusy}
               aria-busy={gatewayBusy}
-              aria-label={gateway.running ? "关闭本地网关" : "启动本地网关"}
+              aria-label={gateway.running ? t("dashboard.stopGateway") : t("dashboard.startGateway")}
               className={`btn btn-xs shrink-0 ${
                 gateway.running
                   ? "bg-zinc-200/80 text-zinc-700 hover:bg-rose-500/15 hover:text-rose-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
@@ -1366,7 +1397,11 @@ export function Dashboard({
               ) : (
                 <Power className="h-3 w-3 shrink-0" aria-hidden="true" />
               )}
-              {gatewayBusy ? "处理中" : gateway.running ? "关闭" : "启动"}
+              {gatewayBusy
+                ? t("common.processing")
+                : gateway.running
+                  ? t("dashboard.gatewayStop")
+                  : t("dashboard.gatewayStart")}
             </button>
           </div>
 
@@ -1379,7 +1414,7 @@ export function Dashboard({
                   onClick={() => setNav("settings")}
                   className="truncate font-medium text-brand-800 hover:underline dark:text-brand-200"
                 >
-                  新版本可升级
+                  {t("dashboard.updateAvailableShort")}
                 </button>
                 <button
                   type="button"
@@ -1424,7 +1459,7 @@ export function Dashboard({
               className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
             >
               <Power className="h-3 w-3 shrink-0" aria-hidden="true" />
-              退出 Qwitch
+              {t("dashboard.quit")}
             </button>
           </div>
         </div>
@@ -1457,7 +1492,7 @@ export function Dashboard({
                     type="button"
                     onClick={() => void refreshAllQuotas(activeToolFilter)}
                     disabled={isBatchBusy}
-                    title={activeToolMeta ? `刷新 ${activeToolMeta.name} 额度` : "刷新全部额度"}
+                    title={activeToolMeta ? t("dashboard.refreshQuotas") : t("dashboard.refreshAll")}
                     className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap"
                   >
                     <RefreshCw
@@ -1466,7 +1501,7 @@ export function Dashboard({
                       }`}
                       aria-hidden="true"
                     />
-                    {activeToolMeta ? "刷新额度" : "刷新全部"}
+                    {activeToolMeta ? t("dashboard.refreshQuotas") : t("dashboard.refreshAll")}
                   </button>
                 )}
 
@@ -1479,58 +1514,48 @@ export function Dashboard({
                       >
                         <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         {scopedStats.unclaimedAuthMissingCount > 0
-                          ? `可签已全领 (${scopedStats.claimedCount})`
-                          : `今日已全签 (${scopedStats.claimedCount})`}
+                          ? t("dashboard.allClaimedWithAuth", { count: scopedStats.claimedCount })
+                          : t("dashboard.allClaimed", { count: scopedStats.claimedCount })}
                       </span>
                     ) : scopedStats.claimActionState === "claimable" ? (
                       <button
                         type="button"
                         onClick={() => void claimDailyBatch(undefined, activeToolFilter)}
                         disabled={isBatchBusy}
-                        title={
-                          activeToolMeta
-                            ? `领取 ${activeToolMeta.name} 今日待领 (${scopedStats.claimableCount})`
-                            : `一键领取今日待领 (${scopedStats.claimableCount})`
-                        }
+                        title={t("dashboard.claimAll", { count: scopedStats.claimableCount })}
                         className="btn btn-sm btn-primary gap-1.5 whitespace-nowrap"
                       >
                         <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        {`一键领取 (${scopedStats.claimableCount})`}
+                        {t("dashboard.claimAll", { count: scopedStats.claimableCount })}
                       </button>
                     ) : scopedStats.claimActionState === "verify_and_claim" ? (
                       <button
                         type="button"
                         onClick={() => void claimDailyBatch(undefined, activeToolFilter, true)}
                         disabled={isBatchBusy}
-                        title={
-                          activeToolMeta
-                            ? `核实并领取 ${activeToolMeta.name} (${scopedStats.unknownClaimCount})`
-                            : `核实并领取 (${scopedStats.unknownClaimCount})`
-                        }
+                        title={t("dashboard.verifyAndClaim", { count: scopedStats.unknownClaimCount })}
                         className="btn btn-sm btn-primary gap-1.5 whitespace-nowrap"
                       >
                         <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        {`核实并领取 (${scopedStats.unknownClaimCount})`}
+                        {t("dashboard.verifyAndClaim", { count: scopedStats.unknownClaimCount })}
                       </button>
                     ) : scopedStats.unclaimedSnapshotMissingCount > 0 ? (
                       <button
                         type="button"
                         onClick={() => setStatusFilter("attention")}
-                        title="这些账号缺本机快照，无法冷切领取；请在卡片上「补快照」或重新导入本机"
                         className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap"
                       >
                         <CircleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        {`${scopedStats.unclaimedSnapshotMissingCount} 待补快照`}
+                        {t("dashboard.missingSnapshotCount", { count: scopedStats.unclaimedSnapshotMissingCount })}
                       </button>
                     ) : scopedStats.claimBlockedCount > 0 ? (
                       // 非交互徽章：今日不可领是正常业务状态（按设备每日一次），
                       // 不是待完善，点击过滤没有意义
                       <span
-                        title="该活动按设备限制每日一次：本设备今天已有账号完成签到，其他账号卡片上有说明；明日资格刷新后可再试"
                         className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-zinc-300/70 bg-zinc-100/80 px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:border-zinc-600/40 dark:bg-zinc-800/60 dark:text-zinc-300"
                       >
                         <CircleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        {`${scopedStats.claimBlockedCount} 今日不可领`}
+                        {t("dashboard.claimBlockedCount", { count: scopedStats.claimBlockedCount })}
                       </span>
                     ) : null}
                   </>
@@ -1543,7 +1568,7 @@ export function Dashboard({
                     className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap"
                   >
                     <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    导入账号
+                    {t("dashboard.importAccount")}
                   </button>
                 )}
               </>
@@ -1557,7 +1582,7 @@ export function Dashboard({
                     onClick={() => setNav("api_assets")}
                     className="btn btn-sm btn-secondary whitespace-nowrap"
                   >
-                    返回全部厂商
+                    {t("dashboard.backToAllProviders")}
                   </button>
                 )}
                 <button
@@ -1566,7 +1591,7 @@ export function Dashboard({
                   className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap"
                 >
                   <Link2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  去接入 Agent
+                  {t("dashboard.goBindAgent")}
                 </button>
                 <button
                   type="button"
@@ -1574,7 +1599,7 @@ export function Dashboard({
                   className="btn btn-sm btn-primary gap-1.5 whitespace-nowrap"
                 >
                   <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  添加 API 厂商
+                  {t("dashboard.addApiProvider")}
                 </button>
               </>
             )}
@@ -1591,7 +1616,7 @@ export function Dashboard({
                   className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap"
                 >
                   <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  测试路由
+                  {t("dashboard.testRouting")}
                 </button>
                 <button
                   type="button"
@@ -1604,7 +1629,7 @@ export function Dashboard({
                     className={`h-3.5 w-3.5 shrink-0 ${detectingAgents ? "animate-spin" : ""}`}
                     aria-hidden="true"
                   />
-                  {detectingAgents ? "探测中…" : "重新探测"}
+                  {detectingAgents ? t("dashboard.detecting") : t("dashboard.redetect")}
                 </button>
                 <button
                   type="button"
@@ -1620,7 +1645,11 @@ export function Dashboard({
                   ) : (
                     <Power className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   )}
-                  {gatewayBusy ? "处理中…" : gateway.running ? "停止网关" : "启动网关"}
+                  {gatewayBusy
+                    ? t("common.processing")
+                    : gateway.running
+                      ? t("dashboard.stopGateway")
+                      : t("dashboard.startGateway")}
                 </button>
               </>
             )}
@@ -1636,15 +1665,15 @@ export function Dashboard({
                 className="btn btn-sm btn-primary gap-1.5 whitespace-nowrap"
               >
                 <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                测试路由
+                {t("dashboard.testRouting")}
               </button>
             )}
 
             <button
               type="button"
               onClick={toggleTheme}
-              title="切换深色/浅色主题"
-              aria-label="切换深色或浅色主题"
+              title={t("common.toggleTheme")}
+              aria-label={t("common.toggleThemeAria")}
               className="btn btn-icon btn-secondary shrink-0"
             >
               {theme === "dark" ? (
@@ -1709,15 +1738,15 @@ export function Dashboard({
                         type="text"
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="搜索昵称、UID、手机号或套餐..."
-                        aria-label="搜索账号"
+                        placeholder={t("dashboard.searchPlaceholder")}
+                        aria-label={t("dashboard.searchAria")}
                         className="field-input w-full py-1 pr-10 pl-8"
                       />
                       {searchQuery ? (
                         <button
                           type="button"
                           onClick={() => setSearchQuery("")}
-                          aria-label="清空搜索"
+                          aria-label={t("common.clearSearch")}
                           className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-500 transition hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
                         >
                           <X className="h-3 w-3" aria-hidden="true" />
@@ -1725,7 +1754,6 @@ export function Dashboard({
                       ) : (
                         <kbd
                           aria-hidden="true"
-                          title="按 / 聚焦列表搜索"
                           className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 font-mono text-[10px] leading-none text-zinc-400 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500"
                         >
                           /
@@ -1742,11 +1770,11 @@ export function Dashboard({
                             return order[(order.indexOf(prev) + 1) % order.length];
                           })
                         }
-                        title="切换列表排序方式"
+                        title={t("dashboard.sortTitle")}
                         className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-zinc-600 transition hover:bg-zinc-900/[0.05] hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.06] dark:hover:text-zinc-50"
                       >
                         <ArrowUpDown className="h-3 w-3 shrink-0" aria-hidden="true" />
-                        {LEDGER_SORT_LABEL[ledgerSort]}
+                        {getLedgerSortLabel(ledgerSort)}
                       </button>
                     )}
 
@@ -1754,19 +1782,19 @@ export function Dashboard({
                         状态筛选已收敛到下方指标条，此处不再重复第二套胶囊。 */}
                     <div
                       role="group"
-                      aria-label="视图模式"
+                      aria-label={t("dashboard.viewGrouped")}
                       className="ml-auto inline-flex shrink-0 rounded-lg bg-zinc-200/65 p-0.5 dark:bg-white/[0.06]"
                     >
                       {(
                         nav === "all"
                           ? ([
-                              { id: "grouped", label: "分组", icon: LayoutList, title: "按平台分组的卡片墙（默认）" },
-                              { id: "ledger", label: "列表", icon: Table2, title: "账号列表：一屏看完全部账号与水位" },
-                              { id: "flat", label: "平铺", icon: LayoutGrid, title: "不分组的卡片平铺" },
+                              { id: "grouped", label: t("dashboard.viewGrouped"), icon: LayoutList },
+                              { id: "ledger", label: t("dashboard.viewLedger"), icon: Table2 },
+                              { id: "flat", label: t("dashboard.viewFlat"), icon: LayoutGrid },
                             ] as const)
                           : ([
-                              { id: "flat", label: "卡片", icon: LayoutGrid, title: "卡片视图（默认）" },
-                              { id: "ledger", label: "列表", icon: Table2, title: "账号列表：一屏看完全部账号与水位" },
+                              { id: "flat", label: t("dashboard.viewCard"), icon: LayoutGrid },
+                              { id: "ledger", label: t("dashboard.viewLedger"), icon: Table2 },
                             ] as const)
                       ).map((v) => {
                         // 工具作用域下 grouped 会回落成 flat，这里按真实渲染结果标注选中态
@@ -1778,7 +1806,6 @@ export function Dashboard({
                             type="button"
                             aria-pressed={active}
                             onClick={() => setViewMode(v.id)}
-                            title={v.title}
                             className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
                               active
                                 ? "bg-white text-zinc-900 shadow-2xs dark:bg-zinc-800 dark:text-zinc-100"
@@ -1804,7 +1831,7 @@ export function Dashboard({
                   type="button"
                   onClick={() => setStatusFilter("all")}
                   aria-pressed={statusFilter === "all"}
-                  title="显示全部账号"
+                  title={t("dashboard.kpiAllTitle")}
                   className={`relative flex min-w-0 items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors ${
                     statusFilter === "all"
                       ? "bg-brand-500/[0.06] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-brand-500 dark:bg-brand-400/[0.08]"
@@ -1817,14 +1844,18 @@ export function Dashboard({
                       aria-hidden="true"
                     />
                     <span className="truncate text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                      {activeToolMeta ? `${activeToolMeta.name}` : "纳管账号"}
+                      {activeToolMeta ? `${activeToolMeta.name}` : t("dashboard.kpiAll")}
                     </span>
                   </div>
                   <div className="flex shrink-0 items-baseline gap-0.5">
                     <span className="text-sm leading-none font-semibold tracking-tight tabular-nums text-zinc-900 dark:text-zinc-50">
                       {scopedStats.total}
                     </span>
-                    <span className="text-[11px] text-zinc-500 dark:text-zinc-400">个</span>
+                    {t("dashboard.kpiUnitCount") && (
+                      <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {t("dashboard.kpiUnitCount")}
+                      </span>
+                    )}
                   </div>
                 </button>
 
@@ -1834,7 +1865,7 @@ export function Dashboard({
                     setStatusFilter((prev) => (prev === "active_client" ? "all" : "active_client"))
                   }
                   aria-pressed={statusFilter === "active_client"}
-                  title="仅显示本机客户端正在使用的账号"
+                  title={t("dashboard.kpiMountedTitle")}
                   className={`relative flex min-w-0 items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors ${
                     statusFilter === "active_client"
                       ? "bg-emerald-500/[0.06] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-emerald-500 dark:bg-emerald-400/[0.08]"
@@ -1847,7 +1878,7 @@ export function Dashboard({
                       aria-hidden="true"
                     />
                     <span className="truncate text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                      本机挂载
+                      {t("dashboard.kpiMounted")}
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -1865,10 +1896,10 @@ export function Dashboard({
                       }`}
                     >
                       {scopedStats.total === 0
-                        ? "无"
+                        ? t("dashboard.kpiNone")
                         : scopedStats.runningClientsCount > 0
-                          ? "运行"
-                          : "待启"}
+                          ? t("dashboard.kpiRunning")
+                          : t("dashboard.kpiIdle")}
                     </span>
                   </div>
                 </button>
@@ -1879,7 +1910,7 @@ export function Dashboard({
                     setStatusFilter((prev) => (prev === "claimable" ? "all" : "claimable"))
                   }
                   aria-pressed={statusFilter === "claimable"}
-                  title="仅显示今日待领取额度的账号"
+                  title={t("dashboard.kpiClaimableTitle")}
                   className={`relative flex min-w-0 items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors ${
                     statusFilter === "claimable"
                       ? "bg-sky-500/[0.06] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-sky-500 dark:bg-sky-400/[0.08]"
@@ -1892,7 +1923,7 @@ export function Dashboard({
                       aria-hidden="true"
                     />
                     <span className="truncate text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                      今日待领
+                      {t("dashboard.kpiClaimable")}
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -1912,10 +1943,13 @@ export function Dashboard({
                     >
                       {scopedStats.unclaimedAuthMissingCount > 0 &&
                       scopedStats.eligibleClaimTotal === 0
-                        ? "授权后可签"
+                        ? t("dashboard.kpiAuthRequired")
                         : scopedStats.eligibleClaimTotal > 0
-                          ? `已签 ${scopedStats.claimedCount}/${scopedStats.eligibleClaimTotal}`
-                          : "无可签"}
+                          ? t("dashboard.kpiClaimedProgress", {
+                              claimed: scopedStats.claimedCount,
+                              total: scopedStats.eligibleClaimTotal,
+                            })
+                          : t("dashboard.kpiNoneClaimable")}
                     </span>
                   </div>
                 </button>
@@ -1926,7 +1960,7 @@ export function Dashboard({
                     setStatusFilter((prev) => (prev === "attention" ? "all" : "attention"))
                   }
                   aria-pressed={statusFilter === "attention"}
-                  title="仅显示凭据过期、风险暂停或待授权的账号"
+                  title={t("dashboard.kpiAttentionTitle")}
                   className={`relative flex min-w-0 items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors ${
                     statusFilter === "attention"
                       ? "bg-amber-500/[0.06] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-amber-500 dark:bg-amber-400/[0.08]"
@@ -1943,7 +1977,7 @@ export function Dashboard({
                       aria-hidden="true"
                     />
                     <span className="truncate text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                      待完善
+                      {t("dashboard.kpiAttention")}
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -1958,10 +1992,10 @@ export function Dashboard({
                       }`}
                     >
                       {scopedStats.attentionCount > 0
-                        ? `正常 ${scopedStats.healthyCount}`
+                        ? t("dashboard.kpiHealthy", { count: scopedStats.healthyCount })
                         : scopedStats.disabledCount > 0
-                          ? `停用 ${scopedStats.disabledCount}`
-                          : "全部正常"}
+                          ? t("dashboard.kpiDisabled", { count: scopedStats.disabledCount })
+                          : t("dashboard.kpiAllHealthy")}
                     </span>
                   </div>
                 </button>
@@ -1998,7 +2032,7 @@ export function Dashboard({
                         {activeToolMeta.name}
                       </h2>
                       <span className="text-[11px] font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
-                        {scopeAccounts.length} 个账号
+                        {t("dashboard.accountCount", { count: scopeAccounts.length })}
                       </span>
                       <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">
                         ·
@@ -2017,12 +2051,14 @@ export function Dashboard({
                           />
                         )}
                         {clientStatuses[activeToolFilter]?.isRunning
-                          ? "桌面端运行中"
-                          : "桌面端未运行"}
+                          ? t("dashboard.clientRunning")
+                          : t("dashboard.clientNotRunning")}
                       </span>
                       {scopeAccounts.find((a) => a.isActiveOnClient) && (
                         <span className="hidden text-[11px] text-zinc-500 sm:inline dark:text-zinc-400">
-                          · 当前挂载：{scopeAccounts.find((a) => a.isActiveOnClient)!.label}
+                          {t("dashboard.currentMounted", {
+                            label: scopeAccounts.find((a) => a.isActiveOnClient)!.label,
+                          })}
                         </span>
                       )}
                     </div>
@@ -2034,13 +2070,13 @@ export function Dashboard({
                         disabled={launchingToolId === activeToolFilter}
                         title={
                           clientStatuses[activeToolFilter]?.isRunning
-                            ? `唤起 ${activeToolMeta.name} 客户端`
-                            : `快捷启动 ${activeToolMeta.name} 客户端`
+                            ? t("dashboard.openClientAria", { name: activeToolMeta.name })
+                            : t("dashboard.quickLaunchAria", { name: activeToolMeta.name })
                         }
                         aria-label={
                           clientStatuses[activeToolFilter]?.isRunning
-                            ? `唤起 ${activeToolMeta.name} 客户端`
-                            : `快捷启动 ${activeToolMeta.name} 客户端`
+                            ? t("dashboard.openClientAria", { name: activeToolMeta.name })
+                            : t("dashboard.quickLaunchAria", { name: activeToolMeta.name })
                         }
                         className="btn btn-xs btn-ghost shrink-0 gap-1 whitespace-nowrap"
                       >
@@ -2049,7 +2085,9 @@ export function Dashboard({
                         ) : (
                           <Play className="h-3 w-3 shrink-0" aria-hidden="true" />
                         )}
-                        {clientStatuses[activeToolFilter]?.isRunning ? "打开客户端" : "快捷启动"}
+                        {clientStatuses[activeToolFilter]?.isRunning
+                          ? t("dashboard.openClientBtn")
+                          : t("dashboard.quickLaunchBtn")}
                       </button>
                       <button
                         type="button"
@@ -2057,7 +2095,7 @@ export function Dashboard({
                         className="btn btn-xs btn-ghost shrink-0 gap-1 whitespace-nowrap"
                       >
                         <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
-                        添加账号
+                        {t("dashboard.addAccountBtn")}
                       </button>
                     </div>
                   </section>
@@ -2103,11 +2141,11 @@ export function Dashboard({
                   )}
                   <h2 className="mt-4 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                     {activeToolMeta
-                      ? `尚未导入 ${activeToolMeta.name} 账号`
-                      : "尚未导入任何 AI 工具账号"}
+                      ? t("dashboard.emptyToolTitle", { name: activeToolMeta.name })
+                      : t("dashboard.emptyAllTitle")}
                   </h2>
                   <p className="mt-1 max-w-md text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-                    可从本机已登录桌面客户端一键导入当前账号，或通过安全隔离的内置授权窗口登录新账号并同步最新额度。
+                    {t("dashboard.emptyDesc")}
                   </p>
                   <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                     <button
@@ -2116,7 +2154,7 @@ export function Dashboard({
                       className="btn btn-md btn-primary gap-1.5"
                     >
                       <HardDriveDownload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      本机一键导入
+                      {t("dashboard.emptyLocalImport")}
                     </button>
                     <button
                       type="button"
@@ -2124,7 +2162,7 @@ export function Dashboard({
                       className="btn btn-md btn-secondary gap-1.5"
                     >
                       <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      内置授权登录
+                      {t("dashboard.emptyWebviewOAuth")}
                     </button>
                   </div>
                 </div>
@@ -2132,10 +2170,10 @@ export function Dashboard({
                 <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300/80 bg-white/45 px-6 py-12 text-center dark:border-zinc-700/70 dark:bg-zinc-900/25">
                   <Search className="h-6 w-6 text-zinc-400 dark:text-zinc-600" aria-hidden="true" />
                   <h2 className="mt-3 text-sm font-medium text-zinc-800 dark:text-zinc-200">
-                    当前筛选条件下暂无匹配账号
+                    {t("dashboard.noMatchTitle")}
                   </h2>
                   <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-                    尝试更换搜索关键词，或重置状态过滤条件查看全部账号。
+                    {t("dashboard.noMatchDesc")}
                   </p>
                   <button
                     type="button"
@@ -2145,7 +2183,7 @@ export function Dashboard({
                     }}
                     className="btn btn-sm btn-secondary mt-4"
                   >
-                    清除筛选条件
+                    {t("dashboard.clearFilters")}
                   </button>
                 </div>
               ) : viewMode === "ledger" ? (
@@ -2187,7 +2225,7 @@ export function Dashboard({
                             {group.name}
                           </h2>
                           <span className="text-[11px] font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
-                            {group.accounts.length} 个账号
+                            {t("dashboard.accountCount", { count: group.accounts.length })}
                           </span>
                           <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">
                             ·
@@ -2205,11 +2243,15 @@ export function Dashboard({
                                 aria-hidden="true"
                               />
                             )}
-                            {group.isRunning ? "桌面端运行中" : "桌面端未运行"}
+                            {group.isRunning
+                              ? t("dashboard.clientRunning")
+                              : t("dashboard.clientNotRunning")}
                           </span>
                           {group.activeAccount && (
                             <span className="hidden text-[11px] text-zinc-500 sm:inline dark:text-zinc-400">
-                              · 当前挂载：{group.activeAccount.label}
+                              {t("dashboard.currentMounted", {
+                                label: group.activeAccount.label,
+                              })}
                             </span>
                           )}
                         </div>
@@ -2221,13 +2263,13 @@ export function Dashboard({
                             disabled={launchingToolId === group.id}
                             title={
                               group.isRunning
-                                ? `唤起 ${group.name} 客户端`
-                                : `快捷启动 ${group.name} 客户端`
+                                ? t("dashboard.openClientAria", { name: group.name })
+                                : t("dashboard.quickLaunchAria", { name: group.name })
                             }
                             aria-label={
                               group.isRunning
-                                ? `唤起 ${group.name} 客户端`
-                                : `快捷启动 ${group.name} 客户端`
+                                ? t("dashboard.openClientAria", { name: group.name })
+                                : t("dashboard.quickLaunchAria", { name: group.name })
                             }
                             className="btn btn-xs btn-ghost shrink-0 gap-1 whitespace-nowrap"
                           >
@@ -2239,7 +2281,9 @@ export function Dashboard({
                             ) : (
                               <Play className="h-3 w-3 shrink-0" aria-hidden="true" />
                             )}
-                            {group.isRunning ? "打开客户端" : "快捷启动"}
+                            {group.isRunning
+                              ? t("dashboard.openClientBtn")
+                              : t("dashboard.quickLaunchBtn")}
                           </button>
 
                           <button
@@ -2248,7 +2292,7 @@ export function Dashboard({
                             className="btn btn-xs btn-ghost shrink-0 gap-1 whitespace-nowrap"
                           >
                             <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
-                            添加账号
+                            {t("dashboard.addAccountBtn")}
                           </button>
                         </div>
                       </div>
@@ -2272,7 +2316,7 @@ export function Dashboard({
                         {group.accounts.length === 1 && !isFiltered && (
                           <SecondAccountGhostCard
                             toolName={group.name}
-                            scopeHint="新增副号后可在本模块内一键无缝切换桌面端登录态"
+                            scopeHint={t("dashboard.addSecondAccountHint")}
                             onClick={() => openImportModal(undefined, group.id)}
                           />
                         )}
@@ -2303,7 +2347,7 @@ export function Dashboard({
                     !isFiltered && (
                       <SecondAccountGhostCard
                         toolName={activeToolMeta.name}
-                        scopeHint="新增副号后可在本页一键无缝切换桌面端登录态"
+                        scopeHint={t("dashboard.addSecondAccountHint")}
                         onClick={() => openImportModal(undefined, activeToolFilter)}
                       />
                     )}
@@ -2409,7 +2453,7 @@ export function Dashboard({
         title={confirmLogAction?.label ?? ""}
         description={confirmLogAction?.detail ?? ""}
         danger={confirmLogAction?.danger}
-        confirmLabel="确认执行"
+        confirmLabel={t("common.confirm")}
         onCancel={() => setConfirmLogAction(null)}
         onConfirm={async () => {
           const action = confirmLogAction;
@@ -2424,15 +2468,15 @@ export function Dashboard({
       />
       <ConfirmDialog
         open={confirmQuitOpen}
-        title="确认退出 Qwitch？"
+        title={t("dashboard.quitTitle")}
         description={
           gateway.running && batchProgress?.running
-            ? "当前本地路由网关仍在运行，且有批量任务正在执行；退出将同时停止网关并中断未完成任务。"
+            ? t("dashboard.quitDescBoth")
             : gateway.running
-              ? "当前本地路由网关仍在运行，退出后已接入的 Agent 将无法通过本地网关调度请求。"
-              : "当前有批量额度刷新/领取任务正在执行，退出将中断未完成任务。"
+              ? t("dashboard.quitDescGateway")
+              : t("dashboard.quitDescBatch")
         }
-        confirmLabel="确认退出"
+        confirmLabel={t("dashboard.quitConfirm")}
         danger
         onCancel={() => setConfirmQuitOpen(false)}
         onConfirm={async () => {

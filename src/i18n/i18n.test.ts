@@ -16,10 +16,13 @@ describe("i18n dictionaries & engine", () => {
     expect(Object.keys(zhTW).sort()).toEqual(baseKeys);
     expect(Object.keys(en).sort()).toEqual(baseKeys);
 
+    const optionalEmptyInEn = new Set(["dashboard.kpiUnitCount", "ledger.selectedUnit"]);
     for (const key of baseKeys as Array<keyof typeof zhCN>) {
       expect(zhCN[key].trim().length, `zh-CN missing value for ${key}`).toBeGreaterThan(0);
       expect(zhTW[key].trim().length, `zh-TW missing value for ${key}`).toBeGreaterThan(0);
-      expect(en[key].trim().length, `en missing value for ${key}`).toBeGreaterThan(0);
+      if (!optionalEmptyInEn.has(key)) {
+        expect(en[key].trim().length, `en missing value for ${key}`).toBeGreaterThan(0);
+      }
 
       const expectedVars = extractPlaceholders(zhCN[key]);
       expect(extractPlaceholders(zhTW[key]), `zh-TW vars mismatch on ${key}`).toEqual(expectedVars);

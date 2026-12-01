@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ArrowUpRight, Download, Loader2, Sparkles, X } from "lucide-react";
 import { useQwitch } from "../context/QwitchContext";
 import { useUpdateActions } from "../context/useUpdateActions";
+import { useI18n } from "../i18n";
 
 /**
  * 主窗口顶部的「有新版本」提示条。
@@ -26,6 +27,7 @@ export function UpdateBanner({
   onDismiss?: () => void;
 }) {
   const { isTauriRuntime, updateInfo: info } = useQwitch();
+  const { t } = useI18n();
   const [localDismissed, setLocalDismissed] = useState(false);
   const dismissed = controlledDismissed ?? localDismissed;
   const handleDismiss = onDismiss ?? (() => setLocalDismissed(true));
@@ -47,11 +49,11 @@ export function UpdateBanner({
     >
       <Sparkles className="h-3.5 w-3.5 shrink-0 text-brand-600 dark:text-brand-300" aria-hidden="true" />
       <span className="min-w-0 flex-1 leading-snug">
-        发现新版本{" "}
+        {t("update.found")}{" "}
         <span className="font-mono font-semibold">v{info.latestVersion}</span>
         <span className="text-brand-800/75 dark:text-brand-200/75">
           {" "}
-          · 当前 v{info.currentVersion}
+          · {t("update.current")} v{info.currentVersion}
         </span>
       </span>
 
@@ -68,7 +70,7 @@ export function UpdateBanner({
         ) : (
           <Download className="h-3 w-3 shrink-0" aria-hidden="true" />
         )}
-        {installing ? "安装中..." : canAutoInstall ? "立即更新" : "下载"}
+        {installing ? t("update.installing") : canAutoInstall ? t("update.installNow") : t("update.download")}
       </button>
 
       <button
@@ -76,15 +78,15 @@ export function UpdateBanner({
         onClick={onOpenSettings}
         className="btn btn-xs btn-secondary shrink-0 gap-1 whitespace-nowrap"
       >
-        详情
+        {t("update.details")}
         <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
       </button>
 
       <button
         type="button"
         onClick={handleDismiss}
-        title="本次运行不再提示"
-        aria-label="关闭更新提示"
+        title={t("update.dismissTitle")}
+        aria-label={t("update.dismissAria")}
         className="shrink-0 rounded-md p-1 text-brand-800/75 transition hover:bg-brand-500/10 hover:text-brand-950 dark:text-brand-200/75 dark:hover:text-brand-50"
       >
         <X className="h-3.5 w-3.5" aria-hidden="true" />

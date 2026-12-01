@@ -102,4 +102,46 @@ describe("模型目录：实时探测结果优先", () => {
     );
     expect(withoutLive[0]?.displayName).not.toContain("（实时）");
   });
+
+  it("getCatalogModelsForTool 同工具多账号时保留更完整的多档位实时上下文", () => {
+    const staleCand: UpstreamAccountCandidate = {
+      ...candidate,
+      accountId: "acc-old",
+      modelOptions: [
+        {
+          id: "deepseek-v4.1-flash",
+          displayName: "DeepSeek V4.1 Flash",
+          vendorWireId: "DeepSeek-V4.1-Flash",
+          contextWindow: 1_000_000,
+          contextSource: "meta",
+          family: "DeepSeek",
+          source: "live",
+        },
+      ],
+    };
+    const tieredCand: UpstreamAccountCandidate = {
+      ...candidate,
+      accountId: "acc-live",
+      modelOptions: [
+        {
+          id: "deepseek-v4.1-flash",
+          displayName: "DeepSeek V4.1 Flash",
+          vendorWireId: "DeepSeek-V4.1-Flash",
+          contextWindow: 256_000,
+          contextSource: "live",
+          contextWindowTiers: [
+            { key: "dev", label: "标准", tokens: 256_000 },
+            { key: "max", label: "MAX", tokens: 1_000_000 },
+          ],
+          family: "DeepSeek",
+          source: "live",
+        },
+      ],
+    };
+    const merged = getCatalogModelsForTool("trae_cn", [staleCand, tieredCand]);
+    const ds = merged.find((m) => m.id === "deepseek-v4.1-flash");
+    expect(ds?.contextWindow).toBe(256_000);
+    expect(ds?.contextSource).toBe("live");
+    expect(ds?.contextWindowTiers?.length).toBe(2);
+  });
 });

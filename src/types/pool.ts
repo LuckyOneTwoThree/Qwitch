@@ -153,6 +153,12 @@ export interface GatewayRuntimeState {
   globalProxyDetected: boolean;
 }
 
+export interface ContextWindowTier {
+  key: string;
+  label: string;
+  tokens: number;
+}
+
 export interface UpstreamModelOption {
   id: string;
   displayName: string;
@@ -163,6 +169,10 @@ export interface UpstreamModelOption {
   contextWindow?: number;
   /** 单次最大输出 tokens；未知则不显示 */
   maxOutputTokens?: number;
+  /** 多档位上下文窗口（如 Trae dev/max 档位） */
+  contextWindowTiers?: ContextWindowTier[];
+  /** 上下文窗口来源（"live" | "manual" | "preset" | "meta"） */
+  contextSource?: string;
   family: string;
   source: string;
 }

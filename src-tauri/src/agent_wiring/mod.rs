@@ -403,6 +403,20 @@ fn resolve_agent_paths(
     }
 }
 
+fn effective_agent_limits(
+    m: &AgentExposedModel,
+    default_ctx: u64,
+    default_out: u64,
+) -> (u64, u64) {
+    let ctx = m.context_window.filter(|&n| n > 0).unwrap_or(default_ctx);
+    let out = m
+        .max_output_tokens
+        .filter(|&n| n > 0)
+        .unwrap_or(default_out)
+        .min(ctx);
+    (ctx, out)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_agent_config_snippets(
     agent_id: TargetAgentId,
@@ -497,8 +511,9 @@ pub fn build_agent_config_snippets(
                 exposed
                     .iter()
                     .map(|m| {
+                        let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
                         format!(
-                            "          - id: \"{}\"\n            name: \"{}\"\n            contextWindow: 200000\n            maxTokens: 64000\n            input: [text, image]",
+                            "          - id: \"{}\"\n            name: \"{}\"\n            contextWindow: {ctx}\n            maxTokens: {out}\n            input: [text, image]",
                             m.wire_model_id, m.display_name
                         )
                     })
@@ -520,11 +535,12 @@ pub fn build_agent_config_snippets(
             let after_json = if schema_v1 {
                 let mut map = serde_json::Map::new();
                 for m in &exposed {
+                    let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
                     map.insert(
                         m.wire_model_id.clone(),
                         json!({
                             "name": m.display_name,
-                            "limit": { "context": 200000, "output": 64000 },
+                            "limit": { "context": ctx, "output": out },
                             "modalities": { "input": ["text", "image"], "output": ["text"] },
                             "tool_call": true
                         }),
@@ -547,6 +563,7 @@ pub fn build_agent_config_snippets(
             } else {
                 let mut map = serde_json::Map::new();
                 for m in &exposed {
+                    let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
                     map.insert(
                         m.wire_model_id.clone(),
                         json!({
@@ -556,7 +573,7 @@ pub fn build_agent_config_snippets(
                                 "input": ["text", "image"],
                                 "output": ["text"]
                             },
-                            "limit": { "context": 200000, "output": 64000 }
+                            "limit": { "context": ctx, "output": out }
                         }),
                     );
                 }
@@ -584,9 +601,10 @@ pub fn build_agent_config_snippets(
         TargetAgentId::Mimo => {
             let mut map = serde_json::Map::new();
             for m in &exposed {
+                let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
                 map.insert(
                     m.wire_model_id.clone(),
-                    json!({"name": m.display_name, "limit": {"context": 200000, "output": 64000}, "modalities": {"input": ["text", "image"], "output": ["text"]}, "tool_call": true}),
+                    json!({"name": m.display_name, "limit": {"context": ctx, "output": out}, "modalities": {"input": ["text", "image"], "output": ["text"]}, "tool_call": true}),
                 );
             }
             let after_json = json!({
@@ -1654,10 +1672,11 @@ fn write_opencode_like_provider(
         );
         let mut models_map = serde_json::Map::new();
         for m in exposed {
+            let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
             let entry = if v1 {
-                json!({"name": m.display_name, "limit": {"context": 200000, "output": 64000}, "modalities": {"input": ["text", "image"], "output": ["text"]}, "tool_call": true})
+                json!({"name": m.display_name, "limit": {"context": ctx, "output": out}, "modalities": {"input": ["text", "image"], "output": ["text"]}, "tool_call": true})
             } else {
-                json!({"name": m.display_name, "capabilities": {"tools": true, "input": ["text", "image"], "output": ["text"]}, "limit": {"context": 200000, "output": 64000}})
+                json!({"name": m.display_name, "capabilities": {"tools": true, "input": ["text", "image"], "output": ["text"]}, "limit": {"context": ctx, "output": out}})
             };
             models_map.insert(m.wire_model_id.clone(), entry);
         }
@@ -1710,9 +1729,10 @@ fn write_zcode_provider(
     };
     let mut models = serde_json::Map::new();
     for m in exposed {
+        let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
         models.insert(
             m.wire_model_id.clone(),
-            json!({"name": m.display_name, "limit": {"context": 200000, "output": 64000}, "modalities": {"input": ["text"], "output": ["text"]}}),
+            json!({"name": m.display_name, "limit": {"context": ctx, "output": out}, "modalities": {"input": ["text"], "output": ["text"]}}),
         );
     }
     if let Some(obj) = doc.as_object_mut() {
@@ -1914,11 +1934,12 @@ pub fn apply_agent_wiring(
                         }
                         let mut models_map = serde_json::Map::new();
                         for m in &exposed {
+                            let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
                             models_map.insert(
                             m.wire_model_id.clone(),
                             json!({
                                 "name": m.display_name,
-                                "limit": { "context": 200000, "output": 64000 },
+                                "limit": { "context": ctx, "output": out },
                                 "modalities": { "input": ["text", "image"], "output": ["text"] },
                                 "tool_call": true
                             }),
@@ -1948,6 +1969,7 @@ pub fn apply_agent_wiring(
                         }
                         let mut models_map = serde_json::Map::new();
                         for m in &exposed {
+                            let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
                             models_map.insert(
                                 m.wire_model_id.clone(),
                                 json!({
@@ -1957,7 +1979,7 @@ pub fn apply_agent_wiring(
                                         "input": ["text", "image"],
                                         "output": ["text"]
                                     },
-                                    "limit": { "context": 200000, "output": 64000 }
+                                    "limit": { "context": ctx, "output": out }
                                 }),
                             );
                         }
@@ -2017,8 +2039,9 @@ pub fn apply_agent_wiring(
                     exposed
                     .iter()
                     .map(|m| {
+                        let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
                         format!(
-                            "          - id: \"{}\"\n            name: \"{}\"\n            contextWindow: 200000\n            maxTokens: 64000\n            input: [text, image]",
+                            "          - id: \"{}\"\n            name: \"{}\"\n            contextWindow: {ctx}\n            maxTokens: {out}\n            input: [text, image]",
                             m.wire_model_id, m.display_name
                         )
                     })
@@ -2051,12 +2074,14 @@ pub fn apply_agent_wiring(
                 .iter()
                 .enumerate()
                 .map(|(idx, m)| {
+                    let (ctx, _) = effective_agent_limits(m, 272_000, 64_000);
+                    let auto_compact = ((ctx as f64) * 0.90).round() as u64;
                     json!({
                         "slug": m.wire_model_id,
                         "display_name": m.display_name,
                         "description": format!("Qwitch {} ({})", m.pool_name, m.tier_summary),
-                        "context_window": 272000,
-                        "auto_compact_token_limit": 244800,
+                        "context_window": ctx,
+                        "auto_compact_token_limit": auto_compact,
                         "base_instructions": "You are a helpful coding assistant.",
                         "default_reasoning_level": "medium",
                         "supported_reasoning_levels": [
@@ -3257,8 +3282,61 @@ mod tests {
         let expected_key = format!("{}/deepseek-v4-pro", pools[0].slug);
         let entry = models.get(&expected_key).expect("model key");
         assert_eq!(entry["capabilities"]["tools"], true);
-        assert_eq!(entry["limit"]["context"], 200000);
+        // deepseek-v4-pro 命中 models.dev 元数据，不再被写死成 200000
+        assert_eq!(entry["limit"]["context"], 1048576);
+        assert_eq!(entry["limit"]["output"], 393216);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn agent_wiring_uses_live_registered_limits_and_falls_back_to_defaults() {
+        let mut live_opt = crate::domain::normalize_upstream_model(
+            "trae_cn",
+            "deepseek-v4.1-flash",
+            None,
+            None,
+            false,
+            "live",
+        );
+        crate::domain::apply_live_context_limits(
+            &mut live_opt,
+            Some(256_000),
+            None,
+            Vec::new(),
+            "live",
+        );
+        crate::domain::register_live_wire_ids("trae_cn", std::slice::from_ref(&live_opt));
+
+        let exposed_live = AgentExposedModel {
+            key: "pool/trae_cn/deepseek-v4.1-flash".into(),
+            pool_id: "pool".into(),
+            pool_name: "Pool".into(),
+            model_id: "trae_cn/deepseek-v4.1-flash".into(),
+            display_name: "Trae CN · DeepSeek-V4.1-Flash".into(),
+            wire_model_id: "trae_cn/deepseek-v4.1-flash".into(),
+            is_claude_disguised: false,
+            account_count: 1,
+            healthy_account_count: 1,
+            tier_summary: "T1×1".into(),
+            is_default: true,
+            collision: false,
+            context_window: Some(256_000),
+            max_output_tokens: None,
+        };
+        assert_eq!(
+            effective_agent_limits(&exposed_live, 200_000, 64_000),
+            (256_000, 64_000)
+        );
+
+        let exposed_unknown = AgentExposedModel {
+            context_window: None,
+            max_output_tokens: None,
+            ..exposed_live
+        };
+        assert_eq!(
+            effective_agent_limits(&exposed_unknown, 200_000, 64_000),
+            (200_000, 64_000)
+        );
     }
 
     #[test]

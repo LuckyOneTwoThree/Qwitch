@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::domain::{
-    dedup_model_options, default_model_options_for_tool, normalize_upstream_model,
-    CredentialEnvelope, CredentialPayload, UpstreamModelOption,
+    apply_live_context_limits, dedup_model_options, default_model_options_for_tool,
+    normalize_upstream_model, ContextWindowTier, CredentialEnvelope, CredentialPayload,
+    UpstreamModelOption,
 };
 
 /// 探测超时。
@@ -209,6 +210,93 @@ fn magpie_provider_cache_paths() -> Vec<PathBuf> {
     paths
 }
 
+fn context_tier_label(key: &str) -> String {
+    match key.trim().to_ascii_lowercase().as_str() {
+        "dev" => "标准".to_string(),
+        "max" => "MAX".to_string(),
+        "lite" => "轻量".to_string(),
+        "pro" => "Pro".to_string(),
+        "solo" => "SOLO".to_string(),
+        _ => key.trim().to_string(),
+    }
+}
+
+/// 解析多档位上下文窗口对象（如 Trae `{"dev": 256000, "max": 1000000}`），按 tokens 升序去重。
+fn parse_context_window_tiers(val: &Value) -> Vec<ContextWindowTier> {
+    let Some(map) = val.as_object() else {
+        return Vec::new();
+    };
+    let mut tiers = Vec::new();
+    let mut seen_keys = HashSet::new();
+    for (k, v) in map {
+        let key = k.trim().to_ascii_lowercase();
+        if key.is_empty() || !seen_keys.insert(key.clone()) {
+            continue;
+        }
+        let Some(tokens) = v.as_u64().filter(|&n| n > 0) else {
+            continue;
+        };
+        tiers.push(ContextWindowTier {
+            label: context_tier_label(&key),
+            key,
+            tokens,
+        });
+    }
+    tiers.sort_by(|a, b| a.tokens.cmp(&b.tokens).then_with(|| a.key.cmp(&b.key)));
+    tiers
+}
+
+/// 从上游模型 JSON 节点提取实测上下文窗口、最大输出与多档位信息。
+fn extract_live_context_limits(obj: &Value) -> (Option<u64>, Option<u64>, Vec<ContextWindowTier>) {
+    let tiers = obj
+        .get("context_window_tokens")
+        .map(parse_context_window_tiers)
+        .unwrap_or_default();
+
+    let scalar_ctx = [
+        obj.pointer("/limit/context"),
+        obj.get("context_window"),
+        obj.get("contextWindow"),
+        obj.get("context_length"),
+        obj.get("contextLength"),
+        obj.get("max_context_length"),
+        obj.get("maxContextLength"),
+        obj.get("max_context_tokens"),
+        obj.get("maxContextTokens"),
+        obj.get("max_input_tokens"),
+        obj.get("maxInputTokens"),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|v| v.as_u64().filter(|&n| n > 0));
+
+    // Trae 网关 `chat_v3` 当前命中标准档（dev），因此多档位存在时以 dev 档或最小档作为有效默认上下文
+    let effective_ctx = if !tiers.is_empty() {
+        tiers
+            .iter()
+            .find(|t| t.key == "dev")
+            .or_else(|| tiers.first())
+            .map(|t| t.tokens)
+    } else {
+        scalar_ctx
+    };
+
+    let max_out = [
+        obj.pointer("/limit/output"),
+        obj.get("max_output_tokens"),
+        obj.get("maxOutputTokens"),
+        obj.get("max_tokens"),
+        obj.get("maxTokens"),
+        obj.get("max_completion_tokens"),
+        obj.get("maxCompletionTokens"),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|v| v.as_u64().filter(|&n| n > 0));
+
+    (effective_ctx, max_out, tiers)
+}
+
 /// 从本地 magpie provider 缓存读取已探测的线上模型目录（二级真实目录缓存）
 pub fn load_magpie_provider_models(tool_id: &str) -> Option<Vec<UpstreamModelOption>> {
     let provider_id = match tool_id {
@@ -242,9 +330,11 @@ pub fn load_magpie_provider_models(tool_id: &str) -> Option<Vec<UpstreamModelOpt
         let rate = as_opt_f64(m.get("rate"));
         let is_free = m.get("free").and_then(|v| v.as_bool()).unwrap_or(false)
             || rate.is_some_and(|r| r == 0.0 && raw_id.contains("free"));
-        parsed.push(normalize_upstream_model(
-            tool_id, raw_id, display, rate, is_free, "cache",
-        ));
+        let mut opt =
+            normalize_upstream_model(tool_id, raw_id, display, rate, is_free, "cache");
+        let (ctx, max_out, tiers) = extract_live_context_limits(m);
+        apply_live_context_limits(&mut opt, ctx, max_out, tiers, "live");
+        parsed.push(opt);
     }
 
     let deduped = dedup_model_options(parsed);
@@ -380,14 +470,19 @@ pub fn parse_workbuddy_v3_config(body: &Value) -> Vec<UpstreamModelOption> {
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
             || rate.is_some_and(|r| r == 0.0 && raw_id.contains("free"));
-        out.push(normalize_upstream_model(
+        let mut opt = normalize_upstream_model(
             "workbuddy",
             &raw_id,
             display,
             rate,
             is_free,
             "live",
-        ));
+        );
+        if let Some(detail) = detail_opt {
+            let (ctx, max_out, tiers) = extract_live_context_limits(detail);
+            apply_live_context_limits(&mut opt, ctx, max_out, tiers, "live");
+        }
+        out.push(opt);
     }
 
     dedup_model_options(out)
@@ -489,9 +584,11 @@ pub fn parse_qoder_model_list(body: &Value) -> Vec<UpstreamModelOption> {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
         };
-        out.push(normalize_upstream_model(
-            "qoder_cn", key, display, price, is_free, "live",
-        ));
+        let mut opt =
+            normalize_upstream_model("qoder_cn", key, display, price, is_free, "live");
+        let (ctx, max_out, tiers) = extract_live_context_limits(item);
+        apply_live_context_limits(&mut opt, ctx, max_out, tiers, "live");
+        out.push(opt);
     }
 
     dedup_model_options(out)
@@ -602,14 +699,9 @@ fn push_trae_config_entry(obj: &Map<String, Value>, out: &mut Vec<UpstreamModelO
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let mut opt = normalize_upstream_model("trae_cn", raw_id, display, rate, is_free, "live");
-    if let Some(ctx) = obj
-        .get("context_window_tokens")
-        .and_then(|c| c.get("dev"))
-        .and_then(Value::as_u64)
-        .filter(|&n| n > 0)
-    {
-        opt.context_window = Some(ctx);
-    }
+    let obj_val = Value::Object(obj.clone());
+    let (ctx, max_out, tiers) = extract_live_context_limits(&obj_val);
+    apply_live_context_limits(&mut opt, ctx, max_out, tiers, "live");
     out.push(opt);
 }
 
@@ -690,20 +782,8 @@ pub fn parse_minimax_models(body: &Value) -> Vec<UpstreamModelOption> {
         let display = m.get("name").and_then(|v| v.as_str());
         let mut opt =
             normalize_upstream_model("minimax_code_cn", raw_id, display, Some(0.0), false, "live");
-        if let Some(ctx) = m
-            .pointer("/limit/context")
-            .and_then(|v| v.as_u64())
-            .filter(|&n| n > 0)
-        {
-            opt.context_window = Some(ctx);
-        }
-        if let Some(max_out) = m
-            .pointer("/limit/output")
-            .and_then(|v| v.as_u64())
-            .filter(|&n| n > 0)
-        {
-            opt.max_output_tokens = Some(max_out);
-        }
+        let (ctx, max_out, tiers) = extract_live_context_limits(m);
+        apply_live_context_limits(&mut opt, ctx, max_out, tiers, "live");
         out.push(opt);
     };
 
@@ -802,9 +882,11 @@ pub fn parse_openai_models_list(tool_id: &str, body: &Value) -> Vec<UpstreamMode
             .or_else(|| m.get("name"))
             .or_else(|| m.get("displayName"))
             .and_then(|v| v.as_str());
-        out.push(normalize_upstream_model(
-            tool_id, raw_id, display, None, false, "live",
-        ));
+        let mut opt =
+            normalize_upstream_model(tool_id, raw_id, display, None, false, "live");
+        let (ctx, max_out, tiers) = extract_live_context_limits(&m);
+        apply_live_context_limits(&mut opt, ctx, max_out, tiers, "live");
+        out.push(opt);
     }
     dedup_model_options(out)
 }
@@ -1159,14 +1241,17 @@ fn parse_lobsterai_models(json: &Value) -> Vec<UpstreamModelOption> {
             .find_map(|k| item.get(*k).and_then(Value::as_str))
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        out.push(normalize_upstream_model(
+        let mut opt = normalize_upstream_model(
             "lobsterai",
             id,
             display,
             None,
             false,
             "live",
-        ));
+        );
+        let (ctx, max_out, tiers) = extract_live_context_limits(item);
+        apply_live_context_limits(&mut opt, ctx, max_out, tiers, "live");
+        out.push(opt);
     }
     dedup_model_options(out)
 }
@@ -2829,5 +2914,22 @@ mod tests {
         assert_eq!(ids, vec!["deepseek-v4.1-flash", "enterprise-qwen-max"]);
         assert_eq!(parsed[0].credit_multiplier, Some(0.12));
         assert_eq!(parsed[0].context_window, Some(256000));
+        assert_eq!(parsed[0].context_source.as_deref(), Some("live"));
+        assert_eq!(parsed[0].max_output_tokens, None);
+        assert_eq!(
+            parsed[0].context_window_tiers,
+            vec![
+                crate::domain::ContextWindowTier {
+                    key: "dev".into(),
+                    label: "标准".into(),
+                    tokens: 256000,
+                },
+                crate::domain::ContextWindowTier {
+                    key: "max".into(),
+                    label: "MAX".into(),
+                    tokens: 1000000,
+                },
+            ]
+        );
     }
 }

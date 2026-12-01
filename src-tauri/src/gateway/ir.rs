@@ -642,6 +642,17 @@ fn canonical_tools(tools: &[Value]) -> Vec<(String, String, Value)> {
     out
 }
 
+/// 本次请求声明过的工具名，协议无关。
+///
+/// 文本工具调用反解只认这些名字：模型在讲解场景里同样会写出字面标记，不能把
+/// 它们变成真的调用。
+pub(crate) fn declared_tool_names(tools: &[Value]) -> Vec<String> {
+    canonical_tools(tools)
+        .into_iter()
+        .map(|(name, _, _)| name)
+        .collect()
+}
+
 fn tools_to_openai_chat(tools: &[Value]) -> Vec<Value> {
     canonical_tools(tools)
         .into_iter()

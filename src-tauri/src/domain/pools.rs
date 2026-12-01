@@ -12,6 +12,11 @@ use std::sync::RwLock;
 /// 这里用进程内注册表承接实时探测结果：探测成功即登记，
 /// 网关解析 wire ID 时「静态表优先、未命中再查注册表」。
 static LIVE_WIRE_IDS: RwLock<Option<HashMap<(String, String), String>>> = RwLock::new(None);
+/// 实时/本地/预设探测得到的 `(tool_id, canonical_model_id) -> (context_window, max_output_tokens, is_authoritative)`。
+/// `is_authoritative = true` 表示来自真实探测、本机读取或人工填写（`"live" | "client" | "manual"`），
+/// 不允许被非权威的 `"preset"` 条目覆盖。
+static LIVE_MODEL_LIMITS: RwLock<Option<HashMap<(String, String), (Option<u64>, Option<u64>, bool)>>> =
+    RwLock::new(None);
 
 /// 工具 ID 别名归一：注册与查询使用同一套 key 规则。
 fn wire_registry_tool_key(tool_id: &str) -> &str {
@@ -21,24 +26,86 @@ fn wire_registry_tool_key(tool_id: &str) -> &str {
     }
 }
 
-/// 登记一次实时探测/本机读取/人工维护得到的模型 wire ID（排除纯静态兜底 `"catalog"` 与预设 `"preset"`）。
+/// 登记一次实时探测/本机读取/人工维护得到的模型 wire ID（排除纯静态兜底 `"catalog"` 与预设 `"preset"`），
+/// 并同步登记可用的上下文/输出上限供 `compute_agent_exposed_models` 与 Agent 写入使用。
 pub fn register_live_wire_ids(tool_id: &str, models: &[UpstreamModelOption]) {
     let key = wire_registry_tool_key(tool_id).to_string();
-    let mut guard = match LIVE_WIRE_IDS.write() {
+    {
+        let mut guard = match LIVE_WIRE_IDS.write() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let map = guard.get_or_insert_with(HashMap::new);
+        for model in models {
+            if !matches!(model.source.as_str(), "live" | "client" | "manual") {
+                continue;
+            }
+            let wire = model.vendor_wire_id.trim();
+            if wire.is_empty() {
+                continue;
+            }
+            map.insert((key.clone(), model.id.clone()), wire.to_string());
+        }
+    }
+    let mut limits_guard = match LIVE_MODEL_LIMITS.write() {
         Ok(g) => g,
         Err(poisoned) => poisoned.into_inner(),
     };
-    let map = guard.get_or_insert_with(HashMap::new);
+    let limits_map = limits_guard.get_or_insert_with(HashMap::new);
     for model in models {
-        if !matches!(model.source.as_str(), "live" | "client" | "manual") {
+        let is_authoritative = matches!(model.source.as_str(), "live" | "client" | "manual");
+        let is_preset = model.source == "preset";
+        if !is_authoritative && !is_preset {
             continue;
         }
-        let wire = model.vendor_wire_id.trim();
-        if wire.is_empty() {
+        if model.context_window.is_none() && model.max_output_tokens.is_none() {
             continue;
         }
-        map.insert((key.clone(), model.id.clone()), wire.to_string());
+        let k = (key.clone(), model.id.clone());
+        if !is_authoritative
+            && limits_map
+                .get(&k)
+                .is_some_and(|(_, _, existing_auth)| *existing_auth)
+        {
+            continue;
+        }
+        limits_map.insert(k, (model.context_window, model.max_output_tokens, is_authoritative));
     }
+}
+
+/// 查询指定工具下某模型的实际上下文窗口与最大输出上限（优先实时/人工登记，缺失字段用 models.dev 兜底，并防输出>上下文倒挂）。
+pub fn resolve_model_limits(
+    tool_id: Option<&str>,
+    canonical_model_id: &str,
+) -> (Option<u64>, Option<u64>) {
+    let cid = canonical_model_id.trim().to_ascii_lowercase();
+    let mut ctx: Option<u64> = None;
+    let mut out: Option<u64> = None;
+    if let Some(tid) = tool_id {
+        let key = wire_registry_tool_key(tid).to_string();
+        if let Ok(guard) = LIVE_MODEL_LIMITS.read() {
+            if let Some(map) = guard.as_ref() {
+                if let Some(&(c, o, _)) = map.get(&(key, cid.clone())) {
+                    ctx = c.filter(|&n| n > 0);
+                    out = o.filter(|&n| n > 0);
+                }
+            }
+        }
+    }
+    if let Some(meta) = crate::domain::model_meta::lookup(&cid) {
+        if ctx.is_none() && meta.context > 0 {
+            ctx = Some(meta.context);
+        }
+        if out.is_none() {
+            out = meta.output.filter(|&n| n > 0);
+        }
+    }
+    if let (Some(c), Some(o)) = (ctx, out) {
+        if o > c {
+            out = None;
+        }
+    }
+    (ctx, out)
 }
 
 /// 查询实时探测登记的 wire ID（不存在则返回 `None`）。
@@ -294,6 +361,10 @@ pub struct AgentExposedModel {
     pub tier_summary: String,
     pub is_default: bool,
     pub collision: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -369,6 +440,14 @@ pub struct GatewayRuntimeState {
     pub global_proxy_detected: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextWindowTier {
+    pub key: String,
+    pub label: String,
+    pub tokens: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct UpstreamModelOption {
@@ -390,6 +469,12 @@ pub struct UpstreamModelOption {
     /// 单次最大输出 tokens；未知为 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
+    /// 多档位上下文窗口（如 Trae `dev`/`max`）；仅当存在多个档位时填充
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_window_tiers: Vec<ContextWindowTier>,
+    /// 上下文窗口来源（`"live"` / `"manual"` / `"preset"` / `"meta"`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_source: Option<String>,
     /// 模型家族分类（"DeepSeek" | "GLM" | "Kimi" | "Qwen" | "MiniMax" | "Doubao" | "Hunyuan" | "Step" | "MiMo" | "Pangu" | "Claude" | "GPT" | "Other"）
     pub family: String,
     /// 数据来源（"live" 表示实时接口探测，"catalog" 表示真实协议目录兜底）
@@ -883,6 +968,8 @@ pub fn normalize_upstream_model(
                 is_free,
                 context_window: None,
                 max_output_tokens: None,
+                context_window_tiers: Vec::new(),
+                context_source: None,
                 family: spec.family.to_string(),
                 source: source.to_string(),
             });
@@ -903,6 +990,8 @@ pub fn normalize_upstream_model(
         is_free,
         context_window: None,
         max_output_tokens: None,
+        context_window_tiers: Vec::new(),
+        context_source: None,
         family: infer_model_family(&normalized_id),
         source: source.to_string(),
     })
@@ -916,12 +1005,46 @@ pub fn enrich_model_meta(mut model: UpstreamModelOption) -> UpstreamModelOption 
     if let Some(meta) = crate::domain::model_meta::lookup(&model.id) {
         if model.context_window.is_none() && meta.context > 0 {
             model.context_window = Some(meta.context);
+            if model.context_source.is_none() {
+                model.context_source = Some("meta".to_string());
+            }
         }
         if model.max_output_tokens.is_none() {
             model.max_output_tokens = meta.output;
         }
     }
+    if let (Some(ctx), Some(out)) = (model.context_window, model.max_output_tokens) {
+        if out > ctx {
+            model.max_output_tokens = None;
+        }
+    }
     model
+}
+
+/// 将上游实时探测 / 手工填写的上下文与输出上限写入 `UpstreamModelOption`，
+/// 同时处理多档位记录并防止 `max_output_tokens > context_window` 倒挂。
+pub fn apply_live_context_limits(
+    opt: &mut UpstreamModelOption,
+    ctx: Option<u64>,
+    max_out: Option<u64>,
+    tiers: Vec<ContextWindowTier>,
+    source: &str,
+) {
+    if let Some(c) = ctx.filter(|&n| n > 0) {
+        opt.context_window = Some(c);
+        opt.context_source = Some(source.to_string());
+    }
+    if let Some(o) = max_out.filter(|&n| n > 0) {
+        opt.max_output_tokens = Some(o);
+    }
+    if tiers.len() > 1 {
+        opt.context_window_tiers = tiers;
+    }
+    if let (Some(c), Some(o)) = (opt.context_window, opt.max_output_tokens) {
+        if o > c {
+            opt.max_output_tokens = None;
+        }
+    }
 }
 
 pub fn normalize_canonical_model_id(tool_id: &str, raw_or_canonical: &str) -> String {
@@ -941,9 +1064,9 @@ pub fn normalize_canonical_model_id(tool_id: &str, raw_or_canonical: &str) -> St
 pub fn dedup_model_options(options: Vec<UpstreamModelOption>) -> Vec<UpstreamModelOption> {
     let mut out: Vec<UpstreamModelOption> = Vec::with_capacity(options.len());
     let mut idx_by_id: HashMap<String, usize> = HashMap::new();
-    for opt in options {
+    for mut opt in options {
         if let Some(&pos) = idx_by_id.get(&opt.id) {
-            let existing = &out[pos];
+            let existing = &mut out[pos];
             let incoming_exact = existing.vendor_wire_id.to_ascii_lowercase() != existing.id
                 && opt.vendor_wire_id.to_ascii_lowercase() == opt.id;
             let incoming_cheaper = match (opt.credit_multiplier, existing.credit_multiplier) {
@@ -951,7 +1074,31 @@ pub fn dedup_model_options(options: Vec<UpstreamModelOption>) -> Vec<UpstreamMod
                 _ => false,
             };
             if incoming_exact || incoming_cheaper {
-                out[pos] = opt;
+                if opt.context_window_tiers.is_empty() && !existing.context_window_tiers.is_empty() {
+                    opt.context_window_tiers = existing.context_window_tiers.clone();
+                }
+                if opt.context_source.as_deref() != Some("live")
+                    && existing.context_source.as_deref() == Some("live")
+                {
+                    opt.context_window = existing.context_window;
+                    opt.context_source = existing.context_source.clone();
+                }
+                *existing = opt;
+            } else {
+                if existing.context_window_tiers.is_empty() && !opt.context_window_tiers.is_empty() {
+                    existing.context_window_tiers = opt.context_window_tiers;
+                }
+                if existing.context_source.as_deref() != Some("live")
+                    && opt.context_source.as_deref() == Some("live")
+                {
+                    existing.context_window = opt.context_window;
+                    existing.context_source = opt.context_source;
+                    if let (Some(c), Some(o)) = (existing.context_window, existing.max_output_tokens) {
+                        if o > c {
+                            existing.max_output_tokens = None;
+                        }
+                    }
+                }
             }
         } else {
             idx_by_id.insert(opt.id.clone(), out.len());
@@ -1211,9 +1358,15 @@ pub fn recommended_model_options_for_tool(tool_id: &str) -> Vec<UpstreamModelOpt
             // 预设里的 context/output 优先于元数据快照：这些数字来自上游官方配置
             if let Some(ctx) = entry.context {
                 m.context_window = Some(ctx);
+                m.context_source = Some("preset".to_string());
             }
             if let Some(out) = entry.output {
                 m.max_output_tokens = Some(out);
+            }
+            if let (Some(ctx), Some(out)) = (m.context_window, m.max_output_tokens) {
+                if out > ctx {
+                    m.max_output_tokens = None;
+                }
             }
             m
         })
@@ -1459,6 +1612,7 @@ pub fn compute_agent_exposed_models(
             } else {
                 idx == 0
             };
+            let (context_window, max_output_tokens) = resolve_model_limits(scoped_tid, bare_model);
             AgentExposedModel {
                 key,
                 pool_id: item.pool.id.clone(),
@@ -1472,6 +1626,8 @@ pub fn compute_agent_exposed_models(
                 tier_summary: item.tier_summary,
                 is_default,
                 collision,
+                context_window,
+                max_output_tokens,
             }
         })
         .collect()
@@ -1711,6 +1867,8 @@ mod tests {
             is_free: false,
             context_window: None,
             max_output_tokens: None,
+            context_window_tiers: Vec::new(),
+            context_source: None,
             family: "Kimi".into(),
             source: "live".into(),
         };
@@ -1739,6 +1897,8 @@ mod tests {
             is_free: false,
             context_window: None,
             max_output_tokens: None,
+            context_window_tiers: Vec::new(),
+            context_source: None,
             family: "DeepSeek".into(),
             source: "catalog".into(),
         };
@@ -1814,6 +1974,8 @@ mod tests {
             is_free: false,
             context_window: Some(128_000),
             max_output_tokens: Some(16_384),
+            context_window_tiers: Vec::new(),
+            context_source: Some("live".into()),
             family: "DeepSeek".into(),
             source: "live".into(),
         };
@@ -1829,12 +1991,15 @@ mod tests {
             is_free: false,
             context_window: None,
             max_output_tokens: None,
+            context_window_tiers: Vec::new(),
+            context_source: None,
             family: "DeepSeek".into(),
             source: "live".into(),
         };
         let filled = enrich_model_meta(without_limits);
         assert_eq!(filled.context_window, Some(1_000_000));
         assert_eq!(filled.max_output_tokens, Some(384_000));
+        assert_eq!(filled.context_source.as_deref(), Some("meta"));
     }
 
     #[test]
@@ -1847,10 +2012,77 @@ mod tests {
             is_free: false,
             context_window: None,
             max_output_tokens: None,
+            context_window_tiers: Vec::new(),
+            context_source: None,
             family: "Test".into(),
             source: "preset".into(),
         };
         register_live_wire_ids("doubaowork", std::slice::from_ref(&preset));
         assert_eq!(live_wire_model_id("doubaowork", "preset-only-model"), None);
+    }
+
+    #[test]
+    fn apply_live_context_limits_prevents_output_exceeding_context() {
+        let mut opt = normalize_upstream_model(
+            "trae_cn",
+            "DeepSeek-V4.1-Flash",
+            None,
+            None,
+            false,
+            "live",
+        );
+        // models.dev 初始填了 1M / 384K
+        assert_eq!(opt.max_output_tokens, Some(384_000));
+
+        // 实时探测发现标准档仅 256K，384K 输出倒挂必须被清除
+        apply_live_context_limits(
+            &mut opt,
+            Some(256_000),
+            None,
+            vec![
+                ContextWindowTier {
+                    key: "dev".into(),
+                    label: "标准".into(),
+                    tokens: 256_000,
+                },
+                ContextWindowTier {
+                    key: "max".into(),
+                    label: "MAX".into(),
+                    tokens: 1_000_000,
+                },
+            ],
+            "live",
+        );
+        assert_eq!(opt.context_window, Some(256_000));
+        assert_eq!(opt.max_output_tokens, None);
+        assert_eq!(opt.context_window_tiers.len(), 2);
+        assert_eq!(opt.context_source.as_deref(), Some("live"));
+    }
+
+    #[test]
+    fn resolve_model_limits_prefers_authoritative_live_over_preset_and_meta() {
+        let mut live = normalize_upstream_model(
+            "trae_cn",
+            "deepseek-v4.1-flash",
+            None,
+            None,
+            false,
+            "live",
+        );
+        apply_live_context_limits(&mut live, Some(256_000), None, Vec::new(), "live");
+        register_live_wire_ids("trae_cn", std::slice::from_ref(&live));
+
+        let (ctx, out) = resolve_model_limits(Some("trae_cn"), "deepseek-v4.1-flash");
+        assert_eq!(ctx, Some(256_000));
+        // 384_000 > 256_000 倒挂被防护
+        assert_eq!(out, None);
+
+        // preset 不得覆盖已有的 authoritative live 条目
+        let mut preset = live.clone();
+        preset.source = "preset".into();
+        preset.context_window = Some(512_000);
+        register_live_wire_ids("trae_cn", std::slice::from_ref(&preset));
+        let (ctx_after, _) = resolve_model_limits(Some("trae_cn"), "deepseek-v4.1-flash");
+        assert_eq!(ctx_after, Some(256_000));
     }
 }

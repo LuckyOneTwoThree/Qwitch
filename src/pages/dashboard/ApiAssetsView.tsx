@@ -40,6 +40,7 @@ export function ApiAssetsView({
   const {
     apiProviders = [],
     accounts = [],
+    isInitializing = false,
     toggleApiProvider,
     deleteApiProvider,
     testApiProvider,
@@ -211,7 +212,18 @@ export function ApiAssetsView({
 
   return (
     <div className="space-y-4">
-      {apiProviders.length === 0 && !selectedProviderId ? (
+      {isInitializing ? (
+        <div
+          role="status"
+          aria-busy="true"
+          aria-label="正在加载 API 资产"
+          className="space-y-2.5 rounded-2xl border border-zinc-200/70 bg-white/70 p-4 dark:border-white/12 dark:bg-zinc-900/40"
+        >
+          <div className="skeleton h-4 w-44 rounded" />
+          <div className="skeleton h-9 w-full rounded-lg" />
+          <div className="skeleton h-9 w-4/5 rounded-lg" />
+        </div>
+      ) : apiProviders.length === 0 && !selectedProviderId ? (
         <div className="rounded-2xl border border-dashed border-zinc-300/90 bg-white/70 p-6 dark:border-white/12 dark:bg-zinc-900/40">
           <div className="mb-4 flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-600/12 text-brand-700 dark:bg-brand-400/15 dark:text-brand-300">

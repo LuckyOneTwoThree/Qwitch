@@ -17,6 +17,23 @@
 - **安全**：凭据、权限、依赖漏洞相关
 - **升级注意**：升级到该版本时必须知道的事
 
+## [未发布]
+
+### 变更
+
+- **首屏不再「先铺满再收缩」**：订阅账号首次装载完成前，侧栏只保留「全部订阅」一个稳定入口（工具行以骨架占位，计数显示「—」），装载完成一次性渲染真实清单。旧实现先把 7 个内置工具全列出来、账号到位后再收缩，会出现明显的闪动。
+- **Agent 接入的订阅切换栏只列有账号的工具**：不再铺满 7 个内置订阅，只保留有上游账号、或该 Agent 已经配过模型（便于清理残留）的工具；一个可用资产都没有时给出引导空态，而不是一屏指向静态兜底目录、选了也没有账号可路由的模型。
+- **装载态补齐**：号池工作区新增 `isWorkspaceReady`，Agent 接入页在读取期间显示骨架与「读取中」状态徽标（不再先报「未绑定 / 0 个模型」）；API 资产页与路由审计页也补了装载态，避免先闪「还没有添加任何 API 厂商资产」「暂无路由决策采样」。
+
+### 修复
+
+- **Trae CN 上游工具调用（DSML 文本乱码）**：`llm_utils_chat` 分支不再丢弃 `tools` / `tool_choice`，按 Trae 的形状下发（`function.parameters` 为 JSON 字符串），历史回合改为原生 `tool_calls` + `tool_call_id` 回灌；响应侧新增文本工具调用反解（`gateway/textcalls.rs`），把模型写进正文的 DeepSeek DSML 标记读成结构化 `tool_calls`，标记从正文剥净、`finish_reason` 置为 `tool_calls`。此前接 Trae 上游时 Agent 的工具调用会以 `<｜｜DSML｜｜ calls>` 文本形式显示在对话里且永不执行。
+- **Trae CN 用量统计**：`token_usage` 兼容 `input_tokens` / `output_tokens` 命名，不再恒为 0；`trae_cn` / `qoder_cn` 的路由详情改为「缓冲转换」措辞，不再误标为逐帧透传。
+- **同协议透传的文本工具调用护栏**：带 `tools` 的 OpenAI Chat 透传不再纯字节搬运——上游若把调用写成正文（DeepSeek DSML），网关读成结构化 `tool_calls`、剥净标记并修正 `finish_reason`，正文不含标记时仍逐字节原样转发。Qoder 转换器同样接入反解。此前这类上游（含任意 OpenAI 兼容中转）会把整段标记当正文显示。
+- **流式请求的 Token 用量回填**：透传路径原来把 `total_tokens` 硬编码为 0（码道 / LobsterAI / Trae 等流式流量在日志里全为 0），现在从上游 `usage` 帧收集并在流结束后回填 trace。
+- **Trae 原始 SSE 排障开关**：设 `QWITCH_TRACE_TRAE_RAW=/tmp/trae.sse` 可落一份上游原始事件流，用于定位用量事件字段（该文件含完整对话内容，仅本地排障时开启）。
+- **订阅工具多档位上下文解析、展示与 Agent 写入联动**：完整保留 Trae CN `context_window_tokens` 中的 `dev` / `max` 等多档位上下文并在模型徽标与悬浮提示中区分展示（含「上游实时探测 / models.dev 理论上限」来源提示）；补齐各订阅工具实测上下文解析、修复 `max_output_tokens > context_window` 倒挂及十进制/二进制 `K/M` 换算偏差；`agent_wiring` 写入 OpenCode / DSH / Mimo / ZCode / Codex 配置与 `/v1/models` 同步采用解析后的真实上下文与输出上限。
+
 ## [0.9.9] - 2026-11-30
 
 豆包工作网关流式稳定性与全订阅工具实时模型发现准确性加固版本。

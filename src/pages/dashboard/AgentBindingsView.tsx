@@ -14,6 +14,7 @@ import {
   Flame,
   PanelLeftClose,
   PanelLeftOpen,
+  PackageOpen,
   Puzzle,
   RefreshCw,
   RotateCcw,
@@ -56,7 +57,8 @@ import {
   isToolGatewayRoutable,
   isToolScopeReadonly,
 } from "../../domain/toolScope";
-import { formatModelSpec } from "../../domain/modelMeta";
+import { formatModelSpec, formatModelSpecTitle } from "../../domain/modelMeta";
+import { buildToolRailIds } from "./agentToolRail";
 
 type ModelLike = { id: string; isFree?: boolean; creditMultiplier?: number };
 
@@ -84,16 +86,6 @@ function shortModelLabel(name: string): string {
   return parts.length > 1 ? parts.slice(1).join(" · ") : name;
 }
 
-const DEFAULT_TOOL_ORDER = [
-  "workbuddy",
-  "qoder_cn",
-  "trae_cn",
-  "minimax_code_cn",
-  "lobsterai",
-  "doubaowork",
-  "codearts",
-] as const;
-
 type ModelQuickFilter = "all" | "checked" | "low_rate" | "flagship";
 type AgentSubTab = "models" | "scheduling" | "connection";
 
@@ -118,6 +110,42 @@ const AGENT_STRATEGY_OPTIONS: ReadonlyArray<{
     desc: "持续使用 #1 主账号直到耗尽，需人工切换时可随时点击「设为主号」",
   },
 ];
+
+/** 没有任何可用订阅资产时的模型配置空态：不铺一屏「未探测 / 0 个模型」。 */
+function NoSubscriptionAssets({
+  agentName,
+  loading,
+}: {
+  agentName: string;
+  loading: boolean;
+}) {
+  if (loading) {
+    return (
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="正在加载订阅资产"
+        className="space-y-2 rounded-2xl border border-zinc-200/70 bg-white/60 p-4 dark:border-zinc-800/70 dark:bg-zinc-900/30"
+      >
+        <div className="skeleton h-4 w-40 rounded" />
+        <div className="skeleton h-9 w-full rounded-lg" />
+        <div className="skeleton h-9 w-5/6 rounded-lg" />
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-zinc-300/80 bg-white/60 px-6 py-14 text-center dark:border-zinc-700/70 dark:bg-zinc-900/30">
+      <PackageOpen className="h-6 w-6 text-zinc-400 dark:text-zinc-500" aria-hidden="true" />
+      <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+        还没有可用的订阅资产
+      </h3>
+      <p className="max-w-md text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+        先在「订阅账号」里导入至少一个账号，回到这里就能为 {agentName} 勾选它开放的模型。
+        没有账号的工具不会出现在上方切换栏——它们的模型列表还指不到任何上游。
+      </p>
+    </div>
+  );
+}
 
 function renderStatusBadge(status: AgentBinding["status"], compact = false) {
   const padClass = compact ? "px-1.5 py-0.5 text-[11px]" : "";
@@ -197,6 +225,7 @@ export function AgentBindingsView({
     gateway,
     pools,
     candidates,
+    isWorkspaceReady,
     agentBindings,
     isRefreshingModels,
     refreshUpstreamModels,
@@ -247,7 +276,9 @@ export function AgentBindingsView({
     highlightAgentId ?? agentBindings[0]?.agentId ?? "dsh"
   );
   const [subTab, setSubTab] = useState<AgentSubTab>("models");
-  const [selectedToolId, setSelectedToolId] = useState<string>("workbuddy");
+  // 默认不预设工具：由 orderedToolIds 的第一项决定当前工具，避免"没导入 workbuddy
+  // 却先跳到 workbuddy"这种与账号不符的初始选中
+  const [selectedToolId, setSelectedToolId] = useState<string>("");
   const [modelSearch, setModelSearch] = useState<string>("");
   const [modelQuickFilter, setModelQuickFilter] = useState<ModelQuickFilter>("all");
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -306,37 +337,25 @@ export function AgentBindingsView({
     [agentBindings, selectedAgentId]
   );
 
-  // 动态收敛工具顺序：有账号的工具排在前面，并纳入已启用的 API 资产厂商
-  const orderedToolIds = useMemo(() => {
-    const accountCounts = new Map<string, number>();
-    for (const c of candidates) {
-      accountCounts.set(c.toolId, (accountCounts.get(c.toolId) ?? 0) + 1);
-    }
-    const baseSet = new Set<string>(DEFAULT_TOOL_ORDER);
-    for (const p of apiProviders) {
-      if (p.enabled) baseSet.add(p.id);
-    }
-    for (const tid of accountCounts.keys()) {
-      baseSet.add(tid);
-    }
-    return Array.from(baseSet).sort((a, b) => {
-      const ca = accountCounts.get(a) ?? 0;
-      const cb = accountCounts.get(b) ?? 0;
-      if ((ca > 0) !== (cb > 0)) return ca > 0 ? -1 : 1;
-      const ia = DEFAULT_TOOL_ORDER.indexOf(a as (typeof DEFAULT_TOOL_ORDER)[number]);
-      const ib = DEFAULT_TOOL_ORDER.indexOf(b as (typeof DEFAULT_TOOL_ORDER)[number]);
-      if (ia !== -1 && ib !== -1) return ia - ib;
-      if (ia !== -1) return -1;
-      if (ib !== -1) return 1;
-      return a.localeCompare(b);
-    });
-  }, [candidates, apiProviders]);
+  // 只列「真有上游账号」或「该 Agent 已经配过模型」的订阅工具。
+  //
+  // 旧实现从 7 个内置工具的全集出发，于是没导入的订阅也会占一排切换项，点进去还是
+  // 一份静态模型目录——选中的模型根本没有账号可路由，纯属噪音。没有账号的工具不出现，
+  // 它们的入口是「订阅账号 → 导入账号」。
+  const orderedToolIds = useMemo(
+    () =>
+      buildToolRailIds({
+        candidateToolIds: candidates.map((c) => c.toolId),
+        enabledApiProviderIds: apiProviders.filter((p) => p.enabled).map((p) => p.id),
+        configuredToolIds: activeBinding
+          ? getAgentConfiguredToolIds(activeBinding.agentId)
+          : [],
+      }),
+    [candidates, apiProviders, activeBinding, getAgentConfiguredToolIds]
+  );
 
   const activeToolId = useMemo(
-    () =>
-      orderedToolIds.includes(selectedToolId)
-        ? selectedToolId
-        : (orderedToolIds[0] ?? "workbuddy"),
+    () => (orderedToolIds.includes(selectedToolId) ? selectedToolId : (orderedToolIds[0] ?? "")),
     [orderedToolIds, selectedToolId]
   );
 
@@ -617,12 +636,42 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
     return map;
   }, [agentBindings, pools, nowMs]);
 
+  // 账号库（账号 store）与号池工作区是两次独立装载：任一没到位都算「还在读」，
+  // 否则会先按空集合渲染一版「没有资产 / 未绑定」，再跳成真实内容
+  const libraryLoading = Boolean(qwitchCtx?.isInitializing) || !isWorkspaceReady;
+
   const activeStrategyDesc =
     AGENT_STRATEGY_OPTIONS.find((opt) => opt.id === currentStrategy)?.desc ??
     AGENT_STRATEGY_OPTIONS[0].desc;
 
   const renderToolSwitcher = () => {
     if (!activeBinding) return null;
+    // 还在读账号库时不铺任何切换项，也不先说「没有资产」——两种都会闪一下
+    if (libraryLoading) {
+      return (
+        <section
+          role="status"
+          aria-busy="true"
+          aria-label="正在加载订阅账号"
+          className="shrink-0 border-b border-zinc-200/80 bg-zinc-50/55 px-3.5 py-2 dark:border-zinc-800/80 dark:bg-zinc-950/35"
+        >
+          <div className="flex items-center gap-1.5">
+            {[0, 1, 2].map((idx) => (
+              <div key={idx} className="skeleton h-6 rounded-lg" style={{ width: 78 + idx * 14 }} />
+            ))}
+          </div>
+        </section>
+      );
+    }
+    if (orderedToolIds.length === 0) {
+      return (
+        <section className="shrink-0 border-b border-zinc-200/80 bg-zinc-50/55 px-3.5 py-2 dark:border-zinc-800/80 dark:bg-zinc-950/35">
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+            还没有可用的订阅资产。导入账号后，这里才会列出能为本 Agent 提供模型的工具。
+          </p>
+        </section>
+      );
+    }
     return (
       <section className="shrink-0 border-b border-zinc-200/80 bg-zinc-50/55 px-3.5 py-2 dark:border-zinc-800/80 dark:bg-zinc-950/35">
         <div
@@ -1018,7 +1067,11 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                               {binding.name}
                             </h2>
                             <span className="shrink-0 rounded bg-black/[0.05] px-1 py-0.5 text-[10px] font-medium tabular-nums text-zinc-500 dark:bg-white/[0.08] dark:text-zinc-400">
-                              {exposed.length}
+                              {libraryLoading ? (
+                                <span className="skeleton inline-block h-2.5 w-3 rounded align-middle" />
+                              ) : (
+                                exposed.length
+                              )}
                             </span>
                           </div>
                           <div className="mt-0.5 hidden items-center gap-1 truncate text-[11px] text-zinc-500 dark:text-zinc-400 @3xl:flex">
@@ -1027,7 +1080,11 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                             </span>
                             <span>·</span>
                             <span className="truncate">
-                              {defModel ? shortModelLabel(defModel.displayName) : statusMeta.label}
+                              {libraryLoading
+                                ? "读取中…"
+                                : defModel
+                                  ? shortModelLabel(defModel.displayName)
+                                  : statusMeta.label}
                             </span>
                           </div>
                         </div>
@@ -1107,7 +1164,13 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     <span className="hidden shrink-0 font-mono text-[11px] text-zinc-400 @xl/studio:inline">
                       v{activeBinding.version}
                     </span>
-                    {renderStatusBadge(activeBinding.status, true)}
+                    {libraryLoading ? (
+                      <span className="badge border-zinc-300 bg-zinc-100 text-zinc-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400">
+                        读取中
+                      </span>
+                    ) : (
+                      renderStatusBadge(activeBinding.status, true)
+                    )}
                     <span
                       className={`badge hidden shrink-0 @lg/studio:inline-flex ${WIRE_PROTOCOL_META[activeBinding.protocol].badgeClass}`}
                     >
@@ -1383,7 +1446,8 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
           {/* C. 右侧独立滚动内容区（不论左侧栏收起或展开都能正常上下滚动） */}
           <div className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
           {/* 分区 1：模型配置（全宽订阅模型列表 + 底部实时预览） */}
-          {subTab === "models" && (
+          {subTab === "models" &&
+            (activeToolId ? (
             <div className="space-y-2.5">
               {isApiProviderToolId(activeToolId) && toolAccounts.length === 0 && (
                 <div className="rounded-lg border border-amber-500/30 bg-amber-500/[0.08] p-3 text-xs text-amber-800 dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200">
@@ -1721,10 +1785,15 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                   </span>
                                   {(() => {
                                     const spec = formatModelSpec(opt);
+                                    const isTiered = (opt.contextWindowTiers?.length ?? 0) > 1;
                                     return spec ? (
                                       <span
-                                        className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] tabular-nums text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
-                                        title={spec}
+                                        className={`rounded px-1.5 py-0.5 text-[11px] tabular-nums ${
+                                          isTiered
+                                            ? "bg-violet-500/12 font-medium text-violet-700 dark:text-violet-300"
+                                            : "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
+                                        }`}
+                                        title={formatModelSpecTitle(opt) ?? spec}
                                       >
                                         {spec}
                                       </span>
@@ -1807,10 +1876,16 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 </div>
               </section>
             </div>
-          )}
+            ) : (
+              <NoSubscriptionAssets
+                agentName={activeBinding?.name ?? "该应用"}
+                loading={libraryLoading}
+              />
+            ))}
 
           {/* 分区 2：账号调度（紧凑策略分段 + 主备顺位队列） */}
-          {subTab === "scheduling" && (
+          {subTab === "scheduling" &&
+            (activeToolId ? (
             <div className="space-y-3">
               {isApiProviderToolId(activeToolId) && toolAccounts.length === 0 && (
                 <div className="rounded-lg border border-amber-500/30 bg-amber-500/[0.08] p-3 text-xs text-amber-800 dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200">
@@ -2154,7 +2229,12 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 </div>
               </section>
             </div>
-          )}
+            ) : (
+              <NoSubscriptionAssets
+                agentName={activeBinding?.name ?? "该应用"}
+                loading={libraryLoading}
+              />
+            ))}
 
           {/* 分区 3：接入设置与通用端点 */}
           {subTab === "connection" && (

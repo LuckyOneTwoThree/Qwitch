@@ -1,6 +1,8 @@
 pub(crate) mod doubao;
 pub mod ir;
 pub mod scheduler;
+pub(crate) mod textcalls;
+pub(crate) mod textguard;
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -24,12 +26,12 @@ use crate::domain::{
 use crate::storage::QwitchDatabase;
 
 use ir::{
-    parse_anthropic_messages_request, parse_openai_chat_request, parse_openai_responses_json,
-    parse_openai_responses_request, parse_openai_responses_sse, to_anthropic_messages_response,
-    to_anthropic_messages_sse, to_openai_chat_response, to_openai_chat_sse,
-    to_openai_responses_response, to_openai_responses_sse, to_upstream_anthropic_body,
-    to_upstream_openai_chat_body, to_upstream_openai_responses_body, IrRequest, IrResponse,
-    IrUsage,
+    declared_tool_names, parse_anthropic_messages_request, parse_openai_chat_request,
+    parse_openai_responses_json, parse_openai_responses_request, parse_openai_responses_sse,
+    to_anthropic_messages_response, to_anthropic_messages_sse, to_openai_chat_response,
+    to_openai_chat_sse, to_openai_responses_response, to_openai_responses_sse,
+    to_upstream_anthropic_body, to_upstream_openai_chat_body, to_upstream_openai_responses_body,
+    IrRequest, IrResponse, IrUsage,
 };
 use scheduler::{
     select_candidates_for_request, select_candidates_for_request_with_features, RequestFeatures,
@@ -2100,6 +2102,214 @@ pub(crate) async fn send_codearts_stream(
     Err(last_err)
 }
 
+/// Trae 的 `llm_utils_chat` 请求体。
+///
+/// 两条容易踩空的约定（协议依据 magpie 的 `opencode-trae-auth`）：
+/// - `content` 必须是「内容块数组」（`LLMRawMessageContent`）：传字符串会触发 Go 反序列化
+///   错误，只给 `text` 字段则被服务端判 4001 参数非法；
+/// - `tools[].function.parameters` 必须是 **JSON 字符串**，传对象会被判 4001。
+///
+/// 工具回合也必须按 Trae 的原生形状回灌：assistant 带 `tool_calls`
+/// （`function_call.{name,arguments}`），tool 回合带 `tool_call_id`。少了它们，上游认不出
+/// 「这条结果是哪一次调用」，模型只能在正文里把调用写出来——那正是 DSML 乱码的来源。
+fn build_trae_body(ir_req: &IrRequest, wire_model: &str) -> Result<Value, String> {
+    let openai_body = to_upstream_openai_chat_body(ir_req, wire_model, true);
+    let tools: Vec<Value> = openai_body
+        .get("tools")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let tool_choice = openai_body.get("tool_choice").cloned();
+    // tool_choice:"none" 时上游不再看工具声明，历史调用也退回文本形态
+    let native =
+        !tools.is_empty() && !matches!(tool_choice.as_ref().and_then(Value::as_str), Some("none"));
+
+    let mut messages: Vec<Value> = Vec::new();
+    if let Some(arr) = openai_body.get("messages").and_then(Value::as_array) {
+        for m in arr {
+            let role = m.get("role").and_then(Value::as_str).unwrap_or("user");
+            let mut text = trae_message_text(m);
+            match role {
+                "assistant" => {
+                    let raw_calls = m
+                        .get("tool_calls")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    if raw_calls.is_empty() {
+                        messages.push(json!({ "role": role, "content": [{ "text": text }] }));
+                        continue;
+                    }
+                    if native {
+                        let calls: Vec<Value> =
+                            raw_calls.iter().filter_map(trae_call_entry).collect();
+                        if !calls.is_empty() {
+                            messages.push(json!({
+                                "role": "assistant",
+                                "content": if text.is_empty() {
+                                    Value::Null
+                                } else {
+                                    json!([{ "text": text }])
+                                },
+                                "tool_calls": calls,
+                            }));
+                            continue;
+                        }
+                    }
+                    // 没有原生工具通道时，把历史调用写成文本，模型才知道自己调过什么
+                    for c in &raw_calls {
+                        if let Some(line) = trae_text_call_line(c) {
+                            text.push('\n');
+                            text.push_str(&line);
+                        }
+                    }
+                    messages.push(json!({ "role": role, "content": [{ "text": text }] }));
+                }
+                "tool" => {
+                    let id = m.get("tool_call_id").and_then(Value::as_str).unwrap_or("");
+                    if native && !id.is_empty() {
+                        // Trae 拒绝没有正文的结果回合（4027：调用读作未应答）
+                        let text = if text.is_empty() {
+                            "(no output)".to_string()
+                        } else {
+                            text
+                        };
+                        messages.push(json!({
+                            "role": "tool",
+                            "tool_call_id": id,
+                            "content": [{ "text": text }],
+                        }));
+                    } else {
+                        let id = if id.is_empty() { "?" } else { id };
+                        let text = format!("Result of the tool (call {id}):\n{text}");
+                        messages.push(json!({ "role": "user", "content": [{ "text": text }] }));
+                    }
+                }
+                _ => messages.push(json!({ "role": role, "content": [{ "text": text }] })),
+            }
+        }
+    }
+    if messages.is_empty() {
+        return Err("Trae 请求体为空（无有效对话消息）".to_string());
+    }
+
+    let mut body = json!({
+        "messages": messages,
+        "function": "chat_v3",
+        "config_name": wire_model,
+        "model": wire_model,
+        "stream": true,
+        "request_id": Uuid::new_v4().to_string(),
+        "session_id": Uuid::new_v4().to_string(),
+    });
+    if let Some(max) = ir_req.max_tokens {
+        if max > 0 {
+            body["max_tokens"] = json!(max);
+        }
+    }
+    if let Some(t) = ir_req.temperature {
+        body["temperature"] = json!(t);
+    }
+    if native {
+        let wire_tools: Vec<Value> = tools
+            .iter()
+            .map(|t| {
+                let f = t.get("function").filter(|v| v.is_object()).unwrap_or(t);
+                let name = f.get("name").cloned().unwrap_or(Value::Null);
+                let description = f.get("description").cloned().unwrap_or(json!(""));
+                let parameters = f.get("parameters").cloned().unwrap_or_else(|| json!({}));
+                let parameters = if parameters.is_string() {
+                    parameters
+                } else {
+                    json!(parameters.to_string())
+                };
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "description": description,
+                        "parameters": parameters,
+                    }
+                })
+            })
+            .collect();
+        body["tools"] = Value::Array(wire_tools);
+        if let Some(choice) = tool_choice {
+            body["tool_choice"] = trae_tool_choice(&choice);
+        }
+    }
+    Ok(body)
+}
+
+fn trae_message_text(m: &Value) -> String {
+    match m.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => String::new(),
+    }
+}
+
+/// 一条历史 `tool_calls[*]` 转成 Trae 的回合条目。
+fn trae_call_entry(c: &Value) -> Option<Value> {
+    let name = c
+        .pointer("/function/name")
+        .or_else(|| c.pointer("/function_call/name"))
+        .and_then(Value::as_str)?;
+    let args = c
+        .pointer("/function/arguments")
+        .or_else(|| c.pointer("/function_call/arguments"))
+        .cloned()
+        .unwrap_or_else(|| json!("{}"));
+    let args = match args {
+        Value::String(s) => s,
+        v => v.to_string(),
+    };
+    let id = c
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("call_{}", &Uuid::new_v4().simple().to_string()[..12]));
+    Some(json!({
+        "id": id,
+        "type": "function",
+        "function_call": { "name": name, "arguments": args },
+    }))
+}
+
+/// 无原生工具通道时，把一条调用写成 `<tool_call>` 文本（Trae 系客户端惯用形态）。
+fn trae_text_call_line(c: &Value) -> Option<String> {
+    let name = c.pointer("/function/name").and_then(Value::as_str)?;
+    let args = match c
+        .pointer("/function/arguments")
+        .cloned()
+        .unwrap_or_else(|| json!("{}"))
+    {
+        Value::String(s) => serde_json::from_str::<Value>(&s).unwrap_or(json!(s)),
+        v => v,
+    };
+    Some(format!(
+        "<tool_call>{}</tool_call>",
+        json!({ "name": name, "arguments": args })
+    ))
+}
+
+fn trae_tool_choice(choice: &Value) -> Value {
+    match choice {
+        Value::String(s) => json!(s),
+        Value::Object(_) => choice
+            .pointer("/function/name")
+            .or_else(|| choice.get("name"))
+            .and_then(Value::as_str)
+            .map(|n| json!(n))
+            .unwrap_or_else(|| json!("auto")),
+        _ => json!("auto"),
+    }
+}
+
 /// Trae CN 对话上游：IDE agent 私有协议 `POST {host}/api/agent/v3/llm_utils_chat`。
 ///
 /// 协议依据 magpie 的 `opencode-trae-auth`：
@@ -2107,8 +2317,9 @@ pub(crate) async fn send_codearts_stream(
 ///   `x-uid`、`x-app-version(-code)`、`x-ide-version(-code)(-type)`、`x-device-*`、
 ///   `x-system-type` 等一整套 IDE 头（缺 `x-app-version-code` 会报
 ///   `binding: expr_path=app_version_code`）；
-/// - 请求体 `{messages:[{role,content:string}], function:"chat_v3", config_name, model,
-///   stream:true, request_id, session_id}`；
+/// - 请求体 `{messages:[{role,content:[{text}],tool_calls?}], function:"chat_v3", config_name,
+///   model, stream:true, request_id, session_id, tools?}`，其中 `tools[].function.parameters`
+///   必须是 JSON **字符串**；
 /// - 响应是 Trae 原生 SSE（`event:output/delta/token_usage/done/error`），且**即便出错也返回
 ///   HTTP 200 + `event:error`**，因此这里读全量后：遇错误事件即合成一个非 2xx 响应交给上层
 ///   的 429/鉴权/HttpError 分支处理；正常则把原生 SSE 转成 OpenAI `chat.completion.chunk`
@@ -2135,44 +2346,7 @@ pub(crate) async fn send_trae_stream(
     // 对话消息：Trae 要求 [{role, content: [{text:string}, ...]}]——content 必须是
     // 「内容块数组」（LLMRawMessageContent），string 会触发 Go 反序列化错误，而
     // 用 text 字段则被服务端判为 4001 参数非法。
-    let openai_body = to_upstream_openai_chat_body(ir_req, wire_model, true);
-    let mut messages: Vec<Value> = Vec::new();
-    if let Some(arr) = openai_body.get("messages").and_then(Value::as_array) {
-        for m in arr {
-            let role = m.get("role").and_then(Value::as_str).unwrap_or("user");
-            let text = match m.get("content") {
-                Some(Value::String(s)) => s.clone(),
-                Some(Value::Array(parts)) => parts
-                    .iter()
-                    .filter_map(|p| p.get("text").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join(""),
-                _ => String::new(),
-            };
-            messages.push(json!({ "role": role, "content": [{ "text": text }] }));
-        }
-    }
-    if messages.is_empty() {
-        return Err("Trae 请求体为空（无有效对话消息）".to_string());
-    }
-
-    let mut body = json!({
-        "messages": messages,
-        "function": "chat_v3",
-        "config_name": wire_model,
-        "model": wire_model,
-        "stream": true,
-        "request_id": Uuid::new_v4().to_string(),
-        "session_id": Uuid::new_v4().to_string(),
-    });
-    if let Some(max) = ir_req.max_tokens {
-        if max > 0 {
-            body["max_tokens"] = json!(max);
-        }
-    }
-    if let Some(t) = ir_req.temperature {
-        body["temperature"] = json!(t);
-    }
+    let body = build_trae_body(ir_req, wire_model)?;
 
     let app_version = if identity.app_version.trim().is_empty() {
         "0.1.69".to_string()
@@ -2217,6 +2391,14 @@ pub(crate) async fn send_trae_stream(
         .map_err(|e| format!("Trae 上游请求失败: {}", e.without_url()))?;
     let status = resp.status();
     let raw = read_bounded_response_text(resp, "Trae").await?;
+    // 排障开关：Trae 的 token_usage 事件字段名一直没定死（用量恒记 0），
+    // 需要时设 `QWITCH_TRACE_TRAE_RAW=/tmp/trae.sse` 落一份原始 SSE 看清楚。
+    // 注意：该文件含完整对话内容，只在本地排障时开。
+    if let Some(path) = std::env::var_os("QWITCH_TRACE_TRAE_RAW") {
+        if !path.is_empty() {
+            let _ = std::fs::write(std::path::PathBuf::from(path), raw.as_bytes());
+        }
+    }
 
     // 若 HTTP 非 2xx 或首个有效事件是 event:error，则合成一个非 2xx 响应喂给上层的失败分支
     if let Some((code, msg)) = trae_first_error(status.as_u16(), &raw) {
@@ -2243,7 +2425,12 @@ pub(crate) async fn send_trae_stream(
     }
 
     // 正常：把 Trae 原生 SSE 转成 OpenAI chat.completion.chunk SSE 字节
-    let openai_sse = trae_sse_to_openai(&raw, &ir_req.model, wire_model);
+    let openai_sse = trae_sse_to_openai(
+        &raw,
+        &ir_req.model,
+        wire_model,
+        &declared_tool_names(&ir_req.tools),
+    );
     Ok(synthetic_response(
         reqwest::StatusCode::OK,
         "text/event-stream; charset=utf-8",
@@ -2340,7 +2527,7 @@ pub(crate) async fn send_qoder_stream(
         ));
     }
 
-    let openai_sse = qoder_sse_to_openai(&raw, &ir_req.model);
+    let openai_sse = qoder_sse_to_openai(&raw, &ir_req.model, &declared_tool_names(&ir_req.tools));
     Ok(synthetic_response(
         reqwest::StatusCode::OK,
         "text/event-stream; charset=utf-8",
@@ -2462,7 +2649,7 @@ fn qoder_first_error(status: u16, raw: &str) -> Option<(Option<String>, String)>
 }
 
 /// 把 Qoder SSE（外层信封包内层 OpenAI chunk）还原成标准 OpenAI SSE 文本。
-fn qoder_sse_to_openai(raw: &str, model: &str) -> String {
+fn qoder_sse_to_openai(raw: &str, model: &str, tool_names: &[String]) -> String {
     let id = format!(
         "chatcmpl-qoder-{}",
         &Uuid::new_v4().simple().to_string()[..12]
@@ -2472,6 +2659,7 @@ fn qoder_sse_to_openai(raw: &str, model: &str) -> String {
     let mut wrote_role = false;
     let mut last_usage: Option<Value> = None;
     let mut finish_reason: Option<Value> = None;
+    let mut text_all = String::new();
 
     for line in raw.lines() {
         let Some(data) = line.trim().strip_prefix("data:") else {
@@ -2518,7 +2706,8 @@ fn qoder_sse_to_openai(raw: &str, model: &str) -> String {
         let mut out_delta = serde_json::Map::new();
         if let Some(c) = delta.get("content").and_then(Value::as_str) {
             if !c.is_empty() {
-                out_delta.insert("content".into(), json!(c));
+                // 正文先攒着：Qoder 侧也可能把调用写成文本，流尾统一反解
+                text_all.push_str(c);
             }
         }
         if let Some(r) = delta.get("reasoning_content").and_then(Value::as_str) {
@@ -2546,6 +2735,34 @@ fn qoder_sse_to_openai(raw: &str, model: &str) -> String {
             json!({"id": id, "object":"chat.completion.chunk","created":created,"model":model,
                    "choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]})
         ));
+    }
+    // 正文统一在流尾反解：Qoder 侧同样可能把调用写成 DeepSeek DSML 文本
+    let split = textcalls::split_text_calls(&text_all, tool_names);
+    if !split.text.is_empty() {
+        out.push_str(&format!(
+            "data: {}\n\n",
+            json!({"id": id, "object":"chat.completion.chunk","created":created,"model":model,
+                   "choices":[{"index":0,"delta":{"content":split.text},"finish_reason":Value::Null}]})
+        ));
+    }
+    if !split.calls.is_empty() {
+        for (i, call) in split.calls.iter().enumerate() {
+            let call_id = format!("call_{}", &Uuid::new_v4().simple().to_string()[..12]);
+            out.push_str(&format!(
+                "data: {}\n\n",
+                json!({"id": id, "object":"chat.completion.chunk","created":created,"model":model,
+                       "choices":[{"index":0,"delta":{"tool_calls":[{
+                           "index": i, "id": call_id, "type": "function",
+                           "function": { "name": call.name, "arguments": "" }}]},"finish_reason":Value::Null}]})
+            ));
+            out.push_str(&format!(
+                "data: {}\n\n",
+                json!({"id": id, "object":"chat.completion.chunk","created":created,"model":model,
+                       "choices":[{"index":0,"delta":{"tool_calls":[{
+                           "index": i, "function": { "arguments": call.arguments }}]},"finish_reason":Value::Null}]})
+            ));
+        }
+        finish_reason = Some(json!("tool_calls"));
     }
     // 结束帧：带上 finish_reason 与累积到的 usage（Qoder 的 usage 常在 finish 之后的
     // 独立 choices:[] 帧里，所以统一在循环后一次性发出）
@@ -2672,7 +2889,10 @@ fn trae_first_error(status: u16, raw: &str) -> Option<(Option<String>, String)> 
 /// 把 Trae 原生 SSE 转成 OpenAI `chat.completion.chunk` SSE 文本。
 /// 逐事件读取：文本字段合并为增量 delta，token_usage→usage 收尾，
 /// done/finish_reason→结束并发送 [DONE]。
-fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str) -> String {
+///
+/// 正文里写出来的工具调用在这里读成结构化 `tool_calls`：Trae 上游只回文本，客户端只认
+/// 结构，不转换就会把 DSML 标记当正文显示出来（见 `textcalls` 模块）。
+fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str, tool_names: &[String]) -> String {
     let normalized = raw.replace("\r\n", "\n");
     let id = format!(
         "chatcmpl-trae-{}",
@@ -2682,7 +2902,9 @@ fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str) -> String {
     let mut out = String::new();
     let mut finish_reason = "stop".to_string();
     let mut usage_obj: Option<Value> = None;
-    let mut wrote_any = false;
+    // 正文与思考先攒起来：正文里的调用标记可能跨事件，边收边发会把半截标记漏给客户端
+    let mut text_all = String::new();
+    let mut reasoning_all: Vec<String> = Vec::new();
 
     let push_chunk =
         |out: &mut String, delta: Value, finish: Option<&str>, usage: &Option<Value>| {
@@ -2762,42 +2984,17 @@ fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str) -> String {
             .or_else(|| v.get("delta").and_then(Value::as_str))
             .unwrap_or("")
             .to_string();
-        if !wrote_any {
-            push_chunk(
-                &mut out,
-                json!({ "role": "assistant", "content": "" }),
-                None,
-                &usage_obj,
-            );
-            wrote_any = true;
-        }
         if let Some(r) = reasoning {
-            push_chunk(
-                &mut out,
-                json!({ "reasoning_content": r }),
-                None,
-                &usage_obj,
-            );
+            reasoning_all.push(r);
         }
         if !text.is_empty()
             && !text.starts_with("Building prompt:")
             && !text.starts_with("Completed building prompt")
         {
-            push_chunk(&mut out, json!({ "content": text }), None, &usage_obj);
+            text_all.push_str(&text);
         }
-        if let Some(u) = v.get("usage") {
-            let prompt = u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0);
-            let completion = u
-                .get("completion_tokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            if prompt != 0 || completion != 0 {
-                usage_obj = Some(json!({
-                    "prompt_tokens": prompt,
-                    "completion_tokens": completion,
-                    "total_tokens": u.get("total_tokens").and_then(Value::as_u64).unwrap_or(prompt + completion),
-                }));
-            }
+        if let Some(u) = v.get("usage").and_then(tokens_of_trae) {
+            usage_obj = Some(u);
         }
         if let Some(fr) = v.get("finish_reason").and_then(Value::as_str) {
             finish_reason = match fr.to_lowercase().as_str() {
@@ -2809,13 +3006,50 @@ fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str) -> String {
             };
         }
     }
-    if !wrote_any {
+    let split = textcalls::split_text_calls(&text_all, tool_names);
+    push_chunk(
+        &mut out,
+        json!({ "role": "assistant", "content": "" }),
+        None,
+        &usage_obj,
+    );
+    for r in reasoning_all {
         push_chunk(
             &mut out,
-            json!({ "role": "assistant", "content": "" }),
+            json!({ "reasoning_content": r }),
             None,
             &usage_obj,
         );
+    }
+    if !split.text.is_empty() {
+        push_chunk(&mut out, json!({ "content": split.text }), None, &usage_obj);
+    }
+    if !split.calls.is_empty() {
+        // 与 OpenAI 流式工具调用同形：首帧给 id/name，次帧给 arguments
+        for (i, call) in split.calls.iter().enumerate() {
+            let call_id = format!("call_{}", &Uuid::new_v4().simple().to_string()[..12]);
+            push_chunk(
+                &mut out,
+                json!({ "tool_calls": [{
+                    "index": i,
+                    "id": call_id,
+                    "type": "function",
+                    "function": { "name": call.name, "arguments": "" },
+                }]}),
+                None,
+                &usage_obj,
+            );
+            push_chunk(
+                &mut out,
+                json!({ "tool_calls": [{
+                    "index": i,
+                    "function": { "arguments": call.arguments },
+                }]}),
+                None,
+                &usage_obj,
+            );
+        }
+        finish_reason = "tool_calls".to_string();
     }
     // 结束帧
     let mut end = json!({
@@ -2836,18 +3070,37 @@ fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str) -> String {
 }
 
 fn tokens_of_trae(u: &Value) -> Option<Value> {
-    let prompt = u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0);
-    let completion = u
-        .get("completion_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    // Trae 不同模型/版本给的是 prompt/completion，也可能是 input/output
+    let num = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| u.get(*k).and_then(Value::as_u64))
+            .unwrap_or(0)
+    };
+    let prompt = num(&[
+        "prompt_tokens",
+        "input_tokens",
+        "promptTokens",
+        "inputTokens",
+    ]);
+    let completion = num(&[
+        "completion_tokens",
+        "output_tokens",
+        "completionTokens",
+        "outputTokens",
+    ]);
     if prompt == 0 && completion == 0 {
         return None;
     }
+    let total = num(&["total_tokens", "totalTokens"]);
+    let total = if total == 0 {
+        prompt + completion
+    } else {
+        total
+    };
     Some(json!({
         "prompt_tokens": prompt,
         "completion_tokens": completion,
-        "total_tokens": u.get("total_tokens").and_then(Value::as_u64).unwrap_or(prompt + completion),
+        "total_tokens": total,
     }))
 }
 
@@ -3823,16 +4076,90 @@ async fn relay_anthropic_to_responses(
     responses_finish(&mut st, model, stream).await
 }
 
-/// 将上游 SSE 响应逐块原样透传给客户端（无 Content-Length，Connection: close）。
-async fn forward_sse_passthrough(
+/// 流式用量：透传路径原来一律记为 0，日志里「Token」列对大多数流量是错的。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StreamUsage {
+    pub input: u64,
+    pub output: u64,
+}
+
+impl StreamUsage {
+    pub(crate) fn total(&self) -> u64 {
+        self.input + self.output
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.input = self.input.max(other.input);
+        self.output = self.output.max(other.output);
+    }
+}
+
+fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// 从一帧里取用量。只有帧内出现 `usage` 字样才解析，避免热路径上逐帧 JSON 解析。
+fn usage_of_frame(frame: &[u8], protocol: WireProtocolKind) -> Option<StreamUsage> {
+    if !bytes_contain(frame, b"usage") {
+        return None;
+    }
+    let text = std::str::from_utf8(frame).ok()?;
+    let payload = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("data:"))?
+        .trim();
+    let v: Value = serde_json::from_str(payload).ok()?;
+    let num = |x: Option<&Value>| x.and_then(Value::as_u64).unwrap_or(0);
+    let (input, output) = match protocol {
+        WireProtocolKind::AnthropicMessages => (
+            num(v.pointer("/message/usage/input_tokens"))
+                .max(num(v.pointer("/usage/input_tokens"))),
+            num(v.pointer("/usage/output_tokens")),
+        ),
+        _ => (
+            num(v.pointer("/usage/prompt_tokens")).max(num(v.pointer("/usage/input_tokens"))),
+            num(v.pointer("/usage/completion_tokens")).max(num(v.pointer("/usage/output_tokens"))),
+        ),
+    };
+    if input == 0 && output == 0 {
+        return None;
+    }
+    Some(StreamUsage { input, output })
+}
+
+/// 切出下一个完整 SSE 帧（以空行为界，兼容 `\r\n`）。
+fn take_sse_frame(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
+    let mut i = 0;
+    while i < buf.len() {
+        if buf[i] == b'\n' {
+            if buf.get(i + 1) == Some(&b'\n') {
+                return Some(buf.drain(..i + 2).collect());
+            }
+            if buf.get(i + 1) == Some(&b'\r') && buf.get(i + 2) == Some(&b'\n') {
+                return Some(buf.drain(..i + 3).collect());
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 将上游 SSE 响应逐帧转发给客户端（无 Content-Length，Connection: close）。
+///
+/// `guard` 存在时逐帧过一遍文本工具调用护栏（只对带 `tools` 的 OpenAI Chat 请求生效）；
+/// 不存在时输出字节与上游完全一致，只是按帧重组。两种情形都会顺手收集 `usage`。
+async fn relay_sse_stream(
     mut resp: reqwest::Response,
     stream: &mut TcpStream,
     protocol: WireProtocolKind,
-) -> std::io::Result<()> {
+    mut guard: Option<textguard::TextCallGuard>,
+) -> std::io::Result<StreamUsage> {
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n";
     stream.write_all(head.as_bytes()).await?;
     stream.flush().await?;
     let mut total_bytes: u64 = 0;
+    let mut pending: Vec<u8> = Vec::new();
+    let mut usage = StreamUsage::default();
     loop {
         let interrupted_msg = match tokio::time::timeout(SSE_RELAY_IDLE_TIMEOUT, resp.chunk()).await
         {
@@ -3841,8 +4168,20 @@ async fn forward_sse_passthrough(
                 if total_bytes > MAX_UPSTREAM_BODY {
                     Some("上游流式响应超过大小上限，已中断".to_string())
                 } else {
-                    stream.write_all(&chunk).await?;
-                    stream.flush().await?;
+                    pending.extend_from_slice(&chunk);
+                    while let Some(frame) = take_sse_frame(&mut pending) {
+                        if let Some(u) = usage_of_frame(&frame, protocol) {
+                            usage.merge(u);
+                        }
+                        let out = match guard.as_mut() {
+                            Some(g) => g.on_frame(&frame),
+                            None => frame,
+                        };
+                        if !out.is_empty() {
+                            stream.write_all(&out).await?;
+                            stream.flush().await?;
+                        }
+                    }
                     None
                 }
             }
@@ -3874,7 +4213,25 @@ async fn forward_sse_passthrough(
             break;
         }
     }
-    Ok(())
+    // 残余（上游没给结尾空行）也走一遍护栏，别让扣住的正文丢掉
+    if !pending.is_empty() {
+        let out = match guard.as_mut() {
+            Some(g) => g.on_frame(&pending),
+            None => pending,
+        };
+        if !out.is_empty() {
+            stream.write_all(&out).await?;
+            stream.flush().await?;
+        }
+    }
+    if let Some(g) = guard.as_mut() {
+        let tail = g.on_end();
+        if !tail.is_empty() {
+            stream.write_all(&tail).await?;
+            stream.flush().await?;
+        }
+    }
+    Ok(usage)
 }
 
 async fn call_upstream_member(
@@ -4758,7 +5115,7 @@ async fn handle_http_connection(
                     })
                     .unwrap_or_else(|| "workbuddy".into());
                 let vendor_wire = resolve_vendor_wire_model_id(&tool_id, bare_mid);
-                json!({
+                let mut item = json!({
                     "id": m.wire_model_id,
                     "object": "model",
                     "type": "model",
@@ -4769,7 +5126,16 @@ async fn handle_http_connection(
                     "owned_by": format!("qwitch:{}", m.pool_id),
                     "tool_id": tool_id,
                     "vendor_wire_id": vendor_wire
-                })
+                });
+                if let Some(obj) = item.as_object_mut() {
+                    if let Some(ctx) = m.context_window {
+                        obj.insert("context_window".into(), json!(ctx));
+                    }
+                    if let Some(max_out) = m.max_output_tokens {
+                        obj.insert("max_output_tokens".into(), json!(max_out));
+                    }
+                }
+                item
             })
             .collect();
         let out = json!({
@@ -5197,6 +5563,13 @@ async fn handle_http_connection(
                                 .first()
                                 .is_some_and(|c| c.account_id == cand.account_id);
                         let detail = match kind {
+                            // Trae / Qoder 是「读全量再转换」的私有上游，不是逐帧透传，
+                            // 排障时按透传理解会误判首字节延迟的来源
+                            StreamKind::Passthrough
+                                if matches!(cand.tool_id.as_str(), "trae_cn" | "qoder_cn") =>
+                            {
+                                "网关缓冲转换后转发（上游私有 SSE → OpenAI chunk，非逐帧透传）"
+                            }
                             StreamKind::Passthrough => "网关实时流式透传成功（首字节后锁定上游）",
                             StreamKind::OpenAiClientAnthropicUpstream => {
                                 "跨协议增量流式（Anthropic 上游 → OpenAI 客户端）"
@@ -5265,24 +5638,46 @@ async fn handle_http_connection(
                                 actual_affinity_hit,
                             ),
                         );
-                        return match kind {
+                        let usage = match kind {
                             StreamKind::Passthrough => {
-                                forward_sse_passthrough(resp, stream, ir_req.incoming_protocol)
-                                    .await
+                                // 带 tools 的 OpenAI Chat 同协议透传要过一遍文本工具调用护栏：
+                                // 上游若把调用写进正文（DSML），客户端只会看到一堆标签
+                                let guard = (ir_req.incoming_protocol
+                                    == WireProtocolKind::OpenaiChat
+                                    && !ir_req.tools.is_empty())
+                                .then(|| {
+                                    textguard::TextCallGuard::new(
+                                        declared_tool_names(&ir_req.tools),
+                                        &ir_req.model,
+                                    )
+                                });
+                                relay_sse_stream(resp, stream, ir_req.incoming_protocol, guard)
+                                    .await?
                             }
                             StreamKind::OpenAiClientAnthropicUpstream => {
-                                relay_anthropic_to_openai_chat(resp, &ir_req.model, stream).await
+                                relay_anthropic_to_openai_chat(resp, &ir_req.model, stream).await?;
+                                StreamUsage::default()
                             }
                             StreamKind::AnthropicClientOpenAiUpstream => {
-                                relay_openai_chat_to_anthropic(resp, &ir_req.model, stream).await
+                                relay_openai_chat_to_anthropic(resp, &ir_req.model, stream).await?;
+                                StreamUsage::default()
                             }
                             StreamKind::ResponsesFromOpenAi => {
-                                relay_openai_chat_to_responses(resp, &ir_req.model, stream).await
+                                relay_openai_chat_to_responses(resp, &ir_req.model, stream).await?;
+                                StreamUsage::default()
                             }
                             StreamKind::ResponsesFromAnthropic => {
-                                relay_anthropic_to_responses(resp, &ir_req.model, stream).await
+                                relay_anthropic_to_responses(resp, &ir_req.model, stream).await?;
+                                StreamUsage::default()
                             }
                         };
+                        if usage.total() > 0 {
+                            log_db_result(
+                                "update_trace_tokens",
+                                db.update_trace_tokens(&trace.id, usage.total()),
+                            );
+                        }
+                        return Ok(());
                     }
                     Ok(resp) => {
                         let code = resp.status().as_u16();
@@ -5792,7 +6187,7 @@ mod tests {
         // output 事件承载增量；extra_info/metadata/timing_cost 等控制事件即使带 content
         // 也不能当正文（extra_info.content 是全量答案 JSON，必须忽略）。
         let raw = "event: output\ndata: {\"response\":\"你好\"}\n\nevent: output\ndata: {\"content\":\"世界\"}\n\nevent: extra_info\ndata: {\"content\":\"{\\\"reasoning_content\\\":\\\"全量答案\\\"}\"}\n\nevent: metadata\ndata: {\"model\":\"\"}\n\nevent: done\ndata: {\"finish_reason\":\"stop\"}\n\n";
-        let sse = trae_sse_to_openai(raw, "trae-model", "trae-model");
+        let sse = trae_sse_to_openai(raw, "trae-model", "trae-model", &[]);
         assert!(sse.contains("\"object\":\"chat.completion.chunk\""));
         assert!(sse.contains("你好"));
         assert!(sse.contains("世界"));
@@ -5802,6 +6197,136 @@ mod tests {
         );
         assert!(sse.contains("\"finish_reason\":\"stop\""));
         assert!(sse.trim_end().ends_with("data: [DONE]"));
+    }
+
+    #[test]
+    fn trae_sse_to_openai_reads_text_call_into_tool_calls() {
+        // 真实形态：模型把调用写进正文（双全角竖线、标签名前一个空格、闭合漏竖线），
+        // 客户端只认 tool_calls，这里必须读成结构并把标记从正文剥净。
+        let call = concat!(
+            "<｜｜DSML｜｜ calls>\n",
+            "<｜｜DSML｜｜ invoke name=\"bash\">\n",
+            "<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">pwd</｜｜DSML｜｜ parameter>\n",
+            "</｜｜DSML｜｜ invoke>\n",
+            "</｜｜DSML｜｜ calls>"
+        );
+        let raw = format!(
+            "event: output\ndata: {}\n\nevent: done\ndata: {{\"finish_reason\":\"stop\"}}\n\n",
+            json!({ "response": call })
+        );
+        let names = vec!["bash".to_string()];
+        let sse = trae_sse_to_openai(&raw, "trae-model", "trae-model", &names);
+        assert!(!sse.contains("DSML"), "标记必须剥净: {sse}");
+        assert!(
+            sse.contains("\"finish_reason\":\"tool_calls\""),
+            "应结束于工具调用: {sse}"
+        );
+        assert!(sse.contains("\"name\":\"bash\""), "{sse}");
+        assert!(sse.contains("pwd"), "参数要下发: {sse}");
+    }
+
+    #[test]
+    fn trae_sse_to_openai_reads_usage_from_input_output_keys() {
+        let raw = "event: output\ndata: {\"response\":\"hi\"}\n\nevent: token_usage\ndata: {\"input_tokens\":9020,\"output_tokens\":199}\n\nevent: done\ndata: {}\n\n";
+        let sse = trae_sse_to_openai(raw, "trae-model", "trae-model", &[]);
+        assert!(sse.contains("\"prompt_tokens\":9020"), "{sse}");
+        assert!(sse.contains("\"completion_tokens\":199"), "{sse}");
+        assert!(sse.contains("\"total_tokens\":9219"), "{sse}");
+    }
+
+    #[test]
+    fn build_trae_body_keeps_tools_and_native_tool_turns() {
+        use crate::gateway::ir::{IrMessage, IrPart, IrRole};
+        let ir = IrRequest {
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            model: "trae_cn/deepseek-v4.1-flash".to_string(),
+            stream: true,
+            system_prompt: Some("sys".to_string()),
+            messages: vec![
+                IrMessage {
+                    role: IrRole::User,
+                    parts: vec![IrPart::Text("列目录".to_string())],
+                },
+                IrMessage {
+                    role: IrRole::Assistant,
+                    parts: vec![IrPart::ToolCall {
+                        id: "call_1".to_string(),
+                        name: "bash".to_string(),
+                        args_json: "{\"command\":\"pwd\"}".to_string(),
+                    }],
+                },
+                IrMessage {
+                    role: IrRole::Tool,
+                    parts: vec![IrPart::ToolResult {
+                        call_id: "call_1".to_string(),
+                        content: "/tmp".to_string(),
+                        is_error: false,
+                    }],
+                },
+            ],
+            tools: vec![json!({
+                "type": "function",
+                "function": {
+                    "name": "bash",
+                    "description": "run a command",
+                    "parameters": {"type": "object", "properties": {"command": {"type": "string"}}}
+                }
+            })],
+            tool_choice: Some(json!("auto")),
+            max_tokens: Some(1024),
+            temperature: None,
+        };
+        let body = build_trae_body(&ir, "deepseek-v4.1-flash").expect("应能构造请求体");
+        // Trae 只认字符串形态的 parameters，传对象会被判 4001
+        assert!(
+            body["tools"][0]["function"]["parameters"].is_string(),
+            "parameters 必须是 JSON 字符串: {body}"
+        );
+        assert_eq!(body["tools"][0]["function"]["name"], "bash");
+        assert_eq!(body["tool_choice"], "auto");
+        let msgs = body["messages"].as_array().expect("messages");
+        let assistant = msgs
+            .iter()
+            .find(|m| m["role"] == "assistant")
+            .expect("assistant 回合");
+        assert_eq!(assistant["tool_calls"][0]["function_call"]["name"], "bash");
+        assert_eq!(assistant["tool_calls"][0]["id"], "call_1");
+        let tool = msgs
+            .iter()
+            .find(|m| m["role"] == "tool")
+            .expect("tool 回合");
+        assert_eq!(tool["tool_call_id"], "call_1");
+        assert!(tool["content"].is_array(), "content 必须是块数组: {body}");
+    }
+
+    #[test]
+    fn build_trae_body_without_tools_flattens_calls_to_text() {
+        use crate::gateway::ir::{IrMessage, IrPart, IrRole};
+        let ir = IrRequest {
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            model: "trae_cn/m".to_string(),
+            stream: true,
+            system_prompt: None,
+            messages: vec![IrMessage {
+                role: IrRole::Assistant,
+                parts: vec![IrPart::ToolCall {
+                    id: "call_9".to_string(),
+                    name: "bash".to_string(),
+                    args_json: "{\"command\":\"ls\"}".to_string(),
+                }],
+            }],
+            tools: Vec::new(),
+            tool_choice: None,
+            max_tokens: None,
+            temperature: None,
+        };
+        let body = build_trae_body(&ir, "m").expect("应能构造请求体");
+        assert!(body.get("tools").is_none(), "没有声明工具就不发 tools");
+        let text = body["messages"][0]["content"][0]["text"]
+            .as_str()
+            .expect("文本块");
+        assert!(text.contains("<tool_call>"), "应降级成文本形态: {text}");
+        assert!(text.contains("ls"), "{text}");
     }
 
     #[test]
@@ -5827,7 +6352,7 @@ mod tests {
             "data: {\"statusCodeValue\":200,\"body\":\"[DONE]\",\"statusCode\":\"OK\"}\n\n",
             "event:finish\ndata: {\"firstTokenDuration\":356}\n\n",
         );
-        let sse = qoder_sse_to_openai(raw, "qoder-model");
+        let sse = qoder_sse_to_openai(raw, "qoder-model", &[]);
         assert!(sse.contains("\"object\":\"chat.completion.chunk\""));
         assert!(sse.contains("你好"));
         assert!(sse.contains("世界"));
@@ -5969,6 +6494,216 @@ mod tests {
         assert!(received[0].headers.get("authorization").is_some());
         rt.stop_server();
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn gateway_trae_passes_tools_and_converts_text_calls() {
+        // 端到端复现线上现象：客户端带 tools 请求 → 上游只回「正文里写着 DSML 的调用」。
+        // 期望：请求侧把 tools 发出去（parameters 是字符串），响应侧把标记读成 tool_calls。
+        let mock = MockServer::start().await;
+        let call = concat!(
+            "<｜｜DSML｜｜ calls>\n",
+            "<｜｜DSML｜｜ invoke name=\"bash\">\n",
+            "<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">pwd</｜｜DSML｜｜ parameter>\n",
+            "</｜｜DSML｜｜ invoke>\n",
+            "</｜｜DSML｜｜ calls>"
+        );
+        Mock::given(method("POST"))
+            .and(path("/api/agent/v3/llm_utils_chat"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(format!(
+                        "event: output\ndata: {}\n\nevent: done\ndata: {{\"finish_reason\":\"stop\"}}\n\n",
+                        json!({ "response": call })
+                    )),
+            )
+            .mount(&mock)
+            .await;
+
+        let (_db, rt, port, root, model_id) = spawn_gateway_with_custom_account(
+            "trae_cn",
+            "Doubao-Seed-2.1-Turbo",
+            mock.uri(),
+            "trae",
+        )
+        .await;
+        let resp = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .bearer_auth("qwitch-bind-opencode")
+            .json(&json!({
+                "model": model_id,
+                "stream": true,
+                "messages": [{ "role": "user", "content": "列目录" }],
+                "tools": [{
+                    "type": "function",
+                    "function": {
+                        "name": "bash",
+                        "description": "run a command",
+                        "parameters": { "type": "object", "properties": { "command": { "type": "string" } } }
+                    }
+                }],
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let body = resp.text().await.unwrap();
+        assert!(!body.contains("DSML"), "标记必须剥净: {body}");
+        assert!(
+            body.contains("\"finish_reason\":\"tool_calls\""),
+            "应结束于工具调用: {body}"
+        );
+        assert!(body.contains("\"name\":\"bash\""), "{body}");
+        assert!(body.contains("pwd"), "{body}");
+
+        let received = mock.received_requests().await.unwrap();
+        assert_eq!(received.len(), 1);
+        let req_json: Value = serde_json::from_slice(&received[0].body).unwrap();
+        assert!(
+            req_json["tools"][0]["function"]["parameters"].is_string(),
+            "parameters 必须是 JSON 字符串: {req_json}"
+        );
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn gateway_passthrough_reads_text_calls_and_backfills_usage() {
+        // 同协议透传 + 带 tools 的请求：上游把调用写成正文（不做 DSML 解析的中转就是这样），
+        // 网关要在护栏里读成 tool_calls；顺带把流式用量回填进 trace。
+        let root = std::env::temp_dir().join(format!("qwitch-guard-{}", Uuid::new_v4()));
+        let db = Arc::new(QwitchDatabase::open(&root.join("qwitch.db")).unwrap());
+        let key = [5u8; 32];
+        let mock_upstream = MockServer::start().await;
+        let call = r#"<｜｜DSML｜｜ calls>
+<｜｜DSML｜｜ invoke name="bash">
+<｜｜DSML｜｜ parameter name="command" string="true">pwd</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>"#;
+        let sse = format!(
+            "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            json!({"choices":[{"index":0,"delta":{"role":"assistant","content":""}}]}),
+            json!({"choices":[{"index":0,"delta":{"content":call},"finish_reason":"stop"}]}),
+            json!({"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}),
+        );
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse),
+            )
+            .mount(&mock_upstream)
+            .await;
+
+        let mut extra = HashMap::new();
+        extra.insert("base_url".into(), mock_upstream.uri());
+        let acc = db
+            .upsert_account(
+                &key,
+                Some("透传护栏"),
+                &CredentialEnvelope {
+                    tool_id: "custom_api_key".into(),
+                    uid: "sk-guard".into(),
+                    display_name: Some("透传护栏".into()),
+                    display_email: None,
+                    payload: CredentialPayload::Token {
+                        access_token: "sk-guard".into(),
+                        refresh_token: None,
+                        expires_at: None,
+                        extra,
+                    },
+                },
+            )
+            .unwrap();
+        db.create_pool(
+            &key,
+            &CreatePoolInput {
+                id: None,
+                name: "Guard Pool".into(),
+                description: "".into(),
+                scene_tag: "Coding".into(),
+                strategy: PoolStrategy::Order,
+                affinity_mode: AffinityMode::Off,
+                skip_active_client_account: false,
+                cooldown_seconds: 60,
+                auto_refresh_on_401: false,
+                fallback_api_key_enabled: true,
+                members: vec![CreatePoolMemberInput {
+                    account_id: acc.id,
+                    supported_models: vec!["deepseek-v4-pro".into()],
+                    tier: MemberTier::T3Fallback,
+                }],
+                enabled_model_ids: None,
+            },
+        )
+        .unwrap();
+        let rt = Arc::new(GatewayRuntime::new());
+        {
+            rt.inner.lock().unwrap().port = 0;
+        }
+        let port = rt
+            .start_server(Arc::clone(&db), key, Arc::new(HashMap::new()))
+            .await
+            .expect("start gateway");
+
+        let body = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .bearer_auth("qwitch-bind-opencode")
+            .json(&json!({
+                "model": "deepseek-v4-pro",
+                "stream": true,
+                "messages": [{ "role": "user", "content": "看下目录" }],
+                "tools": [{"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"command":{"type":"string"}}}}}]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!body.contains("DSML"), "标记必须剥净: {body}");
+        assert!(body.contains("\"name\":\"bash\""), "{body}");
+        assert!(body.contains("pwd"), "{body}");
+        assert!(body.contains("\"finish_reason\":\"tool_calls\""), "{body}");
+
+        // 用量回填是流结束之后写的，给一拍再读
+        let mut total = 0u64;
+        for _ in 0..40 {
+            total = db
+                .list_routing_traces(1)
+                .unwrap()
+                .first()
+                .map(|t| t.total_tokens)
+                .unwrap_or(0);
+            if total > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(total, 18, "流式用量应回填到 trace");
+
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn qoder_sse_to_openai_reads_text_calls() {
+        // Qoder 侧同样可能把调用写成文本：转换器也要能反解，而不是塞进正文
+        let inner = json!({"choices":[{"delta":{"content":"<｜DSML｜｜invoke name=\"read\"｜><｜DSML｜｜parameter name=\"path\" string=\"true\">a.rs</｜DSML｜｜parameter｜></｜DSML｜｜invoke｜>"},"index":0}],"model":"auto"});
+        let raw = format!(
+            "data:{}\n\ndata:{}\n\n",
+            json!({"body": inner.to_string(), "statusCodeValue": 200, "statusCode": "OK"}),
+            json!({"body": "{\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":3,\"total_tokens\":12}}", "statusCodeValue": 200, "statusCode": "OK"}),
+        );
+        let names = vec!["read".to_string()];
+        let sse = qoder_sse_to_openai(&raw, "qoder-model", &names);
+        assert!(!sse.contains("DSML"), "标记必须剥净: {sse}");
+        assert!(sse.contains("\"name\":\"read\""), "{sse}");
+        assert!(sse.contains("a.rs"), "{sse}");
+        assert!(sse.contains("\"finish_reason\":\"tool_calls\""), "{sse}");
+        assert!(sse.contains("\"total_tokens\":12"), "{sse}");
     }
 
     #[tokio::test]

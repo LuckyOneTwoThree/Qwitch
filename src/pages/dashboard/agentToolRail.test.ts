@@ -1,0 +1,42 @@
+import { describe, expect, it } from "vitest";
+import { buildToolRailIds } from "./agentToolRail";
+
+describe("buildToolRailIds", () => {
+  it("只列出有账号的订阅工具，不铺内置全集", () => {
+    // 旧实现从 7 个内置工具出发，于是没导入的 qoder/lobsterai/… 也占一排切换项
+    expect(
+      buildToolRailIds({ candidateToolIds: ["trae_cn", "trae_cn", "workbuddy"] })
+    ).toEqual(["workbuddy", "trae_cn"]);
+  });
+
+  it("已配过模型但账号已被删的工具仍保留，便于清理残留配置", () => {
+    expect(
+      buildToolRailIds({
+        candidateToolIds: ["workbuddy"],
+        configuredToolIds: ["codearts"],
+      })
+    ).toEqual(["workbuddy", "codearts"]);
+  });
+
+  it("没有任何账号时返回空数组（由视图给空态，而不是列一堆选不到的模型）", () => {
+    expect(buildToolRailIds({ candidateToolIds: [] })).toEqual([]);
+    expect(buildToolRailIds({ candidateToolIds: [], enabledApiProviderIds: [] })).toEqual([]);
+  });
+
+  it("启用的 API 厂商排在有账号的订阅之后，彼此按字母序", () => {
+    expect(
+      buildToolRailIds({
+        candidateToolIds: ["qoder_cn"],
+        enabledApiProviderIds: ["zhipu", "moonshot"],
+      })
+    ).toEqual(["qoder_cn", "moonshot", "zhipu"]);
+  });
+
+  it("有账号的工具按内置顺序排列，与账号数量无关", () => {
+    expect(
+      buildToolRailIds({
+        candidateToolIds: ["codearts", "codearts", "codearts", "workbuddy"],
+      })
+    ).toEqual(["workbuddy", "codearts"]);
+  });
+});

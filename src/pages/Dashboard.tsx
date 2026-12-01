@@ -373,13 +373,15 @@ export function Dashboard({
 
   // 侧栏只列「已有账号」的工具：0 账号的工具不占导航位（走「导入账号」入口），
   // 但空库时仍完整展示，避免新用户看到一个没有内容的侧栏。
-  const sidebarTools = useMemo(
-    () =>
-      orderedVisibleTools.filter(
-        (t) => (accountCountByTool.get(t.id) ?? 0) > 0 || subscriptionAccounts.length === 0
-      ),
-    [orderedVisibleTools, accountCountByTool, subscriptionAccounts.length]
-  );
+  //
+  // 首次装载未完成时一律不列：adapters 和 accounts 是两次独立 IPC，适配器先到、
+  // 账号后到，旧逻辑会先铺满 7 个工具再「闪」一下收缩成实际导入的那几个。
+  const sidebarTools = useMemo(() => {
+    if (isInitializing) return [];
+    return orderedVisibleTools.filter(
+      (t) => (accountCountByTool.get(t.id) ?? 0) > 0 || subscriptionAccounts.length === 0
+    );
+  }, [isInitializing, orderedVisibleTools, accountCountByTool, subscriptionAccounts.length]);
 
   const isApiAssetsSection = nav === "api_assets" || isApiProviderToolId(nav);
   const selectedApiProviderId = isApiProviderToolId(nav) ? nav : null;
@@ -850,6 +852,8 @@ export function Dashboard({
   }, [scopeAccounts]);
 
   const headerSubtitle = useMemo(() => {
+    // 装载期间不给「0 个工具 / 0 条采样」这类还没成立的数字，避免先显示再跳变
+    if (isInitializing) return "正在读取本地账号库…";
     if (isApiAssetsSection) {
       return `${apiProviders.length} 个厂商 · ${apiKeyCount} 把 API Key · 显式协议声明与同厂商多 Key 号池`;
     }
@@ -877,6 +881,7 @@ export function Dashboard({
     return `本地加密库 · ${sidebarTools.length} 个工具 · 最近同步 ${latestSyncLabel}`;
   }, [
     nav,
+    isInitializing,
     latestSyncLabel,
     sidebarTools.length,
     boundAgentCount,
@@ -1022,7 +1027,7 @@ export function Dashboard({
                         : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
                     }`}
                   >
-                    {subscriptionAccounts.length}
+                    {isInitializing ? "—" : subscriptionAccounts.length}
                   </span>
                 </button>
 
@@ -1059,11 +1064,25 @@ export function Dashboard({
                           : "text-zinc-400 dark:text-zinc-500"
                       }`}
                     >
-                      {subscriptionAccounts.length}
+                      {isInitializing ? "—" : subscriptionAccounts.length}
                     </span>
                   </button>
 
-                  {sidebarTools.map((tool) => {
+                  {isInitializing
+                    ? [0, 1, 2].map((idx) => (
+                        <div
+                          key={`tool-skeleton-${idx}`}
+                          aria-hidden="true"
+                          className="flex items-center gap-2 px-2 py-1"
+                        >
+                          <div className="skeleton h-4 w-4 shrink-0 rounded-[5px]" />
+                          <div
+                            className="skeleton h-2.5 flex-1 rounded"
+                            style={{ maxWidth: 54 + idx * 16 }}
+                          />
+                        </div>
+                      ))
+                    : sidebarTools.map((tool) => {
                     const count = accountCountByTool.get(tool.id) ?? 0;
                     const running = Boolean(clientStatuses[tool.id]?.isRunning);
                     const active = nav === tool.id;
@@ -1126,7 +1145,7 @@ export function Dashboard({
                         : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
                     }`}
                   >
-                    {apiKeyCount}
+                    {isInitializing ? "—" : apiKeyCount}
                   </span>
                 </button>
 
@@ -1198,7 +1217,7 @@ export function Dashboard({
                           : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
                     }`}
                   >
-                    {boundAgentCount}/{agentBindings.length}
+                    {isInitializing ? "—" : `${boundAgentCount}/${agentBindings.length}`}
                   </span>
                 </button>
 

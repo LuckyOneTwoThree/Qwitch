@@ -78,6 +78,8 @@ export interface PoolPrototypeContextValue {
   selectedPoolId: string;
   setSelectedPoolId: (poolId: string) => void;
   candidates: UpstreamAccountCandidate[];
+  /** 号池工作区是否已经取到过一次快照：区分「还在读」与「确实是空的」 */
+  isWorkspaceReady: boolean;
   agentBindings: AgentBinding[];
   traces: RoutingTraceItem[];
   isRefreshingModels: boolean;
@@ -351,6 +353,7 @@ const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
   selectedPoolId: "",
   setSelectedPoolId: () => {},
   candidates: [],
+  isWorkspaceReady: false,
   agentBindings: createInitialAgentBindings([], INITIAL_GATEWAY_STATE),
   traces: [],
   isRefreshingModels: false,
@@ -787,6 +790,7 @@ export function PoolPrototypeProvider({
   const [traces, setTraces] = useState<RoutingTraceItem[]>(() =>
     showMock ? INITIAL_ROUTING_TRACES : []
   );
+  const [isWorkspaceReady, setIsWorkspaceReady] = useState<boolean>(showMock);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [isRefreshingModels, setIsRefreshingModels] = useState<boolean>(false);
   const sessionAffinityRef = useRef<Record<string, string>>({});
@@ -838,6 +842,7 @@ export function PoolPrototypeProvider({
     setCandidates(ws.candidates);
     setRawBindings(ws.agentBindings);
     setTraces(ws.traces);
+    setIsWorkspaceReady(true);
     setSelectedPoolId((prev) =>
       ws.pools.some((p) => p.id === prev) ? prev : (ws.pools[0]?.id ?? "")
     );
@@ -853,6 +858,9 @@ export function PoolPrototypeProvider({
       appliedSeqRef.current = seq;
       applyWorkspaceState(ws);
     } catch (err) {
+      // 读取失败也要放行「已就绪」：否则视图会永远停在骨架态。
+      // 此时展示的是空集合 + 一条错误 toast，用户还能点刷新重试。
+      setIsWorkspaceReady(true);
       notify(`加载网关与号池状态失败：${err instanceof Error ? err.message : String(err)}`, "error");
     }
   }, [applyWorkspaceState, isTauriRuntime, notify]);
@@ -3539,6 +3547,7 @@ export function PoolPrototypeProvider({
       selectedPoolId,
       setSelectedPoolId,
       candidates,
+      isWorkspaceReady,
       agentBindings,
       traces,
       isRefreshingModels,
@@ -3612,6 +3621,7 @@ export function PoolPrototypeProvider({
       pools,
       selectedPoolId,
       candidates,
+      isWorkspaceReady,
       agentBindings,
       traces,
       isRefreshingModels,

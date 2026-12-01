@@ -1,0 +1,401 @@
+//! 流式「文本工具调用」护栏。
+//!
+//! 同协议透传（`forward_sse_passthrough`）原本是纯字节搬运：上游把工具调用写成正文
+//! （DeepSeek 的 DSML 标记），网关原样转给客户端，客户端只认结构化 `tool_calls`，于是
+//! 整段标记被当成普通回复显示。本模块把这类帧在透传路径上改写掉。
+//!
+//! 设计原则是**热路径不解析**：
+//! - 没有 `tools` 声明的请求根本不挂护栏；
+//! - 挂了护栏也只对「正文里出现标记起点」的帧动手，其余帧逐字节原样转发；
+//! - 一旦开始扣留，就一直扣到流结束——标记可能跨帧，边收边发会把半截标签漏出去。
+
+use serde_json::{json, Value};
+
+use super::textcalls::{has_marker_start, split_text_calls, TextCall};
+
+pub(crate) struct TextCallGuard {
+    tool_names: Vec<String>,
+    /// 已开始扣留正文
+    holding: bool,
+    held: String,
+    /// 上游自己给了结构化 `tool_calls`：不再从正文反解
+    native_calls: bool,
+    /// 记下的 chunk 身份，用于合成帧
+    id: String,
+    created: i64,
+    model: String,
+    usage: Option<Value>,
+    finish_reason: Option<String>,
+    finished: bool,
+}
+
+impl TextCallGuard {
+    pub(crate) fn new(tool_names: Vec<String>, model: &str) -> Self {
+        Self {
+            tool_names,
+            holding: false,
+            held: String::new(),
+            native_calls: false,
+            id: format!(
+                "chatcmpl-{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..12]
+            ),
+            created: chrono::Utc::now().timestamp(),
+            model: model.to_string(),
+            usage: None,
+            finish_reason: None,
+            finished: false,
+        }
+    }
+
+    /// 处理一个完整的 SSE 帧，返回需要写给客户端的字节。
+    pub(crate) fn on_frame(&mut self, raw: &[u8]) -> Vec<u8> {
+        let trimmed = String::from_utf8_lossy(raw);
+        let trimmed = trimmed.trim();
+        let payload = trimmed.strip_prefix("data:").map(str::trim).unwrap_or("");
+        if payload == "[DONE]" {
+            let mut out = self.on_end();
+            out.extend_from_slice(raw);
+            return out;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(payload) else {
+            // 心跳、event: 注释等控制帧
+            return raw.to_vec();
+        };
+        if let Some(id) = v.get("id").and_then(Value::as_str) {
+            self.id = id.to_string();
+        }
+        if let Some(created) = v.get("created").and_then(Value::as_i64) {
+            self.created = created;
+        }
+        if let Some(model) = v.get("model").and_then(Value::as_str) {
+            if !model.is_empty() {
+                self.model = model.to_string();
+            }
+        }
+        if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
+            self.usage = Some(u.clone());
+        }
+        // 多选（n>1）不碰：护栏只处理单路增量
+        let Some(choices) = v.get("choices").and_then(Value::as_array) else {
+            return raw.to_vec();
+        };
+        if choices.len() != 1 {
+            return raw.to_vec();
+        }
+        let choice = &choices[0];
+
+        // 收尾帧可能和最后一段正文同帧（不少上游就是这么发的），所以先记下结束原因，
+        // 再走正文逻辑；带正文时整帧要按「扣留」处理，收尾帧留到 on_end 统一补。
+        let finish = choice
+            .get("finish_reason")
+            .filter(|f| !f.is_null())
+            .map(|f| f.as_str().unwrap_or("stop").to_string());
+        if let Some(f) = &finish {
+            self.finish_reason = Some(f.clone());
+        }
+
+        let delta = choice.get("delta");
+        let native_calls = delta
+            .and_then(|d| d.get("tool_calls"))
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty());
+        if native_calls {
+            self.native_calls = true;
+            if self.holding {
+                // 上游自己给了结构化调用：扣住的正文原样放回，不再反解
+                let held = std::mem::take(&mut self.held);
+                self.holding = false;
+                if held.is_empty() {
+                    return raw.to_vec();
+                }
+                let mut out = self.content_frame(&held);
+                out.extend_from_slice(raw);
+                return out;
+            }
+            return raw.to_vec();
+        }
+
+        let content = delta
+            .and_then(|d| d.get("content"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if content.is_empty() {
+            // 纯收尾帧：扣住时先不发，等 on_end 补完调用再发
+            return if self.holding {
+                Vec::new()
+            } else {
+                raw.to_vec()
+            };
+        }
+        if self.holding {
+            self.held.push_str(content);
+            if has_marker_start(&self.held) {
+                return self.frame_without_content(&v);
+            }
+            // 攒出来的内容证明它不是标记（比如正好在一行 `a <` 处断帧）：立刻放回，
+            // 不把一个普通句子的余下部分拖到流尾
+            let held = std::mem::take(&mut self.held);
+            self.holding = false;
+            let mut out = self.content_frame(&held);
+            out.extend(self.frame_without_content(&v));
+            return out;
+        }
+        if !self.native_calls && has_marker_start(content) {
+            self.holding = true;
+            self.held.push_str(content);
+            return self.frame_without_content(&v);
+        }
+        raw.to_vec()
+    }
+
+    /// 流结束（或收到 `[DONE]`）时补齐：正文 + 调用 + 修正后的收尾帧。
+    pub(crate) fn on_end(&mut self) -> Vec<u8> {
+        if self.finished {
+            return Vec::new();
+        }
+        self.finished = true;
+        if !self.holding {
+            return Vec::new();
+        }
+        let held = std::mem::take(&mut self.held);
+        self.holding = false;
+        let split = split_text_calls(&held, &self.tool_names);
+        let mut out = Vec::new();
+        if !split.text.is_empty() {
+            out.extend(self.content_frame(&split.text));
+        }
+        for (index, call) in split.calls.iter().enumerate() {
+            out.extend(self.tool_call_frames(index, call));
+        }
+        let finish = if split.calls.is_empty() {
+            self.finish_reason
+                .clone()
+                .unwrap_or_else(|| "stop".to_string())
+        } else {
+            "tool_calls".to_string()
+        };
+        out.extend(self.finish_frame(&finish));
+        out
+    }
+
+    fn frame_without_content(&self, v: &Value) -> Vec<u8> {
+        let mut stripped = v.clone();
+        if let Some(delta) = stripped.pointer_mut("/choices/0/delta") {
+            if let Some(obj) = delta.as_object_mut() {
+                obj.remove("content");
+            }
+        }
+        if let Some(obj) = stripped.get_mut("choices") {
+            if let Some(first) = obj.get_mut(0) {
+                if let Some(delta) = first.get_mut("delta") {
+                    if delta.as_object().is_some_and(|o| o.is_empty()) {
+                        // 空 delta 没有信息量，整帧丢掉
+                        return Vec::new();
+                    }
+                }
+            }
+        }
+        format!("data: {stripped}\n\n").into_bytes()
+    }
+
+    fn base_frame(&self, delta: Value, finish: Value) -> Vec<u8> {
+        let payload = json!({
+            "id": self.id,
+            "object": "chat.completion.chunk",
+            "created": self.created,
+            "model": self.model,
+            "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }],
+        });
+        format!("data: {payload}\n\n").into_bytes()
+    }
+
+    fn content_frame(&self, text: &str) -> Vec<u8> {
+        self.base_frame(json!({ "content": text }), Value::Null)
+    }
+
+    fn tool_call_frames(&self, index: usize, call: &TextCall) -> Vec<u8> {
+        let call_id = format!("call_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let mut out = self.base_frame(
+            json!({ "tool_calls": [{
+                "index": index,
+                "id": call_id,
+                "type": "function",
+                "function": { "name": call.name, "arguments": "" },
+            }]}),
+            Value::Null,
+        );
+        out.extend(self.base_frame(
+            json!({ "tool_calls": [{
+                "index": index,
+                "function": { "arguments": call.arguments },
+            }]}),
+            Value::Null,
+        ));
+        out
+    }
+
+    fn finish_frame(&self, finish: &str) -> Vec<u8> {
+        let mut payload = json!({
+            "id": self.id,
+            "object": "chat.completion.chunk",
+            "created": self.created,
+            "model": self.model,
+            "choices": [{ "index": 0, "delta": {}, "finish_reason": finish }],
+        });
+        if let Some(u) = &self.usage {
+            payload["usage"] = u.clone();
+        }
+        format!("data: {payload}\n\n").into_bytes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn frame(v: Value) -> Vec<u8> {
+        format!("data: {v}\n\n").into_bytes()
+    }
+
+    fn chunk(delta: Value, finish: Value) -> Vec<u8> {
+        frame(json!({
+            "id": "chatcmpl-x",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "m",
+            "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }],
+        }))
+    }
+
+    fn feed(guard: &mut TextCallGuard, frames: Vec<Vec<u8>>) -> String {
+        let mut out = Vec::new();
+        for f in frames {
+            out.extend(guard.on_frame(&f));
+        }
+        out.extend(guard.on_end());
+        String::from_utf8_lossy(&out).to_string()
+    }
+
+    #[test]
+    fn plain_text_is_forwarded_byte_identically() {
+        let mut guard = TextCallGuard::new(names(&["bash"]), "m");
+        let f = chunk(json!({ "content": "你好，世界" }), Value::Null);
+        assert_eq!(guard.on_frame(&f), f, "普通正文必须逐字节原样转发");
+        assert!(!guard.holding, "不应进入扣留态");
+    }
+
+    #[test]
+    fn code_with_angle_brackets_is_not_held() {
+        let mut guard = TextCallGuard::new(names(&["bash"]), "m");
+        let f = chunk(
+            json!({ "content": "泛型写作 Vec<T>，比较用 a < b" }),
+            Value::Null,
+        );
+        assert_eq!(guard.on_frame(&f), f);
+        assert!(!guard.holding, "不应进入扣留态");
+    }
+
+    #[test]
+    fn dsml_across_frames_becomes_tool_calls() {
+        let mut guard = TextCallGuard::new(names(&["bash"]), "m");
+        let out = feed(
+            &mut guard,
+            vec![
+                chunk(
+                    json!({ "content": "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n" }),
+                    Value::Null,
+                ),
+                chunk(
+                    json!({ "content": "<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">pwd</｜｜DSML｜｜ parameter>\n" }),
+                    Value::Null,
+                ),
+                chunk(
+                    json!({ "content": "<｜｜DSML｜｜ parameter name=\"description\" string=\"true\">列目录</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>" }),
+                    Value::Null,
+                ),
+                chunk(json!({}), json!("stop")),
+                b"data: [DONE]\n\n".to_vec(),
+            ],
+        );
+        assert!(!out.contains("DSML"), "标记必须剥净: {out}");
+        assert!(out.contains("\"finish_reason\":\"tool_calls\""), "{out}");
+        assert!(out.contains("\"name\":\"bash\""), "{out}");
+        assert!(out.contains("pwd"), "参数要下发: {out}");
+        assert!(out.trim_end().ends_with("data: [DONE]"));
+    }
+
+    #[test]
+    fn prose_then_call_keeps_prose_as_content() {
+        let mut guard = TextCallGuard::new(names(&["bash"]), "m");
+        let out = feed(
+            &mut guard,
+            vec![
+                chunk(json!({ "content": "我看一下。" }), Value::Null),
+                chunk(
+                    json!({ "content": "<｜DSML｜｜invoke name=\"bash\"｜><｜DSML｜｜parameter name=\"command\" string=\"true\">ls</｜DSML｜｜parameter｜></｜DSML｜｜invoke｜>" }),
+                    Value::Null,
+                ),
+                b"data: [DONE]\n\n".to_vec(),
+            ],
+        );
+        assert!(out.contains("我看一下。"), "正文不能丢: {out}");
+        assert!(out.contains("\"name\":\"bash\""), "{out}");
+        assert!(!out.contains("DSML"), "{out}");
+    }
+
+    #[test]
+    fn native_tool_calls_disable_text_parsing() {
+        let mut guard = TextCallGuard::new(names(&["bash"]), "m");
+        let native = chunk(
+            json!({ "tool_calls": [{ "index": 0, "id": "call_1", "type": "function", "function": { "name": "bash", "arguments": "{}" } }] }),
+            Value::Null,
+        );
+        assert_eq!(guard.on_frame(&native), native);
+        // 之后的正文里即使有标记也不再被改写：上游已经用结构化方式调用过
+        let f = chunk(json!({ "content": "<｜｜DSML｜｜ calls>" }), Value::Null);
+        assert_eq!(guard.on_frame(&f), f);
+    }
+
+    #[test]
+    fn partial_marker_at_tail_is_held_until_next_frame() {
+        let mut guard = TextCallGuard::new(names(&["bash"]), "m");
+        let first = chunk(json!({ "content": "看这个 <｜" }), Value::Null);
+        let out_first = guard.on_frame(&first);
+        assert!(guard.holding, "半截标记要扣住");
+        assert!(!String::from_utf8_lossy(&out_first).contains('｜'));
+        // 下一帧证明它不是标记：扣住的正文立刻放回
+        let second = chunk(json!({ "content": "不是标记" }), Value::Null);
+        let mut out = out_first;
+        out.extend(guard.on_frame(&second));
+        out.extend(guard.on_end());
+        let text = String::from_utf8_lossy(&out).to_string();
+        assert!(text.contains("看这个"), "{text}");
+        assert!(text.contains("不是标记"), "{text}");
+    }
+
+    #[test]
+    fn finish_frame_carries_usage_through() {
+        let mut guard = TextCallGuard::new(names(&["bash"]), "m");
+        let out = feed(
+            &mut guard,
+            vec![
+                chunk(
+                    json!({ "content": "<｜DSML｜｜invoke name=\"bash\"｜></｜DSML｜｜invoke｜>" }),
+                    Value::Null,
+                ),
+                frame(json!({
+                    "id": "chatcmpl-x", "object": "chat.completion.chunk", "created": 1, "model": "m",
+                    "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }],
+                    "usage": { "prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7 }
+                })),
+            ],
+        );
+        assert!(out.contains("\"total_tokens\":7"), "usage 不能丢: {out}");
+        assert!(out.contains("\"finish_reason\":\"tool_calls\""), "{out}");
+    }
+}

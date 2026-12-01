@@ -95,6 +95,19 @@ describe("Dashboard navigation", () => {
     expect(screen.queryByTestId("logs-panel")).toBeNull();
   });
 
+  it("首次装载未完成时不渲染工具行，避免先铺满再收缩", () => {
+    // 适配器与账号是两次独立装载：旧实现先把 7 个内置工具全铺上，账号到位后才
+    // 收缩成实际导入的几个，用户会看到一次明显的闪动
+    ctxValue.current = { ...baseCtx, isInitializing: true, accounts: [], adapters: [] };
+    render(<Dashboard />);
+    const toolNav = within(screen.getByRole("navigation", { name: "账号视图导航" }));
+    expect(toolNav.getAllByRole("button")).toHaveLength(1);
+    expect(toolNav.getAllByRole("button")[0].textContent).toContain("全部订阅");
+    expect(toolNav.getByText("—")).toBeTruthy();
+    // 主内容区是骨架而不是「尚未导入任何账号」
+    expect(screen.getByRole("status", { name: "正在加载本地账号库" })).toBeTruthy();
+  });
+
   it("shows per-tool counts computed from the account list", () => {
     render(<Dashboard />);
     const toolNav = within(screen.getByRole("navigation", { name: "账号视图导航" }));

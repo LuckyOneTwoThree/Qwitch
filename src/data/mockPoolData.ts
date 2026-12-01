@@ -634,15 +634,26 @@ export function getCatalogModelsForTool(
   const catalog = UPSTREAM_MODEL_OPTIONS[toolId] ?? [];
   const catalogMap = new Map(catalog.map((c) => [c.id, c]));
   const result: CatalogModelEntry[] = [];
-  const seen = new Set<string>();
+  const indexById = new Map<string, number>();
+
+  const contextScore = (entry: {
+    contextWindowTiers?: UpstreamModelOption["contextWindowTiers"];
+    contextSource?: string;
+    contextWindow?: number;
+  }) => {
+    let score = 0;
+    if ((entry.contextWindowTiers?.length ?? 0) > 1) score += 4;
+    if (entry.contextSource === "live" || entry.contextSource === "manual") score += 2;
+    else if (entry.contextSource === "preset") score += 1;
+    if (entry.contextWindow && entry.contextWindow > 0) score += 1;
+    return score;
+  };
 
   for (const cand of candidates) {
     if (cand.toolId !== toolId || !cand.modelOptions) continue;
     for (const opt of cand.modelOptions) {
-      if (seen.has(opt.id)) continue;
-      seen.add(opt.id);
       const base = catalogMap.get(opt.id);
-      result.push({
+      const entry: CatalogModelEntry = {
         id: opt.id,
         label: opt.displayName || base?.label || opt.id,
         displayName: opt.displayName || base?.displayName || opt.id,
@@ -655,14 +666,31 @@ export function getCatalogModelsForTool(
         isFree: opt.isFree ?? base?.isFree ?? false,
         contextWindow: opt.contextWindow ?? base?.contextWindow,
         maxOutputTokens: opt.maxOutputTokens ?? base?.maxOutputTokens,
+        contextWindowTiers: opt.contextWindowTiers ?? base?.contextWindowTiers,
+        contextSource: opt.contextSource ?? base?.contextSource,
         source: opt.source || base?.source || "catalog",
-      });
+      };
+      const existingIdx = indexById.get(opt.id);
+      if (existingIdx !== undefined) {
+        if (contextScore(entry) > contextScore(result[existingIdx])) {
+          result[existingIdx] = {
+            ...result[existingIdx],
+            contextWindow: entry.contextWindow,
+            maxOutputTokens: entry.maxOutputTokens,
+            contextWindowTiers: entry.contextWindowTiers,
+            contextSource: entry.contextSource,
+          };
+        }
+        continue;
+      }
+      indexById.set(opt.id, result.length);
+      result.push(entry);
     }
   }
 
   for (const item of catalog) {
-    if (seen.has(item.id)) continue;
-    seen.add(item.id);
+    if (indexById.has(item.id)) continue;
+    indexById.set(item.id, result.length);
     result.push(item);
   }
   return result;

@@ -173,7 +173,8 @@ export function RoutingTraceView({
 }: {
   onOpenSimulation: (poolId?: string) => void;
 }) {
-  const { traces, pools, agentBindings, candidates, refreshWorkspace } = usePoolPrototype();
+  const { traces, pools, agentBindings, candidates, isWorkspaceReady, refreshWorkspace } =
+    usePoolPrototype();
   const [agentFilter, setAgentFilter] = useState<"all" | TargetAgentId>("all");
   const [toolFilter, setToolFilter] = useState<"all" | string>("all");
   const [statusFilter, setStatusFilter] = useState<
@@ -572,7 +573,11 @@ export function RoutingTraceView({
           {filteredTraces.length === 0 && (
             <div className="flex flex-col items-center justify-center px-4 py-12 text-center">
               <Zap className="h-6 w-6 text-zinc-400" aria-hidden="true" />
-              {hasActiveFilter ? (
+              {!isWorkspaceReady ? (
+                <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
+                  正在读取路由流水…
+                </p>
+              ) : hasActiveFilter ? (
                 <>
                   <p className="mt-2 text-xs font-medium text-zinc-700 dark:text-zinc-300">
                     当前筛选条件下暂无路由流水

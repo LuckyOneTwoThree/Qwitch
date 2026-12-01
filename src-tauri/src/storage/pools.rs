@@ -454,12 +454,13 @@ impl QwitchDatabase {
                             false,
                             "manual",
                         );
-                        if let Some(ctx) = entry.context_window {
-                            opt.context_window = Some(u64::from(ctx));
-                        }
-                        if let Some(max_out) = entry.max_output_tokens {
-                            opt.max_output_tokens = Some(u64::from(max_out));
-                        }
+                        crate::domain::apply_live_context_limits(
+                            &mut opt,
+                            entry.context_window.map(u64::from),
+                            entry.max_output_tokens.map(u64::from),
+                            Vec::new(),
+                            "manual",
+                        );
                         if seen.insert(opt.id.clone()) {
                             merged.push(opt);
                         }
@@ -2084,6 +2085,21 @@ impl QwitchDatabase {
                 [],
             );
         }
+        Ok(())
+    }
+
+    /// 流式请求的用量是「转发过程中才知道」的：trace 先落库（total_tokens=0），
+    /// 结束时再按上游给的 usage 回填一次。
+    pub fn update_trace_tokens(
+        &self,
+        trace_id: &str,
+        total_tokens: u64,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "UPDATE gateway_request_logs SET total_tokens = ?1 WHERE trace_id = ?2",
+            params![total_tokens as i64, trace_id],
+        )?;
         Ok(())
     }
 

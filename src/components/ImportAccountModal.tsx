@@ -205,7 +205,7 @@ export function ImportAccountModal({
       const picked = await pickFolder(profileDir.trim() || undefined);
       if (picked) setProfileDir(picked);
     } catch (err) {
-      showToast(`选择文件夹失败：${String(err)}`, "error");
+      showToast(t("import.pickFolderFailed", { err: String(err) }), "error");
     }
   };
 
@@ -214,7 +214,7 @@ export function ImportAccountModal({
       const picked = await pickFile(profileDir.trim() || undefined);
       if (picked) setProfileDir(picked);
     } catch (err) {
-      showToast(`选择导出包失败：${String(err)}`, "error");
+      showToast(t("import.pickFileFailed", { err: String(err) }), "error");
     }
   };
 
@@ -226,9 +226,9 @@ export function ImportAccountModal({
   const handleCopyExport = async () => {
     try {
       await navigator.clipboard.writeText(exportCommand(devicePlatform));
-      showToast("导出命令已复制，去那台设备粘贴执行即可", "success");
+      showToast(t("import.exportCommandCopied"), "success");
     } catch {
-      showToast("复制失败，请手动选中命令复制", "error");
+      showToast(t("import.copyFailed"), "error");
     }
   };
 
@@ -239,21 +239,21 @@ export function ImportAccountModal({
     e.preventDefault();
     if (submitting) return;
     if (method === "token_paste" && !rawInput.trim()) {
-      showToast("请粘贴有效的 Token 或 JSON 凭据", "warning");
+      showToast(t("import.invalidToken"), "warning");
       return;
     }
     if (isDeviceProfile) {
       if (!profileDir.trim()) {
-        showToast("请先选择另一台设备的导出包或数据文件夹", "warning");
+        showToast(t("import.selectDeviceSource"), "warning");
         return;
       }
       if (inspecting) {
-        showToast("正在校验设备目录，请稍候", "info");
+        showToast(t("import.validatingDevice"), "info");
         return;
       }
       if (inspectError || (inspectResult && !inspectResult.hasStorage)) {
         showToast(
-          inspectError || "未找到有效的 storage.json，无法作为设备 profile 导入",
+          inspectError || t("import.invalidStorage"),
           "warning"
         );
         return;

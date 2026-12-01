@@ -14,6 +14,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getMockAccounts, getMockAdapters } from "../data/mockStoreLoader";
+import { t } from "../i18n";
 import {
   getEffectiveClaimStatus,
   isAccountClaimBlockedByMissingSnapshot,
@@ -280,7 +281,7 @@ export function useAccountStore({
         applyIncomingSettings(settings, true);
       }
     } catch (err) {
-      showToast(`同步后端数据失败：${String(err)}`, "error");
+      showToast(t("toast.accountSyncFailed", { err: String(err) }), "error");
     } finally {
       setIsInitializing(false);
     }
@@ -330,7 +331,7 @@ export function useAccountStore({
           return [...added, ...updated];
         });
       } catch (err) {
-        showToast(`定向刷新账号失败：${String(err)}`, "error");
+        showToast(t("toast.accountTargetedRefreshFailed", { err: String(err) }), "error");
         await syncFromBackend();
       }
     },
@@ -501,10 +502,10 @@ export function useAccountStore({
         try {
           await invoke("refresh_account_quota", { accountId });
           await syncFromBackend();
-          showToast(`已刷新 ${target.label} 额度`, "success");
+          showToast(t("toast.accountQuotaRefreshed", { label: target.label }), "success");
         } catch (err) {
           await syncFromBackend();
-          showToast(`刷新失败：${String(err)}`, "error");
+          showToast(t("toast.accountRefreshFailed", { err: String(err) }), "error");
         }
         return;
       }
@@ -525,7 +526,7 @@ export function useAccountStore({
         resultStatus: "success",
         messageSanitized: `已刷新 ${target.label} (${target.uidMasked}) 的最新额度水位`,
       });
-      showToast(`已刷新 ${target.label} 额度`, "success");
+      showToast(t("toast.accountQuotaRefreshed", { label: target.label }), "success");
     },
     [accounts, appendLog, isTauriRuntime, showToast, syncFromBackend]
   );
@@ -533,7 +534,7 @@ export function useAccountStore({
   const refreshAllQuotas = useCallback(
     async (toolId?: ToolId): Promise<boolean> => {
       if (batchProgress?.running || batchLaunchLockRef.current) {
-        showToast("当前已有批量任务正在执行，请稍候", "warning");
+        showToast(t("toast.accountBatchBusy"), "warning");
         return false;
       }
 
@@ -545,7 +546,7 @@ export function useAccountStore({
       });
 
       if (candidates.length === 0) {
-        showToast("当前范围下没有已完成在线授权的正常账号", "info");
+        showToast(t("toast.accountBatchNoEligible"), "info");
         return false;
       }
 
@@ -566,7 +567,7 @@ export function useAccountStore({
           return true;
         } catch (err) {
           setBatchProgress(null);
-          showToast(`启动批量查额失败：${String(err)}`, "error");
+          showToast(t("toast.accountBatchRefreshStartFailed", { err: String(err) }), "error");
           return false;
         } finally {
           batchLaunchLockRef.current = false;
@@ -624,7 +625,11 @@ export function useAccountStore({
           }
         }
 
-        const summaryText = `额度刷新完成：成功 ${candidates.length} 个，跳过 0 个，异常 0 个`;
+        const summaryText = t("batch.summaryRefresh", {
+          success: candidates.length,
+          skipped: 0,
+          failed: 0,
+        });
         setBatchProgress({
           action: "refresh",
           running: false,
@@ -654,7 +659,7 @@ export function useAccountStore({
   const claimDailyBatch = useCallback(
     async (targetIds?: string[], toolId?: ToolId, includeUnknown?: boolean) => {
       if (batchProgress?.running || batchLaunchLockRef.current) {
-        showToast("当前已有批量任务正在执行，请稍候", "warning");
+        showToast(t("toast.accountBatchBusy"), "warning");
         return;
       }
 
@@ -703,17 +708,17 @@ export function useAccountStore({
           );
         }).length;
         if (alreadyClaimedCount > 0 && missingTokenCount === 0 && unknownCount === 0 && missingSnapshotCount === 0) {
-          showToast(`今日可签到账号已全部领取完成 (${alreadyClaimedCount} 个)`, "success");
+          showToast(t("toast.accountAllClaimed", { count: alreadyClaimedCount }), "success");
           return;
         }
         showToast(
           missingTokenCount > 0
-            ? "账号尚未完成在线授权，请先点击卡片「在线授权」后再领取"
+            ? t("toast.accountClaimNeedAuth")
             : missingSnapshotCount > 0
-              ? `有 ${missingSnapshotCount} 个账号缺本机快照，无法冷切领取，请在对应卡片「补快照」/ 重新导入本机后重试`
+              ? t("toast.accountClaimNeedSnapshot", { count: missingSnapshotCount })
               : unknownCount > 0
-                ? `存在 ${unknownCount} 个待核实账号，请点击「核实并领取」先查状态再领取`
-                : "当前范围下没有可参与领取的正常账号",
+                ? t("toast.accountClaimNeedVerify", { count: unknownCount })
+                : t("toast.accountClaimNoEligible"),
           missingTokenCount > 0 || missingSnapshotCount > 0 ? "warning" : "info"
         );
         return;
@@ -735,7 +740,7 @@ export function useAccountStore({
           });
         } catch (err) {
           setBatchProgress(null);
-          showToast(`启动领取队列失败：${String(err)}`, "error");
+          showToast(t("toast.accountClaimStartFailed", { err: String(err) }), "error");
         } finally {
           batchLaunchLockRef.current = false;
         }
@@ -840,7 +845,11 @@ export function useAccountStore({
         }
       }
 
-      const summaryText = `串行领取完成：成功 ${claimedCount} 个，幂等跳过 ${skippedCount} 个，异常 0 个`;
+      const summaryText = t("batch.summaryClaim", {
+        claimed: claimedCount,
+        skipped: skippedCount,
+        failed: 0,
+      });
       setBatchProgress({
         action: "claim",
         running: false,
@@ -919,12 +928,13 @@ export function useAccountStore({
         setSwitchDialog((prev) => ({ ...prev, account: target, phase: "done" }));
         // 快照写入成功 ≠ 客户端已确认存活：两者分开播报，不一律报成功
         if (result && result.livenessConfirmed === false) {
+          const note = result.note ? t("toast.accountNoteSuffix", { note: result.note }) : "";
           showToast(
-            `已切换至 ${target.label}，但未确认客户端存活${result.note ? `：${result.note}` : ""}`,
+            t("toast.accountSwitchedUnconfirmed", { label: target.label, note }),
             "warning"
           );
         } else {
-          showToast(`本机客户端已切换至 ${target.label}`, "success");
+          showToast(t("toast.accountSwitched", { label: target.label }), "success");
         }
         if (coldSwitchDoneTimerRef.current !== null) {
           window.clearTimeout(coldSwitchDoneTimerRef.current);
@@ -937,7 +947,7 @@ export function useAccountStore({
         coldSwitchSubmittingRef.current = false;
         void refreshClientStatuses([target.toolId]);
         setSwitchDialog({ account: null, phase: "confirm" });
-        showToast(`切换失败：${String(err)}`, "error");
+        showToast(t("toast.accountSwitchFailed", { err: String(err) }), "error");
       }
       return;
     }
@@ -972,12 +982,12 @@ export function useAccountStore({
         coldSwitchDoneTimerRef.current = null;
         coldSwitchSubmittingRef.current = false;
         setSwitchDialog({ account: null, phase: "confirm" });
-        showToast(`本机客户端已切换至 ${target.label}`, "success");
+        showToast(t("toast.accountSwitched", { label: target.label }), "success");
       }, 650);
     } catch (err) {
       coldSwitchSubmittingRef.current = false;
       setSwitchDialog({ account: null, phase: "confirm" });
-      showToast(`切换失败：${String(err)}`, "error");
+      showToast(t("toast.accountSwitchFailed", { err: String(err) }), "error");
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 省略的均为 useRef/useState setter，引用恒定（见文件头说明）
   }, [
@@ -1001,7 +1011,8 @@ export function useAccountStore({
       devicePlatform?: string
     ) => {
       const trimmedLabel = label.trim();
-      const displayLabel = trimmedLabel || `${toolId.toUpperCase()} 新账号`;
+      const displayLabel =
+        trimmedLabel || t("toast.accountNewLabel", { tool: toolId.toUpperCase() });
 
       if (isTauriRuntime) {
         const toolName = adapters.find((a) => a.id === toolId)?.name ?? toolId;
@@ -1015,21 +1026,36 @@ export function useAccountStore({
               devicePlatform: devicePlatform ?? null,
             });
             await syncFromBackend();
-            const devSuffix = imported.deviceIdMasked
-              ? `（设备 ${imported.deviceIdMasked}${imported.deviceType ? ` · ${imported.deviceType}` : ""}）`
+            const device = imported.deviceIdMasked
+              ? `${imported.deviceIdMasked}${imported.deviceType ? ` · ${imported.deviceType}` : ""}`
+              : "";
+            const devSuffix = device
+              ? t("toast.accountDeviceSuffix", { device })
               : "";
             if (imported.hasApiToken === false) {
               showToast(
-                `已导入 ${imported.label}${devSuffix} 切号快照，请点击卡片「在线授权」开启查额与签到`,
+                t("toast.accountImportedSnapshot", {
+                  label: imported.label,
+                  device: devSuffix,
+                }),
                 "warning"
               );
             } else if (targetAccountId) {
               showToast(
-                `已关联本机快照：${imported.label}${devSuffix}，现在可一键切号`,
+                t("toast.accountLinkedSnapshot", {
+                  label: imported.label,
+                  device: devSuffix,
+                }),
                 "success"
               );
             } else {
-              showToast(`已导入账号：${imported.label}${devSuffix}`, "success");
+              showToast(
+                t("toast.accountImported", {
+                  label: imported.label,
+                  device: devSuffix,
+                }),
+                "success"
+              );
             }
             return;
           } else if (method === "token_paste") {
@@ -1045,19 +1071,23 @@ export function useAccountStore({
               label: trimmedLabel,
               targetAccountId: targetAccountId ?? null,
             });
-            showToast(`已打开 ${toolName} 内置授权窗口，请在窗口中完成登录`, "info");
+            showToast(t("toast.accountAuthWindowOpened", { tool: toolName }), "info");
             return;
           }
           await syncFromBackend();
           showToast(
             targetAccountId
-              ? "已更新账号凭据"
-              : `已导入账号${trimmedLabel ? `：${trimmedLabel}` : ""}`,
+              ? t("toast.accountCredentialsUpdated")
+              : trimmedLabel
+                ? t("toast.accountImported", { label: trimmedLabel, device: "" })
+                : t("toast.accountImportedPlain"),
             "success"
           );
         } catch (err) {
           showToast(
-            `${targetAccountId ? "关联失败" : "导入失败"}：${String(err)}`,
+            targetAccountId
+              ? t("toast.accountLinkFailed", { err: String(err) })
+              : t("toast.accountImportFailed", { err: String(err) }),
             "error"
           );
           throw err;
@@ -1089,7 +1119,7 @@ export function useAccountStore({
           resultStatus: "success",
           messageSanitized: `通过 ${method} 补充/更新账号 ${trimmedLabel || target?.label || targetAccountId} 凭据`,
         });
-        showToast("已补充/更新账号凭据", "success");
+        showToast(t("toast.accountCredentialsPatched"), "success");
         return;
       }
 
@@ -1137,7 +1167,7 @@ export function useAccountStore({
         resultStatus: "success",
         messageSanitized: `通过 ${method} 导入账号 ${newAcc.label} (${newAcc.uidMasked})`,
       });
-      showToast(`已导入账号：${newAcc.label}`, "success");
+      showToast(t("toast.accountImported", { label: newAcc.label, device: "" }), "success");
     },
     [accounts, adapters, appendLog, isTauriRuntime, showToast, syncFromBackend]
   );
@@ -1145,7 +1175,7 @@ export function useAccountStore({
   const launchToolProfile = useCallback(
     async (toolId: ToolId, profileDir: string): Promise<string> => {
       if (!isTauriRuntime) {
-        throw new Error("浏览器预览模式无法启动隔离客户端");
+        throw new Error(t("toast.accountPreviewNoIsolatedClient"));
       }
       return invoke<string>("launch_tool_profile", { toolId, profileDir });
     },
@@ -1181,7 +1211,7 @@ export function useAccountStore({
   const previewLocalAccount = useCallback(
     async (toolId: ToolId, accountId?: string) => {
       if (!isTauriRuntime) {
-        throw new Error("浏览器预览模式无法读取本机会话");
+        throw new Error(t("toast.accountPreviewNoSession"));
       }
       return invoke<LocalAccountPreview>("preview_local_account", {
         toolId,
@@ -1200,9 +1230,14 @@ export function useAccountStore({
         try {
           await invoke("rename_account", { accountId, label: trimmed });
           await syncFromBackend();
-          showToast(trimmed ? `已设置别名为 ${trimmed}` : "已恢复原用户名", "success");
+          showToast(
+            trimmed
+              ? t("toast.accountAliasSet", { alias: trimmed })
+              : t("toast.accountAliasReset"),
+            "success"
+          );
         } catch (err) {
-          showToast(`重命名失败：${String(err)}`, "error");
+          showToast(t("toast.accountRenameFailed", { err: String(err) }), "error");
         }
         return;
       }
@@ -1214,7 +1249,12 @@ export function useAccountStore({
           return { ...acc, label: nextLabel, updatedAt: new Date().toISOString() };
         })
       );
-      showToast(trimmed ? `已设置别名为 ${trimmed}` : "已恢复原用户名", "success");
+      showToast(
+        trimmed
+          ? t("toast.accountAliasSet", { alias: trimmed })
+          : t("toast.accountAliasReset"),
+        "success"
+      );
     },
     [isTauriRuntime, showToast, syncFromBackend]
   );
@@ -1231,12 +1271,12 @@ export function useAccountStore({
           await syncFromBackend();
           showToast(
             nextStatus === "disabled"
-              ? `已停用 ${target.label}（将跳过批量操作）`
-              : `已恢复启用 ${target.label}`,
+              ? t("toast.accountDisabled", { label: target.label })
+              : t("toast.accountEnabled", { label: target.label }),
             "info"
           );
         } catch (err) {
-          showToast(`更新状态失败：${String(err)}`, "error");
+          showToast(t("toast.accountStatusUpdateFailed", { err: String(err) }), "error");
         }
         return;
       }
@@ -1246,8 +1286,8 @@ export function useAccountStore({
       );
       showToast(
         nextStatus === "disabled"
-          ? `已停用 ${target.label}（将跳过批量操作）`
-          : `已恢复启用 ${target.label}`,
+          ? t("toast.accountDisabled", { label: target.label })
+          : t("toast.accountEnabled", { label: target.label }),
         "info"
       );
     },
@@ -1271,16 +1311,16 @@ export function useAccountStore({
   const launchToolClient = useCallback(
     async (toolId: string) => {
       if (!isTauriRuntime) {
-        showToast("浏览器预览模式无法启动本地客户端", "info");
+        showToast(t("toast.accountPreviewNoClient"), "info");
         return;
       }
       const toolName = adapters.find((a) => a.id === toolId)?.name ?? toolId;
       try {
         await invoke<string>("launch_tool_client", { toolId });
-        showToast(`已启动 ${toolName} 客户端`, "success");
+        showToast(t("toast.accountClientLaunched", { tool: toolName }), "success");
         window.setTimeout(() => void refreshClientStatuses(), 1200);
       } catch (err) {
-        showToast(`启动 ${toolName} 失败：${String(err)}`, "error");
+        showToast(t("toast.accountClientLaunchFailed", { tool: toolName, err: String(err) }), "error");
       }
     },
     [adapters, isTauriRuntime, refreshClientStatuses, showToast]
@@ -1292,17 +1332,17 @@ export function useAccountStore({
       if (!target) return false;
 
       if (!isTauriRuntime) {
-        showToast("浏览器预览模式无法采集本机会话", "info");
+        showToast(t("toast.accountPreviewNoSession"), "info");
         return false;
       }
 
       try {
         await invoke("capture_local_session", { accountId });
         await syncFromBackend();
-        showToast(`${target.label} 已采集本机会话，现在可以切换该账号`, "success");
+        showToast(t("toast.accountSessionCaptured", { label: target.label }), "success");
         return true;
       } catch (err) {
-        showToast(`采集失败：${String(err)}`, "error");
+        showToast(t("toast.accountCaptureFailed", { err: String(err) }), "error");
         return false;
       }
     },
@@ -1326,10 +1366,10 @@ export function useAccountStore({
             await invoke("update_account_status", { accountId, status: "active" });
           }
           await syncFromBackend();
-          showToast(`${target.label} 已恢复正常状态`, "success");
+          showToast(t("toast.accountRecovered", { label: target.label }), "success");
         } catch (err) {
           await syncFromBackend();
-          showToast(`恢复失败：${String(err)}`, "error");
+          showToast(t("toast.accountRecoverFailed", { err: String(err) }), "error");
         }
         return;
       }
@@ -1344,7 +1384,7 @@ export function useAccountStore({
         resultStatus: "success",
         messageSanitized: `已重新验证并恢复 ${target.label} 的正常状态`,
       });
-      showToast(`${target.label} 已恢复正常状态`, "success");
+      showToast(t("toast.accountRecovered", { label: target.label }), "success");
     },
     [accounts, adapters, appendLog, isTauriRuntime, showToast, syncFromBackend]
   );
@@ -1359,9 +1399,9 @@ export function useAccountStore({
           await invoke("delete_account", { accountId });
           await syncFromBackend();
           void refreshClientStatuses([target.toolId]);
-          showToast(`已删除账号：${target.label}`, "success");
+          showToast(t("toast.accountDeleted", { label: target.label }), "success");
         } catch (err) {
-          showToast(`删除失败：${String(err)}`, "error");
+          showToast(t("toast.accountDeleteFailed", { err: String(err) }), "error");
         }
         return;
       }
@@ -1375,7 +1415,7 @@ export function useAccountStore({
         resultStatus: "success",
         messageSanitized: `已删除账号 ${target.label} (${target.uidMasked})`,
       });
-      showToast(`已删除账号：${target.label}`, "success");
+      showToast(t("toast.accountDeleted", { label: target.label }), "success");
     },
     [accounts, appendLog, isTauriRuntime, showToast, syncFromBackend, refreshClientStatuses]
   );
@@ -1386,7 +1426,7 @@ export function useAccountStore({
       await invoke("quit_app");
       return;
     }
-    showToast("浏览器预览模式下无需退出应用", "info");
+    showToast(t("toast.accountPreviewNoQuit"), "info");
   }, [isTauriRuntime, showToast]);
 
   const triggerAutoClaimAvailable = useCallback(async () => {
@@ -1496,7 +1536,7 @@ export function useAccountStore({
       void checkAppUpdate({ silent: true }).then((info) => {
         if (info?.updateAvailable && !isTrayWindow) {
           showToast(
-            `发现新版本 v${info.latestVersion}，可在「设置 → 软件更新」查看`,
+            t("toast.accountUpdateAvailable", { version: info.latestVersion }),
             "info"
           );
         }

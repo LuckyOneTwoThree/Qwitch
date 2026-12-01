@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getMockLogs } from "../data/mockStoreLoader";
 import { computeMockLogStats, matchesLogCleanup, mergeUniqueLogs } from "./logStateUtils";
+import { t } from "../i18n";
 import type {
   ActionLogCleanupRequest,
   ActionLogItem,
@@ -66,7 +67,7 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
         setLogsState(logList);
         setBackendLogStats(stats);
       } catch (err) {
-        showToast(`刷新日志失败：${String(err)}`, "error");
+        showToast(t("toast.logsRefreshFailed", { err: String(err) }), "error");
       }
     },
     [isTauriRuntime, showToast]
@@ -96,7 +97,7 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
       logLimitRef.current = Math.min(LOG_MAX_LIMIT, logsRef.current.length + more.length);
       setLogsState((prev) => mergeUniqueLogs(prev, more));
     } catch (err) {
-      showToast(`加载更多日志失败：${String(err)}`, "error");
+      showToast(t("toast.logsLoadMoreFailed", { err: String(err) }), "error");
     } finally {
       loadingMoreLogsRef.current = false;
     }
@@ -139,19 +140,19 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
       const formatFeedback = (count: number) =>
         typeof feedbackLabel === "function"
           ? feedbackLabel(count)
-          : feedbackLabel ?? `已归档 ${count} 条日志`;
+          : feedbackLabel ?? t("toast.logsArchiveDone", { count });
       if (isTauriRuntime) {
         try {
           const count = await invoke<number>("archive_action_logs", { request });
           await refreshLogs();
           if (count === 0) {
-            showToast("当前没有可归档的匹配日志", "info");
+            showToast(t("toast.logsArchiveNone"), "info");
           } else {
             showToast(formatFeedback(count), "success");
           }
           return count;
         } catch (err) {
-          showToast(`归档日志失败：${String(err)}`, "error");
+          showToast(t("toast.logsArchiveFailed", { err: String(err) }), "error");
           return null;
         }
       }
@@ -167,7 +168,7 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
         )
       );
       showToast(
-        count === 0 ? "当前没有可归档的匹配日志" : formatFeedback(count),
+        count === 0 ? t("toast.logsArchiveNone") : formatFeedback(count),
         count === 0 ? "info" : "success"
       );
       return count;
@@ -183,18 +184,18 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
       const formatFeedback = (count: number) =>
         typeof feedbackLabel === "function"
           ? feedbackLabel(count)
-          : feedbackLabel ?? `已恢复 ${count} 条日志到活跃视图`;
+          : feedbackLabel ?? t("toast.logsRestoreDone", { count });
       if (isTauriRuntime) {
         try {
           const count = await invoke<number>("unarchive_action_logs", { request });
           await refreshLogs();
           showToast(
-            count === 0 ? "没有可恢复的归档日志" : formatFeedback(count),
+            count === 0 ? t("toast.logsRestoreNone") : formatFeedback(count),
             count === 0 ? "info" : "success"
           );
           return count;
         } catch (err) {
-          showToast(`恢复日志失败：${String(err)}`, "error");
+          showToast(t("toast.logsRestoreFailed", { err: String(err) }), "error");
           return null;
         }
       }
@@ -208,7 +209,7 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
         )
       );
       showToast(
-        count === 0 ? "没有可恢复的归档日志" : formatFeedback(count),
+        count === 0 ? t("toast.logsRestoreNone") : formatFeedback(count),
         count === 0 ? "info" : "success"
       );
       return count;
@@ -224,18 +225,18 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
       const formatFeedback = (count: number) =>
         typeof feedbackLabel === "function"
           ? feedbackLabel(count)
-          : feedbackLabel ?? `已删除 ${count} 条日志`;
+          : feedbackLabel ?? t("toast.logsDeleteDone", { count });
       if (isTauriRuntime) {
         try {
           const count = await invoke<number>("delete_action_logs", { request });
           await refreshLogs();
           showToast(
-            count === 0 ? "没有可删除的匹配日志" : formatFeedback(count),
+            count === 0 ? t("toast.logsDeleteNone") : formatFeedback(count),
             count === 0 ? "info" : "success"
           );
           return count;
         } catch (err) {
-          showToast(`删除日志失败：${String(err)}`, "error");
+          showToast(t("toast.logsDeleteFailed", { err: String(err) }), "error");
           return null;
         }
       }
@@ -245,7 +246,7 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
       ).length;
       setLogsState((prev) => prev.filter((item) => !matchesLogCleanup(item, request, logScope)));
       showToast(
-        count === 0 ? "没有可删除的匹配日志" : formatFeedback(count),
+        count === 0 ? t("toast.logsDeleteNone") : formatFeedback(count),
         count === 0 ? "info" : "success"
       );
       return count;
@@ -265,12 +266,12 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
           const fileName = res.filePath.split(/[\\/]/).pop() ?? res.filePath;
           showToast(
             res.archivedCount > 0
-              ? `已导出 ${res.count} 条并归档（${fileName}）`
-              : `已导出 ${res.count} 条至 archives/${fileName}`,
+              ? t("toast.logsExportDoneArchived", { count: res.count, file: fileName })
+              : t("toast.logsExportDoneFile", { count: res.count, file: fileName }),
             "success"
           );
         } catch (err) {
-          showToast(`导出日志失败：${String(err)}`, "error");
+          showToast(t("toast.logsExportFailed", { err: String(err) }), "error");
         }
         return;
       }
@@ -281,7 +282,7 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
         return true;
       });
       if (targetItems.length === 0) {
-        showToast("当前视图没有可导出的操作日志", "info");
+        showToast(t("toast.logsExportEmpty"), "info");
         return;
       }
       const blob = new Blob(
@@ -307,9 +308,12 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
       anchor.click();
       URL.revokeObjectURL(url);
       if (archiveAfterExport && scope === "active") {
-        await archiveLogs({ scope: "active" }, `已导出 ${targetItems.length} 条并全部归档`);
+        await archiveLogs(
+          { scope: "active" },
+          t("toast.logsExportDoneAndArchived", { count: targetItems.length })
+        );
       } else {
-        showToast(`已导出 ${targetItems.length} 条操作日志`, "success");
+        showToast(t("toast.logsExportDoneCount", { count: targetItems.length }), "success");
       }
     },
     [archiveLogs, isTauriRuntime, logScope, logsState, refreshLogs, showToast]

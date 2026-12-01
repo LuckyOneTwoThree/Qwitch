@@ -6,7 +6,7 @@ import {
   normalizeAppSettings,
   sanitizeAppSettingsPatch,
 } from "./settingsUtils";
-import { LOCALE_STORAGE_KEY, normalizeLocalePreference, setGlobalLocale } from "../i18n";
+import { LOCALE_STORAGE_KEY, normalizeLocalePreference, setGlobalLocale, t } from "../i18n";
 import type { AppSettings } from "../types/qwitch";
 
 const getInitialTheme = (): "light" | "dark" => {
@@ -188,10 +188,7 @@ export function useSettingsStore({
                   { adapterId: id }
                 );
               } catch (err) {
-                showToast(
-                  `插件 ${id} 未获得信任确认：${String(err)}`,
-                  "warning"
-                );
+                showToast(t("toast.pluginTrustDenied", { id, err: String(err) }), "warning");
                 return false;
               }
             }
@@ -220,7 +217,7 @@ export function useSettingsStore({
               if (touchesJitter) jitterDirtyRef.current = false;
               if (touchesRetention) logRetentionDirtyRef.current = false;
               applyIncomingSettings(saved);
-              if (!silent) showToast("设置已保存", "success");
+              if (!silent) showToast(t("toast.settingsSaved"), "success");
               return true;
             } catch (err) {
               // 回滚只恢复已保存字段，保留未保存的抖动/日志保留草稿
@@ -230,7 +227,7 @@ export function useSettingsStore({
               syncThemeStorage(previous.theme);
               setGlobalLocale(normalizeLocalePreference(previous.locale));
               setCustomClientPaths(previous.customClientPaths);
-              showToast(`保存设置失败：${String(err)}`, "error");
+              showToast(t("toast.settingsSaveFailed", { err: String(err) }), "error");
               return false;
             }
           } else {
@@ -252,7 +249,7 @@ export function useSettingsStore({
             if (touchesJitter) jitterDirtyRef.current = false;
             if (touchesRetention) logRetentionDirtyRef.current = false;
             applyIncomingSettings(payload);
-            if (!silent) showToast("设置已保存", "success");
+            if (!silent) showToast(t("toast.settingsSaved"), "success");
             return true;
           }
         });

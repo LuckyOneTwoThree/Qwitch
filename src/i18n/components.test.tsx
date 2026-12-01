@@ -1,0 +1,75 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const h = vi.hoisted(() => ({
+  useQwitch: vi.fn(),
+}));
+
+vi.mock("../context/QwitchContext", () => ({ useQwitch: h.useQwitch }));
+
+import { AccountStatusBadge, ClaimStatusBadge } from "../components/StatusBadge";
+import { UpdateBanner } from "../components/UpdateBanner";
+import { setGlobalLocale } from "./index";
+
+afterEach(() => {
+  cleanup();
+  setGlobalLocale("zh-CN", false);
+});
+
+beforeEach(() => {
+  h.useQwitch.mockReset();
+  h.useQwitch.mockReturnValue({
+    isTauriRuntime: true,
+    showToast: vi.fn(),
+    updateInfo: {
+      updateAvailable: true,
+      currentVersion: "0.9.9",
+      latestVersion: "1.0.0",
+      releaseUrl: "https://example.com/releases/v1.0.0",
+      releaseNotes: "",
+      assetName: "Qwitch_1.0.0_x64.dmg",
+      assetUrl: "https://example.com/Qwitch_1.0.0_x64.dmg",
+      assetSize: 1024,
+      checksumsUrl: "https://example.com/SHA256SUMS.txt",
+      strategy: "auto_install",
+      platformLabel: "macOS",
+      canAutoInstall: true,
+      hint: "",
+    },
+  });
+});
+
+describe("localized component rendering", () => {
+  it("re-renders status badges when the global locale changes", () => {
+    setGlobalLocale("en", false);
+    render(<AccountStatusBadge status="expired" />);
+    expect(screen.getByText("Expired")).toBeTruthy();
+
+    act(() => setGlobalLocale("zh-TW", false));
+    expect(screen.getByText("憑證過期")).toBeTruthy();
+
+    act(() => setGlobalLocale("zh-CN", false));
+    expect(screen.getByText("凭据过期")).toBeTruthy();
+  });
+
+  it("localizes derived claim states without remounting", () => {
+    setGlobalLocale("zh-TW", false);
+    render(<ClaimStatusBadge status="available" />);
+    expect(screen.getByText("今日待領")).toBeTruthy();
+
+    act(() => setGlobalLocale("en", false));
+    expect(screen.getByText("Claimable")).toBeTruthy();
+  });
+
+  it("updates the update banner copy and primary action label on switch", () => {
+    setGlobalLocale("en", false);
+    render(<UpdateBanner onOpenSettings={() => {}} />);
+    expect(screen.getByText(/Update available/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Update to v1.0.0" })).toBeTruthy();
+
+    act(() => setGlobalLocale("zh-TW", false));
+    expect(screen.getByText(/發現新版本/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "立即更新到 v1.0.0" })).toBeTruthy();
+  });
+});

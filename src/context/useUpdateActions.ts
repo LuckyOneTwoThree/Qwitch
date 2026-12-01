@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useQwitch } from "../context/QwitchContext";
+import { t, useI18n } from "../i18n";
 
 /**
  * 更新动作的统一实现（安装 / 打开下载页）。
@@ -17,6 +18,7 @@ import { useQwitch } from "../context/QwitchContext";
  */
 export function useUpdateActions() {
   const { updateInfo, showToast } = useQwitch();
+  const { t: rt } = useI18n();
   const [installing, setInstalling] = useState(false);
 
   /** 打开浏览器下载页（macOS 或不支持应用内安装时使用）。 */
@@ -27,7 +29,7 @@ export function useUpdateActions() {
       try {
         await invoke("open_update_url", { url: target });
       } catch (err) {
-        showToast(`打开下载页失败：${String(err)}`, "error");
+        showToast(t("toast.updateOpenUrlFailed", { err: String(err) }), "error");
       }
     },
     [showToast, updateInfo]
@@ -52,7 +54,7 @@ export function useUpdateActions() {
 
     if (installing) return;
     if (!updateInfo.assetUrl || !updateInfo.assetName || !updateInfo.checksumsUrl) {
-      showToast("更新信息不完整，请前往设置页查看详情", "warning");
+      showToast(t("toast.updateIncompleteInfo"), "warning");
       return;
     }
 
@@ -66,14 +68,15 @@ export function useUpdateActions() {
       showToast(message, "success");
     } catch (err) {
       setInstalling(false);
-      showToast(`更新失败：${String(err)}`, "error");
+      showToast(t("toast.updateFailed", { err: String(err) }), "error");
     }
   }, [installing, openDownloadPage, showToast, updateInfo]);
 
   /** 主行为按钮的文案与无障碍标签，按平台/能力区分。 */
+  const version = updateInfo?.latestVersion ?? "";
   const primaryLabel = updateInfo?.canAutoInstall
-    ? `立即更新到 v${updateInfo?.latestVersion ?? ""}`
-    : `下载 v${updateInfo?.latestVersion ?? ""}`;
+    ? rt("toast.updateInstallLabel", { version })
+    : rt("toast.updateDownloadLabel", { version });
 
   return { installing, runPrimaryAction, openDownloadPage, primaryLabel };
 }

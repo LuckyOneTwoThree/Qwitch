@@ -155,7 +155,7 @@ export function ApiProviderModal({
   const handleTest = async () => {
     if (testing) return;
     if (!baseUrl.trim()) {
-      showToast("请先填写 Base URL", "warning");
+      showToast(t("api.toastMissingBaseUrl"), "warning");
       return;
     }
     const seq = ++testSeqRef.current;
@@ -337,7 +337,7 @@ export function ApiProviderModal({
                 </div>
                 {selectedPreset && (
                   <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-                    {selectedPreset.tagline} · 默认协议：
+                    {t("api.presetDefaultProtocol", { tagline: selectedPreset.tagline })}
                     <span className="font-mono text-zinc-700 dark:text-zinc-300">
                       {selectedPreset.wireProtocol}
                     </span>
@@ -406,7 +406,10 @@ export function ApiProviderModal({
                   onChange={(v) => setAuthScheme(v as ApiAuthScheme)}
                   options={AUTH_OPTIONS.map((o) => ({
                     value: o.value,
-                    label: o.label,
+                    label:
+                      o.value === "custom_header"
+                        ? t("api.authCustomHeader")
+                        : o.label,
                   }))}
                   ariaLabel={t("api.fieldAuthScheme")}
                   className="h-9 w-full justify-between"

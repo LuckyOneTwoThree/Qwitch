@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
 import { useQwitch } from "../../context/QwitchContext";
+import { useI18n } from "../../i18n";
 import type { ToastTone } from "../../types/qwitch";
 
 /**
@@ -55,6 +56,7 @@ export function ToastViewport({
   contained?: boolean;
 }) {
   const { toast, dismissToast } = useQwitch();
+  const { t } = useI18n();
 
   useEffect(() => {
     if (!toast) return;
@@ -88,7 +90,7 @@ export function ToastViewport({
           <button
             type="button"
             onClick={dismissToast}
-            aria-label="关闭提示"
+            aria-label={t("common.close")}
             className={`shrink-0 rounded p-0.5 opacity-75 transition hover:opacity-100 ${toneStyle.closeHover}`}
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />

@@ -82,10 +82,9 @@ pub async fn request_plugin_trust(
         format!("{} {}", found.entry.command, found.entry.args.join(" "))
     };
 
-    let already_trusted = load_app_settings(&state.db)
-        .trusted_adapters
-        .iter()
-        .any(|t| t == &id);
+    let settings = load_app_settings(&state.db);
+    let locale = crate::i18n::resolve_locale(&settings.locale);
+    let already_trusted = settings.trusted_adapters.iter().any(|t| t == &id);
     let store = Arc::clone(&state.plugin_trust_tickets);
     let id_for_dialog = id.clone();
     let display = format!("{} ({})", found.name, found.version);
@@ -93,26 +92,14 @@ pub async fn request_plugin_trust(
     // 原生模态对话框（AppKit NSAlert 等）必须在主线程执行
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || {
-        let title = if already_trusted {
-            "确认重新信任已变更的外部插件"
-        } else {
-            "确认信任外部插件"
-        };
-        let detail = if already_trusted {
-            format!(
-                "插件：{display}\nID：{id_for_dialog}\n入口：{entry_summary}\n内容校验：{hash_preview}…\n\n\
-                 检测到该插件的内容哈希已发生变更（或尚未固定校验哈希）。\
-                 重新信任后，系统将固定新的内容哈希，并在随 Qwitch 启动时允许其读取本机客户端凭据与当前用户目录下的文件。\n\n\
-                 仅在你确认该变更是安全升级或来源可信时继续。"
-            )
-        } else {
-            format!(
-                "插件：{display}\nID：{id_for_dialog}\n入口：{entry_summary}\n内容校验：{hash_preview}…\n\n\
-                 信任后，该插件将随 Qwitch 启动并被授予访问本机客户端凭据的能力，\
-                 可读取当前用户目录下的文件。\n\n\
-                 仅在你确认该插件来源可信时继续。"
-            )
-        };
+        let (title, detail) = crate::i18n::plugin_trust_dialog(
+            locale,
+            already_trusted,
+            &display,
+            &id_for_dialog,
+            &entry_summary,
+            &hash_preview,
+        );
         let result = rfd::MessageDialog::new()
             .set_title(title)
             .set_description(detail)
@@ -127,7 +114,7 @@ pub async fn request_plugin_trust(
         .map_err(|e| format!("信任确认对话框执行失败: {e}"))?;
 
     if !confirmed {
-        return Err("已取消：未授予该插件的信任".into());
+        return Err(crate::i18n::plugin_trust_cancelled(locale).into());
     }
 
     Ok(super::issue_plugin_trust_ticket(&store, &id, &content_hash))
@@ -322,6 +309,8 @@ pub async fn save_app_settings(
         settings.jitter_min_ms = settings.jitter_min_ms.max(500);
         settings.jitter_max_ms = settings.jitter_max_ms.max(settings.jitter_min_ms);
         let previous = load_app_settings(&db);
+        let locale_changed = settings.locale != previous.locale;
+        let next_locale = settings.locale.clone();
         // 端口只能经由 update_gateway_port_cmd 变更；普通设置保存不得覆盖已持久化端口
         settings.gateway_port = previous.gateway_port.max(1024);
         for (tool, path) in &settings.custom_client_paths {
@@ -389,6 +378,10 @@ pub async fn save_app_settings(
         );
         let _ = app.emit("qwitch://settings-updated", &settings);
         let _ = app.emit("qwitch://logs-updated", ());
+        // 原生托盘菜单不在 WebView 内，语言切换后需主动重建（内部会调度到主线程）。
+        if locale_changed {
+            crate::refresh_tray_locale(&app, &next_locale);
+        }
         Ok(settings)
     })
     .await

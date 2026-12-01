@@ -15,8 +15,10 @@ static LIVE_WIRE_IDS: RwLock<Option<HashMap<(String, String), String>>> = RwLock
 /// 实时/本地/预设探测得到的 `(tool_id, canonical_model_id) -> (context_window, max_output_tokens, is_authoritative)`。
 /// `is_authoritative = true` 表示来自真实探测、本机读取或人工填写（`"live" | "client" | "manual"`），
 /// 不允许被非权威的 `"preset"` 条目覆盖。
-static LIVE_MODEL_LIMITS: RwLock<Option<HashMap<(String, String), (Option<u64>, Option<u64>, bool)>>> =
-    RwLock::new(None);
+type ModelLimitEntry = (Option<u64>, Option<u64>, bool);
+type LiveModelLimits = HashMap<(String, String), ModelLimitEntry>;
+
+static LIVE_MODEL_LIMITS: RwLock<Option<LiveModelLimits>> = RwLock::new(None);
 
 /// 工具 ID 别名归一：注册与查询使用同一套 key 规则。
 fn wire_registry_tool_key(tool_id: &str) -> &str {

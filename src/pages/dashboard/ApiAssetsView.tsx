@@ -149,14 +149,24 @@ export function ApiAssetsView({
       });
       if (res.ok) {
         showToast(
-          `${provider.name} 连接成功（${res.latencyMs} ms，探测到 ${res.modelCount} 个模型）`,
+          t("api.toastTestOk", {
+            name: provider.name,
+            ms: res.latencyMs,
+            count: res.modelCount,
+          }),
           "success"
         );
       } else {
-        showToast(`${provider.name} 探测异常：${res.error || "连接失败"}`, "warning");
+        showToast(
+          t("api.toastTestAnomaly", {
+            name: provider.name,
+            error: res.error || t("api.toastConnectionFailed"),
+          }),
+          "warning"
+        );
       }
     } catch (err) {
-      showToast(`测试失败：${String(err)}`, "error");
+      showToast(t("api.toastTestFailed", { err: String(err) }), "error");
     } finally {
       setTestingId(null);
     }
@@ -169,7 +179,7 @@ export function ApiAssetsView({
     try {
       if (keyModal.mode === "add") {
         if (!keySecret.trim()) {
-          showToast("请输入 API Key", "warning");
+          showToast(t("api.toastMissingKeyInput"), "warning");
           return;
         }
         const ok = await addApiProviderKey({
@@ -201,7 +211,7 @@ export function ApiAssetsView({
       .map((s) => s.trim())
       .filter(Boolean);
     if (tokens.length === 0) {
-      showToast("请输入至少一个模型 ID（支持逗号或换行分隔）", "warning");
+      showToast(t("api.toastMissingModels"), "warning");
       return;
     }
     const existingIds = new Set(provider.manualModels.map((m) => m.id));
@@ -232,7 +242,7 @@ export function ApiAssetsView({
         <div
           role="status"
           aria-busy="true"
-          aria-label="正在加载 API 资产"
+          aria-label={t("api.loadingAria")}
           className="space-y-2.5 rounded-2xl border border-zinc-200/70 bg-white/70 p-4 dark:border-white/12 dark:bg-zinc-900/40"
         >
           <div className="skeleton h-4 w-44 rounded" />
@@ -432,21 +442,25 @@ export function ApiAssetsView({
                       className="btn btn-xs btn-secondary gap-1"
                     >
                       <Edit3 className="h-3 w-3" aria-hidden="true" />
-                      配置
+                      {t("api.configure")}
                     </button>
                     <button
                       type="button"
                       onClick={() => toggleApiProvider(provider.id, !provider.enabled)}
-                      title={provider.enabled ? "停用该厂商" : "启用该厂商"}
+                      title={
+                        provider.enabled
+                          ? t("api.disableProvider")
+                          : t("api.enableProvider")
+                      }
                       className="btn btn-xs btn-secondary gap-1"
                     >
                       <Power className="h-3 w-3" aria-hidden="true" />
-                      {provider.enabled ? "停用" : "启用"}
+                      {provider.enabled ? t("api.disableAction") : t("api.enableAction")}
                     </button>
                     <button
                       type="button"
                       onClick={() => setDeleteTarget(provider)}
-                      title="删除厂商"
+                      title={t("api.deleteProvider")}
                       className="btn btn-xs btn-ghost text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -458,7 +472,7 @@ export function ApiAssetsView({
                 <div className="mt-3 space-y-1.5 border-t border-zinc-100 pt-3 dark:border-white/[0.06]">
                   {keys.length === 0 ? (
                     <div className="text-xs text-zinc-500 dark:text-zinc-400">
-                      暂无 API Key，点击右上角「添加 Key」即可加入号池调度。
+                      {t("api.noKeysInline")}
                     </div>
                   ) : (
                     keys.map((acc) => (

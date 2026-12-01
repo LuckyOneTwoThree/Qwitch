@@ -67,7 +67,12 @@ export function PluginCenterCard({
       onToast(t("plugins.installedToast", { name: installed.name, id: installed.id }), "success");
     } catch (e) {
       const msg = String(e);
-      if (!msg.includes("已取消")) {
+      // 后端取消文案随语言变化；取消是用户主动行为，不应弹错误提示。
+      const cancelled =
+        msg.includes("已取消") ||
+        /cancel+ed/i.test(msg) ||
+        msg.includes("trust was not granted");
+      if (!cancelled) {
         onToast(msg, "error");
       }
     } finally {

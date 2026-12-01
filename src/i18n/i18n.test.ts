@@ -1,14 +1,27 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { zhCN } from "./locales/zh-CN";
 import { zhTW } from "./locales/zh-TW";
 import { en } from "./locales/en";
-import { resolveLocale, setGlobalLocale, t } from "./index";
+import {
+  formatDateTime,
+  formatNumber,
+  formatTime,
+  getResolvedLocale,
+  normalizeLocalePreference,
+  resolveLocale,
+  setGlobalLocale,
+  t,
+} from "./index";
 
 function extractPlaceholders(text: string): string[] {
   const matches = text.match(/\{([a-zA-Z0-9_]+)\}/g) ?? [];
   return [...new Set(matches)].sort();
 }
+
+afterEach(() => {
+  setGlobalLocale("zh-CN", false);
+});
 
 describe("i18n dictionaries & engine", () => {
   it("keeps zh-CN, zh-TW, and en keys 100% aligned with non-empty values", () => {
@@ -57,5 +70,41 @@ describe("i18n dictionaries & engine", () => {
     setGlobalLocale("zh-CN", false);
     expect(document.documentElement.lang).toBe("zh-CN");
     expect(t("common.save")).toBe("保存");
+  });
+
+  it("keeps the Vitest system fallback deterministic and normalizes bad preferences", () => {
+    // 测试环境没有显式 localStorage 时，system 固定回落 zh-CN，
+    // 避免宿主机语言让既有中文断言随机失败。
+    setGlobalLocale("system", false);
+    expect(getResolvedLocale()).toBe("zh-CN");
+
+    expect(normalizeLocalePreference("fr-FR")).toBe("system");
+    expect(normalizeLocalePreference(undefined)).toBe("system");
+    expect(normalizeLocalePreference("en")).toBe("en");
+  });
+
+  it("formats numbers and dates according to the resolved locale", () => {
+    expect(formatNumber(1234567.89, { notation: "compact" }, "en")).toBe("1.2M");
+    expect(formatNumber(1234567.89, { notation: "compact" }, "zh-CN")).toBe("123万");
+    expect(formatNumber(1234567.89, { notation: "compact" }, "zh-TW")).toBe("123萬");
+
+    const sample = new Date(2026, 11, 1, 13, 5);
+    expect(formatTime(sample, { hour: "2-digit", minute: "2-digit" }, "en")).toBe("01:05 PM");
+    expect(formatTime(sample, { hour: "2-digit", minute: "2-digit" }, "zh-CN")).toBe("13:05");
+
+    const dateOptions: Intl.DateTimeFormatOptions = {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    };
+    expect(formatDateTime(sample, dateOptions, "en")).toBe("12/01/2026");
+    expect(formatDateTime(sample, dateOptions, "zh-CN")).toBe("2026/12/01");
+  });
+
+  it("falls back safely when a message key or date is invalid", () => {
+    // 运行期即使拿到字典里不存在的键，也只回显键名，不抛异常。
+    expect(t("missing.runtimeKey" as Parameters<typeof t>[0])).toBe("missing.runtimeKey");
+    expect(formatTime("not-a-date")).toBe("");
+    expect(formatDateTime(Number.NaN)).toBe("");
   });
 });

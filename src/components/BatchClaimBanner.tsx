@@ -12,11 +12,27 @@ function batchOutcome(
 ): "failure" | "all-skipped" | "success" {
   if (explicitOutcome) return explicitOutcome;
   if (!isRefresh) {
-    if (/异常\s+[1-9]/.test(statusLine) || statusLine.includes("失败")) {
+    // 兼容三语摘要：历史/兜底路径可能没有 explicitOutcome，
+    // 不能只认中文「异常/失败」，否则英文与繁中会被误判为成功。
+    if (
+      /异常\s+[1-9]/.test(statusLine) ||
+      statusLine.includes("失败") ||
+      statusLine.includes("失敗") ||
+      /failed\s+[1-9]/i.test(statusLine)
+    ) {
       return "failure";
     }
-    const claimed = Number(statusLine.match(/成功\s+(\d+)/)?.[1] ?? 1);
-    const skipped = Number(statusLine.match(/跳过\s+(\d+)/)?.[1] ?? 0);
+    const claimed = Number(
+      statusLine.match(/成功\s+(\d+)/)?.[1] ??
+        statusLine.match(/succeeded\s+(\d+)/i)?.[1] ??
+        1
+    );
+    const skipped = Number(
+      statusLine.match(/跳过\s+(\d+)/)?.[1] ??
+        statusLine.match(/跳過\s+(\d+)/)?.[1] ??
+        statusLine.match(/skipped\s+(\d+)/i)?.[1] ??
+        0
+    );
     if (claimed === 0 && skipped > 0) {
       return "all-skipped";
     }
@@ -239,7 +255,9 @@ export function BatchClaimBanner({
 
       <div
         role="progressbar"
-        aria-label={isRefresh ? "批量额度刷新进度" : "批量签到领取进度"}
+        aria-label={
+          isRefresh ? t("batch.progressRefreshAria") : t("batch.progressClaimAria")
+        }
         aria-valuenow={pct}
         aria-valuemin={0}
         aria-valuemax={100}

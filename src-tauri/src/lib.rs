@@ -3,6 +3,7 @@ pub mod agent_wiring;
 pub mod commands;
 pub mod domain;
 pub mod gateway;
+pub mod i18n;
 pub mod platform;
 pub mod plugins;
 pub mod scheduler;
@@ -42,6 +43,49 @@ fn apply_macos_app_icon() {
     unsafe {
         NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image));
     }
+}
+
+/// 按语言偏好构建托盘菜单，同时返回 tooltip 文案。
+fn build_tray_menu(
+    app: &tauri::AppHandle,
+    locale_pref: &str,
+) -> tauri::Result<(Menu<tauri::Wry>, &'static str)> {
+    let strings = i18n::tray_strings(i18n::resolve_locale(locale_pref));
+    let show_main = MenuItem::with_id(app, "show_main", strings.show_main, true, None::<&str>)?;
+    let open_agents =
+        MenuItem::with_id(app, "open_agents", strings.open_agents, true, None::<&str>)?;
+    let toggle_gateway = MenuItem::with_id(
+        app,
+        "toggle_gateway",
+        strings.toggle_gateway,
+        true,
+        None::<&str>,
+    )?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "quit", strings.quit, true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[&show_main, &open_agents, &toggle_gateway, &sep, &quit],
+    )?;
+    Ok((menu, strings.tooltip))
+}
+
+/// 语言切换后重建托盘菜单与 tooltip。
+///
+/// macOS 的 AppKit 菜单只能在主线程操作，因此统一调度到主线程，
+/// 调用方可以安全地从 `spawn_blocking` 任务里触发。
+pub fn refresh_tray_locale(app: &tauri::AppHandle, locale_pref: &str) {
+    let app = app.clone();
+    let locale_pref = locale_pref.to_string();
+    let _ = app.clone().run_on_main_thread(move || {
+        let Ok((menu, tooltip)) = build_tray_menu(&app, &locale_pref) else {
+            return;
+        };
+        if let Some(tray) = app.tray_by_id("qwitch-tray") {
+            let _ = tray.set_menu(Some(menu));
+            let _ = tray.set_tooltip(Some(tooltip));
+        }
+    });
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -488,23 +532,7 @@ pub fn run() {
                 });
             }
 
-            let show_main =
-                MenuItem::with_id(app, "show_main", "打开 Qwitch 主面板", true, None::<&str>)?;
-            let open_agents =
-                MenuItem::with_id(app, "open_agents", "Agent 接入与调度", true, None::<&str>)?;
-            let toggle_gateway = MenuItem::with_id(
-                app,
-                "toggle_gateway",
-                "启动 / 停止本地网关",
-                true,
-                None::<&str>,
-            )?;
-            let sep = PredefinedMenuItem::separator(app)?;
-            let quit = MenuItem::with_id(app, "quit", "退出 Qwitch", true, None::<&str>)?;
-            let menu = Menu::with_items(
-                app,
-                &[&show_main, &open_agents, &toggle_gateway, &sep, &quit],
-            )?;
+            let (menu, tray_tooltip) = build_tray_menu(app.handle(), &startup_settings.locale)?;
 
             #[cfg(target_os = "macos")]
             let tray_builder = TrayIconBuilder::with_id("qwitch-tray")
@@ -517,7 +545,7 @@ pub fn run() {
             tray_builder
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .tooltip("Qwitch - AI 多账号与 Agent 网关")
+                .tooltip(tray_tooltip)
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,

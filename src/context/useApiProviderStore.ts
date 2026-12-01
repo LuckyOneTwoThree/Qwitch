@@ -11,6 +11,7 @@ import type {
   UpdateApiProviderKeyInput,
 } from "../types/apiProvider";
 import { buildUpstreamEndpointPreview, maskApiKeyPreview } from "../types/apiProvider";
+import { t } from "../i18n";
 import type { AccountSummary, ToastTone } from "../types/qwitch";
 
 const MOCK_INITIAL_PROVIDERS: ApiProviderRecord[] = import.meta.env.DEV
@@ -115,16 +116,16 @@ export function useApiProviderStore({
           }
           return [...prev, rec];
         });
-        showToast(`已保存 API 厂商「${rec.name}」`, "success");
+        showToast(t("toast.apiProviderSaved", { name: rec.name }), "success");
         return rec;
       }
       try {
         const saved = await invoke<ApiProviderRecord>("save_api_provider_cmd", { input });
         await Promise.all([refreshApiProviders(), refreshAccounts()]);
-        showToast(`已保存 API 厂商「${saved.name}」`, "success");
+        showToast(t("toast.apiProviderSaved", { name: saved.name }), "success");
         return saved;
       } catch (err) {
-        showToast(`保存 API 厂商失败：${String(err)}`, "error");
+        showToast(t("toast.apiProviderSaveFailed", { err: String(err) }), "error");
         return null;
       }
     },
@@ -135,16 +136,16 @@ export function useApiProviderStore({
     async (id: string): Promise<boolean> => {
       if (!isTauriRuntime) {
         setApiProviders((prev) => prev.filter((p) => p.id !== id));
-        showToast("已删除 API 厂商", "success");
+        showToast(t("toast.apiProviderDeleted"), "success");
         return true;
       }
       try {
         await invoke("delete_api_provider_cmd", { id });
         await Promise.all([refreshApiProviders(), refreshAccounts()]);
-        showToast("已删除 API 厂商及关联 Key", "success");
+        showToast(t("toast.apiProviderDeletedWithKeys"), "success");
         return true;
       } catch (err) {
-        showToast(`删除失败：${String(err)}`, "error");
+        showToast(t("toast.apiDeleteFailed", { err: String(err) }), "error");
         return false;
       }
     },
@@ -166,7 +167,7 @@ export function useApiProviderStore({
         });
         setApiProviders(list);
       } catch (err) {
-        showToast(`切换状态失败：${String(err)}`, "error");
+        showToast(t("toast.apiToggleFailed", { err: String(err) }), "error");
       }
     },
     [isTauriRuntime, showToast]
@@ -207,16 +208,16 @@ export function useApiProviderStore({
   const addApiProviderKey = useCallback(
     async (input: AddApiProviderKeyInput): Promise<AccountSummary | null> => {
       if (!isTauriRuntime) {
-        showToast(`已添加 Key（${maskApiKeyPreview(input.apiKey)}）`, "success");
+        showToast(t("toast.apiKeyAddedPreview", { preview: maskApiKeyPreview(input.apiKey) }), "success");
         return null;
       }
       try {
         const acc = await invoke<AccountSummary>("add_api_provider_key_cmd", { input });
         await refreshAccounts();
-        showToast(`已添加 API Key「${acc.label}」`, "success");
+        showToast(t("toast.apiKeyAddedLabel", { label: acc.label }), "success");
         return acc;
       } catch (err) {
-        showToast(`添加 API Key 失败：${String(err)}`, "error");
+        showToast(t("toast.apiKeyAddFailed", { err: String(err) }), "error");
         return null;
       }
     },
@@ -226,16 +227,16 @@ export function useApiProviderStore({
   const updateApiProviderKey = useCallback(
     async (input: UpdateApiProviderKeyInput): Promise<AccountSummary | null> => {
       if (!isTauriRuntime) {
-        showToast("已更新 API Key", "success");
+        showToast(t("toast.apiKeyUpdated"), "success");
         return null;
       }
       try {
         const acc = await invoke<AccountSummary>("update_api_provider_key_cmd", { input });
         await refreshAccounts();
-        showToast(`已更新 API Key「${acc.label}」`, "success");
+        showToast(t("toast.apiKeyUpdatedLabel", { label: acc.label }), "success");
         return acc;
       } catch (err) {
-        showToast(`更新 API Key 失败：${String(err)}`, "error");
+        showToast(t("toast.apiKeyUpdateFailed", { err: String(err) }), "error");
         return null;
       }
     },
@@ -248,7 +249,7 @@ export function useApiProviderStore({
         setApiProviders((prev) =>
           prev.map((p) => (p.id === id ? { ...p, manualModels: models } : p))
         );
-        showToast(`已保存 ${models.length} 个模型`, "success");
+        showToast(t("toast.apiModelsSaved", { count: models.length }), "success");
         return true;
       }
       try {
@@ -257,10 +258,10 @@ export function useApiProviderStore({
           models,
         });
         await refreshApiProviders();
-        showToast(`已保存 ${models.length} 个自定义模型`, "success");
+        showToast(t("toast.apiCustomModelsSaved", { count: models.length }), "success");
         return true;
       } catch (err) {
-        showToast(`保存模型目录失败：${String(err)}`, "error");
+        showToast(t("toast.apiModelsSaveFailed", { err: String(err) }), "error");
         return false;
       }
     },

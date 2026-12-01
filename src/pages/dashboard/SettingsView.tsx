@@ -16,6 +16,7 @@ import {
   Info,
 } from "lucide-react";
 import { PluginCenterCard } from "../../components/plugins/PluginCenterCard";
+import { useI18n, type LocalePreference } from "../../i18n";
 
 export type SettingsTabId = "general" | "automation" | "clients" | "plugins" | "about";
 type SavingSectionKey = "jitter" | "logs" | "paths" | "plugins" | null;
@@ -134,6 +135,7 @@ export function SettingsView({
     saveAppSettings,
     showToast,
   } = useQwitch();
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab ?? "general");
 
   useEffect(() => {
@@ -338,6 +340,43 @@ export function SettingsView({
                         type="button"
                         aria-pressed={selected}
                         onClick={() => void saveAppSettings({ theme: opt.value }, true)}
+                        className={`btn btn-xs ${
+                          selected ? "btn-primary" : "btn-secondary"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+            <div className="rounded-xl border border-zinc-100 bg-zinc-50/70 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-800/40">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                    {t("settings.general.languageTitle")}
+                  </div>
+                  <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
+                    {t("settings.general.languageDesc")}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t("settings.general.languageTitle")}>
+                  {(
+                    [
+                      { label: t("settings.general.languageSystem"), value: "system" },
+                      { label: t("settings.general.languageZhCN"), value: "zh-CN" },
+                      { label: t("settings.general.languageZhTW"), value: "zh-TW" },
+                      { label: t("settings.general.languageEn"), value: "en" },
+                    ] as ReadonlyArray<{ label: string; value: LocalePreference }>
+                  ).map((opt) => {
+                    const selected = (appSettings.locale ?? "system") === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => void saveAppSettings({ locale: opt.value }, true)}
                         className={`btn btn-xs ${
                           selected ? "btn-primary" : "btn-secondary"
                         }`}

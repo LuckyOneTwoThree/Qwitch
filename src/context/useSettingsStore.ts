@@ -6,6 +6,7 @@ import {
   normalizeAppSettings,
   sanitizeAppSettingsPatch,
 } from "./settingsUtils";
+import { LOCALE_STORAGE_KEY, normalizeLocalePreference, setGlobalLocale } from "../i18n";
 import type { AppSettings } from "../types/qwitch";
 
 const getInitialTheme = (): "light" | "dark" => {
@@ -95,6 +96,7 @@ export function useSettingsStore({
       }
       setTheme(resolveTheme(normalized.theme));
       syncThemeStorage(normalized.theme);
+      setGlobalLocale(normalizeLocalePreference(normalized.locale));
       setCustomClientPaths(normalized.customClientPaths);
       if (forceDrafts || !jitterDirtyRef.current) {
         setJitterRangeMsState([normalized.jitterMinMs, normalized.jitterMaxMs]);
@@ -112,6 +114,18 @@ export function useSettingsStore({
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
   }, [theme]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === LOCALE_STORAGE_KEY && e.newValue) {
+        const nextLocale = normalizeLocalePreference(e.newValue);
+        setGlobalLocale(nextLocale, false);
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   // system 主题运行时跟随系统深浅色切换（兼容旧版 WKWebView addListener）
   useEffect(() => {
@@ -186,6 +200,7 @@ export function useSettingsStore({
             appSettingsRef.current = payload;
             setTheme(resolveTheme(payload.theme));
             syncThemeStorage(payload.theme);
+            setGlobalLocale(normalizeLocalePreference(payload.locale));
             setCustomClientPaths(payload.customClientPaths);
             if (touchesJitter) {
               setJitterRangeMsState([payload.jitterMinMs, payload.jitterMaxMs]);
@@ -213,6 +228,7 @@ export function useSettingsStore({
               appSettingsRef.current = previous;
               setTheme(resolveTheme(previous.theme));
               syncThemeStorage(previous.theme);
+              setGlobalLocale(normalizeLocalePreference(previous.locale));
               setCustomClientPaths(previous.customClientPaths);
               showToast(`保存设置失败：${String(err)}`, "error");
               return false;
@@ -222,6 +238,7 @@ export function useSettingsStore({
             appSettingsRef.current = payload;
             setTheme(resolveTheme(payload.theme));
             syncThemeStorage(payload.theme);
+            setGlobalLocale(normalizeLocalePreference(payload.locale));
             setCustomClientPaths(payload.customClientPaths);
             if (touchesJitter) {
               setJitterRangeMsState([payload.jitterMinMs, payload.jitterMaxMs]);

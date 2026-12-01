@@ -135,6 +135,8 @@ pub struct AppSettingsDto {
     pub jitter_max_ms: u64,
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_locale")]
+    pub locale: String,
     #[serde(default)]
     pub custom_client_paths: HashMap<String, String>,
     #[serde(default = "default_log_archive_after_days")]
@@ -167,12 +169,17 @@ fn default_gateway_port() -> u16 {
     8187
 }
 
+fn default_locale() -> String {
+    "system".to_string()
+}
+
 impl Default for AppSettingsDto {
     fn default() -> Self {
         Self {
             jitter_min_ms: 1500,
             jitter_max_ms: 3500,
             theme: "system".to_string(),
+            locale: default_locale(),
             custom_client_paths: HashMap::new(),
             log_archive_after_days: default_log_archive_after_days(),
             log_max_active_count: default_log_max_active_count(),

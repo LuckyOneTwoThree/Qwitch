@@ -4,7 +4,12 @@ import { useQwitch } from "../context/QwitchContext";
 /** 批量完成的视觉归类：失败（异常/失败字样）、全部跳过（无一成功）、成功。
  *  旧的实现只认「异常/失败」，冷切批次全部被跳过时（如豆包缺快照、已签过）
  *  也会显示绿色成功样式，用户会误以为「打开了客户端但什么都没发生」是成功。 */
-function batchOutcome(statusLine: string, isRefresh: boolean): "failure" | "all-skipped" | "success" {
+function batchOutcome(
+  statusLine: string,
+  isRefresh: boolean,
+  explicitOutcome?: "success" | "failure" | "all-skipped"
+): "failure" | "all-skipped" | "success" {
+  if (explicitOutcome) return explicitOutcome;
   if (!isRefresh) {
     if (/异常\s+[1-9]/.test(statusLine) || statusLine.includes("失败")) {
       return "failure";
@@ -66,7 +71,7 @@ export function BatchClaimBanner({
 
   if (inline) {
     if (!batchProgress.running) {
-      const outcome = batchOutcome(statusLine, isRefresh);
+      const outcome = batchOutcome(statusLine, isRefresh, batchProgress.outcome);
       const hasFailure = outcome === "failure";
       const allSkipped = outcome === "all-skipped";
       return (
@@ -144,7 +149,7 @@ export function BatchClaimBanner({
   }
 
   if (!batchProgress.running) {
-    const outcome = batchOutcome(statusLine, isRefresh);
+    const outcome = batchOutcome(statusLine, isRefresh, batchProgress.outcome);
     const hasFailure = outcome === "failure";
     const allSkipped = outcome === "all-skipped";
 

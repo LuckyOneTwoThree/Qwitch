@@ -1,9 +1,11 @@
 import type { AppSettings } from "../types/qwitch";
+import { normalizeLocalePreference } from "../i18n";
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   jitterMinMs: 1500,
   jitterMaxMs: 3500,
   theme: "system",
+  locale: "system",
   customClientPaths: {},
   logArchiveAfterDays: 14,
   logMaxActiveCount: 200,
@@ -47,6 +49,10 @@ export function normalizeAppSettings(
           : raw?.theme === "system"
             ? "system"
             : fallback.theme,
+    locale:
+      raw?.locale !== undefined
+        ? normalizeLocalePreference(raw.locale)
+        : normalizeLocalePreference(fallback.locale ?? "system"),
     customClientPaths: raw?.customClientPaths ?? fallback.customClientPaths,
     logArchiveAfterDays: sanitizeNonNegativeInt(
       raw?.logArchiveAfterDays,

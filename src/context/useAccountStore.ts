@@ -632,6 +632,7 @@ export function useAccountStore({
           completed: candidates.length,
           phase: "done",
           summaryText,
+          outcome: "success",
         });
         if (!isTrayWindow && pendingAutoClaimRef.current) {
           pendingAutoClaimRef.current = false;
@@ -847,6 +848,7 @@ export function useAccountStore({
         completed: candidates.length,
         phase: "done",
         summaryText,
+        outcome: claimedCount === 0 && skippedCount > 0 ? "all-skipped" : "success",
       });
       } finally {
         batchLaunchLockRef.current = false;

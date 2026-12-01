@@ -128,6 +128,7 @@ export interface AppSettings {
   jitterMinMs: number;
   jitterMaxMs: number;
   theme: "light" | "dark" | "system";
+  locale?: "system" | "zh-CN" | "zh-TW" | "en";
   customClientPaths: Record<string, string>;
   logArchiveAfterDays?: number;
   logMaxActiveCount?: number;
@@ -216,6 +217,7 @@ export interface BatchProgressState {
   phase: "checking" | "claiming" | "jitter_wait" | "switching" | "restoring" | "done";
   jitterSeconds?: number;
   summaryText?: string;
+  outcome?: "success" | "failure" | "all-skipped";
 }
 
 export interface SwitchDialogState {

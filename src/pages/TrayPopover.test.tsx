@@ -73,6 +73,8 @@ describe("TrayPopover", () => {
     fireEvent.click(screen.getByLabelText("切换深色或浅色主题"));
     expect(ctx.toggleTheme).toHaveBeenCalled();
     fireEvent.click(screen.getByLabelText("退出 Qwitch"));
+    expect(ctx.quitApp).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText("确认退出 Qwitch"));
     expect(ctx.quitApp).toHaveBeenCalled();
   });
 
@@ -440,16 +442,18 @@ describe("TrayPopover", () => {
     render(<TrayPopover onOpenMain={onOpenMain} />);
     fireEvent.click(screen.getByRole("tab", { name: /Agent 接入/ }));
 
-    const select = screen.getByLabelText("切换 DeepSeek Harness 默认模型") as HTMLSelectElement;
-    const optionsText = within(select)
-      .getAllByRole("option")
-      .map((o) => o.textContent ?? "");
+    const selectTrigger = screen.getByLabelText("切换 DeepSeek Harness 默认模型");
+    fireEvent.click(selectTrigger);
+    const listbox = screen.getByRole("listbox", { name: "切换 DeepSeek Harness 默认模型" });
+    const options = within(listbox).getAllByRole("option");
+    const optionsText = options.map((o) => o.textContent ?? "");
     expect(optionsText.some((t) => t.includes("DeepSeek-V4-Pro"))).toBe(true);
     expect(optionsText.some((t) => t.includes("Kimi-K3.1-Pro"))).toBe(true);
     // 严格隔离：未挂载的其它 Agent 号池模型不能混入
     expect(optionsText.some((t) => t.includes("Qwen4-Max"))).toBe(false);
 
-    fireEvent.change(select, { target: { value: kimiKey } });
+    const kimiOption = options.find((o) => (o.textContent ?? "").includes("Kimi-K3.1-Pro"))!;
+    fireEvent.click(kimiOption);
     expect(setAgentDefaultModel).toHaveBeenCalledWith("dsh", kimiKey);
 
     fireEvent.click(screen.getByLabelText("配置 DeepSeek Harness"));

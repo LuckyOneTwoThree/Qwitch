@@ -161,6 +161,12 @@ export function SettingsView({
   const [savingKey, setSavingKey] = useState<SavingSectionKey>(null);
   const [restartConfirmOpen, setRestartConfirmOpen] = useState(false);
   const [pendingRestartAgents, setPendingRestartAgents] = useState<string[]>([]);
+  const jitterDirty =
+    jitterRangeMs[0] !== (appSettings.jitterMinMs ?? 1200) ||
+    jitterRangeMs[1] !== (appSettings.jitterMaxMs ?? 3500);
+  const logsDirty =
+    logRetention.archiveAfterDays !== (appSettings.logArchiveAfterDays ?? 30) ||
+    logRetention.maxActiveCount !== (appSettings.logMaxActiveCount ?? 2000);
   const runningDesktopAgents = useMemo(
     () =>
       agentBindings.filter(
@@ -470,6 +476,11 @@ export function SettingsView({
               <div className="flex items-center gap-2 text-sm font-semibold">
                 <ShieldCheck className="h-4 w-4 text-emerald-500" aria-hidden="true" />
                 防风控串行调度参数
+                {jitterDirty && (
+                  <span className="badge border-amber-500/30 bg-amber-500/12 text-amber-800 dark:text-amber-300">
+                    未保存
+                  </span>
+                )}
               </div>
               <button
                 type="button"
@@ -520,7 +531,7 @@ export function SettingsView({
                       : 0;
                     setJitterRangeMs([next, jitterRangeMs[1]]);
                   }}
-                  className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-800"
+                  className="field-input w-full"
                 />
               </div>
               <div>
@@ -543,7 +554,7 @@ export function SettingsView({
                       : 0;
                     setJitterRangeMs([jitterRangeMs[0], next]);
                   }}
-                  className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-800"
+                  className="field-input w-full"
                 />
               </div>
             </div>
@@ -559,6 +570,11 @@ export function SettingsView({
               <div className="flex items-center gap-2 text-sm font-semibold">
                 <Archive className="h-4 w-4 text-amber-500" aria-hidden="true" />
                 日志保留与自动归档策略
+                {logsDirty && (
+                  <span className="badge border-amber-500/30 bg-amber-500/12 text-amber-800 dark:text-amber-300">
+                    未保存
+                  </span>
+                )}
               </div>
               <button
                 type="button"
@@ -618,7 +634,7 @@ export function SettingsView({
                       archiveAfterDays: next,
                     });
                   }}
-                  className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-800"
+                  className="field-input w-full"
                 />
               </div>
               <div>
@@ -644,7 +660,7 @@ export function SettingsView({
                       maxActiveCount: next,
                     });
                   }}
-                  className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-800"
+                  className="field-input w-full"
                 />
               </div>
             </div>
@@ -744,7 +760,7 @@ export function SettingsView({
                   }
                 }}
                 aria-label="网关监听端口"
-                className="w-40 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 font-mono text-sm text-zinc-900 focus:border-brand-400 disabled:cursor-not-allowed disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                className="field-input w-40 font-mono text-sm"
               />
               <button
                 type="button"
@@ -853,7 +869,7 @@ export function SettingsView({
                           setPathDraftsDirty(true);
                         }}
                         placeholder="自定义客户端路径（留空使用自动探测路径）"
-                        className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-1.5 font-mono text-[11px] text-zinc-900 focus:border-zinc-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                        className="field-input w-full font-mono text-[11px]"
                       />
                     </div>
                   </div>

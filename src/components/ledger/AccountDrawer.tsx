@@ -1,19 +1,24 @@
 import React, { useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
+  AlertCircle,
   ArrowLeftRight,
+  Check,
+  ClipboardPaste,
   Cpu,
   Globe,
   KeyRound,
   Loader2,
   PauseCircle,
+  Pencil,
   PlayCircle,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
-import type { AccountSummary } from "../../types/qwitch";
+import type { AccountSummary, AuthMethod } from "../../types/qwitch";
 import { useQwitch } from "../../context/QwitchContext";
 import { ToolBrandIcon } from "../ToolBrandIcon";
 import { OverflowMenu } from "../ui/OverflowMenu";
@@ -154,10 +159,12 @@ function CapabilityChip({
 export function AccountDrawer({
   account,
   onClose,
+  onOpenBindModal,
   returnFocusTo,
 }: {
   account: AccountSummary | null;
   onClose: () => void;
+  onOpenBindModal?: (account: AccountSummary, preferredMethod?: AuthMethod) => void;
   /** 关闭后要还焦点的元素（通常是触发行） */
   returnFocusTo?: HTMLElement | null;
 }) {
@@ -170,10 +177,16 @@ export function AccountDrawer({
     toggleAccountDisabled,
     deleteAccount,
     launchToolClient,
+    renameAccount,
+    recoverAccount,
     batchProgress,
   } = useQwitch();
 
   const [refreshing, setRefreshing] = React.useState(false);
+  const [recovering, setRecovering] = React.useState(false);
+  const [editingLabel, setEditingLabel] = React.useState(false);
+  const [labelDraft, setLabelDraft] = React.useState("");
+  const [renaming, setRenaming] = React.useState(false);
   // 渲染期不能调 Date.now()（不纯，会在每次重渲染时产生不同结果）
   const [nowMs, setNowMs] = React.useState<number | null>(null);
   const [confirmDelete, setConfirmDelete] = React.useState(false);
@@ -205,10 +218,13 @@ export function AccountDrawer({
   useEffect(() => {
     if (!open) {
       setNowMs(null);
+      setEditingLabel(false);
       return;
     }
     setNowMs(Date.now());
-  }, [open, account?.id]);
+    setEditingLabel(false);
+    setLabelDraft(account?.label ?? "");
+  }, [open, account?.id, account?.label]);
 
   const recentLogs = useMemo(() => {
     if (!account) return [];
@@ -227,6 +243,23 @@ export function AccountDrawer({
   const buckets = account.latestQuota?.buckets ?? [];
   const stale = isSnapshotStale(account.latestQuota?.fetchedAt);
   const busy = Boolean(batchProgress?.running);
+  const needsRecovery = account.status === "expired" || account.status === "risk_paused";
+  const missingApiToken = account.hasApiToken === false;
+
+  const handleSaveRename = async () => {
+    if (renaming) return;
+    const trimmed = labelDraft.trim();
+    const hasCustomAlias = Boolean(account.accountName && account.accountName !== account.label);
+    if ((!trimmed && hasCustomAlias) || (trimmed && trimmed !== account.label)) {
+      setRenaming(true);
+      try {
+        await renameAccount(account.id, trimmed);
+      } finally {
+        setRenaming(false);
+      }
+    }
+    setEditingLabel(false);
+  };
 
   const content = (
     <>
@@ -236,14 +269,78 @@ export function AccountDrawer({
         aria-modal="false"
         aria-label={`${account.label} 详情`}
         tabIndex={-1}
-        className="fixed top-0 right-0 z-[50] flex h-full w-[380px] max-w-[92vw] flex-col border-l border-zinc-200/80 bg-white shadow-[-16px_0_40px_-24px_rgba(15,23,42,0.28)] outline-none dark:border-white/[0.08] dark:bg-[#111216]"
+        className="fixed top-0 right-0 z-[50] flex h-full w-[380px] max-w-[92vw] animate-slide-in-r flex-col border-l border-zinc-200/80 bg-white shadow-[-16px_0_40px_-24px_rgba(15,23,42,0.28)] outline-none dark:border-white/[0.08] dark:bg-[#111216]"
       >
         <header className="flex shrink-0 items-start gap-2.5 border-b border-zinc-200/70 px-4 py-3.5 dark:border-white/[0.07]">
           <ToolBrandIcon toolId={account.toolId} size="sm" decorative />
           <div className="min-w-0 flex-1">
-            <h2 className="truncate text-[14px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
-              {account.label}
-            </h2>
+            {editingLabel ? (
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  value={labelDraft}
+                  disabled={renaming}
+                  onChange={(e) => setLabelDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleSaveRename();
+                    } else if (e.key === "Escape") {
+                      e.stopPropagation();
+                      setLabelDraft(account.label);
+                      setEditingLabel(false);
+                    }
+                  }}
+                  placeholder={account.accountName ? `留空恢复 ${account.accountName}` : "输入账号别名"}
+                  aria-label="编辑账号别名"
+                  autoFocus
+                  className="field-input min-w-0 flex-1 py-0.5 text-xs font-medium"
+                />
+                <button
+                  type="button"
+                  disabled={renaming}
+                  onClick={() => void handleSaveRename()}
+                  aria-label="保存账号别名"
+                  className="btn btn-icon btn-primary h-6 w-6 !p-0"
+                >
+                  {renaming ? (
+                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={renaming}
+                  onClick={() => {
+                    setLabelDraft(account.label);
+                    setEditingLabel(false);
+                  }}
+                  aria-label="取消重命名"
+                  className="btn btn-icon btn-secondary h-6 w-6 !p-0"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1">
+                <h2 className="truncate text-[14px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
+                  {account.label}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLabelDraft(account.label);
+                    setEditingLabel(true);
+                  }}
+                  title="修改账号别名"
+                  aria-label={`修改 ${account.label} 别名`}
+                  className="shrink-0 rounded p-0.5 text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                >
+                  <Pencil className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </div>
+            )}
             <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
               <span className="truncate">{toolMeta.name}</span>
               {account.latestQuota?.planName && (
@@ -270,6 +367,58 @@ export function AccountDrawer({
         </header>
 
         <div className="min-h-0 flex-1 overflow-y-auto">
+          {(needsRecovery || missingApiToken) && (
+            <section className="border-b border-amber-500/25 bg-amber-500/[0.08] px-4 py-3 dark:border-amber-400/20 dark:bg-amber-500/10">
+              <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium">
+                    {missingApiToken
+                      ? "仅绑定本机切号快照，授权后开启查额与签到"
+                      : account.status === "expired"
+                        ? "在线凭据已过期，需重新授权或粘贴新凭据"
+                        : "账号处于风控暂停状态，可尝试恢复或重新授权"}
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    {onOpenBindModal && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onOpenBindModal(account, "webview_oauth")}
+                          className="btn btn-xs btn-primary gap-1"
+                        >
+                          <Globe className="h-3 w-3" aria-hidden="true" />
+                          {missingApiToken ? "在线授权" : "重新授权"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenBindModal(account, "token_paste")}
+                          className="btn btn-xs btn-secondary gap-1"
+                        >
+                          <ClipboardPaste className="h-3 w-3" aria-hidden="true" />
+                          粘贴凭据
+                        </button>
+                      </>
+                    )}
+                    {needsRecovery && (
+                      <button
+                        type="button"
+                        disabled={recovering || busy}
+                        onClick={() => {
+                          setRecovering(true);
+                          void recoverAccount(account.id).finally(() => setRecovering(false));
+                        }}
+                        className="btn btn-xs btn-secondary gap-1"
+                      >
+                        <RotateCcw className={`h-3 w-3 ${recovering ? "animate-spin" : ""}`} aria-hidden="true" />
+                        {recovering ? "恢复中…" : "重试恢复"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
           {/* 额度 */}
           <section className="border-b border-zinc-200/70 px-4 py-3.5 dark:border-white/[0.07]">
             <div className="mb-2 flex items-center justify-between">

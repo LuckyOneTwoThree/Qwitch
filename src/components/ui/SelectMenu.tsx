@@ -17,6 +17,7 @@ export function SelectMenu({
   ariaLabel,
   className = "",
   minMenuWidth = 180,
+  disabled = false,
 }: {
   value: string;
   options: SelectMenuOption[];
@@ -24,6 +25,7 @@ export function SelectMenu({
   ariaLabel: string;
   className?: string;
   minMenuWidth?: number;
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<{
@@ -148,8 +150,9 @@ export function SelectMenu({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={ariaLabel}
+        disabled={disabled}
         onClick={() => setOpen((v) => !v)}
-        className={`field-input inline-flex h-8 items-center justify-between gap-2 whitespace-nowrap py-0 pl-2.5 pr-2 text-xs ${
+        className={`field-input inline-flex h-8 items-center justify-between gap-2 whitespace-nowrap py-0 pl-2.5 pr-2 text-xs disabled:cursor-not-allowed disabled:opacity-60 ${
           open ? "border-brand-500 ring-2 ring-brand-500/15 dark:border-brand-400" : ""
         } ${className}`}
       >

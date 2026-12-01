@@ -10,6 +10,7 @@ import {
   Globe,
   Link2,
   Loader2,
+  PanelRightOpen,
   PauseCircle,
   Pencil,
   PlayCircle,
@@ -37,9 +38,11 @@ function formatQuotaNumber(value: number): string {
 export const AccountCard = React.memo(function AccountCard({
   account,
   onOpenBindModal,
+  onOpenDetail,
 }: {
   account: AccountSummary;
   onOpenBindModal?: (account: AccountSummary, preferredMethod?: AuthMethod) => void;
+  onOpenDetail?: (account: AccountSummary) => void;
 }) {
   const {
     refreshAccountQuota,
@@ -785,6 +788,15 @@ export const AccountCard = React.memo(function AccountCard({
             <OverflowMenu
               label={`账号管理 ${account.label}`}
               items={[
+                ...(onOpenDetail
+                  ? [
+                      {
+                        label: "查看详情",
+                        icon: PanelRightOpen,
+                        onSelect: () => onOpenDetail(account),
+                      },
+                    ]
+                  : []),
                 {
                   label: "修改别名",
                   icon: Pencil,

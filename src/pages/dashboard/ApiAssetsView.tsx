@@ -2,14 +2,18 @@ import { useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
   Edit3,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
   PlugZap,
   Plus,
   Power,
+  Search,
   ShieldAlert,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import { useQwitch } from "../../context/QwitchContext";
 import {
@@ -80,7 +84,10 @@ export function ApiAssetsView({
   } | null>(null);
   const [keyLabel, setKeyLabel] = useState("");
   const [keySecret, setKeySecret] = useState("");
+  const [showKeySecret, setShowKeySecret] = useState(false);
   const [keySaving, setKeySaving] = useState(false);
+  const [providerSearch, setProviderSearch] = useState("");
+  const [expandedModelInputIds, setExpandedModelInputIds] = useState<Set<string>>(() => new Set());
 
   // 单厂商下手动模型维护：按 provider id 分桶存储，避免「全部厂商」视图下
   // 多个输入框共享同一 state 导致互相串扰
@@ -97,13 +104,20 @@ export function ApiAssetsView({
     return map;
   }, [accounts]);
 
-  const visibleProviders = useMemo(
-    () =>
-      selectedProviderId
-        ? apiProviders.filter((p) => p.id === selectedProviderId)
-        : apiProviders,
-    [apiProviders, selectedProviderId]
-  );
+  const visibleProviders = useMemo(() => {
+    if (selectedProviderId) {
+      return apiProviders.filter((p) => p.id === selectedProviderId);
+    }
+    const q = providerSearch.trim().toLowerCase();
+    if (!q) return apiProviders;
+    return apiProviders.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.baseUrl.toLowerCase().includes(q) ||
+        p.wireProtocol.toLowerCase().includes(q) ||
+        p.manualModels.some((m) => m.id.toLowerCase().includes(q))
+    );
+  }, [apiProviders, selectedProviderId, providerSearch]);
 
   const openCreateModal = (presetId?: string) => {
     setEditingProvider(null);
@@ -242,11 +256,7 @@ export function ApiAssetsView({
             <button
               type="button"
               onClick={() => setPresetCategory("all")}
-              className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                presetCategory === "all"
-                  ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                  : "bg-zinc-100 text-zinc-600 hover:text-zinc-900 dark:bg-white/[0.06] dark:text-zinc-300"
-              }`}
+              className={`chip ${presetCategory === "all" ? "chip-active" : ""}`}
             >
               全部 ({API_PROVIDER_PRESETS.length})
             </button>
@@ -255,11 +265,7 @@ export function ApiAssetsView({
                 key={cat.id}
                 type="button"
                 onClick={() => setPresetCategory(cat.id)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                  presetCategory === cat.id
-                    ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                    : "bg-zinc-100 text-zinc-600 hover:text-zinc-900 dark:bg-white/[0.06] dark:text-zinc-300"
-                }`}
+                className={`chip ${presetCategory === cat.id ? "chip-active" : ""}`}
               >
                 {cat.label}
               </button>
@@ -300,6 +306,37 @@ export function ApiAssetsView({
         </div>
       ) : (
         <div className="space-y-3">
+          {!selectedProviderId && apiProviders.length >= 3 && (
+            <div className="relative max-w-sm">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={providerSearch}
+                onChange={(e) => setProviderSearch(e.target.value)}
+                placeholder="搜索 API 厂商、Base URL 或模型 ID…"
+                aria-label="搜索 API 厂商"
+                className="field-input w-full py-1.5 pr-8 pl-8"
+              />
+              {providerSearch && (
+                <button
+                  type="button"
+                  onClick={() => setProviderSearch("")}
+                  aria-label="清除搜索"
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
+          {visibleProviders.length === 0 && providerSearch.trim() && (
+            <div className="rounded-2xl border border-dashed border-zinc-300/80 bg-white/50 px-6 py-10 text-center text-xs text-zinc-500 dark:border-zinc-700/70 dark:bg-zinc-900/30 dark:text-zinc-400">
+              未找到匹配「{providerSearch.trim()}」的 API 厂商
+            </div>
+          )}
           {visibleProviders.map((provider) => {
             const keys = keysByProvider.get(provider.id) ?? [];
             const isTesting = testingId === provider.id;
@@ -311,7 +348,7 @@ export function ApiAssetsView({
             return (
               <section
                 key={provider.id}
-                className="rounded-2xl border border-zinc-200/80 bg-white p-4 shadow-2xs dark:border-white/[0.08] dark:bg-[#14161b]"
+                className="surface-card p-4"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 space-y-1">
@@ -379,6 +416,7 @@ export function ApiAssetsView({
                       onClick={() => {
                         setKeyLabel("");
                         setKeySecret("");
+                        setShowKeySecret(false);
                         setKeyModal({ mode: "add", provider });
                       }}
                       className="btn btn-xs btn-secondary gap-1"
@@ -452,6 +490,7 @@ export function ApiAssetsView({
                             onClick={() => {
                               setKeyLabel(acc.label);
                               setKeySecret("");
+                              setShowKeySecret(false);
                               setKeyModal({ mode: "edit", provider, account: acc });
                             }}
                             className="btn btn-xs btn-ghost"
@@ -485,6 +524,23 @@ export function ApiAssetsView({
                       <Sparkles className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" aria-hidden="true" />
                       <span>已维护模型目录（{provider.manualModels.length}）</span>
                     </div>
+                    {selectedProviderId !== provider.id && provider.manualModels.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedModelInputIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(provider.id)) next.delete(provider.id);
+                            else next.add(provider.id);
+                            return next;
+                          })
+                        }
+                        className="btn btn-xs btn-ghost gap-1"
+                      >
+                        <Plus className="h-3 w-3" aria-hidden="true" />
+                        {expandedModelInputIds.has(provider.id) ? "收起" : "添加模型"}
+                      </button>
+                    )}
                   </div>
                   {provider.manualModels.length > 0 && (
                     <div className="mb-2.5 flex flex-wrap gap-1.5">
@@ -506,7 +562,9 @@ export function ApiAssetsView({
                       ))}
                     </div>
                   )}
-                  {(selectedProviderId === provider.id || provider.manualModels.length === 0) && (
+                  {(selectedProviderId === provider.id ||
+                    provider.manualModels.length === 0 ||
+                    expandedModelInputIds.has(provider.id)) && (
                     <div className="flex flex-wrap items-center gap-2">
                       <input
                         type="text"
@@ -576,14 +634,28 @@ export function ApiAssetsView({
                 <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-200">
                   {keyModal.mode === "add" ? "API Key" : "新 API Key（留空则仅改别名）"}
                 </label>
-                <input
-                  type="password"
-                  value={keySecret}
-                  onChange={(e) => setKeySecret(e.target.value)}
-                  placeholder="sk-..."
-                  autoComplete="off"
-                  className="field-input w-full font-mono text-xs"
-                />
+                <div className="relative">
+                  <input
+                    type={showKeySecret ? "text" : "password"}
+                    value={keySecret}
+                    onChange={(e) => setKeySecret(e.target.value)}
+                    placeholder="sk-..."
+                    autoComplete="off"
+                    className="field-input w-full pr-8 font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowKeySecret((v) => !v)}
+                    aria-label={showKeySecret ? "隐藏密钥" : "显示密钥"}
+                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                  >
+                    {showKeySecret ? (
+                      <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
               </div>
             </div>
             <div className="flex justify-end gap-2 border-t border-zinc-200/70 px-5 py-3 dark:border-white/[0.08]">

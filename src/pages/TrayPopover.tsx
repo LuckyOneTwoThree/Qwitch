@@ -36,6 +36,7 @@ import { AccountStatusBadge, ClaimStatusBadge } from "../components/StatusBadge"
 import { toQuotaView } from "../components/ledger/ledgerModel";
 import { QwitchLogo, ToolBrandIcon } from "../components/ToolBrandIcon";
 import { AgentBrandIcon } from "../components/AgentBrandIcon";
+import { SelectMenu } from "../components/ui/SelectMenu";
 import type { ToolId } from "../types/qwitch";
 import type { TrayNavigateTarget } from "../types/pool";
 
@@ -76,12 +77,19 @@ export function TrayPopover({
 
   const [trayTab, setTrayTab] = useState<"accounts" | "pools">("accounts");
   const [confirmUnbindAgentId, setConfirmUnbindAgentId] = useState<string | null>(null);
+  const [confirmQuit, setConfirmQuit] = useState(false);
 
   useEffect(() => {
     if (!confirmUnbindAgentId) return;
     const timer = window.setTimeout(() => setConfirmUnbindAgentId(null), 3000);
     return () => window.clearTimeout(timer);
   }, [confirmUnbindAgentId]);
+
+  useEffect(() => {
+    if (!confirmQuit) return;
+    const timer = window.setTimeout(() => setConfirmQuit(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmQuit]);
 
   useEffect(() => {
     if (!isTauriRuntime) return;
@@ -372,21 +380,37 @@ export function TrayPopover({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={() => void refreshAllQuotas()}
-              disabled={isBusy || accounts.length === 0}
-              title="刷新全部额度"
-              aria-label="刷新全部额度"
-              className="btn btn-icon btn-secondary disabled:opacity-45"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${
-                  isBusy && batchProgress?.action === "refresh" ? "animate-spin" : ""
-                }`}
-                aria-hidden="true"
-              />
-            </button>
+            {trayTab === "pools" ? (
+              <button
+                type="button"
+                onClick={() => void detectAgentEnvironment()}
+                disabled={detectingAgents}
+                title="重新探测 Agent 安装路径与运行状态"
+                aria-label="重新探测 Agent 环境"
+                className="btn btn-icon btn-secondary disabled:opacity-45"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${detectingAgents ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void refreshAllQuotas()}
+                disabled={isBusy || accounts.length === 0}
+                title="刷新全部额度"
+                aria-label="刷新全部额度"
+                className="btn btn-icon btn-secondary disabled:opacity-45"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${
+                    isBusy && batchProgress?.action === "refresh" ? "animate-spin" : ""
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+            )}
 
             <button
               type="button"
@@ -517,20 +541,6 @@ export function TrayPopover({
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => void detectAgentEnvironment()}
-                  disabled={detectingAgents}
-                  aria-busy={detectingAgents}
-                  title="重新探测 Agent 安装路径与运行状态"
-                  aria-label="重新探测 Agent 环境"
-                  className="btn btn-icon btn-secondary shrink-0 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  <RefreshCw
-                    className={`h-3 w-3 ${detectingAgents ? "animate-spin" : ""}`}
-                    aria-hidden="true"
-                  />
-                </button>
                 <button
                   type="button"
                   onClick={() => void toggleGateway()}
@@ -696,35 +706,26 @@ export function TrayPopover({
                     </div>
 
                     <div className="flex items-center gap-1.5">
-                      <select
+                      <SelectMenu
                         value={selectedVal}
                         disabled={exposed.length === 0}
-                        aria-label={`切换 ${b.name} 默认模型`}
-                        onChange={(e) => {
-                          const val = e.target.value;
+                        ariaLabel={`切换 ${b.name} 默认模型`}
+                        minMenuWidth={220}
+                        className="h-7 min-w-0 flex-1 bg-zinc-50 text-[11px] dark:bg-zinc-800"
+                        options={
+                          exposed.length === 0
+                            ? [{ value: "", label: "-- 暂无可用模型，点右侧配置 --", disabled: true }]
+                            : exposed.map((m) => ({
+                                value: m.key,
+                                label: `★ ${m.collision ? m.displayName : `${m.displayName} · ${m.poolName}`}`,
+                              }))
+                        }
+                        onChange={(val) => {
                           if (val) {
                             setAgentDefaultModel(b.agentId, val);
                           }
                         }}
-                        className="field-input h-7 min-w-0 flex-1 bg-zinc-50 py-0 pl-2 text-[11px] font-medium disabled:opacity-60 dark:bg-zinc-800"
-                      >
-                        {exposed.length === 0 ? (
-                          <option value="">-- 暂无可用模型，点右侧配置 --</option>
-                        ) : (
-                          <>
-                            {!selectedVal && (
-                              <option value="" disabled>
-                                -- 选择默认模型 --
-                              </option>
-                            )}
-                            {exposed.map((m) => (
-                              <option key={m.key} value={m.key}>
-                                ★ {m.collision ? m.displayName : `${m.displayName} · ${m.poolName}`}
-                              </option>
-                            ))}
-                          </>
-                        )}
-                      </select>
+                      />
 
                       <button
                         type="button"
@@ -996,7 +997,7 @@ export function TrayPopover({
                               {onOpenMain && (
                                 <button
                                   type="button"
-                                  onClick={() => onOpenMain()}
+                                  onClick={() => onOpenMain({ nav: acc.toolId })}
                                   className="inline-flex shrink-0 items-center gap-0.5 font-medium underline underline-offset-2 transition hover:text-amber-950 dark:hover:text-amber-200"
                                 >
                                   去授权
@@ -1101,16 +1102,38 @@ export function TrayPopover({
           renderFooterClaimButton()
         )}
 
-        <button
-          type="button"
-          onClick={() => void quitApp()}
-          title="退出 Qwitch"
-          aria-label="退出 Qwitch"
-          className="btn btn-md btn-secondary shrink-0 gap-1 whitespace-nowrap"
-        >
-          <Power className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          退出
-        </button>
+        {(gateway.running || isBusy) && confirmQuit ? (
+          <button
+            type="button"
+            onClick={() => {
+              setConfirmQuit(false);
+              void quitApp();
+            }}
+            title="再次点击确认退出（将停止本地网关或中断任务）"
+            aria-label="确认退出 Qwitch"
+            className="btn btn-md btn-danger shrink-0 gap-1 whitespace-nowrap"
+          >
+            <Power className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            确认退出
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              if (gateway.running || isBusy) {
+                setConfirmQuit(true);
+              } else {
+                void quitApp();
+              }
+            }}
+            title="退出 Qwitch"
+            aria-label="退出 Qwitch"
+            className="btn btn-md btn-secondary shrink-0 gap-1 whitespace-nowrap"
+          >
+            <Power className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            退出
+          </button>
+        )}
       </footer>
 
       <ColdSwitchModal />

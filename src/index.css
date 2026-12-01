@@ -61,6 +61,7 @@
   --animate-shimmer: qw-shimmer 1.5s linear infinite;
   --animate-fade-up: qw-fade-up 0.28s var(--ease-soft) both;
   --animate-pop: qw-pop 0.2s var(--ease-soft) both;
+  --animate-slide-in-r: qw-slide-in-r 0.2s var(--ease-soft) both;
 }
 
 @keyframes qw-shimmer {
@@ -91,6 +92,17 @@
   to {
     opacity: 1;
     transform: scale(1);
+  }
+}
+
+@keyframes qw-slide-in-r {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
   }
 }
 

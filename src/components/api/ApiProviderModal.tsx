@@ -1,6 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
+  Eye,
+  EyeOff,
   Globe,
   KeyRound,
   Loader2,
@@ -74,6 +76,7 @@ export function ApiProviderModal({
   const [accentColor, setAccentColor] = useState("#4d6bfe");
   const [manualModels, setManualModels] = useState<ApiManualModelEntry[]>([]);
   const [initialApiKey, setInitialApiKey] = useState("");
+  const [showInitialKey, setShowInitialKey] = useState(false);
   const [initialKeyLabel, setInitialKeyLabel] = useState("");
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -119,6 +122,7 @@ export function ApiProviderModal({
     setTesting(false);
     setTestResult(null);
     setInitialApiKey("");
+    setShowInitialKey(false);
     setInitialKeyLabel("");
 
     if (editingProvider) {
@@ -286,11 +290,7 @@ export function ApiProviderModal({
                     <button
                       type="button"
                       onClick={() => setPresetCategory("all")}
-                      className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
-                        presetCategory === "all"
-                          ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                          : "bg-zinc-100 text-zinc-600 hover:text-zinc-900 dark:bg-white/[0.06] dark:text-zinc-300"
-                      }`}
+                      className={`chip ${presetCategory === "all" ? "chip-active" : ""}`}
                     >
                       全部 ({API_PROVIDER_PRESETS.length})
                     </button>
@@ -299,11 +299,7 @@ export function ApiProviderModal({
                         key={cat.id}
                         type="button"
                         onClick={() => setPresetCategory(cat.id)}
-                        className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
-                          presetCategory === cat.id
-                            ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                            : "bg-zinc-100 text-zinc-600 hover:text-zinc-900 dark:bg-white/[0.06] dark:text-zinc-300"
-                        }`}
+                        className={`chip ${presetCategory === cat.id ? "chip-active" : ""}`}
                       >
                         {cat.label}
                       </button>
@@ -458,15 +454,27 @@ export function ApiProviderModal({
                   第一把 API Key（保存后可继续追加多把 Key 组成号池）
                 </div>
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                  <div className="sm:col-span-2">
+                  <div className="relative sm:col-span-2">
                     <input
-                      type="password"
+                      type={showInitialKey ? "text" : "password"}
                       value={initialApiKey}
                       onChange={(e) => setInitialApiKey(e.target.value)}
                       placeholder="sk-..."
                       autoComplete="off"
-                      className="field-input w-full font-mono text-xs"
+                      className="field-input w-full pr-8 font-mono text-xs"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowInitialKey((v) => !v)}
+                      aria-label={showInitialKey ? "隐藏密钥" : "显示密钥"}
+                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                    >
+                      {showInitialKey ? (
+                        <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </button>
                   </div>
                   <div>
                     <input
@@ -519,7 +527,7 @@ export function ApiProviderModal({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center justify-end gap-2 border-t border-zinc-200/70 bg-white px-5 py-3 dark:border-white/[0.08] dark:bg-[#14161b]">
+          <div className="flex shrink-0 items-center justify-end gap-2 border-t border-zinc-200/70 bg-white px-5 py-3 dark:border-white/[0.08] dark:bg-[#141519]">
             <button type="button" onClick={onClose} className="btn btn-sm btn-secondary">
               取消
             </button>

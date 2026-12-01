@@ -3,8 +3,10 @@ import {
   Activity,
   ArrowRight,
   Bot,
+  Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Layers,
   Play,
   RefreshCw,
@@ -182,7 +184,31 @@ export function RoutingTraceView({
   >("all");
   const [search, setSearch] = useState("");
   const userToggledRef = useRef(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(traces[0]?.id ?? null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [copiedTraceId, setCopiedTraceId] = useState<string | null>(null);
+
+  const copyTraceSummary = (trace: RoutingTraceItem) => {
+    const lines = [
+      `[${trace.timestamp}] ${trace.agentId} · ${trace.poolName} (${trace.status})`,
+      `Protocol: ${WIRE_PROTOCOL_META[trace.incomingProtocol].label} -> ${WIRE_PROTOCOL_META[trace.upstreamProtocol].label}`,
+      `Model: ${trace.requestedModel} -> ${trace.finalModel}`,
+      `Metrics: TTFT ${trace.ttftMs}ms, ${trace.totalTokens} tok, cacheAffinity=${trace.cacheAffinityHit}`,
+      `Attempts (${trace.attempts.length}):`,
+      ...trace.attempts.map(
+        (a, i) =>
+          `  ${i + 1}. ${a.accountLabel} (${a.model}) -> ${a.outcome} (${a.latencyMs}ms): ${a.detail}`
+      ),
+    ];
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(lines.join("\n")).catch(() => {});
+    }
+    setCopiedTraceId(trace.id);
+    window.setTimeout(() => {
+      setCopiedTraceId((prev) => (prev === trace.id ? null : prev));
+    }, 1500);
+  };
 
   useEffect(() => {
     void refreshWorkspace?.();
@@ -303,7 +329,7 @@ export function RoutingTraceView({
     statusFilter !== "all";
 
   return (
-    <div className="surface-card flex flex-col overflow-hidden @3xl:h-full @3xl:min-h-0">
+    <div ref={rootRef} className="surface-card flex flex-col overflow-hidden @3xl:h-full @3xl:min-h-0">
       {/* 1. 顶部固定遥测指标栏 */}
       <section className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-200/80 bg-zinc-50/80 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
         <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs">
@@ -348,20 +374,16 @@ export function RoutingTraceView({
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
-            onClick={() => void refreshWorkspace?.()}
+            disabled={refreshing}
+            onClick={() => {
+              setRefreshing(true);
+              void Promise.resolve(refreshWorkspace?.()).finally(() => setRefreshing(false));
+            }}
             className="btn btn-xs btn-secondary gap-1 whitespace-nowrap"
             title="立即刷新最新路由记录"
           >
-            <RefreshCw className="h-3 w-3" aria-hidden="true" />
-            刷新
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenSimulation()}
-            className="btn btn-xs btn-brand-soft gap-1 whitespace-nowrap"
-          >
-            <Play className="h-3 w-3" aria-hidden="true" />
-            测试路由
+            <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} aria-hidden="true" />
+            {refreshing ? "刷新中…" : "刷新"}
           </button>
         </div>
       </section>
@@ -511,7 +533,8 @@ export function RoutingTraceView({
                   aria-expanded={isInlineOpen}
                   onClick={() => {
                     userToggledRef.current = true;
-                    setSelectedId(isInlineOpen ? null : trace.id);
+                    const isNarrow = rootRef.current ? rootRef.current.clientWidth < 768 : false;
+                    setSelectedId(isNarrow && isInlineOpen ? null : trace.id);
                   }}
                   className="flex w-full flex-col gap-1 px-3.5 py-2.5 text-left transition hover:bg-zinc-50/80 dark:hover:bg-zinc-800/40"
                 >
@@ -636,7 +659,22 @@ export function RoutingTraceView({
                       {selectedTrace.poolName}
                     </span>
                   </div>
-                  {renderStatusBadge(selectedTrace)}
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => copyTraceSummary(selectedTrace)}
+                      title="复制路由诊断摘要"
+                      className="btn btn-xs btn-ghost gap-1"
+                    >
+                      {copiedTraceId === selectedTrace.id ? (
+                        <Check className="h-3 w-3 text-emerald-500" aria-hidden="true" />
+                      ) : (
+                        <Copy className="h-3 w-3" aria-hidden="true" />
+                      )}
+                      {copiedTraceId === selectedTrace.id ? "已复制" : "复制诊断"}
+                    </button>
+                    {renderStatusBadge(selectedTrace)}
+                  </div>
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
                   <span>{selectedTrace.timestamp}</span>

@@ -344,6 +344,7 @@ export function Dashboard({
   const detailReturnFocusRef = useRef<HTMLElement | null>(null);
   const [logActionFilter, setLogActionFilter] = useState<LogActionFilter>("all");
   const [logResultFilter, setLogResultFilter] = useState<LogResultFilter>("all");
+  const [logToolFilter, setLogToolFilter] = useState<string>("all");
   const [logSearch, setLogSearch] = useState("");
   const [selectedLogIds, setSelectedLogIds] = useState<number[]>([]);
 
@@ -579,6 +580,7 @@ export function Dashboard({
     if (nav !== "logs") return [];
     const q = logSearch.trim().toLowerCase();
     return logs.filter((log) => {
+      if (logToolFilter !== "all" && log.toolId !== logToolFilter) return false;
       if (logActionFilter !== "all" && log.actionType !== logActionFilter) return false;
       if (logResultFilter !== "all" && log.resultStatus !== logResultFilter) return false;
       if (!q) return true;
@@ -588,7 +590,7 @@ export function Dashboard({
         .toLowerCase()
         .includes(q);
     });
-  }, [nav, logs, logActionFilter, logResultFilter, logSearch, adapters]);
+  }, [nav, logs, logToolFilter, logActionFilter, logResultFilter, logSearch, adapters]);
 
   useEffect(() => {
     if (nav !== "logs") return;
@@ -599,10 +601,9 @@ export function Dashboard({
     });
   }, [nav, filteredLogs]);
 
-  // 全局桌面快捷键：Cmd/Ctrl+K 聚焦搜索，Cmd/Ctrl+, 打开设置，Cmd/Ctrl+1~4 切换主工作区
+  // 全局桌面快捷键：Cmd/Ctrl+K 命令面板，/ 聚焦列表搜索，Cmd/Ctrl+, 打开设置，Cmd/Ctrl+1~5 切换主工作区
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
       // 只拦模态层：账号详情抽屉是非模态检视面板，开着时仍应能用 ⌘K
       if (document.querySelector('[role="alertdialog"], [role="dialog"][aria-modal="true"]')) return;
       const target = e.target as HTMLElement | null;
@@ -612,6 +613,15 @@ export function Dashboard({
           target!.tagName === "TEXTAREA" ||
           target!.tagName === "SELECT" ||
           target!.isContentEditable);
+
+      if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.key === "/" && !isEditing && searchInputRef.current) {
+          e.preventDefault();
+          searchInputRef.current.focus();
+        }
+        return;
+      }
+      if (e.altKey) return;
 
       const key = e.key.toLowerCase();
       if (key === "k") {
@@ -628,18 +638,21 @@ export function Dashboard({
         setNav("all");
       } else if (key === "2") {
         e.preventDefault();
-        setNav("agents");
+        setNav("api_assets");
       } else if (key === "3") {
         e.preventDefault();
-        setNav("routing");
+        setNav("agents");
       } else if (key === "4") {
+        e.preventDefault();
+        setNav("routing");
+      } else if (key === "5") {
         e.preventDefault();
         setNav("logs");
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [nav]);
+  }, []);
 
   // 只有 macOS 走 `titleBarStyle: "Overlay"`（见 tauri.conf.json），窗口没有原生标题栏，
   // 因此需要为左上角红绿灯按钮预留高度并自绘拖拽区。Windows / Linux 仍是原生装饰，
@@ -727,10 +740,10 @@ export function Dashboard({
     : true;
   const isBatchBusy = Boolean(batchProgress?.running);
 
-  // ⌘K 面板：账号优先（输入即定位），动作与导航兜底
+  // ⌘K 面板：全量账号优先（输入即定位），API 厂商、动作与导航兜底
   const paletteItems = useMemo<CommandItem[]>(() => {
-    // 与台账同序：最该处理的账号排在最前，⌘K 打开即可回车
-    const accountItems: CommandItem[] = sortLedgerAccounts(scopeAccounts, "risk").map((acc) => {
+    // 与台账同序：最该处理的账号排在最前，⌘K 打开即可回车；不随当前页面裁剪
+    const accountItems: CommandItem[] = sortLedgerAccounts(subscriptionAccounts, "risk").map((acc) => {
       const q = toQuotaView(acc);
       const meta =
         q.pct !== null
@@ -752,6 +765,16 @@ export function Dashboard({
         },
       };
     });
+
+    const providerItems: CommandItem[] = apiProviders.map((provider) => ({
+      id: `api:${provider.id}`,
+      group: "API 厂商",
+      label: provider.name,
+      meta: `${accountCountByTool.get(provider.id) ?? 0} Key`,
+      keywords: `api key ${provider.baseUrl} ${provider.wireProtocol}`,
+      icon: KeyRound,
+      run: () => setNav(provider.id),
+    }));
 
     const actionItems: CommandItem[] = [
       {
@@ -788,22 +811,36 @@ export function Dashboard({
         keywords: "gateway 网关 proxy",
         run: () => void toggleGateway(),
       },
+      {
+        id: "act:theme",
+        group: "操作",
+        label: theme === "dark" ? "切换为浅色主题" : "切换为深色主题",
+        icon: theme === "dark" ? Sun : Moon,
+        keywords: "theme dark light 主题 深色 浅色",
+        run: () => toggleTheme(),
+      },
     ];
 
     const navItems: CommandItem[] = [
+      { id: "nav:all", group: "导航", label: "订阅账号总览", icon: ShieldCheck, keywords: "accounts 订阅 账号", run: () => setNav("all") },
+      { id: "nav:api_assets", group: "导航", label: "API 资产管理", icon: KeyRound, keywords: "api key 厂商", run: () => setNav("api_assets") },
       { id: "nav:agents", group: "导航", label: "Agent 接入与调度", icon: Link2, keywords: "agent pool 号池", run: () => setNav("agents") },
       { id: "nav:routing", group: "导航", label: "路由观测", icon: Radio, keywords: "routing trace 路由", run: () => setNav("routing") },
       { id: "nav:logs", group: "导航", label: "操作日志", icon: ScrollText, keywords: "logs 日志 审计", run: () => setNav("logs") },
       { id: "nav:settings", group: "导航", label: "设置与环境", icon: Settings, keywords: "settings 设置 偏好", run: () => setNav("settings") },
     ];
 
-    return [...accountItems, ...actionItems, ...navItems];
+    return [...accountItems, ...providerItems, ...actionItems, ...navItems];
   }, [
-    scopeAccounts,
+    subscriptionAccounts,
+    apiProviders,
+    accountCountByTool,
     adapters,
     scopedStats.claimableCount,
     activeToolFilter,
     gateway.running,
+    theme,
+    toggleTheme,
     claimDailyBatch,
     refreshAllQuotas,
     toggleGateway,
@@ -987,7 +1024,7 @@ export function Dashboard({
           <div
             onMouseDown={isWindows ? onTitleBarMouseDown : undefined}
             onDoubleClick={isWindows ? onTitleBarDoubleClick : undefined}
-            className={`mb-4 flex items-center gap-2.5 px-1.5 ${isWindows ? "pt-2.5" : ""}`}
+            className={`mb-3 flex items-center gap-2.5 px-1.5 ${isWindows ? "pt-2.5" : ""}`}
           >
             <QwitchLogo size="md" />
             <div className="min-w-0">
@@ -997,6 +1034,21 @@ export function Dashboard({
               </div>
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            aria-label="打开命令面板"
+            className="mb-3.5 flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-zinc-50/80 px-2.5 py-1.5 text-[11.5px] text-zinc-500 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-800 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-400 dark:hover:border-white/[0.14] dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <Search className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">快速搜索 / 跳转…</span>
+            </span>
+            <kbd className="shrink-0 rounded border border-zinc-200 bg-white px-1 py-0.5 font-mono text-[10px] leading-none text-zinc-400 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500">
+              {reservesTrafficLightSpace ? "⌘K" : "Ctrl K"}
+            </kbd>
+          </button>
 
           <div className="space-y-5">
             <div>
@@ -1008,13 +1060,16 @@ export function Dashboard({
                   type="button"
                   onClick={() => {
                     setHighlightAgentId(null);
-                    // 始终回到该分区的根作用域（全部账号）。
-                    // 旧实现在工具子页（isAccountSection 仍为 true）时不会切换，
-                    // 导致侧栏「账号资产」变成死路：点击无反应却仍显示为当前页。
                     setNav("all");
                   }}
-                  aria-current={isAccountSection ? "page" : undefined}
-                  className={`nav-item ${isAccountSection ? "nav-item-active" : ""}`}
+                  aria-current={nav === "all" ? "page" : undefined}
+                  className={`nav-item ${
+                    nav === "all"
+                      ? "nav-item-active"
+                      : activeToolFilter
+                        ? "font-semibold text-zinc-900 dark:text-zinc-100"
+                        : ""
+                  }`}
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -1031,43 +1086,13 @@ export function Dashboard({
                   </span>
                 </button>
 
-                {/* 工具作用域 = 侧栏二级导航。
-                    原先用顶部横向 Tabs，9 个工具就要靠 computeVisibleToolCount()
-                    逐个 offsetWidth 测量 + 「展开 N」兜底；纵向列表天然可扩展，
-                    也不再需要把布局宽度塞进状态。 */}
+                {/* 工具作用域 = 侧栏二级导航（一级「订阅账号」即全部总览，不再重复「全部订阅」子项） */}
+                {(isInitializing || sidebarTools.length > 0) && (
                 <div
                   role="navigation"
                   aria-label="账号视图导航"
                   className="mt-0.5 mb-1 ml-2 space-y-px border-l border-zinc-200/70 pl-1.5 dark:border-white/[0.08]"
                 >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHighlightAgentId(null);
-                      setNav("all");
-                    }}
-                    aria-current={nav === "all" ? "page" : undefined}
-                    className={`flex w-full items-center gap-2 rounded-md px-2 py-1 text-[11.5px] transition ${
-                      nav === "all"
-                        ? "bg-zinc-900/[0.055] font-semibold text-zinc-900 dark:bg-white/[0.08] dark:text-zinc-50"
-                        : "text-zinc-500 hover:bg-zinc-900/[0.035] hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.05] dark:hover:text-zinc-100"
-                    }`}
-                  >
-                    <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] bg-zinc-100 text-zinc-500 ring-1 ring-black/6 dark:bg-zinc-800/80 dark:text-zinc-400 dark:ring-white/10">
-                      <Layers className="h-2.5 w-2.5" aria-hidden="true" />
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-left">全部订阅</span>
-                    <span
-                      className={`shrink-0 tabular-nums text-[10.5px] ${
-                        nav === "all"
-                          ? "text-zinc-600 dark:text-zinc-300"
-                          : "text-zinc-400 dark:text-zinc-500"
-                      }`}
-                    >
-                      {isInitializing ? "—" : subscriptionAccounts.length}
-                    </span>
-                  </button>
-
                   {isInitializing
                     ? [0, 1, 2].map((idx) => (
                         <div
@@ -1097,7 +1122,7 @@ export function Dashboard({
                         aria-current={active ? "page" : undefined}
                         className={`flex w-full items-center gap-2 rounded-md px-2 py-1 text-[11.5px] transition ${
                           active
-                            ? "bg-zinc-900/[0.055] font-semibold text-zinc-900 dark:bg-white/[0.08] dark:text-zinc-50"
+                            ? "bg-brand-500/10 font-semibold text-brand-800 dark:bg-brand-400/15 dark:text-brand-200"
                             : "text-zinc-500 hover:bg-zinc-900/[0.035] hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.05] dark:hover:text-zinc-100"
                         }`}
                       >
@@ -1113,7 +1138,7 @@ export function Dashboard({
                         <span
                           className={`shrink-0 tabular-nums text-[10.5px] ${
                             active
-                              ? "text-zinc-600 dark:text-zinc-300"
+                              ? "text-brand-700 dark:text-brand-300"
                               : "text-zinc-400 dark:text-zinc-500"
                           }`}
                         >
@@ -1123,6 +1148,7 @@ export function Dashboard({
                     );
                   })}
                 </div>
+                )}
 
                 <button
                   type="button"
@@ -1131,8 +1157,14 @@ export function Dashboard({
                     setApiCreateSeq(0);
                     setNav("api_assets");
                   }}
-                  aria-current={isApiAssetsSection ? "page" : undefined}
-                  className={`nav-item ${isApiAssetsSection ? "nav-item-active" : ""}`}
+                  aria-current={nav === "api_assets" ? "page" : undefined}
+                  className={`nav-item ${
+                    nav === "api_assets"
+                      ? "nav-item-active"
+                      : selectedApiProviderId
+                        ? "font-semibold text-zinc-900 dark:text-zinc-100"
+                        : ""
+                  }`}
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -1635,6 +1667,8 @@ export function Dashboard({
           <LogsToolbar
             allVisibleLogsSelected={allVisibleLogsSelected}
             filteredLogs={filteredLogs}
+            logToolFilter={logToolFilter}
+            setLogToolFilter={setLogToolFilter}
             logActionFilter={logActionFilter}
             setLogActionFilter={setLogActionFilter}
             logResultFilter={logResultFilter}
@@ -1691,9 +1725,10 @@ export function Dashboard({
                       ) : (
                         <kbd
                           aria-hidden="true"
-                          className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-zinc-200 bg-zinc-50 px-1 py-0.5 font-mono text-[10px] leading-none text-zinc-400 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500"
+                          title="按 / 聚焦列表搜索"
+                          className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 font-mono text-[10px] leading-none text-zinc-400 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500"
                         >
-                          {reservesTrafficLightSpace ? "⌘K" : "Ctrl K"}
+                          /
                         </kbd>
                       )}
                     </div>
@@ -2220,7 +2255,18 @@ export function Dashboard({
 
                       <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))]">
                         {group.accounts.map((acc) => (
-                          <AccountCard key={acc.id} account={acc} onOpenBindModal={openBindModal} />
+                          <AccountCard
+                            key={acc.id}
+                            account={acc}
+                            onOpenBindModal={openBindModal}
+                            onOpenDetail={(target) => {
+                              detailReturnFocusRef.current =
+                                document.activeElement instanceof HTMLElement
+                                  ? document.activeElement
+                                  : null;
+                              setDetailAccountId(target.id);
+                            }}
+                          />
                         ))}
 
                         {group.accounts.length === 1 && !isFiltered && (
@@ -2237,7 +2283,18 @@ export function Dashboard({
               ) : (
                 <div className="grid gap-3.5 [grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))]">
                   {sortedFlatAccounts.map((acc) => (
-                    <AccountCard key={acc.id} account={acc} onOpenBindModal={openBindModal} />
+                    <AccountCard
+                      key={acc.id}
+                      account={acc}
+                      onOpenBindModal={openBindModal}
+                      onOpenDetail={(target) => {
+                        detailReturnFocusRef.current =
+                          document.activeElement instanceof HTMLElement
+                            ? document.activeElement
+                            : null;
+                        setDetailAccountId(target.id);
+                      }}
+                    />
                   ))}
 
                   {activeToolFilter &&
@@ -2268,6 +2325,7 @@ export function Dashboard({
           {(nav === "agents" || nav === "pools") && (
             <AgentBindingsView
               highlightAgentId={highlightAgentId}
+              onNavigate={setNav}
               onOpenPluginSettings={() => {
                 setSettingsInitialTab("plugins");
                 setNav("settings");
@@ -2392,6 +2450,7 @@ export function Dashboard({
       <AccountDrawer
         account={detailAccount}
         returnFocusTo={detailReturnFocusRef.current}
+        onOpenBindModal={openBindModal}
         onClose={() => setDetailAccountId(null)}
       />
       </ErrorBoundary>

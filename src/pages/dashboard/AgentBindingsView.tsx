@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowDownWideNarrow,
+  ArrowRight,
   ArrowUp,
   Check,
   CheckCircle2,
@@ -15,6 +16,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PackageOpen,
+  Plus,
   Puzzle,
   RefreshCw,
   RotateCcw,
@@ -31,6 +33,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
+import type { NavSection } from "./types";
 import { invoke } from "@tauri-apps/api/core";
 import { useOptionalQwitch } from "../../context/QwitchContext";
 import { useCooldownNowMs, usePoolPrototype } from "../../context/usePoolPrototypeStore";
@@ -115,9 +118,11 @@ const AGENT_STRATEGY_OPTIONS: ReadonlyArray<{
 function NoSubscriptionAssets({
   agentName,
   loading,
+  onNavigate,
 }: {
   agentName: string;
   loading: boolean;
+  onNavigate?: (nav: NavSection) => void;
 }) {
   if (loading) {
     return (
@@ -143,6 +148,26 @@ function NoSubscriptionAssets({
         先在「订阅账号」里导入至少一个账号，回到这里就能为 {agentName} 勾选它开放的模型。
         没有账号的工具不会出现在上方切换栏——它们的模型列表还指不到任何上游。
       </p>
+      {onNavigate && (
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigate("all")}
+            className="btn btn-sm btn-primary gap-1.5"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            前往导入订阅账号
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate("api_assets")}
+            className="btn btn-sm btn-secondary gap-1.5"
+          >
+            添加 API 厂商
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -198,12 +223,24 @@ function agentStatusMeta(status: AgentBinding["status"]): {
   }
 }
 
+const AGENT_RAIL_COLLAPSED_KEY = "qwitch.agents.railCollapsed";
+
+function readAgentRailCollapsed(): boolean {
+  try {
+    return localStorage.getItem(AGENT_RAIL_COLLAPSED_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
 export function AgentBindingsView({
   highlightAgentId,
   onOpenPluginSettings,
+  onNavigate,
 }: {
   highlightAgentId?: TargetAgentId | null;
   onOpenPluginSettings?: () => void;
+  onNavigate?: (nav: NavSection) => void;
 }) {
   const qwitchCtx = useOptionalQwitch();
   const apiProviders = useMemo(
@@ -297,7 +334,18 @@ export function AgentBindingsView({
   } | null>(null);
   const [portModalOpen, setPortModalOpen] = useState(false);
   const [compatMap, setCompatMap] = useState<Record<string, CompatibilityReport>>({});
-  const [agentRailCollapsed, setAgentRailCollapsed] = useState(true);
+  const [agentRailCollapsed, setAgentRailCollapsed] = useState<boolean>(readAgentRailCollapsed);
+  const toggleAgentRail = () => {
+    setAgentRailCollapsed((v) => {
+      const next = !v;
+      try {
+        localStorage.setItem(AGENT_RAIL_COLLAPSED_KEY, String(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
   const [agentSearch, setAgentSearch] = useState("");
   const [agentStatusFilter, setAgentStatusFilter] = useState<
     "all" | "bound" | "drifted" | "unbound"
@@ -859,18 +907,18 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
         </div>
 
         <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
-          <span className="hidden min-w-0 truncate text-[11px] text-zinc-500 @2xl:inline dark:text-zinc-400">
-            选 Agent → 配模型 → 调主备顺位
-          </span>
-          <button
-            type="button"
-            onClick={() => setClearConfirm({ mode: "restore" })}
-            className="btn btn-xs btn-danger shrink-0 gap-1"
-            title="清除所有 Agent 的 Qwitch 配置：有备份则还原，无备份则强制清除 Qwitch 写入"
-          >
-            <Trash2 className="h-3 w-3" aria-hidden="true" />
-            全部清除
-          </button>
+          <OverflowMenu
+            display="text"
+            label="更多管理"
+            items={[
+              {
+                label: "全部清除 Qwitch 配置",
+                icon: Trash2,
+                danger: true,
+                onSelect: () => setClearConfirm({ mode: "restore" }),
+              },
+            ]}
+          />
         </div>
       </section>
 
@@ -878,7 +926,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
       <div
         className={`flex min-h-0 flex-1 flex-col @3xl:grid ${
           agentRailCollapsed
-            ? "@3xl:grid-cols-[56px_minmax(0,1fr)]"
+            ? "@3xl:grid-cols-[68px_minmax(0,1fr)]"
             : "@3xl:grid-cols-[232px_minmax(0,1fr)] @5xl:grid-cols-[248px_minmax(0,1fr)]"
         }`}
       >
@@ -904,15 +952,17 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             )}
             <button
               type="button"
-              onClick={() => setAgentRailCollapsed((v) => !v)}
+              onClick={toggleAgentRail}
               aria-label={agentRailCollapsed ? "展开 Agent 列表" : "收起 Agent 列表"}
               title={agentRailCollapsed ? "展开 Agent 列表" : "收起为图标轨"}
-              className="btn btn-icon btn-ghost h-6 w-6 shrink-0"
+              className={`btn btn-icon btn-ghost shrink-0 rounded-lg ${
+                agentRailCollapsed ? "h-9 w-9" : "h-7 w-7"
+              }`}
             >
               {agentRailCollapsed ? (
-                <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                <PanelLeftOpen className="h-[18px] w-[18px]" aria-hidden="true" />
               ) : (
-                <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+                <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
               )}
             </button>
           </div>
@@ -981,7 +1031,11 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
 
           {/* 列表主体：窄窗单行横向滚动 + 固定插件入口；宽窗纵向列表 */}
           <div className="flex items-center gap-2 @3xl:mt-2 @3xl:min-h-0 @3xl:flex-1 @3xl:flex-col @3xl:items-stretch">
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 @3xl:flex-col @3xl:items-stretch @3xl:overflow-x-visible @3xl:overflow-y-auto @3xl:pb-0">
+            <div
+              className={`flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 @3xl:flex-col @3xl:items-stretch @3xl:overflow-x-visible @3xl:overflow-y-auto @3xl:pb-0 ${
+                agentRailCollapsed ? "@3xl:gap-2" : ""
+              }`}
+            >
               {agentBindings.length === 0 && (
                 <div className="px-2 py-2 text-xs text-zinc-500 dark:text-zinc-400">
                   尚未加载到目标 Agent，请点击顶部「重新探测」
@@ -1031,7 +1085,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       aria-label={`${binding.name} 挂载卡片`}
                       className={`flex shrink-0 flex-row items-center gap-1.5 rounded-lg border transition ${
                         agentRailCollapsed
-                          ? "@3xl:flex-col @3xl:items-center @3xl:p-1"
+                          ? "px-2 py-1.5 @3xl:mx-auto @3xl:h-11 @3xl:w-11 @3xl:flex-col @3xl:items-center @3xl:justify-center @3xl:rounded-xl @3xl:p-0"
                           : "px-2 py-1.5 @3xl:flex-col @3xl:items-stretch @3xl:gap-1.5 @3xl:px-2.5 @3xl:py-2"
                       } ${
                         isSelected
@@ -1047,14 +1101,24 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                         aria-pressed={isSelected}
                         title={tipParts.join(" · ")}
                         className={`flex min-w-0 flex-1 items-center gap-2 text-left ${
-                          agentRailCollapsed ? "@3xl:justify-center" : ""
+                          agentRailCollapsed ? "@3xl:h-full @3xl:w-full @3xl:justify-center" : ""
                         }`}
                       >
                         <span className="relative inline-flex shrink-0">
-                          <AgentBrandIcon agentId={binding.agentId} size="xs" />
+                          <AgentBrandIcon
+                            agentId={binding.agentId}
+                            size="sm"
+                            className={
+                              agentRailCollapsed
+                                ? "@3xl:h-8 @3xl:w-8 @3xl:rounded-[9px]"
+                                : ""
+                            }
+                          />
                           <span
                             aria-hidden="true"
-                            className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-1 ring-white dark:ring-zinc-900 ${statusMeta.dotClass}`}
+                            className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-1 ring-white dark:ring-zinc-900 ${
+                              agentRailCollapsed ? "@3xl:h-2.5 @3xl:w-2.5 @3xl:ring-2" : ""
+                            } ${statusMeta.dotClass}`}
                           />
                         </span>
                         <div
@@ -1131,10 +1195,19 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   onClick={onOpenPluginSettings}
                   title="前往插件管理安装或启用更多 Agent 与订阅工具"
                   className={`inline-flex w-full items-center gap-1.5 rounded-lg border border-dashed border-zinc-300 bg-zinc-50/70 px-2 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-brand-500/70 hover:bg-brand-50/50 hover:text-brand-900 dark:border-zinc-700 dark:bg-zinc-900/40 dark:text-zinc-200 dark:hover:border-brand-400/60 dark:hover:bg-brand-500/10 dark:hover:text-brand-100 ${
-                    agentRailCollapsed ? "@3xl:justify-center @3xl:px-0" : "@3xl:justify-center"
+                    agentRailCollapsed
+                      ? "@3xl:mx-auto @3xl:h-10 @3xl:w-11 @3xl:justify-center @3xl:rounded-xl @3xl:px-0 @3xl:py-0"
+                      : "@3xl:justify-center"
                   }`}
                 >
-                  <Puzzle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <Puzzle
+                    className={
+                      agentRailCollapsed
+                        ? "h-3.5 w-3.5 shrink-0 @3xl:h-[18px] @3xl:w-[18px]"
+                        : "h-3.5 w-3.5 shrink-0"
+                    }
+                    aria-hidden="true"
+                  />
                   <span className={agentRailCollapsed ? "@3xl:hidden" : ""}>
                     <span className="@3xl:hidden">插件</span>
                     <span className="hidden @3xl:inline">插件管理 · 扩展更多</span>
@@ -1188,7 +1261,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
                   title="预览配置 Diff"
@@ -1208,7 +1281,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   className="btn btn-xs btn-secondary gap-1"
                 >
                   <FileCode2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span className="hidden @2xl/studio:inline">预览配置 Diff</span>
+                  <span className="hidden @lg/studio:inline">预览 Diff</span>
                 </button>
 
                 {activeBinding.status === "drifted" ? (
@@ -1231,18 +1304,18 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     className="btn btn-xs btn-primary gap-1"
                   >
                     <Wrench className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span className="hidden @2xl/studio:inline">查看差异并修复</span>
+                    <span className="hidden @lg/studio:inline">查看差异并修复</span>
                   </button>
                 ) : activeBinding.agentId === "opencode" ? (
                   <span
-                    className="hidden text-[11px] text-zinc-400 @2xl/studio:inline"
+                    className="hidden text-[11px] text-zinc-400 @lg/studio:inline"
                     title="OpenCode 为终端客户端，配置在下次启动/新会话生效"
                   >
                     下次启动生效
                   </span>
                 ) : !activeBinding.installed ? (
                   <span
-                    className="hidden text-[11px] text-zinc-400 @2xl/studio:inline"
+                    className="hidden text-[11px] text-zinc-400 @lg/studio:inline"
                     title="未检测到该客户端安装，请先在系统设置配置客户端路径"
                   >
                     未安装
@@ -1261,7 +1334,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       className={`h-3 w-3 shrink-0 ${restartingAgentId === activeBinding.agentId ? "animate-spin" : ""}`}
                       aria-hidden="true"
                     />
-                    <span className="hidden @2xl/studio:inline">
+                    <span className="hidden @lg/studio:inline">
                       {restartingAgentId === activeBinding.agentId
                         ? "处理中…"
                         : activeBinding.running
@@ -1271,31 +1344,28 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   </button>
                 )}
 
-                {activeBinding.mountedPoolIds.length > 0 ? (
-                  <button
-                    type="button"
-                    title="全部解绑并还原"
-                    aria-label="全部解绑并还原"
-                    onClick={() => openDiffForMountChange(activeBinding, [])}
-                    className="btn btn-xs btn-danger gap-1"
-                  >
-                    <Unlink className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span className="hidden @2xl/studio:inline">全部解绑并还原</span>
-                  </button>
-                ) : null}
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setClearConfirm({ mode: "force", agentId: activeBinding.agentId })
-                  }
-                  title="强制清除：仅删除该 Agent 配置中的 Qwitch 写入（保留其它配置）"
-                  aria-label="强制清除"
-                  className="btn btn-xs btn-secondary gap-1"
-                >
-                  <Trash2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span className="hidden @2xl/studio:inline">强制清除</span>
-                </button>
+                <OverflowMenu
+                  label={`${activeBinding.name} 更多操作`}
+                  items={[
+                    ...(activeBinding.mountedPoolIds.length > 0
+                      ? [
+                          {
+                            label: "全部解绑并还原",
+                            icon: Unlink,
+                            danger: true,
+                            onSelect: () => openDiffForMountChange(activeBinding, []),
+                          },
+                        ]
+                      : []),
+                    {
+                      label: "强制清除 Qwitch 写入",
+                      icon: Trash2,
+                      danger: true,
+                      onSelect: () =>
+                        setClearConfirm({ mode: "force", agentId: activeBinding.agentId }),
+                    },
+                  ]}
+                />
               </div>
             </div>
 
@@ -1450,8 +1520,18 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             (activeToolId ? (
             <div className="space-y-2.5">
               {isApiProviderToolId(activeToolId) && toolAccounts.length === 0 && (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/[0.08] p-3 text-xs text-amber-800 dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200">
-                  当前 API 厂商尚未添加 API Key：请先到「API 资产」为「{activeToolName}」添加至少一把 Key。
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.08] p-3 text-xs text-amber-800 dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200">
+                  <span>当前 API 厂商尚未添加 API Key：请先到「API 资产」为「{activeToolName}」添加至少一把 Key。</span>
+                  {onNavigate && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(activeToolId)}
+                      className="btn btn-xs btn-secondary shrink-0 gap-1"
+                    >
+                      前往添加 Key
+                      <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  )}
                 </div>
               )}
               <section
@@ -1880,6 +1960,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
               <NoSubscriptionAssets
                 agentName={activeBinding?.name ?? "该应用"}
                 loading={libraryLoading}
+                onNavigate={onNavigate}
               />
             ))}
 
@@ -1888,8 +1969,18 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             (activeToolId ? (
             <div className="space-y-3">
               {isApiProviderToolId(activeToolId) && toolAccounts.length === 0 && (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/[0.08] p-3 text-xs text-amber-800 dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200">
-                  当前 API 厂商尚未添加 API Key：请先到「API 资产」添加 Key 后，即可在此编排多 Key 主备与轮询。
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.08] p-3 text-xs text-amber-800 dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200">
+                  <span>当前 API 厂商尚未添加 API Key：请先到「API 资产」添加 Key 后，即可在此编排多 Key 主备与轮询。</span>
+                  {onNavigate && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(activeToolId)}
+                      className="btn btn-xs btn-secondary shrink-0 gap-1"
+                    >
+                      前往添加 Key
+                      <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  )}
                 </div>
               )}
               <section
@@ -2233,6 +2324,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
               <NoSubscriptionAssets
                 agentName={activeBinding?.name ?? "该应用"}
                 loading={libraryLoading}
+                onNavigate={onNavigate}
               />
             ))}
 

@@ -3,7 +3,8 @@ import { Sparkles, ScrollText, Search, X, Archive, ArchiveRestore, Trash2, Downl
 import { useQwitch } from "../../context/QwitchContext";
 import { ToolBrandIcon } from "../../components/ToolBrandIcon";
 import { OverflowMenu } from "../../components/ui/OverflowMenu";
-import { getToolBrandMeta } from "../../domain/toolRegistry";
+import { SelectMenu } from "../../components/ui/SelectMenu";
+import { getToolBrandMeta, getVisibleTools } from "../../domain/toolRegistry";
 import type { Dispatch, SetStateAction } from "react";
 import type { ActionLogItem } from "../../types/qwitch";
 import {
@@ -17,6 +18,8 @@ import {
 export interface LogsToolbarProps {
   allVisibleLogsSelected: boolean;
   filteredLogs: ActionLogItem[];
+  logToolFilter?: string;
+  setLogToolFilter?: Dispatch<SetStateAction<string>>;
   logActionFilter: LogActionFilter;
   setLogActionFilter: Dispatch<SetStateAction<LogActionFilter>>;
   logResultFilter: LogResultFilter;
@@ -32,6 +35,8 @@ export interface LogsToolbarProps {
 export function LogsToolbar({
   allVisibleLogsSelected,
   filteredLogs,
+  logToolFilter = "all",
+  setLogToolFilter,
   logActionFilter,
   setLogActionFilter,
   logResultFilter,
@@ -43,7 +48,13 @@ export function LogsToolbar({
   setConfirmLogAction,
   toggleSelectAllVisibleLogs,
 }: LogsToolbarProps) {
-  const { logStats, logScope, setLogScope, archiveLogs, unarchiveLogs, deleteLogs, exportLogs } = useQwitch();
+  const { adapters, logStats, logScope, setLogScope, archiveLogs, unarchiveLogs, deleteLogs, exportLogs } = useQwitch();
+  const visibleTools = useMemo(() => getVisibleTools(adapters), [adapters]);
+  const hasActiveFilter =
+    Boolean(logSearch.trim()) ||
+    logToolFilter !== "all" ||
+    logActionFilter !== "all" ||
+    logResultFilter !== "all";
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const runBusy = async (key: string, fn: () => Promise<unknown>) => {
     if (busyAction) return;
@@ -241,169 +252,173 @@ export function LogsToolbar({
           </div>
         </div>
 
-        <div className="flex flex-col gap-2 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="relative min-w-[160px] flex-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 p-2.5">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <div className="relative min-w-[160px] flex-1 max-w-xs">
               <Search
-                className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500 dark:text-zinc-400"
+                className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500 dark:text-zinc-400"
                 aria-hidden="true"
               />
               <input
                 type="text"
                 value={logSearch}
                 onChange={(e) => setLogSearch(e.target.value)}
-                placeholder="搜索日志内容、平台名称或错误码..."
+                placeholder="搜索日志内容、平台或错误码..."
                 aria-label="搜索操作日志"
-                className="field-input w-full bg-zinc-50/70 py-1.5 pr-8 pl-8 dark:bg-zinc-800/60"
+                className="field-input h-8 w-full bg-zinc-50/70 py-0 pr-7 pl-8 dark:bg-zinc-800/60"
               />
               {logSearch && (
                 <button
                   type="button"
                   onClick={() => setLogSearch("")}
-                  className="btn btn-icon btn-ghost absolute top-1/2 right-1 -translate-y-1/2"
+                  className="btn btn-icon btn-ghost absolute top-1/2 right-1 h-6 w-6 -translate-y-1/2 !p-0"
                   aria-label="清除搜索"
                 >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  <X className="h-3 w-3" aria-hidden="true" />
                 </button>
               )}
             </div>
 
-            {filteredLogs.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  aria-pressed={allVisibleLogsSelected}
-                  onClick={toggleSelectAllVisibleLogs}
-                  className="btn btn-sm btn-secondary shrink-0 gap-1.5 whitespace-nowrap"
-                >
-                  {allVisibleLogsSelected ? (
-                    <CheckSquare className="h-3.5 w-3.5 text-zinc-900 dark:text-zinc-100" aria-hidden="true" />
-                  ) : (
-                    <Square className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" aria-hidden="true" />
-                  )}
-                  {allVisibleLogsSelected ? "取消全选" : `全选 (${filteredLogs.length})`}
-                </button>
+            {setLogToolFilter && (
+              <SelectMenu
+                ariaLabel="按平台筛选"
+                value={logToolFilter}
+                onChange={setLogToolFilter}
+                minMenuWidth={150}
+                options={[
+                  { value: "all", label: "全部平台" },
+                  ...visibleTools.map((t) => ({
+                    value: t.id,
+                    label: t.name,
+                    icon: <ToolBrandIcon toolId={t.id} size="xs" decorative />,
+                  })),
+                ]}
+              />
+            )}
 
-                {selectedLogIds.length > 0 && (
-                  <>
-                    {logScope === "active" ? (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() =>
-                          void runBusy("archiveSelected", async () => {
-                            const ids = [...selectedLogIds];
-                            const count = await archiveLogs({ scope: "active", ids });
-                            if (count !== null) {
-                              setSelectedLogIds([]);
-                            }
-                          })
-                        }
-                        className="btn btn-sm btn-primary shrink-0 gap-1 whitespace-nowrap"
-                      >
-                        <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        归档已选 ({selectedLogIds.length})
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() =>
-                          void runBusy("unarchiveSelected", async () => {
-                            const ids = [...selectedLogIds];
-                            const count = await unarchiveLogs({ scope: "archived", ids });
-                            if (count !== null) {
-                              setSelectedLogIds([]);
-                            }
-                          })
-                        }
-                        className="btn btn-sm btn-primary shrink-0 gap-1 whitespace-nowrap"
-                      >
-                        <ArchiveRestore className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        恢复已选 ({selectedLogIds.length})
-                      </button>
-                    )}
+            <SelectMenu
+              ariaLabel="按动作筛选"
+              value={logActionFilter}
+              onChange={(v) => setLogActionFilter(v as LogActionFilter)}
+              minMenuWidth={130}
+              options={[
+                { value: "all", label: "全部动作" },
+                { value: "claim", label: "每日签到" },
+                { value: "query", label: "额度查询" },
+                { value: "switch", label: "桌面切号" },
+                { value: "import", label: "账号管理" },
+                { value: "keepalive", label: "凭据保活" },
+              ]}
+            />
 
+            <SelectMenu
+              ariaLabel="按结果筛选"
+              value={logResultFilter}
+              onChange={(v) => setLogResultFilter(v as LogResultFilter)}
+              minMenuWidth={120}
+              options={[
+                { value: "all", label: "全部结果" },
+                { value: "success", label: "成功" },
+                { value: "skipped", label: "已跳过" },
+                { value: "failed", label: "异常" },
+              ]}
+            />
+
+            {hasActiveFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLogSearch("");
+                  setLogToolFilter?.("all");
+                  setLogActionFilter("all");
+                  setLogResultFilter("all");
+                }}
+                className="btn btn-xs btn-secondary h-8 shrink-0 px-2.5"
+              >
+                重置
+              </button>
+            )}
+          </div>
+
+          {filteredLogs.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={allVisibleLogsSelected}
+                onClick={toggleSelectAllVisibleLogs}
+                className="btn btn-sm btn-secondary shrink-0 gap-1.5 whitespace-nowrap"
+              >
+                {allVisibleLogsSelected ? (
+                  <CheckSquare className="h-3.5 w-3.5 text-zinc-900 dark:text-zinc-100" aria-hidden="true" />
+                ) : (
+                  <Square className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" aria-hidden="true" />
+                )}
+                {allVisibleLogsSelected ? "取消全选" : `全选 (${filteredLogs.length})`}
+              </button>
+
+              {selectedLogIds.length > 0 && (
+                <>
+                  {logScope === "active" ? (
                     <button
                       type="button"
                       disabled={isBusy}
                       onClick={() =>
-                        setConfirmLogAction({
-                          label: `确认永久删除已选 ${selectedLogIds.length} 条日志？`,
-                          detail: "删除后将无法在活跃或归档列表中恢复。",
-                          danger: true,
-                          run: async () => {
-                            const ids = [...selectedLogIds];
-                            return (await deleteLogs({ scope: logScope, ids })) !== null;
-                          },
+                        void runBusy("archiveSelected", async () => {
+                          const ids = [...selectedLogIds];
+                          const count = await archiveLogs({ scope: "active", ids });
+                          if (count !== null) {
+                            setSelectedLogIds([]);
+                          }
                         })
                       }
-                      className="btn btn-sm btn-danger shrink-0 gap-1 whitespace-nowrap"
+                      className="btn btn-sm btn-primary shrink-0 gap-1 whitespace-nowrap"
                     >
-                      <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      删除已选 ({selectedLogIds.length})
+                      <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      归档已选 ({selectedLogIds.length})
                     </button>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() =>
+                        void runBusy("unarchiveSelected", async () => {
+                          const ids = [...selectedLogIds];
+                          const count = await unarchiveLogs({ scope: "archived", ids });
+                          if (count !== null) {
+                            setSelectedLogIds([]);
+                          }
+                        })
+                      }
+                      className="btn btn-sm btn-primary shrink-0 gap-1 whitespace-nowrap"
+                    >
+                      <ArchiveRestore className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      恢复已选 ({selectedLogIds.length})
+                    </button>
+                  )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div role="group" aria-label="按动作筛选" className="flex flex-wrap items-center gap-1.5">
-              <span className="mr-1 text-xs text-zinc-500 dark:text-zinc-400">
-                动作：
-              </span>
-              {(
-                [
-                  { id: "all", label: "全部" },
-                  { id: "claim", label: "每日签到" },
-                  { id: "query", label: "额度查询" },
-                  { id: "switch", label: "桌面切号" },
-                  { id: "import", label: "账号管理" },
-                  { id: "keepalive", label: "凭据保活" },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-pressed={logActionFilter === item.id}
-                  onClick={() => setLogActionFilter(item.id)}
-                  className={`chip text-xs ${
-                    logActionFilter === item.id ? "chip-active" : ""
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() =>
+                      setConfirmLogAction({
+                        label: `确认永久删除已选 ${selectedLogIds.length} 条日志？`,
+                        detail: "删除后将无法在活跃或归档列表中恢复。",
+                        danger: true,
+                        run: async () => {
+                          const ids = [...selectedLogIds];
+                          return (await deleteLogs({ scope: logScope, ids })) !== null;
+                        },
+                      })
+                    }
+                    className="btn btn-sm btn-danger shrink-0 gap-1 whitespace-nowrap"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    删除已选 ({selectedLogIds.length})
+                  </button>
+                </>
+              )}
             </div>
-
-            <div role="group" aria-label="按结果筛选" className="flex flex-wrap items-center gap-1.5">
-              <span className="mr-1 text-xs text-zinc-500 dark:text-zinc-400">
-                结果：
-              </span>
-              {(
-                [
-                  { id: "all", label: "全部" },
-                  { id: "success", label: "成功" },
-                  { id: "skipped", label: "已跳过" },
-                  { id: "failed", label: "异常" },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-pressed={logResultFilter === item.id}
-                  onClick={() => setLogResultFilter(item.id)}
-                  className={`chip text-xs ${
-                    logResultFilter === item.id ? "chip-active" : ""
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

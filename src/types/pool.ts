@@ -224,7 +224,7 @@ export interface RunPoolSimulationResult {
 }
 
 export interface TrayNavigateTarget {
-  nav?: "all" | "agents" | "routing" | "settings";
+  nav?: "all" | "api_assets" | "agents" | "routing" | "logs" | "settings" | (string & {});
   agentId?: TargetAgentId;
   settingsTab?: "general" | "automation" | "clients" | "plugins" | "about";
 }

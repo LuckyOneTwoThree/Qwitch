@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowLeftRight,
   Check,
+  Loader2,
   MoreHorizontal,
+  PanelRightOpen,
   PauseCircle,
   PlayCircle,
   RefreshCw,
@@ -75,13 +77,14 @@ export function AccountLedger({
   } = useQwitch();
 
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
+  const [batchRefreshing, setBatchRefreshing] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [deleteTarget, setDeleteTarget] = useState<AccountSummary | null>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const lastClickedIndex = useRef<number | null>(null);
 
   const rows = useMemo(() => sortLedgerAccounts(accounts, sort), [accounts, sort]);
-  const batchRunning = Boolean(batchProgress?.running);
+  const batchRunning = Boolean(batchProgress?.running) || batchRefreshing;
 
   // 行数是变动的（筛选/作用域切换）；若 activeIndex 越界，就没有任何一行带 tabIndex=0，
   // 整个表格会从 Tab 序列里消失。这里随行数收敛。
@@ -277,6 +280,7 @@ export function AccountLedger({
               }}
               tabIndex={index === activeIndex ? 0 : -1}
               data-selected={selected}
+              data-active={index === activeIndex}
               data-row-index={index}
               aria-selected={selected}
               aria-rowindex={index + 2}
@@ -476,6 +480,15 @@ export function AccountLedger({
                 <OverflowMenu
                   label={`账号管理 ${account.label}`}
                   items={[
+                    ...(onOpenDetail
+                      ? [
+                          {
+                            label: "查看详情",
+                            icon: PanelRightOpen,
+                            onSelect: () => onOpenDetail(account),
+                          },
+                        ]
+                      : []),
                     {
                       label: "打开客户端",
                       icon: MoreHorizontal,
@@ -522,8 +535,17 @@ export function AccountLedger({
       </div>
       </div>
 
-      {selectedIds.size > 0 && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-5 z-30 flex justify-center pl-[208px]">
+      {selectedIds.size > 0 && (() => {
+        const selectedList = accounts.filter((a) => selectedIds.has(a.id));
+        const activeSelectedIds = selectedList
+          .filter((a) => a.status !== "disabled")
+          .map((a) => a.id);
+        const disabledSelectedIds = selectedList
+          .filter((a) => a.status === "disabled")
+          .map((a) => a.id);
+
+        return (
+        <div className="pointer-events-none fixed inset-x-0 bottom-5 z-[45] flex justify-center pl-[208px]">
           <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 py-1.5 shadow-float dark:border-white/[0.1] dark:bg-zinc-900">
             <span className="mr-1 text-xs text-zinc-600 dark:text-zinc-300">
               已选 <b className="font-semibold text-zinc-900 dark:text-zinc-50">{selectedIds.size}</b> 个
@@ -531,18 +553,28 @@ export function AccountLedger({
             <button
               type="button"
               onClick={() => {
+                if (batchRunning) return;
+                setBatchRefreshing(true);
                 // 串行：批量查额会真实打上游接口，并发容易触发限流
                 void (async () => {
-                  for (const id of selectedIds) {
-                    await refreshAccountQuota(id).catch(() => undefined);
+                  try {
+                    for (const id of selectedIds) {
+                      await refreshAccountQuota(id).catch(() => undefined);
+                    }
+                  } finally {
+                    setBatchRefreshing(false);
                   }
                 })();
               }}
               disabled={batchRunning}
               className="btn btn-sm btn-ghost gap-1"
             >
-              <RefreshCw className="h-3 w-3" aria-hidden="true" />
-              查额
+              {batchRefreshing ? (
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              ) : (
+                <RefreshCw className="h-3 w-3" aria-hidden="true" />
+              )}
+              {batchRefreshing ? "查额中…" : "查额"}
             </button>
             <button
               type="button"
@@ -553,19 +585,32 @@ export function AccountLedger({
               <Sparkles className="h-3 w-3" aria-hidden="true" />
               领取
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                // 直接遍历选中集合：选中项可能不在当前筛选结果里，
-                // 用 rows.find() 会静默漏掉它们。
-                for (const id of selectedIds) void toggleAccountDisabled(id);
-              }}
-              disabled={batchRunning}
-              className="btn btn-sm btn-ghost gap-1"
-            >
-              <PauseCircle className="h-3 w-3" aria-hidden="true" />
-              停用
-            </button>
+            {activeSelectedIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  for (const id of activeSelectedIds) void toggleAccountDisabled(id);
+                }}
+                disabled={batchRunning}
+                className="btn btn-sm btn-ghost gap-1"
+              >
+                <PauseCircle className="h-3 w-3" aria-hidden="true" />
+                停用
+              </button>
+            )}
+            {disabledSelectedIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  for (const id of disabledSelectedIds) void toggleAccountDisabled(id);
+                }}
+                disabled={batchRunning}
+                className="btn btn-sm btn-ghost gap-1"
+              >
+                <PlayCircle className="h-3 w-3" aria-hidden="true" />
+                启用
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onSelectedIdsChange(new Set())}
@@ -575,7 +620,8 @@ export function AccountLedger({
             </button>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

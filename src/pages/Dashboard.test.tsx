@@ -85,12 +85,7 @@ describe("Dashboard navigation", () => {
     )[0];
     expect(mainAll.textContent).toContain("订阅账号");
     expect(mainAll.getAttribute("aria-current")).toBe("page");
-
-    const toolAll = within(screen.getByRole("navigation", { name: "账号视图导航" })).getAllByRole(
-      "button"
-    )[0];
-    expect(toolAll.getAttribute("aria-current")).toBe("page");
-    expect(toolAll.textContent).toContain(String(INITIAL_ACCOUNTS.length));
+    expect(mainAll.textContent).toContain(String(INITIAL_ACCOUNTS.length));
     expect(screen.queryByTestId("settings-view")).toBeNull();
     expect(screen.queryByTestId("logs-panel")).toBeNull();
   });
@@ -100,10 +95,12 @@ describe("Dashboard navigation", () => {
     // 收缩成实际导入的几个，用户会看到一次明显的闪动
     ctxValue.current = { ...baseCtx, isInitializing: true, accounts: [], adapters: [] };
     render(<Dashboard />);
+    const mainAll = within(screen.getByRole("navigation", { name: "主功能导航" })).getAllByRole(
+      "button"
+    )[0];
+    expect(mainAll.textContent).toContain("—");
     const toolNav = within(screen.getByRole("navigation", { name: "账号视图导航" }));
-    expect(toolNav.getAllByRole("button")).toHaveLength(1);
-    expect(toolNav.getAllByRole("button")[0].textContent).toContain("全部订阅");
-    expect(toolNav.getByText("—")).toBeTruthy();
+    expect(toolNav.queryAllByRole("button")).toHaveLength(0);
     // 主内容区是骨架而不是「尚未导入任何账号」
     expect(screen.getByRole("status", { name: "正在加载本地账号库" })).toBeTruthy();
   });
@@ -111,7 +108,7 @@ describe("Dashboard navigation", () => {
   it("shows per-tool counts computed from the account list", () => {
     render(<Dashboard />);
     const toolNav = within(screen.getByRole("navigation", { name: "账号视图导航" }));
-    const buttons = toolNav.getAllByRole("button").slice(1);
+    const buttons = toolNav.getAllByRole("button");
     const counts = buttons.map((b) => Number(b.textContent!.match(/(\d+)\s*$/)?.[1]));
     const expected = new Map<string, number>();
     for (const a of INITIAL_ACCOUNTS) expected.set(a.toolId, (expected.get(a.toolId) ?? 0) + 1);
@@ -189,7 +186,7 @@ describe("Dashboard navigation", () => {
     fireEvent.click(toolNav.getByRole("button", { name: /豆包工作/ }));
     expect(screen.queryByText("当前筛选条件下暂无匹配账号")).toBeNull();
 
-    fireEvent.click(toolNav.getByRole("button", { name: /全部订阅/ }));
+    fireEvent.click(navButton(/订阅账号/));
     const resetInput = screen.getByLabelText("搜索账号") as HTMLInputElement;
     expect(resetInput.value).toBe("");
   });
@@ -252,11 +249,8 @@ describe("Dashboard 导航可达性", () => {
     expect(accountAssets.textContent).toContain("订阅账号");
     fireEvent.click(accountAssets);
 
-    const allBtn = within(
-      screen.getByRole("navigation", { name: "账号视图导航" })
-    ).getAllByRole("button")[0];
-    expect(allBtn.textContent).toContain("全部订阅");
-    expect(allBtn.getAttribute("aria-current")).toBe("page");
+    expect(accountAssets.getAttribute("aria-current")).toBe("page");
+    expect(toolBtn.getAttribute("aria-current")).toBeNull();
   });
 
   it("从日志页点击侧栏「账号资产」同样回到全部账号视图", () => {
@@ -264,10 +258,7 @@ describe("Dashboard 导航可达性", () => {
     fireEvent.click(navButton(/操作日志/));
     fireEvent.click(navButton(/订阅账号/));
 
-    const allBtn = within(
-      screen.getByRole("navigation", { name: "账号视图导航" })
-    ).getAllByRole("button")[0];
-    expect(allBtn.getAttribute("aria-current")).toBe("page");
+    expect(navButton(/订阅账号/).getAttribute("aria-current")).toBe("page");
   });
 });
 

@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { CheckCircle2, Loader2, X, XCircle } from "lucide-react";
 import { Modal } from "../ui/Modal";
 import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
+import { useI18n } from "../../i18n";
 
 type CheckResult = { available: boolean; inUseBySelf: boolean; message: string } | null;
 
@@ -14,6 +15,7 @@ function parsePortInput(raw: string): number | null {
 }
 
 export function GatewayPortModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { t } = useI18n();
   const { gateway, updateGatewayPort, checkGatewayPort } = usePoolPrototype();
   const titleId = useId();
   const [port, setPort] = useState(String(gateway.port));
@@ -35,7 +37,7 @@ export function GatewayPortModal({ open, onClose }: { open: boolean; onClose: ()
   const runCheck = async () => {
     if (busy) return;
     if (parsedPort === null) {
-      setResult({ available: false, inUseBySelf: false, message: "端口必须在 1024–65535 之间" });
+      setResult({ available: false, inUseBySelf: false, message: t("gatewayPort.rangeError") });
       return;
     }
     setChecking(true);
@@ -45,7 +47,7 @@ export function GatewayPortModal({ open, onClose }: { open: boolean; onClose: ()
       setResult({
         available: false,
         inUseBySelf: false,
-        message: err instanceof Error ? err.message : "端口检测失败，请重试",
+        message: err instanceof Error ? err.message : t("gatewayPort.checkFailed"),
       });
     } finally {
       setChecking(false);
@@ -55,7 +57,7 @@ export function GatewayPortModal({ open, onClose }: { open: boolean; onClose: ()
   const apply = async () => {
     if (busy || isUnchangedPort) return;
     if (parsedPort === null) {
-      setResult({ available: false, inUseBySelf: false, message: "端口必须在 1024–65535 之间" });
+      setResult({ available: false, inUseBySelf: false, message: t("gatewayPort.rangeError") });
       return;
     }
     setApplying(true);
@@ -64,13 +66,13 @@ export function GatewayPortModal({ open, onClose }: { open: boolean; onClose: ()
       if (res.ok) {
         onClose();
       } else {
-        setResult({ available: false, inUseBySelf: false, message: res.message ?? "更新失败" });
+        setResult({ available: false, inUseBySelf: false, message: res.message ?? t("gatewayPort.updateFailed") });
       }
     } catch (err) {
       setResult({
         available: false,
         inUseBySelf: false,
-        message: err instanceof Error ? err.message : "端口更新失败，请重试",
+        message: err instanceof Error ? err.message : t("gatewayPort.updateErrorRetry"),
       });
     } finally {
       setApplying(false);
@@ -95,21 +97,20 @@ export function GatewayPortModal({ open, onClose }: { open: boolean; onClose: ()
       >
         <div className="flex items-start justify-between gap-3">
           <h2 id={titleId} className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-            网关端口与占用检测
+            {t("gatewayPort.title")}
           </h2>
           <button
             type="button"
             disabled={applying}
             onClick={onClose}
-            aria-label="关闭网关端口弹窗"
+            aria-label={t("gatewayPort.closeAria")}
             className="btn btn-icon btn-ghost shrink-0"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
         <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
-          监听地址固定为 <code>127.0.0.1</code>，端口范围 <b>1024–65535</b>。修改会自动重启网关并同步所有已挂载
-          Agent 配置；如需立即让桌面客户端生效，可在「系统设置 → 客户端环境」一键重启运行中的 Agent。
+          {t("gatewayPort.descPrefix")} <code>127.0.0.1</code>{t("gatewayPort.descMid")} <b>1024–65535</b>{t("gatewayPort.descSuffix")}
         </p>
 
         <div className="mt-4">
@@ -117,7 +118,7 @@ export function GatewayPortModal({ open, onClose }: { open: boolean; onClose: ()
             htmlFor={`${titleId}-port`}
             className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300"
           >
-            监听端口
+            {t("gatewayPort.portLabel")}
           </label>
           <div className="flex items-center gap-2">
             <input
@@ -143,7 +144,7 @@ export function GatewayPortModal({ open, onClose }: { open: boolean; onClose: ()
               className="btn btn-sm btn-secondary gap-1"
             >
               {checking ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
-              {checking ? "检测中…" : "检测占用"}
+              {checking ? t("gatewayPort.checking") : t("gatewayPort.checkBtn")}
             </button>
           </div>
         </div>
@@ -165,7 +166,7 @@ export function GatewayPortModal({ open, onClose }: { open: boolean; onClose: ()
             )}
             <span>
               {result.message}
-              {result.inUseBySelf ? "（当前网关自身）" : ""}
+              {result.inUseBySelf ? t("gatewayPort.inUseBySelf") : ""}
             </span>
           </div>
         )}
@@ -177,17 +178,17 @@ export function GatewayPortModal({ open, onClose }: { open: boolean; onClose: ()
             onClick={onClose}
             className="btn btn-md btn-secondary"
           >
-            取消
+            {t("common.cancel")}
           </button>
           <button
             type="submit"
             disabled={busy || isUnchangedPort}
-            title={isUnchangedPort ? "端口与当前运行端口相同" : undefined}
+            title={isUnchangedPort ? t("gatewayPort.unchangedTitle") : undefined}
             aria-busy={applying}
             className="btn btn-md btn-primary gap-1"
           >
             {applying ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
-            {applying ? "应用中…" : "应用端口"}
+            {applying ? t("gatewayPort.applying") : t("gatewayPort.applyBtn")}
           </button>
         </div>
       </form>

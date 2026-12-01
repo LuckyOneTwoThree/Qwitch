@@ -13,6 +13,7 @@ import {
 import { Modal } from "../ui/Modal";
 import { SelectMenu } from "../ui/SelectMenu";
 import { useQwitch } from "../../context/QwitchContext";
+import { useI18n } from "../../i18n";
 import {
   API_PROVIDER_PRESETS,
   API_PROVIDER_PRESET_CATEGORIES,
@@ -61,6 +62,7 @@ export function ApiProviderModal({
   editingProvider?: ApiProviderRecord | null;
   initialPresetId?: string | null;
 }) {
+  const { t } = useI18n();
   const { saveApiProvider, testApiProvider, showToast } = useQwitch();
   const titleId = useId();
 
@@ -206,15 +208,15 @@ export function ApiProviderModal({
     e.preventDefault();
     if (saving) return;
     if (!name.trim()) {
-      showToast("请填写厂商名称", "warning");
+      showToast(t("api.toastMissingName"), "warning");
       return;
     }
     if (!baseUrl.trim()) {
-      showToast("请填写 Base URL", "warning");
+      showToast(t("api.toastMissingUrl"), "warning");
       return;
     }
     if (!editingProvider && !initialApiKey.trim() && !selectedPreset?.allowEmptyKey) {
-      showToast("请至少填写第一把 API Key", "warning");
+      showToast(t("api.toastMissingKey"), "warning");
       return;
     }
     setSaving(true);
@@ -261,17 +263,19 @@ export function ApiProviderModal({
             </div>
             <div>
               <h2 id={titleId} className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
-                {editingProvider ? `编辑 API 厂商 · ${editingProvider.name}` : "添加 API 厂商资产"}
+                {editingProvider
+                  ? t("api.modalTitleEdit", { name: editingProvider.name })
+                  : t("api.modalTitleNew")}
               </h2>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                显式声明协议与端点，接入本地三协议网关与多 Key 号池调度
+                {t("api.modalSubtitle")}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭"
+            aria-label={t("common.close")}
             className="btn btn-icon btn-ghost"
           >
             <X className="h-4 w-4" aria-hidden="true" />
@@ -284,7 +288,7 @@ export function ApiProviderModal({
               <div>
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-                    快速选择厂商预设（均可手动覆盖）
+                    {t("api.presetsHint")}
                   </span>
                   <div className="flex flex-wrap gap-1">
                     <button
@@ -292,7 +296,7 @@ export function ApiProviderModal({
                       onClick={() => setPresetCategory("all")}
                       className={`chip ${presetCategory === "all" ? "chip-active" : ""}`}
                     >
-                      全部 ({API_PROVIDER_PRESETS.length})
+                      {t("api.filterAllCount", { count: API_PROVIDER_PRESETS.length })}
                     </button>
                     {API_PROVIDER_PRESET_CATEGORIES.map((cat) => (
                       <button
@@ -345,20 +349,20 @@ export function ApiProviderModal({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-200">
-                  厂商名称
+                  {t("api.fieldName")}
                 </label>
                 <input
                   type="text"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="例如：DeepSeek / OpenRouter"
+                  placeholder={t("api.fieldNamePlaceholder")}
                   className="field-input w-full"
                 />
               </div>
 
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-200">
-                  上游协议（显式声明）
+                  {t("api.fieldProtocol")}
                 </label>
                 <SelectMenu
                   value={wireProtocol}
@@ -367,7 +371,7 @@ export function ApiProviderModal({
                     value: o.value,
                     label: o.label,
                   }))}
-                  ariaLabel="选择上游协议"
+                  ariaLabel={t("api.fieldProtocol")}
                   className="h-9 w-full justify-between"
                 />
               </div>
@@ -375,19 +379,19 @@ export function ApiProviderModal({
 
             <div>
               <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-200">
-                Base URL
+                {t("api.fieldBaseUrl")}
               </label>
               <input
                 type="text"
                 value={baseUrl}
                 onChange={(e) => setBaseUrl(e.target.value)}
-                placeholder="https://api.deepseek.com（末尾加 # 可禁用自动拼 /v1）"
+                placeholder={t("api.fieldBaseUrlPlaceholder")}
                 className="field-input w-full font-mono text-xs"
               />
               {endpointPreview && (
                 <div className="mt-1 flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
                   <Globe className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span className="truncate font-mono">最终请求地址：{endpointPreview}</span>
+                  <span className="truncate font-mono">{t("api.fieldEndpointPreview")} {endpointPreview}</span>
                 </div>
               )}
             </div>
@@ -395,7 +399,7 @@ export function ApiProviderModal({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-200">
-                  鉴权方式
+                  {t("api.fieldAuthScheme")}
                 </label>
                 <SelectMenu
                   value={authScheme}
@@ -404,7 +408,7 @@ export function ApiProviderModal({
                     value: o.value,
                     label: o.label,
                   }))}
-                  ariaLabel="选择鉴权方式"
+                  ariaLabel={t("api.fieldAuthScheme")}
                   className="h-9 w-full justify-between"
                 />
               </div>
@@ -412,13 +416,13 @@ export function ApiProviderModal({
               {authScheme === "custom_header" && (
                 <div>
                   <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-200">
-                    自定义请求头名称
+                    {t("api.authHeaderNameLabel")}
                   </label>
                   <input
                     type="text"
                     value={authHeaderName}
                     onChange={(e) => setAuthHeaderName(e.target.value)}
-                    placeholder="例如：api-key / X-API-Key"
+                    placeholder="api-key / X-API-Key"
                     className="field-input w-full font-mono text-xs"
                   />
                 </div>
@@ -426,13 +430,13 @@ export function ApiProviderModal({
 
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-200">
-                  模型列表路径（可选）
+                  {t("api.fieldModelsPath")}
                 </label>
                 <input
                   type="text"
                   value={modelsPath}
                   onChange={(e) => setModelsPath(e.target.value)}
-                  placeholder="默认自动推算 /v1/models"
+                  placeholder={t("api.fieldModelsPathPlaceholder")}
                   className="field-input w-full font-mono text-xs"
                 />
               </div>
@@ -445,13 +449,13 @@ export function ApiProviderModal({
                 onChange={(e) => setAllowLanHttp(e.target.checked)}
                 className="h-3.5 w-3.5 rounded border-zinc-300 text-brand-600 focus:ring-brand-500"
               />
-              <span>允许局域网明文 HTTP（如自建内网 New-API / 局域网 Ollama；默认仅允许 HTTPS 与本机回环）</span>
+              <span>{t("api.allowLanHttp")}</span>
             </label>
 
             {!editingProvider && (
               <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
                 <div className="mb-2 text-xs font-medium text-zinc-800 dark:text-zinc-200">
-                  第一把 API Key（保存后可继续追加多把 Key 组成号池）
+                  {t("api.fieldFirstKey")}
                 </div>
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                   <div className="relative sm:col-span-2">
@@ -466,7 +470,7 @@ export function ApiProviderModal({
                     <button
                       type="button"
                       onClick={() => setShowInitialKey((v) => !v)}
-                      aria-label={showInitialKey ? "隐藏密钥" : "显示密钥"}
+                      aria-label={t("api.fieldFirstKey")}
                       className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
                     >
                       {showInitialKey ? (
@@ -481,7 +485,7 @@ export function ApiProviderModal({
                       type="text"
                       value={initialKeyLabel}
                       onChange={(e) => setInitialKeyLabel(e.target.value)}
-                      placeholder="别名（可选，如 主力 Key）"
+                      placeholder={t("api.fieldFirstKeyLabelPlaceholder")}
                       className="field-input w-full text-xs"
                     />
                   </div>
@@ -496,18 +500,21 @@ export function ApiProviderModal({
                     <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300">
                       <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>
-                        连接成功 · {testResult.latencyMs} ms · 探测到 {testResult.modelCount} 个模型
+                        {t("api.testOkResult", {
+                          ms: testResult.latencyMs ?? 0,
+                          count: testResult.modelCount ?? 0,
+                        })}
                       </span>
                     </div>
                   ) : (
                     <div className="flex items-start gap-1.5 text-amber-700 dark:text-amber-300">
                       <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span className="break-words">{testResult.error || "连接失败"}</span>
+                      <span className="break-words">{testResult.error || t("api.probeAnomaly")}</span>
                     </div>
                   )
                 ) : (
                   <span className="text-zinc-500 dark:text-zinc-400">
-                    可先测试连通性并自动拉取 /models 目录（支持未保存草稿）
+                    {t("api.testConnPrompt")}
                   </span>
                 )}
               </div>
@@ -522,18 +529,18 @@ export function ApiProviderModal({
                 ) : (
                   <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-                测试连接
+                {t("api.testConnBtn")}
               </button>
             </div>
           </div>
 
           <div className="flex shrink-0 items-center justify-end gap-2 border-t border-zinc-200/70 bg-white px-5 py-3 dark:border-white/[0.08] dark:bg-[#141519]">
             <button type="button" onClick={onClose} className="btn btn-sm btn-secondary">
-              取消
+              {t("common.cancel")}
             </button>
             <button type="submit" disabled={saving} className="btn btn-sm btn-primary gap-1.5">
               {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-              {editingProvider ? "保存配置" : "添加厂商"}
+              {editingProvider ? t("api.saveConfigBtn") : t("api.addProviderBtn")}
             </button>
           </div>
         </form>

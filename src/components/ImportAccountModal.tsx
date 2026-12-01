@@ -16,6 +16,7 @@ import { useQwitch } from "../context/QwitchContext";
 import { getVisibleTools } from "../domain/toolRegistry";
 import { ToolBrandIcon } from "./ToolBrandIcon";
 import { Modal } from "./ui/Modal";
+import { useI18n } from "../i18n";
 import type { AccountSummary, AuthMethod, ProfileInspectResult, ToolId } from "../types/qwitch";
 
 type DevicePlatform = "mac" | "win";
@@ -43,6 +44,7 @@ export function ImportAccountModal({
   defaultMethod?: AuthMethod;
   onOpenPluginSettings?: () => void;
 }) {
+  const { t } = useI18n();
   const { adapters, importAccount, pickFolder, pickFile, inspectProfileDir, showToast } =
     useQwitch();
   const titleId = useId();
@@ -306,19 +308,21 @@ export function ImportAccountModal({
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-zinc-100 pb-3 dark:border-zinc-800">
           <div>
             <h3 id={titleId} className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              {targetAccount ? `完善账号凭据：${targetAccount.label}` : "添加 / 导入账号"}
+              {targetAccount
+                ? t("import.titleUpdate", { label: targetAccount.label })
+                : t("import.titleNew")}
             </h3>
             <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
               {targetAccount
-                ? "自动合并本机切号快照与在线授权状态，保留原有配置"
-                : "所有凭据经本机加密库存储，绝不上传第三方云端"}
+                ? t("import.subtitleUpdate")
+                : t("import.subtitleNew")}
             </p>
           </div>
           <button
             type="button"
             disabled={submitting}
             onClick={onClose}
-            aria-label="关闭导入弹窗"
+            aria-label={t("import.closeAria")}
             className="btn btn-icon btn-ghost shrink-0"
           >
             <X className="h-4 w-4" aria-hidden="true" />
@@ -328,7 +332,7 @@ export function ImportAccountModal({
         <div className="mt-4 min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
           <div>
             <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-              目标 AI 工具
+              {t("import.targetTool")}
             </span>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {visibleTools.map((tool) => {
@@ -386,10 +390,10 @@ export function ImportAccountModal({
                   </span>
                   <div className="min-w-0">
                     <div className="truncate text-xs font-semibold leading-tight">
-                      插件管理
+                      {t("import.pluginMgmt")}
                     </div>
                     <div className="truncate text-xs text-zinc-500 dark:text-zinc-400">
-                      安装或配置更多工具
+                      {t("import.pluginMgmtHint")}
                     </div>
                   </div>
                 </button>
@@ -399,26 +403,26 @@ export function ImportAccountModal({
 
           <div>
             <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-              导入方式
+              {t("import.methodLabel")}
             </span>
             <div className="grid grid-cols-3 gap-2.5">
               {[
                 {
                   id: "local_import" as AuthMethod,
-                  label: "本机导入",
-                  desc: "读取桌面端当前会话",
+                  label: t("import.methodLocal"),
+                  desc: t("import.methodLocalDesc"),
                   icon: HardDriveDownload,
                 },
                 {
                   id: "webview_oauth" as AuthMethod,
-                  label: "内置授权",
-                  desc: "隔离窗口登录并查额",
+                  label: t("import.methodOauth"),
+                  desc: t("import.methodOauthDesc"),
                   icon: Globe,
                 },
                 {
                   id: "token_paste" as AuthMethod,
-                  label: "凭据粘贴",
-                  desc: "粘贴 Token 或 JSON",
+                  label: t("import.methodPaste"),
+                  desc: t("import.methodPasteDesc"),
                   icon: KeyRound,
                 },
               ].map((item) => {
@@ -431,7 +435,7 @@ export function ImportAccountModal({
                     type="button"
                     aria-pressed={active}
                     disabled={!supported}
-                    title={!supported ? "当前所选工具不支持该导入方式" : undefined}
+                    title={!supported ? t("import.methodUnsupportedTitle") : undefined}
                     onClick={() => setMethod(item.id)}
                     className={`flex flex-col items-start gap-1 rounded-xl border p-2.5 text-left transition ${
                       !supported
@@ -457,7 +461,7 @@ export function ImportAccountModal({
           {method === "local_import" && !targetAccount && supportsDeviceProfile && (
             <div className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-700">
               <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                设备 profile（多设备签到）
+                {t("import.deviceProfileTitle")}
               </span>
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -470,9 +474,9 @@ export function ImportAccountModal({
                       : "border-zinc-200 text-zinc-600 hover:border-zinc-300 dark:border-zinc-700 dark:text-zinc-300"
                   }`}
                 >
-                  本机默认
+                  {t("import.profileDefault")}
                   <span className="mt-0.5 block text-[11px] text-zinc-500 dark:text-zinc-400">
-                    直接用本机 device_id
+                    {t("import.profileDefaultDesc")}
                   </span>
                 </button>
                 <button
@@ -495,9 +499,9 @@ export function ImportAccountModal({
                       : "border-zinc-200 text-zinc-600 hover:border-zinc-300 dark:border-zinc-700 dark:text-zinc-300"
                   }`}
                 >
-                  隔离设备 profile
+                  {t("import.profileDevice")}
                   <span className="mt-0.5 block text-[11px] text-zinc-500 dark:text-zinc-400">
-                    每个账号独立设备身份
+                    {t("import.profileDeviceDesc")}
                   </span>
                 </button>
               </div>
@@ -505,10 +509,10 @@ export function ImportAccountModal({
                 <div className="mt-2 space-y-3">
                   <div className="rounded-lg bg-zinc-50 p-2.5 dark:bg-zinc-800/40">
                     <div className="mb-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200">
-                      第 1 步 · 在装有 Trae CN 的那台设备上导出
+                      {t("import.step1Title")}
                     </div>
                     <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs text-zinc-500 dark:text-zinc-400">那台设备系统</span>
+                      <span className="text-xs text-zinc-500 dark:text-zinc-400">{t("import.deviceOsLabel")}</span>
                       <div className="inline-flex rounded-lg bg-zinc-200/70 p-0.5 dark:bg-zinc-700/70">
                         {(["mac", "win"] as DevicePlatform[]).map((p) => (
                           <button key={p} type="button" aria-pressed={devicePlatform === p} onClick={() => setDevicePlatform(p)}
@@ -519,55 +523,57 @@ export function ImportAccountModal({
                       </div>
                       <button type="button" onClick={() => void handleCopyExport()}
                         className="btn btn-xs btn-secondary gap-1">
-                        <Copy className="h-3 w-3" aria-hidden="true" /> 复制导出命令
+                        <Copy className="h-3 w-3" aria-hidden="true" /> {t("import.copyExportCmd")}
                       </button>
                     </div>
                     <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-md border border-zinc-200 bg-white p-2 text-[11px] leading-snug text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">{exportCommand(devicePlatform)}</pre>
                     <p className="mt-1 text-xs leading-snug text-zinc-500 dark:text-zinc-400">
-                      先完全退出那台设备的 Trae CN，把上面的命令粘贴到 {devicePlatform === "win" ? "PowerShell" : "终端"} 执行；会在桌面生成 TraeCN-profile.zip，把它拷到本机。
+                      {t("import.step1Hint", { shell: devicePlatform === "win" ? "PowerShell" : "Terminal" })}
                     </p>
                   </div>
 
                   <div>
                     <div className="mb-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200">
-                      第 2 步 · 把 zip（或整个文件夹）选进来
+                      {t("import.step2Title")}
                     </div>
                     <input
                       type="text"
-                      placeholder="已选的 .zip / 文件夹路径（通常点下面按钮选择即可）"
+                      placeholder={t("import.profilePathPlaceholder")}
                       value={profileDir}
                       onChange={(e) => setProfileDir(e.target.value)}
-                      aria-label="设备导出包路径"
+                      aria-label={t("import.profilePathAria")}
                       className="field-input w-full py-2 font-mono text-[11px]"
                     />
                     <div className="mt-1.5 flex flex-wrap gap-2">
                       <button type="button" onClick={() => void handlePickFile()}
                         className="btn btn-sm btn-brand-soft gap-1.5">
-                        <FileArchive className="h-3.5 w-3.5" aria-hidden="true" /> 选择导出包(.zip)
+                        <FileArchive className="h-3.5 w-3.5" aria-hidden="true" /> {t("import.pickZip")}
                       </button>
                       <button type="button" onClick={() => void handlePickFolder()}
                         className="btn btn-sm btn-secondary gap-1.5">
-                        <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" /> 选择文件夹
+                        <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" /> {t("import.pickFolder")}
                       </button>
                     </div>
                     {profileDir.trim() && (
                       <p role="status" aria-live="polite" className="mt-1.5 text-xs leading-snug">
                         {inspecting ? (
-                          <span className="text-zinc-500 dark:text-zinc-400">校验中…</span>
+                          <span className="text-zinc-500 dark:text-zinc-400">{t("import.inspecting")}</span>
                         ) : inspectError ? (
                           <span className="text-rose-600 dark:text-rose-400">{inspectError}</span>
                         ) : inspectResult ? (
                           !inspectResult.hasStorage ? (
-                            <span className="text-rose-600 dark:text-rose-400">无法识别：请选 Trae CN 导出的 zip，或含 User/globalStorage/storage.json 的文件夹</span>
+                            <span className="text-rose-600 dark:text-rose-400">{t("import.invalidBundle")}</span>
                           ) : inspectResult.sameAsLocal ? (
                             <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
                               <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                              该设备与本机相同（同一台设备），无法并行签到；请换另一台设备/用户/虚拟机
+                              {t("import.sameAsLocal")}
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 text-brand-700 dark:text-brand-300">
                               <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                              已识别设备 {inspectResult.deviceIdMasked ?? "（未知）"}，可添加
+                              {t("import.bundleReady", {
+                                device: inspectResult.deviceIdMasked ?? t("import.unknownDevice"),
+                              })}
                             </span>
                           )
                         ) : (
@@ -586,12 +592,16 @@ export function ImportAccountModal({
               htmlFor="qwitch-import-label"
               className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300"
             >
-              账号备注别名（可选）
+              {t("import.aliasLabel")}
             </label>
             <input
               id="qwitch-import-label"
               type="text"
-              placeholder={targetAccount ? `留空保持：${targetAccount.label}` : "留空则自动使用官方账号昵称"}
+              placeholder={
+                targetAccount
+                  ? t("import.aliasKeepPlaceholder", { label: targetAccount.label })
+                  : t("import.aliasAutoPlaceholder")
+              }
               value={label}
               onChange={(e) => setLabel(e.target.value)}
               className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-900 focus:border-zinc-400 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
@@ -604,7 +614,7 @@ export function ImportAccountModal({
                 htmlFor="qwitch-import-raw"
                 className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300"
               >
-                Token 或 JSON 凭据内容
+                {t("import.credLabel")}
               </label>
               <textarea
                 id="qwitch-import-raw"
@@ -613,7 +623,7 @@ export function ImportAccountModal({
                 autoComplete="off"
                 autoCorrect="off"
                 autoCapitalize="off"
-                placeholder="粘贴 Bearer Token / JWT 或完整 JSON 会话片段（本地加密落盘，绝不外传）..."
+                placeholder={t("import.credPlaceholder")}
                 value={rawInput}
                 onChange={(e) => setRawInput(e.target.value)}
                 className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 font-mono text-xs text-zinc-900 focus:border-zinc-400 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
@@ -624,17 +634,17 @@ export function ImportAccountModal({
           <div className="rounded-xl bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-300">
             {method === "local_import"
               ? toolId === "qoder_cn"
-                ? "将读取本机 Qoder CN 当前登录会话用于快速切号；若该账号尚未在本工具内完成在线授权，导入后在卡片点击「在线授权」即可开启查额与签到。"
+                ? t("import.hintLocalQoder")
                 : toolId === "doubaowork"
-                  ? "将采集本机豆包工作当前登录会话快照用于冷切换；若尚未关联在线 Cookie，导入后在卡片点击「在线授权」即可按同 UID 自动合并并开启查额与签到。"
-                  : "将自动识别本机已登录桌面端的会话与额度信息，同一账号重复导入将自动合并，不会产生冗余记录。"
+                  ? t("import.hintLocalDoubao")
+                  : t("import.hintLocalGeneric")
               : method === "webview_oauth"
-                ? "将拉起无痕隔离的官方授权窗口（支持扫码/短信/2FA）；登录成功后若与本机桌面端为同一账号，将自动关联切号快照并同步最新额度。"
+                ? t("import.hintOauth")
                 : toolId === "workbuddy"
-                  ? "WorkBuddy 推荐直接粘贴完整会话 JSON（或包含用户标识的 JWT；企业版账号请附带 enterpriseId 字段），以便精准识别企业身份与接口头。"
+                  ? t("import.hintPasteWorkbuddy")
                   : toolId === "doubaowork"
-                    ? "豆包工作支持直接粘贴 Cookie 请求头（含 sessionid）、cURL 命令或 JSON Cookie 映射；若与已有账号 UID 匹配，将自动合并开启查额与签到。"
-                    : "支持导入纯 Token 或结构化 JSON；若与已有账号 UID 匹配，将自动补充双轨凭据以开启查额与签到。"}
+                    ? t("import.hintPasteDoubao")
+                    : t("import.hintPasteGeneric")}
           </div>
         </div>
 
@@ -645,7 +655,7 @@ export function ImportAccountModal({
             onClick={onClose}
             className="btn btn-md btn-secondary shrink-0 whitespace-nowrap"
           >
-            取消
+            {t("common.cancel")}
           </button>
           <button
             type="submit"
@@ -660,10 +670,10 @@ export function ImportAccountModal({
           >
             {submitting && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />}
             {method === "webview_oauth"
-              ? "打开授权窗口"
+              ? t("import.submitOauth")
               : targetAccount
-                ? "确认更新凭据"
-                : "确认导入"}
+                ? t("import.submitUpdate")
+                : t("import.submitImport")}
           </button>
         </div>
       </form>

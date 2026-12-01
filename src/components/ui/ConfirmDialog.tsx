@@ -1,13 +1,14 @@
 import { useId, useRef, useState } from "react";
 import { AlertTriangle, Loader2, X } from "lucide-react";
 import { Modal } from "./Modal";
+import { useI18n } from "../../i18n";
 
 export function ConfirmDialog({
   open,
   title,
   description,
-  confirmLabel = "确认执行",
-  cancelLabel = "取消",
+  confirmLabel,
+  cancelLabel,
   danger = false,
   onConfirm,
   onCancel,
@@ -21,6 +22,9 @@ export function ConfirmDialog({
   onConfirm: () => void | Promise<void>;
   onCancel: () => void;
 }) {
+  const { t } = useI18n();
+  const resolvedConfirmLabel = confirmLabel ?? t("confirm.defaultConfirm");
+  const resolvedCancelLabel = cancelLabel ?? t("common.cancel");
   const titleId = useId();
   const descId = useId();
   const cancelRef = useRef<HTMLButtonElement | null>(null);
@@ -72,7 +76,7 @@ export function ConfirmDialog({
           type="button"
           onClick={onCancel}
           disabled={submitting}
-          aria-label="关闭确认弹窗"
+          aria-label={t("confirm.closeAria")}
           className="btn btn-icon btn-ghost shrink-0"
         >
           <X className="h-4 w-4" aria-hidden="true" />
@@ -87,7 +91,7 @@ export function ConfirmDialog({
           disabled={submitting}
           className="btn btn-md btn-secondary shrink-0 whitespace-nowrap"
         >
-          {cancelLabel}
+          {resolvedCancelLabel}
         </button>
         <button
           ref={confirmRef}
@@ -99,7 +103,7 @@ export function ConfirmDialog({
           }`}
         >
           {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-          {confirmLabel}
+          {resolvedConfirmLabel}
         </button>
       </div>
     </Modal>

@@ -1,4 +1,5 @@
 import type { ActionLogItem, ToolId } from "../../types/qwitch";
+import { t } from "../../i18n";
 
 export type NavSection =
   | "all"
@@ -57,16 +58,31 @@ export const ACTION_TYPE_META: Record<
   },
 };
 
+export function getActionTypeLabel(actionType: ActionLogItem["actionType"]): string {
+  switch (actionType) {
+    case "claim":
+      return t("logs.action.claim");
+    case "query":
+      return t("logs.action.query");
+    case "switch":
+      return t("logs.action.switch");
+    case "import":
+      return t("logs.action.import");
+    case "keepalive":
+      return t("logs.action.keepalive");
+  }
+}
+
 export const formatLogDayLabel = (iso: string) => {
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "未知日期";
+  if (Number.isNaN(date.getTime())) return t("logs.dayUnknown");
   const now = new Date();
   const toKey = (d: Date) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const key = toKey(date);
-  if (key === toKey(now)) return "今天";
+  if (key === toKey(now)) return t("logs.dayToday");
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
-  if (key === toKey(yesterday)) return "昨天";
+  if (key === toKey(yesterday)) return t("logs.dayYesterday");
   return key;
 };

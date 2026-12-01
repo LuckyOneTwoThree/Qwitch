@@ -1,4 +1,5 @@
 import React from "react";
+import { useI18n } from "../../i18n";
 import type { CompatibilityReport } from "../../types/plugin";
 
 export const CompatibilityBadge = React.memo(function CompatibilityBadge({
@@ -8,6 +9,7 @@ export const CompatibilityBadge = React.memo(function CompatibilityBadge({
   report?: CompatibilityReport;
   compact?: boolean;
 }) {
+  const { t } = useI18n();
   if (!report) return null;
 
   const badgeStyle =
@@ -26,10 +28,10 @@ export const CompatibilityBadge = React.memo(function CompatibilityBadge({
 
   const label =
     report.level === "compatible"
-      ? "兼容"
+      ? t("compat.compatible")
       : report.level === "degraded"
-        ? "降级可用"
-        : "不兼容";
+        ? t("compat.degraded")
+        : t("compat.incompatible");
 
   const issueLines = report.issues
     .filter(
@@ -40,9 +42,9 @@ export const CompatibilityBadge = React.memo(function CompatibilityBadge({
     )
     .map((i) => `• ${i.title}: ${i.detail}`);
   if (report.autoShapers.length > 0) {
-    issueLines.push(`自动适配: ${report.autoShapers.join(", ")}`);
+    issueLines.push(t("compat.autoAdapted", { list: report.autoShapers.join(", ") }));
   }
-  const tooltip = issueLines.length > 0 ? issueLines.join("\n") : "协议与能力完全兼容";
+  const tooltip = issueLines.length > 0 ? issueLines.join("\n") : t("compat.fullCompat");
 
   return (
     <span

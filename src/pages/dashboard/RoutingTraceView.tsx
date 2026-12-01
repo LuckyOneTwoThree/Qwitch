@@ -28,6 +28,7 @@ import {
 import { BUILTIN_TOOL_ORDER } from "../../domain/toolRegistry";
 import type { RoutingTraceItem, TargetAgentId } from "../../types/pool";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../../components/AgentBrandIcon";
+import { t as translate, useI18n } from "../../i18n";
 
 function traceMatchesTool(trace: RoutingTraceItem, toolId: string): boolean {
   if (trace.finalToolId === toolId) return true;
@@ -39,20 +40,22 @@ function renderStatusBadge(trace: RoutingTraceItem) {
   if (trace.status === "failover_success") {
     return (
       <span className="badge whitespace-nowrap border-amber-500/30 bg-amber-500/12 text-amber-800 dark:text-amber-300">
-        Failover 接管
+        {translate("routing.badgeFailover")}
       </span>
     );
   }
   if (trace.status === "failed") {
     return (
       <span className="badge whitespace-nowrap border-rose-500/30 bg-rose-500/12 text-rose-700 dark:text-rose-300">
-        {trace.attempts.length > 0 ? "请求失败" : "无可用成员"}
+        {trace.attempts.length > 0
+          ? translate("routing.badgeFailed")
+          : translate("routing.badgeNoMember")}
       </span>
     );
   }
   return (
     <span className="badge whitespace-nowrap border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
-      直连命中
+      {translate("routing.badgeDirect")}
     </span>
   );
 }
@@ -62,12 +65,13 @@ function TraceInspectorContent({
 }: {
   trace: RoutingTraceItem;
 }) {
+  const { t } = useI18n();
   return (
     <div className="space-y-3">
       <div className="rounded-xl border border-zinc-200/80 bg-white px-3 py-2.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-900">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5 text-zinc-500 dark:text-zinc-400">
-            <span>协议桥接：</span>
+            <span>{t("routing.protocolBridge")}</span>
             <span
               className={`badge whitespace-nowrap ${WIRE_PROTOCOL_META[trace.incomingProtocol].badgeClass}`}
             >
@@ -141,18 +145,18 @@ function TraceInspectorContent({
                     }`}
                   >
                     {att.outcome === "ok"
-                      ? "命中成功"
+                      ? t("routing.outcome.ok")
                       : att.outcome === "429_cooldown"
-                        ? "429 冷却切换"
+                        ? t("routing.outcome.429")
                         : att.outcome === "401_refreshed"
-                          ? "401 单飞刷新"
+                          ? t("routing.outcome.401")
                           : att.outcome === "auth_expired"
-                            ? "凭据失效(需重登)"
+                            ? t("routing.outcome.expired")
                             : att.outcome === "http_error"
-                              ? "上游错误(非限流)"
+                              ? t("routing.outcome.httpError")
                               : att.outcome === "skipped_incompatible"
-                                ? "能力不兼容跳过"
-                                : "活跃避让跳过"}
+                                ? t("routing.outcome.incompatible")
+                                : t("routing.outcome.activeSkip")}
                   </span>
                   <span className="font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
                     {att.latencyMs}ms
@@ -175,6 +179,7 @@ export function RoutingTraceView({
 }: {
   onOpenSimulation: (poolId?: string) => void;
 }) {
+  const { t } = useI18n();
   const { traces, pools, agentBindings, candidates, isWorkspaceReady, refreshWorkspace } =
     usePoolPrototype();
   const [agentFilter, setAgentFilter] = useState<"all" | TargetAgentId>("all");
@@ -353,7 +358,7 @@ export function RoutingTraceView({
 
           <div className="flex items-center gap-1 text-zinc-600 dark:text-zinc-400">
             <Sparkles className="h-3 w-3 text-sky-500" aria-hidden="true" />
-            <span>亲和缓存</span>
+            <span>{t("routing.affinityHitLabel")}</span>
             <strong className="tabular-nums text-zinc-900 dark:text-zinc-100">
               {stats.cacheHitRate}%
             </strong>
@@ -361,12 +366,12 @@ export function RoutingTraceView({
 
           <div className="flex items-center gap-1 text-zinc-600 dark:text-zinc-400">
             <ShieldCheck className="h-3 w-3 text-emerald-500" aria-hidden="true" />
-            <span>通道就绪</span>
+            <span>{t("routing.channelsReady")}</span>
             <strong className="tabular-nums text-zinc-900 dark:text-zinc-100">
               {stats.healthyUpstreams}/{stats.totalUpstreams}
             </strong>
             <span className="hidden text-[11px] text-zinc-400 @lg:inline">
-              · {pools.length} 号池
+              {t("routing.poolCount", { count: pools.length })}
             </span>
           </div>
         </div>
@@ -380,10 +385,10 @@ export function RoutingTraceView({
               void Promise.resolve(refreshWorkspace?.()).finally(() => setRefreshing(false));
             }}
             className="btn btn-xs btn-secondary gap-1 whitespace-nowrap"
-            title="立即刷新最新路由记录"
+            title={t("common.refresh")}
           >
             <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} aria-hidden="true" />
-            {refreshing ? "刷新中…" : "刷新"}
+            {refreshing ? t("routing.refreshing") : t("common.refresh")}
           </button>
         </div>
       </section>
@@ -399,15 +404,15 @@ export function RoutingTraceView({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索号池、命中账号或模型..."
-            aria-label="搜索路由决策记录"
+            placeholder={t("routing.searchPlaceholder")}
+            aria-label={t("routing.searchAria")}
             className="field-input h-8 w-full py-0 pr-7 pl-8 text-xs"
           />
           {search && (
             <button
               type="button"
               onClick={() => setSearch("")}
-              aria-label="清除搜索"
+              aria-label={t("common.clearSearch")}
               className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-zinc-400 transition hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
             >
               <X className="h-3 w-3" aria-hidden="true" />
@@ -416,13 +421,13 @@ export function RoutingTraceView({
         </div>
 
         <SelectMenu
-          ariaLabel="按 Agent 筛选"
+          ariaLabel={t("routing.agentFilterAria")}
           value={agentFilter}
           onChange={(v) => setAgentFilter(v as "all" | TargetAgentId)}
           options={[
             {
               value: "all",
-              label: "全部 Agent",
+              label: t("routing.agentAll"),
               icon: <Bot className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />,
               badge: stats.total,
             },
@@ -436,13 +441,13 @@ export function RoutingTraceView({
         />
 
         <SelectMenu
-          ariaLabel="按订阅工具筛选"
+          ariaLabel={t("logs.toolAria")}
           value={toolFilter}
           onChange={setToolFilter}
           options={[
             {
               value: "all",
-              label: "全部订阅工具",
+              label: t("logs.toolAll"),
               icon: <Layers className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />,
               badge: stats.total,
             },
@@ -457,15 +462,15 @@ export function RoutingTraceView({
 
         <div
           role="group"
-          aria-label="按路由结果筛选"
+          aria-label={t("logs.resultAria")}
           className="inline-flex h-8 flex-wrap items-center gap-0.5 rounded-[var(--radius-control)] bg-zinc-100/80 p-0.5 dark:bg-white/[0.05]"
         >
           {(
             [
-              { id: "all", label: "全部", count: stats.total },
-              { id: "success", label: "成功", count: stats.directSuccessCount },
-              { id: "failover_success", label: "Failover", count: stats.failovers },
-              { id: "failed", label: "失败", count: stats.failedCount },
+              { id: "all", label: t("routing.filterAll"), count: stats.total },
+              { id: "success", label: t("logs.resultTagSuccess"), count: stats.directSuccessCount },
+              { id: "failover_success", label: t("routing.kpiFailover"), count: stats.failovers },
+              { id: "failed", label: t("logs.resultTagFailed"), count: stats.failedCount },
             ] as const
           ).map((item) => {
             const active = statusFilter === item.id;
@@ -499,7 +504,7 @@ export function RoutingTraceView({
             }}
             className="btn btn-xs btn-secondary h-8 whitespace-nowrap px-2.5"
           >
-            重置
+            {t("common.reset")}
           </button>
         )}
       </section>
@@ -598,12 +603,12 @@ export function RoutingTraceView({
               <Zap className="h-6 w-6 text-zinc-400" aria-hidden="true" />
               {!isWorkspaceReady ? (
                 <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-                  正在读取路由流水…
+                  {t("routing.readingTraces")}
                 </p>
               ) : hasActiveFilter ? (
                 <>
                   <p className="mt-2 text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    当前筛选条件下暂无路由流水
+                    {t("routing.emptyFilteredTitle")}
                   </p>
                   <button
                     type="button"
@@ -615,16 +620,16 @@ export function RoutingTraceView({
                     }}
                     className="btn btn-sm btn-secondary mt-3"
                   >
-                    清除筛选条件
+                    {t("dashboard.clearFilters")}
                   </button>
                 </>
               ) : (
                 <>
                   <p className="mt-2 text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    暂无路由决策采样
+                    {t("routing.emptyTitle")}
                   </p>
                   <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-                    当接入的 Agent 通过本地网关发起请求，或运行模拟测试时，将在此展示完整调度链路。
+                    {t("routing.emptyDescFull")}
                   </p>
                   <button
                     type="button"
@@ -632,7 +637,7 @@ export function RoutingTraceView({
                     className="btn btn-sm btn-primary mt-3 gap-1.5"
                   >
                     <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                    运行路由模拟测试
+                    {t("routing.runSimBtn")}
                   </button>
                 </>
               )}
@@ -642,7 +647,7 @@ export function RoutingTraceView({
 
         {/* 右侧固定决策检视面板（@3xl+ 展示，独立滚动） */}
         <aside
-          aria-label="路由决策详情面板"
+          aria-label={t("routing.panelAria")}
           className="hidden min-h-0 flex-col border-l border-zinc-200/80 bg-zinc-50/55 dark:border-zinc-800 dark:bg-zinc-950/40 @3xl:flex"
         >
           {selectedTrace ? (
@@ -663,7 +668,7 @@ export function RoutingTraceView({
                     <button
                       type="button"
                       onClick={() => copyTraceSummary(selectedTrace)}
-                      title="复制路由诊断摘要"
+                      title={t("routing.copyDiagTitle")}
                       className="btn btn-xs btn-ghost gap-1"
                     >
                       {copiedTraceId === selectedTrace.id ? (
@@ -671,7 +676,9 @@ export function RoutingTraceView({
                       ) : (
                         <Copy className="h-3 w-3" aria-hidden="true" />
                       )}
-                      {copiedTraceId === selectedTrace.id ? "已复制" : "复制诊断"}
+                      {copiedTraceId === selectedTrace.id
+                        ? t("common.copied")
+                        : t("routing.copyDiagBtn")}
                     </button>
                     {renderStatusBadge(selectedTrace)}
                   </div>
@@ -689,7 +696,7 @@ export function RoutingTraceView({
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-xs text-zinc-400">
               <Activity className="mb-2 h-6 w-6 opacity-50" aria-hidden="true" />
-              <span>从左侧选择一条路由流水，查看完整决策时间线</span>
+              <span>{t("routing.panelEmptyHint")}</span>
             </div>
           )}
         </aside>

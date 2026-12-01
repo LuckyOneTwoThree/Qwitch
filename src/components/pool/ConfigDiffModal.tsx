@@ -3,6 +3,7 @@ import { AlertTriangle, FileDiff, Layers, Loader2, ShieldCheck, Star, X } from "
 import { Modal } from "../ui/Modal";
 import type { AgentBinding } from "../../types/pool";
 import { AgentBrandIcon } from "../AgentBrandIcon";
+import { useI18n } from "../../i18n";
 
 export type DiffActionKind = "bind" | "repair" | "unbind" | "preview" | "update_mounts";
 
@@ -28,6 +29,7 @@ export function ConfigDiffModal({
   onClose: () => void;
   onConfirm?: () => void | boolean | Promise<void | boolean>;
 }) {
+  const { t } = useI18n();
   const titleId = useId();
   const [confirming, setConfirming] = useState(false);
 
@@ -37,12 +39,15 @@ export function ConfigDiffModal({
   const poolTitle = targetSummary?.mountedPoolNames.join(" + ") ?? "";
   const title =
     actionKind === "repair"
-      ? `修复 ${binding.name} 配置漂移`
+      ? t("configDiff.titleRepair", { name: binding.name })
       : actionKind === "unbind"
-        ? `无损解绑并还原 ${binding.name}`
+        ? t("configDiff.titleUnbind", { name: binding.name })
         : actionKind === "bind" || actionKind === "update_mounts"
-          ? `确认更新 ${binding.name} 号池挂载${poolTitle ? `（${poolTitle}）` : ""}`
-          : `${binding.name} 配置文件变更预览`;
+          ? t("configDiff.titleBind", {
+              name: binding.name,
+              pools: poolTitle ? `（${poolTitle}）` : "",
+            })
+          : t("configDiff.titlePreview", { name: binding.name });
 
   const handleConfirm = async () => {
     if (!onConfirm || confirming) return;
@@ -74,7 +79,7 @@ export function ConfigDiffModal({
               {title}
             </h2>
             <p className="mt-0.5 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
-              目标路径：{binding.configPath}
+              {t("configDiff.targetPath", { path: binding.configPath })}
             </p>
           </div>
         </div>
@@ -82,7 +87,7 @@ export function ConfigDiffModal({
           type="button"
           disabled={confirming}
           onClick={onClose}
-          aria-label="关闭配置对比弹窗"
+          aria-label={t("configDiff.closeAria")}
           className="btn btn-icon btn-ghost"
         >
           <X className="h-4 w-4" aria-hidden="true" />
@@ -94,7 +99,7 @@ export function ConfigDiffModal({
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200/80 bg-zinc-50/80 px-3 py-2 text-xs dark:border-zinc-800 dark:bg-zinc-900/60">
             <span className="inline-flex items-center gap-1 font-medium text-zinc-700 dark:text-zinc-300">
               <Layers className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" aria-hidden="true" />
-              将挂载号池：
+              {t("configDiff.willMountPools")}
             </span>
             {targetSummary.mountedPoolNames.map((name) => (
               <span key={name} className="badge badge-brand">
@@ -104,7 +109,7 @@ export function ConfigDiffModal({
             {targetSummary.defaultModelDisplay && (
               <span className="ml-auto inline-flex items-center gap-1 rounded-md bg-amber-500/12 px-2 py-0.5 font-mono text-[11px] font-medium text-amber-800 dark:text-amber-300">
                 <Star className="h-3 w-3" aria-hidden="true" />
-                默认模型：{targetSummary.defaultModelDisplay}
+                {t("configDiff.defaultModel", { model: targetSummary.defaultModelDisplay })}
               </span>
             )}
           </div>
@@ -114,7 +119,7 @@ export function ConfigDiffModal({
           <div className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <div>
-              <div className="font-semibold">诊断原因</div>
+              <div className="font-semibold">{t("configDiff.driftReasonTitle")}</div>
               <p className="mt-0.5 opacity-90">{binding.driftReason}</p>
             </div>
           </div>
@@ -123,13 +128,13 @@ export function ConfigDiffModal({
         <div className="flex items-start gap-2 rounded-xl border border-brand-500/25 bg-brand-500/[0.06] p-3 text-xs text-brand-900 dark:text-brand-200">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-brand-600 dark:text-brand-400" aria-hidden="true" />
           <div>
-            <div className="font-semibold">无损备份保护</div>
+            <div className="font-semibold">{t("configDiff.backupTitle")}</div>
             <p className="mt-0.5 text-[11px] opacity-90">
               {isUnbind
                 ? binding.agentId === "codex_desktop"
-                  ? "将从加密备份恢复原始顶层 model_provider 与 model；为防止打开历史会话报错，[model_providers.qwitch] 表定义会安全保留。"
-                  : "将从本地 AES-256-GCM 加密备份精确还原原始配置文件，不留残留项。"
-                : "写入前自动加密备份原始配置，仅注入必要最小键，保留您的原有注释与其他设置，随时可一键无损还原。"}
+                  ? t("configDiff.backupCodexUnbind")
+                  : t("configDiff.backupUnbind")
+                : t("configDiff.backupWrite")}
             </p>
           </div>
         </div>
@@ -137,7 +142,7 @@ export function ConfigDiffModal({
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="flex flex-col overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-800">
             <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-100/80 px-3 py-1.5 text-[11px] font-semibold text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
-              <span>{isUnbind ? "当前已注入配置" : "挂载前（原配置）"}</span>
+              <span>{isUnbind ? t("configDiff.beforeUnbind") : t("configDiff.beforeMount")}</span>
               <span className="font-mono">BEFORE</span>
             </div>
             <pre className="flex-1 overflow-x-auto bg-zinc-50 p-3 font-mono text-[11px] leading-relaxed text-zinc-700 dark:bg-zinc-950 dark:text-zinc-300">
@@ -149,7 +154,7 @@ export function ConfigDiffModal({
             <div className="flex items-center justify-between border-b border-brand-500/25 bg-brand-500/10 px-3 py-1.5 text-[11px] font-semibold text-brand-800 dark:border-brand-400/25 dark:text-brand-200">
               <span className="flex items-center gap-1">
                 <FileDiff className="h-3.5 w-3.5" aria-hidden="true" />
-                {isUnbind ? "还原后配置" : "挂载后（多号池 / 模型目录注入）"}
+                {isUnbind ? t("configDiff.afterUnbind") : t("configDiff.afterMount")}
               </span>
               <span className="font-mono">AFTER</span>
             </div>
@@ -167,7 +172,7 @@ export function ConfigDiffModal({
           onClick={onClose}
           className="btn btn-md btn-secondary"
         >
-          {onConfirm ? "取消" : "关闭"}
+          {onConfirm ? t("common.cancel") : t("common.close")}
         </button>
         {onConfirm && (
           <button
@@ -178,10 +183,10 @@ export function ConfigDiffModal({
           >
             {confirming && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
             {actionKind === "repair"
-              ? "确认修复漂移"
+              ? t("configDiff.confirmRepair")
               : actionKind === "unbind"
-                ? "确认还原并解绑"
-                : "确认写入配置"}
+                ? t("configDiff.confirmUnbind")
+                : t("configDiff.confirmWrite")}
           </button>
         )}
       </div>

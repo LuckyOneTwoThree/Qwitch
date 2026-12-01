@@ -29,16 +29,12 @@ function parsePortInput(raw: string): number | null {
   return parsed;
 }
 
-const SETTINGS_TABS: ReadonlyArray<{
-  id: SettingsTabId;
-  label: string;
-  desc: string;
-}> = [
-  { id: "general", label: "常规与外观", desc: "主题、菜单栏常驻与自启动" },
-  { id: "automation", label: "自动化与日志", desc: "定时巡检、防风控延迟与日志归档" },
-  { id: "clients", label: "客户端环境", desc: "桌面端进程探测与路径覆盖" },
-  { id: "plugins", label: "插件中心", desc: "双端插件管理、适配器清单与信任控制" },
-  { id: "about", label: "关于与更新", desc: "版本检查、自动更新与项目信息" },
+const SETTINGS_TAB_IDS: ReadonlyArray<SettingsTabId> = [
+  "general",
+  "automation",
+  "clients",
+  "plugins",
+  "about",
 ];
 import { useQwitch } from "../../context/QwitchContext";
 import { UpdateCard } from "../../components/UpdateCard";
@@ -249,33 +245,43 @@ export function SettingsView({
     [orderedAdapters, clientStatuses]
   );
 
+  const settingsTabs = useMemo(
+    () =>
+      SETTINGS_TAB_IDS.map((id) => ({
+        id,
+        label: t(`settings.tab.${id}`),
+        desc: t(`settings.tab.${id}Desc`),
+      })),
+    [t]
+  );
+
   return (
     // 限宽居中：宽屏下标签与右侧控件原本相距 1100px+，视线要横跨整个窗口才能配对。
     // 880px 是「标签 + 说明 + 控件」三者在一次注视内可读的上限。
     <div className="mx-auto w-full max-w-[880px] space-y-4">
       <nav
-        aria-label="设置分类导航"
+        aria-label={t("settings.navAria")}
         className="surface-card flex flex-wrap items-center justify-between gap-2 p-1.5"
       >
         <div
           role="tablist"
-          aria-label="设置分类"
+          aria-label={t("settings.tablistAria")}
           onKeyDown={(e) => {
-            const idx = SETTINGS_TABS.findIndex((t) => t.id === activeTab);
+            const idx = settingsTabs.findIndex((tab) => tab.id === activeTab);
             if (idx === -1) return;
             if (e.key === "ArrowRight") {
               e.preventDefault();
-              setActiveTab(SETTINGS_TABS[(idx + 1) % SETTINGS_TABS.length].id);
+              setActiveTab(settingsTabs[(idx + 1) % settingsTabs.length].id);
             } else if (e.key === "ArrowLeft") {
               e.preventDefault();
               setActiveTab(
-                SETTINGS_TABS[(idx - 1 + SETTINGS_TABS.length) % SETTINGS_TABS.length].id
+                settingsTabs[(idx - 1 + settingsTabs.length) % settingsTabs.length].id
               );
             }
           }}
           className="flex flex-wrap items-center gap-1"
         >
-          {SETTINGS_TABS.map((tab) => {
+          {settingsTabs.map((tab) => {
             const selected = activeTab === tab.id;
             return (
               <button
@@ -299,7 +305,7 @@ export function SettingsView({
           })}
         </div>
         <span className="hidden px-2 text-[11px] text-zinc-500 @xl:inline dark:text-zinc-400">
-          {SETTINGS_TABS.find((t) => t.id === activeTab)?.desc}
+          {settingsTabs.find((tab) => tab.id === activeTab)?.desc}
         </span>
       </nav>
 
@@ -308,12 +314,12 @@ export function SettingsView({
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold">
               <AppWindow className="h-4 w-4 text-sky-500" aria-hidden="true" />
-              桌面常驻与启动偏好
+              {t("settings.general.title")}
             </div>
-            <span className="badge badge-neutral">即时生效</span>
+            <span className="badge badge-neutral">{t("common.instantEffect")}</span>
           </div>
           <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-            控制关闭主窗口时的常驻行为及系统登录自动启动策略。
+            {t("settings.general.desc")}
           </p>
 
           <div className="mt-4 space-y-2.5">
@@ -321,17 +327,17 @@ export function SettingsView({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                    外观主题
+                    {t("settings.general.themeTitle")}
                   </div>
                   <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
-                    支持始终浅色、深色或随系统外观自动切换。
+                    {t("settings.general.themeDesc")}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
                   {[
-                    { label: "跟随系统", value: "system" as const },
-                    { label: "浅色", value: "light" as const },
-                    { label: "深色", value: "dark" as const },
+                    { label: t("settings.general.themeSystem"), value: "system" as const },
+                    { label: t("settings.general.themeLight"), value: "light" as const },
+                    { label: t("settings.general.themeDark"), value: "dark" as const },
                   ].map((opt) => {
                     const selected = appSettings.theme === opt.value;
                     return (
@@ -390,14 +396,14 @@ export function SettingsView({
             </div>
             <SettingToggleRow
               id="qwitch-close-to-tray"
-              label="关闭主窗口时隐藏至菜单栏常驻"
-              description="开启后点击关闭按钮将隐藏主窗口并收起程序坞/任务栏图标，仅保留顶部菜单栏常驻；关闭则直接退出 Qwitch。"
+              label={t("settings.general.closeToTrayLabel")}
+              description={t("settings.general.closeToTrayDesc")}
               checked={appSettings.closeToTray !== false}
               onChange={(next) => void saveAppSettings({ closeToTray: next })}
             />
             <SettingToggleRow
               id="qwitch-launch-at-login"
-              label="开机自动启动"
+              label={t("settings.general.launchAtLoginLabel")}
               description={autoStartDescription}
               checked={Boolean(appSettings.launchAtLogin)}
               onChange={(next) => void saveAppSettings({ launchAtLogin: next })}
@@ -413,8 +419,8 @@ export function SettingsView({
             )}
             <SettingToggleRow
               id="qwitch-start-minimized"
-              label="启动时静默驻留菜单栏"
-              description="手动打开应用时默认不弹出主窗口，直接隐身于菜单栏，减少对桌面的打扰。"
+              label={t("settings.general.startMinimizedLabel")}
+              description={t("settings.general.startMinimizedDesc")}
               checked={Boolean(appSettings.startMinimized)}
               onChange={(next) => void saveAppSettings({ startMinimized: next })}
             />
@@ -428,33 +434,32 @@ export function SettingsView({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold">
                 <Timer className="h-4 w-4 text-indigo-500" aria-hidden="true" />
-                自动化巡检与每日签到策略
+                {t("settings.auto.title")}
               </div>
-              <span className="badge badge-neutral">即时生效</span>
+              <span className="badge badge-neutral">{t("common.instantEffect")}</span>
             </div>
             <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-              主窗口可见时按单队列防风控节奏静默核实额度、同步跨天签到状态；隐藏到托盘后将暂停周期性刷新。
+              {t("settings.auto.desc")}
             </p>
 
             <div className="mt-4 space-y-2.5">
               <SettingToggleRow
                 id="qwitch-auto-refresh-startup"
-                label="启动时自动同步额度与签到状态"
-                description="应用启动完成初始化后，自动在后台串行刷新一次已授权账号的最新额度与跨天签到状态。"
+                label={t("settings.auto.refreshStartupLabel")}
+                description={t("settings.auto.refreshStartupDesc")}
                 checked={Boolean(appSettings.autoRefreshOnStartup)}
                 onChange={(next) => void saveAppSettings({ autoRefreshOnStartup: next })}
               />
               <SettingToggleRow
                 id="qwitch-auto-claim-daily"
-                label="发现待领福利时自动后台签到"
-                description="结合启动巡检或后台定时刷新，若确认账号今日可领 (Available)，按防风控抖动延迟自动领取。"
+                label={t("settings.auto.claimDailyLabel")}
+                description={t("settings.auto.claimDailyDesc")}
                 checked={Boolean(appSettings.autoClaimDaily)}
                 onChange={(next) => {
                   if (next) {
                     setConfirmLogAction({
-                      label: "启用自动后台签到？",
-                      detail:
-                        "开启后将在启动巡检或后台定时刷新发现可领福利时自动发起领取，属于无人值守敏感动作，可能增加平台风控概率。确认启用？",
+                      label: t("settings.auto.claimConfirmTitle"),
+                      detail: t("settings.auto.claimConfirmDetail"),
                       danger: true,
                       run: async () => {
                         await saveAppSettings({ autoClaimDaily: true });
@@ -470,19 +475,19 @@ export function SettingsView({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                      后台定时刷新间隔
+                      {t("settings.auto.intervalTitle")}
                     </div>
                     <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
-                      主窗口保持可见期间周期性检查额度与次日新签到活动（隐藏到托盘后自动暂停）。
+                      {t("settings.auto.intervalDesc")}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-1">
                     {[
-                      { label: "关闭", value: 0 },
-                      { label: "15 分钟", value: 15 },
-                      { label: "30 分钟", value: 30 },
-                      { label: "60 分钟", value: 60 },
-                      { label: "120 分钟", value: 120 },
+                      { label: t("settings.auto.intervalOff"), value: 0 },
+                      { label: t("settings.auto.intervalMinutes", { minutes: 15 }), value: 15 },
+                      { label: t("settings.auto.intervalMinutes", { minutes: 30 }), value: 30 },
+                      { label: t("settings.auto.intervalMinutes", { minutes: 60 }), value: 60 },
+                      { label: t("settings.auto.intervalMinutes", { minutes: 120 }), value: 120 },
                     ].map((opt) => {
                       const current = appSettings.autoRefreshIntervalMinutes ?? 0;
                       const selected = current === opt.value;
@@ -514,10 +519,10 @@ export function SettingsView({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold">
                 <ShieldCheck className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-                防风控串行调度参数
+                {t("settings.auto.jitterTitle")}
                 {jitterDirty && (
                   <span className="badge border-amber-500/30 bg-amber-500/12 text-amber-800 dark:text-amber-300">
-                    未保存
+                    {t("common.unsaved")}
                   </span>
                 )}
               </div>
@@ -543,11 +548,11 @@ export function SettingsView({
                 ) : (
                   <Save className="h-3 w-3 shrink-0" aria-hidden="true" />
                 )}
-                {savingKey === "jitter" ? "保存中…" : "保存配置"}
+                {savingKey === "jitter" ? t("common.saving") : t("settings.auto.saveConfig")}
               </button>
             </div>
             <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-              批量查额与每日领取均强制单队列串行，并在账号间加入随机抖动延迟。
+              {t("settings.auto.jitterDesc")}
             </p>
             <div className="mt-4 grid grid-cols-1 gap-3 @sm:grid-cols-2">
               <div>
@@ -555,7 +560,7 @@ export function SettingsView({
                   htmlFor="qwitch-jitter-min"
                   className="mb-1 block text-xs text-zinc-600 dark:text-zinc-400"
                 >
-                  最小间隔 (ms)
+                  {t("settings.auto.jitterMin")}
                 </label>
                 <input
                   id="qwitch-jitter-min"
@@ -578,7 +583,7 @@ export function SettingsView({
                   htmlFor="qwitch-jitter-max"
                   className="mb-1 block text-xs text-zinc-600 dark:text-zinc-400"
                 >
-                  最大间隔 (ms)
+                  {t("settings.auto.jitterMax")}
                 </label>
                 <input
                   id="qwitch-jitter-max"
@@ -599,7 +604,7 @@ export function SettingsView({
             </div>
             {(jitterRangeMs[0] < 500 || jitterRangeMs[0] > jitterRangeMs[1]) && (
               <p className="mt-2 text-[11px] text-amber-700 dark:text-amber-300">
-                为防止风控，保存时将自动钳制最小间隔 ≥ 500ms 且最大间隔 ≥ 最小间隔。
+                {t("settings.auto.jitterClampWarn")}
               </p>
             )}
           </div>
@@ -608,10 +613,10 @@ export function SettingsView({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold">
                 <Archive className="h-4 w-4 text-amber-500" aria-hidden="true" />
-                日志保留与自动归档策略
+                {t("settings.auto.logsTitle")}
                 {logsDirty && (
                   <span className="badge border-amber-500/30 bg-amber-500/12 text-amber-800 dark:text-amber-300">
-                    未保存
+                    {t("common.unsaved")}
                   </span>
                 )}
               </div>
@@ -643,11 +648,11 @@ export function SettingsView({
                 ) : (
                   <Save className="h-3 w-3 shrink-0" aria-hidden="true" />
                 )}
-                {savingKey === "logs" ? "保存中…" : "保存并执行"}
+                {savingKey === "logs" ? t("common.saving") : t("settings.auto.saveAndRun")}
               </button>
             </div>
             <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-              启动及保存时自动将超期或超出上限的旧日志移入归档，填 0 表示不限制。
+              {t("settings.auto.logsDesc")}
             </p>
             <div className="mt-4 grid grid-cols-1 gap-3 @sm:grid-cols-2">
               <div>
@@ -655,7 +660,7 @@ export function SettingsView({
                   htmlFor="qwitch-log-days"
                   className="mb-1 block text-xs text-zinc-600 dark:text-zinc-400"
                 >
-                  自动归档天数（天）
+                  {t("settings.auto.logsDays")}
                 </label>
                 <input
                   id="qwitch-log-days"
@@ -681,7 +686,7 @@ export function SettingsView({
                   htmlFor="qwitch-log-max"
                   className="mb-1 block text-xs text-zinc-600 dark:text-zinc-400"
                 >
-                  活跃日志上限（条）
+                  {t("settings.auto.logsMax")}
                 </label>
                 <input
                   id="qwitch-log-max"
@@ -713,10 +718,10 @@ export function SettingsView({
             <div>
               <div className="flex items-center gap-2 text-sm font-semibold">
                 <FolderSearch className="h-4 w-4 text-indigo-500" aria-hidden="true" />
-                本机客户端环境探测与路径覆盖
+                {t("settings.clients.title")}
               </div>
               <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-                若目标桌面客户端安装在非标准目录，可在此配置自定义可执行路径（.app 或 .exe），将同步作用于进程检测、解密与重启。
+                {t("settings.clients.desc")}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -737,7 +742,7 @@ export function SettingsView({
                   className={`h-3 w-3 shrink-0 ${clientRefreshing ? "animate-spin" : ""}`}
                   aria-hidden="true"
                 />
-                {clientRefreshing ? "探测中…" : "重新探测"}
+                {clientRefreshing ? t("dashboard.detecting") : t("dashboard.redetect")}
               </button>
               <button
                 type="button"
@@ -762,7 +767,7 @@ export function SettingsView({
                 ) : (
                   <Save className="h-3 w-3 shrink-0" aria-hidden="true" />
                 )}
-                {savingKey === "paths" ? "保存中…" : "保存路径覆盖"}
+                {savingKey === "paths" ? t("common.saving") : t("settings.clients.savePaths")}
               </button>
             </div>
           </div>
@@ -771,15 +776,14 @@ export function SettingsView({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold">
                 <Network className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-                本地网关端口与占用检测
+                {t("gatewayPort.title")}
               </div>
               <code className="rounded bg-white px-2 py-1 font-mono text-[11px] tabular-nums text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
                 {gateway.host}:{gateway.port}
               </code>
             </div>
             <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-              监听地址固定 127.0.0.1，端口范围 1024–65535。修改会自动重启网关并重新同步所有已挂载
-              Agent 的 baseURL；桌面客户端需重启后生效。
+              {t("settings.clients.gatewayDesc")}
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <input
@@ -798,7 +802,7 @@ export function SettingsView({
                     void runPortApply();
                   }
                 }}
-                aria-label="网关监听端口"
+                aria-label={t("settings.clients.portAria")}
                 className="field-input w-40 font-mono text-sm"
               />
               <button
@@ -809,14 +813,14 @@ export function SettingsView({
                 className="btn btn-sm btn-secondary gap-1 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {portChecking ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
-                {portChecking ? "检测中…" : "检测占用"}
+                {portChecking ? t("gatewayPort.checking") : t("gatewayPort.checkBtn")}
               </button>
               <button
                 type="button"
                 disabled={portBusy || Number(portInput.trim()) === gateway.port}
                 title={
                   Number(portInput.trim()) === gateway.port
-                    ? "端口与当前运行端口相同"
+                    ? t("gatewayPort.unchangedTitle")
                     : undefined
                 }
                 aria-busy={portApplying}
@@ -824,7 +828,7 @@ export function SettingsView({
                 className="btn btn-sm btn-primary gap-1"
               >
                 {portApplying ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
-                {portApplying ? "应用中…" : "应用端口"}
+                {portApplying ? t("gatewayPort.applying") : t("gatewayPort.applyBtn")}
               </button>
             </div>
             {portCheck && (
@@ -843,7 +847,7 @@ export function SettingsView({
                 )}
                 <span>
                   {portCheck.message}
-                  {portCheck.inUseBySelf ? "（当前网关自身）" : ""}
+                  {portCheck.inUseBySelf ? t("gatewayPort.inUseBySelf") : ""}
                 </span>
               </div>
             )}
@@ -879,21 +883,21 @@ export function SettingsView({
                         {status?.isRunning && (
                           <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                         )}
-                        {status?.isRunning ? "桌面客户端运行中" : "未运行"}
+                        {status?.isRunning ? t("settings.clients.running") : t("settings.clients.notRunning")}
                       </span>
                     </div>
 
                     <div className="mt-2.5 grid grid-cols-1 gap-1.5 text-xs text-zinc-600 dark:text-zinc-400 @md:grid-cols-2">
-                      <div className="truncate" title={status?.executablePath ?? "未检测到安装路径"}>
-                        <span className="text-zinc-500 dark:text-zinc-400">探测应用：</span>
+                      <div className="truncate" title={status?.executablePath ?? t("settings.clients.notDetected")}>
+                        <span className="text-zinc-500 dark:text-zinc-400">{t("settings.clients.detectedApp")}</span>
                         <span className="font-mono text-zinc-800 dark:text-zinc-200">
-                          {status?.executablePath ?? "未检测到安装路径"}
+                          {status?.executablePath ?? t("settings.clients.notDetected")}
                         </span>
                       </div>
-                      <div className="truncate" title={status?.configDir ?? "未知"}>
-                        <span className="text-zinc-500 dark:text-zinc-400">会话目录：</span>
+                      <div className="truncate" title={status?.configDir ?? t("settings.clients.unknown")}>
+                        <span className="text-zinc-500 dark:text-zinc-400">{t("settings.clients.sessionDir")}</span>
                         <span className="font-mono text-zinc-800 dark:text-zinc-200">
-                          {status?.configDir ?? "未知"}
+                          {status?.configDir ?? t("settings.clients.unknown")}
                         </span>
                       </div>
                     </div>
@@ -902,12 +906,12 @@ export function SettingsView({
                       <input
                         type="text"
                         value={pathDrafts[ad.id] ?? ""}
-                        aria-label={`${ad.name} 自定义客户端路径`}
+                        aria-label={t("settings.clients.customPathAria", { name: ad.name })}
                         onChange={(e) => {
                           setPathDrafts((prev) => ({ ...prev, [ad.id]: e.target.value }));
                           setPathDraftsDirty(true);
                         }}
-                        placeholder="自定义客户端路径（留空使用自动探测路径）"
+                        placeholder={t("settings.clients.customPathPlaceholder")}
                         className="field-input w-full font-mono text-[11px]"
                       />
                     </div>
@@ -930,7 +934,7 @@ export function SettingsView({
           <div className="surface-card p-5 @lg:col-span-2">
             <div className="flex items-center gap-2 text-sm font-semibold">
               <Puzzle className="h-4 w-4 text-sky-500" aria-hidden="true" />
-              已注册适配器（内置 + 外部扩展）
+              {t("settings.plugins.adaptersTitle")}
             </div>
             <div className="mt-3 grid grid-cols-1 gap-2.5 @md:grid-cols-3">
               {orderedAdapters.map((ad) => (
@@ -951,7 +955,11 @@ export function SettingsView({
                   </div>
                   <span
                     className="badge badge-neutral shrink-0"
-                    title={ad.capabilities.supportsDailyClaim ? "查额与签到" : "仅查额与切号"}
+                    title={
+                      ad.capabilities.supportsDailyClaim
+                        ? t("settings.plugins.capClaim")
+                        : t("settings.plugins.capSwitch")
+                    }
                   >
                     v{ad.version}
                   </span>
@@ -966,10 +974,10 @@ export function SettingsView({
                 <div>
                   <div className="flex items-center gap-2 text-sm font-semibold">
                     <ShieldCheck className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-                    外部插件信任管理
+                    {t("settings.plugins.trustTitle")}
                   </div>
                   <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-                    外部适配器仅在显式启用后才会加载并接收账号凭据；保存后需重启 Qwitch 生效。内置与保留 ID 不可被外部插件冒用。
+                    {t("settings.plugins.trustDesc")}
                   </p>
                 </div>
                 <button
@@ -995,7 +1003,7 @@ export function SettingsView({
                       );
                       if (ok) {
                         await reloadExternalPlugins();
-                        showToast("插件信任设置已保存，重启 Qwitch 后生效", "success");
+                        showToast(t("settings.plugins.trustSavedToast"), "success");
                       }
                     } finally {
                       setSavingKey(null);
@@ -1008,12 +1016,12 @@ export function SettingsView({
                   ) : (
                     <Save className="h-3 w-3 shrink-0" aria-hidden="true" />
                   )}
-                  {savingKey === "plugins" ? "保存中…" : "保存信任设置"}
+                  {savingKey === "plugins" ? t("common.saving") : t("settings.plugins.saveTrust")}
                 </button>
               </div>
               {externalPlugins.length === 0 ? (
                 <p className="mt-3 text-xs text-zinc-500 dark:text-zinc-400">
-                  未发现外部插件。将插件目录放入 Qwitch 数据目录的 adapters/ 下后重新进入本页即可看到。
+                  {t("settings.plugins.none")}
                 </p>
               ) : (
                 <div className="mt-3 space-y-2">
@@ -1033,12 +1041,12 @@ export function SettingsView({
                           </div>
                           {plugin.reserved && (
                             <div className="mt-0.5 text-xs text-rose-600 dark:text-rose-400">
-                              该 ID 为内置/历史保留，已被禁止加载
+                              {t("settings.plugins.reservedError")}
                             </div>
                           )}
                           {!plugin.reserved && plugin.hashMismatch && (
                             <div className="mt-0.5 text-xs text-amber-600 dark:text-amber-400">
-                              插件目录内容已变更或尚未固定校验哈希，当前已被阻止加载；确认安全后请重新点击「保存信任设置」
+                              {t("settings.plugins.hashMismatchWarn")}
                             </div>
                           )}
                         </div>
@@ -1046,7 +1054,10 @@ export function SettingsView({
                           type="button"
                           role="switch"
                           aria-checked={enabled}
-                          aria-label={`${enabled ? "停用" : "启用"}插件 ${plugin.name}`}
+                          aria-label={t("plugins.toggleAria", {
+                            action: enabled ? t("plugins.actionDisable") : t("plugins.actionEnable"),
+                            name: plugin.name,
+                          })}
                           disabled={plugin.reserved}
                           onClick={() =>
                             setTrustedDraft((prev) =>
@@ -1079,26 +1090,32 @@ export function SettingsView({
           <div className="surface-card p-5 @lg:col-span-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               <Info className="h-4 w-4 text-brand-500" aria-hidden="true" />
-              关于 Qwitch
+              {t("settings.about.title")}
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-              Qwitch 是一款本地优先（Local-First）的 AI 工具多账号资产、每日签到与本地三协议聚合网关管理器。所有敏感凭据均通过系统钥匙串主密钥加密存储于本机 SQLite，不上传任何第三方服务器。
+              {t("settings.about.desc")}
             </p>
             <div className="mt-3 grid grid-cols-1 gap-2 text-xs sm:grid-cols-3">
               <div className="rounded-xl border border-zinc-100 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
-                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">本地网关协议</div>
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {t("settings.about.protocolLabel")}
+                </div>
                 <div className="mt-0.5 font-medium text-zinc-800 dark:text-zinc-200">
                   OpenAI / Responses / Anthropic
                 </div>
               </div>
               <div className="rounded-xl border border-zinc-100 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
-                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">凭据安全</div>
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {t("settings.about.securityLabel")}
+                </div>
                 <div className="mt-0.5 font-medium text-zinc-800 dark:text-zinc-200">
-                  AES-256-GCM + 系统钥匙串
+                  {t("settings.about.securityValue")}
                 </div>
               </div>
               <div className="rounded-xl border border-zinc-100 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
-                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">开源仓库</div>
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {t("settings.about.repoLabel")}
+                </div>
                 <div className="mt-0.5 truncate font-mono text-[11px] text-zinc-800 dark:text-zinc-200">
                   LuckyOneTwoThree/Qwitch
                 </div>
@@ -1110,9 +1127,12 @@ export function SettingsView({
 
       <ConfirmDialog
         open={restartConfirmOpen}
-        title="重启运行中的桌面 Agent？"
-        description={`网关端口已更新，是否立即重启以下 ${pendingRestartAgents.length} 个运行中的桌面 Agent 以加载新地址：${pendingRestartAgents.join("、")}。重启会关闭并重新打开对应应用。`}
-        confirmLabel="立即重启"
+        title={t("settings.restartConfirmTitle")}
+        description={t("settings.restartConfirmDesc", {
+          count: pendingRestartAgents.length,
+          names: pendingRestartAgents.join("、"),
+        })}
+        confirmLabel={t("settings.restartConfirmBtn")}
         onCancel={() => setRestartConfirmOpen(false)}
         onConfirm={async () => {
           setRestartConfirmOpen(false);

@@ -62,6 +62,7 @@ import {
 } from "../../domain/toolScope";
 import { formatModelSpec, formatModelSpecTitle } from "../../domain/modelMeta";
 import { buildToolRailIds } from "./agentToolRail";
+import { t as translate, useI18n } from "../../i18n";
 
 type ModelLike = { id: string; isFree?: boolean; creditMultiplier?: number };
 
@@ -124,12 +125,13 @@ function NoSubscriptionAssets({
   loading: boolean;
   onNavigate?: (nav: NavSection) => void;
 }) {
+  const { t } = useI18n();
   if (loading) {
     return (
       <div
         role="status"
         aria-busy="true"
-        aria-label="正在加载订阅资产"
+        aria-label={t("agents.loadingAssetsAria")}
         className="space-y-2 rounded-2xl border border-zinc-200/70 bg-white/60 p-4 dark:border-zinc-800/70 dark:bg-zinc-900/30"
       >
         <div className="skeleton h-4 w-40 rounded" />
@@ -142,11 +144,10 @@ function NoSubscriptionAssets({
     <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-zinc-300/80 bg-white/60 px-6 py-14 text-center dark:border-zinc-700/70 dark:bg-zinc-900/30">
       <PackageOpen className="h-6 w-6 text-zinc-400 dark:text-zinc-500" aria-hidden="true" />
       <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-        还没有可用的订阅资产
+        {t("agents.noAssetsTitle")}
       </h3>
       <p className="max-w-md text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-        先在「订阅账号」里导入至少一个账号，回到这里就能为 {agentName} 勾选它开放的模型。
-        没有账号的工具不会出现在上方切换栏——它们的模型列表还指不到任何上游。
+        {t("agents.noAssetsDesc", { agentName })}
       </p>
       {onNavigate && (
         <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
@@ -156,14 +157,14 @@ function NoSubscriptionAssets({
             className="btn btn-sm btn-primary gap-1.5"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            前往导入订阅账号
+            {t("agents.goImport")}
           </button>
           <button
             type="button"
             onClick={() => onNavigate("api_assets")}
             className="btn btn-sm btn-secondary gap-1.5"
           >
-            添加 API 厂商
+            {t("dashboard.addApiProvider")}
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
@@ -181,7 +182,7 @@ function renderStatusBadge(status: AgentBinding["status"], compact = false) {
           className={`badge border-emerald-500/30 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300 ${padClass}`}
         >
           <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-          已挂载并同步
+          {translate("agents.status.bound")}
         </span>
       );
     case "drifted":
@@ -190,7 +191,7 @@ function renderStatusBadge(status: AgentBinding["status"], compact = false) {
           className={`badge border-amber-500/35 bg-amber-500/15 text-amber-800 dark:text-amber-300 ${padClass}`}
         >
           <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-          配置漂移
+          {translate("agents.status.drifted")}
         </span>
       );
     case "needs_restart":
@@ -199,11 +200,11 @@ function renderStatusBadge(status: AgentBinding["status"], compact = false) {
           className={`badge border-sky-500/30 bg-sky-500/12 text-sky-800 dark:text-sky-300 ${padClass}`}
         >
           <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
-          待重启生效
+          {translate("agents.status.needsRestart")}
         </span>
       );
     case "unbound":
-      return <span className={`badge badge-neutral ${padClass}`}>未挂载（原生运行）</span>;
+      return <span className={`badge badge-neutral ${padClass}`}>{translate("agents.status.unbound")}</span>;
   }
 }
 
@@ -213,13 +214,13 @@ function agentStatusMeta(status: AgentBinding["status"]): {
 } {
   switch (status) {
     case "bound":
-      return { dotClass: "bg-emerald-500", label: "已挂载并同步" };
+      return { dotClass: "bg-emerald-500", label: translate("agents.status.bound") };
     case "drifted":
-      return { dotClass: "bg-amber-500", label: "配置漂移" };
+      return { dotClass: "bg-amber-500", label: translate("agents.status.drifted") };
     case "needs_restart":
-      return { dotClass: "bg-sky-500", label: "待重启生效" };
+      return { dotClass: "bg-sky-500", label: translate("agents.status.needsRestart") };
     case "unbound":
-      return { dotClass: "bg-zinc-400", label: "未挂载（原生运行）" };
+      return { dotClass: "bg-zinc-400", label: translate("agents.status.unbound") };
   }
 }
 
@@ -242,6 +243,7 @@ export function AgentBindingsView({
   onOpenPluginSettings?: () => void;
   onNavigate?: (nav: NavSection) => void;
 }) {
+  const { t } = useI18n();
   const qwitchCtx = useOptionalQwitch();
   const apiProviders = useMemo(
     () => qwitchCtx?.apiProviders ?? [],
@@ -724,7 +726,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
       <section className="shrink-0 border-b border-zinc-200/80 bg-zinc-50/55 px-3.5 py-2 dark:border-zinc-800/80 dark:bg-zinc-950/35">
         <div
           role="tablist"
-          aria-label="订阅工具切换栏"
+          aria-label={t("agents.toolRailAria")}
           className="flex flex-wrap items-center gap-1"
         >
           {orderedToolIds.map((toolId) => {
@@ -790,7 +792,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 {hasDefaultHere && (
                   <Star
                     className="h-3 w-3 shrink-0 fill-amber-500 text-amber-500"
-                    aria-label="包含默认模型"
+                    aria-label={t("agents.hasDefaultModelAria")}
                   />
                 )}
                 <span
@@ -823,12 +825,12 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
               }`}
             />
             <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-              本地网关
+              {t("agents.localGateway")}
             </span>
             <button
               type="button"
               onClick={() => setPortModalOpen(true)}
-              title="修改网关端口 / 检测占用（完整批量重启见系统设置）"
+              title={t("agents.gatewayPortTitle")}
               className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-zinc-700 transition hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
             >
               {gateway.host}:{gateway.port}
@@ -844,7 +846,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     : "badge-neutral"
                 }`}
               >
-                插件桥：{gateway.bridgeVersion}
+                {t("agents.pluginBridge", { version: gateway.bridgeVersion })}
               </span>
               <span
                 className={`badge ${
@@ -931,7 +933,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
         }`}
       >
         <aside
-          aria-label="目标 Agent 客户端列表"
+          aria-label={t("agents.railAria")}
           className="flex flex-col border-b border-zinc-200/80 bg-zinc-50/50 p-2 dark:border-zinc-800 dark:bg-zinc-950/40 @3xl:min-h-0 @3xl:border-b-0 @3xl:border-r"
         >
           {/* 桌面端左侧栏标题与折叠开关 */}
@@ -998,10 +1000,10 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
               <div className="flex flex-wrap items-center gap-1">
                 {(
                   [
-                    { id: "all", label: "全部" },
-                    { id: "bound", label: "已挂载" },
-                    { id: "drifted", label: "漂移" },
-                    { id: "unbound", label: "未挂载" },
+                    { id: "all", label: t("agents.railFilterAll") },
+                    { id: "bound", label: t("agents.railFilterBound") },
+                    { id: "drifted", label: t("agents.railFilterDrifted") },
+                    { id: "unbound", label: t("agents.railFilterUnbound") },
                   ] as const
                 ).map((item) => {
                   const driftedCount =
@@ -1038,7 +1040,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             >
               {agentBindings.length === 0 && (
                 <div className="px-2 py-2 text-xs text-zinc-500 dark:text-zinc-400">
-                  尚未加载到目标 Agent，请点击顶部「重新探测」
+                  {t("agents.railEmpty")}
                 </div>
               )}
               {(() => {
@@ -1082,7 +1084,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   return (
                     <section
                       key={binding.agentId}
-                      aria-label={`${binding.name} 挂载卡片`}
+                      aria-label={t("agents.cardAria", { name: binding.name })}
                       className={`flex shrink-0 flex-row items-center gap-1.5 rounded-lg border transition ${
                         agentRailCollapsed
                           ? "px-2 py-1.5 @3xl:mx-auto @3xl:h-11 @3xl:w-11 @3xl:flex-col @3xl:items-center @3xl:justify-center @3xl:rounded-xl @3xl:p-0"
@@ -1287,8 +1289,8 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 {activeBinding.status === "drifted" ? (
                   <button
                     type="button"
-                    title="查看差异并修复"
-                    aria-label="查看差异并修复"
+                    title={t("agents.repairAndDiffBtn")}
+                    aria-label={t("agents.repairAndDiffBtn")}
                     onClick={() =>
                       setDiffModal({
                         binding: activeBinding,
@@ -1304,7 +1306,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     className="btn btn-xs btn-primary gap-1"
                   >
                     <Wrench className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span className="hidden @lg/studio:inline">查看差异并修复</span>
+                    <span className="hidden @lg/studio:inline">{t("agents.repairAndDiffBtn")}</span>
                   </button>
                 ) : activeBinding.agentId === "opencode" ? (
                   <span
@@ -1406,7 +1408,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 pt-0.5 dark:border-zinc-800/80">
               <div
                 role="tablist"
-                aria-label="Agent 配置分区"
+                aria-label={t("agents.subTabsAria")}
                 className="-mb-px flex flex-wrap items-center gap-1"
               >
                 <button
@@ -1421,7 +1423,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   }`}
                 >
                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>模型配置</span>
+                  <span>{t("agents.tabModels")}</span>
                   <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
                     {activeExposedModels.length}
                   </span>
@@ -1439,7 +1441,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   }`}
                 >
                   <Crown className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>账号调度</span>
+                  <span>{t("agents.tabScheduling")}</span>
                   <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
                     {toolAccounts.filter((a) => a.enabled).length}/{toolAccounts.length}
                   </span>
@@ -1663,16 +1665,16 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       />
                       <input
                         type="text"
-                        aria-label="搜索订阅模型"
+                        aria-label={t("agents.searchModelsAria")}
                         value={modelSearch}
                         onChange={(e) => setModelSearch(e.target.value)}
-                        placeholder={`搜索 ${activeToolName} 模型名、家族或模型 ID...`}
+                        placeholder={t("agents.searchModelsPlaceholder")}
                         className="field-input w-full bg-zinc-50 py-1 pr-8 pl-8 focus:bg-white dark:bg-zinc-950/60"
                       />
                       {modelSearch && (
                         <button
                           type="button"
-                          aria-label="清除搜索"
+                          aria-label={t("common.clearSearch")}
                           onClick={() => setModelSearch("")}
                           className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
                         >
@@ -1681,13 +1683,13 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       )}
                     </div>
 
-                    <div role="group" aria-label="模型快速筛选" className="flex flex-wrap items-center gap-1">
+                    <div role="group" aria-label={t("agents.modelSectionAria", { name: activeToolName })} className="flex flex-wrap items-center gap-1">
                       {(
                         [
-                          { id: "all", label: `全部 (${filterCounts.all})` },
-                          { id: "checked", label: `已勾选 (${filterCounts.checked})` },
-                          { id: "low_rate", label: `免费/低倍率 (${filterCounts.lowRate})` },
-                          { id: "flagship", label: `主力旗舰 (${filterCounts.flagship})` },
+                          { id: "all", label: t("plugins.filterAll", { count: filterCounts.all }) },
+                          { id: "checked", label: t("agents.selectedCountBtn", { count: filterCounts.checked }) },
+                          { id: "low_rate", label: `${t("agents.selectFreeLow")} (${filterCounts.lowRate})` },
+                          { id: "flagship", label: `${filterCounts.flagship}` },
                         ] as const
                       ).map((tab) => (
                         <button
@@ -1728,7 +1730,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       className="btn btn-xs btn-secondary gap-1"
                     >
                       <CheckSquare className="h-3 w-3 text-brand-600 dark:text-brand-400" aria-hidden="true" />
-                      全选当前
+                      {t("agents.selectAllCurrent")}
                     </button>
                     <button
                       type="button"
@@ -1739,7 +1741,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       className="btn btn-xs btn-secondary gap-1"
                     >
                       <Flame className="h-3 w-3 text-emerald-500" aria-hidden="true" />
-                      仅选免费/低倍率
+                      {t("agents.selectFreeLow")}
                     </button>
                     <button
                       type="button"
@@ -1765,7 +1767,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       }
                       className="btn btn-xs btn-secondary text-rose-600 hover:bg-rose-50 disabled:opacity-45 dark:text-rose-400 dark:hover:bg-rose-950/40"
                     >
-                      清空本工具
+                      {t("agents.clearTool")}
                     </button>
                   </div>
 
@@ -2059,7 +2061,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       className="btn btn-xs btn-secondary gap-1 disabled:opacity-45"
                     >
                       <Check className="h-3 w-3 text-emerald-500" aria-hidden="true" />
-                      全部启用
+                      {t("agents.enableAll")}
                     </button>
                     <button
                       type="button"
@@ -2070,7 +2072,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       className="btn btn-xs btn-secondary gap-1 disabled:opacity-45"
                     >
                       <Square className="h-3 w-3 text-zinc-500" aria-hidden="true" />
-                      仅启用主号
+                      {t("agents.enablePrimaryOnly")}
                     </button>
                     <button
                       type="button"
@@ -2425,7 +2427,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     <AgentBrandIcon agentId="custom_endpoint" size="sm" />
                     <div>
                       <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                        通用标准网关端点（适用于任意兼容 OpenAI / Anthropic 的客户端）
+                        {t("agents.endpointGenericLabel")}
                       </h3>
                       <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
                         选择已接入的模型后直接生成环境变量，请求将自动按当前 Agent 的同工具主备顺位路由

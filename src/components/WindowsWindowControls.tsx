@@ -1,12 +1,14 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
+import { useI18n } from "../i18n";
 
 /**
  * Windows 无边框一体化顶栏的右上角窗口控制按钮（最小化 / 最大化还原 / 关闭）。
  * 仅在 Windows 渲染；macOS 继续使用原生 Overlay 红绿灯。
  */
 export function WindowsWindowControls() {
+  const { t } = useI18n();
   const [isMaximized, setIsMaximized] = useState(false);
 
   useEffect(() => {
@@ -77,8 +79,8 @@ export function WindowsWindowControls() {
       <button
         type="button"
         onClick={handleMinimize}
-        title="最小化"
-        aria-label="最小化窗口"
+        title={t("window.minimizeTitle")}
+        aria-label={t("window.minimizeAria")}
         className="inline-flex h-7 w-9 items-center justify-center rounded-md text-zinc-600 transition hover:bg-zinc-200/80 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-700/70 dark:hover:text-zinc-100"
       >
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
@@ -88,8 +90,8 @@ export function WindowsWindowControls() {
       <button
         type="button"
         onClick={handleToggleMaximize}
-        title={isMaximized ? "还原" : "最大化"}
-        aria-label={isMaximized ? "还原窗口" : "最大化窗口"}
+        title={isMaximized ? t("window.restoreTitle") : t("window.maximizeTitle")}
+        aria-label={isMaximized ? t("window.restoreAria") : t("window.maximizeAria")}
         className="inline-flex h-7 w-9 items-center justify-center rounded-md text-zinc-600 transition hover:bg-zinc-200/80 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-700/70 dark:hover:text-zinc-100"
       >
         {isMaximized ? (
@@ -118,8 +120,8 @@ export function WindowsWindowControls() {
       <button
         type="button"
         onClick={handleClose}
-        title="关闭"
-        aria-label="关闭窗口"
+        title={t("window.closeTitle")}
+        aria-label={t("window.closeAria")}
         className="inline-flex h-7 w-9 items-center justify-center rounded-md text-zinc-600 transition hover:bg-[#e81123] hover:text-white dark:text-zinc-300 dark:hover:bg-[#e81123] dark:hover:text-white"
       >
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">

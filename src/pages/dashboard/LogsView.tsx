@@ -9,11 +9,13 @@ import type { Dispatch, SetStateAction } from "react";
 import type { ActionLogItem } from "../../types/qwitch";
 import {
   ACTION_TYPE_META,
+  getActionTypeLabel,
   type ConfirmLogAction,
   type LogActionFilter,
   type LogDayGroup,
   type LogResultFilter,
 } from "./types";
+import { useI18n } from "../../i18n";
 
 export interface LogsToolbarProps {
   allVisibleLogsSelected: boolean;
@@ -48,6 +50,7 @@ export function LogsToolbar({
   setConfirmLogAction,
   toggleSelectAllVisibleLogs,
 }: LogsToolbarProps) {
+  const { t } = useI18n();
   const { adapters, logStats, logScope, setLogScope, archiveLogs, unarchiveLogs, deleteLogs, exportLogs } = useQwitch();
   const visibleTools = useMemo(() => getVisibleTools(adapters), [adapters]);
   const hasActiveFilter =
@@ -73,7 +76,7 @@ export function LogsToolbar({
         <div className="flex flex-wrap items-center justify-between gap-2.5 p-3">
           <div
             role="group"
-            aria-label="日志作用域"
+            aria-label={t("logs.scopeTabsAria")}
             className="inline-flex rounded-xl bg-zinc-100/80 p-0.5 dark:bg-white/[0.05]"
           >
             <button
@@ -85,7 +88,7 @@ export function LogsToolbar({
               }`}
             >
               <ScrollText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              活跃日志
+              {t("logs.scopeActiveShort")}
               <span
                 className={`rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
                   logScope === "active"
@@ -105,7 +108,7 @@ export function LogsToolbar({
               }`}
             >
               <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              已归档
+              {t("logs.scopeArchivedShort")}
               <span
                 className={`rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
                   logScope === "archived"
@@ -119,8 +122,6 @@ export function LogsToolbar({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {/* 只把「主操作 + 高频非破坏性」留在一级；归档类与不可逆操作用力分散到溢出菜单，
-                避免 5 个同权重按钮并排时把「清空活跃」也点成肌肉记忆 */}
             {logScope === "active" ? (
               <>
                 <button
@@ -130,16 +131,15 @@ export function LogsToolbar({
                     void runBusy("cleanup", () =>
                       archiveLogs(
                         { scope: "active", redundantOnly: true },
-                        (count) =>
-                          `已归档 ${count} 条日常冗余记录（已保留签到、切号与异常）`
+                        (count) => t("logs.cleanupDoneToast", { count })
                       )
                     )
                   }
-                  title="将日常“额度查询成功”和“已跳过”归档，仅保留签到成功、切号、导入及所有异常"
+                  title={t("logs.cleanupNoiseTitle")}
                   className="btn btn-sm btn-primary shrink-0 gap-1.5 whitespace-nowrap"
                 >
                   <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  清理冗余
+                  {t("logs.cleanupBtnShort")}
                   {logStats.noiseActiveCount > 0 && (
                     <span className="rounded-full bg-white/20 px-1.5 text-[11px] tabular-nums dark:bg-zinc-900/15">
                       {logStats.noiseActiveCount}
@@ -154,46 +154,46 @@ export function LogsToolbar({
                   className="btn btn-sm btn-secondary shrink-0 gap-1 whitespace-nowrap"
                 >
                   <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  导出
+                  {t("logs.exportBtn")}
                 </button>
 
                 <OverflowMenu
-                  label="更多日志操作"
+                  label={t("logs.moreActions")}
                   display="text"
                   disabled={isBusy}
                   items={[
                     {
-                      label: "归档 7 天前",
+                      label: t("logs.archive7d"),
                       icon: Clock,
                       disabled: logStats.activeCount === 0,
                       onSelect: () =>
                         void runBusy("archive7d", () =>
                           archiveLogs(
                             { scope: "active", olderThanDays: 7 },
-                            "已将 7 天前活跃日志移入归档"
+                            t("logs.archive7dDoneToast")
                           )
                         ),
                     },
                     {
-                      label: "全部归档",
+                      label: t("logs.archiveAll"),
                       icon: Archive,
                       disabled: logStats.activeCount === 0,
                       onSelect: () =>
                         setConfirmLogAction({
-                          label: "归档当前全部活跃日志？",
-                          detail: `将把 ${logStats.activeCount} 条活跃日志全部转入「已归档」，可在归档区查看、导出或恢复。`,
+                          label: t("logs.archiveAllConfirmTitle"),
+                          detail: t("logs.archiveAllConfirmDetail", { count: logStats.activeCount }),
                           run: async () => (await archiveLogs({ scope: "active" })) !== null,
                         }),
                     },
                     {
-                      label: "清空活跃日志",
+                      label: t("logs.clearActiveBtn"),
                       icon: Trash2,
                       danger: true,
                       disabled: logStats.activeCount === 0,
                       onSelect: () =>
                         setConfirmLogAction({
-                          label: "确认清空全部活跃日志？",
-                          detail: `将永久删除 ${logStats.activeCount} 条活跃日志，不可恢复；若需留存请先点击「全部归档」或「导出」。`,
+                          label: t("logs.clearActiveConfirmTitleAlt"),
+                          detail: t("logs.clearActiveConfirmDetailAlt", { count: logStats.activeCount }),
                           danger: true,
                           run: async () => (await deleteLogs({ scope: "active" })) !== null,
                         }),
@@ -212,35 +212,35 @@ export function LogsToolbar({
                   className="btn btn-sm btn-primary shrink-0 gap-1.5 whitespace-nowrap"
                 >
                   <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  导出归档 JSON
+                  {t("logs.exportArchivedJson")}
                 </button>
 
                 <OverflowMenu
-                  label="更多归档操作"
+                  label={t("logs.moreArchivedActions")}
                   display="text"
                   disabled={isBusy}
                   items={[
                     {
-                      label: "全部恢复",
+                      label: t("logs.restoreAll"),
                       icon: ArchiveRestore,
                       disabled: logStats.archivedCount === 0,
                       onSelect: () =>
                         void runBusy("unarchiveAll", () =>
                           unarchiveLogs(
                             { scope: "archived" },
-                            (count) => `已恢复 ${count} 条归档日志`
+                            (count) => t("logs.restoreAllDoneToast", { count })
                           )
                         ),
                     },
                     {
-                      label: "彻底清空归档",
+                      label: t("logs.clearArchivedAll"),
                       icon: Trash2,
                       danger: true,
                       disabled: logStats.archivedCount === 0,
                       onSelect: () =>
                         setConfirmLogAction({
-                          label: "确认彻底清空已归档日志？",
-                          detail: `将永久删除 ${logStats.archivedCount} 条已归档历史记录，建议先点击「导出归档 JSON」保存备份。`,
+                          label: t("logs.clearArchivedAllConfirmTitle"),
+                          detail: t("logs.clearArchivedAllConfirmDetail", { count: logStats.archivedCount }),
                           danger: true,
                           run: async () => (await deleteLogs({ scope: "archived" })) !== null,
                         }),
@@ -263,8 +263,8 @@ export function LogsToolbar({
                 type="text"
                 value={logSearch}
                 onChange={(e) => setLogSearch(e.target.value)}
-                placeholder="搜索日志内容、平台或错误码..."
-                aria-label="搜索操作日志"
+                placeholder={t("logs.searchPlaceholderFull")}
+                aria-label={t("logs.searchAriaFull")}
                 className="field-input h-8 w-full bg-zinc-50/70 py-0 pr-7 pl-8 dark:bg-zinc-800/60"
               />
               {logSearch && (
@@ -272,7 +272,7 @@ export function LogsToolbar({
                   type="button"
                   onClick={() => setLogSearch("")}
                   className="btn btn-icon btn-ghost absolute top-1/2 right-1 h-6 w-6 -translate-y-1/2 !p-0"
-                  aria-label="清除搜索"
+                  aria-label={t("common.clearSearch")}
                 >
                   <X className="h-3 w-3" aria-hidden="true" />
                 </button>
@@ -281,46 +281,46 @@ export function LogsToolbar({
 
             {setLogToolFilter && (
               <SelectMenu
-                ariaLabel="按平台筛选"
+                ariaLabel={t("logs.toolAria")}
                 value={logToolFilter}
                 onChange={setLogToolFilter}
                 minMenuWidth={150}
                 options={[
-                  { value: "all", label: "全部平台" },
-                  ...visibleTools.map((t) => ({
-                    value: t.id,
-                    label: t.name,
-                    icon: <ToolBrandIcon toolId={t.id} size="xs" decorative />,
+                  { value: "all", label: t("logs.toolAll") },
+                  ...visibleTools.map((tool) => ({
+                    value: tool.id,
+                    label: tool.name,
+                    icon: <ToolBrandIcon toolId={tool.id} size="xs" decorative />,
                   })),
                 ]}
               />
             )}
 
             <SelectMenu
-              ariaLabel="按动作筛选"
+              ariaLabel={t("logs.actionAria")}
               value={logActionFilter}
               onChange={(v) => setLogActionFilter(v as LogActionFilter)}
               minMenuWidth={130}
               options={[
-                { value: "all", label: "全部动作" },
-                { value: "claim", label: "每日签到" },
-                { value: "query", label: "额度查询" },
-                { value: "switch", label: "桌面切号" },
-                { value: "import", label: "账号管理" },
-                { value: "keepalive", label: "凭据保活" },
+                { value: "all", label: t("logs.actionAll") },
+                { value: "claim", label: t("logs.action.claim") },
+                { value: "query", label: t("logs.action.query") },
+                { value: "switch", label: t("logs.action.switch") },
+                { value: "import", label: t("logs.action.import") },
+                { value: "keepalive", label: t("logs.action.keepalive") },
               ]}
             />
 
             <SelectMenu
-              ariaLabel="按结果筛选"
+              ariaLabel={t("logs.resultAria")}
               value={logResultFilter}
               onChange={(v) => setLogResultFilter(v as LogResultFilter)}
               minMenuWidth={120}
               options={[
-                { value: "all", label: "全部结果" },
-                { value: "success", label: "成功" },
-                { value: "skipped", label: "已跳过" },
-                { value: "failed", label: "异常" },
+                { value: "all", label: t("logs.resultAll") },
+                { value: "success", label: t("logs.resultSuccess") },
+                { value: "skipped", label: t("logs.resultSkipped") },
+                { value: "failed", label: t("logs.resultFailed") },
               ]}
             />
 
@@ -335,7 +335,7 @@ export function LogsToolbar({
                 }}
                 className="btn btn-xs btn-secondary h-8 shrink-0 px-2.5"
               >
-                重置
+                {t("common.reset")}
               </button>
             )}
           </div>
@@ -353,7 +353,9 @@ export function LogsToolbar({
                 ) : (
                   <Square className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" aria-hidden="true" />
                 )}
-                {allVisibleLogsSelected ? "取消全选" : `全选 (${filteredLogs.length})`}
+                {allVisibleLogsSelected
+                  ? t("logs.deselectAll")
+                  : t("logs.selectAllCount", { count: filteredLogs.length })}
               </button>
 
               {selectedLogIds.length > 0 && (
@@ -374,7 +376,7 @@ export function LogsToolbar({
                       className="btn btn-sm btn-primary shrink-0 gap-1 whitespace-nowrap"
                     >
                       <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      归档已选 ({selectedLogIds.length})
+                      {t("logs.archiveSelectedCount", { count: selectedLogIds.length })}
                     </button>
                   ) : (
                     <button
@@ -392,7 +394,7 @@ export function LogsToolbar({
                       className="btn btn-sm btn-primary shrink-0 gap-1 whitespace-nowrap"
                     >
                       <ArchiveRestore className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      恢复已选 ({selectedLogIds.length})
+                      {t("logs.restoreSelectedCount", { count: selectedLogIds.length })}
                     </button>
                   )}
 
@@ -401,8 +403,8 @@ export function LogsToolbar({
                     disabled={isBusy}
                     onClick={() =>
                       setConfirmLogAction({
-                        label: `确认永久删除已选 ${selectedLogIds.length} 条日志？`,
-                        detail: "删除后将无法在活跃或归档列表中恢复。",
+                        label: t("logs.deleteSelectedConfirmTitle", { count: selectedLogIds.length }),
+                        detail: t("logs.deleteSelectedConfirmDetail"),
                         danger: true,
                         run: async () => {
                           const ids = [...selectedLogIds];
@@ -413,7 +415,7 @@ export function LogsToolbar({
                     className="btn btn-sm btn-danger shrink-0 gap-1 whitespace-nowrap"
                   >
                     <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    删除已选 ({selectedLogIds.length})
+                    {t("logs.deleteSelectedCount", { count: selectedLogIds.length })}
                   </button>
                 </>
               )}
@@ -442,6 +444,7 @@ export function LogsPanel({
   setConfirmLogAction,
   toggleSelectLog,
 }: LogsPanelProps) {
+  const { t } = useI18n();
   const { adapters, logs, logScope, hasMoreLogs, loadMoreLogs, archiveLogs, unarchiveLogs, deleteLogs } = useQwitch();
   const [loadingMoreLogs, setLoadingMoreLogs] = useState(false);
   const selectedLogIdSet = useMemo(() => new Set(selectedLogIds), [selectedLogIds]);
@@ -452,13 +455,13 @@ export function LogsPanel({
             <div className="px-6 py-12 text-center">
               <div className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
                 {logScope === "archived"
-                  ? "归档区暂无历史日志"
-                  : "当前筛选条件下暂无操作记录"}
+                  ? t("logs.emptyArchived")
+                  : t("logs.emptyFiltered")}
               </div>
               <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
                 {logScope === "archived"
-                  ? "当日常冗余或超期日志被归档后，可在此查看、导出或恢复。"
-                  : "若需查看历史已归档日志，请切换到上方「已归档」标签页。"}
+                  ? t("logs.emptyArchivedHint")
+                  : t("logs.emptyAllHint")}
               </p>
             </div>
           ) : (
@@ -522,7 +525,7 @@ export function LogsPanel({
                             <span
                               className={`badge shrink-0 ${actionMeta.style}`}
                             >
-                              {actionMeta.label}
+                              {actionMeta && getActionTypeLabel(log.actionType)}
                             </span>
                             <span
                               className={`badge shrink-0 ${
@@ -534,12 +537,10 @@ export function LogsPanel({
                               }`}
                             >
                               {log.resultStatus === "success"
-                                ? "成功"
+                                ? t("logs.resultTagSuccess")
                                 : log.resultStatus === "skipped"
-                                  ? log.errorCode === "DEVICE_DAILY_LIMIT_REACHED"
-                                    ? "设备限额"
-                                    : "已跳过"
-                                  : "异常"}
+                                  ? t("logs.resultTagSkipped")
+                                  : t("logs.resultTagFailed")}
                             </span>
                             <span className="shrink-0 whitespace-nowrap font-medium text-zinc-600 dark:text-zinc-400">
                               {toolName}
@@ -574,8 +575,8 @@ export function LogsPanel({
                               {logScope === "active" ? (
                                 <button
                                   type="button"
-                                  title="归档此条日志"
-                                  aria-label="归档此条日志"
+                                  title={t("logs.archiveOneTitle")}
+                                  aria-label={t("logs.archiveOneTitle")}
                                   onClick={() =>
                                     void archiveLogs({ scope: "active", ids: [log.id] })
                                   }
@@ -586,8 +587,8 @@ export function LogsPanel({
                               ) : (
                                 <button
                                   type="button"
-                                  title="恢复到活跃日志"
-                                  aria-label="恢复到活跃日志"
+                                  title={t("logs.restoreOneTitle")}
+                                  aria-label={t("logs.restoreOneTitle")}
                                   onClick={() =>
                                     void unarchiveLogs({ scope: "archived", ids: [log.id] })
                                   }
@@ -598,12 +599,12 @@ export function LogsPanel({
                               )}
                               <button
                                 type="button"
-                                title="永久删除此条日志"
-                                aria-label="永久删除此条日志"
+                                title={t("logs.deleteOneTitle")}
+                                aria-label={t("logs.deleteOneTitle")}
                                 onClick={() =>
                                   setConfirmLogAction({
-                                    label: "永久删除此条日志？",
-                                    detail: "该操作不可撤销，日志将从本地库中永久移除。",
+                                    label: t("logs.deleteOneConfirmTitle"),
+                                    detail: t("logs.deleteSelectedConfirmDetail"),
                                     danger: true,
                                     run: async () => {
                                       await deleteLogs({ scope: logScope, ids: [log.id] });
@@ -641,8 +642,8 @@ export function LogsPanel({
                 className="btn btn-md btn-secondary whitespace-normal"
               >
                 {loadingMoreLogs
-                  ? "加载中..."
-                  : `加载更多历史日志（已显示 ${logs.length} / 共 ${currentLogTotal} 条）`}
+                  ? t("common.loading")
+                  : t("logs.loadMore", { shown: logs.length, total: currentLogTotal })}
               </button>
             </div>
           )}

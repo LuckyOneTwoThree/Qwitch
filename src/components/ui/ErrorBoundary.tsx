@@ -1,5 +1,6 @@
 import React from "react";
 import { AlertTriangle, Check, Copy, RotateCcw } from "lucide-react";
+import { t } from "../../i18n";
 
 export class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -48,7 +49,7 @@ export class ErrorBoundary extends React.Component<
               <AlertTriangle className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Qwitch 界面遇到异常
+              {t("errorBoundary.title")}
             </div>
             <p className="mt-1.5 break-words text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
               {String(this.state.error?.message ?? this.state.error)}
@@ -60,14 +61,14 @@ export class ErrorBoundary extends React.Component<
                 className="btn btn-md btn-secondary"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                尝试恢复
+                {t("errorBoundary.retry")}
               </button>
               <button
                 type="button"
                 onClick={() => window.location.reload()}
                 className="btn btn-md btn-primary"
               >
-                重新加载
+                {t("errorBoundary.reload")}
               </button>
               <button
                 type="button"
@@ -79,7 +80,7 @@ export class ErrorBoundary extends React.Component<
                 ) : (
                   <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-                {this.state.copied ? "已复制详情" : "复制错误详情"}
+                {this.state.copied ? t("errorBoundary.copied") : t("errorBoundary.copy")}
               </button>
             </div>
           </div>

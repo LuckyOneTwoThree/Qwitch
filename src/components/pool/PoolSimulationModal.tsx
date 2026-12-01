@@ -25,6 +25,7 @@ import type {
   TargetAgentId,
 } from "../../types/pool";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../AgentBrandIcon";
+import { useI18n } from "../../i18n";
 
 const PRESET_PROMPTS = [
   "重构 src-tauri/src/gateway/router.rs，加入首字节前 Failover 单测",
@@ -45,6 +46,7 @@ export function PoolSimulationModal({
   onClose: () => void;
   onOpenRoutingView?: () => void;
 }) {
+  const { t } = useI18n();
   const titleId = useId();
   const nowMs = useCooldownNowMs();
   const { pools, agentBindings, gateway, runPoolSimulation } = usePoolPrototype();
@@ -140,15 +142,15 @@ export function PoolSimulationModal({
   };
 
   const pipelineSteps = [
-    "识别来源 Agent 与入口协议",
-    `锁定请求模型 ${effectiveModelId || "—"}`,
-    "T1→T2→T3 + 同工具水位选号",
+    t("sim.step1"),
+    t("sim.step2", { model: effectiveModelId || "—" }),
+    t("sim.step3"),
     failureMode === "429_first"
-      ? "429 冷却 → 同模型无感 Failover"
+      ? t("sim.step4Failover")
       : failureMode === "401_refresh"
-        ? "401 单飞刷新 Token 回写加密库"
-        : "直连或会话亲和命中 Cache",
-    "IR 双向转换返回给目标 Agent",
+        ? t("sim.step4Refresh")
+        : t("sim.step4Direct"),
+    t("sim.step5"),
   ];
 
   return (
@@ -156,16 +158,16 @@ export function PoolSimulationModal({
       <div className="flex items-start justify-between gap-3 border-b border-zinc-200 px-5 py-4 dark:border-zinc-800">
         <div>
           <h2 id={titleId} className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-            网关路由连通性测试
+            {t("sim.title")}
           </h2>
           <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-            请求穿过网关 ({gateway.host}:{gateway.port}) 时严格锁定选定模型，支持同会话连续测试冷却跳过与亲和缓存
+            {t("sim.subtitle", { host: gateway.host, port: gateway.port })}
           </p>
         </div>
         <button
           type="button"
           onClick={onClose}
-          aria-label="关闭路由连通性测试弹窗"
+          aria-label={t("sim.closeAria")}
           className="btn btn-icon btn-ghost"
         >
           <X className="h-4 w-4" aria-hidden="true" />
@@ -176,9 +178,9 @@ export function PoolSimulationModal({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-              1. 测试请求来源 Agent
+              {t("sim.sourceAgent")}
             </span>
-            <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="选择测试来源 Agent">
+            <div className="grid grid-cols-2 gap-1.5" role="group" aria-label={t("sim.sourceAgentAria")}>
               {agentBindings.map((b) => {
                 const active = agentId === b.agentId;
                 return (
@@ -209,7 +211,7 @@ export function PoolSimulationModal({
                 htmlFor="sim-pool-select"
                 className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300"
               >
-                2. 目标调度号池
+                {t("sim.targetPool")}
               </label>
               <select
                 id="sim-pool-select"
@@ -227,7 +229,7 @@ export function PoolSimulationModal({
 
             {selectedAgent && (
               <div className="flex items-center justify-between rounded-lg bg-zinc-100/80 px-2.5 py-1.5 text-[11px] dark:bg-zinc-800/70">
-                <span className="text-zinc-500 dark:text-zinc-400">入口线协议</span>
+                <span className="text-zinc-500 dark:text-zinc-400">{t("sim.ingressProtocol")}</span>
                 <span className={`badge ${WIRE_PROTOCOL_META[selectedAgent.protocol].badgeClass}`}>
                   {WIRE_PROTOCOL_META[selectedAgent.protocol].label}
                 </span>
@@ -241,21 +243,21 @@ export function PoolSimulationModal({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">
               <Cpu className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" aria-hidden="true" />
-              3. 指定请求模型（网关严守所选模型，不私自换模）
+              {t("sim.targetModel")}
             </span>
             <div className="flex items-center gap-2">
               <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
-                session #{sessionSeq} · 已发 {turnCount} 轮
+                {t("sim.sessionTurns", { seq: sessionSeq, turns: turnCount })}
               </span>
               {resultTrace && (
                 <button
                   type="button"
                   onClick={() => setSessionSeq((s) => s + 1)}
                   className="btn btn-xs btn-secondary gap-1"
-                  title="重开全新对话上下文（清除当前测试会话亲和记忆）"
+                  title={t("sim.newSessionTitle")}
                 >
                   <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                  新会话
+                  {t("sim.newSessionBtn")}
                 </button>
               )}
             </div>
@@ -263,9 +265,7 @@ export function PoolSimulationModal({
             <div className="flex flex-wrap gap-1.5">
               {availableModels.length === 0 ? (
                 <div className="w-full rounded-xl border border-dashed border-zinc-300/80 bg-zinc-50/70 px-3 py-2.5 text-xs text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900/50 dark:text-zinc-400">
-                  {pools.length === 0
-                    ? "当前暂无可用号池，请先在「Agent 接入与调度」中勾选至少一个订阅工具模型后再测试路由。"
-                    : "该号池当前未开放任何模型，请先勾选开放模型或切换其他号池。"}
+                  {pools.length === 0 ? t("sim.noPools") : t("sim.noModels")}
                 </div>
               ) : (
                 availableModels.map((item) => {
@@ -284,7 +284,11 @@ export function PoolSimulationModal({
                     >
                       <span>{item.modelId}</span>
                       <span className="rounded bg-zinc-100 px-1 py-0.5 font-sans text-[11px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
-                        {item.serving.healthy}/{item.serving.total}号 ({item.serving.tierSummary})
+                        {t("sim.servingCount", {
+                          healthy: item.serving.healthy,
+                          total: item.serving.total,
+                          summary: item.serving.tierSummary,
+                        })}
                       </span>
                     </button>
                   );
@@ -300,7 +304,7 @@ export function PoolSimulationModal({
                 htmlFor="sim-prompt-input"
                 className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
               >
-                4. 请求摘要与故障注入演练
+                {t("sim.promptTitle")}
               </label>
               <div className="flex gap-1">
                 {PRESET_PROMPTS.map((p, i) => (
@@ -310,7 +314,7 @@ export function PoolSimulationModal({
                     onClick={() => setPrompt(p)}
                     className="chip border border-zinc-200 dark:border-zinc-700"
                   >
-                    示例 {i + 1}
+                    {t("sim.presetLabel", { num: i + 1 })}
                   </button>
                 ))}
               </div>
@@ -323,7 +327,7 @@ export function PoolSimulationModal({
               className="w-full rounded-lg border border-zinc-200 bg-zinc-50/70 px-3 py-2 text-xs text-zinc-900 focus:border-brand-500 focus:bg-white dark:border-zinc-700 dark:bg-zinc-800/70 dark:text-zinc-100"
             />
 
-            <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-3" role="group" aria-label="故障演练模式">
+            <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-3" role="group" aria-label={t("sim.faultAria")}>
               <button
                 type="button"
                 aria-pressed={failureMode === "none"}
@@ -336,8 +340,8 @@ export function PoolSimulationModal({
               >
                 <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <div>
-                  <div className="font-semibold">正常路由命中</div>
-                  <div className="text-[11px] opacity-80">按梯队/水位/亲和直连</div>
+                  <div className="font-semibold">{t("sim.modeNoneTitle")}</div>
+                  <div className="text-[11px] opacity-80">{t("sim.modeNoneDesc")}</div>
                 </div>
               </button>
 
@@ -353,8 +357,8 @@ export function PoolSimulationModal({
               >
                 <Flame className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <div>
-                  <div className="font-semibold">注入首号 429 限流</div>
-                  <div className="text-[11px] opacity-80">同模型自动切下一账号</div>
+                  <div className="font-semibold">{t("sim.mode429Title")}</div>
+                  <div className="text-[11px] opacity-80">{t("sim.mode429Desc")}</div>
                 </div>
               </button>
 
@@ -370,8 +374,8 @@ export function PoolSimulationModal({
               >
                 <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <div>
-                  <div className="font-semibold">注入 401 自动刷新</div>
-                  <div className="text-[11px] opacity-80">单飞刷 Token 原地重试</div>
+                  <div className="font-semibold">{t("sim.mode401Title")}</div>
+                  <div className="text-[11px] opacity-80">{t("sim.mode401Desc")}</div>
                 </div>
               </button>
             </div>
@@ -385,12 +389,12 @@ export function PoolSimulationModal({
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                  本次测试链路回放 · {resultTrace.id}
+                  {t("sim.replayTitle", { id: resultTrace.id })}
                 </span>
                 <div className="flex items-center gap-1.5">
                   {runningStep >= 5 && resultTrace.cacheAffinityHit && (
                     <span className="badge border-sky-500/25 bg-sky-500/10 text-sky-700 dark:text-sky-300">
-                      Prompt Cache 亲和命中
+                      {t("sim.cacheAffinityHit")}
                     </span>
                   )}
                   <span
@@ -405,12 +409,12 @@ export function PoolSimulationModal({
                     }`}
                   >
                     {runningStep < 5
-                      ? "链路回放中…"
+                      ? t("sim.statusReplaying")
                       : resultTrace.status === "success"
-                        ? "直连成功"
+                        ? t("sim.statusSuccess")
                         : resultTrace.status === "failover_success"
-                          ? "无感切换接管成功"
-                          : "严格锁模调度失败"}
+                          ? t("sim.statusFailover")
+                          : t("sim.statusFailed")}
                   </span>
                 </div>
               </div>
@@ -483,14 +487,14 @@ export function PoolSimulationModal({
                 }}
                 className="btn btn-sm btn-ghost gap-1 text-brand-700 dark:text-brand-300"
               >
-                去路由观测页
+                {t("sim.goRoutingView")}
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" onClick={onClose} className="btn btn-md btn-secondary">
-              关闭
+              {t("common.close")}
             </button>
             {resultTrace && (
               <button
@@ -503,7 +507,7 @@ export function PoolSimulationModal({
                 className="btn btn-md btn-brand-soft gap-1.5"
               >
                 <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                再发一轮（同会话）
+                {t("sim.sendAnotherTurn")}
               </button>
             )}
             <button
@@ -513,7 +517,7 @@ export function PoolSimulationModal({
               className="btn btn-md btn-primary gap-1.5"
             >
               <Play className="h-3.5 w-3.5" aria-hidden="true" />
-              发送测试请求
+              {t("sim.sendRequest")}
             </button>
           </div>
         </div>

@@ -29,6 +29,7 @@ import type { AccountSummary } from "../../types/qwitch";
 import { ApiProviderModal } from "../../components/api/ApiProviderModal";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { Modal } from "../../components/ui/Modal";
+import { useI18n } from "../../i18n";
 
 export function ApiAssetsView({
   selectedProviderId,
@@ -55,6 +56,7 @@ export function ApiAssetsView({
     deleteAccount,
     showToast,
   } = useQwitch();
+  const { t } = useI18n();
 
   const [providerModalOpen, setProviderModalOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<ApiProviderRecord | null>(null);
@@ -245,10 +247,10 @@ export function ApiAssetsView({
             </div>
             <div>
               <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
-                还没有添加任何 API 厂商资产
+                {t("api.emptyTitle")}
               </h2>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                点击下方预设即可快速录入官方 API Key、Coding Plan、中转站或本地 Ollama，并在 Agent 接入页直接调取。
+                {t("api.emptySubtitle")}
               </p>
             </div>
           </div>
@@ -258,7 +260,7 @@ export function ApiAssetsView({
               onClick={() => setPresetCategory("all")}
               className={`chip ${presetCategory === "all" ? "chip-active" : ""}`}
             >
-              全部 ({API_PROVIDER_PRESETS.length})
+              {t("api.filterAllCount", { count: API_PROVIDER_PRESETS.length })}
             </button>
             {API_PROVIDER_PRESET_CATEGORIES.map((cat) => (
               <button
@@ -316,15 +318,15 @@ export function ApiAssetsView({
                 type="text"
                 value={providerSearch}
                 onChange={(e) => setProviderSearch(e.target.value)}
-                placeholder="搜索 API 厂商、Base URL 或模型 ID…"
-                aria-label="搜索 API 厂商"
+                placeholder={t("api.searchPlaceholder")}
+                aria-label={t("api.searchAria")}
                 className="field-input w-full py-1.5 pr-8 pl-8"
               />
               {providerSearch && (
                 <button
                   type="button"
                   onClick={() => setProviderSearch("")}
-                  aria-label="清除搜索"
+                  aria-label={t("common.clearSearch")}
                   className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
                 >
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -334,7 +336,7 @@ export function ApiAssetsView({
           )}
           {visibleProviders.length === 0 && providerSearch.trim() && (
             <div className="rounded-2xl border border-dashed border-zinc-300/80 bg-white/50 px-6 py-10 text-center text-xs text-zinc-500 dark:border-zinc-700/70 dark:bg-zinc-900/30 dark:text-zinc-400">
-              未找到匹配「{providerSearch.trim()}」的 API 厂商
+              {t("api.noMatch", { query: providerSearch.trim() })}
             </div>
           )}
           {visibleProviders.map((provider) => {
@@ -369,11 +371,11 @@ export function ApiAssetsView({
                         {protocolShortLabel(provider.wireProtocol)}
                       </span>
                       <span className="badge badge-neutral">
-                        {keys.length} 把 Key
+                        {t("api.keyCountBadge", { count: keys.length })}
                       </span>
                       {!provider.enabled && (
                         <span className="badge border-zinc-300 bg-zinc-100 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400">
-                          已停用
+                          {t("common.disabled")}
                         </span>
                       )}
                       {provider.lastTestStatus === "ok" && (
@@ -388,7 +390,7 @@ export function ApiAssetsView({
                           className="badge border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
                         >
                           <ShieldAlert className="h-3 w-3" aria-hidden="true" />
-                          探测异常
+                          {t("api.probeAnomaly")}
                         </span>
                       )}
                     </div>
@@ -409,7 +411,7 @@ export function ApiAssetsView({
                       ) : (
                         <PlugZap className="h-3 w-3" aria-hidden="true" />
                       )}
-                      测速与探测
+                      {t("api.testSpeedProbe")}
                     </button>
                     <button
                       type="button"
@@ -422,7 +424,7 @@ export function ApiAssetsView({
                       className="btn btn-xs btn-secondary gap-1"
                     >
                       <Plus className="h-3 w-3" aria-hidden="true" />
-                      添加 Key
+                      {t("api.addKeyBtn")}
                     </button>
                     <button
                       type="button"
@@ -473,14 +475,14 @@ export function ApiAssetsView({
                             {acc.uidMasked}
                           </span>
                           {acc.status === "disabled" ? (
-                            <span className="badge badge-neutral">已停用</span>
+                            <span className="badge badge-neutral">{t("common.disabled")}</span>
                           ) : acc.status === "expired" ? (
                             <span className="badge border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300">
-                              鉴权失效
+                              {t("api.keyExpired")}
                             </span>
                           ) : (
                             <span className="badge border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
-                              可用
+                              {t("api.keyAvailable")}
                             </span>
                           )}
                         </div>
@@ -495,21 +497,21 @@ export function ApiAssetsView({
                             }}
                             className="btn btn-xs btn-ghost"
                           >
-                            编辑/换 Key
+                            {t("api.editReplaceKey")}
                           </button>
                           <button
                             type="button"
                             onClick={() => toggleAccountDisabled(acc.id)}
                             className="btn btn-xs btn-ghost"
                           >
-                            {acc.status === "disabled" ? "启用" : "停用"}
+                            {acc.status === "disabled" ? t("api.enableKey") : t("api.disableKey")}
                           </button>
                           <button
                             type="button"
                             onClick={() => setDeleteKeyTarget(acc)}
                             className="btn btn-xs btn-ghost text-rose-600 dark:text-rose-400"
                           >
-                            移除
+                            {t("api.removeKey")}
                           </button>
                         </div>
                       </div>
@@ -522,7 +524,7 @@ export function ApiAssetsView({
                   <div className="mb-2 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200">
                       <Sparkles className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" aria-hidden="true" />
-                      <span>已维护模型目录（{provider.manualModels.length}）</span>
+                      <span>{t("api.manualModelsTitle", { count: provider.manualModels.length })}</span>
                     </div>
                     {selectedProviderId !== provider.id && provider.manualModels.length > 0 && (
                       <button
@@ -538,7 +540,7 @@ export function ApiAssetsView({
                         className="btn btn-xs btn-ghost gap-1"
                       >
                         <Plus className="h-3 w-3" aria-hidden="true" />
-                        {expandedModelInputIds.has(provider.id) ? "收起" : "添加模型"}
+                        {expandedModelInputIds.has(provider.id) ? t("api.collapse") : t("api.addModel")}
                       </button>
                     )}
                   </div>
@@ -552,7 +554,7 @@ export function ApiAssetsView({
                           {m.id}
                           <button
                             type="button"
-                            aria-label={`删除模型 ${m.id}`}
+                            aria-label={`${t("common.delete")} ${m.id}`}
                             onClick={() => handleRemoveManualModel(provider, m.id)}
                             className="ml-0.5 text-zinc-400 hover:text-rose-500"
                           >
@@ -575,7 +577,7 @@ export function ApiAssetsView({
                             [provider.id]: e.target.value,
                           }))
                         }
-                        placeholder="手动添加模型 ID（多个用逗号分隔，例如 deepseek-chat, gpt-5.4）"
+                        placeholder={t("api.manualModelsPlaceholder")}
                         className="field-input min-w-[240px] flex-1 font-mono text-xs"
                       />
                       <button
@@ -583,7 +585,7 @@ export function ApiAssetsView({
                         onClick={() => handleAddManualModels(provider)}
                         className="btn btn-xs btn-secondary"
                       >
-                        添加到目录
+                        {t("api.addToCatalog")}
                       </button>
                     </div>
                   )}
@@ -613,26 +615,26 @@ export function ApiAssetsView({
             <div className="border-b border-zinc-200/70 px-5 py-3.5 dark:border-white/[0.08]">
               <h3 id="api-key-modal-title" className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
                 {keyModal.mode === "add"
-                  ? `为 ${keyModal.provider.name} 添加 API Key`
-                  : `编辑 Key · ${keyModal.account?.label}`}
+                  ? `${t("api.addKeyBtn")} · ${keyModal.provider.name}`
+                  : `${t("common.edit")} · ${keyModal.account?.label}`}
               </h3>
             </div>
             <div className="space-y-3 px-5 py-4">
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-200">
-                  别名
+                  {t("card.aliasBadge")}
                 </label>
                 <input
                   type="text"
                   value={keyLabel}
                   onChange={(e) => setKeyLabel(e.target.value)}
-                  placeholder="例如：主力 Key / 备用 Key"
+                  placeholder={t("api.keyAliasPlaceholder")}
                   className="field-input w-full text-xs"
                 />
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-200">
-                  {keyModal.mode === "add" ? "API Key" : "新 API Key（留空则仅改别名）"}
+                  API Key
                 </label>
                 <div className="relative">
                   <input
@@ -646,7 +648,7 @@ export function ApiAssetsView({
                   <button
                     type="button"
                     onClick={() => setShowKeySecret((v) => !v)}
-                    aria-label={showKeySecret ? "隐藏密钥" : "显示密钥"}
+                    aria-label="API Key"
                     className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
                   >
                     {showKeySecret ? (
@@ -664,10 +666,10 @@ export function ApiAssetsView({
                 onClick={() => setKeyModal(null)}
                 className="btn btn-sm btn-secondary"
               >
-                取消
+                {t("common.cancel")}
               </button>
               <button type="submit" disabled={keySaving} className="btn btn-sm btn-primary">
-                {keyModal.mode === "add" ? "添加" : "保存"}
+                {keyModal.mode === "add" ? t("api.confirmAddKey") : t("common.save")}
               </button>
             </div>
           </form>
@@ -676,9 +678,11 @@ export function ApiAssetsView({
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title={`删除 API 厂商「${deleteTarget?.name ?? ""}」？`}
-        description="删除后将同步移除该厂商配置及其下属全部 API Key 与模型缓存，已挂载的 Agent 下次同步时会自动摘除该厂商模型。"
-        confirmLabel="确认删除"
+        title={t("api.deleteProviderConfirmTitle", { name: deleteTarget?.name ?? "" })}
+        description={t("api.deleteProviderConfirmDesc", {
+          count: deleteTarget ? (keysByProvider.get(deleteTarget.id)?.length ?? 0) : 0,
+        })}
+        confirmLabel={t("card.deleteConfirm")}
         danger
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => {
@@ -696,9 +700,9 @@ export function ApiAssetsView({
 
       <ConfirmDialog
         open={Boolean(deleteKeyTarget)}
-        title={`移除 API Key「${deleteKeyTarget?.label ?? ""}」？`}
-        description="移除后将删除该密钥及其在号池中的成员配置，且无法撤销。"
-        confirmLabel="确认移除"
+        title={t("api.deleteKeyConfirmTitle", { label: deleteKeyTarget?.label ?? "" })}
+        description={t("api.deleteKeyConfirmDesc")}
+        confirmLabel={t("card.deleteConfirm")}
         danger
         onCancel={() => setDeleteKeyTarget(null)}
         onConfirm={() => {

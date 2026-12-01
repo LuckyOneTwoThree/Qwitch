@@ -13,12 +13,7 @@ import type { PluginItemDto } from "../../types/plugin";
 import { isApiProviderToolId } from "../../types/apiProvider";
 import { ToolBrandIcon } from "../ToolBrandIcon";
 import { AgentBrandIcon, type AgentIconKind } from "../AgentBrandIcon";
-
-const TRANSPORT_LABEL: Record<PluginItemDto["transport"], string> = {
-  builtin: "内置",
-  declarative: "声明式",
-  subprocess: "子进程",
-};
+import { useI18n } from "../../i18n";
 
 type PluginModuleFilter = "all" | "egress" | "ingress";
 
@@ -31,6 +26,12 @@ export function PluginCenterCard({
   onToast: (msg: string, tone?: "success" | "error" | "info") => void;
   onPluginsChanged?: () => void;
 }) {
+  const { t } = useI18n();
+  const transportLabel: Record<PluginItemDto["transport"], string> = {
+    builtin: t("plugins.transport.builtin"),
+    declarative: t("plugins.transport.declarative"),
+    subprocess: t("plugins.transport.subprocess"),
+  };
   const [plugins, setPlugins] = useState<PluginItemDto[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -63,7 +64,7 @@ export function PluginCenterCard({
       });
       await loadPlugins();
       onPluginsChanged?.();
-      onToast(`已安装插件 ${installed.name} (${installed.id})`, "success");
+      onToast(t("plugins.installedToast", { name: installed.name, id: installed.id }), "success");
     } catch (e) {
       const msg = String(e);
       if (!msg.includes("已取消")) {
@@ -83,7 +84,13 @@ export function PluginCenterCard({
       });
       setPlugins(next);
       onPluginsChanged?.();
-      onToast(`${plugin.name} 已${!plugin.enabled ? "启用" : "停用"}`, "success");
+      onToast(
+        t("plugins.toggledToast", {
+          name: plugin.name,
+          state: !plugin.enabled ? t("common.enabled") : t("common.disabled"),
+        }),
+        "success"
+      );
     } catch (e) {
       onToast(String(e), "error");
     } finally {
@@ -101,8 +108,8 @@ export function PluginCenterCard({
       onPluginsChanged?.();
       onToast(
         plugin.overridesBuiltin
-          ? `已卸载外部覆盖，${plugin.name} 已恢复为官方内置版本`
-          : `已卸载外部插件 ${plugin.name}`,
+          ? t("plugins.removedOverrideToast", { name: plugin.name })
+          : t("plugins.removedToast", { name: plugin.name }),
         "success"
       );
     } catch (e) {
@@ -160,7 +167,7 @@ export function PluginCenterCard({
                 : "bg-indigo-500/12 text-indigo-700 dark:bg-indigo-400/15 dark:text-indigo-300"
             }`}
           >
-            已启用 {enabledCount} / {items.length}
+            {t("plugins.enabledCount", { enabled: enabledCount, total: items.length })}
           </span>
         </div>
 
@@ -184,21 +191,21 @@ export function PluginCenterCard({
                         {p.name}
                       </span>
                       <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-                        {TRANSPORT_LABEL[p.transport]}
+                        {transportLabel[p.transport]}
                       </span>
                       {isApiAsset && (
                         <span className="rounded bg-sky-500/12 px-1.5 py-0.5 text-[10px] text-sky-700 dark:bg-sky-400/15 dark:text-sky-300">
-                          API 资产
+                          {t("plugins.apiAssetBadge")}
                         </span>
                       )}
                       {p.source === "external" && (
                         <span className="rounded bg-violet-500/12 px-1.5 py-0.5 text-[10px] text-violet-700 dark:bg-violet-400/15 dark:text-violet-300">
-                          外部
+                          {t("plugins.externalBadge")}
                         </span>
                       )}
                       {p.overridesBuiltin && (
                         <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
-                          覆盖内置
+                          {t("plugins.overridesBadge")}
                         </span>
                       )}
                     </div>
@@ -216,18 +223,25 @@ export function PluginCenterCard({
                       type="button"
                       disabled={busyId === p.id}
                       onClick={() => void handleRemove(p)}
-                      title={p.overridesBuiltin ? "卸载覆盖并恢复官方内置" : "卸载外部插件"}
+                      title={
+                        p.overridesBuiltin
+                          ? t("plugins.restoreBuiltinTitle")
+                          : t("plugins.uninstallTitle")
+                      }
                       className="inline-flex items-center gap-1 rounded-lg border border-rose-500/25 bg-rose-500/8 px-2 py-1 text-[11px] text-rose-700 hover:bg-rose-500/15 disabled:opacity-50 dark:text-rose-300"
                     >
                       <Trash2 className="h-3 w-3" aria-hidden="true" />
-                      {p.overridesBuiltin ? "恢复内置" : "卸载"}
+                      {p.overridesBuiltin ? t("plugins.restoreBuiltin") : t("plugins.uninstall")}
                     </button>
                   )}
                   <button
                     type="button"
                     role="switch"
                     aria-checked={p.enabled}
-                    aria-label={`${p.enabled ? "停用" : "启用"}插件 ${p.name}`}
+                    aria-label={t("plugins.toggleAria", {
+                      action: p.enabled ? t("plugins.actionDisable") : t("plugins.actionEnable"),
+                      name: p.name,
+                    })}
                     disabled={busyId === p.id}
                     onClick={() => void handleToggle(p)}
                     className={`relative h-5 w-9 shrink-0 rounded-full transition disabled:opacity-50 ${
@@ -255,10 +269,10 @@ export function PluginCenterCard({
         <div>
           <div className="flex items-center gap-2 text-sm font-semibold">
             <Puzzle className="h-4 w-4 text-sky-500" aria-hidden="true" />
-            双端插件中心（出口订阅 + 入口 Agent）
+            {t("plugins.centerTitle")}
           </div>
           <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-            内置工具与 Agent 均已插件化，可随时停用或导入自定义插件（支持 .zip、声明式 .json 或目录）。
+            {t("plugins.centerDesc")}
           </p>
         </div>
 
@@ -280,7 +294,7 @@ export function PluginCenterCard({
               ) : (
                 <PackagePlus className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              导入 .zip / .json
+              {t("plugins.importFile")}
             </button>
             <button
               type="button"
@@ -292,7 +306,7 @@ export function PluginCenterCard({
               className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap disabled:opacity-50"
             >
               <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
-              导入目录
+              {t("plugins.importFolder")}
             </button>
           </div>
         )}
@@ -300,21 +314,21 @@ export function PluginCenterCard({
 
       {!isTauriRuntime ? (
         <p className="mt-3 text-xs text-zinc-500 dark:text-zinc-400">
-          当前处于浏览器预览模式，插件安装与动态启停请在桌面端运行。
+          {t("plugins.previewNotice")}
         </p>
       ) : loading && plugins.length === 0 ? (
         <div className="mt-3 flex items-center gap-2 text-xs text-zinc-500">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-          正在加载插件清单…
+          {t("plugins.loading")}
         </div>
       ) : (
         <>
           <div className="mt-3 flex flex-wrap items-center gap-1.5">
             {(
               [
-                { id: "all", label: `全部 (${plugins.length})` },
-                { id: "egress", label: `出口插件 (${egressList.length})` },
-                { id: "ingress", label: `入口插件 (${ingressList.length})` },
+                { id: "all", label: t("plugins.filterAll", { count: plugins.length }) },
+                { id: "egress", label: t("plugins.filterEgress", { count: egressList.length }) },
+                { id: "ingress", label: t("plugins.filterIngress", { count: ingressList.length }) },
               ] as const
             ).map((tab) => {
               const active = moduleFilter === tab.id;
@@ -337,16 +351,16 @@ export function PluginCenterCard({
           {(moduleFilter === "all" || moduleFilter === "egress") &&
             renderGroup(
               "egress",
-              "出口插件 · 上游订阅与 API 通道",
-              "负责向上游厂商转发推理请求与模型探测（停用后对应渠道立即退出号池调度）",
+              t("plugins.egressTitle"),
+              t("plugins.egressSubtitle"),
               egressList,
               egressEnabledCount
             )}
           {(moduleFilter === "all" || moduleFilter === "ingress") &&
             renderGroup(
               "ingress",
-              "入口插件 · Agent 客户端接入",
-              "负责为本机编程工具与桌面 Agent 生成网关配置与热切凭据",
+              t("plugins.ingressTitle"),
+              t("plugins.ingressSubtitle"),
               ingressList,
               ingressEnabledCount
             )}

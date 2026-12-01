@@ -670,16 +670,12 @@ export function Dashboard({
   }, []);
   const usesCustomTitleBar = reservesTrafficLightSpace || isWindows;
 
-  const autoStartDescription = useMemo(() => {
-    const ua = typeof navigator !== "undefined" ? navigator.userAgent.toLowerCase() : "";
-    if (ua.includes("windows")) {
-      return "登录系统时自动启动 Qwitch（Windows 写入当前用户启动项，启动后静默驻留）。";
-    }
-    if (ua.includes("linux")) {
-      return "登录系统时自动启动 Qwitch（Linux 写入 ~/.config/autostart，启动后静默驻留）。";
-    }
-    return "登录系统时自动启动 Qwitch（macOS 写入 ~/Library/LaunchAgents，启动后静默驻留）。";
-  }, []);
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent.toLowerCase() : "";
+  const autoStartDescription = ua.includes("windows")
+    ? t("settings.autoStartWin")
+    : ua.includes("linux")
+      ? t("settings.autoStartLinux")
+      : t("settings.autoStartMac");
 
   const groupedLogs = useMemo(() => {
     const groups: Array<{ day: string; items: ActionLogItem[] }> = [];

@@ -441,6 +441,68 @@ fn resolve_agent_paths(
     }
 }
 
+/// OpenCode 的 provider 配置形状在 2.x 换代过一次：
+/// - 1.x：`provider.<id>.{npm, options}`（2.x 起标记 deprecated，但仍被兼容读取）
+/// - 2.x：`providers.<id>.{package, settings}`（1.x 完全不认，写了会被静默忽略）
+///
+/// 因此不能只依赖用户手选项：未显式指定时按探测到的 CLI 版本推断，避免把 2.x 形状写进 1.x
+/// 安装（provider 不出现、模型选不到，且没有任何报错），反之亦然。
+fn opencode_uses_legacy_provider_section(explicit: Option<&str>, detected_version: &str) -> bool {
+    match explicit {
+        Some("v1") => return true,
+        Some("v2") => return false,
+        _ => {}
+    }
+    match opencode_major_version(detected_version) {
+        Some(major) => major < 2,
+        // 版本拿不到（CLI 未安装/输出异常）时按当前主线 2.x 处理
+        None => false,
+    }
+}
+
+/// 从 `opencode --version` 输出里取主版本号（容忍 `v` 前缀、`2.x` 这类占位值）
+fn opencode_major_version(version: &str) -> Option<u32> {
+    let digits: String = version
+        .trim()
+        .trim_start_matches('v')
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
+/// 清理 Qwitch 自己遗留的原子写入临时文件（`.{文件名}.qwitch-tmp-{uuid}`）。
+///
+/// 正常路径下 `write_private_file_atomic` 会在 rename 失败时自行删除临时文件，但进程在写入
+/// 与 rename 之间被杀（崩溃、强杀、关机）就会留下完整副本。对 `.credentials.yaml` 这类目标，
+/// 留下的是一份 0600 的明文凭据副本，会长期留在用户目录里。
+/// 这里只删自己命名空间内、且超过 60 秒的条目，避免误伤正在进行的写入。
+fn sweep_stale_qwitch_tmp_files(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().contains(".qwitch-tmp-") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(modified) else {
+            continue;
+        };
+        if age.as_secs() >= 60 {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn effective_agent_limits(m: &AgentExposedModel, default_ctx: u64, default_out: u64) -> (u64, u64) {
     let ctx = m.context_window.filter(|&n| n > 0).unwrap_or(default_ctx);
     let out = m
@@ -1889,6 +1951,13 @@ pub fn apply_agent_wiring(
 
     let mut clean_opts = options.clone();
     let paths = resolve_agent_paths(agent_id, &clean_opts, base_dir_override);
+    // 顺手清掉上一次异常退出（进程在 rename 前被杀）遗留的 Qwitch 临时文件：
+    // 对 `.credentials.yaml` 这类目标，残留临时文件就是一份长期躺着的明文凭据副本。
+    for p in &paths.files {
+        if let Some(dir) = p.parent() {
+            sweep_stale_qwitch_tmp_files(dir);
+        }
+    }
     stash_original_files(db, master_key, agent_id, &paths.files)?;
 
     let exposed = compute_agent_exposed_models(
@@ -1956,7 +2025,10 @@ pub fn apply_agent_wiring(
                     Ok(s) if !s.trim().is_empty() => parse_jsonc_lenient(&s)?,
                     _ => json!({}),
                 };
-                let is_v1 = clean_opts.opencode_schema_version.as_deref() == Some("v1");
+                let is_v1 = opencode_uses_legacy_provider_section(
+                    clean_opts.opencode_schema_version.as_deref(),
+                    &paths.version,
+                );
                 if let Some(obj) = doc.as_object_mut() {
                     obj.insert(
                         "model".into(),
@@ -2184,6 +2256,8 @@ pub fn apply_agent_wiring(
                     .map_err(|e| e.to_string())?;
             }
         }
+        // 落盘自检：写成功 ≠ 写对了。校验不过就按 stash 回滚，别留一份上游读不了的配置。
+        verify_agent_written_config(agent_id, &paths, &clean_opts)?;
         Ok(())
     })();
     if let Err(e) = write_result {
@@ -2245,6 +2319,210 @@ pub fn apply_agent_wiring(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// 落盘自检：把「写对了没」从"看起来像"升级成"可断言"。
+///
+/// 只盯各 agent 上真正会致命的三类问题：
+/// 1. 枚举值越界——Claude 的 `deploymentMode` 只认 `1p`/`3p`，写别的值会让**整份**配置被拒载；
+/// 2. 必填/关键字段缺失——模型清单、baseURL、凭据环境变量；
+/// 3. provider 段的代际错配——OpenCode 1.x 只认 `provider`，2.x 才认 `providers`，写错会被静默忽略。
+///
+/// 任一条不过就返回 Err，由调用方按 stash 回滚。目标是不再出现「写入成功、用户下次启动才炸」。
+fn verify_agent_written_config(
+    agent_id: TargetAgentId,
+    paths: &AgentPaths,
+    options: &AgentBindingOptions,
+) -> Result<(), String> {
+    match agent_id {
+        TargetAgentId::ClaudeDesktop => {
+            let main = paths.files.first().ok_or("Claude Desktop 主配置路径缺失")?;
+            let doc = read_json_for_check(main)?;
+            if let Some(mode) = doc.get("deploymentMode").and_then(Value::as_str) {
+                if mode != "1p" && mode != "3p" {
+                    return Err(format!(
+                        "deploymentMode 只能是 \"1p\"/\"3p\"，实际写入 \"{mode}\"；Claude 会拒载整份 claude_desktop_config.json"
+                    ));
+                }
+            }
+            if let Some(lib) = paths.files.get(1) {
+                if lib.exists() {
+                    let lib_doc = read_json_for_check(lib)?;
+                    if lib_doc.get("inferenceProvider").and_then(Value::as_str) != Some("gateway") {
+                        return Err("configLibrary.inferenceProvider 必须为 \"gateway\"".into());
+                    }
+                    match lib_doc
+                        .get("inferenceGatewayAuthScheme")
+                        .and_then(Value::as_str)
+                    {
+                        Some("bearer") | Some("x-api-key") | None => {}
+                        Some(other) => return Err(format!(
+                            "inferenceGatewayAuthScheme 只能是 bearer/x-api-key，实际 \"{other}\""
+                        )),
+                    }
+                    if lib_doc
+                        .get("inferenceGatewayBaseUrl")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .is_empty()
+                    {
+                        return Err("configLibrary.inferenceGatewayBaseUrl 缺失".into());
+                    }
+                }
+            }
+        }
+        TargetAgentId::Opencode => {
+            let path = paths.files.first().ok_or("OpenCode 配置路径缺失")?;
+            let doc = read_jsonc_for_check(path)?;
+            let legacy = opencode_uses_legacy_provider_section(
+                options.opencode_schema_version.as_deref(),
+                &paths.version,
+            );
+            verify_opencode_like_provider(&doc, legacy, "OpenCode", path)?;
+        }
+        TargetAgentId::Mimo => {
+            let path = paths.files.first().ok_or("MiMo 配置路径缺失")?;
+            let doc = read_jsonc_for_check(path)?;
+            // MiMo 的 schema 目前只有 `provider` 一种形状
+            verify_opencode_like_provider(&doc, true, "MiMo", path)?;
+        }
+        TargetAgentId::Zcode => {
+            let cfg = paths.files.first().ok_or("ZCode 配置路径缺失")?;
+            if cfg.exists() {
+                let doc = read_json_for_check(cfg)?;
+                let entry = doc
+                    .get("provider")
+                    .and_then(|v| v.get("qwitch"))
+                    .ok_or("ZCode config.json 缺少 provider.qwitch")?;
+                match entry.get("kind").and_then(Value::as_str) {
+                    Some("anthropic") | Some("openai") | Some("openai-compatible") => {}
+                    other => {
+                        return Err(format!(
+                            "ZCode provider.qwitch.kind 只能是 anthropic/openai/openai-compatible，实际 {other:?}"
+                        ))
+                    }
+                }
+            }
+            if let Some(rules) = paths.files.get(1) {
+                if rules.exists() {
+                    let doc = read_json_for_check(rules)?;
+                    if doc.get("schemaVersion").and_then(Value::as_u64) != Some(1) {
+                        return Err("ZCode provider_config.json 的 schemaVersion 必须为 1".into());
+                    }
+                }
+            }
+        }
+        TargetAgentId::Dsh => {
+            let patch = paths.files.first().ok_or("DSH patch 路径缺失")?;
+            let raw = std::fs::read_to_string(patch).unwrap_or_default();
+            if !raw.contains("qwitch:") || !raw.contains("apiKeyEnv: QWITCH_GATEWAY_KEY") {
+                return Err("DSH cordis.patch.yml 缺少 qwitch provider 或 apiKeyEnv".into());
+            }
+            if let Some(env) = paths.files.get(1) {
+                let env_raw = std::fs::read_to_string(env).unwrap_or_default();
+                if !env_raw.contains("QWITCH_GATEWAY_KEY=") {
+                    return Err("DSH .env 缺少 QWITCH_GATEWAY_KEY".into());
+                }
+            }
+            if let Some(creds) = paths.files.get(2) {
+                let creds_raw = std::fs::read_to_string(creds).unwrap_or_default();
+                if !creds_raw.is_empty() && !creds_raw.contains("QWITCH_GATEWAY_KEY") {
+                    return Err("DSH .credentials.yaml 缺少 QWITCH_GATEWAY_KEY".into());
+                }
+            }
+        }
+        TargetAgentId::CodexDesktop => {
+            let cfg = paths.files.first().ok_or("Codex 配置路径缺失")?;
+            let raw = std::fs::read_to_string(cfg).unwrap_or_default();
+            if !raw.contains("[model_providers.qwitch]") {
+                return Err("Codex config.toml 缺少 [model_providers.qwitch]".into());
+            }
+            if !raw.lines().any(|l| {
+                let t = l.trim();
+                t == "wire_api = \"responses\"" || t == "wire_api = \"chat\""
+            }) {
+                return Err(
+                    "Codex model_providers.qwitch.wire_api 只能为 \"responses\" 或 \"chat\"".into(),
+                );
+            }
+            if !raw.contains("model_provider = \"qwitch\"") {
+                return Err("Codex 顶层 model_provider 未指向 qwitch".into());
+            }
+            if let Some(catalog) = paths.files.get(1) {
+                if catalog.exists() {
+                    let doc = read_json_for_check(catalog)?;
+                    let empty = match doc.get("models").and_then(Value::as_array) {
+                        Some(arr) => arr.is_empty(),
+                        None => true,
+                    };
+                    if empty {
+                        return Err("Codex 模型清单 qwitch_models.json 的 models 为空".into());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// OpenCode / MiMo 共用的 provider 段校验：段位置、baseURL、模型非空、默认模型指向。
+fn verify_opencode_like_provider(
+    doc: &Value,
+    legacy: bool,
+    label: &str,
+    path: &Path,
+) -> Result<(), String> {
+    let section = if legacy { "provider" } else { "providers" };
+    let entry = doc
+        .get(section)
+        .and_then(|v| v.get("qwitch"))
+        .ok_or_else(|| {
+            format!(
+                "{label} 配置缺少 {section}.qwitch（provider 段代际选错会被静默忽略）：{}",
+                path.display()
+            )
+        })?;
+    let (group, base_key) = if legacy {
+        ("options", "baseURL")
+    } else {
+        ("settings", "baseURL")
+    };
+    if entry
+        .get(group)
+        .and_then(|v| v.get(base_key))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .is_empty()
+    {
+        return Err(format!("{label} {section}.qwitch.{group}.baseURL 缺失"));
+    }
+    let empty_models = match entry.get("models").and_then(Value::as_object) {
+        Some(m) => m.is_empty(),
+        None => true,
+    };
+    if empty_models {
+        return Err(format!("{label} {section}.qwitch.models 为空"));
+    }
+    let points_to_qwitch = doc
+        .get("model")
+        .and_then(Value::as_str)
+        .is_some_and(|m| m.starts_with("qwitch/"));
+    if !points_to_qwitch {
+        return Err(format!("{label} 顶层 model 未指向 qwitch/<model>"));
+    }
+    Ok(())
+}
+
+fn read_json_for_check(path: &Path) -> Result<Value, String> {
+    let raw =
+        std::fs::read_to_string(path).map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
+    serde_json::from_str(&raw).map_err(|e| format!("{} 不是合法 JSON：{e}", path.display()))
+}
+
+fn read_jsonc_for_check(path: &Path) -> Result<Value, String> {
+    let raw =
+        std::fs::read_to_string(path).map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
+    parse_jsonc_lenient(&raw).map_err(|e| format!("{} 不是合法 JSONC：{e}", path.display()))
+}
+
 fn read_or(path: &Path, default: &str) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|_| default.to_string())
 }
@@ -2414,15 +2692,70 @@ fn remove_qwitch_from_dsh(paths: &AgentPaths) -> Result<(), String> {
                     out.push(lines[i].to_string());
                     i += 1;
                 }
-                let mut next = out.join("\n");
-                if !next.is_empty() && !next.ends_with('\n') {
-                    next.push('\n');
+                write_private_file_atomic(p, out.join("\n").as_bytes())
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    // agent-default-model 若是 Qwitch 写/选进去的（provider: qwitch），必须一并摘掉。
+    // 否则还原后 DSH 仍以 qwitch 作为默认 provider，而 provider 定义与 API Key 都没了，
+    // 启动即落到一个不存在的 provider 上（悬空引用）。
+    if let Some(p) = paths.files.first() {
+        if let Ok(raw) = std::fs::read_to_string(p) {
+            if raw.contains("qwitch") {
+                let lines: Vec<&str> = raw.lines().collect();
+                let mut out: Vec<String> = Vec::new();
+                let mut removed = false;
+                let mut i = 0usize;
+                while i < lines.len() {
+                    if is_dsh_default_model_block_start(lines[i]) {
+                        let start = i;
+                        let mut j = i + 1;
+                        while j < lines.len() && !lines[j].starts_with("- id: ") {
+                            j += 1;
+                        }
+                        let block = lines[start..j].join("\n");
+                        if yaml_block_uses_provider(&block, "qwitch") {
+                            removed = true;
+                            i = j;
+                            continue;
+                        }
+                    }
+                    out.push(lines[i].to_string());
+                    i += 1;
                 }
-                write_private_file_atomic(p, next.as_bytes()).map_err(|e| e.to_string())?;
+                if removed {
+                    let mut next = out.join("\n");
+                    if !next.is_empty() && !next.ends_with('\n') {
+                        next.push('\n');
+                    }
+                    write_private_file_atomic(p, next.as_bytes()).map_err(|e| e.to_string())?;
+                }
             }
         }
     }
     Ok(())
+}
+
+/// `- id: agent-default-model`（允许行首空白与尾部注释）
+fn is_dsh_default_model_block_start(line: &str) -> bool {
+    let t = line.trim_start();
+    t.strip_prefix("- id:").is_some_and(|rest| {
+        let rest = rest.split('#').next().unwrap_or("").trim();
+        rest.trim_matches(|c| c == '"' || c == '\'') == "agent-default-model"
+    })
+}
+
+/// 该 YAML 段落的 `provider:` 是否等于给定值（忽略引号/行尾注释）
+fn yaml_block_uses_provider(block: &str, provider: &str) -> bool {
+    block.lines().any(|l| {
+        let t = l.trim_start();
+        let Some(rest) = t.strip_prefix("provider:") else {
+            return false;
+        };
+        let v = rest.split('#').next().unwrap_or("").trim();
+        v.trim_matches(|c| c == '"' || c == '\'') == provider
+    })
 }
 
 fn remove_qwitch_from_codex(paths: &AgentPaths) -> Result<(), String> {
@@ -3648,6 +3981,203 @@ mod tests {
 
         // 字段已不存在时重复还原应是无操作、不报错
         set_deployment_mode(&path, None).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dsh_force_clear_drops_default_model_pointing_at_qwitch() {
+        // 回归：DSH 会把用户选的默认模型写进 cordis.patch.yml 的 `- id: agent-default-model`。
+        // 强制清除只删 provider 段、不删这段时，配置文件里会留下 provider: qwitch 的悬空引用，
+        // 而 qwitch 的 provider 定义与 QWITCH_GATEWAY_KEY 都已不存在。
+        let (db, key, root, home_dir, pools) = setup_wiring_env();
+        let pid = pools[0].id.clone();
+        apply_agent_wiring(
+            &db,
+            &key,
+            TargetAgentId::Dsh,
+            std::slice::from_ref(&pid),
+            None,
+            &AgentBindingOptions::default(),
+            &pools,
+            "127.0.0.1",
+            18425,
+            false,
+            Some(&home_dir),
+        )
+        .expect("wire dsh");
+
+        let patch_path = home_dir.join("dsh/profiles/desktop/cordis.patch.yml");
+        let mut patch = std::fs::read_to_string(&patch_path).unwrap();
+        // 模拟 DSH 自己记下的默认模型选择
+        patch.push_str("- id: agent-default-model\n  config:\n    provider: qwitch\n    model: codearts/glm-5.3-flash\n");
+        // 一个必须保留的无关段落
+        patch.push_str("- id: ui-skin-claude-style\n  config:\n    sodium: on\n");
+        std::fs::write(&patch_path, patch).unwrap();
+
+        clear_agent_wiring(
+            &db,
+            &key,
+            TargetAgentId::Dsh,
+            &pools,
+            "127.0.0.1",
+            18425,
+            false,
+            Some(&home_dir),
+            "force",
+        )
+        .expect("force clear dsh");
+
+        let after = std::fs::read_to_string(&patch_path).unwrap();
+        assert!(!after.contains("QWITCH_GATEWAY_KEY"), "provider 段应被移除");
+        assert!(
+            !after.contains("provider: qwitch"),
+            "指向 qwitch 的默认模型必须一并摘掉，否则留下悬空引用：\n{after}"
+        );
+        assert!(
+            after.contains("ui-skin-claude-style"),
+            "无关段落必须保留：\n{after}"
+        );
+        assert!(!std::fs::read_to_string(home_dir.join("dsh/.env"))
+            .unwrap()
+            .contains("QWITCH_GATEWAY_KEY"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn opencode_provider_shape_follows_explicit_option_or_detected_version() {
+        // 显式选项优先
+        assert!(opencode_uses_legacy_provider_section(Some("v1"), "2.4.1"));
+        assert!(!opencode_uses_legacy_provider_section(Some("v2"), "1.9.0"));
+        // 未设置时按版本推断：1.x 只认 provider，2.x 用 providers
+        assert!(opencode_uses_legacy_provider_section(None, "1.9.0"));
+        assert!(opencode_uses_legacy_provider_section(None, "v0.9.3"));
+        assert!(!opencode_uses_legacy_provider_section(None, "2.4.1"));
+        assert!(!opencode_uses_legacy_provider_section(None, "2.x"));
+        // 版本未知：按当前主线 2.x，不要冒险写 1.x 形状
+        assert!(!opencode_uses_legacy_provider_section(None, ""));
+        assert!(!opencode_uses_legacy_provider_section(None, "unknown"));
+    }
+
+    #[test]
+    fn sweeps_stale_qwitch_tmp_files_but_keeps_fresh_and_foreign_ones() {
+        let dir = std::env::temp_dir().join(format!("qwitch-tmp-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = dir.join("..credentials.yaml.qwitch-tmp-stale");
+        let fresh = dir.join(".config.json.qwitch-tmp-fresh");
+        let foreign = dir.join("notes.txt");
+        for p in [&stale, &fresh, &foreign] {
+            std::fs::write(p, "x").unwrap();
+        }
+        // 把 stale 的 mtime 拨到 120 秒前
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&stale)
+            .unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120))
+            .unwrap();
+        drop(f);
+
+        sweep_stale_qwitch_tmp_files(&dir);
+
+        assert!(!stale.exists(), "超过 60s 的自家临时文件应被清理");
+        assert!(fresh.exists(), "刚创建的临时文件不能动（可能正在写入）");
+        assert!(foreign.exists(), "非 Qwitch 命名的文件不能动");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn post_write_check_rejects_enum_values_the_target_would_refuse() {
+        let dir = std::env::temp_dir().join(format!("qwitch-verify-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = dir.join("claude_desktop_config.json");
+        let lib = dir.join("lib.json");
+        let paths = AgentPaths {
+            primary_display: "test".into(),
+            files: vec![main.clone(), lib.clone()],
+            installed: true,
+            version: "2.x".into(),
+        };
+        let opts = AgentBindingOptions::default();
+        std::fs::write(
+            &lib,
+            json!({
+                "inferenceProvider": "gateway",
+                "inferenceGatewayBaseUrl": "http://127.0.0.1:8187",
+                "inferenceGatewayAuthScheme": "bearer"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // 非法枚举值必须被拦下（就是这次 "cloud" 的同类问题）
+        std::fs::write(&main, json!({ "deploymentMode": "cloud" }).to_string()).unwrap();
+        let err = verify_agent_written_config(TargetAgentId::ClaudeDesktop, &paths, &opts)
+            .expect_err("cloud 必须被自检拒掉");
+        assert!(err.contains("deploymentMode"), "错误信息应指明字段：{err}");
+
+        // 合法值放行
+        std::fs::write(&main, json!({ "deploymentMode": "3p" }).to_string()).unwrap();
+        assert!(verify_agent_written_config(TargetAgentId::ClaudeDesktop, &paths, &opts).is_ok());
+
+        // configLibrary 的枚举/必填同样受检
+        std::fs::write(
+            &lib,
+            json!({
+                "inferenceProvider": "gateway",
+                "inferenceGatewayBaseUrl": "http://127.0.0.1:8187",
+                "inferenceGatewayAuthScheme": "apikey"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(
+            verify_agent_written_config(TargetAgentId::ClaudeDesktop, &paths, &opts).is_err(),
+            "authScheme 非法值必须被拦下"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn post_write_check_rejects_wrong_opencode_provider_generation() {
+        let dir = std::env::temp_dir().join(format!("qwitch-verify-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("opencode.jsonc");
+        let paths = AgentPaths {
+            primary_display: "test".into(),
+            files: vec![cfg.clone()],
+            installed: true,
+            version: "2.4.1".into(),
+        };
+        // 2.x 形状的配置
+        std::fs::write(
+            &cfg,
+            json!({
+                "model": "qwitch/glm-5.3-flash",
+                "providers": { "qwitch": { "settings": { "baseURL": "http://127.0.0.1:8187/v1" }, "models": { "glm-5.3-flash": {} } } }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let v2 = AgentBindingOptions {
+            opencode_schema_version: Some("v2".into()),
+            ..Default::default()
+        };
+        assert!(verify_agent_written_config(TargetAgentId::Opencode, &paths, &v2).is_ok());
+
+        // 若按 1.x 形状校验，同样这份文件必须被判为缺 provider 段
+        let v1 = AgentBindingOptions {
+            opencode_schema_version: Some("v1".into()),
+            ..Default::default()
+        };
+        let err = verify_agent_written_config(TargetAgentId::Opencode, &paths, &v1)
+            .expect_err("1.x 形状下 providers 段不算数");
+        assert!(
+            err.contains("provider.qwitch"),
+            "错误信息应指明段位置：{err}"
+        );
+
         let _ = std::fs::remove_dir_all(dir);
     }
 

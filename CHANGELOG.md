@@ -28,6 +28,7 @@
 - **多 Key 批量导入与逐把测通**：Key 输入框支持多行粘贴（`别名: sk-...` 或纯 Key，自动去重），一把厂商下可分别「测通」每一把 Key，也可一键批量测通并把结果写回 Key 徽标（可用/本次失败/通路异常）。
 - **测试连接增加真实推理校验**：除 `/models` 外会真的发一次极小补全，避免「目录公开可读但 Key 无余额/无权限」的假阳性；首个候选模型报 400/404 时自动换下一个候选重试，推理探测使用独立 20s 超时（原来复用目录探测的 10s，推理型模型容易被误判超时）。
 - **侧栏折叠与工具范围下拉**：侧栏可收起为图标栏（`⌘\` / `Ctrl+\`，命令面板亦提供入口），订阅工具切换从横向标签改为下拉，窄窗口不再挤压标题与操作区。
+- **Agent 配置落盘自检**：每次写入 Agent 配置后按目标程序的真实约束复核——枚举取值（Claude `deploymentMode` / `inferenceGatewayAuthScheme`、ZCode `kind`、Codex `wire_api`）、关键字段（`baseURL`、模型清单、凭据环境变量）与 provider 段代际（OpenCode 的 `provider` vs `providers`）；任一不通过即按备份回滚并报出具体字段。此前写坏配置是静默的，只在用户下次启动客户端时才以弹窗形式暴露。
 
 
 ### 变更
@@ -55,11 +56,15 @@
 - **自定义 API 厂商图标恢复显示**：`ToolBrandIcon` 之前对 `api_*` 工具无条件短路到预设字形，用户上传的 `icon` 字段存了却永远不渲染，兜底分支也随之变成死代码。
 - **批量测通单把失败不再中断整批**：逐把测试各自捕获异常并计入失败数，剩余 Key 继续测。
 - **合成响应兜底不再谎报 200**：构造失败时返回 500 + JSON 错误体，而不是 200 空响应。
+- **还原 Claude Desktop 配置后客户端弹「无法加载应用设置」**：清除/还原分支曾把 `claude_desktop_config.json` 的 `deploymentMode` 写成 `"cloud"`，而 Claude Desktop 的该字段只接受 `"1p"`（第一方 / Claude.ai 直连）与 `"3p"`（第三方部署）。非法值会让**整份**配置校验失败，`mcpServers`、`preferences`、`coworkUserFilesPath` 一并失效，用户只能在下次启动时看到一个弹窗。现在还原时直接移除该可选字段，回落到默认的第一方行为。
+- **还原 DSH 配置后默认模型指向不存在的 provider**：DSH 会把用户选择的默认模型记在 `cordis.patch.yml` 的 `- id: agent-default-model` 段，而清除逻辑只删 provider 段与 `QWITCH_GATEWAY_KEY`，于是 `provider: qwitch` 成为悬空引用。现在只要该段指向 qwitch 就一并摘除，其它段落保持不动。
+- **OpenCode 1.x 上的 provider 段写错代际**：形状选择只看了手选项 `opencode_schema_version`，未设置时一律写 2.x 的 `providers`，而 1.x 只认 `provider`——多出来的段被静默忽略，表现为「挂载成功但 provider 不出现、模型选不到」。现在显式选项优先，否则按探测到的 `opencode --version` 主版本推断，版本未知时按 2.x 处理。
 
 ### 安全
 
 - **自定义 API 厂商上游禁止跨主机重定向**：改为同主机才跟随、跨主机直接报错。此前 reqwest 默认策略只剥离 `Authorization`，`x-api-key` 等自定义认证头会被原样带到重定向目标。
 - **声明式插件入口路径收紧**：`macosConfigPaths` / `windowsConfigPaths` 仅允许 `.json` / `.jsonc`，并禁止指向 Qwitch 自身数据目录；新增 `.jsonc` 支持的同时不再接受任意后缀。
+- **清理原子写入遗留的凭据临时副本**：进程在 `rename` 前被中断时，`.{文件名}.qwitch-tmp-{uuid}` 会留在用户目录里；对 `.credentials.yaml` 这类目标，留下的是一份 `0600` 的明文凭据副本。现在每次挂载前清扫同目录下超过 60 秒的自家临时文件，不动其它文件。
 - **插件子进程输出与上游响应做有界读取**：单行输出上限 8MB，状态码只接受 100–599，避免插件异常输出打爆内存或伪造状态码。
 - **网关请求头与校验文件加固**：非法 `Content-Length` 直接 400；更新校验文件下载限制 256 KiB 并强制 UTF-8。
 

@@ -1508,7 +1508,7 @@ export const zhTW: MessageDictionary = {
   "pool.toast.reorderedByQuota": "已按目前剩餘額度降序重排主備順位",
   "pool.toast.scheduleSaved": "已儲存該 Agent 的帳號排程方案",
 
-  "pool.sim.skipActiveHint": "桌面端正在執行且已開啟「跳過桌面活躍帳號」護欄，自動避讓以免與官方客戶端互踢",
+  "pool.sim.skipActiveHint": "已開啟「跳過桌面端活躍帳號」護欄：桌面端正在執行時會避讓目前掛載帳號，以免與官方客戶端互踢（演練不偵測行程，按最壞情況顯示）",
   "pool.sim.noFallback": "主模型「{requested}」與降級模型「{fallback}」目前均無可用帳號",
   "pool.sim.strictNoAccount": "嚴格鎖模「{model}」：所屬帳號目前均處於冷卻、停用或未啟用 API Key 兜底（閘道已拒絕私自換模型）",
   "pool.sim.first429": "{tier} 首選號並行限流 HTTP 429，置入 {secs}s 冷卻並觸發首位元組前 Failover",
@@ -1655,6 +1655,8 @@ export const zhTW: MessageDictionary = {
   // ---- API Assets Multi-Key & Probe ----
   "api.keyPending": "待檢測",
   "api.keyRouteError": "通路異常",
+  "api.keyTestFailedTransient": "本次測試失敗",
+  "api.transientFailureHint": "逾時、5xx 或模型未開通等臨時問題不會改變帳號狀態",
   "api.testSingleKey": "測通",
   "api.batchKeySummary": "{ok}/{total} 把 Key 通路可用，{failed} 把異常",
   "api.batchKeysAllOk": "{total} 把 Key 全部測通",

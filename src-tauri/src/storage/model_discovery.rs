@@ -16,6 +16,13 @@ use crate::domain::{
 /// 在冷链路上经常超过该阈值，导致「探测失败 → 回退静态表 → 缓存锁死旧模型」。
 const DISCOVERY_TIMEOUT_SECS: u64 = 10;
 
+/// 推理探测（真的发一次补全）的超时。推理型模型哪怕只回 1 个 token，
+/// 也可能先思考十几秒；沿用目录探测的 10s 会把可用 Key 判成超时。
+const INFERENCE_PROBE_TIMEOUT_SECS: u64 = 20;
+
+/// 推理探测最多换几个候选模型重试（仅限 400/404/422 这类「换模型可能好」的错误）。
+const MAX_INFERENCE_PROBE_ATTEMPTS: usize = 2;
+
 /// 各适配器写入 LocalSnapshot 时使用的键名。
 /// 必须与 adapter/*.rs 中的常量保持一致，否则本机导入账号一律探测失败。
 const WORKBUDDY_AUTH_FILENAME: &str = "workbuddy-desktop.info";
@@ -57,11 +64,63 @@ fn discovery_http_client() -> Result<reqwest::Client, String> {
         .get_or_init(|| {
             reqwest::Client::builder()
                 .timeout(Duration::from_secs(DISCOVERY_TIMEOUT_SECS))
-                .redirect(reqwest::redirect::Policy::none())
+                .redirect(crate::adapter::common::same_host_redirect_policy())
                 .build()
                 .map_err(|e| format!("构造模型探测 HTTP 客户端失败: {e}"))
         })
         .clone()
+}
+
+/// 推理探测单独用更长的超时：/models 只是列目录，秒级返回；而真实补全哪怕只要 1 个
+/// token，推理型模型也可能先「想」十几秒。沿用 10s 的目录超时会把可用 Key 判成超时。
+fn inference_http_client() -> Result<reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
+        std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(INFERENCE_PROBE_TIMEOUT_SECS))
+                .redirect(crate::adapter::common::same_host_redirect_policy())
+                .build()
+                .map_err(|e| format!("构造推理探测 HTTP 客户端失败: {e}"))
+        })
+        .clone()
+}
+
+/// 推理探测的候选模型：显式指定 > 该 Key 自己列出的模型 > 厂商预设模型。
+///
+/// 显式指定时只探测该模型（用户就是想知道这一个通不通），不再拿别的模型顶替；
+/// 否则去重后最多取 3 个，实际只会用到前 `MAX_INFERENCE_PROBE_ATTEMPTS` 个。
+fn candidate_probe_models(
+    explicit: Option<&str>,
+    fallback_models: &[crate::domain::ApiManualModelEntry],
+    discovered: &[UpstreamModelOption],
+) -> Vec<String> {
+    fn push(out: &mut Vec<String>, candidate: Option<&str>) {
+        let Some(id) = candidate.map(str::trim).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        if !out.iter().any(|existing| existing == id) {
+            out.push(id.to_string());
+        }
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    if let Some(id) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push(id.to_string());
+        return out;
+    }
+    for m in discovered {
+        let wire = m.vendor_wire_id.trim();
+        push(&mut out, Some(if wire.is_empty() { &m.id } else { wire }));
+    }
+    for m in fallback_models {
+        let wire = m.vendor_wire_id.as_deref().map(str::trim).unwrap_or("");
+        push(&mut out, Some(if wire.is_empty() { &m.id } else { wire }));
+    }
+
+    out.truncate(3);
+    out
 }
 
 /// 判断是否为应被过滤的噪声变体。
@@ -2139,6 +2198,31 @@ fn apply_standard_probe_headers(
     req
 }
 
+/// 把 reqwest 错误连同底层 cause 一起展开。
+///
+/// reqwest 对重定向/TLS/DNS 失败只暴露一层笼统文案（如 `error following redirect`），
+/// 真正的原因（我们自己的「跨主机重定向已拒绝」、证书错误、解析失败）在 source 链里，
+/// 直接 Display 会让用户和排障都看不到关键信息。
+fn describe_reqwest_error(err: reqwest::Error) -> String {
+    // 先收集 cause 链（`without_url` 会消费 err，之后就拿不到 source 了）
+    let mut causes: Vec<String> = Vec::new();
+    let mut source = std::error::Error::source(&err);
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !text.is_empty() && !causes.iter().any(|existing| existing == &text) {
+            causes.push(text);
+        }
+        source = cause.source();
+    }
+    let head = err.without_url().to_string();
+    causes.retain(|cause| cause != &head);
+    if causes.is_empty() {
+        head
+    } else {
+        format!("{head}: {}", causes.join(": "))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn probe_standard_models_list(
     client: &reqwest::Client,
@@ -2203,7 +2287,7 @@ async fn probe_standard_models_list_detailed(
                 }
                 return Err(ProbeModelsError {
                     http_status: None,
-                    message: format!("请求模型目录失败: {}", e.without_url()),
+                    message: format!("请求模型目录失败: {}", describe_reqwest_error(e)),
                 });
             }
         };
@@ -2313,10 +2397,12 @@ async fn probe_standard_inference(
         auth_header_name,
         extra_headers,
     );
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| (None, format!("推理通路请求失败: {}", e.without_url())))?;
+    let resp = req.send().await.map_err(|e| {
+        (
+            None,
+            format!("推理通路请求失败: {}", describe_reqwest_error(e)),
+        )
+    })?;
     let status = resp.status();
     if status.is_success() {
         return Ok(());
@@ -2360,6 +2446,7 @@ pub async fn test_api_provider_connection(
             endpoint_preview,
             account_id: input.account_id.clone(),
             inference_verified: false,
+            credential_rejected: false,
             http_status: None,
             error: Some("请先输入或添加一把 API Key 再测试连接".into()),
         };
@@ -2380,6 +2467,7 @@ pub async fn test_api_provider_connection(
             endpoint_preview,
             account_id: input.account_id.clone(),
             inference_verified: false,
+            credential_rejected: false,
             http_status: None,
             error: Some(
                 "Base URL 仅支持 https:// 或本机 http://（局域网地址需开启「允许局域网 HTTP」）"
@@ -2409,9 +2497,9 @@ pub async fn test_api_provider_connection(
     )
     .await;
 
-    // 1) /models 明确返回 401/403 直接判鉴权失效
+    // 1) /models 明确返回 401/402/403 直接判凭据失效（列表接口不看模型，被拒就是 Key 本身被拒）
     if let Err(ref err) = models_res {
-        if matches!(err.http_status, Some(401 | 403)) {
+        if matches!(err.http_status, Some(401..=403)) {
             return crate::domain::ApiProviderTestResult {
                 ok: false,
                 latency_ms: started.elapsed().as_millis() as u64,
@@ -2420,6 +2508,7 @@ pub async fn test_api_provider_connection(
                 endpoint_preview,
                 account_id: input.account_id.clone(),
                 inference_verified: false,
+                credential_rejected: true,
                 http_status: err.http_status,
                 error: Some(err.message.clone()),
             };
@@ -2429,47 +2518,50 @@ pub async fn test_api_provider_connection(
     let discovered_models = models_res.as_ref().ok().cloned().unwrap_or_default();
     let model_count = discovered_models.len();
 
-    // 2) 选择一个探测模型验证真实推理端点（避免 /models 公开放行但 Key 无余额/无权限的假阳性）
-    let probe_model = input
-        .probe_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .or_else(|| discovered_models.first().map(|m| m.vendor_wire_id.clone()))
-        .or_else(|| {
-            fallback_models.first().and_then(|m| {
-                m.vendor_wire_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| {
-                        let id = m.id.trim();
-                        if id.is_empty() {
-                            None
-                        } else {
-                            Some(id)
-                        }
-                    })
-                    .map(ToOwned::to_owned)
-            })
-        });
+    // 2) 选候选模型验证真实推理端点（避免 /models 公开放行但 Key 无余额/无权限的假阳性）。
+    //    聚合商/中转的 /models 常列出该 Key 实际无权使用的模型，因此首个模型报
+    //    400/404 时会换下一个候选再试一次，而不是直接判失败。
+    let candidates = candidate_probe_models(
+        input.probe_model.as_deref(),
+        fallback_models,
+        &discovered_models,
+    );
 
-    if let Some(model_id) = probe_model {
-        let inf_res = probe_standard_inference(
-            &client,
-            &endpoint_preview,
-            &model_id,
-            token,
-            input.auth_scheme,
-            input.wire_protocol,
-            input.auth_header_name.as_deref(),
-            &input.extra_headers,
-        )
-        .await;
+    if !candidates.is_empty() {
+        let inference_client = inference_http_client().unwrap_or_else(|_| reqwest::Client::new());
+        let mut last_err: Option<(Option<u16>, String)> = None;
+        let mut verified = false;
+        for model_id in candidates.iter().take(MAX_INFERENCE_PROBE_ATTEMPTS) {
+            match probe_standard_inference(
+                &inference_client,
+                &endpoint_preview,
+                model_id,
+                token,
+                input.auth_scheme,
+                input.wire_protocol,
+                input.auth_header_name.as_deref(),
+                &input.extra_headers,
+            )
+            .await
+            {
+                Ok(()) => {
+                    verified = true;
+                    break;
+                }
+                Err((http_status, err_msg)) => {
+                    // 只有「模型不可用」类错误值得换模型重试；鉴权/限流/5xx 换模型也没用
+                    let retry_with_next_model = matches!(http_status, Some(400 | 404 | 422));
+                    last_err = Some((http_status, err_msg));
+                    if !retry_with_next_model {
+                        break;
+                    }
+                }
+            }
+        }
+
         let latency_ms = started.elapsed().as_millis() as u64;
-        return match inf_res {
-            Ok(()) => crate::domain::ApiProviderTestResult {
+        if verified {
+            return crate::domain::ApiProviderTestResult {
                 ok: true,
                 latency_ms,
                 discovered_models,
@@ -2477,10 +2569,16 @@ pub async fn test_api_provider_connection(
                 endpoint_preview,
                 account_id: input.account_id.clone(),
                 inference_verified: true,
+                credential_rejected: false,
                 http_status: None,
                 error: None,
-            },
-            Err((http_status, err_msg)) => crate::domain::ApiProviderTestResult {
+            };
+        }
+        if let Some((http_status, err_msg)) = last_err {
+            // 401/402 是确定的凭据/计费问题；403 既可能是 Key 无权限也可能是该模型
+            // 未开通，无法区分，因此只报失败、不动账号状态（交给人判断）。
+            let credential_rejected = matches!(http_status, Some(401 | 402));
+            return crate::domain::ApiProviderTestResult {
                 ok: false,
                 latency_ms,
                 discovered_models,
@@ -2488,10 +2586,11 @@ pub async fn test_api_provider_connection(
                 endpoint_preview,
                 account_id: input.account_id.clone(),
                 inference_verified: false,
+                credential_rejected,
                 http_status,
                 error: Some(err_msg),
-            },
-        };
+            };
+        }
     }
 
     let latency_ms = started.elapsed().as_millis() as u64;
@@ -2506,6 +2605,7 @@ pub async fn test_api_provider_connection(
                 endpoint_preview,
                 account_id: input.account_id.clone(),
                 inference_verified: false,
+                credential_rejected: false,
                 http_status: None,
                 error: None,
             }
@@ -2518,6 +2618,7 @@ pub async fn test_api_provider_connection(
             endpoint_preview,
             account_id: input.account_id.clone(),
             inference_verified: false,
+            credential_rejected: false,
             http_status: err.http_status,
             error: Some(err.message),
         },
@@ -3188,6 +3289,155 @@ mod tests {
         assert!(!res.ok, "/models 200 但推理 401 时必须判失败");
         assert!(!res.inference_verified);
         assert_eq!(res.http_status, Some(401));
+        assert!(
+            res.credential_rejected,
+            "推理端点 401 属于凭据被拒，应允许命令层降级账号状态"
+        );
         assert_eq!(res.account_id.as_deref(), Some("acc-bad"));
+    }
+
+    #[tokio::test]
+    async fn api_provider_probe_retries_next_model_on_model_level_error() {
+        use wiremock::matchers::{body_string_contains, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        // 第一个候选模型（聚合商列出来了但该 Key 无权使用）→ 404
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{ "id": "gpt-4-legacy" }, { "id": "deepseek-chat" }]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(body_string_contains("gpt-4-legacy"))
+            .respond_with(ResponseTemplate::new(404).set_body_string("model not found"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(body_string_contains("deepseek-chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "x",
+                "choices": [{ "message": { "role": "assistant", "content": "hi" } }]
+            })))
+            .mount(&server)
+            .await;
+
+        let input = crate::domain::ApiProviderTestInput {
+            provider_id: Some("api_agg".into()),
+            account_id: Some("acc-ok".into()),
+            base_url: server.uri(),
+            wire_protocol: crate::domain::WireProtocolKind::OpenaiChat,
+            auth_scheme: crate::domain::ApiAuthScheme::Bearer,
+            auth_header_name: None,
+            extra_headers: HashMap::new(),
+            models_path: None,
+            allow_lan_http: false,
+            api_key: Some("sk-good-key".into()),
+            probe_model: None,
+        };
+        let res = test_api_provider_connection(&input, None, &[]).await;
+        assert!(
+            res.ok,
+            "首个候选模型 404 时应换下一个候选重试，而不是判整把 Key 失败：{:?}",
+            res.error
+        );
+        assert!(res.inference_verified);
+        assert!(!res.credential_rejected);
+        assert_eq!(res.model_count, 2);
+    }
+
+    #[tokio::test]
+    async fn api_provider_probe_rejects_cross_host_redirect() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", "https://attacker.invalid/v1/models"),
+            )
+            .mount(&server)
+            .await;
+
+        let input = crate::domain::ApiProviderTestInput {
+            provider_id: Some("api_relay".into()),
+            account_id: Some("acc-relay".into()),
+            base_url: server.uri(),
+            wire_protocol: crate::domain::WireProtocolKind::OpenaiChat,
+            auth_scheme: crate::domain::ApiAuthScheme::Bearer,
+            auth_header_name: None,
+            extra_headers: HashMap::new(),
+            models_path: None,
+            allow_lan_http: false,
+            api_key: Some("sk-relay-key".into()),
+            probe_model: None,
+        };
+        let res = test_api_provider_connection(&input, None, &[]).await;
+        assert!(!res.ok, "跨主机重定向必须判失败");
+        assert!(!res.credential_rejected, "重定向被拒不是凭据问题");
+        let err = res.error.unwrap_or_default();
+        assert!(
+            err.contains("跨主机重定向"),
+            "错误信息应说明是重定向被拒，实际：{err}"
+        );
+    }
+
+    #[test]
+    fn candidate_probe_models_dedupes_and_caps_candidates() {
+        let discovered = vec![
+            crate::domain::UpstreamModelOption {
+                id: "api_x/a".into(),
+                vendor_wire_id: "a".into(),
+                ..Default::default()
+            },
+            crate::domain::UpstreamModelOption {
+                id: "api_x/b".into(),
+                vendor_wire_id: "b".into(),
+                ..Default::default()
+            },
+        ];
+        let manual = vec![
+            crate::domain::ApiManualModelEntry {
+                id: "a".into(),
+                display_name: None,
+                vendor_wire_id: None,
+                context_window: None,
+                max_output_tokens: None,
+            },
+            crate::domain::ApiManualModelEntry {
+                id: "api_x/c".into(),
+                display_name: None,
+                vendor_wire_id: Some("c".into()),
+                context_window: None,
+                max_output_tokens: None,
+            },
+        ];
+
+        // 显式指定时只探测该模型，不拿别的模型顶替
+        assert_eq!(
+            candidate_probe_models(Some("b"), &manual, &discovered),
+            vec!["b".to_string()]
+        );
+        // 未指定时按「Key 自己列出的模型 → 厂商预设」排序并去重
+        assert_eq!(
+            candidate_probe_models(None, &manual, &discovered),
+            vec!["a".to_string(), "b".to_string(), "c".to_string()]
+        );
+        // 最多 3 个候选，避免给测试连接拖出十几秒
+        let many: Vec<_> = (0..5)
+            .map(|i| crate::domain::UpstreamModelOption {
+                id: format!("api_x/m{i}"),
+                vendor_wire_id: format!("m{i}"),
+                ..Default::default()
+            })
+            .collect();
+        assert_eq!(candidate_probe_models(None, &[], &many).len(), 3);
+        assert!(candidate_probe_models(None, &[], &[]).is_empty());
     }
 }

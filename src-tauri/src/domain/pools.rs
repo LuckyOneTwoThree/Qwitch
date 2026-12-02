@@ -457,7 +457,7 @@ pub struct ContextWindowTier {
     pub tokens: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct UpstreamModelOption {
     /// 跨工具统一归一化后的标准模型 ID（例如 "deepseek-v4-pro", "glm-5.3"）

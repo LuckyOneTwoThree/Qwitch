@@ -157,19 +157,12 @@ pub async fn test_api_provider_cmd(
             result.error.as_deref(),
         );
         if let Some(ref aid) = tested_account_id {
-            if result.ok {
-                if matches!(
-                    tested_account_status,
-                    Some(AccountStatus::Expired | AccountStatus::RiskPaused)
-                ) {
-                    let _ = state.db.update_account_status(aid, AccountStatus::Active);
-                }
-            } else if tested_account_status != Some(AccountStatus::Disabled) {
-                let next_status = if result.http_status == Some(401) {
-                    AccountStatus::Expired
-                } else {
-                    AccountStatus::RiskPaused
-                };
+            if let Some(next_status) = next_account_status_after_probe(
+                tested_account_status.clone(),
+                result.ok,
+                result.credential_rejected,
+                result.http_status,
+            ) {
                 let _ = state.db.update_account_status(aid, next_status);
             }
         }
@@ -228,4 +221,89 @@ pub fn save_api_provider_models_cmd(
     sync_api_providers_to_registry(&state)?;
     emit_api_provider_events(&app);
     Ok(saved)
+}
+
+/// 测试连接结束后应写入的账号状态（`None` = 保持原状）。
+///
+/// 只有「上游明确拒绝这把 Key」才降级：网络超时、5xx、模型未开通（400/404）都只算
+/// 本次测试失败。误把可用 Key 标成 `expired` / `risk_paused` 会让它立刻被调度器
+/// 排除（见 `gateway/scheduler.rs` 的 `collect_for_model`），而用户几乎无从察觉。
+fn next_account_status_after_probe(
+    current: Option<AccountStatus>,
+    ok: bool,
+    credential_rejected: bool,
+    http_status: Option<u16>,
+) -> Option<AccountStatus> {
+    // 手动禁用是用户的明确意图，任何测试结果都不应改写
+    if current == Some(AccountStatus::Disabled) {
+        return None;
+    }
+    if ok {
+        return matches!(
+            current,
+            Some(AccountStatus::Expired | AccountStatus::RiskPaused)
+        )
+        .then_some(AccountStatus::Active);
+    }
+    if !credential_rejected {
+        return None;
+    }
+    Some(match http_status {
+        // 401 凭据失效、402 余额/配额耗尽：都属于「Key 本身不能再用于路由」
+        Some(401) | Some(402) => AccountStatus::Expired,
+        _ => AccountStatus::RiskPaused,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_failure_only_downgrades_on_credential_rejection() {
+        // 网络超时 / 5xx / 模型未开通：保持原状态
+        for status in [None, Some(400), Some(404), Some(429), Some(500), Some(503)] {
+            assert_eq!(
+                next_account_status_after_probe(Some(AccountStatus::Active), false, false, status),
+                None,
+                "非凭据类失败不得改写账号状态（http_status={status:?}）"
+            );
+        }
+        assert_eq!(
+            next_account_status_after_probe(Some(AccountStatus::Active), false, true, Some(401)),
+            Some(AccountStatus::Expired)
+        );
+        assert_eq!(
+            next_account_status_after_probe(Some(AccountStatus::Active), false, true, Some(402)),
+            Some(AccountStatus::Expired)
+        );
+        assert_eq!(
+            next_account_status_after_probe(Some(AccountStatus::Active), false, true, Some(403)),
+            Some(AccountStatus::RiskPaused)
+        );
+    }
+
+    #[test]
+    fn probe_success_restores_paused_or_expired_but_never_disabled() {
+        assert_eq!(
+            next_account_status_after_probe(Some(AccountStatus::Expired), true, false, None),
+            Some(AccountStatus::Active)
+        );
+        assert_eq!(
+            next_account_status_after_probe(Some(AccountStatus::RiskPaused), true, false, None),
+            Some(AccountStatus::Active)
+        );
+        assert_eq!(
+            next_account_status_after_probe(Some(AccountStatus::Active), true, false, None),
+            None
+        );
+        assert_eq!(
+            next_account_status_after_probe(Some(AccountStatus::Disabled), true, false, None),
+            None
+        );
+        assert_eq!(
+            next_account_status_after_probe(Some(AccountStatus::Disabled), false, true, Some(401)),
+            None
+        );
+    }
 }

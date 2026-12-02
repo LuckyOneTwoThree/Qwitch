@@ -48,15 +48,44 @@ pub fn streaming_http_client() -> &'static reqwest::Client {
     })
 }
 
-/// 禁止自动跟随 HTTP 重定向的长连接客户端：用于自定义 API 厂商上游转发，
-/// 防止恶意 302 绕过 URL 安全校验或跨主机泄露 `x-api-key` / 自定义认证头。
-pub fn no_redirect_long_running_http_client() -> &'static reqwest::Client {
+/// 只允许「同主机」重定向的策略：用于自定义 API 厂商的上游请求与探测。
+///
+/// 完全禁止重定向会误伤常见的中转站（`http` → `https`、域名 CNAME 到网关、
+/// `/v1` 尾斜杠补全都会回 301/308）；而直接跟随又会在跨主机重定向时把
+/// `x-api-key` 这类自定义认证头一起送出去（reqwest 只会剥离 `Authorization`）。
+/// 因此：同 host 跟随，跨 host 直接报错，并在错误信息里说明原因。
+pub fn same_host_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 3 {
+            return attempt.error(std::io::Error::other("上游重定向次数过多，已中止"));
+        }
+        let host = attempt.url().host_str().map(str::to_ascii_lowercase);
+        let prev_host = attempt
+            .previous()
+            .last()
+            .and_then(|u| u.host_str())
+            .map(str::to_ascii_lowercase);
+        if host.is_some() && host == prev_host {
+            attempt.follow()
+        } else {
+            attempt.error(std::io::Error::other(format!(
+                "上游返回跨主机重定向（{} → {}），为避免认证头泄露已拒绝跟随",
+                prev_host.unwrap_or_default(),
+                host.unwrap_or_default()
+            )))
+        }
+    })
+}
+
+/// 限制重定向的长连接客户端：用于自定义 API 厂商上游转发，防止恶意 302
+/// 绕过 URL 安全校验或跨主机泄露 `x-api-key` / 自定义认证头。
+pub fn limited_redirect_long_running_http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .timeout(Duration::from_secs(600))
             .connect_timeout(Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(same_host_redirect_policy())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     })

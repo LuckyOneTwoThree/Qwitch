@@ -167,10 +167,31 @@ fn platform_locale_tag() -> Option<String> {
     }
 }
 
+/// 系统语言探测缓存 TTL。
+///
+/// macOS 上要 fork 一次 `defaults read -g AppleLanguages`，而 `get_app_settings`
+/// 这类命令在每次前后端同步时都会调用 `resolve_locale`；不缓存就等于每次同步都
+/// 起一个进程。系统语言几乎不会在同一会话里变，60 秒足够新鲜。
+const SYSTEM_LOCALE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub fn system_locale_tag() -> String {
-    platform_locale_tag()
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(std::time::Instant, String)>>> =
+        std::sync::OnceLock::new();
+    let cell = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(guard) = cell.lock() {
+        if let Some((at, ref tag)) = *guard {
+            if at.elapsed() < SYSTEM_LOCALE_TTL {
+                return tag.clone();
+            }
+        }
+    }
+    let tag = platform_locale_tag()
         .or_else(env_locale_tag)
-        .unwrap_or_else(|| "zh-CN".to_string())
+        .unwrap_or_else(|| "zh-CN".to_string());
+    if let Ok(mut guard) = cell.lock() {
+        *guard = Some((std::time::Instant::now(), tag.clone()));
+    }
+    tag
 }
 
 pub struct TrayStrings {

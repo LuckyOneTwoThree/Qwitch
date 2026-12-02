@@ -701,7 +701,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
     return { label: t("agents.source.staticFallback"), tone: "warn" as const };
   })();
   const currentStrategy: PoolStrategy = activeAgentPool?.strategy ?? "order";
-  const currentSkipActive = activeAgentPool?.skipActiveClientAccount ?? false;
+  const currentSkipActive = activeAgentPool?.skipActiveClientAccount ?? true;
   const currentCooldownSec = activeAgentPool?.cooldownSeconds ?? 60;
 
   const exposedByAgent = useMemo(() => {

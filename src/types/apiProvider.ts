@@ -92,6 +92,8 @@ export interface ApiProviderTestResult {
   endpointPreview: string;
   accountId?: string;
   inferenceVerified?: boolean;
+  /** 上游明确拒绝该 Key（鉴权/计费），后端据此决定是否降级账号状态 */
+  credentialRejected?: boolean;
   httpStatus?: number;
   error?: string;
 }

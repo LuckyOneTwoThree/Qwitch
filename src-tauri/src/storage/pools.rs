@@ -1290,7 +1290,7 @@ impl QwitchDatabase {
             .unwrap_or(AffinityMode::AutoCache);
         let skip_active = source_pool
             .map(|p| p.skip_active_client_account)
-            .unwrap_or(false);
+            .unwrap_or(true);
         let cooldown_seconds = source_pool.map(|p| p.cooldown_seconds).unwrap_or(60);
         let auto_401 = source_pool.map(|p| p.auto_refresh_on_401).unwrap_or(true);
         let fallback_key = source_pool

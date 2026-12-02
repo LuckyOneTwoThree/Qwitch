@@ -1214,12 +1214,18 @@ impl NativePlatformHost {
             }
             Ok(())
         };
-        // 兜底镜像：钥匙串托管成功后**保留**一份 0600 明文副本，而不是删除。
+        // 兜底镜像：钥匙串托管成功后是否**保留**一份 0600 明文副本，按平台区分。
         //
-        // 原因：本项目暂不做 macOS 代码签名，每次覆盖升级都会让钥匙串 ACL 失效，
-        // 用户若在弹窗中误点「拒绝」，或重装系统/清理钥匙串，主密钥将再无副本，
-        // 全部账号凭据永久不可恢复（见 verify_or_init_key_fingerprint 的拒启分支）。
-        // 保留镜像后，钥匙串失效时仍可正常启动；镜像本身仍受 0600 文件权限保护。
+        // - macOS：保留。本项目暂不做代码签名，每次覆盖升级都会让钥匙串 ACL 失效，
+        //   用户若在弹窗中误点「拒绝」，或重装系统/清理钥匙串，主密钥将再无副本，
+        //   全部账号凭据永久不可恢复（见 verify_or_init_key_fingerprint 的拒启分支）。
+        //   保留镜像后，钥匙串失效时仍可正常启动；镜像本身仍受 0600 文件权限保护。
+        // - Windows / Linux：不保留。Credential Manager 与 Secret Service 随用户配置
+        //   持久化，覆盖升级不会使其失效；此时再把主密钥明文落盘，收益极低而风险变高
+        //   （同机其他账户可读，备份/同步工具会把密钥带出本机）。只在钥匙串**不可用**
+        //   时才落盘（见下面 KeySource::Generated / LegacyKeyring 的失败分支）。
+        //   代价：用户手动清理凭据管理器条目或迁移 profile 后无副本，需按 README
+        //   「主密钥与恢复」章节用既有数据库指纹判断是恢复还是重新导入账号。
         let keep_backup_copy = |hex_key: &str| {
             #[cfg(target_os = "macos")]
             {
@@ -2558,21 +2564,20 @@ disabled services = {
         assert!(!dir.join("master.key").exists());
         let _ = std::fs::remove_dir_all(&dir);
 
-        // --- 场景 3：真正持久化的钥匙串 → 托管成功且不落明文 ---
+        // --- 场景 3：真正持久化的钥匙串 → 托管成功后按平台策略决定是否保留明文镜像 ---
         fake_store().lock().unwrap().clear();
         keyring::set_default_credential_builder(Box::new(FakePersistentBuilder));
 
         let dir = temp_data_dir("persistent");
         let key1 =
             NativePlatformHost::get_or_create_master_key_with(&dir, true).expect("first boot");
-        // 钥匙串托管成功后仍保留 0600 兜底镜像：本项目不做代码签名，
-        // 覆盖升级会使钥匙串 ACL 失效，无镜像则密钥丢失即凭据永久不可恢复。
-        assert!(
-            dir.join("master.key").exists(),
-            "持久化钥匙串应保留 0600 兜底镜像"
-        );
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
         {
+            // macOS 不做代码签名，覆盖升级会使钥匙串 ACL 失效；无镜像则密钥丢失即凭据永久不可恢复
+            assert!(
+                dir.join("master.key").exists(),
+                "持久化钥匙串应保留 0600 兜底镜像"
+            );
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(dir.join("master.key"))
                 .unwrap()
@@ -2580,16 +2585,25 @@ disabled services = {
                 .mode()
                 & 0o777;
             assert_eq!(mode, 0o600, "兜底镜像必须是 0600，实际 {mode:o}");
+            assert_eq!(
+                std::fs::read_to_string(dir.join("master.key"))
+                    .unwrap()
+                    .trim(),
+                hex::encode(key1),
+                "兜底镜像必须与钥匙串中的密钥一致"
+            );
         }
-        assert_eq!(
-            std::fs::read_to_string(dir.join("master.key"))
-                .unwrap()
-                .trim(),
-            hex::encode(key1),
-            "兜底镜像必须与钥匙串中的密钥一致"
-        );
+        #[cfg(not(target_os = "macos"))]
+        {
+            // Windows / Linux 的钥匙串随用户配置持久化，覆盖升级不失效；
+            // 这里反向断言「不落明文」，防止有人误把镜像逻辑加回来。
+            assert!(
+                !dir.join("master.key").exists(),
+                "非 macOS 平台在钥匙串可用时不得落明文主密钥副本"
+            );
+        }
         let key2 = NativePlatformHost::get_or_create_master_key_with(&dir, true).expect("restart");
-        assert_eq!(key1, key2);
+        assert_eq!(key1, key2, "重启后必须仍能从钥匙串取回同一主密钥");
         let _ = std::fs::remove_dir_all(&dir);
 
         // --- 场景 4：遗留 master.key 迁移到可靠钥匙串后才清理 ---

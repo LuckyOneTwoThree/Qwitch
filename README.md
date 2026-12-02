@@ -290,7 +290,7 @@ Qwitch 没有云端账号，也不收集使用统计。账号、凭据、会话�
 **保存在本机的内容**
 
 - 业务凭据和 Agent 原文件备份使用 AES-256-GCM 加密，密文绑定账号上下文（AAD），账号标识以主密钥 HMAC 哈希落库；删除数据时数据库页同步清零（SQLite `secure_delete`）。
-- 主密钥优先存放在 macOS Keychain / Windows Credential Manager，同时在数据目录保留一份 `master.key` 备份，方便重装或迁移。
+- 主密钥优先存放在 macOS 钥匙串 / Windows 凭据管理器（Linux 走 Secret Service）。只有钥匙串**不可用**时才会把密钥以 `master.key` 明文落盘；macOS 因为不做代码签名、覆盖升级会让钥匙串 ACL 失效，会额外保留一份 `0600` 镜像用于恢复，Windows / Linux 在钥匙串可用时不写明文副本，重装或迁移前请先备份系统凭据条目。
 - 数据库和导出文件默认只有当前用户可读。macOS / Linux 上通过 `0600` / `0700` 权限位强制；Windows 上依赖 `%APPDATA%` 本身的用户专属 ACL（代码不会额外调用 `icacls` 收紧），因此同一台机器上的其他管理员账户仍可能读取数据目录。SQLite 开启 WAL。
 - 默认日志会脱敏邮箱、手机号、UID、Cookie 和 Token 片段。
 
@@ -331,7 +331,7 @@ xattr -dr com.apple.quarantine /Applications/Qwitch.app
 <details>
 <summary><b>启动时提示密钥不匹配</b></summary>
 
-这是保护机制：检测到已有加密数据，但当前钥匙串密钥无法通过指纹和样本验证。常见于备份恢复或钥匙串条目丢失。请恢复正确的系统钥匙串条目或 `master.key` 备份。数据目录里的密钥文件和数据库都还在，不要直接删除数据目录。
+这是保护机制：检测到已有加密数据，但当前钥匙串密钥无法通过指纹和样本验证。常见于备份恢复或钥匙串条目丢失。请恢复正确的系统钥匙串条目：macOS 还可以用数据目录里的 `master.key` 镜像；Windows / Linux 默认不保留明文副本，需要从「凭据管理器 / Secret Service」恢复对应条目，确实无法恢复时只能清空数据目录重新导入账号（旧凭据不可解密）。数据目录里的密钥文件和数据库都还在，不要直接删除。
 
 </details>
 

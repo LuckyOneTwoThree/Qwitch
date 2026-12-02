@@ -78,7 +78,10 @@ export function ApiAssetsView({
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testingKeyId, setTestingKeyId] = useState<string | null>(null);
   const [keyTestResults, setKeyTestResults] = useState<
-    Record<string, { ok: boolean; latencyMs: number; error?: string }>
+    Record<
+      string,
+      { ok: boolean; latencyMs: number; error?: string; credentialRejected?: boolean }
+    >
   >({});
   const [presetCategory, setPresetCategory] = useState<"all" | ApiProviderPresetCategory>("all");
   const [deleteTarget, setDeleteTarget] = useState<ApiProviderRecord | null>(null);
@@ -161,7 +164,12 @@ export function ApiAssetsView({
       });
       setKeyTestResults((prev) => ({
         ...prev,
-        [acc.id]: { ok: res.ok, latencyMs: res.latencyMs, error: res.error },
+        [acc.id]: {
+          ok: res.ok,
+          latencyMs: res.latencyMs,
+          error: res.error,
+          credentialRejected: res.credentialRejected,
+        },
       }));
       if (res.ok) {
         showToast(
@@ -235,23 +243,37 @@ export function ApiAssetsView({
       let failCount = 0;
       for (const acc of providerKeys) {
         setTestingKeyId(acc.id);
-        const res = await testApiProvider({
-          providerId: provider.id,
-          accountId: acc.id,
-          baseUrl: provider.baseUrl,
-          wireProtocol: provider.wireProtocol,
-          authScheme: provider.authScheme,
-          authHeaderName: provider.authHeaderName,
-          extraHeaders: provider.extraHeaders,
-          modelsPath: provider.modelsPath,
-          allowLanHttp: provider.allowLanHttp,
-        });
-        setKeyTestResults((prev) => ({
-          ...prev,
-          [acc.id]: { ok: res.ok, latencyMs: res.latencyMs, error: res.error },
-        }));
-        if (res.ok) okCount += 1;
-        else failCount += 1;
+        // 单把失败不能中断整批：一把 Key 的 IPC 异常不应该让后面几把连测都没跑
+        try {
+          const res = await testApiProvider({
+            providerId: provider.id,
+            accountId: acc.id,
+            baseUrl: provider.baseUrl,
+            wireProtocol: provider.wireProtocol,
+            authScheme: provider.authScheme,
+            authHeaderName: provider.authHeaderName,
+            extraHeaders: provider.extraHeaders,
+            modelsPath: provider.modelsPath,
+            allowLanHttp: provider.allowLanHttp,
+          });
+          setKeyTestResults((prev) => ({
+            ...prev,
+            [acc.id]: {
+              ok: res.ok,
+              latencyMs: res.latencyMs,
+              error: res.error,
+              credentialRejected: res.credentialRejected,
+            },
+          }));
+          if (res.ok) okCount += 1;
+          else failCount += 1;
+        } catch (err) {
+          setKeyTestResults((prev) => ({
+            ...prev,
+            [acc.id]: { ok: false, latencyMs: 0, error: String(err) },
+          }));
+          failCount += 1;
+        }
       }
       if (failCount === 0) {
         showToast(t("api.batchKeysAllOk", { total: okCount }), "success");
@@ -720,10 +742,19 @@ export function ApiAssetsView({
                             </span>
                           ) : keyTest && !keyTest.ok ? (
                             <span
-                              title={keyTest.error}
+                              title={[
+                                keyTest.error,
+                                keyTest.credentialRejected === false
+                                  ? t("api.transientFailureHint")
+                                  : undefined,
+                              ]
+                                .filter(Boolean)
+                                .join("\n")}
                               className="badge border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
                             >
-                              {t("api.keyRouteError")}
+                              {keyTest.credentialRejected === false
+                                ? t("api.keyTestFailedTransient")
+                                : t("api.keyRouteError")}
                             </span>
                           ) : (
                             <span className="badge badge-neutral">{t("api.keyPending")}</span>

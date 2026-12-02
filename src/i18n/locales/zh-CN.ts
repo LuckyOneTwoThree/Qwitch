@@ -1506,7 +1506,7 @@ export const zhCN = {
   "pool.toast.reorderedByQuota": "已按当前剩余额度降序重排主备顺位",
   "pool.toast.scheduleSaved": "已保存该 Agent 的账号调度方案",
 
-  "pool.sim.skipActiveHint": "桌面端正在运行且开启了「跳过桌面活跃账号」护栏，自动避让以免与官方客户端互踢",
+  "pool.sim.skipActiveHint": "已开启「跳过桌面端活跃账号」护栏：桌面端正在运行时会避让当前挂载账号，以免与官方客户端互踢（演练不探测进程，按最坏情况展示）",
   "pool.sim.noFallback": "主模型「{requested}」与降级模型「{fallback}」当前均无可用账号",
   "pool.sim.strictNoAccount": "严格锁模「{model}」：所属账号当前均处于冷却、禁用或未启用 API Key 兜底（网关已拒绝私自换模型）",
   "pool.sim.first429": "{tier} 首选号并发限流 HTTP 429，置入 {secs}s 冷却并触发首字节前 Failover",
@@ -1653,6 +1653,8 @@ export const zhCN = {
   // ---- API Assets Multi-Key & Probe ----
   "api.keyPending": "待检测",
   "api.keyRouteError": "通路异常",
+  "api.keyTestFailedTransient": "本次测试失败",
+  "api.transientFailureHint": "超时、5xx 或模型未开通等临时问题不会改变账号状态",
   "api.testSingleKey": "测通",
   "api.batchKeySummary": "{ok}/{total} 把 Key 通路可用，{failed} 把异常",
   "api.batchKeysAllOk": "{total} 把 Key 全部测通",

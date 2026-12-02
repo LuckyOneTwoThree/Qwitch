@@ -96,10 +96,23 @@ CREATE TABLE IF NOT EXISTS api_providers (
 - `save_api_provider_cmd`：新增或更新厂商（支持同时录入首把 Key），同步 `PluginRegistry` 并广播工作区更新。
 - `delete_api_provider_cmd`：删除厂商并级联清理其关联 Key 与模型缓存。
 - `toggle_api_provider_cmd`：启停厂商并热刷新 `PluginRegistry`。
-- `test_api_provider_cmd`：测试连通性与延迟（ms），尝试拉取 `/models` 并可选落库测试状态。
+- `test_api_provider_cmd`：测试连通性与延迟（ms）。先拉 `/models`，再挑一个候选模型**真的发一次极小补全**，两者都过才算「测通」；可选 `accountId` 指定被测 Key（缺省取该厂商第一把非禁用 Key），结果会落库测试状态。
 - `add_api_provider_key_cmd`：为指定厂商追加 API Key（自动 HMAC 去重）。
 - `update_api_provider_key_cmd`：更新 Key 别名或替换密钥。
 - `save_api_provider_models_cmd`：保存手动维护的模型目录与别名映射。
+
+### 5.1 「测通」的判定与账号状态副作用
+
+单次测通分两步，任一环失败都不代表 Key 不可用：
+
+1. **目录探测**（`/models`，10s 超时）：`401/402/403` 说明 Key 本身被拒（与模型无关），直接判凭据失效；其它错误（404/405 未开放目录、5xx、超时）只记失败。
+2. **推理探测**（真实补全，20s 超时）：候选模型按「显式指定 → 该 Key 列出的模型 → 厂商预设模型」排序，首个模型报 `400/404/422` 时换下一个候选重试一次（聚合商常把无权使用的模型也列出来）；显式指定模型时不替换。
+
+只有「上游明确拒绝该 Key」才会改写账号状态：`401/402` → `expired`，其余明确拒绝 → `risk_paused`；网络超时、5xx、模型未开通都**保持原状**。原因：调度器会直接跳过 `expired/risk_paused` 成员（见 `gateway/scheduler.rs` 的 `collect_for_model`），误判等于把一把可用 Key 静默移出路由。测通成功时，`expired/risk_paused` 会恢复为 `active`，`disabled`（手动禁用）永不被测试结果改写。
+
+### 5.2 新增 Key 的自动入池
+
+`add_api_provider_key_cmd` 在同一个事务里完成：写账号 → 继承同厂商已有 Key 的实时模型缓存 → 加入所有已配置该厂商的号池。号池成员的 `supported_models` 取该池内同厂商成员的**并集**（旧实现用 `GROUP BY` 取任意一行，可能抽到空集导致新 Key 无法路由），`tier` 取池内优先级最高的成员。
 
 ---
 

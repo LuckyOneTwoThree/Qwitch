@@ -13,7 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::adapter::common::{long_running_http_client, no_redirect_long_running_http_client};
+use crate::adapter::common::{limited_redirect_long_running_http_client, long_running_http_client};
 use crate::adapter::ToolAdapter;
 use crate::agent_wiring::{agent_id_from_token, detect_bridge_runtime, detect_global_proxy_active};
 use crate::domain::{
@@ -362,6 +362,17 @@ impl GatewayRuntime {
         };
         if already_running {
             return Ok(port);
+        }
+
+        // 同步版 `stop_server()` 只发关闭信号就返回，accept 循环此刻可能还没释放监听。
+        // 若紧接着重新监听同一端口，就会撞上 EADDRINUSE（托盘快速「关→开」、改端口、
+        // 清空 Agent 后立刻重启都会命中）。这里先把上一轮任务收干净再 bind。
+        let stale_task = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.server_task.take()
+        };
+        if let Some(handle) = stale_task {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(3), handle).await;
         }
 
         let listener = TcpListener::bind(format!("{host}:{port}"))
@@ -2126,7 +2137,7 @@ pub(crate) async fn send_standard_http_stream(
     opts: StandardHttpOptions<'_>,
 ) -> Result<reqwest::Response, String> {
     let client = if crate::domain::is_api_provider_tool_id(&member.tool_id) {
-        no_redirect_long_running_http_client()
+        limited_redirect_long_running_http_client()
     } else {
         long_running_http_client()
     };
@@ -2952,7 +2963,19 @@ pub(crate) fn synthetic_response(
     }
     let resp = builder
         .body(reqwest::Body::from(body))
-        .unwrap_or_else(|_| http::Response::new(reqwest::Body::default()));
+        // 兜底也必须是明确的失败状态：返回 200 空体等于向客户端谎报成功，
+        // 会让 Agent 拿到一个「HTTP 200 但没有内容」的响应，比报错更难排查。
+        .unwrap_or_else(|_| {
+            let mut fallback = http::Response::new(reqwest::Body::from(
+                br#"{"error":"failed to build synthetic gateway response"}"#.to_vec(),
+            ));
+            *fallback.status_mut() = http::StatusCode::INTERNAL_SERVER_ERROR;
+            fallback.headers_mut().insert(
+                http::header::CONTENT_TYPE,
+                http::HeaderValue::from_static("application/json"),
+            );
+            fallback
+        });
     reqwest::Response::from(resp)
 }
 
@@ -4432,7 +4455,7 @@ pub(crate) async fn call_standard_http_buffered(
     opts: StandardHttpOptions<'_>,
 ) -> Result<(u16, String), String> {
     let client = if crate::domain::is_api_provider_tool_id(&member.tool_id) {
-        no_redirect_long_running_http_client()
+        limited_redirect_long_running_http_client()
     } else {
         long_running_http_client()
     };

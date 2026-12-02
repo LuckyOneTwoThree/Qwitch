@@ -249,6 +249,13 @@ pub struct ApiProviderTestResult {
     pub account_id: Option<String>,
     #[serde(default)]
     pub inference_verified: bool,
+    /// 上游明确拒绝该 Key（鉴权 / 计费层面），可直接据此降级账号状态。
+    ///
+    /// 与 `ok` 的区别：`ok=false` 只表示「这次测试没通过」，可能是网络抖动、
+    /// 模型未开通或 5xx；只有本字段为真时才允许改写账号状态，避免把一把
+    /// 可用的 Key 静默移出调度。
+    #[serde(default)]
+    pub credential_rejected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http_status: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -61,6 +61,29 @@ fn row_to_api_provider(row: &rusqlite::Row<'_>) -> Result<ApiProviderRecord, rus
     })
 }
 
+/// 把「同厂商成员在号池里的模型列表」按池合并：模型取并集，tier 取池内优先级最高的成员。
+///
+/// 输入按 `(pool_id, priority)` 升序，因此每个池的第一行就是该池最高优先级成员。
+fn group_pool_member_rows(
+    rows: Vec<(String, String, String)>,
+) -> Vec<(String, Vec<String>, String)> {
+    let mut grouped: Vec<(String, Vec<String>, String)> = Vec::new();
+    for (pool_id, models_json, tier) in rows {
+        let models: Vec<String> = serde_json::from_str(&models_json).unwrap_or_default();
+        match grouped.last_mut() {
+            Some(last) if last.0 == pool_id => {
+                for model in models {
+                    if !last.1.contains(&model) {
+                        last.1.push(model);
+                    }
+                }
+            }
+            _ => grouped.push((pool_id, models, tier)),
+        }
+    }
+    grouped
+}
+
 fn build_provider_extra(provider: &ApiProviderRecord) -> HashMap<String, String> {
     let mut extra = HashMap::new();
     extra.insert("base_url".into(), provider.base_url.trim().to_string());
@@ -396,7 +419,10 @@ impl QwitchDatabase {
         let extra = build_provider_extra(&provider);
 
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        let existing_id: Option<String> = conn
+        // 账号、模型缓存与号池成员必须同进同退：否则中途失败会留下「Key 已入库但不参与
+        // 调度」的半成品，用户以为加成功了，实际永远拿不到它。
+        let tx = conn.unchecked_transaction()?;
+        let existing_id: Option<String> = tx
             .query_row(
                 "SELECT id FROM accounts WHERE tool_id = ?1 AND uid_hash = ?2",
                 params![provider.id, uid_hash],
@@ -410,7 +436,7 @@ impl QwitchDatabase {
             ));
         }
 
-        let existing_count: i64 = conn.query_row(
+        let existing_count: i64 = tx.query_row(
             "SELECT COUNT(*) FROM accounts WHERE tool_id = ?1",
             params![provider.id],
             |r| r.get(0),
@@ -439,7 +465,7 @@ impl QwitchDatabase {
         let aad = crypto::credential_aad(&provider.id, &account_id);
         let encrypted = crypto::encrypt_credential(master_key, &aad, &envelope)?;
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO accounts (
                 id, tool_id, label, account_name, uid_masked, uid_hash, email_masked,
                 status, is_active_on_client, has_local_snapshot, has_api_token,
@@ -459,7 +485,7 @@ impl QwitchDatabase {
         )?;
 
         // 1) 继承同厂商已有账号的实时模型缓存
-        let inherited_models: Option<String> = conn
+        let inherited_models: Option<String> = tx
             .query_row(
                 "SELECT models_json FROM account_discovered_models
                  WHERE tool_id = ?1 AND account_id != ?2
@@ -469,7 +495,7 @@ impl QwitchDatabase {
             )
             .optional()?;
         if let Some(models_json) = inherited_models {
-            conn.execute(
+            tx.execute(
                 "INSERT INTO account_discovered_models (account_id, tool_id, models_json, updated_at)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(account_id) DO UPDATE SET
@@ -479,33 +505,49 @@ impl QwitchDatabase {
             )?;
         }
 
-        // 2) 自动同步加入已配置了该厂商的号池，避免新增 Key 不参与调度
-        let mut pool_stmt = conn.prepare(
+        // 2) 自动同步加入已配置了该厂商的号池，避免新增 Key 不参与调度。
+        //
+        //    supported_models 取「该池内同厂商成员模型集的并集」：旧实现用
+        //    `GROUP BY pm.pool_id` 取组内任意一行，SQLite 的 bare column 规则会随执行
+        //    计划变，可能抽到 supported_models 为空的成员，导致新 Key 入池后一个模型
+        //    都不能路由且毫无提示。tier 取池内优先级最高的成员，保证结果可复现。
+        let mut pool_stmt = tx.prepare(
             "SELECT pm.pool_id, pm.supported_models_json, pm.tier
              FROM pool_members pm
              JOIN accounts a ON a.id = pm.account_id
              WHERE a.tool_id = ?1
-             GROUP BY pm.pool_id",
+             ORDER BY pm.pool_id, pm.priority",
         )?;
-        let target_pools: Vec<(String, String, String)> = pool_stmt
+        let pool_rows: Vec<(String, String, String)> = pool_stmt
             .query_map(params![provider.id], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         drop(pool_stmt);
-        for (pool_id, supported_models_json, tier) in target_pools {
-            let max_prio: i64 = conn.query_row(
+
+        for (pool_id, models, tier) in group_pool_member_rows(pool_rows) {
+            let max_prio: i64 = tx.query_row(
                 "SELECT COALESCE(MAX(priority), 0) FROM pool_members WHERE pool_id = ?1",
                 params![pool_id],
                 |r| r.get(0),
             )?;
             let pm_id = format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]);
-            conn.execute(
+            let supported_models_json = serde_json::to_string(&models)
+                .map_err(|e| StorageError::Validation(format!("序列化模型列表失败: {e}")))?;
+            tx.execute(
                 "INSERT INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
-                params![pm_id, pool_id, account_id, supported_models_json, tier, max_prio + 1],
+                params![
+                    pm_id,
+                    pool_id,
+                    account_id,
+                    supported_models_json,
+                    tier,
+                    max_prio + 1
+                ],
             )?;
         }
+        tx.commit()?;
         drop(conn);
 
         self.get_account_summary(&account_id)
@@ -983,5 +1025,48 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pool_member_rows_merge_models_as_union_and_keep_top_tier() {
+        let rows = vec![
+            (
+                "pool-a".to_string(),
+                r#"["api_x/m1"]"#.to_string(),
+                "t1_primary".to_string(),
+            ),
+            (
+                "pool-a".to_string(),
+                r#"["api_x/m2","api_x/m1"]"#.to_string(),
+                "t3_fallback".to_string(),
+            ),
+            (
+                "pool-a".to_string(),
+                "[]".to_string(),
+                "t2_backup".to_string(),
+            ),
+            (
+                "pool-b".to_string(),
+                r#"["api_x/m3"]"#.to_string(),
+                "t2_backup".to_string(),
+            ),
+        ];
+
+        let grouped = group_pool_member_rows(rows);
+        assert_eq!(grouped.len(), 2, "每个池只应产生一条入选记录");
+        assert_eq!(grouped[0].0, "pool-a");
+        assert_eq!(
+            grouped[0].1,
+            vec!["api_x/m1".to_string(), "api_x/m2".to_string()],
+            "成员模型集必须取并集且去重"
+        );
+        assert_eq!(
+            grouped[0].2, "t1_primary",
+            "tier 取池内最高优先级成员，不能随执行计划漂移"
+        );
+        assert_eq!(grouped[1].0, "pool-b");
+        assert_eq!(grouped[1].1, vec!["api_x/m3".to_string()]);
+
+        assert!(group_pool_member_rows(Vec::new()).is_empty());
     }
 }

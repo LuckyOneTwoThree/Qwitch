@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useState } from "react";
-import { KeyRound, Layers } from "lucide-react";
+import { Layers } from "lucide-react";
 import { getToolBrandMeta as resolveToolBrandMeta } from "../domain/toolRegistry";
 import { isApiProviderToolId } from "../types/apiProvider";
 import type { AdapterManifest } from "../types/qwitch";
@@ -40,12 +40,14 @@ export const ToolBrandIcon = React.memo(function ToolBrandIcon({
     setIconFailed(false);
   }, [iconSrc]);
 
-  if (isApiProviderToolId(toolId)) {
+  // 自定义 API 厂商可以上传图标：优先渲染上传的图，缺失或加载失败时再退回
+  // 预设字形 / 首字母标（旧实现无条件短路，导致 icon 字段存了却永远不显示）
+  if (isApiProviderToolId(toolId) && (!iconSrc || iconFailed)) {
     return <ApiProviderIconByToolId toolId={toolId} size={size} className={className} />;
   }
 
   if (!iconSrc || iconFailed) {
-    const FallbackIcon = isApiProviderToolId(toolId) ? KeyRound : Layers;
+    const FallbackIcon = Layers;
     return (
       <div
         aria-hidden={decorative || undefined}

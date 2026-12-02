@@ -1508,7 +1508,7 @@ export const en: MessageDictionary = {
   "pool.toast.reorderedByQuota": "Reordered primary/backup accounts by remaining quota, descending",
   "pool.toast.scheduleSaved": "Saved this Agent's account scheduling plan",
 
-  "pool.sim.skipActiveHint": "Desktop client is running with \"Skip desktop-active accounts\" enabled, avoiding sign-out fights",
+  "pool.sim.skipActiveHint": "\"Skip desktop-active accounts\" is on: when the desktop client is running, the currently signed-in account is avoided to prevent sign-out fights (the simulation does not probe processes and assumes the worst case)",
   "pool.sim.noFallback": "Both primary \"{requested}\" and fallback \"{fallback}\" have no available accounts",
   "pool.sim.strictNoAccount": "Strict lock \"{model}\": its accounts are all cooling down, disabled, or lack API Key fallback (the gateway refused to switch models on its own)",
   "pool.sim.first429": "{tier} primary hit HTTP 429 rate limiting; cooling down for {secs}s and triggering pre-first-byte failover",
@@ -1655,6 +1655,8 @@ export const en: MessageDictionary = {
   // ---- API Assets Multi-Key & Probe ----
   "api.keyPending": "Untested",
   "api.keyRouteError": "Route Error",
+  "api.keyTestFailedTransient": "Test failed",
+  "api.transientFailureHint": "Transient issues (timeout, 5xx, model not enabled) do not change the key status",
   "api.testSingleKey": "Test",
   "api.batchKeySummary": "{ok}/{total} key(s) verified, {failed} failed",
   "api.batchKeysAllOk": "All {total} key(s) verified",

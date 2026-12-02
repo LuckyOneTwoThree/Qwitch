@@ -5498,24 +5498,20 @@ async fn handle_http_connection(
             .into_iter()
             .map(|m| {
                 let (scoped_tid, bare_mid) = crate::domain::split_scoped_model_id(&m.model_id);
-                let tool_id = scoped_tid
-                    .map(ToOwned::to_owned)
-                    .or_else(|| {
-                        pools
-                            .iter()
-                            .find(|p| p.id == m.pool_id)
-                            .and_then(|p| {
-                                p.members.iter().find(|mb| {
-                                    mb.supported_models.iter().any(|s| {
-                                        s == &m.model_id
-                                            || crate::domain::split_scoped_model_id(s).1 == bare_mid
-                                    })
+                let tool_id = scoped_tid.map(ToOwned::to_owned).or_else(|| {
+                    pools
+                        .iter()
+                        .find(|p| p.id == m.pool_id)
+                        .and_then(|p| {
+                            p.members.iter().find(|mb| {
+                                mb.supported_models.iter().any(|s| {
+                                    s == &m.model_id
+                                        || crate::domain::split_scoped_model_id(s).1 == bare_mid
                                 })
                             })
-                            .map(|mb| mb.tool_id.clone())
-                    })
-                    .unwrap_or_else(|| "workbuddy".into());
-                let vendor_wire = resolve_vendor_wire_model_id(&tool_id, bare_mid);
+                        })
+                        .map(|mb| mb.tool_id.clone())
+                });
                 let mut item = json!({
                     "id": m.wire_model_id,
                     "object": "model",
@@ -5525,9 +5521,17 @@ async fn handle_http_connection(
                     "created": 1735689600,
                     "created_at": "2025-01-01T00:00:00Z",
                     "owned_by": format!("qwitch:{}", m.pool_id),
-                    "tool_id": tool_id,
-                    "vendor_wire_id": vendor_wire
+                    "vendor_wire_id": resolve_vendor_wire_model_id(
+                        tool_id.as_deref().unwrap_or("workbuddy"),
+                        bare_mid,
+                    )
                 });
+                // tool_id 未知时不硬编码兜底，直接省略该字段，避免给客户端错误的归属信息
+                if let Some(tid) = tool_id {
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.insert("tool_id".into(), json!(tid));
+                    }
+                }
                 if let Some(obj) = item.as_object_mut() {
                     if let Some(ctx) = m.context_window {
                         obj.insert("context_window".into(), json!(ctx));
@@ -5558,7 +5562,7 @@ async fn handle_http_connection(
 
     if method == "POST" && path == "/v1/messages/count_tokens" {
         let est = (body_bytes.len() / 4).max(16);
-        let out = json!({ "input_tokens": est });
+        let out = json!({ "input_tokens": est, "estimated": true });
         return write_http_response(
             stream,
             "200 OK",

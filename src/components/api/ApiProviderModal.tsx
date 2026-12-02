@@ -13,7 +13,7 @@ import {
 import { Modal } from "../ui/Modal";
 import { SelectMenu } from "../ui/SelectMenu";
 import { useQwitch } from "../../context/QwitchContext";
-import { useI18n } from "../../i18n";
+import { t, useI18n } from "../../i18n";
 import {
   API_PROVIDER_PRESETS,
   API_PROVIDER_PRESET_CATEGORIES,
@@ -27,28 +27,25 @@ import {
 } from "../../types/apiProvider";
 import type { WireProtocolKind } from "../../types/pool";
 
-const PROTOCOL_OPTIONS: Array<{ value: WireProtocolKind; label: string; desc: string }> = [
+const PROTOCOL_OPTIONS: Array<{ value: WireProtocolKind; label: string }> = [
   {
     value: "openai_chat",
     label: "OpenAI Chat",
-    desc: "/chat/completions（DeepSeek / OpenRouter / 通用中转）",
   },
   {
     value: "anthropic_messages",
     label: "Anthropic Messages",
-    desc: "/messages（Claude 官方 / 智谱 & MiniMax Anthropic 兼容）",
   },
   {
     value: "openai_responses",
     label: "OpenAI Responses",
-    desc: "/responses（OpenAI 新版 Responses API）",
   },
 ];
 
-const AUTH_OPTIONS: Array<{ value: ApiAuthScheme; label: string; desc: string }> = [
-  { value: "bearer", label: "Bearer Token", desc: "Authorization: Bearer <key>" },
-  { value: "x_api_key", label: "x-api-key", desc: "Anthropic 风格请求头" },
-  { value: "custom_header", label: "自定义请求头", desc: "指定 Header 名称携带密钥" },
+const AUTH_OPTIONS: Array<{ value: ApiAuthScheme; label: string }> = [
+  { value: "bearer", label: "Bearer Token" },
+  { value: "x_api_key", label: "x-api-key" },
+  { value: "custom_header", get label() { return t("api.authCustomHeader"); } },
 ];
 
 export function ApiProviderModal({

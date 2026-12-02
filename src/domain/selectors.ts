@@ -8,6 +8,7 @@ import type {
 import { getVisibleTools } from "./toolRegistry";
 import { isSameCstDay, toCstDayKey } from "./time";
 import { isApiProviderToolId } from "../types/apiProvider";
+import { t } from "../i18n";
 
 // CST 日界计算已收敛到 domain/time.ts，此处转出以保持既有引用不变。
 export { isSameCstDay, toCstDayKey };
@@ -277,19 +278,19 @@ export function selectScopedStats(
     claimActionState = "all_claimed";
   }
 
-  let claimBadgeText = "无签到项";
+  let claimBadgeText = t("claim.badge.none");
   if (claimableCount > 0) {
-    claimBadgeText = `${claimableCount} 待领`;
+    claimBadgeText = t("claim.badge.claimable", { count: claimableCount });
   } else if (unclaimedAuthMissingCount > 0) {
-    claimBadgeText = `${unclaimedAuthMissingCount} 待授权`;
+    claimBadgeText = t("claim.badge.authMissing", { count: unclaimedAuthMissingCount });
   } else if (unclaimedSnapshotMissingCount > 0) {
-    claimBadgeText = `${unclaimedSnapshotMissingCount} 待补快照`;
+    claimBadgeText = t("claim.badge.snapshotMissing", { count: unclaimedSnapshotMissingCount });
   } else if (claimBlockedCount > 0) {
-    claimBadgeText = `${claimBlockedCount} 今日不可领`;
+    claimBadgeText = t("claim.badge.blocked", { count: claimBlockedCount });
   } else if (unknownClaimCount > 0) {
-    claimBadgeText = `${unknownClaimCount} 待核实`;
+    claimBadgeText = t("claim.badge.unknown", { count: unknownClaimCount });
   } else if (claimedCount > 0) {
-    claimBadgeText = "已全签";
+    claimBadgeText = t("claim.badge.allClaimed");
   }
 
   const runningClientsCount = targetToolIds.filter(

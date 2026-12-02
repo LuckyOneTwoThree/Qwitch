@@ -25,7 +25,8 @@ import { OverflowMenu } from "../ui/OverflowMenu";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { formatRelativeSyncTime, isSnapshotStale } from "../../domain/time";
 import { getToolBrandMeta } from "../../domain/toolRegistry";
-import { formatDateTime, formatTime, useI18n } from "../../i18n";
+import { formatDateTime, formatTime, t, useI18n } from "../../i18n";
+import type { MessageKey } from "../../i18n";
 import {
   claimAvailability,
   formatQuotaNumber,
@@ -35,26 +36,26 @@ import {
   type LedgerQuotaView,
 } from "./ledgerModel";
 
-const RENEWAL_LABEL: Record<string, string> = {
-  auto_refresh: "自动续期",
-  cookie_keepalive: "Cookie 保活",
-  client_sync: "随客户端同步",
-  manual: "手动维护",
+const RENEWAL_LABEL: Record<string, MessageKey> = {
+  auto_refresh: "drawer.renewal.autoRefresh",
+  cookie_keepalive: "drawer.renewal.cookieKeepalive",
+  client_sync: "drawer.renewal.clientSync",
+  manual: "drawer.renewal.manual",
 };
 
-const ACTION_LABEL: Record<string, string> = {
-  import: "导入账号",
-  query: "额度查询",
-  claim: "每日签到",
-  switch: "桌面切号",
-  keepalive: "凭据保活",
+const ACTION_LABEL: Record<string, MessageKey> = {
+  import: "drawer.action.import",
+  query: "drawer.action.query",
+  claim: "drawer.action.claim",
+  switch: "drawer.action.switch",
+  keepalive: "drawer.action.keepalive",
 };
 
 /** 分钟数 → 人话：45 → 45 分钟，300 → 5 小时，4320 → 3 天 */
 function humanizeMinutes(min: number): string {
-  if (min < 60) return `${min} 分钟`;
-  if (min < 60 * 24) return `${Math.round(min / 60)} 小时`;
-  return `${Math.round(min / (60 * 24))} 天`;
+  if (min < 60) return t("drawer.minutes", { count: min });
+  if (min < 60 * 24) return t("drawer.hours", { count: Math.round(min / 60) });
+  return t("drawer.days", { count: Math.round(min / (60 * 24)) });
 }
 
 const TONE_TEXT: Record<string, string> = {
@@ -115,10 +116,10 @@ function BucketRow({ quota }: { quota: LedgerQuotaView }) {
       ) : (
         <p className="mt-1 text-[10.5px] text-zinc-400 dark:text-zinc-500">
           {quota.kind === "balance"
-            ? "服务端未给出可信总量，不做百分比推测"
+            ? t("drawer.noPercentBalance")
             : quota.kind === "claim"
-              ? "水位由签到状态推导，不按百分比计"
-              : "尚未查询额度"}
+              ? t("drawer.noPercentClaim")
+              : t("drawer.notQueriedShort")}
         </p>
       )}
     </div>
@@ -134,6 +135,7 @@ function CapabilityChip({
   icon: React.ComponentType<{ className?: string }>;
   label: string;
 }) {
+  const { t } = useI18n();
   return (
     <span
       className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] ${
@@ -141,7 +143,10 @@ function CapabilityChip({
           ? "border-zinc-200 bg-white text-zinc-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-zinc-300"
           : "border-dashed border-zinc-200 bg-transparent text-zinc-400 line-through dark:border-white/[0.08] dark:text-zinc-600"
       }`}
-      title={enabled ? `${label}可用` : `该适配器不支持${label}`}
+      title={t(
+        enabled ? "drawer.capabilityAvailable" : "drawer.capabilityUnsupported",
+        { label }
+      )}
     >
       <Icon className="h-2.5 w-2.5" />
       {label}
@@ -269,7 +274,7 @@ export function AccountDrawer({
         ref={panelRef}
         role="dialog"
         aria-modal="false"
-        aria-label={`${account.label} 详情`}
+        aria-label={t("drawer.detailAria", { label: account.label })}
         tabIndex={-1}
         className="fixed top-0 right-0 z-[50] flex h-full w-[380px] max-w-[92vw] animate-slide-in-r flex-col border-l border-zinc-200/80 bg-white shadow-[-16px_0_40px_-24px_rgba(15,23,42,0.28)] outline-none dark:border-white/[0.08] dark:bg-[#111216]"
       >
@@ -293,8 +298,12 @@ export function AccountDrawer({
                       setEditingLabel(false);
                     }
                   }}
-                  placeholder={account.accountName ? `留空恢复 ${account.accountName}` : "输入账号别名"}
-                  aria-label="编辑账号别名"
+                  placeholder={
+                    account.accountName
+                      ? t("drawer.renamePlaceholderRestore", { name: account.accountName })
+                      : t("drawer.renamePlaceholder")
+                  }
+                  aria-label={t("drawer.renameEditAria")}
                   autoFocus
                   className="field-input min-w-0 flex-1 py-0.5 text-xs font-medium"
                 />
@@ -302,7 +311,7 @@ export function AccountDrawer({
                   type="button"
                   disabled={renaming}
                   onClick={() => void handleSaveRename()}
-                  aria-label="保存账号别名"
+                  aria-label={t("drawer.renameSaveAria")}
                   className="btn btn-icon btn-primary h-6 w-6 !p-0"
                 >
                   {renaming ? (
@@ -318,7 +327,7 @@ export function AccountDrawer({
                     setLabelDraft(account.label);
                     setEditingLabel(false);
                   }}
-                  aria-label="取消重命名"
+                  aria-label={t("drawer.renameCancelAria")}
                   className="btn btn-icon btn-secondary h-6 w-6 !p-0"
                 >
                   <X className="h-3 w-3" aria-hidden="true" />
@@ -335,8 +344,8 @@ export function AccountDrawer({
                     setLabelDraft(account.label);
                     setEditingLabel(true);
                   }}
-                  title="修改账号别名"
-                  aria-label={`修改 ${account.label} 别名`}
+                  title={t("drawer.renameTitle")}
+                  aria-label={t("drawer.renameAria", { label: account.label })}
                   className="shrink-0 rounded p-0.5 text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                 >
                   <Pencil className="h-3 w-3" aria-hidden="true" />
@@ -529,7 +538,9 @@ export function AccountDrawer({
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="shrink-0 text-zinc-500 dark:text-zinc-400">{t("drawer.renewal")}</dt>
                   <dd className="truncate text-zinc-800 dark:text-zinc-200">
-                    {RENEWAL_LABEL[account.renewalMode] ?? account.renewalMode}
+                    {RENEWAL_LABEL[account.renewalMode]
+                      ? t(RENEWAL_LABEL[account.renewalMode]!)
+                      : account.renewalMode}
                   </dd>
                 </div>
               )}
@@ -602,7 +613,9 @@ export function AccountDrawer({
                       {formatTime(log.createdAt)}
                     </span>
                     <span className="shrink-0 text-zinc-600 dark:text-zinc-300">
-                      {ACTION_LABEL[log.actionType] ?? log.actionType}
+                      {ACTION_LABEL[log.actionType]
+                        ? t(ACTION_LABEL[log.actionType]!)
+                        : log.actionType}
                     </span>
                     <span
                       className={`truncate ${

@@ -198,7 +198,7 @@ export const AccountCard = React.memo(function AccountCard({
       try {
         preview = await previewLocalAccount(account.toolId, account.id);
       } catch (err) {
-        showToast(`读取本机会话失败：${String(err)}`, "error");
+        showToast(t("card.readLocalSessionFailed", { err: String(err) }), "error");
         return;
       }
 
@@ -212,14 +212,19 @@ export const AccountCard = React.memo(function AccountCard({
       const localName = preview.displayName?.trim() || preview.uidMasked;
       if (preview.isFallbackUid) {
         showToast(
-          "无法识别本机登录账号（客户端可能未登录或会话尚未落盘），请确认已登录后重试",
+          t("card.localAccountUnrecognized"),
           "warning"
         );
         return;
       }
       if (preview.matchedAccountId) {
         showToast(
-          `本机当前登录的是「${preview.matchedAccountLabel ?? localName}」（${preview.uidMasked}），不是「${account.label}」。请先在 ${toolMeta.name} 客户端登录「${account.label}」后再关联。`,
+          t("card.localAccountMismatch", {
+            local: preview.matchedAccountLabel ?? localName,
+            uid: preview.uidMasked,
+            target: account.label,
+            tool: toolMeta.name,
+          }),
           "warning"
         );
         return;
@@ -383,7 +388,10 @@ export const AccountCard = React.memo(function AccountCard({
                       className={`inline-flex items-center gap-0.5 ${
                         account.deviceType === "win" ? "text-sky-700 dark:text-sky-300" : ""
                       }`}
-                      title={`设备 ${account.deviceIdMasked}${account.deviceType ? ` · ${account.deviceType}` : ""}：该账号的独立设备身份，可与其它设备账号并行签到`}
+                      title={t("card.deviceIdentityTitle", {
+                        device: account.deviceIdMasked,
+                        suffix: account.deviceType ? ` · ${account.deviceType}` : "",
+                      })}
                     >
                       {" · "}
                       <Cpu className="h-2.5 w-2.5" aria-hidden="true" />
@@ -393,7 +401,7 @@ export const AccountCard = React.memo(function AccountCard({
                 </p>
                 {account.latestQuota?.planName && (
                   <span
-                    title={`套餐：${account.latestQuota.planName}`}
+                    title={t("card.planTitle", { plan: account.latestQuota.planName })}
                     className="shrink-0 rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[10px] leading-none font-medium whitespace-nowrap text-zinc-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-zinc-300"
                   >
                     {account.latestQuota.planName}

@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type { AdapterManifest, ToolId } from "../types/qwitch";
 
 export interface ToolBrandMeta {
@@ -15,8 +16,8 @@ export const TOOL_BRAND_META: Record<string, ToolBrandMeta> = {
   trae: {
     id: "trae",
     name: "Trae",
-    shortTagline: "AI 原生 IDE",
-    tagline: "AI 原生编程 IDE",
+    get shortTagline() { return t("tools.trae.short"); },
+    get tagline() { return t("tools.trae.tagline"); },
     icon: "/icons/trae-cn.svg",
     accentDot: "bg-emerald-500",
     badgeClass:
@@ -26,8 +27,8 @@ export const TOOL_BRAND_META: Record<string, ToolBrandMeta> = {
   trae_cn: {
     id: "trae_cn",
     name: "Trae CN",
-    shortTagline: "字节 AI IDE",
-    tagline: "字节 AI 编程 IDE（国内版）",
+    get shortTagline() { return t("tools.traeCn.short"); },
+    get tagline() { return t("tools.traeCn.tagline"); },
     icon: "/icons/trae-cn.svg",
     accentDot: "bg-emerald-500",
     badgeClass:
@@ -37,8 +38,8 @@ export const TOOL_BRAND_META: Record<string, ToolBrandMeta> = {
   workbuddy: {
     id: "workbuddy",
     name: "WorkBuddy",
-    shortTagline: "腾讯 AI 助手",
-    tagline: "腾讯 AI 桌面协作助手",
+    get shortTagline() { return t("tools.workbuddy.short"); },
+    get tagline() { return t("tools.workbuddy.tagline"); },
     icon: "/icons/workbuddy.svg",
     accentDot: "bg-teal-500",
     badgeClass:
@@ -48,8 +49,8 @@ export const TOOL_BRAND_META: Record<string, ToolBrandMeta> = {
   qoder: {
     id: "qoder",
     name: "Qoder",
-    shortTagline: "Agent 编程",
-    tagline: "智能 Agent 编程平台",
+    get shortTagline() { return t("tools.qoder.short"); },
+    get tagline() { return t("tools.qoder.tagline"); },
     icon: "/icons/qoder-cn.svg",
     accentDot: "bg-amber-500",
     badgeClass:
@@ -59,8 +60,8 @@ export const TOOL_BRAND_META: Record<string, ToolBrandMeta> = {
   qoder_cn: {
     id: "qoder_cn",
     name: "Qoder CN",
-    shortTagline: "Agent 编程",
-    tagline: "智能 Agent 编程工作台",
+    get shortTagline() { return t("tools.qoderCn.short"); },
+    get tagline() { return t("tools.qoderCn.tagline"); },
     icon: "/icons/qoder-cn.svg",
     accentDot: "bg-amber-500",
     badgeClass:
@@ -70,8 +71,8 @@ export const TOOL_BRAND_META: Record<string, ToolBrandMeta> = {
   minimax_code_cn: {
     id: "minimax_code_cn",
     name: "MiniMax Code CN",
-    shortTagline: "MiniMax 桌面端",
-    tagline: "MiniMax Code 桌面版（国内版）",
+    get shortTagline() { return t("tools.minimaxCodeCn.short"); },
+    get tagline() { return t("tools.minimaxCodeCn.tagline"); },
     icon: "/icons/minimax-code.png?v=2",
     accentDot: "bg-sky-500",
     badgeClass:
@@ -81,8 +82,8 @@ export const TOOL_BRAND_META: Record<string, ToolBrandMeta> = {
   lobsterai: {
     id: "lobsterai",
     name: "LobsterAI",
-    shortTagline: "网易 AI 助手",
-    tagline: "网易有道桌面 AI Agent",
+    get shortTagline() { return t("tools.lobsterai.short"); },
+    get tagline() { return t("tools.lobsterai.tagline"); },
     icon: "/icons/lobsterai.png",
     accentDot: "bg-rose-500",
     badgeClass:
@@ -91,9 +92,9 @@ export const TOOL_BRAND_META: Record<string, ToolBrandMeta> = {
   },
   doubaowork: {
     id: "doubaowork",
-    name: "豆包工作",
-    shortTagline: "字节办公 Agent",
-    tagline: "字节跳动豆包工作桌面 Agent",
+    get name() { return t("tools.doubaowork.name"); },
+    get shortTagline() { return t("tools.doubaowork.short"); },
+    get tagline() { return t("tools.doubaowork.tagline"); },
     icon: "/icons/doubaowork.png",
     accentDot: "bg-indigo-500",
     badgeClass:
@@ -102,9 +103,9 @@ export const TOOL_BRAND_META: Record<string, ToolBrandMeta> = {
   },
   codearts: {
     id: "codearts",
-    name: "码道 CodeArts",
-    shortTagline: "华为云 AI IDE",
-    tagline: "华为云 CodeArts 桌面 AI IDE（支持每日签到领积分）",
+    get name() { return t("tools.codearts.name"); },
+    get shortTagline() { return t("tools.codearts.short"); },
+    get tagline() { return t("tools.codearts.tagline"); },
     icon: "/icons/codearts.svg",
     accentDot: "bg-red-500",
     badgeClass:
@@ -134,8 +135,8 @@ export function getToolBrandMeta(
   return {
     id: toolId,
     name: adapter?.name ?? toolId,
-    shortTagline: adapter?.isBuiltin ? "内置工具" : "外部插件",
-    tagline: adapter?.isBuiltin ? "内置 AI 工具适配器" : "外部 JSON-RPC 扩展适配器",
+    shortTagline: adapter?.isBuiltin ? t("tools.generic.builtinShort") : t("tools.generic.externalShort"),
+    tagline: adapter?.isBuiltin ? t("tools.generic.builtinTagline") : t("tools.generic.externalTagline"),
     accentDot: "bg-zinc-500",
     badgeClass:
       "border-zinc-500/20 bg-zinc-500/10 text-zinc-700 dark:text-zinc-300",

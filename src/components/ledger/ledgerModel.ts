@@ -115,15 +115,6 @@ export const LEDGER_BAND = {
 
 export type LedgerBand = (typeof LEDGER_BAND)[keyof typeof LEDGER_BAND];
 
-export const LEDGER_BAND_LABEL: Record<LedgerBand, string> = {
-  0: "阻断",
-  1: "危急",
-  2: "偏低",
-  3: "健康",
-  4: "无水位",
-  5: "已停用",
-};
-
 /**
  * 风险分带。
  *
@@ -153,14 +144,6 @@ export function riskBand(account: AccountSummary): LedgerBand {
 }
 
 export type LedgerSortKey = "risk" | "quota-asc" | "quota-desc" | "recent" | "name";
-
-export const LEDGER_SORT_LABEL: Record<LedgerSortKey, string> = {
-  risk: "风险优先",
-  "quota-asc": "水位从低到高",
-  "quota-desc": "水位从高到低",
-  recent: "最近同步",
-  name: "按名称",
-};
 
 export function getLedgerSortLabel(sort: LedgerSortKey): string {
   switch (sort) {

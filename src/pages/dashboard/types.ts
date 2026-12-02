@@ -34,26 +34,21 @@ export interface LogDayGroup {
 
 export const ACTION_TYPE_META: Record<
   ActionLogItem["actionType"],
-  { label: string; style: string }
+  { style: string }
 > = {
   claim: {
-    label: "每日签到",
     style: "bg-sky-500/12 text-sky-800 dark:text-sky-300",
   },
   query: {
-    label: "额度查询",
     style: "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300",
   },
   switch: {
-    label: "桌面切号",
     style: "bg-indigo-500/12 text-indigo-800 dark:text-indigo-300",
   },
   import: {
-    label: "账号管理",
     style: "bg-emerald-500/12 text-emerald-800 dark:text-emerald-300",
   },
   keepalive: {
-    label: "凭据保活",
     style: "bg-teal-500/12 text-teal-800 dark:text-teal-300",
   },
 };

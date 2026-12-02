@@ -372,7 +372,7 @@ export function useAccountStore({
             unlisteners.push(fn);
           }
         })
-        .catch((err) => console.warn(`[Qwitch] 监听事件 ${event} 失败：`, err));
+        .catch((err) => console.warn(t("dev.listenFailed", { event }), err));
     };
 
     const scheduleSync = () => {
@@ -1149,11 +1149,13 @@ export function useAccountStore({
           buckets: [
             {
               key: "default",
-              label: supportsClaim ? "可用额度" : "快速请求额度",
+              label: supportsClaim
+                ? t("quota.bucket.available")
+                : t("quota.bucket.fastRequests"),
               used: 0,
               total: 500,
               remaining: 500,
-              unit: supportsClaim ? "Credits" : "次",
+              unit: supportsClaim ? "Credits" : t("quota.unit.times"),
             },
           ],
         },

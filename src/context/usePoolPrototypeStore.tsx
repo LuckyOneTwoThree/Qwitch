@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { t } from "../i18n";
 import type { ToastTone } from "../types/qwitch";
 import {
   EMPTY_GUARD,
@@ -266,10 +267,12 @@ interface EnsureUpstreamModelsResult {
  * 用户据此以为目录已与上游对齐，实际上拿到的是本地兜底表。
  */
 function describeProbeResult(result: RefreshUpstreamModelsResult, accountId?: string): string {
-  const scope = accountId ? "该账号" : "全部上游账号";
+  const scope = accountId
+    ? t("pool.probe.scopeAccount")
+    : t("pool.probe.scopeAll");
   const { probedCount, failedCount, items } = result;
   if (probedCount === 0) {
-    return `未探测到${scope}的模型目录：账号缺少可用的访问凭据`;
+    return t("pool.probe.noCredentials", { scope });
   }
 
   // 按真实来源分档，避免把「本机客户端目录」说成「实时探测」
@@ -278,18 +281,27 @@ function describeProbeResult(result: RefreshUpstreamModelsResult, accountId?: st
   const cacheCount = items.filter((i) => i.source === "cache").length;
   const catalogCount = items.filter((i) => i.source === "catalog").length;
   const parts: string[] = [];
-  if (liveCount > 0) parts.push(`实时探测成功 ${liveCount} 个`);
-  if (clientCount > 0) parts.push(`从本机客户端读到 ${clientCount} 个`);
-  if (cacheCount > 0) parts.push(`回退本地目录 ${cacheCount} 个`);
-  if (catalogCount > 0) parts.push(`回退内置目录 ${catalogCount} 个`);
-  if (failedCount > 0) parts.push(`失败 ${failedCount} 个`);
+  if (liveCount > 0) parts.push(t("pool.probe.live", { count: liveCount }));
+  if (clientCount > 0) parts.push(t("pool.probe.client", { count: clientCount }));
+  if (cacheCount > 0) parts.push(t("pool.probe.cache", { count: cacheCount }));
+  if (catalogCount > 0) parts.push(t("pool.probe.catalog", { count: catalogCount }));
+  if (failedCount > 0) parts.push(t("pool.probe.failed", { count: failedCount }));
 
   const reasons = items
     .filter((i) => i.error)
     .slice(0, 3)
-    .map((i) => `${i.toolId}：${i.error}`);
-  const detail = reasons.length > 0 ? `（${reasons.join("；")}）` : "";
-  return `${scope}模型目录：${parts.join("，")}${detail}`;
+    .map((i) => t("pool.probe.reason", { tool: i.toolId, error: i.error ?? "" }));
+  const detail =
+    reasons.length > 0
+      ? t("pool.probe.detail", {
+          details: reasons.join(t("pool.probe.reasonSep")),
+        })
+      : "";
+  return t("pool.probe.summary", {
+    scope,
+    parts: parts.join(t("pool.probe.listSep")),
+    detail,
+  });
 }
 
 /** 探测结果的提示色调：全部成功才给绿色，部分回退/失败一律降级。 */
@@ -309,7 +321,7 @@ const detectTauriRuntime = () =>
 const FALLBACK_EMPTY_POOL: AccountPool = {
   id: "fallback-empty-pool",
   slug: "fallback-empty-pool",
-  name: "未命名号池",
+  name: t("pool.label.unnamedPool"),
   description: "",
   sceneTag: "",
   enabled: false,
@@ -332,7 +344,7 @@ const FALLBACK_EMPTY_TRACE: RoutingTraceItem = {
   timestamp: "",
   agentId: "dsh",
   poolId: "fallback-empty-pool",
-  poolName: "未命名号池",
+  poolName: t("pool.label.unnamedPool"),
   incomingProtocol: "openai_chat",
   upstreamProtocol: "openai_chat",
   requestedModel: "",
@@ -362,11 +374,11 @@ const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
   ensureUpstreamModels: async () => {},
   toggleGateway: async () => {},
   gatewayBusy: false,
-  updateGatewayPort: async () => ({ ok: false, message: "浏览器预览不支持" }),
+  updateGatewayPort: async () => ({ ok: false, message: t("pool.label.previewUnsupported") }),
   checkGatewayPort: async () => ({
     available: true,
     inUseBySelf: false,
-    message: "浏览器预览：跳过检测",
+    message: t("pool.toast.previewSkipCheck"),
   }),
   restartRunningDesktopAgents: async () => ({ restarted: [], failed: [], count: 0 }),
   cycleBridgeRuntime: () => {},
@@ -706,9 +718,9 @@ function materializeDedicatedPoolForAgent(
   const dedicatedPool: AccountPool = {
     id: dedicatedId,
     slug: agentId,
-    name: `${agentName} 专属路由`,
-    description: `直接为 ${agentName} 配置订阅工具、开放模型与同工具主备调度`,
-    sceneTag: "Agent 专属",
+    name: t("pool.label.agentRoute", { name: agentName }),
+    description: t("pool.label.agentRouteDesc", { name: agentName }),
+    sceneTag: t("pool.label.agentExclusive"),
     enabled: true,
     strategy: primarySrc?.strategy ?? "order",
     affinityMode: primarySrc?.affinityMode ?? "auto_cache",
@@ -861,7 +873,12 @@ export function PoolPrototypeProvider({
       // 读取失败也要放行「已就绪」：否则视图会永远停在骨架态。
       // 此时展示的是空集合 + 一条错误 toast，用户还能点刷新重试。
       setIsWorkspaceReady(true);
-      notify(`加载网关与号池状态失败：${err instanceof Error ? err.message : String(err)}`, "error");
+      notify(
+        t("pool.toast.loadFailed", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+        "error"
+      );
     }
   }, [applyWorkspaceState, isTauriRuntime, notify]);
 
@@ -872,7 +889,7 @@ export function PoolPrototypeProvider({
       setIsRefreshingModels(true);
       try {
         if (!isTauriRuntime) {
-          notify("原型预览模式已按最新上游协议目录对齐各账号模型", "info");
+          notify(t("pool.toast.previewAligned"), "info");
           return;
         }
         const seq = ++opSeqRef.current;
@@ -892,7 +909,9 @@ export function PoolPrototypeProvider({
         );
       } catch (err) {
         notify(
-          `刷新上游模型失败：${err instanceof Error ? err.message : String(err)}`,
+          t("pool.toast.refreshModelsFailed", {
+            err: err instanceof Error ? err.message : String(err),
+          }),
           "error"
         );
       } finally {
@@ -928,7 +947,7 @@ export function PoolPrototypeProvider({
           // 探测完成且有更新时，后端会主动 emit `qwitch://pool-workspace-updated` 事件回流。
         } catch (err) {
           // 自动探测失败不应打断用户操作：保留静态兜底目录即可。
-          console.warn("[Qwitch] 自动模型探测失败：", err);
+          console.warn(t("pool.dev.autoProbeFailed"), err);
         } finally {
           ensureInFlightRef.current.delete(key);
         }
@@ -955,7 +974,12 @@ export function PoolPrototypeProvider({
         }
         return true;
       } catch (err) {
-        notify(`操作同步失败：${err instanceof Error ? err.message : String(err)}`, "error");
+        notify(
+          t("pool.toast.syncFailed", {
+            err: err instanceof Error ? err.message : String(err),
+          }),
+          "error"
+        );
         void refreshWorkspace();
         return false;
       }
@@ -1133,7 +1157,7 @@ export function PoolPrototypeProvider({
       );
       const proxyWarning =
         binding.agentId === "codex_desktop" && gateway.globalProxyDetected
-          ? "检测到系统开启 HTTP 全局代理，Codex 内置 reqwest 默认不读 macOS 忽略列表，直连 127.0.0.1 可能返回 502（建议设置 NO_PROXY=127.0.0.1,localhost）"
+          ? t("pool.hint.proxy502")
           : undefined;
       return {
         ...binding,
@@ -1154,7 +1178,9 @@ export function PoolPrototypeProvider({
       if (!isTauriRuntime) {
         setGateway((prev) => ({ ...prev, running: !prev.running }));
         notify(
-          wasRunning ? "原型预览：网关已切换为停止态" : "原型预览：网关已切换为运行态",
+          wasRunning
+            ? t("pool.toast.previewGatewayStopped")
+            : t("pool.toast.previewGatewayRunning"),
           "info"
         );
         return;
@@ -1168,14 +1194,20 @@ export function PoolPrototypeProvider({
         applyWorkspaceState(ws);
       }
       if (ws.gateway.running) {
-        notify(`本地多协议网关已启动 (${ws.gateway.host}:${ws.gateway.port})`, "success");
+        notify(
+          t("pool.toast.gatewayStarted", {
+            host: ws.gateway.host,
+            port: ws.gateway.port,
+          }),
+          "success"
+        );
       } else {
-        notify("本地多协议网关已停止，已指向 Agent 将暂停接收流量", "warning");
+        notify(t("pool.toast.gatewayStopped"), "warning");
       }
     } catch (err) {
       // 启动失败（如端口被占用）必须如实反馈，并回读真实运行态
       const message = err instanceof Error ? err.message : String(err);
-      notify(`网关${wasRunning ? "停止" : "启动"}失败：${message}`, "error");
+      notify(t("pool.toast.gatewayToggleFailed", { action: wasRunning ? t("pool.toast.previewGatewayActionStop") : t("pool.toast.previewGatewayActionStart"), err: message }), "error");
       void refreshWorkspace();
     } finally {
       gatewayBusyRef.current = false;
@@ -1186,13 +1218,13 @@ export function PoolPrototypeProvider({
   const updateGatewayPort = useCallback(
     async (port: number) => {
       if (!Number.isFinite(port) || port < 1024 || port > 65535) {
-        const message = "端口范围必须在 1024–65535 之间";
+        const message = t("pool.toast.portRange");
         notify(message, "error");
         return { ok: false, message };
       }
       if (!isTauriRuntime) {
-        notify("仅桌面端支持修改网关端口", "error");
-        return { ok: false, message: "仅桌面端支持" };
+        notify(t("pool.toast.portDesktopOnly"), "error");
+        return { ok: false, message: t("pool.toast.portDesktopOnlyShort") };
       }
       try {
         const seq = ++opSeqRef.current;
@@ -1213,13 +1245,13 @@ export function PoolPrototypeProvider({
           .filter((b) => desktopIds.includes(b.agentId) && b.running)
           .map((b) => b.name);
         notify(
-          `网关端口已更新为 127.0.0.1:${port}，已同步所有已挂载 Agent 配置（桌面客户端需重启生效）`,
+          t("pool.toast.portUpdated", { port }),
           "success"
         );
         return { ok: true, runningDesktopAgentNames };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        notify(`端口更新失败：${message}`, "error");
+        notify(t("pool.toast.portUpdateFailed", { err: message }), "error");
         return { ok: false, message };
       }
     },
@@ -1229,7 +1261,7 @@ export function PoolPrototypeProvider({
   const checkGatewayPort = useCallback(
     async (port: number) => {
       if (!isTauriRuntime) {
-        return { available: true, inUseBySelf: false, message: "浏览器预览：跳过检测" };
+        return { available: true, inUseBySelf: false, message: t("pool.toast.previewSkipCheck") };
       }
       try {
         const { invoke } = await import("@tauri-apps/api/core");
@@ -1276,7 +1308,7 @@ export function PoolPrototypeProvider({
         (b) => desktopIds.includes(b.agentId) && b.running
       );
       if (targets.length === 0) {
-        notify("当前没有运行中的桌面 Agent，无需重启", "info");
+        notify(t("pool.toast.noRunningAgents"), "info");
         return { restarted: [], failed: [], count: 0 };
       }
       for (const b of targets) {
@@ -1289,15 +1321,15 @@ export function PoolPrototypeProvider({
       }
       if (failed.length > 0) {
         notify(
-          `已重启 ${restarted.length} 个桌面 Agent，失败 ${failed.length} 个：${failed.join("；")}`,
+          t("pool.toast.restartSomeFailed", { restarted: restarted.length, failed: failed.length, names: failed.join(t("pool.probe.reasonSep")) }),
           "error"
         );
       } else {
-        notify(`已重启 ${restarted.length} 个运行中的桌面 Agent`, "success");
+        notify(t("pool.toast.restartedAgents", { count: restarted.length }), "success");
       }
       return { restarted, failed, count: targets.length };
     } catch (err) {
-      notify(`批量重启失败：${err instanceof Error ? err.message : String(err)}`, "error");
+      notify(t("pool.toast.restartFailed", { err: err instanceof Error ? err.message : String(err) }), "error");
       return { restarted, failed, count: 0 };
     }
   }, [applyWorkspaceState, isTauriRuntime, notify]);
@@ -1314,9 +1346,9 @@ export function PoolPrototypeProvider({
         next === "bun_ready"
           ? "Bun 1.2.15"
           : next === "node_ready"
-            ? "Node v22.14.0 (回退)"
-            : "未检测到运行时";
-      notify(`OpenCode 插件桥接运行时已切换为 ${version}`, "info");
+            ? t("pool.label.runtimeFallback")
+            : t("pool.label.runtimeMissing");
+      notify(t("pool.toast.bridgeSwitched", { version }), "info");
       return { ...prev, bridgeRuntime: next, bridgeVersion: version };
     });
     void syncWorkspaceCommand("cycle_bridge_runtime_cmd");
@@ -1327,8 +1359,8 @@ export function PoolPrototypeProvider({
       const next = !prev.globalProxyDetected;
       notify(
         next
-          ? "已开启系统全局代理预警检测"
-          : "已关闭系统全局代理预警检测",
+          ? t("pool.toast.proxyWarningEnabled")
+          : t("pool.toast.proxyWarningDisabled"),
         next ? "warning" : "success"
       );
       return { ...prev, globalProxyDetected: next };
@@ -1374,9 +1406,9 @@ export function PoolPrototypeProvider({
       const newPool: AccountPool = {
         id,
         slug,
-        name: input.name.trim() || "未命名号池",
-        description: input.description.trim() || "自定义多模型调度号池",
-        sceneTag: input.sceneTag || "自定义",
+        name: input.name.trim() || t("pool.label.unnamedPool"),
+        description: input.description.trim() || t("pool.label.customPoolDesc"),
+        sceneTag: input.sceneTag || t("pool.label.custom"),
         enabled: true,
         strategy: input.strategy,
         affinityMode: input.affinityMode,
@@ -1396,7 +1428,7 @@ export function PoolPrototypeProvider({
       setSelectedPoolId(newPool.id);
 
       notify(
-        `已创建号池「${newPool.name}」（${members.length} 账号，开放 ${newPool.modelPolicies.filter((p) => p.enabled).length} 个模型）`,
+        t("pool.toast.poolCreated", { name: newPool.name, members: members.length, models: newPool.modelPolicies.filter((p) => p.enabled).length }),
         "success"
       );
 
@@ -1427,7 +1459,7 @@ export function PoolPrototypeProvider({
             setPools((prev) => prev.map((p) => (p.id === created.id ? created : p)));
             void refreshWorkspace();
           } catch (err) {
-            notify(`保存号池失败：${err instanceof Error ? err.message : String(err)}`, "error");
+            notify(t("pool.toast.savePoolFailed", { err: err instanceof Error ? err.message : String(err) }), "error");
             void refreshWorkspace();
           }
         })();
@@ -1499,7 +1531,7 @@ export function PoolPrototypeProvider({
         })
       );
       if (target) {
-        notify(`已删除号池「${target.name}」，关联 Agent 已更新或安全解绑`, "warning");
+        notify(t("pool.toast.poolDeleted", { name: target.name }), "warning");
       }
       void syncWorkspaceCommand("delete_account_pool", { poolId });
     },
@@ -1513,7 +1545,7 @@ export function PoolPrototypeProvider({
           if (p.id !== poolId) return p;
           const next = !p.enabled;
           notify(
-            `号池「${p.name}」已${next ? "启用" : "暂停接收路由请求"}`,
+            next ? t("pool.toast.poolEnabled", { name: p.name }) : t("pool.toast.poolPaused", { name: p.name }),
             next ? "success" : "warning"
           );
           return { ...p, enabled: next };
@@ -1578,7 +1610,7 @@ export function PoolPrototypeProvider({
         targetMember.supportedModels.includes(modelId) &&
         targetMember.supportedModels.length <= 1
       ) {
-        notify("每个账号成员至少需保留 1 个服务模型；若不再需要请移出该账号", "warning");
+        notify(t("pool.toast.keepOneModel"), "warning");
         return;
       }
       setPools((prev) =>
@@ -1617,7 +1649,7 @@ export function PoolPrototypeProvider({
         .find((p) => p.id === poolId)
         ?.members.find((m) => m.id === memberId);
       if (targetMember?.toolId === "custom_api_key" && tier !== "t3_fallback") {
-        notify("按量计费 API Key 已强制锁定在 T3 兜底档，防止误抢免费订阅流量", "warning");
+        notify(t("pool.toast.apiKeyTierLocked"), "warning");
         return;
       }
       setPools((prev) =>
@@ -1635,7 +1667,7 @@ export function PoolPrototypeProvider({
           };
         })
       );
-      notify(`成员梯队已调整为「${MEMBER_TIER_META[tier].label}」`, "success");
+      notify(t("pool.toast.tierAdjusted", { tier: MEMBER_TIER_META[tier].label }), "success");
       void syncWorkspaceCommand("update_account_pool_member_tier", {
         poolId,
         memberId,
@@ -1681,8 +1713,8 @@ export function PoolPrototypeProvider({
       );
       notify(
         fallbackModelId
-          ? `已设置「${modelId}」全号耗尽后显式降级至 ${fallbackModelId}`
-          : `「${modelId}」已恢复严格锁模（全号不可用时绝不私自切换模型）`,
+          ? t("pool.toast.fallbackSet", { model: modelId, fallback: fallbackModelId })
+          : t("pool.toast.strictLockRestored", { model: modelId }),
         "info"
       );
       void syncWorkspaceCommand("set_account_pool_model_fallback", {
@@ -1750,7 +1782,7 @@ export function PoolPrototypeProvider({
           };
         })
       );
-      notify(`已向号池更新 ${valid.length} 个账号的模型槽位配置`, "success");
+      notify(t("pool.toast.modelSlotsUpdated", { count: valid.length }), "success");
       void syncWorkspaceCommand("add_account_pool_members", {
         poolId,
         members: valid.map((m) => ({
@@ -1779,7 +1811,7 @@ export function PoolPrototypeProvider({
           };
         })
       );
-      notify("已从号池移除该成员账号", "info");
+      notify(t("pool.toast.memberRemoved"), "info");
       void syncWorkspaceCommand("remove_account_pool_member", { poolId, memberId });
     },
     [notify, syncWorkspaceCommand]
@@ -1802,7 +1834,7 @@ export function PoolPrototypeProvider({
           };
         })
       );
-      notify("已将该账号置入临时冷却期，后续请求将自动跳过该成员", "warning");
+      notify(t("pool.toast.memberCooling"), "warning");
       void syncWorkspaceCommand("inject_pool_member_cooldown", { poolId, memberId });
     },
     [notify, syncWorkspaceCommand]
@@ -1821,7 +1853,7 @@ export function PoolPrototypeProvider({
           };
         })
       );
-      notify("已提前解除该成员冷却状态，恢复参与调度", "success");
+      notify(t("pool.toast.memberCooldownCleared"), "success");
       void syncWorkspaceCommand("clear_pool_member_cooldown", { poolId, memberId });
     },
     [notify, syncWorkspaceCommand]
@@ -1835,13 +1867,13 @@ export function PoolPrototypeProvider({
           return {
             ...c,
             codeArtsMode: "isolated_oauth",
-            label: c.label.replace("（客户端导入）", "（已签发独立 OAuth）"),
+            label: c.label.replace(t("pool.label.clientImported"), t("pool.label.oauthIssued")),
             isActiveOnClient: false,
           };
         })
       );
       notify(
-        "已完成码道 CodeArts 独立 OAuth 授权，已与客户端一次性刷新令牌物理隔离，可安全入池",
+        t("pool.toast.codeartsOauthDone"),
         "success"
       );
       void syncWorkspaceCommand("authorize_codearts_isolated_cmd", { accountId });
@@ -1852,7 +1884,7 @@ export function PoolPrototypeProvider({
   const applyAccountPresetModels = useCallback(
     (accountId: string) => {
       if (!isTauriRuntime) {
-        notify("浏览器预览模式不支持套用真实目录，请在桌面端操作", "info");
+        notify(t("pool.toast.previewNoPreset"), "info");
         return;
       }
       void (async () => {
@@ -1865,10 +1897,10 @@ export function PoolPrototypeProvider({
           applyWorkspaceState(ws);
           const count =
             ws.candidates.find((c) => c.accountId === accountId)?.modelOptions?.length ?? 0;
-          notify(`已套用内置推荐目录（${count} 个模型），如与实际不符可继续修改`, "success");
+          notify(t("pool.toast.presetApplied", { count }), "success");
         } catch (err) {
           notify(
-            `套用推荐目录失败：${err instanceof Error ? err.message : String(err)}`,
+            t("pool.toast.presetFailed", { err: err instanceof Error ? err.message : String(err) }),
             "error"
           );
         }
@@ -1920,9 +1952,9 @@ export function PoolPrototypeProvider({
             restartHint: !needsRestart
               ? undefined
               : agentId === "claude_desktop"
-                ? "Claude 桌面版仅在启动时读取 3p 配置，请重启以拉取最新多号池 /v1/models"
+                ? t("pool.hint.claudeRestartModels3p")
                 : agentId === "codex_desktop"
-                  ? "已写入 ~/.codex/config.toml，请重启 app-server（无需关闭桌面窗口）"
+                  ? t("pool.hint.codexRestartAppServer")
                   : undefined,
             options: {
               ...b.options,
@@ -1935,8 +1967,8 @@ export function PoolPrototypeProvider({
       const agentName = rawBindings.find((b) => b.agentId === agentId)?.name ?? agentId;
       notify(
         uniqueIds.length === 0
-          ? `已将 ${agentName} 还原为原生未挂载状态`
-          : `已更新 ${agentName} 挂载配置（共 ${uniqueIds.length} 个号池）`,
+          ? t("pool.toast.agentMountRestored", { name: agentName })
+          : t("pool.toast.agentMountUpdated", { name: agentName, count: uniqueIds.length }),
         uniqueIds.length === 0 ? "info" : "success"
       );
       return uniqueIds;
@@ -1980,7 +2012,7 @@ export function PoolPrototypeProvider({
             defaultModelKey: modelKey,
             status: needsRestart ? "needs_restart" : b.status === "unbound" ? "bound" : b.status,
             restartHint: needsRestart
-              ? "默认模型已变更，请重启 app-server 使新线程默认生效"
+              ? t("pool.hint.defaultModelRestart")
               : b.status === "needs_restart"
                 ? b.restartHint
                 : undefined,
@@ -1988,7 +2020,7 @@ export function PoolPrototypeProvider({
         })
       );
       const modelName = modelKey.split("::")[1] ?? modelKey;
-      notify(`已将默认模型切换为 ★ ${modelName}`, "success");
+      notify(t("pool.toast.defaultModelSwitched", { model: modelName }), "success");
       void syncWorkspaceCommand("set_agent_default_model_cmd", { agentId, modelKey });
     },
     [notify, syncWorkspaceCommand]
@@ -2026,9 +2058,9 @@ export function PoolPrototypeProvider({
             restartHint: !needsRestart
               ? undefined
               : b.agentId === "claude_desktop"
-                ? "Claude 桌面版仅在启动时读取 3p 配置，请重启使新挂载号池进入下拉清单"
+                ? t("pool.hint.claudeRestartPools")
                 : b.agentId === "codex_desktop"
-                  ? "已追加写入 ~/.codex/config.toml，请重启 app-server 生效"
+                  ? t("pool.hint.codexCatalogRestart")
                   : undefined,
             options: {
               ...b.options,
@@ -2038,7 +2070,7 @@ export function PoolPrototypeProvider({
           };
         })
       );
-      notify(`已将号池「${targetPool.name}」追加挂载至 ${agentIds.length} 个 Agent`, "success");
+      notify(t("pool.toast.poolAppendedToAgents", { pool: targetPool.name, count: agentIds.length }), "success");
       void syncWorkspaceCommand("mount_pool_to_agents_cmd", { poolId, agentIds });
     },
     [notify, pools, syncWorkspaceCommand]
@@ -2086,8 +2118,8 @@ export function PoolPrototypeProvider({
       const agentName = rawBindings.find((b) => b.agentId === agentId)?.name ?? agentId;
       notify(
         agentId === "codex_desktop"
-          ? `已从 Stash 还原 ${agentName} 顶层配置（已安全保留 [model_providers.qwitch] 表防旧线程报错）`
-          : `已从 Stash 无损还原 ${agentName} 原始配置文件`,
+          ? t("pool.toast.restoredTopLevel", { name: agentName })
+          : t("pool.toast.restoredOriginal", { name: agentName }),
         "info"
       );
       void syncWorkspaceCommand("unbind_agent_cmd", { agentId });
@@ -2107,11 +2139,11 @@ export function PoolPrototypeProvider({
           });
           applyWorkspaceState(ws);
           notify(
-            mode === "force" ? "已强制清除该 Agent 的 Qwitch 写入" : "已清除并还原该 Agent 配置",
+            mode === "force" ? t("pool.toast.forceCleared") : t("pool.toast.configRestored"),
             "success"
           );
         } catch (err) {
-          notify(`清除失败：${err instanceof Error ? err.message : String(err)}`, "error");
+          notify(t("pool.toast.clearFailed", { err: err instanceof Error ? err.message : String(err) }), "error");
         }
       })();
     },
@@ -2133,14 +2165,14 @@ export function PoolPrototypeProvider({
           applyWorkspaceState(res.workspace);
           if (res.failed.length > 0) {
             notify(
-              `已清除 ${res.cleared.length} 个 Agent，失败 ${res.failed.length} 个：${res.failed.join("；")}`,
+              t("pool.toast.clearSomeFailed", { cleared: res.cleared.length, failed: res.failed.length, names: res.failed.join(t("pool.probe.reasonSep")) }),
               "error"
             );
           } else {
-            notify(`已清除全部 Agent 配置（${res.cleared.length} 个）`, "success");
+            notify(t("pool.toast.clearAllDone", { count: res.cleared.length }), "success");
           }
         } catch (err) {
-          notify(`全部清除失败：${err instanceof Error ? err.message : String(err)}`, "error");
+          notify(t("pool.toast.clearAllFailed", { err: err instanceof Error ? err.message : String(err) }), "error");
         }
       })();
     },
@@ -2166,7 +2198,7 @@ export function PoolPrototypeProvider({
         })
       );
       const agentName = rawBindings.find((b) => b.agentId === agentId)?.name ?? agentId;
-      notify(`已修复 ${agentName} 配置漂移，双凭据与路由键校验全部通过`, "success");
+      notify(t("pool.toast.driftFixed", { name: agentName }), "success");
       void syncWorkspaceCommand("repair_agent_drift_cmd", { agentId });
     },
     [notify, rawBindings, syncWorkspaceCommand]
@@ -2194,8 +2226,8 @@ export function PoolPrototypeProvider({
         if (!isTauriRuntime) {
           notify(
             agentId === "opencode"
-              ? "OpenCode 为终端客户端：配置将在下次启动/新会话生效"
-              : `${wasRunning ? "已重启" : "已启动"} ${agentName}（原型预览）`,
+              ? t("pool.toast.opencodeTerminal")
+              : t("pool.toast.restartedPreview", { action: wasRunning ? t("pool.toast.actionRestarted") : t("pool.toast.actionStarted"), name: agentName }),
             "info"
           );
           return;
@@ -2205,23 +2237,23 @@ export function PoolPrototypeProvider({
         applyWorkspaceState(ws);
         if (agentId === "opencode") {
           notify(
-            "OpenCode 为终端客户端：配置将在下次启动/新会话生效（无需重启桌面进程）",
+            t("pool.toast.opencodeTerminalNoRestart"),
             "info"
           );
         } else if (agentId === "codex_desktop") {
           notify(
-            `${wasRunning ? "已重启" : "已启动"} ChatGPT/Codex 桌面应用以加载最新配置`,
+            t("pool.toast.codexRestarted", { action: wasRunning ? t("pool.toast.actionRestarted") : t("pool.toast.actionStarted") }),
             "success"
           );
         } else {
           notify(
-            `${wasRunning ? "已重启" : "已启动"} ${agentName}，最新 Qwitch 网关配置已生效`,
+            t("pool.toast.gatewayConfigApplied", { action: wasRunning ? t("pool.toast.actionRestarted") : t("pool.toast.actionStarted"), name: agentName }),
             "success"
           );
         }
       } catch (err) {
         notify(
-          `重启 ${agentName} 失败：${err instanceof Error ? err.message : String(err)}`,
+          t("pool.toast.restartAgentFailed", { name: agentName, err: err instanceof Error ? err.message : String(err) }),
           "error"
         );
         void refreshWorkspace();
@@ -2258,7 +2290,7 @@ export function PoolPrototypeProvider({
           };
         })
       );
-      notify("已更新 Agent 专属挂载选项并重新生成配置", "info");
+      notify(t("pool.toast.agentOptionsUpdated"), "info");
       void syncWorkspaceCommand("toggle_agent_option_cmd", { agentId, key });
     },
     [notify, syncWorkspaceCommand]
@@ -2269,7 +2301,7 @@ export function PoolPrototypeProvider({
     setDetectingAgents(true);
     try {
       if (!isTauriRuntime) {
-        notify("原型预览：已重新对齐 Agent 安装路径与代理状态", "info");
+        notify(t("pool.toast.previewReDetected"), "info");
         return;
       }
       const seq = ++opSeqRef.current;
@@ -2281,12 +2313,12 @@ export function PoolPrototypeProvider({
         applyWorkspaceState(ws);
       }
       notify(
-        `已完成 ${ws.agentBindings.length} 个目标 Agent 安装路径、Schema 版本与本机代理状态重新探测`,
+        t("pool.toast.reDetectedAgents", { count: ws.agentBindings.length }),
         "success"
       );
     } catch (err) {
       notify(
-        `重新探测失败：${err instanceof Error ? err.message : String(err)}`,
+        t("pool.toast.reDetectFailed", { err: err instanceof Error ? err.message : String(err) }),
         "error"
       );
     } finally {
@@ -2348,7 +2380,7 @@ export function PoolPrototypeProvider({
           incomingProtocol,
           upstreamProtocol: "openai_chat",
           requestedModel: input.modelId || "deepseek-v4-pro",
-          finalAccountLabel: "无可用成员",
+          finalAccountLabel: t("pool.label.noMembers"),
           finalToolId: "custom_api_key",
           finalModel: "—",
           status: "failed",
@@ -2398,7 +2430,7 @@ export function PoolPrototypeProvider({
               tier: m.tier,
               outcome: "skipped_active",
               latencyMs: 1,
-              detail: "开启了「跳过桌面端活跃账号」护栏，自动避让以免与官方客户端互踢",
+              detail: t("pool.sim.skipActiveHint"),
             });
             continue;
           }
@@ -2458,8 +2490,8 @@ export function PoolPrototypeProvider({
           outcome: "429_cooldown",
           latencyMs: 12,
           detail: policy?.fallbackModelId
-            ? `主模型「${requestedModel}」与降级模型「${policy.fallbackModelId}」当前均无可用账号`
-            : `严格锁模「${requestedModel}」：所属账号当前均处于冷却、禁用或未启用 API Key 兜底（网关已拒绝私自换模型）`,
+            ? t("pool.sim.noFallback", { requested: requestedModel, fallback: policy.fallbackModelId })
+            : t("pool.sim.strictNoAccount", { model: requestedModel }),
         });
       } else if (input.failureMode === "429_first") {
         if (eligible.length >= 2) {
@@ -2475,7 +2507,7 @@ export function PoolPrototypeProvider({
             tier: first.tier,
             outcome: "429_cooldown",
             latencyMs: 185,
-            detail: `${MEMBER_TIER_META[first.tier].shortLabel} 首选号并发限流 HTTP 429，置入 ${pool.cooldownSeconds}s 冷却并触发首字节前 Failover`,
+            detail: t("pool.sim.first429", { tier: MEMBER_TIER_META[first.tier].shortLabel, secs: pool.cooldownSeconds }),
           });
           attempts.push({
             accountLabel: second.label,
@@ -2484,7 +2516,7 @@ export function PoolPrototypeProvider({
             tier: second.tier,
             outcome: "ok",
             latencyMs: second.lastLatencyMs ?? 560,
-            detail: `${MEMBER_TIER_META[second.tier].shortLabel} 接管成功，模型严格锁定 ${effectiveModel}（${second.channel === "rust_native" ? "Rust 原生" : second.channel === "api_key" ? "T3 API Key 兜底" : "OpenCode 桥接"}）`,
+            detail: t("pool.sim.secondTookOver", { tier: MEMBER_TIER_META[second.tier].shortLabel, model: effectiveModel, channel: second.channel === "rust_native" ? t("pool.sim.channel.rust") : second.channel === "api_key" ? t("pool.sim.channel.apiKey") : t("pool.sim.channel.bridge") }),
           });
         } else {
           const only = eligible[0];
@@ -2504,7 +2536,7 @@ export function PoolPrototypeProvider({
                 tier: only.tier,
                 outcome: "429_cooldown",
                 latencyMs: 180,
-                detail: `「${requestedModel}」最后可用账号触发 429 冷却，按显式降级策略切换至 ${effectiveModel}`,
+                detail: t("pool.sim.fallbackSwitched", { requested: requestedModel, fallback: effectiveModel }),
               });
               attempts.push({
                 accountLabel: fbTarget.label,
@@ -2513,7 +2545,7 @@ export function PoolPrototypeProvider({
                 tier: fbTarget.tier,
                 outcome: "ok",
                 latencyMs: fbTarget.lastLatencyMs ?? 520,
-                detail: `显式降级模型「${effectiveModel}」成功返回，已透明告知客户端`,
+                detail: t("pool.sim.fallbackSuccess", { model: effectiveModel }),
               });
             } else {
               status = "failed";
@@ -2524,7 +2556,7 @@ export function PoolPrototypeProvider({
                 tier: only.tier,
                 outcome: "429_cooldown",
                 latencyMs: 180,
-                detail: `「${requestedModel}」唯一可用号触发 429 冷却，显式降级目标同样不可用`,
+                detail: t("pool.sim.fallbackAlsoUnavailable", { requested: requestedModel }),
               });
             }
           } else {
@@ -2536,7 +2568,7 @@ export function PoolPrototypeProvider({
               tier: only.tier,
               outcome: "429_cooldown",
               latencyMs: 180,
-              detail: `「${requestedModel}」最后一个可用账号触发 429 冷却，且未配置降级模型，严格锁模拒绝换模型`,
+              detail: t("pool.sim.strictRefused", { requested: requestedModel }),
             });
           }
         }
@@ -2551,7 +2583,7 @@ export function PoolPrototypeProvider({
           tier: first.tier,
           outcome: "401_refreshed",
           latencyMs: 190,
-          detail: "上游返回 401，RefreshSingleFlight 按 account_id 单飞刷新并加密写回 qwitch.db",
+          detail: t("pool.sim.refresh401"),
         });
         attempts.push({
           accountLabel: first.label,
@@ -2560,7 +2592,7 @@ export function PoolPrototypeProvider({
           tier: first.tier,
           outcome: "ok",
           latencyMs: first.lastLatencyMs ?? 520,
-          detail: `使用新 Token 原地重试 ${effectiveModel} 成功`,
+          detail: t("pool.sim.retrySuccess", { model: effectiveModel }),
         });
       } else {
         const first = eligible[0];
@@ -2574,10 +2606,10 @@ export function PoolPrototypeProvider({
           outcome: "ok",
           latencyMs: first.lastLatencyMs ?? 540,
           detail: usedExplicitFallback
-            ? `主模型账号不可用，按显式降级配置由「${effectiveModel}」接管`
+            ? t("pool.sim.fallbackTookOver", { model: effectiveModel })
             : affinityMatched
-              ? `同会话亲和命中 Prompt Cache（自动跳过已冷却账号并粘住 ${first.label}）`
-              : `按 ${MEMBER_TIER_META[first.tier].shortLabel} + ${pool.strategy === "quota_first" ? "同工具水位" : pool.strategy === "drain" ? "单号耗尽" : pool.strategy === "order" ? "固定顺位" : "轮询"} 命中「${effectiveModel}」`,
+              ? t("pool.sim.cacheAffinity", { label: first.label })
+              : t("pool.sim.matched", { tier: MEMBER_TIER_META[first.tier].shortLabel, basis: pool.strategy === "quota_first" ? t("pool.sim.basis.quota") : pool.strategy === "drain" ? t("pool.sim.basis.drain") : pool.strategy === "order" ? t("pool.sim.basis.order") : t("pool.sim.basis.rotation"), model: effectiveModel }),
         });
       }
 
@@ -2602,7 +2634,7 @@ export function PoolPrototypeProvider({
         incomingProtocol,
         upstreamProtocol,
         requestedModel,
-        finalAccountLabel: finalMember?.label ?? "无可用成员",
+        finalAccountLabel: finalMember?.label ?? t("pool.label.noMembers"),
         finalToolId: finalMember?.toolId ?? "custom_api_key",
         finalModel: finalMember ? effectiveModel : "—",
         status,
@@ -2635,17 +2667,24 @@ export function PoolPrototypeProvider({
         );
         setRawBindings((prev) =>
           prev.map((b) =>
-            b.agentId === input.agentId ? { ...b, lastHitAt: "刚刚" } : b
+            b.agentId === input.agentId ? { ...b, lastHitAt: t("pool.label.justNow") } : b
           )
         );
       }
 
       notify(
         status === "failover_success"
-          ? `路由测试完成：已切至「${finalMember?.label}」(${effectiveModel})`
+          ? t("pool.toast.routeTestFailover", {
+              label: finalMember?.label ?? "",
+              model: effectiveModel,
+            })
           : status === "success"
-            ? `路由测试命中「${finalMember?.label}」(${effectiveModel} · ${totalLatency}ms)`
-            : `严格锁模「${requestedModel}」失败：当前无可用账号`,
+            ? t("pool.toast.routeTestSuccess", {
+                label: finalMember?.label ?? "",
+                model: effectiveModel,
+                latency: totalLatency,
+              })
+            : t("pool.toast.routeTestStrictFailed", { model: requestedModel }),
         status === "failed" ? "error" : status === "failover_success" ? "warning" : "success"
       );
 
@@ -2665,7 +2704,7 @@ export function PoolPrototypeProvider({
             });
             void refreshWorkspace();
           } catch (err) {
-            notify(`调度演练持久化失败：${err instanceof Error ? err.message : String(err)}`, "error");
+            notify(t("pool.toast.simulationPersistFailed", { err: err instanceof Error ? err.message : String(err) }), "error");
             void refreshWorkspace();
           }
         })();
@@ -2876,9 +2915,9 @@ export function PoolPrototypeProvider({
           restartHint: !needsRestart
             ? undefined
             : agentId === "claude_desktop"
-              ? "Claude 桌面版模型清单已更新，请重启以拉取最新 /v1/models"
+              ? t("pool.hint.claudeCatalogRestart")
               : agentId === "codex_desktop"
-                ? "已更新 Codex Catalog，请重启 app-server 使新模型清单生效"
+                ? t("pool.hint.codexCatalogModels")
                 : undefined,
           options: {
             ...b.options,
@@ -2902,8 +2941,8 @@ export function PoolPrototypeProvider({
         defaultModelKey: computedDefaultKey,
         message:
           scopedList.length === 0
-            ? `已清空 ${toolLabel} 的开放模型`
-            : `已更新 ${toolLabel} 对该 Agent 开放 ${scopedList.length} 个模型`,
+            ? t("pool.toast.modelsCleared", { tool: toolLabel })
+            : t("pool.toast.modelsOpened", { tool: toolLabel, count: scopedList.length }),
         silent: opts?.silent,
       });
     },
@@ -2937,7 +2976,7 @@ export function PoolPrototypeProvider({
         )
         .map((o) => o.id);
       if (lowRate.length === 0) {
-        notify("该工具暂无明显低倍率或 Flash 模型，已保留前 2 个模型", "info");
+        notify(t("pool.toast.lowRateKept"), "info");
         setAgentToolModels(
           agentId,
           toolId,
@@ -3047,7 +3086,7 @@ export function PoolPrototypeProvider({
       setRawBindings(updatedBindings);
 
       const toolLabel = TOOL_SHORT_LABELS[toolId] ?? toolId;
-      notify(`已将 ${toolLabel} · ${bare} 设为默认首选模型`, "success");
+      notify(t("pool.toast.defaultModelSet", { tool: toolLabel, model: bare }), "success");
 
       cancelPendingModelWrites(agentId, toolId);
       flushModelWrites();
@@ -3157,7 +3196,7 @@ export function PoolPrototypeProvider({
           return [{ ...target, enabled: true }, ...rest];
         },
         undefined,
-        "已切换为 #1 当前主账号，后续请求将优先消耗该账号"
+        t("pool.toast.primarySwitched")
       );
     },
     [commitAgentToolAccountSchedule]
@@ -3202,7 +3241,7 @@ export function PoolPrototypeProvider({
             enabled: onlyPrimary ? idx === 0 : true,
           })),
         undefined,
-        onlyPrimary ? "已切换为仅启用 #1 主账号（暂停备用号）" : "已启用该工具下全部可用账号参与调度"
+        onlyPrimary ? t("pool.toast.primaryOnly") : t("pool.toast.allAccountsEnabled")
       );
     },
     [commitAgentToolAccountSchedule]
@@ -3222,7 +3261,7 @@ export function PoolPrototypeProvider({
                 (a.quotaSortValue ?? a.quotaPercent) || a.priority - b.priority
           ),
         undefined,
-        "已按当前剩余额度降序重排主备顺位"
+        t("pool.toast.reorderedByQuota")
       );
     },
     [commitAgentToolAccountSchedule]
@@ -3243,7 +3282,7 @@ export function PoolPrototypeProvider({
         toolId,
         (list) => list,
         patch,
-        "已保存该 Agent 的账号调度方案"
+        t("pool.toast.scheduleSaved")
       );
     },
     [commitAgentToolAccountSchedule]
@@ -3286,7 +3325,7 @@ export function PoolPrototypeProvider({
         );
       }
       notify(
-        `已将「${TOOL_SHORT_LABELS[toolId] ?? toolId}」的主备顺位同步至全部 Agent`,
+        t("pool.toast.scheduleSyncedAll", { tool: TOOL_SHORT_LABELS[toolId] ?? toolId }),
         "success"
       );
     },
@@ -3367,13 +3406,13 @@ export function PoolPrototypeProvider({
         if (!silent) {
           const fromName =
             rawBindings.find((b) => b.agentId === fromAgentId)?.name ?? fromAgentId;
-          notify(`${fromName} 没有为「${toolLabel}」勾选模型，无需复制`, "info");
+          notify(t("pool.toast.noModelsForTool", { name: fromName, tool: toolLabel }), "info");
         }
         return 0;
       }
       const plan = resolveAgentToolModelPlan(fromAgentId, toAgentId, toolId);
       if (!plan) {
-        if (!silent) notify("来源方案的模型在当前目录中已不存在，已跳过复制", "info");
+        if (!silent) notify(t("pool.toast.sourceModelsGone"), "info");
         return 0;
       }
 
@@ -3389,7 +3428,7 @@ export function PoolPrototypeProvider({
         const toName =
           rawBindings.find((b) => b.agentId === toAgentId)?.name ?? toAgentId;
         notify(
-          `已把 ${fromName} 的「${toolLabel}」方案复制给 ${toName}（${plan.models.length} 个模型）`,
+          t("pool.toast.planCopied", { from: fromName, tool: toolLabel, to: toName, models: plan.models.length }),
           "success"
         );
       }
@@ -3457,9 +3496,9 @@ export function PoolPrototypeProvider({
         synced += 1;
       }
       if (synced > 0) {
-        notify(`已把「${toolLabel}」的模型方案同步到 ${synced} 个 Agent`, "success");
+        notify(t("pool.toast.modelPlanSynced", { tool: toolLabel, count: synced }), "success");
       } else {
-        notify(`没有可同步的「${toolLabel}」模型方案`, "info");
+        notify(t("pool.toast.noModelPlan", { tool: toolLabel }), "info");
       }
       return synced;
     },
@@ -3485,7 +3524,7 @@ export function PoolPrototypeProvider({
         if (entry) entries.push(entry);
       }
       if (entries.length === 0) {
-        notify("来源 Agent 还没有配置任何订阅方案", "info");
+        notify(t("pool.toast.sourceNoPlans"), "info");
         return 0;
       }
       commitModelPlanBatch(toAgentId, entries);
@@ -3493,7 +3532,7 @@ export function PoolPrototypeProvider({
         rawBindings.find((b) => b.agentId === fromAgentId)?.name ?? fromAgentId;
       const toName = rawBindings.find((b) => b.agentId === toAgentId)?.name ?? toAgentId;
       notify(
-        `已把 ${fromName} 的 ${entries.length} 个订阅方案复制给 ${toName}`,
+        t("pool.toast.plansCopied", { from: fromName, count: entries.length, to: toName }),
         "success"
       );
       return entries.length;
@@ -3506,7 +3545,7 @@ export function PoolPrototypeProvider({
     (sourceAgentId: TargetAgentId): number => {
       const toolIds = getAgentConfiguredToolIds(sourceAgentId);
       if (toolIds.length === 0) {
-        notify("当前 Agent 还没有配置任何订阅方案", "info");
+        notify(t("pool.toast.noPlansCurrent"), "info");
         return 0;
       }
       let syncedAgents = 0;
@@ -3530,7 +3569,7 @@ export function PoolPrototypeProvider({
       }
       if (syncedAgents > 0) {
         notify(
-          `已把 ${toolIds.length} 个订阅的模型方案同步到 ${syncedAgents} 个 Agent（共 ${syncedGroups} 组）`,
+          t("pool.toast.plansSynced", { tools: toolIds.length, agents: syncedAgents, groups: syncedGroups }),
           "success"
         );
       }

@@ -62,7 +62,7 @@ import {
 } from "../../domain/toolScope";
 import { formatModelSpec, formatModelSpecTitle } from "../../domain/modelMeta";
 import { buildToolRailIds } from "./agentToolRail";
-import { t as translate, useI18n } from "../../i18n";
+import { t as translate, useI18n, type MessageKey } from "../../i18n";
 
 type ModelLike = { id: string; isFree?: boolean; creditMultiplier?: number };
 
@@ -95,23 +95,23 @@ type AgentSubTab = "models" | "scheduling" | "connection";
 
 const AGENT_STRATEGY_OPTIONS: ReadonlyArray<{
   id: PoolStrategy;
-  shortLabel: string;
-  desc: string;
+  shortLabelKey: MessageKey;
+  descKey: MessageKey;
 }> = [
   {
     id: "order",
-    shortLabel: "主号优先 · 自动切备",
-    desc: "优先固定消耗 #1 主账号（稳保 Prompt Cache）；429 限流或耗尽时自动顺延 #2 备用账号",
+    shortLabelKey: "agents.strategy.order.short",
+    descKey: "agents.strategy.order.desc",
   },
   {
     id: "quota_first",
-    shortLabel: "剩余额度优先",
-    desc: "在已启用账号中自动路由至实时剩余额度百分比最高的账号",
+    shortLabelKey: "agents.strategy.quota.short",
+    descKey: "agents.strategy.quota.desc",
   },
   {
     id: "drain",
-    shortLabel: "锁定消耗当前主号",
-    desc: "持续使用 #1 主账号直到耗尽，需人工切换时可随时点击「设为主号」",
+    shortLabelKey: "agents.strategy.drain.short",
+    descKey: "agents.strategy.drain.desc",
   },
 ];
 
@@ -638,8 +638,8 @@ export function AgentBindingsView({
     `qwitch-bind-${(activeBinding?.agentId ?? "custom").replace(/_/g, "-")}`;
   const customEndpointEnv = `export OPENAI_BASE_URL=http://${gateway.host}:${gateway.port}/v1
 export OPENAI_API_KEY=${resolvedGatewayToken}
-# 直接指定订阅工具与模型（严格锁模不跨工具混调）：${effectiveCustomWire}
-# 或 Anthropic Messages 协议:
+${t("agents.ui.customEnvDirect", { model: effectiveCustomWire })}
+${t("agents.ui.customEnvAnthropic")}
 export ANTHROPIC_BASE_URL=http://${gateway.host}:${gateway.port}
 export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
 
@@ -657,22 +657,34 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
   // 模型目录的可信度必须如实展示：实时 / 本机客户端 / 内置预设 / 手工 / 未探测
   const modelSourceBadge = (() => {
     const sources = new Set(toolModelOptions.map((o) => o.source));
-    if (toolModelOptions.length === 0) return { label: "未探测", tone: "warn" as const };
+    if (toolModelOptions.length === 0) {
+      return { label: t("agents.source.unprobed"), tone: "warn" as const };
+    }
     if (sources.has("live")) {
       return {
-        label: sources.size === 1 ? "实时接口探测" : "部分实时",
+        label:
+          sources.size === 1
+            ? t("agents.source.live")
+            : t("agents.source.partialLive"),
         tone: "ok" as const,
       };
     }
     if (sources.has("client")) {
       return {
-        label: sources.size === 1 ? "本机客户端目录" : "部分来自客户端",
+        label:
+          sources.size === 1
+            ? t("agents.source.client")
+            : t("agents.source.partialClient"),
         tone: "ok" as const,
       };
     }
-    if (sources.has("preset")) return { label: "内置预设", tone: "info" as const };
-    if (sources.has("cache")) return { label: "本机缓存目录", tone: "info" as const };
-    return { label: "未探测（静态兜底）", tone: "warn" as const };
+    if (sources.has("preset")) {
+      return { label: t("agents.source.preset"), tone: "info" as const };
+    }
+    if (sources.has("cache")) {
+      return { label: t("agents.source.cache"), tone: "info" as const };
+    }
+    return { label: t("agents.source.staticFallback"), tone: "warn" as const };
   })();
   const currentStrategy: PoolStrategy = activeAgentPool?.strategy ?? "order";
   const currentSkipActive = activeAgentPool?.skipActiveClientAccount ?? true;
@@ -690,9 +702,9 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
   // 否则会先按空集合渲染一版「没有资产 / 未绑定」，再跳成真实内容
   const libraryLoading = Boolean(qwitchCtx?.isInitializing) || !isWorkspaceReady;
 
-  const activeStrategyDesc =
-    AGENT_STRATEGY_OPTIONS.find((opt) => opt.id === currentStrategy)?.desc ??
-    AGENT_STRATEGY_OPTIONS[0].desc;
+  const activeStrategyDescKey =
+    AGENT_STRATEGY_OPTIONS.find((opt) => opt.id === currentStrategy)?.descKey ??
+    AGENT_STRATEGY_OPTIONS[0].descKey;
 
   const renderToolSwitcher = () => {
     if (!activeBinding) return null;
@@ -702,7 +714,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
         <section
           role="status"
           aria-busy="true"
-          aria-label="正在加载订阅账号"
+          aria-label={t("agents.ui.loadingSubscriptionsAria")}
           className="shrink-0 border-b border-zinc-200/80 bg-zinc-50/55 px-3.5 py-2 dark:border-zinc-800/80 dark:bg-zinc-950/35"
         >
           <div className="flex items-center gap-1.5">
@@ -717,7 +729,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
       return (
         <section className="shrink-0 border-b border-zinc-200/80 bg-zinc-50/55 px-3.5 py-2 dark:border-zinc-800/80 dark:bg-zinc-950/35">
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            还没有可用的订阅资产。导入账号后，这里才会列出能为本 Agent 提供模型的工具。
+            {t("agents.ui.noSubscriptionAssets")}
           </p>
         </section>
       );
@@ -744,16 +756,21 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             const compat = compatMap[toolId];
             const compatNote =
               compat?.level === "compatible"
-                ? "协议兼容"
+                ? t("agents.ui.compatCompatible")
                 : compat?.level === "degraded"
-                  ? "降级可用"
+                  ? t("agents.ui.compatDegraded")
                   : compat?.level === "incompatible"
-                    ? "不兼容"
+                    ? t("agents.ui.compatIncompatible")
                     : null;
             const tip = [
               toolName,
-              toolAccs.length > 0 ? `${toolAccs.length} 账号` : "未导入账号",
-              `已选 ${selectedToolCount}/${totalToolModels} 模型`,
+              toolAccs.length > 0
+                ? t("agents.ui.toolTipAccounts", { count: toolAccs.length })
+                : t("agents.ui.toolTipNoAccounts"),
+              t("agents.ui.toolTipSelected", {
+                selected: selectedToolCount,
+                total: totalToolModels,
+              }),
               compatNote,
             ]
               .filter(Boolean)
@@ -858,12 +875,12 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 {gateway.globalProxyDetected ? (
                   <>
                     <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    全局代理
+                    {t("agents.ui.proxyGlobal")}
                   </>
                 ) : (
                   <>
                     <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    回环正常
+                    {t("agents.ui.loopbackOk")}
                   </>
                 )}
               </span>
@@ -873,19 +890,19 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
               <button
                 type="button"
                 onClick={cycleBridgeRuntime}
-                title="切换 OpenCode 插件桥接检测态"
+                title={t("agents.ui.toggleOpenCodeProbe")}
                 className={`badge cursor-pointer ${
                   gateway.bridgeRuntime === "missing"
                     ? "border-rose-500/30 bg-rose-500/12 text-rose-700 dark:text-rose-300"
                     : "badge-neutral"
                 }`}
               >
-                插件桥：{gateway.bridgeVersion}
+                {t("agents.ui.pluginBridge")}{gateway.bridgeVersion}
               </button>
               <button
                 type="button"
                 onClick={toggleProxySimulation}
-                title="切换系统全局代理检测态"
+                title={t("agents.ui.toggleProxyProbe")}
                 className={`badge cursor-pointer ${
                   gateway.globalProxyDetected
                     ? "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-300"
@@ -895,12 +912,12 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 {gateway.globalProxyDetected ? (
                   <>
                     <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    全局代理
+                    {t("agents.ui.proxyGlobal")}
                   </>
                 ) : (
                   <>
                     <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    回环正常
+                    {t("agents.ui.loopbackOk")}
                   </>
                 )}
               </button>
@@ -911,10 +928,10 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
         <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
           <OverflowMenu
             display="text"
-            label="更多管理"
+            label={t("agents.ui.moreActions")}
             items={[
               {
-                label: "全部清除 Qwitch 配置",
+                label: t("agents.ui.clearAllConfig"),
                 icon: Trash2,
                 danger: true,
                 onSelect: () => setClearConfirm({ mode: "restore" }),
@@ -945,7 +962,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             {!agentRailCollapsed && (
               <div className="flex min-w-0 items-center gap-1.5">
                 <span className="truncate text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                  接入端 Agent
+                  {t("agents.ui.ingressAgent")}
                 </span>
                 <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
                   {agentBindings.length}
@@ -955,8 +972,16 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             <button
               type="button"
               onClick={toggleAgentRail}
-              aria-label={agentRailCollapsed ? "展开 Agent 列表" : "收起 Agent 列表"}
-              title={agentRailCollapsed ? "展开 Agent 列表" : "收起为图标轨"}
+              aria-label={
+                agentRailCollapsed
+                  ? t("agents.ui.expandAgentList")
+                  : t("agents.ui.collapseAgentList")
+              }
+              title={
+                agentRailCollapsed
+                  ? t("agents.ui.expandAgentList")
+                  : t("agents.ui.collapseToRail")
+              }
               className={`btn btn-icon btn-ghost shrink-0 rounded-lg ${
                 agentRailCollapsed ? "h-9 w-9" : "h-7 w-7"
               }`}
@@ -981,14 +1006,14 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   type="text"
                   value={agentSearch}
                   onChange={(e) => setAgentSearch(e.target.value)}
-                  aria-label="筛选 Agent 客户端"
-                  placeholder="搜索 Agent…"
+                  aria-label={t("agents.ui.filterAgentClient")}
+                  placeholder={t("agents.ui.searchAgentPlaceholder")}
                   className="field-input w-full py-1 pl-6 pr-6 text-xs"
                 />
                 {agentSearch && (
                   <button
                     type="button"
-                    aria-label="清除 Agent 搜索"
+                    aria-label={t("agents.ui.clearAgentSearch")}
                     onClick={() => setAgentSearch("")}
                     className="absolute right-1.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
                   >
@@ -1063,7 +1088,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 if (agentBindings.length > 0 && visibleBindings.length === 0) {
                   return (
                     <div className="hidden px-2 py-4 text-center text-xs text-zinc-400 @3xl:block">
-                      无匹配的 Agent
+                      {t("agents.ui.noMatchingAgent")}
                     </div>
                   );
                 }
@@ -1077,8 +1102,12 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     binding.name,
                     WIRE_PROTOCOL_META[binding.protocol].label,
                     statusMeta.label,
-                    defModel ? `默认: ${shortModelLabel(defModel.displayName)}` : "未配置模型",
-                    `${exposed.length} 模型`,
+                    defModel
+                      ? t("agents.ui.defaultModelShort", {
+                          model: shortModelLabel(defModel.displayName),
+                        })
+                      : t("agents.ui.noModelConfigured"),
+                    t("agents.ui.modelCount", { count: exposed.length }),
                   ];
 
                   return (
@@ -1147,7 +1176,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                             <span>·</span>
                             <span className="truncate">
                               {libraryLoading
-                                ? "读取中…"
+                                ? t("agents.ui.reading")
                                 : defModel
                                   ? shortModelLabel(defModel.displayName)
                                   : statusMeta.label}
@@ -1160,8 +1189,8 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       {binding.status === "drifted" && (
                         <button
                           type="button"
-                          aria-label="查看差异并修复"
-                          title="查看差异并修复"
+                          aria-label={t("agents.ui.viewDiffFix")}
+                          title={t("agents.ui.viewDiffFix")}
                           onClick={() => {
                             setSelectedAgentId(binding.agentId);
                             setDiffModal({
@@ -1180,8 +1209,10 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                           }`}
                         >
                           <Wrench className="h-2.5 w-2.5 @3xl:h-3 @3xl:w-3" aria-hidden="true" />
-                          <span className="@3xl:hidden">修复</span>
-                          <span className="hidden @3xl:inline">查看差异并修复</span>
+                          <span className="@3xl:hidden">{t("agents.ui.fix")}</span>
+                          <span className="hidden @3xl:inline">
+                            {t("agents.ui.viewDiffFix")}
+                          </span>
                         </button>
                       )}
                     </section>
@@ -1195,7 +1226,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 <button
                   type="button"
                   onClick={onOpenPluginSettings}
-                  title="前往插件管理安装或启用更多 Agent 与订阅工具"
+                  title={t("agents.ui.goPluginManage")}
                   className={`inline-flex w-full items-center gap-1.5 rounded-lg border border-dashed border-zinc-300 bg-zinc-50/70 px-2 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-brand-500/70 hover:bg-brand-50/50 hover:text-brand-900 dark:border-zinc-700 dark:bg-zinc-900/40 dark:text-zinc-200 dark:hover:border-brand-400/60 dark:hover:bg-brand-500/10 dark:hover:text-brand-100 ${
                     agentRailCollapsed
                       ? "@3xl:mx-auto @3xl:h-10 @3xl:w-11 @3xl:justify-center @3xl:rounded-xl @3xl:px-0 @3xl:py-0"
@@ -1211,8 +1242,10 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     aria-hidden="true"
                   />
                   <span className={agentRailCollapsed ? "@3xl:hidden" : ""}>
-                    <span className="@3xl:hidden">插件</span>
-                    <span className="hidden @3xl:inline">插件管理 · 扩展更多</span>
+                    <span className="@3xl:hidden">{t("agents.ui.pluginTab")}</span>
+                    <span className="hidden @3xl:inline">
+                      {t("agents.ui.pluginManageExtend")}
+                    </span>
                   </span>
                 </button>
               </div>
@@ -1223,7 +1256,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
       {/* 当前选中 Agent 的固定顶栏 + 固定订阅工具栏 + 独立滚动工作区 */}
       {activeBinding && (
         <section
-          aria-label={`${activeBinding.name} 专属配置工作室`}
+          aria-label={t("agents.ui.workspaceTitle", { name: activeBinding.name })}
           className="@container/studio flex min-h-0 min-w-0 flex-1 flex-col bg-white dark:bg-zinc-900/90"
         >
           {/* A. 固定顶栏：Agent 身份、自适应单排主操作与底边下划线 3 分区 Tab */}
@@ -1241,7 +1274,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     </span>
                     {libraryLoading ? (
                       <span className="badge border-zinc-300 bg-zinc-100 text-zinc-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400">
-                        读取中
+                        {t("agents.ui.readingShort")}
                       </span>
                     ) : (
                       renderStatusBadge(activeBinding.status, true)
@@ -1256,7 +1289,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     <code className="truncate font-mono">{activeBinding.configPath}</code>
                     {activeBinding.lastHitAt && (
                       <span className="hidden shrink-0 @2xl/studio:inline">
-                        · 最近调用：{activeBinding.lastHitAt}
+                        {t("agents.ui.recentCall")}{activeBinding.lastHitAt}
                       </span>
                     )}
                   </div>
@@ -1266,8 +1299,8 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
               <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
-                  title="预览配置 Diff"
-                  aria-label="预览配置 Diff"
+                  title={t("agents.ui.previewConfigDiff")}
+                  aria-label={t("agents.ui.previewConfigDiff")}
                   onClick={() =>
                     setDiffModal({
                       binding: activeBinding,
@@ -1283,7 +1316,9 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   className="btn btn-xs btn-secondary gap-1"
                 >
                   <FileCode2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span className="hidden @lg/studio:inline">预览 Diff</span>
+                  <span className="hidden @lg/studio:inline">
+                    {t("agents.ui.previewDiffShort")}
+                  </span>
                 </button>
 
                 {activeBinding.status === "drifted" ? (
@@ -1311,16 +1346,16 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 ) : activeBinding.agentId === "opencode" ? (
                   <span
                     className="hidden text-[11px] text-zinc-400 @lg/studio:inline"
-                    title="OpenCode 为终端客户端，配置在下次启动/新会话生效"
+                    title={t("agents.ui.opencodeTerminalHint")}
                   >
-                    下次启动生效
+                    {t("agents.ui.nextLaunch")}
                   </span>
                 ) : !activeBinding.installed ? (
                   <span
                     className="hidden text-[11px] text-zinc-400 @lg/studio:inline"
-                    title="未检测到该客户端安装，请先在系统设置配置客户端路径"
+                    title={t("agents.ui.clientNotInstalled")}
                   >
-                    未安装
+                    {t("agents.ui.notInstalled")}
                   </span>
                 ) : (
                   <button
@@ -1328,8 +1363,18 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     onClick={() => void restartAgentClient(activeBinding.agentId)}
                     disabled={restartingAgentId === activeBinding.agentId}
                     aria-busy={restartingAgentId === activeBinding.agentId}
-                    title={`${activeBinding.running ? "重启" : "启动"} ${activeBinding.name} 以加载最新 Qwitch 配置`}
-                    aria-label={`${activeBinding.running ? "重启" : "启动"} ${activeBinding.name}`}
+                    title={t("agents.ui.reloadForConfig", {
+                      action: activeBinding.running
+                        ? t("agents.ui.restart")
+                        : t("agents.ui.start"),
+                      name: activeBinding.name,
+                    })}
+                    aria-label={t("agents.ui.reloadAria", {
+                      action: activeBinding.running
+                        ? t("agents.ui.restart")
+                        : t("agents.ui.start"),
+                      name: activeBinding.name,
+                    })}
                     className="btn btn-xs btn-sky-soft gap-1 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     <RotateCcw
@@ -1338,21 +1383,21 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     />
                     <span className="hidden @lg/studio:inline">
                       {restartingAgentId === activeBinding.agentId
-                        ? "处理中…"
+                        ? t("common.processing")
                         : activeBinding.running
-                          ? "重启"
-                          : "启动"}
+                          ? t("agents.ui.restart")
+                          : t("agents.ui.start")}
                     </span>
                   </button>
                 )}
 
                 <OverflowMenu
-                  label={`${activeBinding.name} 更多操作`}
+                  label={t("agents.ui.moreActionsAria", { name: activeBinding.name })}
                   items={[
                     ...(activeBinding.mountedPoolIds.length > 0
                       ? [
                           {
-                            label: "全部解绑并还原",
+                            label: t("agents.ui.unbindAllRestore"),
                             icon: Unlink,
                             danger: true,
                             onSelect: () => openDiffForMountChange(activeBinding, []),
@@ -1360,7 +1405,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                         ]
                       : []),
                     {
-                      label: "强制清除 Qwitch 写入",
+                      label: t("agents.ui.forceClearWrites"),
                       icon: Trash2,
                       danger: true,
                       onSelect: () =>
@@ -1399,7 +1444,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   ) : (
                     <Copy className="h-3 w-3" aria-hidden="true" />
                   )}
-                  复制 NO_PROXY
+                  {t("agents.ui.copyNoProxy")}
                 </button>
               </div>
             )}
@@ -1459,7 +1504,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   }`}
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>接入设置</span>
+                  <span>{t("agents.ui.connectionSettings")}</span>
                 </button>
               </div>
 
@@ -1470,7 +1515,9 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                         ...(configuredToolIds.length > 1
                           ? [
                               {
-                                label: `同步全部 ${configuredToolIds.length} 个订阅到其余 Agent`,
+                                label: t("agents.ui.syncAllSubscriptions", {
+                                  count: configuredToolIds.length,
+                                }),
                                 icon: CopyCheck,
                                 onSelect: () =>
                                   syncAllToolModelPlansToAllAgents(activeBinding.agentId),
@@ -1478,7 +1525,10 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                             ]
                           : []),
                         ...modelPlanGlobalSources.map((source) => ({
-                          label: `从 ${source.name} 复制全部 ${source.toolCount} 个订阅`,
+                          label: t("agents.ui.copyAllFrom", {
+                            name: source.name,
+                            count: source.toolCount,
+                          }),
                           icon: Copy,
                           onSelect: () =>
                             copyAgentAllToolModelPlans(source.agentId, activeBinding.agentId),
@@ -1491,7 +1541,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     {globalItems.length > 0 && (
                       <OverflowMenu
                         display="text"
-                        label="全部方案"
+                        label={t("agents.ui.allPlans")}
                         items={globalItems}
                       />
                     )}
@@ -1499,11 +1549,11 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       <button
                         type="button"
                         onClick={onOpenPluginSettings}
-                        title="前往插件管理安装或配置更多订阅工具"
+                        title={t("agents.ui.goPluginManageSubscriptions")}
                         className="inline-flex items-center gap-1 rounded-lg border border-dashed border-zinc-300 bg-zinc-50/70 px-2 py-1 text-xs font-medium text-zinc-600 transition hover:border-brand-500/70 hover:bg-brand-50/50 hover:text-brand-900 dark:border-zinc-700 dark:bg-zinc-900/50 dark:text-zinc-300 dark:hover:border-brand-400/60 dark:hover:bg-brand-500/10 dark:hover:text-brand-100"
                       >
                         <Puzzle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        <span>插件</span>
+                        <span>{t("agents.ui.pluginTab")}</span>
                       </button>
                     )}
                   </div>
@@ -1523,28 +1573,36 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             <div className="space-y-2.5">
               {isApiProviderToolId(activeToolId) && toolAccounts.length === 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.08] p-3 text-xs text-amber-800 dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200">
-                  <span>当前 API 厂商尚未添加 API Key：请先到「API 资产」为「{activeToolName}」添加至少一把 Key。</span>
+                  <span>
+                    {t("agents.ui.apiKeyMissingPrefix")}
+                    {activeToolName}
+                    {t("agents.ui.apiKeyMissingSuffix")}
+                  </span>
                   {onNavigate && (
                     <button
                       type="button"
                       onClick={() => onNavigate(activeToolId)}
                       className="btn btn-xs btn-secondary shrink-0 gap-1"
                     >
-                      前往添加 Key
+                      {t("agents.ui.goAddKey")}
                       <ArrowRight className="h-3 w-3" aria-hidden="true" />
                     </button>
                   )}
                 </div>
               )}
               <section
-                aria-label={`${activeToolName} 订阅模型选择`}
+                aria-label={t("agents.ui.subscriptionModelPickerAria", {
+                  tool: activeToolName,
+                })}
                 className="flex flex-col justify-between gap-2.5"
               >
                 <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                        {activeToolName} 订阅模型
+                        {t("agents.ui.subscriptionModelsWithTool", {
+                          tool: activeToolName,
+                        })}
                       </h3>
                       <span
                         className={`badge ${
@@ -1556,7 +1614,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                         }`}
                         title={
                           modelSourceBadge.tone === "warn"
-                            ? "该工具没有可用的探测接口，当前列表来自静态兜底表，可能与真实可用模型不一致；可点「刷新全部模型」或「套用推荐目录」"
+                            ? t("agents.ui.staticCatalogWarning")
                             : undefined
                         }
                       >
@@ -1564,13 +1622,15 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       </span>
                       <span
                         className="text-[11px] text-zinc-500 dark:text-zinc-400"
-                        title={`将以 ${activeToolId}/模型名 暴露给 ${activeBinding.name}，勾选即实时写入配置`}
+                        title={t("agents.ui.exposeHint", {
+                          tool: activeToolId,
+                          name: activeBinding.name,
+                        })}
                       >
-                        已勾选{" "}
-                        <strong className="text-zinc-900 dark:text-zinc-100">
-                          {enabledBareModelIds.length}
-                        </strong>{" "}
-                        / {toolModelOptions.length} 个模型
+                        {t("agents.ui.checkedModels", {
+                          count: enabledBareModelIds.length,
+                          total: toolModelOptions.length,
+                        })}
                       </span>
                     </div>
 
@@ -1578,9 +1638,12 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       {modelPlanCopySources.length > 0 && (
                         <OverflowMenu
                           display="text"
-                          label="复制本订阅"
+                          label={t("agents.ui.copyThisSubscription")}
                           items={modelPlanCopySources.map((source) => ({
-                            label: `${source.name}（${source.modelCount} 个模型）`,
+                            label: t("agents.ui.sourceWithCount", {
+                              name: source.name,
+                              count: source.modelCount,
+                            }),
                             icon: Copy,
                             onSelect: () =>
                               copyAgentToolModelPlan(
@@ -1598,10 +1661,10 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                           syncAgentToolModelPlanToAllAgents(activeBinding.agentId, activeToolId)
                         }
                         className="btn btn-xs btn-secondary gap-1 disabled:opacity-45"
-                        title="把当前订阅的模型与默认模型写入其余所有 Agent；跨订阅请用上方「全部订阅方案」"
+                        title={t("agents.ui.syncThisHint")}
                       >
                         <CopyCheck className="h-3 w-3 text-brand-500" aria-hidden="true" />
-                        同步本订阅
+                        {t("agents.ui.syncThis")}
                       </button>
                       {presetAvailable &&
                         modelSourceBadge.tone === "warn" &&
@@ -1612,10 +1675,10 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                               applyAccountPresetModels(toolAccountsForScope[0].accountId)
                             }
                             className="btn btn-xs btn-primary gap-1"
-                            title="用内置推荐目录替换当前静态兜底列表（来源标记为「内置预设」）"
+                            title={t("agents.ui.applyPresetHint")}
                           >
                             <Sparkles className="h-3 w-3" aria-hidden="true" />
-                            套用推荐目录
+                            {t("agents.ui.applyPreset")}
                           </button>
                         )}
                       <button
@@ -1623,14 +1686,14 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                         disabled={isRefreshingModels}
                         onClick={() => void refreshUpstreamModels()}
                         className="btn btn-xs btn-secondary gap-1"
-                        title="向全部已接入订阅工具的上游账号重新探测真实模型目录（含本机客户端目录）"
-                        aria-label="刷新全部订阅工具的真实模型目录"
+                        title={t("agents.ui.refreshAllHint")}
+                        aria-label={t("agents.ui.refreshAllTitle")}
                       >
                         <RefreshCw
                           className={`h-3 w-3 ${isRefreshingModels ? "animate-spin" : ""}`}
                           aria-hidden="true"
                         />
-                        刷新全部模型
+                        {t("agents.ui.refreshAll")}
                       </button>
                     </div>
                   </div>
@@ -1639,9 +1702,11 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     <div className="flex flex-wrap items-start gap-2 rounded-xl border border-amber-500/25 bg-amber-500/[0.07] px-3 py-2 text-[11px] leading-relaxed text-amber-800 dark:text-amber-300">
                       <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <span className="min-w-0 flex-1">
-                        <strong className="font-medium">{activeToolName} 暂不支持网关调度。</strong>
+                        <strong className="font-medium">
+                          {activeToolName} {t("agents.ui.gatewayUnsupported")}
+                        </strong>
                         {gatewayUnsupportedReason(activeToolId)}
-                        这里展示的模型目录仅用于和客户端对照。
+                        {t("agents.ui.catalogClientOnly")}
                       </span>
                     </div>
                   )}
@@ -1650,8 +1715,11 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     <div className="flex flex-wrap items-start gap-2 rounded-xl border border-sky-500/25 bg-sky-500/[0.07] px-3 py-2 text-[11px] leading-relaxed text-sky-800 dark:text-sky-300">
                       <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <span className="min-w-0 flex-1">
-                        当前使用本机导入的码道凭据：Qwitch 会用它签名直连，但<strong className="font-medium">不会主动刷新</strong>（刷新会与 IDE 互踢）。
-                        STS 到期后请求会失败，届时重新导入一次即可。
+                        {t("agents.ui.codeartsReadonlyPrefix")}
+                        <strong className="font-medium">
+                          {t("agents.ui.codeartsReadonlyStrong")}
+                        </strong>
+                        {t("agents.ui.codeartsReadonlySuffix")}
                       </span>
                     </div>
                   )}
@@ -1712,7 +1780,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   {/* 一键批量勾选工具栏 */}
                   <div
                     role="toolbar"
-                    aria-label="模型批量选择工具栏"
+                    aria-label={t("agents.ui.modelBulkToolbarAria")}
                     className="flex flex-wrap items-center gap-1.5 border-b border-zinc-100 pb-2 dark:border-zinc-800/80"
                   >
                     <button
@@ -1757,7 +1825,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       }
                       className="btn btn-xs btn-secondary"
                     >
-                      反选
+                      {t("agents.ui.invertSelection")}
                     </button>
                     <button
                       type="button"
@@ -1777,10 +1845,10 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       toolModelOptions.length === 0 ? (
                         <div className="col-span-full flex flex-col items-center gap-2 rounded-xl border border-dashed border-zinc-200 py-8 text-center dark:border-zinc-800">
                           <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                            {activeToolName} 暂无模型目录：该工具没有可用的自动探测接口
+                            {activeToolName} {t("agents.ui.noCatalog")}
                           </span>
                           <span className="text-[11px] text-zinc-400">
-                            可先点「刷新全部模型」读取上游目录；仍为空时用「套用推荐目录」按真实账号核对后的内置清单
+                            {t("agents.ui.noCatalogHint")}
                           </span>
                           <div className="flex flex-wrap items-center justify-center gap-1.5">
                             {presetAvailable && toolAccountsForScope[0] && (
@@ -1792,14 +1860,14 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                 className="btn btn-xs btn-primary gap-1"
                               >
                                 <Sparkles className="h-3 w-3" aria-hidden="true" />
-                                套用推荐目录
+                                {t("agents.ui.applyPreset")}
                               </button>
                             )}
                           </div>
                         </div>
                       ) : (
                         <div className="col-span-full rounded-xl border border-dashed border-zinc-200 py-8 text-center text-xs text-zinc-400 dark:border-zinc-800">
-                          当前筛选条件下无匹配模型
+                          {t("agents.ui.noMatchingModels")}
                         </div>
                       )
                     ) : (
@@ -1830,13 +1898,15 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                               type="button"
                               role="checkbox"
                               aria-checked={checked}
-                              aria-label={`选择模型 ${opt.displayName}`}
+                              aria-label={t("agents.ui.selectModelAria", {
+                                model: opt.displayName,
+                              })}
                               disabled={scopeNotSelectable}
                               title={
                                 scopeNotSelectable
                                   ? gatewayUnsupported
-                                    ? "该工具未接入网关调度，模型勾选不会生效"
-                                    : "该工具账号为本机只读凭据，不参与网关调度"
+                                    ? t("agents.ui.notGatewayRouted")
+                                    : t("agents.ui.readonlyCredentials")
                                   : undefined
                               }
                               onClick={() => {
@@ -1884,35 +1954,35 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                   {opt.source === "manual" ? (
                                     <span
                                       className="rounded bg-sky-500/12 px-1.5 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300"
-                                      title="由你手工填写"
+                                      title={t("agents.ui.sourceManualDesc")}
                                     >
-                                      手工
+                                      {t("agents.ui.sourceManual")}
                                     </span>
                                   ) : opt.source === "preset" ? (
                                     <span
                                       className="rounded bg-indigo-500/12 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300"
-                                      title="内置推荐目录，未与上游核对；如与实际不符请修改"
+                                      title={t("agents.ui.sourcePresetDesc")}
                                     >
-                                      预设
+                                      {t("agents.ui.sourcePreset")}
                                     </span>
                                   ) : opt.source === "client" ? (
                                     <span
                                       className="rounded bg-teal-500/12 px-1.5 py-0.5 text-[11px] font-medium text-teal-700 dark:text-teal-300"
-                                      title="从本机客户端读取的真实模型清单"
+                                      title={t("agents.ui.sourceClientDesc")}
                                     >
-                                      本机
+                                      {t("agents.ui.sourceClient")}
                                     </span>
                                   ) : opt.source !== "live" ? (
                                     <span
                                       className="rounded bg-amber-500/12 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300"
-                                      title="该条目来自静态兜底表，未经过上游探测"
+                                      title={t("agents.ui.sourceCacheDesc")}
                                     >
-                                      未探测
+                                      {t("agents.ui.sourceUnprobed")}
                                     </span>
                                   ) : null}
                                   {opt.isFree ? (
                                     <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                                      免费
+                                      {t("agents.ui.free")}
                                     </span>
                                   ) : typeof opt.creditMultiplier === "number" ? (
                                     <span
@@ -1932,7 +2002,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                             {isCurrentDefault ? (
                               <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
                                 <Star className="h-3 w-3 fill-current" aria-hidden="true" />
-                                默认模型
+                                {t("agents.ui.defaultModel")}
                               </span>
                             ) : (
                               <button
@@ -1947,7 +2017,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                 }
                                 className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-brand-700 transition hover:bg-brand-500/10 disabled:opacity-40 disabled:hover:bg-transparent dark:text-brand-300"
                               >
-                                设为默认
+                                {t("agents.ui.setDefault")}
                               </button>
                             )}
                           </div>
@@ -1960,7 +2030,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             </div>
             ) : (
               <NoSubscriptionAssets
-                agentName={activeBinding?.name ?? "该应用"}
+                agentName={activeBinding?.name ?? t("agents.ui.thisApp")}
                 loading={libraryLoading}
                 onNavigate={onNavigate}
               />
@@ -1972,21 +2042,21 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             <div className="space-y-3">
               {isApiProviderToolId(activeToolId) && toolAccounts.length === 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.08] p-3 text-xs text-amber-800 dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200">
-                  <span>当前 API 厂商尚未添加 API Key：请先到「API 资产」添加 Key 后，即可在此编排多 Key 主备与轮询。</span>
+                  <span>{t("agents.ui.apiKeyMissingScheduling")}</span>
                   {onNavigate && (
                     <button
                       type="button"
                       onClick={() => onNavigate(activeToolId)}
                       className="btn btn-xs btn-secondary shrink-0 gap-1"
                     >
-                      前往添加 Key
+                      {t("agents.ui.goAddKey")}
                       <ArrowRight className="h-3 w-3" aria-hidden="true" />
                     </button>
                   )}
                 </div>
               )}
               <section
-                aria-label={`${activeToolName} 同工具账号调度方案`}
+                aria-label={t("agents.ui.schedulingTitle", { tool: activeToolName })}
                 className="flex flex-col gap-3.5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1994,14 +2064,17 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     <div className="flex items-center gap-1.5">
                       <Crown className="h-4 w-4 text-amber-500" aria-hidden="true" />
                       <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                        {activeToolName} 主备账号调度
+                        {activeToolName} {t("agents.ui.accountScheduling")}
                       </h3>
                       <span className="badge border-sky-500/25 bg-sky-500/10 text-sky-700 dark:text-sky-300">
-                        {toolAccounts.filter((a) => a.enabled).length}/{toolAccounts.length} 启用
+                        {t("agents.ui.enabledCount", {
+                          enabled: toolAccounts.filter((a) => a.enabled).length,
+                          total: toolAccounts.length,
+                        })}
                       </span>
                     </div>
                     <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-                      同工具额度与模型口径一致 · 仅作用于 {activeBinding.name}
+                      {t("agents.ui.schedulingScopeHint")} {activeBinding.name}
                     </p>
                   </div>
 
@@ -2014,7 +2087,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     className="btn btn-xs btn-secondary gap-1 disabled:opacity-45"
                   >
                     <CopyCheck className="h-3 w-3 text-brand-500" aria-hidden="true" />
-                    同步到全部 Agent
+                    {t("agents.ui.syncAllAgents")}
                   </button>
                 </div>
 
@@ -2039,13 +2112,13 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                               : "border-zinc-200/80 bg-zinc-50/70 text-zinc-700 hover:bg-white dark:border-zinc-800 dark:bg-zinc-950/40 dark:text-zinc-300"
                           }`}
                         >
-                          {mode.shortLabel}
+                          {t(mode.shortLabelKey)}
                         </button>
                       );
                     })}
                   </div>
                   <p className="px-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-                    {activeStrategyDesc}
+                    {t(activeStrategyDescKey)}
                   </p>
                 </div>
 
@@ -2083,7 +2156,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       className="btn btn-xs btn-secondary gap-1 disabled:opacity-45"
                     >
                       <ArrowDownWideNarrow className="h-3 w-3 text-sky-500" aria-hidden="true" />
-                      按额度排顺位
+                      {t("agents.ui.sortByQuota")}
                     </button>
                   </div>
 
@@ -2099,13 +2172,13 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                         }
                         className="rounded border-zinc-300 text-brand-600 focus:ring-brand-500"
                       />
-                      <span>跳过桌面端活跃账号（防互踢）</span>
+                      <span>{t("agents.ui.skipActiveClient")}</span>
                     </label>
 
                     <label className="flex items-center gap-1">
-                      <span>429 冷却</span>
+                      <span>{t("agents.ui.cooldown")}</span>
                       <select
-                        aria-label="429 冷却时长"
+                        aria-label={t("agents.ui.cooldownDuration")}
                         value={currentCooldownSec}
                         onChange={(e) =>
                           updateAgentToolRoutingOptions(activeBinding.agentId, activeToolId, {
@@ -2127,7 +2200,8 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 <div className="grid grid-cols-1 gap-2 @2xl:grid-cols-2">
                   {toolAccounts.length === 0 ? (
                     <div className="col-span-full rounded-xl border border-dashed border-zinc-200 py-8 text-center text-xs text-zinc-400 dark:border-zinc-800">
-                      当前尚未导入 {activeToolName} 账号，可在左侧「账号资产」先导入账号
+                      {t("agents.ui.noAccountsImportedPrefix")} {activeToolName}{" "}
+                      {t("agents.ui.noAccountsImportedSuffix")}
                     </div>
                   ) : (
                     toolAccounts.map((acc, idx) => {
@@ -2159,7 +2233,9 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                       : "bg-zinc-200/80 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
                                   }`}
                                 >
-                                  {isPrimary ? "#1 主账号" : `#${idx + 1} 备用账号`}
+                                  {isPrimary
+                                    ? t("agents.ui.primaryAccount")
+                                    : t("agents.ui.backupAccount", { index: idx + 1 })}
                                 </span>
                                 <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                                   {acc.label}
@@ -2170,17 +2246,19 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                               <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
                                 {acc.isActiveOnClient && (
                                   <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-800 dark:text-amber-300">
-                                    桌面端挂载中
+                                    {t("agents.ui.mountedDesktop")}
                                   </span>
                                 )}
                                 {cooldownRemain > 0 && (
                                   <span className="rounded bg-rose-500/15 px-1.5 py-0.5 font-medium text-rose-700 dark:text-rose-300">
-                                    冷却中 {cooldownRemain}s
+                                    {t("agents.ui.coolingSeconds", {
+                                      secs: cooldownRemain,
+                                    })}
                                   </span>
                                 )}
                                 {isReadonlyCodeArts && (
                                   <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-800 dark:text-amber-300">
-                                    仅读客户端凭据（需隔离授权）
+                                    {t("agents.ui.readonlyClientCreds")}
                                   </span>
                                 )}
                               </div>
@@ -2199,7 +2277,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                   }
                                   className="btn btn-xs btn-primary"
                                 >
-                                  设为主号
+                                  {t("agents.ui.setPrimary")}
                                 </button>
                               )}
 
@@ -2207,7 +2285,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                 <>
                                   <button
                                     type="button"
-                                    aria-label={`上移 ${acc.label}`}
+                                    aria-label={t("agents.ui.moveUpAria", { label: acc.label })}
                                     disabled={idx === 0}
                                     onClick={() =>
                                       reorderAgentToolAccount(
@@ -2223,7 +2301,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                   </button>
                                   <button
                                     type="button"
-                                    aria-label={`下移 ${acc.label}`}
+                                    aria-label={t("agents.ui.moveDownAria", { label: acc.label })}
                                     disabled={idx === toolAccounts.length - 1}
                                     onClick={() =>
                                       reorderAgentToolAccount(
@@ -2268,7 +2346,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                   onClick={() => authorizeCodeArtsIsolated(acc.accountId)}
                                   className="btn btn-xs btn-secondary"
                                 >
-                                  签发独立 OAuth
+                                  {t("agents.ui.issueOAuth")}
                                 </button>
                               )}
                               {activeAgentPool && !acc.id.startsWith("cand-") && (
@@ -2280,7 +2358,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                         }
                                         className="rounded-lg border border-emerald-500/40 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
                                       >
-                                        解除冷却
+                                        {t("agents.ui.clearCooldown")}
                                       </button>
                                     ) : (
                                       <button
@@ -2290,7 +2368,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                         }
                                         className="rounded-lg border border-zinc-200 px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
                                       >
-                                        临时冷却
+                                        {t("agents.ui.tempCooldown")}
                                       </button>
                                     )
                                   )}
@@ -2311,7 +2389,9 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                         : "bg-zinc-200 text-zinc-600 hover:bg-zinc-300 dark:bg-zinc-800 dark:text-zinc-400"
                                     }`}
                                   >
-                                    {acc.enabled ? "参与调度" : "已停用"}
+                                    {acc.enabled
+                                      ? t("agents.ui.participate")
+                                      : t("agents.ui.disabledState")}
                                   </button>
                             </div>
                           </div>
@@ -2324,7 +2404,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             </div>
             ) : (
               <NoSubscriptionAssets
-                agentName={activeBinding?.name ?? "该应用"}
+                agentName={activeBinding?.name ?? t("agents.ui.thisApp")}
                 loading={libraryLoading}
                 onNavigate={onNavigate}
               />
@@ -2336,7 +2416,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
               <section className="surface-card space-y-3 p-4">
                 <div>
                   <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                    {activeBinding.name} 兼容选项与配置文件
+                    {activeBinding.name} {t("agents.ui.compatOptions")}
                   </h3>
                   <p className="mt-0.5 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
                     {activeBinding.configPath}
@@ -2347,7 +2427,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   {activeBinding.agentId === "claude_desktop" && (
                     <label className="flex w-full cursor-pointer items-center justify-between gap-2">
                       <span>
-                        macOS 独立双开隔离副本（保留官方 Claude 登录态 · 非 Anthropic 模型自动映射{" "}
+                        {t("agents.ui.claudeIsolatedCopy")}{" "}
                         <code>mythos-qwitch-*</code>）
                       </span>
                       <input
@@ -2365,19 +2445,23 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     <div className="flex w-full flex-wrap items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5">
                         <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
-                        已写入 <code>qwitch_models.json</code> · 保留官方 ChatGPT 登录模型直连，解绑不破坏历史线程
+                        {t("agents.ui.written")} <code>qwitch_models.json</code>
+                        {t("agents.ui.codexPreserve")}
                       </span>
                     </div>
                   )}
 
                   {activeBinding.agentId === "dsh" && (
                     <span>
-                      双凭据校验：<code>.env</code> 已写入 · <code>.credentials.yaml</code>{" "}
+                      {t("agents.ui.dualCredentialCheck")}<code>.env</code>{" "}
+                      {t("agents.ui.writtenDot")} <code>.credentials.yaml</code>{" "}
                       {activeBinding.options.dshDualCredsWritten ? (
-                        <strong className="text-emerald-600 dark:text-emerald-400">已同步</strong>
+                        <strong className="text-emerald-600 dark:text-emerald-400">
+                          {t("agents.ui.synced")}
+                        </strong>
                       ) : (
                         <strong className="text-amber-600 dark:text-amber-400">
-                          缺失（待修复）
+                          {t("agents.ui.missingNeedsFix")}
                         </strong>
                       )}
                     </span>
@@ -2386,7 +2470,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   {activeBinding.agentId === "opencode" && (
                     <div className="flex w-full items-center justify-between gap-2">
                       <span>
-                        OpenCode 配置文件格式（切换即时重写 <code>opencode.jsonc</code>）
+                        {t("agents.ui.opencodeConfigFormat")} <code>opencode.jsonc</code>）
                       </span>
                       <button
                         type="button"
@@ -2404,7 +2488,9 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     <div className="flex w-full flex-wrap items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5">
                         <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
-                        已写入 <code>mimocode.jsonc</code>（仅托管 <code>provider.qwitch</code> 节点），桌面端重启后生效
+                        {t("agents.ui.written")} <code>mimocode.jsonc</code>
+                        {t("agents.ui.managedNodesOnly")} <code>provider.qwitch</code>
+                        {t("agents.ui.restartDesktopToApply")}
                       </span>
                     </div>
                   )}
@@ -2413,7 +2499,9 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     <div className="flex w-full flex-wrap items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5">
                         <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
-                        已写入 <code>config.json</code>（仅托管 <code>provider.qwitch</code> 节点），桌面端重启后生效
+                        {t("agents.ui.written")} <code>config.json</code>
+                        {t("agents.ui.managedNodesOnly")} <code>provider.qwitch</code>
+                        {t("agents.ui.restartDesktopToApply")}
                       </span>
                     </div>
                   )}
@@ -2430,7 +2518,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                         {t("agents.endpointGenericLabel")}
                       </h3>
                       <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                        选择已接入的模型后直接生成环境变量，请求将自动按当前 Agent 的同工具主备顺位路由
+                        {t("agents.ui.envVarHint")}
                       </p>
                     </div>
                   </div>
@@ -2439,7 +2527,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     <select
                       value={effectiveCustomWire}
                       onChange={(e) => setCustomModelWire(e.target.value)}
-                      aria-label="选择导出环境变量的目标模型"
+                      aria-label={t("agents.ui.exportEnvModelAria")}
                       className="field-input max-w-full min-w-0 font-mono"
                     >
                       {customExportModels.map((m) => (
@@ -2458,7 +2546,9 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       ) : (
                         <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
                       )}
-                      {copiedId === "customEnv" ? "已复制环境变量" : "复制环境变量"}
+                      {copiedId === "customEnv"
+                        ? t("agents.ui.envCopied")
+                        : t("agents.ui.copyEnv")}
                     </button>
                   </div>
                 </div>
@@ -2513,15 +2603,15 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
         danger
         title={
           clearConfirm?.agentId
-            ? "强制清除该 Agent 的 Qwitch 写入"
-            : "全部清除所有 Agent 的 Qwitch 配置"
+            ? t("agents.ui.forceClearThisAgent")
+            : t("agents.ui.clearAllAgents")
         }
         description={
           clearConfirm?.agentId
-            ? "将仅删除该 Agent 配置中 Qwitch 写入的 provider / 路由 / 令牌键，保留其它配置。此操作可用「全部解绑并还原」前先备份，但强制清除不依赖备份。"
-            : `将对 ${agentBindings.length} 个目标 Agent 执行清除：有备份的还原原始文件，无备份的强制删除 Qwitch 写入。不会删除账号、号池或停止网关。`
+            ? t("agents.ui.forceClearDesc")
+            : t("agents.ui.clearAllDesc", { count: agentBindings.length })
         }
-        confirmLabel="确认清除"
+        confirmLabel={t("agents.ui.confirmClear")}
         onCancel={() => setClearConfirm(null)}
         onConfirm={() => {
           const target = clearConfirm;

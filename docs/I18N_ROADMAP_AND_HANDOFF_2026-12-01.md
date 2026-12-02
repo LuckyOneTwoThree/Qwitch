@@ -2,7 +2,7 @@
 
 > **生成时间**：2026-12-01（同日二次复核更新）  
 > **当前分支**：`main`（`HEAD = 599a5f8`，工作区有未提交改动）  
-> **当前状态**：Phase 4 已全部落地并通过全栈验证；复核时发现原 Phase 2/3 的「已完成」结论偏乐观，号池 / Agent / 账号详情等深层页面仍有大量中文硬编码，已作为 Phase 5 缺口单列（见第 6 节）。
+> **当前状态**：Phase 5 已全部落地并通过全栈验证。第 6 节列出的 P0/P1/P2 缺口均已清零，保留项仅限功能性解析串、审计日志正文与生成脚本内部文案（见第 7 节）。
 
 ---
 
@@ -283,3 +283,34 @@ Phase 1–4 的**基础设施与已列范围**已完成，但用 TypeScript AST 
 - `npm run build`：通过
 - `cargo test --lib`：405 passed
 - `cargo clippy --all-targets -- -D warnings`：通过
+
+---
+
+## 7. Phase 5 完成记录（2026-12-02）
+
+第 6 节列出的全部缺口已按 P0 → P1 → P2 顺序清零，三语词典新增约 300 个键，`zh-CN` / `zh-TW` / `en` 的 Key 与 `{placeholder}` 严格对齐。
+
+### 7.1 已完成范围
+
+| 分组 | 落地内容 |
+| :--- | :--- |
+| P0 主账号视图 | `AccountCard` / `AccountDrawer` / `AccountLedger` / `ledgerModel` / `Dashboard` / `TrayPopover` / `SettingsView` / `LogsView` / `dashboard/types` 的用户可见文案、tooltip、aria 与日期/数字格式化全部接入三语；删除两个不再使用的硬编码标签常量。 |
+| P1 Agent 与号池 | `AgentBindingsView` 的调度策略、模型来源、诊断、批量同步、清除配置等全部接入；`usePoolPrototypeStore` 的 Toast、探测摘要、网关/号池/Agent 操作提示与路由演练叙事全部接入。`messageSanitized` 审计日志按既定策略保持中文。 |
+| P2 数据元信息 | `apiProvider` 厂商名称/分类/tagline、`toolRegistry` 内置工具名称与描述、`modelMeta` 上下文来源说明、`selectors` 签到徽标摘要全部改为词典 getter / `t()`，保持既有中文断言不变。 |
+| 收尾 | 插件取消文案、演练示例提示、API 弹窗未使用描述字段、模拟账号额度桶名称与开发日志前缀一并处理。 |
+
+### 7.2 技术约定
+
+- **数据型文案用 getter**：`TOOL_BRAND_META` 与 `API_PROVIDER_PRESETS` 的本地化字段使用对象 getter 调用 `t()`，避免在模块加载时锁定语言；调用方仍读取 `meta.name` / `preset.tagline`，无需改动消费代码。
+- **日志与 UI 分离**：`usePoolPrototypeStore` 中区分了用户提示（`notify` / `describeProbeResult`）与 `messageSanitized` 审计正文，后者不翻译，避免破坏日志检索。
+- **保留原文清单**：`BatchClaimBanner` / `useFeedbackStore` 的结果解析词、`Dashboard` 的双语搜索同义词、`AccountDrawer` 的 `[aria-label="命令面板"]` 选择器、导入弹窗生成的 shell 片段内部提示均保持原样；这些不是 UI 文案或参与逻辑判断。
+
+### 7.3 验收基线
+
+- `npx tsc --noEmit`：通过
+- `npm run lint`（`--max-warnings=0`）：通过
+- `npm test -- --run`：37 files / 238 tests passed
+- `npm run build`：通过（仅保留既有 chunk > 500 kB 提示）
+- `cargo test`：405 + 3 tests passed
+- `cargo clippy --all-targets -- -D warnings`：通过
+- TypeScript AST 中文扫描：剩余 26 处均为上述保留项，无用户可见硬编码。

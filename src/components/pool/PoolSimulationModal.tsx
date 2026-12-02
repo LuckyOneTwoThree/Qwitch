@@ -25,12 +25,12 @@ import type {
   TargetAgentId,
 } from "../../types/pool";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../AgentBrandIcon";
-import { useI18n } from "../../i18n";
+import { useI18n, type MessageKey } from "../../i18n";
 
-const PRESET_PROMPTS = [
-  "重构 src-tauri/src/gateway/router.rs，加入首字节前 Failover 单测",
-  "分析 Claude Desktop 3p 模式下模型 ID 黑名单正则并生成伪装映射",
-  "检查 DeepSeek Harness 桌面端凭据读取路径与双写逻辑",
+const PRESET_PROMPT_KEYS: MessageKey[] = [
+  "sim.prompt.0",
+  "sim.prompt.1",
+  "sim.prompt.2",
 ];
 
 export function PoolSimulationModal({
@@ -54,7 +54,7 @@ export function PoolSimulationModal({
   const [agentId, setAgentId] = useState<TargetAgentId>("dsh");
   const [poolId, setPoolId] = useState<string>(defaultPoolId || pools[0]?.id || "");
   const [modelId, setModelId] = useState<string>(defaultModelId || "");
-  const [prompt, setPrompt] = useState<string>(PRESET_PROMPTS[0]);
+  const [prompt, setPrompt] = useState<string>(t(PRESET_PROMPT_KEYS[0]));
   const [failureMode, setFailureMode] =
     useState<RunPoolSimulationInput["failureMode"]>("429_first");
   const [sessionSeq, setSessionSeq] = useState<number>(1);
@@ -307,11 +307,11 @@ export function PoolSimulationModal({
                 {t("sim.promptTitle")}
               </label>
               <div className="flex gap-1">
-                {PRESET_PROMPTS.map((p, i) => (
+                {PRESET_PROMPT_KEYS.map((p, i) => (
                   <button
                     key={i}
                     type="button"
-                    onClick={() => setPrompt(p)}
+                    onClick={() => setPrompt(t(p))}
                     className="chip border border-zinc-200 dark:border-zinc-700"
                   >
                     {t("sim.presetLabel", { num: i + 1 })}

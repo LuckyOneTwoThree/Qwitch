@@ -69,7 +69,7 @@ export function PluginCenterCard({
       const msg = String(e);
       // 后端取消文案随语言变化；取消是用户主动行为，不应弹错误提示。
       const cancelled =
-        msg.includes("已取消") ||
+        msg.includes(t("plugins.cancelledText")) ||
         /cancel+ed/i.test(msg) ||
         msg.includes("trust was not granted");
       if (!cancelled) {

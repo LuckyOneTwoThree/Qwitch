@@ -77,7 +77,7 @@ export function useApiProviderStore({
         if (cancelled) fn();
         else unlisten = fn;
       })
-      .catch((err) => console.warn("[Qwitch] 监听 api-providers-updated 失败：", err));
+      .catch((err) => console.warn(t("dev.listenFailed", { event: "api-providers-updated" }), err));
     return () => {
       cancelled = true;
       unlisten?.();

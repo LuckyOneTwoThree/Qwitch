@@ -1158,7 +1158,7 @@ export function Dashboard({
                         {running && count > 0 && (
                           <span
                             aria-hidden="true"
-                            title="客户端运行中"
+                            title={t("dashboard.clientRunning")}
                             className="h-1 w-1 shrink-0 rounded-full bg-emerald-500"
                           />
                         )}
@@ -1434,11 +1434,12 @@ export function Dashboard({
           <div className="flex items-center justify-between gap-2 px-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
             <span
               className="flex items-center gap-1"
-              title={`Local-First 加密库：凭据经系统钥匙串与 AES-256-GCM 加密落盘；${
-                appSettings.closeToTray !== false
-                  ? "关闭主窗将隐藏至菜单栏。"
-                  : "关闭主窗将直接退出。"
-              }`}
+              title={t("dashboard.encryptionLocalFirst", {
+                closeAction:
+                  appSettings.closeToTray !== false
+                    ? t("dashboard.closeToTrayHide")
+                    : t("dashboard.closeToTrayQuit"),
+              })}
             >
               <Lock className="h-3 w-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
               <span className="font-mono">v{__APP_VERSION__}</span>
@@ -1820,7 +1821,7 @@ export function Dashboard({
                     它曾经在内容流里，滚一屏就消失，用户要滚回顶部才能改筛选。 */}
               {/* 紧凑单行指标条：4 项指标收敛为一体式分层条带，兼顾窄高窗口空间与单行不折行 */}
               <section
-                aria-label="当前作用域核心指标"
+                aria-label={t("dashboard.scopeMetricsAria")}
                 className="surface-card grid grid-cols-2 divide-y divide-slate-900/[0.06] overflow-hidden rounded-xl @3xl:grid-cols-4 @3xl:divide-x @3xl:divide-y-0 dark:divide-white/[0.06]"
               >
                 <button
@@ -2011,7 +2012,7 @@ export function Dashboard({
                     列表上方，和分组视图里的模块头保持一致的位置与语义。 */}
                 {activeToolFilter && activeToolMeta && scopeAccounts.length > 0 && (
                   <section
-                    aria-label={`${activeToolMeta.name} 模块操作`}
+                    aria-label={t("dashboard.toolModuleAria", { tool: activeToolMeta.name })}
                     className="flex flex-wrap items-center justify-between gap-2 px-0.5"
                   >
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -2101,7 +2102,7 @@ export function Dashboard({
                 <div
                   role="status"
                   aria-busy="true"
-                  aria-label="正在加载本地账号库"
+                  aria-label={t("dashboard.loadingAccountsAria")}
                   className="grid gap-3.5 [grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))]"
                 >
                   {[0, 1, 2].map((idx) => (

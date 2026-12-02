@@ -553,7 +553,10 @@ export function TrayPopover({
             <div className="surface-card flex items-center justify-between gap-2 px-3 py-2">
               <div
                 className="flex min-w-0 items-center gap-2 text-xs"
-                title={`本地多协议网关监听地址：${gateway.host}:${gateway.port}`}
+                title={t("tray.gatewayAddress", {
+                  host: gateway.host,
+                  port: gateway.port,
+                })}
               >
                 <span
                   className={`h-2 w-2 shrink-0 rounded-full ${
@@ -926,7 +929,7 @@ export function TrayPopover({
                             <div className="flex min-w-0 items-center gap-1.5">
                               {acc.isActiveOnClient && (
                                 <span
-                                  title="当前本机客户端挂载账号"
+                                  title={t("tray.localMountedAccount")}
                                   className="h-2 w-2 shrink-0 rounded-full bg-emerald-500"
                                 />
                               )}

@@ -182,7 +182,7 @@ export function SettingsView({
       setPortCheck({
         available: false,
         inUseBySelf: false,
-        message: "端口必须在 1024–65535 之间",
+        message: t("settings.portRange"),
       });
       return;
     }
@@ -200,7 +200,7 @@ export function SettingsView({
       setPortCheck({
         available: false,
         inUseBySelf: false,
-        message: "端口必须在 1024–65535 之间",
+        message: t("settings.portRange"),
       });
       return;
     }
@@ -214,13 +214,13 @@ export function SettingsView({
           setPendingRestartAgents(names);
           setRestartConfirmOpen(true);
         } else {
-          showToast("端口已更新；当前没有运行中的桌面 Agent", "info");
+          showToast(t("settings.portUpdatedNoAgents"), "info");
         }
       } else {
         setPortCheck({
           available: false,
           inUseBySelf: false,
-          message: res.message ?? "更新失败",
+          message: res.message ?? t("settings.portUpdateFailed"),
         });
       }
     } finally {

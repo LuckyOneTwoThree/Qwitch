@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type { ContextWindowTier } from "../types/pool";
 
 /**
@@ -53,14 +54,18 @@ export function formatModelSpec(opt: ModelSpecInput): string | null {
       }
     }
     if (labels.length > 0) {
-      const ctxPart = `${labels.join(" / ")} 上下文`;
-      return out ? `${ctxPart} · 输出 ${out}` : ctxPart;
+      const ctxLabels = labels.join(" / ");
+      return out
+        ? t("model.spec.tierContextOutput", { labels: ctxLabels, out })
+        : t("model.spec.tierContext", { labels: ctxLabels });
     }
   }
 
   const ctx = formatTokenCount(opt.contextWindow);
   if (!ctx) return null;
-  return out ? `${ctx} 上下文 · 输出 ${out}` : `${ctx} 上下文`;
+  return out
+    ? t("model.spec.contextOutput", { ctx, out })
+    : t("model.spec.context", { ctx });
 }
 
 export function formatModelSpecTitle(opt: ModelSpecInput): string | undefined {
@@ -73,21 +78,21 @@ export function formatModelSpecTitle(opt: ModelSpecInput): string | undefined {
       .map((t) => `${t.label} ${formatTokenCount(t.tokens) ?? t.tokens}`)
       .join(" / ");
     const active = formatTokenCount(opt.contextWindow);
-    const activeNote = active ? `（当前网关默认走 ${active} 档）` : "";
-    return `分档上下文：${tierDesc}${activeNote}`;
+    const activeNote = active ? t("model.spec.activeTier", { active }) : "";
+    return t("model.spec.tierTitle", { desc: tierDesc, note: activeNote });
   }
 
   if (opt.contextSource === "meta") {
-    return `${spec}（models.dev 理论上限，未从上游探测到订阅实测限额）`;
+    return `${spec}${t("model.spec.sourceMeta")}`;
   }
   if (opt.contextSource === "live") {
-    return `${spec}（上游实时探测）`;
+    return `${spec}${t("model.spec.sourceLive")}`;
   }
   if (opt.contextSource === "manual") {
-    return `${spec}（手工配置）`;
+    return `${spec}${t("model.spec.sourceManual")}`;
   }
   if (opt.contextSource === "preset") {
-    return `${spec}（内置预设）`;
+    return `${spec}${t("model.spec.sourcePreset")}`;
   }
   return spec;
 }

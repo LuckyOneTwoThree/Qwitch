@@ -86,20 +86,20 @@ function TraceInspectorContent({
           </div>
           {trace.cacheAffinityHit && (
             <span className="badge whitespace-nowrap border-sky-500/25 bg-sky-500/10 text-sky-700 dark:text-sky-300">
-              缓存亲和命中
+              {t("routing.cacheAffinityHit")}
             </span>
           )}
         </div>
         <div className="mt-2 break-all font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
-          锁定请求：<span className="text-zinc-900 dark:text-zinc-100">{trace.requestedModel}</span>
+          {t("routing.lockedRequest")}<span className="text-zinc-900 dark:text-zinc-100">{trace.requestedModel}</span>
           <span className="mx-1.5 text-zinc-400">→</span>
-          实发模型：<span className="text-zinc-900 dark:text-zinc-100">{trace.finalModel}</span>
+          {t("routing.finalModel")}<span className="text-zinc-900 dark:text-zinc-100">{trace.finalModel}</span>
         </div>
       </div>
 
       <div className="space-y-1.5">
         <div className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">
-          决策时间线（{trace.attempts.length} 步）
+          {t("routing.timeline", { count: trace.attempts.length })}
         </div>
         {trace.attempts.map((att, idx) => (
           <div
@@ -179,7 +179,7 @@ export function RoutingTraceView({
 }: {
   onOpenSimulation: (poolId?: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, formatNumber } = useI18n();
   const { traces, pools, agentBindings, candidates, isWorkspaceReady, refreshWorkspace } =
     usePoolPrototype();
   const [agentFilter, setAgentFilter] = useState<"all" | TargetAgentId>("all");
@@ -341,10 +341,10 @@ export function RoutingTraceView({
           <div className="flex items-center gap-1.5">
             <Activity className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" aria-hidden="true" />
             <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-              采样 {stats.total}
+              {t("routing.sample", { count: stats.total })}
             </span>
             <span className="badge border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
-              成功率 {stats.successRate}%
+              {t("routing.successRate", { rate: stats.successRate })}
             </span>
           </div>
 
@@ -582,9 +582,11 @@ export function RoutingTraceView({
                     <span className="badge badge-neutral">{trace.poolName}</span>
                     <span className="font-mono tabular-nums">{trace.ttftMs}ms</span>
                     <span className="font-mono tabular-nums">
-                      {trace.totalTokens.toLocaleString("zh-CN")} tok
+                      {formatNumber(trace.totalTokens)} tok
                     </span>
-                    <span className="tabular-nums">{trace.attempts.length} 步决策</span>
+                    <span className="tabular-nums">
+                      {t("routing.steps", { count: trace.attempts.length })}
+                    </span>
                   </div>
                 </button>
 

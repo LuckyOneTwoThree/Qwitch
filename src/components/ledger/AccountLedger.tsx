@@ -335,7 +335,7 @@ export function AccountLedger({
                 {clientStatuses[account.toolId]?.isRunning && (
                   <span
                     className="h-1 w-1 shrink-0 rounded-full bg-emerald-500"
-                    title="客户端运行中"
+                    title={t("ledger.clientRunning")}
                     aria-hidden="true"
                   />
                 )}
@@ -395,7 +395,7 @@ export function AccountLedger({
                 {quota.pct === null ? (
                   <span
                     className="text-[10.5px] text-zinc-400 dark:text-zinc-600"
-                    title={quota.kind === "balance" ? "服务端未给出可信总量，不做百分比推测" : undefined}
+                    title={quota.kind === "balance" ? t("drawer.noPercentBalance") : undefined}
                   >
                     —
                   </span>
@@ -403,7 +403,7 @@ export function AccountLedger({
                   <>
                     <span
                       role="progressbar"
-                      aria-label={`${account.label} 水位`}
+                      aria-label={t("ledger.waterLevelAria", { label: account.label })}
                       aria-valuenow={quota.pct}
                       aria-valuemin={0}
                       aria-valuemax={100}
@@ -436,7 +436,11 @@ export function AccountLedger({
                 className={`ledger-col-sync items-center font-mono text-[10.5px] ${
                   stale ? "text-amber-700 dark:text-amber-300" : "text-zinc-500 dark:text-zinc-400"
                 }`}
-                title={account.latestQuota?.fetchedAt ? "最近一次额度同步时间" : "尚未查询额度"}
+                title={
+                  account.latestQuota?.fetchedAt
+                    ? t("ledger.syncTimeTitle")
+                    : t("ledger.notQueriedTitle")
+                }
               >
                 <span className="truncate">{syncLabel}</span>
               </span>
@@ -446,8 +450,8 @@ export function AccountLedger({
                   type="button"
                   onClick={() => void runForAccount(account, () => refreshAccountQuota(account.id))}
                   disabled={busy || batchRunning || !canQuery}
-                  aria-label={`查额 ${account.label}`}
-                  title={canQuery ? "刷新额度" : "该适配器不支持查额"}
+                  aria-label={t("ledger.queryAria", { label: account.label })}
+                  title={canQuery ? t("ledger.refreshQuota") : t("ledger.queryUnsupported")}
                   className="ledger-act-secondary btn btn-icon btn-ghost h-6 w-6 shrink-0 !p-0 disabled:opacity-40"
                 >
                   <RefreshCw className={`h-3 w-3 ${busy ? "animate-spin" : ""}`} aria-hidden="true" />
@@ -458,8 +462,12 @@ export function AccountLedger({
                     type="button"
                     onClick={() => void runForAccount(account, () => claimDailyBatch([account.id]))}
                     disabled={busy || batchRunning}
-                    aria-label={`领取 ${account.label}`}
-                    title={claim === "verify" ? "先核实今日签到状态，未领则自动领取" : "领取今日签到福利"}
+                    aria-label={t("ledger.claimAria", { label: account.label })}
+                    title={
+                      claim === "verify"
+                        ? t("ledger.claimVerifyTitle")
+                        : t("ledger.claimTitle")
+                    }
                     className="ledger-act-secondary btn btn-icon h-6 w-6 shrink-0 !p-0 text-brand-700 disabled:opacity-40 dark:text-brand-300"
                   >
                     <Sparkles className="h-3 w-3" aria-hidden="true" />
@@ -471,8 +479,8 @@ export function AccountLedger({
                     type="button"
                     onClick={() => requestColdSwitch(account)}
                     disabled={busy || batchRunning}
-                    aria-label={`切换 ${account.label} 至桌面端`}
-                    title="切换至桌面端"
+                    aria-label={t("ledger.switchAria", { label: account.label })}
+                    title={t("ledger.switchTitle")}
                     className="ledger-act-secondary btn btn-icon btn-ghost h-6 w-6 shrink-0 !p-0 disabled:opacity-40"
                   >
                     <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />

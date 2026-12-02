@@ -444,7 +444,7 @@ export function LogsPanel({
   setConfirmLogAction,
   toggleSelectLog,
 }: LogsPanelProps) {
-  const { t } = useI18n();
+  const { t, formatDateTime, formatTime } = useI18n();
   const { adapters, logs, logScope, hasMoreLogs, loadMoreLogs, archiveLogs, unarchiveLogs, deleteLogs } = useQwitch();
   const [loadingMoreLogs, setLoadingMoreLogs] = useState(false);
   const selectedLogIdSet = useMemo(() => new Set(selectedLogIds), [selectedLogIds]);
@@ -475,20 +475,20 @@ export function LogsPanel({
                   >
                     <span>{group.day}</span>
                     <span className="tabular-nums text-zinc-500 dark:text-zinc-400">
-                      {group.items.length} 条
+                      {t("logs.count", { count: group.items.length })}
                     </span>
                   </div>
                   <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
                     {group.items.map((log) => {
                       const actionMeta = ACTION_TYPE_META[log.actionType] ?? {
-                        label: log.actionType,
                         style: "badge-neutral",
                       };
+                      const actionLabel = getActionTypeLabel(log.actionType);
                       const toolName = getToolBrandMeta(log.toolId, adapters).name;
                       const checked = selectedLogIdSet.has(log.id);
                       const createdDate = new Date(log.createdAt);
-                      const createdFull = createdDate.toLocaleString("zh-CN");
-                      const createdTime = createdDate.toLocaleTimeString("zh-CN", {
+                      const createdFull = formatDateTime(createdDate);
+                      const createdTime = formatTime(createdDate, {
                         hour: "2-digit",
                         minute: "2-digit",
                         second: "2-digit",
@@ -513,7 +513,11 @@ export function LogsPanel({
                                   ? "opacity-100"
                                   : "opacity-45 group-hover:opacity-100 focus-visible:opacity-100"
                               }`}
-                              aria-label={checked ? "取消选择该条日志" : "选择该条日志"}
+                              aria-label={
+                                checked
+                                  ? t("logs.deselectOneAria")
+                                  : t("logs.selectOneAria")
+                              }
                             >
                               {checked ? (
                                 <CheckSquare className="h-3.5 w-3.5 text-brand-700 dark:text-brand-300" aria-hidden="true" />
@@ -525,7 +529,7 @@ export function LogsPanel({
                             <span
                               className={`badge shrink-0 ${actionMeta.style}`}
                             >
-                              {actionMeta && getActionTypeLabel(log.actionType)}
+                              {actionLabel}
                             </span>
                             <span
                               className={`badge shrink-0 ${

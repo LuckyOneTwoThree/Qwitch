@@ -1901,9 +1901,8 @@ impl QwitchDatabase {
             let Some(agent_id) = TargetAgentId::from_id(&aid) else {
                 continue;
             };
-            let mounted_pool_ids: Vec<String> =
-                serde_json::from_str(&pools_json).unwrap_or_default();
-            let options: AgentBindingOptions = serde_json::from_str(&opts_json).unwrap_or_default();
+            let mounted_pool_ids: Vec<String> = serde_json::from_str(&pools_json)?;
+            let options: AgentBindingOptions = serde_json::from_str(&opts_json)?;
             out.push(StoredAgentBinding {
                 agent_id,
                 mounted_pool_ids,

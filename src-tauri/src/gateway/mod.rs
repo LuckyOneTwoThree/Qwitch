@@ -61,7 +61,18 @@ pub struct GatewayRuntime {
     lifecycle_lock: tokio::sync::Mutex<()>,
     /// 按 `account_id` 隔离的 RefreshSingleFlight 锁（完全独立于 AntiRiskScheduler 队列锁）
     refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// 路由快照缓存（号池 + Agent 绑定），避免每个请求都查 SQLite 并逐账号解密凭据
+    routing_snapshot: Mutex<Option<RoutingSnapshotCache>>,
 }
+
+/// 路由快照缓存条目；TTL 很短，仅用于吸收同一波并发请求的重复读取。
+struct RoutingSnapshotCache {
+    fetched_at_ms: i64,
+    pools: Vec<AccountPool>,
+    bindings: Vec<crate::storage::pools::StoredAgentBinding>,
+}
+
+const ROUTING_SNAPSHOT_TTL_MS: i64 = 1_500;
 
 impl Default for GatewayRuntime {
     fn default() -> Self {
@@ -91,6 +102,7 @@ impl GatewayRuntime {
             }),
             lifecycle_lock: tokio::sync::Mutex::new(()),
             refresh_locks: Mutex::new(HashMap::new()),
+            routing_snapshot: Mutex::new(None),
         }
     }
 
@@ -252,14 +264,73 @@ impl GatewayRuntime {
     }
 
     pub fn set_member_cooldown(&self, account_id: &str, cooldown_until_ms: i64) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.cooldowns
-            .insert(account_id.to_string(), cooldown_until_ms);
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.cooldowns
+                .insert(account_id.to_string(), cooldown_until_ms);
+        }
+        // 号池快照里已带冷却态，冷却变化后必须让缓存失效
+        self.invalidate_routing_snapshot();
     }
 
     pub fn clear_member_cooldown(&self, account_id: &str) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.cooldowns.remove(account_id);
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.cooldowns.remove(account_id);
+        }
+        self.invalidate_routing_snapshot();
+    }
+
+    /// 读取路由快照（号池 + Agent 绑定），TTL 内直接复用缓存。
+    ///
+    /// 存储层错误不会被吞成空快照，而是原样返回给调用方，由网关回 500。
+    pub fn routing_snapshot(
+        &self,
+        load: impl FnOnce() -> Result<
+            (
+                Vec<AccountPool>,
+                Vec<crate::storage::pools::StoredAgentBinding>,
+            ),
+            String,
+        >,
+    ) -> Result<
+        (
+            Vec<AccountPool>,
+            Vec<crate::storage::pools::StoredAgentBinding>,
+        ),
+        String,
+    > {
+        let now = chrono::Utc::now().timestamp_millis();
+        {
+            let g = self
+                .routing_snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(cache) = g.as_ref() {
+                if now.saturating_sub(cache.fetched_at_ms) < ROUTING_SNAPSHOT_TTL_MS {
+                    return Ok((cache.pools.clone(), cache.bindings.clone()));
+                }
+            }
+        }
+        let (pools, bindings) = load()?;
+        let mut g = self
+            .routing_snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *g = Some(RoutingSnapshotCache {
+            fetched_at_ms: now,
+            pools: pools.clone(),
+            bindings: bindings.clone(),
+        });
+        Ok((pools, bindings))
+    }
+
+    /// 号池 / Agent 绑定发生变更后主动清空快照缓存。
+    pub fn invalidate_routing_snapshot(&self) {
+        *self
+            .routing_snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     pub fn set_port(&self, port: u16) -> Result<(), String> {
@@ -5310,11 +5381,31 @@ async fn handle_http_connection(
         });
 
     let cooldowns = runtime.cooldown_snapshot();
-    let pools = db.list_pools(&master_key, &cooldowns).unwrap_or_default();
+    // 号池与 Agent 绑定走 1.5s TTL 快照缓存：同一波并发请求只需查询一次 SQLite
+    // 并解密一次凭据；存储失败时返回脱敏 500，而不是把空号池伪装成「无可用账号」。
+    let (pools, stored_bindings) = match runtime.routing_snapshot(|| {
+        let pools = db
+            .list_pools(&master_key, &cooldowns)
+            .map_err(|e| e.to_string())?;
+        let bindings = db.get_stored_agent_bindings().map_err(|e| e.to_string())?;
+        Ok((pools, bindings))
+    }) {
+        Ok(snapshot) => snapshot,
+        Err(e) => {
+            eprintln!("[qwitch][gateway] 读取路由快照失败: {e}");
+            return write_http_response(
+                stream,
+                "500 Internal Server Error",
+                "application/json",
+                br#"{"error":"gateway storage unavailable"}"#,
+                &[],
+            )
+            .await;
+        }
+    };
 
     // 跨池隔离：仅当本次调用方 Agent 已显式挂载若干池时，才把可路由范围收敛到
     // 这些池，避免“只挂载了池 A 的 Agent 请求到池 B 的同名模型”。
-    let stored_bindings = db.get_stored_agent_bindings().unwrap_or_default();
     let mounted_for_caller: Option<Vec<String>> = caller_agent
         .and_then(|a| {
             stored_bindings

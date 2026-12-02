@@ -92,6 +92,9 @@ fn build_workspace_state(
     gateway: &GatewayRuntime,
 ) -> Result<PoolWorkspaceState, String> {
     let gw_state = gateway.runtime_state();
+    // 号池 / 绑定变更后工作区快照会被重建，同时让网关侧 TTL 缓存失效，
+    // 避免刚改完配置的请求仍命中 1.5s 内的旧快照。
+    gateway.invalidate_routing_snapshot();
     let cooldowns = gateway.cooldown_snapshot();
     // 候选账号只构建一次：`list_pools` 内部同样需要它，历史实现会重复构建两遍
     // （每遍都要逐账号解密凭据），是工作区快照的主要成本之一。

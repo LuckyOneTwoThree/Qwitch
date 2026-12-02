@@ -15,7 +15,6 @@ import { Modal } from "../ui/Modal";
 import { useCooldownNowMs, usePoolPrototype } from "../../context/usePoolPrototypeStore";
 import {
   MEMBER_TIER_META,
-  POOL_STRATEGY_META,
   WIRE_PROTOCOL_META,
   computePoolServingAccounts,
 } from "../../data/mockPoolData";
@@ -25,6 +24,7 @@ import type {
   TargetAgentId,
 } from "../../types/pool";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../AgentBrandIcon";
+import { getAgentDisplayName } from "../../domain/toolRegistry";
 import { useI18n, type MessageKey } from "../../i18n";
 
 const PRESET_PROMPT_KEYS: MessageKey[] = [
@@ -46,7 +46,7 @@ export function PoolSimulationModal({
   onClose: () => void;
   onOpenRoutingView?: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, resolvedLocale } = useI18n();
   const titleId = useId();
   const nowMs = useCooldownNowMs();
   const { pools, agentBindings, gateway, runPoolSimulation } = usePoolPrototype();
@@ -197,7 +197,7 @@ export function PoolSimulationModal({
                   >
                     <AgentBrandIcon agentId={b.agentId} size="xs" />
                     <span className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                      {b.name}
+                      {getAgentDisplayName(b.agentId, b.name)}
                     </span>
                   </button>
                 );
@@ -219,11 +219,16 @@ export function PoolSimulationModal({
                 onChange={(e) => handlePoolChange(e.target.value)}
                 className="field-input w-full py-2"
               >
-                {pools.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}（{POOL_STRATEGY_META[p.strategy].shortLabel}）
-                  </option>
-                ))}
+                {pools.map((p) => {
+                  const stratLabel = t(`sim.strategyShort.${p.strategy}` as Parameters<typeof t>[0]);
+                  return (
+                    <option key={p.id} value={p.id}>
+                      {resolvedLocale === "en"
+                        ? `${p.name} (${stratLabel})`
+                        : `${p.name}（${stratLabel}）`}
+                    </option>
+                  );
+                })}
               </select>
             </div>
 

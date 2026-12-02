@@ -287,10 +287,14 @@ export function PluginCenterCard({
               type="button"
               disabled={installing}
               onClick={async () => {
-                const picked = await invoke<string | null>("pick_file", {
-                  extensions: ["zip", "json"],
-                });
-                await handleInstallPath(picked);
+                try {
+                  const picked = await invoke<string | null>("pick_file", {
+                    extensions: ["zip", "json"],
+                  });
+                  await handleInstallPath(picked);
+                } catch (e) {
+                  onToast(String(e), "error");
+                }
               }}
               className="btn btn-sm btn-primary gap-1.5 whitespace-nowrap disabled:opacity-50"
             >
@@ -305,8 +309,12 @@ export function PluginCenterCard({
               type="button"
               disabled={installing}
               onClick={async () => {
-                const picked = await invoke<string | null>("pick_folder", {});
-                await handleInstallPath(picked);
+                try {
+                  const picked = await invoke<string | null>("pick_folder", {});
+                  await handleInstallPath(picked);
+                } catch (e) {
+                  onToast(String(e), "error");
+                }
               }}
               className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap disabled:opacity-50"
             >

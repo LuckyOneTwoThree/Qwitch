@@ -3,6 +3,7 @@ import { KeyRound, Layers } from "lucide-react";
 import { getToolBrandMeta as resolveToolBrandMeta } from "../domain/toolRegistry";
 import { isApiProviderToolId } from "../types/apiProvider";
 import type { AdapterManifest } from "../types/qwitch";
+import { ApiProviderIconByToolId } from "./ApiProviderIcon";
 
 export { getToolBrandMeta, TOOL_BRAND_META, type ToolBrandMeta } from "../domain/toolRegistry";
 
@@ -38,6 +39,10 @@ export const ToolBrandIcon = React.memo(function ToolBrandIcon({
   useEffect(() => {
     setIconFailed(false);
   }, [iconSrc]);
+
+  if (isApiProviderToolId(toolId)) {
+    return <ApiProviderIconByToolId toolId={toolId} size={size} className={className} />;
+  }
 
   if (!iconSrc || iconFailed) {
     const FallbackIcon = isApiProviderToolId(toolId) ? KeyRound : Layers;

@@ -17,6 +17,8 @@ import {
   Lock,
   MonitorCheck,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Play,
   Plus,
   Power,
@@ -87,6 +89,7 @@ import { ApiAssetsView } from "./dashboard/ApiAssetsView";
 import { isApiProviderToolId } from "../types/apiProvider";
 import { PoolSimulationModal } from "../components/pool/PoolSimulationModal";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
+import { ToolScopeDropdown } from "../components/ui/ToolScopeDropdown";
 import { usePoolPrototype } from "../context/usePoolPrototypeStore";
 import type { TargetAgentId, TrayNavigateTarget } from "../types/pool";
 
@@ -115,36 +118,22 @@ export function writeStoredAccountView(view: AllViewMode): void {
   }
 }
 
-export function computeVisibleToolCount(
-  containerWidth: number,
-  allTabWidth: number,
-  toolWidths: number[],
-  moreButtonWidth: number,
-  gap = 6
-): number {
-  if (containerWidth <= 0 || toolWidths.length === 0) {
-    return toolWidths.length;
+const SIDEBAR_COLLAPSED_KEY = "qwitch.sidebar.collapsed";
+
+export function readStoredSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
+  } catch {
+    return false;
   }
-  const totalToolsWidth = toolWidths.reduce((sum, w) => sum + w, 0);
-  const fullWidth = allTabWidth + totalToolsWidth + gap * toolWidths.length;
-  if (fullWidth <= containerWidth) {
-    return toolWidths.length;
+}
+
+export function writeStoredSidebarCollapsed(collapsed: boolean): void {
+  try {
+    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? "1" : "0");
+  } catch {
+    /* 同上 */
   }
-  const available = containerWidth - allTabWidth - gap - moreButtonWidth;
-  if (available <= 0) {
-    return 0;
-  }
-  let used = 0;
-  let count = 0;
-  for (const w of toolWidths) {
-    const nextUsed = used === 0 ? w : used + gap + w;
-    if (nextUsed > available) {
-      break;
-    }
-    used = nextUsed;
-    count += 1;
-  }
-  return count;
 }
 
 function SecondAccountGhostCard({
@@ -181,7 +170,7 @@ export function Dashboard({
 }: {
   externalNavTarget?: TrayNavigateTarget | null;
 } = {}) {
-  const { t } = useI18n();
+  const { t, resolvedLocale } = useI18n();
   const {
     isInitializing,
     isTauriRuntime,
@@ -340,6 +329,9 @@ export function Dashboard({
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<AccountFilter>("all");
   const [viewMode, setViewMode] = useState<AllViewMode>(() => readStoredAccountView());
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
+    readStoredSidebarCollapsed()
+  );
   const [ledgerSort, setLedgerSort] = useState<LedgerSortKey>("risk");
   const [selectedAccountIds, setSelectedAccountIds] = useState<Set<string>>(() => new Set());
   const [detailAccountId, setDetailAccountId] = useState<string | null>(null);
@@ -353,7 +345,10 @@ export function Dashboard({
 
   const [confirmLogAction, setConfirmLogAction] = useState<ConfirmLogAction | null>(null);
 
-  const visibleTools = useMemo(() => getVisibleTools(adapters), [adapters]);
+  const visibleTools = useMemo(
+    () => getVisibleTools(adapters, resolvedLocale),
+    [adapters, resolvedLocale]
+  );
   const accountCountByTool = useMemo(() => {
     const m = new Map<string, number>();
     for (const acc of accounts) m.set(acc.toolId, (m.get(acc.toolId) ?? 0) + 1);
@@ -548,6 +543,10 @@ export function Dashboard({
     writeStoredAccountView(viewMode);
   }, [viewMode]);
 
+  useEffect(() => {
+    writeStoredSidebarCollapsed(sidebarCollapsed);
+  }, [sidebarCollapsed]);
+
   // 抽屉只持有 id；账号消失（删除/切作用域）时自动收起
   useEffect(() => {
     if (!detailAccountId) return;
@@ -630,6 +629,11 @@ export function Dashboard({
       if (key === "k") {
         e.preventDefault();
         setPaletteOpen(true);
+        return;
+      }
+      if (key === "\\") {
+        e.preventDefault();
+        setSidebarCollapsed((v) => !v);
         return;
       }
       if (isEditing) return;
@@ -721,6 +725,12 @@ export function Dashboard({
     [activeToolFilter]
   );
 
+  const handleOpenAccountDetail = useCallback((target: AccountSummary) => {
+    detailReturnFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setDetailAccountId(target.id);
+  }, []);
+
   const openBindModal = useCallback(
     (account: AccountSummary, preferredMethod?: AuthMethod) => {
       setImportOpen(false);
@@ -739,8 +749,9 @@ export function Dashboard({
     : true;
   const isBatchBusy = Boolean(batchProgress?.running);
 
-  // ⌘K 面板：全量账号优先（输入即定位），API 厂商、动作与导航兜底
+  // ⌘K 面板：仅在打开时计算，避免平时每次账号/状态变更都全量排序与拼接字符串
   const paletteItems = useMemo<CommandItem[]>(() => {
+    if (!paletteOpen) return [];
     // 与台账同序：最该处理的账号排在最前，⌘K 打开即可回车；不随当前页面裁剪
     const accountItems: CommandItem[] = sortLedgerAccounts(subscriptionAccounts, "risk").map((acc) => {
       const q = toQuotaView(acc);
@@ -772,6 +783,7 @@ export function Dashboard({
       meta: t("palette.keyCount", { count: accountCountByTool.get(provider.id) ?? 0 }),
       keywords: `api key ${provider.baseUrl} ${provider.wireProtocol}`,
       icon: KeyRound,
+      toolId: provider.id,
       run: () => setNav(provider.id),
     }));
 
@@ -783,7 +795,7 @@ export function Dashboard({
           ? `${t("dashboard.claimAll", { count: scopedStats.claimableCount })}`
           : t("status.claimAvailable"),
         icon: Sparkles,
-        keywords: "claim 签到 领取 daily",
+        keywords: "claim 签到 领取 簽到 領取 daily",
         run: () => void claimDailyBatch(undefined, activeToolFilter),
       },
       {
@@ -791,7 +803,7 @@ export function Dashboard({
         group: t("palette.group.actions"),
         label: t("dashboard.refreshQuotas"),
         icon: RefreshCw,
-        keywords: "refresh 查额 quota",
+        keywords: "refresh 查额 查額 重新整理 quota",
         run: () => void refreshAllQuotas(activeToolFilter),
       },
       {
@@ -799,7 +811,7 @@ export function Dashboard({
         group: t("palette.group.actions"),
         label: t("dashboard.importAccount"),
         icon: Plus,
-        keywords: "import add 新增",
+        keywords: "import add 新增 匯入 導入",
         run: () => openImportModal(),
       },
       {
@@ -807,7 +819,7 @@ export function Dashboard({
         group: t("palette.group.actions"),
         label: gateway.running ? t("dashboard.stopGateway") : t("dashboard.startGateway"),
         icon: Power,
-        keywords: "gateway 网关 proxy",
+        keywords: "gateway 网关 閘道 proxy",
         run: () => void toggleGateway(),
       },
       {
@@ -815,22 +827,33 @@ export function Dashboard({
         group: t("palette.group.actions"),
         label: t("common.toggleTheme"),
         icon: theme === "dark" ? Sun : Moon,
-        keywords: "theme dark light 主题 深色 浅色",
+        keywords: "theme dark light 主题 深色 浅色 主題 淺色",
         run: () => toggleTheme(),
+      },
+      {
+        id: "act:sidebar",
+        group: t("palette.group.actions"),
+        label: sidebarCollapsed
+          ? t("dashboard.expandSidebar")
+          : t("dashboard.collapseSidebar"),
+        icon: sidebarCollapsed ? PanelLeftOpen : PanelLeftClose,
+        keywords: "sidebar collapse expand rail 侧栏 侧边栏 收起 展开 側欄 收合",
+        run: () => setSidebarCollapsed((v) => !v),
       },
     ];
 
     const navItems: CommandItem[] = [
-      { id: "nav:all", group: t("palette.group.nav"), label: t("dashboard.navSubscriptions"), icon: ShieldCheck, keywords: "accounts 订阅 账号", run: () => setNav("all") },
-      { id: "nav:api_assets", group: t("palette.group.nav"), label: t("dashboard.navApiAssets"), icon: KeyRound, keywords: "api key 厂商", run: () => setNav("api_assets") },
-      { id: "nav:agents", group: t("palette.group.nav"), label: t("dashboard.navAgents"), icon: Link2, keywords: "agent pool 号池", run: () => setNav("agents") },
-      { id: "nav:routing", group: t("palette.group.nav"), label: t("dashboard.navRouting"), icon: Radio, keywords: "routing trace 路由", run: () => setNav("routing") },
-      { id: "nav:logs", group: t("palette.group.nav"), label: t("dashboard.navLogs"), icon: ScrollText, keywords: "logs 日志 审计", run: () => setNav("logs") },
-      { id: "nav:settings", group: t("palette.group.nav"), label: t("dashboard.navSettings"), icon: Settings, keywords: "settings 设置 偏好", run: () => setNav("settings") },
+      { id: "nav:all", group: t("palette.group.nav"), label: t("dashboard.navSubscriptions"), icon: ShieldCheck, keywords: "accounts 订阅 账号 訂閱 帳號", run: () => setNav("all") },
+      { id: "nav:api_assets", group: t("palette.group.nav"), label: t("dashboard.navApiAssets"), icon: KeyRound, keywords: "api key 厂商 廠商", run: () => setNav("api_assets") },
+      { id: "nav:agents", group: t("palette.group.nav"), label: t("dashboard.navAgents"), icon: Link2, keywords: "agent pool 号池 號池 排程", run: () => setNav("agents") },
+      { id: "nav:routing", group: t("palette.group.nav"), label: t("dashboard.navRouting"), icon: Radio, keywords: "routing trace 路由 觀測", run: () => setNav("routing") },
+      { id: "nav:logs", group: t("palette.group.nav"), label: t("dashboard.navLogs"), icon: ScrollText, keywords: "logs 日志 审计 日誌 稽核", run: () => setNav("logs") },
+      { id: "nav:settings", group: t("palette.group.nav"), label: t("dashboard.navSettings"), icon: Settings, keywords: "settings 设置 偏好 設定", run: () => setNav("settings") },
     ];
 
     return [...accountItems, ...providerItems, ...actionItems, ...navItems];
   }, [
+    paletteOpen,
     subscriptionAccounts,
     apiProviders,
     accountCountByTool,
@@ -840,6 +863,7 @@ export function Dashboard({
     gateway.running,
     theme,
     toggleTheme,
+    sidebarCollapsed,
     claimDailyBatch,
     refreshAllQuotas,
     toggleGateway,
@@ -1040,48 +1064,100 @@ export function Dashboard({
   return (
     <div className="relative flex h-full overflow-hidden bg-[#f6f7f9] text-zinc-900 dark:bg-[#0c0d10] dark:text-zinc-100">
 
-      <aside className="flex h-full w-52 shrink-0 flex-col border-r border-zinc-200/60 bg-white/95 px-2.5 pb-3 pt-0 dark:border-white/[0.06] dark:bg-[#111216]">
+      <aside
+        className={`flex h-full shrink-0 flex-col border-r border-zinc-200/60 bg-white/95 pb-3 pt-0 transition-[width,padding] duration-200 ease-[var(--ease-soft)] dark:border-white/[0.06] dark:bg-[#111216] ${
+          sidebarCollapsed ? "w-[60px] px-2" : "w-52 px-2.5"
+        }`}
+      >
         {reservesTrafficLightSpace && (
-          <div onMouseDown={onTitleBarMouseDown} onDoubleClick={onTitleBarDoubleClick} className="h-10 shrink-0 -mx-2.5" />
+          <div
+            onMouseDown={onTitleBarMouseDown}
+            onDoubleClick={onTitleBarDoubleClick}
+            className={`h-10 shrink-0 ${sidebarCollapsed ? "-mx-2" : "-mx-2.5"}`}
+          />
         )}
         <div className="flex min-h-0 flex-1 flex-col justify-between">
-        {/* 工作台区独立滚动：工具增多时不会把「系统与审计」顶出视口；
-            底部渐隐提示还有未显示的条目，避免行被硬切一半 */}
-        <div className="mask-fade-b min-h-0 flex-1 overflow-y-auto pb-2">
-          <div
-            onMouseDown={isWindows ? onTitleBarMouseDown : undefined}
-            onDoubleClick={isWindows ? onTitleBarDoubleClick : undefined}
-            className={`mb-3 flex items-center gap-2.5 px-1.5 ${isWindows ? "pt-2.5" : ""}`}
-          >
-            <QwitchLogo size="md" />
-            <div className="min-w-0">
-              <div className="text-sm font-semibold tracking-tight">Qwitch</div>
-              <div className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-                {t("dashboard.tagline")}
+          {/* 精简一级侧栏：固定 6 个核心入口，支持展开与 60px 图标栏切换 */}
+          <div className="min-h-0 flex-1 overflow-y-auto pb-2">
+            {sidebarCollapsed ? (
+              <div className="mb-3 flex flex-col items-center gap-2 pt-0.5">
+                <div
+                  onMouseDown={isWindows ? onTitleBarMouseDown : undefined}
+                  onDoubleClick={isWindows ? onTitleBarDoubleClick : undefined}
+                  className={isWindows ? "pt-2" : ""}
+                >
+                  <QwitchLogo size="md" />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSidebarCollapsed(false)}
+                  title={`${t("dashboard.expandSidebar")} (${reservesTrafficLightSpace ? "⌘\\" : "Ctrl+\\"})`}
+                  aria-label={t("dashboard.expandSidebar")}
+                  className="btn-ghost flex h-8 w-8 items-center justify-center rounded-lg transition"
+                >
+                  <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+                </button>
               </div>
-            </div>
-          </div>
+            ) : (
+              <div
+                onMouseDown={isWindows ? onTitleBarMouseDown : undefined}
+                onDoubleClick={isWindows ? onTitleBarDoubleClick : undefined}
+                className={`mb-3 flex items-center justify-between gap-2 px-1.5 ${isWindows ? "pt-2.5" : ""}`}
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <QwitchLogo size="md" />
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold tracking-tight">Qwitch</div>
+                    <div className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {t("dashboard.tagline")}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSidebarCollapsed(true)}
+                  title={`${t("dashboard.collapseSidebar")} (${reservesTrafficLightSpace ? "⌘\\" : "Ctrl+\\"})`}
+                  aria-label={t("dashboard.collapseSidebar")}
+                  className="btn-ghost flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition"
+                >
+                  <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
 
-          <button
-            type="button"
-            onClick={() => setPaletteOpen(true)}
-            aria-label={t("dashboard.openPaletteAria")}
-            className="mb-3.5 flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-zinc-50/80 px-2.5 py-1.5 text-[11.5px] text-zinc-500 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-800 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-400 dark:hover:border-white/[0.14] dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
-          >
-            <span className="flex min-w-0 items-center gap-1.5">
-              <Search className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span className="truncate">{t("dashboard.quickSearch")}</span>
-            </span>
-            <kbd className="shrink-0 rounded border border-zinc-200 bg-white px-1 py-0.5 font-mono text-[10px] leading-none text-zinc-400 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500">
-              {reservesTrafficLightSpace ? "⌘K" : "Ctrl K"}
-            </kbd>
-          </button>
+            {sidebarCollapsed ? (
+              <button
+                type="button"
+                onClick={() => setPaletteOpen(true)}
+                title={`${t("dashboard.quickSearch")} (${reservesTrafficLightSpace ? "⌘K" : "Ctrl K"})`}
+                aria-label={t("dashboard.openPaletteAria")}
+                className="mx-auto mb-3 flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200/80 bg-zinc-50/80 text-zinc-500 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-800 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-400 dark:hover:border-white/[0.14] dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
+              >
+                <Search className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setPaletteOpen(true)}
+                aria-label={t("dashboard.openPaletteAria")}
+                className="mb-3.5 flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-zinc-50/80 px-2.5 py-1.5 text-[11.5px] text-zinc-500 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-800 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-400 dark:hover:border-white/[0.14] dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <Search className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{t("dashboard.quickSearch")}</span>
+                </span>
+                <kbd className="shrink-0 rounded border border-zinc-200 bg-white px-1 py-0.5 font-mono text-[10px] leading-none text-zinc-400 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500">
+                  {reservesTrafficLightSpace ? "⌘K" : "Ctrl K"}
+                </kbd>
+              </button>
+            )}
 
-          <div className="space-y-5">
             <div>
-              <div className="mb-1.5 px-1.5 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
-                {t("dashboard.groupWorkspace")}
-              </div>
+              {!sidebarCollapsed && (
+                <div className="mb-1.5 px-1.5 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
+                  {t("dashboard.groupWorkspace")}
+                </div>
+              )}
               <nav aria-label={t("dashboard.navMainAria")} className="space-y-1">
                 <button
                   type="button"
@@ -1090,92 +1166,36 @@ export function Dashboard({
                     setNav("all");
                   }}
                   aria-current={nav === "all" ? "page" : undefined}
-                  className={`nav-item ${
-                    nav === "all"
-                      ? "nav-item-active"
-                      : activeToolFilter
-                        ? "font-semibold text-zinc-900 dark:text-zinc-100"
-                        : ""
+                  aria-label={sidebarCollapsed ? t("dashboard.navSubscriptions") : undefined}
+                  title={
+                    sidebarCollapsed
+                      ? `${t("dashboard.navSubscriptions")} (${isInitializing ? "—" : subscriptionAccounts.length})`
+                      : undefined
+                  }
+                  className={`nav-item ${isAccountSection ? "nav-item-active" : ""} ${
+                    sidebarCollapsed ? "nav-item-rail" : ""
                   }`}
                 >
-                  <span className="flex min-w-0 items-center gap-2">
+                  {sidebarCollapsed ? (
                     <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{t("dashboard.navSubscriptions")}</span>
-                  </span>
-                  <span
-                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
-                      isAccountSection
-                        ? "bg-brand-600/15 text-brand-800 dark:bg-brand-400/20 dark:text-brand-200"
-                        : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
-                    }`}
-                  >
-                    {isInitializing ? "—" : subscriptionAccounts.length}
-                  </span>
-                </button>
-
-                {/* 工具作用域 = 侧栏二级导航（一级「订阅账号」即全部总览，不再重复「全部订阅」子项） */}
-                {(isInitializing || sidebarTools.length > 0) && (
-                <div
-                  role="navigation"
-                  aria-label={t("dashboard.navToolsAria")}
-                  className="mt-0.5 mb-1 ml-2 space-y-px border-l border-zinc-200/70 pl-1.5 dark:border-white/[0.08]"
-                >
-                  {isInitializing
-                    ? [0, 1, 2].map((idx) => (
-                        <div
-                          key={`tool-skeleton-${idx}`}
-                          aria-hidden="true"
-                          className="flex items-center gap-2 px-2 py-1"
-                        >
-                          <div className="skeleton h-4 w-4 shrink-0 rounded-[5px]" />
-                          <div
-                            className="skeleton h-2.5 flex-1 rounded"
-                            style={{ maxWidth: 54 + idx * 16 }}
-                          />
-                        </div>
-                      ))
-                    : sidebarTools.map((tool) => {
-                    const count = accountCountByTool.get(tool.id) ?? 0;
-                    const running = Boolean(clientStatuses[tool.id]?.isRunning);
-                    const active = nav === tool.id;
-                    return (
-                      <button
-                        key={tool.id}
-                        type="button"
-                        onClick={() => {
-                          setHighlightAgentId(null);
-                          setNav(tool.id);
-                        }}
-                        aria-current={active ? "page" : undefined}
-                        className={`flex w-full items-center gap-2 rounded-md px-2 py-1 text-[11.5px] transition ${
-                          active
-                            ? "bg-brand-500/10 font-semibold text-brand-800 dark:bg-brand-400/15 dark:text-brand-200"
-                            : "text-zinc-500 hover:bg-zinc-900/[0.035] hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.05] dark:hover:text-zinc-100"
+                  ) : (
+                    <>
+                      <span className="flex min-w-0 items-center gap-2">
+                        <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{t("dashboard.navSubscriptions")}</span>
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
+                          isAccountSection
+                            ? "bg-brand-600/15 text-brand-800 dark:bg-brand-400/20 dark:text-brand-200"
+                            : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
                         }`}
                       >
-                        <ToolBrandIcon toolId={tool.id} size="xs" decorative />
-                        <span className="min-w-0 flex-1 truncate text-left">{tool.name}</span>
-                        {running && count > 0 && (
-                          <span
-                            aria-hidden="true"
-                            title={t("dashboard.clientRunning")}
-                            className="h-1 w-1 shrink-0 rounded-full bg-emerald-500"
-                          />
-                        )}
-                        <span
-                          className={`shrink-0 tabular-nums text-[10.5px] ${
-                            active
-                              ? "text-brand-700 dark:text-brand-300"
-                              : "text-zinc-400 dark:text-zinc-500"
-                          }`}
-                        >
-                          {count}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-                )}
+                        {isInitializing ? "—" : subscriptionAccounts.length}
+                      </span>
+                    </>
+                  )}
+                </button>
 
                 <button
                   type="button"
@@ -1185,74 +1205,36 @@ export function Dashboard({
                     setNav("api_assets");
                   }}
                   aria-current={nav === "api_assets" ? "page" : undefined}
-                  className={`nav-item ${
-                    nav === "api_assets"
-                      ? "nav-item-active"
-                      : selectedApiProviderId
-                        ? "font-semibold text-zinc-900 dark:text-zinc-100"
-                        : ""
+                  aria-label={sidebarCollapsed ? t("dashboard.navApiAssets") : undefined}
+                  title={
+                    sidebarCollapsed
+                      ? `${t("dashboard.navApiAssets")} (${isInitializing ? "—" : apiKeyCount})`
+                      : undefined
+                  }
+                  className={`nav-item ${isApiAssetsSection ? "nav-item-active" : ""} ${
+                    sidebarCollapsed ? "nav-item-rail" : ""
                   }`}
                 >
-                  <span className="flex min-w-0 items-center gap-2">
+                  {sidebarCollapsed ? (
                     <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{t("dashboard.navApiAssets")}</span>
-                  </span>
-                  <span
-                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
-                      isApiAssetsSection
-                        ? "bg-brand-600/15 text-brand-800 dark:bg-brand-400/20 dark:text-brand-200"
-                        : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
-                    }`}
-                  >
-                    {isInitializing ? "—" : apiKeyCount}
-                  </span>
+                  ) : (
+                    <>
+                      <span className="flex min-w-0 items-center gap-2">
+                        <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{t("dashboard.navApiAssets")}</span>
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
+                          isApiAssetsSection
+                            ? "bg-brand-600/15 text-brand-800 dark:bg-brand-400/20 dark:text-brand-200"
+                            : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                        }`}
+                      >
+                        {isInitializing ? "—" : apiKeyCount}
+                      </span>
+                    </>
+                  )}
                 </button>
-
-                {apiProviders.length > 0 && (
-                  <div
-                    role="navigation"
-                    aria-label={t("dashboard.navProvidersAria")}
-                    className="mt-0.5 mb-1 ml-2 space-y-px border-l border-zinc-200/70 pl-1.5 dark:border-white/[0.08]"
-                  >
-                    {apiProviders.map((provider) => {
-                      const count = accountCountByTool.get(provider.id) ?? 0;
-                      const active = nav === provider.id;
-                      return (
-                        <button
-                          key={provider.id}
-                          type="button"
-                          onClick={() => {
-                            setHighlightAgentId(null);
-                            setApiCreateSeq(0);
-                            setNav(provider.id);
-                          }}
-                          aria-current={active ? "page" : undefined}
-                          className={`flex w-full items-center gap-2 rounded-md px-2 py-1 text-[11.5px] transition ${
-                            active
-                              ? "bg-zinc-900/[0.055] font-semibold text-zinc-900 dark:bg-white/[0.08] dark:text-zinc-50"
-                              : "text-zinc-500 hover:bg-zinc-900/[0.035] hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.05] dark:hover:text-zinc-100"
-                          }`}
-                        >
-                          <span
-                            className="h-2 w-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: provider.accentColor || "#4d6bfe" }}
-                            aria-hidden="true"
-                          />
-                          <span className="min-w-0 flex-1 truncate text-left">{provider.name}</span>
-                          <span
-                            className={`shrink-0 tabular-nums text-[10.5px] ${
-                              active
-                                ? "text-zinc-600 dark:text-zinc-300"
-                                : "text-zinc-400 dark:text-zinc-500"
-                            }`}
-                          >
-                            {count}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
 
                 <button
                   type="button"
@@ -1261,23 +1243,45 @@ export function Dashboard({
                     setNav("agents");
                   }}
                   aria-current={nav === "agents" || nav === "pools" ? "page" : undefined}
-                  className={`nav-item ${nav === "agents" || nav === "pools" ? "nav-item-active" : ""}`}
+                  aria-label={sidebarCollapsed ? t("dashboard.navAgents") : undefined}
+                  title={
+                    sidebarCollapsed
+                      ? `${t("dashboard.navAgents")} (${isInitializing ? "—" : `${boundAgentCount}/${agentBindings.length}`})`
+                      : undefined
+                  }
+                  className={`nav-item ${nav === "agents" || nav === "pools" ? "nav-item-active" : ""} ${
+                    sidebarCollapsed ? "nav-item-rail" : ""
+                  }`}
                 >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <Link2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{t("dashboard.navAgents")}</span>
-                  </span>
-                  <span
-                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
-                      driftedAgentCount > 0
-                        ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
-                        : nav === "agents" || nav === "pools"
-                          ? "bg-brand-600/15 text-brand-800 dark:bg-brand-400/20 dark:text-brand-200"
-                          : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
-                    }`}
-                  >
-                    {isInitializing ? "—" : `${boundAgentCount}/${agentBindings.length}`}
-                  </span>
+                  {sidebarCollapsed ? (
+                    <>
+                      <Link2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      {driftedAgentCount > 0 && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-amber-500"
+                        />
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Link2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{t("dashboard.navAgents")}</span>
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
+                          driftedAgentCount > 0
+                            ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                            : nav === "agents" || nav === "pools"
+                              ? "bg-brand-600/15 text-brand-800 dark:bg-brand-400/20 dark:text-brand-200"
+                              : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                        }`}
+                      >
+                        {isInitializing ? "—" : `${boundAgentCount}/${agentBindings.length}`}
+                      </span>
+                    </>
+                  )}
                 </button>
 
                 <button
@@ -1287,39 +1291,68 @@ export function Dashboard({
                     setNav("routing");
                   }}
                   aria-current={nav === "routing" ? "page" : undefined}
-                  className={`nav-item ${nav === "routing" ? "nav-item-active" : ""}`}
+                  aria-label={sidebarCollapsed ? t("dashboard.navRouting") : undefined}
+                  title={
+                    sidebarCollapsed
+                      ? `${t("dashboard.navRouting")} (${traces.length})`
+                      : undefined
+                  }
+                  className={`nav-item ${nav === "routing" ? "nav-item-active" : ""} ${
+                    sidebarCollapsed ? "nav-item-rail" : ""
+                  }`}
                 >
-                  <span className="flex min-w-0 items-center gap-2">
+                  {sidebarCollapsed ? (
                     <Radio className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{t("dashboard.navRouting")}</span>
-                  </span>
-                  <span
-                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
-                      nav === "routing"
-                        ? "bg-brand-600/15 text-brand-800 dark:bg-brand-400/20 dark:text-brand-200"
-                        : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
-                    }`}
-                  >
-                    {traces.length}
-                  </span>
+                  ) : (
+                    <>
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Radio className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{t("dashboard.navRouting")}</span>
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
+                          nav === "routing"
+                            ? "bg-brand-600/15 text-brand-800 dark:bg-brand-400/20 dark:text-brand-200"
+                            : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                        }`}
+                      >
+                        {traces.length}
+                      </span>
+                    </>
+                  )}
                 </button>
               </nav>
             </div>
-
+          </div>
         </div>
-        </div>
 
-        <div className="shrink-0 pt-3">
-              <div className="mb-1.5 px-1.5 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
-                {t("dashboard.groupSystem")}
-              </div>
-              <nav aria-label={t("dashboard.navSystemAria")} className="space-y-1">
-                <button
-                  type="button"
-                  onClick={() => setNav("logs")}
-                  aria-current={nav === "logs" ? "page" : undefined}
-                  className={`nav-item ${nav === "logs" ? "nav-item-active" : ""}`}
-                >
+        <div className={sidebarCollapsed ? "shrink-0 pt-1" : "shrink-0 pt-3"}>
+          {sidebarCollapsed ? (
+            <div className="mx-2 mb-2 h-px bg-zinc-200/70 dark:bg-white/[0.06]" />
+          ) : (
+            <div className="mb-1.5 px-1.5 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
+              {t("dashboard.groupSystem")}
+            </div>
+          )}
+          <nav aria-label={t("dashboard.navSystemAria")} className="space-y-1">
+            <button
+              type="button"
+              onClick={() => setNav("logs")}
+              aria-current={nav === "logs" ? "page" : undefined}
+              aria-label={sidebarCollapsed ? t("dashboard.navLogs") : undefined}
+              title={
+                sidebarCollapsed
+                  ? `${t("dashboard.navLogs")} (${logStats.activeCount})`
+                  : undefined
+              }
+              className={`nav-item ${nav === "logs" ? "nav-item-active" : ""} ${
+                sidebarCollapsed ? "nav-item-rail" : ""
+              }`}
+            >
+              {sidebarCollapsed ? (
+                <ScrollText className="h-4 w-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <>
                   <span className="flex min-w-0 items-center gap-2">
                     <ScrollText className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span className="truncate">{t("dashboard.navLogs")}</span>
@@ -1333,14 +1366,33 @@ export function Dashboard({
                   >
                     {logStats.activeCount}
                   </span>
-                </button>
+                </>
+              )}
+            </button>
 
-                <button
-                  type="button"
-                  onClick={() => setNav("settings")}
-                  aria-current={nav === "settings" ? "page" : undefined}
-                  className={`nav-item ${nav === "settings" ? "nav-item-active" : ""}`}
-                >
+            <button
+              type="button"
+              onClick={() => setNav("settings")}
+              aria-current={nav === "settings" ? "page" : undefined}
+              aria-label={sidebarCollapsed ? t("dashboard.navSettings") : undefined}
+              title={sidebarCollapsed ? t("dashboard.navSettings") : undefined}
+              className={`nav-item ${nav === "settings" ? "nav-item-active" : ""} ${
+                sidebarCollapsed ? "nav-item-rail" : ""
+              }`}
+            >
+              {sidebarCollapsed ? (
+                <>
+                  <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  {updateInfo?.updateAvailable && (
+                    <span
+                      className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-brand-500"
+                      title={`${t("update.found")} v${updateInfo.latestVersion}`}
+                      aria-label={`${t("update.found")} v${updateInfo.latestVersion}`}
+                    />
+                  )}
+                </>
+              ) : (
+                <>
                   <span className="flex min-w-0 items-center gap-2">
                     <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span className="truncate">{t("dashboard.navSettings")}</span>
@@ -1352,114 +1404,181 @@ export function Dashboard({
                       aria-label={`${t("update.found")} v${updateInfo.latestVersion}`}
                     />
                   )}
-                </button>
-              </nav>
-            </div>
-        <div className="space-y-2 border-t border-zinc-200/60 pt-3 dark:border-white/[0.06]">
-          {/* 本地网关快捷启停控制（以启动/关闭为主交互，隐藏原始端口号） */}
-          <div className="flex items-center justify-between gap-2 rounded-xl bg-zinc-100/80 px-2 py-2 text-xs transition-colors hover:bg-zinc-100 dark:bg-white/[0.04] dark:hover:bg-white/[0.06]">
-            <button
-              type="button"
-              onClick={() => setNav("agents")}
-              title={`${gateway.host}:${gateway.port}`}
-              className="flex min-w-0 items-center gap-2 text-left font-medium text-zinc-700 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white"
-            >
-              <span
-                aria-hidden="true"
-                className={`h-2 w-2 shrink-0 rounded-full ${
-                  gateway.running
-                    ? "bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.18)]"
-                    : "bg-zinc-400"
-                }`}
-              />
-              <span className="truncate">
-                {gateway.running ? t("dashboard.gatewayRunning") : t("dashboard.gatewayStopped")}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void toggleGateway()}
-              disabled={gatewayBusy}
-              aria-busy={gatewayBusy}
-              aria-label={gateway.running ? t("dashboard.stopGateway") : t("dashboard.startGateway")}
-              className={`btn btn-xs shrink-0 ${
-                gateway.running
-                  ? "bg-zinc-200/80 text-zinc-700 hover:bg-rose-500/15 hover:text-rose-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
-                  : "btn-primary"
-              }`}
-            >
-              {gatewayBusy ? (
-                <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
-              ) : (
-                <Power className="h-3 w-3 shrink-0" aria-hidden="true" />
+                </>
               )}
-              {gatewayBusy
-                ? t("common.processing")
-                : gateway.running
-                  ? t("dashboard.gatewayStop")
-                  : t("dashboard.gatewayStart")}
             </button>
-          </div>
+          </nav>
+        </div>
 
-          {/* 精简版本与加密库底栏 */}
-          {hasUpdate ? (
-            <div className="rounded-xl border border-brand-500/30 bg-brand-500/[0.06] p-2 text-[11px] dark:border-brand-400/25 dark:bg-brand-400/[0.08]">
-              <div className="flex items-center justify-between gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setNav("settings")}
-                  className="truncate font-medium text-brand-800 hover:underline dark:text-brand-200"
-                >
-                  {t("dashboard.updateAvailableShort")}
-                </button>
+        <div className="mt-2 space-y-2 border-t border-zinc-200/60 pt-3 dark:border-white/[0.06]">
+          {sidebarCollapsed ? (
+            <div className="flex flex-col items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void toggleGateway()}
+                disabled={gatewayBusy}
+                aria-busy={gatewayBusy}
+                aria-label={gateway.running ? t("dashboard.stopGateway") : t("dashboard.startGateway")}
+                title={`${gateway.running ? t("dashboard.gatewayRunning") : t("dashboard.gatewayStopped")} · ${gateway.host}:${gateway.port}`}
+                className={`relative mx-auto flex h-9 w-9 items-center justify-center rounded-xl transition ${
+                  gateway.running
+                    ? "bg-emerald-500/12 text-emerald-700 hover:bg-rose-500/15 hover:text-rose-700 dark:bg-emerald-400/15 dark:text-emerald-300 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
+                    : "bg-zinc-100/90 text-zinc-600 hover:bg-zinc-200/80 hover:text-zinc-900 dark:bg-white/[0.05] dark:text-zinc-300 dark:hover:bg-white/[0.1]"
+                }`}
+              >
+                {gatewayBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Power className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span
+                  aria-hidden="true"
+                  className={`absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full ${
+                    gateway.running ? "bg-emerald-500" : "bg-zinc-400"
+                  }`}
+                />
+              </button>
+
+              {hasUpdate && (
                 <button
                   type="button"
                   onClick={() => void runUpdatePrimaryAction()}
                   disabled={updateInstalling}
-                  title={updatePrimaryLabel}
+                  title={`${t("dashboard.updateAvailableShort")} v${updateInfo?.latestVersion}`}
                   aria-label={updatePrimaryLabel}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md bg-brand-700 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white transition hover:bg-brand-800 disabled:opacity-60 dark:bg-brand-400 dark:text-zinc-950"
+                  className="mx-auto flex h-8 w-8 items-center justify-center rounded-lg bg-brand-700 text-white transition hover:bg-brand-800 disabled:opacity-60 dark:bg-brand-400 dark:text-zinc-950"
                 >
                   {updateInstalling ? (
-                    <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   ) : (
-                    <Download className="h-2.5 w-2.5" aria-hidden="true" />
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
                   )}
-                  v{updateInfo?.latestVersion}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (gateway.running || batchProgress?.running) {
+                    setConfirmQuitOpen(true);
+                  } else {
+                    void quitApp();
+                  }
+                }}
+                title={t("dashboard.quit")}
+                aria-label={t("dashboard.quit")}
+                className="btn-ghost mx-auto flex h-8 w-8 items-center justify-center rounded-lg transition"
+              >
+                <Power className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* 本地网关快捷启停控制（以启动/关闭为主交互，隐藏原始端口号） */}
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-zinc-100/80 px-2 py-2 text-xs transition-colors hover:bg-zinc-100 dark:bg-white/[0.04] dark:hover:bg-white/[0.06]">
+                <button
+                  type="button"
+                  onClick={() => setNav("agents")}
+                  title={`${gateway.host}:${gateway.port}`}
+                  className="flex min-w-0 items-center gap-2 text-left font-medium text-zinc-700 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      gateway.running
+                        ? "bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.18)]"
+                        : "bg-zinc-400"
+                    }`}
+                  />
+                  <span className="truncate">
+                    {gateway.running ? t("dashboard.gatewayRunning") : t("dashboard.gatewayStopped")}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleGateway()}
+                  disabled={gatewayBusy}
+                  aria-busy={gatewayBusy}
+                  aria-label={gateway.running ? t("dashboard.stopGateway") : t("dashboard.startGateway")}
+                  className={`btn btn-xs shrink-0 ${
+                    gateway.running
+                      ? "bg-zinc-200/80 text-zinc-700 hover:bg-rose-500/15 hover:text-rose-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
+                      : "btn-primary"
+                  }`}
+                >
+                  {gatewayBusy ? (
+                    <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Power className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  )}
+                  {gatewayBusy
+                    ? t("common.processing")
+                    : gateway.running
+                      ? t("dashboard.gatewayStop")
+                      : t("dashboard.gatewayStart")}
                 </button>
               </div>
-            </div>
-          ) : null}
 
-          <div className="flex items-center justify-between gap-2 px-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-            <span
-              className="flex items-center gap-1"
-              title={t("dashboard.encryptionLocalFirst", {
-                closeAction:
-                  appSettings.closeToTray !== false
-                    ? t("dashboard.closeToTrayHide")
-                    : t("dashboard.closeToTrayQuit"),
-              })}
-            >
-              <Lock className="h-3 w-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-              <span className="font-mono">v{__APP_VERSION__}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                if (gateway.running || batchProgress?.running) {
-                  setConfirmQuitOpen(true);
-                } else {
-                  void quitApp();
-                }
-              }}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-            >
-              <Power className="h-3 w-3 shrink-0" aria-hidden="true" />
-              {t("dashboard.quit")}
-            </button>
-          </div>
-        </div>
+              {/* 精简版本与加密库底栏 */}
+              {hasUpdate ? (
+                <div className="rounded-xl border border-brand-500/30 bg-brand-500/[0.06] p-2 text-[11px] dark:border-brand-400/25 dark:bg-brand-400/[0.08]">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setNav("settings")}
+                      className="truncate font-medium text-brand-800 hover:underline dark:text-brand-200"
+                    >
+                      {t("dashboard.updateAvailableShort")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void runUpdatePrimaryAction()}
+                      disabled={updateInstalling}
+                      title={updatePrimaryLabel}
+                      aria-label={updatePrimaryLabel}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md bg-brand-700 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white transition hover:bg-brand-800 disabled:opacity-60 dark:bg-brand-400 dark:text-zinc-950"
+                    >
+                      {updateInstalling ? (
+                        <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Download className="h-2.5 w-2.5" aria-hidden="true" />
+                      )}
+                      v{updateInfo?.latestVersion}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="flex items-center justify-between gap-2 px-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                <span
+                  className="flex items-center gap-1"
+                  title={t("dashboard.encryptionLocalFirst", {
+                    closeAction:
+                      appSettings.closeToTray !== false
+                        ? t("dashboard.closeToTrayHide")
+                        : t("dashboard.closeToTrayQuit"),
+                  })}
+                >
+                  <Lock className="h-3 w-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  <span className="font-mono">v{__APP_VERSION__}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (gateway.running || batchProgress?.running) {
+                      setConfirmQuitOpen(true);
+                    } else {
+                      void quitApp();
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                >
+                  <Power className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  {t("dashboard.quit")}
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </aside>
 
@@ -1467,7 +1586,7 @@ export function Dashboard({
         <header
           onMouseDown={usesCustomTitleBar ? onTitleBarMouseDown : undefined}
           onDoubleClick={usesCustomTitleBar ? onTitleBarDoubleClick : undefined}
-          className="z-20 flex shrink-0 items-start justify-between gap-x-2 border-b border-zinc-200/60 bg-white/80 px-5 pt-2 pb-3 backdrop-blur-xl dark:border-white/[0.06] dark:bg-[#111216]/80"
+          className="z-20 flex shrink-0 items-start justify-between gap-x-2 border-b border-zinc-200/60 bg-white/80 px-4 pt-2 pb-2.5 backdrop-blur-xl dark:border-white/[0.06] dark:bg-[#111216]/80"
         >
           <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-2">
             <div className="flex min-w-[160px] flex-1 items-center gap-2.5">
@@ -1573,15 +1692,6 @@ export function Dashboard({
 
             {isApiAssetsSection && (
               <>
-                {selectedApiProviderId && (
-                  <button
-                    type="button"
-                    onClick={() => setNav("api_assets")}
-                    className="btn btn-sm btn-secondary whitespace-nowrap"
-                  >
-                    {t("dashboard.backToAllProviders")}
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => setNav("agents")}
@@ -1714,107 +1824,136 @@ export function Dashboard({
             isAccountSection
               ? "overflow-y-auto"
               : nav === "pools" || nav === "agents" || nav === "routing"
-                ? "overflow-y-auto px-4 py-3 @3xl:flex @3xl:flex-col @3xl:overflow-hidden"
-                : "overflow-y-auto px-5 py-3.5"
+                ? "overflow-y-auto @3xl:flex @3xl:flex-col @3xl:overflow-hidden"
+                : isApiAssetsSection && apiProviders.length > 0
+                  ? "overflow-y-auto @xl:flex @xl:flex-col @xl:overflow-hidden"
+                  : "overflow-y-auto px-4 py-3"
           }`}
         >
-          <ErrorBoundary key={nav}>
+          <ErrorBoundary
+            key={
+              isAccountSection
+                ? "accounts"
+                : isApiAssetsSection
+                  ? "api_assets"
+                  : nav
+            }
+          >
           {isAccountSection && (
             <>
               {/* 统一吸顶控制区（紧贴顶栏无缝衔接，内部包含工具切换 / 核心指标 / 搜索筛选，且全区支持滚轮滚动） */}
-              <div className="sticky top-0 z-10 space-y-2.5 border-b border-zinc-200/50 bg-[#f6f7f9]/85 px-5 py-3 backdrop-blur-md dark:border-white/[0.05] dark:bg-[#0c0d10]/85">
-                {showFilterToolbar && (
+              <div className="sticky top-0 z-10 space-y-2.5 border-b border-zinc-200/50 bg-[#f6f7f9]/85 px-4 py-2.5 backdrop-blur-md dark:border-white/[0.05] dark:bg-[#0c0d10]/85">
+                {(isInitializing || showFilterToolbar || Boolean(activeToolFilter) || sidebarTools.length > 0) && (
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                    <div className="relative min-w-[180px] flex-1 max-w-xs">
-                      <Search
-                        className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400 dark:text-zinc-500"
-                        aria-hidden="true"
-                      />
-                      <input
-                        ref={searchInputRef}
-                        type="text"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder={t("dashboard.searchPlaceholder")}
-                        aria-label={t("dashboard.searchAria")}
-                        className="field-input w-full py-1 pr-10 pl-8"
-                      />
-                      {searchQuery ? (
-                        <button
-                          type="button"
-                          onClick={() => setSearchQuery("")}
-                          aria-label={t("common.clearSearch")}
-                          className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-500 transition hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
-                        >
-                          <X className="h-3 w-3" aria-hidden="true" />
-                        </button>
-                      ) : (
-                        <kbd
-                          aria-hidden="true"
-                          className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 font-mono text-[10px] leading-none text-zinc-400 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500"
-                        >
-                          /
-                        </kbd>
-                      )}
-                    </div>
+                    <ToolScopeDropdown
+                      loading={isInitializing}
+                      tools={sidebarTools}
+                      activeToolId={activeToolFilter}
+                      activeToolName={activeToolMeta?.name}
+                      activeToolCount={scopedStats.total}
+                      totalCount={subscriptionAccounts.length}
+                      accountCountByTool={accountCountByTool}
+                      clientStatuses={clientStatuses}
+                      onSelect={(id) => {
+                        setHighlightAgentId(null);
+                        setNav(id);
+                      }}
+                    />
 
-                    {viewMode === "ledger" && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setLedgerSort((prev) => {
-                            const order: LedgerSortKey[] = ["risk", "quota-asc", "quota-desc", "recent"];
-                            return order[(order.indexOf(prev) + 1) % order.length];
-                          })
-                        }
-                        title={t("dashboard.sortTitle")}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-zinc-600 transition hover:bg-zinc-900/[0.05] hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.06] dark:hover:text-zinc-50"
-                      >
-                        <ArrowUpDown className="h-3 w-3 shrink-0" aria-hidden="true" />
-                        {getLedgerSortLabel(ledgerSort)}
-                      </button>
-                    )}
+                    {showFilterToolbar && (
+                      <>
+                        <div className="relative min-w-[180px] flex-1 max-w-xs">
+                          <Search
+                            className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400 dark:text-zinc-500"
+                            aria-hidden="true"
+                          />
+                          <input
+                            ref={searchInputRef}
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder={t("dashboard.searchPlaceholder")}
+                            aria-label={t("dashboard.searchAria")}
+                            className="field-input w-full py-1 pr-10 pl-8"
+                          />
+                          {searchQuery ? (
+                            <button
+                              type="button"
+                              onClick={() => setSearchQuery("")}
+                              aria-label={t("common.clearSearch")}
+                              className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-500 transition hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
+                            >
+                              <X className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                          ) : (
+                            <kbd
+                              aria-hidden="true"
+                              className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 font-mono text-[10px] leading-none text-zinc-400 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500"
+                            >
+                              /
+                            </kbd>
+                          )}
+                        </div>
 
-                    {/* 视图切换：台账为默认，卡片两档保留给需要富信息的场景。
-                        状态筛选已收敛到下方指标条，此处不再重复第二套胶囊。 */}
-                    <div
-                      role="group"
-                      aria-label={t("dashboard.viewGrouped")}
-                      className="ml-auto inline-flex shrink-0 rounded-lg bg-zinc-200/65 p-0.5 dark:bg-white/[0.06]"
-                    >
-                      {(
-                        nav === "all"
-                          ? ([
-                              { id: "grouped", label: t("dashboard.viewGrouped"), icon: LayoutList },
-                              { id: "ledger", label: t("dashboard.viewLedger"), icon: Table2 },
-                              { id: "flat", label: t("dashboard.viewFlat"), icon: LayoutGrid },
-                            ] as const)
-                          : ([
-                              { id: "flat", label: t("dashboard.viewCard"), icon: LayoutGrid },
-                              { id: "ledger", label: t("dashboard.viewLedger"), icon: Table2 },
-                            ] as const)
-                      ).map((v) => {
-                        // 工具作用域下 grouped 会回落成 flat，这里按真实渲染结果标注选中态
-                        const shown = nav === "all" || viewMode === "ledger" ? viewMode : "flat";
-                        const active = shown === v.id;
-                        return (
+                        {viewMode === "ledger" && (
                           <button
-                            key={v.id}
                             type="button"
-                            aria-pressed={active}
-                            onClick={() => setViewMode(v.id)}
-                            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
-                              active
-                                ? "bg-white text-zinc-900 shadow-2xs dark:bg-zinc-800 dark:text-zinc-100"
-                                : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
-                            }`}
+                            onClick={() =>
+                              setLedgerSort((prev) => {
+                                const order: LedgerSortKey[] = ["risk", "quota-asc", "quota-desc", "recent"];
+                                return order[(order.indexOf(prev) + 1) % order.length];
+                              })
+                            }
+                            title={t("dashboard.sortTitle")}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-zinc-600 transition hover:bg-zinc-900/[0.05] hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.06] dark:hover:text-zinc-50"
                           >
-                            <v.icon className="h-3 w-3 shrink-0" aria-hidden="true" />
-                            {v.label}
+                            <ArrowUpDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            {getLedgerSortLabel(ledgerSort)}
                           </button>
-                        );
-                      })}
-                    </div>
+                        )}
+
+                        {/* 视图切换：台账为默认，卡片两档保留给需要富信息的场景。
+                            状态筛选已收敛到下方指标条，此处不再重复第二套胶囊。 */}
+                        <div
+                          role="group"
+                          aria-label={t("dashboard.viewGrouped")}
+                          className="ml-auto inline-flex shrink-0 rounded-lg bg-zinc-200/65 p-0.5 dark:bg-white/[0.06]"
+                        >
+                          {(
+                            nav === "all"
+                              ? ([
+                                  { id: "grouped", label: t("dashboard.viewGrouped"), icon: LayoutList },
+                                  { id: "ledger", label: t("dashboard.viewLedger"), icon: Table2 },
+                                  { id: "flat", label: t("dashboard.viewFlat"), icon: LayoutGrid },
+                                ] as const)
+                              : ([
+                                  { id: "flat", label: t("dashboard.viewCard"), icon: LayoutGrid },
+                                  { id: "ledger", label: t("dashboard.viewLedger"), icon: Table2 },
+                                ] as const)
+                          ).map((v) => {
+                            // 工具作用域下 grouped 会回落成 flat，这里按真实渲染结果标注选中态
+                            const shown = nav === "all" || viewMode === "ledger" ? viewMode : "flat";
+                            const active = shown === v.id;
+                            return (
+                              <button
+                                key={v.id}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => setViewMode(v.id)}
+                                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+                                  active
+                                    ? "bg-white text-zinc-900 shadow-2xs dark:bg-zinc-800 dark:text-zinc-100"
+                                    : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
+                                }`}
+                              >
+                                <v.icon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                {v.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
                 {/* 指标条即状态筛选：随吸顶区一起固定，滚动时始终可切换作用域。
@@ -2000,7 +2139,7 @@ export function Dashboard({
               </div>
 
 
-              <div className="space-y-3.5 px-5 py-3.5">
+              <div className="space-y-3 px-4 py-3">
                 <UpdateBanner
                   onOpenSettings={() => setNav("settings")}
                   dismissed={updateBannerDismissed}
@@ -2300,13 +2439,7 @@ export function Dashboard({
                             key={acc.id}
                             account={acc}
                             onOpenBindModal={openBindModal}
-                            onOpenDetail={(target) => {
-                              detailReturnFocusRef.current =
-                                document.activeElement instanceof HTMLElement
-                                  ? document.activeElement
-                                  : null;
-                              setDetailAccountId(target.id);
-                            }}
+                            onOpenDetail={handleOpenAccountDetail}
                           />
                         ))}
 
@@ -2328,13 +2461,7 @@ export function Dashboard({
                       key={acc.id}
                       account={acc}
                       onOpenBindModal={openBindModal}
-                      onOpenDetail={(target) => {
-                        detailReturnFocusRef.current =
-                          document.activeElement instanceof HTMLElement
-                            ? document.activeElement
-                            : null;
-                        setDetailAccountId(target.id);
-                      }}
+                      onOpenDetail={handleOpenAccountDetail}
                     />
                   ))}
 
@@ -2454,12 +2581,17 @@ export function Dashboard({
         onCancel={() => setConfirmLogAction(null)}
         onConfirm={async () => {
           const action = confirmLogAction;
-          setConfirmLogAction(null);
-          if (action) {
+          if (!action) {
+            setConfirmLogAction(null);
+            return;
+          }
+          try {
             const res = await action.run();
             if (res !== false) {
               setSelectedLogIds([]);
             }
+          } finally {
+            setConfirmLogAction(null);
           }
         }}
       />

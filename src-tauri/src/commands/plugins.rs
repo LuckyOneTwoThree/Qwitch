@@ -142,15 +142,19 @@ pub fn toggle_plugin_cmd(
     enabled: bool,
 ) -> Result<Vec<PluginItemDto>, String> {
     let (kind_str, src_str) = {
-        let mut reg = state
+        let reg = state
             .plugins
-            .write()
+            .read()
             .map_err(|_| "插件注册表锁异常".to_string())?;
-        reg.set_enabled(&plugin_id, enabled)?;
-        sync_global_registry_snapshot(&reg);
         let rec = reg
             .get(&plugin_id)
             .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
+        if rec.source == PluginSource::Builtin
+            && rec.manifest.kind == PluginKind::Egress
+            && !enabled
+        {
+            return Err("内置工具主插件不可禁用".to_string());
+        }
         (kind_to_str(rec.manifest.kind), source_to_str(rec.source))
     };
 
@@ -158,6 +162,16 @@ pub fn toggle_plugin_cmd(
         .db
         .set_plugin_enabled(&plugin_id, kind_str, src_str, enabled)
         .map_err(|e| e.to_string())?;
+
+    {
+        let mut reg = state
+            .plugins
+            .write()
+            .map_err(|_| "插件注册表锁异常".to_string())?;
+        reg.set_enabled(&plugin_id, enabled)?;
+        sync_global_registry_snapshot(&reg);
+    }
+
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     list_dtos(&state)
 }
@@ -186,42 +200,44 @@ pub async fn install_external_plugin_cmd(
             .collect()
     };
 
-    let staged = if src.is_dir() {
-        stage_dir_plugin(src, &data_dir, &builtin_ids)?
-    } else if src
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-    {
-        stage_zip_plugin(src, &data_dir, &builtin_ids)?
-    } else if src
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-    {
-        stage_json_plugin(src, &data_dir, &builtin_ids)?
-    } else {
-        return Err("仅支持导入插件目录、.zip 压缩包或声明式 .json 文件".into());
-    };
+    let src_owned = src.to_path_buf();
+    let data_dir_stage = data_dir.clone();
+    let builtin_ids_stage = builtin_ids.clone();
+    let staged = tokio::task::spawn_blocking(move || {
+        if src_owned.is_dir() {
+            stage_dir_plugin(&src_owned, &data_dir_stage, &builtin_ids_stage)
+        } else if src_owned
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            stage_zip_plugin(&src_owned, &data_dir_stage, &builtin_ids_stage)
+        } else if src_owned
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            stage_json_plugin(&src_owned, &data_dir_stage, &builtin_ids_stage)
+        } else {
+            Err("仅支持导入插件目录、.zip 压缩包或声明式 .json 文件".into())
+        }
+    })
+    .await
+    .map_err(|e| format!("暂存插件任务失败: {e}"))??;
 
+    let locale = crate::i18n::resolve_locale(&super::load_app_settings(&state.db).locale);
     let hash_preview: String = staged.content_hash.chars().take(12).collect();
-    let title = if staged.overrides_builtin {
-        "确认安装并覆盖官方内置插件"
-    } else {
-        "确认安装外部插件"
-    };
-    let override_notice = if staged.overrides_builtin {
-        "\n⚠️ 注意：该插件 ID 与 Qwitch 内置默认插件相同，安装后将覆盖官方内置实现（卸载后可恢复）。\n"
-    } else {
-        ""
-    };
-    let detail = format!(
-        "插件名称：{}\n插件 ID：{}\n版本：{}\n类型：{:?} / {:?}\nSHA-256 指纹：{hash_preview}…{override_notice}\n\n仅在你确认该插件来源可信时继续安装。",
-        staged.manifest.name,
-        staged.manifest.id,
-        staged.manifest.version,
-        staged.manifest.kind,
-        staged.manifest.transport,
+    let kind_str = format!("{:?}", staged.manifest.kind);
+    let transport_str = format!("{:?}", staged.manifest.transport);
+    let (title, detail) = crate::i18n::plugin_install_dialog(
+        locale,
+        staged.overrides_builtin,
+        &staged.manifest.name,
+        &staged.manifest.id,
+        &staged.manifest.version,
+        &kind_str,
+        &transport_str,
+        &hash_preview,
     );
 
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -243,13 +259,17 @@ pub async fn install_external_plugin_cmd(
     let confirmed = rx.await.map_err(|e| format!("安装确认框执行失败: {e}"))?;
     if !confirmed {
         discard_staged_plugin(&staged);
-        return Err("已取消安装外部插件".into());
+        return Err(crate::i18n::plugin_install_cancelled(locale).into());
     }
 
     let manifest = staged.manifest.clone();
     let hash = staged.content_hash.clone();
     let overrides_builtin = staged.overrides_builtin;
-    let final_dir = commit_staged_plugin(staged, &data_dir)?;
+    let data_dir_commit = data_dir.clone();
+    let final_dir =
+        tokio::task::spawn_blocking(move || commit_staged_plugin(staged, &data_dir_commit))
+            .await
+            .map_err(|e| format!("提交插件目录任务失败: {e}"))??;
 
     let transport = build_external_egress_transport(&manifest, &final_dir, &hash);
     let now = Utc::now().to_rfc3339();
@@ -263,6 +283,11 @@ pub async fn install_external_plugin_cmd(
         installed_at: now.clone(),
         updated_at: now,
     };
+
+    state
+        .db
+        .upsert_plugin_state(&stored)
+        .map_err(|e| e.to_string())?;
 
     let dto = {
         let mut reg = state
@@ -280,10 +305,6 @@ pub async fn install_external_plugin_cmd(
         record_to_dto(rec)
     };
 
-    state
-        .db
-        .upsert_plugin_state(&stored)
-        .map_err(|e| e.to_string())?;
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     Ok(dto)
 }

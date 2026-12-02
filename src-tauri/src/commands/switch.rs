@@ -122,6 +122,7 @@ pub async fn switch_desktop_account(
         &state.host,
         &state.adapters,
         &state.tray_blur_suppress_until_ms,
+        &state.gateway,
         &account_id,
         force_kill,
     )
@@ -141,6 +142,7 @@ pub(crate) async fn perform_switch_core(
     host: &Arc<dyn PlatformHost>,
     adapters: &HashMap<String, Arc<dyn ToolAdapter>>,
     tray_blur_suppress_until_ms: &AtomicU64,
+    gateway: &Arc<crate::gateway::GatewayRuntime>,
     account_id: &str,
     force_kill: bool,
 ) -> Result<SwitchDesktopAccountResult, String> {
@@ -249,6 +251,8 @@ pub(crate) async fn perform_switch_core(
                     match db.find_account_id_by_uid(master_key, "codearts", &outgoing_env.uid) {
                         Ok(Some((outgoing_id, _))) => {
                             if outgoing_id != summary.id {
+                                let reclaim_lock = gateway.refresh_lock_for(&outgoing_id);
+                                let _reclaim_guard = reclaim_lock.lock().await;
                                 match db.get_account_credential(master_key, &outgoing_id) {
                                     Ok((_, mut existing_cred)) => {
                                         let is_isolated = match &existing_cred.payload {
@@ -486,6 +490,7 @@ pub(crate) struct AppStateClientSwitcher {
     pub adapters: Arc<HashMap<String, Arc<dyn ToolAdapter>>>,
     pub switching_in_progress: Arc<AtomicBool>,
     pub tray_blur_suppress_until_ms: Arc<AtomicU64>,
+    pub gateway: Arc<crate::gateway::GatewayRuntime>,
     pub force_kill: bool,
 }
 
@@ -500,6 +505,7 @@ impl crate::scheduler::ClientSwitcher for AppStateClientSwitcher {
             &self.host,
             &self.adapters,
             &self.tray_blur_suppress_until_ms,
+            &self.gateway,
             account_id,
             self.force_kill,
         )

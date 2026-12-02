@@ -64,7 +64,7 @@
 
 ### 订阅账号与 API 资产
 
-Qwitch 将上游资产分为两类：7 个内置桌面客户端「订阅账号」适配器，以及独立管理的「API 资产」（支持 12 组内置厂商预设与任意 OpenAI / Anthropic / Responses 兼容中转，支持同厂商多 Key 号池调度）。
+Qwitch 将上游资产分为两类：7 个内置桌面客户端「订阅账号」适配器，以及独立管理的「API 资产」（支持 25 组内置厂商预设与任意 OpenAI / Anthropic / Responses 兼容中转，支持同厂商多 Key 号池调度）。
 
 | 工具 | 额度与签到 | 导入方式 | 切换桌面登录 | 加入号池 |
 | --- | --- | --- | --- | --- |
@@ -75,13 +75,13 @@ Qwitch 将上游资产分为两类：7 个内置桌面客户端「订阅账号�
 | **LobsterAI（有道龙虾）** | 积分水位；每日签到 | 内置 OAuth 授权 / 本机读取 / Token | 支持 | 支持 |
 | **豆包工作** | 多类额度与额度包；每日签到（绑定桌面端登录账号） | 内置网页登录（Cookie） / 本机读取 / Cookie 或 cURL | 支持（需本机登录快照） | 支持 |
 | **码道 CodeArts** | 积分水位；每日签到一键领取 | 本机读取 / 独立 OAuth / Token | 支持（仅 macOS，需本机会话快照） | 支持（本机只读 / 独立 OAuth） |
-| **API 资产（多厂商）** | 连通性与延迟探测（不模拟进度条） | 12 组预设或自定义 Base URL + 多 Key 录入 | — | 支持（T1 平权，多 Key 主备/轮询） |
+| **API 资产（多厂商）** | 连通性与延迟探测（不模拟进度条） | 25 组预设或自定义 Base URL + 多 Key 录入 | — | 支持（T1 平权，多 Key 主备/轮询） |
 
 说明：
 
-- **全部 7 个内置账号工具均已通过 Rust 原生协议接入本地网关调度**；v0.9.0 起它们与 Agent 接入统一以插件清单管理，可在「设置与环境 → 插件与关于」里统一启停。
+- **全部 7 个内置账号工具均已通过 Rust 原生协议接入本地网关调度**；v0.9.0 起它们与 Agent 接入统一以插件清单管理，可在「设置与环境 → 插件中心」里统一启停。
 - **豆包工作**：已接入原生 HTTP/SSE 网关上游（支持流式与非流式对话、自动会话初始化与临时会话清理），模型目录支持从本机缓存目录读取。
-- **豆包工作切号**：需要该账号在本机登录过一次并做过「关联本机」（Qwitch 会保存整份 profile 快照，切号时写回）。**只写 Cookie 不够**：实测客户端还依赖分区 Cookie 属性与自身登录记录，单靠 passport Cookie 无法让它进入登录态（详见 `docs/QUOTA_SWITCH_AND_MODEL_PLAN_2026-11-26.md`）。
+- **豆包工作切号**：需要该账号在本机登录过一次并做过「关联本机」（Qwitch 会保存整份 profile 快照，切号时写回）。**只写 Cookie 不够**：实测客户端还依赖分区 Cookie 属性与自身登录记录，单靠 passport Cookie 无法让它进入登录态（详见 [`docs/archive/QUOTA_SWITCH_AND_MODEL_PLAN_2026-11-26.md`](docs/archive/QUOTA_SWITCH_AND_MODEL_PLAN_2026-11-26.md)）。
 - **码道 CodeArts**：支持 `USER_LOGIN` 每日签到一键领取；使用华为云 `SDK-HMAC-SHA256` 签名上游（支持 `.myhuaweicloud.cn` 回退与并发限流短冷却），模型目录从本机客户端配置读取；本机导入的 `client_readonly` 凭据可直接参与网关调度，但绝不主动消耗客户端一次性 `refreshToken`（STS 到期时尝试从本机磁盘只读重同步）；如需网关内自动刷新，可在号池入口单独完成一次 `isolated_oauth` 授权；macOS 支持本机登录态实时检测与双向切号（切号前自动回吸被切走账号最新轮换的 `refreshToken`）。
 - Trae 和 Qoder 的国际版没有每日签到，暂未内置适配器。
 
@@ -186,7 +186,7 @@ Codex / Claude / DSH / OpenCode / MiMo / ZCode
 
 ### 插件扩展（实验性）
 
-v0.9.0 起提供本地插件中心（「设置与环境 → 插件与关于」），支持两类插件：
+v0.9.0 起提供本地插件中心（「设置与环境 → 插件中心」），支持两类插件：
 
 - **入口插件**：把更多客户端接入本地网关，声明它讲的协议（OpenAI Chat / Anthropic Messages / OpenAI Responses）、硬性能力需求与配置文件写法。
 - **出口插件**：把订阅或 API Key 变成号池出口，声明上游协议与能力（流式 / 工具调用 / 视觉 / 思考等）。
@@ -239,7 +239,7 @@ v0.9.0 起提供本地插件中心（「设置与环境 → 插件与关于」�
 
 ### 设置与环境
 
-常用选项包括主题、关闭窗口行为、开机自启、本地网关端口、自动刷新、自动签到、日志保留和客户端路径。修改网关端口时会先检测占用，成功后同步所有已挂载 Agent，并可以一键重启正在运行的桌面客户端。「插件与关于」提供插件中心（安装 / 启停 / 卸载外部插件）、适配器清单与版本更新。
+常用选项包括语言（简体中文 / 繁體中文 / English / 跟随系统）、主题、关闭窗口行为、开机自启、本地网关端口、自动刷新、自动签到、日志保留和客户端路径。修改网关端口时会先检测占用，成功后同步所有已挂载 Agent，并可以一键重启正在运行的桌面客户端。「插件中心」负责安装 / 启停 / 卸载外部插件，「关于与更新」提供适配器清单与版本更新。
 
 <details>
 <summary>设置与环境（深色）</summary>
@@ -253,6 +253,7 @@ v0.9.0 起提供本地插件中心（「设置与环境 → 插件与关于」�
 
 | 设置 | 默认值 | 说明 |
 | --- | --- | --- |
+| 界面语言 | 跟随系统 | 简体中文 / 繁體中文 / English / 跟随系统（含原生托盘菜单与系统弹窗） |
 | 主题 | 跟随系统 | 浅色 / 深色 / 跟随系统 |
 | 关闭主窗口 | 收起至托盘 | 可选直接退出 |
 | 隐藏 Dock 图标（macOS） | 关 | 仅保留菜单栏 |
@@ -363,8 +364,8 @@ npm run dev          # 浏览器 Mock 预览
 npm run tauri dev    # 桌面应用开发模式
 npm run build        # 类型检查 + 生产构建
 npm run lint         # ESLint，--max-warnings=0
-npm test             # 前端测试（32 个文件 / 214 个用例）
-cd src-tauri && cargo test   # 后端测试（340 个用例）
+npm test             # 前端单测与 i18n / 组件测试
+cd src-tauri && cargo test   # 后端单测与 ACL 集成测试
 cargo fmt --check && cargo clippy --all-targets -- -D warnings
 ```
 
@@ -386,14 +387,15 @@ CI 在 macOS 和 Windows 双平台运行 npm audit、ESLint、前端构建与测
 Qwitch/
 ├─ src/                      # 前端
 │  ├─ pages/                 # Dashboard 主窗口 / TrayPopover 托盘
-│  │  └─ dashboard/          # AgentBindingsView / RoutingTraceView / LogsView / SettingsView
-│  ├─ components/            # 账号台账与抽屉、导入/切号弹窗、命令面板、插件中心、ui/ 基座
-│  ├─ context/               # 账号 / 日志 / 设置 / 反馈 / 号池网关工作区
+│  │  └─ dashboard/          # ApiAssetsView / AgentBindingsView / RoutingTraceView / LogsView / SettingsView
+│  ├─ components/            # 账号台账与抽屉、导入/切号/API 弹窗、命令面板、插件中心、ui/ 基座
+│  ├─ context/               # 账号 / API 资产 / 日志 / 设置 / 反馈 / 号池网关工作区
 │  ├─ domain/                # 统计口径与工具注册表
-│  └─ data/                  # 开发态浏览器 Mock，生产构建自动剔除
+│  ├─ i18n/                  # 三语本地化引擎与词典（zh-CN / zh-TW / en）
+│  └─ data/                  # 开发态浏览器 Mock
 ├─ src-tauri/                # Rust 后端
 │  └─ src/
-│     ├─ commands/           # Tauri IPC 命令
+│     ├─ commands/           # Tauri IPC 命令（accounts / api_providers / plugins / pools / settings ...）
 │     ├─ gateway/            # 本地多协议网关（ir.rs 三协议 IR / scheduler.rs 号池调度）
 │     ├─ plugins/            # 双端插件架构：清单 / 注册表 / 兼容引擎 / 安装器 / 子进程宿主
 │     ├─ agent_wiring/       # Agent 探测、事务写入、备份还原、漂移检测与进程对账
@@ -401,13 +403,15 @@ Qwitch/
 │     ├─ scheduler/          # 防风控串行调度器
 │     ├─ platform/           # 钥匙串 / 进程 / 路径 / 自启
 │     ├─ storage/            # SQLite / 加密 / 号池 / 模型发现 / 插件状态 / 迁移
-│     └─ domain/             # 领域模型与设置
+│     ├─ domain/             # 领域模型、API 厂商与设置
+│     └─ i18n.rs             # 原生托盘菜单与系统对话框三语本地化
 ├─ examples/plugins/         # 入口 / 出口插件示例
-├─ docs/                     # 架构、契约、适配器规范、插件架构、号池网关设计与审计文档
+├─ scripts/                  # macOS Trae CN 排障与迁移辅助脚本
+├─ docs/                     # 架构、契约、适配器规范、插件架构、号池网关设计及 archive/ 历史归档
 └─ .github/workflows/        # CI 双平台门禁 + Release 流水线
 ```
 
-后端注册了 83 个 IPC 命令，按 `main` 和 `tray` 两个窗口拆分权限。托盘只开放查额、领取、切号、网关启停、Agent 环境探测与热切/修复/重启、日志读取和更新检查所需的最小命令集。
+后端注册了 91 个 IPC 命令，全部在 `build.rs` 与 `capabilities/default.json`、`capabilities/tray.json` 中显式白名单授权（`main` 与 `tray` 加载同一份前端 bundle，两者权限清单保持 1:1 对齐，并由 `tests/command_acl.rs` 集成测试守护，防止运行时被 ACL 拒绝）。
 
 发布前手工检查：空数据目录首装；备份恢复到冲突钥匙串环境；慢启动客户端切号；托盘和 Dock 行为；本地网关端到端路由与目标 Agent 重启生效。
 
@@ -419,17 +423,13 @@ Qwitch/
 | --- | --- |
 | [变更记录](CHANGELOG.md) | 每个版本的 新增 / 修复 / 破坏性变更 / 升级注意（发布说明据此自动生成） |
 | [插件架构设计](docs/PLUGIN_ARCHITECTURE_DESIGN.md) | 双端插件模型、manifest 契约、信任与安装流程、兼容引擎 |
-| [v0.7.0 发版审查](docs/RELEASE_AUDIT_2026-11-26.md) | 发版前深度审查：阻断项、风险分级、验证清单 |
+| [API 资产设计](docs/API_ASSETS_DESIGN.md) | 多厂商 API 资产、25 组预设与同厂商多 Key 号池设计 |
 | [架构与基线设计](docs/ARCHITECTURE.md) | 项目定位、模块划分、防风控规范、非目标与路线图 |
 | [核心契约与数据模型](docs/CORE_DESIGN.md) | 领域模型、Rust trait、JSON-RPC 协议、SQLite Schema、IPC 契约 |
 | [内置适配器规范](docs/ADAPTER_SPEC.md) | 各工具的本机路径、加密格式、服务端接口与幂等约定 |
 | [号池网关架构](docs/POOL_GATEWAY_DESIGN.md) | 号池、协议转换、上游凭据接入与 Agent 挂载 |
 | [产品形态与 UX](docs/POOL_GATEWAY_PRD_UX.md) | 信息架构、Agent 接入与调度、路由观测、托盘交互 |
-| [额度/切号/模型方案](docs/QUOTA_SWITCH_AND_MODEL_PLAN_2026-11-26.md) | 豆包额度与签到绑定、LobsterAI 积分口径、豆包/码道免快照切号、模型方案复制 |
-| [项目状态审查](docs/PROJECT_STATE_REVIEW_2026-11-24.md) | 2026-11-24 审计结果与修复进度 |
-| [后端安全审查](docs/BACKEND_ARCH_REVIEW.md) | 后端安全基线与历史问题 |
-| [前端体验审计](docs/FRONTEND_UX_AUDIT.md) | 前端问题清单与修复状态 |
-| [优化路线图](docs/OPTIMIZATION_ROADMAP.md) | 分阶段计划、完成度与接口变更 |
+| [历史归档](docs/archive/) | 阶段性发版审查、排障诊断、优化路线图与 UI 评审记录 |
 
 更多设计记录见 [`docs/`](docs/)。
 

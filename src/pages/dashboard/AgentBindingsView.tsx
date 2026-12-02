@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -50,6 +50,7 @@ import {
 import type { AgentBinding, PoolStrategy, TargetAgentId } from "../../types/pool";
 import type { CompatibilityReport } from "../../types/plugin";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../../components/AgentBrandIcon";
+import { getAgentDisplayName } from "../../domain/toolRegistry";
 import { CompatibilityBadge } from "../../components/plugins/CompatibilityBadge";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { OverflowMenu } from "../../components/ui/OverflowMenu";
@@ -579,12 +580,25 @@ export function AgentBindingsView({
     );
   }, [customExportModels, customModelWire, defaultExposedItem]);
 
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   const copyText = (id: string, text: string) => {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(text).catch(() => {});
     }
     setCopiedId(id);
-    window.setTimeout(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
       setCopiedId((prev) => (prev === id ? null : prev));
     }, 1500);
   };
@@ -687,7 +701,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
     return { label: t("agents.source.staticFallback"), tone: "warn" as const };
   })();
   const currentStrategy: PoolStrategy = activeAgentPool?.strategy ?? "order";
-  const currentSkipActive = activeAgentPool?.skipActiveClientAccount ?? true;
+  const currentSkipActive = activeAgentPool?.skipActiveClientAccount ?? false;
   const currentCooldownSec = activeAgentPool?.cooldownSeconds ?? 60;
 
   const exposedByAgent = useMemo(() => {
@@ -830,7 +844,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
   };
 
   return (
-    <div className="surface-card flex flex-col overflow-hidden @3xl:h-full @3xl:min-h-0">
+    <div className="flex flex-col overflow-hidden bg-white dark:bg-[#14151a] @3xl:h-full @3xl:min-h-0">
       {/* 顶部固定网关状态栏（整页工作台顶栏，不随左右面板滚动） */}
       <section className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-zinc-200/80 bg-zinc-50/80 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
@@ -1099,7 +1113,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   const defModel = exposed.find((m) => m.isDefault) ?? exposed[0];
                   const statusMeta = agentStatusMeta(binding.status);
                   const tipParts = [
-                    binding.name,
+                    getAgentDisplayName(binding.agentId, binding.name),
                     WIRE_PROTOCOL_META[binding.protocol].label,
                     statusMeta.label,
                     defModel
@@ -1113,17 +1127,21 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   return (
                     <section
                       key={binding.agentId}
-                      aria-label={t("agents.cardAria", { name: binding.name })}
+                      aria-label={t("agents.cardAria", {
+                        name: getAgentDisplayName(binding.agentId, binding.name),
+                      })}
                       className={`flex shrink-0 flex-row items-center gap-1.5 rounded-lg border transition ${
                         agentRailCollapsed
-                          ? "px-2 py-1.5 @3xl:mx-auto @3xl:h-11 @3xl:w-11 @3xl:flex-col @3xl:items-center @3xl:justify-center @3xl:rounded-xl @3xl:p-0"
+                          ? "px-2 py-1.5 @3xl:mx-auto @3xl:h-10 @3xl:w-10 @3xl:flex-col @3xl:items-center @3xl:justify-center @3xl:rounded-xl @3xl:p-0"
                           : "px-2 py-1.5 @3xl:flex-col @3xl:items-stretch @3xl:gap-1.5 @3xl:px-2.5 @3xl:py-2"
                       } ${
                         isSelected
                           ? "border-brand-500 bg-brand-500/10 text-brand-950 ring-1 ring-brand-500/25 dark:border-brand-400 dark:bg-brand-500/15 dark:text-brand-100"
                           : binding.status === "drifted"
                             ? "border-amber-500/50 bg-amber-500/[0.06] text-zinc-900 hover:border-amber-500 dark:text-zinc-100"
-                            : "border-zinc-200/90 bg-zinc-50/70 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100/80 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-300 dark:hover:border-zinc-700"
+                            : agentRailCollapsed
+                              ? "border-zinc-200/90 bg-zinc-50/70 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100/80 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-300 dark:hover:border-zinc-700 @3xl:border-transparent @3xl:bg-transparent @3xl:hover:border-zinc-200/70 @3xl:hover:bg-zinc-100/80 dark:@3xl:border-transparent dark:@3xl:bg-transparent dark:@3xl:hover:border-white/[0.08] dark:@3xl:hover:bg-white/[0.06]"
+                              : "border-zinc-200/90 bg-zinc-50/70 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100/80 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-300 dark:hover:border-zinc-700"
                       }`}
                     >
                       <button
@@ -1141,7 +1159,9 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                             size="sm"
                             className={
                               agentRailCollapsed
-                                ? "@3xl:h-8 @3xl:w-8 @3xl:rounded-[9px]"
+                                ? isSelected
+                                  ? "@3xl:h-8 @3xl:w-8 @3xl:rounded-[9px] @3xl:ring-0"
+                                  : "@3xl:h-8 @3xl:w-8 @3xl:rounded-[9px]"
                                 : ""
                             }
                           />
@@ -1159,7 +1179,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                         >
                           <div className="flex items-center justify-between gap-1.5">
                             <h2 className="max-w-[132px] truncate text-xs font-semibold leading-tight @3xl:max-w-none">
-                              {binding.name}
+                              {getAgentDisplayName(binding.agentId, binding.name)}
                             </h2>
                             <span className="shrink-0 rounded bg-black/[0.05] px-1 py-0.5 text-[10px] font-medium tabular-nums text-zinc-500 dark:bg-white/[0.08] dark:text-zinc-400">
                               {libraryLoading ? (

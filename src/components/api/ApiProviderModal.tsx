@@ -1,8 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
-  Eye,
-  EyeOff,
   Globe,
   KeyRound,
   Loader2,
@@ -12,12 +10,14 @@ import {
 } from "lucide-react";
 import { Modal } from "../ui/Modal";
 import { SelectMenu } from "../ui/SelectMenu";
+import { ApiProviderIcon } from "../ApiProviderIcon";
 import { useQwitch } from "../../context/QwitchContext";
 import { t, useI18n } from "../../i18n";
 import {
   API_PROVIDER_PRESETS,
   API_PROVIDER_PRESET_CATEGORIES,
   buildUpstreamEndpointPreview,
+  parseApiKeyLines,
   type ApiAuthScheme,
   type ApiManualModelEntry,
   type ApiProviderPreset,
@@ -53,14 +53,17 @@ export function ApiProviderModal({
   onClose,
   editingProvider,
   initialPresetId,
+  onSaved,
 }: {
   open: boolean;
   onClose: () => void;
   editingProvider?: ApiProviderRecord | null;
   initialPresetId?: string | null;
+  onSaved?: (provider: ApiProviderRecord) => void;
 }) {
   const { t } = useI18n();
-  const { saveApiProvider, testApiProvider, showToast } = useQwitch();
+  const { apiProviders = [], saveApiProvider, addApiProviderKey, testApiProvider, showToast } =
+    useQwitch();
   const titleId = useId();
 
   const [presetCategory, setPresetCategory] = useState<"all" | ApiProviderPresetCategory>("all");
@@ -75,7 +78,6 @@ export function ApiProviderModal({
   const [accentColor, setAccentColor] = useState("#4d6bfe");
   const [manualModels, setManualModels] = useState<ApiManualModelEntry[]>([]);
   const [initialApiKey, setInitialApiKey] = useState("");
-  const [showInitialKey, setShowInitialKey] = useState(false);
   const [initialKeyLabel, setInitialKeyLabel] = useState("");
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -116,12 +118,12 @@ export function ApiProviderModal({
   );
 
   useEffect(() => {
+    testSeqRef.current += 1;
     if (!open) return;
     setSaving(false);
     setTesting(false);
     setTestResult(null);
     setInitialApiKey("");
-    setShowInitialKey(false);
     setInitialKeyLabel("");
 
     if (editingProvider) {
@@ -149,6 +151,18 @@ export function ApiProviderModal({
     [baseUrl, wireProtocol]
   );
 
+  const duplicateProvider = useMemo(() => {
+    if (editingProvider) return null;
+    const normalizedUrl = baseUrl.trim().replace(/\/+$/, "").toLowerCase();
+    const normalizedName = name.trim().toLowerCase();
+    return (
+      apiProviders.find((p) => {
+        const pUrl = p.baseUrl.trim().replace(/\/+$/, "").toLowerCase();
+        return (normalizedUrl && pUrl === normalizedUrl) || (normalizedName && p.name.trim().toLowerCase() === normalizedName);
+      }) ?? null
+    );
+  }, [apiProviders, baseUrl, editingProvider, name]);
+
   const handleTest = async () => {
     if (testing) return;
     if (!baseUrl.trim()) {
@@ -158,6 +172,7 @@ export function ApiProviderModal({
     const seq = ++testSeqRef.current;
     setTesting(true);
     setTestResult(null);
+    const firstParsedKey = parseApiKeyLines(initialApiKey)[0]?.apiKey;
     try {
       const res = await testApiProvider({
         providerId: editingProvider?.id,
@@ -169,13 +184,13 @@ export function ApiProviderModal({
         extraHeaders: editingProvider?.extraHeaders ?? {},
         modelsPath: modelsPath.trim() || undefined,
         allowLanHttp,
-        apiKey: initialApiKey.trim() || undefined,
+        apiKey: firstParsedKey,
       });
       if (seq !== testSeqRef.current) return;
       setTestResult(res);
       if (res.ok && res.discoveredModels.length > 0 && manualModels.length === 0) {
         setManualModels(
-          res.discoveredModels.slice(0, 20).map((m) => ({
+          res.discoveredModels.slice(0, 100).map((m) => ({
             id: m.vendorWireId || m.id,
             displayName: m.displayName,
             vendorWireId: m.vendorWireId,
@@ -212,7 +227,12 @@ export function ApiProviderModal({
       showToast(t("api.toastMissingUrl"), "warning");
       return;
     }
-    if (!editingProvider && !initialApiKey.trim() && !selectedPreset?.allowEmptyKey) {
+    if (authScheme === "custom_header" && !authHeaderName.trim()) {
+      showToast(t("api.authHeaderNameLabel"), "warning");
+      return;
+    }
+    const parsedKeys = editingProvider ? [] : parseApiKeyLines(initialApiKey, initialKeyLabel);
+    if (!editingProvider && parsedKeys.length === 0 && !selectedPreset?.allowEmptyKey) {
       showToast(t("api.toastMissingKey"), "warning");
       return;
     }
@@ -233,10 +253,20 @@ export function ApiProviderModal({
         allowLanHttp,
         accentColor,
         enabled: editingProvider?.enabled ?? true,
-        initialApiKey: editingProvider ? undefined : initialApiKey.trim(),
-        initialKeyLabel: editingProvider ? undefined : initialKeyLabel.trim() || undefined,
+        initialApiKey: parsedKeys[0]?.apiKey,
+        initialKeyLabel: parsedKeys[0]?.label,
       });
+      if (saved && parsedKeys.length > 1) {
+        for (const entry of parsedKeys.slice(1)) {
+          await addApiProviderKey({
+            providerId: saved.id,
+            label: entry.label,
+            apiKey: entry.apiKey,
+          });
+        }
+      }
       if (saved) {
+        onSaved?.(saved);
         onClose();
       }
     } finally {
@@ -248,6 +278,7 @@ export function ApiProviderModal({
     <Modal
       open={open}
       onClose={onClose}
+      disableClose={saving}
       labelledBy={titleId}
       flush
       maxWidthClass="max-w-2xl"
@@ -271,9 +302,10 @@ export function ApiProviderModal({
           </div>
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
             aria-label={t("common.close")}
-            className="btn btn-icon btn-ghost"
+            className="btn btn-icon btn-ghost disabled:opacity-50"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -322,10 +354,11 @@ export function ApiProviderModal({
                             : "border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:text-zinc-900 dark:border-white/[0.08] dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-white/20"
                         }`}
                       >
-                        <span
-                          className="h-2 w-2 rounded-full"
-                          style={{ backgroundColor: preset.accentColor }}
-                          aria-hidden="true"
+                        <ApiProviderIcon
+                          presetId={preset.id}
+                          name={preset.name}
+                          accentColor={preset.accentColor}
+                          size="xs"
                         />
                         {preset.name}
                       </button>
@@ -452,33 +485,28 @@ export function ApiProviderModal({
               <span>{t("api.allowLanHttp")}</span>
             </label>
 
+            {!editingProvider && duplicateProvider && (
+              <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{t("api.duplicateProviderHint", { name: duplicateProvider.name })}</span>
+              </div>
+            )}
+
             {!editingProvider && (
               <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
-                <div className="mb-2 text-xs font-medium text-zinc-800 dark:text-zinc-200">
-                  {t("api.fieldFirstKey")}
+                <div className="mb-2 flex items-center justify-between gap-2 text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                  <span>{t("api.fieldFirstKey")}</span>
                 </div>
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                  <div className="relative sm:col-span-2">
-                    <input
-                      type={showInitialKey ? "text" : "password"}
+                  <div className="sm:col-span-2">
+                    <textarea
+                      rows={2}
                       value={initialApiKey}
                       onChange={(e) => setInitialApiKey(e.target.value)}
                       placeholder="sk-..."
                       autoComplete="off"
-                      className="field-input w-full pr-8 font-mono text-xs"
+                      className="field-input w-full resize-y font-mono text-xs"
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowInitialKey((v) => !v)}
-                      aria-label={t("api.fieldFirstKey")}
-                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-                    >
-                      {showInitialKey ? (
-                        <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                      ) : (
-                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                    </button>
                   </div>
                   <div>
                     <input
@@ -490,6 +518,9 @@ export function ApiProviderModal({
                     />
                   </div>
                 </div>
+                <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {t("api.multiKeyHint")}
+                </p>
               </div>
             )}
 
@@ -535,7 +566,12 @@ export function ApiProviderModal({
           </div>
 
           <div className="flex shrink-0 items-center justify-end gap-2 border-t border-zinc-200/70 bg-white px-5 py-3 dark:border-white/[0.08] dark:bg-[#141519]">
-            <button type="button" onClick={onClose} className="btn btn-sm btn-secondary">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={onClose}
+              className="btn btn-sm btn-secondary disabled:opacity-50"
+            >
               {t("common.cancel")}
             </button>
             <button type="submit" disabled={saving} className="btn btn-sm btn-primary gap-1.5">

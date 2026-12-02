@@ -321,13 +321,13 @@ const detectTauriRuntime = () =>
 const FALLBACK_EMPTY_POOL: AccountPool = {
   id: "fallback-empty-pool",
   slug: "fallback-empty-pool",
-  name: t("pool.label.unnamedPool"),
+  get name() { return t("pool.label.unnamedPool"); },
   description: "",
   sceneTag: "",
   enabled: false,
   strategy: "order",
   affinityMode: "auto_cache",
-  skipActiveClientAccount: true,
+  skipActiveClientAccount: false,
   cooldownSeconds: 60,
   autoRefreshOn401: true,
   fallbackApiKeyEnabled: false,
@@ -344,7 +344,7 @@ const FALLBACK_EMPTY_TRACE: RoutingTraceItem = {
   timestamp: "",
   agentId: "dsh",
   poolId: "fallback-empty-pool",
-  poolName: t("pool.label.unnamedPool"),
+  get poolName() { return t("pool.label.unnamedPool"); },
   incomingProtocol: "openai_chat",
   upstreamProtocol: "openai_chat",
   requestedModel: "",
@@ -724,7 +724,7 @@ function materializeDedicatedPoolForAgent(
     enabled: true,
     strategy: primarySrc?.strategy ?? "order",
     affinityMode: primarySrc?.affinityMode ?? "auto_cache",
-    skipActiveClientAccount: primarySrc?.skipActiveClientAccount ?? true,
+    skipActiveClientAccount: primarySrc?.skipActiveClientAccount ?? false,
     cooldownSeconds: primarySrc?.cooldownSeconds ?? 60,
     autoRefreshOn401: primarySrc?.autoRefreshOn401 ?? true,
     fallbackApiKeyEnabled: primarySrc?.fallbackApiKeyEnabled ?? true,
@@ -806,6 +806,8 @@ export function PoolPrototypeProvider({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [isRefreshingModels, setIsRefreshingModels] = useState<boolean>(false);
   const sessionAffinityRef = useRef<Record<string, string>>({});
+  const gatewayRef = useRef<GatewayRuntimeState>(gateway);
+  gatewayRef.current = gateway;
   const poolsRef = useRef<AccountPool[]>(pools);
   poolsRef.current = pools;
   const rawBindingsRef = useRef<AgentBinding[]>(rawBindings);
@@ -1060,16 +1062,22 @@ export function PoolPrototypeProvider({
     const unlisteners: Array<() => void> = [];
     let debounceTimer: number | null = null;
 
-    const scheduleRefresh = () => {
+    let pendingAllowsSelfSkip = false;
+    const scheduleRefresh = (allowSelfEventSkip: boolean) => {
+      pendingAllowsSelfSkip = pendingAllowsSelfSkip || allowSelfEventSkip;
       if (debounceTimer !== null) window.clearTimeout(debounceTimer);
       debounceTimer = window.setTimeout(() => {
         debounceTimer = null;
+        const canSkip = pendingAllowsSelfSkip;
+        pendingAllowsSelfSkip = false;
         if (disposed) return;
-        // 只跳过「自己命令刚回填快照」对应的那一次事件，且不超过窗口上限；
-        // 其它来源（托盘切换网关、账号导入等）的变更必须照常刷新。
-        const decision = consumeSelfEvent(selfEventGuardRef.current, Date.now());
-        selfEventGuardRef.current = decision.next;
-        if (decision.skip) return;
+        // 只跳过「自己命令刚回填快照」对应的 pool-workspace-updated 事件；
+        // account-updated 不应消费 selfEventGuardRef，避免误吞后续 pool-workspace-updated。
+        if (canSkip) {
+          const decision = consumeSelfEvent(selfEventGuardRef.current, Date.now());
+          selfEventGuardRef.current = decision.next;
+          if (decision.skip) return;
+        }
         void refreshWorkspace();
       }, 80);
     };
@@ -1090,20 +1098,21 @@ export function PoolPrototypeProvider({
         const { listen } = await import("@tauri-apps/api/event");
         const register = async <T = unknown>(
           eventName: string,
+          allowSelfEventSkip: boolean,
           onEvent?: (payload: T) => void
         ) => {
           const fn = await listen<T>(eventName, (event) => {
             if (disposed) return;
-            scheduleRefresh();
+            scheduleRefresh(allowSelfEventSkip);
             onEvent?.(event.payload);
           });
           if (disposed) fn();
           else unlisteners.push(fn);
         };
         await Promise.all([
-          register("qwitch://pool-workspace-updated"),
+          register("qwitch://pool-workspace-updated", true),
           // 账号导入 / OAuth 授权完成 → 立刻探测该账号的真实模型目录
-          register<string>("qwitch://account-updated", (payload) => {
+          register<string>("qwitch://account-updated", false, (payload) => {
             if (isTrayWindow) return;
             const accountId =
               typeof payload === "string" && payload.trim() ? payload.trim() : undefined;
@@ -1298,8 +1307,12 @@ export function PoolPrototypeProvider({
       // 先刷新一次运行态，避免在设置页（无 6s 轮询）按陈旧 running 误判
       let bindings = rawBindingsRef.current;
       try {
+        const seq = ++opSeqRef.current;
         const ws = await invoke<PoolWorkspaceState>("get_pool_workspace_state");
-        applyWorkspaceState(ws);
+        if (seq >= appliedSeqRef.current) {
+          appliedSeqRef.current = seq;
+          applyWorkspaceState(ws);
+        }
         bindings = ws.agentBindings;
       } catch {
         /* 刷新失败则沿用本地状态 */
@@ -1335,36 +1348,33 @@ export function PoolPrototypeProvider({
   }, [applyWorkspaceState, isTauriRuntime, notify]);
 
   const cycleBridgeRuntime = useCallback(() => {
-    setGateway((prev) => {
-      const order: GatewayRuntimeState["bridgeRuntime"][] = [
-        "bun_ready",
-        "node_ready",
-        "missing",
-      ];
-      const next = order[(order.indexOf(prev.bridgeRuntime) + 1) % order.length];
-      const version =
-        next === "bun_ready"
-          ? "Bun 1.2.15"
-          : next === "node_ready"
-            ? t("pool.label.runtimeFallback")
-            : t("pool.label.runtimeMissing");
-      notify(t("pool.toast.bridgeSwitched", { version }), "info");
-      return { ...prev, bridgeRuntime: next, bridgeVersion: version };
-    });
+    const order: GatewayRuntimeState["bridgeRuntime"][] = [
+      "bun_ready",
+      "node_ready",
+      "missing",
+    ];
+    const prev = gatewayRef.current;
+    const next = order[(order.indexOf(prev.bridgeRuntime) + 1) % order.length];
+    const version =
+      next === "bun_ready"
+        ? "Bun 1.2.15"
+        : next === "node_ready"
+          ? t("pool.label.runtimeFallback")
+          : t("pool.label.runtimeMissing");
+    setGateway((curr) => ({ ...curr, bridgeRuntime: next, bridgeVersion: version }));
+    notify(t("pool.toast.bridgeSwitched", { version }), "info");
     void syncWorkspaceCommand("cycle_bridge_runtime_cmd");
   }, [notify, syncWorkspaceCommand]);
 
   const toggleProxySimulation = useCallback(() => {
-    setGateway((prev) => {
-      const next = !prev.globalProxyDetected;
-      notify(
-        next
-          ? t("pool.toast.proxyWarningEnabled")
-          : t("pool.toast.proxyWarningDisabled"),
-        next ? "warning" : "success"
-      );
-      return { ...prev, globalProxyDetected: next };
-    });
+    const next = !gatewayRef.current.globalProxyDetected;
+    setGateway((curr) => ({ ...curr, globalProxyDetected: next }));
+    notify(
+      next
+        ? t("pool.toast.proxyWarningEnabled")
+        : t("pool.toast.proxyWarningDisabled"),
+      next ? "warning" : "success"
+    );
     void syncWorkspaceCommand("toggle_proxy_simulation_cmd");
   }, [notify, syncWorkspaceCommand]);
 
@@ -1456,6 +1466,7 @@ export function PoolPrototypeProvider({
                 enabledModelIds: input.enabledModelIds ?? null,
               },
             });
+            selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
             setPools((prev) => prev.map((p) => (p.id === created.id ? created : p)));
             void refreshWorkspace();
           } catch (err) {
@@ -1540,17 +1551,17 @@ export function PoolPrototypeProvider({
 
   const togglePoolEnabled = useCallback(
     (poolId: string) => {
+      const target = poolsRef.current.find((p) => p.id === poolId);
       setPools((prev) =>
-        prev.map((p) => {
-          if (p.id !== poolId) return p;
-          const next = !p.enabled;
-          notify(
-            next ? t("pool.toast.poolEnabled", { name: p.name }) : t("pool.toast.poolPaused", { name: p.name }),
-            next ? "success" : "warning"
-          );
-          return { ...p, enabled: next };
-        })
+        prev.map((p) => (p.id !== poolId ? p : { ...p, enabled: !p.enabled }))
       );
+      if (target) {
+        const next = !target.enabled;
+        notify(
+          next ? t("pool.toast.poolEnabled", { name: target.name }) : t("pool.toast.poolPaused", { name: target.name }),
+          next ? "success" : "warning"
+        );
+      }
       void syncWorkspaceCommand("toggle_account_pool_enabled", { poolId });
     },
     [notify, syncWorkspaceCommand]
@@ -1888,13 +1899,17 @@ export function PoolPrototypeProvider({
         return;
       }
       void (async () => {
+        const seq = ++opSeqRef.current;
         try {
           const { invoke } = await import("@tauri-apps/api/core");
           const ws = await invoke<PoolWorkspaceState>("apply_account_preset_models_cmd", {
             accountId,
           });
-          selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
-          applyWorkspaceState(ws);
+          if (seq >= appliedSeqRef.current) {
+            appliedSeqRef.current = seq;
+            selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
+            applyWorkspaceState(ws);
+          }
           const count =
             ws.candidates.find((c) => c.accountId === accountId)?.modelOptions?.length ?? 0;
           notify(t("pool.toast.presetApplied", { count }), "success");
@@ -2131,13 +2146,18 @@ export function PoolPrototypeProvider({
     (agentId: TargetAgentId, mode: "restore" | "force") => {
       if (!isTauriRuntime) return;
       void (async () => {
+        const seq = ++opSeqRef.current;
         try {
           const { invoke } = await import("@tauri-apps/api/core");
           const ws = await invoke<PoolWorkspaceState>("clear_agent_wiring_cmd", {
             agentId,
             mode,
           });
-          applyWorkspaceState(ws);
+          if (seq >= appliedSeqRef.current) {
+            appliedSeqRef.current = seq;
+            selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
+            applyWorkspaceState(ws);
+          }
           notify(
             mode === "force" ? t("pool.toast.forceCleared") : t("pool.toast.configRestored"),
             "success"
@@ -2155,6 +2175,7 @@ export function PoolPrototypeProvider({
       if (!isTauriRuntime) return;
       cancelPendingModelWrites();
       void (async () => {
+        const seq = ++opSeqRef.current;
         try {
           const { invoke } = await import("@tauri-apps/api/core");
           const res = await invoke<{
@@ -2162,7 +2183,11 @@ export function PoolPrototypeProvider({
             cleared: string[];
             failed: string[];
           }>("clear_all_agent_wiring_cmd", { mode, stopGateway });
-          applyWorkspaceState(res.workspace);
+          if (seq >= appliedSeqRef.current) {
+            appliedSeqRef.current = seq;
+            selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
+            applyWorkspaceState(res.workspace);
+          }
           if (res.failed.length > 0) {
             notify(
               t("pool.toast.clearSomeFailed", { cleared: res.cleared.length, failed: res.failed.length, names: res.failed.join(t("pool.probe.reasonSep")) }),
@@ -2232,9 +2257,14 @@ export function PoolPrototypeProvider({
           );
           return;
         }
+        const seq = ++opSeqRef.current;
         const { invoke } = await import("@tauri-apps/api/core");
         const ws = await invoke<PoolWorkspaceState>("restart_agent_client_cmd", { agentId });
-        applyWorkspaceState(ws);
+        if (seq >= appliedSeqRef.current) {
+          appliedSeqRef.current = seq;
+          selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
+          applyWorkspaceState(ws);
+        }
         if (agentId === "opencode") {
           notify(
             t("pool.toast.opencodeTerminalNoRestart"),

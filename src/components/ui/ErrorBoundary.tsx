@@ -1,6 +1,6 @@
 import React from "react";
 import { AlertTriangle, Check, Copy, RotateCcw } from "lucide-react";
-import { t } from "../../i18n";
+import { subscribeLocale, t } from "../../i18n";
 
 export class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -11,6 +11,26 @@ export class ErrorBoundary extends React.Component<
     componentStack: null as string | null,
     copied: false,
   };
+
+  private unsubscribeLocale: (() => void) | null = null;
+  private copyTimer: number | null = null;
+
+  componentDidMount() {
+    this.unsubscribeLocale = subscribeLocale(() => {
+      if (this.state.error) {
+        this.forceUpdate();
+      }
+    });
+  }
+
+  componentWillUnmount() {
+    this.unsubscribeLocale?.();
+    this.unsubscribeLocale = null;
+    if (this.copyTimer !== null) {
+      window.clearTimeout(this.copyTimer);
+      this.copyTimer = null;
+    }
+  }
 
   static getDerivedStateFromError(error: Error) {
     return { error };
@@ -35,7 +55,13 @@ export class ErrorBoundary extends React.Component<
       ?.writeText(text)
       .then(() => {
         this.setState({ copied: true });
-        setTimeout(() => this.setState({ copied: false }), 2000);
+        if (this.copyTimer !== null) {
+          window.clearTimeout(this.copyTimer);
+        }
+        this.copyTimer = window.setTimeout(() => {
+          this.copyTimer = null;
+          this.setState({ copied: false });
+        }, 2000);
       })
       .catch(() => {});
   };

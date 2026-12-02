@@ -107,4 +107,15 @@ describe("i18n dictionaries & engine", () => {
     expect(formatTime("not-a-date")).toBe("");
     expect(formatDateTime(Number.NaN)).toBe("");
   });
+
+  it("keeps en.ts free of unintended CJK characters", () => {
+    const allowedSelfNames = new Set([
+      "settings.general.languageZhCN",
+      "settings.general.languageZhTW",
+    ]);
+    for (const [key, value] of Object.entries(en)) {
+      if (allowedSelfNames.has(key)) continue;
+      expect(value, `en.${key} unexpectedly contains CJK characters`).not.toMatch(/[\u4e00-\u9fff]/);
+    }
+  });
 });

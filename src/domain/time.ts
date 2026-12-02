@@ -11,7 +11,7 @@
  * - 过期判定：快照不属于今日 CST 日时即为「过期快照」，需要显式提示。
  */
 
-import { formatTime, t } from "../i18n";
+import { formatMonthDay, formatTime, t } from "../i18n";
 
 const CST_OFFSET_MS = 8 * 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
@@ -85,7 +85,7 @@ export function formatRelativeSyncTime(iso?: string, now: number = Date.now()): 
   if (hours < 24 && isSameCstDay(iso, now)) return t("time.hoursAgo", { count: hours });
 
   const d = new Date(ms);
-  const hhmm = formatTime(d, { hour: "2-digit", minute: "2-digit" });
+  const hhmm = formatTime(d, { hour: "2-digit", minute: "2-digit", hour12: false });
   if (cstDayDistance(ms, now) === -1) return t("time.yesterday", { time: hhmm });
-  return t("time.monthDay", { month: d.getMonth() + 1, day: d.getDate() });
+  return formatMonthDay(d);
 }

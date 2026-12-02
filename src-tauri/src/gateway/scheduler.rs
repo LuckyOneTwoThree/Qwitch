@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::domain::{
     AccountPool, AffinityMode, MemberTier, PoolMember, PoolStrategy, RoutingAttempt,
@@ -87,6 +87,7 @@ fn collect_for_model(
     cooldowns: &HashMap<String, i64>,
     now_ms: i64,
     features: Option<&RequestFeatures>,
+    running_clients: Option<&HashSet<String>>,
     skipped_attempts: &mut Vec<RoutingAttempt>,
 ) -> Vec<PoolMember> {
     let mut t1 = Vec::new();
@@ -131,10 +132,15 @@ fn collect_for_model(
         if runtime_cool.is_some_and(|until| until > now_ms) {
             continue;
         }
-        // 「跳过桌面端活跃账号」是为切号流程准备的：切号会重启客户端、和网关抢同一份凭据。
+        // 「跳过桌面端活跃账号」是为切号流程准备的：仅当对应桌面端进程正在运行时，
+        // 才避让当前挂载账号，避免客户端未启动时把唯一可用账号误判跳过。
         // 具备 `concurrent_with_desktop_client` 能力的出口支持与桌面端并行请求而不互踢。
+        let desktop_client_running = running_clients
+            .map(|set| set.contains(&m.tool_id))
+            .unwrap_or(true);
         if pool.skip_active_client_account
             && m.is_active_on_client.unwrap_or(false)
+            && desktop_client_running
             && !crate::plugins::registry::global_egress_concurrent_with_desktop_client(&m.tool_id)
         {
             skipped_attempts.push(RoutingAttempt {
@@ -144,7 +150,9 @@ fn collect_for_model(
                 tier: Some(m.tier),
                 outcome: RoutingAttemptOutcome::SkippedActive,
                 latency_ms: 1,
-                detail: "开启了「跳过桌面端活跃账号」护栏，自动避让以免与官方客户端互踢".into(),
+                detail:
+                    "桌面端正在运行且开启了「跳过桌面端活跃账号」护栏，自动避让以免与官方客户端互踢"
+                        .into(),
             });
             continue;
         }
@@ -210,6 +218,29 @@ pub fn select_candidates_for_request_with_features(
     now_ms: i64,
     features: Option<&RequestFeatures>,
 ) -> SchedulePlan {
+    select_candidates_for_request_with_context(
+        pool,
+        requested_model,
+        session_key,
+        cooldowns,
+        affinity_map,
+        now_ms,
+        features,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn select_candidates_for_request_with_context(
+    pool: &AccountPool,
+    requested_model: &str,
+    session_key: Option<&str>,
+    cooldowns: &HashMap<String, i64>,
+    affinity_map: &HashMap<String, String>,
+    now_ms: i64,
+    features: Option<&RequestFeatures>,
+    running_clients: Option<&HashSet<String>>,
+) -> SchedulePlan {
     let mut skipped_attempts = Vec::new();
     let policy = pool
         .model_policies
@@ -232,6 +263,7 @@ pub fn select_candidates_for_request_with_features(
         cooldowns,
         now_ms,
         features,
+        running_clients,
         &mut skipped_attempts,
     );
     let mut used_explicit_fallback = false;
@@ -239,8 +271,15 @@ pub fn select_candidates_for_request_with_features(
     if candidates.is_empty() {
         if let Some(fb) = policy.and_then(|p| p.fallback_model_id.as_deref()) {
             let mut fb_skipped = Vec::new();
-            let fb_candidates =
-                collect_for_model(pool, fb, cooldowns, now_ms, features, &mut fb_skipped);
+            let fb_candidates = collect_for_model(
+                pool,
+                fb,
+                cooldowns,
+                now_ms,
+                features,
+                running_clients,
+                &mut fb_skipped,
+            );
             if !fb_candidates.is_empty() {
                 used_explicit_fallback = true;
                 effective_model = fb.to_string();
@@ -738,6 +777,107 @@ mod tests {
                 .unwrap_or("")
                 .contains("跳过桌面端活跃账号"),
             "被活跃护栏跳过时应给出准确诊断：{:?}",
+            plan.diagnostic_reason
+        );
+    }
+
+    #[test]
+    fn active_on_client_not_skipped_when_desktop_client_not_running() {
+        let mut member = make_member(
+            "wb-1",
+            "workbuddy",
+            MemberTier::T1Primary,
+            1,
+            80,
+            &["claude-sonnet-4.6"],
+        );
+        member.is_active_on_client = Some(true);
+        let pool = AccountPool {
+            id: "p-wb".into(),
+            slug: "p-wb".into(),
+            name: "WB".into(),
+            description: String::new(),
+            scene_tag: "Coding".into(),
+            enabled: true,
+            strategy: PoolStrategy::Order,
+            affinity_mode: AffinityMode::Off,
+            skip_active_client_account: true,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: true,
+            fallback_api_key_enabled: false,
+            model_policies: Vec::new(),
+            members: vec![member],
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: String::new(),
+        };
+        let empty_running = HashSet::new();
+        let plan = select_candidates_for_request_with_context(
+            &pool,
+            "claude-sonnet-4.6",
+            None,
+            &HashMap::new(),
+            &HashMap::new(),
+            1_000,
+            None,
+            Some(&empty_running),
+        );
+        assert_eq!(plan.candidates.len(), 1, "桌面端未运行时活跃账号应可被调度");
+    }
+
+    #[test]
+    fn active_on_client_skipped_when_desktop_client_is_running() {
+        let mut member = make_member(
+            "wb-1",
+            "workbuddy",
+            MemberTier::T1Primary,
+            1,
+            80,
+            &["claude-sonnet-4.6"],
+        );
+        member.is_active_on_client = Some(true);
+        let pool = AccountPool {
+            id: "p-wb".into(),
+            slug: "p-wb".into(),
+            name: "WB".into(),
+            description: String::new(),
+            scene_tag: "Coding".into(),
+            enabled: true,
+            strategy: PoolStrategy::Order,
+            affinity_mode: AffinityMode::Off,
+            skip_active_client_account: true,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: true,
+            fallback_api_key_enabled: false,
+            model_policies: Vec::new(),
+            members: vec![member],
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: String::new(),
+        };
+        let running = HashSet::from(["workbuddy".to_string()]);
+        let plan = select_candidates_for_request_with_context(
+            &pool,
+            "claude-sonnet-4.6",
+            None,
+            &HashMap::new(),
+            &HashMap::new(),
+            1_000,
+            None,
+            Some(&running),
+        );
+        assert!(
+            plan.candidates.is_empty(),
+            "桌面端正在运行时活跃账号应被跳过"
+        );
+        assert!(
+            plan.diagnostic_reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("跳过桌面端活跃账号"),
+            "被运行中桌面端跳过时应给出准确诊断：{:?}",
             plan.diagnostic_reason
         );
     }

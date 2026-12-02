@@ -2,7 +2,7 @@
 
 > 本文档归档首批接入工具（**Trae / Trae CN**、**WorkBuddy**、**Qoder / Qoder CN**）在 macOS 与 Windows 上的本地会话存储路径、凭据加密格式、服务端接口及冷切换要点。
 >
-> **实现状态（2026-11-20）**：当前注册 **4 个**国内版内置适配器：`trae_cn` / `workbuddy` / `qoder_cn` / **`minimax_code_cn`**（见 §2.4）。Trae/Qoder 国际版条目为格式参考归档，尚未注册实现。`trae` / `qoder` 等历史 ID 已被保留，禁止外部插件冒名。
+> **实现状态（2026-12-02）**：当前注册 **7 个**国内版内置适配器：`trae_cn` / `workbuddy` / `qoder_cn` / `minimax_code_cn` / `lobsterai` / `doubaowork` / `codearts`。Trae/Qoder 国际版条目为格式参考归档，尚未注册实现。`trae` / `qoder` 等历史 ID 已被保留，禁止外部插件冒名。
 
 ---
 
@@ -48,8 +48,7 @@
 ## 2.4 MiniMax Code CN（`minimax_code_cn`）
 
 * **服务端点**：`https://agent.minimax.cn`（业务接口）、`https://account.minimax.cn`（OAuth）。
-* **凭据形态**：客户端 `auth.json` 中为**明文** `records[].accessToken`（无本地加密层），
-  因此本适配器是四个内置适配器中唯一**不需要外部运行时解密**的。
+* **凭据形态**：客户端 `auth.json` 中为**明文** `records[].accessToken`（无本地加密层，不需要外部运行时解密）。
 * **凭据键派生**：`credential_record_key` 复刻客户端 FileStore 键
   `service\0base64url(sha256(<home>/.minimax/auth\0mcode-public))`。
 * **授权方式**：自建 OAuth 2.0 **设备码（Device Code）+ PKCE** 流程，
@@ -58,7 +57,7 @@
   * 查询积分：`/minimax-cloud/api/v1/credit/details`
   * 签到状态：`/minimax-cloud/api/v1/signin/status`
   * 每日签到：`/minimax-cloud/api/v1/signin/claim`
-* **令牌刷新**：唯一实现 `refresh_credential` 的内置适配器（`accessToken` 有效期约 1 小时）。
+* **令牌刷新**：支持 `refresh_credential`（`accessToken` 有效期约 1 小时；目前全部 7 个内置适配器均已实现 `refresh_credential`）。
 * **已知约束**：
   * 设备码轮询的 `expires_in` 未设上限（仅 `interval` 做了 clamp），
     服务端若返回超长有效期会导致轮询长时间空转；
@@ -279,3 +278,11 @@ Cookies、分区属性、sdk_storage）。要新增账号，必须在该账号�
 * 已通过华为云 `SDK-HMAC-SHA256` 签名上游接入 `/api/v2/chat/completions`（支持 `.myhuaweicloud.cn` 域名回退）。
 * 遇到 `APIG.0602` 令牌过期时：`isolated_oauth` 账号走单飞 DPoP 刷新；`client_readonly` 账号绝不消耗客户端一次性 `refreshToken`，仅尝试从本机磁盘只读重同步最新 STS。
 * 遇到 `TM.00001041` 并发限流时触发短冷却，交由号池自动切换候选账号。
+
+---
+
+## 2.7 LobsterAI / 有道龙虾（`lobsterai`）
+
+* **本机存储与授权**：支持内置 WebView OAuth 授权、本机客户端会话导入以及手动 JWT/Token 导入；不依赖外部运行时解密。
+* **额度与签到**：支持积分水位查询、每日签到领取（幂等处理「已签到」响应）与 `refresh_credential` 令牌临期轮换刷新（`40101` 映射为 `AuthExpired`）。
+* **本地网关推理通道**：已接入网关 API 代理与流式转发，支持 `tool_calls` 透传与号池调度。

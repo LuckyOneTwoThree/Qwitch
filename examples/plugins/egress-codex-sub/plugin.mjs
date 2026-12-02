@@ -39,7 +39,10 @@ rl.on("line", async (line) => {
   }
 
   if (req.method === "invoke_stream") {
-    const token = req.params?.credential?.payload?.accessToken ?? "";
+    const token =
+      req.params?.credential?.payload?.access_token ??
+      req.params?.credential?.payload?.accessToken ??
+      "";
     if (!token) {
       process.stdout.write(
         JSON.stringify({ event: "error", code: "AUTH_EXPIRED", message: "缺少 Codex accessToken" }) +

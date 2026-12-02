@@ -134,6 +134,8 @@ export function useAccountStore({
   const updateCheckDoneRef = useRef(false);
   const settingsLoadedRef = useRef(false);
   const logsDebounceTimerRef = useRef<number | null>(null);
+  const autoClaimTimerRef = useRef<number | null>(null);
+  const clientRefreshTimerRef = useRef<number | null>(null);
 
 
   useEffect(() => {
@@ -257,13 +259,22 @@ export function useAccountStore({
       const [adList, accList, logList, stats, settings] = await Promise.all([
         invoke<AdapterManifest[]>("list_adapters"),
         invoke<AccountSummary[]>("list_accounts", { toolId: null }),
-        invoke<ActionLogItem[]>("get_action_logs", {
-          scope,
-          limit,
-          offset: 0,
-          beforeId: null,
-        }),
-        invoke<ActionLogStats>("get_action_log_stats"),
+        isTrayWindow
+          ? Promise.resolve([] as ActionLogItem[])
+          : invoke<ActionLogItem[]>("get_action_logs", {
+              scope,
+              limit,
+              offset: 0,
+              beforeId: null,
+            }),
+        isTrayWindow
+          ? Promise.resolve<ActionLogStats>({
+              activeCount: 0,
+              archivedCount: 0,
+              failedActiveCount: 0,
+              noiseActiveCount: 0,
+            })
+          : invoke<ActionLogStats>("get_action_log_stats"),
         invoke<AppSettings>("get_app_settings"),
       ]);
       // 账号/适配器同样需要序号守卫：并发调用（如事件去抖与手动刷新重叠）时，
@@ -285,7 +296,7 @@ export function useAccountStore({
     } finally {
       setIsInitializing(false);
     }
-  }, [applyIncomingSettings, commitSnapshot, isTauriRuntime, requestSnapshot, showToast]);
+  }, [applyIncomingSettings, commitSnapshot, isTauriRuntime, isTrayWindow, requestSnapshot, showToast]);
 
   // 定向增量刷新若干账号（`qwitch://account-updated` 后只取被改动账号），
   // 任一 id 取不到（如删除/工具级事件传的是 tool_id）则回退全量同步以保持一致。
@@ -396,7 +407,11 @@ export function useAccountStore({
         ) {
           pendingAutoClaimRef.current = false;
           if (appSettingsRef.current.autoClaimDaily) {
-            window.setTimeout(() => {
+            if (autoClaimTimerRef.current !== null) {
+              window.clearTimeout(autoClaimTimerRef.current);
+            }
+            autoClaimTimerRef.current = window.setTimeout(() => {
+              autoClaimTimerRef.current = null;
               void triggerAutoClaimAvailableRef.current();
             }, 250);
           }
@@ -446,18 +461,28 @@ export function useAccountStore({
       applyIncomingSettings(payload);
     });
 
-    register<unknown>("qwitch://logs-updated", () => {
-      if (logsDebounceTimerRef.current !== null) {
-        window.clearTimeout(logsDebounceTimerRef.current);
-      }
-      logsDebounceTimerRef.current = window.setTimeout(() => {
-        logsDebounceTimerRef.current = null;
-        void refreshLogs();
-      }, 150);
-    });
+    if (!isTrayWindow) {
+      register<unknown>("qwitch://logs-updated", () => {
+        if (logsDebounceTimerRef.current !== null) {
+          window.clearTimeout(logsDebounceTimerRef.current);
+        }
+        logsDebounceTimerRef.current = window.setTimeout(() => {
+          logsDebounceTimerRef.current = null;
+          void refreshLogs();
+        }, 150);
+      });
+    }
 
     return () => {
       cancelled = true;
+      if (autoClaimTimerRef.current !== null) {
+        window.clearTimeout(autoClaimTimerRef.current);
+        autoClaimTimerRef.current = null;
+      }
+      if (clientRefreshTimerRef.current !== null) {
+        window.clearTimeout(clientRefreshTimerRef.current);
+        clientRefreshTimerRef.current = null;
+      }
       if (syncDebounceTimerRef.current !== null) {
         window.clearTimeout(syncDebounceTimerRef.current);
         syncDebounceTimerRef.current = null;
@@ -642,7 +667,11 @@ export function useAccountStore({
         if (!isTrayWindow && pendingAutoClaimRef.current) {
           pendingAutoClaimRef.current = false;
           if (appSettingsRef.current.autoClaimDaily) {
-            window.setTimeout(() => {
+            if (autoClaimTimerRef.current !== null) {
+              window.clearTimeout(autoClaimTimerRef.current);
+            }
+            autoClaimTimerRef.current = window.setTimeout(() => {
+              autoClaimTimerRef.current = null;
               void triggerAutoClaimAvailableRef.current();
             }, 250);
           }
@@ -1316,16 +1345,22 @@ export function useAccountStore({
         showToast(t("toast.accountPreviewNoClient"), "info");
         return;
       }
-      const toolName = adapters.find((a) => a.id === toolId)?.name ?? toolId;
+      const toolName = adaptersRef.current.find((a) => a.id === toolId)?.name ?? toolId;
       try {
         await invoke<string>("launch_tool_client", { toolId });
         showToast(t("toast.accountClientLaunched", { tool: toolName }), "success");
-        window.setTimeout(() => void refreshClientStatuses(), 1200);
+        if (clientRefreshTimerRef.current !== null) {
+          window.clearTimeout(clientRefreshTimerRef.current);
+        }
+        clientRefreshTimerRef.current = window.setTimeout(() => {
+          clientRefreshTimerRef.current = null;
+          void refreshClientStatuses();
+        }, 1200);
       } catch (err) {
         showToast(t("toast.accountClientLaunchFailed", { tool: toolName, err: String(err) }), "error");
       }
     },
-    [adapters, isTauriRuntime, refreshClientStatuses, showToast]
+    [isTauriRuntime, refreshClientStatuses, showToast]
   );
 
   const captureLocalSession = useCallback(
@@ -1425,7 +1460,11 @@ export function useAccountStore({
 
   const quitApp = useCallback(async () => {
     if (isTauriRuntime) {
-      await invoke("quit_app");
+      try {
+        await invoke("quit_app");
+      } catch (err) {
+        showToast(String(err), "error");
+      }
       return;
     }
     showToast(t("toast.accountPreviewNoQuit"), "info");

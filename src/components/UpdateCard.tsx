@@ -60,6 +60,17 @@ export function UpdateCard() {
   const assetSize = formatSize(info?.assetSize);
   const notes = info?.releaseNotes?.trim();
 
+  const platformLabel =
+    info?.platformLabel === "当前平台" ? t("update.currentPlatform") : (info?.platformLabel ?? "");
+  const strategyHint =
+    info?.strategy === "windows_installer"
+      ? t("update.hint.windowsInstaller")
+      : info?.strategy === "macos_dmg"
+        ? t("update.hint.macosDmg")
+        : info?.strategy
+          ? t("update.hint.manual")
+          : "";
+
   return (
     <div className="surface-card p-5 @lg:col-span-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -119,7 +130,7 @@ export function UpdateCard() {
       {info?.updateAvailable && (
         <div className="mt-4 space-y-3">
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
-            <span className="badge badge-neutral">{info.platformLabel}</span>
+            <span className="badge badge-neutral">{platformLabel}</span>
             {info.assetName && (
               <span className="truncate font-mono" title={info.assetName}>
                 {info.assetName}
@@ -167,7 +178,7 @@ export function UpdateCard() {
                 className="btn btn-sm btn-primary shrink-0 gap-1.5"
               >
                 <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                {t("update.downloadInstaller", { platform: info.platformLabel })}
+                {t("update.downloadInstaller", { platform: platformLabel })}
               </button>
             )}
             <button
@@ -181,7 +192,7 @@ export function UpdateCard() {
           </div>
 
           <p className="rounded-xl bg-amber-500/5 p-3 text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
-            {info.hint}
+            {strategyHint || info.hint}
           </p>
 
           {info.strategy === "macos_dmg" && (

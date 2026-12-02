@@ -134,6 +134,7 @@ pub async fn import_local_account(
         &summary,
         &cred_for_quota,
         &state.scheduler,
+        &state.gateway,
     )
     .await;
 
@@ -308,6 +309,7 @@ pub async fn add_account_by_token(
         &summary,
         &cred_for_quota,
         &state.scheduler,
+        &state.gateway,
     )
     .await;
 
@@ -787,6 +789,7 @@ pub async fn claim_daily_batch(
     let host = Arc::clone(&state.host);
     let switching_in_progress = Arc::clone(&state.switching_in_progress);
     let tray_blur_suppress_until_ms = Arc::clone(&state.tray_blur_suppress_until_ms);
+    let gateway = Arc::clone(&state.gateway);
     let guard = scheduler
         .queue_lock()
         .try_lock_owned()
@@ -894,6 +897,7 @@ pub async fn claim_daily_batch(
                 adapters: Arc::clone(&adapters),
                 switching_in_progress: Arc::clone(&switching_in_progress),
                 tray_blur_suppress_until_ms: Arc::clone(&tray_blur_suppress_until_ms),
+                gateway: Arc::clone(&gateway),
                 force_kill: true,
             };
             let _ = scheduler

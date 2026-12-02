@@ -3,6 +3,7 @@ import { AlertTriangle, FileDiff, Layers, Loader2, ShieldCheck, Star, X } from "
 import { Modal } from "../ui/Modal";
 import type { AgentBinding } from "../../types/pool";
 import { AgentBrandIcon } from "../AgentBrandIcon";
+import { getAgentDisplayName } from "../../domain/toolRegistry";
 import { useI18n } from "../../i18n";
 
 export type DiffActionKind = "bind" | "repair" | "unbind" | "preview" | "update_mounts";
@@ -35,19 +36,20 @@ export function ConfigDiffModal({
 
   if (!binding) return null;
 
+  const agentDisplayName = getAgentDisplayName(binding.agentId, binding.name);
   const isUnbind = actionKind === "unbind";
   const poolTitle = targetSummary?.mountedPoolNames.join(" + ") ?? "";
   const title =
     actionKind === "repair"
-      ? t("configDiff.titleRepair", { name: binding.name })
+      ? t("configDiff.titleRepair", { name: agentDisplayName })
       : actionKind === "unbind"
-        ? t("configDiff.titleUnbind", { name: binding.name })
+        ? t("configDiff.titleUnbind", { name: agentDisplayName })
         : actionKind === "bind" || actionKind === "update_mounts"
           ? t("configDiff.titleBind", {
-              name: binding.name,
+              name: agentDisplayName,
               pools: poolTitle ? `（${poolTitle}）` : "",
             })
-          : t("configDiff.titlePreview", { name: binding.name });
+          : t("configDiff.titlePreview", { name: agentDisplayName });
 
   const handleConfirm = async () => {
     if (!onConfirm || confirming) return;

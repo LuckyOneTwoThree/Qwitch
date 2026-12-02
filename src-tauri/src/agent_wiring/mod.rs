@@ -107,7 +107,27 @@ pub fn agent_id_from_token(token: &str) -> Option<TargetAgentId> {
     None
 }
 
+const PROBE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(20);
+type BridgeProbeCache = std::sync::Mutex<Option<(std::time::Instant, (String, String))>>;
+
 pub fn detect_bridge_runtime() -> (String, String) {
+    static CACHE: std::sync::OnceLock<BridgeProbeCache> = std::sync::OnceLock::new();
+    let cell = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(guard) = cell.lock() {
+        if let Some((at, ref val)) = *guard {
+            if at.elapsed() < PROBE_CACHE_TTL {
+                return val.clone();
+            }
+        }
+    }
+    let res = detect_bridge_runtime_uncached();
+    if let Ok(mut guard) = cell.lock() {
+        *guard = Some((std::time::Instant::now(), res.clone()));
+    }
+    res
+}
+
+fn detect_bridge_runtime_uncached() -> (String, String) {
     let bun_candidates = [
         "bun".to_string(),
         std::env::var("HOME")
@@ -153,6 +173,24 @@ pub fn detect_bridge_runtime() -> (String, String) {
 }
 
 pub fn detect_global_proxy_active() -> bool {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(std::time::Instant, bool)>>> =
+        std::sync::OnceLock::new();
+    let cell = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(guard) = cell.lock() {
+        if let Some((at, val)) = *guard {
+            if at.elapsed() < PROBE_CACHE_TTL {
+                return val;
+            }
+        }
+    }
+    let res = detect_global_proxy_active_uncached();
+    if let Ok(mut guard) = cell.lock() {
+        *guard = Some((std::time::Instant::now(), res));
+    }
+    res
+}
+
+fn detect_global_proxy_active_uncached() -> bool {
     let has_env_proxy = [
         "HTTP_PROXY",
         "http_proxy",

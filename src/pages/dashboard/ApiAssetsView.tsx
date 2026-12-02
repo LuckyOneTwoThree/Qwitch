@@ -20,6 +20,7 @@ import {
   API_PROVIDER_PRESETS,
   API_PROVIDER_PRESET_CATEGORIES,
   buildUpstreamEndpointPreview,
+  parseApiKeyLines,
   protocolShortLabel,
   type ApiManualModelEntry,
   type ApiProviderPresetCategory,
@@ -27,6 +28,7 @@ import {
 } from "../../types/apiProvider";
 import type { AccountSummary } from "../../types/qwitch";
 import { ApiProviderModal } from "../../components/api/ApiProviderModal";
+import { ApiProviderIcon } from "../../components/ApiProviderIcon";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { Modal } from "../../components/ui/Modal";
 import { useI18n } from "../../i18n";
@@ -74,6 +76,10 @@ export function ApiAssetsView({
     }
   }, [createTriggerSeq, onCreateTriggerConsumed]);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [testingKeyId, setTestingKeyId] = useState<string | null>(null);
+  const [keyTestResults, setKeyTestResults] = useState<
+    Record<string, { ok: boolean; latencyMs: number; error?: string }>
+  >({});
   const [presetCategory, setPresetCategory] = useState<"all" | ApiProviderPresetCategory>("all");
   const [deleteTarget, setDeleteTarget] = useState<ApiProviderRecord | null>(null);
   const [deleteKeyTarget, setDeleteKeyTarget] = useState<AccountSummary | null>(null);
@@ -106,10 +112,7 @@ export function ApiAssetsView({
     return map;
   }, [accounts]);
 
-  const visibleProviders = useMemo(() => {
-    if (selectedProviderId) {
-      return apiProviders.filter((p) => p.id === selectedProviderId);
-    }
+  const directoryProviders = useMemo(() => {
     const q = providerSearch.trim().toLowerCase();
     if (!q) return apiProviders;
     return apiProviders.filter(
@@ -119,7 +122,15 @@ export function ApiAssetsView({
         p.wireProtocol.toLowerCase().includes(q) ||
         p.manualModels.some((m) => m.id.toLowerCase().includes(q))
     );
-  }, [apiProviders, selectedProviderId, providerSearch]);
+  }, [apiProviders, providerSearch]);
+
+  const activeProvider = useMemo(() => {
+    if (selectedProviderId) {
+      const matched = directoryProviders.find((p) => p.id === selectedProviderId);
+      if (matched) return matched;
+    }
+    return directoryProviders[0] ?? null;
+  }, [directoryProviders, selectedProviderId]);
 
   const openCreateModal = (presetId?: string) => {
     setEditingProvider(null);
@@ -133,12 +144,13 @@ export function ApiAssetsView({
     setProviderModalOpen(true);
   };
 
-  const handleTestExisting = async (provider: ApiProviderRecord) => {
-    if (testingId) return;
-    setTestingId(provider.id);
+  const handleTestSingleKey = async (provider: ApiProviderRecord, acc: AccountSummary) => {
+    if (testingId || testingKeyId) return;
+    setTestingKeyId(acc.id);
     try {
       const res = await testApiProvider({
         providerId: provider.id,
+        accountId: acc.id,
         baseUrl: provider.baseUrl,
         wireProtocol: provider.wireProtocol,
         authScheme: provider.authScheme,
@@ -147,10 +159,14 @@ export function ApiAssetsView({
         modelsPath: provider.modelsPath,
         allowLanHttp: provider.allowLanHttp,
       });
+      setKeyTestResults((prev) => ({
+        ...prev,
+        [acc.id]: { ok: res.ok, latencyMs: res.latencyMs, error: res.error },
+      }));
       if (res.ok) {
         showToast(
           t("api.toastTestOk", {
-            name: provider.name,
+            name: acc.label,
             ms: res.latencyMs,
             count: res.modelCount,
           }),
@@ -159,15 +175,100 @@ export function ApiAssetsView({
       } else {
         showToast(
           t("api.toastTestAnomaly", {
-            name: provider.name,
+            name: acc.label,
             error: res.error || t("api.toastConnectionFailed"),
           }),
           "warning"
         );
       }
     } catch (err) {
+      setKeyTestResults((prev) => ({
+        ...prev,
+        [acc.id]: { ok: false, latencyMs: 0, error: String(err) },
+      }));
       showToast(t("api.toastTestFailed", { err: String(err) }), "error");
     } finally {
+      setTestingKeyId(null);
+    }
+  };
+
+  const handleTestExisting = async (provider: ApiProviderRecord) => {
+    if (testingId || testingKeyId) return;
+    const providerKeys = (keysByProvider.get(provider.id) ?? []).filter(
+      (k) => k.status !== "disabled"
+    );
+    setTestingId(provider.id);
+    try {
+      if (providerKeys.length === 0) {
+        const res = await testApiProvider({
+          providerId: provider.id,
+          baseUrl: provider.baseUrl,
+          wireProtocol: provider.wireProtocol,
+          authScheme: provider.authScheme,
+          authHeaderName: provider.authHeaderName,
+          extraHeaders: provider.extraHeaders,
+          modelsPath: provider.modelsPath,
+          allowLanHttp: provider.allowLanHttp,
+        });
+        if (res.ok) {
+          showToast(
+            t("api.toastTestOk", {
+              name: provider.name,
+              ms: res.latencyMs,
+              count: res.modelCount,
+            }),
+            "success"
+          );
+        } else {
+          showToast(
+            t("api.toastTestAnomaly", {
+              name: provider.name,
+              error: res.error || t("api.toastConnectionFailed"),
+            }),
+            "warning"
+          );
+        }
+        return;
+      }
+
+      let okCount = 0;
+      let failCount = 0;
+      for (const acc of providerKeys) {
+        setTestingKeyId(acc.id);
+        const res = await testApiProvider({
+          providerId: provider.id,
+          accountId: acc.id,
+          baseUrl: provider.baseUrl,
+          wireProtocol: provider.wireProtocol,
+          authScheme: provider.authScheme,
+          authHeaderName: provider.authHeaderName,
+          extraHeaders: provider.extraHeaders,
+          modelsPath: provider.modelsPath,
+          allowLanHttp: provider.allowLanHttp,
+        });
+        setKeyTestResults((prev) => ({
+          ...prev,
+          [acc.id]: { ok: res.ok, latencyMs: res.latencyMs, error: res.error },
+        }));
+        if (res.ok) okCount += 1;
+        else failCount += 1;
+      }
+      if (failCount === 0) {
+        showToast(t("api.batchKeysAllOk", { total: okCount }), "success");
+      } else {
+        showToast(
+          t("api.batchKeySummary", {
+            ok: okCount,
+            total: providerKeys.length,
+            failed: failCount,
+          }),
+          okCount > 0 ? "warning" : "error"
+        );
+      }
+    } catch (err) {
+      showToast(t("api.toastTestFailed", { err: String(err) }), "error");
+    } finally {
+      setTestingKeyId(null);
       setTestingId(null);
     }
   };
@@ -178,16 +279,35 @@ export function ApiAssetsView({
     setKeySaving(true);
     try {
       if (keyModal.mode === "add") {
-        if (!keySecret.trim()) {
+        const entries = parseApiKeyLines(keySecret, keyLabel);
+        if (entries.length === 0) {
           showToast(t("api.toastMissingKeyInput"), "warning");
           return;
         }
-        const ok = await addApiProviderKey({
-          providerId: keyModal.provider.id,
-          label: keyLabel.trim() || undefined,
-          apiKey: keySecret.trim(),
-        });
-        if (ok !== null) {
+        if (entries.length === 1) {
+          const ok = await addApiProviderKey({
+            providerId: keyModal.provider.id,
+            label: entries[0].label,
+            apiKey: entries[0].apiKey,
+          });
+          if (ok !== null) {
+            setKeyModal(null);
+          }
+          return;
+        }
+        let added = 0;
+        let skipped = 0;
+        for (const entry of entries) {
+          const ok = await addApiProviderKey({
+            providerId: keyModal.provider.id,
+            label: entry.label,
+            apiKey: entry.apiKey,
+          });
+          if (ok !== null) added += 1;
+          else skipped += 1;
+        }
+        showToast(t("api.batchAddSummary", { added, skipped }), added > 0 ? "success" : "warning");
+        if (added > 0) {
           setKeyModal(null);
         }
       } else if (keyModal.account) {
@@ -237,7 +357,13 @@ export function ApiAssetsView({
   };
 
   return (
-    <div className="space-y-4">
+    <div
+      className={
+        !isInitializing && apiProviders.length > 0
+          ? "flex min-h-0 flex-1 flex-col"
+          : "space-y-4"
+      }
+    >
       {isInitializing ? (
         <div
           role="status"
@@ -296,10 +422,11 @@ export function ApiAssetsView({
               >
                 <div className="flex w-full items-center justify-between gap-1.5">
                   <div className="flex min-w-0 items-center gap-2">
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: preset.accentColor }}
-                      aria-hidden="true"
+                    <ApiProviderIcon
+                      presetId={preset.id}
+                      name={preset.name}
+                      accentColor={preset.accentColor}
+                      size="xs"
                     />
                     <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                       {preset.name}
@@ -317,66 +444,146 @@ export function ApiAssetsView({
           </div>
         </div>
       ) : (
-        <div className="space-y-3">
-          {!selectedProviderId && apiProviders.length >= 3 && (
-            <div className="relative max-w-sm">
-              <Search
-                className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
-                aria-hidden="true"
-              />
-              <input
-                type="text"
-                value={providerSearch}
-                onChange={(e) => setProviderSearch(e.target.value)}
-                placeholder={t("api.searchPlaceholder")}
-                aria-label={t("api.searchAria")}
-                className="field-input w-full py-1.5 pr-8 pl-8"
-              />
-              {providerSearch && (
-                <button
-                  type="button"
-                  onClick={() => setProviderSearch("")}
-                  aria-label={t("common.clearSearch")}
-                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
+        <div className="flex min-h-0 flex-1 flex-col bg-white dark:bg-[#14151a] @xl:flex-row @xl:overflow-hidden">
+          <aside
+            aria-label={t("api.providerDirectoryAria")}
+            className="flex w-full shrink-0 flex-col overflow-hidden border-b border-zinc-200/70 bg-zinc-50/55 dark:border-white/[0.06] dark:bg-[#111216]/60 @xl:w-[228px] @xl:border-r @xl:border-b-0 @3xl:w-[248px]"
+          >
+            <div className="border-b border-zinc-200/60 p-2.5 dark:border-white/[0.06]">
+              <div className="relative">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  value={providerSearch}
+                  onChange={(e) => setProviderSearch(e.target.value)}
+                  placeholder={t("api.searchPlaceholder")}
+                  aria-label={t("api.searchAria")}
+                  className="field-input w-full py-1 pr-7 pl-8 text-xs"
+                />
+                {providerSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setProviderSearch("")}
+                    aria-label={t("common.clearSearch")}
+                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="min-h-0 max-h-56 flex-1 space-y-0.5 overflow-y-auto p-1.5 @xl:max-h-none">
+              {directoryProviders.length === 0 ? (
+                <div className="px-3 py-6 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                  {t("api.noMatch", { query: providerSearch.trim() })}
+                </div>
+              ) : (
+                directoryProviders.map((item) => {
+                  const itemKeys = keysByProvider.get(item.id) ?? [];
+                  const isSelected = activeProvider?.id === item.id;
+                  const hasExpired = itemKeys.some((k) => k.status === "expired");
+                  const hasRisk = itemKeys.some((k) => k.status === "risk_paused");
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onSelectProvider(item.id)}
+                      aria-current={isSelected ? "true" : undefined}
+                      className={`w-full rounded-xl px-2.5 py-2 text-left transition ${
+                        isSelected
+                          ? "bg-brand-500/[0.09] ring-1 ring-brand-500/20 dark:bg-brand-400/[0.12] dark:ring-brand-400/25"
+                          : "hover:bg-zinc-900/[0.035] dark:hover:bg-white/[0.045]"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <ApiProviderIcon
+                          presetId={item.presetId}
+                          name={item.name}
+                          accentColor={item.accentColor}
+                          size="xs"
+                        />
+                        <span
+                          className={`min-w-0 flex-1 truncate text-xs ${
+                            isSelected
+                              ? "font-semibold text-zinc-900 dark:text-zinc-50"
+                              : "font-medium text-zinc-700 dark:text-zinc-200"
+                          }`}
+                        >
+                          {item.name}
+                        </span>
+                        {(hasExpired || hasRisk || item.lastTestStatus === "ok") && (
+                          <span
+                            aria-hidden="true"
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              hasExpired
+                                ? "bg-rose-500"
+                                : hasRisk
+                                  ? "bg-amber-500"
+                                  : "bg-emerald-500"
+                            }`}
+                          />
+                        )}
+                        <span
+                          className={`shrink-0 rounded-full px-1.5 py-0.2 text-[10.5px] tabular-nums ${
+                            isSelected
+                              ? "bg-brand-500/15 text-brand-700 dark:bg-brand-400/20 dark:text-brand-300"
+                              : "text-zinc-400 dark:text-zinc-500"
+                          }`}
+                        >
+                          {itemKeys.length}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex items-center gap-1.5 pl-4 text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                        <span className="font-mono">{protocolShortLabel(item.wireProtocol)}</span>
+                        {!item.enabled && (
+                          <span className="rounded bg-zinc-200/70 px-1 py-0.2 text-[9.5px] text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-400">
+                            {t("common.disabled")}
+                          </span>
+                        )}
+                        {item.lastTestStatus === "ok" && (
+                          <span className="ml-auto font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                            {item.lastTestLatencyMs ?? 0} ms
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })
               )}
             </div>
-          )}
-          {visibleProviders.length === 0 && providerSearch.trim() && (
-            <div className="rounded-2xl border border-dashed border-zinc-300/80 bg-white/50 px-6 py-10 text-center text-xs text-zinc-500 dark:border-zinc-700/70 dark:bg-zinc-900/30 dark:text-zinc-400">
-              {t("api.noMatch", { query: providerSearch.trim() })}
-            </div>
-          )}
-          {visibleProviders.map((provider) => {
-            const keys = keysByProvider.get(provider.id) ?? [];
-            const isTesting = testingId === provider.id;
-            const endpointPreview = buildUpstreamEndpointPreview(
-              provider.baseUrl,
-              provider.wireProtocol
-            );
+          </aside>
 
-            return (
-              <section
-                key={provider.id}
-                className="surface-card p-4"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className="h-2.5 w-2.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: provider.accentColor || "#4d6bfe" }}
-                        aria-hidden="true"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => onSelectProvider(provider.id)}
-                        className="text-sm font-semibold text-zinc-900 hover:text-brand-700 dark:text-zinc-50 dark:hover:text-brand-300"
-                      >
-                        {provider.name}
-                      </button>
+          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4">
+            {activeProvider && (() => {
+              const provider = activeProvider;
+              const keys = keysByProvider.get(provider.id) ?? [];
+              const isTesting = testingId === provider.id;
+              const endpointPreview = buildUpstreamEndpointPreview(
+                provider.baseUrl,
+                provider.wireProtocol
+              );
+
+              return (
+                <section
+                  key={provider.id}
+                  className="space-y-0"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <ApiProviderIcon
+                          presetId={provider.presetId}
+                          name={provider.name}
+                          accentColor={provider.accentColor}
+                          size="sm"
+                        />
+                        <h2 className="text-base font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
+                          {provider.name}
+                        </h2>
                       <span className="badge badge-neutral">
                         {protocolShortLabel(provider.wireProtocol)}
                       </span>
@@ -475,7 +682,10 @@ export function ApiAssetsView({
                       {t("api.noKeysInline")}
                     </div>
                   ) : (
-                    keys.map((acc) => (
+                    keys.map((acc) => {
+                      const keyTest = keyTestResults[acc.id];
+                      const isKeyTesting = testingKeyId === acc.id;
+                      return (
                       <div
                         key={acc.id}
                         className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-zinc-50/90 px-3 py-2 text-xs dark:bg-white/[0.03]"
@@ -491,16 +701,48 @@ export function ApiAssetsView({
                           {acc.status === "disabled" ? (
                             <span className="badge badge-neutral">{t("common.disabled")}</span>
                           ) : acc.status === "expired" ? (
-                            <span className="badge border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300">
+                            <span
+                              title={keyTest?.error}
+                              className="badge border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                            >
                               {t("api.keyExpired")}
                             </span>
-                          ) : (
-                            <span className="badge border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
-                              {t("api.keyAvailable")}
+                          ) : acc.status === "risk_paused" ? (
+                            <span
+                              title={keyTest?.error}
+                              className="badge border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                            >
+                              {t("api.keyRouteError")}
                             </span>
+                          ) : keyTest?.ok ? (
+                            <span className="badge border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+                              {t("api.keyAvailable")} · {keyTest.latencyMs} ms
+                            </span>
+                          ) : keyTest && !keyTest.ok ? (
+                            <span
+                              title={keyTest.error}
+                              className="badge border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                            >
+                              {t("api.keyRouteError")}
+                            </span>
+                          ) : (
+                            <span className="badge badge-neutral">{t("api.keyPending")}</span>
                           )}
                         </div>
                         <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={Boolean(testingId || testingKeyId) || acc.status === "disabled"}
+                            onClick={() => void handleTestSingleKey(provider, acc)}
+                            className="btn btn-xs btn-ghost gap-1"
+                          >
+                            {isKeyTesting ? (
+                              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <PlugZap className="h-3 w-3" aria-hidden="true" />
+                            )}
+                            {t("api.testSingleKey")}
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -529,7 +771,8 @@ export function ApiAssetsView({
                           </button>
                         </div>
                       </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
 
@@ -604,9 +847,10 @@ export function ApiAssetsView({
                     </div>
                   )}
                 </div>
-              </section>
-            );
-          })}
+                  </section>
+              );
+            })()}
+          </div>
         </div>
       )}
 
@@ -615,6 +859,7 @@ export function ApiAssetsView({
         onClose={() => setProviderModalOpen(false)}
         editingProvider={editingProvider}
         initialPresetId={initialPresetId}
+        onSaved={(saved) => onSelectProvider(saved.id)}
       />
 
       <Modal
@@ -650,28 +895,44 @@ export function ApiAssetsView({
                 <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-200">
                   API Key
                 </label>
-                <div className="relative">
-                  <input
-                    type={showKeySecret ? "text" : "password"}
-                    value={keySecret}
-                    onChange={(e) => setKeySecret(e.target.value)}
-                    placeholder="sk-..."
-                    autoComplete="off"
-                    className="field-input w-full pr-8 font-mono text-xs"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowKeySecret((v) => !v)}
-                    aria-label="API Key"
-                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-                  >
-                    {showKeySecret ? (
-                      <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                    ) : (
-                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
+                {keyModal.mode === "add" ? (
+                  <>
+                    <textarea
+                      rows={3}
+                      value={keySecret}
+                      onChange={(e) => setKeySecret(e.target.value)}
+                      placeholder={"sk-...\nbackup: sk-..."}
+                      autoComplete="off"
+                      className="field-input w-full font-mono text-xs"
+                    />
+                    <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {t("api.multiKeyHint")}
+                    </p>
+                  </>
+                ) : (
+                  <div className="relative">
+                    <input
+                      type={showKeySecret ? "text" : "password"}
+                      value={keySecret}
+                      onChange={(e) => setKeySecret(e.target.value)}
+                      placeholder="sk-..."
+                      autoComplete="off"
+                      className="field-input w-full pr-8 font-mono text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowKeySecret((v) => !v)}
+                      aria-label="API Key"
+                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                    >
+                      {showKeySecret ? (
+                        <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
             <div className="flex justify-end gap-2 border-t border-zinc-200/70 px-5 py-3 dark:border-white/[0.08]">

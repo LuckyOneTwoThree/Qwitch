@@ -244,16 +244,23 @@ pub(crate) async fn record_import_quota_check(
     adapter: &Arc<dyn ToolAdapter>,
     summary: &AccountSummary,
     cred: &crate::domain::CredentialEnvelope,
+    gateway: &Arc<GatewayRuntime>,
 ) {
     if !summary.has_api_token || !adapter.manifest().capabilities.supports_quota_query {
         return;
     }
-    let effective_cred = match adapter.refresh_credential(cred).await {
+    let refresh_lock = gateway.refresh_lock_for(&summary.id);
+    let _refresh_guard = refresh_lock.lock().await;
+    let current_cred = db
+        .get_account_credential(master_key, &summary.id)
+        .map(|(_, c)| c)
+        .unwrap_or_else(|_| cred.clone());
+    let effective_cred = match adapter.refresh_credential(&current_cred).await {
         Ok(Some(updated)) => {
             let _ = db.bind_account_credential(master_key, &summary.id, None, &updated);
             updated
         }
-        Ok(None) => cred.clone(),
+        Ok(None) => current_cred,
         Err(AdapterError::Unified { code, message }) => {
             let status = match code {
                 UnifiedErrorCode::AuthExpired => Some(AccountStatus::Expired),
@@ -309,6 +316,7 @@ pub(crate) async fn record_import_quota_check(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn schedule_import_quota_check(
     app: &AppHandle,
     db: &Arc<QwitchDatabase>,
@@ -317,12 +325,13 @@ pub(crate) async fn schedule_import_quota_check(
     summary: &AccountSummary,
     cred: &crate::domain::CredentialEnvelope,
     scheduler: &Arc<AntiRiskScheduler>,
+    gateway: &Arc<GatewayRuntime>,
 ) {
     if !summary.has_api_token || !adapter.manifest().capabilities.supports_quota_query {
         return;
     }
     if let Ok(guard) = scheduler.queue_lock().try_lock_owned() {
-        record_import_quota_check(db, master_key, adapter, summary, cred).await;
+        record_import_quota_check(db, master_key, adapter, summary, cred, gateway).await;
         drop(guard);
         return;
     }
@@ -333,6 +342,7 @@ pub(crate) async fn schedule_import_quota_check(
     let adapter_bg = Arc::clone(adapter);
     let account_id_bg = summary.id.clone();
     let scheduler_bg = Arc::clone(scheduler);
+    let gateway_bg = Arc::clone(gateway);
     tokio::spawn(async move {
         let _guard = scheduler_bg.queue_lock().lock_owned().await;
         let Ok((latest_summary, latest_cred)) =
@@ -340,8 +350,15 @@ pub(crate) async fn schedule_import_quota_check(
         else {
             return;
         };
-        record_import_quota_check(&db_bg, &key_bg, &adapter_bg, &latest_summary, &latest_cred)
-            .await;
+        record_import_quota_check(
+            &db_bg,
+            &key_bg,
+            &adapter_bg,
+            &latest_summary,
+            &latest_cred,
+            &gateway_bg,
+        )
+        .await;
         let _ = app_bg.emit("qwitch://account-updated", &latest_summary.id);
         let _ = app_bg.emit("qwitch://logs-updated", ());
     });

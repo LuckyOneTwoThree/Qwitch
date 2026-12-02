@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -488,10 +489,18 @@ async fn verify_checksum(
         ));
     }
     validate_github_url(response.url().as_str())?;
-    let text = response
-        .text()
-        .await
-        .map_err(|e| format!("读取校验文件失败：{e}"))?;
+    const MAX_CHECKSUMS_BYTES: usize = 256 * 1024;
+    let mut raw_checksums: Vec<u8> = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("读取校验文件失败：{e}"))?;
+        if raw_checksums.len() + chunk.len() > MAX_CHECKSUMS_BYTES {
+            return Err("校验文件超过 256 KiB 大小限制，已中止自动安装".into());
+        }
+        raw_checksums.extend_from_slice(&chunk);
+    }
+    let text =
+        String::from_utf8(raw_checksums).map_err(|e| format!("校验文件编码非 UTF-8：{e}"))?;
     let expected = parse_checksum(&text, file_name)
         .ok_or_else(|| "校验文件中缺少该安装包记录，已中止自动安装".to_string())?;
     let actual = hex::encode(Sha256::digest(bytes));

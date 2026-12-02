@@ -57,6 +57,7 @@ fn discovery_http_client() -> Result<reqwest::Client, String> {
         .get_or_init(|| {
             reqwest::Client::builder()
                 .timeout(Duration::from_secs(DISCOVERY_TIMEOUT_SECS))
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|e| format!("构造模型探测 HTTP 客户端失败: {e}"))
         })
@@ -2085,6 +2086,59 @@ fn build_models_url_with_override(base: &str, models_path: Option<&str>) -> Stri
     build_models_endpoint(base.trim().trim_end_matches('#'))
 }
 
+struct ProbeModelsError {
+    http_status: Option<u16>,
+    message: String,
+}
+
+fn apply_standard_probe_headers(
+    mut req: reqwest::RequestBuilder,
+    token: &str,
+    auth_scheme: crate::domain::ApiAuthScheme,
+    wire_protocol: crate::domain::WireProtocolKind,
+    auth_header_name: Option<&str>,
+    extra_headers: &HashMap<String, String>,
+) -> reqwest::RequestBuilder {
+    match auth_scheme {
+        crate::domain::ApiAuthScheme::XApiKey => {
+            req = req.header("x-api-key", token);
+            // anthropic-version 仅对 Anthropic Messages 上游有意义，
+            // 与网关 apply_standard_http_auth 同口径
+            if wire_protocol == crate::domain::WireProtocolKind::AnthropicMessages {
+                req = req.header("anthropic-version", "2023-06-01");
+            }
+        }
+        crate::domain::ApiAuthScheme::CustomHeader => {
+            let hdr = auth_header_name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Authorization");
+            if hdr.eq_ignore_ascii_case("authorization") {
+                req = req.bearer_auth(token);
+            } else {
+                req = req.header(hdr, token);
+            }
+        }
+        crate::domain::ApiAuthScheme::Bearer => {
+            req = req.bearer_auth(token);
+        }
+    }
+    if wire_protocol == crate::domain::WireProtocolKind::AnthropicMessages
+        && auth_scheme != crate::domain::ApiAuthScheme::XApiKey
+    {
+        req = req.header("anthropic-version", "2023-06-01");
+    }
+    for (k, v) in extra_headers {
+        if !k.trim().is_empty()
+            && !v.trim().is_empty()
+            && !crate::gateway::is_denied_custom_header(k)
+        {
+            req = req.header(k.as_str(), v.as_str());
+        }
+    }
+    req
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn probe_standard_models_list(
     client: &reqwest::Client,
@@ -2097,58 +2151,60 @@ async fn probe_standard_models_list(
     models_path: Option<&str>,
     extra_headers: &HashMap<String, String>,
 ) -> Result<Vec<UpstreamModelOption>, String> {
+    probe_standard_models_list_detailed(
+        client,
+        tool_id,
+        base,
+        token,
+        auth_scheme,
+        wire_protocol,
+        auth_header_name,
+        models_path,
+        extra_headers,
+    )
+    .await
+    .map_err(|e| e.message)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn probe_standard_models_list_detailed(
+    client: &reqwest::Client,
+    tool_id: &str,
+    base: &str,
+    token: &str,
+    auth_scheme: crate::domain::ApiAuthScheme,
+    wire_protocol: crate::domain::WireProtocolKind,
+    auth_header_name: Option<&str>,
+    models_path: Option<&str>,
+    extra_headers: &HashMap<String, String>,
+) -> Result<Vec<UpstreamModelOption>, ProbeModelsError> {
     let mut all: Vec<UpstreamModelOption> = Vec::new();
     let mut next_after: Option<String> = None;
     for page in 0..10 {
         let url = build_models_url_with_override(base, models_path);
-        let mut req = client.get(&url).header("Accept", "application/json");
-        match auth_scheme {
-            crate::domain::ApiAuthScheme::XApiKey => {
-                req = req.header("x-api-key", token);
-                // anthropic-version 仅对 Anthropic Messages 上游有意义，
-                // 与网关 apply_standard_http_auth 同口径
-                if wire_protocol == crate::domain::WireProtocolKind::AnthropicMessages {
-                    req = req.header("anthropic-version", "2023-06-01");
-                }
-            }
-            crate::domain::ApiAuthScheme::CustomHeader => {
-                let hdr = auth_header_name
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Authorization");
-                if hdr.eq_ignore_ascii_case("authorization") {
-                    req = req.bearer_auth(token);
-                } else {
-                    req = req.header(hdr, token);
-                }
-            }
-            crate::domain::ApiAuthScheme::Bearer => {
-                req = req.bearer_auth(token);
-            }
-        }
-        if wire_protocol == crate::domain::WireProtocolKind::AnthropicMessages
-            && auth_scheme != crate::domain::ApiAuthScheme::XApiKey
-        {
-            req = req.header("anthropic-version", "2023-06-01");
-        }
-        for (k, v) in extra_headers {
-            if !k.trim().is_empty()
-                && !v.trim().is_empty()
-                && !crate::gateway::is_denied_custom_header(k)
-            {
-                req = req.header(k.as_str(), v.as_str());
-            }
-        }
-        if let Some(after) = next_after.as_deref() {
-            req = req.query(&[("limit", "100"), ("after_id", after)]);
-        }
+        let req = apply_standard_probe_headers(
+            client.get(&url).header("Accept", "application/json"),
+            token,
+            auth_scheme,
+            wire_protocol,
+            auth_header_name,
+            extra_headers,
+        );
+        let req = if let Some(after) = next_after.as_deref() {
+            req.query(&[("limit", "100"), ("after_id", after)])
+        } else {
+            req
+        };
         let resp = match req.send().await {
             Ok(r) => r,
             Err(e) => {
                 if page > 0 && !all.is_empty() {
                     break;
                 }
-                return Err(format!("请求模型目录失败: {}", e.without_url()));
+                return Err(ProbeModelsError {
+                    http_status: None,
+                    message: format!("请求模型目录失败: {}", e.without_url()),
+                });
             }
         };
         if !resp.status().is_success() {
@@ -2156,12 +2212,19 @@ async fn probe_standard_models_list(
                 break;
             }
             let status = resp.status();
-            if status.as_u16() == 404 || status.as_u16() == 405 {
-                return Err(format!(
-                    "模型目录接口返回 HTTP {status}（部分厂商/中转不开放 /models 列表，可手动添加模型 ID）"
-                ));
+            let code = status.as_u16();
+            if code == 404 || code == 405 {
+                return Err(ProbeModelsError {
+                    http_status: Some(code),
+                    message: format!(
+                        "模型目录接口返回 HTTP {status}（部分厂商/中转不开放 /models 列表，可手动添加模型 ID）"
+                    ),
+                });
             }
-            return Err(format!("模型目录返回 HTTP {status}"));
+            return Err(ProbeModelsError {
+                http_status: Some(code),
+                message: format!("模型目录返回 HTTP {status}"),
+            });
         }
         let json: Value = match resp.json().await {
             Ok(j) => j,
@@ -2169,7 +2232,10 @@ async fn probe_standard_models_list(
                 if page > 0 && !all.is_empty() {
                     break;
                 }
-                return Err(format!("解析模型目录响应失败: {e}"));
+                return Err(ProbeModelsError {
+                    http_status: None,
+                    message: format!("解析模型目录响应失败: {e}"),
+                });
             }
         };
         all.extend(parse_openai_models_list(tool_id, &json));
@@ -2196,15 +2262,86 @@ async fn probe_standard_models_list(
     }
     let deduped = dedup_model_options(all);
     if deduped.is_empty() {
-        Err("模型目录解析结果为空".into())
+        Err(ProbeModelsError {
+            http_status: None,
+            message: "模型目录解析结果为空".into(),
+        })
     } else {
         Ok(deduped)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn probe_standard_inference(
+    client: &reqwest::Client,
+    endpoint: &str,
+    model_id: &str,
+    token: &str,
+    auth_scheme: crate::domain::ApiAuthScheme,
+    wire_protocol: crate::domain::WireProtocolKind,
+    auth_header_name: Option<&str>,
+    extra_headers: &HashMap<String, String>,
+) -> Result<(), (Option<u16>, String)> {
+    let body = match wire_protocol {
+        crate::domain::WireProtocolKind::OpenaiChat => json!({
+            "model": model_id,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 1,
+            "stream": false
+        }),
+        crate::domain::WireProtocolKind::AnthropicMessages => json!({
+            "model": model_id,
+            "max_tokens": 1,
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": false
+        }),
+        crate::domain::WireProtocolKind::OpenaiResponses => json!({
+            "model": model_id,
+            "input": "hi",
+            "max_output_tokens": 16,
+            "stream": false
+        }),
+    };
+    let req = apply_standard_probe_headers(
+        client
+            .post(endpoint)
+            .header("Accept", "application/json")
+            .json(&body),
+        token,
+        auth_scheme,
+        wire_protocol,
+        auth_header_name,
+        extra_headers,
+    );
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| (None, format!("推理通路请求失败: {}", e.without_url())))?;
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    let code = status.as_u16();
+    let snippet = resp
+        .text()
+        .await
+        .unwrap_or_default()
+        .chars()
+        .take(160)
+        .collect::<String>();
+    let snippet_clean = snippet.trim();
+    let msg = if snippet_clean.is_empty() {
+        format!("推理通路校验失败 (HTTP {status}，模型 {model_id})")
+    } else {
+        format!("推理通路校验失败 (HTTP {status}，模型 {model_id}): {snippet_clean}")
+    };
+    Err((Some(code), msg))
+}
+
 pub async fn test_api_provider_connection(
     input: &crate::domain::ApiProviderTestInput,
     fallback_key: Option<&str>,
+    fallback_models: &[crate::domain::ApiManualModelEntry],
 ) -> crate::domain::ApiProviderTestResult {
     let endpoint_preview =
         crate::domain::build_upstream_endpoint(&input.base_url, input.wire_protocol);
@@ -2221,6 +2358,9 @@ pub async fn test_api_provider_connection(
             discovered_models: Vec::new(),
             model_count: 0,
             endpoint_preview,
+            account_id: input.account_id.clone(),
+            inference_verified: false,
+            http_status: None,
             error: Some("请先输入或添加一把 API Key 再测试连接".into()),
         };
     };
@@ -2238,6 +2378,9 @@ pub async fn test_api_provider_connection(
             discovered_models: Vec::new(),
             model_count: 0,
             endpoint_preview,
+            account_id: input.account_id.clone(),
+            inference_verified: false,
+            http_status: None,
             error: Some(
                 "Base URL 仅支持 https:// 或本机 http://（局域网地址需开启「允许局域网 HTTP」）"
                     .into(),
@@ -2253,7 +2396,7 @@ pub async fn test_api_provider_connection(
         .unwrap_or("api_preview");
     let client = discovery_http_client().unwrap_or_else(|_| reqwest::Client::new());
     let started = std::time::Instant::now();
-    let res = probe_standard_models_list(
+    let models_res = probe_standard_models_list_detailed(
         &client,
         tool_id,
         base,
@@ -2265,8 +2408,94 @@ pub async fn test_api_provider_connection(
         &input.extra_headers,
     )
     .await;
+
+    // 1) /models 明确返回 401/403 直接判鉴权失效
+    if let Err(ref err) = models_res {
+        if matches!(err.http_status, Some(401 | 403)) {
+            return crate::domain::ApiProviderTestResult {
+                ok: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+                discovered_models: Vec::new(),
+                model_count: 0,
+                endpoint_preview,
+                account_id: input.account_id.clone(),
+                inference_verified: false,
+                http_status: err.http_status,
+                error: Some(err.message.clone()),
+            };
+        }
+    }
+
+    let discovered_models = models_res.as_ref().ok().cloned().unwrap_or_default();
+    let model_count = discovered_models.len();
+
+    // 2) 选择一个探测模型验证真实推理端点（避免 /models 公开放行但 Key 无余额/无权限的假阳性）
+    let probe_model = input
+        .probe_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| discovered_models.first().map(|m| m.vendor_wire_id.clone()))
+        .or_else(|| {
+            fallback_models.first().and_then(|m| {
+                m.vendor_wire_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        let id = m.id.trim();
+                        if id.is_empty() {
+                            None
+                        } else {
+                            Some(id)
+                        }
+                    })
+                    .map(ToOwned::to_owned)
+            })
+        });
+
+    if let Some(model_id) = probe_model {
+        let inf_res = probe_standard_inference(
+            &client,
+            &endpoint_preview,
+            &model_id,
+            token,
+            input.auth_scheme,
+            input.wire_protocol,
+            input.auth_header_name.as_deref(),
+            &input.extra_headers,
+        )
+        .await;
+        let latency_ms = started.elapsed().as_millis() as u64;
+        return match inf_res {
+            Ok(()) => crate::domain::ApiProviderTestResult {
+                ok: true,
+                latency_ms,
+                discovered_models,
+                model_count,
+                endpoint_preview,
+                account_id: input.account_id.clone(),
+                inference_verified: true,
+                http_status: None,
+                error: None,
+            },
+            Err((http_status, err_msg)) => crate::domain::ApiProviderTestResult {
+                ok: false,
+                latency_ms,
+                discovered_models,
+                model_count,
+                endpoint_preview,
+                account_id: input.account_id.clone(),
+                inference_verified: false,
+                http_status,
+                error: Some(err_msg),
+            },
+        };
+    }
+
     let latency_ms = started.elapsed().as_millis() as u64;
-    match res {
+    match models_res {
         Ok(models) => {
             let count = models.len();
             crate::domain::ApiProviderTestResult {
@@ -2275,6 +2504,9 @@ pub async fn test_api_provider_connection(
                 discovered_models: models,
                 model_count: count,
                 endpoint_preview,
+                account_id: input.account_id.clone(),
+                inference_verified: false,
+                http_status: None,
                 error: None,
             }
         }
@@ -2284,7 +2516,10 @@ pub async fn test_api_provider_connection(
             discovered_models: Vec::new(),
             model_count: 0,
             endpoint_preview,
-            error: Some(err),
+            account_id: input.account_id.clone(),
+            inference_verified: false,
+            http_status: err.http_status,
+            error: Some(err.message),
         },
     }
 }
@@ -2915,5 +3150,44 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn api_provider_probe_rejects_public_models_with_failing_inference() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{ "id": "deepseek-chat" }]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("invalid api key"))
+            .mount(&server)
+            .await;
+
+        let input = crate::domain::ApiProviderTestInput {
+            provider_id: Some("api_deepseek".into()),
+            account_id: Some("acc-bad".into()),
+            base_url: server.uri(),
+            wire_protocol: crate::domain::WireProtocolKind::OpenaiChat,
+            auth_scheme: crate::domain::ApiAuthScheme::Bearer,
+            auth_header_name: None,
+            extra_headers: HashMap::new(),
+            models_path: None,
+            allow_lan_http: false,
+            api_key: Some("sk-bad-key".into()),
+            probe_model: None,
+        };
+        let res = test_api_provider_connection(&input, None, &[]).await;
+        assert!(!res.ok, "/models 200 但推理 401 时必须判失败");
+        assert!(!res.inference_verified);
+        assert_eq!(res.http_status, Some(401));
+        assert_eq!(res.account_id.as_deref(), Some("acc-bad"));
     }
 }

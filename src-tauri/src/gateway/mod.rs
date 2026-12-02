@@ -13,7 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::adapter::common::long_running_http_client;
+use crate::adapter::common::{long_running_http_client, no_redirect_long_running_http_client};
 use crate::adapter::ToolAdapter;
 use crate::agent_wiring::{agent_id_from_token, detect_bridge_runtime, detect_global_proxy_active};
 use crate::domain::{
@@ -33,9 +33,7 @@ use ir::{
     to_upstream_anthropic_body, to_upstream_openai_chat_body, to_upstream_openai_responses_body,
     IrRequest, IrResponse, IrUsage,
 };
-use scheduler::{
-    select_candidates_for_request, select_candidates_for_request_with_features, RequestFeatures,
-};
+use scheduler::{select_candidates_for_request_with_context, RequestFeatures};
 
 struct GatewayInner {
     running: bool,
@@ -48,14 +46,19 @@ struct GatewayInner {
     sim_proxy_override: Option<bool>,
     sim_bridge_override: Option<(String, String)>,
     shutdown_tx: Option<oneshot::Sender<()>>,
+    server_task: Option<tokio::task::JoinHandle<()>>,
     /// 每号池进程内轮询游标（避免并发请求读到同一 today_requests 快照而全部命中同一账号）
     rr_counters: HashMap<String, u64>,
+    /// 桌面客户端进程运行态缓存（tool_id -> (is_running, fetched_at_ms)），避免每次路由都跑 ps/pgrep
+    client_running_cache: HashMap<String, (bool, i64)>,
     /// OpenAI Responses 协议跨协议增量流式开关（默认关闭，关闭时走缓冲+合成，保证 codex 稳定）
     responses_streaming: bool,
 }
 
 pub struct GatewayRuntime {
     inner: Mutex<GatewayInner>,
+    /// 启停生命周期异步互斥锁，避免并发 start_server / stop_server 竞态
+    lifecycle_lock: tokio::sync::Mutex<()>,
     /// 按 `account_id` 隔离的 RefreshSingleFlight 锁（完全独立于 AntiRiskScheduler 队列锁）
     refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -79,13 +82,143 @@ impl GatewayRuntime {
                 sim_proxy_override: None,
                 sim_bridge_override: None,
                 shutdown_tx: None,
+                server_task: None,
                 rr_counters: HashMap::new(),
+                client_running_cache: HashMap::new(),
                 responses_streaming: std::env::var("QWITCH_GATEWAY_RESPONSES_STREAMING")
                     .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes" | "on"))
                     .unwrap_or(false),
             }),
+            lifecycle_lock: tokio::sync::Mutex::new(()),
             refresh_locks: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).running
+    }
+
+    pub fn port(&self) -> u16 {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).port
+    }
+
+    pub fn host(&self) -> String {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .host
+            .clone()
+    }
+
+    pub async fn running_clients_for_pool(
+        &self,
+        pool: &AccountPool,
+    ) -> std::collections::HashSet<String> {
+        use crate::platform::{NativePlatformHost, PlatformHost};
+        let mut result = std::collections::HashSet::new();
+        if !pool.skip_active_client_account {
+            return result;
+        }
+        let target_tools: std::collections::HashSet<String> = pool
+            .members
+            .iter()
+            .filter(|m| {
+                m.enabled
+                    && m.is_active_on_client.unwrap_or(false)
+                    && !crate::plugins::registry::global_egress_concurrent_with_desktop_client(
+                        &m.tool_id,
+                    )
+            })
+            .map(|m| m.tool_id.clone())
+            .collect();
+        if target_tools.is_empty() {
+            return result;
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let mut misses = Vec::new();
+        {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            for tid in target_tools {
+                if let Some((running, cached_at)) = g.client_running_cache.get(&tid) {
+                    if now_ms - *cached_at < 5_000 {
+                        if *running {
+                            result.insert(tid);
+                        }
+                        continue;
+                    }
+                }
+                misses.push(tid);
+            }
+        }
+        for tid in misses {
+            let probe_tid = tid.clone();
+            let running = tokio::task::spawn_blocking(move || {
+                NativePlatformHost
+                    .is_client_running(&probe_tid)
+                    .unwrap_or(false)
+            })
+            .await
+            .unwrap_or(false);
+            let fetched_at = chrono::Utc::now().timestamp_millis();
+            self.inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .client_running_cache
+                .insert(tid.clone(), (running, fetched_at));
+            if running {
+                result.insert(tid);
+            }
+        }
+        result
+    }
+
+    pub fn running_clients_for_pool_sync(
+        &self,
+        pool: &AccountPool,
+    ) -> std::collections::HashSet<String> {
+        use crate::platform::{NativePlatformHost, PlatformHost};
+        let mut result = std::collections::HashSet::new();
+        if !pool.skip_active_client_account {
+            return result;
+        }
+        let target_tools: std::collections::HashSet<String> = pool
+            .members
+            .iter()
+            .filter(|m| {
+                m.enabled
+                    && m.is_active_on_client.unwrap_or(false)
+                    && !crate::plugins::registry::global_egress_concurrent_with_desktop_client(
+                        &m.tool_id,
+                    )
+            })
+            .map(|m| m.tool_id.clone())
+            .collect();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        for tid in target_tools {
+            let cached = {
+                let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                g.client_running_cache
+                    .get(&tid)
+                    .filter(|(_, ts)| now_ms - *ts < 5_000)
+                    .map(|(r, _)| *r)
+            };
+            let running = match cached {
+                Some(r) => r,
+                None => {
+                    let r = NativePlatformHost.is_client_running(&tid).unwrap_or(false);
+                    self.inner
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .client_running_cache
+                        .insert(tid.clone(), (r, now_ms));
+                    r
+                }
+            };
+            if running {
+                result.insert(tid);
+            }
+        }
+        result
     }
 
     pub fn runtime_state(&self) -> GatewayRuntimeState {
@@ -222,6 +355,7 @@ impl GatewayRuntime {
         master_key: [u8; 32],
         adapters: Arc<HashMap<String, Arc<dyn ToolAdapter>>>,
     ) -> Result<u16, String> {
+        let _lifecycle = self.lifecycle_lock.lock().await;
         let (host, port, already_running) = {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             (g.host.clone(), g.port, g.running)
@@ -236,17 +370,10 @@ impl GatewayRuntime {
         let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
         let (tx, mut rx) = oneshot::channel::<()>();
 
-        {
-            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            g.running = true;
-            g.port = bound_port;
-            g.shutdown_tx = Some(tx);
-        }
-
         const MAX_GATEWAY_CONCURRENT_CONNS: usize = 128;
         let conn_sem = Arc::new(tokio::sync::Semaphore::new(MAX_GATEWAY_CONCURRENT_CONNS));
         let runtime = Arc::clone(self);
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             loop {
                 tokio::select! {
                     _ = &mut rx => {
@@ -282,6 +409,14 @@ impl GatewayRuntime {
             }
         });
 
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.running = true;
+            g.port = bound_port;
+            g.shutdown_tx = Some(tx);
+            g.server_task = Some(handle);
+        }
+
         Ok(bound_port)
     }
 
@@ -290,6 +425,21 @@ impl GatewayRuntime {
         g.running = false;
         if let Some(tx) = g.shutdown_tx.take() {
             let _ = tx.send(());
+        }
+    }
+
+    pub async fn stop_server_and_wait(&self) {
+        let _lifecycle = self.lifecycle_lock.lock().await;
+        let handle = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.running = false;
+            if let Some(tx) = g.shutdown_tx.take() {
+                let _ = tx.send(());
+            }
+            g.server_task.take()
+        };
+        if let Some(h) = handle {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(3), h).await;
         }
     }
 
@@ -321,14 +471,17 @@ impl GatewayRuntime {
 
         let affinity_snap =
             self.lookup_affinity_subset(pool, &requested_model, input.session_key.as_deref());
+        let running_clients = self.running_clients_for_pool_sync(pool);
 
-        let plan = select_candidates_for_request(
+        let plan = select_candidates_for_request_with_context(
             pool,
             &requested_model,
             input.session_key.as_deref(),
             &cooldowns,
             &affinity_snap,
             now,
+            None,
+            Some(&running_clients),
         );
 
         let mut attempts = plan.skipped_attempts;
@@ -403,13 +556,15 @@ impl GatewayRuntime {
                             .and_then(|p| p.fallback_model_id.as_deref());
                         if !plan.used_explicit_fallback {
                             if let Some(fb) = fallback_id {
-                                let fb_plan = select_candidates_for_request(
+                                let fb_plan = select_candidates_for_request_with_context(
                                     pool,
                                     fb,
                                     input.session_key.as_deref(),
                                     &self.cooldown_snapshot(),
                                     &affinity_snap,
                                     now,
+                                    None,
+                                    Some(&running_clients),
                                 );
                                 if let Some(fb_m) = fb_plan.candidates.first() {
                                     effective_model = fb.to_string();
@@ -999,9 +1154,9 @@ async fn forward_codex_own_signin_request(
         }
     }
 
-    let mut resp = req
-        .send()
+    let mut resp = tokio::time::timeout(std::time::Duration::from_secs(120), req.send())
         .await
+        .map_err(|_| "Codex 自有账号直通上游响应头超时 (120s)".to_string())?
         .map_err(|e| format!("Codex 自有账号直通上游失败: {e}"))?;
     let status = resp.status();
     let status_code = status.as_u16();
@@ -1970,7 +2125,11 @@ pub(crate) async fn send_standard_http_stream(
     upstream_model: &str,
     opts: StandardHttpOptions<'_>,
 ) -> Result<reqwest::Response, String> {
-    let client = long_running_http_client();
+    let client = if crate::domain::is_api_provider_tool_id(&member.tool_id) {
+        no_redirect_long_running_http_client()
+    } else {
+        long_running_http_client()
+    };
     let (_, bare) = crate::domain::split_scoped_model_id(upstream_model);
     let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare);
     let (base_url, token, extra_headers, cred_extra_headers) =
@@ -2785,11 +2944,15 @@ pub(crate) fn synthetic_response(
 ) -> reqwest::Response {
     let mut builder = http::Response::builder().status(status);
     if !content_type.is_empty() {
-        builder = builder.header("content-type", content_type);
+        if let Ok(val) = http::HeaderValue::from_str(content_type) {
+            builder = builder.header(http::header::CONTENT_TYPE, val);
+        } else {
+            builder = builder.header(http::header::CONTENT_TYPE, "application/octet-stream");
+        }
     }
     let resp = builder
         .body(reqwest::Body::from(body))
-        .expect("构造合成响应失败");
+        .unwrap_or_else(|_| http::Response::new(reqwest::Body::default()));
     reqwest::Response::from(resp)
 }
 
@@ -4268,7 +4431,11 @@ pub(crate) async fn call_standard_http_buffered(
     upstream_model: &str,
     opts: StandardHttpOptions<'_>,
 ) -> Result<(u16, String), String> {
-    let client = long_running_http_client();
+    let client = if crate::domain::is_api_provider_tool_id(&member.tool_id) {
+        no_redirect_long_running_http_client()
+    } else {
+        long_running_http_client()
+    };
     let (base_url, token, extra_headers, cred_extra_headers) =
         resolve_standard_http_auth(member, cred, &opts)?;
     let (_, bare_upstream_model) = crate::domain::split_scoped_model_id(upstream_model);
@@ -4902,7 +5069,17 @@ async fn handle_http_connection(
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim().to_string();
             if key == "content-length" {
-                content_len = val.parse().unwrap_or(0);
+                let Ok(parsed) = val.parse::<usize>() else {
+                    return write_http_response(
+                        stream_from_reader(reader),
+                        "400 Bad Request",
+                        "application/json",
+                        br#"{"error":"Invalid Content-Length"}"#,
+                        &[],
+                    )
+                    .await;
+                };
+                content_len = parsed;
             }
             headers.insert(key, val);
         }
@@ -5346,7 +5523,8 @@ async fn handle_http_connection(
         stream: ir_req.stream,
         incoming_protocol: ir_req.incoming_protocol,
     };
-    let mut plan = select_candidates_for_request_with_features(
+    let running_clients = runtime.running_clients_for_pool(&pool).await;
+    let mut plan = select_candidates_for_request_with_context(
         &pool,
         &requested_model,
         session_key.as_deref(),
@@ -5354,6 +5532,7 @@ async fn handle_http_connection(
         &affinity_snap,
         now,
         Some(&req_features),
+        Some(&running_clients),
     );
 
     // 冷却宽限：池内账号全在冷却时不立刻判死，而是等最早一个账号恢复再重排一次。
@@ -5385,7 +5564,8 @@ async fn handle_http_connection(
                 tokio::time::sleep(std::time::Duration::from_millis(wait_ms + 60 + jitter_ms))
                     .await;
                 let cooldowns_after = runtime.cooldown_snapshot();
-                plan = select_candidates_for_request_with_features(
+                let running_clients_after = runtime.running_clients_for_pool(&pool).await;
+                plan = select_candidates_for_request_with_context(
                     &pool,
                     &requested_model,
                     session_key.as_deref(),
@@ -5393,6 +5573,7 @@ async fn handle_http_connection(
                     &affinity_snap,
                     chrono::Utc::now().timestamp_millis(),
                     Some(&req_features),
+                    Some(&running_clients_after),
                 );
             } else {
                 cooldown_retry_after_secs = Some(wait_ms.div_ceil(1000).max(1));

@@ -178,8 +178,11 @@ pub async fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettingsD
     let host = Arc::clone(&state.host);
     tokio::task::spawn_blocking(move || {
         let mut settings = load_app_settings(&db);
-        settings.launch_at_login_warning =
-            host.inspect_launch_at_login_warning(settings.launch_at_login);
+        let locale = crate::i18n::resolve_locale(&settings.locale);
+        settings.launch_at_login_warning = crate::i18n::localize_launch_at_login_warning(
+            locale,
+            host.inspect_launch_at_login_warning(settings.launch_at_login),
+        );
         Ok(settings)
     })
     .await
@@ -369,8 +372,11 @@ pub async fn save_app_settings(
         db.set_setting(SETTINGS_KEY, &json)
             .map_err(|e| e.to_string())?;
         close_to_tray_cached.store(settings.close_to_tray, std::sync::atomic::Ordering::Relaxed);
-        settings.launch_at_login_warning =
-            host.inspect_launch_at_login_warning(settings.launch_at_login);
+        let resolved_locale = crate::i18n::resolve_locale(&settings.locale);
+        settings.launch_at_login_warning = crate::i18n::localize_launch_at_login_warning(
+            resolved_locale,
+            host.inspect_launch_at_login_warning(settings.launch_at_login),
+        );
         crate::platform::sync_custom_client_paths(&settings.custom_client_paths);
         let _ = db.apply_log_retention(
             settings.log_archive_after_days,

@@ -39,7 +39,9 @@ export function CommandPalette({
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -65,8 +67,15 @@ export function CommandPalette({
     if (!open) {
       setQuery("");
       setActive(0);
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus();
+      }
       return;
     }
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     inputRef.current?.focus();
   }, [open]);
 
@@ -92,9 +101,31 @@ export function CommandPalette({
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape") {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
       e.preventDefault();
+      e.stopPropagation();
       onClose();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    } else if (e.key === "Tab") {
+      const container = dialogRef.current;
+      if (!container) return;
+      const focusables = Array.from(
+        container.querySelectorAll<HTMLElement>(
+          'input, button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      );
+      if (focusables.length === 0) return;
+      const idx = focusables.indexOf(document.activeElement as HTMLElement);
+      if (e.shiftKey) {
+        e.preventDefault();
+        focusables[(idx - 1 + focusables.length) % focusables.length]?.focus();
+      } else {
+        e.preventDefault();
+        focusables[(idx + 1) % focusables.length]?.focus();
+      }
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
       setActive((i) => (filtered.length ? (i + 1) % filtered.length : 0));
@@ -102,6 +133,7 @@ export function CommandPalette({
       e.preventDefault();
       setActive((i) => (filtered.length ? (i - 1 + filtered.length) % filtered.length : 0));
     } else if (e.key === "Enter") {
+      if (e.nativeEvent.isComposing) return;
       e.preventDefault();
       runAt(active);
     }
@@ -117,8 +149,10 @@ export function CommandPalette({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
+        data-command-palette="true"
         aria-label={t("palette.label")}
         onKeyDown={onKeyDown}
         className="flex max-h-[60vh] w-full max-w-[560px] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xl dark:border-white/[0.1] dark:bg-[#15171c]"

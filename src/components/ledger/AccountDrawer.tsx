@@ -204,8 +204,14 @@ export function AccountDrawer({
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      // 上层还有命令面板时，Esc 只应关闭面板，不应顺带把抽屉也关掉
-      if (document.querySelector('[aria-label="命令面板"]')) return;
+      // 上层还有命令面板或确认弹窗时，Esc 只应关闭上层弹窗，不应顺带把抽屉也关掉
+      if (
+        document.querySelector(
+          '[data-command-palette="true"], [role="alertdialog"], [role="dialog"][aria-modal="true"]'
+        )
+      ) {
+        return;
+      }
       e.stopPropagation();
       onClose();
     };

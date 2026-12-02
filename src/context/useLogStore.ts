@@ -276,7 +276,7 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
         return;
       }
 
-      const targetItems = logsState.filter((item) => {
+      const targetItems = logsRef.current.filter((item) => {
         if (scope === "active") return !item.archivedAt;
         if (scope === "archived") return Boolean(item.archivedAt);
         return true;
@@ -316,7 +316,7 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
         showToast(t("toast.logsExportDoneCount", { count: targetItems.length }), "success");
       }
     },
-    [archiveLogs, isTauriRuntime, logScope, logsState, refreshLogs, showToast]
+    [archiveLogs, isTauriRuntime, logScope, refreshLogs, showToast]
   );
 
   // 供全量同步（syncFromBackend）复用的稳定接口

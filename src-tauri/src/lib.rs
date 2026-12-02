@@ -418,6 +418,7 @@ pub fn run() {
                                     }
                                     let _ = app_ka.emit("qwitch://account-updated", &acc.id);
                                     let _ = app_ka.emit("qwitch://logs-updated", ());
+                                    drop(_guard);
                                     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                                     continue;
                                 }
@@ -524,6 +525,7 @@ pub fn run() {
                                         }
                                     }
                                 }
+                                drop(_guard);
                                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                             }
                         }
@@ -694,8 +696,8 @@ pub fn run() {
                         let app_handle = app.clone();
                         tauri::async_runtime::spawn(async move {
                             if let Some(state) = app_handle.try_state::<AppState>() {
-                                if state.gateway.runtime_state().running {
-                                    state.gateway.stop_server();
+                                if state.gateway.is_running() {
+                                    state.gateway.stop_server_and_wait().await;
                                 } else {
                                     let _ = state
                                         .gateway
@@ -858,12 +860,15 @@ pub fn run() {
                     .ok()
                     .and_then(|mut guard| guard.take())
                 {
+                    let locale = app_handle
+                        .try_state::<commands::AppState>()
+                        .map(|s| i18n::resolve_locale(&commands::load_app_settings(&s.db).locale))
+                        .unwrap_or_else(|| i18n::resolve_locale("system"));
+                    let (title, desc) = i18n::startup_security_warning_dialog(locale, &detail);
                     let _ = app_handle.run_on_main_thread(move || {
                         rfd::MessageDialog::new()
-                            .set_title("Qwitch 安全升级未完全生效")
-                            .set_description(format!(
-                                "以下安全升级未能完成，应用仍可正常使用，但对应防护处于降级状态：\n\n{detail}"
-                            ))
+                            .set_title(title)
+                            .set_description(desc)
                             .set_level(rfd::MessageLevel::Warning)
                             .show();
                     });
@@ -901,16 +906,11 @@ pub fn run() {
         }),
         Err(e) => {
             // GUI 下 panic 用户看不到原因：用原生错误弹窗展示恢复指引
-            #[cfg(target_os = "macos")]
-            let hint = format!(
-                "{e}\n\n若你在覆盖升级 Qwitch.app 后看到过 macOS 钥匙串授权弹窗（例如 dev.qwitch.app），请重新打开 Qwitch 并点击「始终允许」；若误点了拒绝，也可在系统「钥匙串访问」中授权 Qwitch 或恢复 master.key 备份。数据目录中的密钥文件与数据库均已被保留。"
-            );
-            #[cfg(not(target_os = "macos"))]
-            let hint = format!(
-                "{e}\n\n若为密钥相关错误，请恢复正确的系统钥匙串条目或 master.key 备份后重试；数据目录中的密钥文件与数据库均已被保留。"
-            );
+            let locale = i18n::resolve_locale("system");
+            let (title, hint) =
+                i18n::startup_fatal_dialog(locale, &e.to_string(), cfg!(target_os = "macos"));
             rfd::MessageDialog::new()
-                .set_title("Qwitch 启动失败")
+                .set_title(title)
                 .set_description(hint)
                 .set_level(rfd::MessageLevel::Error)
                 .show();

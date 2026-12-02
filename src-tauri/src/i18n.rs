@@ -84,12 +84,48 @@ fn env_locale_tag() -> Option<String> {
     None
 }
 
+/// 解析 `defaults read -g AppleLanguages` 输出的首个首选语言标签。
+///
+/// 典型输出形如：
+/// ```text
+/// (
+///     "en-CN",
+///     "zh-Hans-CN"
+/// )
+/// ```
+pub fn parse_apple_languages_output(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let trimmed = line.trim().trim_end_matches(',');
+        if trimmed.is_empty() || trimmed == "(" || trimmed == ")" {
+            continue;
+        }
+        let unquoted = trimmed.trim_matches('"').trim();
+        if let Some(tag) = usable_env_tag(unquoted) {
+            return Some(tag);
+        }
+    }
+    None
+}
+
 /// 平台区域设置。macOS 的 GUI 进程通常没有 `LANG`，
-/// 因此必须优先读 `AppleLocale`；Windows 则读控制面板的 `LocaleName`。
+/// 因此必须优先读 `AppleLanguages`（系统首选界面语言），再回退 `AppleLocale`（地区格式）；
+/// Windows 则读控制面板的 `LocaleName`。
 fn platform_locale_tag() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
         use std::process::Command;
+
+        if let Ok(output) = Command::new("defaults")
+            .args(["read", "-g", "AppleLanguages"])
+            .output()
+        {
+            if output.status.success() {
+                let raw = String::from_utf8_lossy(&output.stdout);
+                if let Some(tag) = parse_apple_languages_output(&raw) {
+                    return Some(tag);
+                }
+            }
+        }
 
         let output = Command::new("defaults")
             .args(["read", "-g", "AppleLocale"])
@@ -261,6 +297,206 @@ pub fn plugin_trust_cancelled(locale: ResolvedLocale) -> &'static str {
     }
 }
 
+/// 外部插件安装/覆盖确认对话框的标题与正文。
+#[allow(clippy::too_many_arguments)]
+pub fn plugin_install_dialog(
+    locale: ResolvedLocale,
+    overrides_builtin: bool,
+    name: &str,
+    id: &str,
+    version: &str,
+    kind: &str,
+    transport: &str,
+    hash_preview: &str,
+) -> (String, String) {
+    match locale {
+        ResolvedLocale::ZhCn => {
+            let title = if overrides_builtin {
+                "确认安装并覆盖官方内置插件"
+            } else {
+                "确认安装外部插件"
+            };
+            let override_notice = if overrides_builtin {
+                "\n⚠️ 注意：该插件 ID 与 Qwitch 内置默认插件相同，安装后将覆盖官方内置实现（卸载后可恢复）。\n"
+            } else {
+                ""
+            };
+            let detail = format!(
+                "插件名称：{name}\n插件 ID：{id}\n版本：{version}\n类型：{kind} / {transport}\nSHA-256 指纹：{hash_preview}…{override_notice}\n\n仅在你确认该插件来源可信时继续安装。"
+            );
+            (title.to_string(), detail)
+        }
+        ResolvedLocale::ZhTw => {
+            let title = if overrides_builtin {
+                "確認安裝並覆蓋官方內建外掛"
+            } else {
+                "確認安裝外部外掛"
+            };
+            let override_notice = if overrides_builtin {
+                "\n⚠️ 注意：此外掛 ID 與 Qwitch 內建預設外掛相同，安裝後將覆蓋官方內建實作（解除安裝後可恢復）。\n"
+            } else {
+                ""
+            };
+            let detail = format!(
+                "外掛名稱：{name}\n外掛 ID：{id}\n版本：{version}\n類型：{kind} / {transport}\nSHA-256 指紋：{hash_preview}…{override_notice}\n\n僅在你確認此外掛來源可信時繼續安裝。"
+            );
+            (title.to_string(), detail)
+        }
+        ResolvedLocale::En => {
+            let title = if overrides_builtin {
+                "Install and override built-in plugin"
+            } else {
+                "Install external plugin"
+            };
+            let override_notice = if overrides_builtin {
+                "\nWarning: This plugin ID matches a built-in Qwitch plugin and will override it until uninstalled.\n"
+            } else {
+                ""
+            };
+            let detail = format!(
+                "Plugin: {name}\nID: {id}\nVersion: {version}\nType: {kind} / {transport}\nSHA-256: {hash_preview}…{override_notice}\n\nContinue only if you trust the source of this plugin."
+            );
+            (title.to_string(), detail)
+        }
+    }
+}
+
+pub fn plugin_install_cancelled(locale: ResolvedLocale) -> &'static str {
+    match locale {
+        ResolvedLocale::ZhCn => "已取消安装外部插件",
+        ResolvedLocale::ZhTw => "已取消安裝外部外掛",
+        ResolvedLocale::En => "Cancelled external plugin installation",
+    }
+}
+
+pub fn file_dialog_filter_plugin(locale: ResolvedLocale) -> &'static str {
+    match locale {
+        ResolvedLocale::ZhCn => "插件包或文件",
+        ResolvedLocale::ZhTw => "外掛套件或檔案",
+        ResolvedLocale::En => "Plugin package or file",
+    }
+}
+
+pub fn file_dialog_filter_trae_export(locale: ResolvedLocale) -> &'static str {
+    match locale {
+        ResolvedLocale::ZhCn => "Trae CN 导出包",
+        ResolvedLocale::ZhTw => "Trae CN 匯出套件",
+        ResolvedLocale::En => "Trae CN export archive",
+    }
+}
+
+pub fn startup_security_warning_dialog(locale: ResolvedLocale, detail: &str) -> (String, String) {
+    match locale {
+        ResolvedLocale::ZhCn => (
+            "Qwitch 安全升级未完全生效".to_string(),
+            format!(
+                "以下安全升级未能完成，应用仍可正常使用，但对应防护处于降级状态：\n\n{detail}"
+            ),
+        ),
+        ResolvedLocale::ZhTw => (
+            "Qwitch 安全升級未完全生效".to_string(),
+            format!(
+                "以下安全升級未能完成，應用程式仍可正常使用，但對應防護處於降級狀態：\n\n{detail}"
+            ),
+        ),
+        ResolvedLocale::En => (
+            "Qwitch security upgrade incomplete".to_string(),
+            format!(
+                "The following security upgrade could not be completed. Qwitch can still run, but the corresponding protection is degraded:\n\n{detail}"
+            ),
+        ),
+    }
+}
+
+pub fn startup_fatal_dialog(locale: ResolvedLocale, err: &str, is_macos: bool) -> (String, String) {
+    match (locale, is_macos) {
+        (ResolvedLocale::ZhCn, true) => (
+            "Qwitch 启动失败".to_string(),
+            format!(
+                "{err}\n\n若你在覆盖升级 Qwitch.app 后看到过 macOS 钥匙串授权弹窗（例如 dev.qwitch.app），请重新打开 Qwitch 并点击「始终允许」；若误点了拒绝，也可在系统「钥匙串访问」中授权 Qwitch 或恢复 master.key 备份。数据目录中的密钥文件与数据库均已被保留。"
+            ),
+        ),
+        (ResolvedLocale::ZhCn, false) => (
+            "Qwitch 启动失败".to_string(),
+            format!(
+                "{err}\n\n若为密钥相关错误，请恢复正确的系统钥匙串条目或 master.key 备份后重试；数据目录中的密钥文件与数据库均已被保留。"
+            ),
+        ),
+        (ResolvedLocale::ZhTw, true) => (
+            "Qwitch 啟動失敗".to_string(),
+            format!(
+                "{err}\n\n若你在覆蓋升級 Qwitch.app 後看過 macOS 鑰匙圈授權彈窗（例如 dev.qwitch.app），請重新開啟 Qwitch 並點擊「永遠允許」；若誤點拒絕，也可在系統「鑰匙圈存取」中授權 Qwitch 或還原 master.key 備份。資料目錄中的金鑰檔案與資料庫均已保留。"
+            ),
+        ),
+        (ResolvedLocale::ZhTw, false) => (
+            "Qwitch 啟動失敗".to_string(),
+            format!(
+                "{err}\n\n若為金鑰相關錯誤，請還原正確的系統憑證項目或 master.key 備份後重試；資料目錄中的金鑰檔案與資料庫均已保留。"
+            ),
+        ),
+        (ResolvedLocale::En, true) => (
+            "Qwitch failed to start".to_string(),
+            format!(
+                "{err}\n\nIf you saw a macOS Keychain prompt after upgrading Qwitch.app (e.g. dev.qwitch.app), reopen Qwitch and choose \"Always Allow\"; if you clicked Deny, authorize Qwitch in Keychain Access or restore your master.key backup. Your key files and database in the data directory have been preserved."
+            ),
+        ),
+        (ResolvedLocale::En, false) => (
+            "Qwitch failed to start".to_string(),
+            format!(
+                "{err}\n\nIf this is a key-related error, restore the system credential entry or master.key backup and retry. Your key files and database in the data directory have been preserved."
+            ),
+        ),
+    }
+}
+
+pub fn localize_launch_at_login_warning(
+    locale: ResolvedLocale,
+    warning: Option<String>,
+) -> Option<String> {
+    let raw = warning?;
+    if locale == ResolvedLocale::ZhCn {
+        return Some(raw);
+    }
+    let translated = if raw.contains("开发模式运行") {
+        match locale {
+            ResolvedLocale::ZhTw => "目前為開發模式執行，開機自動啟動僅對打包後的 Qwitch.app 生效。",
+            ResolvedLocale::En => "Running in development mode; launch at login only applies to the packaged Qwitch.app.",
+            ResolvedLocale::ZhCn => unreachable!(),
+        }
+    } else if raw.contains("LaunchAgents") {
+        match locale {
+            ResolvedLocale::ZhTw => "找不到 macOS 開機自啟設定（LaunchAgents），建議關閉後重新開啟此開關。",
+            ResolvedLocale::En => "macOS LaunchAgents login item not found. Try toggling Launch at Login off and on again.",
+            ResolvedLocale::ZhCn => unreachable!(),
+        }
+    } else if raw.contains("登录项与扩展") {
+        match locale {
+            ResolvedLocale::ZhTw => "macOS 系統設定已停用 Qwitch 的登入項目，請前往「系統設定 → 一般 → 登入項目與延伸功能」重新允許，或關閉後再開啟此開關。",
+            ResolvedLocale::En => "Qwitch's login item is disabled in macOS System Settings. Re-enable it in System Settings → General → Login Items & Extensions, or toggle this switch.",
+            ResolvedLocale::ZhCn => unreachable!(),
+        }
+    } else if raw.contains("当前应用路径不一致") {
+        match locale {
+            ResolvedLocale::ZhTw => "系統開機自啟設定與目前應用程式路徑不一致，建議關閉後重新開啟此開關以更新。",
+            ResolvedLocale::En => "The login item path does not match the current app location. Toggle Launch at Login off and on again to update it.",
+            ResolvedLocale::ZhCn => unreachable!(),
+        }
+    } else if raw.contains("autostart") {
+        match locale {
+            ResolvedLocale::ZhTw => {
+                "找不到 Linux 開機自啟設定（autostart），建議關閉後重新開啟此開關。"
+            }
+            ResolvedLocale::En => {
+                "Linux autostart entry not found. Try toggling Launch at Login off and on again."
+            }
+            ResolvedLocale::ZhCn => unreachable!(),
+        }
+    } else {
+        return Some(raw);
+    };
+    Some(translated.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,6 +589,59 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn apple_languages_plist_parses_first_usable_tag() {
+        let raw = "(\n    \"en-CN\",\n    \"zh-Hans-CN\"\n)\n";
+        assert_eq!(parse_apple_languages_output(raw).as_deref(), Some("en-CN"));
+        let zh_tw = "(\n    \"zh-Hant-TW\",\n    \"en-US\"\n)\n";
+        assert_eq!(
+            parse_apple_languages_output(zh_tw).as_deref(),
+            Some("zh-Hant-TW")
+        );
+        assert_eq!(
+            resolve_locale_tag(&parse_apple_languages_output(raw).unwrap()),
+            ResolvedLocale::En
+        );
+        assert_eq!(
+            resolve_locale_tag(&parse_apple_languages_output(zh_tw).unwrap()),
+            ResolvedLocale::ZhTw
+        );
+    }
+
+    #[test]
+    fn install_and_startup_dialogs_are_non_empty_in_all_locales() {
+        for locale in [
+            ResolvedLocale::ZhCn,
+            ResolvedLocale::ZhTw,
+            ResolvedLocale::En,
+        ] {
+            let (title, detail) = plugin_install_dialog(
+                locale,
+                true,
+                "MyPlugin",
+                "my_plugin",
+                "1.0.0",
+                "Egress",
+                "Subprocess",
+                "abcdef123456",
+            );
+            assert!(!title.is_empty());
+            assert!(detail.contains("my_plugin"));
+            assert!(!plugin_install_cancelled(locale).is_empty());
+            assert!(!file_dialog_filter_plugin(locale).is_empty());
+            assert!(!file_dialog_filter_trae_export(locale).is_empty());
+            let (w_title, w_desc) = startup_security_warning_dialog(locale, "detail");
+            assert!(!w_title.is_empty() && w_desc.contains("detail"));
+            let (f_title, f_desc) = startup_fatal_dialog(locale, "boom", true);
+            assert!(!f_title.is_empty() && f_desc.contains("boom"));
+            assert!(localize_launch_at_login_warning(
+                locale,
+                Some("当前为开发模式运行，开机自启仅对打包后的 Qwitch.app 生效。".into())
+            )
+            .is_some());
         }
     }
 }

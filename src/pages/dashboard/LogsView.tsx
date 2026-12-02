@@ -50,9 +50,12 @@ export function LogsToolbar({
   setConfirmLogAction,
   toggleSelectAllVisibleLogs,
 }: LogsToolbarProps) {
-  const { t } = useI18n();
+  const { t, resolvedLocale } = useI18n();
   const { adapters, logStats, logScope, setLogScope, archiveLogs, unarchiveLogs, deleteLogs, exportLogs } = useQwitch();
-  const visibleTools = useMemo(() => getVisibleTools(adapters), [adapters]);
+  const visibleTools = useMemo(
+    () => getVisibleTools(adapters, resolvedLocale),
+    [adapters, resolvedLocale]
+  );
   const hasActiveFilter =
     Boolean(logSearch.trim()) ||
     logToolFilter !== "all" ||

@@ -10,7 +10,8 @@ vi.mock("../context/QwitchContext", () => ({ useQwitch: h.useQwitch }));
 
 import { AccountStatusBadge, ClaimStatusBadge } from "../components/StatusBadge";
 import { UpdateBanner } from "../components/UpdateBanner";
-import { setGlobalLocale } from "./index";
+import { formatRelativeSyncTime } from "../domain/time";
+import { setGlobalLocale, useI18n } from "./index";
 
 afterEach(() => {
   cleanup();
@@ -71,5 +72,29 @@ describe("localized component rendering", () => {
     act(() => setGlobalLocale("zh-TW", false));
     expect(screen.getByText(/發現新版本/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "立即更新到 v1.0.0" })).toBeTruthy();
+  });
+
+  it("keeps useI18n helper references stable across re-renders and formats relative sync time in all locales", () => {
+    const snapshots: Array<ReturnType<typeof useI18n>> = [];
+    function Probe({ tick }: { tick: number }) {
+      const ctx = useI18n();
+      snapshots.push(ctx);
+      return <span data-testid="probe">{`${tick}:${ctx.locale}:${ctx.resolvedLocale}`}</span>;
+    }
+
+    setGlobalLocale("en", false);
+    const { rerender } = render(<Probe tick={1} />);
+    rerender(<Probe tick={2} />);
+    expect(snapshots[0].t).toBe(snapshots[1].t);
+    expect(snapshots[0].formatNumber).toBe(snapshots[1].formatNumber);
+
+    act(() => setGlobalLocale("system", false));
+    expect(snapshots[snapshots.length - 1].locale).toBe("system");
+
+    const now = Date.parse("2026-03-15T02:00:00.000Z");
+    setGlobalLocale("en", false);
+    expect(formatRelativeSyncTime("2026-03-10T01:30:00.000Z", now)).toBe("Mar 10");
+    setGlobalLocale("zh-TW", false);
+    expect(formatRelativeSyncTime("2026-03-15T01:59:30.000Z", now)).toBe("剛剛");
   });
 });

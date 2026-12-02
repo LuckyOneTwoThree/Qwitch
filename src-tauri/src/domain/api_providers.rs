@@ -217,6 +217,9 @@ pub struct UpdateApiProviderKeyInput {
 #[serde(rename_all = "camelCase")]
 pub struct ApiProviderTestInput {
     pub provider_id: Option<String>,
+    /// 指定被测 Key 账号 ID；为空时由后端选取该厂商下首把非禁用 Key
+    #[serde(default)]
+    pub account_id: Option<String>,
     pub base_url: String,
     pub wire_protocol: WireProtocolKind,
     #[serde(default)]
@@ -227,8 +230,11 @@ pub struct ApiProviderTestInput {
     pub models_path: Option<String>,
     #[serde(default)]
     pub allow_lan_http: bool,
-    /// 测试连接时优先使用传入的明文 Key；若为空且传了 `provider_id`，后端从库中取该厂商首把可用 Key
+    /// 测试连接时优先使用传入的明文 Key；若为空且传了 `provider_id`，后端从库中取可用 Key
     pub api_key: Option<String>,
+    /// 可选：指定用于真实推理通路验证的模型 ID
+    #[serde(default)]
+    pub probe_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -239,6 +245,12 @@ pub struct ApiProviderTestResult {
     pub discovered_models: Vec<UpstreamModelOption>,
     pub model_count: usize,
     pub endpoint_preview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub inference_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

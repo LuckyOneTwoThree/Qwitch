@@ -23,6 +23,7 @@
 #   CONFIRM_CLAIM   claim 模式必须 =YES
 # =============================================================================
 set -uo pipefail
+umask 077
 
 API="${TRAE_API:-https://api.trae.cn}"
 APPVER="${TRAE_APPVER:-3.4.22}"
@@ -57,8 +58,10 @@ mask_token() { local t="$1"; local n=${#t}; if [ "$n" -le 12 ]; then printf '***
 do_request() {
   local path="$1" token="$2" device_id="$3"; shift 3
   local extra=("$@")
-  local cfg_file="$PROBE_DIR/.curlcfg.$$"
-  umask 077
+  local cfg_file resp_file
+  cfg_file="$(mktemp "$PROBE_DIR/.curlcfg.XXXXXX")"
+  resp_file="$(mktemp "$PROBE_DIR/.resp.XXXXXX")"
+  trap 'rm -f "$cfg_file" "$resp_file"' RETURN
   {
     printf 'header = "Accept: application/json"\n'
     printf 'header = "Content-Type: application/json"\n'
@@ -79,7 +82,7 @@ do_request() {
   } > "$cfg_file"
 
   local args=(
-    -s -m 20 -o "$PROBE_DIR/.resp.$$" -w '%{http_code}'
+    -s -m 20 -o "$resp_file" -w '%{http_code}'
     -X POST "$API$path"
     -K "$cfg_file"
     -d '{"req_source":1}'
@@ -87,15 +90,15 @@ do_request() {
   if [ "${#extra[@]}" -gt 0 ]; then args+=("${extra[@]}"); fi
 
   if [ "${DRY_RUN:-0}" = "1" ]; then
-    rm -f "$cfg_file"
+    rm -f "$cfg_file" "$resp_file"
     # 打印将发送的命令（device 明示，token 脱敏）
     echo "+ curl -X POST $API$path (x-device-id=${device_id:-<none>}, token=$(mask_token "$token"))" >&2
     RESP_CODE="dry"; RESP_CODE_BIZ="dry"; RESP_JSON='{"dry_run":true}'; return 0
   fi
   RESP_CODE="$(curl "${args[@]}")" || RESP_CODE="000"
   rm -f "$cfg_file"
-  RESP_JSON="$(cat "$PROBE_DIR/.resp.$$" 2>/dev/null || echo '')"
-  rm -f "$PROBE_DIR/.resp.$$"
+  RESP_JSON="$(cat "$resp_file" 2>/dev/null || echo '')"
+  rm -f "$resp_file"
   RESP_CODE_BIZ="$(printf '%s' "$RESP_JSON" | jq -r '.code // empty' 2>/dev/null || echo '')"
 }
 

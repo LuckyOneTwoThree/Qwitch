@@ -48,6 +48,20 @@ pub fn streaming_http_client() -> &'static reqwest::Client {
     })
 }
 
+/// 禁止自动跟随 HTTP 重定向的长连接客户端：用于自定义 API 厂商上游转发，
+/// 防止恶意 302 绕过 URL 安全校验或跨主机泄露 `x-api-key` / 自定义认证头。
+pub fn no_redirect_long_running_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(600))
+            .connect_timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
 /// 统一 HTTP 状态码到 `AdapterError` 的映射（401 过期 / 403 风控 / 429 限流 / 其余网络异常）
 pub fn map_http_status(status: reqwest::StatusCode, context: &str) -> AdapterError {
     match status.as_u16() {

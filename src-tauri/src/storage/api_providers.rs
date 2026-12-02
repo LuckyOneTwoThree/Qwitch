@@ -457,6 +457,55 @@ impl QwitchDatabase {
                 now,
             ],
         )?;
+
+        // 1) 继承同厂商已有账号的实时模型缓存
+        let inherited_models: Option<String> = conn
+            .query_row(
+                "SELECT models_json FROM account_discovered_models
+                 WHERE tool_id = ?1 AND account_id != ?2
+                 ORDER BY updated_at DESC LIMIT 1",
+                params![provider.id, account_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(models_json) = inherited_models {
+            conn.execute(
+                "INSERT INTO account_discovered_models (account_id, tool_id, models_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(account_id) DO UPDATE SET
+                   models_json = excluded.models_json,
+                   updated_at = excluded.updated_at",
+                params![account_id, provider.id, models_json, now],
+            )?;
+        }
+
+        // 2) 自动同步加入已配置了该厂商的号池，避免新增 Key 不参与调度
+        let mut pool_stmt = conn.prepare(
+            "SELECT pm.pool_id, pm.supported_models_json, pm.tier
+             FROM pool_members pm
+             JOIN accounts a ON a.id = pm.account_id
+             WHERE a.tool_id = ?1
+             GROUP BY pm.pool_id",
+        )?;
+        let target_pools: Vec<(String, String, String)> = pool_stmt
+            .query_map(params![provider.id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(pool_stmt);
+        for (pool_id, supported_models_json, tier) in target_pools {
+            let max_prio: i64 = conn.query_row(
+                "SELECT COALESCE(MAX(priority), 0) FROM pool_members WHERE pool_id = ?1",
+                params![pool_id],
+                |r| r.get(0),
+            )?;
+            let pm_id = format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]);
+            conn.execute(
+                "INSERT INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
+                params![pm_id, pool_id, account_id, supported_models_json, tier, max_prio + 1],
+            )?;
+        }
         drop(conn);
 
         self.get_account_summary(&account_id)
@@ -864,6 +913,74 @@ mod tests {
         assert_eq!(new_list.len(), 1);
         let (_, cred) = db.get_account_credential(&key, &new_list[0].id).unwrap();
         assert_eq!(cred.tool_id, "api_custom");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn add_api_provider_key_syncs_into_existing_pool_members() {
+        let dir = std::env::temp_dir().join(format!("qwitch-api-pool-sync-{}", Uuid::new_v4()));
+        let db = QwitchDatabase::open(&dir).unwrap();
+        let key = [7u8; 32];
+
+        let provider = db
+            .upsert_api_provider(
+                &key,
+                SaveApiProviderInput {
+                    id: None,
+                    name: "DeepSeek".into(),
+                    preset_id: Some("deepseek".into()),
+                    base_url: "https://api.deepseek.com".into(),
+                    wire_protocol: WireProtocolKind::OpenaiChat,
+                    auth_scheme: ApiAuthScheme::Bearer,
+                    auth_header_name: None,
+                    extra_headers: HashMap::new(),
+                    models_path: None,
+                    manual_models: vec![ApiManualModelEntry {
+                        id: "deepseek-chat".into(),
+                        display_name: None,
+                        vendor_wire_id: None,
+                        context_window: None,
+                        max_output_tokens: None,
+                    }],
+                    allow_lan_http: false,
+                    accent_color: None,
+                    icon: None,
+                    enabled: Some(true),
+                    initial_api_key: Some("sk-first-key-123456".into()),
+                    initial_key_label: Some("Key 1".into()),
+                },
+            )
+            .unwrap();
+
+        let (pool_id, _) = db
+            .ensure_agent_dedicated_pool(&key, crate::domain::TargetAgentId::CodexDesktop)
+            .unwrap();
+        db.set_pool_tool_models(&key, &pool_id, &provider.id, &["deepseek-chat".into()])
+            .unwrap();
+
+        let second = db
+            .add_api_provider_key(
+                &key,
+                AddApiProviderKeyInput {
+                    provider_id: provider.id.clone(),
+                    label: Some("Key 2".into()),
+                    api_key: "sk-second-key-654321".into(),
+                },
+            )
+            .unwrap();
+
+        let pools = db.list_pools(&key, &HashMap::new()).unwrap();
+        let pool = pools.iter().find(|p| p.id == pool_id).unwrap();
+        let added_member = pool.members.iter().find(|m| m.account_id == second.id);
+        assert!(added_member.is_some(), "新 Key 应自动加入已有号池");
+        assert!(
+            added_member
+                .unwrap()
+                .supported_models
+                .contains(&format!("{}/deepseek-chat", provider.id)),
+            "新 Key 应继承同厂商已选模型"
+        );
 
         let _ = std::fs::remove_dir_all(dir);
     }

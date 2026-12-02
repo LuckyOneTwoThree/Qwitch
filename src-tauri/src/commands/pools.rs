@@ -376,8 +376,8 @@ pub async fn toggle_gateway_server(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<PoolWorkspaceState, String> {
-    if state.gateway.runtime_state().running {
-        state.gateway.stop_server();
+    if state.gateway.is_running() {
+        state.gateway.stop_server_and_wait().await;
     } else {
         state
             .gateway
@@ -404,8 +404,9 @@ pub fn check_gateway_port_available_cmd(
             message: "端口必须 >= 1024".into(),
         });
     }
-    let cur = state.gateway.runtime_state();
-    if cur.running && cur.port == port {
+    let cur_running = state.gateway.is_running();
+    let cur_port = state.gateway.port();
+    if cur_running && cur_port == port {
         return Ok(GatewayPortCheck {
             available: true,
             in_use_by_self: true,
@@ -443,11 +444,12 @@ pub async fn update_gateway_port_cmd(
     if port < 1024 {
         return Err("端口必须 >= 1024".into());
     }
-    let cur = state.gateway.runtime_state();
-    if cur.running && cur.port == port {
+    let was_running = state.gateway.is_running();
+    let old_port = state.gateway.port();
+    if was_running && old_port == port {
         return build_workspace_state(&state.db, &state.master_key, &state.gateway);
     }
-    if cur.port != port {
+    if old_port != port {
         match std::net::TcpListener::bind(("127.0.0.1", port)) {
             Ok(listener) => drop(listener),
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
@@ -456,10 +458,8 @@ pub async fn update_gateway_port_cmd(
             Err(e) => return Err(format!("端口 {port} 不可用：{e}")),
         }
     }
-    let old_port = state.gateway.runtime_state().port;
-    let was_running = state.gateway.runtime_state().running;
     if was_running {
-        state.gateway.stop_server();
+        state.gateway.stop_server_and_wait().await;
     }
     state.gateway.set_port(port)?;
     if was_running {

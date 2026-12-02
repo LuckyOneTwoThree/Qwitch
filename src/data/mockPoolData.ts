@@ -1,3 +1,4 @@
+import { isApiProviderToolId } from "../types/apiProvider";
 import type {
   AccountPool,
   AffinityMode,
@@ -615,7 +616,7 @@ export function splitScopedModelId(raw: string): {
   if (slashIdx > 0) {
     const prefix = trimmed.slice(0, slashIdx);
     const rest = trimmed.slice(slashIdx + 1).trim();
-    if (SCOPED_TOOL_IDS.has(prefix) && rest.length > 0) {
+    if ((SCOPED_TOOL_IDS.has(prefix) || isApiProviderToolId(prefix)) && rest.length > 0) {
       return { toolId: prefix, modelId: rest };
     }
   }

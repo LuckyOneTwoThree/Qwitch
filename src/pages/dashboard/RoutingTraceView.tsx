@@ -193,6 +193,14 @@ export function RoutingTraceView({
   const [selectedId, setSelectedId] = useState<string | null>(traces[0]?.id ?? null);
   const [refreshing, setRefreshing] = useState(false);
   const [copiedTraceId, setCopiedTraceId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const copyTraceSummary = (trace: RoutingTraceItem) => {
     const lines = [
@@ -210,7 +218,11 @@ export function RoutingTraceView({
       void navigator.clipboard.writeText(lines.join("\n")).catch(() => {});
     }
     setCopiedTraceId(trace.id);
-    window.setTimeout(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
       setCopiedTraceId((prev) => (prev === trace.id ? null : prev));
     }, 1500);
   };
@@ -334,7 +346,7 @@ export function RoutingTraceView({
     statusFilter !== "all";
 
   return (
-    <div ref={rootRef} className="surface-card flex flex-col overflow-hidden @3xl:h-full @3xl:min-h-0">
+    <div ref={rootRef} className="flex flex-col overflow-hidden bg-white dark:bg-[#14151a] @3xl:h-full @3xl:min-h-0">
       {/* 1. 顶部固定遥测指标栏 */}
       <section className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-200/80 bg-zinc-50/80 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
         <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs">
@@ -350,7 +362,7 @@ export function RoutingTraceView({
 
           <div className="flex items-center gap-1 text-zinc-600 dark:text-zinc-400">
             <RefreshCw className="h-3 w-3 text-amber-500" aria-hidden="true" />
-            <span>Failover</span>
+            <span>{t("routing.failoverLabel")}</span>
             <strong className="tabular-nums text-zinc-900 dark:text-zinc-100">
               {stats.failovers}
             </strong>
@@ -688,7 +700,7 @@ export function RoutingTraceView({
                 <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
                   <span>{selectedTrace.timestamp}</span>
                   <span>TTFT {selectedTrace.ttftMs}ms</span>
-                  <span>{selectedTrace.totalTokens.toLocaleString("zh-CN")} tok</span>
+                  <span>{formatNumber(selectedTrace.totalTokens)} tok</span>
                 </div>
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto p-3.5">

@@ -36,10 +36,10 @@ describe("apiProvider domain helpers", () => {
     ).toBe("https://relay.example.com/custom");
   });
 
-  it("masks API keys safely and ships 25 unique presets", () => {
+  it("masks API keys safely and ships 36 unique presets", () => {
     expect(maskApiKeyPreview("sk-1234567890abcd")).toBe("sk-12•••abcd");
     expect(maskApiKeyPreview("123")).toBe("••••");
-    expect(API_PROVIDER_PRESETS.length).toBe(25);
+    expect(API_PROVIDER_PRESETS.length).toBe(36);
     expect(new Set(API_PROVIDER_PRESETS.map((p) => p.id)).size).toBe(
       API_PROVIDER_PRESETS.length
     );

@@ -51,7 +51,7 @@ export function TrayPopover({
 }: {
   onOpenMain?: (target?: TrayNavigateTarget) => void;
 }) {
-  const { t } = useI18n();
+  const { t, resolvedLocale } = useI18n();
   const {
     adapters,
     accounts: allAccounts,
@@ -153,7 +153,10 @@ export function TrayPopover({
     return () => window.removeEventListener("blur", handleBlur);
   }, [cancelColdSwitch, switchDialog.account, switchDialog.phase]);
 
-  const visibleTools = useMemo(() => getVisibleTools(adapters), [adapters]);
+  const visibleTools = useMemo(
+    () => getVisibleTools(adapters, resolvedLocale),
+    [adapters, resolvedLocale]
+  );
   const isBusy = Boolean(batchProgress?.running);
 
   const globalStats = useMemo(() => {

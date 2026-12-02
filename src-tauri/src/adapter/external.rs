@@ -591,13 +591,24 @@ pub(crate) fn is_valid_entry_args(adapter_dir: &Path, command: &str, args: &[Str
             let lower = arg.to_ascii_lowercase();
             if matches!(
                 lower.as_str(),
-                "-c" | "-e" | "--eval" | "-p" | "--print" | "--command"
-            ) || lower.starts_with("-c=")
-                || lower.starts_with("-e=")
+                "-c" | "-e"
+                    | "--eval"
+                    | "-p"
+                    | "--print"
+                    | "--command"
+                    | "-m"
+                    | "-r"
+                    | "--require"
+                    | "eval"
+            ) || lower.starts_with("-c")
+                || lower.starts_with("-e")
+                || lower.starts_with("-p")
+                || lower.starts_with("-r")
+                || lower.starts_with("-m")
                 || lower.starts_with("--eval=")
-                || lower.starts_with("-p=")
                 || lower.starts_with("--print=")
                 || lower.starts_with("--command=")
+                || lower.starts_with("--require=")
             {
                 return false;
             }

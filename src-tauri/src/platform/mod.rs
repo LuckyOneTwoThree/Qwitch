@@ -1221,9 +1221,16 @@ impl NativePlatformHost {
         // 全部账号凭据永久不可恢复（见 verify_or_init_key_fingerprint 的拒启分支）。
         // 保留镜像后，钥匙串失效时仍可正常启动；镜像本身仍受 0600 文件权限保护。
         let keep_backup_copy = |hex_key: &str| {
-            if let Err(e) = write_key_file(&key_file, hex_key) {
-                // 镜像写入失败不应阻断启动：钥匙串已是有效来源
-                eprintln!("Qwitch 主密钥兜底副本写入失败（不影响本次启动）: {e}");
+            #[cfg(target_os = "macos")]
+            {
+                if let Err(e) = write_key_file(&key_file, hex_key) {
+                    // 镜像写入失败不应阻断启动：钥匙串已是有效来源
+                    eprintln!("Qwitch 主密钥兜底副本写入失败（不影响本次启动）: {e}");
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = hex_key;
             }
         };
         let persist_in_keyring = |kr: &Entry, hex_key: &str| -> bool {

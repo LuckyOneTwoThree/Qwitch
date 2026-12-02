@@ -181,21 +181,73 @@ export function formatDateTime(
   }
 }
 
-export function useI18n() {
+export function formatMonthDay(
+  date: Date | string | number,
+  localeOverride?: ResolvedLocale
+): string {
+  const d = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(d.getTime())) return "";
+  const loc = localeOverride ?? currentResolved;
+  if (loc === "en") {
+    try {
+      return new Intl.DateTimeFormat("en", { month: "short", day: "numeric" }).format(d);
+    } catch {
+      return `${d.getMonth() + 1}/${d.getDate()}`;
+    }
+  }
+  return t("time.monthDay", { month: d.getMonth() + 1, day: d.getDate() }, loc);
+}
+
+interface BoundI18nHelpers {
+  t: (key: MessageKey, vars?: TranslationVars) => string;
+  formatNumber: (value: number, options?: Intl.NumberFormatOptions) => string;
+  formatTime: (date: Date | string | number, options?: Intl.DateTimeFormatOptions) => string;
+  formatDateTime: (date: Date | string | number, options?: Intl.DateTimeFormatOptions) => string;
+}
+
+function createBoundHelpers(loc: ResolvedLocale): BoundI18nHelpers {
+  return {
+    t: (key, vars) => t(key, vars, loc),
+    formatNumber: (value, options) => formatNumber(value, options, loc),
+    formatTime: (date, options) => formatTime(date, options, loc),
+    formatDateTime: (date, options) => formatDateTime(date, options, loc),
+  };
+}
+
+const HELPERS_BY_LOCALE: Record<ResolvedLocale, BoundI18nHelpers> = {
+  "zh-CN": createBoundHelpers("zh-CN"),
+  "zh-TW": createBoundHelpers("zh-TW"),
+  en: createBoundHelpers("en"),
+};
+
+export interface UseI18nResult extends BoundI18nHelpers {
+  locale: LocalePreference;
+  resolvedLocale: ResolvedLocale;
+}
+
+const RESULT_CACHE = new Map<string, UseI18nResult>();
+
+export function useI18n(): UseI18nResult {
+  const locale = useSyncExternalStore(
+    subscribeLocale,
+    getLocalePreference,
+    getLocalePreference
+  );
   const resolvedLocale = useSyncExternalStore(
     subscribeLocale,
     getResolvedLocale,
     getResolvedLocale
   );
-  return {
-    locale: currentPreference,
-    resolvedLocale,
-    t: (key: MessageKey, vars?: TranslationVars) => t(key, vars, resolvedLocale),
-    formatNumber: (value: number, options?: Intl.NumberFormatOptions) =>
-      formatNumber(value, options, resolvedLocale),
-    formatTime: (date: Date | string | number, options?: Intl.DateTimeFormatOptions) =>
-      formatTime(date, options, resolvedLocale),
-    formatDateTime: (date: Date | string | number, options?: Intl.DateTimeFormatOptions) =>
-      formatDateTime(date, options, resolvedLocale),
-  };
+  const cacheKey = `${locale}|${resolvedLocale}`;
+  let cached = RESULT_CACHE.get(cacheKey);
+  if (!cached) {
+    const helpers = HELPERS_BY_LOCALE[resolvedLocale];
+    cached = {
+      locale,
+      resolvedLocale,
+      ...helpers,
+    };
+    RESULT_CACHE.set(cacheKey, cached);
+  }
+  return cached;
 }

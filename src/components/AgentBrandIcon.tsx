@@ -67,6 +67,7 @@ export const AgentBrandIcon = React.memo(function AgentBrandIcon({
 });
 
 import { isApiProviderToolId } from "../types/apiProvider";
+import { ApiProviderIconByToolId } from "./ApiProviderIcon";
 
 export const UpstreamMemberIcon = React.memo(function UpstreamMemberIcon({
   toolId,
@@ -77,7 +78,10 @@ export const UpstreamMemberIcon = React.memo(function UpstreamMemberIcon({
   size?: "xs" | "sm" | "md" | "lg";
   className?: string;
 }) {
-  if (toolId === "custom_api_key" || isApiProviderToolId(toolId)) {
+  if (isApiProviderToolId(toolId)) {
+    return <ApiProviderIconByToolId toolId={toolId} size={size} className={className} />;
+  }
+  if (toolId === "custom_api_key") {
     const boxClass = SIZE_CLASSES[size];
     const iconSize =
       size === "xs"

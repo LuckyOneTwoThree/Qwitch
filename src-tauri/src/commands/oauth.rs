@@ -296,6 +296,7 @@ async fn persist_oauth_envelope(
                 let key_bg = *master_key;
                 let adapter_bg = Arc::clone(adapter);
                 let scheduler_bg = Arc::clone(scheduler);
+                let gateway_bg = Arc::clone(&app.state::<AppState>().gateway);
                 tauri::async_runtime::spawn(async move {
                     let _guard = scheduler_bg.queue_lock().lock_owned().await;
                     record_import_quota_check(
@@ -304,6 +305,7 @@ async fn persist_oauth_envelope(
                         &adapter_bg,
                         &summary,
                         &cred_for_quota,
+                        &gateway_bg,
                     )
                     .await;
                     let _ = app_bg.emit("qwitch://account-updated", &summary.id);
@@ -1325,6 +1327,12 @@ pub(crate) fn consume_oauth_nonce(
     nonce: &str,
 ) -> Result<bool, ()> {
     let mut guard = consumed.lock().map_err(|_| ())?;
+    if guard.contains(nonce) {
+        return Ok(false);
+    }
+    if guard.len() >= 512 {
+        guard.clear();
+    }
     Ok(guard.insert(nonce.to_string()))
 }
 

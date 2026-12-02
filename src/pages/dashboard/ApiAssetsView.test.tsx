@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ApiProviderRecord } from "../../types/apiProvider";
+
+const mockCtx = vi.hoisted(() => ({
+  apiProviders: [] as ApiProviderRecord[],
+}));
 
 vi.mock("../../context/QwitchContext", () => ({
   useQwitch: () => ({
-    apiProviders: [],
+    apiProviders: mockCtx.apiProviders,
     accounts: [],
     toggleApiProvider: vi.fn(),
     deleteApiProvider: vi.fn(),
@@ -37,6 +42,7 @@ function renderView(over: {
 }
 
 beforeEach(() => {
+  mockCtx.apiProviders = [];
   Element.prototype.scrollIntoView = vi.fn();
 });
 
@@ -61,5 +67,67 @@ describe("ApiAssetsView 新建资产脉冲", () => {
     // 第二次点击同样是 0 → 1，必须能再次触发（用「已消费序号」去重会在这里失效）
     rerender(<ApiAssetsView {...props} createTriggerSeq={1} />);
     expect(onCreateTriggerConsumed).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("ApiAssetsView 主从双栏目录", () => {
+  it("展示厂商目录并默认聚焦首个厂商，点击目录项切换右侧详情", () => {
+    const now = new Date().toISOString();
+    mockCtx.apiProviders = [
+      {
+        id: "api_deepseek",
+        name: "DeepSeek",
+        baseUrl: "https://api.deepseek.com/v1",
+        wireProtocol: "openai_chat",
+        authScheme: "bearer",
+        extraHeaders: {},
+        manualModels: [{ id: "deepseek-chat" }],
+        allowLanHttp: false,
+        accentColor: "#4d6bfe",
+        enabled: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "api_openrouter",
+        name: "OpenRouter",
+        baseUrl: "https://openrouter.ai/api/v1",
+        wireProtocol: "openai_chat",
+        authScheme: "bearer",
+        extraHeaders: {},
+        manualModels: [{ id: "openai/gpt-4o" }],
+        allowLanHttp: false,
+        accentColor: "#10b981",
+        enabled: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+
+    const onSelectProvider = vi.fn();
+    const { rerender, props } = renderView({ onCreateTriggerConsumed: vi.fn() });
+    rerender(<ApiAssetsView {...props} onSelectProvider={onSelectProvider} />);
+
+    const dir = within(screen.getByRole("complementary", { name: "API 厂商目录" }));
+    expect(dir.getByRole("button", { name: /DeepSeek/ })).toBeTruthy();
+    const secondBtn = dir.getByRole("button", { name: /OpenRouter/ });
+    expect(screen.getByRole("heading", { name: "DeepSeek" })).toBeTruthy();
+
+    fireEvent.click(secondBtn);
+    expect(onSelectProvider).toHaveBeenCalledWith("api_openrouter");
+
+    rerender(
+      <ApiAssetsView
+        {...props}
+        selectedProviderId="api_openrouter"
+        onSelectProvider={onSelectProvider}
+      />
+    );
+    expect(screen.getByRole("heading", { name: "OpenRouter" })).toBeTruthy();
+
+    // 在左栏搜索过滤时，若当前选中厂商不在过滤结果内，右侧详情应同步切换到首个匹配项
+    const searchInput = screen.getByLabelText("搜索 API 厂商");
+    fireEvent.change(searchInput, { target: { value: "DeepSeek" } });
+    expect(screen.getByRole("heading", { name: "DeepSeek" })).toBeTruthy();
   });
 });

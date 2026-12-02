@@ -328,4 +328,24 @@ mod tests {
         assert!(!is_valid_plugin_id("UpperCase"));
         assert!(!is_valid_plugin_id("bad/slash"));
     }
+
+    #[test]
+    fn example_plugin_manifests_deserialize_cleanly() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/plugins");
+        for rel in [
+            "egress-codex-sub/manifest.json",
+            "ingress-qoder/manifest.json",
+        ] {
+            let path = root.join(rel);
+            let raw = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("读取示例插件清单 {} 失败: {e}", path.display()));
+            let manifest: PluginManifest = serde_json::from_str(&raw)
+                .unwrap_or_else(|e| panic!("反序列化示例插件清单 {} 失败: {e}", path.display()));
+            assert!(
+                is_valid_plugin_id(&manifest.id),
+                "示例插件 ID 非法: {}",
+                manifest.id
+            );
+        }
+    }
 }

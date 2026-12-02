@@ -25,6 +25,43 @@ use crate::plugins::egress::EgressTransport;
 use crate::plugins::manifest::{PluginEntry, PluginManifest};
 
 const MAX_SUBPROCESS_STREAM_BODY: usize = 64 * 1024 * 1024;
+const MAX_SUBPROCESS_LINE_BYTES: usize = 8 * 1024 * 1024;
+
+async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, String> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader
+            .fill_buf()
+            .await
+            .map_err(|e| format!("读取插件输出失败: {e}"))?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(String::from_utf8_lossy(&buf).into_owned()));
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            if buf.len() + pos > max_bytes {
+                return Err(format!("插件单行输出超过 {} 字节上限", max_bytes));
+            }
+            buf.extend_from_slice(&available[..pos]);
+            reader.consume(pos + 1);
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            return Ok(Some(String::from_utf8_lossy(&buf).into_owned()));
+        }
+        if buf.len() + available.len() > max_bytes {
+            return Err(format!("插件单行输出超过 {} 字节上限", max_bytes));
+        }
+        let len = available.len();
+        buf.extend_from_slice(available);
+        reader.consume(len);
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct SubprocessStreamOutput {
@@ -57,6 +94,30 @@ impl SubprocessPluginHost {
             entry,
             pinned_hash,
         })
+    }
+
+    pub async fn verify_integrity_async(&self) -> Result<(), String> {
+        let plugin_dir = self.plugin_dir.clone();
+        let entry = self.entry.clone();
+        let plugin_id = self.manifest.id.clone();
+        let pinned_hash = self.pinned_hash.clone();
+        tokio::task::spawn_blocking(move || {
+            if !is_valid_entry_command(&plugin_dir, &entry.command)
+                || !is_valid_entry_args(&plugin_dir, &entry.command, &entry.args)
+            {
+                return Err(format!("外部插件 {plugin_id} 入口校验失败，已拒绝执行"));
+            }
+            let actual_hash = adapter_content_hash(&plugin_dir)
+                .map_err(|e| format!("外部插件 {plugin_id} 完整性校验失败: {e}"))?;
+            if !actual_hash.eq_ignore_ascii_case(&pinned_hash) {
+                return Err(format!(
+                    "外部插件 {plugin_id} 内容哈希不一致（已被修改），已拒绝执行"
+                ));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("插件完整性校验任务失败: {e}"))?
     }
 
     pub fn verify_integrity(&self) -> Result<(), String> {
@@ -102,7 +163,7 @@ impl SubprocessPluginHost {
         &self,
         cred: &CredentialEnvelope,
     ) -> Result<Vec<UpstreamModelOption>, String> {
-        self.verify_integrity()?;
+        self.verify_integrity_async().await?;
         let req_id = Uuid::new_v4().to_string();
         let req = json!({
             "jsonrpc": "2.0",
@@ -129,8 +190,9 @@ impl SubprocessPluginHost {
             let Some(out) = stdout else {
                 return Err("插件无标准输出".to_string());
             };
-            let mut reader = BufReader::new(out).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
+            let mut reader = BufReader::new(out);
+            while let Some(line) = read_bounded_line(&mut reader, MAX_SUBPROCESS_LINE_BYTES).await?
+            {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
@@ -189,7 +251,7 @@ impl SubprocessPluginHost {
         body: &Value,
         stream: bool,
     ) -> Result<SubprocessStreamOutput, String> {
-        self.verify_integrity()?;
+        self.verify_integrity_async().await?;
         let req = json!({
             "jsonrpc": "2.0",
             "id": request_id,
@@ -227,8 +289,9 @@ impl SubprocessPluginHost {
             let mut acc_body: Vec<u8> = Vec::new();
             let mut auth_patch: Option<Value> = None;
 
-            let mut reader = BufReader::new(out).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
+            let mut reader = BufReader::new(out);
+            while let Some(line) = read_bounded_line(&mut reader, MAX_SUBPROCESS_LINE_BYTES).await?
+            {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
@@ -238,8 +301,13 @@ impl SubprocessPluginHost {
                 };
                 match ev.get("event").and_then(Value::as_str) {
                     Some("head") => {
-                        if let Some(code) = ev.get("status").and_then(Value::as_u64) {
-                            status = code as u16;
+                        if let Some(valid_code) = ev
+                            .get("status")
+                            .and_then(Value::as_u64)
+                            .and_then(|c| u16::try_from(c).ok())
+                            .filter(|c| (100..=599).contains(c))
+                        {
+                            status = valid_code;
                         }
                         if let Some(obj) = ev.get("headers").and_then(Value::as_object) {
                             for (k, v) in obj {

@@ -152,7 +152,11 @@ export interface VisibleToolEntry {
   isBuiltin: boolean;
 }
 
-export function getVisibleTools(adapters: AdapterManifest[]): VisibleToolEntry[] {
+export function getVisibleTools(
+  adapters: AdapterManifest[],
+  _locale?: string
+): VisibleToolEntry[] {
+  void _locale;
   const byId = new Map<string, AdapterManifest>();
   for (const ad of adapters) {
     byId.set(ad.id, ad);
@@ -173,12 +177,19 @@ export function getVisibleTools(adapters: AdapterManifest[]): VisibleToolEntry[]
   return orderedIds.map((id) => {
     const meta = getToolBrandMeta(id, adapters);
     const ad = byId.get(id);
+    const hasBuiltinMeta = Boolean(TOOL_BRAND_META[id]);
     return {
       id,
-      name: ad?.name ?? meta.name,
+      name: hasBuiltinMeta ? meta.name : (ad?.name ?? meta.name),
       shortTagline: meta.shortTagline,
       tagline: meta.tagline,
       isBuiltin: ad?.isBuiltin ?? true,
     };
   });
+}
+
+export function getAgentDisplayName(agentId: string, fallbackName: string): string {
+  if (agentId === "claude_desktop") return t("agents.name.claudeDesktop");
+  if (agentId === "codex_desktop") return t("agents.name.codexDesktop");
+  return fallbackName;
 }

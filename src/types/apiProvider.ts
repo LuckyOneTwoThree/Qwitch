@@ -72,6 +72,7 @@ export interface UpdateApiProviderKeyInput {
 
 export interface ApiProviderTestInput {
   providerId?: string;
+  accountId?: string;
   baseUrl: string;
   wireProtocol: WireProtocolKind;
   authScheme: ApiAuthScheme;
@@ -80,6 +81,7 @@ export interface ApiProviderTestInput {
   modelsPath?: string;
   allowLanHttp: boolean;
   apiKey?: string;
+  probeModel?: string;
 }
 
 export interface ApiProviderTestResult {
@@ -88,6 +90,9 @@ export interface ApiProviderTestResult {
   discoveredModels: UpstreamModelOption[];
   modelCount: number;
   endpointPreview: string;
+  accountId?: string;
+  inferenceVerified?: boolean;
+  httpStatus?: number;
   error?: string;
 }
 
@@ -205,6 +210,28 @@ export const API_PROVIDER_PRESETS: readonly ApiProviderPreset[] = [
     authScheme: "bearer",
     accentColor: "#0284c7",
     defaultModels: ["hunyuan-turbos-latest", "hunyuan-t1-latest"],
+  },
+  {
+    id: "qianfan",
+    get name() { return t("api.preset.qianfan.name"); },
+    category: "china_official",
+    get tagline() { return t("api.preset.qianfan.tagline"); },
+    baseUrl: "https://qianfan.baidubce.com/v2",
+    wireProtocol: "openai_chat",
+    authScheme: "bearer",
+    accentColor: "#2932e1",
+    defaultModels: ["ernie-4.5-turbo-128k", "deepseek-v3"],
+  },
+  {
+    id: "stepfun",
+    get name() { return t("api.preset.stepfun.name"); },
+    category: "china_official",
+    get tagline() { return t("api.preset.stepfun.tagline"); },
+    baseUrl: "https://api.stepfun.com/v1",
+    wireProtocol: "openai_chat",
+    authScheme: "bearer",
+    accentColor: "#06b6d4",
+    defaultModels: ["step-2-16k", "step-1-flash"],
   },
 
   // Coding Plan（Anthropic / 专属编程订阅端点）
@@ -331,6 +358,84 @@ export const API_PROVIDER_PRESETS: readonly ApiProviderPreset[] = [
     accentColor: "#fa520f",
     defaultModels: ["mistral-large-latest", "codestral-latest"],
   },
+  {
+    id: "github_models",
+    name: "GitHub Models",
+    category: "international",
+    get tagline() { return t("api.preset.githubModels.tagline"); },
+    baseUrl: "https://models.github.ai/inference",
+    wireProtocol: "openai_chat",
+    authScheme: "bearer",
+    accentColor: "#24292f",
+    defaultModels: ["openai/gpt-4.1", "anthropic/claude-3.7-sonnet"],
+  },
+  {
+    id: "azure_openai",
+    name: "Azure OpenAI",
+    category: "international",
+    get tagline() { return t("api.preset.azureOpenai.tagline"); },
+    baseUrl: "https://YOUR_RESOURCE.openai.azure.com/openai/v1",
+    wireProtocol: "openai_chat",
+    authScheme: "custom_header",
+    authHeaderName: "api-key",
+    accentColor: "#0078d4",
+    defaultModels: ["gpt-4o", "o4-mini"],
+  },
+  {
+    id: "together",
+    name: "Together AI",
+    category: "international",
+    get tagline() { return t("api.preset.together.tagline"); },
+    baseUrl: "https://api.together.xyz/v1",
+    wireProtocol: "openai_chat",
+    authScheme: "bearer",
+    accentColor: "#0f62fe",
+    defaultModels: ["meta-llama/Llama-3.3-70B-Instruct-Turbo", "deepseek-ai/DeepSeek-V3"],
+  },
+  {
+    id: "fireworks",
+    name: "Fireworks AI",
+    category: "international",
+    get tagline() { return t("api.preset.fireworks.tagline"); },
+    baseUrl: "https://api.fireworks.ai/inference/v1",
+    wireProtocol: "openai_chat",
+    authScheme: "bearer",
+    accentColor: "#7c3aed",
+    defaultModels: ["accounts/fireworks/models/deepseek-v3", "accounts/fireworks/models/qwen3-235b-a22b"],
+  },
+  {
+    id: "cerebras",
+    name: "Cerebras",
+    category: "international",
+    get tagline() { return t("api.preset.cerebras.tagline"); },
+    baseUrl: "https://api.cerebras.ai/v1",
+    wireProtocol: "openai_chat",
+    authScheme: "bearer",
+    accentColor: "#ea580c",
+    defaultModels: ["llama-3.3-70b", "qwen-3-32b"],
+  },
+  {
+    id: "nvidia_nim",
+    name: "NVIDIA NIM",
+    category: "international",
+    get tagline() { return t("api.preset.nvidiaNim.tagline"); },
+    baseUrl: "https://integrate.api.nvidia.com/v1",
+    wireProtocol: "openai_chat",
+    authScheme: "bearer",
+    accentColor: "#76b900",
+    defaultModels: ["meta/llama-3.3-70b-instruct", "deepseek-ai/deepseek-r1"],
+  },
+  {
+    id: "perplexity",
+    name: "Perplexity",
+    category: "international",
+    get tagline() { return t("api.preset.perplexity.tagline"); },
+    baseUrl: "https://api.perplexity.ai",
+    wireProtocol: "openai_chat",
+    authScheme: "bearer",
+    accentColor: "#20808d",
+    defaultModels: ["sonar-pro", "sonar-reasoning-pro"],
+  },
 
   // 聚合与中转
   {
@@ -364,6 +469,29 @@ export const API_PROVIDER_PRESETS: readonly ApiProviderPreset[] = [
     wireProtocol: "openai_chat",
     authScheme: "bearer",
     accentColor: "#06b6d4",
+    defaultModels: [],
+  },
+  {
+    id: "ai302",
+    name: "302.AI",
+    category: "aggregator",
+    get tagline() { return t("api.preset.ai302.tagline"); },
+    baseUrl: "https://api.302.ai/v1",
+    wireProtocol: "openai_chat",
+    authScheme: "bearer",
+    accentColor: "#8b5cf6",
+    defaultModels: ["claude-sonnet-4-6", "gpt-5.4", "deepseek-chat"],
+  },
+  {
+    id: "litellm",
+    name: "LiteLLM Proxy",
+    category: "aggregator",
+    get tagline() { return t("api.preset.litellm.tagline"); },
+    baseUrl: "http://127.0.0.1:4000/v1",
+    wireProtocol: "openai_chat",
+    authScheme: "bearer",
+    allowLanHttp: true,
+    accentColor: "#0f766e",
     defaultModels: [],
   },
 
@@ -468,4 +596,41 @@ export function protocolShortLabel(protocol: WireProtocolKind): string {
     default:
       return "OpenAI Chat";
   }
+}
+
+export interface ParsedApiKeyEntry {
+  apiKey: string;
+  label?: string;
+}
+
+/**
+ * 解析多行批量输入的 API Key（支持 `别名: sk-...` 或每行纯 `sk-...`，自动按 Key 去重）。
+ */
+export function parseApiKeyLines(raw: string, fallbackLabel?: string): ParsedApiKeyEntry[] {
+  const seen = new Set<string>();
+  const out: ParsedApiKeyEntry[] = [];
+  const baseLabel = fallbackLabel?.trim() || undefined;
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    let label = baseLabel;
+    let apiKey = line;
+    const colonIdx = line.indexOf(":");
+    const fullColonIdx = line.indexOf("：");
+    const sepIdx =
+      colonIdx > 0 && (fullColonIdx < 0 || colonIdx < fullColonIdx) ? colonIdx : fullColonIdx;
+    if (sepIdx > 0) {
+      const candidateLabel = line.slice(0, sepIdx).trim();
+      const candidateKey = line.slice(sepIdx + 1).trim();
+      // 避免把 URL 或带冒号前缀误拆：只有右侧非空且左侧不含空白/斜杠才当作别名
+      if (candidateKey && candidateLabel && !candidateLabel.includes("/")) {
+        label = candidateLabel;
+        apiKey = candidateKey;
+      }
+    }
+    if (!apiKey || seen.has(apiKey)) continue;
+    seen.add(apiKey);
+    out.push({ apiKey, label });
+  }
+  return out;
 }

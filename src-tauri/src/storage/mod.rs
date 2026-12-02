@@ -257,7 +257,7 @@ impl QwitchDatabase {
                 scene_tag TEXT NOT NULL DEFAULT '自定义',
                 strategy TEXT NOT NULL DEFAULT 'quota_first',
                 affinity_mode TEXT NOT NULL DEFAULT 'auto_cache',
-                skip_active_client_account INTEGER NOT NULL DEFAULT 1,
+                skip_active_client_account INTEGER NOT NULL DEFAULT 0,
                 cooldown_seconds INTEGER NOT NULL DEFAULT 60,
                 auto_refresh_on_401 INTEGER NOT NULL DEFAULT 1,
                 fallback_api_key_enabled INTEGER NOT NULL DEFAULT 1,

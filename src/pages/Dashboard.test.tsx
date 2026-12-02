@@ -58,7 +58,7 @@ vi.mock("./dashboard/SettingsView", () => ({
   SettingsView: () => <div data-testid="settings-view" />,
 }));
 
-import { computeVisibleToolCount, Dashboard } from "./Dashboard";
+import { Dashboard } from "./Dashboard";
 
 beforeEach(() => {
   ctxValue.current = { ...baseCtx };
@@ -99,23 +99,25 @@ describe("Dashboard navigation", () => {
       "button"
     )[0];
     expect(mainAll.textContent).toContain("—");
-    const toolNav = within(screen.getByRole("navigation", { name: "账号视图导航" }));
-    expect(toolNav.queryAllByRole("button")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "账号视图导航" })).toBeNull();
     // 主内容区是骨架而不是「尚未导入任何账号」
     expect(screen.getByRole("status", { name: "正在加载本地账号库" })).toBeTruthy();
   });
 
   it("shows per-tool counts computed from the account list", () => {
     render(<Dashboard />);
-    const toolNav = within(screen.getByRole("navigation", { name: "账号视图导航" }));
-    const buttons = toolNav.getAllByRole("button");
-    const counts = buttons.map((b) => Number(b.textContent!.match(/(\d+)\s*$/)?.[1]));
+    fireEvent.click(screen.getByRole("button", { name: "账号视图导航" }));
+    const toolMenu = within(screen.getByRole("menu", { name: "账号视图导航" }));
+    const [allItem, ...items] = toolMenu.getAllByRole("menuitem");
+    expect(allItem.textContent).toContain("全部工具");
+    expect(allItem.textContent!.endsWith(String(INITIAL_ACCOUNTS.length))).toBe(true);
+    const counts = items.map((b) => Number(b.textContent!.match(/(\d+)\s*$/)?.[1]));
     const expected = new Map<string, number>();
     for (const a of INITIAL_ACCOUNTS) expected.set(a.toolId, (expected.get(a.toolId) ?? 0) + 1);
     expect(counts.reduce((x, y) => x + y, 0)).toBe(INITIAL_ACCOUNTS.length);
     for (const [toolId, n] of expected) {
       const name = MOCK_ADAPTERS.find((ad) => ad.id === toolId)!.name;
-      const btn = buttons.find((b) => b.textContent!.includes(name))!;
+      const btn = items.find((b) => b.textContent!.includes(name))!;
       expect(btn.textContent!.endsWith(String(n))).toBe(true);
     }
   });
@@ -167,8 +169,12 @@ describe("Dashboard navigation", () => {
     render(<Dashboard />);
     // 本用例断言的是分组视图里的「补位卡」，显式选择而不依赖默认视图
     fireEvent.click(screen.getByRole("button", { name: "分组" }));
-    const toolNav = within(screen.getByRole("navigation", { name: "账号视图导航" }));
-    fireEvent.click(toolNav.getByRole("button", { name: /豆包工作/ }));
+    fireEvent.click(screen.getByRole("button", { name: "账号视图导航" }));
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "账号视图导航" })).getByRole("menuitem", {
+        name: /豆包工作/,
+      })
+    );
 
     expect(screen.queryByLabelText("搜索账号")).toBeNull();
     expect(screen.getByText("添加第 2 个 豆包工作 账号")).toBeTruthy();
@@ -182,8 +188,12 @@ describe("Dashboard navigation", () => {
     fireEvent.change(searchInput, { target: { value: "Trae" } });
     expect(searchInput.value).toBe("Trae");
 
-    const toolNav = within(screen.getByRole("navigation", { name: "账号视图导航" }));
-    fireEvent.click(toolNav.getByRole("button", { name: /豆包工作/ }));
+    fireEvent.click(screen.getByRole("button", { name: "账号视图导航" }));
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "账号视图导航" })).getByRole("menuitem", {
+        name: /豆包工作/,
+      })
+    );
     expect(screen.queryByText("当前筛选条件下暂无匹配账号")).toBeNull();
 
     fireEvent.click(navButton(/订阅账号/));
@@ -213,23 +223,17 @@ describe("Dashboard navigation", () => {
     await waitFor(() => expect(launchToolClient).toHaveBeenCalledWith("trae_cn"));
 
     launchToolClient.mockClear();
-    const toolNav = within(screen.getByRole("navigation", { name: "账号视图导航" }));
-    fireEvent.click(toolNav.getByRole("button", { name: /Trae CN/ }));
+    fireEvent.click(screen.getByRole("button", { name: "账号视图导航" }));
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "账号视图导航" })).getByRole("menuitem", {
+        name: /Trae CN/,
+      })
+    );
 
     const headerLaunch = screen.getByRole("button", { name: /快捷启动 Trae CN 客户端/ });
     await waitFor(() => expect((headerLaunch as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(headerLaunch);
     await waitFor(() => expect(launchToolClient).toHaveBeenCalledWith("trae_cn"));
-  });
-
-  it("computes Priority+ visible tool count when overflowing", () => {
-    // 未测量或全部放得下时完整展示
-    expect(computeVisibleToolCount(0, 100, [100, 100, 100], 96, 6)).toBe(3);
-    expect(computeVisibleToolCount(450, 100, [100, 100, 100], 96, 6)).toBe(3);
-    // 溢出时预留“更多”按钮宽度，仅保留能放下的前置工具
-    expect(computeVisibleToolCount(400, 100, [100, 100, 100], 96, 6)).toBe(1);
-    expect(computeVisibleToolCount(410, 100, [100, 100, 100], 96, 6)).toBe(2);
-    expect(computeVisibleToolCount(150, 100, [100, 100], 96, 6)).toBe(0);
   });
 });
 
@@ -237,10 +241,13 @@ describe("Dashboard 导航可达性", () => {
   it("从工具子页点击侧栏「账号资产」可回到全部账号视图（不再出现点击无响应的死路）", () => {
     render(<Dashboard />);
 
-    const toolNav = within(screen.getByRole("navigation", { name: "账号视图导航" }));
-    const toolBtn = toolNav.getByRole("button", { name: /豆包工作/ });
-    fireEvent.click(toolBtn);
-    expect(toolBtn.getAttribute("aria-current")).toBe("page");
+    fireEvent.click(screen.getByRole("button", { name: "账号视图导航" }));
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "账号视图导航" })).getByRole("menuitem", {
+        name: /豆包工作/,
+      })
+    );
+    expect(screen.getByRole("button", { name: "账号视图导航" }).textContent).toContain("豆包工作");
 
     // 工具子页下侧栏「账号资产」同样高亮为当前分区，
     // 此时点击必须回到该分区根作用域，否则用户无法从侧栏回到全部账号。
@@ -250,7 +257,7 @@ describe("Dashboard 导航可达性", () => {
     fireEvent.click(accountAssets);
 
     expect(accountAssets.getAttribute("aria-current")).toBe("page");
-    expect(toolBtn.getAttribute("aria-current")).toBeNull();
+    expect(screen.getByRole("button", { name: "账号视图导航" }).textContent).toContain("全部工具");
   });
 
   it("从日志页点击侧栏「账号资产」同样回到全部账号视图", () => {
@@ -259,6 +266,21 @@ describe("Dashboard 导航可达性", () => {
     fireEvent.click(navButton(/订阅账号/));
 
     expect(navButton(/订阅账号/).getAttribute("aria-current")).toBe("page");
+  });
+
+  it("侧栏保持纯一级导航（不含工具/厂商嵌套子项），并支持 60px 图标栏模式", () => {
+    render(<Dashboard />);
+    const mainNav = within(screen.getByRole("navigation", { name: "主功能导航" }));
+    expect(mainNav.getAllByRole("button")).toHaveLength(4);
+
+    const collapseBtn = screen.getByRole("button", { name: "收起侧栏" });
+    fireEvent.click(collapseBtn);
+    expect(localStorage.getItem("qwitch.sidebar.collapsed")).toBe("1");
+
+    const expandBtn = screen.getByRole("button", { name: "展开侧栏" });
+    fireEvent.click(expandBtn);
+    expect(localStorage.getItem("qwitch.sidebar.collapsed")).toBe("0");
+    expect(screen.getByRole("button", { name: "收起侧栏" })).toBeTruthy();
   });
 });
 

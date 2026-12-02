@@ -10,7 +10,7 @@
 
 ### 1.1 「号池做账号底座 · 模型显式直出」vs magpie「订阅×模型散装」
 
-在调研同层级项目 [magpie](../../magpie/README.zh-CN.md) 后，Qwitch 明确了截然不同的主次范式——**号池管账号高可用底座，模型在使用时是首要显式选择项**：
+在调研同层级项目 `magpie` 后，Qwitch 明确了截然不同的主次范式——**号池管账号高可用底座，模型在使用时是首要显式选择项**：
 
 | 维度 | magpie（订阅 × 模型散装） | Qwitch v2（号池底座 · 模型显式直出 → M:N Agent） |
 | --- | --- | --- |
@@ -61,7 +61,7 @@
 
 ### 2.1 为什么选择「路线 C（改良混合架构）」
 
-1. **避免主仓变成逆向维护黑洞**：magpie 的实战教训（[magpie/AGENTS.md](../../magpie/AGENTS.md#L25-L46)）证明，国内 AI 工具客户端几乎每月调整 UA 校验、设备签名、模型列表甚至触发条款封控。把易变的厂商私有推理协议隔离进极简插件桥，主仓只维护网关 IR、号池路由、Agent 挂载与零信任安全边界，可大幅降低发版频率与主仓合规风险。
+1. **避免主仓变成逆向维护黑洞**：外部工具（如 `magpie`）的实战教训证明，国内 AI 工具客户端几乎每月调整 UA 校验、设备签名、模型列表甚至触发条款封控。把易变的厂商私有推理协议隔离进极简插件桥，主仓只维护网关 IR、号池路由、Agent 挂载与零信任安全边界，可大幅降低发版频率与主仓合规风险。
 2. **避免账号分裂与两套状态**：不照搬 magpie 近 4000 行 `host.js` + `plugin-auth.json`。Qwitch 的 `qwitch.db` 仍是全系统唯一的账号真相源（Single Source of Truth），查额、每日签到、桌面冷切与号池推理共享同一套加密凭据。
 3. **极简运行时哲学**：未启用桥接类上游时完全零外部依赖（纯 Rust 跑通通用 API Key 与原生 HTTP 通道）；启用插件上游时按需复用本机 `bun` / `node` 或受控独立运行环境。
 
@@ -128,7 +128,7 @@ pub enum IrPart {
 
 ### 3.3 锁隔离与并发安全
 
-- **绝不复用 `AntiRiskScheduler.queue_lock`**：现有的 `AntiRiskScheduler` 是单队列 + 1.5~3.5s 随机抖动的串行防风控队列（见 [scheduler/mod.rs](../../src-tauri/src/scheduler/mod.rs)）。网关长连接 SSE 推理必须并发异步执行，不能被批量签到/查额阻塞，也不能反过来阻塞查额。
+- **绝不复用 `AntiRiskScheduler.queue_lock`**：现有的 `AntiRiskScheduler` 是单队列 + 1.5~3.5s 随机抖动的串行防风控队列（见 [scheduler/mod.rs](../src-tauri/src/scheduler/mod.rs)）。网关长连接 SSE 推理必须并发异步执行，不能被批量签到/查额阻塞，也不能反过来阻塞查额。
 - **共享 `RefreshSingleFlight`**：按 `account_id` 粒度建立内存级异步单飞表 `DashMap<AccountId, Arc<Mutex<()>>>`（或 `tokio::sync::Notify` 广播结果），确保「网关并发请求」与「用户手动刷新额度」同一时刻不会对同一账号发出两次 `refresh_credential`。
 
 ### 3.4 极简 OpenCode 凭据桥接宿主（`host.mjs`）

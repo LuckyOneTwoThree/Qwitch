@@ -116,6 +116,25 @@ pub fn validate_declarative_config_path(raw: &str) -> Result<(), String> {
     if !has_normal {
         return Err(format!("声明式入口配置路径缺少有效文件名: {raw}"));
     }
+    let ext = Path::new(rest)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    if !matches!(ext.as_deref(), Some("json") | Some("jsonc")) {
+        return Err(format!(
+            "声明式入口配置路径仅允许 .json 或 .jsonc 文件: {raw}"
+        ));
+    }
+    let rest_lower = rest.to_ascii_lowercase();
+    if rest_lower == ".qwitch"
+        || rest_lower.starts_with(".qwitch/")
+        || rest_lower.contains("/.qwitch/")
+        || rest_lower.contains("dev.qwitch.app")
+    {
+        return Err(format!(
+            "声明式入口配置路径禁止指向 Qwitch 自身数据目录: {raw}"
+        ));
+    }
     Ok(())
 }
 

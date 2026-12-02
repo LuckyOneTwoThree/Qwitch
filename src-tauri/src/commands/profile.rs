@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::platform::{PlatformHost, ScopedPlatformHost};
 
@@ -345,12 +345,16 @@ pub async fn pick_file(
     let exts: Vec<String> = extensions
         .filter(|e| !e.is_empty())
         .unwrap_or_else(|| vec!["zip".to_string()]);
+    let locale = app
+        .try_state::<AppState>()
+        .map(|s| crate::i18n::resolve_locale(&load_app_settings(&s.db).locale))
+        .unwrap_or_else(|| crate::i18n::resolve_locale("system"));
     let spawn = app.run_on_main_thread(move || {
         let ext_refs: Vec<&str> = exts.iter().map(String::as_str).collect();
         let filter_label = if ext_refs.contains(&"json") {
-            "插件包或文件"
+            crate::i18n::file_dialog_filter_plugin(locale)
         } else {
-            "Trae CN 导出包"
+            crate::i18n::file_dialog_filter_trae_export(locale)
         };
         let mut dialog = rfd::FileDialog::new().add_filter(filter_label, &ext_refs);
         if let Some(p) = def.as_deref() {

@@ -27,26 +27,27 @@
 
 ---
 
-## 2. 总进度总览（4 阶段）
+## 2. 总进度总览（5 阶段）
 
 | 阶段 | 范围与主要内容 | 状态 | Git Commit | 验收情况 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 1** | 核心 i18n 引擎、`AppSettings.locale = "system"`、繁中字体栈、设置页语言切换器、Rust `AppSettingsDto.locale` 持久化 | ✅ 已完成并推送 | `9da5b91` | `npm test` (36 files / 232 tests)、`npm run lint`、`npm run build`、`cargo check` 通过 |
 | **Phase 2** | 主框架与核心页面：`App.tsx`、`Dashboard.tsx`、`TrayPopover.tsx`、`AccountCard.tsx`、`AccountLedger.tsx`、`AccountDrawer.tsx`、`CommandPalette.tsx`、`BatchClaimBanner.tsx`、`ColdSwitchModal.tsx`、`StatusBadge.tsx`、`UpdateBanner.tsx`、`UpdateCard.tsx`、`src/domain/time.ts`、`ledgerModel.ts` | ✅ 已完成并推送 | `75895fe` | `npm test` (36 files / 232 tests)、`npm run lint` (0 warnings)、`npm run build` 通过 |
 | **Phase 3** | 全量二级视图与弹窗：`ConfirmDialog.tsx`、`ErrorBoundary.tsx`、`WindowsWindowControls.tsx`、`CompatibilityBadge.tsx`、`PluginCenterCard.tsx`、`GatewayPortModal.tsx`、`ConfigDiffModal.tsx`、`PoolSimulationModal.tsx`、`ImportAccountModal.tsx`、`src/pages/dashboard/types.ts`、`LogsView.tsx`、`RoutingTraceView.tsx`、`ApiAssetsView.tsx`、`ApiProviderModal.tsx`、`SettingsView.tsx`、`AgentBindingsView.tsx`、`Dashboard.tsx` 中 `autoStartDescription` | ✅ 已完成并推送 | `599a5f8` | `npm test` (36 files / 232 tests)、`npm run lint` (0 warnings)、`npm run build` 通过 |
-| **Phase 4** | Store Toast 接入、Rust 原生托盘菜单与信任弹窗三语化、多语言组件渲染与格式化单测、全栈验收 | ✅ 已完成（未提交） | 待提交 | `npm test` 37 files / 238 tests、`npm run lint` 0 warning、`npm run build`、`cargo test --lib` 405 passed、`cargo clippy -D warnings` 通过 |
+| **Phase 4** | Store Toast 接入、Rust 原生托盘菜单与信任弹窗三语化、多语言组件渲染与格式化单测、全栈验收 | ✅ 已完成并推送 | `17c6c30` | `npm test` 37 files / 238 tests、`npm run lint` 0 warning、`npm run build`、`cargo test --lib` 405 passed、`cargo clippy -D warnings` 通过 |
+| **Phase 5** | P0–P2 残留文案清零、数据 getter 化、CI fmt/clippy 修复与收尾 | ✅ 已完成并推送 | `320db52` | 全栈验收通过（见第 7.3 节） |
 
 ---
 
-## 3. 当前 Git 工作区状态
+## 3. 交付物与模块索引
 
-- **分支**：`main`，`HEAD = 599a5f8`
-- **工作区未提交改动（Phase 4 + 复核补齐）**：
+- **分支**：`main`（已提交并推送 Phase 1–5 全部改动）
+- **核心模块**：
   - 三语词典：`src/i18n/locales/{zh-CN,zh-TW,en}.ts`
-  - Store/Hook：`useSettingsStore.ts`、`useUpdateActions.ts`、`useLogStore.ts`、`useApiProviderStore.ts`、`useAccountStore.ts`
-  - 页面/组件：`ApiAssetsView.tsx`、`ApiProviderModal.tsx`、`ImportAccountModal.tsx`、`ToastViewport.tsx`、`BatchClaimBanner.tsx`、`PluginCenterCard.tsx`
-  - Rust：新增 `src-tauri/src/i18n.rs`；修改 `lib.rs`、`commands/settings.rs`、`domain/pools.rs`（仅类型别名，消除 clippy 复杂度告警）
-  - 测试：新增 `src/i18n/components.test.tsx`，扩展 `src/i18n/i18n.test.ts`
+  - 引擎与格式化：`src/i18n/index.ts`、`src/domain/time.ts`
+  - Store/Hook：`useSettingsStore.ts`、`useUpdateActions.ts`、`useLogStore.ts`、`useApiProviderStore.ts`、`useAccountStore.ts`、`usePoolPrototypeStore.tsx`
+  - Rust 原生层：`src-tauri/src/i18n.rs`、`lib.rs`、`commands/settings.rs`
+  - 测试：`src/i18n/components.test.tsx`、`src/i18n/i18n.test.ts`
 
 ### 已就绪的 `toast.*` 词典键清单（共 42 个，已在三语词典中对齐）
 

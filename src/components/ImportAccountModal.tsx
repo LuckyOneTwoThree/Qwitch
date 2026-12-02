@@ -44,11 +44,14 @@ export function ImportAccountModal({
   defaultMethod?: AuthMethod;
   onOpenPluginSettings?: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, resolvedLocale } = useI18n();
   const { adapters, importAccount, pickFolder, pickFile, inspectProfileDir, showToast } =
     useQwitch();
   const titleId = useId();
-  const visibleTools = useMemo(() => getVisibleTools(adapters), [adapters]);
+  const visibleTools = useMemo(
+    () => getVisibleTools(adapters, resolvedLocale),
+    [adapters, resolvedLocale]
+  );
 
   const [toolId, setToolId] = useState<ToolId>("trae_cn");
   const [label, setLabel] = useState("");

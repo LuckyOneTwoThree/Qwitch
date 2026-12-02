@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   buildLiveModelLabels,
   computeAgentExposedModels,
+  formatScopedModelId,
   getCatalogModelsForTool,
+  splitScopedModelId,
 } from "./mockPoolData";
 import type { AccountPool, UpstreamAccountCandidate } from "../types/pool";
 
@@ -143,5 +145,26 @@ describe("模型目录：实时探测结果优先", () => {
     expect(ds?.contextWindow).toBe(256_000);
     expect(ds?.contextSource).toBe("live");
     expect(ds?.contextWindowTiers?.length).toBe(2);
+  });
+
+  it("splitScopedModelId 与 formatScopedModelId 正确识别 api_* 厂商前缀并保持幂等", () => {
+    expect(splitScopedModelId("api_deepseek/deepseek-chat")).toEqual({
+      toolId: "api_deepseek",
+      modelId: "deepseek-chat",
+    });
+    expect(splitScopedModelId("api_openrouter/anthropic/claude-sonnet-4")).toEqual({
+      toolId: "api_openrouter",
+      modelId: "anthropic/claude-sonnet-4",
+    });
+    expect(splitScopedModelId("deepseek-ai/DeepSeek-V3")).toEqual({
+      toolId: null,
+      modelId: "deepseek-ai/DeepSeek-V3",
+    });
+    expect(formatScopedModelId("api_deepseek", "api_deepseek/deepseek-chat")).toBe(
+      "api_deepseek/deepseek-chat"
+    );
+    expect(formatScopedModelId("api_openrouter", "anthropic/claude-sonnet-4")).toBe(
+      "api_openrouter/anthropic/claude-sonnet-4"
+    );
   });
 });

@@ -1,7 +1,7 @@
 use tauri::{AppHandle, Emitter, State};
 
 use crate::domain::{
-    AccountSummary, AddApiProviderKeyInput, ApiManualModelEntry, ApiProviderRecord,
+    AccountStatus, AccountSummary, AddApiProviderKeyInput, ApiManualModelEntry, ApiProviderRecord,
     ApiProviderTestInput, ApiProviderTestResult, CredentialPayload, SaveApiProviderInput,
     UpdateApiProviderKeyInput,
 };
@@ -86,24 +86,47 @@ pub async fn test_api_provider_cmd(
     input: ApiProviderTestInput,
 ) -> Result<ApiProviderTestResult, String> {
     let mut fallback_key: Option<String> = None;
+    let mut tested_account_id: Option<String> = None;
+    let mut tested_account_status: Option<AccountStatus> = None;
     let mut provider_account_ids: Vec<String> = Vec::new();
+    let mut fallback_models: Vec<ApiManualModelEntry> = Vec::new();
+
     if let Some(pid) = input
         .provider_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        if let Ok(Some(provider)) = state.db.get_api_provider(pid) {
+            fallback_models = provider.manual_models;
+        }
         if let Ok(accounts) = state.db.list_accounts(Some(pid)) {
-            for acc in accounts {
+            let requested_aid = input
+                .account_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            // 优先匹配显式指定的 accountId；否则跳过 Disabled，选第一把非禁用 Key
+            let target_acc = if let Some(aid) = requested_aid {
+                accounts.iter().find(|a| a.id == aid)
+            } else {
+                accounts
+                    .iter()
+                    .find(|a| a.status != AccountStatus::Disabled)
+                    .or_else(|| accounts.first())
+            };
+
+            for acc in &accounts {
                 provider_account_ids.push(acc.id.clone());
-                if fallback_key.is_none() {
-                    if let Ok((_, env)) =
-                        state.db.get_account_credential(&state.master_key, &acc.id)
-                    {
-                        if let CredentialPayload::Token { access_token, .. } = env.payload {
-                            if !access_token.trim().is_empty() {
-                                fallback_key = Some(access_token);
-                            }
+            }
+            if let Some(acc) = target_acc {
+                tested_account_id = Some(acc.id.clone());
+                tested_account_status = Some(acc.status.clone());
+                if let Ok((_, env)) = state.db.get_account_credential(&state.master_key, &acc.id) {
+                    if let CredentialPayload::Token { access_token, .. } = env.payload {
+                        if !access_token.trim().is_empty() {
+                            fallback_key = Some(access_token);
                         }
                     }
                 }
@@ -111,11 +134,15 @@ pub async fn test_api_provider_cmd(
         }
     }
 
-    let result = crate::storage::model_discovery::test_api_provider_connection(
+    let mut result = crate::storage::model_discovery::test_api_provider_connection(
         &input,
         fallback_key.as_deref(),
+        &fallback_models,
     )
     .await;
+    if result.account_id.is_none() {
+        result.account_id = tested_account_id.clone();
+    }
 
     if let Some(pid) = input
         .provider_id
@@ -129,6 +156,23 @@ pub async fn test_api_provider_cmd(
             result.latency_ms,
             result.error.as_deref(),
         );
+        if let Some(ref aid) = tested_account_id {
+            if result.ok {
+                if matches!(
+                    tested_account_status,
+                    Some(AccountStatus::Expired | AccountStatus::RiskPaused)
+                ) {
+                    let _ = state.db.update_account_status(aid, AccountStatus::Active);
+                }
+            } else if tested_account_status != Some(AccountStatus::Disabled) {
+                let next_status = if result.http_status == Some(401) {
+                    AccountStatus::Expired
+                } else {
+                    AccountStatus::RiskPaused
+                };
+                let _ = state.db.update_account_status(aid, next_status);
+            }
+        }
         if result.ok && !result.discovered_models.is_empty() {
             for aid in provider_account_ids {
                 let _ = state

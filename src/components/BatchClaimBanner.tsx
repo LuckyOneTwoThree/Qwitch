@@ -5,7 +5,7 @@ import { useI18n } from "../i18n";
 /** 批量完成的视觉归类：失败（异常/失败字样）、全部跳过（无一成功）、成功。
  *  旧的实现只认「异常/失败」，冷切批次全部被跳过时（如豆包缺快照、已签过）
  *  也会显示绿色成功样式，用户会误以为「打开了客户端但什么都没发生」是成功。 */
-function batchOutcome(
+export function batchOutcome(
   statusLine: string,
   isRefresh: boolean,
   explicitOutcome?: "success" | "failure" | "all-skipped"

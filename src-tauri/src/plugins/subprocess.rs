@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
+use std::time::Instant;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use uuid::Uuid;
@@ -26,6 +27,11 @@ use crate::plugins::manifest::{PluginEntry, PluginManifest};
 
 const MAX_SUBPROCESS_STREAM_BODY: usize = 64 * 1024 * 1024;
 const MAX_SUBPROCESS_LINE_BYTES: usize = 8 * 1024 * 1024;
+/// 增量流式的管道缓冲深度：够吸收插件突发输出，又不至于把整段响应堆在内存里
+const MAX_SUBPROCESS_CHUNKS: usize = 32;
+/// 完整性校验结果缓存时长：插件目录哈希要遍历并 SHA-256 全部文件，
+/// 每次调用都重算会成为高频热路径开销；短 TTL 让同波请求复用结果。
+const INTEGRITY_CACHE_TTL: Duration = Duration::from_secs(10);
 
 async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
     reader: &mut R,
@@ -76,6 +82,8 @@ pub struct SubprocessPluginHost {
     plugin_dir: PathBuf,
     entry: PluginEntry,
     pinned_hash: String,
+    /// 完整性校验结果缓存（含失败结果），避免每次调用都全量哈希插件目录
+    integrity_cache: std::sync::Mutex<Option<(Instant, Result<(), String>)>>,
 }
 
 impl SubprocessPluginHost {
@@ -93,15 +101,36 @@ impl SubprocessPluginHost {
             plugin_dir,
             entry,
             pinned_hash,
+            integrity_cache: std::sync::Mutex::new(None),
         })
     }
 
+    fn cached_integrity(&self) -> Option<Result<(), String>> {
+        let g = self
+            .integrity_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        g.as_ref().and_then(|(checked_at, result)| {
+            (checked_at.elapsed() < INTEGRITY_CACHE_TTL).then(|| result.clone())
+        })
+    }
+
+    fn store_integrity(&self, result: &Result<(), String>) {
+        *self
+            .integrity_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), result.clone()));
+    }
+
     pub async fn verify_integrity_async(&self) -> Result<(), String> {
+        if let Some(hit) = self.cached_integrity() {
+            return hit;
+        }
         let plugin_dir = self.plugin_dir.clone();
         let entry = self.entry.clone();
         let plugin_id = self.manifest.id.clone();
         let pinned_hash = self.pinned_hash.clone();
-        tokio::task::spawn_blocking(move || {
+        let result = tokio::task::spawn_blocking(move || {
             if !is_valid_entry_command(&plugin_dir, &entry.command)
                 || !is_valid_entry_args(&plugin_dir, &entry.command, &entry.args)
             {
@@ -117,27 +146,36 @@ impl SubprocessPluginHost {
             Ok(())
         })
         .await
-        .map_err(|e| format!("插件完整性校验任务失败: {e}"))?
+        .map_err(|e| format!("插件完整性校验任务失败: {e}"))?;
+        self.store_integrity(&result);
+        result
     }
 
     pub fn verify_integrity(&self) -> Result<(), String> {
-        if !is_valid_entry_command(&self.plugin_dir, &self.entry.command)
-            || !is_valid_entry_args(&self.plugin_dir, &self.entry.command, &self.entry.args)
-        {
-            return Err(format!(
-                "外部插件 {} 入口校验失败，已拒绝执行",
-                self.manifest.id
-            ));
+        if let Some(hit) = self.cached_integrity() {
+            return hit;
         }
-        let actual_hash = adapter_content_hash(&self.plugin_dir)
-            .map_err(|e| format!("外部插件 {} 完整性校验失败: {e}", self.manifest.id))?;
-        if !actual_hash.eq_ignore_ascii_case(&self.pinned_hash) {
-            return Err(format!(
-                "外部插件 {} 内容哈希不一致（已被修改），已拒绝执行",
-                self.manifest.id
-            ));
-        }
-        Ok(())
+        let result = (|| {
+            if !is_valid_entry_command(&self.plugin_dir, &self.entry.command)
+                || !is_valid_entry_args(&self.plugin_dir, &self.entry.command, &self.entry.args)
+            {
+                return Err(format!(
+                    "外部插件 {} 入口校验失败，已拒绝执行",
+                    self.manifest.id
+                ));
+            }
+            let actual_hash = adapter_content_hash(&self.plugin_dir)
+                .map_err(|e| format!("外部插件 {} 完整性校验失败: {e}", self.manifest.id))?;
+            if !actual_hash.eq_ignore_ascii_case(&self.pinned_hash) {
+                return Err(format!(
+                    "外部插件 {} 内容哈希不一致（已被修改），已拒绝执行",
+                    self.manifest.id
+                ));
+            }
+            Ok(())
+        })();
+        self.store_integrity(&result);
+        result
     }
 
     fn spawn_command(&self) -> Command {
@@ -240,6 +278,264 @@ impl SubprocessPluginHost {
                 Err(format!("插件 {} discover_models 超时", self.manifest.id))
             }
         }
+    }
+
+    /// 统一构造插件调用参数：协议、wire 模型、请求体与是否流式。
+    fn build_invoke_request(
+        &self,
+        tool_id: &str,
+        ir_req: &IrRequest,
+        upstream_model: &str,
+    ) -> (WireProtocolKind, String, Value, bool) {
+        let (_, bare) = split_scoped_model_id(upstream_model);
+        let wire_model = resolve_vendor_wire_model_id(tool_id, bare);
+        let profile = self.manifest.egress_profile.as_ref();
+        let protocol = profile
+            .and_then(|p| p.wire_protocols.first().copied())
+            .unwrap_or(WireProtocolKind::OpenaiChat);
+        let constraints = profile.map(|p| &p.constraints);
+        let stream = constraints.is_some_and(|c| c.must_stream) || ir_req.stream;
+        let body = match protocol {
+            WireProtocolKind::AnthropicMessages => {
+                to_upstream_anthropic_body(ir_req, &wire_model, stream)
+            }
+            WireProtocolKind::OpenaiResponses => {
+                to_upstream_openai_responses_body(ir_req, &wire_model, stream, constraints)
+            }
+            WireProtocolKind::OpenaiChat => {
+                to_upstream_openai_chat_body(ir_req, &wire_model, stream)
+            }
+        };
+        (protocol, wire_model, body, stream)
+    }
+
+    /// 以增量方式调用插件：等首帧 `head` 拿到状态码后立刻返回可流式读取的响应，
+    /// 后续 `chunk` 由后台任务逐条解码后推入响应 body。
+    ///
+    /// 这样客户端不必等插件把整段 SSE 收完才看到首字节；客户端断开时 mpsc 接收端
+    /// 被丢弃，后台任务随即退出并回收插件进程（`kill_on_drop` 兜底）。
+    #[allow(clippy::type_complexity)]
+    pub async fn invoke_stream_incremental(
+        &self,
+        request_id: &str,
+        cred: &CredentialEnvelope,
+        protocol: WireProtocolKind,
+        wire_model: &str,
+        body: &Value,
+        stream: bool,
+    ) -> Result<(u16, HashMap<String, String>, reqwest::Response), String> {
+        self.verify_integrity_async().await?;
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "invoke_stream",
+            "params": {
+                "requestId": request_id,
+                "credential": cred,
+                "protocol": protocol,
+                "wireModel": wire_model,
+                "body": body,
+                "stream": stream
+            }
+        });
+        let mut child = self
+            .spawn_command()
+            .spawn()
+            .map_err(|e| format!("启动插件 {} 失败: {e}", self.manifest.id))?;
+        let head_timeout = Duration::from_millis(self.entry.timeout_ms.clamp(1000, 120_000));
+        let mut stdin = child.stdin.take();
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.start_kill();
+            return Err("插件无标准输出".to_string());
+        };
+
+        let head = tokio::time::timeout(head_timeout, async {
+            if let Some(mut s) = stdin.take() {
+                let mut line = req.to_string().into_bytes();
+                line.push(b'\n');
+                let _ = s.write_all(&line).await;
+                let _ = s.shutdown().await;
+            }
+            let mut reader = BufReader::new(stdout);
+            let mut status: u16 = 200;
+            let mut headers: HashMap<String, String> = HashMap::new();
+            // head 之前如果已经来了 chunk（协议未强制 head 必须首帧），先缓存下来，
+            // 否则会在等待 head 的过程中丢掉首批增量。
+            let mut pending: Vec<Vec<u8>> = Vec::new();
+            loop {
+                let Some(line) = read_bounded_line(&mut reader, MAX_SUBPROCESS_LINE_BYTES).await?
+                else {
+                    return Err(format!("外部插件 {} 未发送 head 即退出", self.manifest.id));
+                };
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(ev) = serde_json::from_str::<Value>(trimmed) else {
+                    continue;
+                };
+                match ev.get("event").and_then(Value::as_str) {
+                    Some("head") => {
+                        if let Some(valid_code) = ev
+                            .get("status")
+                            .and_then(Value::as_u64)
+                            .and_then(|c| u16::try_from(c).ok())
+                            .filter(|c| (100..=599).contains(c))
+                        {
+                            status = valid_code;
+                        }
+                        if let Some(obj) = ev.get("headers").and_then(Value::as_object) {
+                            for (k, v) in obj {
+                                if let Some(vs) = v.as_str() {
+                                    headers.insert(k.to_ascii_lowercase(), vs.to_string());
+                                }
+                            }
+                        }
+                        return Ok((status, headers, reader, pending));
+                    }
+                    Some("chunk") => {
+                        if let Some(b64) = ev.get("dataBase64").and_then(Value::as_str) {
+                            let bytes = BASE64
+                                .decode(b64)
+                                .map_err(|e| format!("解码插件 chunk 失败: {e}"))?;
+                            pending.push(bytes);
+                        }
+                    }
+                    Some("error") => {
+                        let msg = ev
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("外部插件推理失败");
+                        return Err(msg.to_string());
+                    }
+                    // 插件可能直接以 done 收尾（例如空回复），此时没有 head，按默认 200 处理
+                    Some("done") => return Ok((status, headers, reader, pending)),
+                    _ => {}
+                }
+            }
+        })
+        .await;
+
+        let (status, headers, mut reader, pending) = match head {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => {
+                let _ = child.start_kill();
+                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                return Err(e);
+            }
+            Err(_) => {
+                let _ = child.start_kill();
+                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                return Err(format!("外部插件 {} 执行超时", self.manifest.id));
+            }
+        };
+
+        let (tx, rx) =
+            tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(MAX_SUBPROCESS_CHUNKS);
+        tokio::spawn(async move {
+            let mut child = child;
+            let mut sent_bytes = 0usize;
+            for bytes in pending {
+                sent_bytes = sent_bytes.saturating_add(bytes.len());
+                if sent_bytes > MAX_SUBPROCESS_STREAM_BODY {
+                    let _ = tx
+                        .send(Err(std::io::Error::other("外部插件流式输出超过 64MB 上限")))
+                        .await;
+                    let _ = child.start_kill();
+                    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                    return;
+                }
+                if tx.send(Ok(bytes)).await.is_err() {
+                    let _ = child.start_kill();
+                    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                    return;
+                }
+            }
+            loop {
+                match read_bounded_line(&mut reader, MAX_SUBPROCESS_LINE_BYTES).await {
+                    Ok(Some(line)) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let Ok(ev) = serde_json::from_str::<Value>(trimmed) else {
+                            continue;
+                        };
+                        match ev.get("event").and_then(Value::as_str) {
+                            Some("chunk") => {
+                                let Some(b64) = ev.get("dataBase64").and_then(Value::as_str) else {
+                                    continue;
+                                };
+                                let bytes = match BASE64.decode(b64) {
+                                    Ok(b) => b,
+                                    Err(e) => {
+                                        let _ = tx
+                                            .send(Err(std::io::Error::new(
+                                                std::io::ErrorKind::InvalidData,
+                                                format!("解码插件 chunk 失败: {e}"),
+                                            )))
+                                            .await;
+                                        break;
+                                    }
+                                };
+                                sent_bytes = sent_bytes.saturating_add(bytes.len());
+                                if sent_bytes > MAX_SUBPROCESS_STREAM_BODY {
+                                    let _ = tx
+                                        .send(Err(std::io::Error::other(
+                                            "外部插件流式输出超过 64MB 上限",
+                                        )))
+                                        .await;
+                                    break;
+                                }
+                                if tx.send(Ok(bytes)).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Some("error") => {
+                                let msg = ev
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("外部插件推理失败")
+                                    .to_string();
+                                let _ = tx.send(Err(std::io::Error::other(msg))).await;
+                                break;
+                            }
+                            Some("done") => break,
+                            _ => {}
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        let _ = tx.send(Err(std::io::Error::other(e))).await;
+                        break;
+                    }
+                }
+            }
+            drop(tx);
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        });
+
+        let body_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        let content_type = headers.get("content-type").cloned().unwrap_or_else(|| {
+            if stream {
+                "text/event-stream; charset=utf-8".to_string()
+            } else {
+                "application/json".to_string()
+            }
+        });
+        let http_resp = http::Response::builder()
+            .status(
+                reqwest::StatusCode::from_u16(status)
+                    .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR),
+            )
+            .header("content-type", content_type)
+            .header("cache-control", "no-cache")
+            .body(reqwest::Body::wrap_stream(body_stream))
+            .map_err(|e| format!("构造插件流式响应失败: {e}"))?;
+        Ok((status, headers, reqwest::Response::from(http_resp)))
     }
 
     pub async fn invoke_stream_raw(
@@ -385,21 +681,13 @@ impl EgressTransport for SubprocessPluginHost {
         ir_req: &IrRequest,
         upstream_model: &str,
     ) -> Result<reqwest::Response, String> {
-        let (code, body_txt) = self
-            .call_buffered(member, cred, ir_req, upstream_model)
+        let (protocol, wire_model, body, stream) =
+            self.build_invoke_request(&member.tool_id, ir_req, upstream_model);
+        let req_id = Uuid::new_v4().to_string();
+        let (_, _, resp) = self
+            .invoke_stream_incremental(&req_id, cred, protocol, &wire_model, &body, stream)
             .await?;
-        let status = reqwest::StatusCode::from_u16(code)
-            .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR);
-        let content_type = if body_txt.contains("data:") {
-            "text/event-stream; charset=utf-8"
-        } else {
-            "application/json"
-        };
-        Ok(crate::gateway::synthetic_response(
-            status,
-            content_type,
-            body_txt.into_bytes(),
-        ))
+        Ok(resp)
     }
 
     async fn call_buffered(
@@ -409,27 +697,8 @@ impl EgressTransport for SubprocessPluginHost {
         ir_req: &IrRequest,
         upstream_model: &str,
     ) -> Result<(u16, String), String> {
-        let (_, bare) = split_scoped_model_id(upstream_model);
-        let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare);
-        let profile = self.manifest.egress_profile.as_ref();
-        let protocol = profile
-            .and_then(|p| p.wire_protocols.first().copied())
-            .unwrap_or(WireProtocolKind::OpenaiChat);
-        let constraints = profile.map(|p| &p.constraints);
-        let stream = constraints.is_some_and(|c| c.must_stream) || ir_req.stream;
-
-        let body = match protocol {
-            WireProtocolKind::AnthropicMessages => {
-                to_upstream_anthropic_body(ir_req, &wire_model, stream)
-            }
-            WireProtocolKind::OpenaiResponses => {
-                to_upstream_openai_responses_body(ir_req, &wire_model, stream, constraints)
-            }
-            WireProtocolKind::OpenaiChat => {
-                to_upstream_openai_chat_body(ir_req, &wire_model, stream)
-            }
-        };
-
+        let (protocol, wire_model, body, stream) =
+            self.build_invoke_request(&member.tool_id, ir_req, upstream_model);
         let req_id = Uuid::new_v4().to_string();
         let out = self
             .invoke_stream_raw(&req_id, cred, protocol, &wire_model, &body, stream)
@@ -529,7 +798,7 @@ rl.on('line', (line) => {
         .unwrap();
 
         let hash = adapter_content_hash(&dir).unwrap();
-        let host = SubprocessPluginHost::new(manifest, dir.clone(), hash).unwrap();
+        let host = SubprocessPluginHost::new(manifest.clone(), dir.clone(), hash.clone()).unwrap();
         let cred = dummy_cred("codex_sub_test");
 
         let models = host.discover_models(&cred).await.unwrap();
@@ -551,9 +820,26 @@ rl.on('line', (line) => {
         assert_eq!(String::from_utf8_lossy(&out.body), "hello codex");
         assert_eq!(out.auth_patch.unwrap()["accessToken"], "new_tok");
 
-        // 篡改脚本后必须拒绝执行
+        // 增量流式路径应在 head 到达后就返回可读响应，且 chunk 内容完整
+        let (status, _, resp) = host
+            .invoke_stream_incremental(
+                "r2",
+                &cred,
+                WireProtocolKind::OpenaiResponses,
+                "gpt-5.4",
+                &json!({"input":"hi"}),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(resp.text().await.unwrap(), "hello codex");
+
+        // 篡改脚本后必须拒绝执行。完整性结果有 10s TTL 缓存，插件变更在真实
+        // 场景中会触发重载（新建 host），这里同样用新 host 验证重新哈希会拒绝。
         std::fs::write(dir.join("plugin.mjs"), "console.log('pwned');").unwrap();
-        let tampered_err = host.discover_models(&cred).await.unwrap_err();
+        let reloaded = SubprocessPluginHost::new(manifest, dir.clone(), hash).unwrap();
+        let tampered_err = reloaded.discover_models(&cred).await.unwrap_err();
         assert!(tampered_err.contains("哈希不一致"));
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -329,8 +329,8 @@ CREATE INDEX IF NOT EXISTS idx_logs_created ON action_logs(created_at DESC);
 | `import_local_account` | `toolId, label` | `AccountSummary` | 从本机客户端导入当前登录态 |
 | `add_account_by_token` | `toolId, label, rawInput` | `AccountSummary` | 通过粘贴 Token/JSON 添加账号 |
 | `refresh_account_quota` | `accountId` | `QuotaSnapshot` | 查询单个账号最新额度与签到状态 |
-| `claim_daily_batch` | `accountIds: string[]` | `BatchTaskAccepted` | 投递至防风控串行队列，异步逐个执行 |
-| `switch_desktop_account` | `accountId, forceKill: bool` | `SwitchResult` | 协调冷切换：关进程 -> 写会话 -> 重启客户端 |
+| `claim_daily_batch` | `accountIds: string[]`（≤200） | `()` | 投递至防风控串行队列并等待完成后返回，进度经 `qwitch://batch-progress` 推送 |
+| `switch_desktop_account` | `accountId, forceKill: bool` | `SwitchDesktopAccountResult { switched, livenessConfirmed, note? }` | 协调冷切换：关进程 -> 写会话 -> 重启客户端 |
 | `get_action_logs` | `limit, offset` | `ActionLogItem[]` | 分页查看脱敏操作日志 |
 
 ### 5.2 核心 Events（后端推送前端，同步主窗口与托盘）

@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 352" width="960" height="352">
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif; }
+  </style>
+  
+  <defs>
+    <filter id="gw-dark-card-shadow" x="-12%" y="-16%" width="124%" height="140%">
+      <feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#000000" flood-opacity="0.35" />
+    </filter>
+    <filter id="gw-dark-hub-shadow" x="-12%" y="-10%" width="124%" height="128%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000000" flood-opacity="0.55" />
+    </filter>
+    <marker id="gw-dark-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#3B434E" />
+    </marker>
+    <marker id="gw-dark-arrow-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#10B981" />
+    </marker>
+    <marker id="gw-dark-arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#F59E0B" />
+    </marker>
+    <marker id="gw-dark-arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#3B82F6" />
+    </marker>
+    <marker id="gw-dark-arrow-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#EF4444" />
+    </marker>
+    <clipPath id="gw-dark-r4"><rect x="0" y="0" width="20" height="20" rx="5" /></clipPath>
+    <clipPath id="gw-dark-r4-sm"><rect x="0" y="0" width="16" height="16" rx="4" /></clipPath>
+    <clipPath id="gw-dark-r6"><rect x="0" y="0" width="26" height="26" rx="6" /></clipPath>
+  </defs>
+  <rect width="960" height="352" rx="18" fill="#0D1117" />
+
+  <text x="28" y="34" font-size="13" font-weight="600" fill="#8B949E">本地网关请求与故障转移链路</text>
+  <rect x="708" y="17" width="224" height="24" rx="12" fill="#21262D" />
+  <text x="820" y="33" text-anchor="middle" font-size="11" font-weight="500" fill="#C9D1D9">只记录模型、耗时与用量，不存对话内容</text>
+
+  
+      <g filter="url(#gw-dark-card-shadow)">
+        <rect x="28" y="58" width="182" height="104" rx="14" fill="#161B22" stroke="#30363D" stroke-width="1.1" />
+      </g>
+      <text x="43" y="80" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.2" font-weight="600" fill="#8B949E">127.0.0.1:8187</text>
+      <text x="43" y="103" font-size="14" font-weight="600" fill="#F0F6FC">入站鉴权</text>
+      <text x="43" y="127" font-size="11.5" fill="#C9D1D9">校验 Agent 独立令牌</text>
+      <text x="43" y="146" font-size="11" fill="#8B949E">Host 白名单 · 防跨站</text>
+      <line x1="213" y1="110" x2="234" y2="110" stroke="#3B434E" stroke-width="1.6" marker-end="url(#gw-dark-arrow)" />
+    
+
+      <g filter="url(#gw-dark-card-shadow)">
+        <rect x="238" y="58" width="214" height="104" rx="14" fill="#161B22" stroke="#30363D" stroke-width="1.1" />
+      </g>
+      <text x="253" y="80" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.2" font-weight="600" fill="#8B949E">Unified IR</text>
+      <text x="253" y="103" font-size="14" font-weight="600" fill="#F0F6FC">三协议双向转译</text>
+      <text x="253" y="127" font-size="11.5" fill="#C9D1D9">Chat / Responses / Messages</text>
+      <text x="253" y="146" font-size="11" fill="#8B949E">流式透传 · 文本工具反解</text>
+      <line x1="455" y1="110" x2="476" y2="110" stroke="#3B434E" stroke-width="1.6" marker-end="url(#gw-dark-arrow)" />
+    
+
+      <g filter="url(#gw-dark-card-shadow)">
+        <rect x="480" y="58" width="214" height="104" rx="14" fill="#161B22" stroke="#30363D" stroke-width="1.1" />
+      </g>
+      <text x="495" y="80" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.2" font-weight="600" fill="#8B949E">Pool Scheduler</text>
+      <text x="495" y="103" font-size="14" font-weight="600" fill="#F0F6FC">号池智能选号</text>
+      <text x="495" y="127" font-size="11.5" fill="#C9D1D9">会话缓存亲和 · 主备/额度/轮询</text>
+      <text x="495" y="146" font-size="11" fill="#8B949E">防互踢避让 · 兼容引擎过滤</text>
+      <line x1="697" y1="110" x2="714" y2="110" stroke="#3B434E" stroke-width="1.6" marker-end="url(#gw-dark-arrow)" />
+    
+
+      <g filter="url(#gw-dark-card-shadow)">
+        <rect x="718" y="58" width="212" height="104" rx="14" fill="#161B22" stroke="#30363D" stroke-width="1.1" />
+      </g>
+      <text x="733" y="80" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.2" font-weight="600" fill="#8B949E">Native Upstream</text>
+      <text x="733" y="103" font-size="14" font-weight="600" fill="#F0F6FC">上游转发</text>
+      <text x="733" y="127" font-size="11.5" fill="#C9D1D9">7 个 Rust 原生订阅协议</text>
+      <text x="733" y="146" font-size="11" fill="#8B949E">34 组 API 资产 · 出口插件</text>
+      
+    
+  
+    <line x1="824" y1="162" x2="824" y2="192" stroke="#3B434E" stroke-width="1.5" />
+    <line x1="134" y1="192" x2="824" y2="192" stroke="#3B434E" stroke-width="1.5" />
+    <circle cx="824" cy="162" r="3.5" fill="#0D1117" stroke="#484F58" stroke-width="1.5" />
+  
+  
+      <line x1="134" y1="192" x2="134" y2="221" stroke="#10B981" stroke-width="1.5" marker-end="url(#gw-dark-arrow-emerald)" />
+      <circle cx="134" cy="192" r="3" fill="#10B981" />
+    
+      <line x1="364" y1="192" x2="364" y2="221" stroke="#F59E0B" stroke-width="1.5" marker-end="url(#gw-dark-arrow-amber)" />
+      <circle cx="364" cy="192" r="3" fill="#F59E0B" />
+    
+      <line x1="594" y1="192" x2="594" y2="221" stroke="#3B82F6" stroke-width="1.5" marker-end="url(#gw-dark-arrow-blue)" />
+      <circle cx="594" cy="192" r="3" fill="#3B82F6" />
+    
+      <line x1="824" y1="192" x2="824" y2="221" stroke="#EF4444" stroke-width="1.5" marker-end="url(#gw-dark-arrow-rose)" />
+      <circle cx="824" cy="192" r="3" fill="#EF4444" />
+    
+  
+      <g filter="url(#gw-dark-card-shadow)">
+        <rect x="28" y="224" width="212" height="84" rx="13" fill="#0B2920" stroke="#166534" stroke-width="1.1" />
+      </g>
+      <rect x="42" y="237" width="66" height="20" rx="10" fill="#10B981" />
+      <text x="75" y="250.5" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#FFFFFF">200 OK</text>
+      <text x="116" y="251" font-size="12.5" font-weight="600" fill="#34D399">正常响应并观测</text>
+      <text x="42" y="280" font-size="11.2" fill="#C9D1D9">流式 usage 回填 · 逐跳决策入库</text>
+    
+
+      <g filter="url(#gw-dark-card-shadow)">
+        <rect x="258" y="224" width="212" height="84" rx="13" fill="#2A1F0B" stroke="#78350F" stroke-width="1.1" />
+      </g>
+      <rect x="272" y="237" width="66" height="20" rx="10" fill="#F59E0B" />
+      <text x="305" y="250.5" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#FFFFFF">429 限流</text>
+      <text x="346" y="251" font-size="12.5" font-weight="600" fill="#FBBF24">冷却并换号重试</text>
+      <text x="272" y="280" font-size="11.2" fill="#C9D1D9">标记账号冷却窗 → 重新选号</text>
+    
+
+      <g filter="url(#gw-dark-card-shadow)">
+        <rect x="488" y="224" width="212" height="84" rx="13" fill="#0E1F3A" stroke="#1E40AF" stroke-width="1.1" />
+      </g>
+      <rect x="502" y="237" width="66" height="20" rx="10" fill="#3B82F6" />
+      <text x="535" y="250.5" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#FFFFFF">401 失效</text>
+      <text x="576" y="251" font-size="12.5" font-weight="600" fill="#60A5FA">单飞刷新凭据</text>
+      <text x="502" y="280" font-size="11.2" fill="#C9D1D9">刷新写回加密库 → 原号重试</text>
+    
+
+      <g filter="url(#gw-dark-card-shadow)">
+        <rect x="718" y="224" width="212" height="84" rx="13" fill="#2C1215" stroke="#7F1D1D" stroke-width="1.1" />
+      </g>
+      <rect x="732" y="237" width="66" height="20" rx="10" fill="#EF4444" />
+      <text x="765" y="250.5" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700" fill="#FFFFFF">5xx / 网络</text>
+      <text x="806" y="251" font-size="12.5" font-weight="600" fill="#F87171">备选换号与兜底</text>
+      <text x="732" y="280" font-size="11.2" fill="#C9D1D9">切备选账号或通用 API Key 兜底</text>
+    
+  
+    <line x1="364" y1="308" x2="364" y2="330" stroke="#F59E0B" stroke-width="1.3" stroke-dasharray="3.5 3.5" />
+    <line x1="594" y1="308" x2="594" y2="330" stroke="#3B82F6" stroke-width="1.3" stroke-dasharray="3.5 3.5" />
+    <line x1="824" y1="308" x2="824" y2="330" stroke="#EF4444" stroke-width="1.3" stroke-dasharray="3.5 3.5" />
+    <line x1="364" y1="330" x2="824" y2="330" stroke="#3B434E" stroke-width="1.3" stroke-dasharray="3.5 3.5" />
+    <rect x="479" y="319" width="216" height="22" rx="11" fill="#161B22" stroke="#30363D" stroke-width="1" />
+    <text x="587" y="333.5" text-anchor="middle" font-size="10.8" font-weight="500" fill="#C9D1D9">↺ 自动回流至号池选号 / 上游重试</text>
+  
+</svg>

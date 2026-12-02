@@ -19,6 +19,8 @@
 
 **[⬇ 下载安装包](https://github.com/LuckyOneTwoThree/Qwitch/releases/latest)**
 
+**简体中文** · [English](README.en.md)
+
 </div>
 
 <details>
@@ -105,8 +107,8 @@ Qwitch 可以写入 6 个桌面客户端的配置，另外提供通用 OpenAI / 
 | **Claude 桌面版** | Anthropic Messages | 写入网关配置；非 Anthropic 模型会换成 `mythos-qwitch-*` 名称通过白名单；macOS 使用独立副本，不影响原客户端。 |
 | **DeepSeek Harness (DSH)** | OpenAI Chat | 修改 profile 里的 `llm-pi-ai` 段和凭据文件，只动 Qwitch 自己写入的部分。 |
 | **OpenCode** | OpenAI Chat | 写入 `opencode.jsonc` / `opencode.json` 的 provider，兼容 v1 和 v2 两种结构。 |
-| **MiMo Code** | OpenAI Chat | 写入 `~/.mimocode/settings.json`，重启后生效。 |
-| **ZCode** | Anthropic Messages | 写入 `~/.zcode/settings.json`，重启后生效。 |
+| **MiMo Code** | OpenAI Chat | 写入 `~/.config/mimocode/mimocode.jsonc`，重启后生效。 |
+| **ZCode** | Anthropic Messages | 写入 `~/.zcode/v2/config.json` 与 `provider_config.json`，重启后生效。 |
 | **通用端点** | OpenAI / Anthropic | 给出 `BASE_URL` 和 Key，供任意兼容客户端使用。 |
 
 所有写入都会先加密备份并显示配置差异；原文件解析失败即中止，不会用空配置覆盖。写入后会按目标客户端的真实约束做落盘自检（枚举取值、关键字段、provider 段代际），不通过就回滚并报出具体字段，避免静默写坏配置。
@@ -122,8 +124,8 @@ Qwitch 可以写入 6 个桌面客户端的配置，另外提供通用 OpenAI / 
 | Claude 桌面版 | `Claude/claude_desktop_config.json` + `Claude-3p/` |
 | DeepSeek Harness | `~/.dsh/profiles/*/cordis.patch.yml` + `.env` + `.credentials.yaml` |
 | OpenCode | `opencode.jsonc` / `opencode.json` |
-| MiMo Code | `~/.mimocode/settings.json` |
-| ZCode | `~/.zcode/settings.json` |
+| MiMo Code | `~/.config/mimocode/mimocode.jsonc` |
+| ZCode | `~/.zcode/v2/config.json` + `~/.zcode/v2/provider_config.json` |
 
 </details>
 
@@ -136,7 +138,13 @@ Qwitch 由四部分组成：
 - **Agent 接入**：直接写入 6 个客户端的配置（网关地址、令牌、模型清单），改前备份、解绑还原。
 - **插件底座（实验性）**：入口 / 出口插件经同一兼容引擎评估后参与路由；内置工具也走这套清单，外部插件默认不加载。
 
-<!-- 架构图占位：Agent 客户端 → Qwitch 网关 → 号池调度 → 订阅 / API 资产。后续用设计工具补充。 -->
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagrams/architecture-dark.svg">
+    <img src="docs/assets/diagrams/architecture-light.svg" width="900" alt="Qwitch 整体架构：Agent 客户端经本地三协议网关与号池调度接入订阅账号、API 资产与双端插件">
+  </picture>
+  <br><sub>整体架构 · Agent 客户端经本地三协议网关与号池调度接入订阅账号、API 资产与双端插件</sub>
+</p>
 
 网关只接受本机请求，每个 Agent 使用独立令牌；号池只在同一工具内选账号，不会跨工具顶替，也不会偷换模型。
 
@@ -164,7 +172,13 @@ Qwitch 由四部分组成：
 
 切换是事务式的：关闭客户端 → 备份当前会话 → 写入目标账号 → 拉起并确认存活；任一步失败都会恢复原会话。批量切号串行执行并带随机等待。
 
-<!-- 切号事务状态流图占位：关闭 → 备份 → 写入 → 拉起 → 存活确认 → 完成 / 回滚。后续用设计工具补充。 -->
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagrams/switch-flow-dark.svg">
+    <img src="docs/assets/diagrams/switch-flow-light.svg" width="900" alt="桌面切号事务管线：关闭客户端、加密备份、写入凭据、拉起客户端、存活确认，任一步失败自动回滚">
+  </picture>
+  <br><sub>切号事务管线 · 五步串行落盘，第 02–05 步任一异常自动回滚恢复原会话</sub>
+</p>
 
 ### 本地网关与号池
 
@@ -175,7 +189,13 @@ Qwitch 由四部分组成：
 - **防互踢**：「跳过桌面端活跃账号」默认开启，仅在客户端进程确实运行时避让；LobsterAI、Qoder CN 免除跳过。
 - 文本形式的工具调用（DeepSeek DSML）会反解为结构化 `tool_calls`，流式 `usage` 会回填到路由日志。
 
-<!-- 网关请求决策流图占位：鉴权 → 统一 IR → 选号 → 转发上游 → 429 冷却 / 401 刷新 / 5xx 换号。后续用设计工具补充。 -->
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagrams/gateway-flow-dark.svg">
+    <img src="docs/assets/diagrams/gateway-flow-light.svg" width="900" alt="本地网关请求与故障转移链路：入站鉴权、三协议 IR 转译、号池选号、上游转发及 429/401/5xx 自动回流处理">
+  </picture>
+  <br><sub>网关决策链路 · 鉴权、三协议 IR 转译、号池选号与 429 / 401 / 5xx 自动故障转移</sub>
+</p>
 
 ### Agent 接入与还原
 
@@ -394,7 +414,7 @@ Qwitch/
 │     └─ i18n.rs             # 原生托盘菜单与系统对话框三语本地化
 ├─ examples/plugins/         # 入口 / 出口插件示例
 ├─ scripts/                  # macOS Trae CN 排障与迁移辅助脚本
-├─ docs/                     # 架构、契约、适配器规范、插件架构、号池网关设计及 archive/ 历史归档
+├─ docs/                     # 设计文档、assets/（图标/截图/架构图）及 archive/ 历史归档
 └─ .github/workflows/        # CI 双平台门禁 + Release 流水线
 ```
 

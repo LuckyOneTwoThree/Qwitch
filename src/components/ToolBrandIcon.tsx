@@ -77,16 +77,28 @@ export const ToolBrandIcon = React.memo(function ToolBrandIcon({
   );
 });
 
-export function QwitchLogo({ size = "md" }: { size?: "sm" | "md" }) {
+export function QwitchLogo({
+  size = "md",
+  bare = false,
+}: {
+  size?: "sm" | "md";
+  /** 去掉白色底板/描边，仅保留 Q 字形，用于折叠图标栏等需要与线性图标统一的场景 */
+  bare?: boolean;
+}) {
   // React useId 默认包含冒号（:r0:），作为 SVG url(#id) 引用时部分 WebKit 版本会解析失败
   const uid = useId().replace(/:/g, "");
   const bgId = `${uid}-qwBg`;
   const inkId = `${uid}-qwInk`;
   const emeraldId = `${uid}-qwEmerald`;
   const box = size === "sm" ? "h-5 w-5 rounded-[6px]" : "h-8 w-8 rounded-xl";
+  const bareBox = size === "sm" ? "h-5 w-5" : "h-7 w-7";
   return (
     <div
-      className={`inline-flex shrink-0 items-center justify-center overflow-hidden bg-[#F8FAFC] shadow-xs ring-1 ring-black/10 dark:ring-white/15 ${box}`}
+      className={
+        bare
+          ? `inline-flex shrink-0 items-center justify-center ${bareBox}`
+          : `inline-flex shrink-0 items-center justify-center overflow-hidden bg-[#F8FAFC] shadow-xs ring-1 ring-black/10 dark:ring-white/15 ${box}`
+      }
       aria-hidden="true"
     >
       <svg viewBox="0 0 1024 1024" className="h-full w-full">
@@ -104,7 +116,7 @@ export function QwitchLogo({ size = "md" }: { size?: "sm" | "md" }) {
             <stop offset="100%" stopColor="#059669" />
           </linearGradient>
         </defs>
-        <rect width="1024" height="1024" fill={`url(#${bgId})`} />
+        {!bare && <rect width="1024" height="1024" fill={`url(#${bgId})`} />}
         <path
           fill={`url(#${inkId})`}
           d="M 673.06 262.94 A 290.00 290.00 0 0 0 262.94 673.06 L 354.86 581.14 A 160.00 160.00 0 0 1 581.14 354.86 Z"

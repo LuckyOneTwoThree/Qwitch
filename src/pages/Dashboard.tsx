@@ -15,6 +15,7 @@ import {
   Link2,
   Loader2,
   Lock,
+  LogOut,
   MonitorCheck,
   Moon,
   PanelLeftClose,
@@ -1064,10 +1065,18 @@ export function Dashboard({
     <div className="relative flex h-full overflow-hidden bg-[#f6f7f9] text-zinc-900 dark:bg-[#0c0d10] dark:text-zinc-100">
 
       <aside
-        className={`flex h-full shrink-0 flex-col border-r border-zinc-200/60 bg-white/95 pb-3 pt-0 transition-[width,padding] duration-200 ease-[var(--ease-soft)] dark:border-white/[0.06] dark:bg-[#111216] ${
-          sidebarCollapsed ? "w-[60px] px-2" : "w-52 px-2.5"
+        className={`relative flex h-full shrink-0 flex-col border-r border-zinc-200/60 bg-white/95 pb-3 pt-0 transition-[width,padding] duration-200 ease-[var(--ease-soft)] dark:border-white/[0.06] dark:bg-[#111216] ${
+          sidebarCollapsed ? "w-[56px] px-2" : "w-52 px-2.5"
         }`}
       >
+        {reservesTrafficLightSpace && sidebarCollapsed && (
+          // 只遮住红绿灯所在高度（40px），让竖分割线从红绿灯下方起头，
+          // 并继续穿过 header 底边形成 T 形衔接，避免在交点处突然出现一个孤立直角。
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 -right-px z-10 h-10 w-px bg-white dark:bg-[#111216]"
+          />
+        )}
         {reservesTrafficLightSpace && (
           <div
             onMouseDown={onTitleBarMouseDown}
@@ -1076,7 +1085,7 @@ export function Dashboard({
           />
         )}
         <div className="flex min-h-0 flex-1 flex-col justify-between">
-          {/* 精简一级侧栏：固定 6 个核心入口，支持展开与 60px 图标栏切换 */}
+          {/* 精简一级侧栏：固定 6 个核心入口，支持展开与 56px 图标栏切换 */}
           <div className="min-h-0 flex-1 overflow-y-auto pb-2">
             {sidebarCollapsed ? (
               <div className="mb-3 flex flex-col items-center gap-2 pt-0.5">
@@ -1085,7 +1094,7 @@ export function Dashboard({
                   onDoubleClick={isWindows ? onTitleBarDoubleClick : undefined}
                   className={isWindows ? "pt-2" : ""}
                 >
-                  <QwitchLogo size="md" />
+                  <QwitchLogo size="md" bare />
                 </div>
                 <button
                   type="button"
@@ -1130,7 +1139,7 @@ export function Dashboard({
                 onClick={() => setPaletteOpen(true)}
                 title={`${t("dashboard.quickSearch")} (${reservesTrafficLightSpace ? "⌘K" : "Ctrl K"})`}
                 aria-label={t("dashboard.openPaletteAria")}
-                className="mx-auto mb-3 flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200/80 bg-zinc-50/80 text-zinc-500 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-800 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-400 dark:hover:border-white/[0.14] dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
+                className="btn-ghost mx-auto mb-3 flex h-8 w-8 items-center justify-center rounded-lg transition"
               >
                 <Search className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -1421,8 +1430,8 @@ export function Dashboard({
                 title={`${gateway.running ? t("dashboard.gatewayRunning") : t("dashboard.gatewayStopped")} · ${gateway.host}:${gateway.port}`}
                 className={`relative mx-auto flex h-9 w-9 items-center justify-center rounded-xl transition ${
                   gateway.running
-                    ? "bg-emerald-500/12 text-emerald-700 hover:bg-rose-500/15 hover:text-rose-700 dark:bg-emerald-400/15 dark:text-emerald-300 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
-                    : "bg-zinc-100/90 text-zinc-600 hover:bg-zinc-200/80 hover:text-zinc-900 dark:bg-white/[0.05] dark:text-zinc-300 dark:hover:bg-white/[0.1]"
+                    ? "text-zinc-500 hover:bg-rose-500/15 hover:text-rose-600 dark:text-zinc-300 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
+                    : "bg-brand-700 text-white shadow-sm hover:bg-brand-800 dark:bg-brand-400 dark:text-zinc-950 dark:hover:bg-brand-300"
                 }`}
               >
                 {gatewayBusy ? (
@@ -1430,12 +1439,12 @@ export function Dashboard({
                 ) : (
                   <Power className="h-4 w-4" aria-hidden="true" />
                 )}
-                <span
-                  aria-hidden="true"
-                  className={`absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full ${
-                    gateway.running ? "bg-emerald-500" : "bg-zinc-400"
-                  }`}
-                />
+                {gateway.running && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#111216]"
+                  />
+                )}
               </button>
 
               {hasUpdate && (
@@ -1445,31 +1454,22 @@ export function Dashboard({
                   disabled={updateInstalling}
                   title={`${t("dashboard.updateAvailableShort")} v${updateInfo?.latestVersion}`}
                   aria-label={updatePrimaryLabel}
-                  className="mx-auto flex h-8 w-8 items-center justify-center rounded-lg bg-brand-700 text-white transition hover:bg-brand-800 disabled:opacity-60 dark:bg-brand-400 dark:text-zinc-950"
+                  className="relative mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-brand-500/10 text-brand-700 ring-1 ring-brand-500/25 transition hover:bg-brand-500/15 disabled:opacity-60 dark:bg-brand-400/15 dark:text-brand-300 dark:ring-brand-400/30 dark:hover:bg-brand-400/20"
                 >
                   {updateInstalling ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   ) : (
-                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Download className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  {/* 折叠态没有文字说明，用一个琥珀点明确提示"有新版本" */}
+                  {!updateInstalling && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-amber-500 ring-2 ring-white dark:ring-[#111216]"
+                    />
                   )}
                 </button>
               )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (gateway.running || batchProgress?.running) {
-                    setConfirmQuitOpen(true);
-                  } else {
-                    void quitApp();
-                  }
-                }}
-                title={t("dashboard.quit")}
-                aria-label={t("dashboard.quit")}
-                className="btn-ghost mx-auto flex h-8 w-8 items-center justify-center rounded-lg transition"
-              >
-                <Power className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
             </div>
           ) : (
             <>
@@ -1572,7 +1572,7 @@ export function Dashboard({
                   }}
                   className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                 >
-                  <Power className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <LogOut className="h-3 w-3 shrink-0" aria-hidden="true" />
                   {t("dashboard.quit")}
                 </button>
               </div>
@@ -1585,10 +1585,12 @@ export function Dashboard({
         <header
           onMouseDown={usesCustomTitleBar ? onTitleBarMouseDown : undefined}
           onDoubleClick={usesCustomTitleBar ? onTitleBarDoubleClick : undefined}
-          className={`z-20 flex shrink-0 items-start justify-between gap-x-2 border-b border-zinc-200/60 bg-white/80 px-4 pb-2.5 backdrop-blur-xl dark:border-white/[0.06] dark:bg-[#111216]/80 ${
-            // macOS 走 Overlay 标题栏，红绿灯浮在内容之上；这里预留与侧栏 `h-10`
-            // 相同的顶部空间，避免折叠侧栏时标题与绿钮贴在一起、两列顶部错位。
-            reservesTrafficLightSpace ? "pt-10" : "pt-2"
+          className={`z-20 flex shrink-0 items-start justify-between gap-x-2 border-b border-zinc-200/60 bg-white/95 pb-2.5 backdrop-blur-xl dark:border-white/[0.06] dark:bg-[#111216] ${
+            // 折叠栏只有 56px，红绿灯（实测约占窗口 x=15–77）会伸到标题区，
+            // 这里把左侧内边距加大到刚好避开绿钮，右侧仍贴顶。
+            reservesTrafficLightSpace && sidebarCollapsed
+              ? "pl-8 pr-4 pt-2"
+              : "px-4 pt-2"
           }`}
         >
           <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-2">

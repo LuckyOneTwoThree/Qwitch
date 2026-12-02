@@ -269,7 +269,7 @@ describe("Dashboard 导航可达性", () => {
     expect(navButton(/订阅账号/).getAttribute("aria-current")).toBe("page");
   });
 
-  it("侧栏保持纯一级导航（不含工具/厂商嵌套子项），并支持 60px 图标栏模式", () => {
+  it("侧栏保持纯一级导航（不含工具/厂商嵌套子项），并支持 56px 图标栏模式", () => {
     render(<Dashboard />);
     const mainNav = within(screen.getByRole("navigation", { name: "主功能导航" }));
     expect(mainNav.getAllByRole("button")).toHaveLength(4);

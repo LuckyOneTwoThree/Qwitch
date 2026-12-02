@@ -590,6 +590,7 @@ pub fn delete_account(
         .db
         .delete_account(&account_id)
         .map_err(|e| e.to_string())?;
+    state.gateway.forget_account(&account_id);
     let _ = state.db.append_action_log(
         None,
         &summary.tool_id,

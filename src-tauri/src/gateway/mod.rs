@@ -390,6 +390,19 @@ impl GatewayRuntime {
             .clone()
     }
 
+    /// 账号被删除后回收以其为键的运行时状态，避免 `refresh_locks` 无界增长。
+    pub fn forget_account(&self, account_id: &str) {
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.cooldowns.remove(account_id);
+        }
+        self.refresh_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(account_id);
+        self.invalidate_routing_snapshot();
+    }
+
     fn lookup_affinity_subset(
         &self,
         pool: &AccountPool,

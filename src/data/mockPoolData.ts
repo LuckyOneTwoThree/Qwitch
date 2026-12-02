@@ -1301,7 +1301,7 @@ export function buildAgentConfigSnippets(
               .join("\n")
           : "//   （当前未挂载号池）";
       return {
-        beforeSnippet: `// ${targetDir}/claude_desktop_config.json\n{\n  "deploymentMode": "cloud",\n  "mcpServers": { "filesystem": { "command": "npx" } }\n}`,
+        beforeSnippet: `// ${targetDir}/claude_desktop_config.json\n{\n  "deploymentMode": "1p",\n  "mcpServers": { "filesystem": { "command": "npx" } }\n}`,
         afterSnippet: `// ${targetDir}/claude_desktop_config.json\n{\n  "deploymentMode": "3p",\n  "mcpServers": { "filesystem": { "command": "npx" } }\n}\n\n// ${targetDir}/configLibrary/00000000-0000-4000-8000-717769746368.json\n{\n  "inferenceProvider": "gateway",\n  "inferenceGatewayBaseUrl": "${baseUrl}",\n  "inferenceGatewayApiKey": "qwitch-bind-claude-desktop",\n  "inferenceGatewayAuthScheme": "bearer",\n  "disableDeploymentModeChooser": true,\n  "coworkEgressAllowedHosts": ["*"],\n  "toolSearchEnabled": true\n}\n// GET /v1/models 暴露清单（共 ${exposed.length} 个模型，非 Anthropic 名自动正则伪装）:\n${modelMapComment}`,
       };
     }

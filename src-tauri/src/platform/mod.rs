@@ -2626,26 +2626,55 @@ disabled services = {
         assert_eq!(key_again, legacy_key);
         let _ = std::fs::remove_dir_all(&dir);
 
-        // --- 场景 4b：钥匙串丢失（模拟覆盖升级后 ACL 失效/重装系统）→ 兜底镜像救回启动 ---
+        // --- 场景 4b：钥匙串丢失（模拟覆盖升级后 ACL 失效/重装系统）---
+        // macOS 靠兜底镜像救回；Windows / Linux 不落明文镜像，因此只能保证
+        // 「绝不静默换钥让既有密文解不开」，也就是必须拒启（见下）。
         fake_store().lock().unwrap().clear();
         let dir = temp_data_dir("keyring_lost_backup");
         let key_first =
             NativePlatformHost::get_or_create_master_key_with(&dir, true).expect("first boot");
-        let backup_hex = std::fs::read_to_string(dir.join("master.key"))
-            .expect("兜底镜像必须存在")
-            .trim()
-            .to_string();
-        assert_eq!(backup_hex, hex::encode(key_first));
 
-        // 模拟钥匙串条目消失（用户误点拒绝 / 系统重装 / ACL 失效）
-        fake_store().lock().unwrap().clear();
+        #[cfg(target_os = "macos")]
+        {
+            let backup_hex = std::fs::read_to_string(dir.join("master.key"))
+                .expect("兜底镜像必须存在")
+                .trim()
+                .to_string();
+            assert_eq!(backup_hex, hex::encode(key_first));
 
-        let key_recovered = NativePlatformHost::get_or_create_master_key_with(&dir, true)
-            .expect("recover from backup");
-        assert_eq!(
-            key_recovered, key_first,
-            "钥匙串丢失后必须从兜底镜像恢复同一主密钥，而不是生成新钥"
-        );
+            // 模拟钥匙串条目消失（用户误点拒绝 / 系统重装 / ACL 失效）
+            fake_store().lock().unwrap().clear();
+
+            let key_recovered = NativePlatformHost::get_or_create_master_key_with(&dir, true)
+                .expect("recover from backup");
+            assert_eq!(
+                key_recovered, key_first,
+                "钥匙串丢失后必须从兜底镜像恢复同一主密钥，而不是生成新钥"
+            );
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = &key_first;
+            assert!(
+                !dir.join("master.key").exists(),
+                "非 macOS 平台在钥匙串可用时不得落明文主密钥副本"
+            );
+            fake_store().lock().unwrap().clear();
+            let lost_expectation = KeyExpectation {
+                has_encrypted_data: true,
+                ..Default::default()
+            };
+            assert!(
+                NativePlatformHost::get_or_create_master_key_with_expectation(
+                    &dir,
+                    true,
+                    &lost_expectation
+                )
+                .is_err(),
+                "钥匙串条目丢失且无镜像时，已有加密数据必须拒启而不是生成新钥"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
 
         // --- 场景 5：旧版 Quiver 钥匙串迁移 ---

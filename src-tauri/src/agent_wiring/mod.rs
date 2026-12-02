@@ -502,7 +502,7 @@ pub fn build_agent_config_snippets(
                     .join("\n")
             };
             let before = format!(
-                "// {dir}/claude_desktop_config.json\n{{\n  \"deploymentMode\": \"cloud\"\n}}"
+                "// {dir}/claude_desktop_config.json\n{{\n  \"deploymentMode\": \"1p\"\n}}"
             );
             let after = format!(
                 "// {dir}/claude_desktop_config.json\n{{\n  \"deploymentMode\": \"3p\"\n}}\n\n// {dir}/configLibrary/{CLAUDE_CONFIG_UUID}.json\n{{\n  \"inferenceProvider\": \"gateway\",\n  \"inferenceGatewayBaseUrl\": \"{base_url}\",\n  \"inferenceGatewayApiKey\": \"{}\",\n  \"inferenceGatewayAuthScheme\": \"bearer\",\n  \"disableDeploymentModeChooser\": true,\n  \"coworkEgressAllowedHosts\": [\"*\"],\n  \"toolSearchEnabled\": true\n}}\n// GET /v1/models 暴露清单:\n{model_lines}",
@@ -2249,13 +2249,31 @@ fn read_or(path: &Path, default: &str) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|_| default.to_string())
 }
 
-fn set_deployment_mode(path: &Path, mode: &str) -> Result<(), String> {
+/// 写入（`Some`）或移除（`None`）`deploymentMode` 字段。
+///
+/// Claude Desktop 对 `claude_desktop_config.json` 的 schema 是
+/// `deploymentMode: enum(["3p", "1p"]).optional()`，只认 `"1p"`（第一方 / Claude.ai 直连）
+/// 和 `"3p"`（第三方部署）。曾误用 `"cloud"`，导致整份配置校验失败、启动时弹
+/// 「无法加载应用设置」，且同文件里的 mcpServers / preferences 全部不生效。
+/// 因此还原时应把这个字段直接移除（该字段可选），让 Desktop 回落到默认的第一方行为。
+fn set_deployment_mode(path: &Path, mode: Option<&str>) -> Result<(), String> {
     let mut doc: Value = match std::fs::read_to_string(path) {
         Ok(s) if !s.trim().is_empty() => serde_json::from_str(&s).map_err(|e| e.to_string())?,
         _ => return Ok(()),
     };
-    if let Some(obj) = doc.as_object_mut() {
-        obj.insert("deploymentMode".into(), Value::String(mode.into()));
+    let changed = if let Some(obj) = doc.as_object_mut() {
+        match mode {
+            Some(m) => {
+                obj.insert("deploymentMode".into(), Value::String(m.into()));
+                true
+            }
+            None => obj.remove("deploymentMode").is_some(),
+        }
+    } else {
+        false
+    };
+    if !changed {
+        return Ok(());
     }
     write_private_file_atomic(
         path,
@@ -2439,10 +2457,11 @@ fn remove_qwitch_from_claude(paths: &AgentPaths) -> Result<(), String> {
             let _ = std::fs::remove_file(p);
         }
     }
-    // 主配置还原为 cloud 模式（若存在）
+    // 主配置移除 Qwitch 写入的 deploymentMode 覆盖，回到 Claude 默认的第一方(1p)行为。
+    // 不能写成 "cloud"：Claude Desktop 只接受 "1p"/"3p"，非法值会让整份配置加载失败。
     for idx in [0usize, 3usize, 6usize] {
         if let Some(p) = paths.files.get(idx) {
-            let _ = set_deployment_mode(p, "cloud");
+            let _ = set_deployment_mode(p, None);
         }
     }
     Ok(())
@@ -3606,6 +3625,29 @@ mod tests {
         );
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(after, original, "user config must be preserved verbatim");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn restore_removes_deployment_mode_instead_of_writing_cloud() {
+        // 回归：还原/强制清除曾写回 "cloud"，而 Claude Desktop 的 schema 只接受
+        // "1p"/"3p"，非法值会导致整份 claude_desktop_config.json 校验失败，
+        // 启动时弹「无法加载应用设置」且 mcpServers/preferences 全部不生效。
+        let dir = std::env::temp_dir().join(format!("qwitch-cfg-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("claude_desktop_config.json");
+        std::fs::write(&path, r#"{"deploymentMode":"3p","mcpServers":{}}"#).unwrap();
+
+        set_deployment_mode(&path, None).unwrap();
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(
+            doc.get("deploymentMode").is_none(),
+            "还原后必须移除 deploymentMode，不能残留任何值"
+        );
+        assert!(doc.get("mcpServers").is_some(), "用户其它配置必须原样保留");
+
+        // 字段已不存在时重复还原应是无操作、不报错
+        set_deployment_mode(&path, None).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

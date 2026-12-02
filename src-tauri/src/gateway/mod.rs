@@ -4539,6 +4539,67 @@ pub(crate) async fn call_minimax_buffered(
     Ok((code, text))
 }
 
+/// 以流式方式向 WorkBuddy 上游发起请求，返回未读取 body 的响应。
+///
+/// 与 `call_workbuddy_buffered` 保持相同的请求头、请求体清洗与「11128 渠道封禁后
+/// 把 system 挪进 user 重试一次」策略，但成功时直接把 SSE 响应交给调用方逐帧转发，
+/// 避免整段缓冲后才下发导致的 TTFB 劣化。
+pub(crate) async fn send_workbuddy_stream(
+    member: &PoolMember,
+    cred: &CredentialEnvelope,
+    ir_req: &IrRequest,
+    upstream_model: &str,
+) -> Result<reqwest::Response, String> {
+    let client = long_running_http_client();
+    let (base_url, token, extra_headers) =
+        resolve_upstream_auth_with_default(member, cred, "https://copilot.tencent.com")?;
+    let (_, bare_upstream_model) = crate::domain::split_scoped_model_id(upstream_model);
+    let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare_upstream_model);
+    let base = base_url.trim_end_matches('/');
+    let url = format!("{base}/v2/chat/completions");
+    let mut body = to_upstream_openai_chat_body(ir_req, &wire_model, true);
+    sanitize_workbuddy_chat_body(&mut body);
+
+    for attempt in 0..2 {
+        let mut req = client
+            .post(&url)
+            .json(&body)
+            .bearer_auth(&token)
+            .header("X-Conversation-ID", Uuid::new_v4().simple().to_string())
+            .header(
+                "X-Conversation-Request-ID",
+                Uuid::new_v4().simple().to_string(),
+            )
+            .header(
+                "X-Conversation-Message-ID",
+                Uuid::new_v4().simple().to_string(),
+            )
+            .header("X-Request-ID", Uuid::new_v4().simple().to_string())
+            .header("Accept", "text/event-stream");
+        for (k, v) in &extra_headers {
+            req = req.header(*k, v);
+        }
+
+        let resp = req.send().await.map_err(|e| format!("上游请求失败: {e}"))?;
+        if resp.status().is_success() || attempt == 1 {
+            return Ok(resp);
+        }
+        let code = resp.status().as_u16();
+        // 只有 400 可能是渠道封禁（11128）；其它状态码的响应体不在这里消费，
+        // 原样交还上层做 401 刷新 / 429 冷却 / 故障转移。
+        if code != 400 {
+            return Ok(resp);
+        }
+        let text = read_bounded_response_text(resp, "workbuddy").await?;
+        if is_workbuddy_channel_blocked(code, &text) && move_system_to_user_for_workbuddy(&mut body)
+        {
+            continue;
+        }
+        return Err(format!("WorkBuddy 上游返回 HTTP {code}: {text}"));
+    }
+    unreachable!()
+}
+
 pub(crate) async fn call_workbuddy_buffered(
     member: &PoolMember,
     cred: &CredentialEnvelope,
@@ -5720,7 +5781,7 @@ async fn handle_http_connection(
             ResponsesFromOpenAi,
             ResponsesFromAnthropic,
         }
-        let stream_kind = if ir_req.stream && cand.tool_id != "workbuddy" {
+        let stream_kind = if ir_req.stream {
             if ir_req.incoming_protocol == upstream_proto {
                 Some(StreamKind::Passthrough)
             } else if ir_req.incoming_protocol == WireProtocolKind::OpenaiChat

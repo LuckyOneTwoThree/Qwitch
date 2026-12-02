@@ -296,14 +296,7 @@ impl EgressTransport for WorkBuddyEgress {
         ir_req: &IrRequest,
         upstream_model: &str,
     ) -> Result<reqwest::Response, String> {
-        crate::gateway::send_standard_http_stream(
-            member,
-            cred,
-            ir_req,
-            upstream_model,
-            crate::gateway::StandardHttpOptions::default_with_base("https://copilot.tencent.com"),
-        )
-        .await
+        crate::gateway::send_workbuddy_stream(member, cred, ir_req, upstream_model).await
     }
 
     async fn call_buffered(

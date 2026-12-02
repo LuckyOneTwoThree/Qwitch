@@ -403,11 +403,7 @@ fn resolve_agent_paths(
     }
 }
 
-fn effective_agent_limits(
-    m: &AgentExposedModel,
-    default_ctx: u64,
-    default_out: u64,
-) -> (u64, u64) {
+fn effective_agent_limits(m: &AgentExposedModel, default_ctx: u64, default_out: u64) -> (u64, u64) {
     let ctx = m.context_window.filter(|&n| n > 0).unwrap_or(default_ctx);
     let out = m
         .max_output_tokens

@@ -315,7 +315,11 @@ mod tests {
                 s.quit,
                 s.tooltip,
             ] {
-                assert!(!value.trim().is_empty(), "{:?} has empty tray string", locale);
+                assert!(
+                    !value.trim().is_empty(),
+                    "{:?} has empty tray string",
+                    locale
+                );
             }
             assert!(!plugin_trust_cancelled(locale).trim().is_empty());
         }
@@ -342,7 +346,11 @@ mod tests {
                 assert!(detail.contains("demo_plugin"));
                 assert!(detail.contains("abcdef123456"));
                 if already_trusted {
-                    assert!(detail.contains("hash") || detail.contains("雜湊") || detail.contains("哈希"));
+                    assert!(
+                        detail.contains("hash")
+                            || detail.contains("雜湊")
+                            || detail.contains("哈希")
+                    );
                 }
             }
         }

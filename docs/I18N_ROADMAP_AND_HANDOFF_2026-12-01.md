@@ -311,6 +311,9 @@ Phase 1–4 的**基础设施与已列范围**已完成，但用 TypeScript AST 
 - `npm run lint`（`--max-warnings=0`）：通过
 - `npm test -- --run`：37 files / 238 tests passed
 - `npm run build`：通过（仅保留既有 chunk > 500 kB 提示）
-- `cargo test`：405 + 3 tests passed
-- `cargo clippy --all-targets -- -D warnings`：通过
+- `npm audit --omit=dev`：0 vulnerabilities
+- `npm run tauri build -- --no-bundle`：通过
+- `cargo fmt --check`：通过（修复了自 `9d29ef2` 起遗留的 rustfmt 漂移，这也是此前 8 次 CI 失败的唯一直接原因）
+- `cargo test --locked --all-targets`：405 + 3 tests passed
+- `cargo clippy --locked --all-targets -- -D warnings`：通过
 - TypeScript AST 中文扫描：剩余 26 处均为上述保留项，无用户可见硬编码。

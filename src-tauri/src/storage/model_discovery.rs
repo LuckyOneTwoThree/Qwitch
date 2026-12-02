@@ -330,8 +330,7 @@ pub fn load_magpie_provider_models(tool_id: &str) -> Option<Vec<UpstreamModelOpt
         let rate = as_opt_f64(m.get("rate"));
         let is_free = m.get("free").and_then(|v| v.as_bool()).unwrap_or(false)
             || rate.is_some_and(|r| r == 0.0 && raw_id.contains("free"));
-        let mut opt =
-            normalize_upstream_model(tool_id, raw_id, display, rate, is_free, "cache");
+        let mut opt = normalize_upstream_model(tool_id, raw_id, display, rate, is_free, "cache");
         let (ctx, max_out, tiers) = extract_live_context_limits(m);
         apply_live_context_limits(&mut opt, ctx, max_out, tiers, "live");
         parsed.push(opt);
@@ -470,14 +469,8 @@ pub fn parse_workbuddy_v3_config(body: &Value) -> Vec<UpstreamModelOption> {
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
             || rate.is_some_and(|r| r == 0.0 && raw_id.contains("free"));
-        let mut opt = normalize_upstream_model(
-            "workbuddy",
-            &raw_id,
-            display,
-            rate,
-            is_free,
-            "live",
-        );
+        let mut opt =
+            normalize_upstream_model("workbuddy", &raw_id, display, rate, is_free, "live");
         if let Some(detail) = detail_opt {
             let (ctx, max_out, tiers) = extract_live_context_limits(detail);
             apply_live_context_limits(&mut opt, ctx, max_out, tiers, "live");
@@ -584,8 +577,7 @@ pub fn parse_qoder_model_list(body: &Value) -> Vec<UpstreamModelOption> {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
         };
-        let mut opt =
-            normalize_upstream_model("qoder_cn", key, display, price, is_free, "live");
+        let mut opt = normalize_upstream_model("qoder_cn", key, display, price, is_free, "live");
         let (ctx, max_out, tiers) = extract_live_context_limits(item);
         apply_live_context_limits(&mut opt, ctx, max_out, tiers, "live");
         out.push(opt);
@@ -882,8 +874,7 @@ pub fn parse_openai_models_list(tool_id: &str, body: &Value) -> Vec<UpstreamMode
             .or_else(|| m.get("name"))
             .or_else(|| m.get("displayName"))
             .and_then(|v| v.as_str());
-        let mut opt =
-            normalize_upstream_model(tool_id, raw_id, display, None, false, "live");
+        let mut opt = normalize_upstream_model(tool_id, raw_id, display, None, false, "live");
         let (ctx, max_out, tiers) = extract_live_context_limits(&m);
         apply_live_context_limits(&mut opt, ctx, max_out, tiers, "live");
         out.push(opt);
@@ -1241,14 +1232,7 @@ fn parse_lobsterai_models(json: &Value) -> Vec<UpstreamModelOption> {
             .find_map(|k| item.get(*k).and_then(Value::as_str))
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let mut opt = normalize_upstream_model(
-            "lobsterai",
-            id,
-            display,
-            None,
-            false,
-            "live",
-        );
+        let mut opt = normalize_upstream_model("lobsterai", id, display, None, false, "live");
         let (ctx, max_out, tiers) = extract_live_context_limits(item);
         apply_live_context_limits(&mut opt, ctx, max_out, tiers, "live");
         out.push(opt);

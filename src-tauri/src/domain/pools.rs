@@ -71,7 +71,14 @@ pub fn register_live_wire_ids(tool_id: &str, models: &[UpstreamModelOption]) {
         {
             continue;
         }
-        limits_map.insert(k, (model.context_window, model.max_output_tokens, is_authoritative));
+        limits_map.insert(
+            k,
+            (
+                model.context_window,
+                model.max_output_tokens,
+                is_authoritative,
+            ),
+        );
     }
 }
 
@@ -1076,7 +1083,8 @@ pub fn dedup_model_options(options: Vec<UpstreamModelOption>) -> Vec<UpstreamMod
                 _ => false,
             };
             if incoming_exact || incoming_cheaper {
-                if opt.context_window_tiers.is_empty() && !existing.context_window_tiers.is_empty() {
+                if opt.context_window_tiers.is_empty() && !existing.context_window_tiers.is_empty()
+                {
                     opt.context_window_tiers = existing.context_window_tiers.clone();
                 }
                 if opt.context_source.as_deref() != Some("live")
@@ -1087,7 +1095,8 @@ pub fn dedup_model_options(options: Vec<UpstreamModelOption>) -> Vec<UpstreamMod
                 }
                 *existing = opt;
             } else {
-                if existing.context_window_tiers.is_empty() && !opt.context_window_tiers.is_empty() {
+                if existing.context_window_tiers.is_empty() && !opt.context_window_tiers.is_empty()
+                {
                     existing.context_window_tiers = opt.context_window_tiers;
                 }
                 if existing.context_source.as_deref() != Some("live")
@@ -1095,7 +1104,9 @@ pub fn dedup_model_options(options: Vec<UpstreamModelOption>) -> Vec<UpstreamMod
                 {
                     existing.context_window = opt.context_window;
                     existing.context_source = opt.context_source;
-                    if let (Some(c), Some(o)) = (existing.context_window, existing.max_output_tokens) {
+                    if let (Some(c), Some(o)) =
+                        (existing.context_window, existing.max_output_tokens)
+                    {
                         if o > c {
                             existing.max_output_tokens = None;
                         }
@@ -2025,14 +2036,8 @@ mod tests {
 
     #[test]
     fn apply_live_context_limits_prevents_output_exceeding_context() {
-        let mut opt = normalize_upstream_model(
-            "trae_cn",
-            "DeepSeek-V4.1-Flash",
-            None,
-            None,
-            false,
-            "live",
-        );
+        let mut opt =
+            normalize_upstream_model("trae_cn", "DeepSeek-V4.1-Flash", None, None, false, "live");
         // models.dev 初始填了 1M / 384K
         assert_eq!(opt.max_output_tokens, Some(384_000));
 
@@ -2063,14 +2068,8 @@ mod tests {
 
     #[test]
     fn resolve_model_limits_prefers_authoritative_live_over_preset_and_meta() {
-        let mut live = normalize_upstream_model(
-            "trae_cn",
-            "deepseek-v4.1-flash",
-            None,
-            None,
-            false,
-            "live",
-        );
+        let mut live =
+            normalize_upstream_model("trae_cn", "deepseek-v4.1-flash", None, None, false, "live");
         apply_live_context_limits(&mut live, Some(256_000), None, Vec::new(), "live");
         register_live_wire_ids("trae_cn", std::slice::from_ref(&live));
 

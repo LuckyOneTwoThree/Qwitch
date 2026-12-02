@@ -3460,6 +3460,7 @@ struct OpenAiToAnthropicState {
     thinking_idx: Option<usize>,
     text_idx: Option<usize>,
     stop_reason: String,
+    in_tokens: u64,
     out_tokens: u64,
     tools: Vec<(i64, String, String, String)>,
 }
@@ -3591,6 +3592,13 @@ async fn drain_openai_events_to_anthropic(
             {
                 st.out_tokens = o;
             }
+            if let Some(i) = v
+                .pointer("/usage/prompt_tokens")
+                .or_else(|| v.pointer("/usage/input_tokens"))
+                .and_then(Value::as_u64)
+            {
+                st.in_tokens = i;
+            }
         }
     }
     if cursor > 0 {
@@ -3604,7 +3612,7 @@ async fn relay_openai_chat_to_anthropic(
     mut resp: reqwest::Response,
     model: &str,
     stream: &mut TcpStream,
-) -> std::io::Result<()> {
+) -> std::io::Result<StreamUsage> {
     write_sse_head(stream).await?;
     let msg_id = format!("msg_{}", &Uuid::new_v4().simple().to_string()[..12]);
     write_sse_frame(
@@ -3675,7 +3683,10 @@ async fn relay_openai_chat_to_anthropic(
             &json!({"type":"error","error":{"type":"api_error","message":format!("上游流中断，本次回复不完整: {err}")}}).to_string(),
         )
         .await?;
-        return Ok(());
+        return Ok(StreamUsage {
+            input: st.in_tokens,
+            output: st.out_tokens,
+        });
     }
     let tools = st.tools.clone();
     for (_oi, id, name, args) in &tools {
@@ -3718,7 +3729,11 @@ async fn relay_openai_chat_to_anthropic(
         Some("message_stop"),
         &json!({"type":"message_stop"}).to_string(),
     )
-    .await
+    .await?;
+    Ok(StreamUsage {
+        input: st.in_tokens,
+        output: st.out_tokens,
+    })
 }
 
 #[derive(Default)]
@@ -3822,7 +3837,7 @@ async fn relay_anthropic_to_openai_chat(
     mut resp: reqwest::Response,
     model: &str,
     stream: &mut TcpStream,
-) -> std::io::Result<()> {
+) -> std::io::Result<StreamUsage> {
     write_sse_head(stream).await?;
     let id = format!("chatcmpl-{}", &Uuid::new_v4().simple().to_string()[..12]);
     write_sse_frame(stream, None, &json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}).to_string()).await?;
@@ -3863,7 +3878,6 @@ async fn relay_anthropic_to_openai_chat(
     }
     decoder.finish(&mut buf);
     drain_anthropic_events_to_openai(&mut buf, stream, &id, model, &mut st).await?;
-    let _ = st.in_tokens;
     if let Some(err) = upstream_interrupted {
         // OpenAI Chat 客户端：以兼容的 error 块终止，不伪造 finish_reason 正常收尾。
         write_sse_frame(
@@ -3872,7 +3886,11 @@ async fn relay_anthropic_to_openai_chat(
             &json!({"error":{"message":format!("上游流中断，本次回复不完整: {err}"),"type":"api_error"}}).to_string(),
         )
         .await?;
-        return write_sse_frame(stream, None, "[DONE]").await;
+        write_sse_frame(stream, None, "[DONE]").await?;
+        return Ok(StreamUsage {
+            input: st.in_tokens,
+            output: st.out_tokens,
+        });
     }
     let tools = st.tools.clone();
     for (i, (_bi, tid, name, args)) in tools.iter().enumerate() {
@@ -3890,7 +3908,11 @@ async fn relay_anthropic_to_openai_chat(
     };
     let final_chunk = json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{},"finish_reason":finish}]});
     write_sse_frame(stream, None, &final_chunk.to_string()).await?;
-    write_sse_frame(stream, None, "[DONE]").await
+    write_sse_frame(stream, None, "[DONE]").await?;
+    Ok(StreamUsage {
+        input: st.in_tokens,
+        output: st.out_tokens,
+    })
 }
 
 #[derive(Default)]
@@ -4228,7 +4250,7 @@ async fn relay_openai_chat_to_responses(
     mut resp: reqwest::Response,
     model: &str,
     stream: &mut TcpStream,
-) -> std::io::Result<()> {
+) -> std::io::Result<StreamUsage> {
     write_sse_head(stream).await?;
     let mut st = new_responses_accum();
     responses_emit_created(&st, model, stream).await?;
@@ -4273,9 +4295,16 @@ async fn relay_openai_chat_to_responses(
             &json!({"type":"response.failed","response":{"id":format!("resp_{}",st.resp_id),"object":"response","status":"failed","model":model,"error":{"code":"upstream_stream_interrupted","message":format!("上游流中断，本次回复不完整: {err}")}}}).to_string(),
         )
         .await?;
-        return Ok(());
+        return Ok(StreamUsage {
+            input: st.in_tokens,
+            output: st.out_tokens,
+        });
     }
-    responses_finish(&mut st, model, stream).await
+    responses_finish(&mut st, model, stream).await?;
+    Ok(StreamUsage {
+        input: st.in_tokens,
+        output: st.out_tokens,
+    })
 }
 
 /// Anthropic 上游 → OpenAI Responses 客户端（文本实时增量，工具末尾整块）。
@@ -4283,7 +4312,7 @@ async fn relay_anthropic_to_responses(
     mut resp: reqwest::Response,
     model: &str,
     stream: &mut TcpStream,
-) -> std::io::Result<()> {
+) -> std::io::Result<StreamUsage> {
     write_sse_head(stream).await?;
     let mut st = new_responses_accum();
     responses_emit_created(&st, model, stream).await?;
@@ -4328,9 +4357,16 @@ async fn relay_anthropic_to_responses(
             &json!({"type":"response.failed","response":{"id":format!("resp_{}",st.resp_id),"object":"response","status":"failed","model":model,"error":{"code":"upstream_stream_interrupted","message":format!("上游流中断，本次回复不完整: {err}")}}}).to_string(),
         )
         .await?;
-        return Ok(());
+        return Ok(StreamUsage {
+            input: st.in_tokens,
+            output: st.out_tokens,
+        });
     }
-    responses_finish(&mut st, model, stream).await
+    responses_finish(&mut st, model, stream).await?;
+    Ok(StreamUsage {
+        input: st.in_tokens,
+        output: st.out_tokens,
+    })
 }
 
 /// 流式用量：透传路径原来一律记为 0，日志里「Token」列对大多数流量是错的。
@@ -6011,20 +6047,16 @@ async fn handle_http_connection(
                                     .await?
                             }
                             StreamKind::OpenAiClientAnthropicUpstream => {
-                                relay_anthropic_to_openai_chat(resp, &ir_req.model, stream).await?;
-                                StreamUsage::default()
+                                relay_anthropic_to_openai_chat(resp, &ir_req.model, stream).await?
                             }
                             StreamKind::AnthropicClientOpenAiUpstream => {
-                                relay_openai_chat_to_anthropic(resp, &ir_req.model, stream).await?;
-                                StreamUsage::default()
+                                relay_openai_chat_to_anthropic(resp, &ir_req.model, stream).await?
                             }
                             StreamKind::ResponsesFromOpenAi => {
-                                relay_openai_chat_to_responses(resp, &ir_req.model, stream).await?;
-                                StreamUsage::default()
+                                relay_openai_chat_to_responses(resp, &ir_req.model, stream).await?
                             }
                             StreamKind::ResponsesFromAnthropic => {
-                                relay_anthropic_to_responses(resp, &ir_req.model, stream).await?;
-                                StreamUsage::default()
+                                relay_anthropic_to_responses(resp, &ir_req.model, stream).await?
                             }
                         };
                         if usage.total() > 0 {

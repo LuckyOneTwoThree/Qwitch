@@ -37,7 +37,7 @@ Accounts, credentials, and logs stay on your machine—never uploaded to the clo
 
 <p align="center"><sub>Main window · Account quotas and daily check-in overview (follows system light/dark theme)</sub></p>
 
-> **Version note**: This README reflects the current `main` branch. Changes listed under "Unreleased" in `CHANGELOG.md` are not yet included in the latest release binary (`v0.9.9`); the screenshots below come from the browser mock preview with sample accounts and quotas.
+> **Version note**: This README reflects the current `main` branch; the latest release binary is `v0.9.10`. The screenshots below come from the browser mock preview with sample accounts and quotas.
 
 ## Is Qwitch for You?
 

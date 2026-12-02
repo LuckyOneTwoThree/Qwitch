@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!--
+    macOS 26+ (Tahoe 及以后) 采用统一的图标形状遮罩：非全出血的图标会被系统
+    二次合成到默认底板上，表现为"灰框 + 缩小的图标"。
+    因此这里提供全出血版本——背景铺满整个 1024 画布、不带圆角与投影，
+    交由系统套用标准圆角遮罩。仅用于生成 macOS 的 icon.icns。
+    README / 站内品牌标识仍使用带圆角的 qwitch-icon.svg。
+  -->
+  <defs>
+    <linearGradient id="qwBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#EDF1F5"/>
+    </linearGradient>
+    <linearGradient id="qwInk" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E242E"/>
+      <stop offset="100%" stop-color="#0F1319"/>
+    </linearGradient>
+    <linearGradient id="qwEmerald" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#qwBg)"/>
+  <path fill="url(#qwInk)" d="M 650.36 299.64 A 248.00 248.00 0 0 0 299.64 650.36 L 378.83 571.17 A 136.00 136.00 0 0 1 571.17 378.83 Z"/>
+  <path fill="url(#qwEmerald)" d="M 704.36 353.64 A 248.00 248.00 0 0 1 777.00 529.00 L 777.00 747.00 Q 777.00 777.00 747.00 777.00 L 529.00 777.00 A 248.00 248.00 0 0 1 353.64 704.36 L 432.83 625.17 A 136.00 136.00 0 0 0 625.17 432.83 Z"/>
+</svg>

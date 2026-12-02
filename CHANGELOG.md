@@ -39,7 +39,7 @@
 - **流式请求的 Token 用量回填**：透传路径原来把 `total_tokens` 硬编码为 0（码道 / LobsterAI / Trae 等流式流量在日志里全为 0），现在从上游 `usage` 帧收集并在流结束后回填 trace。
 - **Trae 原始 SSE 排障开关**：设 `QWITCH_TRACE_TRAE_RAW=/tmp/trae.sse` 可落一份上游原始事件流，用于定位用量事件字段（该文件含完整对话内容，仅本地排障时开启）。
 - **订阅工具多档位上下文解析、展示与 Agent 写入联动**：完整保留 Trae CN `context_window_tokens` 中的 `dev` / `max` 等多档位上下文并在模型徽标与悬浮提示中区分展示（含「上游实时探测 / models.dev 理论上限」来源提示）；补齐各订阅工具实测上下文解析、修复 `max_output_tokens > context_window` 倒挂及十进制/二进制 `K/M` 换算偏差；`agent_wiring` 写入 OpenCode / DSH / Mimo / ZCode / Codex 配置与 `/v1/models` 同步采用解析后的真实上下文与输出上限。
-- **CI 长期失败**：`cargo fmt --check` 自多档上下文改动起持续失败，导致 macOS / Windows 两个 `check` 作业红；已按当前 stable rustfmt 重新格式化 Rust 源码，CI 全步骤恢复通过。
+- **CI 长期失败**：`cargo fmt --check` 自多档上下文改动起持续失败，导致 macOS / Windows 两个 `check` 作业红；已按当前 stable rustfmt 重新格式化 Rust 源码。随后 Windows 作业暴露出 `i18n.rs` 平台分支的未使用 import 与 `needless_return`，已将 `std::process::Command` 收进 macOS 条件分支并改写 Windows 分支尾表达式，CI 全步骤恢复通过。
 
 ## [0.9.9] - 2026-11-30
 

@@ -1,7 +1,7 @@
 # Qwitch 三语本地化（zh-CN / zh-TW / en）方案与交接罗盘
 
 > **生成时间**：2026-12-01（同日二次复核更新）  
-> **当前分支**：`main`（`HEAD = 320db52`，已推送到 `origin/main`）  
+> **当前分支**：`main`（已推送到 `origin/main`，以 `git log` 为准）  
 > **当前状态**：Phase 5 已全部落地并通过全栈验证。第 6 节列出的 P0/P1/P2 缺口均已清零，保留项仅限功能性解析串、审计日志正文与生成脚本内部文案（见第 7 节）。
 
 ---
@@ -313,7 +313,7 @@ Phase 1–4 的**基础设施与已列范围**已完成，但用 TypeScript AST 
 - `npm run build`：通过（仅保留既有 chunk > 500 kB 提示）
 - `npm audit --omit=dev`：0 vulnerabilities
 - `npm run tauri build -- --no-bundle`：通过
-- `cargo fmt --check`：通过（修复了自 `9d29ef2` 起遗留的 rustfmt 漂移，这也是此前 8 次 CI 失败的唯一直接原因）
+- `cargo fmt --check`：通过（修复了自 `9d29ef2` 起遗留的 rustfmt 漂移，这是此前 8 次 CI 失败的直接原因）
 - `cargo test --locked --all-targets`：405 + 3 tests passed
-- `cargo clippy --locked --all-targets -- -D warnings`：通过
+- `cargo clippy --locked --all-targets -- -D warnings`：通过（macOS 与 Windows 双平台均通过；Windows 分支的 `i18n.rs` 未使用 import / `needless_return` 已一并修复）
 - TypeScript AST 中文扫描：剩余 26 处均为上述保留项，无用户可见硬编码。

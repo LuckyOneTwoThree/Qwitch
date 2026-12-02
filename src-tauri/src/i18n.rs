@@ -8,8 +8,6 @@
 //! - `system`（或未知值）先读平台区域设置，再读 POSIX 环境变量；
 //! - `zh-TW` / `zh-HK` / `zh-MO` / `zh-Hant*` -> 繁中，其余 `zh*` -> 简中，其他 -> 英文。
 
-use std::process::Command;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolvedLocale {
     ZhCn,
@@ -91,6 +89,8 @@ fn env_locale_tag() -> Option<String> {
 fn platform_locale_tag() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
+        use std::process::Command;
+
         let output = Command::new("defaults")
             .args(["read", "-g", "AppleLocale"])
             .output()
@@ -122,7 +122,7 @@ fn platform_locale_tag() -> Option<String> {
                 _ => Some("en".to_string()),
             };
         }
-        return None;
+        None
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]

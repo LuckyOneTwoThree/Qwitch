@@ -81,58 +81,37 @@ export function QwitchLogo({ size = "md" }: { size?: "sm" | "md" }) {
   // React useId 默认包含冒号（:r0:），作为 SVG url(#id) 引用时部分 WebKit 版本会解析失败
   const uid = useId().replace(/:/g, "");
   const bgId = `${uid}-qwBg`;
-  const glowId = `${uid}-qwGlow`;
-  const silverId = `${uid}-qwSilver`;
+  const inkId = `${uid}-qwInk`;
   const emeraldId = `${uid}-qwEmerald`;
-  const tailId = `${uid}-qwTail`;
   const box = size === "sm" ? "h-5 w-5 rounded-[6px]" : "h-8 w-8 rounded-xl";
   return (
     <div
-      className={`inline-flex shrink-0 items-center justify-center overflow-hidden bg-[#0B0D11] shadow-xs ring-1 ring-black/10 dark:ring-white/15 ${box}`}
+      className={`inline-flex shrink-0 items-center justify-center overflow-hidden bg-[#F8FAFC] shadow-xs ring-1 ring-black/10 dark:ring-white/15 ${box}`}
       aria-hidden="true"
     >
       <svg viewBox="0 0 1024 1024" className="h-full w-full">
         <defs>
-          <radialGradient id={bgId} cx="52%" cy="46%" r="65%">
-            <stop offset="0%" stopColor="#1E242D" />
-            <stop offset="60%" stopColor="#12161C" />
-            <stop offset="100%" stopColor="#0B0D11" />
-          </radialGradient>
-          <radialGradient id={glowId} cx="62%" cy="62%" r="42%">
-            <stop offset="0%" stopColor="#10B981" stopOpacity="0.30" />
-            <stop offset="55%" stopColor="#0D9488" stopOpacity="0.10" />
-            <stop offset="100%" stopColor="#0B0D11" stopOpacity="0" />
-          </radialGradient>
-          <linearGradient id={silverId} x1="15%" y1="15%" x2="85%" y2="85%">
-            <stop offset="0%" stopColor="#F8FAFC" />
-            <stop offset="42%" stopColor="#CBD5E1" />
-            <stop offset="80%" stopColor="#64748B" />
-            <stop offset="100%" stopColor="#334155" />
+          <linearGradient id={bgId} x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stopColor="#FFFFFF" />
+            <stop offset="100%" stopColor="#EDF1F5" />
           </linearGradient>
-          <linearGradient id={emeraldId} x1="20%" y1="10%" x2="90%" y2="90%">
-            <stop offset="0%" stopColor="#6EE7B7" />
-            <stop offset="45%" stopColor="#10B981" />
-            <stop offset="100%" stopColor="#0F766E" />
+          <linearGradient id={inkId} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#1E242E" />
+            <stop offset="100%" stopColor="#0F1319" />
           </linearGradient>
-          <linearGradient id={tailId} x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#5EEAD4" />
-            <stop offset="50%" stopColor="#10B981" />
-            <stop offset="100%" stopColor="#047857" />
+          <linearGradient id={emeraldId} x1="15%" y1="10%" x2="85%" y2="90%">
+            <stop offset="0%" stopColor="#10B981" />
+            <stop offset="100%" stopColor="#059669" />
           </linearGradient>
         </defs>
         <rect width="1024" height="1024" fill={`url(#${bgId})`} />
-        <rect width="1024" height="1024" fill={`url(#${glowId})`} />
         <path
-          d="M 512 232 C 680 232, 796 352, 796 508 C 796 616, 730 706, 628 744 C 578 762, 518 766, 464 756 C 556 744, 666 662, 676 524 C 686 382, 604 274, 512 232 Z"
+          fill={`url(#${inkId})`}
+          d="M 673.06 262.94 A 290.00 290.00 0 0 0 262.94 673.06 L 354.86 581.14 A 160.00 160.00 0 0 1 581.14 354.86 Z"
+        />
+        <path
           fill={`url(#${emeraldId})`}
-        />
-        <path
-          d="M 512 232 C 340 232, 218 358, 218 510 C 218 664, 340 778, 502 778 C 554 778, 604 762, 644 738 C 526 758, 348 670, 348 500 C 348 354, 454 262, 580 266 C 558 244, 536 232, 512 232 Z"
-          fill={`url(#${silverId})`}
-        />
-        <path
-          d="M 548 536 L 748 736 C 756 744, 756 756, 748 764 L 694 818 C 686 826, 674 826, 666 818 L 466 618 C 458 610, 458 598, 466 590 L 520 536 C 528 528, 540 528, 548 536 Z"
-          fill={`url(#${tailId})`}
+          d="M 735.06 324.94 A 290.00 290.00 0 0 1 820.00 530.00 L 820.00 786.00 Q 820.00 820.00 786.00 820.00 L 530.00 820.00 A 290.00 290.00 0 0 1 324.94 735.06 L 416.86 643.14 A 160.00 160.00 0 0 0 643.14 416.86 Z"
         />
       </svg>
     </div>

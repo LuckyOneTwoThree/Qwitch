@@ -8,7 +8,7 @@ import {
   RefreshCw,
   Sparkles,
 } from "lucide-react";
-import { useQwitch } from "../context/QwitchContext";
+import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { useUpdateActions } from "../context/useUpdateActions";
 import { formatDateTime, useI18n } from "../i18n";
 
@@ -18,14 +18,14 @@ function formatSize(bytes?: number): string | null {
 }
 
 export function UpdateCard() {
+  const { isTauriRuntime } = useQwitch();
   const {
-    isTauriRuntime,
     showToast,
     updateInfo: info,
     updateChecking: checking,
     updateError: error,
     checkAppUpdate,
-  } = useQwitch();
+  } = useFeedback();
   const { t } = useI18n();
   const { installing, runPrimaryAction, openDownloadPage } = useUpdateActions();
 

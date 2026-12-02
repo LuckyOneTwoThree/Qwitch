@@ -5,7 +5,8 @@ import type { ToastState } from "../../types/qwitch";
 
 let currentToast: ToastState | null = null;
 vi.mock("../../context/QwitchContext", () => ({
-  useQwitch: () => ({ toast: currentToast, dismissToast: vi.fn() }),
+  useQwitch: () => ({}),
+  useFeedback: () => ({ toast: currentToast, dismissToast: vi.fn() }),
 }));
 
 import { ToastViewport } from "./ToastViewport";

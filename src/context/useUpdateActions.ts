@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { useQwitch } from "../context/QwitchContext";
+import { useFeedback } from "../context/QwitchContext";
 import { t, useI18n } from "../i18n";
 
 /**
@@ -17,7 +17,7 @@ import { t, useI18n } from "../i18n";
  * ```
  */
 export function useUpdateActions() {
-  const { updateInfo, showToast } = useQwitch();
+  const { updateInfo, showToast } = useFeedback();
   const { t: rt } = useI18n();
   const [installing, setInstalling] = useState(false);
 

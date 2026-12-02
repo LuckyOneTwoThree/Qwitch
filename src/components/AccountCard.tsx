@@ -26,7 +26,7 @@ import { ToolBrandIcon } from "./ToolBrandIcon";
 import { getToolBrandMeta } from "../domain/toolRegistry";
 import { getEffectiveClaimStatus } from "../domain/selectors";
 import { formatRelativeSyncTime, isSnapshotStale } from "../domain/time";
-import { useQwitch } from "../context/QwitchContext";
+import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { formatDateTime, formatNumber, useI18n } from "../i18n";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { OverflowMenu } from "./ui/OverflowMenu";
@@ -58,10 +58,9 @@ export const AccountCard = React.memo(function AccountCard({
     renameAccount,
     toggleAccountDisabled,
     adapters,
-    batchProgress,
     isTauriRuntime,
-    showToast,
   } = useQwitch();
+  const { batchProgress, showToast } = useFeedback();
   const { t } = useI18n();
 
   const [refreshing, setRefreshing] = useState(false);

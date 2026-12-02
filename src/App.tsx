@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { Monitor, PanelTop, Moon, Sun } from "lucide-react";
-import { QwitchProvider, useQwitch } from "./context/QwitchContext";
+import { QwitchProvider, useFeedback, useQwitch } from "./context/QwitchContext";
 import { PoolPrototypeProvider } from "./context/usePoolPrototypeStore";
 import { Dashboard } from "./pages/Dashboard";
 import { TrayPopover } from "./pages/TrayPopover";
@@ -127,7 +127,7 @@ function PrototypeShell() {
 }
 
 function AppPoolBridge({ children }: { children: React.ReactNode }) {
-  const { showToast } = useQwitch();
+  const { showToast } = useFeedback();
   return <PoolPrototypeProvider onToast={showToast}>{children}</PoolPrototypeProvider>;
 }
 

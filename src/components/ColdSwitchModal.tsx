@@ -1,6 +1,6 @@
 import { useId } from "react";
 import { CheckCircle2, Loader2, X } from "lucide-react";
-import { useQwitch } from "../context/QwitchContext";
+import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { getToolBrandMeta } from "../domain/toolRegistry";
 import { ToolBrandIcon } from "./ToolBrandIcon";
 import { Modal } from "./ui/Modal";
@@ -27,7 +27,8 @@ const STEP_TEXT_KEY: Record<string, "switch.phase.closing" | "switch.phase.writi
 };
 
 export function ColdSwitchModal() {
-  const { switchDialog, cancelColdSwitch, confirmColdSwitch, adapters } = useQwitch();
+  const { cancelColdSwitch, confirmColdSwitch, adapters } = useQwitch();
+  const { switchDialog } = useFeedback();
   const { t } = useI18n();
   const titleId = useId();
   const isOpen = Boolean(switchDialog.account);

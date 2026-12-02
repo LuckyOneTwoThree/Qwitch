@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
-import { useQwitch } from "../../context/QwitchContext";
+import { useFeedback } from "../../context/QwitchContext";
 import { useI18n } from "../../i18n";
 import type { ToastTone } from "../../types/qwitch";
 
@@ -55,7 +55,7 @@ export function ToastViewport({
   compact?: boolean;
   contained?: boolean;
 }) {
-  const { toast, dismissToast } = useQwitch();
+  const { toast, dismissToast } = useFeedback();
   const { t } = useI18n();
 
   useEffect(() => {

@@ -15,7 +15,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useQwitch } from "../../context/QwitchContext";
+import { useFeedback, useQwitch } from "../../context/QwitchContext";
 import {
   API_PROVIDER_PRESETS,
   API_PROVIDER_PRESET_CATEGORIES,
@@ -56,8 +56,8 @@ export function ApiAssetsView({
     saveApiProviderModels,
     toggleAccountDisabled,
     deleteAccount,
-    showToast,
   } = useQwitch();
+  const { showToast } = useFeedback();
   const { t } = useI18n();
 
   const [providerModalOpen, setProviderModalOpen] = useState(false);

@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MOCK_ADAPTERS } from "../data/mockStore";
 
 const h = vi.hoisted(() => ({ useQwitch: vi.fn() }));
-vi.mock("../context/QwitchContext", () => ({ useQwitch: h.useQwitch }));
+vi.mock("../context/QwitchContext", () => ({
+  useQwitch: h.useQwitch,
+  useFeedback: h.useQwitch,
+}));
 
 import { ImportAccountModal } from "./ImportAccountModal";
 

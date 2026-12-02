@@ -11,7 +11,7 @@ import {
 import { Modal } from "../ui/Modal";
 import { SelectMenu } from "../ui/SelectMenu";
 import { ApiProviderIcon } from "../ApiProviderIcon";
-import { useQwitch } from "../../context/QwitchContext";
+import { useFeedback, useQwitch } from "../../context/QwitchContext";
 import { t, useI18n } from "../../i18n";
 import {
   API_PROVIDER_PRESETS,
@@ -62,8 +62,9 @@ export function ApiProviderModal({
   onSaved?: (provider: ApiProviderRecord) => void;
 }) {
   const { t } = useI18n();
-  const { apiProviders = [], saveApiProvider, addApiProviderKey, testApiProvider, showToast } =
+  const { apiProviders = [], saveApiProvider, addApiProviderKey, testApiProvider } =
     useQwitch();
+  const { showToast } = useFeedback();
   const titleId = useId();
 
   const [presetCategory, setPresetCategory] = useState<"all" | ApiProviderPresetCategory>("all");

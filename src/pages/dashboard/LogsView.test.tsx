@@ -14,6 +14,7 @@ vi.mock("../../context/QwitchContext", () => ({
     unarchiveLogs: vi.fn(),
     deleteLogs: vi.fn(),
   }),
+  useFeedback: () => ({}),
 }));
 
 import { LogsPanel } from "./LogsView";

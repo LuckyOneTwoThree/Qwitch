@@ -20,8 +20,8 @@ vi.mock("../../context/QwitchContext", () => ({
     toggleAccountDisabled: vi.fn(),
     deleteAccount: vi.fn(),
     saveApiProvider: vi.fn(),
-    showToast: vi.fn(),
   }),
+  useFeedback: () => ({ showToast: vi.fn() }),
 }));
 
 import { ApiAssetsView } from "./ApiAssetsView";

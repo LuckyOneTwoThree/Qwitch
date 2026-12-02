@@ -44,11 +44,6 @@ interface QwitchContextValue {
   logStats: ActionLogStats;
   hasMoreLogs: boolean;
   loadMoreLogs: () => Promise<void>;
-  batchProgress: BatchProgressState | null;
-  switchDialog: SwitchDialogState;
-  toast: ToastState | null;
-  showToast: (message: string, tone?: ToastTone) => void;
-  dismissToast: () => void;
   theme: "light" | "dark";
   toggleTheme: () => void;
   appSettings: AppSettings;
@@ -101,16 +96,8 @@ interface QwitchContextValue {
     feedbackLabel?: string | ((count: number) => string)
   ) => Promise<number | null>;
   exportLogs: (scope?: LogScope, archiveAfterExport?: boolean) => Promise<void>;
-  dismissBatchProgress: () => void;
   quitApp: () => Promise<void>;
   cstDayKey: string;
-  updateInfo: AppUpdateInfo | null;
-  updateChecking: boolean;
-  updateError: string | null;
-  checkAppUpdate: (options?: {
-    force?: boolean;
-    silent?: boolean;
-  }) => Promise<AppUpdateInfo | null>;
   resetSettingsDrafts: () => void;
   apiProviders: ApiProviderRecord[];
   saveApiProvider: (input: SaveApiProviderInput) => Promise<ApiProviderRecord | null>;
@@ -123,6 +110,30 @@ interface QwitchContextValue {
 }
 
 const QwitchContext = createContext<QwitchContextValue | null>(null);
+
+/**
+ * 高频反馈域：toast、批量进度、切号弹窗、更新状态。
+ *
+ * 这些状态变化频繁（轮询/逐账号进度），独立成 context 后只有真正消费它们的
+ * 组件会重渲染，避免账号列表、日志等大列表被一并刷新。
+ */
+export interface FeedbackContextValue {
+  toast: ToastState | null;
+  showToast: (message: string, tone?: ToastTone) => void;
+  dismissToast: () => void;
+  batchProgress: BatchProgressState | null;
+  dismissBatchProgress: () => void;
+  switchDialog: SwitchDialogState;
+  updateInfo: AppUpdateInfo | null;
+  updateChecking: boolean;
+  updateError: string | null;
+  checkAppUpdate: (options?: {
+    force?: boolean;
+    silent?: boolean;
+  }) => Promise<AppUpdateInfo | null>;
+}
+
+const FeedbackContext = createContext<FeedbackContextValue | null>(null);
 
 const detectTauriRuntime = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -271,11 +282,6 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       logStats,
       hasMoreLogs,
       loadMoreLogs,
-      batchProgress,
-      switchDialog,
-      toast,
-      showToast,
-      dismissToast,
       theme,
       toggleTheme,
       appSettings,
@@ -310,13 +316,8 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       unarchiveLogs,
       deleteLogs,
       exportLogs,
-      dismissBatchProgress,
       quitApp,
       cstDayKey,
-      updateInfo,
-      updateChecking,
-      updateError,
-      checkAppUpdate,
       resetSettingsDrafts,
       apiProviders,
       saveApiProvider,
@@ -338,11 +339,6 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       logStats,
       hasMoreLogs,
       loadMoreLogs,
-      batchProgress,
-      switchDialog,
-      toast,
-      showToast,
-      dismissToast,
       theme,
       toggleTheme,
       appSettings,
@@ -377,13 +373,8 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       unarchiveLogs,
       deleteLogs,
       exportLogs,
-      dismissBatchProgress,
       quitApp,
       cstDayKey,
-      updateInfo,
-      updateChecking,
-      updateError,
-      checkAppUpdate,
       resetSettingsDrafts,
       apiProviders,
       saveApiProvider,
@@ -396,12 +387,49 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
     ]
   );
 
-  return <QwitchContext.Provider value={contextValue}>{children}</QwitchContext.Provider>;
+  const feedbackValue = useMemo<FeedbackContextValue>(
+    () => ({
+      toast,
+      showToast,
+      dismissToast,
+      batchProgress,
+      dismissBatchProgress,
+      switchDialog,
+      updateInfo,
+      updateChecking,
+      updateError,
+      checkAppUpdate,
+    }),
+    [
+      toast,
+      showToast,
+      dismissToast,
+      batchProgress,
+      dismissBatchProgress,
+      switchDialog,
+      updateInfo,
+      updateChecking,
+      updateError,
+      checkAppUpdate,
+    ]
+  );
+
+  return (
+    <QwitchContext.Provider value={contextValue}>
+      <FeedbackContext.Provider value={feedbackValue}>{children}</FeedbackContext.Provider>
+    </QwitchContext.Provider>
+  );
 }
 
 export function useQwitch() {
   const ctx = useContext(QwitchContext);
   if (!ctx) throw new Error("useQwitch must be used within QwitchProvider");
+  return ctx;
+}
+
+export function useFeedback() {
+  const ctx = useContext(FeedbackContext);
+  if (!ctx) throw new Error("useFeedback must be used within QwitchProvider");
   return ctx;
 }
 

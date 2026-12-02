@@ -6,7 +6,10 @@ const h = vi.hoisted(() => ({
   useQwitch: vi.fn(),
 }));
 
-vi.mock("../context/QwitchContext", () => ({ useQwitch: h.useQwitch }));
+vi.mock("../context/QwitchContext", () => ({
+  useQwitch: h.useQwitch,
+  useFeedback: h.useQwitch,
+}));
 
 import { AccountStatusBadge, ClaimStatusBadge } from "../components/StatusBadge";
 import { UpdateBanner } from "../components/UpdateBanner";

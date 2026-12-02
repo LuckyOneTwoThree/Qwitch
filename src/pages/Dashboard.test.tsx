@@ -14,6 +14,7 @@ const launchToolClient = vi.fn().mockResolvedValue(undefined);
 const ctxValue = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
 vi.mock("../context/QwitchContext", () => ({
   useQwitch: () => ctxValue.current,
+  useFeedback: () => ctxValue.current,
   useOptionalQwitch: () => ctxValue.current,
 }));
 const baseCtx: Record<string, unknown> = {

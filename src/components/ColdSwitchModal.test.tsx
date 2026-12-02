@@ -5,7 +5,10 @@ import { MOCK_ADAPTERS } from "../data/mockStore";
 import type { AccountSummary } from "../types/qwitch";
 
 const h = vi.hoisted(() => ({ useQwitch: vi.fn() }));
-vi.mock("../context/QwitchContext", () => ({ useQwitch: h.useQwitch }));
+vi.mock("../context/QwitchContext", () => ({
+  useQwitch: h.useQwitch,
+  useFeedback: h.useQwitch,
+}));
 
 import { ColdSwitchModal } from "./ColdSwitchModal";
 

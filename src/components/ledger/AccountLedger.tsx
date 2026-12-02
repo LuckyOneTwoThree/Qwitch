@@ -12,7 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { AccountSummary } from "../../types/qwitch";
-import { useQwitch } from "../../context/QwitchContext";
+import { useFeedback, useQwitch } from "../../context/QwitchContext";
 import { ToolBrandIcon } from "../ToolBrandIcon";
 import { OverflowMenu } from "../ui/OverflowMenu";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
@@ -74,8 +74,8 @@ export function AccountLedger({
     toggleAccountDisabled,
     deleteAccount,
     launchToolClient,
-    batchProgress,
   } = useQwitch();
+  const { batchProgress } = useFeedback();
 
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   const { t } = useI18n();

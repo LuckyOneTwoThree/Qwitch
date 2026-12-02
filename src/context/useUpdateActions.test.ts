@@ -13,7 +13,10 @@ const h = vi.hoisted(() => ({
   invoke: vi.fn(),
 }));
 
-vi.mock("../context/QwitchContext", () => ({ useQwitch: h.useQwitch }));
+vi.mock("../context/QwitchContext", () => ({
+  useQwitch: h.useQwitch,
+  useFeedback: h.useQwitch,
+}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: h.invoke }));
 
 import { useUpdateActions } from "./useUpdateActions";

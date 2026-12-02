@@ -12,7 +12,7 @@ import {
   Puzzle,
   X,
 } from "lucide-react";
-import { useQwitch } from "../context/QwitchContext";
+import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { getVisibleTools } from "../domain/toolRegistry";
 import { ToolBrandIcon } from "./ToolBrandIcon";
 import { Modal } from "./ui/Modal";
@@ -45,8 +45,8 @@ export function ImportAccountModal({
   onOpenPluginSettings?: () => void;
 }) {
   const { t, resolvedLocale } = useI18n();
-  const { adapters, importAccount, pickFolder, pickFile, inspectProfileDir, showToast } =
-    useQwitch();
+  const { adapters, importAccount, pickFolder, pickFile, inspectProfileDir } = useQwitch();
+  const { showToast } = useFeedback();
   const titleId = useId();
   const visibleTools = useMemo(
     () => getVisibleTools(adapters, resolvedLocale),

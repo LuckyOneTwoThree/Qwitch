@@ -9,7 +9,10 @@ const h = vi.hoisted(() => ({
   useQwitch: vi.fn(),
   poolOverride: null as Record<string, unknown> | null,
 }));
-vi.mock("../context/QwitchContext", () => ({ useQwitch: h.useQwitch }));
+vi.mock("../context/QwitchContext", () => ({
+  useQwitch: h.useQwitch,
+  useFeedback: h.useQwitch,
+}));
 vi.mock("../context/usePoolPrototypeStore", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../context/usePoolPrototypeStore")>();
   return {

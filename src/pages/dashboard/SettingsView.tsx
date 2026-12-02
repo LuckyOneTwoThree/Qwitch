@@ -36,7 +36,7 @@ const SETTINGS_TAB_IDS: ReadonlyArray<SettingsTabId> = [
   "plugins",
   "about",
 ];
-import { useQwitch } from "../../context/QwitchContext";
+import { useFeedback, useQwitch } from "../../context/QwitchContext";
 import { UpdateCard } from "../../components/UpdateCard";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
@@ -129,8 +129,8 @@ export function SettingsView({
     setLogRetention,
     refreshClientStatuses,
     saveAppSettings,
-    showToast,
   } = useQwitch();
+  const { showToast } = useFeedback();
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab ?? "general");
 

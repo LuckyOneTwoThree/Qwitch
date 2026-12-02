@@ -23,8 +23,8 @@ vi.mock("../../context/QwitchContext", () => ({
     setLogRetention: vi.fn(),
     refreshClientStatuses,
     saveAppSettings,
-    showToast,
   }),
+  useFeedback: () => ({ showToast }),
 }));
 vi.mock("../../components/UpdateCard", () => ({ UpdateCard: () => null }));
 

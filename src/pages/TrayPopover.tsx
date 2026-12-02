@@ -18,7 +18,7 @@ import {
   Sun,
   Unlink,
 } from "lucide-react";
-import { useQwitch } from "../context/QwitchContext";
+import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { isApiProviderToolId } from "../types/apiProvider";
 import { usePoolPrototype } from "../context/usePoolPrototypeStore";
 import { useUpdateActions } from "../context/useUpdateActions";
@@ -59,18 +59,16 @@ export function TrayPopover({
     clientStatuses,
     claimDailyBatch,
     requestColdSwitch,
-    switchDialog,
     cancelColdSwitch,
     refreshAllQuotas,
     refreshClientStatuses,
-    batchProgress,
     cstDayKey,
     theme,
     toggleTheme,
     quitApp,
-    updateInfo,
     isTauriRuntime,
   } = useQwitch();
+  const { switchDialog, batchProgress, updateInfo } = useFeedback();
 
   const accounts = useMemo(
     () => allAccounts.filter((a) => !isApiProviderToolId(a.toolId)),

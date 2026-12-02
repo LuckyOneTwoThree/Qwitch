@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ArrowUpRight, Download, Loader2, Sparkles, X } from "lucide-react";
-import { useQwitch } from "../context/QwitchContext";
+import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { useUpdateActions } from "../context/useUpdateActions";
 import { useI18n } from "../i18n";
 
@@ -26,7 +26,8 @@ export function UpdateBanner({
   dismissed?: boolean;
   onDismiss?: () => void;
 }) {
-  const { isTauriRuntime, updateInfo: info } = useQwitch();
+  const { isTauriRuntime } = useQwitch();
+  const { updateInfo: info } = useFeedback();
   const { t } = useI18n();
   const [localDismissed, setLocalDismissed] = useState(false);
   const dismissed = controlledDismissed ?? localDismissed;

@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, Info, Loader2, X } from "lucide-react";
-import { useQwitch } from "../context/QwitchContext";
+import { useFeedback } from "../context/QwitchContext";
 import { useI18n } from "../i18n";
 
 /** 批量完成的视觉归类：失败（异常/失败字样）、全部跳过（无一成功）、成功。
@@ -47,7 +47,7 @@ export function BatchClaimBanner({
   compact?: boolean;
   inline?: boolean;
 }) {
-  const { batchProgress, dismissBatchProgress } = useQwitch();
+  const { batchProgress, dismissBatchProgress } = useFeedback();
   const { t } = useI18n();
   if (!batchProgress) return null;
 

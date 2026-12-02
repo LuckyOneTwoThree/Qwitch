@@ -34,7 +34,7 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import { useQwitch } from "../context/QwitchContext";
+import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { AccountCard } from "../components/AccountCard";
 import { AccountLedger } from "../components/ledger/AccountLedger";
 import { AccountDrawer } from "../components/ledger/AccountDrawer";
@@ -182,7 +182,6 @@ export function Dashboard({
     adapters,
     refreshAllQuotas,
     claimDailyBatch,
-    batchProgress,
     appSettings,
     customClientPaths,
     clientStatuses,
@@ -193,8 +192,8 @@ export function Dashboard({
     theme,
     toggleTheme,
     quitApp,
-    updateInfo,
   } = useQwitch();
+  const { batchProgress, updateInfo } = useFeedback();
 
   // 更新动作统一走 hook（安装 / 打开下载页），避免三处入口各自实现导致分叉
   const {

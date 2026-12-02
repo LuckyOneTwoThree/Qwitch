@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import type { AccountSummary, AuthMethod } from "../../types/qwitch";
-import { useQwitch } from "../../context/QwitchContext";
+import { useFeedback, useQwitch } from "../../context/QwitchContext";
 import { ToolBrandIcon } from "../ToolBrandIcon";
 import { OverflowMenu } from "../ui/OverflowMenu";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
@@ -185,8 +185,8 @@ export function AccountDrawer({
     launchToolClient,
     renameAccount,
     recoverAccount,
-    batchProgress,
   } = useQwitch();
+  const { batchProgress } = useFeedback();
 
   const { t } = useI18n();
   const [refreshing, setRefreshing] = React.useState(false);

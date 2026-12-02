@@ -1585,7 +1585,11 @@ export function Dashboard({
         <header
           onMouseDown={usesCustomTitleBar ? onTitleBarMouseDown : undefined}
           onDoubleClick={usesCustomTitleBar ? onTitleBarDoubleClick : undefined}
-          className="z-20 flex shrink-0 items-start justify-between gap-x-2 border-b border-zinc-200/60 bg-white/80 px-4 pt-2 pb-2.5 backdrop-blur-xl dark:border-white/[0.06] dark:bg-[#111216]/80"
+          className={`z-20 flex shrink-0 items-start justify-between gap-x-2 border-b border-zinc-200/60 bg-white/80 px-4 pb-2.5 backdrop-blur-xl dark:border-white/[0.06] dark:bg-[#111216]/80 ${
+            // macOS 走 Overlay 标题栏，红绿灯浮在内容之上；这里预留与侧栏 `h-10`
+            // 相同的顶部空间，避免折叠侧栏时标题与绿钮贴在一起、两列顶部错位。
+            reservesTrafficLightSpace ? "pt-10" : "pt-2"
+          }`}
         >
           <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-2">
             <div className="flex min-w-[160px] flex-1 items-center gap-2.5">

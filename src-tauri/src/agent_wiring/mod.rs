@@ -2354,9 +2354,11 @@ fn verify_agent_written_config(
                         .and_then(Value::as_str)
                     {
                         Some("bearer") | Some("x-api-key") | None => {}
-                        Some(other) => return Err(format!(
+                        Some(other) => {
+                            return Err(format!(
                             "inferenceGatewayAuthScheme 只能是 bearer/x-api-key，实际 \"{other}\""
-                        )),
+                        ))
+                        }
                     }
                     if lib_doc
                         .get("inferenceGatewayBaseUrl")

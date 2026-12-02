@@ -26,9 +26,9 @@
 <details>
 <summary>目录</summary>
 
-- [Qwitch 适合你吗](#qwitch-适合你吗) · [快速开始](#快速开始) · [支持的账号与 Agent](#支持的账号与-agent)
-- [它怎么工作](#它怎么工作) · [能做什么](#能做什么) · [安全与隐私](#安全与隐私)
-- [常见问题](#常见问题) · [开发](#开发) · [文档](#文档) · [当前限制](#当前限制)
+- [它怎么工作](#它怎么工作) · [快速开始](#快速开始) · [核心能力](#核心能力)
+- [支持的账号与 Agent](#支持的账号与-agent) · [安全与隐私](#安全与隐私) · [常见问题](#常见问题)
+- [开发](#开发) · [文档](#文档) · [当前限制](#当前限制)
 
 </details>
 
@@ -39,21 +39,25 @@
 
 <p align="center"><sub>主窗口 · 账号额度与签到总览（跟随系统明暗主题）</sub></p>
 
-> **关于版本**：本 README 描述 `main` 分支当前代码状态，最新安装包为 v0.9.10；下方截图取自当前代码的浏览器 Mock 预览，账号与额度均为示例数据。
 
-## Qwitch 适合你吗？
+## 它怎么工作
 
-同一个 AI 工具开了多个账号，额度、签到和登录状态分散在不同地方；Codex、Claude、OpenCode 又各自需要一套配置。Qwitch 把这些事情放到一个桌面应用里：
+Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收进一个桌面应用，所有请求仅在 `127.0.0.1` 本机回环流转。
 
-- 一个窗口查看多个工具的账号、额度与签到。
-- 手动领取每日积分或 Credits，不用逐个打开客户端。
-- 一键切换桌面登录，失败自动回滚。
-- 本机网关把已有订阅模型接给多个 Agent，改配置前先备份。
-- 账号工具与 Agent 接入统一以插件清单管理，也可安装外部插件扩展（实验性）。
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagrams/architecture-dark.svg">
+    <img src="docs/assets/diagrams/architecture-light.svg" width="900" alt="Qwitch 整体架构：Agent 客户端经本地三协议网关与号池调度接入订阅账号、API 资产与双端插件">
+  </picture>
+  <br><sub>整体架构 · Agent 客户端经本地三协议网关与号池调度接入订阅账号、API 资产与双端插件</sub>
+</p>
 
-适合同时使用多个工具、多个账号或多个 Agent 的人；如果你只有一个账号、只用一个官方客户端，Qwitch 帮助不大。它不做云端同步、团队共享、远程网关或批量注册，也不绕过平台计费与限制。
+- **账号库**：账号、AES-256-GCM 加密凭据、额度快照与操作日志存于本机 SQLite；主密钥优先放系统钥匙串。
+- **本地网关**：只监听 `127.0.0.1:8187`（默认关闭），在 OpenAI Chat / Responses / Anthropic Messages 之间双向互转，按号池规则选号转发；每个 Agent 独立令牌，同工具内选号、不跨工具顶替、不偷换模型。
+- **Agent 接入**：直接写入 6 个桌面客户端（Codex、Claude、OpenCode、DeepSeek Harness、MiMo Code、ZCode）的配置，改前加密备份、落盘自检、可一键还原。
+- **插件底座（实验性）**：内置工具与 Agent 接入统一走插件清单，经同一兼容引擎评估；外部插件默认不加载。
 
-这里的 Agent 指 Codex、Claude、OpenCode、DeepSeek Harness、MiMo Code、ZCode 这类会调用模型的桌面应用。
+适合同时使用多个 AI 工具、多个账号或多个桌面 Agent 的人；如果只用一个账号、一个官方客户端，帮助不大。Qwitch 不做云端同步、团队共享、远程网关或批量注册，也不绕过平台计费与限制。
 
 ## 快速开始
 
@@ -65,100 +69,7 @@
 
 > macOS 安装包未签名，首次打开若被 Gatekeeper 拦截，按 [FAQ](#常见问题) 放行；Windows 首次安装 SmartScreen 可能提示「仍要运行」。软件更新在启动后查询 GitHub Releases，Windows 校验 SHA256 后自动升级，macOS 给出对应架构安装包与放行步骤。
 
-## 支持的账号与 Agent
-
-### 订阅账号与 API 资产
-
-上游资产分两类：7 个内置桌面客户端「订阅账号」，以及独立管理的「API 资产」——34 组厂商预设（国内官方 / Coding Plan / 国际官方 / 聚合中转 / 本地自定义），也支持任意 OpenAI / Anthropic / Responses 兼容中转与同厂商多 Key 号池。API 资产页按「厂商目录 + 详情」布局，支持搜索、分类与多 Key 批量录入、逐把测通。
-
-| 工具 | 额度与签到 | 导入方式 | 切换桌面登录 | 加入号池 |
-| --- | --- | --- | --- | --- |
-| **Trae CN** | 额度与套餐；每日签到 Credits | 内置网页登录 / 本机读取 / Token | 支持 | 支持 |
-| **WorkBuddy** | 签到状态；每日签到与积分领取 | 内置登录 / 本机凭据 / Token | 支持 | 支持 |
-| **Qoder CN** | 活动 Credits；一键领取 | 本机读取 / 内置 OAuth（PKCE）授权 / PAT | 支持 | 支持 |
-| **MiniMax Code CN** | 积分水位；每日签到 | 本机读取 / 内置设备码授权 / Token | 支持 | 支持 |
-| **LobsterAI（有道龙虾）** | 积分水位；每日签到 | 内置 OAuth 授权 / 本机读取 / Token | 支持 | 支持 |
-| **豆包工作** | 多类额度与额度包；每日签到（绑定桌面端登录账号） | 内置网页登录（Cookie） / 本机读取 / Cookie 或 cURL | 支持（需本机登录快照） | 支持 |
-| **码道 CodeArts** | 积分水位；每日签到一键领取 | 本机读取 / 独立 OAuth / Token | 支持（仅 macOS，需本机会话快照） | 支持（本机只读 / 独立 OAuth） |
-| **API 资产（多厂商）** | 连通性与延迟探测（不模拟进度条） | 34 组预设或自定义 Base URL + 多 Key 批量导入 / 逐把测通 | — | 支持（T1 平权，多 Key 主备/轮询） |
-
-说明：
-
-- 7 个内置工具均以 **Rust 原生协议**接入网关；v0.9.0 起与 Agent 接入统一走插件清单，可在插件中心启停。
-- **豆包工作**：原生 HTTP/SSE 上游，支持流式 / 非流式与临时会话清理；切号需先「关联本机」（保存整份 profile 快照），只写 Cookie 不足以进入登录态。
-- **码道 CodeArts**：华为云签名上游，支持 `USER_LOGIN` 每日签到；本机只读凭据可直接参与调度且不消耗一次性 `refreshToken`；macOS 支持双向切号并自动回吸轮换令牌。
-- **API 资产测通**：除模型目录外会发一次极小补全，避免「Key 无余额 / 无权限」假阳性；只有上游明确拒绝（401/402/403）才降级账号状态。
-- Trae / Qoder 国际版无每日签到，暂未内置。
-
-<details>
-<summary>API 资产页：厂商目录 + 详情（深色）</summary>
-
-<img src="docs/assets/screenshots/api-assets-dark.png?v=2" alt="API 资产页：左侧厂商目录，右侧当前厂商的 Key、模型与端点配置" />
-
-</details>
-
-### 接入的 Agent
-
-Qwitch 可以写入 6 个桌面客户端的配置，另外提供通用 OpenAI / Anthropic 端点。
-
-| Agent | 接口 | Qwitch 会做什么 |
-| --- | --- | --- |
-| **Codex 桌面版** | OpenAI Responses | 写入独立的 `qwitch` provider 和模型清单；没有匹配的模型时，仍走 Codex 自己的登录。 |
-| **Claude 桌面版** | Anthropic Messages | 写入网关配置；非 Anthropic 模型会换成 `mythos-qwitch-*` 名称通过白名单；macOS 使用独立副本，不影响原客户端。 |
-| **DeepSeek Harness (DSH)** | OpenAI Chat | 修改 profile 里的 `llm-pi-ai` 段和凭据文件，只动 Qwitch 自己写入的部分。 |
-| **OpenCode** | OpenAI Chat | 写入 `opencode.jsonc` / `opencode.json` 的 provider，兼容 v1 和 v2 两种结构。 |
-| **MiMo Code** | OpenAI Chat | 写入 `~/.config/mimocode/mimocode.jsonc`，重启后生效。 |
-| **ZCode** | Anthropic Messages | 写入 `~/.zcode/v2/config.json` 与 `provider_config.json`，重启后生效。 |
-| **通用端点** | OpenAI / Anthropic | 给出 `BASE_URL` 和 Key，供任意兼容客户端使用。 |
-
-所有写入都会先加密备份并显示配置差异；原文件解析失败即中止，不会用空配置覆盖。写入后会按目标客户端的真实约束做落盘自检（枚举取值、关键字段、provider 段代际），不通过就回滚并报出具体字段，避免静默写坏配置。
-
-需要接入其它 OpenAI / Anthropic 兼容客户端（如 IDE、CLI 工具）时，可以编写声明式「入口插件」扩展，不用改 Qwitch 本体，见[插件扩展](#插件扩展实验性)。
-
-<details>
-<summary>各 Agent 的配置文件位置</summary>
-
-| Agent | 文件 |
-| --- | --- |
-| Codex 桌面版 | `~/.codex/config.toml` + `~/.codex/qwitch_models.json` |
-| Claude 桌面版 | `Claude/claude_desktop_config.json` + `Claude-3p/` |
-| DeepSeek Harness | `~/.dsh/profiles/*/cordis.patch.yml` + `.env` + `.credentials.yaml` |
-| OpenCode | `opencode.jsonc` / `opencode.json` |
-| MiMo Code | `~/.config/mimocode/mimocode.jsonc` |
-| ZCode | `~/.zcode/v2/config.json` + `~/.zcode/v2/provider_config.json` |
-
-</details>
-
-## 它怎么工作
-
-Qwitch 由四部分组成：
-
-- **账号库**：账号、加密凭据、额度快照与操作日志存于本机 SQLite；主密钥优先放系统钥匙串。
-- **本地网关**：只监听 `127.0.0.1:8187`，在 OpenAI Chat / Responses / Anthropic Messages 之间互转，按模型与号池规则选号后转发上游。
-- **Agent 接入**：直接写入 6 个客户端的配置（网关地址、令牌、模型清单），改前备份、解绑还原。
-- **插件底座（实验性）**：入口 / 出口插件经同一兼容引擎评估后参与路由；内置工具也走这套清单，外部插件默认不加载。
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagrams/architecture-dark.svg">
-    <img src="docs/assets/diagrams/architecture-light.svg" width="900" alt="Qwitch 整体架构：Agent 客户端经本地三协议网关与号池调度接入订阅账号、API 资产与双端插件">
-  </picture>
-  <br><sub>整体架构 · Agent 客户端经本地三协议网关与号池调度接入订阅账号、API 资产与双端插件</sub>
-</p>
-
-网关只接受本机请求，每个 Agent 使用独立令牌；号池只在同一工具内选账号，不会跨工具顶替，也不会偷换模型。
-
-## 能做什么
-
-| 能力 | 一句话 | 详见 |
-| --- | --- | --- |
-| 账号与额度 | 多工具账号集中查看额度、签到状态，手动领取 | [↓](#账号额度和签到) |
-| 桌面切号 | 事务式切换登录，失败自动回滚 | [↓](#切换桌面账号) |
-| 本地网关 | 三协议互转 + 号池选号、冷却、凭据刷新 | [↓](#本地网关与号池) |
-| Agent 接入 | 6 个客户端配置写入，改前备份、可还原 | [↓](#agent-接入与还原) |
-| 插件扩展 | 声明式 / 脚本插件扩展入口与出口（实验性） | [↓](#插件扩展实验性) |
-| 路由观测 | 逐跳记录模型、账号、耗时与 token 用量 | [↓](#路由观测) |
-| 托盘 | 不打开主窗口也能查额、领取、切号、管网关 | [↓](#托盘) |
+## 核心能力
 
 ### 账号、额度和签到
 
@@ -277,6 +188,70 @@ Qwitch 由四部分组成：
 唯一的自动行为是**凭据保活**（无界面开关）：启动 45 秒后开始，每 20 分钟巡检可用账号，优先从本机客户端回吸最新凭据，其余走 OAuth 续期 / Cookie 保活；失效退避 6 小时、瞬时错误 10 分钟。它只维护登录态，不查额度、不签到、不切号。
 
 批量操作严格串行并带随机抖动；401 标记过期，403 / 429 暂停并熔断对应工具，连续 3 次 5xx 也熔断。
+
+## 支持的账号与 Agent
+
+### 订阅账号与 API 资产
+
+上游资产分两类：7 个内置桌面客户端「订阅账号」，以及独立管理的「API 资产」——34 组厂商预设（国内官方 / Coding Plan / 国际官方 / 聚合中转 / 本地自定义），也支持任意 OpenAI / Anthropic / Responses 兼容中转与同厂商多 Key 号池。API 资产页按「厂商目录 + 详情」布局，支持搜索、分类与多 Key 批量录入、逐把测通。
+
+| 工具 | 额度与签到 | 导入方式 | 切换桌面登录 | 加入号池 |
+| --- | --- | --- | --- | --- |
+| **Trae CN** | 额度与套餐；每日签到 Credits | 内置网页登录 / 本机读取 / Token | 支持 | 支持 |
+| **WorkBuddy** | 签到状态；每日签到与积分领取 | 内置登录 / 本机凭据 / Token | 支持 | 支持 |
+| **Qoder CN** | 活动 Credits；一键领取 | 本机读取 / 内置 OAuth（PKCE）授权 / PAT | 支持 | 支持 |
+| **MiniMax Code CN** | 积分水位；每日签到 | 本机读取 / 内置设备码授权 / Token | 支持 | 支持 |
+| **LobsterAI（有道龙虾）** | 积分水位；每日签到 | 内置 OAuth 授权 / 本机读取 / Token | 支持 | 支持 |
+| **豆包工作** | 多类额度与额度包；每日签到（绑定桌面端登录账号） | 内置网页登录（Cookie） / 本机读取 / Cookie 或 cURL | 支持（需本机登录快照） | 支持 |
+| **码道 CodeArts** | 积分水位；每日签到一键领取 | 本机读取 / 独立 OAuth / Token | 支持（仅 macOS，需本机会话快照） | 支持（本机只读 / 独立 OAuth） |
+| **API 资产（多厂商）** | 连通性与延迟探测（不模拟进度条） | 34 组预设或自定义 Base URL + 多 Key 批量导入 / 逐把测通 | — | 支持（T1 平权，多 Key 主备/轮询） |
+
+说明：
+
+- 7 个内置工具均以 **Rust 原生协议**接入网关；v0.9.0 起与 Agent 接入统一走插件清单，可在插件中心启停。
+- **豆包工作**：原生 HTTP/SSE 上游，支持流式 / 非流式与临时会话清理；切号需先「关联本机」（保存整份 profile 快照），只写 Cookie 不足以进入登录态。
+- **码道 CodeArts**：华为云签名上游，支持 `USER_LOGIN` 每日签到；本机只读凭据可直接参与调度且不消耗一次性 `refreshToken`；macOS 支持双向切号并自动回吸轮换令牌。
+- **API 资产测通**：除模型目录外会发一次极小补全，避免「Key 无余额 / 无权限」假阳性；只有上游明确拒绝（401/402/403）才降级账号状态。
+- Trae / Qoder 国际版无每日签到，暂未内置。
+
+<details>
+<summary>API 资产页：厂商目录 + 详情（深色）</summary>
+
+<img src="docs/assets/screenshots/api-assets-dark.png?v=2" alt="API 资产页：左侧厂商目录，右侧当前厂商的 Key、模型与端点配置" />
+
+</details>
+
+### 接入的 Agent
+
+Qwitch 可以写入 6 个桌面客户端的配置，另外提供通用 OpenAI / Anthropic 端点。
+
+| Agent | 接口 | Qwitch 会做什么 |
+| --- | --- | --- |
+| **Codex 桌面版** | OpenAI Responses | 写入独立的 `qwitch` provider 和模型清单；没有匹配的模型时，仍走 Codex 自己的登录。 |
+| **Claude 桌面版** | Anthropic Messages | 写入网关配置；非 Anthropic 模型会换成 `mythos-qwitch-*` 名称通过白名单；macOS 使用独立副本，不影响原客户端。 |
+| **DeepSeek Harness (DSH)** | OpenAI Chat | 修改 profile 里的 `llm-pi-ai` 段和凭据文件，只动 Qwitch 自己写入的部分。 |
+| **OpenCode** | OpenAI Chat | 写入 `opencode.jsonc` / `opencode.json` 的 provider，兼容 v1 和 v2 两种结构。 |
+| **MiMo Code** | OpenAI Chat | 写入 `~/.config/mimocode/mimocode.jsonc`，重启后生效。 |
+| **ZCode** | Anthropic Messages | 写入 `~/.zcode/v2/config.json` 与 `provider_config.json`，重启后生效。 |
+| **通用端点** | OpenAI / Anthropic | 给出 `BASE_URL` 和 Key，供任意兼容客户端使用。 |
+
+所有写入都会先加密备份并显示配置差异；原文件解析失败即中止，不会用空配置覆盖。写入后会按目标客户端的真实约束做落盘自检（枚举取值、关键字段、provider 段代际），不通过就回滚并报出具体字段，避免静默写坏配置。
+
+需要接入其它 OpenAI / Anthropic 兼容客户端（如 IDE、CLI 工具）时，可以编写声明式「入口插件」扩展，不用改 Qwitch 本体，见[插件扩展](#插件扩展实验性)。
+
+<details>
+<summary>各 Agent 的配置文件位置</summary>
+
+| Agent | 文件 |
+| --- | --- |
+| Codex 桌面版 | `~/.codex/config.toml` + `~/.codex/qwitch_models.json` |
+| Claude 桌面版 | `Claude/claude_desktop_config.json` + `Claude-3p/` |
+| DeepSeek Harness | `~/.dsh/profiles/*/cordis.patch.yml` + `.env` + `.credentials.yaml` |
+| OpenCode | `opencode.jsonc` / `opencode.json` |
+| MiMo Code | `~/.config/mimocode/mimocode.jsonc` |
+| ZCode | `~/.zcode/v2/config.json` + `~/.zcode/v2/provider_config.json` |
+
+</details>
 
 ## 安全与隐私
 
@@ -440,6 +415,7 @@ Qwitch/
 
 ## 当前限制
 
+- 文中界面截图取自浏览器 Mock 预览，账号与额度均为示例数据。
 - macOS / Windows 安装包均未签名，首次打开需手动放行。
 - OpenAI Responses 的跨协议增量流式默认关闭；需要时设置 `QWITCH_GATEWAY_RESPONSES_STREAMING=1`。
 - 插件系统仍是实验性能力：能力探针基于清单声明，声明式写入仅 JSON / JSONC，脚本插件仅出口方向。

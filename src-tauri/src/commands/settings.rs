@@ -423,6 +423,42 @@ pub async fn detect_client_status(
     .map_err(|e| format!("探测客户端状态失败: {e}"))?
 }
 
+/// 批量探测多个工具客户端的运行状态。
+///
+/// 前端轮询会对每个可切换工具各发一次 `detect_client_status`，后端每次都会
+/// spawn `ps`/`pgrep`；这里改为一次进程快照判定全部工具，显著降低轮询开销。
+#[tauri::command]
+pub async fn detect_client_status_batch(
+    state: State<'_, AppState>,
+    tool_ids: Vec<String>,
+) -> Result<Vec<ClientHostStatus>, String> {
+    let settings = load_app_settings(&state.db);
+    let host = Arc::clone(&state.host);
+    tokio::task::spawn_blocking(move || {
+        let running = host.running_clients(&tool_ids).map_err(|e| e.to_string())?;
+        Ok(tool_ids
+            .into_iter()
+            .map(|tool_id| {
+                let executable_path = resolve_client_executable(host.as_ref(), &settings, &tool_id)
+                    .map(|p| p.to_string_lossy().to_string());
+                let config_dir = host
+                    .client_config_dir(&tool_id)
+                    .ok()
+                    .map(|p| p.to_string_lossy().to_string());
+                let is_running = running.get(&tool_id).copied().unwrap_or(false);
+                ClientHostStatus {
+                    tool_id,
+                    executable_path,
+                    config_dir,
+                    is_running,
+                }
+            })
+            .collect())
+    })
+    .await
+    .map_err(|e| format!("探测客户端状态失败: {e}"))?
+}
+
 /// 校正“本机使用中”标记：纯本地只读探测各工具客户端当前真实登录账号，
 /// 与本库账号比对后更新 is_active_on_client（读不到真实 uid 的工具跳过，绝不误清；禁止联网或拉起外部解密进程）。
 #[tauri::command]

@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use keyring::Entry;
 use rand::RngCore;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -406,6 +407,17 @@ pub trait PlatformHost: Send + Sync {
     fn client_config_dir(&self, tool_id: &str) -> Result<PathBuf, HostError>;
     fn detect_client_executable(&self, tool_id: &str) -> Option<PathBuf>;
     fn is_client_running(&self, tool_id: &str) -> Result<bool, HostError>;
+    /// 批量探测客户端运行状态。
+    ///
+    /// 默认实现逐个调用 `is_client_running`；本机宿主会覆盖为「一次进程快照
+    /// 判定全部工具」，避免前端轮询时对每个工具各 spawn 一次 `ps`/`pgrep`。
+    fn running_clients(&self, tool_ids: &[String]) -> Result<HashMap<String, bool>, HostError> {
+        let mut out = HashMap::new();
+        for tool_id in tool_ids {
+            out.insert(tool_id.clone(), self.is_client_running(tool_id)?);
+        }
+        Ok(out)
+    }
     /// 判断客户端是否有**任何**进程存在（不区分主进程与辅助进程）。
     ///
     /// 用于「客户端已拉起、但主进程未被确认存活」的兜底判定：
@@ -770,6 +782,38 @@ impl NativePlatformHost {
             }
         }
         None
+    }
+
+    /// 在一次性 `ps -axo pid=,command=` 快照里判断指定进程名是否在运行。
+    ///
+    /// 与 `is_macos_proc_running` 的判定等价（排除 Native Messaging Host /
+    /// Renderer 等辅助 argv），但不额外 spawn `pgrep`/`ps`。
+    #[cfg(target_os = "macos")]
+    fn parse_macos_ps_has_proc(ps_stdout: &str, proc_name: &str) -> bool {
+        let bundle_needle = format!("/Contents/MacOS/{proc_name}");
+        for line in ps_stdout.lines() {
+            let mut parts = line.trim_start().splitn(2, char::is_whitespace);
+            let Some(_pid) = parts.next() else { continue };
+            let Some(command) = parts.next() else {
+                continue;
+            };
+            let command = command.trim();
+            if let Some(idx) = command.find(&bundle_needle) {
+                let after = &command[idx + bundle_needle.len()..];
+                if after.is_empty() || after.starts_with(char::is_whitespace) {
+                    let rest = after.trim();
+                    if rest.is_empty() || !Self::is_macos_helper_argv(rest) {
+                        return true;
+                    }
+                }
+            }
+            let argv0 = command.split_whitespace().next().unwrap_or("");
+            let base = argv0.rsplit('/').next().unwrap_or(argv0);
+            if base == proc_name {
+                return true;
+            }
+        }
+        false
     }
 
     /// 解析 `ps -axo pid=,command=` 的输出，判断指定 `.app` bundle 是否存在非辅助主进程。
@@ -1476,6 +1520,65 @@ impl PlatformHost for NativePlatformHost {
     fn is_client_running(&self, tool_id: &str) -> Result<bool, HostError> {
         let (primary_names, proc_names) = self.resolve_target_process_names(tool_id);
         Self::is_client_running_names(&primary_names, &proc_names)
+    }
+
+    fn running_clients(&self, tool_ids: &[String]) -> Result<HashMap<String, bool>, HostError> {
+        #[cfg(target_os = "macos")]
+        {
+            let output = Command::new("ps")
+                .args(["-axo", "pid=,command="])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .output();
+            let Ok(output) = output else {
+                // ps 不可用（沙箱 / TCC）时退回逐工具探测，保证语义不变
+                let mut out = HashMap::new();
+                for tool_id in tool_ids {
+                    out.insert(tool_id.clone(), self.is_client_running(tool_id)?);
+                }
+                return Ok(out);
+            };
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let mut out = HashMap::new();
+            for tool_id in tool_ids {
+                let (primary_names, proc_names) = self.resolve_target_process_names(tool_id);
+                let running = primary_names
+                    .iter()
+                    .any(|app| Self::parse_macos_ps_has_main_process(&stdout, app))
+                    || proc_names
+                        .iter()
+                        .any(|proc_name| Self::parse_macos_ps_has_proc(&stdout, proc_name));
+                out.insert(tool_id.clone(), running);
+            }
+            Ok(out)
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let mut cmd = Command::new("tasklist");
+            hide_console_std(&mut cmd);
+            let output = cmd.args(["/FO", "CSV", "/NH"]).output()?;
+            let stdout = String::from_utf8_lossy(&output.stdout).to_lowercase();
+            let mut out = HashMap::new();
+            for tool_id in tool_ids {
+                let (exe_names, _) = self.resolve_target_process_names(tool_id);
+                let running = exe_names.iter().any(|exe| {
+                    let needle = format!("\"{}\"", exe.to_lowercase());
+                    stdout.contains(&needle)
+                });
+                out.insert(tool_id.clone(), running);
+            }
+            Ok(out)
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let mut out = HashMap::new();
+            for tool_id in tool_ids {
+                out.insert(tool_id.clone(), false);
+            }
+            Ok(out)
+        }
     }
 
     /// 只要客户端 bundle 下存在任意进程即视为「进程存在」。
@@ -3013,6 +3116,30 @@ mod macos_process_detection_tests {
             ps_helpers,
             "Qoder CN.app"
         ));
+    }
+
+    #[test]
+    fn batch_snapshot_matches_proc_names_and_excludes_helpers() {
+        let ps_main = "\
+101 /Applications/Qoder CN.app/Contents/MacOS/Qoder CN
+102 /Applications/WorkBuddy.app/Contents/MacOS/Electron
+";
+        assert!(NativePlatformHost::parse_macos_ps_has_proc(
+            ps_main, "Qoder CN"
+        ));
+        // Electron 打包客户端的 argv[0] 不是应用名，但 bundle 路径可命中
+        assert!(NativePlatformHost::parse_macos_ps_has_proc(
+            ps_main, "Electron"
+        ));
+        assert!(!NativePlatformHost::parse_macos_ps_has_proc(
+            ps_main, "Trae CN"
+        ));
+
+        let helper_only = "301 /Applications/Qoder CN.app/Contents/MacOS/Qoder CN /Applications/Qoder CN.app/Contents/Resources/native-messaging-host/qoder-app-host.cjs\n";
+        assert!(
+            !NativePlatformHost::parse_macos_ps_has_proc(helper_only, "Qoder CN"),
+            "仅剩 Native Messaging Host 时批量探测也必须判为未运行"
+        );
     }
 
     /// 端到端：本机若真的跑着 WorkBuddy，必须判定为运行中。

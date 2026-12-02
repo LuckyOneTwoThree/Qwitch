@@ -23,6 +23,7 @@ fn main() {
         "check_agent_egress_compatibility_cmd",
         "probe_egress_capabilities_cmd",
         "detect_client_status",
+        "detect_client_status_batch",
         "reconcile_active_accounts",
         "list_accounts",
         "get_account_summary",

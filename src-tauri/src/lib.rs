@@ -772,6 +772,7 @@ pub fn run() {
             commands::check_agent_egress_compatibility_cmd,
             commands::probe_egress_capabilities_cmd,
             commands::detect_client_status,
+            commands::detect_client_status_batch,
             commands::reconcile_active_accounts,
             commands::list_accounts,
             commands::get_account_summary,

@@ -170,17 +170,22 @@ export function useAccountStore({
       if (targets.length === 0) return;
 
       if (isTauriRuntime) {
-        const entries = await Promise.all(
-          targets.map(async (tid) => {
-            try {
-              const status = await invoke<ClientHostStatus>("detect_client_status", {
-                toolId: tid,
-              });
-              return [tid, status] as const;
-            } catch {
-              return [tid, { toolId: tid, isRunning: false } as ClientHostStatus] as const;
-            }
-          })
+        // 批量命令只做一次进程快照，避免对每个工具各 spawn 一次 ps/pgrep
+        let statuses: ClientHostStatus[] = [];
+        try {
+          statuses = await invoke<ClientHostStatus[]>("detect_client_status_batch", {
+            toolIds: targets,
+          });
+        } catch {
+          statuses = [];
+        }
+        const byId = new Map(statuses.map((status) => [status.toolId, status]));
+        const entries = targets.map(
+          (tid) =>
+            [
+              tid,
+              byId.get(tid) ?? ({ toolId: tid, isRunning: false } as ClientHostStatus),
+            ] as const
         );
         setClientStatuses((prev) => {
           let changed = false;

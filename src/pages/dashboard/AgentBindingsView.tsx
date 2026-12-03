@@ -726,6 +726,15 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
     }
     return { label: t("agents.source.staticFallback"), tone: "warn" as const };
   })();
+  const allModelsUnprobed =
+    toolModelOptions.length > 0 &&
+    toolModelOptions.every(
+      (o) =>
+        o.source !== "live" &&
+        o.source !== "client" &&
+        o.source !== "manual" &&
+        o.source !== "preset"
+    );
   const currentStrategy: PoolStrategy = activeAgentPool?.strategy ?? "order";
   const currentSkipActive = activeAgentPool?.skipActiveClientAccount ?? true;
   const currentCooldownSec = activeAgentPool?.cooldownSeconds ?? 60;
@@ -775,7 +784,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
       );
     }
     return (
-      <section className="shrink-0 border-b border-zinc-200/80 bg-zinc-50/55 px-3.5 py-2 dark:border-zinc-800/80 dark:bg-zinc-950/35">
+      <section className="shrink-0 border-b border-zinc-200/70 bg-zinc-50/45 px-3.5 py-1.5 dark:border-zinc-800/80 dark:bg-zinc-950/30">
         <div
           role="tablist"
           aria-label={t("agents.toolRailAria")}
@@ -832,8 +841,8 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   isActive
                     ? "bg-brand-500/12 font-semibold text-brand-900 ring-1 ring-brand-500/35 shadow-2xs dark:bg-brand-400/15 dark:text-brand-100 dark:ring-brand-400/35"
                     : selectedToolCount > 0
-                      ? "bg-emerald-500/[0.07] text-zinc-800 ring-1 ring-emerald-500/20 hover:bg-emerald-500/[0.12] dark:text-zinc-200"
-                      : "bg-white/80 text-zinc-600 ring-1 ring-zinc-200/80 hover:bg-zinc-100 dark:bg-zinc-900/60 dark:text-zinc-400 dark:ring-zinc-800 dark:hover:bg-zinc-800"
+                      ? "bg-emerald-500/[0.06] text-zinc-800 ring-1 ring-emerald-500/20 hover:bg-emerald-500/[0.11] dark:text-zinc-200"
+                      : "bg-white/60 text-zinc-600 ring-1 ring-zinc-200/70 hover:bg-zinc-100 dark:bg-zinc-900/40 dark:text-zinc-400 dark:ring-white/[0.06] dark:hover:bg-zinc-800"
                 }`}
               >
                 <UpstreamMemberIcon toolId={toolId} size="xs" />
@@ -872,13 +881,15 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
   return (
     <div className="flex flex-col overflow-hidden bg-white dark:bg-[#14151a] @3xl:h-full @3xl:min-h-0">
       {/* 顶部固定网关状态栏（整页工作台顶栏，不随左右面板滚动） */}
-      <section className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-zinc-200/80 bg-zinc-50/80 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
-        <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+      <section className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-200/75 bg-zinc-50/75 px-3.5 py-1.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px]">
           <div className="flex items-center gap-1.5">
             <span
               aria-hidden="true"
               className={`h-2 w-2 rounded-full ${
-                gateway.running ? "bg-emerald-500" : "bg-zinc-400"
+                gateway.running
+                  ? "bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.16)]"
+                  : "bg-zinc-400"
               }`}
             />
             <span className="font-semibold text-zinc-900 dark:text-zinc-100">
@@ -1297,7 +1308,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                               afterText: binding.afterSnippet,
                             });
                           }}
-                          className={`inline-flex shrink-0 items-center justify-center gap-1 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-amber-600 @3xl:btn @3xl:btn-xs @3xl:btn-primary @3xl:w-full ${
+                          className={`inline-flex shrink-0 items-center justify-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 transition hover:bg-amber-500/20 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25 @3xl:w-full @3xl:py-1 @3xl:text-[11px] ${
                             agentRailCollapsed ? "@3xl:hidden" : ""
                           }`}
                         >
@@ -1359,7 +1370,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
           className="@container/studio flex min-h-0 min-w-0 flex-1 flex-col bg-white dark:bg-zinc-900/90"
         >
           {/* A. 固定顶栏：Agent 身份、自适应单排主操作与底边下划线 3 分区 Tab */}
-          <section className="shrink-0 border-b border-zinc-200/80 bg-white px-3.5 pt-2.5 dark:border-zinc-800 dark:bg-zinc-900">
+          <section className="shrink-0 border-b border-zinc-200/80 bg-white px-3.5 pt-2 dark:border-zinc-800 dark:bg-zinc-900">
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 <AgentBrandIcon agentId={activeBinding.agentId} size="sm" />
@@ -1516,22 +1527,22 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             </div>
 
             {activeBinding.status === "drifted" && activeBinding.driftReason && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-900 dark:text-amber-200">
                 <div className="flex items-start gap-2">
-                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>{activeBinding.driftReason}</span>
                 </div>
               </div>
             )}
 
             {activeBinding.status === "needs_restart" && activeBinding.restartHint && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-900 dark:text-sky-200">
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-900 dark:text-sky-200">
                 <span>{activeBinding.restartHint}</span>
               </div>
             )}
 
             {activeBinding.proxyWarning && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-3 py-1.5 text-xs text-amber-900 dark:text-amber-200">
                 <span>{activeBinding.proxyWarning}</span>
                 <button
                   type="button"
@@ -1837,9 +1848,9 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     </div>
                   )}
 
-                  {/* 搜索与快速筛选栏 */}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="relative min-w-[160px] flex-1">
+                  {/* 搜索、快速筛选与批量勾选合并为单条紧凑工作栏 */}
+                  <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-zinc-200/70 bg-zinc-50/75 p-1.5 dark:border-zinc-800/80 dark:bg-zinc-950/45">
+                    <div className="relative min-w-[150px] flex-1">
                       <Search
                         className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
                         aria-hidden="true"
@@ -1850,7 +1861,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                         value={modelSearch}
                         onChange={(e) => setModelSearch(e.target.value)}
                         placeholder={t("agents.searchModelsPlaceholder")}
-                        className="field-input w-full bg-zinc-50 py-1 pr-8 pl-8 focus:bg-white dark:bg-zinc-950/60"
+                        className="field-input w-full bg-white py-1 pr-7 pl-8 focus:bg-white dark:bg-zinc-900/80"
                       />
                       {modelSearch && (
                         <button
@@ -1880,76 +1891,80 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                           onClick={() => setModelQuickFilter(tab.id)}
                           className={`rounded-lg px-2 py-1 text-[11px] font-medium transition ${
                             modelQuickFilter === tab.id
-                              ? "bg-brand-700 text-white dark:bg-brand-400 dark:text-zinc-950"
-                              : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200/70 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                              ? "bg-brand-700 text-white shadow-2xs dark:bg-brand-400 dark:text-zinc-950"
+                              : "bg-white/80 text-zinc-600 hover:bg-zinc-200/70 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-700"
                           }`}
                         >
                           {tab.label}
                         </button>
                       ))}
                     </div>
-                  </div>
 
-                  {/* 一键批量勾选工具栏 */}
-                  <div
-                    role="toolbar"
-                    aria-label={t("agents.ui.modelBulkToolbarAria")}
-                    className="flex flex-wrap items-center gap-1.5 border-b border-zinc-100 pb-2 dark:border-zinc-800/80"
-                  >
-                    <button
-                      type="button"
-                      disabled={scopeNotSelectable}
-                      onClick={() =>
-                        selectAllAgentToolModels(
-                          activeBinding.agentId,
-                          activeToolId,
-                          modelSearch || modelQuickFilter !== "all"
-                            ? filteredToolModels.map((m) => m.id)
-                            : undefined
-                        )
-                      }
-                      className="btn btn-xs btn-secondary gap-1"
+                    <span
+                      aria-hidden="true"
+                      className="hidden h-4 w-px bg-zinc-200/80 @4xl:block dark:bg-zinc-800"
+                    />
+
+                    <div
+                      role="toolbar"
+                      aria-label={t("agents.ui.modelBulkToolbarAria")}
+                      className="flex flex-wrap items-center gap-1"
                     >
-                      <CheckSquare className="h-3 w-3 text-brand-600 dark:text-brand-400" aria-hidden="true" />
-                      {t("agents.selectAllCurrent")}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={scopeNotSelectable}
-                      onClick={() =>
-                        selectLowRateAgentToolModels(activeBinding.agentId, activeToolId)
-                      }
-                      className="btn btn-xs btn-secondary gap-1"
-                    >
-                      <Flame className="h-3 w-3 text-emerald-500" aria-hidden="true" />
-                      {t("agents.selectFreeLow")}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={scopeNotSelectable}
-                      onClick={() =>
-                        invertAgentToolModels(
-                          activeBinding.agentId,
-                          activeToolId,
-                          modelSearch || modelQuickFilter !== "all"
-                            ? filteredToolModels.map((m) => m.id)
-                            : undefined
-                        )
-                      }
-                      className="btn btn-xs btn-secondary"
-                    >
-                      {t("agents.ui.invertSelection")}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={scopeNotSelectable || enabledBareModelIds.length === 0}
-                      onClick={() =>
-                        clearAgentToolModels(activeBinding.agentId, activeToolId)
-                      }
-                      className="btn btn-xs btn-secondary text-rose-600 hover:bg-rose-50 disabled:opacity-45 dark:text-rose-400 dark:hover:bg-rose-950/40"
-                    >
-                      {t("agents.clearTool")}
-                    </button>
+                      <button
+                        type="button"
+                        disabled={scopeNotSelectable}
+                        onClick={() =>
+                          selectAllAgentToolModels(
+                            activeBinding.agentId,
+                            activeToolId,
+                            modelSearch || modelQuickFilter !== "all"
+                              ? filteredToolModels.map((m) => m.id)
+                              : undefined
+                          )
+                        }
+                        className="btn btn-xs btn-ghost gap-1 text-zinc-700 hover:bg-white dark:text-zinc-200 dark:hover:bg-zinc-800"
+                      >
+                        <CheckSquare className="h-3 w-3 text-brand-600 dark:text-brand-400" aria-hidden="true" />
+                        {t("agents.selectAllCurrent")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={scopeNotSelectable}
+                        onClick={() =>
+                          selectLowRateAgentToolModels(activeBinding.agentId, activeToolId)
+                        }
+                        className="btn btn-xs btn-ghost gap-1 text-zinc-700 hover:bg-white dark:text-zinc-200 dark:hover:bg-zinc-800"
+                      >
+                        <Flame className="h-3 w-3 text-emerald-500" aria-hidden="true" />
+                        {t("agents.selectFreeLow")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={scopeNotSelectable}
+                        onClick={() =>
+                          invertAgentToolModels(
+                            activeBinding.agentId,
+                            activeToolId,
+                            modelSearch || modelQuickFilter !== "all"
+                              ? filteredToolModels.map((m) => m.id)
+                              : undefined
+                          )
+                        }
+                        className="btn btn-xs btn-ghost text-zinc-700 hover:bg-white dark:text-zinc-200 dark:hover:bg-zinc-800"
+                      >
+                        {t("agents.ui.invertSelection")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={scopeNotSelectable || enabledBareModelIds.length === 0}
+                        onClick={() =>
+                          clearAgentToolModels(activeBinding.agentId, activeToolId)
+                        }
+                        className="btn btn-xs btn-ghost text-rose-600 hover:bg-rose-50 disabled:opacity-45 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                      >
+                        {t("agents.clearTool")}
+                      </button>
+                    </div>
                   </div>
 
                   {/* 双列宽松模型复选列表 */}
@@ -1999,7 +2014,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                         return (
                           <div
                             key={opt.id}
-                            className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-xs transition ${
+                            className={`group flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-xs transition ${
                               isCurrentDefault
                                 ? "border-amber-500/50 bg-amber-500/[0.07] dark:border-amber-400/40"
                                 : checked
@@ -2085,7 +2100,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                     >
                                       {t("agents.ui.sourceClient")}
                                     </span>
-                                  ) : opt.source !== "live" ? (
+                                  ) : opt.source !== "live" && !allModelsUnprobed ? (
                                     <span
                                       className="rounded bg-amber-500/12 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300"
                                       title={t("agents.ui.sourceCacheDesc")}
@@ -2114,7 +2129,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
 
                             {isCurrentDefault ? (
                               <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
-                                <Star className="h-3 w-3 fill-current" aria-hidden="true" />
+                                <Star className="h-3 w-3 animate-check-pop fill-current" aria-hidden="true" />
                                 {t("agents.ui.defaultModel")}
                               </span>
                             ) : (
@@ -2128,7 +2143,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                     opt.id
                                   )
                                 }
-                                className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-brand-700 transition hover:bg-brand-500/10 disabled:opacity-40 disabled:hover:bg-transparent dark:text-brand-300"
+                                className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-zinc-400 transition hover:bg-brand-500/10 group-hover:text-brand-700 disabled:opacity-40 disabled:hover:bg-transparent dark:text-zinc-500 dark:group-hover:text-brand-300"
                               >
                                 {t("agents.ui.setDefault")}
                               </button>

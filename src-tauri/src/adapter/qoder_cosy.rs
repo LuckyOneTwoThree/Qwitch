@@ -446,6 +446,7 @@ pub fn build_qoder_body(
     model_source: &str,
     display_name: &str,
     max_input_tokens: u64,
+    enable_thinking: Option<bool>,
 ) -> Value {
     let built = build_qoder_messages(ir.system_prompt.as_deref(), &ir.messages);
     let sys_block = built["system_block"].clone();
@@ -460,8 +461,10 @@ pub fn build_qoder_body(
     let task_id = Uuid::new_v4().to_string();
 
     let max_tokens = ir.max_tokens.unwrap_or(32000);
+    // 客户端未指定时保持历史默认（关闭），只有显式请求才开启思考
+    let enable_thinking = enable_thinking.unwrap_or(false);
     let parameters = json!({
-        "enable_thinking": false,
+        "enable_thinking": enable_thinking,
         "max_tokens": max_tokens,
     });
 
@@ -622,13 +625,32 @@ mod tests {
             tool_choice: None,
             max_tokens: Some(1024),
             temperature: None,
+            thinking: None,
         };
-        let b = build_qoder_body(&ir, "deepseek-v4.1-flash", "system", "DeepSeek", 200000);
+        let b = build_qoder_body(
+            &ir,
+            "deepseek-v4.1-flash",
+            "system",
+            "DeepSeek",
+            200000,
+            None,
+        );
         assert_eq!(b["agent_id"], "agent_common");
         assert_eq!(b["model_config"]["key"], "deepseek-v4.1-flash");
         assert_eq!(b["business"]["model_key"], "deepseek-v4.1-flash");
         assert_eq!(b["parameters"]["max_tokens"], 1024);
+        assert_eq!(b["parameters"]["enable_thinking"], false);
         assert!(b["messages"].as_array().unwrap().len() >= 2);
+
+        let enabled = build_qoder_body(
+            &ir,
+            "deepseek-v4.1-flash",
+            "system",
+            "DeepSeek",
+            200000,
+            Some(true),
+        );
+        assert_eq!(enabled["parameters"]["enable_thinking"], true);
     }
 }
 

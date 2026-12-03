@@ -21,6 +21,8 @@ export interface PoolModelPolicy {
   /** null 表示严格锁定该模型，绝不静默切换；非 null 为显式指定的兜底降级模型 */
   fallbackModelId: string | null;
   claudeAliasId?: string;
+  /** 池子级默认思考档；null/undefined 表示跟随客户端 */
+  defaultThinking?: "off" | "auto" | "minimal" | "low" | "medium" | "high" | "xhigh" | null;
 }
 
 export interface PoolMember {

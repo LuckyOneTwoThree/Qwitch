@@ -469,6 +469,7 @@ mod tests {
                 enabled: true,
                 fallback_model_id: None,
                 claude_alias_id: None,
+                default_thinking: None,
             }],
             members: vec![
                 // T1 WorkBuddy low quota comes first in priority, Trae high quota in T1, WorkBuddy higher quota #3
@@ -550,12 +551,14 @@ mod tests {
                     enabled: true,
                     fallback_model_id: None,
                     claude_alias_id: None,
+                    default_thinking: None,
                 },
                 PoolModelPolicy {
                     model_id: "claude-sonnet-4.6".into(),
                     enabled: true,
                     fallback_model_id: None,
                     claude_alias_id: None,
+                    default_thinking: None,
                 },
             ],
             members: vec![
@@ -631,6 +634,7 @@ mod tests {
                 enabled: true,
                 fallback_model_id: None,
                 claude_alias_id: None,
+                default_thinking: None,
             }],
             members: vec![
                 make_member(
@@ -1058,6 +1062,7 @@ mod tests {
                 enabled: true,
                 fallback_model_id: None,
                 claude_alias_id: None,
+                default_thinking: None,
             }],
             members,
             today_requests: 0,

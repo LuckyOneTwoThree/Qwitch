@@ -1,5 +1,6 @@
 pub(crate) mod doubao;
 pub mod ir;
+mod reasoning;
 pub mod scheduler;
 pub(crate) mod textcalls;
 pub(crate) mod textguard;
@@ -33,6 +34,7 @@ use ir::{
     to_upstream_anthropic_body, to_upstream_openai_chat_body, to_upstream_openai_responses_body,
     IrRequest, IrResponse, IrUsage,
 };
+use reasoning::plan_thinking;
 use scheduler::{select_candidates_for_request_with_context, RequestFeatures};
 
 struct GatewayInner {
@@ -2232,15 +2234,24 @@ pub(crate) async fn send_standard_http_stream(
         .unwrap_or_else(|| upstream_model_protocol(&member.tool_id, &wire_model));
     let constraints =
         crate::plugins::registry::global_egress_profile(&member.tool_id).map(|p| p.constraints);
+    let max_output =
+        crate::domain::resolve_model_limits(Some(member.tool_id.as_str()), &wire_model).1;
+    let thinking = plan_thinking(ir_req.thinking, &member.tool_id, protocol, max_output);
     let url = crate::domain::build_upstream_endpoint(&base_url, protocol);
     let body = match protocol {
         WireProtocolKind::AnthropicMessages => {
-            to_upstream_anthropic_body(ir_req, &wire_model, true)
+            to_upstream_anthropic_body(ir_req, &wire_model, true, thinking.anthropic_budget)
         }
-        WireProtocolKind::OpenaiResponses => {
-            to_upstream_openai_responses_body(ir_req, &wire_model, true, constraints.as_ref())
+        WireProtocolKind::OpenaiResponses => to_upstream_openai_responses_body(
+            ir_req,
+            &wire_model,
+            true,
+            constraints.as_ref(),
+            thinking.responses_effort,
+        ),
+        WireProtocolKind::OpenaiChat => {
+            to_upstream_openai_chat_body(ir_req, &wire_model, true, thinking.chat_effort)
         }
-        WireProtocolKind::OpenaiChat => to_upstream_openai_chat_body(ir_req, &wire_model, true),
     };
     let mut req = client
         .post(&url)
@@ -2288,7 +2299,15 @@ pub(crate) async fn send_minimax_stream(
     )?;
     let base = base_url.trim_end_matches('/');
     let url = format!("{base}/v1/messages");
-    let body = to_upstream_anthropic_body(ir_req, &wire_model, true);
+    let max_output =
+        crate::domain::resolve_model_limits(Some(member.tool_id.as_str()), &wire_model).1;
+    let thinking = plan_thinking(
+        ir_req.thinking,
+        &member.tool_id,
+        WireProtocolKind::AnthropicMessages,
+        max_output,
+    );
+    let body = to_upstream_anthropic_body(ir_req, &wire_model, true, thinking.anthropic_budget);
     let mut req = client
         .post(&url)
         .json(&body)
@@ -2319,9 +2338,16 @@ pub(crate) async fn send_codearts_stream(
 ) -> Result<reqwest::Response, String> {
     use crate::adapter::codearts::CodeArtsAdapter;
 
-    let mut body = to_upstream_openai_chat_body(ir_req, wire_model, true);
-    // 码道把思考单独放在 reasoning_content，不开 thinking 就拿不到
-    if body.get("thinking").is_none() {
+    let thinking = plan_thinking(
+        ir_req.thinking,
+        "codearts",
+        WireProtocolKind::OpenaiChat,
+        None,
+    );
+    let mut body = to_upstream_openai_chat_body(ir_req, wire_model, true, None);
+    // 码道把思考单独放在 reasoning_content，不开 thinking 就拿不到。
+    // 显式 Off 时省略该字段；其余情况保持原有“默认开启”。
+    if thinking.codearts_enabled != Some(false) && body.get("thinking").is_none() {
         body["thinking"] = serde_json::json!({ "type": "enabled" });
     }
     // 输出预算上限 65536（上游硬限制，超了会被拒）
@@ -2369,7 +2395,7 @@ pub(crate) async fn send_codearts_stream(
 /// （`function_call.{name,arguments}`），tool 回合带 `tool_call_id`。少了它们，上游认不出
 /// 「这条结果是哪一次调用」，模型只能在正文里把调用写出来——那正是 DSML 乱码的来源。
 fn build_trae_body_with_route(ir_req: &IrRequest, route: &TraeRouteMeta) -> Result<Value, String> {
-    let openai_body = to_upstream_openai_chat_body(ir_req, &route.config_name, true);
+    let openai_body = to_upstream_openai_chat_body(ir_req, &route.config_name, true, None);
     let tools: Vec<Value> = openai_body
         .get("tools")
         .and_then(Value::as_array)
@@ -2760,8 +2786,20 @@ pub(crate) async fn send_qoder_stream(
     let model_source = "system";
     let display_name = model_key;
 
-    let plaintext =
-        qoder_cosy::build_qoder_body(ir_req, model_key, model_source, display_name, 200_000);
+    let thinking = plan_thinking(
+        ir_req.thinking,
+        "qoder_cn",
+        WireProtocolKind::OpenaiChat,
+        None,
+    );
+    let plaintext = qoder_cosy::build_qoder_body(
+        ir_req,
+        model_key,
+        model_source,
+        display_name,
+        200_000,
+        thinking.qoder_enabled,
+    );
     let wire_body = qoder_cosy::encode_body(&plaintext.to_string());
 
     let url = format!("{api}{}", qoder_cosy::CHAT_PATH);
@@ -4615,15 +4653,24 @@ pub(crate) async fn call_standard_http_buffered(
         .unwrap_or_else(|| upstream_model_protocol(&member.tool_id, &wire_model));
     let constraints =
         crate::plugins::registry::global_egress_profile(&member.tool_id).map(|p| p.constraints);
+    let max_output =
+        crate::domain::resolve_model_limits(Some(member.tool_id.as_str()), &wire_model).1;
+    let thinking = plan_thinking(ir_req.thinking, &member.tool_id, protocol, max_output);
     let url = crate::domain::build_upstream_endpoint(&base_url, protocol);
     let body = match protocol {
         WireProtocolKind::AnthropicMessages => {
-            to_upstream_anthropic_body(ir_req, &wire_model, false)
+            to_upstream_anthropic_body(ir_req, &wire_model, false, thinking.anthropic_budget)
         }
-        WireProtocolKind::OpenaiResponses => {
-            to_upstream_openai_responses_body(ir_req, &wire_model, false, constraints.as_ref())
+        WireProtocolKind::OpenaiResponses => to_upstream_openai_responses_body(
+            ir_req,
+            &wire_model,
+            false,
+            constraints.as_ref(),
+            thinking.responses_effort,
+        ),
+        WireProtocolKind::OpenaiChat => {
+            to_upstream_openai_chat_body(ir_req, &wire_model, false, thinking.chat_effort)
         }
-        WireProtocolKind::OpenaiChat => to_upstream_openai_chat_body(ir_req, &wire_model, false),
     };
     let mut req = client.post(&url).json(&body);
     req = apply_standard_http_auth(req, protocol, &token, &opts);
@@ -4669,7 +4716,15 @@ pub(crate) async fn call_minimax_buffered(
     let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare_upstream_model);
     let base = base_url.trim_end_matches('/');
     let url = format!("{base}/v1/messages");
-    let body = to_upstream_anthropic_body(ir_req, &wire_model, false);
+    let max_output =
+        crate::domain::resolve_model_limits(Some(member.tool_id.as_str()), &wire_model).1;
+    let thinking = plan_thinking(
+        ir_req.thinking,
+        &member.tool_id,
+        WireProtocolKind::AnthropicMessages,
+        max_output,
+    );
+    let body = to_upstream_anthropic_body(ir_req, &wire_model, false, thinking.anthropic_budget);
     let mut req = client
         .post(&url)
         .json(&body)
@@ -4704,7 +4759,7 @@ pub(crate) async fn send_workbuddy_stream(
     let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare_upstream_model);
     let base = base_url.trim_end_matches('/');
     let url = format!("{base}/v2/chat/completions");
-    let mut body = to_upstream_openai_chat_body(ir_req, &wire_model, true);
+    let mut body = to_upstream_openai_chat_body(ir_req, &wire_model, true, None);
     sanitize_workbuddy_chat_body(&mut body);
 
     for attempt in 0..2 {
@@ -4760,7 +4815,7 @@ pub(crate) async fn call_workbuddy_buffered(
     let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare_upstream_model);
     let base = base_url.trim_end_matches('/');
     let url = format!("{base}/v2/chat/completions");
-    let mut body = to_upstream_openai_chat_body(ir_req, &wire_model, true);
+    let mut body = to_upstream_openai_chat_body(ir_req, &wire_model, true, None);
     sanitize_workbuddy_chat_body(&mut body);
 
     for attempt in 0..2 {
@@ -5759,6 +5814,9 @@ async fn handle_http_connection(
             }
         };
 
+    // 客户端未显式指定思考档时，用池子/模型策略里的默认值补全
+    let ir_req = reasoning::with_pool_default(ir_req, &pool, &requested_model);
+
     // P2-9：RoundRobin 用进程内原子游标替代 today_requests 快照，避免并发请求同序惊群
     let mut pool = pool;
     if matches!(pool.strategy, crate::domain::PoolStrategy::RoundRobin) {
@@ -6707,6 +6765,7 @@ mod tests {
             tool_choice: Some(json!("auto")),
             max_tokens: Some(1024),
             temperature: None,
+            thinking: None,
         };
         let body = build_trae_body(&ir, "deepseek-v4.1-flash").expect("应能构造请求体");
         // Trae 只认字符串形态的 parameters，传对象会被判 4001
@@ -6751,6 +6810,7 @@ mod tests {
             tool_choice: None,
             max_tokens: None,
             temperature: None,
+            thinking: None,
         };
         let body = build_trae_body(&ir, "m").expect("应能构造请求体");
         assert!(body.get("tools").is_none(), "没有声明工具就不发 tools");
@@ -6777,6 +6837,7 @@ mod tests {
             tool_choice: None,
             max_tokens: None,
             temperature: None,
+            thinking: None,
         };
         let route = TraeRouteMeta {
             config_name: "deepseek-v4.1-flash".to_string(),
@@ -8347,6 +8408,7 @@ mod tests {
             tool_choice: None,
             max_tokens: Some(128),
             temperature: None,
+            thinking: None,
         };
 
         let (code, body_txt) =

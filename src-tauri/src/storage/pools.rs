@@ -620,7 +620,7 @@ impl QwitchDatabase {
             .collect::<Result<Vec<_>, _>>()?;
 
         let mut policies_stmt = conn.prepare(
-            "SELECT pool_id, model_id, enabled, fallback_model_id, claude_alias_id
+            "SELECT pool_id, model_id, enabled, fallback_model_id, claude_alias_id, default_thinking
              FROM pool_model_policies",
         )?;
         let mut policies_by_pool: HashMap<String, Vec<PoolModelPolicy>> = HashMap::new();
@@ -632,6 +632,7 @@ impl QwitchDatabase {
                     enabled: r.get::<_, i64>(2)? != 0,
                     fallback_model_id: r.get(3)?,
                     claude_alias_id: r.get(4)?,
+                    default_thinking: r.get(5)?,
                 },
             ))
         })?;
@@ -1214,6 +1215,28 @@ impl QwitchDatabase {
                     params![pool_id, model_id],
                 )?;
             }
+        }
+        Ok(())
+    }
+
+    pub fn set_pool_model_thinking(
+        &self,
+        pool_id: &str,
+        model_id: &str,
+        default_thinking: Option<&str>,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let affected = conn.execute(
+            "UPDATE pool_model_policies SET default_thinking = ?1 WHERE pool_id = ?2 AND model_id = ?3",
+            params![default_thinking, pool_id, model_id],
+        )?;
+        if affected == 0 {
+            // 影子 policy 尚未落库：插入一行（enabled=1）并写入默认思考档
+            conn.execute(
+                "INSERT INTO pool_model_policies (pool_id, model_id, enabled, fallback_model_id, claude_alias_id, default_thinking)
+                 VALUES (?1, ?2, 1, NULL, NULL, ?3)",
+                params![pool_id, model_id, default_thinking],
+            )?;
         }
         Ok(())
     }

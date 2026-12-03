@@ -1,0 +1,259 @@
+//! 思考强度的工具级映射。
+//!
+//! IR 只负责“协议怎么序列化”，这里负责“这个上游到底能怎么表达”。
+//! 硬规则：`None`（客户端未指定）永远返回空计划，绝不改变现有默认行为。
+
+use crate::domain::{is_api_provider_tool_id, AccountPool, WireProtocolKind};
+use crate::gateway::ir::{IrRequest, ReasoningEffort, ThinkingMode};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ThinkingPlan {
+    /// OpenAI Chat 兼容上游的 `reasoning_effort`。
+    pub chat_effort: Option<&'static str>,
+    /// OpenAI Responses 上游的 `reasoning.effort`。
+    pub responses_effort: Option<&'static str>,
+    /// Anthropic Messages 上游的 `thinking.budget_tokens`。
+    pub anthropic_budget: Option<u64>,
+    /// 码道：`Some(false)` 表示显式关闭（省略 thinking 字段），`Some(true)`/`None` 保持开启。
+    pub codearts_enabled: Option<bool>,
+    /// Qoder：显式控制 `enable_thinking`。
+    pub qoder_enabled: Option<bool>,
+    /// 请求了思考但当前上游无法表达，已按默认行为降级。
+    /// P1 会把它写进路由 trace；当前先保留字段，避免调用方重复判断。
+    #[allow(dead_code)]
+    pub degraded: bool,
+}
+
+pub fn plan_thinking(
+    mode: Option<ThinkingMode>,
+    tool_id: &str,
+    protocol: WireProtocolKind,
+    max_output: Option<u64>,
+) -> ThinkingPlan {
+    let Some(mode) = mode else {
+        return ThinkingPlan::default();
+    };
+
+    // 私有协议/未确认字段的工具：只处理有把握的布尔开关，其余保持现状。
+    match tool_id {
+        "codearts" => {
+            return ThinkingPlan {
+                codearts_enabled: Some(mode.is_enabled()),
+                ..ThinkingPlan::default()
+            };
+        }
+        "qoder_cn" => {
+            return ThinkingPlan {
+                qoder_enabled: Some(mode.is_enabled()),
+                ..ThinkingPlan::default()
+            };
+        }
+        // 豆包档位区间未抓包确认；Trae 只有模型变体；龙虾/WorkBuddy 字段未知。
+        // 这些工具在显式请求时保持原默认，并标记降级，避免乱塞字段。
+        "doubaowork" | "trae_cn" | "lobsterai" | "workbuddy" => {
+            return ThinkingPlan {
+                degraded: mode.is_enabled(),
+                ..ThinkingPlan::default()
+            };
+        }
+        _ => {}
+    }
+
+    let mut plan = ThinkingPlan::default();
+    match mode {
+        ThinkingMode::Off | ThinkingMode::Auto => {
+            // 标准协议下不发送 "none"/"adaptive"：关闭用省略表达，Auto 交给上游默认。
+        }
+        ThinkingMode::Effort(effort) => {
+            apply_effort(&mut plan, effort, protocol, max_output);
+        }
+        ThinkingMode::Budget(budget) => match protocol {
+            WireProtocolKind::AnthropicMessages => {
+                plan.anthropic_budget = clamp_budget(budget, max_output);
+                plan.degraded = plan.anthropic_budget.is_none();
+            }
+            _ => {
+                apply_effort(
+                    &mut plan,
+                    ReasoningEffort::from_budget(budget),
+                    protocol,
+                    max_output,
+                );
+            }
+        },
+    }
+
+    // 自定义 API 厂商必须自己声明支持思考，否则不发送未知字段。
+    if is_api_provider_tool_id(tool_id)
+        && mode.is_enabled()
+        && !crate::plugins::registry::global_egress_profile(tool_id)
+            .map(|p| p.provides.thinking)
+            .unwrap_or(false)
+    {
+        return ThinkingPlan {
+            degraded: true,
+            ..ThinkingPlan::default()
+        };
+    }
+
+    plan
+}
+
+/// 客户端没有显式指定时，用池子/模型策略里的默认档补全。
+/// 客户端显式指定永远优先。
+pub fn with_pool_default(mut ir: IrRequest, pool: &AccountPool, model_id: &str) -> IrRequest {
+    if ir.thinking.is_some() {
+        return ir;
+    }
+    let bare = crate::domain::split_scoped_model_id(model_id).1;
+    let policy = pool
+        .model_policies
+        .iter()
+        .find(|p| p.model_id == model_id)
+        .or_else(|| pool.model_policies.iter().find(|p| p.model_id == bare));
+    if let Some(mode) = policy
+        .and_then(|p| p.default_thinking.as_deref())
+        .and_then(parse_policy_thinking)
+    {
+        ir.thinking = Some(mode);
+    }
+    ir
+}
+
+fn parse_policy_thinking(raw: &str) -> Option<ThinkingMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "off" => Some(ThinkingMode::Off),
+        "auto" => Some(ThinkingMode::Auto),
+        other => ReasoningEffort::parse(other).map(ThinkingMode::Effort),
+    }
+}
+
+fn apply_effort(
+    plan: &mut ThinkingPlan,
+    effort: ReasoningEffort,
+    protocol: WireProtocolKind,
+    max_output: Option<u64>,
+) {
+    match protocol {
+        WireProtocolKind::AnthropicMessages => {
+            plan.anthropic_budget = clamp_budget(effort.to_budget(), max_output);
+            if plan.anthropic_budget.is_none() {
+                plan.degraded = true;
+            }
+        }
+        WireProtocolKind::OpenaiResponses => {
+            plan.responses_effort = Some(effort.as_openai());
+        }
+        WireProtocolKind::OpenaiChat => {
+            plan.chat_effort = Some(effort.as_openai());
+        }
+    }
+}
+
+/// Anthropic 要求 `budget_tokens >= 1024` 且小于 `max_tokens`。
+fn clamp_budget(budget: u64, max_output: Option<u64>) -> Option<u64> {
+    let budget = budget.max(1024);
+    match max_output {
+        // 模型输出上限连 2K 都不到时，思考没有可用空间
+        Some(limit) if limit <= 2048 => None,
+        Some(limit) => Some(budget.min(limit.saturating_sub(1024))),
+        None => Some(budget),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unspecified_thinking_keeps_upstream_default() {
+        for tool in ["codearts", "qoder_cn", "custom", "minimax_code_cn"] {
+            let plan = plan_thinking(None, tool, WireProtocolKind::OpenaiChat, None);
+            assert_eq!(plan, ThinkingPlan::default(), "tool={tool}");
+        }
+    }
+
+    #[test]
+    fn effort_maps_to_protocol_specific_fields() {
+        let chat = plan_thinking(
+            Some(ThinkingMode::Effort(ReasoningEffort::High)),
+            "custom",
+            WireProtocolKind::OpenaiChat,
+            None,
+        );
+        assert_eq!(chat.chat_effort, Some("high"));
+
+        let responses = plan_thinking(
+            Some(ThinkingMode::Effort(ReasoningEffort::Low)),
+            "custom",
+            WireProtocolKind::OpenaiResponses,
+            None,
+        );
+        assert_eq!(responses.responses_effort, Some("low"));
+
+        let anthropic = plan_thinking(
+            Some(ThinkingMode::Effort(ReasoningEffort::Medium)),
+            "minimax_code_cn",
+            WireProtocolKind::AnthropicMessages,
+            Some(32_000),
+        );
+        assert_eq!(anthropic.anthropic_budget, Some(8192));
+    }
+
+    #[test]
+    fn qoder_and_codearts_use_toggle_only() {
+        let qoder = plan_thinking(
+            Some(ThinkingMode::Effort(ReasoningEffort::High)),
+            "qoder_cn",
+            WireProtocolKind::OpenaiChat,
+            None,
+        );
+        assert_eq!(qoder.qoder_enabled, Some(true));
+        assert!(qoder.chat_effort.is_none());
+
+        let codearts = plan_thinking(
+            Some(ThinkingMode::Off),
+            "codearts",
+            WireProtocolKind::OpenaiChat,
+            None,
+        );
+        assert_eq!(codearts.codearts_enabled, Some(false));
+    }
+
+    #[test]
+    fn unknown_private_fields_degrade_instead_of_guessing() {
+        for tool in ["doubaowork", "trae_cn", "lobsterai", "workbuddy"] {
+            let plan = plan_thinking(
+                Some(ThinkingMode::Effort(ReasoningEffort::High)),
+                tool,
+                WireProtocolKind::OpenaiChat,
+                None,
+            );
+            assert!(plan.degraded, "tool={tool}");
+            assert!(plan.chat_effort.is_none(), "tool={tool}");
+        }
+    }
+
+    #[test]
+    fn pool_default_parser_accepts_known_levels_only() {
+        assert_eq!(
+            parse_policy_thinking(" high "),
+            Some(ThinkingMode::Effort(ReasoningEffort::High))
+        );
+        assert_eq!(parse_policy_thinking("off"), Some(ThinkingMode::Off));
+        assert_eq!(parse_policy_thinking("auto"), Some(ThinkingMode::Auto));
+        assert_eq!(parse_policy_thinking("bogus"), None);
+    }
+
+    #[test]
+    fn tiny_output_limit_disables_budget() {
+        let plan = plan_thinking(
+            Some(ThinkingMode::Effort(ReasoningEffort::High)),
+            "minimax_code_cn",
+            WireProtocolKind::AnthropicMessages,
+            Some(2048),
+        );
+        assert!(plan.anthropic_budget.is_none());
+        assert!(plan.degraded);
+    }
+}

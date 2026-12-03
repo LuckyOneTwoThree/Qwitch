@@ -110,10 +110,12 @@ fn main() {
         tool_choice: None,
         max_tokens: Some(256),
         temperature: None,
+        thinking: None,
     };
 
     let model_key = "dfmodel";
-    let plaintext = qoder_cosy::build_qoder_body(&ir, model_key, "system", model_key, 200_000);
+    let plaintext =
+        qoder_cosy::build_qoder_body(&ir, model_key, "system", model_key, 200_000, None);
     let wire_body = qoder_cosy::encode_body(&plaintext.to_string());
 
     let api = "https://gateway.qoder.com.cn";

@@ -769,6 +769,38 @@ pub async fn toggle_account_pool_model_enabled(
 }
 
 #[tauri::command]
+pub async fn set_account_pool_model_thinking(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pool_id: String,
+    model_id: String,
+    default_thinking: Option<String>,
+) -> Result<PoolWorkspaceState, String> {
+    let normalized = default_thinking
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    if let Some(value) = normalized.as_deref() {
+        let allowed = ["off", "auto", "minimal", "low", "medium", "high", "xhigh"];
+        if !allowed.contains(&value) {
+            return Err(format!("unsupported thinking level: {value}"));
+        }
+    }
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        db.set_pool_model_thinking(&pool_id, &model_id, normalized.as_deref())
+            .map_err(|e| e.to_string())?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
+    emit_workspace_updated(&app);
+    Ok(ws)
+}
+
+#[tauri::command]
 pub async fn set_account_pool_model_fallback(
     app: AppHandle,
     state: State<'_, AppState>,

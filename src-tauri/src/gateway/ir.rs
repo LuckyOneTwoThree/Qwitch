@@ -42,6 +42,83 @@ pub struct IrMessage {
     pub parts: Vec<IrPart>,
 }
 
+/// 归一化后的思考强度档位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningEffort {
+    Minimal,
+    Low,
+    Medium,
+    High,
+    XHigh,
+}
+
+impl ReasoningEffort {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "minimal" => Some(Self::Minimal),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" | "x_high" => Some(Self::XHigh),
+            _ => None,
+        }
+    }
+
+    pub fn as_openai(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+        }
+    }
+
+    /// 转成 Anthropic `thinking.budget_tokens` 的初始预算。
+    pub fn to_budget(self) -> u64 {
+        match self {
+            Self::Minimal => 1024,
+            Self::Low => 2048,
+            Self::Medium => 8192,
+            Self::High => 16384,
+            Self::XHigh => 32768,
+        }
+    }
+
+    pub fn from_budget(budget: u64) -> Self {
+        if budget <= 2048 {
+            Self::Low
+        } else if budget <= 8192 {
+            Self::Medium
+        } else if budget <= 16384 {
+            Self::High
+        } else {
+            Self::XHigh
+        }
+    }
+}
+
+/// 客户端请求的思考模式。
+///
+/// `Option<ThinkingMode>` 的 `None` 与 `Off` 语义不同：
+/// - `None`：客户端没有表达，网关不得改变上游现有默认行为；
+/// - `Off`：客户端显式要求关闭，按各上游能力尽量表达。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThinkingMode {
+    Off,
+    /// 交给上游自行决定（Anthropic `adaptive` / 只开不设预算）。
+    Auto,
+    Effort(ReasoningEffort),
+    /// Anthropic 原生 `budget_tokens`。
+    Budget(u64),
+}
+
+impl ThinkingMode {
+    pub fn is_enabled(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct IrRequest {
     pub incoming_protocol: WireProtocolKind,
@@ -54,6 +131,8 @@ pub struct IrRequest {
     pub tool_choice: Option<Value>,
     pub max_tokens: Option<u64>,
     pub temperature: Option<f64>,
+    /// 客户端显式指定的思考模式；`None` 表示未指定。
+    pub thinking: Option<ThinkingMode>,
 }
 
 impl IrRequest {
@@ -112,6 +191,103 @@ fn map_stop_to_openai_finish(stop: &str) -> &'static str {
         "length" | "max_tokens" => "length",
         _ => "stop",
     }
+}
+
+fn parse_thinking_mode_str(raw: &str) -> Option<ThinkingMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "none" | "off" | "disabled" | "false" => Some(ThinkingMode::Off),
+        "auto" | "adaptive" | "enabled" | "on" | "true" => Some(ThinkingMode::Auto),
+        other => ReasoningEffort::parse(other).map(ThinkingMode::Effort),
+    }
+}
+
+/// OpenAI Chat 兼容协议里的思考表达：`reasoning_effort`、`thinking`、`enable_thinking`。
+fn parse_chat_thinking(body: &Value) -> Option<ThinkingMode> {
+    if let Some(raw) = body.get("reasoning_effort").and_then(Value::as_str) {
+        if let Some(mode) = parse_thinking_mode_str(raw) {
+            return Some(mode);
+        }
+    }
+    if let Some(thinking) = body.get("thinking") {
+        if let Some(raw) = thinking.as_str() {
+            if let Some(mode) = parse_thinking_mode_str(raw) {
+                return Some(mode);
+            }
+        } else if let Some(obj) = thinking.as_object() {
+            if let Some(budget) = obj.get("budget_tokens").and_then(Value::as_u64) {
+                return Some(ThinkingMode::Budget(budget));
+            }
+            if let Some(raw) = obj.get("type").and_then(Value::as_str) {
+                if let Some(mode) = parse_thinking_mode_str(raw) {
+                    return Some(mode);
+                }
+            }
+        } else if let Some(enabled) = thinking.as_bool() {
+            return Some(if enabled {
+                ThinkingMode::Auto
+            } else {
+                ThinkingMode::Off
+            });
+        }
+    }
+    body.get("enable_thinking")
+        .and_then(Value::as_bool)
+        .map(|enabled| {
+            if enabled {
+                ThinkingMode::Auto
+            } else {
+                ThinkingMode::Off
+            }
+        })
+}
+
+/// Anthropic Messages 的 `thinking` 对象，以及新版 `output_config.effort`。
+fn parse_anthropic_thinking(body: &Value) -> Option<ThinkingMode> {
+    if let Some(thinking) = body.get("thinking") {
+        if let Some(obj) = thinking.as_object() {
+            let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
+            if kind.eq_ignore_ascii_case("disabled") {
+                return Some(ThinkingMode::Off);
+            }
+            if kind.eq_ignore_ascii_case("enabled") {
+                if let Some(budget) = obj.get("budget_tokens").and_then(Value::as_u64) {
+                    if budget > 0 {
+                        return Some(ThinkingMode::Budget(budget));
+                    }
+                }
+                return Some(ThinkingMode::Auto);
+            }
+            if kind.eq_ignore_ascii_case("adaptive") {
+                return Some(ThinkingMode::Auto);
+            }
+        } else if let Some(raw) = thinking.as_str() {
+            if let Some(mode) = parse_thinking_mode_str(raw) {
+                return Some(mode);
+            }
+        }
+    }
+    if let Some(raw) = body
+        .pointer("/output_config/effort")
+        .and_then(Value::as_str)
+    {
+        return parse_thinking_mode_str(raw);
+    }
+    None
+}
+
+/// OpenAI Responses 的 `reasoning.effort`。
+fn parse_responses_thinking(body: &Value) -> Option<ThinkingMode> {
+    let reasoning = body.get("reasoning")?;
+    if let Some(raw) = reasoning.get("effort").and_then(Value::as_str) {
+        return parse_thinking_mode_str(raw);
+    }
+    if reasoning.get("enabled").and_then(Value::as_bool) == Some(false) {
+        return Some(ThinkingMode::Off);
+    }
+    if reasoning.is_object() {
+        return Some(ThinkingMode::Auto);
+    }
+    None
 }
 
 pub fn parse_openai_chat_request(body: &Value) -> Result<IrRequest, String> {
@@ -237,6 +413,7 @@ pub fn parse_openai_chat_request(body: &Value) -> Result<IrRequest, String> {
         tool_choice,
         max_tokens,
         temperature,
+        thinking: parse_chat_thinking(body),
     })
 }
 
@@ -378,6 +555,7 @@ pub fn parse_anthropic_messages_request(body: &Value) -> Result<IrRequest, Strin
         tool_choice,
         max_tokens,
         temperature,
+        thinking: parse_anthropic_thinking(body),
     })
 }
 
@@ -551,6 +729,7 @@ pub fn parse_openai_responses_request(body: &Value) -> Result<IrRequest, String>
         tool_choice,
         max_tokens,
         temperature,
+        thinking: parse_responses_thinking(body),
     })
 }
 
@@ -724,7 +903,12 @@ fn tool_choice_to_anthropic(choice: &Value) -> Option<Value> {
     choice.get("type").map(|_| choice.clone())
 }
 
-pub fn to_upstream_openai_chat_body(ir: &IrRequest, upstream_model: &str, stream: bool) -> Value {
+pub fn to_upstream_openai_chat_body(
+    ir: &IrRequest,
+    upstream_model: &str,
+    stream: bool,
+    reasoning_effort: Option<&str>,
+) -> Value {
     let mut msgs = Vec::new();
     if let Some(sys) = &ir.system_prompt {
         msgs.push(json!({ "role": "system", "content": sys }));
@@ -863,10 +1047,22 @@ pub fn to_upstream_openai_chat_body(ir: &IrRequest, upstream_model: &str, stream
             body["tool_choice"] = tc;
         }
     }
+    if let Some(effort) = reasoning_effort {
+        body["reasoning_effort"] = json!(effort);
+        // 推理模型通常不接受自定义 temperature，显式开思考时一并剥离
+        if let Some(obj) = body.as_object_mut() {
+            obj.remove("temperature");
+        }
+    }
     body
 }
 
-pub fn to_upstream_anthropic_body(ir: &IrRequest, upstream_model: &str, stream: bool) -> Value {
+pub fn to_upstream_anthropic_body(
+    ir: &IrRequest,
+    upstream_model: &str,
+    stream: bool,
+    thinking_budget: Option<u64>,
+) -> Value {
     let mut msgs: Vec<Value> = Vec::new();
     for msg in &ir.messages {
         let role = match msg.role {
@@ -987,6 +1183,22 @@ pub fn to_upstream_anthropic_body(ir: &IrRequest, upstream_model: &str, stream: 
             body["tool_choice"] = tc;
         }
     }
+    if let Some(budget) = thinking_budget.filter(|b| *b >= 1024) {
+        // Anthropic 要求 budget_tokens < max_tokens；客户端只给预算没给上限时自动抬升
+        let current = body
+            .get("max_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(4096);
+        let required = budget.saturating_add(1024);
+        if current < required {
+            body["max_tokens"] = json!(required);
+        }
+        body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
+        // 开启思考时 Anthropic 要求 temperature 为 1，最安全的做法是直接不传
+        if let Some(obj) = body.as_object_mut() {
+            obj.remove("temperature");
+        }
+    }
     body
 }
 
@@ -1062,6 +1274,7 @@ pub fn to_upstream_openai_responses_body(
     upstream_model: &str,
     stream: bool,
     constraints: Option<&EgressConstraints>,
+    reasoning_effort: Option<&str>,
 ) -> Value {
     let mut input: Vec<Value> = Vec::new();
     for msg in &ir.messages {
@@ -1189,6 +1402,9 @@ pub fn to_upstream_openai_responses_body(
         {
             body["tool_choice"] = tc;
         }
+    }
+    if let Some(effort) = reasoning_effort {
+        body["reasoning"] = json!({ "effort": effort });
     }
     if let Some(c) = constraints {
         apply_egress_constraints(&mut body, WireProtocolKind::OpenaiResponses, c);
@@ -1994,7 +2210,7 @@ mod tests {
             "messages": [{ "role": "user", "content": "hi" }]
         }))
         .unwrap();
-        let up_anth = to_upstream_anthropic_body(&chat_req, "MiniMax-M2.5", false);
+        let up_anth = to_upstream_anthropic_body(&chat_req, "MiniMax-M2.5", false, None);
         assert_eq!(up_anth["model"], "MiniMax-M2.5");
 
         let resp_req = parse_openai_responses_request(&json!({
@@ -2019,7 +2235,7 @@ mod tests {
             "tool_choice": { "type": "tool", "name": "read_file" }
         }))
         .unwrap();
-        let up_chat = to_upstream_openai_chat_body(&anth, "gpt-x", false);
+        let up_chat = to_upstream_openai_chat_body(&anth, "gpt-x", false, None);
         assert_eq!(up_chat["tools"][0]["type"], "function");
         assert_eq!(up_chat["tools"][0]["function"]["name"], "read_file");
         assert_eq!(
@@ -2037,7 +2253,7 @@ mod tests {
             "tool_choice": "required"
         }))
         .unwrap();
-        let up_anth = to_upstream_anthropic_body(&chat, "MiniMax-M2.5", false);
+        let up_anth = to_upstream_anthropic_body(&chat, "MiniMax-M2.5", false, None);
         assert_eq!(up_anth["tools"][0]["name"], "run");
         assert_eq!(up_anth["tools"][0]["input_schema"]["type"], "object");
         assert_eq!(up_anth["tool_choice"]["type"], "any");
@@ -2053,7 +2269,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        let up = to_upstream_openai_chat_body(&anth, "gpt", false);
+        let up = to_upstream_openai_chat_body(&anth, "gpt", false, None);
         let msgs = up["messages"].as_array().unwrap();
         let tool_msg = msgs
             .iter()
@@ -2258,7 +2474,7 @@ mod tests {
         assert_eq!(ir.messages[1].role, IrRole::Assistant);
         assert_eq!(ir.messages[1].parts.len(), 3);
 
-        let anth = to_upstream_anthropic_body(&ir, "claude-sonnet-4-6", false);
+        let anth = to_upstream_anthropic_body(&ir, "claude-sonnet-4-6", false, None);
         assert_eq!(anth["tool_choice"]["type"], "tool");
         assert_eq!(anth["tool_choice"]["name"], "read_file");
         let msgs = anth["messages"].as_array().unwrap();
@@ -2268,7 +2484,7 @@ mod tests {
         assert_eq!(msgs[2]["role"], "user");
         assert_eq!(msgs[2]["content"].as_array().unwrap().len(), 2);
 
-        let openai = to_upstream_openai_chat_body(&ir, "gpt-5", false);
+        let openai = to_upstream_openai_chat_body(&ir, "gpt-5", false, None);
         assert_eq!(openai["tool_choice"]["type"], "function");
         assert_eq!(openai["tool_choice"]["function"]["name"], "read_file");
     }
@@ -2307,7 +2523,8 @@ mod tests {
             strip_temperature_on_reasoning: true,
             ..Default::default()
         };
-        let body = to_upstream_openai_responses_body(&chat, "gpt-5.4", false, Some(&constraints));
+        let body =
+            to_upstream_openai_responses_body(&chat, "gpt-5.4", false, Some(&constraints), None);
         assert_eq!(body["model"], "gpt-5.4");
         assert_eq!(body["stream"], true);
         assert_eq!(body["store"], false);
@@ -2322,6 +2539,71 @@ mod tests {
             body["input"][0]["content"][1]["image_url"],
             "data:image/png;base64,AAAA"
         );
+    }
+
+    #[test]
+    fn parses_thinking_modes_from_all_three_protocols() {
+        let chat = parse_openai_chat_request(&json!({
+            "model": "m", "messages": [], "reasoning_effort": "high"
+        }))
+        .unwrap();
+        assert_eq!(
+            chat.thinking,
+            Some(ThinkingMode::Effort(ReasoningEffort::High))
+        );
+
+        let chat_budget = parse_openai_chat_request(&json!({
+            "model": "m", "messages": [],
+            "thinking": { "type": "enabled", "budget_tokens": 4096 }
+        }))
+        .unwrap();
+        assert_eq!(chat_budget.thinking, Some(ThinkingMode::Budget(4096)));
+
+        let anth = parse_anthropic_messages_request(&json!({
+            "model": "m", "max_tokens": 8192, "messages": [],
+            "thinking": { "type": "enabled", "budget_tokens": 2048 }
+        }))
+        .unwrap();
+        assert_eq!(anth.thinking, Some(ThinkingMode::Budget(2048)));
+
+        let resp = parse_openai_responses_request(&json!({
+            "model": "m", "input": [], "reasoning": { "effort": "low" }
+        }))
+        .unwrap();
+        assert_eq!(
+            resp.thinking,
+            Some(ThinkingMode::Effort(ReasoningEffort::Low))
+        );
+
+        let off = parse_openai_chat_request(&json!({
+            "model": "m", "messages": [], "reasoning_effort": "none"
+        }))
+        .unwrap();
+        assert_eq!(off.thinking, Some(ThinkingMode::Off));
+    }
+
+    #[test]
+    fn upstream_builders_emit_thinking_and_clamp_budget() {
+        let ir = parse_openai_chat_request(&json!({
+            "model": "m",
+            "messages": [{ "role": "user", "content": "hi" }],
+            "max_tokens": 2048,
+            "temperature": 0.2
+        }))
+        .unwrap();
+
+        let chat = to_upstream_openai_chat_body(&ir, "m", true, Some("high"));
+        assert_eq!(chat["reasoning_effort"], "high");
+        assert!(chat.get("temperature").is_none());
+
+        let resp = to_upstream_openai_responses_body(&ir, "m", true, None, Some("low"));
+        assert_eq!(resp["reasoning"]["effort"], "low");
+
+        let anth = to_upstream_anthropic_body(&ir, "m", true, Some(8192));
+        assert_eq!(anth["thinking"]["budget_tokens"], 8192);
+        // 预算必须小于 max_tokens，自动抬升到 budget + 1024
+        assert_eq!(anth["max_tokens"], 9216u64);
+        assert!(anth.get("temperature").is_none());
     }
 
     #[test]

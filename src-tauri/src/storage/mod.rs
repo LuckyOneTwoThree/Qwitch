@@ -275,6 +275,7 @@ impl QwitchDatabase {
                 enabled INTEGER NOT NULL DEFAULT 1,
                 fallback_model_id TEXT,
                 claude_alias_id TEXT,
+                default_thinking TEXT,
                 PRIMARY KEY (pool_id, model_id),
                 FOREIGN KEY (pool_id) REFERENCES account_pools(id) ON DELETE CASCADE
             );
@@ -392,6 +393,10 @@ impl QwitchDatabase {
         exec_add_column(
             &conn,
             "ALTER TABLE account_pools ADD COLUMN stats_date TEXT",
+        )?;
+        exec_add_column(
+            &conn,
+            "ALTER TABLE pool_model_policies ADD COLUMN default_thinking TEXT",
         )?;
         Ok(())
     }

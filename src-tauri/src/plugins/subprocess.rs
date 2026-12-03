@@ -297,13 +297,13 @@ impl SubprocessPluginHost {
         let stream = constraints.is_some_and(|c| c.must_stream) || ir_req.stream;
         let body = match protocol {
             WireProtocolKind::AnthropicMessages => {
-                to_upstream_anthropic_body(ir_req, &wire_model, stream)
+                to_upstream_anthropic_body(ir_req, &wire_model, stream, None)
             }
             WireProtocolKind::OpenaiResponses => {
-                to_upstream_openai_responses_body(ir_req, &wire_model, stream, constraints)
+                to_upstream_openai_responses_body(ir_req, &wire_model, stream, constraints, None)
             }
             WireProtocolKind::OpenaiChat => {
-                to_upstream_openai_chat_body(ir_req, &wire_model, stream)
+                to_upstream_openai_chat_body(ir_req, &wire_model, stream, None)
             }
         };
         (protocol, wire_model, body, stream)

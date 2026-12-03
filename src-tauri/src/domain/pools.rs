@@ -346,6 +346,10 @@ pub struct PoolModelPolicy {
     pub enabled: bool,
     pub fallback_model_id: Option<String>,
     pub claude_alias_id: Option<String>,
+    /// 池子级默认思考档；`None` 表示跟随客户端。
+    /// 取值：off / auto / minimal / low / medium / high / xhigh
+    #[serde(default)]
+    pub default_thinking: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1552,6 +1556,7 @@ pub fn sync_pool_model_policies(
                     model_id,
                     enabled,
                     fallback_model_id: None,
+                    default_thinking: None,
                 }
             }
         })
@@ -1910,12 +1915,14 @@ mod tests {
                     enabled: true,
                     fallback_model_id: None,
                     claude_alias_id: None,
+                    default_thinking: None,
                 },
                 PoolModelPolicy {
                     model_id: "qoder_cn/deepseek-v4-pro".into(),
                     enabled: true,
                     fallback_model_id: None,
                     claude_alias_id: None,
+                    default_thinking: None,
                 },
             ],
             members: vec![

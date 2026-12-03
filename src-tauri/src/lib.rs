@@ -825,6 +825,7 @@ pub fn run() {
             commands::update_account_pool_member_tier,
             commands::toggle_account_pool_model_enabled,
             commands::set_account_pool_model_fallback,
+            commands::set_account_pool_model_thinking,
             commands::add_account_pool_members,
             commands::remove_account_pool_member,
             commands::inject_pool_member_cooldown,

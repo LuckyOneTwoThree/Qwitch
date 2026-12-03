@@ -1071,17 +1071,13 @@ export function Dashboard({
 
       <aside
         className={`relative flex h-full shrink-0 flex-col overflow-x-hidden border-r border-zinc-200/60 bg-white/95 pb-3 pt-0 transition-[width,padding] duration-[240ms] ease-[var(--ease-out-fast)] dark:border-white/[0.06] dark:bg-[#111216] ${
-          sidebarCollapsed ? "w-[56px] px-2" : "w-52 px-2.5"
+          sidebarCollapsed
+            ? reservesTrafficLightSpace
+              ? "w-[82px] px-2"
+              : "w-[56px] px-2"
+            : "w-52 px-2.5"
         }`}
       >
-        {reservesTrafficLightSpace && sidebarCollapsed && (
-          // 只遮住红绿灯所在高度（40px），让竖分割线从红绿灯下方起头，
-          // 并继续穿过 header 底边形成 T 形衔接，避免在交点处突然出现一个孤立直角。
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute top-0 -right-px z-10 h-10 w-px bg-white dark:bg-[#111216]"
-          />
-        )}
         {reservesTrafficLightSpace && (
           <div
             onMouseDown={onTitleBarMouseDown}
@@ -1633,13 +1629,7 @@ export function Dashboard({
         <header
           onMouseDown={usesCustomTitleBar ? onTitleBarMouseDown : undefined}
           onDoubleClick={usesCustomTitleBar ? onTitleBarDoubleClick : undefined}
-          className={`z-20 flex shrink-0 items-start justify-between gap-x-2 border-b border-zinc-200/60 bg-white/95 pb-2.5 backdrop-blur-xl dark:border-white/[0.06] dark:bg-[#111216] ${
-            // 折叠栏只有 56px，红绿灯（实测约占窗口 x=15–77）会伸到标题区，
-            // 这里把左侧内边距加大到刚好避开绿钮，右侧仍贴顶。
-            reservesTrafficLightSpace && sidebarCollapsed
-              ? "pl-8 pr-4 pt-2"
-              : "px-4 pt-2"
-          }`}
+          className="z-20 flex shrink-0 items-start justify-between gap-x-2 border-b border-zinc-200/60 bg-white/95 px-4 pt-2 pb-2.5 backdrop-blur-xl dark:border-white/[0.06] dark:bg-[#111216]"
         >
           <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-2">
             <div className="flex min-w-[160px] flex-1 items-center gap-2.5">

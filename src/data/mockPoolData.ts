@@ -861,11 +861,31 @@ export function buildLiveModelLabels(
   return map;
 }
 
+/** 与后端 `tool_supports_reasoning` 对齐：这些工具无需模型声明即可请求思考 */
+const REASONING_STATIC_TOOLS = new Set(["codearts", "qoder_cn", "minimax_code_cn"]);
+
+/** 收集实时探测到的模型思考档位，key 为 `${toolId}/${bareModel}`。 */
+export function buildLiveReasoningLevels(
+  candidates: UpstreamAccountCandidate[] = []
+): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  for (const cand of candidates) {
+    for (const opt of cand.modelOptions ?? []) {
+      const levels = opt.reasoningLevels?.filter((level) => level.trim());
+      if (levels?.length) {
+        map.set(`${cand.toolId}/${opt.id}`, levels);
+      }
+    }
+  }
+  return map;
+}
+
 export function computeAgentExposedModels(
   binding: Pick<AgentBinding, "agentId" | "mountedPoolIds" | "defaultModelKey">,
   allPools: AccountPool[],
   nowMs = Date.now(),
-  liveModelLabels?: Map<string, string>
+  liveModelLabels?: Map<string, string>,
+  liveReasoningLevels?: Map<string, string[]>
 ): AgentExposedModel[] {
   const mountedPools = binding.mountedPoolIds
     .map((id) => allPools.find((p) => p.id === id))
@@ -921,6 +941,27 @@ export function computeAgentExposedModels(
             ? `${pool.slug}/${scopedTid}/${bareModel}`
             : `${scopedTid}/${bareModel}`
           : `${pool.slug}/${policy.modelId}`;
+    const supportsReasoning = pool.members.some((member) => {
+      if (!member.enabled) return false;
+      const servesModel = member.supportedModels.some(
+        (rawModelId) =>
+          rawModelId === policy.modelId ||
+          splitScopedModelId(rawModelId).modelId === bareModel
+      );
+      if (!servesModel) return false;
+      if (
+        REASONING_STATIC_TOOLS.has(member.toolId) ||
+        isApiProviderToolId(member.toolId)
+      ) {
+        return true;
+      }
+      if (member.toolId === "trae_cn" || member.toolId === "doubaowork") {
+        return Boolean(
+          liveReasoningLevels?.get(`${member.toolId}/${bareModel}`)?.length
+        );
+      }
+      return false;
+    });
     return {
       key,
       poolId: pool.id,
@@ -935,6 +976,7 @@ export function computeAgentExposedModels(
       tierSummary: serving.tierSummary,
       isDefault: hasExplicitDefault ? key === binding.defaultModelKey : idx === 0,
       collision,
+      supportsReasoning,
     };
   });
 }

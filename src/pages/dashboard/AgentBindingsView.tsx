@@ -44,6 +44,7 @@ import {
   WIRE_PROTOCOL_META,
   buildAgentConfigSnippets,
   buildLiveModelLabels,
+  buildLiveReasoningLevels,
   computeAgentExposedModels,
   formatScopedModelId,
   splitScopedModelId,
@@ -75,7 +76,9 @@ import {
   formatModelSpecTitle,
   formatTokenCount,
   hasDistinctContextTiers,
+  resolveThinkingLevels,
   splitModelTierId,
+  type ThinkingEffortLevel,
 } from "../../domain/modelMeta";
 import { buildToolRailIds } from "./agentToolRail";
 import { t as translate, useI18n, type MessageKey } from "../../i18n";
@@ -101,16 +104,6 @@ function isFlagshipModel(opt: ModelLike) {
   );
 }
 
-/** 与后端 `plan_thinking` 一致：这些工具能直接表达 reasoning_effort / 思考开关 */
-const EFFORT_THINKING_TOOLS = new Set([
-  "workbuddy",
-  "lobsterai",
-  "qoder_cn",
-  "codearts",
-  "minimax_code_cn",
-]);
-
-type ThinkingEffortLevel = "low" | "medium" | "high" | "xhigh";
 type PoolThinkingLevel = NonNullable<PoolModelPolicy["defaultThinking"]>;
 
 const THINKING_LEVEL_LABEL_KEYS: Record<ThinkingEffortLevel, MessageKey> = {
@@ -119,31 +112,6 @@ const THINKING_LEVEL_LABEL_KEYS: Record<ThinkingEffortLevel, MessageKey> = {
   high: "agents.ui.thinkingHigh",
   xhigh: "agents.ui.thinkingXHigh",
 };
-
-/** 把上游原始档位映射为后端统一的低/中/高/极高；无档位时按工具静态能力兜底 */
-function resolveThinkingLevels(
-  toolId: string,
-  rawLevels?: string[]
-): ThinkingEffortLevel[] {
-  if (rawLevels?.length) {
-    const set = new Set(rawLevels.map((level) => level.trim().toLowerCase()));
-    const out: ThinkingEffortLevel[] = [];
-    if (set.has("light") || set.has("low")) out.push("low");
-    if (set.has("medium")) out.push("medium");
-    if (set.has("high")) out.push("high");
-    if (set.has("xhigh") || set.has("x_high") || set.has("extra_high")) {
-      out.push("xhigh");
-    } else if (toolId === "doubaowork" && set.has("max")) {
-      // 豆包 max 档统一按 xhigh 请求，后端 doubao_effort 会选最接近的一档
-      out.push("xhigh");
-    }
-    return out;
-  }
-  if (EFFORT_THINKING_TOOLS.has(toolId) || isApiProviderToolId(toolId)) {
-    return ["low", "medium", "high", "xhigh"];
-  }
-  return [];
-}
 
 /** 去掉展示名里的「工具短名 · 」前缀，配合左侧品牌图标，避免模型名过长 */
 function shortModelLabel(name: string): string {
@@ -582,11 +550,21 @@ export function AgentBindingsView({
 
   // 实时探测到的模型展示名优先于静态兜底目录
   const liveModelLabels = useMemo(() => buildLiveModelLabels(candidates), [candidates]);
+  const liveReasoningLevels = useMemo(
+    () => buildLiveReasoningLevels(candidates),
+    [candidates]
+  );
 
   const activeExposedModels = useMemo(() => {
     if (!activeBinding) return [];
-    return computeAgentExposedModels(activeBinding, pools, nowMs, liveModelLabels);
-  }, [activeBinding, pools, nowMs, liveModelLabels]);
+    return computeAgentExposedModels(
+      activeBinding,
+      pools,
+      nowMs,
+      liveModelLabels,
+      liveReasoningLevels
+    );
+  }, [activeBinding, pools, nowMs, liveModelLabels, liveReasoningLevels]);
 
   const defaultExposedItem = useMemo(
     () => activeExposedModels.find((m) => m.isDefault) ?? activeExposedModels[0] ?? null,
@@ -779,7 +757,8 @@ export function AgentBindingsView({
       },
       pools,
       nowMs,
-      liveModelLabels
+      liveModelLabels,
+      liveReasoningLevels
     );
     const defaultItem = exposed.find((e) => e.isDefault) ?? exposed[0] ?? null;
     setDiffModal({

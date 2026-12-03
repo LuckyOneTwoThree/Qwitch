@@ -4,6 +4,7 @@ import {
   formatModelSpecTitle,
   formatTokenCount,
   hasDistinctContextTiers,
+  resolveThinkingLevels,
   splitModelTierId,
 } from "./modelMeta";
 
@@ -77,5 +78,45 @@ describe("模型规格格式化", () => {
         ],
       })
     ).toBe(true);
+  });
+});
+
+describe("默认思考档映射", () => {
+  it("Trae 原始档位映射为统一档位，max 不属于可请求档", () => {
+    expect(
+      resolveThinkingLevels("trae_cn", ["light", "medium", "high", "extra_high"])
+    ).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(resolveThinkingLevels("trae_cn", ["low", "medium", "high", "max"])).toEqual([
+      "low",
+      "medium",
+      "high",
+    ]);
+  });
+
+  it("豆包 max 档按 xhigh 请求", () => {
+    expect(resolveThinkingLevels("doubaowork", ["low", "medium", "high", "max"])).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ]);
+  });
+
+  it("无实时档位时按工具静态能力兜底", () => {
+    for (const tool of [
+      "workbuddy",
+      "lobsterai",
+      "qoder_cn",
+      "codearts",
+      "minimax_code_cn",
+      "api_custom",
+    ]) {
+      expect(resolveThinkingLevels(tool)).toEqual(["low", "medium", "high", "xhigh"]);
+    }
+  });
+
+  it("未知工具且无档位时不提供选择", () => {
+    expect(resolveThinkingLevels("trae_cn")).toEqual([]);
+    expect(resolveThinkingLevels("unknown_tool", [])).toEqual([]);
   });
 });

@@ -115,6 +115,8 @@ export interface AgentExposedModel {
   tierSummary: string;
   isDefault: boolean;
   collision: boolean;
+  /** 该模型当前挂载的上游是否支持请求级思考控制 */
+  supportsReasoning?: boolean;
 }
 
 export interface RoutingAttempt {

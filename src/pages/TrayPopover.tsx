@@ -20,7 +20,10 @@ import {
 } from "lucide-react";
 import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { isApiProviderToolId } from "../types/apiProvider";
-import { usePoolPrototype } from "../context/usePoolPrototypeStore";
+import {
+  useCooldownNowMs,
+  usePoolPrototype,
+} from "../context/usePoolPrototypeStore";
 import { useUpdateActions } from "../context/useUpdateActions";
 import { getToolBrandMeta, getVisibleTools } from "../domain/toolRegistry";
 import {
@@ -29,7 +32,10 @@ import {
   selectScopedStats,
 } from "../domain/selectors";
 import { isSnapshotStale } from "../domain/time";
-import { computeAgentExposedModels } from "../data/mockPoolData";
+import {
+  buildLiveReasoningLevels,
+  computeAgentExposedModels,
+} from "../data/mockPoolData";
 import { BatchClaimBanner } from "../components/BatchClaimBanner";
 import { ColdSwitchModal } from "../components/ColdSwitchModal";
 import { AccountStatusBadge, ClaimStatusBadge } from "../components/StatusBadge";
@@ -113,6 +119,7 @@ export function TrayPopover({
   const {
     gateway,
     pools,
+    candidates,
     agentBindings,
     traces,
     toggleGateway,
@@ -132,6 +139,12 @@ export function TrayPopover({
     runPrimaryAction: runUpdatePrimaryAction,
     primaryLabel: updatePrimaryLabel,
   } = useUpdateActions();
+
+  const nowMs = useCooldownNowMs();
+  const liveReasoningLevels = useMemo(
+    () => buildLiveReasoningLevels(candidates),
+    [candidates]
+  );
 
   useEffect(() => {
     void refreshClientStatuses();
@@ -669,7 +682,15 @@ export function TrayPopover({
               </div>
               {agentBindings.map((b) => {
                 const isMounted = b.mountedPoolIds.length > 0;
-                const exposed = isMounted ? computeAgentExposedModels(b, pools) : [];
+                const exposed = isMounted
+                  ? computeAgentExposedModels(
+                      b,
+                      pools,
+                      nowMs,
+                      undefined,
+                      liveReasoningLevels
+                    )
+                  : [];
                 const selectedVal = exposed.some((m) => m.key === b.defaultModelKey)
                   ? (b.defaultModelKey ?? "")
                   : "";

@@ -34,6 +34,9 @@ pub(crate) struct DoubaoModelSpec {
     pub default_level: u8,
     pub mode_id: &'static str,
     pub agent_mode: u64,
+    /// 客户端请求思考强度时，由 `doubao_effort` 选出的上游 `level` 值；
+    /// `None` 表示保持模型默认（请求体输出与旧行为完全一致）。
+    pub reasoning_effort: Option<Value>,
 }
 
 pub(crate) fn resolve_doubao_model_spec(wire_model: &str) -> DoubaoModelSpec {
@@ -86,6 +89,7 @@ pub(crate) fn resolve_doubao_model_spec(wire_model: &str) -> DoubaoModelSpec {
         default_level,
         mode_id: "3",
         agent_mode: 1,
+        reasoning_effort: None,
     }
 }
 
@@ -535,6 +539,15 @@ fn build_doubao_chat_body(
 ) -> Value {
     let now_ms = Utc::now().timestamp_millis();
     let now_sec = Utc::now().timestamp();
+    // 客户端未指定思考强度时沿用旧的默认 level，保证请求体逐字节不变。
+    let level = spec
+        .reasoning_effort
+        .clone()
+        .unwrap_or_else(|| json!(spec.default_level));
+    let level_text = match &level {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
     json!({
         "client_meta": {
             "bot_id": bot_id,
@@ -577,19 +590,19 @@ fn build_doubao_chat_body(
             "conversation_init_ext": {
                 "model_item_key": spec.key,
                 "mode_id": spec.mode_id,
-                "reasoning_effort": spec.default_level.to_string(),
+                "reasoning_effort": level_text.clone(),
             },
             "model_config": {
                 "model_item_key": spec.key,
                 "model_extra_params": {},
-                "reasoning_effort": spec.default_level,
+                "reasoning_effort": level.clone(),
             },
             "aggregate_params": {
                 "conversation_mode": "2",
                 "mode_id": spec.mode_id,
                 "model_item_key": spec.key,
                 "agent_mode": spec.agent_mode.to_string(),
-                "reasoning_effort": spec.default_level.to_string(),
+                "reasoning_effort": level_text,
                 "provider_id": ""
             },
             "sse_recv_event_options": { "support_chunk_delta": true },
@@ -1934,7 +1947,17 @@ pub(crate) async fn send_doubao_stream(
         .map_err(|e| format!("豆包工作并发闸门异常: {e}"))?;
 
     let state = ensure_session_state(client, &member.account_id, &cookie_header).await;
-    let spec = resolve_doubao_model_spec(wire_model);
+    let mut spec = resolve_doubao_model_spec(wire_model);
+    if let Some(mode) = ir_req.thinking {
+        let levels =
+            crate::domain::live_reasoning_levels("doubaowork", wire_model).unwrap_or_default();
+        let ids =
+            crate::domain::live_reasoning_level_ids("doubaowork", wire_model).unwrap_or_default();
+        if let Some((_name, value)) = crate::gateway::reasoning::doubao_effort(mode, &levels, &ids)
+        {
+            spec.reasoning_effort = Some(value);
+        }
+    }
     let prompt = build_doubao_prompt(ir_req);
     let local_conv_id = format!("local_{}", Uuid::new_v4().simple());
     let body = build_doubao_chat_body(&state.bot_id, &local_conv_id, &prompt, &spec);
@@ -2068,6 +2091,46 @@ mod tests {
             events[0].1.contains("你好世界"),
             "多字节字符不应被截断: {events:?}"
         );
+    }
+
+    #[test]
+    fn chat_body_writes_reasoning_effort_in_three_places() {
+        let mut spec = resolve_doubao_model_spec("5");
+        spec.reasoning_effort = Some(json!(3));
+        let body = build_doubao_chat_body("bot", "conv", "hi", &spec);
+        let option = &body["option"];
+        assert_eq!(
+            option["conversation_init_ext"]["reasoning_effort"],
+            json!("3")
+        );
+        assert_eq!(option["model_config"]["reasoning_effort"], json!(3));
+        assert_eq!(option["aggregate_params"]["reasoning_effort"], json!("3"));
+
+        // 字符串 level 值：model_config 保持字符串，另外两处同样发字符串。
+        let mut spec = resolve_doubao_model_spec("5");
+        spec.reasoning_effort = Some(json!("max_id"));
+        let body = build_doubao_chat_body("bot", "conv", "hi", &spec);
+        let option = &body["option"];
+        assert_eq!(
+            option["conversation_init_ext"]["reasoning_effort"],
+            json!("max_id")
+        );
+        assert_eq!(option["model_config"]["reasoning_effort"], json!("max_id"));
+        assert_eq!(
+            option["aggregate_params"]["reasoning_effort"],
+            json!("max_id")
+        );
+
+        // 未指定思考时保持旧行为：数字 5 + 字符串 "5"。
+        let plain = resolve_doubao_model_spec("5");
+        let body = build_doubao_chat_body("bot", "conv", "hi", &plain);
+        let option = &body["option"];
+        assert_eq!(
+            option["conversation_init_ext"]["reasoning_effort"],
+            json!("5")
+        );
+        assert_eq!(option["model_config"]["reasoning_effort"], json!(5));
+        assert_eq!(option["aggregate_params"]["reasoning_effort"], json!("5"));
     }
 
     #[test]

@@ -1489,6 +1489,52 @@ fn extract_doubao_rate(item: &Value) -> Option<f64> {
     None
 }
 
+/// 豆包推理强度名称 → 统一档位名；未知名称返回 None。
+fn doubao_effort_name(raw: &str) -> Option<&'static str> {
+    match raw.trim() {
+        "低" => Some("low"),
+        "中" => Some("medium"),
+        "高" => Some("high"),
+        "极高" => Some("xhigh"),
+        "最高" => Some("max"),
+        _ => None,
+    }
+}
+
+/// 读取模型条目声明的推理档位：返回同序的（统一档位名, 上游 level 文本）。
+///
+/// 结构见 magpie `doubao.mjs#listOf`：`reasoning_effort_config.option_list[]`
+/// 的每项含 `name`（低/中/高/极高/最高）与 `level`（上游真实取值）。
+fn extract_doubao_reasoning_levels(item: &Value) -> (Vec<String>, Vec<String>) {
+    let Some(opts) = item
+        .pointer("/reasoning_effort_config/option_list")
+        .and_then(Value::as_array)
+    else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut levels = Vec::new();
+    let mut ids = Vec::new();
+    for opt in opts {
+        let Some(name) = opt.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(normalized) = doubao_effort_name(name) else {
+            continue;
+        };
+        let level = match opt.get("level") {
+            Some(Value::String(s)) => s.trim().to_string(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        };
+        if level.is_empty() {
+            continue;
+        }
+        levels.push(normalized.to_string());
+        ids.push(level);
+    }
+    (levels, ids)
+}
+
 /// 解析豆包工作 `POST /alice/slot/action_bar_v3/brief_list` 响应。
 pub fn parse_doubao_brief_list(json: &Value) -> Vec<UpstreamModelOption> {
     if json.get("code").and_then(Value::as_i64).unwrap_or(0) != 0 {
@@ -1606,6 +1652,9 @@ pub fn parse_doubao_brief_list(json: &Value) -> Vec<UpstreamModelOption> {
         if let Some(k) = wire_key {
             opt.vendor_wire_id = k;
         }
+        let (levels, level_ids) = extract_doubao_reasoning_levels(item);
+        opt.reasoning_levels = levels;
+        opt.reasoning_level_ids = level_ids;
         out.push(opt);
     }
     dedup_model_options(out)
@@ -3292,6 +3341,61 @@ mod tests {
         assert_eq!(parsed[3].vendor_wire_id, "person-mimo-v2-6-flash");
 
         assert!(parse_doubao_brief_list(&json!({ "code": 710010702 })).is_empty());
+    }
+
+    #[test]
+    fn parse_doubao_brief_list_collects_reasoning_levels_and_ids() {
+        let body = json!({
+            "code": 0,
+            "data": {
+                "entry_list": [{
+                    "action_bar_key": "coco_deep_thinking",
+                    "active_switch_conf": {
+                        "menu_conf_v2": {
+                            "mode_list": {
+                                "item_list": [{
+                                    "mode_id": "3",
+                                    "agent_mode": 1,
+                                    "model_list": {
+                                        "item_list": [
+                                            {
+                                                "name": "豆包 2.1 Pro",
+                                                "model_item_key": "5",
+                                                "reasoning_effort_config": {
+                                                    "default_level": 2,
+                                                    "option_list": [
+                                                        { "name": "低", "level": 1 },
+                                                        { "name": "中", "level": 2 },
+                                                        { "name": "高", "level": 3 },
+                                                        { "name": "最高", "level": "max_id" },
+                                                        { "name": "未知", "level": 9 }
+                                                    ]
+                                                }
+                                            },
+                                            { "name": "自动", "model_item_key": "9" }
+                                        ]
+                                    }
+                                }]
+                            }
+                        }
+                    }
+                }]
+            }
+        });
+        let parsed = parse_doubao_brief_list(&body);
+        let pro = parsed
+            .iter()
+            .find(|m| m.id == "doubao-2.1-pro")
+            .expect("应解析出豆包 2.1 Pro");
+        assert_eq!(pro.reasoning_levels, vec!["low", "medium", "high", "max"]);
+        // 数字 level 转文本，字符串 level 原样保留；未知名称被跳过。
+        assert_eq!(pro.reasoning_level_ids, vec!["1", "2", "3", "max_id"]);
+        let auto = parsed
+            .iter()
+            .find(|m| m.id == "auto")
+            .expect("应解析出自动");
+        assert!(auto.reasoning_levels.is_empty());
+        assert!(auto.reasoning_level_ids.is_empty());
     }
 
     #[test]

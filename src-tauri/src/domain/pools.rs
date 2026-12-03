@@ -23,8 +23,11 @@ static LIVE_MODEL_LIMITS: RwLock<Option<LiveModelLimits>> = RwLock::new(None);
 static LIVE_UPSTREAM_MODEL_NAMES: RwLock<Option<HashMap<(String, String), String>>> =
     RwLock::new(None);
 type LiveReasoningLevels = HashMap<(String, String), Vec<String>>;
-/// 实时探测得到的 `(tool_id, canonical_model_id) -> 上游思考档位`（目前仅 Trae 使用）。
+/// 实时探测得到的 `(tool_id, canonical_model_id) -> 上游思考档位`（Trae / 豆包）。
 static LIVE_REASONING_LEVELS: RwLock<Option<LiveReasoningLevels>> = RwLock::new(None);
+/// 实时探测得到的 `(tool_id, canonical_model_id) -> 上游思考档位对应的实际取值`，
+/// 与 `LIVE_REASONING_LEVELS` 同序（目前仅豆包按 `level` 值发送）。
+static LIVE_REASONING_LEVEL_IDS: RwLock<Option<LiveReasoningLevels>> = RwLock::new(None);
 
 /// 拆分模型 ID 末尾的上下文档位后缀（目前仅识别 `@max`，如 `"qwen4-max@max"` -> `("qwen4-max", Some("max"))`）。
 /// 保留其他含 `@` 的第三方/版本化模型 ID（如 Vertex AI `claude-3-5-sonnet-v2@20241022`）不被误截断。
@@ -135,6 +138,11 @@ pub fn register_live_wire_ids(tool_id: &str, models: &[UpstreamModelOption]) {
         Err(poisoned) => poisoned.into_inner(),
     };
     let levels_map = levels_guard.get_or_insert_with(HashMap::new);
+    let mut ids_guard = match LIVE_REASONING_LEVEL_IDS.write() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let ids_map = ids_guard.get_or_insert_with(HashMap::new);
     for model in models {
         if !matches!(model.source.as_str(), "live" | "client" | "manual") {
             continue;
@@ -143,10 +151,22 @@ pub fn register_live_wire_ids(tool_id: &str, models: &[UpstreamModelOption]) {
         if model.reasoning_levels.is_empty() {
             continue;
         }
-        levels_map.insert(
-            (key.clone(), model.id.to_ascii_lowercase()),
-            model.reasoning_levels.clone(),
-        );
+        let canonical = model.id.to_ascii_lowercase();
+        let wire = model.vendor_wire_id.trim().to_ascii_lowercase();
+        let mut keys = vec![canonical.clone()];
+        // 豆包网关用的是 vendor wire id（model_item_key），必须同时可按它查到档位。
+        if !wire.is_empty() && wire != canonical {
+            keys.push(wire);
+        }
+        for k in keys {
+            levels_map.insert((key.clone(), k.clone()), model.reasoning_levels.clone());
+            // ids 与档位成对：无 ids 时移除旧值，避免用旧 ids 错配新档位。
+            if model.reasoning_level_ids.is_empty() {
+                ids_map.remove(&(key.clone(), k));
+            } else {
+                ids_map.insert((key.clone(), k), model.reasoning_level_ids.clone());
+            }
+        }
     }
 }
 
@@ -235,6 +255,15 @@ pub fn live_wire_model_id(tool_id: &str, canonical_model_id: &str) -> Option<Str
 pub fn live_reasoning_levels(tool_id: &str, canonical_model_id: &str) -> Option<Vec<String>> {
     let key = wire_registry_tool_key(tool_id).to_string();
     let guard = LIVE_REASONING_LEVELS.read().ok()?;
+    let map = guard.as_ref()?;
+    map.get(&(key, canonical_model_id.trim().to_ascii_lowercase()))
+        .cloned()
+}
+
+/// 查询实时探测登记的思考档位实际取值（与 `live_reasoning_levels` 同序，不存在则返回 `None`）。
+pub fn live_reasoning_level_ids(tool_id: &str, canonical_model_id: &str) -> Option<Vec<String>> {
+    let key = wire_registry_tool_key(tool_id).to_string();
+    let guard = LIVE_REASONING_LEVEL_IDS.read().ok()?;
     let map = guard.as_ref()?;
     map.get(&(key, canonical_model_id.trim().to_ascii_lowercase()))
         .cloned()
@@ -612,6 +641,10 @@ pub struct UpstreamModelOption {
     /// Trae 模型声明的思考档位（上游拼写 light/medium/high/extra_high/max）；空表示未声明。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_levels: Vec<String>,
+    /// 上游推理档位对应的实际取值（与 `reasoning_levels` 同序；数字或字符串文本）。
+    /// 仅用于需要按 level 值发送的上游（如豆包），空表示未采集。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_level_ids: Vec<String>,
     /// 模型家族分类（"DeepSeek" | "GLM" | "Kimi" | "Qwen" | "MiniMax" | "Doubao" | "Hunyuan" | "Step" | "MiMo" | "Pangu" | "Claude" | "GPT" | "Other"）
     pub family: String,
     /// 数据来源（"live" 表示实时接口探测，"catalog" 表示真实协议目录兜底）
@@ -1109,6 +1142,7 @@ pub fn normalize_upstream_model(
                 context_window_tiers: Vec::new(),
                 context_source: None,
                 reasoning_levels: Vec::new(),
+                reasoning_level_ids: Vec::new(),
                 family: spec.family.to_string(),
                 source: source.to_string(),
             });
@@ -1133,6 +1167,7 @@ pub fn normalize_upstream_model(
         context_window_tiers: Vec::new(),
         context_source: None,
         reasoning_levels: Vec::new(),
+        reasoning_level_ids: Vec::new(),
         family: infer_model_family(&normalized_id),
         source: source.to_string(),
     })
@@ -1222,6 +1257,9 @@ pub fn dedup_model_options(options: Vec<UpstreamModelOption>) -> Vec<UpstreamMod
                 if opt.reasoning_levels.is_empty() && !existing.reasoning_levels.is_empty() {
                     opt.reasoning_levels = existing.reasoning_levels.clone();
                 }
+                if opt.reasoning_level_ids.is_empty() && !existing.reasoning_level_ids.is_empty() {
+                    opt.reasoning_level_ids = existing.reasoning_level_ids.clone();
+                }
                 if opt.upstream_model_name.is_none() {
                     opt.upstream_model_name = existing.upstream_model_name.clone();
                 }
@@ -1245,6 +1283,9 @@ pub fn dedup_model_options(options: Vec<UpstreamModelOption>) -> Vec<UpstreamMod
                 }
                 if existing.reasoning_levels.is_empty() && !opt.reasoning_levels.is_empty() {
                     existing.reasoning_levels = opt.reasoning_levels;
+                }
+                if existing.reasoning_level_ids.is_empty() && !opt.reasoning_level_ids.is_empty() {
+                    existing.reasoning_level_ids = opt.reasoning_level_ids;
                 }
                 if existing.upstream_model_name.is_none() {
                     existing.upstream_model_name = opt.upstream_model_name;
@@ -1804,8 +1845,8 @@ pub fn compute_agent_exposed_models(
                         s == &item.policy.model_id || split_scoped_model_id(s).1 == bare_model
                     })
                     && (tool_supports_reasoning(&m.tool_id)
-                        || (m.tool_id == "trae_cn"
-                            && live_reasoning_levels("trae_cn", bare_model)
+                        || (matches!(m.tool_id.as_str(), "trae_cn" | "doubaowork")
+                            && live_reasoning_levels(&m.tool_id, bare_model)
                                 .is_some_and(|levels| !levels.is_empty())))
             });
             AgentExposedModel {
@@ -2069,6 +2110,7 @@ mod tests {
             context_window_tiers: Vec::new(),
             context_source: None,
             reasoning_levels: Vec::new(),
+            reasoning_level_ids: Vec::new(),
             family: "Kimi".into(),
             source: "live".into(),
         };
@@ -2100,6 +2142,7 @@ mod tests {
             context_window_tiers: Vec::new(),
             context_source: None,
             reasoning_levels: vec!["light".into(), "high".into(), "extra_high".into()],
+            reasoning_level_ids: Vec::new(),
             family: "Other".into(),
             source: "live".into(),
         };
@@ -2148,6 +2191,7 @@ mod tests {
             context_window_tiers: Vec::new(),
             context_source: None,
             reasoning_levels: vec!["high".into()],
+            reasoning_level_ids: Vec::new(),
             family: "Other".into(),
             source: "catalog".into(),
         };
@@ -2155,6 +2199,44 @@ mod tests {
         assert!(resolve_trae_route_meta("trae_cn", "catalog-levels-only")
             .reasoning_levels
             .is_empty());
+    }
+
+    #[test]
+    fn doubao_reasoning_levels_registered_by_vendor_wire_id_with_ids() {
+        let model = UpstreamModelOption {
+            id: "doubao-2.1-pro".into(),
+            display_name: "豆包 2.1 Pro".into(),
+            vendor_wire_id: "person-doubao-2-1-pro".into(),
+            upstream_model_name: None,
+            credit_multiplier: None,
+            is_free: false,
+            context_window: None,
+            max_output_tokens: None,
+            context_window_tiers: Vec::new(),
+            context_source: None,
+            reasoning_levels: vec!["low".into(), "high".into()],
+            reasoning_level_ids: vec!["1".into(), "3".into()],
+            family: "Doubao".into(),
+            source: "live".into(),
+        };
+        register_live_wire_ids("doubaowork", std::slice::from_ref(&model));
+
+        // 网关实际拿到的是 vendor wire id，必须能按它查到档位与 level 值。
+        assert_eq!(
+            live_reasoning_levels("doubaowork", "person-doubao-2-1-pro"),
+            Some(vec!["low".to_string(), "high".to_string()])
+        );
+        assert_eq!(
+            live_reasoning_level_ids("doubaowork", "person-doubao-2-1-pro"),
+            Some(vec!["1".to_string(), "3".to_string()])
+        );
+        // canonical id 同样可查。
+        assert_eq!(
+            live_reasoning_levels("doubaowork", "doubao-2.1-pro"),
+            Some(vec!["low".to_string(), "high".to_string()])
+        );
+        // 不跨工具串号。
+        assert!(live_reasoning_levels("trae_cn", "person-doubao-2-1-pro").is_none());
     }
 
     #[test]
@@ -2172,6 +2254,7 @@ mod tests {
             context_window_tiers: Vec::new(),
             context_source: None,
             reasoning_levels: Vec::new(),
+            reasoning_level_ids: Vec::new(),
             family: "DeepSeek".into(),
             source: "catalog".into(),
         };
@@ -2251,6 +2334,7 @@ mod tests {
             context_window_tiers: Vec::new(),
             context_source: Some("live".into()),
             reasoning_levels: Vec::new(),
+            reasoning_level_ids: Vec::new(),
             family: "DeepSeek".into(),
             source: "live".into(),
         };
@@ -2270,6 +2354,7 @@ mod tests {
             context_window_tiers: Vec::new(),
             context_source: None,
             reasoning_levels: Vec::new(),
+            reasoning_level_ids: Vec::new(),
             family: "DeepSeek".into(),
             source: "live".into(),
         };
@@ -2293,6 +2378,7 @@ mod tests {
             context_window_tiers: Vec::new(),
             context_source: None,
             reasoning_levels: Vec::new(),
+            reasoning_level_ids: Vec::new(),
             family: "Test".into(),
             source: "preset".into(),
         };

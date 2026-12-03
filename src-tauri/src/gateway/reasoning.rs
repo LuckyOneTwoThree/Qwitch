@@ -74,8 +74,8 @@ pub fn plan_thinking(
             }
             return plan;
         }
-        // 豆包走的是客户端 UI 动作，Trae 需要模型自己的 reasoning_effort_config；
-        // 两者都没有可靠的请求级字段，保持默认并标记降级。
+        // Trae 的档位在路由期按模型声明单独注入；豆包的档位由 doubao 构造器
+        // 与 trace_note 单独处理。这里保持通用计划为空并标记降级。
         "doubaowork" | "trae_cn" => {
             return ThinkingPlan {
                 degraded: mode.is_enabled(),
@@ -172,6 +172,16 @@ pub fn trace_note(
                 None => "default".to_string(),
             }
         }
+        "doubaowork" => {
+            let levels =
+                crate::domain::live_reasoning_levels(tool_id, wire_model).unwrap_or_default();
+            let ids =
+                crate::domain::live_reasoning_level_ids(tool_id, wire_model).unwrap_or_default();
+            match doubao_effort(mode, &levels, &ids) {
+                Some((name, _)) => name,
+                None => "default".to_string(),
+            }
+        }
         _ => {
             let max_output = crate::domain::resolve_model_limits(Some(tool_id), wire_model).1;
             let plan = plan_thinking(Some(mode), tool_id, protocol, max_output);
@@ -219,6 +229,76 @@ pub fn trae_reasoning_effort(mode: ThinkingMode, levels: &[String]) -> Option<&'
         wanted
     };
     levels.iter().any(|level| level == wanted).then_some(wanted)
+}
+
+/// 豆包档位名（统一为 low/medium/high/xhigh/max）对应的强度 rank，最低为 0。
+fn doubao_level_rank(name: &str) -> Option<i32> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "low" | "light" => Some(0),
+        "medium" => Some(1),
+        "high" => Some(2),
+        "xhigh" | "x_high" | "extra_high" => Some(3),
+        "max" => Some(4),
+        _ => None,
+    }
+}
+
+/// 请求强度对应的目标 rank；`Auto` 返回 `None`（保持模型默认），`Off`/`Minimal` 取最低档。
+fn doubao_requested_rank(mode: ThinkingMode) -> Option<i32> {
+    let effort = match mode {
+        ThinkingMode::Auto => return None,
+        ThinkingMode::Off => return Some(0),
+        ThinkingMode::Effort(effort) => effort,
+        ThinkingMode::Budget(budget) => ReasoningEffort::from_budget(budget),
+    };
+    Some(match effort {
+        ReasoningEffort::Minimal | ReasoningEffort::Low => 0,
+        ReasoningEffort::Medium => 1,
+        ReasoningEffort::High => 2,
+        ReasoningEffort::XHigh => 3,
+    })
+}
+
+/// 从模型声明的档位中选出最接近请求强度的一档（并列取更高），
+/// 返回（统一档位名, 上游 `level` 值）。
+///
+/// 仅当模型声明过档位且采集到对应 `level` 值时才返回，否则 `None`，由调用方保持默认。
+/// 数字文本的 `level` 产出 `Value::Number`，其余产出 `Value::String`。
+pub fn doubao_effort(
+    mode: ThinkingMode,
+    levels: &[String],
+    ids: &[String],
+) -> Option<(String, serde_json::Value)> {
+    if levels.is_empty() || ids.len() != levels.len() {
+        return None;
+    }
+    let target = doubao_requested_rank(mode)?;
+    let mut best: Option<(usize, i32, i32)> = None;
+    for (idx, name) in levels.iter().enumerate() {
+        let Some(rank) = doubao_level_rank(name) else {
+            continue;
+        };
+        if ids[idx].trim().is_empty() {
+            continue;
+        }
+        let dist = (rank - target).abs();
+        match best {
+            None => best = Some((idx, rank, dist)),
+            Some((_, best_rank, best_dist))
+                if dist < best_dist || (dist == best_dist && rank > best_rank) =>
+            {
+                best = Some((idx, rank, dist));
+            }
+            _ => {}
+        }
+    }
+    let (idx, _, _) = best?;
+    let raw = ids[idx].trim();
+    let value = raw
+        .parse::<i64>()
+        .map(|n| serde_json::json!(n))
+        .unwrap_or_else(|_| serde_json::json!(raw));
+    Some((levels[idx].clone(), value))
 }
 
 fn parse_policy_thinking(raw: &str) -> Option<ThinkingMode> {
@@ -479,5 +559,114 @@ mod tests {
         );
         assert!(plan.anthropic_budget.is_none());
         assert!(plan.degraded);
+    }
+
+    #[test]
+    fn doubao_effort_picks_nearest_declared_level() {
+        let levels = vec!["low".to_string(), "medium".to_string(), "high".to_string()];
+        let ids = vec!["1".to_string(), "2".to_string(), "3".to_string()];
+        // 精确命中
+        assert_eq!(
+            doubao_effort(ThinkingMode::Effort(ReasoningEffort::High), &levels, &ids),
+            Some(("high".to_string(), serde_json::json!(3)))
+        );
+        // 未声明的档位取最近：minimal / off 都落到最低档
+        assert_eq!(
+            doubao_effort(
+                ThinkingMode::Effort(ReasoningEffort::Minimal),
+                &levels,
+                &ids
+            ),
+            Some(("low".to_string(), serde_json::json!(1)))
+        );
+        assert_eq!(
+            doubao_effort(ThinkingMode::Off, &levels, &ids),
+            Some(("low".to_string(), serde_json::json!(1)))
+        );
+        // Budget 先按预算换成档位
+        assert_eq!(
+            doubao_effort(ThinkingMode::Budget(16_384), &levels, &ids),
+            Some(("high".to_string(), serde_json::json!(3)))
+        );
+        // 并列时取更高档：low(0)/high(2) 请求 medium(1)
+        let sparse = vec!["low".to_string(), "high".to_string()];
+        let sparse_ids = vec!["1".to_string(), "3".to_string()];
+        assert_eq!(
+            doubao_effort(
+                ThinkingMode::Effort(ReasoningEffort::Medium),
+                &sparse,
+                &sparse_ids
+            ),
+            Some(("high".to_string(), serde_json::json!(3)))
+        );
+        // 非数字 level 保留为字符串
+        assert_eq!(
+            doubao_effort(
+                ThinkingMode::Effort(ReasoningEffort::High),
+                &["high".to_string()],
+                &["max_id".to_string()]
+            ),
+            Some(("high".to_string(), serde_json::json!("max_id")))
+        );
+        // Auto / 空档位 / 长度不等 → 不发送
+        assert_eq!(doubao_effort(ThinkingMode::Auto, &levels, &ids), None);
+        assert_eq!(
+            doubao_effort(ThinkingMode::Effort(ReasoningEffort::High), &[], &[]),
+            None
+        );
+        assert_eq!(
+            doubao_effort(
+                ThinkingMode::Effort(ReasoningEffort::High),
+                &levels,
+                &ids[..2]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn trace_note_reports_doubao_effective_level() {
+        let model = crate::domain::UpstreamModelOption {
+            id: "doubao-trace-levels".into(),
+            vendor_wire_id: "doubao-trace-wire".into(),
+            reasoning_levels: vec!["low".into(), "medium".into(), "high".into()],
+            reasoning_level_ids: vec!["1".into(), "2".into(), "3".into()],
+            source: "live".into(),
+            ..Default::default()
+        };
+        crate::domain::register_live_wire_ids("doubaowork", std::slice::from_ref(&model));
+
+        assert_eq!(
+            trace_note(
+                Some(ThinkingMode::Effort(ReasoningEffort::High)),
+                "doubaowork",
+                WireProtocolKind::OpenaiChat,
+                "doubao-trace-levels",
+            )
+            .as_deref(),
+            Some("thinking high -> high")
+        );
+        // vendor wire id 同样可查
+        assert_eq!(
+            trace_note(
+                Some(ThinkingMode::Effort(ReasoningEffort::Medium)),
+                "doubaowork",
+                WireProtocolKind::OpenaiChat,
+                "doubao-trace-wire",
+            )
+            .as_deref(),
+            Some("thinking medium -> medium")
+        );
+        // 未登记档位的模型保持默认
+        assert_eq!(
+            trace_note(
+                Some(ThinkingMode::Effort(ReasoningEffort::High)),
+                "doubaowork",
+                WireProtocolKind::OpenaiChat,
+                "doubao-no-levels",
+            )
+            .as_deref(),
+            Some("thinking high -> default")
+        );
     }
 }

@@ -1069,49 +1069,28 @@ export function Dashboard({
   return (
     <div className="relative flex h-full overflow-hidden bg-[#f6f7f9] text-zinc-900 dark:bg-[#0c0d10] dark:text-zinc-100">
       <aside
-        aria-hidden={reservesTrafficLightSpace && sidebarCollapsed ? true : undefined}
-        className={`relative flex h-full shrink-0 flex-col overflow-hidden bg-[#f3f4f6] pb-3 transition-[width,padding,opacity,border-color] duration-[240ms] ease-[var(--ease-out-fast)] dark:bg-[#0e0f13] ${
-          reservesTrafficLightSpace
-            ? sidebarCollapsed
-              ? "pointer-events-none w-0 border-r-0 px-0 pt-0 opacity-0"
-              : "w-52 border-r border-zinc-200/70 px-2.5 pt-0 opacity-100 dark:border-white/[0.06]"
-            : `border-r border-zinc-200/60 pt-0 dark:border-white/[0.06] ${
-                sidebarCollapsed ? "w-[56px] px-2" : "w-52 px-2.5"
-              }`
+        className={`relative flex h-full shrink-0 flex-col overflow-x-hidden bg-white/95 pb-3 pt-0 transition-[width,padding] duration-[240ms] ease-[var(--ease-out-fast)] dark:bg-[#111216] ${
+          sidebarCollapsed ? "w-[56px] px-2" : "w-52 px-2.5"
         }`}
       >
+        {/* 竖向分割线：macOS 折叠态从红绿灯下方（y=40px）起笔，避免切穿红绿灯且不被 overflow-hidden 裁掉 */}
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute right-0 z-10 w-px bg-zinc-200/60 dark:bg-white/[0.06] ${
+            reservesTrafficLightSpace && sidebarCollapsed ? "top-10 bottom-0" : "inset-y-0"
+          }`}
+        />
         {reservesTrafficLightSpace && (
           <div
             onMouseDown={onTitleBarMouseDown}
             onDoubleClick={onTitleBarDoubleClick}
-            className="flex h-10 shrink-0 items-center justify-end pl-[70px] pr-0.5"
-          >
-            {!sidebarCollapsed && (
-              <Tooltip
-                side="right"
-                content={t("dashboard.collapseSidebar")}
-                shortcut="⌘\"
-              >
-                <button
-                  type="button"
-                  onClick={() => setSidebarCollapsed(true)}
-                  aria-label={t("dashboard.collapseSidebar")}
-                  className="btn-ghost flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-                >
-                  <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </Tooltip>
-            )}
-          </div>
+            className={`h-10 shrink-0 ${sidebarCollapsed ? "-mx-2" : "-mx-2.5"}`}
+          />
         )}
-        <div
-          className={`flex min-h-0 flex-1 flex-col justify-between ${
-            reservesTrafficLightSpace ? "min-w-[188px]" : ""
-          }`}
-        >
-          {/* 精简一级侧栏：固定 6 个核心入口；macOS 支持 0px 丝滑收起，Win/Linux 支持 56px 图标栏 */}
+        <div className="flex min-h-0 flex-1 flex-col justify-between">
+          {/* 精简一级侧栏：固定 6 个核心入口，支持展开与 56px 图标栏切换 */}
           <div className="min-h-0 flex-1 overflow-y-auto pb-2">
-            {sidebarCollapsed && !reservesTrafficLightSpace ? (
+            {sidebarCollapsed ? (
               <div className="mb-3 flex flex-col items-center gap-2 pt-0.5">
                 <div
                   onMouseDown={isWindows ? onTitleBarMouseDown : undefined}
@@ -1123,7 +1102,7 @@ export function Dashboard({
                 <Tooltip
                   side="right"
                   content={t("dashboard.expandSidebar")}
-                  shortcut="Ctrl+\"
+                  shortcut={reservesTrafficLightSpace ? "⌘\\" : "Ctrl+\\"}
                 >
                   <button
                     type="button"
@@ -1150,17 +1129,15 @@ export function Dashboard({
                     </div>
                   </div>
                 </div>
-                {!reservesTrafficLightSpace && (
-                  <button
-                    type="button"
-                    onClick={() => setSidebarCollapsed(true)}
-                    title={`${t("dashboard.collapseSidebar")} (Ctrl+\\)`}
-                    aria-label={t("dashboard.collapseSidebar")}
-                    className="btn-ghost flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition"
-                  >
-                    <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setSidebarCollapsed(true)}
+                  title={`${t("dashboard.collapseSidebar")} (${reservesTrafficLightSpace ? "⌘\\" : "Ctrl+\\"})`}
+                  aria-label={t("dashboard.collapseSidebar")}
+                  className="btn-ghost flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition"
+                >
+                  <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
               </div>
             )}
 
@@ -1655,27 +1632,11 @@ export function Dashboard({
           onMouseDown={usesCustomTitleBar ? onTitleBarMouseDown : undefined}
           onDoubleClick={usesCustomTitleBar ? onTitleBarDoubleClick : undefined}
           className={`z-20 flex shrink-0 items-start justify-between gap-x-2 border-b border-zinc-200/60 bg-white/95 pb-2.5 pt-2 backdrop-blur-xl transition-[padding] duration-[240ms] ease-[var(--ease-out-fast)] dark:border-white/[0.06] dark:bg-[#111216] ${
-            reservesTrafficLightSpace && sidebarCollapsed ? "pl-[82px] pr-4" : "px-4"
+            reservesTrafficLightSpace && sidebarCollapsed ? "pl-10 pr-4" : "px-4"
           }`}
         >
           <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-2">
             <div className="flex min-w-[160px] flex-1 items-center gap-2.5">
-              {reservesTrafficLightSpace && sidebarCollapsed && (
-                <Tooltip
-                  side="bottom"
-                  content={t("dashboard.expandSidebar")}
-                  shortcut="⌘\"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setSidebarCollapsed(false)}
-                    aria-label={t("dashboard.expandSidebar")}
-                    className="btn-ghost -ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-                  >
-                    <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                </Tooltip>
-              )}
               {activeToolFilter && <ToolBrandIcon toolId={activeToolFilter} size="sm" decorative />}
               <div className="min-w-0">
                 <h1 className="truncate text-lg font-semibold tracking-tight">{headerTitle}</h1>

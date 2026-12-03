@@ -70,6 +70,7 @@ fn main() {
         "update_account_pool_member_tier",
         "toggle_account_pool_model_enabled",
         "set_account_pool_model_fallback",
+        "set_account_pool_model_thinking",
         "add_account_pool_members",
         "remove_account_pool_member",
         "inject_pool_member_cooldown",

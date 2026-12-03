@@ -75,6 +75,7 @@
     "allow-update-account-pool-member-tier",
     "allow-toggle-account-pool-model-enabled",
     "allow-set-account-pool-model-fallback",
+    "allow-set-account-pool-model-thinking",
     "allow-add-account-pool-members",
     "allow-remove-account-pool-member",
     "allow-inject-pool-member-cooldown",

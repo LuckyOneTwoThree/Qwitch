@@ -1067,24 +1067,53 @@ export function Dashboard({
     logScope === "archived" ? logStats.archivedCount : logStats.activeCount;
 
   return (
-    <div className="relative flex h-full overflow-hidden bg-[#f6f7f9] text-zinc-900 dark:bg-[#0c0d10] dark:text-zinc-100">
+    <div className="relative flex h-full flex-col overflow-hidden bg-[#f6f7f9] text-zinc-900 dark:bg-[#0c0d10] dark:text-zinc-100">
+      {reservesTrafficLightSpace && (
+        <div
+          onMouseDown={onTitleBarMouseDown}
+          onDoubleClick={onTitleBarDoubleClick}
+          className="flex h-9 shrink-0 select-none items-center justify-between border-b border-zinc-200/60 bg-white/95 pr-3 pl-[78px] dark:border-white/[0.06] dark:bg-[#111216]"
+        >
+          <div className="flex items-center gap-2">
+            <Tooltip
+              side="bottom"
+              content={
+                sidebarCollapsed ? t("dashboard.expandSidebar") : t("dashboard.collapseSidebar")
+              }
+              shortcut="⌘\"
+            >
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed((v) => !v)}
+                aria-label={
+                  sidebarCollapsed ? t("dashboard.expandSidebar") : t("dashboard.collapseSidebar")
+                }
+                className="btn-ghost flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+              >
+                {sidebarCollapsed ? (
+                  <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+            </Tooltip>
+            <span aria-hidden="true" className="h-3.5 w-px bg-zinc-200/80 dark:bg-white/[0.08]" />
+            <span className="text-[11.5px] font-semibold tracking-tight text-zinc-600 dark:text-zinc-300">
+              Qwitch
+            </span>
+          </div>
+          <div />
+        </div>
+      )}
 
+      <div className="flex min-h-0 flex-1 overflow-hidden">
       <aside
-        className={`relative flex h-full shrink-0 flex-col overflow-x-hidden border-r border-zinc-200/60 bg-white/95 pb-3 pt-0 transition-[width,padding] duration-[240ms] ease-[var(--ease-out-fast)] dark:border-white/[0.06] dark:bg-[#111216] ${
-          sidebarCollapsed
-            ? reservesTrafficLightSpace
-              ? "w-[82px] px-2"
-              : "w-[56px] px-2"
-            : "w-52 px-2.5"
+        className={`relative flex h-full shrink-0 flex-col overflow-x-hidden border-r border-zinc-200/60 bg-white/95 pb-3 transition-[width,padding] duration-[240ms] ease-[var(--ease-out-fast)] dark:border-white/[0.06] dark:bg-[#111216] ${
+          reservesTrafficLightSpace ? "pt-2.5" : "pt-0"
+        } ${
+          sidebarCollapsed ? "w-[56px] px-2" : "w-52 px-2.5"
         }`}
       >
-        {reservesTrafficLightSpace && (
-          <div
-            onMouseDown={onTitleBarMouseDown}
-            onDoubleClick={onTitleBarDoubleClick}
-            className={`h-10 shrink-0 ${sidebarCollapsed ? "-mx-2" : "-mx-2.5"}`}
-          />
-        )}
         <div className="flex min-h-0 flex-1 flex-col justify-between">
           {/* 精简一级侧栏：固定 6 个核心入口，支持展开与 56px 图标栏切换 */}
           <div className="min-h-0 flex-1 overflow-y-auto pb-2">
@@ -1097,20 +1126,22 @@ export function Dashboard({
                 >
                   <QwitchLogo size="md" bare />
                 </div>
-                <Tooltip
-                  side="right"
-                  content={t("dashboard.expandSidebar")}
-                  shortcut={reservesTrafficLightSpace ? "⌘\\" : "Ctrl+\\"}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setSidebarCollapsed(false)}
-                    aria-label={t("dashboard.expandSidebar")}
-                    className="btn-ghost flex h-8 w-8 items-center justify-center rounded-lg transition"
+                {!reservesTrafficLightSpace && (
+                  <Tooltip
+                    side="right"
+                    content={t("dashboard.expandSidebar")}
+                    shortcut="Ctrl+\"
                   >
-                    <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                </Tooltip>
+                    <button
+                      type="button"
+                      onClick={() => setSidebarCollapsed(false)}
+                      aria-label={t("dashboard.expandSidebar")}
+                      className="btn-ghost flex h-8 w-8 items-center justify-center rounded-lg transition"
+                    >
+                      <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </Tooltip>
+                )}
               </div>
             ) : (
               <div
@@ -1127,15 +1158,17 @@ export function Dashboard({
                     </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSidebarCollapsed(true)}
-                  title={`${t("dashboard.collapseSidebar")} (${reservesTrafficLightSpace ? "⌘\\" : "Ctrl+\\"})`}
-                  aria-label={t("dashboard.collapseSidebar")}
-                  className="btn-ghost flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition"
-                >
-                  <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
+                {!reservesTrafficLightSpace && (
+                  <button
+                    type="button"
+                    onClick={() => setSidebarCollapsed(true)}
+                    title={`${t("dashboard.collapseSidebar")} (Ctrl+\\)`}
+                    aria-label={t("dashboard.collapseSidebar")}
+                    className="btn-ghost flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition"
+                  >
+                    <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                )}
               </div>
             )}
 
@@ -2593,6 +2626,7 @@ export function Dashboard({
           )}
           </ErrorBoundary>
         </main>
+      </div>
       </div>
 
       <ErrorBoundary>

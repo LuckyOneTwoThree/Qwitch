@@ -2197,6 +2197,21 @@ pub fn apply_agent_wiring(
                 .map(|(idx, m)| {
                     let (ctx, _) = effective_agent_limits(m, 272_000, 64_000);
                     let auto_compact = ((ctx as f64) * 0.90).round() as u64;
+                    // 只为真实支持思考控制的上游声明档位，避免客户端“能选但不生效”
+                    let reasoning_levels = if m.supports_reasoning {
+                        json!([
+                            { "effort": "low", "description": "Fast responses with light reasoning" },
+                            { "effort": "medium", "description": "Balances speed and reasoning depth" },
+                            { "effort": "high", "description": "Deep reasoning for complex coding tasks" }
+                        ])
+                    } else {
+                        json!([])
+                    };
+                    let default_reasoning_level = if m.supports_reasoning {
+                        json!("medium")
+                    } else {
+                        Value::Null
+                    };
                     json!({
                         "slug": m.wire_model_id,
                         "display_name": m.display_name,
@@ -2204,12 +2219,8 @@ pub fn apply_agent_wiring(
                         "context_window": ctx,
                         "auto_compact_token_limit": auto_compact,
                         "base_instructions": "You are a helpful coding assistant.",
-                        "default_reasoning_level": "medium",
-                        "supported_reasoning_levels": [
-                            { "effort": "low", "description": "Fast responses with light reasoning" },
-                            { "effort": "medium", "description": "Balances speed and reasoning depth" },
-                            { "effort": "high", "description": "Deep reasoning for complex coding tasks" }
-                        ],
+                        "default_reasoning_level": default_reasoning_level,
+                        "supported_reasoning_levels": reasoning_levels,
                         "shell_type": "shell_command",
                         "visibility": "list",
                         "supported_in_api": true,
@@ -3726,6 +3737,7 @@ mod tests {
             collision: false,
             context_window: Some(256_000),
             max_output_tokens: None,
+            supports_reasoning: true,
         };
         assert_eq!(
             effective_agent_limits(&exposed_live, 200_000, 64_000),

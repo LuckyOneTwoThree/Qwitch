@@ -120,6 +120,37 @@ pub fn with_pool_default(mut ir: IrRequest, pool: &AccountPool, model_id: &str) 
     ir
 }
 
+/// 生成路由 trace 用的思考说明，例如 `thinking high -> high` / `thinking high -> default`。
+/// 未指定思考时返回 `None`，避免污染原有日志。
+pub fn trace_note(
+    mode: Option<ThinkingMode>,
+    tool_id: &str,
+    protocol: WireProtocolKind,
+    wire_model: &str,
+) -> Option<String> {
+    let mode = mode?;
+    let requested = mode.label();
+    let effective = match tool_id {
+        "qoder_cn" | "codearts" => {
+            if mode.is_enabled() {
+                "on".to_string()
+            } else {
+                "off".to_string()
+            }
+        }
+        _ => {
+            let max_output = crate::domain::resolve_model_limits(Some(tool_id), wire_model).1;
+            let plan = plan_thinking(Some(mode), tool_id, protocol, max_output);
+            if plan.degraded {
+                "default".to_string()
+            } else {
+                requested.clone()
+            }
+        }
+    };
+    Some(format!("thinking {requested} -> {effective}"))
+}
+
 fn parse_policy_thinking(raw: &str) -> Option<ThinkingMode> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "off" => Some(ThinkingMode::Off),
@@ -232,6 +263,41 @@ mod tests {
             assert!(plan.degraded, "tool={tool}");
             assert!(plan.chat_effort.is_none(), "tool={tool}");
         }
+    }
+
+    #[test]
+    fn trace_note_reflects_effective_level() {
+        assert_eq!(
+            trace_note(
+                Some(ThinkingMode::Effort(ReasoningEffort::High)),
+                "custom",
+                WireProtocolKind::OpenaiChat,
+                "gpt-5"
+            )
+            .as_deref(),
+            Some("thinking high -> high")
+        );
+        assert_eq!(
+            trace_note(
+                Some(ThinkingMode::Effort(ReasoningEffort::High)),
+                "doubaowork",
+                WireProtocolKind::OpenaiChat,
+                "doubao-pro"
+            )
+            .as_deref(),
+            Some("thinking high -> default")
+        );
+        assert_eq!(
+            trace_note(
+                Some(ThinkingMode::Effort(ReasoningEffort::High)),
+                "qoder_cn",
+                WireProtocolKind::OpenaiChat,
+                "qwen4-max"
+            )
+            .as_deref(),
+            Some("thinking high -> on")
+        );
+        assert!(trace_note(None, "custom", WireProtocolKind::OpenaiChat, "gpt-5").is_none());
     }
 
     #[test]

@@ -117,6 +117,16 @@ impl ThinkingMode {
     pub fn is_enabled(self) -> bool {
         !matches!(self, Self::Off)
     }
+
+    /// 用于路由 trace 与日志的人类可读标签。
+    pub fn label(self) -> String {
+        match self {
+            Self::Off => "off".to_string(),
+            Self::Auto => "auto".to_string(),
+            Self::Effort(effort) => effort.as_openai().to_string(),
+            Self::Budget(budget) => format!("budget:{budget}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

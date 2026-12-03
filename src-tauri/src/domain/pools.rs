@@ -459,6 +459,9 @@ pub struct AgentExposedModel {
     pub context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
+    /// 该模型当前挂载的上游是否支持请求级思考控制。
+    #[serde(default)]
+    pub supports_reasoning: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -1628,6 +1631,11 @@ pub fn compute_pool_serving_accounts(
     (serving.len(), healthy, tier_summary)
 }
 
+pub fn tool_supports_reasoning(tool_id: &str) -> bool {
+    matches!(tool_id, "codearts" | "qoder_cn" | "minimax_code_cn")
+        || crate::domain::is_api_provider_tool_id(tool_id)
+}
+
 pub fn compute_agent_exposed_models(
     agent_id: TargetAgentId,
     mounted_pool_ids: &[String],
@@ -1745,6 +1753,13 @@ pub fn compute_agent_exposed_models(
                 idx == 0
             };
             let (context_window, max_output_tokens) = resolve_model_limits(scoped_tid, bare_model);
+            let supports_reasoning = item.pool.members.iter().any(|m| {
+                m.enabled
+                    && m.supported_models.iter().any(|s| {
+                        s == &item.policy.model_id || split_scoped_model_id(s).1 == bare_model
+                    })
+                    && tool_supports_reasoning(&m.tool_id)
+            });
             AgentExposedModel {
                 key,
                 pool_id: item.pool.id.clone(),
@@ -1760,6 +1775,7 @@ pub fn compute_agent_exposed_models(
                 collision,
                 context_window,
                 max_output_tokens,
+                supports_reasoning,
             }
         })
         .collect()

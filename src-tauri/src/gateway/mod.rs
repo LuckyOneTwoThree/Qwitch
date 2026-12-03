@@ -5621,6 +5621,7 @@ async fn handle_http_connection(
                     if let Some(max_out) = m.max_output_tokens {
                         obj.insert("max_output_tokens".into(), json!(max_out));
                     }
+                    obj.insert("supports_reasoning".into(), json!(m.supports_reasoning));
                 }
                 item
             })
@@ -6087,6 +6088,19 @@ async fn handle_http_connection(
                             latency_ms: t_hop.elapsed().as_millis() as u64,
                             detail: detail.into(),
                         });
+                        if let Some(note) = reasoning::trace_note(
+                            ir_req.thinking,
+                            &cand.tool_id,
+                            upstream_proto,
+                            &plan.effective_model,
+                        ) {
+                            if let Some(last) = attempts.last_mut() {
+                                if !last.detail.is_empty() {
+                                    last.detail.push_str(" | ");
+                                }
+                                last.detail.push_str(&note);
+                            }
+                        }
                         let trace = RoutingTraceItem {
                             id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
                             timestamp: now_beijing_hms(),
@@ -6584,6 +6598,19 @@ async fn handle_http_connection(
             .candidates
             .first()
             .is_some_and(|c| c.account_id == winner.account_id);
+    if let Some(note) = reasoning::trace_note(
+        ir_req.thinking,
+        &winner.tool_id,
+        upstream_model_protocol(&winner.tool_id, &plan.effective_model),
+        &plan.effective_model,
+    ) {
+        if let Some(last) = attempts.last_mut() {
+            if !last.detail.is_empty() {
+                last.detail.push_str(" | ");
+            }
+            last.detail.push_str(&note);
+        }
+    }
     let trace = RoutingTraceItem {
         id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
         timestamp: now_beijing_hms(),

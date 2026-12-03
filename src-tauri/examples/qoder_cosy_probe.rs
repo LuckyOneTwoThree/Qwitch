@@ -115,7 +115,7 @@ fn main() {
 
     let model_key = "dfmodel";
     let plaintext =
-        qoder_cosy::build_qoder_body(&ir, model_key, "system", model_key, 200_000, None);
+        qoder_cosy::build_qoder_body(&ir, model_key, "system", model_key, 200_000, None, None);
     let wire_body = qoder_cosy::encode_body(&plaintext.to_string());
 
     let api = "https://gateway.qoder.com.cn";

@@ -447,6 +447,7 @@ pub fn build_qoder_body(
     display_name: &str,
     max_input_tokens: u64,
     enable_thinking: Option<bool>,
+    reasoning_effort: Option<&str>,
 ) -> Value {
     let built = build_qoder_messages(ir.system_prompt.as_deref(), &ir.messages);
     let sys_block = built["system_block"].clone();
@@ -463,10 +464,13 @@ pub fn build_qoder_body(
     let max_tokens = ir.max_tokens.unwrap_or(32000);
     // 客户端未指定时保持历史默认（关闭），只有显式请求才开启思考
     let enable_thinking = enable_thinking.unwrap_or(false);
-    let parameters = json!({
+    let mut parameters = json!({
         "enable_thinking": enable_thinking,
         "max_tokens": max_tokens,
     });
+    if let Some(effort) = reasoning_effort {
+        parameters["reasoning_effort"] = json!(effort);
+    }
 
     let mut body = json!({
         "request_id": request_id,
@@ -493,7 +497,8 @@ pub fn build_qoder_body(
             "model": "",
             "format": "openai",
             "is_vl": false,
-            "is_reasoning": false,
+            // 只有显式开启思考时才声明推理模型，保持未指定时的历史行为
+            "is_reasoning": enable_thinking,
             "api_key": "",
             "url": "",
             "source": model_source,
@@ -634,12 +639,14 @@ mod tests {
             "DeepSeek",
             200000,
             None,
+            None,
         );
         assert_eq!(b["agent_id"], "agent_common");
         assert_eq!(b["model_config"]["key"], "deepseek-v4.1-flash");
         assert_eq!(b["business"]["model_key"], "deepseek-v4.1-flash");
         assert_eq!(b["parameters"]["max_tokens"], 1024);
         assert_eq!(b["parameters"]["enable_thinking"], false);
+        assert_eq!(b["model_config"]["is_reasoning"], false);
         assert!(b["messages"].as_array().unwrap().len() >= 2);
 
         let enabled = build_qoder_body(
@@ -649,8 +656,11 @@ mod tests {
             "DeepSeek",
             200000,
             Some(true),
+            Some("high"),
         );
         assert_eq!(enabled["parameters"]["enable_thinking"], true);
+        assert_eq!(enabled["parameters"]["reasoning_effort"], "high");
+        assert_eq!(enabled["model_config"]["is_reasoning"], true);
     }
 }
 

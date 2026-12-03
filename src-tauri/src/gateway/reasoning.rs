@@ -18,6 +18,8 @@ pub struct ThinkingPlan {
     pub codearts_enabled: Option<bool>,
     /// Qoder：显式控制 `enable_thinking`。
     pub qoder_enabled: Option<bool>,
+    /// Qoder 的 `parameters.reasoning_effort`（模型自己的档位名）。
+    pub qoder_effort: Option<&'static str>,
     /// 请求了思考但当前上游无法表达，已按默认行为降级。
     /// P1 会把它写进路由 trace；当前先保留字段，避免调用方重复判断。
     #[allow(dead_code)]
@@ -43,14 +45,38 @@ pub fn plan_thinking(
             };
         }
         "qoder_cn" => {
+            let effort = match mode {
+                ThinkingMode::Effort(effort) => Some(effort.as_openai()),
+                ThinkingMode::Budget(budget) => {
+                    Some(ReasoningEffort::from_budget(budget).as_openai())
+                }
+                _ => None,
+            };
             return ThinkingPlan {
                 qoder_enabled: Some(mode.is_enabled()),
+                qoder_effort: effort,
                 ..ThinkingPlan::default()
             };
         }
-        // 豆包档位区间未抓包确认；Trae 只有模型变体；龙虾/WorkBuddy 字段未知。
-        // 这些工具在显式请求时保持原默认，并标记降级，避免乱塞字段。
-        "doubaowork" | "trae_cn" | "lobsterai" | "workbuddy" => {
+        // WorkBuddy / 龙虾的 chat 接口直接认 OpenAI 风格的 reasoning_effort；
+        // 未配置 thinking profile 的模型正是靠这个字段工作（Magpie 实测）。
+        "workbuddy" | "lobsterai" => {
+            let mut plan = ThinkingPlan::default();
+            match mode {
+                ThinkingMode::Effort(effort) => {
+                    plan.chat_effort = Some(effort.as_openai());
+                }
+                ThinkingMode::Budget(budget) => {
+                    plan.chat_effort = Some(ReasoningEffort::from_budget(budget).as_openai());
+                }
+                ThinkingMode::Auto => {}
+                ThinkingMode::Off => plan.degraded = true,
+            }
+            return plan;
+        }
+        // 豆包走的是客户端 UI 动作，Trae 需要模型自己的 reasoning_effort_config；
+        // 两者都没有可靠的请求级字段，保持默认并标记降级。
+        "doubaowork" | "trae_cn" => {
             return ThinkingPlan {
                 degraded: mode.is_enabled(),
                 ..ThinkingPlan::default()
@@ -240,6 +266,7 @@ mod tests {
             None,
         );
         assert_eq!(qoder.qoder_enabled, Some(true));
+        assert_eq!(qoder.qoder_effort, Some("high"));
         assert!(qoder.chat_effort.is_none());
 
         let codearts = plan_thinking(
@@ -252,8 +279,22 @@ mod tests {
     }
 
     #[test]
-    fn unknown_private_fields_degrade_instead_of_guessing() {
-        for tool in ["doubaowork", "trae_cn", "lobsterai", "workbuddy"] {
+    fn workbuddy_and_lobster_send_reasoning_effort() {
+        for tool in ["workbuddy", "lobsterai"] {
+            let plan = plan_thinking(
+                Some(ThinkingMode::Effort(ReasoningEffort::High)),
+                tool,
+                WireProtocolKind::OpenaiChat,
+                None,
+            );
+            assert_eq!(plan.chat_effort, Some("high"), "tool={tool}");
+            assert!(!plan.degraded, "tool={tool}");
+        }
+    }
+
+    #[test]
+    fn doubao_and_trae_degrade_instead_of_guessing() {
+        for tool in ["doubaowork", "trae_cn"] {
             let plan = plan_thinking(
                 Some(ThinkingMode::Effort(ReasoningEffort::High)),
                 tool,

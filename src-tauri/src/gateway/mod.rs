@@ -2799,6 +2799,7 @@ pub(crate) async fn send_qoder_stream(
         display_name,
         200_000,
         thinking.qoder_enabled,
+        thinking.qoder_effort,
     );
     let wire_body = qoder_cosy::encode_body(&plaintext.to_string());
 

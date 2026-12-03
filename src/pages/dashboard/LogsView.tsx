@@ -74,9 +74,8 @@ export function LogsToolbar({
   const isBusy = busyAction !== null;
 
   return (
-    <div className="shrink-0 border-b border-zinc-200/50 bg-[#f6f7f9]/90 px-5 py-3 backdrop-blur-md dark:border-white/[0.05] dark:bg-[#0c0d10]/90">
-      <div className="surface-card divide-y divide-zinc-900/[0.05] dark:divide-white/[0.05]">
-        <div className="flex flex-wrap items-center justify-between gap-2.5 p-3">
+    <div className="shrink-0 divide-y divide-zinc-900/[0.05] border-b border-zinc-200/60 bg-[#f4f6f8]/90 px-4 py-1.5 backdrop-blur-md dark:divide-white/[0.05] dark:border-white/[0.06] dark:bg-[#0b0c0f]/90">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 py-1.5">
           <div
             role="group"
             aria-label={t("logs.scopeTabsAria")}
@@ -255,7 +254,7 @@ export function LogsToolbar({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 p-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 py-1.5">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
             <div className="relative min-w-[160px] flex-1 max-w-xs">
               <Search
@@ -425,7 +424,6 @@ export function LogsToolbar({
             </div>
           )}
         </div>
-      </div>
     </div>
   );
 }

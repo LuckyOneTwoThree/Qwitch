@@ -738,7 +738,7 @@ export function TrayPopover({
                         <button
                           type="button"
                           onClick={() => repairAgentDrift(b.agentId)}
-                          className="btn btn-xs btn-primary shrink-0"
+                          className="btn btn-xs btn-brand-soft shrink-0"
                         >
                           {t("tray.repair")}
                         </button>
@@ -964,8 +964,8 @@ export function TrayPopover({
                                 {acc.label}
                               </span>
                               {acc.latestQuota?.planName && (
-                                <span className="badge badge-neutral shrink-0 border-zinc-200 dark:border-zinc-700">
-                                  {acc.latestQuota.planName}
+                                <span className="shrink-0 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                                  · {acc.latestQuota.planName}
                                 </span>
                               )}
                             </div>
@@ -1033,7 +1033,7 @@ export function TrayPopover({
                                   className="meter mt-1"
                                 >
                                   <div
-                                    className={`h-full rounded-full transition-all duration-300 ${
+                                    className={`h-full rounded-full transition-[width] duration-300 ease-[var(--ease-soft)] ${
                                       isQoderClaimed
                                         ? "bg-emerald-500"
                                         : pct <= 15
@@ -1092,8 +1092,8 @@ export function TrayPopover({
                                   {t("tray.unlinkedLocal")}
                                 </span>
                               ) : acc.isActiveOnClient ? (
-                                <span className="badge shrink-0 whitespace-nowrap border-emerald-500/25 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300">
-                                  <CheckCircle2 className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                                  <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                                   {t("tray.inUse")}
                                 </span>
                               ) : (
@@ -1149,7 +1149,7 @@ export function TrayPopover({
           <button
             type="button"
             onClick={() => onOpenMain?.({ nav: "agents" })}
-            className="btn btn-md btn-primary min-w-0 flex-1 gap-1.5 whitespace-nowrap"
+            className="btn btn-md btn-secondary min-w-0 flex-1 gap-1.5 whitespace-nowrap"
           >
             <Link2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             {t("tray.openAgentsWorkspace")}

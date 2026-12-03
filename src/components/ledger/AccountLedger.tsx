@@ -317,11 +317,11 @@ export function AccountLedger({
                         className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand-500 shadow-[0_0_0_2.5px_rgba(16,185,129,0.16)]"
                       />
                     )}
-                    <span className="truncate text-[12.5px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+                    <span className="truncate text-[13px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
                       {account.label}
                     </span>
                   </span>
-                  <span className="mt-px block truncate font-mono text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                  <span className="mt-px block truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
                     {account.uidMasked}
                     {account.emailMasked ? ` · ${account.emailMasked}` : ""}
                   </span>
@@ -329,12 +329,12 @@ export function AccountLedger({
               </span>
 
               <span role="gridcell" className="ledger-col-tool min-w-0 items-center gap-1.5">
-                <span className="truncate text-[11.5px] text-zinc-600 dark:text-zinc-300">
+                <span className="truncate text-xs text-zinc-600 dark:text-zinc-300">
                   {toolNameOf(account.toolId, adapters)}
                 </span>
                 {clientStatuses[account.toolId]?.isRunning && (
                   <span
-                    className="h-1 w-1 shrink-0 rounded-full bg-emerald-500"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
                     title={t("ledger.clientRunning")}
                     aria-hidden="true"
                   />
@@ -343,31 +343,31 @@ export function AccountLedger({
 
               <span role="gridcell" className="ledger-col-tier items-center">
                 {account.latestQuota?.planName ? (
-                  <span className="inline-flex max-w-full items-center rounded bg-zinc-50 px-1.5 py-px text-[10px] font-medium text-zinc-600 ring-1 ring-inset ring-zinc-200 dark:bg-white/[0.04] dark:text-zinc-300 dark:ring-white/10">
-                    <span className="truncate">{account.latestQuota.planName}</span>
+                  <span className="truncate text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                    {account.latestQuota.planName}
                   </span>
                 ) : (
-                  <span className="text-[10.5px] text-zinc-400 dark:text-zinc-600">—</span>
+                  <span className="text-xs text-zinc-400 dark:text-zinc-600">—</span>
                 )}
               </span>
 
               <span role="gridcell" className="truncate text-right">
                 {quota.kind === "ratio" || quota.kind === "percent" ? (
                   <>
-                    <span className="text-[12.5px] font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                    <span className="text-[13px] font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
                       {quota.kind === "percent"
                         ? `${quota.pct}%`
                         : formatQuotaNumber(quota.remaining ?? 0)}
                     </span>
                     {quota.kind === "ratio" && (
-                      <span className="ml-1 text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                      <span className="ml-1 text-[11px] text-zinc-500 dark:text-zinc-400">
                         / {formatQuotaNumber(quota.total ?? 0)} {quota.unit}
                       </span>
                     )}
                     {quota.extraBuckets > 0 && (
                       <span
                         title={t("ledger.extraBuckets", { count: quota.extraBuckets })}
-                        className="ml-1 rounded bg-zinc-100 px-1 py-px text-[10px] text-zinc-500 dark:bg-white/[0.08] dark:text-zinc-400"
+                        className="ml-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
                       >
                         +{quota.extraBuckets}
                       </span>
@@ -375,26 +375,26 @@ export function AccountLedger({
                   </>
                 ) : quota.kind === "balance" ? (
                   <>
-                    <span className="text-[12.5px] font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                    <span className="text-[13px] font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
                       {formatQuotaNumber(quota.remaining ?? 0)}
                     </span>
-                    <span className="ml-1 text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                    <span className="ml-1 text-[11px] text-zinc-500 dark:text-zinc-400">
                       {quota.unit}
                     </span>
                   </>
                 ) : quota.kind === "claim" ? (
-                  <span className="text-[11.5px] text-zinc-500 dark:text-zinc-400">
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400">
                     {claim === "done" ? t("card.qoderClaimed") : t("ledger.claimBySign")}
                   </span>
                 ) : (
-                  <span className="text-[11.5px] text-zinc-400 dark:text-zinc-500">{t("ledger.unqueried")}</span>
+                  <span className="text-xs text-zinc-400 dark:text-zinc-500">{t("ledger.unqueried")}</span>
                 )}
               </span>
 
               <span role="gridcell" className="flex items-center gap-2">
                 {quota.pct === null ? (
                   <span
-                    className="text-[10.5px] text-zinc-400 dark:text-zinc-600"
+                    className="text-xs text-zinc-400 dark:text-zinc-600"
                     title={quota.kind === "balance" ? t("drawer.noPercentBalance") : undefined}
                   >
                     —
@@ -412,7 +412,7 @@ export function AccountLedger({
                       <i data-tone={tone} style={{ width: `${quota.pct}%` }} />
                     </span>
                     <span
-                      className={`w-8 shrink-0 text-right text-[10.5px] tabular-nums ${
+                      className={`w-8 shrink-0 text-right text-[11px] tabular-nums ${
                         tone === "critical"
                           ? "text-rose-600 dark:text-rose-400"
                           : tone === "low"
@@ -426,14 +426,14 @@ export function AccountLedger({
                 )}
               </span>
 
-              <span role="gridcell" className={`flex items-center gap-1.5 text-[11.5px] ${TONE_TEXT[status.tone]}`}>
+              <span role="gridcell" className={`flex items-center gap-1.5 text-xs ${TONE_TEXT[status.tone]}`}>
                 <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[status.tone]}`} aria-hidden="true" />
                 <span className="truncate">{status.label}</span>
               </span>
 
               <span
                 role="gridcell"
-                className={`ledger-col-sync items-center font-mono text-[10.5px] ${
+                className={`ledger-col-sync items-center text-[11px] tabular-nums ${
                   stale ? "text-amber-700 dark:text-amber-300" : "text-zinc-500 dark:text-zinc-400"
                 }`}
                 title={

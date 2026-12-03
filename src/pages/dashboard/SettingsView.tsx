@@ -61,10 +61,10 @@ function SettingToggleRow({
   onChange: (next: boolean) => void;
 }) {
   return (
-    <div className="flex items-start justify-between gap-3 rounded-xl border border-zinc-100 bg-zinc-50/70 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-800/40">
+    <div className="flex items-start justify-between gap-4 py-3 first:pt-1 last:pb-1">
       <label htmlFor={id} className="min-w-0 flex-1 cursor-pointer">
-        <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">{label}</div>
-        <p className="mt-0.5 text-xs leading-snug text-zinc-600 dark:text-zinc-400">
+        <div className="text-[13px] font-medium text-zinc-900 dark:text-zinc-100">{label}</div>
+        <p className="mt-0.5 text-xs leading-snug text-zinc-500 dark:text-zinc-400">
           {description}
         </p>
       </label>
@@ -81,7 +81,7 @@ function SettingToggleRow({
         }`}
       >
         <span
-          className={`inline-block h-4 w-4 transform rounded-full shadow-xs transition-all duration-200 ease-[var(--ease-spring)] group-active:w-[18px] ${
+          className={`inline-block h-4 w-4 transform rounded-full shadow-xs transition-[transform,width] duration-200 ease-[var(--ease-spring)] group-active:w-[18px] ${
             checked
               ? "translate-x-4 group-active:translate-x-[14px] bg-white dark:bg-zinc-900"
               : "translate-x-0.5 bg-white dark:bg-zinc-200"
@@ -292,7 +292,7 @@ export function SettingsView({
                 transform: `translateX(${tabIndicator.left}px)`,
                 width: tabIndicator.width,
               }}
-              className="pointer-events-none absolute top-0 bottom-0 left-0 rounded-lg bg-brand-700 shadow-2xs transition-[transform,width] duration-200 ease-[var(--ease-soft)] dark:bg-brand-400"
+              className="pointer-events-none absolute top-0 bottom-0 left-0 rounded-lg bg-zinc-900/[0.065] shadow-2xs transition-[transform,width] duration-200 ease-[var(--ease-soft)] dark:bg-white/[0.11]"
             />
           )}
           {settingsTabs.map((tab) => {
@@ -307,8 +307,8 @@ export function SettingsView({
                 onClick={() => setActiveTab(tab.id)}
                 className={`relative z-[1] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                   selected
-                    ? "text-white dark:text-zinc-950"
-                    : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800/80"
+                    ? "font-semibold text-zinc-950 dark:text-zinc-50"
+                    : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
                 }`}
               >
                 <span>{tab.label}</span>
@@ -331,24 +331,24 @@ export function SettingsView({
               <AppWindow className="h-4 w-4 text-sky-500" aria-hidden="true" />
               {t("settings.general.title")}
             </div>
-            <span className="badge badge-neutral">{t("common.instantEffect")}</span>
+            <span className="text-[11px] text-zinc-400 dark:text-zinc-500">{t("common.instantEffect")}</span>
           </div>
-          <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+          <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
             {t("settings.general.desc")}
           </p>
 
-          <div className="mt-4 space-y-2.5">
-            <div className="rounded-xl border border-zinc-100 bg-zinc-50/70 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-800/40">
+          <div className="mt-3 divide-y divide-zinc-900/[0.05] dark:divide-white/[0.06]">
+            <div className="py-3 first:pt-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                  <div className="text-[13px] font-medium text-zinc-900 dark:text-zinc-100">
                     {t("settings.general.themeTitle")}
                   </div>
-                  <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
+                  <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
                     {t("settings.general.themeDesc")}
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-1">
+                <div className="segmented-track flex-wrap gap-0.5">
                   {[
                     { label: t("settings.general.themeSystem"), value: "system" as const },
                     { label: t("settings.general.themeLight"), value: "light" as const },
@@ -361,8 +361,10 @@ export function SettingsView({
                         type="button"
                         aria-pressed={selected}
                         onClick={() => void saveAppSettings({ theme: opt.value }, true)}
-                        className={`btn btn-xs ${
-                          selected ? "btn-primary" : "btn-secondary"
+                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                          selected
+                            ? "bg-white text-zinc-950 shadow-2xs dark:bg-white/[0.14] dark:text-zinc-50"
+                            : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
                         }`}
                       >
                         {opt.label}
@@ -372,17 +374,17 @@ export function SettingsView({
                 </div>
               </div>
             </div>
-            <div className="rounded-xl border border-zinc-100 bg-zinc-50/70 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-800/40">
+            <div className="py-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                  <div className="text-[13px] font-medium text-zinc-900 dark:text-zinc-100">
                     {t("settings.general.languageTitle")}
                   </div>
-                  <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
+                  <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
                     {t("settings.general.languageDesc")}
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t("settings.general.languageTitle")}>
+                <div className="segmented-track flex-wrap gap-0.5" role="group" aria-label={t("settings.general.languageTitle")}>
                   {(
                     [
                       { label: t("settings.general.languageSystem"), value: "system" },
@@ -398,8 +400,10 @@ export function SettingsView({
                         type="button"
                         aria-pressed={selected}
                         onClick={() => void saveAppSettings({ locale: opt.value }, true)}
-                        className={`btn btn-xs ${
-                          selected ? "btn-primary" : "btn-secondary"
+                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                          selected
+                            ? "bg-white text-zinc-950 shadow-2xs dark:bg-white/[0.14] dark:text-zinc-50"
+                            : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
                         }`}
                       >
                         {opt.label}
@@ -451,13 +455,13 @@ export function SettingsView({
                 <Timer className="h-4 w-4 text-indigo-500" aria-hidden="true" />
                 {t("settings.auto.title")}
               </div>
-              <span className="badge badge-neutral">{t("common.instantEffect")}</span>
+              <span className="text-[11px] text-zinc-400 dark:text-zinc-500">{t("common.instantEffect")}</span>
             </div>
-            <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+            <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
               {t("settings.auto.desc")}
             </p>
 
-            <div className="mt-4 space-y-2.5">
+            <div className="mt-3 divide-y divide-zinc-900/[0.05] dark:divide-white/[0.06]">
               <SettingToggleRow
                 id="qwitch-auto-refresh-startup"
                 label={t("settings.auto.refreshStartupLabel")}
@@ -1084,7 +1088,7 @@ export function SettingsView({
                           }`}
                         >
                           <span
-                            className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${
+                            className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-[left] duration-150 ease-[var(--ease-soft)] ${
                               enabled ? "left-4.5" : "left-0.5"
                             }`}
                           />

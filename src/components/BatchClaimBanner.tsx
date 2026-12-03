@@ -179,7 +179,7 @@ export function BatchClaimBanner({
       <div
         role="status"
         aria-live="polite"
-        className={`flex items-center justify-between gap-2 rounded-lg border transition-all ${
+        className={`flex items-center justify-between gap-2 rounded-lg border transition-[background-color,border-color,color] duration-150 ${
           compact ? "px-2.5 py-1.5" : "px-3 py-1.5"
         } ${
           hasFailure
@@ -264,7 +264,7 @@ export function BatchClaimBanner({
         className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-brand-500/15 dark:bg-brand-400/15"
       >
         <div
-          className="h-full rounded-full bg-brand-500 transition-all duration-300"
+          className="h-full rounded-full bg-brand-500 transition-[width] duration-300 ease-[var(--ease-soft)]"
           style={{ width: `${pct}%` }}
         />
       </div>

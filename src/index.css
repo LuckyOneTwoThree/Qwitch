@@ -29,16 +29,20 @@
   --radius-inner: 0.5rem;
   --radius-pill: 9999px;
 
-  /* ---- 字号刻度 ---- */
+  /* ---- 字号刻度（4 档语义刻度）---- */
+  --text-page: 1.125rem;
+  --text-section: 0.875rem;
+  --text-body: 0.8125rem;
+  --text-meta: 0.75rem;
   --text-label-xs: 0.6875rem;
   --text-label-sm: 0.75rem;
 
   /* ---- 阴影：把「描边盒子」升级为「有厚度的表面」---- */
   --shadow-card:
     0 1px 2px 0 rgb(15 23 42 / 0.04),
-    0 4px 12px -2px rgb(15 23 42 / 0.04);
+    0 4px 12px -2px rgb(15 23 42 / 0.045);
   --shadow-card-hover:
-    0 8px 20px -6px rgb(15 23 42 / 0.1),
+    0 8px 22px -6px rgb(15 23 42 / 0.1),
     0 2px 6px -2px rgb(15 23 42 / 0.05);
   --shadow-float:
     0 20px 48px -12px rgb(15 23 42 / 0.24),
@@ -224,17 +228,17 @@
 
 @layer base {
   :root {
-    --surface-canvas: #f6f7f9;
-    --surface-sidebar: rgb(255 255 255 / 0.95);
+    --surface-canvas: #f4f6f8;
+    --surface-sidebar: #fbfcfd;
     --surface-card: #ffffff;
     --surface-elevated: #ffffff;
   }
 
   .dark {
-    --surface-canvas: #0c0d10;
-    --surface-sidebar: #111216;
-    --surface-card: #16181e;
-    --surface-elevated: #1c1f27;
+    --surface-canvas: #0b0c0f;
+    --surface-sidebar: #101216;
+    --surface-card: #16181f;
+    --surface-elevated: #1c1f28;
   }
 
   html {
@@ -868,11 +872,10 @@
   }
 
   .ledger-head {
-    height: 30px;
+    height: 32px;
     border-bottom: 1px solid rgb(15 23 42 / 0.07);
-    background-color: rgb(15 23 42 / 0.018);
-    font-size: 10.5px;
-    letter-spacing: 0.02em;
+    background-color: rgb(15 23 42 / 0.02);
+    font-size: 11.5px;
     color: var(--color-zinc-500);
     position: sticky;
     top: 0;
@@ -967,6 +970,36 @@
     background-color: var(--color-rose-500);
   }
 
+  /* ---------------- 分段控件与细分隔线 ---------------- */
+  .segmented-track {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    border-radius: 0.625rem;
+    background-color: rgb(15 23 42 / 0.055);
+    padding: 2px;
+  }
+  .dark .segmented-track {
+    background-color: rgb(255 255 255 / 0.06);
+  }
+  .segmented-thumb {
+    pointer-events: none;
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    left: 2px;
+    border-radius: 0.5rem;
+    background-color: #fff;
+    box-shadow: 0 1px 2px rgb(15 23 42 / 0.08);
+    transition:
+      transform 0.2s var(--ease-soft),
+      width 0.2s var(--ease-soft);
+  }
+  .dark .segmented-thumb {
+    background-color: rgb(255 255 255 / 0.12);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08);
+  }
+
   /* 行内勾选框 */
   .ledger-check {
     display: inline-flex;
@@ -978,7 +1011,10 @@
     border: 1.5px solid var(--color-zinc-300);
     background-color: #fff;
     color: transparent;
-    transition: all 0.12s var(--ease-soft);
+    transition:
+      background-color 0.12s var(--ease-soft),
+      border-color 0.12s var(--ease-soft),
+      color 0.12s var(--ease-soft);
   }
   .ledger-check:hover {
     border-color: var(--color-zinc-400);

@@ -515,9 +515,9 @@ export function ApiAssetsView({
                       type="button"
                       onClick={() => onSelectProvider(item.id)}
                       aria-current={isSelected ? "true" : undefined}
-                      className={`w-full rounded-xl px-2.5 py-2 text-left transition ${
+                      className={`relative w-full rounded-xl px-2.5 py-2 text-left transition-colors ${
                         isSelected
-                          ? "bg-brand-500/[0.09] ring-1 ring-brand-500/20 dark:bg-brand-400/[0.12] dark:ring-brand-400/25"
+                          ? "bg-brand-500/[0.08] before:absolute before:top-1/2 before:left-0 before:h-5 before:w-[3px] before:-translate-y-1/2 before:rounded-full before:bg-brand-500 dark:bg-brand-400/[0.11] dark:before:bg-brand-400"
                           : "hover:bg-zinc-900/[0.035] dark:hover:bg-white/[0.045]"
                       }`}
                     >
@@ -529,7 +529,7 @@ export function ApiAssetsView({
                           size="xs"
                         />
                         <span
-                          className={`min-w-0 flex-1 truncate text-xs ${
+                          className={`min-w-0 flex-1 truncate text-[13px] ${
                             isSelected
                               ? "font-semibold text-zinc-900 dark:text-zinc-50"
                               : "font-medium text-zinc-700 dark:text-zinc-200"
@@ -550,24 +550,24 @@ export function ApiAssetsView({
                           />
                         )}
                         <span
-                          className={`shrink-0 rounded-full px-1.5 py-0.2 text-[10.5px] tabular-nums ${
+                          className={`shrink-0 text-xs tabular-nums ${
                             isSelected
-                              ? "bg-brand-500/15 text-brand-700 dark:bg-brand-400/20 dark:text-brand-300"
+                              ? "font-semibold text-brand-700 dark:text-brand-300"
                               : "text-zinc-400 dark:text-zinc-500"
                           }`}
                         >
                           {itemKeys.length}
                         </span>
                       </div>
-                      <div className="mt-1 flex items-center gap-1.5 pl-4 text-[10.5px] text-zinc-500 dark:text-zinc-400">
-                        <span className="font-mono">{protocolShortLabel(item.wireProtocol)}</span>
+                      <div className="mt-1 flex items-center gap-1.5 pl-6 text-[11px] text-zinc-500 dark:text-zinc-400">
+                        <span>{protocolShortLabel(item.wireProtocol)}</span>
                         {!item.enabled && (
-                          <span className="rounded bg-zinc-200/70 px-1 py-0.2 text-[9.5px] text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-400">
-                            {t("common.disabled")}
+                          <span className="text-zinc-400 dark:text-zinc-500">
+                            · {t("common.disabled")}
                           </span>
                         )}
                         {item.lastTestStatus === "ok" && (
-                          <span className="ml-auto font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                          <span className="ml-auto tabular-nums text-emerald-600 dark:text-emerald-400">
                             {item.lastTestLatencyMs ?? 0} ms
                           </span>
                         )}
@@ -606,33 +606,33 @@ export function ApiAssetsView({
                         <h2 className="text-base font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
                           {provider.name}
                         </h2>
-                      <span className="badge badge-neutral">
-                        {protocolShortLabel(provider.wireProtocol)}
-                      </span>
-                      <span className="badge badge-neutral">
-                        {t("api.keyCountBadge", { count: keys.length })}
-                      </span>
-                      {!provider.enabled && (
-                        <span className="badge border-zinc-300 bg-zinc-100 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400">
-                          {t("common.disabled")}
+                        <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                          {protocolShortLabel(provider.wireProtocol)} ·{" "}
+                          <span className="tabular-nums">
+                            {t("api.keyCountBadge", { count: keys.length })}
+                          </span>
                         </span>
-                      )}
-                      {provider.lastTestStatus === "ok" && (
-                        <span className="badge border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
-                          <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                          {provider.lastTestLatencyMs ?? 0} ms
-                        </span>
-                      )}
-                      {provider.lastTestStatus === "failed" && (
-                        <span
-                          title={provider.lastTestError}
-                          className="badge border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
-                        >
-                          <ShieldAlert className="h-3 w-3" aria-hidden="true" />
-                          {t("api.probeAnomaly")}
-                        </span>
-                      )}
-                    </div>
+                        {!provider.enabled && (
+                          <span className="badge badge-neutral">
+                            {t("common.disabled")}
+                          </span>
+                        )}
+                        {provider.lastTestStatus === "ok" && (
+                          <span className="inline-flex items-center gap-1 text-xs font-medium tabular-nums text-emerald-700 dark:text-emerald-300">
+                            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            {provider.lastTestLatencyMs ?? 0} ms
+                          </span>
+                        )}
+                        {provider.lastTestStatus === "failed" && (
+                          <span
+                            title={provider.lastTestError}
+                            className="badge border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                          >
+                            <ShieldAlert className="h-3 w-3" aria-hidden="true" />
+                            {t("api.probeAnomaly")}
+                          </span>
+                        )}
+                      </div>
                     <div className="truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
                       {endpointPreview}
                     </div>

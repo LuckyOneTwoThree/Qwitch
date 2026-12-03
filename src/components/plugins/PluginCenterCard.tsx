@@ -254,7 +254,7 @@ export function PluginCenterCard({
                     }`}
                   >
                     <span
-                      className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${
+                      className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-[left] duration-150 ease-[var(--ease-soft)] ${
                         p.enabled ? "left-4.5" : "left-0.5"
                       }`}
                     />

@@ -843,12 +843,12 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   setModelSearch("");
                   setModelQuickFilter("all");
                 }}
-                className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-xs transition ${
+                className={`relative flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
                   isActive
-                    ? "bg-brand-500/12 font-semibold text-brand-900 ring-1 ring-brand-500/35 shadow-2xs dark:bg-brand-400/15 dark:text-brand-100 dark:ring-brand-400/35"
+                    ? "bg-brand-500/10 font-semibold text-brand-800 after:absolute after:inset-x-2 after:bottom-0 after:h-[2px] after:rounded-full after:bg-brand-500 dark:bg-brand-400/12 dark:text-brand-200 dark:after:bg-brand-400"
                     : selectedToolCount > 0
-                      ? "bg-emerald-500/[0.06] text-zinc-800 ring-1 ring-emerald-500/20 hover:bg-emerald-500/[0.11] dark:text-zinc-200"
-                      : "bg-white/60 text-zinc-600 ring-1 ring-zinc-200/70 hover:bg-zinc-100 dark:bg-zinc-900/40 dark:text-zinc-400 dark:ring-white/[0.06] dark:hover:bg-zinc-800"
+                      ? "bg-zinc-900/[0.03] font-medium text-zinc-800 hover:bg-zinc-900/[0.06] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+                      : "text-zinc-500 hover:bg-zinc-900/[0.04] hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.05] dark:hover:text-zinc-200"
                 }`}
               >
                 <UpstreamMemberIcon toolId={toolId} size="xs" />
@@ -913,20 +913,22 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
 
           {isTauriRuntime ? (
             <>
+              <span className="h-3 w-px bg-zinc-200 dark:bg-white/[0.1]" aria-hidden="true" />
               <span
-                className={`badge ${
+                className={`text-xs ${
                   gateway.bridgeRuntime === "missing"
-                    ? "border-rose-500/30 bg-rose-500/12 text-rose-700 dark:text-rose-300"
-                    : "badge-neutral"
+                    ? "font-medium text-rose-600 dark:text-rose-400"
+                    : "text-zinc-500 dark:text-zinc-400"
                 }`}
               >
                 {t("agents.pluginBridge", { version: gateway.bridgeVersion })}
               </span>
+              <span className="h-3 w-px bg-zinc-200 dark:bg-white/[0.1]" aria-hidden="true" />
               <span
-                className={`badge ${
+                className={`inline-flex items-center gap-1 text-xs font-medium ${
                   gateway.globalProxyDetected
-                    ? "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-300"
-                    : "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                    ? "text-amber-700 dark:text-amber-300"
+                    : "text-emerald-700 dark:text-emerald-300"
                 }`}
               >
                 {gateway.globalProxyDetected ? (
@@ -944,26 +946,28 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             </>
           ) : (
             <>
+              <span className="h-3 w-px bg-zinc-200 dark:bg-white/[0.1]" aria-hidden="true" />
               <button
                 type="button"
                 onClick={cycleBridgeRuntime}
                 title={t("agents.ui.toggleOpenCodeProbe")}
-                className={`badge cursor-pointer ${
+                className={`cursor-pointer text-xs transition-colors hover:underline ${
                   gateway.bridgeRuntime === "missing"
-                    ? "border-rose-500/30 bg-rose-500/12 text-rose-700 dark:text-rose-300"
-                    : "badge-neutral"
+                    ? "font-medium text-rose-600 dark:text-rose-400"
+                    : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
                 }`}
               >
                 {t("agents.ui.pluginBridge")}{gateway.bridgeVersion}
               </button>
+              <span className="h-3 w-px bg-zinc-200 dark:bg-white/[0.1]" aria-hidden="true" />
               <button
                 type="button"
                 onClick={toggleProxySimulation}
                 title={t("agents.ui.toggleProxyProbe")}
-                className={`badge cursor-pointer ${
+                className={`inline-flex cursor-pointer items-center gap-1 text-xs font-medium transition-colors hover:underline ${
                   gateway.globalProxyDetected
-                    ? "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-300"
-                    : "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                    ? "text-amber-700 dark:text-amber-300"
+                    : "text-emerald-700 dark:text-emerald-300"
                 }`}
               >
                 {gateway.globalProxyDetected ? (
@@ -1204,7 +1208,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       aria-label={t("agents.cardAria", {
                         name: getAgentDisplayName(binding.agentId, binding.name),
                       })}
-                      className={`relative flex shrink-0 flex-row items-center gap-1.5 rounded-lg border transition-all duration-200 ease-[var(--ease-out-fast)] ${
+                      className={`relative flex shrink-0 flex-row items-center gap-1.5 rounded-lg border transition-[background-color,border-color,color,width,padding] duration-200 ease-[var(--ease-out-fast)] ${
                         agentRailCollapsed
                           ? "px-2 py-1.5 @3xl:mx-auto @3xl:h-10 @3xl:w-10 @3xl:flex-col @3xl:items-center @3xl:justify-center @3xl:rounded-xl @3xl:p-0"
                           : "px-2 py-1.5 @3xl:flex-col @3xl:items-stretch @3xl:gap-1.5 @3xl:px-2.5 @3xl:py-2"
@@ -1597,7 +1601,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 >
                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("agents.tabModels")}</span>
-                  <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                  <span className="text-[11px] tabular-nums opacity-70">
                     {activeExposedModels.length}
                   </span>
                 </button>
@@ -1616,7 +1620,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 >
                   <Crown className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t("agents.tabScheduling")}</span>
-                  <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                  <span className="text-[11px] tabular-nums opacity-70">
                     {toolAccounts.filter((a) => a.enabled).length}/{toolAccounts.length}
                   </span>
                 </button>
@@ -1881,7 +1885,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       )}
                     </div>
 
-                    <div role="group" aria-label={t("agents.modelSectionAria", { name: activeToolName })} className="flex flex-wrap items-center gap-1">
+                    <div role="group" aria-label={t("agents.modelSectionAria", { name: activeToolName })} className="inline-flex flex-wrap items-center gap-0.5 rounded-lg bg-zinc-200/60 p-0.5 dark:bg-white/[0.06]">
                       {(
                         [
                           { id: "all", label: t("plugins.filterAll", { count: filterCounts.all }) },
@@ -1895,10 +1899,10 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                           type="button"
                           aria-pressed={modelQuickFilter === tab.id}
                           onClick={() => setModelQuickFilter(tab.id)}
-                          className={`rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+                          className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                             modelQuickFilter === tab.id
-                              ? "bg-brand-700 text-white shadow-2xs dark:bg-brand-400 dark:text-zinc-950"
-                              : "bg-white/80 text-zinc-600 hover:bg-zinc-200/70 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                              ? "bg-white text-zinc-900 shadow-2xs dark:bg-zinc-700 dark:text-zinc-50"
+                              : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
                           }`}
                         >
                           {tab.label}
@@ -2090,71 +2094,71 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                   </span>
 
                                   <div className="min-w-0 flex-1">
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <span className="truncate font-mono font-semibold text-zinc-900 dark:text-zinc-100">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="truncate font-mono text-[12.5px] font-semibold text-zinc-900 dark:text-zinc-100">
                                         {opt.displayName}
                                       </span>
-                                      <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
-                                        {opt.family}
-                                      </span>
+                                      {opt.isFree ? (
+                                        <span className="shrink-0 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                          {t("agents.ui.free")}
+                                        </span>
+                                      ) : typeof opt.creditMultiplier === "number" ? (
+                                        <span
+                                          className={`shrink-0 text-[11px] font-medium tabular-nums ${
+                                            opt.creditMultiplier <= 0.2
+                                              ? "text-sky-700 dark:text-sky-300"
+                                              : "text-zinc-500 dark:text-zinc-400"
+                                          }`}
+                                        >
+                                          {opt.creditMultiplier}×
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                    <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                                      <span>{opt.family}</span>
                                       {(() => {
                                         const spec = formatModelSpec(opt);
                                         const isTiered = hasDistinctContextTiers(opt);
                                         return spec ? (
                                           <span
-                                            className={`rounded px-1.5 py-0.5 text-[11px] tabular-nums ${
+                                            className={
                                               isTiered
-                                                ? "bg-violet-500/12 font-medium text-violet-700 dark:text-violet-300"
-                                                : "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
-                                            }`}
+                                                ? "font-medium tabular-nums text-violet-700 dark:text-violet-300"
+                                                : "tabular-nums"
+                                            }
                                             title={formatModelSpecTitle(opt) ?? spec}
                                           >
-                                            {spec}
+                                            · {spec}
                                           </span>
                                         ) : null;
                                       })()}
                                       {opt.source === "manual" ? (
                                         <span
-                                          className="rounded bg-sky-500/12 px-1.5 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300"
+                                          className="font-medium text-sky-700 dark:text-sky-300"
                                           title={t("agents.ui.sourceManualDesc")}
                                         >
-                                          {t("agents.ui.sourceManual")}
+                                          · {t("agents.ui.sourceManual")}
                                         </span>
                                       ) : opt.source === "preset" ? (
                                         <span
-                                          className="rounded bg-indigo-500/12 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300"
+                                          className="font-medium text-indigo-700 dark:text-indigo-300"
                                           title={t("agents.ui.sourcePresetDesc")}
                                         >
-                                          {t("agents.ui.sourcePreset")}
+                                          · {t("agents.ui.sourcePreset")}
                                         </span>
                                       ) : opt.source === "client" ? (
                                         <span
-                                          className="rounded bg-teal-500/12 px-1.5 py-0.5 text-[11px] font-medium text-teal-700 dark:text-teal-300"
+                                          className="font-medium text-teal-700 dark:text-teal-300"
                                           title={t("agents.ui.sourceClientDesc")}
                                         >
-                                          {t("agents.ui.sourceClient")}
+                                          · {t("agents.ui.sourceClient")}
                                         </span>
                                       ) : opt.source !== "live" && !allModelsUnprobed ? (
                                         <span
-                                          className="rounded bg-amber-500/12 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300"
+                                          className="font-medium text-amber-700 dark:text-amber-300"
                                           title={t("agents.ui.sourceCacheDesc")}
                                         >
-                                          {t("agents.ui.sourceUnprobed")}
-                                        </span>
-                                      ) : null}
-                                      {opt.isFree ? (
-                                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                                          {t("agents.ui.free")}
-                                        </span>
-                                      ) : typeof opt.creditMultiplier === "number" ? (
-                                        <span
-                                          className={`rounded px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${
-                                            opt.creditMultiplier <= 0.2
-                                              ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
-                                              : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
-                                          }`}
-                                        >
-                                          {opt.creditMultiplier}×
+                                          · {t("agents.ui.sourceUnprobed")}
                                         </span>
                                       ) : null}
                                     </div>
@@ -2162,7 +2166,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                 </button>
 
                                 {isCurrentDefault ? (
-                                  <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                                  <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500/12 px-2 py-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
                                     <Star className="h-3 w-3 animate-check-pop fill-current" aria-hidden="true" />
                                     {t("agents.ui.defaultModel")}
                                   </span>
@@ -2177,7 +2181,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                         opt.id
                                       )
                                     }
-                                    className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-zinc-400 transition hover:bg-brand-500/10 group-hover:text-brand-700 disabled:opacity-40 disabled:hover:bg-transparent dark:text-zinc-500 dark:group-hover:text-brand-300"
+                                    className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-zinc-400 opacity-0 transition-[opacity,background-color,color] duration-150 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-brand-500/10 hover:text-brand-700 disabled:opacity-40 disabled:hover:bg-transparent dark:text-zinc-500 dark:hover:text-brand-300"
                                   >
                                     {t("agents.ui.setDefault")}
                                   </button>

@@ -401,9 +401,9 @@ export const AccountCard = React.memo(function AccountCard({
                 {account.latestQuota?.planName && (
                   <span
                     title={t("card.planTitle", { plan: account.latestQuota.planName })}
-                    className="shrink-0 rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[10px] leading-none font-medium whitespace-nowrap text-zinc-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-zinc-300"
+                    className="shrink-0 text-[11px] font-medium whitespace-nowrap text-zinc-500 dark:text-zinc-400"
                   >
-                    {account.latestQuota.planName}
+                    · {account.latestQuota.planName}
                   </span>
                 )}
                 </div>
@@ -415,6 +415,7 @@ export const AccountCard = React.memo(function AccountCard({
                 status={account.status}
                 missingApiToken={missingApiToken}
                 missingLocalSnapshot={missingLocalSnapshot}
+                hideHealthy
               />
               {canClaim && !missingApiToken && (
                 <ClaimStatusBadge status={effectiveClaimStatus} />
@@ -573,7 +574,7 @@ export const AccountCard = React.memo(function AccountCard({
                             className="meter"
                           >
                             <div
-                              className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                              className={`h-full rounded-full transition-[width] duration-300 ease-[var(--ease-soft)] ${barColor}`}
                               style={{ width: `${pct}%` }}
                             />
                           </div>
@@ -654,9 +655,10 @@ export const AccountCard = React.memo(function AccountCard({
                   return (
                     <span
                       title={expTitle}
-                      className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
                     >
-                      {modeLabel}
+                      <span aria-hidden="true">·</span>
+                      <span>{modeLabel}</span>
                     </span>
                   );
                 })()
@@ -736,7 +738,7 @@ export const AccountCard = React.memo(function AccountCard({
                   onClick={() => void handleRefresh()}
                   disabled={refreshing || isDisabled || isBatchRunning || !canQuery}
                   title={isDisabled ? t("card.switchDisabledTitle") : t("card.refreshQuota")}
-                  className="btn btn-sm btn-secondary gap-1 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45"
+                  className="btn btn-sm btn-ghost gap-1 whitespace-nowrap text-zinc-600 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-45 dark:text-zinc-300 dark:hover:text-zinc-100"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 shrink-0 ${refreshing ? "animate-spin" : ""}`}
@@ -856,7 +858,7 @@ export const AccountCard = React.memo(function AccountCard({
             </button>
           ) : (
             account.isActiveOnClient ? (
-              <span className="badge shrink-0 whitespace-nowrap border-emerald-500/25 bg-emerald-500/12 font-semibold text-emerald-800 dark:text-emerald-300">
+              <span className="inline-flex shrink-0 items-center gap-1.5 px-1 text-xs font-medium whitespace-nowrap text-emerald-700 dark:text-emerald-300">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
                 {t("card.mountedOnClient")}
               </span>

@@ -9,10 +9,12 @@ export function AccountStatusBadge({
   status,
   missingApiToken = false,
   missingLocalSnapshot = false,
+  hideHealthy = false,
 }: {
   status: AccountStatus;
   missingApiToken?: boolean;
   missingLocalSnapshot?: boolean;
+  hideHealthy?: boolean;
 }) {
   const { t } = useI18n();
   if (status === "active" && (missingApiToken || missingLocalSnapshot)) {
@@ -30,6 +32,15 @@ export function AccountStatusBadge({
       >
         <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" aria-hidden="true" />
         {missingApiToken ? t("status.authPending") : t("status.linkPending")}
+      </span>
+    );
+  }
+
+  if (status === "active" && hideHealthy) {
+    return (
+      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700/85 dark:text-emerald-300/85">
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+        {t("status.active")}
       </span>
     );
   }
@@ -73,7 +84,7 @@ export function ClaimStatusBadge({ status }: { status: ClaimStatus }) {
 
   if (status === "unknown") {
     return (
-      <span className="badge badge-neutral">
+      <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
         {t("status.claimUnknown")}
       </span>
     );
@@ -87,5 +98,9 @@ export function ClaimStatusBadge({ status }: { status: ClaimStatus }) {
     );
   }
 
-  return <span className="badge badge-neutral">{t("status.claimDone")}</span>;
+  return (
+    <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+      {t("status.claimDone")}
+    </span>
+  );
 }

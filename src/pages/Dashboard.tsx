@@ -1123,8 +1123,8 @@ export function Dashboard({
                 <div className="flex min-w-0 items-center gap-2.5">
                   <QwitchLogo size="md" />
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold tracking-tight">Qwitch</div>
-                    <div className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                    <div className="text-[15px] leading-tight font-bold tracking-tight text-zinc-950 dark:text-zinc-50">Qwitch</div>
+                    <div className="truncate text-[11.5px] text-zinc-500 dark:text-zinc-400">
                       {t("dashboard.tagline")}
                     </div>
                   </div>
@@ -1161,13 +1161,13 @@ export function Dashboard({
                 type="button"
                 onClick={() => setPaletteOpen(true)}
                 aria-label={t("dashboard.openPaletteAria")}
-                className="mb-3.5 flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-zinc-50/80 px-2.5 py-1.5 text-[11.5px] text-zinc-500 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-800 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-400 dark:hover:border-white/[0.14] dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
+                className="mb-3.5 flex w-full items-center justify-between gap-2 rounded-lg bg-zinc-900/[0.04] px-2.5 py-1.5 text-xs text-zinc-500 ring-1 ring-transparent transition-[background-color,color,box-shadow] duration-150 hover:bg-zinc-900/[0.07] hover:text-zinc-800 dark:bg-white/[0.045] dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200"
               >
                 <span className="flex min-w-0 items-center gap-1.5">
-                  <Search className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span className="truncate">{t("dashboard.quickSearch")}</span>
                 </span>
-                <kbd className="shrink-0 rounded border border-zinc-200 bg-white px-1 py-0.5 font-mono text-[10px] leading-none text-zinc-400 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500">
+                <kbd className="shrink-0 rounded bg-white/80 px-1.5 py-0.5 font-mono text-[11px] leading-none text-zinc-400 shadow-2xs dark:bg-white/[0.08] dark:text-zinc-400">
                   {reservesTrafficLightSpace ? "⌘K" : "Ctrl K"}
                 </kbd>
               </button>
@@ -1207,10 +1207,10 @@ export function Dashboard({
                         <span className="truncate">{t("dashboard.navSubscriptions")}</span>
                       </span>
                       <span
-                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
+                        className={`shrink-0 pr-0.5 text-xs tabular-nums ${
                           isAccountSection
-                            ? "bg-brand-600/15 text-brand-800 dark:bg-brand-400/20 dark:text-brand-200"
-                            : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                            ? "font-semibold text-brand-700 dark:text-brand-300"
+                            : "text-zinc-400 dark:text-zinc-500"
                         }`}
                       >
                         {isInitializing ? "—" : subscriptionAccounts.length}
@@ -1248,10 +1248,10 @@ export function Dashboard({
                         <span className="truncate">{t("dashboard.navApiAssets")}</span>
                       </span>
                       <span
-                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
+                        className={`shrink-0 pr-0.5 text-xs tabular-nums ${
                           isApiAssetsSection
-                            ? "bg-brand-600/15 text-brand-800 dark:bg-brand-400/20 dark:text-brand-200"
-                            : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                            ? "font-semibold text-brand-700 dark:text-brand-300"
+                            : "text-zinc-400 dark:text-zinc-500"
                         }`}
                       >
                         {isInitializing ? "—" : apiKeyCount}
@@ -1296,16 +1296,21 @@ export function Dashboard({
                         <Link2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                         <span className="truncate">{t("dashboard.navAgents")}</span>
                       </span>
-                      <span
-                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
-                          driftedAgentCount > 0
-                            ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
-                            : nav === "agents" || nav === "pools"
-                              ? "bg-brand-600/15 text-brand-800 dark:bg-brand-400/20 dark:text-brand-200"
-                              : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
-                        }`}
-                      >
-                        {isInitializing ? "—" : `${boundAgentCount}/${agentBindings.length}`}
+                      <span className="flex shrink-0 items-center gap-1.5 pr-0.5 text-xs tabular-nums">
+                        {driftedAgentCount > 0 && (
+                          <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                        )}
+                        <span
+                          className={
+                            driftedAgentCount > 0
+                              ? "font-semibold text-amber-700 dark:text-amber-300"
+                              : nav === "agents" || nav === "pools"
+                                ? "font-semibold text-brand-700 dark:text-brand-300"
+                                : "text-zinc-400 dark:text-zinc-500"
+                          }
+                        >
+                          {isInitializing ? "—" : `${boundAgentCount}/${agentBindings.length}`}
+                        </span>
                       </span>
                     </>
                   )}
@@ -1339,10 +1344,10 @@ export function Dashboard({
                         <span className="truncate">{t("dashboard.navRouting")}</span>
                       </span>
                       <span
-                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
+                        className={`shrink-0 pr-0.5 text-xs tabular-nums ${
                           nav === "routing"
-                            ? "bg-brand-600/15 text-brand-800 dark:bg-brand-400/20 dark:text-brand-200"
-                            : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                            ? "font-semibold text-brand-700 dark:text-brand-300"
+                            : "text-zinc-400 dark:text-zinc-500"
                         }`}
                       >
                         {traces.length}
@@ -1389,10 +1394,10 @@ export function Dashboard({
                     <span className="truncate">{t("dashboard.navLogs")}</span>
                   </span>
                   <span
-                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
+                    className={`shrink-0 pr-0.5 text-xs tabular-nums ${
                       nav === "logs"
-                        ? "bg-brand-600/15 text-brand-800 dark:bg-brand-400/20 dark:text-brand-200"
-                        : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                        ? "font-semibold text-brand-700 dark:text-brand-300"
+                        : "text-zinc-400 dark:text-zinc-500"
                     }`}
                   >
                     {logStats.activeCount}
@@ -1520,7 +1525,7 @@ export function Dashboard({
           ) : (
             <>
               {/* 本地网关快捷启停控制（以启动/关闭为主交互，隐藏原始端口号） */}
-              <div className="flex items-center justify-between gap-2 rounded-xl bg-zinc-100/80 px-2 py-2 text-xs transition-colors hover:bg-zinc-100 dark:bg-white/[0.04] dark:hover:bg-white/[0.06]">
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-zinc-900/[0.035] px-2.5 py-2 text-xs transition-colors hover:bg-zinc-900/[0.055] dark:bg-white/[0.035] dark:hover:bg-white/[0.055]">
                 <button
                   type="button"
                   onClick={() => setNav("agents")}
@@ -1547,7 +1552,7 @@ export function Dashboard({
                   aria-label={gateway.running ? t("dashboard.stopGateway") : t("dashboard.startGateway")}
                   className={`btn btn-xs shrink-0 ${
                     gateway.running
-                      ? "bg-zinc-200/80 text-zinc-700 hover:bg-rose-500/15 hover:text-rose-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
+                      ? "bg-transparent text-zinc-500 hover:bg-rose-500/12 hover:text-rose-700 dark:text-zinc-400 dark:hover:bg-rose-500/18 dark:hover:text-rose-300"
                       : "btn-primary"
                   }`}
                 >
@@ -1889,7 +1894,7 @@ export function Dashboard({
           {isAccountSection && (
             <>
               {/* 统一吸顶控制区（紧贴顶栏无缝衔接，内部包含工具切换 / 核心指标 / 搜索筛选，且全区支持滚轮滚动） */}
-              <div className="sticky top-0 z-10 space-y-2.5 border-b border-zinc-200/50 bg-[#f6f7f9]/85 px-4 py-2.5 backdrop-blur-md dark:border-white/[0.05] dark:bg-[#0c0d10]/85">
+              <div className="sticky top-0 z-10 space-y-2 border-b border-zinc-200/60 bg-[#f4f6f8]/90 px-4 py-2 backdrop-blur-md dark:border-white/[0.06] dark:bg-[#0b0c0f]/90">
                 {(isInitializing || showFilterToolbar || Boolean(activeToolFilter) || sidebarTools.length > 0) && (
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                     <ToolScopeDropdown
@@ -2016,20 +2021,20 @@ export function Dashboard({
                 )}
                 {/* 指标条即状态筛选：随吸顶区一起固定，滚动时始终可切换作用域。
                     它曾经在内容流里，滚一屏就消失，用户要滚回顶部才能改筛选。 */}
-              {/* 紧凑单行指标条：4 项指标收敛为一体式分层条带，兼顾窄高窗口空间与单行不折行 */}
+              {/* 紧凑单行指标条：4 项指标收敛为一体式分层条带，去掉独立卡片阴影，保留底部指示线 */}
               <section
                 aria-label={t("dashboard.scopeMetricsAria")}
-                className="surface-card grid grid-cols-2 divide-y divide-slate-900/[0.06] overflow-hidden rounded-xl @3xl:grid-cols-4 @3xl:divide-x @3xl:divide-y-0 dark:divide-white/[0.06]"
+                className="grid grid-cols-2 divide-y divide-zinc-900/[0.06] overflow-hidden rounded-xl border border-zinc-900/[0.06] bg-white/80 @3xl:grid-cols-4 @3xl:divide-x @3xl:divide-y-0 dark:divide-white/[0.06] dark:border-white/[0.06] dark:bg-white/[0.025]"
               >
                 <button
                   type="button"
                   onClick={() => setStatusFilter("all")}
                   aria-pressed={statusFilter === "all"}
                   title={t("dashboard.kpiAllTitle")}
-                  className={`relative flex min-w-0 items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors ${
+                  className={`relative flex min-w-0 items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${
                     statusFilter === "all"
-                      ? "bg-brand-500/[0.06] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-brand-500 dark:bg-brand-400/[0.08]"
-                      : "hover:bg-slate-900/[0.025] dark:hover:bg-white/[0.03]"
+                      ? "bg-brand-500/[0.055] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-brand-500 dark:bg-brand-400/[0.07]"
+                      : "hover:bg-zinc-900/[0.025] dark:hover:bg-white/[0.03]"
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
@@ -2060,10 +2065,10 @@ export function Dashboard({
                   }
                   aria-pressed={statusFilter === "active_client"}
                   title={t("dashboard.kpiMountedTitle")}
-                  className={`relative flex min-w-0 items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors ${
+                  className={`relative flex min-w-0 items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${
                     statusFilter === "active_client"
-                      ? "bg-emerald-500/[0.06] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-emerald-500 dark:bg-emerald-400/[0.08]"
-                      : "hover:bg-slate-900/[0.025] dark:hover:bg-white/[0.03]"
+                      ? "bg-emerald-500/[0.055] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-emerald-500 dark:bg-emerald-400/[0.07]"
+                      : "hover:bg-zinc-900/[0.025] dark:hover:bg-white/[0.03]"
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
@@ -2075,7 +2080,7 @@ export function Dashboard({
                       {t("dashboard.kpiMounted")}
                     </span>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex shrink-0 items-baseline gap-1.5">
                     <span className="text-sm leading-none font-semibold tabular-nums text-zinc-900 dark:text-zinc-50">
                       {scopedStats.activeClientsCount}
                       <span className="text-[11px] font-normal text-zinc-400 dark:text-zinc-500">
@@ -2083,10 +2088,10 @@ export function Dashboard({
                       </span>
                     </span>
                     <span
-                      className={`shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] leading-none font-medium ${
+                      className={`shrink-0 whitespace-nowrap text-[11px] font-medium ${
                         scopedStats.total > 0 && scopedStats.runningClientsCount > 0
-                          ? "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
-                          : "bg-zinc-900/[0.055] text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-300"
+                          ? "text-emerald-700 dark:text-emerald-300"
+                          : "text-zinc-500 dark:text-zinc-400"
                       }`}
                     >
                       {scopedStats.total === 0
@@ -2105,10 +2110,10 @@ export function Dashboard({
                   }
                   aria-pressed={statusFilter === "claimable"}
                   title={t("dashboard.kpiClaimableTitle")}
-                  className={`relative flex min-w-0 items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors ${
+                  className={`relative flex min-w-0 items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${
                     statusFilter === "claimable"
-                      ? "bg-sky-500/[0.06] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-sky-500 dark:bg-sky-400/[0.08]"
-                      : "hover:bg-slate-900/[0.025] dark:hover:bg-white/[0.03]"
+                      ? "bg-sky-500/[0.055] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-sky-500 dark:bg-sky-400/[0.07]"
+                      : "hover:bg-zinc-900/[0.025] dark:hover:bg-white/[0.03]"
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
@@ -2120,19 +2125,19 @@ export function Dashboard({
                       {t("dashboard.kpiClaimable")}
                     </span>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex shrink-0 items-baseline gap-1.5">
                     <span className="text-sm leading-none font-semibold tabular-nums text-zinc-900 dark:text-zinc-50">
                       {scopedStats.claimableCount}
                     </span>
                     <span
-                      className={`shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] leading-none font-medium ${
+                      className={`shrink-0 whitespace-nowrap text-[11px] font-medium ${
                         scopedStats.claimableCount > 0
-                          ? "bg-sky-500/12 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300"
+                          ? "text-sky-700 dark:text-sky-300"
                           : scopedStats.unclaimedAuthMissingCount > 0
-                            ? "bg-amber-500/12 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
+                            ? "text-amber-700 dark:text-amber-300"
                             : scopedStats.allClaimed
-                              ? "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
-                              : "bg-zinc-900/[0.055] text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-300"
+                              ? "text-emerald-700 dark:text-emerald-300"
+                              : "text-zinc-500 dark:text-zinc-400"
                       }`}
                     >
                       {scopedStats.unclaimedAuthMissingCount > 0 &&
@@ -2155,10 +2160,10 @@ export function Dashboard({
                   }
                   aria-pressed={statusFilter === "attention"}
                   title={t("dashboard.kpiAttentionTitle")}
-                  className={`relative flex min-w-0 items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors ${
+                  className={`relative flex min-w-0 items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${
                     statusFilter === "attention"
-                      ? "bg-amber-500/[0.06] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-amber-500 dark:bg-amber-400/[0.08]"
-                      : "hover:bg-slate-900/[0.025] dark:hover:bg-white/[0.03]"
+                      ? "bg-amber-500/[0.055] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-amber-500 dark:bg-amber-400/[0.07]"
+                      : "hover:bg-zinc-900/[0.025] dark:hover:bg-white/[0.03]"
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
@@ -2174,15 +2179,15 @@ export function Dashboard({
                       {t("dashboard.kpiAttention")}
                     </span>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex shrink-0 items-baseline gap-1.5">
                     <span className="text-sm leading-none font-semibold tabular-nums text-zinc-900 dark:text-zinc-50">
                       {scopedStats.attentionCount}
                     </span>
                     <span
-                      className={`shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] leading-none font-medium ${
+                      className={`shrink-0 whitespace-nowrap text-[11px] font-medium ${
                         scopedStats.attentionCount > 0
-                          ? "bg-amber-500/12 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
-                          : "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
+                          ? "text-amber-700 dark:text-amber-300"
+                          : "text-emerald-700 dark:text-emerald-300"
                       }`}
                     >
                       {scopedStats.attentionCount > 0

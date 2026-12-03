@@ -139,17 +139,20 @@ function CapabilityChip({
   const { t } = useI18n();
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] ${
+      className={`inline-flex items-center gap-1 text-xs ${
         enabled
-          ? "border-zinc-200 bg-white text-zinc-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-zinc-300"
-          : "border-dashed border-zinc-200 bg-transparent text-zinc-400 line-through dark:border-white/[0.08] dark:text-zinc-600"
+          ? "font-medium text-zinc-700 dark:text-zinc-200"
+          : "text-zinc-400 line-through dark:text-zinc-600"
       }`}
       title={t(
         enabled ? "drawer.capabilityAvailable" : "drawer.capabilityUnsupported",
         { label }
       )}
     >
-      <Icon className="h-2.5 w-2.5" />
+      <Icon
+        className={`h-3 w-3 ${enabled ? "text-emerald-600 dark:text-emerald-400" : ""}`}
+        aria-hidden="true"
+      />
       {label}
     </span>
   );
@@ -460,7 +463,7 @@ export function AccountDrawer({
           {/* 额度 */}
           <section className="border-b border-zinc-200/70 px-4 py-3.5 dark:border-white/[0.07]">
             <div className="mb-2 flex items-center justify-between">
-              <h3 className="text-[10.5px] font-medium tracking-[0.08em] text-zinc-500 uppercase dark:text-zinc-400">
+              <h3 className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
                 {t("drawer.sectionQuota")}
               </h3>
               <button
@@ -470,7 +473,7 @@ export function AccountDrawer({
                   void refreshAccountQuota(account.id).finally(() => setRefreshing(false));
                 }}
                 disabled={refreshing || busy || caps?.supportsQuotaQuery === false}
-                className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[10.5px] text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
               >
                 {refreshing ? (
                   <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
@@ -533,7 +536,7 @@ export function AccountDrawer({
 
           {/* 身份 */}
           <section className="border-b border-zinc-200/70 px-4 py-3.5 dark:border-white/[0.07]">
-            <h3 className="mb-2 text-[10.5px] font-medium tracking-[0.08em] text-zinc-500 uppercase dark:text-zinc-400">
+            <h3 className="mb-2 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
               {t("drawer.sectionIdentity")}
             </h3>
             <dl className="space-y-1.5 text-[11.5px]">
@@ -607,10 +610,10 @@ export function AccountDrawer({
 
           {/* 能力 */}
           <section className="border-b border-zinc-200/70 px-4 py-3.5 dark:border-white/[0.07]">
-            <h3 className="mb-2 text-[10.5px] font-medium tracking-[0.08em] text-zinc-500 uppercase dark:text-zinc-400">
+            <h3 className="mb-2 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
               {t("drawer.sectionCaps")}
             </h3>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-x-3.5 gap-y-1.5">
               <CapabilityChip enabled={Boolean(caps?.supportsClientSwitch)} icon={ArrowLeftRight} label={t("card.capSwitch")} />
               <CapabilityChip enabled={Boolean(caps?.supportsQuotaQuery)} icon={RefreshCw} label={t("card.capQuery")} />
               <CapabilityChip enabled={Boolean(caps?.supportsDailyClaim)} icon={Sparkles} label={t("card.capClaim")} />
@@ -629,14 +632,14 @@ export function AccountDrawer({
 
           {/* 最近操作 */}
           <section className="px-4 py-3.5">
-            <h3 className="mb-2 text-[10.5px] font-medium tracking-[0.08em] text-zinc-500 uppercase dark:text-zinc-400">
+            <h3 className="mb-2 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
               {t("drawer.sectionLogs")}
             </h3>
             {recentLogs.length > 0 ? (
               <ul className="space-y-1.5">
                 {recentLogs.map((log) => (
-                  <li key={log.id} className="flex items-baseline gap-2 text-[11px]">
-                    <span className="w-9 shrink-0 font-mono text-[10px] text-zinc-400 dark:text-zinc-500">
+                  <li key={log.id} className="flex items-baseline gap-2 text-xs">
+                    <span className="w-10 shrink-0 font-mono text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
                       {formatTime(log.createdAt)}
                     </span>
                     <span className="shrink-0 text-zinc-600 dark:text-zinc-300">

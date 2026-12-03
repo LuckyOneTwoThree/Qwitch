@@ -175,6 +175,10 @@ export interface UpstreamModelOption {
   contextWindowTiers?: ContextWindowTier[];
   /** 上下文窗口来源（"live" | "manual" | "preset" | "meta"） */
   contextSource?: string;
+  /** 上游声明的思考档位（Trae/豆包实时采集；空表示未声明） */
+  reasoningLevels?: string[];
+  /** 与 reasoningLevels 同序的上游实际取值（豆包等按值发送） */
+  reasoningLevelIds?: string[];
   family: string;
   source: string;
 }

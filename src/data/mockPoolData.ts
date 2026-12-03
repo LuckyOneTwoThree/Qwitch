@@ -669,6 +669,12 @@ export function getCatalogModelsForTool(
         maxOutputTokens: opt.maxOutputTokens ?? base?.maxOutputTokens,
         contextWindowTiers: opt.contextWindowTiers ?? base?.contextWindowTiers,
         contextSource: opt.contextSource ?? base?.contextSource,
+        reasoningLevels: opt.reasoningLevels?.length
+          ? opt.reasoningLevels
+          : base?.reasoningLevels,
+        reasoningLevelIds: opt.reasoningLevelIds?.length
+          ? opt.reasoningLevelIds
+          : base?.reasoningLevelIds,
         source: opt.source || base?.source || "catalog",
       };
       const existingIdx = indexById.get(opt.id);
@@ -680,6 +686,14 @@ export function getCatalogModelsForTool(
             maxOutputTokens: entry.maxOutputTokens,
             contextWindowTiers: entry.contextWindowTiers,
             contextSource: entry.contextSource,
+          };
+        }
+        const existing = result[existingIdx];
+        if (!existing.reasoningLevels?.length && entry.reasoningLevels?.length) {
+          result[existingIdx] = {
+            ...existing,
+            reasoningLevels: entry.reasoningLevels,
+            reasoningLevelIds: entry.reasoningLevelIds,
           };
         }
         continue;

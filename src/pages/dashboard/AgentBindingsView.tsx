@@ -5,6 +5,7 @@ import {
   ArrowDownWideNarrow,
   ArrowRight,
   ArrowUp,
+  Brain,
   Check,
   CheckCircle2,
   CheckSquare,
@@ -47,13 +48,19 @@ import {
   formatScopedModelId,
   splitScopedModelId,
 } from "../../data/mockPoolData";
-import type { AgentBinding, PoolStrategy, TargetAgentId } from "../../types/pool";
+import type {
+  AgentBinding,
+  PoolModelPolicy,
+  PoolStrategy,
+  TargetAgentId,
+} from "../../types/pool";
 import type { CompatibilityReport } from "../../types/plugin";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../../components/AgentBrandIcon";
 import { getAgentDisplayName } from "../../domain/toolRegistry";
 import { CompatibilityBadge } from "../../components/plugins/CompatibilityBadge";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { OverflowMenu } from "../../components/ui/OverflowMenu";
+import { SelectMenu } from "../../components/ui/SelectMenu";
 import { Tooltip } from "../../components/ui/Tooltip";
 import { useSlidingIndicator } from "../../components/ui/useSlidingIndicator";
 import { GatewayPortModal } from "../../components/gateway/GatewayPortModal";
@@ -92,6 +99,50 @@ function isFlagshipModel(opt: ModelLike) {
     (typeof opt.creditMultiplier === "number" && opt.creditMultiplier >= 0.45) ||
     /pro|max|k3|seed-2\.1|pangu|claude/i.test(baseId)
   );
+}
+
+/** 与后端 `plan_thinking` 一致：这些工具能直接表达 reasoning_effort / 思考开关 */
+const EFFORT_THINKING_TOOLS = new Set([
+  "workbuddy",
+  "lobsterai",
+  "qoder_cn",
+  "codearts",
+  "minimax_code_cn",
+]);
+
+type ThinkingEffortLevel = "low" | "medium" | "high" | "xhigh";
+type PoolThinkingLevel = NonNullable<PoolModelPolicy["defaultThinking"]>;
+
+const THINKING_LEVEL_LABEL_KEYS: Record<ThinkingEffortLevel, MessageKey> = {
+  low: "agents.ui.thinkingLow",
+  medium: "agents.ui.thinkingMedium",
+  high: "agents.ui.thinkingHigh",
+  xhigh: "agents.ui.thinkingXHigh",
+};
+
+/** 把上游原始档位映射为后端统一的低/中/高/极高；无档位时按工具静态能力兜底 */
+function resolveThinkingLevels(
+  toolId: string,
+  rawLevels?: string[]
+): ThinkingEffortLevel[] {
+  if (rawLevels?.length) {
+    const set = new Set(rawLevels.map((level) => level.trim().toLowerCase()));
+    const out: ThinkingEffortLevel[] = [];
+    if (set.has("light") || set.has("low")) out.push("low");
+    if (set.has("medium")) out.push("medium");
+    if (set.has("high")) out.push("high");
+    if (set.has("xhigh") || set.has("x_high") || set.has("extra_high")) {
+      out.push("xhigh");
+    } else if (toolId === "doubaowork" && set.has("max")) {
+      // 豆包 max 档统一按 xhigh 请求，后端 doubao_effort 会选最接近的一档
+      out.push("xhigh");
+    }
+    return out;
+  }
+  if (EFFORT_THINKING_TOOLS.has(toolId) || isApiProviderToolId(toolId)) {
+    return ["low", "medium", "high", "xhigh"];
+  }
+  return [];
 }
 
 /** 去掉展示名里的「工具短名 · 」前缀，配合左侧品牌图标，避免模型名过长 */
@@ -315,6 +366,7 @@ export function AgentBindingsView({
     getAgentConfiguredToolIds,
     copyAgentAllToolModelPlans,
     syncAllToolModelPlansToAllAgents,
+    setPoolModelThinking,
   } = usePoolPrototype();
 
   const isTauriRuntime =
@@ -447,6 +499,67 @@ export function AgentBindingsView({
   );
 
   const orderedToolIdsKey = useMemo(() => orderedToolIds.join(","), [orderedToolIds]);
+
+  // 在 Agent 已挂载且启用的池里，定位该模型对应的策略（用于写入默认思考档）
+  const resolveThinkingPolicy = (bareModelId: string) => {
+    if (!activeBinding) return null;
+    const scoped = formatScopedModelId(activeToolId, bareModelId);
+    for (const pid of activeBinding.mountedPoolIds) {
+      const pool = pools.find((p) => p.id === pid && p.enabled);
+      if (!pool) continue;
+      const policy = pool.modelPolicies.find(
+        (mp) => mp.modelId === scoped || mp.modelId === bareModelId
+      );
+      if (policy) {
+        return {
+          poolId: pool.id,
+          modelId: policy.modelId,
+          value: policy.defaultThinking ?? "",
+        };
+      }
+    }
+    return null;
+  };
+
+  const renderThinkingControl = (opt: {
+    id: string;
+    displayName?: string;
+    reasoningLevels?: string[];
+  }) => {
+    const levels = resolveThinkingLevels(activeToolId, opt.reasoningLevels);
+    if (levels.length === 0) return null;
+    const target = resolveThinkingPolicy(opt.id);
+    if (!target) return null;
+    const modelLabel = opt.displayName ?? opt.id;
+    return (
+      <div className="flex items-center justify-between gap-2 border-t border-zinc-200/60 pt-1.5 dark:border-zinc-800/60">
+        <span className="inline-flex items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+          <Brain className="h-3 w-3" aria-hidden="true" />
+          {t("agents.ui.thinkingDefault")}
+        </span>
+        <SelectMenu
+          value={target.value}
+          options={[
+            { value: "", label: t("agents.ui.thinkingFollowClient") },
+            ...levels.map((level) => ({
+              value: level,
+              label: t(THINKING_LEVEL_LABEL_KEYS[level]),
+            })),
+          ]}
+          onChange={(next) =>
+            setPoolModelThinking(
+              target.poolId,
+              target.modelId,
+              next ? (next as PoolThinkingLevel) : null
+            )
+          }
+          ariaLabel={t("agents.ui.thinkingAria", { model: modelLabel })}
+          minMenuWidth={132}
+          className="h-6 !text-[11px]"
+        />
+      </div>
+    );
+  };
 
   useEffect(() => {
     const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -2172,27 +2285,30 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                   </div>
                                 </button>
 
-                                {isCurrentDefault ? (
-                                  <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500/12 px-2 py-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
-                                    <Star className="h-3 w-3 animate-check-pop fill-current" aria-hidden="true" />
-                                    {t("agents.ui.defaultModel")}
-                                  </span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    disabled={scopeNotSelectable}
-                                    onClick={() =>
-                                      setAgentDefaultToolModel(
-                                        activeBinding.agentId,
-                                        activeToolId,
-                                        opt.id
-                                      )
-                                    }
-                                    className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-zinc-400 opacity-0 transition-[opacity,background-color,color] duration-150 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-brand-500/10 hover:text-brand-700 disabled:opacity-40 disabled:hover:bg-transparent dark:text-zinc-500 dark:hover:text-brand-300"
-                                  >
-                                    {t("agents.ui.setDefault")}
-                                  </button>
-                                )}
+                                <div className="flex shrink-0 flex-col items-end gap-1.5">
+                                  {isCurrentDefault ? (
+                                    <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500/12 px-2 py-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                                      <Star className="h-3 w-3 animate-check-pop fill-current" aria-hidden="true" />
+                                      {t("agents.ui.defaultModel")}
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={scopeNotSelectable}
+                                      onClick={() =>
+                                        setAgentDefaultToolModel(
+                                          activeBinding.agentId,
+                                          activeToolId,
+                                          opt.id
+                                        )
+                                      }
+                                      className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-zinc-400 opacity-0 transition-[opacity,background-color,color] duration-150 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-brand-500/10 hover:text-brand-700 disabled:opacity-40 disabled:hover:bg-transparent dark:text-zinc-500 dark:hover:text-brand-300"
+                                    >
+                                      {t("agents.ui.setDefault")}
+                                    </button>
+                                  )}
+                                  {checked && renderThinkingControl(opt)}
+                                </div>
                               </div>
                             );
                           }
@@ -2346,6 +2462,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                   );
                                 })}
                               </div>
+                              {anyChecked && renderThinkingControl(primaryOpt)}
                             </div>
                           );
                         });

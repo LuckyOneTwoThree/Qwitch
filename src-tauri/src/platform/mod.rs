@@ -2738,12 +2738,18 @@ disabled services = {
         std::fs::write(dir.join("qwitch.db"), b"placeholder").unwrap();
         let key = NativePlatformHost::get_or_create_master_key_with(&dir, true).expect("migrate");
         assert_eq!(key, legacy_key);
+        #[cfg(target_os = "macos")]
         assert_eq!(
             std::fs::read_to_string(dir.join("master.key"))
                 .unwrap()
                 .trim(),
             hex::encode(legacy_key),
             "迁移成功后兜底镜像内容须与迁移的密钥一致"
+        );
+        #[cfg(not(target_os = "macos"))]
+        assert!(
+            !dir.join("master.key").exists(),
+            "非 macOS 平台迁移至钥匙串后须清理明文 master.key"
         );
         let key_again =
             NativePlatformHost::get_or_create_master_key_with(&dir, true).expect("restart");

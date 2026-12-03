@@ -320,6 +320,29 @@ fn has_distinct_tiers(tiers: &[ContextWindowTier]) -> bool {
     false
 }
 
+/// 解析 Trae `reasoning_effort_config.options` 中本网关认识的档位（上游拼写）。
+/// 条目没有该配置或全部是未知档位时返回空，表示「不发 reasoning_effort，用上游默认」。
+fn extract_trae_reasoning_levels(obj: &Map<String, Value>) -> Vec<String> {
+    let Some(options) = obj
+        .get("reasoning_effort_config")
+        .and_then(|cfg| cfg.get("options"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut levels: Vec<String> = Vec::new();
+    for option in options {
+        let Some(name) = option.as_str().map(str::trim) else {
+            continue;
+        };
+        let understood = matches!(name, "light" | "medium" | "high" | "extra_high" | "max");
+        if understood && !levels.iter().any(|existing| existing == name) {
+            levels.push(name.to_string());
+        }
+    }
+    levels
+}
+
 /// 从 Trae `model_detail_list` 中提取指定后缀（`__dev` / `__max`）的 `(model_name, max_tokens)`。
 fn extract_trae_detail_limit(
     obj: &Map<String, Value>,
@@ -796,6 +819,7 @@ fn push_trae_config_entry(obj: &Map<String, Value>, out: &mut Vec<UpstreamModelO
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let mut opt = normalize_upstream_model("trae_cn", raw_id, display, rate, is_free, "live");
+    opt.reasoning_levels = extract_trae_reasoning_levels(obj);
     let obj_val = Value::Object(obj.clone());
     let (ctx, max_out, tiers) = extract_live_context_limits(&obj_val);
     apply_live_context_limits(&mut opt, ctx, max_out, tiers, "live");
@@ -3286,6 +3310,9 @@ mod tests {
                             "is_invisible_to_user": false,
                             "is_custom_model": false,
                             "context_window_tokens": { "dev": 256000, "max": 1000000 },
+                            "reasoning_effort_config": {
+                                "options": ["light", "high", "extra_high", "turbo"]
+                            },
                             "display_contact_config": r#"{"consumption_rate":{"enable":true,"data":{"rate":0.12}}}"#,
                             "model_detail_list": [
                                 { "model_name": "DeepSeek-V4.1-Flash__dev", "max_tokens": 32768 },
@@ -3357,6 +3384,14 @@ mod tests {
         assert_eq!(parsed[0].context_source.as_deref(), Some("live"));
         assert_eq!(parsed[0].max_output_tokens, Some(32768));
         assert_eq!(
+            parsed[0]
+                .reasoning_levels
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["light", "high", "extra_high"]
+        );
+        assert_eq!(
             parsed[0].upstream_model_name.as_deref(),
             Some("DeepSeek-V4.1-Flash__dev")
         );
@@ -3371,11 +3406,16 @@ mod tests {
         assert_eq!(parsed[1].context_window, Some(1_000_000));
         assert_eq!(parsed[1].max_output_tokens, Some(65536));
         assert_eq!(parsed[1].credit_multiplier, Some(0.12));
+        // @max 克隆继承基础模型声明的思考档位
+        assert_eq!(parsed[1].reasoning_levels, parsed[0].reasoning_levels);
 
         // dev == max 同值不拆分、不误标多档；且 __dev 实测 max_tokens 应覆盖 models.dev 静态值
         assert_eq!(parsed[2].context_window, Some(200000));
         assert_eq!(parsed[2].max_output_tokens, Some(16384));
         assert!(parsed[2].context_window_tiers.is_empty());
+        // 未声明 reasoning_effort_config 的模型不发档位
+        assert!(parsed[2].reasoning_levels.is_empty());
+        assert!(parsed[3].reasoning_levels.is_empty());
     }
 
     #[tokio::test]

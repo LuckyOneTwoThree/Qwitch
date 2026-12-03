@@ -164,6 +164,14 @@ pub fn trace_note(
                 "off".to_string()
             }
         }
+        "trae_cn" => {
+            let levels =
+                crate::domain::live_reasoning_levels(tool_id, wire_model).unwrap_or_default();
+            match trae_reasoning_effort(mode, &levels) {
+                Some(level) => level.to_string(),
+                None => "default".to_string(),
+            }
+        }
         _ => {
             let max_output = crate::domain::resolve_model_limits(Some(tool_id), wire_model).1;
             let plan = plan_thinking(Some(mode), tool_id, protocol, max_output);
@@ -175,6 +183,42 @@ pub fn trace_note(
         }
     };
     Some(format!("thinking {requested} -> {effective}"))
+}
+
+/// 内部档位对应的 Trae 上游拼写；Trae 没有 `minimal` 档，返回 `None` 表示不发送。
+fn trae_level_name(effort: ReasoningEffort) -> Option<&'static str> {
+    match effort {
+        ReasoningEffort::Minimal => None,
+        ReasoningEffort::Low => Some("light"),
+        ReasoningEffort::Medium => Some("medium"),
+        ReasoningEffort::High => Some("high"),
+        ReasoningEffort::XHigh => Some("extra_high"),
+    }
+}
+
+/// 模型的档位是否以 `extra_high` 封顶（没有自己的 `max`）。
+fn trae_tops_at_xhigh(levels: &[String]) -> bool {
+    levels.iter().any(|level| level == "extra_high") && !levels.iter().any(|level| level == "max")
+}
+
+/// 把客户端请求的思考强度翻译成 Trae 的 `reasoning_effort`。
+///
+/// 只发送该模型 `reasoning_effort_config.options` 里声明过的档位；未声明或不支持时
+/// 返回 `None`（不发送，Trae 用模型默认），避免上游因未知档位直接拒绝。
+pub fn trae_reasoning_effort(mode: ThinkingMode, levels: &[String]) -> Option<&'static str> {
+    let effort = match mode {
+        ThinkingMode::Effort(effort) => effort,
+        ThinkingMode::Budget(budget) => ReasoningEffort::from_budget(budget),
+        ThinkingMode::Off | ThinkingMode::Auto => return None,
+    };
+    let wanted = trae_level_name(effort)?;
+    // 以 extra_high 封顶的模型，Trae 的 max 档实际按 extra_high 发送（与 magpie 一致）。
+    let wanted = if wanted == "max" && trae_tops_at_xhigh(levels) {
+        "extra_high"
+    } else {
+        wanted
+    };
+    levels.iter().any(|level| level == wanted).then_some(wanted)
 }
 
 fn parse_policy_thinking(raw: &str) -> Option<ThinkingMode> {
@@ -339,6 +383,79 @@ mod tests {
             Some("thinking high -> on")
         );
         assert!(trace_note(None, "custom", WireProtocolKind::OpenaiChat, "gpt-5").is_none());
+    }
+
+    #[test]
+    fn trae_effort_only_sends_declared_levels() {
+        let levels = vec![
+            "light".to_string(),
+            "high".to_string(),
+            "extra_high".to_string(),
+        ];
+        assert_eq!(
+            trae_reasoning_effort(ThinkingMode::Effort(ReasoningEffort::Low), &levels),
+            Some("light")
+        );
+        assert_eq!(
+            trae_reasoning_effort(ThinkingMode::Effort(ReasoningEffort::High), &levels),
+            Some("high")
+        );
+        assert_eq!(
+            trae_reasoning_effort(ThinkingMode::Effort(ReasoningEffort::XHigh), &levels),
+            Some("extra_high")
+        );
+        assert_eq!(
+            trae_reasoning_effort(ThinkingMode::Budget(16_384), &levels),
+            Some("high")
+        );
+        // 模型未声明该档位、minimal、空档位、关闭/自动 → 一律不发送
+        assert_eq!(
+            trae_reasoning_effort(ThinkingMode::Effort(ReasoningEffort::Medium), &levels),
+            None
+        );
+        assert_eq!(
+            trae_reasoning_effort(ThinkingMode::Effort(ReasoningEffort::Minimal), &levels),
+            None
+        );
+        assert_eq!(
+            trae_reasoning_effort(ThinkingMode::Effort(ReasoningEffort::High), &[]),
+            None
+        );
+        assert_eq!(trae_reasoning_effort(ThinkingMode::Off, &levels), None);
+        assert_eq!(trae_reasoning_effort(ThinkingMode::Auto, &levels), None);
+    }
+
+    #[test]
+    fn trace_note_reports_trae_effective_level() {
+        let model = crate::domain::UpstreamModelOption {
+            id: "trace-reason-levels".into(),
+            vendor_wire_id: "Trace-Reason-Levels".into(),
+            reasoning_levels: vec!["light".into(), "high".into(), "extra_high".into()],
+            source: "live".into(),
+            ..Default::default()
+        };
+        crate::domain::register_live_wire_ids("trae_cn", std::slice::from_ref(&model));
+
+        assert_eq!(
+            trace_note(
+                Some(ThinkingMode::Effort(ReasoningEffort::High)),
+                "trae_cn",
+                WireProtocolKind::OpenaiChat,
+                "trace-reason-levels",
+            )
+            .as_deref(),
+            Some("thinking high -> high")
+        );
+        assert_eq!(
+            trace_note(
+                Some(ThinkingMode::Effort(ReasoningEffort::Medium)),
+                "trae_cn",
+                WireProtocolKind::OpenaiChat,
+                "trace-reason-levels",
+            )
+            .as_deref(),
+            Some("thinking medium -> default")
+        );
     }
 
     #[test]

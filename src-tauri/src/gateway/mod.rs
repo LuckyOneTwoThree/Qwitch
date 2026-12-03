@@ -2492,6 +2492,13 @@ fn build_trae_body_with_route(ir_req: &IrRequest, route: &TraeRouteMeta) -> Resu
     {
         body["model_name"] = json!(model_name);
     }
+    // Trae 只接受模型 `reasoning_effort_config` 声明过的档位；未声明/未指定时保持默认。
+    if let Some(effort) = ir_req
+        .thinking
+        .and_then(|mode| reasoning::trae_reasoning_effort(mode, &route.reasoning_levels))
+    {
+        body["reasoning_effort"] = json!(effort);
+    }
     let most_out = route.max_output_tokens.filter(|&n| n > 0);
     if let Some(asked) = ir_req.max_tokens.filter(|&n| n > 0) {
         let clamped = most_out.map(|m| asked.min(m)).unwrap_or(asked);
@@ -6873,6 +6880,7 @@ mod tests {
             is_max: true,
             context_window: Some(1_000_000),
             max_output_tokens: Some(65_536),
+            reasoning_levels: Vec::new(),
         };
         let body = build_trae_body_with_route(&ir, &route).expect("应能构造 MAX 请求体");
         assert_eq!(body["config_name"], "deepseek-v4.1-flash");
@@ -6883,6 +6891,71 @@ mod tests {
             body["user_message_context"]["model_info"]["prompt_max_tokens"],
             1_000_000 - 65_536
         );
+    }
+
+    #[test]
+    fn build_trae_body_with_route_sends_only_declared_reasoning_effort() {
+        use crate::gateway::ir::{IrMessage, IrPart, IrRole, ReasoningEffort, ThinkingMode};
+
+        let ir = |thinking| IrRequest {
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            model: "trae_cn/deepseek-v4.1-flash".to_string(),
+            stream: true,
+            system_prompt: None,
+            messages: vec![IrMessage {
+                role: IrRole::User,
+                parts: vec![IrPart::Text("hello".to_string())],
+            }],
+            tools: Vec::new(),
+            tool_choice: None,
+            max_tokens: None,
+            temperature: None,
+            thinking,
+        };
+        let route = TraeRouteMeta {
+            config_name: "deepseek-v4.1-flash".to_string(),
+            model_name: None,
+            is_max: false,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_levels: vec!["light".into(), "high".into(), "extra_high".into()],
+        };
+
+        let high = build_trae_body_with_route(
+            &ir(Some(ThinkingMode::Effort(ReasoningEffort::High))),
+            &route,
+        )
+        .expect("应能构造请求体");
+        assert_eq!(high["reasoning_effort"], "high");
+
+        let low = build_trae_body_with_route(
+            &ir(Some(ThinkingMode::Effort(ReasoningEffort::Low))),
+            &route,
+        )
+        .expect("应能构造请求体");
+        assert_eq!(low["reasoning_effort"], "light");
+
+        // 模型未声明的档位不发，交给上游默认
+        let medium = build_trae_body_with_route(
+            &ir(Some(ThinkingMode::Effort(ReasoningEffort::Medium))),
+            &route,
+        )
+        .expect("应能构造请求体");
+        assert!(medium.get("reasoning_effort").is_none());
+
+        // 未指定思考时请求体保持原行为
+        let none = build_trae_body_with_route(&ir(None), &route).expect("应能构造请求体");
+        assert!(none.get("reasoning_effort").is_none());
+
+        // 模型没有声明任何档位时不发送
+        let mut no_levels = route.clone();
+        no_levels.reasoning_levels.clear();
+        let empty = build_trae_body_with_route(
+            &ir(Some(ThinkingMode::Effort(ReasoningEffort::High))),
+            &no_levels,
+        )
+        .expect("应能构造请求体");
+        assert!(empty.get("reasoning_effort").is_none());
     }
 
     #[test]

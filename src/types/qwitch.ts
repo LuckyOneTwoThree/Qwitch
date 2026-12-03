@@ -204,6 +204,7 @@ export interface ToastState {
   id: number;
   message: string;
   tone: ToastTone;
+  durationMs?: number;
 }
 
 export type BatchActionType = "claim" | "refresh";

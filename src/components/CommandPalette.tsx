@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import type { LucideIcon } from "lucide-react";
 import { CornerDownLeft, Search } from "lucide-react";
 import { ToolBrandIcon } from "./ToolBrandIcon";
+import { usePresence } from "./ui/usePresence";
 import { useI18n } from "../i18n";
 
 export interface CommandItem {
@@ -90,7 +91,11 @@ export function CommandPalette({
       ?.scrollIntoView({ block: "nearest" });
   }, [active]);
 
-  if (!open) return null;
+  const { mounted, state } = usePresence(open, 130);
+
+  if (!mounted) return null;
+
+  const isClosing = state === "closed";
 
   const runAt = (index: number) => {
     const target = filtered[index];
@@ -143,7 +148,9 @@ export function CommandPalette({
 
   const content = (
     <div
-      className="fixed inset-0 z-[60] flex items-start justify-center bg-zinc-950/25 px-4 pt-[12vh] backdrop-blur-[2px]"
+      className={`fixed inset-0 z-[60] flex items-start justify-center bg-zinc-950/25 px-4 pt-[12vh] backdrop-blur-[2px] ${
+        isClosing ? "pointer-events-none animate-backdrop-out" : "animate-backdrop-in"
+      }`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -155,7 +162,9 @@ export function CommandPalette({
         data-command-palette="true"
         aria-label={t("palette.label")}
         onKeyDown={onKeyDown}
-        className="flex max-h-[60vh] w-full max-w-[560px] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xl dark:border-white/[0.1] dark:bg-[#15171c]"
+        className={`flex max-h-[60vh] w-full max-w-[560px] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xl dark:border-white/[0.1] dark:bg-[#15171c] ${
+          isClosing ? "animate-palette-out" : "animate-palette-in"
+        }`}
       >
         <div className="flex shrink-0 items-center gap-2 border-b border-zinc-200/80 px-3.5 dark:border-white/[0.07]">
           <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />

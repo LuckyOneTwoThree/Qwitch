@@ -121,6 +121,8 @@ export interface FeedbackContextValue {
   toast: ToastState | null;
   showToast: (message: string, tone?: ToastTone) => void;
   dismissToast: () => void;
+  pauseToast?: () => void;
+  resumeToast?: () => void;
   batchProgress: BatchProgressState | null;
   dismissBatchProgress: () => void;
   switchDialog: SwitchDialogState;
@@ -151,6 +153,8 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
     toast,
     showToast,
     dismissToast,
+    pauseToast,
+    resumeToast,
     updateInfo,
     updateChecking,
     updateError,
@@ -392,6 +396,8 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       toast,
       showToast,
       dismissToast,
+      pauseToast,
+      resumeToast,
       batchProgress,
       dismissBatchProgress,
       switchDialog,
@@ -404,6 +410,8 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       toast,
       showToast,
       dismissToast,
+      pauseToast,
+      resumeToast,
       batchProgress,
       dismissBatchProgress,
       switchDialog,

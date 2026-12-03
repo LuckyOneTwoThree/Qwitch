@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   RefreshCw,
   ShieldCheck,
@@ -16,6 +16,7 @@ import {
   Info,
 } from "lucide-react";
 import { PluginCenterCard } from "../../components/plugins/PluginCenterCard";
+import { useSlidingIndicator } from "../../components/ui/useSlidingIndicator";
 import { useI18n, type LocalePreference } from "../../i18n";
 
 export type SettingsTabId = "general" | "automation" | "clients" | "plugins" | "about";
@@ -73,16 +74,16 @@ function SettingToggleRow({
         role="switch"
         aria-checked={checked}
         onClick={() => onChange(!checked)}
-        className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+        className={`group relative mt-0.5 inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-200 ${
           checked
             ? "bg-brand-700 dark:bg-brand-400"
             : "bg-zinc-300 dark:bg-zinc-700"
         }`}
       >
         <span
-          className={`inline-block h-4 w-4 transform rounded-full shadow-xs transition-transform ${
+          className={`inline-block h-4 w-4 transform rounded-full shadow-xs transition-all duration-200 ease-[var(--ease-spring)] group-active:w-[18px] ${
             checked
-              ? "translate-x-4 bg-white dark:bg-zinc-900"
+              ? "translate-x-4 group-active:translate-x-[14px] bg-white dark:bg-zinc-900"
               : "translate-x-0.5 bg-white dark:bg-zinc-200"
           }`}
         />
@@ -133,6 +134,8 @@ export function SettingsView({
   const { showToast } = useFeedback();
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab ?? "general");
+  const tabListRef = useRef<HTMLDivElement | null>(null);
+  const tabIndicator = useSlidingIndicator(tabListRef, activeTab);
 
   useEffect(() => {
     if (initialTab) {
@@ -264,6 +267,7 @@ export function SettingsView({
         className="surface-card flex flex-wrap items-center justify-between gap-2 p-1.5"
       >
         <div
+          ref={tabListRef}
           role="tablist"
           aria-label={t("settings.tablistAria")}
           onKeyDown={(e) => {
@@ -279,8 +283,18 @@ export function SettingsView({
               );
             }
           }}
-          className="flex flex-wrap items-center gap-1"
+          className="relative flex flex-wrap items-center gap-1"
         >
+          {tabIndicator.ready && (
+            <span
+              aria-hidden="true"
+              style={{
+                transform: `translateX(${tabIndicator.left}px)`,
+                width: tabIndicator.width,
+              }}
+              className="pointer-events-none absolute top-0 bottom-0 left-0 rounded-lg bg-brand-700 shadow-2xs transition-[transform,width] duration-200 ease-[var(--ease-soft)] dark:bg-brand-400"
+            />
+          )}
           {settingsTabs.map((tab) => {
             const selected = activeTab === tab.id;
             return (
@@ -288,11 +302,12 @@ export function SettingsView({
                 key={tab.id}
                 type="button"
                 role="tab"
+                data-tab-key={tab.id}
                 aria-selected={selected}
                 onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                className={`relative z-[1] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                   selected
-                    ? "bg-brand-700 text-white shadow-2xs dark:bg-brand-400 dark:text-zinc-950"
+                    ? "text-white dark:text-zinc-950"
                     : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800/80"
                 }`}
               >

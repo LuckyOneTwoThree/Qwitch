@@ -1,9 +1,10 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
 import { useFeedback } from "../../context/QwitchContext";
 import { useI18n } from "../../i18n";
-import type { ToastTone } from "../../types/qwitch";
+import { usePresence } from "./usePresence";
+import type { ToastState, ToastTone } from "../../types/qwitch";
 
 /**
  * Toast 使用「深色浮层 + 语义色图标」的统一语言：
@@ -55,8 +56,24 @@ export function ToastViewport({
   compact?: boolean;
   contained?: boolean;
 }) {
-  const { toast, dismissToast } = useFeedback();
+  const { toast, dismissToast, pauseToast, resumeToast } = useFeedback();
   const { t } = useI18n();
+  const [cachedToast, setCachedToast] = useState<ToastState | null>(toast);
+  const [hovered, setHovered] = useState(false);
+  const { mounted, state } = usePresence(Boolean(toast), 150);
+
+  useEffect(() => {
+    if (toast) {
+      setCachedToast(toast);
+      setHovered(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    if (!mounted && !toast) {
+      setCachedToast(null);
+    }
+  }, [mounted, toast]);
 
   useEffect(() => {
     if (!toast) return;
@@ -69,24 +86,42 @@ export function ToastViewport({
     return () => window.removeEventListener("keydown", onKey);
   }, [toast, dismissToast]);
 
-  const toneStyle = toast ? TONE_STYLES[toast.tone] : null;
+  const activeToast = toast ?? cachedToast;
+  const toneStyle = activeToast ? TONE_STYLES[activeToast.tone] : null;
   const Icon = toneStyle?.Icon;
+  const isClosing = state === "closed";
+  const durationMs =
+    activeToast?.durationMs ??
+    (activeToast?.tone === "error" ? 6500 : activeToast?.tone === "warning" ? 4500 : 3400);
 
   const node = (
     <div
-      aria-live={toast?.tone === "error" ? "assertive" : "polite"}
+      aria-live={activeToast?.tone === "error" ? "assertive" : "polite"}
       aria-atomic="true"
       className={`pointer-events-none z-[120] ${
         contained ? "absolute" : "fixed"
       } ${compact ? "right-3 bottom-14 left-3" : "right-5 bottom-5"}`}
     >
-      {toast && toneStyle && Icon && (
+      {mounted && activeToast && toneStyle && Icon && (
         <div
-          role={toast.tone === "error" ? "alert" : "status"}
-          className={`pointer-events-auto flex max-w-sm animate-fade-up items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-float backdrop-blur-xl ${toneStyle.container}`}
+          key={activeToast.id}
+          role={activeToast.tone === "error" ? "alert" : "status"}
+          onMouseEnter={() => {
+            setHovered(true);
+            pauseToast?.();
+          }}
+          onMouseLeave={() => {
+            setHovered(false);
+            resumeToast?.();
+          }}
+          className={`relative flex max-w-sm items-center gap-2 overflow-hidden rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-float backdrop-blur-xl ${
+            isClosing
+              ? "pointer-events-none animate-toast-out"
+              : "pointer-events-auto animate-fade-up"
+          } ${toneStyle.container}`}
         >
           <Icon className={`h-4 w-4 shrink-0 ${toneStyle.iconColor}`} aria-hidden="true" />
-          <span className="min-w-0 flex-1 leading-snug">{toast.message}</span>
+          <span className="min-w-0 flex-1 leading-snug">{activeToast.message}</span>
           <button
             type="button"
             onClick={dismissToast}
@@ -95,6 +130,16 @@ export function ToastViewport({
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
+          {!isClosing && (
+            <span
+              aria-hidden="true"
+              style={{
+                animation: `qw-toast-progress ${durationMs}ms linear forwards`,
+                animationPlayState: hovered ? "paused" : "running",
+              }}
+              className="pointer-events-none absolute right-0 bottom-0 left-0 h-[2px] origin-left bg-current opacity-25"
+            />
+          )}
         </div>
       )}
     </div>

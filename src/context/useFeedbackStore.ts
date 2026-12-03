@@ -15,7 +15,7 @@ interface UseFeedbackStoreArgs {
  * 供 Account（主）store 的动作在批量/切号流程中驱动。
  */
 export function useFeedbackStore({ isTauriRuntime }: UseFeedbackStoreArgs) {
-  const { toast, showToast, dismissToast } = useToast();
+  const { toast, showToast, dismissToast, pauseToast, resumeToast } = useToast();
   const { updateInfo, updateChecking, updateError, checkAppUpdate } = useAppUpdate(isTauriRuntime);
   const [batchProgress, setBatchProgress] = useState<BatchProgressState | null>(null);
   const [switchDialog, setSwitchDialog] = useState<SwitchDialogState>({
@@ -64,6 +64,8 @@ export function useFeedbackStore({ isTauriRuntime }: UseFeedbackStoreArgs) {
     toast,
     showToast,
     dismissToast,
+    pauseToast,
+    resumeToast,
     updateInfo,
     updateChecking,
     updateError,

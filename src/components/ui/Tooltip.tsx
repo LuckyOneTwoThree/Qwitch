@@ -1,0 +1,193 @@
+import React, {
+  cloneElement,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
+
+export interface TooltipProps {
+  content: React.ReactNode;
+  subtitle?: string;
+  shortcut?: string;
+  statusDotClass?: string;
+  side?: "right" | "top" | "bottom";
+  delayMs?: number;
+  disabled?: boolean;
+  children: React.ReactElement<Record<string, unknown>>;
+}
+
+/**
+ * 即时自绘悬浮 Tooltip：
+ * 替代原生 `title` 的 ~800ms 延迟与系统气泡，专用于折叠态侧栏图标与快捷键提示。
+ */
+export function Tooltip({
+  content,
+  subtitle,
+  shortcut,
+  statusDotClass,
+  side = "right",
+  delayMs = 120,
+  disabled = false,
+  children,
+}: TooltipProps) {
+  const [visible, setVisible] = useState(false);
+  const [coords, setCoords] = useState<{ top: number; left: number }>({
+    top: -9999,
+    left: -9999,
+  });
+  const anchorRef = useRef<HTMLElement | null>(null);
+  const tipRef = useRef<HTMLDivElement | null>(null);
+  const timerRef = useRef<number | null>(null);
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const hide = useCallback(() => {
+    clearTimer();
+    setVisible(false);
+  }, [clearTimer]);
+
+  const scheduleShow = useCallback(
+    (target: HTMLElement) => {
+      anchorRef.current = target;
+      clearTimer();
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        setVisible(true);
+      }, delayMs);
+    },
+    [clearTimer, delayMs]
+  );
+
+  useEffect(() => clearTimer, [clearTimer]);
+
+  useEffect(() => {
+    if (disabled) {
+      hide();
+    }
+  }, [disabled, hide]);
+
+  const updatePosition = useCallback(() => {
+    const anchor = anchorRef.current;
+    const tip = tipRef.current;
+    if (!anchor || !tip) return;
+    const rect = anchor.getBoundingClientRect();
+    const tipWidth = tip.offsetWidth;
+    const tipHeight = tip.offsetHeight;
+    const gap = 8;
+    const margin = 8;
+
+    let top = 0;
+    let left = 0;
+
+    if (side === "right") {
+      left = rect.right + gap;
+      top = rect.top + rect.height / 2 - tipHeight / 2;
+      if (left + tipWidth > window.innerWidth - margin) {
+        left = Math.max(margin, rect.left - tipWidth - gap);
+      }
+    } else if (side === "top") {
+      left = rect.left + rect.width / 2 - tipWidth / 2;
+      top = rect.top - tipHeight - gap;
+      if (top < margin) {
+        top = rect.bottom + gap;
+      }
+    } else {
+      left = rect.left + rect.width / 2 - tipWidth / 2;
+      top = rect.bottom + gap;
+      if (top + tipHeight > window.innerHeight - margin) {
+        top = rect.top - tipHeight - gap;
+      }
+    }
+
+    top = Math.max(margin, Math.min(top, window.innerHeight - tipHeight - margin));
+    left = Math.max(margin, Math.min(left, window.innerWidth - tipWidth - margin));
+    setCoords({ top, left });
+  }, [side]);
+
+  useLayoutEffect(() => {
+    if (!visible) return;
+    updatePosition();
+  }, [visible, updatePosition, content, subtitle, shortcut]);
+
+  if (disabled) {
+    return children;
+  }
+
+  const childProps = children.props as {
+    onMouseEnter?: (e: React.MouseEvent<HTMLElement>) => void;
+    onMouseLeave?: (e: React.MouseEvent<HTMLElement>) => void;
+    onFocus?: (e: React.FocusEvent<HTMLElement>) => void;
+    onBlur?: (e: React.FocusEvent<HTMLElement>) => void;
+    onPointerDown?: (e: React.PointerEvent<HTMLElement>) => void;
+  };
+
+  const wrappedChild = cloneElement(children, {
+    onMouseEnter: (e: React.MouseEvent<HTMLElement>) => {
+      childProps.onMouseEnter?.(e);
+      scheduleShow(e.currentTarget);
+    },
+    onMouseLeave: (e: React.MouseEvent<HTMLElement>) => {
+      childProps.onMouseLeave?.(e);
+      hide();
+    },
+    onFocus: (e: React.FocusEvent<HTMLElement>) => {
+      childProps.onFocus?.(e);
+      if (e.currentTarget.matches(":focus-visible")) {
+        scheduleShow(e.currentTarget);
+      }
+    },
+    onBlur: (e: React.FocusEvent<HTMLElement>) => {
+      childProps.onBlur?.(e);
+      hide();
+    },
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      childProps.onPointerDown?.(e);
+      hide();
+    },
+  });
+
+  const tooltipNode = visible ? (
+    <div
+      ref={tipRef}
+      role="tooltip"
+      style={{ top: coords.top, left: coords.left }}
+      className="pointer-events-none fixed z-[110] max-w-[240px] animate-tooltip-in rounded-lg border border-zinc-200/90 bg-zinc-900 px-2.5 py-1.5 text-left text-zinc-50 shadow-float dark:border-white/[0.12] dark:bg-zinc-800"
+    >
+      <div className="flex items-center gap-1.5">
+        {statusDotClass && (
+          <span
+            aria-hidden="true"
+            className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass}`}
+          />
+        )}
+        <span className="truncate text-[11.5px] font-medium leading-tight">{content}</span>
+        {shortcut && (
+          <kbd className="ml-1 shrink-0 rounded border border-white/15 bg-white/10 px-1 py-0.5 font-mono text-[10px] leading-none text-zinc-300">
+            {shortcut}
+          </kbd>
+        )}
+      </div>
+      {subtitle && (
+        <div className="mt-0.5 truncate text-[10.5px] leading-tight text-zinc-400">
+          {subtitle}
+        </div>
+      )}
+    </div>
+  ) : null;
+
+  return (
+    <>
+      {wrappedChild}
+      {tooltipNode &&
+        (typeof document !== "undefined" ? createPortal(tooltipNode, document.body) : tooltipNode)}
+    </>
+  );
+}

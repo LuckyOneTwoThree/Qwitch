@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MoreHorizontal, ChevronDown, type LucideIcon } from "lucide-react";
+import { usePresence } from "./usePresence";
 
 export interface OverflowMenuItem {
   label: string;
@@ -127,14 +128,19 @@ export function OverflowMenu({
     };
   }, [open, updatePosition]);
 
-  const menuEl = open ? (
+  const { mounted, state } = usePresence(open, 120);
+  const isClosing = state === "closed";
+
+  const menuEl = mounted ? (
     <div
       ref={menuRef}
       role="menu"
       aria-label={label}
       style={{ top: coords.top, left: coords.left }}
       data-placement={coords.placement}
-      className="fixed z-[90] min-w-[8.5rem] animate-pop rounded-xl border border-zinc-200 bg-white p-1 shadow-float dark:border-zinc-700 dark:bg-zinc-800"
+      className={`fixed z-[90] min-w-[8.5rem] rounded-xl border border-zinc-200 bg-white p-1 shadow-float dark:border-zinc-700 dark:bg-zinc-800 ${
+        coords.placement === "top" ? "origin-bottom" : "origin-top"
+      } ${isClosing ? "pointer-events-none animate-pop-out" : "animate-pop"}`}
     >
       {items.map((item) => (
         <button

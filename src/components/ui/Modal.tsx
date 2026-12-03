@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { usePresence } from "./usePresence";
 
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -124,11 +125,17 @@ export function Modal({
     };
   }, [open, initialFocusRef]);
 
-  if (!open) return null;
+  const { mounted, state } = usePresence(open, 140);
+
+  if (!mounted) return null;
+
+  const isClosing = state === "closed";
 
   const content = (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/35 p-4 backdrop-blur-md dark:bg-black/65"
+      className={`fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/35 p-4 backdrop-blur-md dark:bg-black/65 ${
+        isClosing ? "pointer-events-none animate-backdrop-out" : "animate-backdrop-in"
+      }`}
       onMouseDown={(e) => {
         backdropMouseDownRef.current = e.target === e.currentTarget;
       }}
@@ -150,7 +157,9 @@ export function Modal({
         aria-labelledby={labelledBy}
         aria-describedby={describedBy}
         tabIndex={-1}
-        className={`w-full ${maxWidthClass} max-h-[calc(100vh-2rem)] animate-pop rounded-2xl bg-white shadow-float ring-1 ring-black/[0.06] outline-none dark:bg-[#141519] dark:ring-white/[0.08] ${
+        className={`w-full ${maxWidthClass} max-h-[calc(100vh-2rem)] rounded-2xl bg-white shadow-float ring-1 ring-black/[0.06] outline-none dark:bg-[#141519] dark:ring-white/[0.08] ${
+          isClosing ? "animate-pop-out" : "animate-pop"
+        } ${
           flush ? "flex flex-col overflow-hidden p-0" : "overflow-y-auto p-5"
         }`}
       >

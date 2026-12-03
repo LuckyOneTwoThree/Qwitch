@@ -52,6 +52,8 @@ import { BatchClaimBanner } from "../components/BatchClaimBanner";
 import { ColdSwitchModal } from "../components/ColdSwitchModal";
 import { ImportAccountModal } from "../components/ImportAccountModal";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
+import { Tooltip } from "../components/ui/Tooltip";
+import { useSlidingIndicator } from "../components/ui/useSlidingIndicator";
 import { QwitchLogo, ToolBrandIcon } from "../components/ToolBrandIcon";
 import { UpdateBanner } from "../components/UpdateBanner";
 import { WindowsWindowControls } from "../components/WindowsWindowControls";
@@ -329,6 +331,9 @@ export function Dashboard({
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<AccountFilter>("all");
   const [viewMode, setViewMode] = useState<AllViewMode>(() => readStoredAccountView());
+  const shownViewMode = nav === "all" || viewMode === "ledger" ? viewMode : "flat";
+  const viewModeGroupRef = useRef<HTMLDivElement | null>(null);
+  const viewModeIndicator = useSlidingIndicator(viewModeGroupRef, shownViewMode);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     readStoredSidebarCollapsed()
   );
@@ -1065,7 +1070,7 @@ export function Dashboard({
     <div className="relative flex h-full overflow-hidden bg-[#f6f7f9] text-zinc-900 dark:bg-[#0c0d10] dark:text-zinc-100">
 
       <aside
-        className={`relative flex h-full shrink-0 flex-col border-r border-zinc-200/60 bg-white/95 pb-3 pt-0 transition-[width,padding] duration-200 ease-[var(--ease-soft)] dark:border-white/[0.06] dark:bg-[#111216] ${
+        className={`relative flex h-full shrink-0 flex-col overflow-x-hidden border-r border-zinc-200/60 bg-white/95 pb-3 pt-0 transition-[width,padding] duration-[240ms] ease-[var(--ease-out-fast)] dark:border-white/[0.06] dark:bg-[#111216] ${
           sidebarCollapsed ? "w-[56px] px-2" : "w-52 px-2.5"
         }`}
       >
@@ -1096,15 +1101,20 @@ export function Dashboard({
                 >
                   <QwitchLogo size="md" bare />
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSidebarCollapsed(false)}
-                  title={`${t("dashboard.expandSidebar")} (${reservesTrafficLightSpace ? "⌘\\" : "Ctrl+\\"})`}
-                  aria-label={t("dashboard.expandSidebar")}
-                  className="btn-ghost flex h-8 w-8 items-center justify-center rounded-lg transition"
+                <Tooltip
+                  side="right"
+                  content={t("dashboard.expandSidebar")}
+                  shortcut={reservesTrafficLightSpace ? "⌘\\" : "Ctrl+\\"}
                 >
-                  <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setSidebarCollapsed(false)}
+                    aria-label={t("dashboard.expandSidebar")}
+                    className="btn-ghost flex h-8 w-8 items-center justify-center rounded-lg transition"
+                  >
+                    <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </Tooltip>
               </div>
             ) : (
               <div
@@ -1134,15 +1144,20 @@ export function Dashboard({
             )}
 
             {sidebarCollapsed ? (
-              <button
-                type="button"
-                onClick={() => setPaletteOpen(true)}
-                title={`${t("dashboard.quickSearch")} (${reservesTrafficLightSpace ? "⌘K" : "Ctrl K"})`}
-                aria-label={t("dashboard.openPaletteAria")}
-                className="btn-ghost mx-auto mb-3 flex h-8 w-8 items-center justify-center rounded-lg transition"
+              <Tooltip
+                side="right"
+                content={t("dashboard.quickSearch")}
+                shortcut={reservesTrafficLightSpace ? "⌘K" : "Ctrl K"}
               >
-                <Search className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setPaletteOpen(true)}
+                  aria-label={t("dashboard.openPaletteAria")}
+                  className="btn-ghost mx-auto mb-3 flex h-8 w-8 items-center justify-center rounded-lg transition"
+                >
+                  <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </Tooltip>
             ) : (
               <button
                 type="button"
@@ -1167,23 +1182,24 @@ export function Dashboard({
                 </div>
               )}
               <nav aria-label={t("dashboard.navMainAria")} className="space-y-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHighlightAgentId(null);
-                    setNav("all");
-                  }}
-                  aria-current={nav === "all" ? "page" : undefined}
-                  aria-label={sidebarCollapsed ? t("dashboard.navSubscriptions") : undefined}
-                  title={
-                    sidebarCollapsed
-                      ? `${t("dashboard.navSubscriptions")} (${isInitializing ? "—" : subscriptionAccounts.length})`
-                      : undefined
-                  }
-                  className={`nav-item ${isAccountSection ? "nav-item-active" : ""} ${
-                    sidebarCollapsed ? "nav-item-rail" : ""
-                  }`}
+                <Tooltip
+                  disabled={!sidebarCollapsed}
+                  side="right"
+                  content={t("dashboard.navSubscriptions")}
+                  subtitle={`${isInitializing ? "—" : subscriptionAccounts.length}`}
                 >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHighlightAgentId(null);
+                      setNav("all");
+                    }}
+                    aria-current={nav === "all" ? "page" : undefined}
+                    aria-label={sidebarCollapsed ? t("dashboard.navSubscriptions") : undefined}
+                    className={`nav-item ${isAccountSection ? "nav-item-active" : ""} ${
+                      sidebarCollapsed ? "nav-item-rail" : ""
+                    }`}
+                  >
                   {sidebarCollapsed ? (
                     <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
                   ) : (
@@ -1203,26 +1219,28 @@ export function Dashboard({
                       </span>
                     </>
                   )}
-                </button>
+                  </button>
+                </Tooltip>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHighlightAgentId(null);
-                    setApiCreateSeq(0);
-                    setNav("api_assets");
-                  }}
-                  aria-current={nav === "api_assets" ? "page" : undefined}
-                  aria-label={sidebarCollapsed ? t("dashboard.navApiAssets") : undefined}
-                  title={
-                    sidebarCollapsed
-                      ? `${t("dashboard.navApiAssets")} (${isInitializing ? "—" : apiKeyCount})`
-                      : undefined
-                  }
-                  className={`nav-item ${isApiAssetsSection ? "nav-item-active" : ""} ${
-                    sidebarCollapsed ? "nav-item-rail" : ""
-                  }`}
+                <Tooltip
+                  disabled={!sidebarCollapsed}
+                  side="right"
+                  content={t("dashboard.navApiAssets")}
+                  subtitle={`${isInitializing ? "—" : apiKeyCount}`}
                 >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHighlightAgentId(null);
+                      setApiCreateSeq(0);
+                      setNav("api_assets");
+                    }}
+                    aria-current={nav === "api_assets" ? "page" : undefined}
+                    aria-label={sidebarCollapsed ? t("dashboard.navApiAssets") : undefined}
+                    className={`nav-item ${isApiAssetsSection ? "nav-item-active" : ""} ${
+                      sidebarCollapsed ? "nav-item-rail" : ""
+                    }`}
+                  >
                   {sidebarCollapsed ? (
                     <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
                   ) : (
@@ -1242,25 +1260,28 @@ export function Dashboard({
                       </span>
                     </>
                   )}
-                </button>
+                  </button>
+                </Tooltip>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHighlightAgentId(null);
-                    setNav("agents");
-                  }}
-                  aria-current={nav === "agents" || nav === "pools" ? "page" : undefined}
-                  aria-label={sidebarCollapsed ? t("dashboard.navAgents") : undefined}
-                  title={
-                    sidebarCollapsed
-                      ? `${t("dashboard.navAgents")} (${isInitializing ? "—" : `${boundAgentCount}/${agentBindings.length}`})`
-                      : undefined
-                  }
-                  className={`nav-item ${nav === "agents" || nav === "pools" ? "nav-item-active" : ""} ${
-                    sidebarCollapsed ? "nav-item-rail" : ""
-                  }`}
+                <Tooltip
+                  disabled={!sidebarCollapsed}
+                  side="right"
+                  content={t("dashboard.navAgents")}
+                  subtitle={isInitializing ? "—" : `${boundAgentCount}/${agentBindings.length}`}
+                  statusDotClass={driftedAgentCount > 0 ? "bg-amber-500" : undefined}
                 >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHighlightAgentId(null);
+                      setNav("agents");
+                    }}
+                    aria-current={nav === "agents" || nav === "pools" ? "page" : undefined}
+                    aria-label={sidebarCollapsed ? t("dashboard.navAgents") : undefined}
+                    className={`nav-item ${nav === "agents" || nav === "pools" ? "nav-item-active" : ""} ${
+                      sidebarCollapsed ? "nav-item-rail" : ""
+                    }`}
+                  >
                   {sidebarCollapsed ? (
                     <>
                       <Link2 className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -1290,25 +1311,27 @@ export function Dashboard({
                       </span>
                     </>
                   )}
-                </button>
+                  </button>
+                </Tooltip>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHighlightAgentId(null);
-                    setNav("routing");
-                  }}
-                  aria-current={nav === "routing" ? "page" : undefined}
-                  aria-label={sidebarCollapsed ? t("dashboard.navRouting") : undefined}
-                  title={
-                    sidebarCollapsed
-                      ? `${t("dashboard.navRouting")} (${traces.length})`
-                      : undefined
-                  }
-                  className={`nav-item ${nav === "routing" ? "nav-item-active" : ""} ${
-                    sidebarCollapsed ? "nav-item-rail" : ""
-                  }`}
+                <Tooltip
+                  disabled={!sidebarCollapsed}
+                  side="right"
+                  content={t("dashboard.navRouting")}
+                  subtitle={`${traces.length}`}
                 >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHighlightAgentId(null);
+                      setNav("routing");
+                    }}
+                    aria-current={nav === "routing" ? "page" : undefined}
+                    aria-label={sidebarCollapsed ? t("dashboard.navRouting") : undefined}
+                    className={`nav-item ${nav === "routing" ? "nav-item-active" : ""} ${
+                      sidebarCollapsed ? "nav-item-rail" : ""
+                    }`}
+                  >
                   {sidebarCollapsed ? (
                     <Radio className="h-4 w-4 shrink-0" aria-hidden="true" />
                   ) : (
@@ -1328,7 +1351,8 @@ export function Dashboard({
                       </span>
                     </>
                   )}
-                </button>
+                  </button>
+                </Tooltip>
               </nav>
             </div>
           </div>
@@ -1343,20 +1367,21 @@ export function Dashboard({
             </div>
           )}
           <nav aria-label={t("dashboard.navSystemAria")} className="space-y-1">
-            <button
-              type="button"
-              onClick={() => setNav("logs")}
-              aria-current={nav === "logs" ? "page" : undefined}
-              aria-label={sidebarCollapsed ? t("dashboard.navLogs") : undefined}
-              title={
-                sidebarCollapsed
-                  ? `${t("dashboard.navLogs")} (${logStats.activeCount})`
-                  : undefined
-              }
-              className={`nav-item ${nav === "logs" ? "nav-item-active" : ""} ${
-                sidebarCollapsed ? "nav-item-rail" : ""
-              }`}
+            <Tooltip
+              disabled={!sidebarCollapsed}
+              side="right"
+              content={t("dashboard.navLogs")}
+              subtitle={`${logStats.activeCount}`}
             >
+              <button
+                type="button"
+                onClick={() => setNav("logs")}
+                aria-current={nav === "logs" ? "page" : undefined}
+                aria-label={sidebarCollapsed ? t("dashboard.navLogs") : undefined}
+                className={`nav-item ${nav === "logs" ? "nav-item-active" : ""} ${
+                  sidebarCollapsed ? "nav-item-rail" : ""
+                }`}
+              >
               {sidebarCollapsed ? (
                 <ScrollText className="h-4 w-4 shrink-0" aria-hidden="true" />
               ) : (
@@ -1376,18 +1401,29 @@ export function Dashboard({
                   </span>
                 </>
               )}
-            </button>
+              </button>
+            </Tooltip>
 
-            <button
-              type="button"
-              onClick={() => setNav("settings")}
-              aria-current={nav === "settings" ? "page" : undefined}
-              aria-label={sidebarCollapsed ? t("dashboard.navSettings") : undefined}
-              title={sidebarCollapsed ? t("dashboard.navSettings") : undefined}
-              className={`nav-item ${nav === "settings" ? "nav-item-active" : ""} ${
-                sidebarCollapsed ? "nav-item-rail" : ""
-              }`}
+            <Tooltip
+              disabled={!sidebarCollapsed}
+              side="right"
+              content={t("dashboard.navSettings")}
+              subtitle={
+                updateInfo?.updateAvailable
+                  ? `${t("update.found")} v${updateInfo.latestVersion}`
+                  : undefined
+              }
+              statusDotClass={updateInfo?.updateAvailable ? "bg-brand-500" : undefined}
             >
+              <button
+                type="button"
+                onClick={() => setNav("settings")}
+                aria-current={nav === "settings" ? "page" : undefined}
+                aria-label={sidebarCollapsed ? t("dashboard.navSettings") : undefined}
+                className={`nav-item ${nav === "settings" ? "nav-item-active" : ""} ${
+                  sidebarCollapsed ? "nav-item-rail" : ""
+                }`}
+              >
               {sidebarCollapsed ? (
                 <>
                   <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -1414,61 +1450,73 @@ export function Dashboard({
                   )}
                 </>
               )}
-            </button>
+              </button>
+            </Tooltip>
           </nav>
         </div>
 
         <div className="mt-2 space-y-2 border-t border-zinc-200/60 pt-3 dark:border-white/[0.06]">
           {sidebarCollapsed ? (
             <div className="flex flex-col items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void toggleGateway()}
-                disabled={gatewayBusy}
-                aria-busy={gatewayBusy}
-                aria-label={gateway.running ? t("dashboard.stopGateway") : t("dashboard.startGateway")}
-                title={`${gateway.running ? t("dashboard.gatewayRunning") : t("dashboard.gatewayStopped")} · ${gateway.host}:${gateway.port}`}
-                className={`relative mx-auto flex h-9 w-9 items-center justify-center rounded-xl transition ${
-                  gateway.running
-                    ? "text-zinc-500 hover:bg-rose-500/15 hover:text-rose-600 dark:text-zinc-300 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
-                    : "bg-brand-700 text-white shadow-sm hover:bg-brand-800 dark:bg-brand-400 dark:text-zinc-950 dark:hover:bg-brand-300"
-                }`}
+              <Tooltip
+                side="right"
+                content={gateway.running ? t("dashboard.gatewayRunning") : t("dashboard.gatewayStopped")}
+                subtitle={`${gateway.host}:${gateway.port}`}
+                statusDotClass={gateway.running ? "bg-emerald-500" : "bg-zinc-400"}
               >
-                {gatewayBusy ? (
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Power className="h-4 w-4" aria-hidden="true" />
-                )}
-                {gateway.running && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#111216]"
-                  />
-                )}
-              </button>
-
-              {hasUpdate && (
                 <button
                   type="button"
-                  onClick={() => void runUpdatePrimaryAction()}
-                  disabled={updateInstalling}
-                  title={`${t("dashboard.updateAvailableShort")} v${updateInfo?.latestVersion}`}
-                  aria-label={updatePrimaryLabel}
-                  className="relative mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-brand-500/10 text-brand-700 ring-1 ring-brand-500/25 transition hover:bg-brand-500/15 disabled:opacity-60 dark:bg-brand-400/15 dark:text-brand-300 dark:ring-brand-400/30 dark:hover:bg-brand-400/20"
+                  onClick={() => void toggleGateway()}
+                  disabled={gatewayBusy}
+                  aria-busy={gatewayBusy}
+                  aria-label={gateway.running ? t("dashboard.stopGateway") : t("dashboard.startGateway")}
+                  className={`relative mx-auto flex h-9 w-9 items-center justify-center rounded-xl transition ${
+                    gateway.running
+                      ? "text-zinc-500 hover:bg-rose-500/15 hover:text-rose-600 dark:text-zinc-300 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
+                      : "bg-brand-700 text-white shadow-sm hover:bg-brand-800 dark:bg-brand-400 dark:text-zinc-950 dark:hover:bg-brand-300"
+                  }`}
                 >
-                  {updateInstalling ? (
+                  {gatewayBusy ? (
                     <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   ) : (
-                    <Download className="h-4 w-4" aria-hidden="true" />
+                    <Power className="h-4 w-4" aria-hidden="true" />
                   )}
-                  {/* 折叠态没有文字说明，用一个琥珀点明确提示"有新版本" */}
-                  {!updateInstalling && (
+                  {gateway.running && (
                     <span
                       aria-hidden="true"
-                      className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-amber-500 ring-2 ring-white dark:ring-[#111216]"
+                      className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#111216]"
                     />
                   )}
                 </button>
+              </Tooltip>
+
+              {hasUpdate && (
+                <Tooltip
+                  side="right"
+                  content={`${t("dashboard.updateAvailableShort")} v${updateInfo?.latestVersion}`}
+                  statusDotClass="bg-amber-500"
+                >
+                  <button
+                    type="button"
+                    onClick={() => void runUpdatePrimaryAction()}
+                    disabled={updateInstalling}
+                    aria-label={updatePrimaryLabel}
+                    className="relative mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-brand-500/10 text-brand-700 ring-1 ring-brand-500/25 transition hover:bg-brand-500/15 disabled:opacity-60 dark:bg-brand-400/15 dark:text-brand-300 dark:ring-brand-400/30 dark:hover:bg-brand-400/20"
+                  >
+                    {updateInstalling ? (
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Download className="h-4 w-4" aria-hidden="true" />
+                    )}
+                    {/* 折叠态没有文字说明，用一个琥珀点明确提示"有新版本" */}
+                    {!updateInstalling && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-amber-500 ring-2 ring-white dark:ring-[#111216]"
+                      />
+                    )}
+                  </button>
+                </Tooltip>
               )}
             </div>
           ) : (
@@ -1920,10 +1968,21 @@ export function Dashboard({
                         {/* 视图切换：台账为默认，卡片两档保留给需要富信息的场景。
                             状态筛选已收敛到下方指标条，此处不再重复第二套胶囊。 */}
                         <div
+                          ref={viewModeGroupRef}
                           role="group"
                           aria-label={t("dashboard.viewGrouped")}
-                          className="ml-auto inline-flex shrink-0 rounded-lg bg-zinc-200/65 p-0.5 dark:bg-white/[0.06]"
+                          className="relative ml-auto inline-flex shrink-0 rounded-lg bg-zinc-200/65 p-0.5 dark:bg-white/[0.06]"
                         >
+                          {viewModeIndicator.ready && (
+                            <span
+                              aria-hidden="true"
+                              style={{
+                                transform: `translateX(${viewModeIndicator.left - 2}px)`,
+                                width: viewModeIndicator.width,
+                              }}
+                              className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 rounded-md bg-white shadow-2xs transition-[transform,width] duration-200 ease-[var(--ease-soft)] dark:bg-zinc-800"
+                            />
+                          )}
                           {(
                             nav === "all"
                               ? ([
@@ -1937,17 +1996,17 @@ export function Dashboard({
                                 ] as const)
                           ).map((v) => {
                             // 工具作用域下 grouped 会回落成 flat，这里按真实渲染结果标注选中态
-                            const shown = nav === "all" || viewMode === "ledger" ? viewMode : "flat";
-                            const active = shown === v.id;
+                            const active = shownViewMode === v.id;
                             return (
                               <button
                                 key={v.id}
                                 type="button"
+                                data-tab-key={v.id}
                                 aria-pressed={active}
                                 onClick={() => setViewMode(v.id)}
-                                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+                                className={`relative z-[1] inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
                                   active
-                                    ? "bg-white text-zinc-900 shadow-2xs dark:bg-zinc-800 dark:text-zinc-100"
+                                    ? "text-zinc-900 dark:text-zinc-100"
                                     : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
                                 }`}
                               >

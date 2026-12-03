@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -37,6 +37,7 @@ import { toQuotaView } from "../components/ledger/ledgerModel";
 import { QwitchLogo, ToolBrandIcon } from "../components/ToolBrandIcon";
 import { AgentBrandIcon } from "../components/AgentBrandIcon";
 import { SelectMenu } from "../components/ui/SelectMenu";
+import { useSlidingIndicator } from "../components/ui/useSlidingIndicator";
 import { formatNumber, useI18n } from "../i18n";
 import type { ToolId } from "../types/qwitch";
 import type { TrayNavigateTarget } from "../types/pool";
@@ -76,6 +77,8 @@ export function TrayPopover({
   );
 
   const [trayTab, setTrayTab] = useState<"accounts" | "pools">("accounts");
+  const trayTabListRef = useRef<HTMLDivElement | null>(null);
+  const trayTabIndicator = useSlidingIndicator(trayTabListRef, trayTab);
   const [confirmUnbindAgentId, setConfirmUnbindAgentId] = useState<string | null>(null);
   const [confirmQuit, setConfirmQuit] = useState(false);
 
@@ -464,18 +467,30 @@ export function TrayPopover({
 
         {/* 托盘双态切换：账号与签到 | Agent 接入 */}
         <div
+          ref={trayTabListRef}
           role="tablist"
           aria-label={t("tray.mainPanel")}
-          className="mt-2 grid grid-cols-2 gap-1 rounded-xl bg-zinc-100 p-0.5 dark:bg-zinc-800/80"
+          className="relative mt-2 grid grid-cols-2 gap-1 rounded-xl bg-zinc-100 p-0.5 dark:bg-zinc-800/80"
         >
+          {trayTabIndicator.ready && (
+            <span
+              aria-hidden="true"
+              style={{
+                transform: `translateX(${trayTabIndicator.left - 2}px)`,
+                width: trayTabIndicator.width,
+              }}
+              className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 rounded-lg bg-white shadow-2xs transition-[transform,width] duration-200 ease-[var(--ease-soft)] dark:bg-zinc-700"
+            />
+          )}
           <button
             type="button"
             role="tab"
+            data-tab-key="accounts"
             aria-selected={trayTab === "accounts"}
             onClick={() => setTrayTab("accounts")}
-            className={`rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+            className={`relative z-[1] rounded-lg px-2 py-1 text-[11px] font-medium transition-colors ${
               trayTab === "accounts"
-                ? "bg-white text-zinc-900 shadow-2xs dark:bg-zinc-700 dark:text-zinc-100"
+                ? "text-zinc-900 dark:text-zinc-100"
                 : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
             }`}
           >
@@ -484,11 +499,12 @@ export function TrayPopover({
           <button
             type="button"
             role="tab"
+            data-tab-key="pools"
             aria-selected={trayTab === "pools"}
             onClick={() => setTrayTab("pools")}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+            className={`relative z-[1] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors ${
               trayTab === "pools"
-                ? "bg-white text-zinc-900 shadow-2xs dark:bg-zinc-700 dark:text-zinc-100"
+                ? "text-zinc-900 dark:text-zinc-100"
                 : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
             }`}
           >

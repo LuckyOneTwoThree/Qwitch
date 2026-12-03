@@ -54,6 +54,8 @@ import { getAgentDisplayName } from "../../domain/toolRegistry";
 import { CompatibilityBadge } from "../../components/plugins/CompatibilityBadge";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { OverflowMenu } from "../../components/ui/OverflowMenu";
+import { Tooltip } from "../../components/ui/Tooltip";
+import { useSlidingIndicator } from "../../components/ui/useSlidingIndicator";
 import { GatewayPortModal } from "../../components/gateway/GatewayPortModal";
 import { ConfigDiffModal, type DiffActionKind } from "../../components/pool/ConfigDiffModal";
 import {
@@ -338,6 +340,10 @@ export function AgentBindingsView({
   const [portModalOpen, setPortModalOpen] = useState(false);
   const [compatMap, setCompatMap] = useState<Record<string, CompatibilityReport>>({});
   const [agentRailCollapsed, setAgentRailCollapsed] = useState<boolean>(readAgentRailCollapsed);
+  const subTabListRef = useRef<HTMLDivElement | null>(null);
+  const subTabIndicator = useSlidingIndicator(subTabListRef, subTab);
+  const isMacPlatform =
+    typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
   const toggleAgentRail = () => {
     setAgentRailCollapsed((v) => {
       const next = !v;
@@ -349,6 +355,26 @@ export function AgentBindingsView({
       return next;
     });
   };
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey) return;
+      if (e.key !== "\\" && e.code !== "Backslash") return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      toggleAgentRail();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   const [agentSearch, setAgentSearch] = useState("");
   const [agentStatusFilter, setAgentStatusFilter] = useState<
     "all" | "bound" | "drifted" | "unbound"
@@ -957,7 +983,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
 
       {/* 左右主从分栏主体：宽窗左右独立滚动，窄窗自动降级为顶部单行横向胶囊条 */}
       <div
-        className={`flex min-h-0 flex-1 flex-col @3xl:grid ${
+        className={`flex min-h-0 flex-1 flex-col @3xl:grid @3xl:transition-[grid-template-columns] @3xl:duration-[240ms] @3xl:ease-[var(--ease-out-fast)] ${
           agentRailCollapsed
             ? "@3xl:grid-cols-[68px_minmax(0,1fr)]"
             : "@3xl:grid-cols-[232px_minmax(0,1fr)] @5xl:grid-cols-[248px_minmax(0,1fr)]"
@@ -965,52 +991,83 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
       >
         <aside
           aria-label={t("agents.railAria")}
-          className="flex flex-col border-b border-zinc-200/80 bg-zinc-50/50 p-2 dark:border-zinc-800 dark:bg-zinc-950/40 @3xl:min-h-0 @3xl:border-b-0 @3xl:border-r"
+          className="relative flex flex-col border-b border-zinc-200/80 bg-zinc-50/50 p-2 dark:border-zinc-800 dark:bg-zinc-950/40 @3xl:min-h-0 @3xl:border-b-0 @3xl:border-r"
         >
+          {/* 桌面端右侧分割线双击快速收起/展开 */}
+          <div
+            aria-hidden="true"
+            onDoubleClick={toggleAgentRail}
+            title={
+              agentRailCollapsed
+                ? t("agents.ui.expandAgentList")
+                : t("agents.ui.collapseAgentList")
+            }
+            className="group/seam absolute inset-y-0 -right-1 z-10 hidden w-2 cursor-col-resize @3xl:flex @3xl:justify-center"
+          >
+            <span className="h-full w-px bg-transparent transition-colors duration-150 group-hover/seam:bg-brand-500/50 dark:group-hover/seam:bg-brand-400/50" />
+          </div>
+
           {/* 桌面端左侧栏标题与折叠开关 */}
           <div
             className={`hidden items-center border-b border-zinc-200/70 pb-2 dark:border-zinc-800/80 @3xl:flex ${
               agentRailCollapsed ? "justify-center" : "justify-between gap-1.5"
             }`}
           >
-            {!agentRailCollapsed && (
-              <div className="flex min-w-0 items-center gap-1.5">
-                <span className="truncate text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                  {t("agents.ui.ingressAgent")}
-                </span>
-                <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
-                  {agentBindings.length}
-                </span>
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={toggleAgentRail}
-              aria-label={
+            <div
+              aria-hidden={agentRailCollapsed}
+              className={`flex min-w-0 items-center gap-1.5 overflow-hidden transition-[opacity,max-width,transform] duration-200 ease-[var(--ease-out-fast)] ${
+                agentRailCollapsed
+                  ? "pointer-events-none max-w-0 -translate-x-2 opacity-0"
+                  : "max-w-[160px] translate-x-0 opacity-100"
+              }`}
+            >
+              <span className="truncate text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                {t("agents.ui.ingressAgent")}
+              </span>
+              <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                {agentBindings.length}
+              </span>
+            </div>
+            <Tooltip
+              side="right"
+              content={
                 agentRailCollapsed
                   ? t("agents.ui.expandAgentList")
                   : t("agents.ui.collapseAgentList")
               }
-              title={
-                agentRailCollapsed
-                  ? t("agents.ui.expandAgentList")
-                  : t("agents.ui.collapseToRail")
-              }
-              className={`btn btn-icon btn-ghost shrink-0 rounded-lg ${
-                agentRailCollapsed ? "h-9 w-9" : "h-7 w-7"
-              }`}
+              shortcut={isMacPlatform ? "⌘⇧\\" : "Ctrl+Shift+\\"}
             >
-              {agentRailCollapsed ? (
-                <PanelLeftOpen className="h-[18px] w-[18px]" aria-hidden="true" />
-              ) : (
-                <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
-              )}
-            </button>
+              <button
+                type="button"
+                onClick={toggleAgentRail}
+                aria-label={
+                  agentRailCollapsed
+                    ? t("agents.ui.expandAgentList")
+                    : t("agents.ui.collapseAgentList")
+                }
+                className={`btn btn-icon btn-ghost shrink-0 rounded-lg ${
+                  agentRailCollapsed ? "h-9 w-9" : "h-7 w-7"
+                }`}
+              >
+                {agentRailCollapsed ? (
+                  <PanelLeftOpen className="h-[18px] w-[18px]" aria-hidden="true" />
+                ) : (
+                  <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+            </Tooltip>
           </div>
 
-          {/* 桌面端展开态：搜索与状态筛选 */}
-          {!agentRailCollapsed && (
-            <div className="mt-2 hidden space-y-1.5 @3xl:block">
+          {/* 桌面端展开态：搜索与状态筛选（网格行折叠动画，避免瞬移） */}
+          <div
+            aria-hidden={agentRailCollapsed}
+            className={`hidden transition-[grid-template-rows,opacity,margin] duration-200 ease-[var(--ease-out-fast)] @3xl:grid ${
+              agentRailCollapsed
+                ? "pointer-events-none mt-0 grid-rows-[0fr] opacity-0"
+                : "mt-2 grid-rows-[1fr] opacity-100"
+            }`}
+          >
+            <div className="min-h-0 space-y-1.5 overflow-hidden">
               <div className="relative">
                 <Search
                   className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-zinc-400"
@@ -1068,7 +1125,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 })}
               </div>
             </div>
-          )}
+          </div>
 
           {/* 列表主体：窄窗单行横向滚动 + 固定插件入口；宽窗纵向列表 */}
           <div className="flex items-center gap-2 @3xl:mt-2 @3xl:min-h-0 @3xl:flex-1 @3xl:flex-col @3xl:items-stretch">
@@ -1130,10 +1187,14 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       aria-label={t("agents.cardAria", {
                         name: getAgentDisplayName(binding.agentId, binding.name),
                       })}
-                      className={`flex shrink-0 flex-row items-center gap-1.5 rounded-lg border transition ${
+                      className={`relative flex shrink-0 flex-row items-center gap-1.5 rounded-lg border transition-all duration-200 ease-[var(--ease-out-fast)] ${
                         agentRailCollapsed
                           ? "px-2 py-1.5 @3xl:mx-auto @3xl:h-10 @3xl:w-10 @3xl:flex-col @3xl:items-center @3xl:justify-center @3xl:rounded-xl @3xl:p-0"
                           : "px-2 py-1.5 @3xl:flex-col @3xl:items-stretch @3xl:gap-1.5 @3xl:px-2.5 @3xl:py-2"
+                      } ${
+                        agentRailCollapsed && isSelected
+                          ? "@3xl:before:absolute @3xl:before:top-1/2 @3xl:before:-left-1.5 @3xl:before:h-4 @3xl:before:w-[3px] @3xl:before:-translate-y-1/2 @3xl:before:rounded-full @3xl:before:bg-brand-500 dark:@3xl:before:bg-brand-400"
+                          : ""
                       } ${
                         isSelected
                           ? "border-brand-500 bg-brand-500/10 text-brand-950 ring-1 ring-brand-500/25 dark:border-brand-400 dark:bg-brand-500/15 dark:text-brand-100"
@@ -1144,15 +1205,26 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                               : "border-zinc-200/90 bg-zinc-50/70 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100/80 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-300 dark:hover:border-zinc-700"
                       }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => setSelectedAgentId(binding.agentId)}
-                        aria-pressed={isSelected}
-                        title={tipParts.join(" · ")}
-                        className={`flex min-w-0 flex-1 items-center gap-2 text-left ${
-                          agentRailCollapsed ? "@3xl:h-full @3xl:w-full @3xl:justify-center" : ""
-                        }`}
+                      <Tooltip
+                        disabled={!agentRailCollapsed}
+                        side="right"
+                        content={getAgentDisplayName(binding.agentId, binding.name)}
+                        subtitle={`${WIRE_PROTOCOL_META[binding.protocol].label} · ${
+                          defModel
+                            ? shortModelLabel(defModel.displayName)
+                            : statusMeta.label
+                        } · ${t("agents.ui.modelCount", { count: exposed.length })}`}
+                        statusDotClass={statusMeta.dotClass}
                       >
+                        <button
+                          type="button"
+                          onClick={() => setSelectedAgentId(binding.agentId)}
+                          aria-pressed={isSelected}
+                          title={agentRailCollapsed ? undefined : tipParts.join(" · ")}
+                          className={`flex min-w-0 flex-1 items-center gap-2 text-left ${
+                            agentRailCollapsed ? "@3xl:h-full @3xl:w-full @3xl:justify-center" : ""
+                          }`}
+                        >
                         <span className="relative inline-flex shrink-0">
                           <AgentBrandIcon
                             agentId={binding.agentId}
@@ -1204,7 +1276,8 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                           </div>
                         </div>
                         <span className="sr-only">{statusMeta.label}</span>
-                      </button>
+                        </button>
+                      </Tooltip>
 
                       {binding.status === "drifted" && (
                         <button
@@ -1243,31 +1316,37 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
 
             {onOpenPluginSettings && (
               <div className="shrink-0 border-l border-zinc-200/80 pl-2 dark:border-zinc-800 @3xl:border-l-0 @3xl:border-t @3xl:pl-0 @3xl:pt-2">
-                <button
-                  type="button"
-                  onClick={onOpenPluginSettings}
-                  title={t("agents.ui.goPluginManage")}
-                  className={`inline-flex w-full items-center gap-1.5 rounded-lg border border-dashed border-zinc-300 bg-zinc-50/70 px-2 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-brand-500/70 hover:bg-brand-50/50 hover:text-brand-900 dark:border-zinc-700 dark:bg-zinc-900/40 dark:text-zinc-200 dark:hover:border-brand-400/60 dark:hover:bg-brand-500/10 dark:hover:text-brand-100 ${
-                    agentRailCollapsed
-                      ? "@3xl:mx-auto @3xl:h-10 @3xl:w-11 @3xl:justify-center @3xl:rounded-xl @3xl:px-0 @3xl:py-0"
-                      : "@3xl:justify-center"
-                  }`}
+                <Tooltip
+                  disabled={!agentRailCollapsed}
+                  side="right"
+                  content={t("agents.ui.pluginManageExtend")}
                 >
-                  <Puzzle
-                    className={
+                  <button
+                    type="button"
+                    onClick={onOpenPluginSettings}
+                    title={agentRailCollapsed ? undefined : t("agents.ui.goPluginManage")}
+                    className={`inline-flex w-full items-center gap-1.5 rounded-lg border border-dashed border-zinc-300 bg-zinc-50/70 px-2 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-brand-500/70 hover:bg-brand-50/50 hover:text-brand-900 dark:border-zinc-700 dark:bg-zinc-900/40 dark:text-zinc-200 dark:hover:border-brand-400/60 dark:hover:bg-brand-500/10 dark:hover:text-brand-100 ${
                       agentRailCollapsed
-                        ? "h-3.5 w-3.5 shrink-0 @3xl:h-[18px] @3xl:w-[18px]"
-                        : "h-3.5 w-3.5 shrink-0"
-                    }
-                    aria-hidden="true"
-                  />
-                  <span className={agentRailCollapsed ? "@3xl:hidden" : ""}>
-                    <span className="@3xl:hidden">{t("agents.ui.pluginTab")}</span>
-                    <span className="hidden @3xl:inline">
-                      {t("agents.ui.pluginManageExtend")}
+                        ? "@3xl:mx-auto @3xl:h-10 @3xl:w-11 @3xl:justify-center @3xl:rounded-xl @3xl:px-0 @3xl:py-0"
+                        : "@3xl:justify-center"
+                    }`}
+                  >
+                    <Puzzle
+                      className={
+                        agentRailCollapsed
+                          ? "h-3.5 w-3.5 shrink-0 @3xl:h-[18px] @3xl:w-[18px]"
+                          : "h-3.5 w-3.5 shrink-0"
+                      }
+                      aria-hidden="true"
+                    />
+                    <span className={agentRailCollapsed ? "@3xl:hidden" : ""}>
+                      <span className="@3xl:hidden">{t("agents.ui.pluginTab")}</span>
+                      <span className="hidden @3xl:inline">
+                        {t("agents.ui.pluginManageExtend")}
+                      </span>
                     </span>
-                  </span>
-                </button>
+                  </button>
+                </Tooltip>
               </div>
             )}
           </div>
@@ -1472,19 +1551,31 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             {/* 3 分区二级导航 Tab（贴底边下划线 + 右侧全部方案与插件入口） */}
             <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 pt-0.5 dark:border-zinc-800/80">
               <div
+                ref={subTabListRef}
                 role="tablist"
                 aria-label={t("agents.subTabsAria")}
-                className="-mb-px flex flex-wrap items-center gap-1"
+                className="relative -mb-px flex flex-wrap items-center gap-1"
               >
+                {subTabIndicator.ready && (
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      transform: `translateX(${subTabIndicator.left}px)`,
+                      width: subTabIndicator.width,
+                    }}
+                    className="pointer-events-none absolute bottom-0 left-0 h-0.5 rounded-full bg-brand-600 transition-[transform,width] duration-200 ease-[var(--ease-soft)] dark:bg-brand-400"
+                  />
+                )}
                 <button
                   type="button"
                   role="tab"
+                  data-tab-key="models"
                   aria-selected={subTab === "models"}
                   onClick={() => setSubTab("models")}
-                  className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-1.5 text-xs font-medium transition ${
+                  className={`inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-1.5 text-xs font-medium transition-colors ${
                     subTab === "models"
-                      ? "border-brand-600 text-brand-700 dark:border-brand-400 dark:text-brand-300"
-                      : "border-transparent text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                      ? "text-brand-700 dark:text-brand-300"
+                      : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
                   }`}
                 >
                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1497,12 +1588,13 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 <button
                   type="button"
                   role="tab"
+                  data-tab-key="scheduling"
                   aria-selected={subTab === "scheduling"}
                   onClick={() => setSubTab("scheduling")}
-                  className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-1.5 text-xs font-medium transition ${
+                  className={`inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-1.5 text-xs font-medium transition-colors ${
                     subTab === "scheduling"
-                      ? "border-brand-600 text-brand-700 dark:border-brand-400 dark:text-brand-300"
-                      : "border-transparent text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                      ? "text-brand-700 dark:text-brand-300"
+                      : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
                   }`}
                 >
                   <Crown className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1515,12 +1607,13 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 <button
                   type="button"
                   role="tab"
+                  data-tab-key="connection"
                   aria-selected={subTab === "connection"}
                   onClick={() => setSubTab("connection")}
-                  className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-1.5 text-xs font-medium transition ${
+                  className={`inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-1.5 text-xs font-medium transition-colors ${
                     subTab === "connection"
-                      ? "border-brand-600 text-brand-700 dark:border-brand-400 dark:text-brand-300"
-                      : "border-transparent text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                      ? "text-brand-700 dark:text-brand-300"
+                      : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
                   }`}
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1944,7 +2037,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                     : "border-zinc-300 bg-white dark:border-zinc-600 dark:bg-zinc-900"
                                 }`}
                               >
-                                {checked && <Check className="h-3 w-3" aria-hidden="true" />}
+                                {checked && <Check className="h-3 w-3 animate-check-pop" aria-hidden="true" />}
                               </span>
 
                               <div className="min-w-0 flex-1">

@@ -23,6 +23,7 @@ import { useFeedback, useQwitch } from "../../context/QwitchContext";
 import { ToolBrandIcon } from "../ToolBrandIcon";
 import { OverflowMenu } from "../ui/OverflowMenu";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { usePresence } from "../ui/usePresence";
 import { formatRelativeSyncTime, isSnapshotStale } from "../../domain/time";
 import { getToolBrandMeta } from "../../domain/toolRegistry";
 import { formatDateTime, formatTime, t, useI18n } from "../../i18n";
@@ -163,7 +164,7 @@ function CapabilityChip({
  * - 不设背景遮罩：它是一个「检视面板」，开着的时候仍要能看着表格继续扫
  */
 export function AccountDrawer({
-  account,
+  account: accountProp,
   onClose,
   onOpenBindModal,
   returnFocusTo,
@@ -198,7 +199,23 @@ export function AccountDrawer({
   const [nowMs, setNowMs] = React.useState<number | null>(null);
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const panelRef = useRef<HTMLElement | null>(null);
-  const open = Boolean(account);
+  const [cachedAccount, setCachedAccount] = React.useState<AccountSummary | null>(accountProp);
+  const open = Boolean(accountProp);
+  const { mounted, state } = usePresence(open, 160);
+
+  useEffect(() => {
+    if (accountProp) {
+      setCachedAccount(accountProp);
+    }
+  }, [accountProp]);
+
+  useEffect(() => {
+    if (!mounted && !accountProp) {
+      setCachedAccount(null);
+    }
+  }, [mounted, accountProp]);
+
+  const account = accountProp ?? cachedAccount;
 
   useEffect(() => {
     if (!open) return;
@@ -247,7 +264,9 @@ export function AccountDrawer({
   const adapter = adapters.find((a) => a.id === account?.toolId);
   const caps = adapter?.capabilities;
 
-  if (!account) return null;
+  if (!mounted || !account) return null;
+
+  const isClosing = state === "closed";
 
   const quota = toQuotaView(account);
   const status = toStatusView(account, adapters);
@@ -282,7 +301,9 @@ export function AccountDrawer({
         aria-modal="false"
         aria-label={t("drawer.detailAria", { label: account.label })}
         tabIndex={-1}
-        className="fixed top-0 right-0 z-[50] flex h-full w-[380px] max-w-[92vw] animate-slide-in-r flex-col border-l border-zinc-200/80 bg-white shadow-[-16px_0_40px_-24px_rgba(15,23,42,0.28)] outline-none dark:border-white/[0.08] dark:bg-[#111216]"
+        className={`fixed top-0 right-0 z-[50] flex h-full w-[380px] max-w-[92vw] flex-col border-l border-zinc-200/80 bg-white shadow-[-16px_0_40px_-24px_rgba(15,23,42,0.28)] outline-none dark:border-white/[0.08] dark:bg-[#111216] ${
+          isClosing ? "pointer-events-none animate-slide-out-r" : "animate-slide-in-r"
+        }`}
       >
         <header className="flex shrink-0 items-start gap-2.5 border-b border-zinc-200/70 px-4 py-3.5 dark:border-white/[0.07]">
           <ToolBrandIcon toolId={account.toolId} size="sm" decorative />

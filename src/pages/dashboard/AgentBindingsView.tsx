@@ -5,7 +5,6 @@ import {
   ArrowDownWideNarrow,
   ArrowRight,
   ArrowUp,
-  Brain,
   Check,
   CheckCircle2,
   CheckSquare,
@@ -44,24 +43,17 @@ import {
   WIRE_PROTOCOL_META,
   buildAgentConfigSnippets,
   buildLiveModelLabels,
-  buildLiveReasoningLevels,
   computeAgentExposedModels,
   formatScopedModelId,
   splitScopedModelId,
 } from "../../data/mockPoolData";
-import type {
-  AgentBinding,
-  PoolModelPolicy,
-  PoolStrategy,
-  TargetAgentId,
-} from "../../types/pool";
+import type { AgentBinding, PoolStrategy, TargetAgentId } from "../../types/pool";
 import type { CompatibilityReport } from "../../types/plugin";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../../components/AgentBrandIcon";
 import { getAgentDisplayName } from "../../domain/toolRegistry";
 import { CompatibilityBadge } from "../../components/plugins/CompatibilityBadge";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { OverflowMenu } from "../../components/ui/OverflowMenu";
-import { SelectMenu } from "../../components/ui/SelectMenu";
 import { Tooltip } from "../../components/ui/Tooltip";
 import { useSlidingIndicator } from "../../components/ui/useSlidingIndicator";
 import { GatewayPortModal } from "../../components/gateway/GatewayPortModal";
@@ -76,9 +68,7 @@ import {
   formatModelSpecTitle,
   formatTokenCount,
   hasDistinctContextTiers,
-  resolveThinkingLevels,
   splitModelTierId,
-  type ThinkingEffortLevel,
 } from "../../domain/modelMeta";
 import { buildToolRailIds } from "./agentToolRail";
 import { t as translate, useI18n, type MessageKey } from "../../i18n";
@@ -103,15 +93,6 @@ function isFlagshipModel(opt: ModelLike) {
     /pro|max|k3|seed-2\.1|pangu|claude/i.test(baseId)
   );
 }
-
-type PoolThinkingLevel = NonNullable<PoolModelPolicy["defaultThinking"]>;
-
-const THINKING_LEVEL_LABEL_KEYS: Record<ThinkingEffortLevel, MessageKey> = {
-  low: "agents.ui.thinkingLow",
-  medium: "agents.ui.thinkingMedium",
-  high: "agents.ui.thinkingHigh",
-  xhigh: "agents.ui.thinkingXHigh",
-};
 
 /** 去掉展示名里的「工具短名 · 」前缀，配合左侧品牌图标，避免模型名过长 */
 function shortModelLabel(name: string): string {
@@ -334,7 +315,6 @@ export function AgentBindingsView({
     getAgentConfiguredToolIds,
     copyAgentAllToolModelPlans,
     syncAllToolModelPlansToAllAgents,
-    setPoolModelThinking,
   } = usePoolPrototype();
 
   const isTauriRuntime =
@@ -468,67 +448,6 @@ export function AgentBindingsView({
 
   const orderedToolIdsKey = useMemo(() => orderedToolIds.join(","), [orderedToolIds]);
 
-  // 在 Agent 已挂载且启用的池里，定位该模型对应的策略（用于写入默认思考档）
-  const resolveThinkingPolicy = (bareModelId: string) => {
-    if (!activeBinding) return null;
-    const scoped = formatScopedModelId(activeToolId, bareModelId);
-    for (const pid of activeBinding.mountedPoolIds) {
-      const pool = pools.find((p) => p.id === pid && p.enabled);
-      if (!pool) continue;
-      const policy = pool.modelPolicies.find(
-        (mp) => mp.modelId === scoped || mp.modelId === bareModelId
-      );
-      if (policy) {
-        return {
-          poolId: pool.id,
-          modelId: policy.modelId,
-          value: policy.defaultThinking ?? "",
-        };
-      }
-    }
-    return null;
-  };
-
-  const renderThinkingControl = (opt: {
-    id: string;
-    displayName?: string;
-    reasoningLevels?: string[];
-  }) => {
-    const levels = resolveThinkingLevels(activeToolId, opt.reasoningLevels);
-    if (levels.length === 0) return null;
-    const target = resolveThinkingPolicy(opt.id);
-    if (!target) return null;
-    const modelLabel = opt.displayName ?? opt.id;
-    return (
-      <div className="flex items-center justify-between gap-2 border-t border-zinc-200/60 pt-1.5 dark:border-zinc-800/60">
-        <span className="inline-flex items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-          <Brain className="h-3 w-3" aria-hidden="true" />
-          {t("agents.ui.thinkingDefault")}
-        </span>
-        <SelectMenu
-          value={target.value}
-          options={[
-            { value: "", label: t("agents.ui.thinkingFollowClient") },
-            ...levels.map((level) => ({
-              value: level,
-              label: t(THINKING_LEVEL_LABEL_KEYS[level]),
-            })),
-          ]}
-          onChange={(next) =>
-            setPoolModelThinking(
-              target.poolId,
-              target.modelId,
-              next ? (next as PoolThinkingLevel) : null
-            )
-          }
-          ariaLabel={t("agents.ui.thinkingAria", { model: modelLabel })}
-          minMenuWidth={132}
-          className="h-6 !text-[11px]"
-        />
-      </div>
-    );
-  };
-
   useEffect(() => {
     const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
     if (!isTauri || !activeBinding?.agentId || !orderedToolIdsKey) return;
@@ -550,21 +469,11 @@ export function AgentBindingsView({
 
   // 实时探测到的模型展示名优先于静态兜底目录
   const liveModelLabels = useMemo(() => buildLiveModelLabels(candidates), [candidates]);
-  const liveReasoningLevels = useMemo(
-    () => buildLiveReasoningLevels(candidates),
-    [candidates]
-  );
 
   const activeExposedModels = useMemo(() => {
     if (!activeBinding) return [];
-    return computeAgentExposedModels(
-      activeBinding,
-      pools,
-      nowMs,
-      liveModelLabels,
-      liveReasoningLevels
-    );
-  }, [activeBinding, pools, nowMs, liveModelLabels, liveReasoningLevels]);
+    return computeAgentExposedModels(activeBinding, pools, nowMs, liveModelLabels);
+  }, [activeBinding, pools, nowMs, liveModelLabels]);
 
   const defaultExposedItem = useMemo(
     () => activeExposedModels.find((m) => m.isDefault) ?? activeExposedModels[0] ?? null,
@@ -757,8 +666,7 @@ export function AgentBindingsView({
       },
       pools,
       nowMs,
-      liveModelLabels,
-      liveReasoningLevels
+      liveModelLabels
     );
     const defaultItem = exposed.find((e) => e.isDefault) ?? exposed[0] ?? null;
     setDiffModal({
@@ -2264,30 +2172,27 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                   </div>
                                 </button>
 
-                                <div className="flex shrink-0 flex-col items-end gap-1.5">
-                                  {isCurrentDefault ? (
-                                    <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500/12 px-2 py-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
-                                      <Star className="h-3 w-3 animate-check-pop fill-current" aria-hidden="true" />
-                                      {t("agents.ui.defaultModel")}
-                                    </span>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      disabled={scopeNotSelectable}
-                                      onClick={() =>
-                                        setAgentDefaultToolModel(
-                                          activeBinding.agentId,
-                                          activeToolId,
-                                          opt.id
-                                        )
-                                      }
-                                      className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-zinc-400 opacity-0 transition-[opacity,background-color,color] duration-150 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-brand-500/10 hover:text-brand-700 disabled:opacity-40 disabled:hover:bg-transparent dark:text-zinc-500 dark:hover:text-brand-300"
-                                    >
-                                      {t("agents.ui.setDefault")}
-                                    </button>
-                                  )}
-                                  {checked && renderThinkingControl(opt)}
-                                </div>
+                                {isCurrentDefault ? (
+                                  <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500/12 px-2 py-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                                    <Star className="h-3 w-3 animate-check-pop fill-current" aria-hidden="true" />
+                                    {t("agents.ui.defaultModel")}
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={scopeNotSelectable}
+                                    onClick={() =>
+                                      setAgentDefaultToolModel(
+                                        activeBinding.agentId,
+                                        activeToolId,
+                                        opt.id
+                                      )
+                                    }
+                                    className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-zinc-400 opacity-0 transition-[opacity,background-color,color] duration-150 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-brand-500/10 hover:text-brand-700 disabled:opacity-40 disabled:hover:bg-transparent dark:text-zinc-500 dark:hover:text-brand-300"
+                                  >
+                                    {t("agents.ui.setDefault")}
+                                  </button>
+                                )}
                               </div>
                             );
                           }
@@ -2441,7 +2346,6 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                   );
                                 })}
                               </div>
-                              {anyChecked && renderThinkingControl(primaryOpt)}
                             </div>
                           );
                         });

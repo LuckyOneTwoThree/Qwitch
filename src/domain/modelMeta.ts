@@ -1,5 +1,4 @@
 import { t } from "../i18n";
-import { isApiProviderToolId } from "../types/apiProvider";
 import type { ContextWindowTier } from "../types/pool";
 
 /**
@@ -98,42 +97,6 @@ export function formatModelSpec(opt: ModelSpecInput): string | null {
   return out
     ? t("model.spec.contextOutput", { ctx, out })
     : t("model.spec.context", { ctx });
-}
-
-/** 与后端 `plan_thinking` 一致：这些工具能直接表达 reasoning_effort / 思考开关 */
-const EFFORT_THINKING_TOOLS = new Set([
-  "workbuddy",
-  "lobsterai",
-  "qoder_cn",
-  "codearts",
-  "minimax_code_cn",
-]);
-
-export type ThinkingEffortLevel = "low" | "medium" | "high" | "xhigh";
-
-/** 把上游原始档位映射为后端统一的低/中/高/极高；无档位时按工具静态能力兜底 */
-export function resolveThinkingLevels(
-  toolId: string,
-  rawLevels?: string[]
-): ThinkingEffortLevel[] {
-  if (rawLevels?.length) {
-    const set = new Set(rawLevels.map((level) => level.trim().toLowerCase()));
-    const out: ThinkingEffortLevel[] = [];
-    if (set.has("light") || set.has("low")) out.push("low");
-    if (set.has("medium")) out.push("medium");
-    if (set.has("high")) out.push("high");
-    if (set.has("xhigh") || set.has("x_high") || set.has("extra_high")) {
-      out.push("xhigh");
-    } else if (toolId === "doubaowork" && set.has("max")) {
-      // 豆包 max 档统一按 xhigh 请求，后端 doubao_effort 会选最接近的一档
-      out.push("xhigh");
-    }
-    return out;
-  }
-  if (EFFORT_THINKING_TOOLS.has(toolId) || isApiProviderToolId(toolId)) {
-    return ["low", "medium", "high", "xhigh"];
-  }
-  return [];
 }
 
 export function formatModelSpecTitle(opt: ModelSpecInput): string | undefined {

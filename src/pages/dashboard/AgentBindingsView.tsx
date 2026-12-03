@@ -63,7 +63,13 @@ import {
   isToolGatewayRoutable,
   isToolScopeReadonly,
 } from "../../domain/toolScope";
-import { formatModelSpec, formatModelSpecTitle } from "../../domain/modelMeta";
+import {
+  formatModelSpec,
+  formatModelSpecTitle,
+  formatTokenCount,
+  hasDistinctContextTiers,
+  splitModelTierId,
+} from "../../domain/modelMeta";
 import { buildToolRailIds } from "./agentToolRail";
 import { t as translate, useI18n, type MessageKey } from "../../i18n";
 
@@ -1913,15 +1919,19 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       <button
                         type="button"
                         disabled={scopeNotSelectable}
-                        onClick={() =>
+                        onClick={() => {
+                          const pool =
+                            modelSearch || modelQuickFilter !== "all"
+                              ? filteredToolModels
+                              : toolModelOptions;
                           selectAllAgentToolModels(
                             activeBinding.agentId,
                             activeToolId,
-                            modelSearch || modelQuickFilter !== "all"
-                              ? filteredToolModels.map((m) => m.id)
-                              : undefined
-                          )
-                        }
+                            pool
+                              .filter((m) => !splitModelTierId(m.id).tierKey)
+                              .map((m) => m.id)
+                          );
+                        }}
                         className="btn btn-xs btn-ghost gap-1 text-zinc-700 hover:bg-white dark:text-zinc-200 dark:hover:bg-zinc-800"
                       >
                         <CheckSquare className="h-3 w-3 text-brand-600 dark:text-brand-400" aria-hidden="true" />
@@ -1999,158 +2009,336 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                         </div>
                       )
                     ) : (
-                      filteredToolModels.map((opt) => {
-                        const checked = enabledModelSet.has(opt.id);
-                        const legacyFirstTool = activeAgentPool?.members.find(
-                          (m) => m.enabled && m.supportedModels.includes(opt.id)
-                        )?.toolId;
-                        const isCurrentDefault =
-                          Boolean(defaultExposedItem) &&
-                          (defaultExposedItem!.modelId === formatScopedModelId(activeToolId, opt.id) ||
-                            (splitScopedModelId(defaultExposedItem!.modelId).toolId === null &&
-                              defaultExposedItem!.modelId === opt.id &&
-                              legacyFirstTool === activeToolId));
+                      (() => {
+                        const groupedModels: Array<{
+                          baseId: string;
+                          items: typeof filteredToolModels;
+                        }> = [];
+                        const groupMap = new Map<string, (typeof groupedModels)[number]>();
+                        for (const opt of filteredToolModels) {
+                          const { baseId } = splitModelTierId(opt.id);
+                          let grp = groupMap.get(baseId);
+                          if (!grp) {
+                            grp = { baseId, items: [] };
+                            groupMap.set(baseId, grp);
+                            groupedModels.push(grp);
+                          }
+                          grp.items.push(opt);
+                        }
 
-                        return (
-                          <div
-                            key={opt.id}
-                            className={`group flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-xs transition ${
-                              isCurrentDefault
-                                ? "border-amber-500/50 bg-amber-500/[0.07] dark:border-amber-400/40"
-                                : checked
-                                  ? "border-brand-500/45 bg-brand-500/[0.04] dark:border-brand-400/40"
-                                  : "border-zinc-200/80 bg-white hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900/60"
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              role="checkbox"
-                              aria-checked={checked}
-                              aria-label={t("agents.ui.selectModelAria", {
-                                model: opt.displayName,
-                              })}
-                              disabled={scopeNotSelectable}
-                              title={
-                                scopeNotSelectable
-                                  ? gatewayUnsupported
-                                    ? t("agents.ui.notGatewayRouted")
-                                    : t("agents.ui.readonlyCredentials")
-                                  : undefined
-                              }
-                              onClick={() => {
-                                const next = checked
-                                  ? enabledBareModelIds.filter((id) => id !== opt.id)
-                                  : [...enabledBareModelIds, opt.id];
-                                setAgentToolModels(activeBinding.agentId, activeToolId, next);
-                              }}
-                              className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                            >
-                              <span
-                                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
-                                  checked
-                                    ? "border-brand-600 bg-brand-600 text-white dark:border-brand-400 dark:bg-brand-400 dark:text-zinc-950"
-                                    : "border-zinc-300 bg-white dark:border-zinc-600 dark:bg-zinc-900"
+                        const isOptDefault = (optId: string) => {
+                          const legacyFirstTool = activeAgentPool?.members.find(
+                            (m) => m.enabled && m.supportedModels.includes(optId)
+                          )?.toolId;
+                          return (
+                            Boolean(defaultExposedItem) &&
+                            (defaultExposedItem!.modelId === formatScopedModelId(activeToolId, optId) ||
+                              (splitScopedModelId(defaultExposedItem!.modelId).toolId === null &&
+                                defaultExposedItem!.modelId === optId &&
+                                legacyFirstTool === activeToolId))
+                          );
+                        };
+
+                        return groupedModels.map((grp) => {
+                          if (grp.items.length === 1) {
+                            const opt = grp.items[0];
+                            const checked = enabledModelSet.has(opt.id);
+                            const isCurrentDefault = isOptDefault(opt.id);
+
+                            return (
+                              <div
+                                key={opt.id}
+                                className={`group flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-xs transition ${
+                                  isCurrentDefault
+                                    ? "border-amber-500/50 bg-amber-500/[0.07] dark:border-amber-400/40"
+                                    : checked
+                                      ? "border-brand-500/45 bg-brand-500/[0.04] dark:border-brand-400/40"
+                                      : "border-zinc-200/80 bg-white hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900/60"
                                 }`}
                               >
-                                {checked && <Check className="h-3 w-3 animate-check-pop" aria-hidden="true" />}
-                              </span>
+                                <button
+                                  type="button"
+                                  role="checkbox"
+                                  aria-checked={checked}
+                                  aria-label={t("agents.ui.selectModelAria", {
+                                    model: opt.displayName,
+                                  })}
+                                  disabled={scopeNotSelectable}
+                                  title={
+                                    scopeNotSelectable
+                                      ? gatewayUnsupported
+                                        ? t("agents.ui.notGatewayRouted")
+                                        : t("agents.ui.readonlyCredentials")
+                                      : undefined
+                                  }
+                                  onClick={() => {
+                                    const next = checked
+                                      ? enabledBareModelIds.filter((id) => id !== opt.id)
+                                      : [...enabledBareModelIds, opt.id];
+                                    setAgentToolModels(activeBinding.agentId, activeToolId, next);
+                                  }}
+                                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                                >
+                                  <span
+                                    className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
+                                      checked
+                                        ? "border-brand-600 bg-brand-600 text-white dark:border-brand-400 dark:bg-brand-400 dark:text-zinc-950"
+                                        : "border-zinc-300 bg-white dark:border-zinc-600 dark:bg-zinc-900"
+                                    }`}
+                                  >
+                                    {checked && <Check className="h-3 w-3 animate-check-pop" aria-hidden="true" />}
+                                  </span>
 
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="truncate font-mono font-semibold text-zinc-900 dark:text-zinc-100">
+                                        {opt.displayName}
+                                      </span>
+                                      <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                                        {opt.family}
+                                      </span>
+                                      {(() => {
+                                        const spec = formatModelSpec(opt);
+                                        const isTiered = hasDistinctContextTiers(opt);
+                                        return spec ? (
+                                          <span
+                                            className={`rounded px-1.5 py-0.5 text-[11px] tabular-nums ${
+                                              isTiered
+                                                ? "bg-violet-500/12 font-medium text-violet-700 dark:text-violet-300"
+                                                : "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
+                                            }`}
+                                            title={formatModelSpecTitle(opt) ?? spec}
+                                          >
+                                            {spec}
+                                          </span>
+                                        ) : null;
+                                      })()}
+                                      {opt.source === "manual" ? (
+                                        <span
+                                          className="rounded bg-sky-500/12 px-1.5 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300"
+                                          title={t("agents.ui.sourceManualDesc")}
+                                        >
+                                          {t("agents.ui.sourceManual")}
+                                        </span>
+                                      ) : opt.source === "preset" ? (
+                                        <span
+                                          className="rounded bg-indigo-500/12 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300"
+                                          title={t("agents.ui.sourcePresetDesc")}
+                                        >
+                                          {t("agents.ui.sourcePreset")}
+                                        </span>
+                                      ) : opt.source === "client" ? (
+                                        <span
+                                          className="rounded bg-teal-500/12 px-1.5 py-0.5 text-[11px] font-medium text-teal-700 dark:text-teal-300"
+                                          title={t("agents.ui.sourceClientDesc")}
+                                        >
+                                          {t("agents.ui.sourceClient")}
+                                        </span>
+                                      ) : opt.source !== "live" && !allModelsUnprobed ? (
+                                        <span
+                                          className="rounded bg-amber-500/12 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300"
+                                          title={t("agents.ui.sourceCacheDesc")}
+                                        >
+                                          {t("agents.ui.sourceUnprobed")}
+                                        </span>
+                                      ) : null}
+                                      {opt.isFree ? (
+                                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                                          {t("agents.ui.free")}
+                                        </span>
+                                      ) : typeof opt.creditMultiplier === "number" ? (
+                                        <span
+                                          className={`rounded px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${
+                                            opt.creditMultiplier <= 0.2
+                                              ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                                              : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
+                                          }`}
+                                        >
+                                          {opt.creditMultiplier}×
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  </div>
+                                </button>
+
+                                {isCurrentDefault ? (
+                                  <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                                    <Star className="h-3 w-3 animate-check-pop fill-current" aria-hidden="true" />
+                                    {t("agents.ui.defaultModel")}
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={scopeNotSelectable}
+                                    onClick={() =>
+                                      setAgentDefaultToolModel(
+                                        activeBinding.agentId,
+                                        activeToolId,
+                                        opt.id
+                                      )
+                                    }
+                                    className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-zinc-400 transition hover:bg-brand-500/10 group-hover:text-brand-700 disabled:opacity-40 disabled:hover:bg-transparent dark:text-zinc-500 dark:group-hover:text-brand-300"
+                                  >
+                                    {t("agents.ui.setDefault")}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          }
+
+                          // 多档位模型（例如标准 116K + MAX 1M）：合并为单张卡片，内嵌独立档位勾选与默认切换
+                          const primaryOpt =
+                            grp.items.find((o) => !splitModelTierId(o.id).tierKey) ?? grp.items[0];
+                          const anyChecked = grp.items.some((o) => enabledModelSet.has(o.id));
+                          const defaultTierOpt = grp.items.find((o) => isOptDefault(o.id));
+                          const preferredDefaultOpt =
+                            grp.items.find((o) => enabledModelSet.has(o.id)) ?? primaryOpt;
+
+                          return (
+                            <div
+                              key={grp.baseId}
+                              className={`group flex flex-col gap-1.5 rounded-xl border px-2.5 py-2 text-xs transition ${
+                                defaultTierOpt
+                                  ? "border-amber-500/50 bg-amber-500/[0.07] dark:border-amber-400/40"
+                                  : anyChecked
+                                    ? "border-brand-500/45 bg-brand-500/[0.04] dark:border-brand-400/40"
+                                    : "border-zinc-200/80 bg-white hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900/60"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                                   <span className="truncate font-mono font-semibold text-zinc-900 dark:text-zinc-100">
-                                    {opt.displayName}
+                                    {primaryOpt.displayName}
                                   </span>
                                   <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
-                                    {opt.family}
+                                    {primaryOpt.family}
                                   </span>
-                                  {(() => {
-                                    const spec = formatModelSpec(opt);
-                                    const isTiered = (opt.contextWindowTiers?.length ?? 0) > 1;
-                                    return spec ? (
-                                      <span
-                                        className={`rounded px-1.5 py-0.5 text-[11px] tabular-nums ${
-                                          isTiered
-                                            ? "bg-violet-500/12 font-medium text-violet-700 dark:text-violet-300"
-                                            : "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
-                                        }`}
-                                        title={formatModelSpecTitle(opt) ?? spec}
-                                      >
-                                        {spec}
-                                      </span>
-                                    ) : null;
-                                  })()}
-                                  {opt.source === "manual" ? (
-                                    <span
-                                      className="rounded bg-sky-500/12 px-1.5 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300"
-                                      title={t("agents.ui.sourceManualDesc")}
-                                    >
-                                      {t("agents.ui.sourceManual")}
-                                    </span>
-                                  ) : opt.source === "preset" ? (
-                                    <span
-                                      className="rounded bg-indigo-500/12 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300"
-                                      title={t("agents.ui.sourcePresetDesc")}
-                                    >
-                                      {t("agents.ui.sourcePreset")}
-                                    </span>
-                                  ) : opt.source === "client" ? (
-                                    <span
-                                      className="rounded bg-teal-500/12 px-1.5 py-0.5 text-[11px] font-medium text-teal-700 dark:text-teal-300"
-                                      title={t("agents.ui.sourceClientDesc")}
-                                    >
-                                      {t("agents.ui.sourceClient")}
-                                    </span>
-                                  ) : opt.source !== "live" && !allModelsUnprobed ? (
-                                    <span
-                                      className="rounded bg-amber-500/12 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300"
-                                      title={t("agents.ui.sourceCacheDesc")}
-                                    >
-                                      {t("agents.ui.sourceUnprobed")}
-                                    </span>
-                                  ) : null}
-                                  {opt.isFree ? (
+                                  {primaryOpt.isFree ? (
                                     <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
                                       {t("agents.ui.free")}
                                     </span>
-                                  ) : typeof opt.creditMultiplier === "number" ? (
+                                  ) : typeof primaryOpt.creditMultiplier === "number" ? (
                                     <span
                                       className={`rounded px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${
-                                        opt.creditMultiplier <= 0.2
+                                        primaryOpt.creditMultiplier <= 0.2
                                           ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
                                           : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
                                       }`}
                                     >
-                                      {opt.creditMultiplier}×
+                                      {primaryOpt.creditMultiplier}×
                                     </span>
                                   ) : null}
                                 </div>
-                              </div>
-                            </button>
 
-                            {isCurrentDefault ? (
-                              <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
-                                <Star className="h-3 w-3 animate-check-pop fill-current" aria-hidden="true" />
-                                {t("agents.ui.defaultModel")}
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={scopeNotSelectable}
-                                onClick={() =>
-                                  setAgentDefaultToolModel(
-                                    activeBinding.agentId,
-                                    activeToolId,
-                                    opt.id
-                                  )
-                                }
-                                className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-zinc-400 transition hover:bg-brand-500/10 group-hover:text-brand-700 disabled:opacity-40 disabled:hover:bg-transparent dark:text-zinc-500 dark:group-hover:text-brand-300"
-                              >
-                                {t("agents.ui.setDefault")}
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })
+                                {defaultTierOpt ? (
+                                  <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                                    <Star className="h-3 w-3 animate-check-pop fill-current" aria-hidden="true" />
+                                    {t("agents.ui.defaultModel")}
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={scopeNotSelectable}
+                                    onClick={() =>
+                                      setAgentDefaultToolModel(
+                                        activeBinding.agentId,
+                                        activeToolId,
+                                        preferredDefaultOpt.id
+                                      )
+                                    }
+                                    className="shrink-0 rounded-lg px-2 py-0.5 text-[11px] font-medium text-zinc-400 transition hover:bg-brand-500/10 group-hover:text-brand-700 disabled:opacity-40 disabled:hover:bg-transparent dark:text-zinc-500 dark:group-hover:text-brand-300"
+                                  >
+                                    {t("agents.ui.setDefault")}
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {grp.items.map((tierOpt) => {
+                                  const { tierKey } = splitModelTierId(tierOpt.id);
+                                  const isMax = tierKey === "max";
+                                  const checked = enabledModelSet.has(tierOpt.id);
+                                  const isTierDefault = isOptDefault(tierOpt.id);
+                                  const ctxLabel = formatTokenCount(tierOpt.contextWindow);
+                                  const tierTitle = isMax
+                                    ? t("agents.ui.tierMax")
+                                    : t("agents.ui.tierStandard");
+                                  const pillText = ctxLabel
+                                    ? `${tierTitle} ${ctxLabel}`
+                                    : tierTitle;
+
+                                  return (
+                                    <div key={tierOpt.id} className="inline-flex items-center gap-0.5">
+                                      <button
+                                        type="button"
+                                        role="checkbox"
+                                        aria-checked={checked}
+                                        aria-label={t("agents.ui.selectModelAria", {
+                                          model: tierOpt.displayName,
+                                        })}
+                                        disabled={scopeNotSelectable}
+                                        title={formatModelSpecTitle(tierOpt)}
+                                        onClick={() => {
+                                          const next = checked
+                                            ? enabledBareModelIds.filter((id) => id !== tierOpt.id)
+                                            : [...enabledBareModelIds, tierOpt.id];
+                                          setAgentToolModels(activeBinding.agentId, activeToolId, next);
+                                        }}
+                                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                                          checked
+                                            ? isMax
+                                              ? "border-violet-500/50 bg-violet-500/12 text-violet-900 dark:border-violet-400/50 dark:bg-violet-500/20 dark:text-violet-100"
+                                              : "border-brand-500/50 bg-brand-500/12 text-brand-900 dark:border-brand-400/50 dark:bg-brand-500/20 dark:text-brand-100"
+                                            : "border-zinc-200/90 bg-zinc-50/70 text-zinc-600 hover:border-zinc-300 hover:bg-zinc-100 dark:border-zinc-700/80 dark:bg-zinc-800/60 dark:text-zinc-300 dark:hover:border-zinc-600"
+                                        }`}
+                                      >
+                                        <span
+                                          className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition ${
+                                            checked
+                                              ? isMax
+                                                ? "border-violet-600 bg-violet-600 text-white dark:border-violet-400 dark:bg-violet-400 dark:text-zinc-950"
+                                                : "border-brand-600 bg-brand-600 text-white dark:border-brand-400 dark:bg-brand-400 dark:text-zinc-950"
+                                              : "border-zinc-300 bg-white dark:border-zinc-600 dark:bg-zinc-900"
+                                          }`}
+                                        >
+                                          {checked && (
+                                            <Check className="h-2.5 w-2.5 animate-check-pop" aria-hidden="true" />
+                                          )}
+                                        </span>
+                                        <span className="tabular-nums">{pillText}</span>
+                                        {isTierDefault && (
+                                          <Star
+                                            className="h-2.5 w-2.5 fill-amber-500 text-amber-500"
+                                            aria-label={t("agents.ui.defaultTierShort")}
+                                          />
+                                        )}
+                                      </button>
+                                      {checked && !isTierDefault && defaultTierOpt && (
+                                        <button
+                                          type="button"
+                                          disabled={scopeNotSelectable}
+                                          title={t("agents.ui.setDefault")}
+                                          aria-label={`${t("agents.ui.setDefault")} ${tierOpt.displayName}`}
+                                          onClick={() =>
+                                            setAgentDefaultToolModel(
+                                              activeBinding.agentId,
+                                              activeToolId,
+                                              tierOpt.id
+                                            )
+                                          }
+                                          className="rounded p-0.5 text-zinc-400 transition hover:bg-amber-500/15 hover:text-amber-600 dark:hover:text-amber-300"
+                                        >
+                                          <Star className="h-3 w-3" aria-hidden="true" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        });
+                      })()
                     )}
                   </div>
                 </div>

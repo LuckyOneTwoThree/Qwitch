@@ -17,11 +17,11 @@ use crate::adapter::common::{limited_redirect_long_running_http_client, long_run
 use crate::adapter::ToolAdapter;
 use crate::agent_wiring::{agent_id_from_token, detect_bridge_runtime, detect_global_proxy_active};
 use crate::domain::{
-    compute_agent_exposed_models, resolve_vendor_wire_model_id, upstream_model_protocol,
-    AccountPool, CredentialEnvelope, CredentialPayload, GatewayRuntimeState, PoolMember,
-    RoutingAttempt, RoutingAttemptOutcome, RoutingTraceItem, RoutingTraceStatus,
+    compute_agent_exposed_models, resolve_trae_route_meta, resolve_vendor_wire_model_id,
+    upstream_model_protocol, AccountPool, CredentialEnvelope, CredentialPayload, GatewayRuntimeState,
+    PoolMember, RoutingAttempt, RoutingAttemptOutcome, RoutingTraceItem, RoutingTraceStatus,
     RunPoolSimulationInput, RunPoolSimulationResult, SimulationFailureMode, TargetAgentId,
-    WireProtocolKind,
+    TraeRouteMeta, WireProtocolKind,
 };
 use crate::storage::QwitchDatabase;
 
@@ -2366,8 +2366,8 @@ pub(crate) async fn send_codearts_stream(
 /// 工具回合也必须按 Trae 的原生形状回灌：assistant 带 `tool_calls`
 /// （`function_call.{name,arguments}`），tool 回合带 `tool_call_id`。少了它们，上游认不出
 /// 「这条结果是哪一次调用」，模型只能在正文里把调用写出来——那正是 DSML 乱码的来源。
-fn build_trae_body(ir_req: &IrRequest, wire_model: &str) -> Result<Value, String> {
-    let openai_body = to_upstream_openai_chat_body(ir_req, wire_model, true);
+fn build_trae_body_with_route(ir_req: &IrRequest, route: &TraeRouteMeta) -> Result<Value, String> {
+    let openai_body = to_upstream_openai_chat_body(ir_req, &route.config_name, true);
     let tools: Vec<Value> = openai_body
         .get("tools")
         .and_then(Value::as_array)
@@ -2450,15 +2450,36 @@ fn build_trae_body(ir_req: &IrRequest, wire_model: &str) -> Result<Value, String
     let mut body = json!({
         "messages": messages,
         "function": "chat_v3",
-        "config_name": wire_model,
-        "model": wire_model,
+        "config_name": route.config_name,
+        "model": route.config_name,
         "stream": true,
         "request_id": Uuid::new_v4().to_string(),
         "session_id": Uuid::new_v4().to_string(),
     });
-    if let Some(max) = ir_req.max_tokens {
-        if max > 0 {
-            body["max_tokens"] = json!(max);
+    if let Some(model_name) = route
+        .model_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        body["model_name"] = json!(model_name);
+    }
+    let most_out = route.max_output_tokens.filter(|&n| n > 0);
+    if let Some(asked) = ir_req.max_tokens.filter(|&n| n > 0) {
+        let clamped = most_out.map(|m| asked.min(m)).unwrap_or(asked);
+        body["max_tokens"] = json!(clamped);
+    } else if let Some(most) = most_out {
+        body["max_tokens"] = json!(most);
+    }
+    if route.is_max {
+        if let Some(win) = route.context_window.filter(|&w| w > 0) {
+            let out_budget = body.get("max_tokens").and_then(Value::as_u64).unwrap_or(0);
+            let prompt_max = win.saturating_sub(out_budget);
+            body["user_message_context"] = json!({
+                "model_info": {
+                    "prompt_max_tokens": prompt_max
+                }
+            });
         }
     }
     if let Some(t) = ir_req.temperature {
@@ -2493,6 +2514,17 @@ fn build_trae_body(ir_req: &IrRequest, wire_model: &str) -> Result<Value, String
         }
     }
     Ok(body)
+}
+
+#[cfg(test)]
+fn build_trae_body(ir_req: &IrRequest, wire_model: &str) -> Result<Value, String> {
+    build_trae_body_with_route(
+        ir_req,
+        &TraeRouteMeta {
+            config_name: wire_model.to_string(),
+            ..Default::default()
+        },
+    )
 }
 
 fn trae_message_text(m: &Value) -> String {
@@ -2600,7 +2632,8 @@ pub(crate) async fn send_trae_stream(
     // 对话消息：Trae 要求 [{role, content: [{text:string}, ...]}]——content 必须是
     // 「内容块数组」（LLMRawMessageContent），string 会触发 Go 反序列化错误，而
     // 用 text 字段则被服务端判为 4001 参数非法。
-    let body = build_trae_body(ir_req, wire_model)?;
+    let route = resolve_trae_route_meta(&member.tool_id, wire_model);
+    let body = build_trae_body_with_route(ir_req, &route)?;
 
     let app_version = if identity.app_version.trim().is_empty() {
         "0.1.69".to_string()
@@ -6732,6 +6765,41 @@ mod tests {
             .expect("文本块");
         assert!(text.contains("<tool_call>"), "应降级成文本形态: {text}");
         assert!(text.contains("ls"), "{text}");
+    }
+
+    #[test]
+    fn build_trae_body_with_route_configures_max_mode() {
+        use crate::gateway::ir::{IrMessage, IrPart, IrRole};
+        let ir = IrRequest {
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            model: "trae_cn/deepseek-v4.1-flash@max".to_string(),
+            stream: true,
+            system_prompt: None,
+            messages: vec![IrMessage {
+                role: IrRole::User,
+                parts: vec![IrPart::Text("hello".to_string())],
+            }],
+            tools: Vec::new(),
+            tool_choice: None,
+            max_tokens: None,
+            temperature: None,
+        };
+        let route = TraeRouteMeta {
+            config_name: "deepseek-v4.1-flash".to_string(),
+            model_name: Some("DeepSeek-V4.1-Flash__max".to_string()),
+            is_max: true,
+            context_window: Some(1_000_000),
+            max_output_tokens: Some(65_536),
+        };
+        let body = build_trae_body_with_route(&ir, &route).expect("应能构造 MAX 请求体");
+        assert_eq!(body["config_name"], "deepseek-v4.1-flash");
+        assert_eq!(body["model"], "deepseek-v4.1-flash");
+        assert_eq!(body["model_name"], "DeepSeek-V4.1-Flash__max");
+        assert_eq!(body["max_tokens"], 65_536);
+        assert_eq!(
+            body["user_message_context"]["model_info"]["prompt_max_tokens"],
+            1_000_000 - 65_536
+        );
     }
 
     #[test]

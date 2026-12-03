@@ -3000,9 +3000,10 @@ export function PoolPrototypeProvider({
       const lowRate = options
         .filter(
           (o) =>
-            o.isFree ||
-            (typeof o.creditMultiplier === "number" && o.creditMultiplier <= 0.25) ||
-            /flash|turbo|mini|fast/i.test(o.id)
+            !o.id.includes("@") &&
+            (o.isFree ||
+              (typeof o.creditMultiplier === "number" && o.creditMultiplier <= 0.25) ||
+              /flash|turbo|mini|fast/i.test(o.id))
         )
         .map((o) => o.id);
       if (lowRate.length === 0) {

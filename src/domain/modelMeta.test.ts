@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { formatModelSpec, formatModelSpecTitle, formatTokenCount } from "./modelMeta";
+import {
+  formatModelSpec,
+  formatModelSpecTitle,
+  formatTokenCount,
+  hasDistinctContextTiers,
+  splitModelTierId,
+} from "./modelMeta";
 
 describe("模型规格格式化", () => {
   it("按百万/千分档展示，区分 1024 与十进制标称，且不编造数字", () => {
@@ -40,5 +46,32 @@ describe("模型规格格式化", () => {
     expect(
       formatModelSpecTitle({ contextWindow: 1_000_000, contextSource: "meta" })
     ).toContain("models.dev 理论上限");
+  });
+
+  it("能正确拆分 @max 档位后缀并识别真伪多档位", () => {
+    expect(splitModelTierId("qwen4-max@max")).toEqual({
+      baseId: "qwen4-max",
+      tierKey: "max",
+    });
+    expect(splitModelTierId("qwen4-max")).toEqual({
+      baseId: "qwen4-max",
+      tierKey: null,
+    });
+    expect(
+      hasDistinctContextTiers({
+        contextWindowTiers: [
+          { key: "dev", label: "标准", tokens: 200_000 },
+          { key: "max", label: "MAX", tokens: 200_000 },
+        ],
+      })
+    ).toBe(false);
+    expect(
+      hasDistinctContextTiers({
+        contextWindowTiers: [
+          { key: "dev", label: "标准", tokens: 200_000 },
+          { key: "max", label: "MAX", tokens: 1_000_000 },
+        ],
+      })
+    ).toBe(true);
   });
 });

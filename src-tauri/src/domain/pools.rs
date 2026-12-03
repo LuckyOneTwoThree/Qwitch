@@ -19,6 +19,29 @@ type ModelLimitEntry = (Option<u64>, Option<u64>, bool);
 type LiveModelLimits = HashMap<(String, String), ModelLimitEntry>;
 
 static LIVE_MODEL_LIMITS: RwLock<Option<LiveModelLimits>> = RwLock::new(None);
+/// 实时探测得到的 `(tool_id, canonical_model_id) -> upstream_model_name`（如 Trae `model_detail_list[].model_name`）。
+static LIVE_UPSTREAM_MODEL_NAMES: RwLock<Option<HashMap<(String, String), String>>> =
+    RwLock::new(None);
+
+/// 拆分模型 ID 末尾的上下文档位后缀（如 `"qwen4-max@max"` -> `("qwen4-max", Some("max"))`）。
+pub fn split_model_tier_suffix(bare_model_id: &str) -> (&str, Option<&str>) {
+    let trimmed = bare_model_id.trim();
+    if let Some((base, tier)) = trimmed.rsplit_once('@') {
+        if !base.is_empty() && !tier.is_empty() {
+            return (base, Some(tier));
+        }
+    }
+    (trimmed, None)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TraeRouteMeta {
+    pub config_name: String,
+    pub model_name: Option<String>,
+    pub is_max: bool,
+    pub context_window: Option<u64>,
+    pub max_output_tokens: Option<u64>,
+}
 
 /// 工具 ID 别名归一：注册与查询使用同一套 key 规则。
 fn wire_registry_tool_key(tool_id: &str) -> &str {
@@ -79,6 +102,57 @@ pub fn register_live_wire_ids(tool_id: &str, models: &[UpstreamModelOption]) {
                 is_authoritative,
             ),
         );
+    }
+    let mut names_guard = match LIVE_UPSTREAM_MODEL_NAMES.write() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let names_map = names_guard.get_or_insert_with(HashMap::new);
+    for model in models {
+        if !matches!(model.source.as_str(), "live" | "client" | "manual") {
+            continue;
+        }
+        if let Some(name) = model
+            .upstream_model_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            names_map.insert((key.clone(), model.id.clone()), name.to_string());
+        }
+    }
+}
+
+/// 解析 Trae 上游请求路由元信息（基础 `config_name`、`__dev`/`__max` `model_name` 与上下文窗口上限）。
+pub fn resolve_trae_route_meta(tool_id: &str, bare_model_id: &str) -> TraeRouteMeta {
+    let key = wire_registry_tool_key(tool_id).to_string();
+    let trimmed = bare_model_id.trim();
+    let (base_id, tier) = split_model_tier_suffix(trimmed);
+    let is_max = tier.is_some_and(|t| t.eq_ignore_ascii_case("max"));
+    let config_name = resolve_vendor_wire_model_id(tool_id, base_id);
+    let lookup_id = trimmed.to_ascii_lowercase();
+    let registered_name = LIVE_UPSTREAM_MODEL_NAMES
+        .read()
+        .ok()
+        .and_then(|guard| {
+            guard
+                .as_ref()
+                .and_then(|map| map.get(&(key, lookup_id)).cloned())
+        });
+    let model_name = registered_name.or_else(|| {
+        if is_max && !config_name.is_empty() {
+            Some(format!("{config_name}__max"))
+        } else {
+            None
+        }
+    });
+    let (context_window, max_output_tokens) = resolve_model_limits(Some(tool_id), trimmed);
+    TraeRouteMeta {
+        config_name,
+        model_name,
+        is_max,
+        context_window,
+        max_output_tokens,
     }
 }
 
@@ -466,6 +540,9 @@ pub struct UpstreamModelOption {
     pub display_name: String,
     /// 该上游工具实际发请求时使用的底层模型 ID（例如 Qoder CN 为 "dmodel", Trae CN 为 "DeepSeek-V4-Pro"）
     pub vendor_wire_id: String,
+    /// 上游明细中的精确模型名（例如 Trae `model_detail_list[].model_name` 里的 `DeepSeek-V4.1-Flash__max`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_model_name: Option<String>,
     /// 积分消耗倍率（如 Some(0.5), Some(0.0)），未知时为 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credit_multiplier: Option<f64>,
@@ -973,6 +1050,7 @@ pub fn normalize_upstream_model(
                 id: spec.canonical_id.to_string(),
                 display_name: spec.display_name.to_string(),
                 vendor_wire_id: wire,
+                upstream_model_name: None,
                 credit_multiplier,
                 is_free,
                 context_window: None,
@@ -995,6 +1073,7 @@ pub fn normalize_upstream_model(
         id: normalized_id.clone(),
         display_name,
         vendor_wire_id: wire,
+        upstream_model_name: None,
         credit_multiplier,
         is_free,
         context_window: None,
@@ -1124,6 +1203,10 @@ pub fn dedup_model_options(options: Vec<UpstreamModelOption>) -> Vec<UpstreamMod
 /// 将号池内归一化标准模型 ID（或原始 ID）还原为指定上游工具 API 所需的真实 `vendor_wire_id`
 pub fn resolve_vendor_wire_model_id(tool_id: &str, canonical_or_raw_model_id: &str) -> String {
     let trimmed = canonical_or_raw_model_id.trim();
+    let (base_trimmed, tier_suffix) = split_model_tier_suffix(trimmed);
+    if tier_suffix.is_some() {
+        return resolve_vendor_wire_model_id(tool_id, base_trimmed);
+    }
     let lower = trimmed.to_ascii_lowercase();
     let cid = map_raw_to_canonical_id(tool_id, trimmed, None).unwrap_or(lower.as_str());
 
@@ -1579,17 +1662,23 @@ pub fn compute_agent_exposed_models(
                 > 1;
             let (scoped_tid, bare_model) = split_scoped_model_id(&item.policy.model_id);
             let display_name = if let Some(tid) = scoped_tid {
-                let human_label = default_model_options_for_tool(tid)
+                let (base_model, tier_suffix) = split_model_tier_suffix(bare_model);
+                let base_label = default_model_options_for_tool(tid)
                     .into_iter()
-                    .find(|o| o.id == bare_model)
+                    .find(|o| o.id == base_model)
                     .map(|o| o.display_name)
                     .or_else(|| {
                         CANONICAL_MODEL_SPECS
                             .iter()
-                            .find(|s| s.canonical_id == bare_model)
+                            .find(|s| s.canonical_id == base_model)
                             .map(|s| s.display_name.to_string())
                     })
-                    .unwrap_or_else(|| bare_model.to_string());
+                    .unwrap_or_else(|| base_model.to_string());
+                let human_label = match tier_suffix {
+                    Some("max") => format!("{base_label} (MAX)"),
+                    Some(other) if !other.is_empty() => format!("{base_label} ({other})"),
+                    _ => base_label,
+                };
                 let base_name = format!("{} · {}", tool_display_name(tid), human_label);
                 if collision {
                     format!("{base_name} · {}", item.pool.name)
@@ -1876,6 +1965,7 @@ mod tests {
             id: "kimi-k4-preview".into(),
             display_name: "Kimi K4 Preview".into(),
             vendor_wire_id: "Kimi-K4-Preview".into(),
+            upstream_model_name: None,
             credit_multiplier: None,
             is_free: false,
             context_window: None,
@@ -1906,6 +1996,7 @@ mod tests {
             id: "deepseek-v4-pro".into(),
             display_name: "DeepSeek-V4-Pro".into(),
             vendor_wire_id: "deepseek-v4-pro".into(),
+            upstream_model_name: None,
             credit_multiplier: None,
             is_free: false,
             context_window: None,
@@ -1983,6 +2074,7 @@ mod tests {
             id: "deepseek-v4.1-flash".into(),
             display_name: "DeepSeek-V4.1-Flash".into(),
             vendor_wire_id: "deepseek-v4.1-flash".into(),
+            upstream_model_name: None,
             credit_multiplier: None,
             is_free: false,
             context_window: Some(128_000),
@@ -2000,6 +2092,7 @@ mod tests {
             id: "deepseek-v4.1-flash".into(),
             display_name: "DeepSeek-V4.1-Flash".into(),
             vendor_wire_id: "deepseek-v4.1-flash".into(),
+            upstream_model_name: None,
             credit_multiplier: None,
             is_free: false,
             context_window: None,
@@ -2021,6 +2114,7 @@ mod tests {
             id: "preset-only-model".into(),
             display_name: "Preset Only".into(),
             vendor_wire_id: "preset-wire-id".into(),
+            upstream_model_name: None,
             credit_multiplier: None,
             is_free: false,
             context_window: None,

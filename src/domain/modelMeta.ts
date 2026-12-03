@@ -22,6 +22,34 @@ export function formatTokenCount(tokens?: number | null): string | null {
   return `${Math.round(tokens / 1000)}K`;
 }
 
+/** 拆分模型 ID 末尾的上下文档位后缀（如 `"qwen4-max@max"` -> `{ baseId: "qwen4-max", tierKey: "max" }`）。 */
+export function splitModelTierId(id: string): { baseId: string; tierKey: string | null } {
+  const trimmed = id.trim();
+  const atIdx = trimmed.lastIndexOf("@");
+  if (atIdx > 0 && atIdx < trimmed.length - 1) {
+    return {
+      baseId: trimmed.slice(0, atIdx),
+      tierKey: trimmed.slice(atIdx + 1),
+    };
+  }
+  return { baseId: trimmed, tierKey: null };
+}
+
+/** 仅当模型存在至少两个不同格式化上下文档位时返回 true，过滤 dev == max 同值伪多档。 */
+export function hasDistinctContextTiers(opt: ModelSpecInput): boolean {
+  const tiers = opt.contextWindowTiers;
+  if (!tiers || tiers.length < 2) return false;
+  const distinct = new Set<string>();
+  for (const tier of tiers) {
+    const label = formatTokenCount(tier.tokens);
+    if (label) {
+      distinct.add(label);
+      if (distinct.size >= 2) return true;
+    }
+  }
+  return false;
+}
+
 export interface ModelSpecInput {
   contextWindow?: number;
   maxOutputTokens?: number;

@@ -306,6 +306,51 @@ fn parse_context_window_tiers(val: &Value) -> Vec<ContextWindowTier> {
     tiers
 }
 
+/// 仅当多档位存在至少两个不同的有效 token 上限时，才视为真多档位（过滤 dev == max 同值伪多档）。
+fn has_distinct_tiers(tiers: &[ContextWindowTier]) -> bool {
+    let mut distinct = HashSet::new();
+    for t in tiers {
+        if t.tokens > 0 {
+            distinct.insert(t.tokens);
+            if distinct.len() >= 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 从 Trae `model_detail_list` 中提取指定后缀（`__dev` / `__max`）的 `(model_name, max_tokens)`。
+fn extract_trae_detail_limit(
+    obj: &Map<String, Value>,
+    suffix: &str,
+) -> Option<(String, Option<u64>)> {
+    let list = obj.get("model_detail_list")?.as_array()?;
+    for item in list {
+        let Some(name) = item
+            .get("model_name")
+            .or_else(|| item.get("config_name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if name.to_ascii_lowercase().ends_with(suffix) {
+            let max_out = [
+                item.get("max_tokens"),
+                item.get("max_output_tokens"),
+                item.get("maxTokens"),
+            ]
+            .into_iter()
+            .flatten()
+            .find_map(|v| v.as_u64().filter(|&n| n > 0));
+            return Some((name.to_string(), max_out));
+        }
+    }
+    None
+}
+
 /// 从上游模型 JSON 节点提取实测上下文窗口、最大输出与多档位信息。
 fn extract_live_context_limits(obj: &Value) -> (Option<u64>, Option<u64>, Vec<ContextWindowTier>) {
     let tiers = obj
@@ -754,6 +799,61 @@ fn push_trae_config_entry(obj: &Map<String, Value>, out: &mut Vec<UpstreamModelO
     let obj_val = Value::Object(obj.clone());
     let (ctx, max_out, tiers) = extract_live_context_limits(&obj_val);
     apply_live_context_limits(&mut opt, ctx, max_out, tiers, "live");
+
+    let dev_detail = extract_trae_detail_limit(obj, "__dev");
+    let max_detail = extract_trae_detail_limit(obj, "__max");
+    if let Some((dev_name, dev_max_out)) = dev_detail {
+        opt.upstream_model_name = Some(dev_name);
+        if opt.max_output_tokens.is_none() {
+            opt.max_output_tokens = dev_max_out;
+        }
+        if let (Some(c), Some(o)) = (opt.context_window, opt.max_output_tokens) {
+            if o > c {
+                opt.max_output_tokens = None;
+            }
+        }
+    }
+
+    let dev_ctx = opt
+        .context_window_tiers
+        .iter()
+        .find(|t| t.key == "dev")
+        .map(|t| t.tokens)
+        .or(opt.context_window)
+        .unwrap_or(0);
+    let max_ctx = opt
+        .context_window_tiers
+        .iter()
+        .find(|t| t.key == "max")
+        .map(|t| t.tokens)
+        .unwrap_or(0);
+
+    if !has_distinct_tiers(&opt.context_window_tiers) {
+        opt.context_window_tiers.clear();
+    }
+
+    if let Some((max_name, max_out_limit)) = max_detail {
+        if max_ctx > dev_ctx && max_ctx > 0 {
+            opt.context_window_tiers.clear();
+            let mut max_opt = opt.clone();
+            max_opt.id = format!("{}@max", opt.id);
+            max_opt.display_name = format!("{} (MAX)", opt.display_name);
+            max_opt.upstream_model_name = Some(max_name);
+            max_opt.context_window = Some(max_ctx);
+            max_opt.max_output_tokens = max_out_limit.or(opt.max_output_tokens);
+            if let (Some(c), Some(o)) = (max_opt.context_window, max_opt.max_output_tokens) {
+                if o > c {
+                    max_opt.max_output_tokens = None;
+                }
+            }
+            max_opt.context_window_tiers.clear();
+            max_opt.context_source = Some("live".to_string());
+            out.push(opt);
+            out.push(max_opt);
+            return;
+        }
+    }
+
     out.push(opt);
 }
 
@@ -3188,8 +3288,20 @@ mod tests {
                             "context_window_tokens": { "dev": 256000, "max": 1000000 },
                             "display_contact_config": r#"{"consumption_rate":{"enable":true,"data":{"rate":0.12}}}"#,
                             "model_detail_list": [
-                                { "model_name": "DeepSeek-V4.1-Flash__dev" },
-                                { "model_name": "DeepSeek-V4.1-Flash__max" }
+                                { "model_name": "DeepSeek-V4.1-Flash__dev", "max_tokens": 32768 },
+                                { "model_name": "DeepSeek-V4.1-Flash__max", "max_tokens": 65536 }
+                            ]
+                        },
+                        {
+                            "config_name": "glm-5",
+                            "display_name": "GLM-5",
+                            "usage": "chat_completion",
+                            "config_switch": true,
+                            "status": true,
+                            "context_window_tokens": { "dev": 200000, "max": 200000 },
+                            "model_detail_list": [
+                                { "model_name": "glm-5__dev" },
+                                { "model_name": "glm-5__max" }
                             ]
                         },
                         {
@@ -3231,26 +3343,38 @@ mod tests {
         });
         let parsed = parse_trae_detail_param(&body);
         let ids: Vec<&str> = parsed.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, vec!["deepseek-v4.1-flash", "enterprise-qwen-max"]);
+        assert_eq!(
+            ids,
+            vec![
+                "deepseek-v4.1-flash",
+                "deepseek-v4.1-flash@max",
+                "glm-5",
+                "enterprise-qwen-max"
+            ]
+        );
         assert_eq!(parsed[0].credit_multiplier, Some(0.12));
         assert_eq!(parsed[0].context_window, Some(256000));
         assert_eq!(parsed[0].context_source.as_deref(), Some("live"));
-        assert_eq!(parsed[0].max_output_tokens, None);
+        assert_eq!(parsed[0].max_output_tokens, Some(32768));
         assert_eq!(
-            parsed[0].context_window_tiers,
-            vec![
-                crate::domain::ContextWindowTier {
-                    key: "dev".into(),
-                    label: "标准".into(),
-                    tokens: 256000,
-                },
-                crate::domain::ContextWindowTier {
-                    key: "max".into(),
-                    label: "MAX".into(),
-                    tokens: 1000000,
-                },
-            ]
+            parsed[0].upstream_model_name.as_deref(),
+            Some("DeepSeek-V4.1-Flash__dev")
         );
+        assert!(parsed[0].context_window_tiers.is_empty());
+
+        // MAX 档作为独立 @max 模型暴露，带真实 1M 上下文与 __max 上游明细名
+        assert_eq!(parsed[1].vendor_wire_id, "DeepSeek-V4.1-Flash");
+        assert_eq!(
+            parsed[1].upstream_model_name.as_deref(),
+            Some("DeepSeek-V4.1-Flash__max")
+        );
+        assert_eq!(parsed[1].context_window, Some(1_000_000));
+        assert_eq!(parsed[1].max_output_tokens, Some(65536));
+        assert_eq!(parsed[1].credit_multiplier, Some(0.12));
+
+        // dev == max 同值不拆分、不误标多档
+        assert_eq!(parsed[2].context_window, Some(200000));
+        assert!(parsed[2].context_window_tiers.is_empty());
     }
 
     #[tokio::test]

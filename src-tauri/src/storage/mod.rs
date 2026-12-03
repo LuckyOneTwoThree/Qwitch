@@ -1220,59 +1220,71 @@ impl QwitchDatabase {
 
         let backup = self.db_path.with_extension("db.pre-pii-migration.bak");
         let created_backup = if !backup.exists() && self.db_path.exists() {
+            // 先以 0o600 创建空备份文件再写入，避免默认 umask 产生短暂全局可读窗口。
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                let _ = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&backup)
+                    .map_err(|e| StorageError::Crypto(format!("创建迁移备份文件失败: {e}")))?;
+            }
             // 改用 SQLite 在线 Backup API 生成一致性快照（含 WAL 状态），
             // 避免 WAL 模式下直接 fs::copy 主库文件造成快照不一致/丢 WAL 页。
             let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-            let mut dest = Connection::open(&backup)
-                .map_err(|e| StorageError::Crypto(format!("创建迁移备份库失败: {e}")))?;
-            {
+            let backup_res = (|| -> Result<(), StorageError> {
+                let mut dest = Connection::open(&backup)
+                    .map_err(|e| StorageError::Crypto(format!("创建迁移备份库失败: {e}")))?;
                 let backup_op = rusqlite::backup::Backup::new(&conn, &mut dest)
                     .map_err(|e| StorageError::Crypto(format!("迁移前备份初始化失败: {e}")))?;
                 backup_op
                     .run_to_completion(5, std::time::Duration::from_millis(20), None)
                     .map_err(|e| StorageError::Crypto(format!("迁移前备份数据库失败: {e}")))?;
-            }
-            drop(dest);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o600));
+                Ok(())
+            })();
+            if let Err(e) = backup_res {
+                let _ = std::fs::remove_file(&backup);
+                return Err(e);
             }
             true
         } else {
             false
         };
 
-        // 单事务原子提交数据迁移与完成标记
-        let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        let tx = conn.transaction()?;
-        for (id, new_label) in account_updates {
+        // 单事务原子提交数据迁移与完成标记；若事务失败会自动回滚，清理临时备份避免遗留未脱敏数据
+        let tx_res: Result<(), StorageError> = (|| {
+            let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let tx = conn.transaction()?;
+            for (id, new_label) in account_updates {
+                tx.execute(
+                    "UPDATE accounts SET label = ?1 WHERE id = ?2",
+                    params![new_label, id],
+                )?;
+            }
+            for (id, sanitized) in log_updates {
+                tx.execute(
+                    "UPDATE action_logs SET message_sanitized = ?1 WHERE id = ?2",
+                    params![sanitized, id],
+                )?;
+            }
+            let now = Utc::now().to_rfc3339();
             tx.execute(
-                "UPDATE accounts SET label = ?1 WHERE id = ?2",
-                params![new_label, id],
+                "INSERT INTO app_settings (key, value_json, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+                params![FLAG, "\"done\"", now],
             )?;
-        }
-        for (id, sanitized) in log_updates {
-            tx.execute(
-                "UPDATE action_logs SET message_sanitized = ?1 WHERE id = ?2",
-                params![sanitized, id],
-            )?;
-        }
-        let now = Utc::now().to_rfc3339();
-        tx.execute(
-            "INSERT INTO app_settings (key, value_json, updated_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
-            params![FLAG, "\"done\"", now],
-        )?;
-        tx.commit()?;
-        drop(conn);
+            tx.commit()?;
+            Ok(())
+        })();
 
         if created_backup || backup.exists() {
             let _ = std::fs::remove_file(&backup);
         }
-        Ok(())
+        tx_res
     }
 
     /// 取最近若干条账号密文样本，用于主密钥多样本容错校验。

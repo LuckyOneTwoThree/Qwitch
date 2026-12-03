@@ -273,12 +273,17 @@ jobs:
       - name: Publish formal GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag_name }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
           else
-            TAG="${{ github.ref_name }}"
+            TAG="$REF_NAME"
           fi
 
           if [[ "$TAG" == *-* ]]; then
@@ -311,7 +316,7 @@ jobs:
           PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
           if [ -n "$PREV_TAG" ]; then
             printf '\n**完整差异**：https://github.com/%s/compare/%s...%s\n' \
-              "${{ github.repository }}" "$PREV_TAG" "$TAG" >> release-notes.md
+              "$REPO" "$PREV_TAG" "$TAG" >> release-notes.md
           fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -324,7 +329,7 @@ jobs:
               --notes-file release-notes.md
           else
             gh release create "$TAG" release-assets/* \
-              --target "${{ github.sha }}" \
+              --target "$TARGET_SHA" \
               --title "Qwitch $TAG" \
               --notes-file release-notes.md \
               "$RELEASE_FLAG"

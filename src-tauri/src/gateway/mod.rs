@@ -18,10 +18,10 @@ use crate::adapter::ToolAdapter;
 use crate::agent_wiring::{agent_id_from_token, detect_bridge_runtime, detect_global_proxy_active};
 use crate::domain::{
     compute_agent_exposed_models, resolve_trae_route_meta, resolve_vendor_wire_model_id,
-    upstream_model_protocol, AccountPool, CredentialEnvelope, CredentialPayload, GatewayRuntimeState,
-    PoolMember, RoutingAttempt, RoutingAttemptOutcome, RoutingTraceItem, RoutingTraceStatus,
-    RunPoolSimulationInput, RunPoolSimulationResult, SimulationFailureMode, TargetAgentId,
-    TraeRouteMeta, WireProtocolKind,
+    upstream_model_protocol, AccountPool, CredentialEnvelope, CredentialPayload,
+    GatewayRuntimeState, PoolMember, RoutingAttempt, RoutingAttemptOutcome, RoutingTraceItem,
+    RoutingTraceStatus, RunPoolSimulationInput, RunPoolSimulationResult, SimulationFailureMode,
+    TargetAgentId, TraeRouteMeta, WireProtocolKind,
 };
 use crate::storage::QwitchDatabase;
 
@@ -400,6 +400,7 @@ impl GatewayRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(account_id);
+        crate::gateway::doubao::forget_account(account_id);
         self.invalidate_routing_snapshot();
     }
 
@@ -447,6 +448,7 @@ impl GatewayRuntime {
         if already_running {
             return Ok(port);
         }
+        let _ = db.hydrate_live_model_registries();
 
         // 同步版 `stop_server()` 只发关闭信号就返回，accept 循环此刻可能还没释放监听。
         // 若紧接着重新监听同一端口，就会撞上 EADDRINUSE（托盘快速「关→开」、改端口、
@@ -2220,11 +2222,7 @@ pub(crate) async fn send_standard_http_stream(
     upstream_model: &str,
     opts: StandardHttpOptions<'_>,
 ) -> Result<reqwest::Response, String> {
-    let client = if crate::domain::is_api_provider_tool_id(&member.tool_id) {
-        limited_redirect_long_running_http_client()
-    } else {
-        long_running_http_client()
-    };
+    let client = limited_redirect_long_running_http_client();
     let (_, bare) = crate::domain::split_scoped_model_id(upstream_model);
     let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare);
     let (base_url, token, extra_headers, cred_extra_headers) =
@@ -2269,7 +2267,9 @@ pub(crate) async fn send_standard_http_stream(
     for (k, v) in &extra_headers {
         req = req.header(*k, v);
     }
-    req.send().await.map_err(|e| format!("上游请求失败: {e}"))
+    req.send()
+        .await
+        .map_err(|e| format!("上游请求失败: {}", e.without_url()))
 }
 
 pub(crate) async fn send_minimax_stream(
@@ -2300,7 +2300,9 @@ pub(crate) async fn send_minimax_stream(
     for (k, v) in &extra_headers {
         req = req.header(*k, v);
     }
-    req.send().await.map_err(|e| format!("上游请求失败: {e}"))
+    req.send()
+        .await
+        .map_err(|e| format!("上游请求失败: {}", e.without_url()))
 }
 
 /// 码道 CodeArts 的对话上游。
@@ -3310,22 +3312,18 @@ fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str, tool_names: &[S
         }
     }
     let split = textcalls::split_text_calls(&text_all, tool_names);
+    let no_usage: Option<Value> = None;
     push_chunk(
         &mut out,
         json!({ "role": "assistant", "content": "" }),
         None,
-        &usage_obj,
+        &no_usage,
     );
     for r in reasoning_all {
-        push_chunk(
-            &mut out,
-            json!({ "reasoning_content": r }),
-            None,
-            &usage_obj,
-        );
+        push_chunk(&mut out, json!({ "reasoning_content": r }), None, &no_usage);
     }
     if !split.text.is_empty() {
-        push_chunk(&mut out, json!({ "content": split.text }), None, &usage_obj);
+        push_chunk(&mut out, json!({ "content": split.text }), None, &no_usage);
     }
     if !split.calls.is_empty() {
         // 与 OpenAI 流式工具调用同形：首帧给 id/name，次帧给 arguments
@@ -3340,7 +3338,7 @@ fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str, tool_names: &[S
                     "function": { "name": call.name, "arguments": "" },
                 }]}),
                 None,
-                &usage_obj,
+                &no_usage,
             );
             push_chunk(
                 &mut out,
@@ -3349,7 +3347,7 @@ fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str, tool_names: &[S
                     "function": { "arguments": call.arguments },
                 }]}),
                 None,
-                &usage_obj,
+                &no_usage,
             );
         }
         finish_reason = "tool_calls".to_string();
@@ -4607,11 +4605,7 @@ pub(crate) async fn call_standard_http_buffered(
     upstream_model: &str,
     opts: StandardHttpOptions<'_>,
 ) -> Result<(u16, String), String> {
-    let client = if crate::domain::is_api_provider_tool_id(&member.tool_id) {
-        limited_redirect_long_running_http_client()
-    } else {
-        long_running_http_client()
-    };
+    let client = limited_redirect_long_running_http_client();
     let (base_url, token, extra_headers, cred_extra_headers) =
         resolve_standard_http_auth(member, cred, &opts)?;
     let (_, bare_upstream_model) = crate::domain::split_scoped_model_id(upstream_model);

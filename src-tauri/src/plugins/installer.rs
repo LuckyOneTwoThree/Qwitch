@@ -148,7 +148,15 @@ pub fn stage_zip_plugin(
         let mut archive =
             zip::ZipArchive::new(file).map_err(|e| format!("无效的 ZIP 压缩包: {e}"))?;
 
+        const MAX_PLUGIN_ARCHIVE_ENTRIES: usize = MAX_PLUGIN_FILES * 4;
+        if archive.len() > MAX_PLUGIN_ARCHIVE_ENTRIES {
+            return Err(format!(
+                "ZIP 条目总数超过 {MAX_PLUGIN_ARCHIVE_ENTRIES} 上限"
+            ));
+        }
+
         let mut file_count = 0usize;
+        let mut dir_count = 0usize;
         let mut total_bytes = 0u64;
 
         for i in 0..archive.len() {
@@ -185,6 +193,10 @@ pub fn stage_zip_plugin(
 
             let dest = staging_dir.join(&rel_path);
             if entry.is_dir() {
+                dir_count += 1;
+                if dir_count > MAX_PLUGIN_FILES {
+                    return Err(format!("ZIP 目录数超过 {MAX_PLUGIN_FILES} 上限"));
+                }
                 std::fs::create_dir_all(&dest)
                     .map_err(|e| format!("创建目录失败 {}: {e}", dest.display()))?;
                 continue;

@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useState, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 export interface SlidingIndicatorStyle {
   left: number;
@@ -8,20 +8,28 @@ export interface SlidingIndicatorStyle {
 
 /**
  * 测量容器内当前激活 Tab/分段按钮的偏移与宽度，用于渲染平滑滑动的高亮指示器。
+ * 支持容器条件挂载/重挂载、语言切换或徽标宽度变化，并在卸载时断开 ResizeObserver。
  */
 export function useSlidingIndicator(
   containerRef: RefObject<HTMLElement | null>,
-  activeKey: string
+  activeKey: string,
+  depKey?: string | number | boolean
 ): SlidingIndicatorStyle {
   const [indicator, setIndicator] = useState<SlidingIndicatorStyle>({
     left: 0,
     width: 0,
     ready: false,
   });
+  const observerRef = useRef<ResizeObserver | null>(null);
+  const observedContainerRef = useRef<HTMLElement | null>(null);
+  const observedActiveRef = useRef<HTMLElement | null>(null);
 
   const measure = useCallback(() => {
     const container = containerRef.current;
-    if (!container) return;
+    if (!container) {
+      setIndicator((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+      return;
+    }
 
     const escaped =
       typeof CSS !== "undefined" && typeof CSS.escape === "function"
@@ -32,6 +40,16 @@ export function useSlidingIndicator(
       container.querySelector<HTMLElement>(`[data-tab-key="${escaped}"]`) ??
       container.querySelector<HTMLElement>('[aria-selected="true"]') ??
       container.querySelector<HTMLElement>('[aria-pressed="true"]');
+
+    if (observerRef.current && observedActiveRef.current !== activeEl) {
+      if (observedActiveRef.current) {
+        observerRef.current.unobserve(observedActiveRef.current);
+      }
+      if (activeEl) {
+        observerRef.current.observe(activeEl);
+      }
+      observedActiveRef.current = activeEl;
+    }
 
     if (!activeEl) {
       setIndicator((prev) => (prev.ready ? { ...prev, ready: false } : prev));
@@ -52,22 +70,47 @@ export function useSlidingIndicator(
     );
   }, [containerRef, activeKey]);
 
+  const measureRef = useRef(measure);
+  measureRef.current = measure;
+
+  // 每次提交检查容器 DOM 是否刚从 null 挂载或被替换为新节点，避免条件渲染导致漏测或泄漏旧节点观察器
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (observedContainerRef.current !== container) {
+      if (observerRef.current) {
+        observerRef.current.disconnect();
+        observerRef.current = null;
+      }
+      observedActiveRef.current = null;
+      observedContainerRef.current = container;
+      if (container && typeof ResizeObserver !== "undefined") {
+        const ro = new ResizeObserver(() => {
+          measureRef.current();
+        });
+        ro.observe(container);
+        observerRef.current = ro;
+      }
+    }
+    measure();
+  });
+
   useLayoutEffect(() => {
     measure();
-    const container = containerRef.current;
-    if (!container) return;
+  }, [measure, depKey]);
 
+  useLayoutEffect(() => {
     if (typeof ResizeObserver !== "undefined") {
-      const observer = new ResizeObserver(() => {
-        measure();
-      });
-      observer.observe(container);
-      return () => observer.disconnect();
+      return () => {
+        observerRef.current?.disconnect();
+        observerRef.current = null;
+        observedContainerRef.current = null;
+        observedActiveRef.current = null;
+      };
     }
-
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, [containerRef, measure]);
+    const onResize = () => measureRef.current();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   return indicator;
 }

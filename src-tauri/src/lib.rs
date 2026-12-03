@@ -27,7 +27,8 @@ use storage::QwitchDatabase;
 
 /// `tauri dev` 运行的是裸可执行文件，没有 .app bundle 图标，
 /// 运行时把 Qwitch 官方图标写入 NSApplication，避免程序坞显示通用 exec 图标。
-#[cfg(target_os = "macos")]
+/// 仅限 debug 构建生效：Release `.app` 包已内嵌全出血 `icon.icns`，不能在运行时用旧圆角 `icon.png` 覆盖。
+#[cfg(all(target_os = "macos", debug_assertions))]
 fn apply_macos_app_icon() {
     use objc2::AllocAnyThread;
     use objc2_app_kit::{NSApplication, NSImage};
@@ -101,7 +102,7 @@ pub fn run() {
             commands::present_main_window(app);
         }))
         .setup(move |app| {
-            #[cfg(target_os = "macos")]
+            #[cfg(all(target_os = "macos", debug_assertions))]
             apply_macos_app_icon();
 
             let host: Arc<dyn PlatformHost> = Arc::new(NativePlatformHost);
@@ -181,6 +182,11 @@ pub fn run() {
             // 启动时清理已解绑 Agent 的休眠专属池残留模型与策略。
             if let Err(e) = db.cleanup_unbound_dedicated_pools() {
                 eprintln!("Qwitch 休眠专属池清理失败: {e}");
+            }
+            // 启动预热：将 SQLite 中的实测/人工模型清单注册进进程内路由元信息表，
+            // 确保开机自启或托盘直启网关时 Trae @max 等上下文窗口与 upstream_model_name 立即可用。
+            if let Err(e) = db.hydrate_live_model_registries() {
+                eprintln!("Qwitch 模型路由元信息预热失败: {e}");
             }
             let startup_settings = commands::load_app_settings(&db);
             platform::sync_custom_client_paths(&startup_settings.custom_client_paths);

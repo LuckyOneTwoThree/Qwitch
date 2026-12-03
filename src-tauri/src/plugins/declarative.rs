@@ -125,11 +125,16 @@ pub fn validate_declarative_config_path(raw: &str) -> Result<(), String> {
             "声明式入口配置路径仅允许 .json 或 .jsonc 文件: {raw}"
         ));
     }
+    let norm_lower = normalized.to_ascii_lowercase();
     let rest_lower = rest.to_ascii_lowercase();
     if rest_lower == ".qwitch"
         || rest_lower.starts_with(".qwitch/")
         || rest_lower.contains("/.qwitch/")
         || rest_lower.contains("dev.qwitch.app")
+        || rest_lower.contains("application support/qwitch")
+        || rest_lower.contains(".local/share/qwitch")
+        || ((norm_lower.starts_with("%appdata%/") || norm_lower.starts_with("%localappdata%/"))
+            && (rest_lower == "qwitch" || rest_lower.starts_with("qwitch/")))
     {
         return Err(format!(
             "声明式入口配置路径禁止指向 Qwitch 自身数据目录: {raw}"
@@ -603,5 +608,14 @@ mod tests {
         );
         assert!(validate_declarative_config_path("%APPDATA%/../evil.json").is_err());
         assert!(validate_declarative_config_path("   ").is_err());
+        assert!(validate_declarative_config_path(
+            "~/Library/Application Support/qwitch/plugins/p/manifest.json"
+        )
+        .is_err());
+        assert!(
+            validate_declarative_config_path("~/.local/share/qwitch/plugins/p/manifest.json")
+                .is_err()
+        );
+        assert!(validate_declarative_config_path("%APPDATA%\\qwitch\\settings.json").is_err());
     }
 }

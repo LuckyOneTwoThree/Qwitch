@@ -48,31 +48,59 @@ pub fn streaming_http_client() -> &'static reqwest::Client {
     })
 }
 
-/// 只允许「同主机」重定向的策略：用于自定义 API 厂商的上游请求与探测。
+/// 只允许「同主机且不降级」重定向的策略：用于上游请求与探测。
 ///
 /// 完全禁止重定向会误伤常见的中转站（`http` → `https`、域名 CNAME 到网关、
 /// `/v1` 尾斜杠补全都会回 301/308）；而直接跟随又会在跨主机重定向时把
 /// `x-api-key` 这类自定义认证头一起送出去（reqwest 只会剥离 `Authorization`）。
-/// 因此：同 host 跟随，跨 host 直接报错，并在错误信息里说明原因。
+/// 因此：仅允许同 host 且同端口（或 `http:80 → https:443` 升级）跟随；
+/// 禁止跨 host、禁止 `https → http` 降级、禁止同主机跨端口跳转。
+pub fn is_safe_same_host_redirect(prev: &reqwest::Url, next: &reqwest::Url) -> bool {
+    let Some(host) = next.host_str() else {
+        return false;
+    };
+    let Some(prev_host) = prev.host_str() else {
+        return false;
+    };
+    if !host.eq_ignore_ascii_case(prev_host) {
+        return false;
+    }
+    let prev_scheme = prev.scheme();
+    let next_scheme = next.scheme();
+    // 禁止 https -> http 降级；仅允许同协议或 http -> https 升级
+    let is_https_upgrade =
+        prev_scheme.eq_ignore_ascii_case("http") && next_scheme.eq_ignore_ascii_case("https");
+    if !prev_scheme.eq_ignore_ascii_case(next_scheme) && !is_https_upgrade {
+        return false;
+    }
+    if is_https_upgrade
+        && prev.port_or_known_default() == Some(80)
+        && next.port_or_known_default() == Some(443)
+    {
+        return true;
+    }
+    prev.port_or_known_default() == next.port_or_known_default()
+}
+
 pub fn same_host_redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() >= 3 {
             return attempt.error(std::io::Error::other("上游重定向次数过多，已中止"));
         }
-        let host = attempt.url().host_str().map(str::to_ascii_lowercase);
-        let prev_host = attempt
-            .previous()
-            .last()
-            .and_then(|u| u.host_str())
-            .map(str::to_ascii_lowercase);
-        if host.is_some() && host == prev_host {
+        let Some(prev) = attempt.previous().last() else {
+            return attempt.error(std::io::Error::other("重定向缺少来源 URL"));
+        };
+        if is_safe_same_host_redirect(prev, attempt.url()) {
             attempt.follow()
         } else {
-            attempt.error(std::io::Error::other(format!(
-                "上游返回跨主机重定向（{} → {}），为避免认证头泄露已拒绝跟随",
-                prev_host.unwrap_or_default(),
-                host.unwrap_or_default()
-            )))
+            let prev_host = prev.host_str().unwrap_or_default();
+            let host = attempt.url().host_str().unwrap_or_default();
+            let msg = format!(
+                "上游返回不安全或跨主机重定向（{}://{prev_host} → {}://{host}），为避免认证头泄露已拒绝跟随",
+                prev.scheme(),
+                attempt.url().scheme(),
+            );
+            attempt.error(std::io::Error::other(msg))
         }
     })
 }
@@ -527,5 +555,24 @@ mod http_mapping_integration_tests {
         // 解析 JSON 必须失败，调用方据此判定为异常而非「已签到」
         let parsed = resp.json::<serde_json::Value>().await;
         assert!(parsed.is_err(), "HTML 响应不得被解析为 JSON 成功体");
+    }
+
+    #[test]
+    fn same_host_redirect_policy_blocks_downgrade_and_cross_port_and_cross_host() {
+        let https_v1 = reqwest::Url::parse("https://api.example.com/v1").unwrap();
+        let https_v2 = reqwest::Url::parse("https://api.example.com/v2/chat").unwrap();
+        let http_same = reqwest::Url::parse("http://api.example.com/v1").unwrap();
+        let https_8443 = reqwest::Url::parse("https://api.example.com:8443/v1").unwrap();
+        let other_host = reqwest::Url::parse("https://evil.example.com/v1").unwrap();
+
+        assert!(super::is_safe_same_host_redirect(&https_v1, &https_v2));
+        assert!(super::is_safe_same_host_redirect(&http_same, &https_v1));
+        assert!(!super::is_safe_same_host_redirect(&https_v1, &http_same));
+        assert!(!super::is_safe_same_host_redirect(&https_v1, &https_8443));
+        assert!(!super::is_safe_same_host_redirect(&https_v1, &other_host));
+
+        let local_a = reqwest::Url::parse("http://127.0.0.1:8080/v1").unwrap();
+        let local_b = reqwest::Url::parse("http://127.0.0.1:9090/v1").unwrap();
+        assert!(!super::is_safe_same_host_redirect(&local_a, &local_b));
     }
 }

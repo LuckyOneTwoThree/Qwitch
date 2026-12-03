@@ -384,6 +384,9 @@ pub fn next_available_at(
         if !crate::plugins::registry::global_is_plugin_enabled(&m.tool_id) {
             continue;
         }
+        if m.tier == MemberTier::T3Fallback && !pool.fallback_api_key_enabled {
+            continue;
+        }
         let model_matches = targets.iter().any(|t| {
             let (scoped, bare_t) = crate::domain::split_scoped_model_id(t);
             let scoped_ok = scoped.is_none_or(|tid| tid == m.tool_id);
@@ -1106,10 +1109,27 @@ mod tests {
             &["claude-sonnet-4.6"],
         );
         hot.cooldown_until_ms = None;
-        let pool_hot = pool_with_members(vec![a, b, hot]);
+        let pool_hot = pool_with_members(vec![a.clone(), b.clone(), hot]);
         assert_eq!(
             next_available_at(&pool_hot, "claude-sonnet-4.6", &cooldowns, now),
             None
+        );
+
+        // T3 兜底开关关闭时，冷却中的 T1 仍应返回等待时间戳而非被未冷却 T3 误判为有热成员
+        let mut t3 = make_member(
+            "t3",
+            "api_custom",
+            MemberTier::T3Fallback,
+            1,
+            10,
+            &["claude-sonnet-4.6"],
+        );
+        t3.cooldown_until_ms = None;
+        let mut pool_t3_disabled = pool_with_members(vec![a, b, t3]);
+        pool_t3_disabled.fallback_api_key_enabled = false;
+        assert_eq!(
+            next_available_at(&pool_t3_disabled, "claude-sonnet-4.6", &cooldowns, now),
+            Some(now + 3_000)
         );
     }
 }

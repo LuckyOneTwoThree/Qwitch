@@ -351,6 +351,36 @@ impl QwitchDatabase {
         Ok(())
     }
 
+    /// 启动/启网关预热：把库里持久化过的所有可用模型清单（含超 12h UI 缓存 TTL 的记录）
+    /// 注册到进程内 `LIVE_WIRE_IDS` / `LIVE_MODEL_LIMITS` / `LIVE_UPSTREAM_MODEL_NAMES`，
+    /// 避免开机自启或托盘直启网关时 Trae `@max` 等路由元信息在打开 UI 前缺失。
+    pub fn hydrate_live_model_registries(&self) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT a.tool_id, m.models_json
+             FROM account_discovered_models m
+             JOIN accounts a ON a.id = m.account_id",
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (tool_id, raw_json) in rows {
+            let Ok(list) = serde_json::from_str::<Vec<UpstreamModelOption>>(&raw_json) else {
+                continue;
+            };
+            if list.is_empty() {
+                continue;
+            }
+            if list
+                .iter()
+                .all(|m| matches!(m.source.as_str(), "live" | "client" | "manual" | "preset"))
+            {
+                crate::domain::register_live_wire_ids(&tool_id, &list);
+            }
+        }
+        Ok(())
+    }
+
     /// 读取账号的模型缓存（实时 + 人工）。
     ///
     /// - `source == "live"`：受 `MODEL_CACHE_TTL_HOURS` 约束，过期即丢弃，

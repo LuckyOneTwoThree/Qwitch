@@ -129,12 +129,12 @@ impl TextCallGuard {
             };
         }
         if self.holding {
+            const MAX_TEXTGUARD_HELD_BYTES: usize = 8 * 1024 * 1024;
             self.held.push_str(content);
-            if has_marker_start(&self.held) {
+            if self.held.len() <= MAX_TEXTGUARD_HELD_BYTES && has_marker_start(&self.held) {
                 return self.frame_without_content(&v);
             }
-            // 攒出来的内容证明它不是标记（比如正好在一行 `a <` 处断帧）：立刻放回，
-            // 不把一个普通句子的余下部分拖到流尾
+            // 攒出来的内容证明它不是标记（比如正好在一行 `a <` 处断帧），或已超过 8 MiB 缓冲上限：立刻放回
             let held = std::mem::take(&mut self.held);
             self.holding = false;
             let mut out = self.content_frame(&held);

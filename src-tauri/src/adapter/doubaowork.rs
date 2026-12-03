@@ -1132,7 +1132,10 @@ impl DoubaoWorkAdapter {
                 // 按字符截断而非字节：AGW 错误响应几乎必含中文，字节切片落在
                 // 多字节字符中间会 panic 并击穿整个批量任务（跳过 done 事件与
                 // 切回原账号的恢复逻辑）。
-                let dump: String = raw.to_string().chars().take(500).collect();
+                let dump: String = crate::storage::crypto::sanitize_log_message(&raw.to_string())
+                    .chars()
+                    .take(500)
+                    .collect();
                 eprintln!("[doubaowork][claim] checkin 响应异常：{dump}");
             }
             let attempt_err = match Self::check_agw_code(&raw, "领取豆包工作每日签到额度", true)

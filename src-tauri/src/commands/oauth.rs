@@ -961,7 +961,10 @@ pub async fn start_webview_oauth(
                             if fatal || consecutive_errors >= 5 {
                                 finished = true;
                                 if flow_seq.load(Ordering::SeqCst) == flow_id {
-                                    let _ = app_handle.emit("qwitch://oauth-error", err);
+                                    let _ = app_handle.emit(
+                                        "qwitch://oauth-error",
+                                        crate::storage::crypto::sanitize_log_message(&err),
+                                    );
                                     if let Some(win) = app_handle.get_webview_window(&win_label) {
                                         let _ = win.close();
                                     }
@@ -1028,7 +1031,10 @@ pub async fn start_webview_oauth(
                             if consecutive_errors >= 5 {
                                 finished = true;
                                 if flow_seq.load(Ordering::SeqCst) == flow_id {
-                                    let _ = app_handle.emit("qwitch://oauth-error", err);
+                                    let _ = app_handle.emit(
+                                        "qwitch://oauth-error",
+                                        crate::storage::crypto::sanitize_log_message(&err),
+                                    );
                                     if let Some(win) = app_handle.get_webview_window(&win_label) {
                                         let _ = win.close();
                                     }
@@ -1122,7 +1128,10 @@ pub async fn start_webview_oauth(
                                 }
                             }
                             if flow_seq.load(Ordering::SeqCst) == flow_id {
-                                let _ = app_handle.emit("qwitch://oauth-error", format!("{err}"));
+                                let _ = app_handle.emit(
+                                    "qwitch://oauth-error",
+                                    crate::storage::crypto::sanitize_log_message(&format!("{err}")),
+                                );
                                 if let Some(win) = app_handle.get_webview_window(&win_label) {
                                     let _ = win.close();
                                 }

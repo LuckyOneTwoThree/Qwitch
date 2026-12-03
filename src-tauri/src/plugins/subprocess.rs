@@ -360,8 +360,9 @@ impl SubprocessPluginHost {
             let mut status: u16 = 200;
             let mut headers: HashMap<String, String> = HashMap::new();
             // head 之前如果已经来了 chunk（协议未强制 head 必须首帧），先缓存下来，
-            // 否则会在等待 head 的过程中丢掉首批增量。
+            // 否则会在等待 head 的过程中丢掉首批增量；同时限制预缓存体积防止 OOM。
             let mut pending: Vec<Vec<u8>> = Vec::new();
+            let mut pending_bytes: usize = 0;
             loop {
                 let Some(line) = read_bounded_line(&mut reader, MAX_SUBPROCESS_LINE_BYTES).await?
                 else {
@@ -398,6 +399,10 @@ impl SubprocessPluginHost {
                             let bytes = BASE64
                                 .decode(b64)
                                 .map_err(|e| format!("解码插件 chunk 失败: {e}"))?;
+                            pending_bytes = pending_bytes.saturating_add(bytes.len());
+                            if pending_bytes > MAX_SUBPROCESS_STREAM_BODY {
+                                return Err("外部插件流式输出超过 64MB 上限".to_string());
+                            }
                             pending.push(bytes);
                         }
                     }
@@ -451,8 +456,26 @@ impl SubprocessPluginHost {
                     return;
                 }
             }
+            const SUBPROCESS_STREAM_LINE_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
             loop {
-                match read_bounded_line(&mut reader, MAX_SUBPROCESS_LINE_BYTES).await {
+                let line_res = match tokio::time::timeout(
+                    SUBPROCESS_STREAM_LINE_IDLE_TIMEOUT,
+                    read_bounded_line(&mut reader, MAX_SUBPROCESS_LINE_BYTES),
+                )
+                .await
+                {
+                    Ok(res) => res,
+                    Err(_) => {
+                        let _ = tx
+                            .send(Err(std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "外部插件流式输出空闲超时",
+                            )))
+                            .await;
+                        break;
+                    }
+                };
+                match line_res {
                     Ok(Some(line)) => {
                         let trimmed = line.trim();
                         if trimmed.is_empty() {

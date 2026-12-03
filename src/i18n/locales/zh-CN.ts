@@ -1312,6 +1312,7 @@ export const zhCN = {
   "agents.ui.codeartsReadonlySuffix": "（刷新会与 IDE 互踢）。STS 到期后请求会失败，届时重新导入一次即可。",
   "agents.ui.modelBulkToolbarAria": "模型批量选择工具栏",
   "agents.ui.invertSelection": "反选",
+  "agents.ui.filterFlagship": "旗舰",
   "agents.ui.noCatalog": "暂无模型目录：该工具没有可用的自动探测接口",
   "agents.ui.noCatalogHint": "可先点「刷新全部模型」读取上游目录；仍为空时用「套用推荐目录」按真实账号核对后的内置清单",
   "agents.ui.noMatchingModels": "当前筛选条件下无匹配模型",

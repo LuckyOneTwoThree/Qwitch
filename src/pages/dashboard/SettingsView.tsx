@@ -132,10 +132,10 @@ export function SettingsView({
     saveAppSettings,
   } = useQwitch();
   const { showToast } = useFeedback();
-  const { t } = useI18n();
+  const { t, resolvedLocale } = useI18n();
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab ?? "general");
   const tabListRef = useRef<HTMLDivElement | null>(null);
-  const tabIndicator = useSlidingIndicator(tabListRef, activeTab);
+  const tabIndicator = useSlidingIndicator(tabListRef, activeTab, resolvedLocale);
 
   useEffect(() => {
     if (initialTab) {
@@ -273,14 +273,22 @@ export function SettingsView({
           onKeyDown={(e) => {
             const idx = settingsTabs.findIndex((tab) => tab.id === activeTab);
             if (idx === -1) return;
+            let nextId: SettingsTabId | null = null;
             if (e.key === "ArrowRight") {
-              e.preventDefault();
-              setActiveTab(settingsTabs[(idx + 1) % settingsTabs.length].id);
+              nextId = settingsTabs[(idx + 1) % settingsTabs.length].id;
             } else if (e.key === "ArrowLeft") {
+              nextId = settingsTabs[(idx - 1 + settingsTabs.length) % settingsTabs.length].id;
+            } else if (e.key === "Home") {
+              nextId = settingsTabs[0].id;
+            } else if (e.key === "End") {
+              nextId = settingsTabs[settingsTabs.length - 1].id;
+            }
+            if (nextId) {
               e.preventDefault();
-              setActiveTab(
-                settingsTabs[(idx - 1 + settingsTabs.length) % settingsTabs.length].id
-              );
+              setActiveTab(nextId);
+              tabListRef.current
+                ?.querySelector<HTMLButtonElement>(`[data-tab-key="${nextId}"]`)
+                ?.focus();
             }
           }}
           className="relative flex flex-wrap items-center gap-1"

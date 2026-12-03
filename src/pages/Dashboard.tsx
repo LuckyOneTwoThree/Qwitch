@@ -333,7 +333,11 @@ export function Dashboard({
   const [viewMode, setViewMode] = useState<AllViewMode>(() => readStoredAccountView());
   const shownViewMode = nav === "all" || viewMode === "ledger" ? viewMode : "flat";
   const viewModeGroupRef = useRef<HTMLDivElement | null>(null);
-  const viewModeIndicator = useSlidingIndicator(viewModeGroupRef, shownViewMode);
+  const viewModeIndicator = useSlidingIndicator(
+    viewModeGroupRef,
+    shownViewMode,
+    `${nav}:${resolvedLocale}`
+  );
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     readStoredSidebarCollapsed()
   );
@@ -636,7 +640,7 @@ export function Dashboard({
         setPaletteOpen(true);
         return;
       }
-      if (key === "\\") {
+      if (key === "\\" && !e.shiftKey) {
         e.preventDefault();
         setSidebarCollapsed((v) => !v);
         return;
@@ -1089,7 +1093,11 @@ export function Dashboard({
         )}
         <div className="flex min-h-0 flex-1 flex-col justify-between">
           {/* 精简一级侧栏：固定 6 个核心入口，支持展开与 56px 图标栏切换 */}
-          <div className="min-h-0 flex-1 overflow-y-auto pb-2">
+          <div
+            className={`min-h-0 flex-1 overflow-y-auto pb-2 ${
+              sidebarCollapsed ? "-mx-2 px-2" : ""
+            }`}
+          >
             {sidebarCollapsed ? (
               <div className="mb-3 flex flex-col items-center gap-2 pt-0.5">
                 <div

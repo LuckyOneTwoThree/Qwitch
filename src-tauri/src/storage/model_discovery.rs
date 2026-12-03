@@ -804,8 +804,8 @@ fn push_trae_config_entry(obj: &Map<String, Value>, out: &mut Vec<UpstreamModelO
     let max_detail = extract_trae_detail_limit(obj, "__max");
     if let Some((dev_name, dev_max_out)) = dev_detail {
         opt.upstream_model_name = Some(dev_name);
-        if opt.max_output_tokens.is_none() {
-            opt.max_output_tokens = dev_max_out;
+        if let Some(m) = dev_max_out {
+            opt.max_output_tokens = Some(m);
         }
         if let (Some(c), Some(o)) = (opt.context_window, opt.max_output_tokens) {
             if o > c {
@@ -3300,7 +3300,7 @@ mod tests {
                             "status": true,
                             "context_window_tokens": { "dev": 200000, "max": 200000 },
                             "model_detail_list": [
-                                { "model_name": "glm-5__dev" },
+                                { "model_name": "glm-5__dev", "max_tokens": 16384 },
                                 { "model_name": "glm-5__max" }
                             ]
                         },
@@ -3372,8 +3372,9 @@ mod tests {
         assert_eq!(parsed[1].max_output_tokens, Some(65536));
         assert_eq!(parsed[1].credit_multiplier, Some(0.12));
 
-        // dev == max 同值不拆分、不误标多档
+        // dev == max 同值不拆分、不误标多档；且 __dev 实测 max_tokens 应覆盖 models.dev 静态值
         assert_eq!(parsed[2].context_window, Some(200000));
+        assert_eq!(parsed[2].max_output_tokens, Some(16384));
         assert!(parsed[2].context_window_tiers.is_empty());
     }
 

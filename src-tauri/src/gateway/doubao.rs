@@ -157,6 +157,15 @@ fn build_doubao_url(path: &str, state: &DoubaoSessionState, cookie_header: &str)
     parsed
 }
 
+pub(crate) fn forget_account(account_id: &str) {
+    if let Ok(mut map) = session_states().lock() {
+        map.remove(account_id);
+    }
+    if let Ok(mut map) = account_sems().lock() {
+        map.remove(account_id);
+    }
+}
+
 fn note_challenge(account_id: &str) {
     let until = Utc::now().timestamp_millis() + CHALLENGE_COOLDOWN_MS;
     let mut map = session_states()
@@ -934,6 +943,8 @@ fn blocks_from_holder(holder: &Value) -> Vec<Value> {
     Vec::new()
 }
 
+const MAX_DOUBAO_STREAM_BUFFER_BYTES: usize = 8 * 1024 * 1024;
+
 /// 以空行切分 SSE 事件块，支持 CRLF，并容忍跨 chunk 的半截事件与跨 chunk 的
 /// 多字节字符（按字节切分，只在事件块完整时才解码成字符串）。
 #[derive(Debug, Default)]
@@ -954,6 +965,11 @@ impl SseEventBuffer {
             if let Some(ev) = parse_event_block(&text) {
                 out.push(ev);
             }
+        }
+        if self.buf.len() > MAX_DOUBAO_STREAM_BUFFER_BYTES {
+            // 防止缺少 `\n\n` 分隔符的畸形流无限撑爆内存
+            let keep_from = self.buf.len() - MAX_DOUBAO_STREAM_BUFFER_BYTES / 2;
+            self.buf.drain(..keep_from);
         }
         out
     }
@@ -1451,6 +1467,12 @@ impl ContentGate {
             return Some(delta.to_string());
         }
         self.buffered.push_str(delta);
+        if self.buffered.len() > MAX_DOUBAO_STREAM_BUFFER_BYTES {
+            // 缓冲区超过 8 MiB 上限时降级为直接透传，避免恶意或超长响应 OOM
+            self.hold = false;
+            self.json_head = false;
+            return Some(std::mem::take(&mut self.buffered));
+        }
         if self.json_head {
             return None;
         }

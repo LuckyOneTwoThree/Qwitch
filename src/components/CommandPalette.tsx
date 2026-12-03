@@ -43,15 +43,21 @@ export function CommandPalette({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  // 退场动画期间（140ms）父层可能已将 items 清空为 []，保留最后一次打开时的列表避免闪现空态
+  const cachedItemsRef = useRef<CommandItem[]>(items);
+  if (open && items.length > 0) {
+    cachedItemsRef.current = items;
+  }
+  const activeItems = open ? items : cachedItemsRef.current;
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter((it) => {
+    if (!q) return activeItems;
+    return activeItems.filter((it) => {
       const hay = `${it.label} ${it.meta ?? ""} ${it.keywords ?? ""} ${it.group}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [items, query]);
+  }, [activeItems, query]);
 
   // 分组保序渲染
   const grouped = useMemo(() => {
@@ -91,7 +97,7 @@ export function CommandPalette({
       ?.scrollIntoView({ block: "nearest" });
   }, [active]);
 
-  const { mounted, state } = usePresence(open, 130);
+  const { mounted, state } = usePresence(open, 140);
 
   if (!mounted) return null;
 

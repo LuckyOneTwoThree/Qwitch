@@ -23,11 +23,12 @@ static LIVE_MODEL_LIMITS: RwLock<Option<LiveModelLimits>> = RwLock::new(None);
 static LIVE_UPSTREAM_MODEL_NAMES: RwLock<Option<HashMap<(String, String), String>>> =
     RwLock::new(None);
 
-/// 拆分模型 ID 末尾的上下文档位后缀（如 `"qwen4-max@max"` -> `("qwen4-max", Some("max"))`）。
+/// 拆分模型 ID 末尾的上下文档位后缀（目前仅识别 `@max`，如 `"qwen4-max@max"` -> `("qwen4-max", Some("max"))`）。
+/// 保留其他含 `@` 的第三方/版本化模型 ID（如 Vertex AI `claude-3-5-sonnet-v2@20241022`）不被误截断。
 pub fn split_model_tier_suffix(bare_model_id: &str) -> (&str, Option<&str>) {
     let trimmed = bare_model_id.trim();
     if let Some((base, tier)) = trimmed.rsplit_once('@') {
-        if !base.is_empty() && !tier.is_empty() {
+        if !base.is_empty() && tier.eq_ignore_ascii_case("max") {
             return (base, Some(tier));
         }
     }
@@ -118,7 +119,10 @@ pub fn register_live_wire_ids(tool_id: &str, models: &[UpstreamModelOption]) {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            names_map.insert((key.clone(), model.id.clone()), name.to_string());
+            names_map.insert(
+                (key.clone(), model.id.to_ascii_lowercase()),
+                name.to_string(),
+            );
         }
     }
 }
@@ -131,14 +135,11 @@ pub fn resolve_trae_route_meta(tool_id: &str, bare_model_id: &str) -> TraeRouteM
     let is_max = tier.is_some_and(|t| t.eq_ignore_ascii_case("max"));
     let config_name = resolve_vendor_wire_model_id(tool_id, base_id);
     let lookup_id = trimmed.to_ascii_lowercase();
-    let registered_name = LIVE_UPSTREAM_MODEL_NAMES
-        .read()
-        .ok()
-        .and_then(|guard| {
-            guard
-                .as_ref()
-                .and_then(|map| map.get(&(key, lookup_id)).cloned())
-        });
+    let registered_name = LIVE_UPSTREAM_MODEL_NAMES.read().ok().and_then(|guard| {
+        guard
+            .as_ref()
+            .and_then(|map| map.get(&(key, lookup_id)).cloned())
+    });
     let model_name = registered_name.or_else(|| {
         if is_max && !config_name.is_empty() {
             Some(format!("{config_name}__max"))
@@ -175,11 +176,17 @@ pub fn resolve_model_limits(
             }
         }
     }
-    if let Some(meta) = crate::domain::model_meta::lookup(&cid) {
-        if ctx.is_none() && meta.context > 0 {
+    let (base_cid, tier_suffix) = split_model_tier_suffix(&cid);
+    let lookup_meta_id = if tier_suffix.is_none() {
+        cid.as_str()
+    } else {
+        base_cid
+    };
+    if let Some(meta) = crate::domain::model_meta::lookup(lookup_meta_id) {
+        if tier_suffix.is_none() && ctx.is_none() && meta.context > 0 {
             ctx = Some(meta.context);
         }
-        if out.is_none() {
+        if out.is_none() && (tier_suffix.is_none() || ctx.is_some()) {
             out = meta.output.filter(|&n| n > 0);
         }
     }
@@ -1166,11 +1173,20 @@ pub fn dedup_model_options(options: Vec<UpstreamModelOption>) -> Vec<UpstreamMod
                 {
                     opt.context_window_tiers = existing.context_window_tiers.clone();
                 }
+                if opt.upstream_model_name.is_none() {
+                    opt.upstream_model_name = existing.upstream_model_name.clone();
+                }
+                if opt.max_output_tokens.is_none() {
+                    opt.max_output_tokens = existing.max_output_tokens;
+                }
                 if opt.context_source.as_deref() != Some("live")
                     && existing.context_source.as_deref() == Some("live")
                 {
                     opt.context_window = existing.context_window;
                     opt.context_source = existing.context_source.clone();
+                    if let Some(m) = existing.max_output_tokens {
+                        opt.max_output_tokens = Some(m);
+                    }
                 }
                 *existing = opt;
             } else {
@@ -1178,11 +1194,20 @@ pub fn dedup_model_options(options: Vec<UpstreamModelOption>) -> Vec<UpstreamMod
                 {
                     existing.context_window_tiers = opt.context_window_tiers;
                 }
+                if existing.upstream_model_name.is_none() {
+                    existing.upstream_model_name = opt.upstream_model_name;
+                }
+                if existing.max_output_tokens.is_none() {
+                    existing.max_output_tokens = opt.max_output_tokens;
+                }
                 if existing.context_source.as_deref() != Some("live")
                     && opt.context_source.as_deref() == Some("live")
                 {
                     existing.context_window = opt.context_window;
                     existing.context_source = opt.context_source;
+                    if let Some(m) = opt.max_output_tokens {
+                        existing.max_output_tokens = Some(m);
+                    }
                     if let (Some(c), Some(o)) =
                         (existing.context_window, existing.max_output_tokens)
                     {
@@ -2179,5 +2204,53 @@ mod tests {
         register_live_wire_ids("trae_cn", std::slice::from_ref(&preset));
         let (ctx_after, _) = resolve_model_limits(Some("trae_cn"), "deepseek-v4.1-flash");
         assert_eq!(ctx_after, Some(256_000));
+    }
+
+    #[test]
+    fn split_model_tier_suffix_only_splits_max_and_preserves_version_tags() {
+        assert_eq!(
+            split_model_tier_suffix("deepseek-v4.1-flash@max"),
+            ("deepseek-v4.1-flash", Some("max"))
+        );
+        assert_eq!(
+            split_model_tier_suffix("claude-3-5-sonnet-v2@20241022"),
+            ("claude-3-5-sonnet-v2@20241022", None)
+        );
+        assert_eq!(
+            resolve_vendor_wire_model_id("api_vertex", "claude-3-5-sonnet-v2@20241022"),
+            "claude-3-5-sonnet-v2@20241022"
+        );
+        assert_eq!(
+            resolve_vendor_wire_model_id("trae_cn", "deepseek-v4.1-flash@max"),
+            resolve_vendor_wire_model_id("trae_cn", "deepseek-v4.1-flash")
+        );
+    }
+
+    #[test]
+    fn dedup_model_options_preserves_upstream_model_name_and_max_output() {
+        let mut a = normalize_upstream_model(
+            "trae_cn",
+            "DeepSeek-V4.1-Flash-Official",
+            None,
+            None,
+            false,
+            "live",
+        );
+        a.id = "deepseek-v4.1-flash".into();
+        a.upstream_model_name = Some("DeepSeek-V4.1-Flash__dev".into());
+        a.max_output_tokens = Some(32_768);
+
+        let mut b =
+            normalize_upstream_model("trae_cn", "deepseek-v4.1-flash", None, None, false, "live");
+        b.upstream_model_name = None;
+        b.max_output_tokens = None;
+
+        let deduped = dedup_model_options(vec![a, b]);
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(
+            deduped[0].upstream_model_name.as_deref(),
+            Some("DeepSeek-V4.1-Flash__dev")
+        );
+        assert_eq!(deduped[0].max_output_tokens, Some(32_768));
     }
 }

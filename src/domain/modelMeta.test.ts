@@ -57,6 +57,10 @@ describe("模型规格格式化", () => {
       baseId: "qwen4-max",
       tierKey: null,
     });
+    expect(splitModelTierId("claude-3-5-sonnet-v2@20241022")).toEqual({
+      baseId: "claude-3-5-sonnet-v2@20241022",
+      tierKey: null,
+    });
     expect(
       hasDistinctContextTiers({
         contextWindowTiers: [

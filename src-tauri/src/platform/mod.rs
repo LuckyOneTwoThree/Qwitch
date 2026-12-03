@@ -131,13 +131,28 @@ async fn wait_until_stopped(
 /// state directory」→ 客户端弹「AI 引擎网关启动失败」）。
 #[cfg(target_os = "macos")]
 async fn stop_mac_sidecar_processes(names: &[&str], budget_ms: u64) {
+    let current_user = std::env::var("USER").ok().filter(|u| !u.trim().is_empty());
     for name in names {
-        let needle = escape_pgrep_regex(name);
+        let escaped = escape_pgrep_regex(name);
+        let needle = format!("(^|/){escaped}( |$)");
+        let build_args = |extra: Option<&str>| {
+            let mut args: Vec<String> = Vec::new();
+            if let Some(flag) = extra {
+                args.push(flag.to_string());
+            }
+            if let Some(ref user) = current_user {
+                args.push("-u".to_string());
+                args.push(user.clone());
+            }
+            args.push("-f".to_string());
+            args.push(needle.clone());
+            args
+        };
         let is_alive = || {
-            let needle = needle.clone();
+            let args = build_args(None);
             async move {
                 tokio::process::Command::new("pgrep")
-                    .args(["-f", &needle])
+                    .args(&args)
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status()
@@ -149,8 +164,9 @@ async fn stop_mac_sidecar_processes(names: &[&str], budget_ms: u64) {
         if !is_alive().await {
             continue;
         }
+        let term_args = build_args(Some("-TERM"));
         let _ = tokio::process::Command::new("pkill")
-            .args(["-TERM", "-f", &needle])
+            .args(&term_args)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -158,8 +174,9 @@ async fn stop_mac_sidecar_processes(names: &[&str], budget_ms: u64) {
         let deadline = Instant::now() + Duration::from_millis(budget_ms.max(500));
         while is_alive().await {
             if Instant::now() >= deadline {
+                let kill_args = build_args(Some("-KILL"));
                 let _ = tokio::process::Command::new("pkill")
-                    .args(["-KILL", "-f", &needle])
+                    .args(&kill_args)
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status()
@@ -1339,6 +1356,10 @@ impl NativePlatformHost {
                 if let Some(kr) = entry.as_ref() {
                     if persist_in_keyring(kr, &hex_key) {
                         keep_backup_copy(&hex_key);
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            let _ = std::fs::remove_file(&key_file);
+                        }
                     }
                 }
             }

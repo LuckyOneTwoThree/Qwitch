@@ -128,7 +128,7 @@ export function OverflowMenu({
     };
   }, [open, updatePosition]);
 
-  const { mounted, state } = usePresence(open, 120);
+  const { mounted, state } = usePresence(open, 140);
   const isClosing = state === "closed";
 
   const menuEl = mounted ? (

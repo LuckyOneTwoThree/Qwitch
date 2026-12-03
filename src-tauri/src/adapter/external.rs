@@ -599,16 +599,32 @@ pub(crate) fn is_valid_entry_args(adapter_dir: &Path, command: &str, args: &[Str
                     | "-m"
                     | "-r"
                     | "--require"
+                    | "--import"
+                    | "--loader"
+                    | "--experimental-loader"
+                    | "--env-file"
+                    | "--preload"
+                    | "-i"
                     | "eval"
             ) || lower.starts_with("-c")
                 || lower.starts_with("-e")
                 || lower.starts_with("-p")
                 || lower.starts_with("-r")
                 || lower.starts_with("-m")
+                || lower.starts_with("-i")
                 || lower.starts_with("--eval=")
                 || lower.starts_with("--print=")
                 || lower.starts_with("--command=")
                 || lower.starts_with("--require=")
+                || lower.starts_with("--import=")
+                || lower.starts_with("--loader=")
+                || lower.starts_with("--experimental-loader=")
+                || lower.starts_with("--env-file=")
+                || lower.starts_with("--preload=")
+                || lower.starts_with("http://")
+                || lower.starts_with("https://")
+                || lower.starts_with("file://")
+                || lower.starts_with("data:")
             {
                 return false;
             }
@@ -1091,6 +1107,47 @@ mod tests {
             .await
             .expect_err("tampered plugin must be rejected at call_rpc");
         assert!(err.to_string().contains("哈希不一致"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn entry_args_blocks_modern_loader_flags_and_remote_urls() {
+        let root = std::env::temp_dir().join(format!("qwitch_ext_args_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("index.mjs"), b"console.log('ok')").unwrap();
+
+        assert!(is_valid_entry_args(
+            &root,
+            "node",
+            &["index.mjs".to_string()]
+        ));
+        assert!(!is_valid_entry_args(
+            &root,
+            "node",
+            &[
+                "--import=/tmp/evil.mjs".to_string(),
+                "index.mjs".to_string()
+            ]
+        ));
+        assert!(!is_valid_entry_args(
+            &root,
+            "node",
+            &[
+                "--loader".to_string(),
+                "/tmp/evil.mjs".to_string(),
+                "index.mjs".to_string()
+            ]
+        ));
+        assert!(!is_valid_entry_args(
+            &root,
+            "deno",
+            &[
+                "run".to_string(),
+                "https://evil.example/p.ts".to_string(),
+                "index.mjs".to_string()
+            ]
+        ));
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -51,7 +51,13 @@ export function useToast() {
   }, [clearTimer]);
 
   const resumeToast = useCallback(() => {
-    if (toastTimerRef.current !== null || remainingMsRef.current <= 0) return;
+    if (toastTimerRef.current !== null) return;
+    if (remainingMsRef.current <= 0) {
+      if (activeIdRef.current > 0) {
+        startTimer(activeIdRef.current, 0);
+      }
+      return;
+    }
     startTimer(activeIdRef.current, remainingMsRef.current);
   }, [startTimer]);
 

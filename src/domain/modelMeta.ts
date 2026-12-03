@@ -22,15 +22,18 @@ export function formatTokenCount(tokens?: number | null): string | null {
   return `${Math.round(tokens / 1000)}K`;
 }
 
-/** 拆分模型 ID 末尾的上下文档位后缀（如 `"qwen4-max@max"` -> `{ baseId: "qwen4-max", tierKey: "max" }`）。 */
+/** 拆分模型 ID 末尾的上下文档位后缀（目前仅识别 `@max`，如 `"qwen4-max@max"` -> `{ baseId: "qwen4-max", tierKey: "max" }`）。 */
 export function splitModelTierId(id: string): { baseId: string; tierKey: string | null } {
   const trimmed = id.trim();
   const atIdx = trimmed.lastIndexOf("@");
   if (atIdx > 0 && atIdx < trimmed.length - 1) {
-    return {
-      baseId: trimmed.slice(0, atIdx),
-      tierKey: trimmed.slice(atIdx + 1),
-    };
+    const suffix = trimmed.slice(atIdx + 1);
+    if (suffix.toLowerCase() === "max") {
+      return {
+        baseId: trimmed.slice(0, atIdx),
+        tierKey: suffix,
+      };
+    }
   }
   return { baseId: trimmed, tierKey: null };
 }

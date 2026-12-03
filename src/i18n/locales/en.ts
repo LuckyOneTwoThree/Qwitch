@@ -1314,6 +1314,7 @@ export const en: MessageDictionary = {
   "agents.ui.codeartsReadonlySuffix": " (refreshing would sign the IDE out). Requests fail once the STS token expires; re-import the account then.",
   "agents.ui.modelBulkToolbarAria": "Bulk model selection toolbar",
   "agents.ui.invertSelection": "Invert",
+  "agents.ui.filterFlagship": "Flagship",
   "agents.ui.noCatalog": "No model catalog: this tool has no automatic probe endpoint",
   "agents.ui.noCatalogHint": "Click \"Refresh all models\" to read the upstream catalog; if still empty, use \"Apply recommended catalog\" for the built-in list verified against real accounts",
   "agents.ui.noMatchingModels": "No models match the current filter",

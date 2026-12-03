@@ -1314,6 +1314,7 @@ export const zhTW: MessageDictionary = {
   "agents.ui.codeartsReadonlySuffix": "（重新整理會與 IDE 互踢）。STS 到期後請求會失敗，屆時重新匯入一次即可。",
   "agents.ui.modelBulkToolbarAria": "模型批次選擇工具列",
   "agents.ui.invertSelection": "反選",
+  "agents.ui.filterFlagship": "旗艦",
   "agents.ui.noCatalog": "暫無模型目錄：該工具沒有可用的自動探測介面",
   "agents.ui.noCatalogHint": "可先點「重新整理全部模型」讀取上游目錄；仍為空時用「套用推薦目錄」按真實帳號核對後的內建清單",
   "agents.ui.noMatchingModels": "目前篩選條件下無相符模型",

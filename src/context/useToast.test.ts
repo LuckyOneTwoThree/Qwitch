@@ -45,4 +45,15 @@ describe("useToast", () => {
     act(() => result.current.dismissToast());
     expect(result.current.toast).toBeNull();
   });
+
+  it("resumeToast dismisses when pauseToast clamped remainingMs to 0", () => {
+    const { result } = renderHook(() => useToast());
+    act(() => result.current.showToast("edge", "info"));
+    // 推进到接近到期，模拟临界悬停使 remainingMs 被 clamp 到 0
+    vi.setSystemTime(Date.now() + 4000);
+    act(() => result.current.pauseToast());
+    expect(result.current.toast?.message).toBe("edge");
+    act(() => result.current.resumeToast());
+    expect(result.current.toast).toBeNull();
+  });
 });

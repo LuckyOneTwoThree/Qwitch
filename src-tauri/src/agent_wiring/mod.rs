@@ -12,6 +12,50 @@ use crate::storage::QwitchDatabase;
 
 const CLAUDE_CONFIG_UUID: &str = "00000000-0000-4000-8000-717769746368";
 
+/// 转义双引号 YAML 字符串中的控制字符与引号，防止池名称/模型名破坏配置。
+fn escape_yaml_double_quoted(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// 转义 TOML 基础字符串中的控制字符与引号。
+fn escape_toml_basic_string(raw: &str) -> String {
+    escape_yaml_double_quoted(raw)
+}
+
+fn build_dsh_models_yaml(exposed: &[AgentExposedModel], default_wire: &str) -> String {
+    if exposed.is_empty() {
+        format!(
+            "          - id: \"{}\"\n            name: \"Qwitch Default\"\n            contextWindow: 200000\n            maxTokens: 64000\n            input: [text, image]",
+            escape_yaml_double_quoted(default_wire)
+        )
+    } else {
+        exposed
+            .iter()
+            .map(|m| {
+                let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
+                format!(
+                    "          - id: \"{}\"\n            name: \"{}\"\n            contextWindow: {ctx}\n            maxTokens: {out}\n            input: [text, image]",
+                    escape_yaml_double_quoted(&m.wire_model_id),
+                    escape_yaml_double_quoted(&m.display_name)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 /// 每装机随机网关绑定令牌后缀。由启动期以主密钥派生后注入；未注入时（单元测试/开发）
 /// 回退为 `dev`，并额外接受旧的静态常量令牌以保持测试与旧配置可用。
 static GATEWAY_TOKEN_SUFFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -589,8 +633,9 @@ pub fn build_agent_config_snippets(
             };
             let before =
                 "# ~/.codex/config.toml\nmodel = \"gpt-5.4\"\n# 未写入 Qwitch provider".to_string();
+            let default_wire_escaped = escape_toml_basic_string(&default_wire);
             let after = format!(
-                "# ~/.codex/config.toml\n# qwitch:managed-start\nmodel_provider = \"qwitch\"\nmodel = \"{default_wire}\"\nmodel_catalog_json = \"~/.codex/qwitch_models.json\"\n# qwitch:managed-end\n\n[model_providers.qwitch]\nname = \"Qwitch Multi-Pool Gateway\"\nbase_url = \"{base_url}/v1\"\nwire_api = \"responses\"\nexperimental_bearer_token = \"{}\"\nhttp_headers = {{ \"x-openai-actor-authorization\" = \"qwitch\" }}\nrequires_openai_auth = true\n# Catalog 模型清单:\n{catalog_lines}",
+                "# ~/.codex/config.toml\n# qwitch:managed-start\nmodel_provider = \"qwitch\"\nmodel = \"{default_wire_escaped}\"\nmodel_catalog_json = \"~/.codex/qwitch_models.json\"\n# qwitch:managed-end\n\n[model_providers.qwitch]\nname = \"Qwitch Multi-Pool Gateway\"\nbase_url = \"{base_url}/v1\"\nwire_api = \"responses\"\nexperimental_bearer_token = \"{}\"\nhttp_headers = {{ \"x-openai-actor-authorization\" = \"qwitch\" }}\nrequires_openai_auth = true\n# Catalog 模型清单:\n{catalog_lines}",
                 agent_token(agent_id)
             );
             (before, after)
@@ -601,21 +646,7 @@ pub fn build_agent_config_snippets(
             } else {
                 "# ~/.dsh/.credentials.yaml\nrefs:\n  DEEPSEEK_API_KEY: \"sk-orig-***\""
             };
-            let models_yaml = if exposed.is_empty() {
-                format!("          - id: \"{default_wire}\"\n            name: \"Qwitch Default\"\n            contextWindow: 200000\n            maxTokens: 64000\n            input: [text, image]")
-            } else {
-                exposed
-                    .iter()
-                    .map(|m| {
-                        let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
-                        format!(
-                            "          - id: \"{}\"\n            name: \"{}\"\n            contextWindow: {ctx}\n            maxTokens: {out}\n            input: [text, image]",
-                            m.wire_model_id, m.display_name
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
+            let models_yaml = build_dsh_models_yaml(&exposed, &default_wire);
             let before = format!(
                 "# ~/.dsh/profiles/desktop/cordis.patch.yml\n- id: llm-deepseek\n  config:\n    model: deepseek-chat\n\n{before_creds}"
             );
@@ -2137,23 +2168,7 @@ pub fn apply_agent_wiring(
                 write_zcode_provider(&paths.files[0], &rules_path, &base_url, &token, &exposed)?;
             }
             TargetAgentId::Dsh => {
-                let models_yaml = if exposed.is_empty() {
-                    format!(
-                    "          - id: \"{default_wire}\"\n            name: \"Qwitch Default\"\n            contextWindow: 200000\n            maxTokens: 64000\n            input: [text, image]"
-                )
-                } else {
-                    exposed
-                    .iter()
-                    .map(|m| {
-                        let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
-                        format!(
-                            "          - id: \"{}\"\n            name: \"{}\"\n            contextWindow: {ctx}\n            maxTokens: {out}\n            input: [text, image]",
-                            m.wire_model_id, m.display_name
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-                };
+                let models_yaml = build_dsh_models_yaml(&exposed, &default_wire);
                 let existing_patch = std::fs::read_to_string(&paths.files[0]).unwrap_or_default();
                 let qwitch_entry = format!(
                 "- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers:\n      qwitch:\n        displayName: Qwitch\n        apiKeyEnv: QWITCH_GATEWAY_KEY\n        api: openai-completions\n        baseURL: \"{base_url}/v1\"\n        models:\n{models_yaml}\n        streamIdleTimeoutMs: 600000\n"
@@ -2241,10 +2256,11 @@ pub fn apply_agent_wiring(
                     "model_catalog_json",
                     &format!("model_catalog_json = \"{catalog_path_escaped}\""),
                 );
+                let default_wire_escaped = escape_toml_basic_string(&default_wire);
                 let mut with_model = upsert_toml_key_line(
                     &with_catalog,
                     "model",
-                    &format!("model = \"{default_wire}\""),
+                    &format!("model = \"{default_wire_escaped}\""),
                 );
                 if !with_model.ends_with('\n') {
                     with_model.push('\n');
@@ -4300,5 +4316,18 @@ mod tests {
         assert!(zr.contains("other"));
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn yaml_and_toml_string_escaping_handles_quotes_backslashes_and_newlines() {
+        let raw = "pool \"alpha\"\\beta\nline2\t";
+        assert_eq!(
+            escape_yaml_double_quoted(raw),
+            "pool \\\"alpha\\\"\\\\beta\\nline2\\t"
+        );
+        assert_eq!(
+            escape_toml_basic_string(raw),
+            "pool \\\"alpha\\\"\\\\beta\\nline2\\t"
+        );
     }
 }

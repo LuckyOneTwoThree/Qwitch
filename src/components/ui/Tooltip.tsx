@@ -2,6 +2,7 @@ import React, {
   cloneElement,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -41,6 +42,7 @@ export function Tooltip({
   const anchorRef = useRef<HTMLElement | null>(null);
   const tipRef = useRef<HTMLDivElement | null>(null);
   const timerRef = useRef<number | null>(null);
+  const tooltipId = useId();
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -115,7 +117,21 @@ export function Tooltip({
   useLayoutEffect(() => {
     if (!visible) return;
     updatePosition();
-  }, [visible, updatePosition, content, subtitle, shortcut]);
+    const onScrollOrResize = () => updatePosition();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        hide();
+      }
+    };
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [visible, updatePosition, hide, content, subtitle, shortcut]);
 
   if (disabled) {
     return children;
@@ -127,9 +143,15 @@ export function Tooltip({
     onFocus?: (e: React.FocusEvent<HTMLElement>) => void;
     onBlur?: (e: React.FocusEvent<HTMLElement>) => void;
     onPointerDown?: (e: React.PointerEvent<HTMLElement>) => void;
+    "aria-describedby"?: string;
   };
 
+  const mergedDescribedBy = visible
+    ? [childProps["aria-describedby"], tooltipId].filter(Boolean).join(" ")
+    : childProps["aria-describedby"];
+
   const wrappedChild = cloneElement(children, {
+    "aria-describedby": mergedDescribedBy,
     onMouseEnter: (e: React.MouseEvent<HTMLElement>) => {
       childProps.onMouseEnter?.(e);
       scheduleShow(e.currentTarget);
@@ -156,6 +178,7 @@ export function Tooltip({
 
   const tooltipNode = visible ? (
     <div
+      id={tooltipId}
       ref={tipRef}
       role="tooltip"
       style={{ top: coords.top, left: coords.left }}

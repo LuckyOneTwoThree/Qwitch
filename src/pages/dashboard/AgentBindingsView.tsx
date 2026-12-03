@@ -87,9 +87,10 @@ function isLowRateModel(opt: ModelLike) {
 }
 
 function isFlagshipModel(opt: ModelLike) {
+  const { baseId } = splitModelTierId(opt.id);
   return (
     (typeof opt.creditMultiplier === "number" && opt.creditMultiplier >= 0.45) ||
-    /pro|max|k3|seed-2\.1|pangu|claude/i.test(opt.id)
+    /pro|max|k3|seed-2\.1|pangu|claude/i.test(baseId)
   );
 }
 
@@ -365,6 +366,9 @@ export function AgentBindingsView({
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey) return;
       if (e.key !== "\\" && e.code !== "Backslash") return;
+      if (document.querySelector('[role="alertdialog"], [role="dialog"][aria-modal="true"]')) {
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -1084,7 +1088,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             aria-hidden={agentRailCollapsed}
             className={`hidden transition-[grid-template-rows,opacity,margin] duration-200 ease-[var(--ease-out-fast)] @3xl:grid ${
               agentRailCollapsed
-                ? "pointer-events-none mt-0 grid-rows-[0fr] opacity-0"
+                ? "invisible pointer-events-none mt-0 grid-rows-[0fr] opacity-0"
                 : "mt-2 grid-rows-[1fr] opacity-100"
             }`}
           >
@@ -1097,6 +1101,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 <input
                   type="text"
                   value={agentSearch}
+                  tabIndex={agentRailCollapsed ? -1 : undefined}
                   onChange={(e) => setAgentSearch(e.target.value)}
                   aria-label={t("agents.ui.filterAgentClient")}
                   placeholder={t("agents.ui.searchAgentPlaceholder")}
@@ -1105,6 +1110,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 {agentSearch && (
                   <button
                     type="button"
+                    tabIndex={agentRailCollapsed ? -1 : undefined}
                     aria-label={t("agents.ui.clearAgentSearch")}
                     onClick={() => setAgentSearch("")}
                     className="absolute right-1.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
@@ -1131,6 +1137,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     <button
                       key={item.id}
                       type="button"
+                      tabIndex={agentRailCollapsed ? -1 : undefined}
                       aria-pressed={agentStatusFilter === item.id}
                       onClick={() => setAgentStatusFilter(item.id)}
                       className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium transition ${
@@ -1891,7 +1898,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                           { id: "all", label: t("plugins.filterAll", { count: filterCounts.all }) },
                           { id: "checked", label: t("agents.selectedCountBtn", { count: filterCounts.checked }) },
                           { id: "low_rate", label: `${t("agents.selectFreeLow")} (${filterCounts.lowRate})` },
-                          { id: "flagship", label: `${filterCounts.flagship}` },
+                          { id: "flagship", label: `${t("agents.ui.filterFlagship")} (${filterCounts.flagship})` },
                         ] as const
                       ).map((tab) => (
                         <button

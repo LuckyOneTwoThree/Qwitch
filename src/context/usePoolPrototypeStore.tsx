@@ -8,6 +8,7 @@ import React, {
   useState,
 } from "react";
 import { t } from "../i18n";
+import { splitModelTierId } from "../domain/modelMeta";
 import type { ToastTone } from "../types/qwitch";
 import {
   EMPTY_GUARD,
@@ -3000,7 +3001,7 @@ export function PoolPrototypeProvider({
       const lowRate = options
         .filter(
           (o) =>
-            !o.id.includes("@") &&
+            !splitModelTierId(o.id).tierKey &&
             (o.isFree ||
               (typeof o.creditMultiplier === "number" && o.creditMultiplier <= 0.25) ||
               /flash|turbo|mini|fast/i.test(o.id))
@@ -3028,6 +3029,11 @@ export function PoolPrototypeProvider({
       const next: string[] = [];
       for (const opt of options) {
         if (scope.has(opt.id)) {
+          // 反选与全选/低倍率保持一致：跳过 @max 高消耗 1M 档位，避免误批开
+          if (splitModelTierId(opt.id).tierKey) {
+            if (current.has(opt.id)) next.push(opt.id);
+            continue;
+          }
           if (!current.has(opt.id)) next.push(opt.id);
         } else if (current.has(opt.id)) {
           next.push(opt.id);

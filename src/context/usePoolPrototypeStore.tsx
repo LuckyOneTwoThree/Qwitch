@@ -23,6 +23,7 @@ import type {
   GatewayRuntimeState,
   MemberTier,
   PoolMember,
+  PoolModelPolicy,
   RoutingAttempt,
   RoutingTraceItem,
   RunPoolSimulationInput,
@@ -118,6 +119,11 @@ export interface PoolPrototypeContextValue {
   updatePoolMemberTier: (poolId: string, memberId: string, tier: MemberTier) => void;
   togglePoolModelEnabled: (poolId: string, modelId: string) => void;
   setPoolModelFallback: (poolId: string, modelId: string, fallbackModelId: string | null) => void;
+  setPoolModelThinking: (
+    poolId: string,
+    modelId: string,
+    defaultThinking: PoolModelPolicy["defaultThinking"]
+  ) => void;
   addMembersToPool: (poolId: string, members: CreatePoolMemberInput[]) => void;
   removePoolMember: (poolId: string, memberId: string) => void;
   injectMemberCooldown: (poolId: string, memberId: string) => void;
@@ -394,6 +400,7 @@ const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
   updatePoolMemberTier: () => {},
   togglePoolModelEnabled: () => {},
   setPoolModelFallback: () => {},
+  setPoolModelThinking: () => {},
   addMembersToPool: () => {},
   removePoolMember: () => {},
   injectMemberCooldown: () => {},
@@ -1736,6 +1743,32 @@ export function PoolPrototypeProvider({
       });
     },
     [notify, syncWorkspaceCommand]
+  );
+
+  const setPoolModelThinking = useCallback(
+    (
+      poolId: string,
+      modelId: string,
+      defaultThinking: PoolModelPolicy["defaultThinking"]
+    ) => {
+      setPools((prev) =>
+        prev.map((p) => {
+          if (p.id !== poolId) return p;
+          return {
+            ...p,
+            modelPolicies: p.modelPolicies.map((mp) =>
+              mp.modelId === modelId ? { ...mp, defaultThinking } : mp
+            ),
+          };
+        })
+      );
+      void syncWorkspaceCommand("set_account_pool_model_thinking", {
+        poolId,
+        modelId,
+        defaultThinking,
+      });
+    },
+    [syncWorkspaceCommand]
   );
 
   const addMembersToPool = useCallback(
@@ -3647,6 +3680,7 @@ export function PoolPrototypeProvider({
       updatePoolMemberTier,
       togglePoolModelEnabled,
       setPoolModelFallback,
+      setPoolModelThinking,
       addMembersToPool,
       removePoolMember,
       injectMemberCooldown,
@@ -3721,6 +3755,7 @@ export function PoolPrototypeProvider({
       updatePoolMemberTier,
       togglePoolModelEnabled,
       setPoolModelFallback,
+      setPoolModelThinking,
       addMembersToPool,
       removePoolMember,
       injectMemberCooldown,

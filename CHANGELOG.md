@@ -17,6 +17,31 @@
 - **安全**：凭据、权限、依赖漏洞相关
 - **升级注意**：升级到该版本时必须知道的事
 
+## [0.9.12] - 2026-12-03
+
+打通 Trae CN `@max` 1M 多上下文档位协议与 UI 选择，全面重构全站页面视觉层级与 macOS 一体侧栏交互，并完成发版前全链路安全加固与回归修复。
+
+### 新增
+
+- **Trae CN `@max` 1M 多上下文档位协议**：打通实时探测 `model_detail_list`（`__dev` / `__max`）、网关请求构造（`model_name` + `user_message_context.model_info.prompt_max_tokens`）及 Agent 接入页单卡内嵌档位选择。
+- **全局悬浮提示与微交互动效**：新增自绘 `Tooltip`（支持快捷键标牌、状态点、`Escape` 关闭与滚动重定位）、滑动 Tab/分段指示器（`useSlidingIndicator`）及平滑进退场生命周期（`usePresence`）。
+
+### 变更
+
+- **全站页面视觉层级与 macOS 一体侧栏**：macOS 采用全高一体侧栏与 56px 极窄折叠图标栏，优化红绿灯区标题间距；去胶囊化重构路由决策时间线、账号卡片层次、Agent 工作台信息密度与 API 资产空态体验。
+
+### 修复
+
+- **macOS Release 图标回归**：`apply_macos_app_icon()` 限定仅在 `debug_assertions` 下生效，避免正式发布包启动时用旧圆角 `icon.png` 覆盖全出血 `icon.icns`。
+- **Trae `@max` 冷启动与模型 ID 兼容**：启动与启网关时预热 SQLite 已发现模型注册表（含超 12h UI 缓存条目），修复开机自启/托盘直启网关时 `@max` 1M 模式静默失效；`__dev` 实测 `max_tokens` 优先于静态 `models.dev`；`split_model_tier_suffix` 仅识别 `@max` 后缀，避免误截断 Vertex AI 等第三方带 `@` 版本模型 ID。
+- **前端交互与无障碍修复**：修复 `useSlidingIndicator` 在异步加载/切页后的漏测与观察器泄漏、Agent 页「旗舰」筛选按钮缺少文字标签与 `@max` 误归类、Toast 悬停临界卡死、56px 折叠侧栏工作区激活条裁切、命令面板退场闪空态、反选误开 `@max` 档位、折叠 Agent 侧栏隐藏控件 Tab 聚焦及设置页键盘焦点同步问题。
+- **网关与配置可靠性**：修复 `scheduler::next_available_at` 未过滤已禁用 T3 兜底成员导致直接 503 的问题；为 `doubao` / `textguard` 流式缓冲加上 8 MiB 上限并联动清理账号状态；DSH YAML 与 Codex TOML 写入增加双引号字符串转义。
+
+### 安全
+
+- **网关重定向与插件沙箱加固**：标准 HTTP 出口统一启用同主机不降级重定向策略（禁止 `https → http` 降级与跨端口跳转）；收紧插件解释器参数校验（拦截 `--import`/`--loader`/`--env-file` 及远程 URL）、声明式配置路径黑名单（覆盖各平台真实 Qwitch 数据目录）、ZIP 目录条目上限与子进程流式内存/空闲超时限制。
+- **密钥清理、备份权限与错误脱敏**：非 macOS 迁移钥匙串后删除旧 `master.key`；PII 迁移备份文件以 `0600` 预创建并在事务失败时自动清理；补齐 OAuth 报错与上游错误 URL 脱敏，以及 `release.yml` 环境变量传参。
+
 ## [0.9.11] - 2026-12-02
 
 修复 macOS 26+ 应用图标显示异常，并整体打磨 macOS 折叠侧栏与顶部栏的视觉、交互一致性。

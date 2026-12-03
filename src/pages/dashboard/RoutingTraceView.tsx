@@ -97,78 +97,107 @@ function TraceInspectorContent({
         </div>
       </div>
 
-      <div className="space-y-1.5">
+      <div className="space-y-2">
         <div className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">
           {t("routing.timeline", { count: trace.attempts.length })}
         </div>
-        {trace.attempts.map((att, idx) => (
-          <div
-            key={`${att.accountLabel}-${att.model}-${idx}`}
-            className="flex items-start gap-2.5 rounded-xl border border-zinc-200/80 bg-white px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900"
-          >
-            <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-zinc-100 font-mono text-[11px] font-semibold text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-              {idx + 1}
-            </span>
-            <UpstreamMemberIcon toolId={att.toolId} size="xs" className="mt-0.5 shrink-0" />
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs">
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <span className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
-                    {att.accountLabel}
-                  </span>
-                  {att.tier && (
-                    <span
-                      className={`badge whitespace-nowrap ${MEMBER_TIER_META[att.tier].badgeClass}`}
-                    >
-                      {MEMBER_TIER_META[att.tier].shortLabel}
-                    </span>
-                  )}
-                  <code className="break-all font-mono text-[11px] text-zinc-500">
-                    {att.model}
-                  </code>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-1.5">
+        <div className="space-y-0">
+          {trace.attempts.map((att, idx) => {
+            const isLast = idx === trace.attempts.length - 1;
+            const stepToneClass =
+              att.outcome === "ok"
+                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-500/20 dark:text-emerald-300"
+                : att.outcome === "401_refreshed"
+                  ? "border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                  : att.outcome === "auth_expired" || att.outcome === "http_error"
+                    ? "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                    : "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300";
+            return (
+              <div
+                key={`${att.accountLabel}-${att.model}-${idx}`}
+                className="flex items-stretch gap-2.5"
+              >
+                <div className="flex w-5 shrink-0 flex-col items-center">
                   <span
-                    className={`badge whitespace-nowrap ${
-                      att.outcome === "ok"
-                        ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                        : att.outcome === "401_refreshed"
-                          ? "border-sky-500/25 bg-sky-500/10 text-sky-700 dark:text-sky-300"
-                          : att.outcome === "auth_expired"
-                            ? "border-rose-500/30 bg-rose-500/12 text-rose-700 dark:text-rose-300"
-                            : att.outcome === "http_error"
-                              ? "border-rose-500/25 bg-rose-500/8 text-rose-700 dark:text-rose-300"
-                              : att.outcome === "skipped_incompatible"
-                                ? "border-orange-500/30 bg-orange-500/12 text-orange-800 dark:text-orange-300"
-                                : "border-amber-500/30 bg-amber-500/12 text-amber-800 dark:text-amber-300"
-                    }`}
+                    className={`mt-2 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border font-mono text-[11px] font-semibold ${stepToneClass}`}
                   >
-                    {att.outcome === "ok"
-                      ? t("routing.outcome.ok")
-                      : att.outcome === "429_cooldown"
-                        ? t("routing.outcome.429")
-                        : att.outcome === "401_refreshed"
-                          ? t("routing.outcome.401")
-                          : att.outcome === "auth_expired"
-                            ? t("routing.outcome.expired")
-                            : att.outcome === "http_error"
-                              ? t("routing.outcome.httpError")
-                              : att.outcome === "skipped_incompatible"
-                                ? t("routing.outcome.incompatible")
-                                : t("routing.outcome.activeSkip")}
+                    {idx + 1}
                   </span>
-                  <span className="font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
-                    {att.latencyMs}ms
-                  </span>
+                  {!isLast && (
+                    <span
+                      aria-hidden="true"
+                      className="my-1 w-px flex-1 bg-zinc-200 dark:bg-zinc-700/80"
+                    />
+                  )}
+                </div>
+                <div
+                  className={`flex min-w-0 flex-1 items-start gap-2 rounded-xl border border-zinc-200/80 bg-white px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900 ${
+                    isLast ? "" : "mb-2"
+                  }`}
+                >
+                  <UpstreamMemberIcon toolId={att.toolId} size="xs" className="mt-0.5 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <span className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
+                          {att.accountLabel}
+                        </span>
+                        {att.tier && (
+                          <span
+                            className={`badge whitespace-nowrap ${MEMBER_TIER_META[att.tier].badgeClass}`}
+                          >
+                            {MEMBER_TIER_META[att.tier].shortLabel}
+                          </span>
+                        )}
+                        <code className="break-all font-mono text-[11px] text-zinc-500">
+                          {att.model}
+                        </code>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span
+                          className={`badge whitespace-nowrap ${
+                            att.outcome === "ok"
+                              ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                              : att.outcome === "401_refreshed"
+                                ? "border-sky-500/25 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                                : att.outcome === "auth_expired"
+                                  ? "border-rose-500/30 bg-rose-500/12 text-rose-700 dark:text-rose-300"
+                                  : att.outcome === "http_error"
+                                    ? "border-rose-500/25 bg-rose-500/8 text-rose-700 dark:text-rose-300"
+                                    : att.outcome === "skipped_incompatible"
+                                      ? "border-orange-500/30 bg-orange-500/12 text-orange-800 dark:text-orange-300"
+                                      : "border-amber-500/30 bg-amber-500/12 text-amber-800 dark:text-amber-300"
+                          }`}
+                        >
+                          {att.outcome === "ok"
+                            ? t("routing.outcome.ok")
+                            : att.outcome === "429_cooldown"
+                              ? t("routing.outcome.429")
+                              : att.outcome === "401_refreshed"
+                                ? t("routing.outcome.401")
+                                : att.outcome === "auth_expired"
+                                  ? t("routing.outcome.expired")
+                                  : att.outcome === "http_error"
+                                    ? t("routing.outcome.httpError")
+                                    : att.outcome === "skipped_incompatible"
+                                      ? t("routing.outcome.incompatible")
+                                      : t("routing.outcome.activeSkip")}
+                        </span>
+                        <span className="font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
+                          {att.latencyMs}ms
+                        </span>
+                      </div>
+                    </div>
+                    <p className="mt-0.5 break-words text-[11px] text-zinc-600 dark:text-zinc-400">
+                      {att.detail}
+                    </p>
+                  </div>
                 </div>
               </div>
-              <p className="mt-0.5 break-words text-[11px] text-zinc-600 dark:text-zinc-400">
-                {att.detail}
-              </p>
-            </div>
-          </div>
-        ))}
+            );
+          })}
+        </div>
       </div>
     </div>
   );
@@ -673,10 +702,6 @@ export function RoutingTraceView({
                     <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                       {agentById.get(selectedTrace.agentId)?.name ?? selectedTrace.agentId}
                     </span>
-                    <span className="text-[11px] text-zinc-400">·</span>
-                    <span className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-                      {selectedTrace.poolName}
-                    </span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
                     <button
@@ -697,10 +722,14 @@ export function RoutingTraceView({
                     {renderStatusBadge(selectedTrace)}
                   </div>
                 </div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
-                  <span>{selectedTrace.timestamp}</span>
-                  <span>TTFT {selectedTrace.ttftMs}ms</span>
-                  <span>{formatNumber(selectedTrace.totalTokens)} tok</span>
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  <span className="truncate font-medium text-zinc-600 dark:text-zinc-300">
+                    {selectedTrace.poolName}
+                  </span>
+                  <span aria-hidden="true" className="text-zinc-400">·</span>
+                  <span className="font-mono">{selectedTrace.timestamp}</span>
+                  <span className="font-mono">TTFT {selectedTrace.ttftMs}ms</span>
+                  <span className="font-mono">{formatNumber(selectedTrace.totalTokens)} tok</span>
                 </div>
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto p-3.5">

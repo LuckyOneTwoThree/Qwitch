@@ -700,8 +700,26 @@ export function ApiAssetsView({
                 {/* 多 Key 列表 */}
                 <div className="mt-3 space-y-1.5 border-t border-zinc-100 pt-3 dark:border-white/[0.06]">
                   {keys.length === 0 ? (
-                    <div className="text-xs text-zinc-500 dark:text-zinc-400">
-                      {t("api.noKeysInline")}
+                    <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-200/90 bg-zinc-50/60 px-4 py-7 text-center dark:border-white/[0.08] dark:bg-white/[0.02]">
+                      <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-200/70 text-zinc-500 dark:bg-white/[0.06] dark:text-zinc-400">
+                        <KeyRound className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                        {t("api.noKeysInline")}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setKeyLabel("");
+                          setKeySecret("");
+                          setShowKeySecret(false);
+                          setKeyModal({ mode: "add", provider });
+                        }}
+                        className="btn btn-xs btn-primary gap-1"
+                      >
+                        <Plus className="h-3 w-3" aria-hidden="true" />
+                        {t("api.addKeyBtn")}
+                      </button>
                     </div>
                   ) : (
                     keys.map((acc) => {
@@ -808,7 +826,7 @@ export function ApiAssetsView({
                 </div>
 
                 {/* 自定义/维护的模型清单 */}
-                <div className="mt-3 border-t border-zinc-100 pt-3 dark:border-white/[0.06]">
+                <div className="mt-3 rounded-xl border border-zinc-200/70 bg-zinc-50/55 p-3 dark:border-white/[0.06] dark:bg-white/[0.02]">
                   <div className="mb-2 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200">
                       <Sparkles className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" aria-hidden="true" />

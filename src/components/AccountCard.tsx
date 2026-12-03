@@ -623,10 +623,10 @@ export const AccountCard = React.memo(function AccountCard({
                 </span>
               ) : (
                 <span
-                  className="inline-flex shrink-0 items-center gap-1 text-zinc-500 dark:text-zinc-400"
+                  className="inline-flex shrink-0 items-center gap-1 text-[11px] text-zinc-400 dark:text-zinc-500"
                   title={t("card.capTitle")}
                 >
-                  <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  <Check className="h-3 w-3 text-emerald-600/75 dark:text-emerald-400/75" aria-hidden="true" />
                   {(() => {
                     const caps = [
                       !missingLocalSnapshot && canSwitch ? t("card.capSwitch") : null,

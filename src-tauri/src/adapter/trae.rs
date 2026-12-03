@@ -1202,6 +1202,38 @@ impl TraeAdapter {
         Ok(Value::Object(payload))
     }
 
+    /// 将刷新后的 token 覆盖进客户端原始主认证条目，保留其余客户端字段
+    /// （host / userRegion / account.* 等），避免用精简构造器重建导致字段丢失。
+    fn patch_primary_auth_entry(
+        entry: &Value,
+        fresh_token: &str,
+        fresh_refresh: Option<&str>,
+        expires_at: Option<i64>,
+    ) -> Option<Value> {
+        let raw = entry.as_str()?;
+        let mut parsed = if raw.trim_start().starts_with('{') {
+            serde_json::from_str::<Value>(raw).ok()?
+        } else {
+            Self::decrypt_tc_string(raw)?
+        };
+        let obj = parsed.as_object_mut()?;
+        obj.insert("token".to_string(), Value::String(fresh_token.to_string()));
+        if let Some(rt) = fresh_refresh {
+            obj.insert("refreshToken".to_string(), Value::String(rt.to_string()));
+        }
+        let exp_secs = expires_at.or_else(|| {
+            Self::extract_jwt_claims(fresh_token)
+                .and_then(|c| c.get("exp").and_then(|v| v.as_i64()))
+        });
+        if let Some(dt) = exp_secs.and_then(|secs| DateTime::from_timestamp(secs, 0)) {
+            obj.insert(
+                "expiredAt".to_string(),
+                Value::String(dt.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            );
+        }
+        Some(parsed)
+    }
+
     fn collect_server_entries(root: &Value) -> Map<String, Value> {
         root.as_object()
             .map(|obj| {
@@ -2343,19 +2375,53 @@ impl ToolAdapter for TraeAdapter {
                         .and_then(|bytes| String::from_utf8(bytes).ok())
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty());
-                    if let Ok(payload) = self.build_token_auth_entry(
-                        cred,
-                        &fresh_token,
-                        fresh_refresh.as_deref(),
-                        None,
-                    ) {
-                        let entry_val = if self.is_cn {
-                            Self::encrypt_tc_string(&payload.to_string())
-                                .unwrap_or_else(|| payload.to_string())
-                        } else {
-                            payload.to_string()
-                        };
-                        entries.insert(PRIMARY_AUTH_KEY.to_string(), Value::String(entry_val));
+                    let exp = Self::extract_jwt_claims(&fresh_token)
+                        .and_then(|c| c.get("exp").and_then(|v| v.as_i64()));
+                    // 定位客户端实际使用的登录条目：优先标准主键，否则取首个非设备/非
+                    // usertag 的认证条目，避免在非标准 profile 上凭空插入第二个主键。
+                    let primary_key = entries
+                        .keys()
+                        .find(|k| k.as_str() == PRIMARY_AUTH_KEY)
+                        .cloned()
+                        .or_else(|| {
+                            entries
+                                .keys()
+                                .find(|k| {
+                                    !k.starts_with(DEVICE_CRED_PREFIX) && k.as_str() != USERTAG_KEY
+                                })
+                                .cloned()
+                        });
+                    if let Some(primary_key) = primary_key {
+                        // 优先在原条目上只替换 token 相关字段，保留客户端自有的 host /
+                        // userRegion / account.* 等字段；原条目无法解析时再退回精简构造器。
+                        let payload = entries
+                            .get(&primary_key)
+                            .and_then(|old| {
+                                Self::patch_primary_auth_entry(
+                                    old,
+                                    &fresh_token,
+                                    fresh_refresh.as_deref(),
+                                    exp,
+                                )
+                            })
+                            .or_else(|| {
+                                self.build_token_auth_entry(
+                                    cred,
+                                    &fresh_token,
+                                    fresh_refresh.as_deref(),
+                                    exp,
+                                )
+                                .ok()
+                            });
+                        if let Some(payload) = payload {
+                            let entry_val = if self.is_cn {
+                                Self::encrypt_tc_string(&payload.to_string())
+                                    .unwrap_or_else(|| payload.to_string())
+                            } else {
+                                payload.to_string()
+                            };
+                            entries.insert(primary_key, Value::String(entry_val));
+                        }
                     }
                 }
                 let server = files
@@ -3004,8 +3070,17 @@ mod tests {
         .unwrap();
 
         // 快照仍停留在旧登录态；刷新后的权威 token 只存在于 decrypted_token.txt。
+        let stale_payload = serde_json::json!({
+            "token": "stale-token",
+            "refreshToken": "stale-refresh",
+            "expiredAt": "2020-01-01T00:00:00.000Z",
+            "host": "https://client.example",
+            "userId": "3704729780097880",
+            "account": { "scope": "marscode" }
+        });
+        let stale_entry = TraeAdapter::encrypt_tc_string(&stale_payload.to_string()).unwrap();
         let snapshot_entries = serde_json::json!({
-            "iCubeAuthInfo://icube.cloudide": "stale-primary"
+            "iCubeAuthInfo://icube.cloudide": stale_entry
         });
         let fresh_token = "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE3OTYwMDU1MzR9.fresh";
         let mut files = HashMap::new();
@@ -3049,6 +3124,15 @@ mod tests {
         assert_eq!(
             decoded.get("refreshToken").and_then(|v| v.as_str()),
             Some("fresh-refresh")
+        );
+        // 客户端原始主条目里的其它字段必须保留，不能被精简构造器抹掉
+        assert_eq!(
+            decoded.get("host").and_then(|v| v.as_str()),
+            Some("https://client.example")
+        );
+        assert_eq!(
+            decoded.pointer("/account/scope").and_then(|v| v.as_str()),
+            Some("marscode")
         );
 
         let _ = std::fs::remove_dir_all(&dir);

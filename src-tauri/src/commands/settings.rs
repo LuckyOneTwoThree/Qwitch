@@ -639,7 +639,8 @@ fn preserve_isolated_trae_device_identity(
     }
 }
 
-fn decode_jwt_exp_ms(token: &str) -> Option<i64> {    let payload_b64 = token.split('.').nth(1)?;
+fn decode_jwt_exp_ms(token: &str) -> Option<i64> {
+    let payload_b64 = token.split('.').nth(1)?;
     let bytes = BASE64_URL.decode(payload_b64.as_bytes()).ok()?;
     let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let exp = v.get("exp").and_then(|x| x.as_i64())?;

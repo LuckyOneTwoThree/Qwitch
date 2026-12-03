@@ -88,22 +88,22 @@ pub async fn import_local_account(
         ));
     }
 
-    // 跨 OS 导入：仅外部设备 profile 允许按来源设备覆盖平台，避免误删本机导入的 device_brand / os_version
+    // 外部设备 profile：设备身份来自来源设备，因此绝不能再沿用本机探测到的机型/系统版本。
+    // 即使同 OS 也一律丢弃宿主机元数据，避免出现「外部 device_id + 本机机型」的矛盾指纹。
     if is_external_profile {
-        if let Some(plat) = device_platform
+        let current = if cfg!(target_os = "macos") {
+            "mac"
+        } else if cfg!(target_os = "windows") {
+            "win"
+        } else {
+            "linux"
+        };
+        let plat = device_platform
             .as_deref()
             .map(str::trim)
             .filter(|p| matches!(*p, "mac" | "win" | "linux"))
-        {
-            let current = if cfg!(target_os = "macos") {
-                "mac"
-            } else if cfg!(target_os = "windows") {
-                "win"
-            } else {
-                "linux"
-            };
-            envelope.override_device_platform(plat, plat != current);
-        }
+            .unwrap_or(current);
+        envelope.override_device_platform(plat, true);
     }
 
     let target_id = target_account_id.filter(|s| !s.trim().is_empty());

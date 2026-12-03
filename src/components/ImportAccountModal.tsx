@@ -261,6 +261,11 @@ export function ImportAccountModal({
         );
         return;
       }
+      // 与本机同一设备的 profile 无法提供独立设备身份，多设备签到会互相冲突，直接拦截。
+      if (inspectResult?.sameAsLocal === true) {
+        showToast(t("import.sameAsLocal"), "warning");
+        return;
+      }
     }
     setSubmitting(true);
     try {
@@ -461,7 +466,7 @@ export function ImportAccountModal({
             </div>
           </div>
 
-          {method === "local_import" && !targetAccount && supportsDeviceProfile && (
+          {method === "local_import" && supportsDeviceProfile && (
             <div className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-700">
               <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
                 {t("import.deviceProfileTitle")}

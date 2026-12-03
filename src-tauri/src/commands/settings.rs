@@ -2,7 +2,10 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL, Engine as _};
+use base64::{
+    engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD as BASE64_URL},
+    Engine as _,
+};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
@@ -588,8 +591,55 @@ pub async fn reconcile_active_accounts(
     Ok(())
 }
 
-fn decode_jwt_exp_ms(token: &str) -> Option<i64> {
-    let payload_b64 = token.split('.').nth(1)?;
+/// 读取 Trae 账号快照里的原始 device_id（非脱敏），用于判断是否为隔离设备身份。
+fn trae_snapshot_device_id(env: &CredentialEnvelope) -> Option<String> {
+    let CredentialPayload::LocalSnapshot { files } = &env.payload else {
+        return None;
+    };
+    let b64 = files.get("trae_device.json")?;
+    let bytes = BASE64.decode(b64).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    value
+        .get("device_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// 保活同步时，若账号保存的设备身份与本机当前设备不同，则保留账号自身的设备身份，
+/// 仅让 token 采用本机最新值。
+fn preserve_isolated_trae_device_identity(
+    stored: &CredentialEnvelope,
+    incoming: &mut CredentialEnvelope,
+) {
+    let (Some(stored_dev), Some(incoming_dev)) = (
+        trae_snapshot_device_id(stored),
+        trae_snapshot_device_id(incoming),
+    ) else {
+        return;
+    };
+    if stored_dev == incoming_dev {
+        return;
+    }
+    let CredentialPayload::LocalSnapshot {
+        files: stored_files,
+    } = &stored.payload
+    else {
+        return;
+    };
+    let Some(device_blob) = stored_files.get("trae_device.json").cloned() else {
+        return;
+    };
+    if let CredentialPayload::LocalSnapshot {
+        files: incoming_files,
+    } = &mut incoming.payload
+    {
+        incoming_files.insert("trae_device.json".to_string(), device_blob);
+    }
+}
+
+fn decode_jwt_exp_ms(token: &str) -> Option<i64> {    let payload_b64 = token.split('.').nth(1)?;
     let bytes = BASE64_URL.decode(payload_b64.as_bytes()).ok()?;
     let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let exp = v.get("exp").and_then(|x| x.as_i64())?;
@@ -675,7 +725,7 @@ pub(crate) async fn sync_active_local_credential_if_fresher(
         return false;
     }
 
-    let Ok(incoming) = adapter.import_from_local(host.as_ref()).await else {
+    let Ok(mut incoming) = adapter.import_from_local(host.as_ref()).await else {
         return false;
     };
     let stored_real = !stored_cred.uid.trim().is_empty()
@@ -704,6 +754,12 @@ pub(crate) async fn sync_active_local_credential_if_fresher(
         && incoming_exp.is_some_and(|e| e > now_ms + 60_000);
     if !fresher_exp && !token_changed && !still_valid_for_expired {
         return false;
+    }
+
+    // Trae 的「隔离设备 profile」账号设备身份随凭据保存；本机保活同步只应刷新 token，
+    // 不能用本机当前设备身份覆盖掉导入的外部设备身份，否则多设备签到会静默失效。
+    if matches!(summary.tool_id.as_str(), "trae" | "trae_cn") {
+        preserve_isolated_trae_device_identity(&stored_cred, &mut incoming);
     }
 
     if db
@@ -868,5 +924,65 @@ mod plugin_trust_ticket_tests {
             &store,
         )
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod trae_device_identity_tests {
+    use super::preserve_isolated_trae_device_identity;
+    use crate::domain::{CredentialEnvelope, CredentialPayload};
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+    use std::collections::HashMap;
+
+    fn env_with_device(device_id: &str) -> CredentialEnvelope {
+        let mut files = HashMap::new();
+        files.insert(
+            "trae_device.json".to_string(),
+            BASE64.encode(
+                serde_json::to_vec(&serde_json::json!({
+                    "device_id": device_id,
+                    "device_type": "mac"
+                }))
+                .unwrap(),
+            ),
+        );
+        CredentialEnvelope {
+            tool_id: "trae_cn".to_string(),
+            uid: "u1".to_string(),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::LocalSnapshot { files },
+        }
+    }
+
+    fn device_id_of(env: &CredentialEnvelope) -> String {
+        let CredentialPayload::LocalSnapshot { files } = &env.payload else {
+            panic!("expected snapshot");
+        };
+        let bytes = BASE64
+            .decode(files.get("trae_device.json").expect("device snapshot"))
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        value
+            .get("device_id")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn keepalive_sync_preserves_isolated_device_identity() {
+        let stored = env_with_device("11100022233344");
+        let mut incoming = env_with_device("93900972767536");
+        preserve_isolated_trae_device_identity(&stored, &mut incoming);
+        assert_eq!(device_id_of(&incoming), "11100022233344");
+    }
+
+    #[test]
+    fn keepalive_sync_keeps_local_identity_when_same_device() {
+        let stored = env_with_device("93900972767536");
+        let mut incoming = env_with_device("93900972767536");
+        preserve_isolated_trae_device_identity(&stored, &mut incoming);
+        assert_eq!(device_id_of(&incoming), "93900972767536");
     }
 }

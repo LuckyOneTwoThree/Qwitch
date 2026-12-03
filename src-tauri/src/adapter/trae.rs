@@ -2320,11 +2320,44 @@ impl ToolAdapter for TraeAdapter {
                     code: UnifiedErrorCode::InvalidCredential,
                     message: format!("快照解码失败: {e}"),
                 })?;
-                let entries: Map<String, Value> =
+                let mut entries: Map<String, Value> =
                     serde_json::from_slice(&bytes).map_err(|e| AdapterError::Unified {
                         code: UnifiedErrorCode::InvalidCredential,
                         message: format!("快照反序列化失败: {e}"),
                     })?;
+                // 切号必须使用刷新后的权威 token：`refresh_credential_inner` 只更新
+                // decrypted_token.txt / decrypted_refresh_token.txt，并不回写旧的
+                // icube_auth_entries.json。若继续写旧快照，客户端会拿到已轮换失效的
+                // refreshToken，启动后直接跳「重新登录」。此处用最新 token 重建主条目，
+                // 构造失败时保留旧快照，避免阻断切号。
+                if let Some(fresh_token) = files
+                    .get(DECRYPTED_TOKEN_FILE)
+                    .and_then(|b64| BASE64.decode(b64).ok())
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    let fresh_refresh = files
+                        .get(DECRYPTED_REFRESH_TOKEN_FILE)
+                        .and_then(|b64| BASE64.decode(b64).ok())
+                        .and_then(|bytes| String::from_utf8(bytes).ok())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    if let Ok(payload) = self.build_token_auth_entry(
+                        cred,
+                        &fresh_token,
+                        fresh_refresh.as_deref(),
+                        None,
+                    ) {
+                        let entry_val = if self.is_cn {
+                            Self::encrypt_tc_string(&payload.to_string())
+                                .unwrap_or_else(|| payload.to_string())
+                        } else {
+                            payload.to_string()
+                        };
+                        entries.insert(PRIMARY_AUTH_KEY.to_string(), Value::String(entry_val));
+                    }
+                }
                 let server = files
                     .get(SNAPSHOT_SERVERDATA_KEY)
                     .and_then(|b64| BASE64.decode(b64).ok())
@@ -2949,6 +2982,73 @@ mod tests {
         assert_eq!(
             root.get(PRIMARY_AUTH_KEY),
             Some(&Value::String("foreign-auth-entry".into()))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn trae_snapshot_switch_prefers_refreshed_decrypted_token() {
+        let dir =
+            std::env::temp_dir().join(format!("qwitch_trae_fresh_sw_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(STORAGE_JSON),
+            serde_json::json!({
+                "iCubeAuthInfo://icube-dc:93900972767536": "dc-keep",
+                "iCubeAuthInfo://usertag": "usertag-keep",
+                "iCubeAuthInfo://icube.cloudide": "stale-primary"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // 快照仍停留在旧登录态；刷新后的权威 token 只存在于 decrypted_token.txt。
+        let snapshot_entries = serde_json::json!({
+            "iCubeAuthInfo://icube.cloudide": "stale-primary"
+        });
+        let fresh_token = "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE3OTYwMDU1MzR9.fresh";
+        let mut files = HashMap::new();
+        files.insert(
+            SNAPSHOT_AUTH_KEY.to_string(),
+            BASE64.encode(serde_json::to_vec(&snapshot_entries).unwrap()),
+        );
+        files.insert(
+            DECRYPTED_TOKEN_FILE.to_string(),
+            BASE64.encode(fresh_token.as_bytes()),
+        );
+        files.insert(
+            DECRYPTED_REFRESH_TOKEN_FILE.to_string(),
+            BASE64.encode(b"fresh-refresh"),
+        );
+        let cred = CredentialEnvelope {
+            tool_id: "trae_cn".to_string(),
+            uid: "3704729780097880".to_string(),
+            display_name: Some("lemontree".to_string()),
+            display_email: None,
+            payload: CredentialPayload::LocalSnapshot { files },
+        };
+
+        TraeAdapter::new(true)
+            .apply_session(&TestHost(dir.clone()), &cred)
+            .await
+            .expect("snapshot switch");
+
+        let root: Value = serde_json::from_slice(&std::fs::read(dir.join(STORAGE_JSON)).unwrap())
+            .expect("storage json");
+        let primary = root
+            .get(PRIMARY_AUTH_KEY)
+            .and_then(|v| v.as_str())
+            .expect("primary auth");
+        let decoded = TraeAdapter::decrypt_tc_string(primary).expect("decrypt auth entry");
+        assert_eq!(
+            decoded.get("token").and_then(|v| v.as_str()),
+            Some(fresh_token),
+            "切号必须写入刷新后的新 token，而不是旧快照"
+        );
+        assert_eq!(
+            decoded.get("refreshToken").and_then(|v| v.as_str()),
+            Some("fresh-refresh")
         );
 
         let _ = std::fs::remove_dir_all(&dir);

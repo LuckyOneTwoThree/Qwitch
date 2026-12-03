@@ -34,6 +34,69 @@ fn escape_toml_basic_string(raw: &str) -> String {
     escape_yaml_double_quoted(raw)
 }
 
+/// DSH 客户端可选思考档：声明给 `dsh-llm-pi-ai` 的 `reasoningEfforts`。
+///
+/// 只在该模型真实支持思考时返回；Trae/豆包按实时声明裁剪，其余工具给统一正向档位。
+/// 客户端自行选择档位，网关负责把统一档位翻译成上游字段。
+fn client_reasoning_levels(m: &AgentExposedModel) -> Vec<&'static str> {
+    if !m.supports_reasoning {
+        return Vec::new();
+    }
+    if let Some((tool_id, bare_model)) = m.model_id.split_once('/') {
+        if matches!(tool_id, "trae_cn" | "doubaowork") {
+            let declared =
+                crate::domain::live_reasoning_levels(tool_id, bare_model).unwrap_or_default();
+            let has = |names: &[&str]| {
+                declared
+                    .iter()
+                    .any(|level| names.iter().any(|n| level.eq_ignore_ascii_case(n)))
+            };
+            let mut levels = Vec::new();
+            if has(&["light", "low"]) {
+                levels.push("low");
+            }
+            if has(&["medium"]) {
+                levels.push("medium");
+            }
+            if has(&["high"]) {
+                levels.push("high");
+            }
+            if has(&["xhigh", "x_high", "extra_high"]) || (tool_id == "doubaowork" && has(&["max"]))
+            {
+                levels.push("xhigh");
+            }
+            return levels;
+        }
+    }
+    vec!["low", "medium", "high", "xhigh"]
+}
+
+fn dsh_reasoning_yaml(m: &AgentExposedModel) -> String {
+    let levels = client_reasoning_levels(m);
+    if levels.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\n            reasoningEfforts:");
+    for level in levels {
+        out.push_str(&format!("\n              {level}: \"{level}\""));
+    }
+    out
+}
+
+/// OpenCode v2 的模型变体：客户端可在模型选择器里切换，`body` 会合并进请求体。
+fn opencode_reasoning_variants(m: &AgentExposedModel) -> Option<Value> {
+    let levels = client_reasoning_levels(m);
+    if levels.is_empty() {
+        return None;
+    }
+    Some(Value::Array(
+        levels
+            .iter()
+            .map(|level| json!({ "id": level, "body": { "reasoning_effort": level } }))
+            .collect(),
+    ))
+}
+
 fn build_dsh_models_yaml(exposed: &[AgentExposedModel], default_wire: &str) -> String {
     if exposed.is_empty() {
         format!(
@@ -46,9 +109,10 @@ fn build_dsh_models_yaml(exposed: &[AgentExposedModel], default_wire: &str) -> S
             .map(|m| {
                 let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
                 format!(
-                    "          - id: \"{}\"\n            name: \"{}\"\n            contextWindow: {ctx}\n            maxTokens: {out}\n            input: [text, image]",
+                    "          - id: \"{}\"\n            name: \"{}\"\n            contextWindow: {ctx}\n            maxTokens: {out}\n            input: [text, image]{}",
                     escape_yaml_double_quoted(&m.wire_model_id),
-                    escape_yaml_double_quoted(&m.display_name)
+                    escape_yaml_double_quoted(&m.display_name),
+                    dsh_reasoning_yaml(m)
                 )
             })
             .collect::<Vec<_>>()
@@ -1800,11 +1864,16 @@ fn write_opencode_like_provider(
         let mut models_map = serde_json::Map::new();
         for m in exposed {
             let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
-            let entry = if v1 {
+            let mut entry = if v1 {
                 json!({"name": m.display_name, "limit": {"context": ctx, "output": out}, "modalities": {"input": ["text", "image"], "output": ["text"]}, "tool_call": true})
             } else {
                 json!({"name": m.display_name, "capabilities": {"tools": true, "input": ["text", "image"], "output": ["text"]}, "limit": {"context": ctx, "output": out}})
             };
+            if !v1 {
+                if let Some(variants) = opencode_reasoning_variants(m) {
+                    entry["variants"] = variants;
+                }
+            }
             models_map.insert(m.wire_model_id.clone(), entry);
         }
         if v1 {
@@ -1936,7 +2005,18 @@ fn write_zcode_provider(
                 if let Some(arr) = arr {
                     arr.retain(|v| v.get("providerId").and_then(Value::as_str) != Some("qwitch"));
                     for m in exposed {
-                        arr.push(json!({"providerId": "qwitch", "modelId": m.wire_model_id.clone(), "config": {"enabled": true}}));
+                        let mut config = json!({"enabled": true});
+                        let levels = client_reasoning_levels(m);
+                        if !levels.is_empty() {
+                            // ZCode 内置 modelApiRules 会把 reasoningLevel 映射为
+                            // Anthropic thinking / output_config.effort，网关已支持解析。
+                            config["optionSpecs"] = json!({"reasoningLevel": {"values": levels}});
+                        }
+                        arr.push(json!({
+                            "providerId": "qwitch",
+                            "modelId": m.wire_model_id.clone(),
+                            "config": config
+                        }));
                     }
                 }
                 mcr.entry("manualProviderModelRules")
@@ -2107,18 +2187,19 @@ pub fn apply_agent_wiring(
                         let mut models_map = serde_json::Map::new();
                         for m in &exposed {
                             let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
-                            models_map.insert(
-                                m.wire_model_id.clone(),
-                                json!({
-                                    "name": m.display_name,
-                                    "capabilities": {
-                                        "tools": true,
-                                        "input": ["text", "image"],
-                                        "output": ["text"]
-                                    },
-                                    "limit": { "context": ctx, "output": out }
-                                }),
-                            );
+                            let mut entry = json!({
+                                "name": m.display_name,
+                                "capabilities": {
+                                    "tools": true,
+                                    "input": ["text", "image"],
+                                    "output": ["text"]
+                                },
+                                "limit": { "context": ctx, "output": out }
+                            });
+                            if let Some(variants) = opencode_reasoning_variants(m) {
+                                entry["variants"] = variants;
+                            }
+                            models_map.insert(m.wire_model_id.clone(), entry);
                         }
                         let providers_map = obj
                             .entry("providers")
@@ -3753,6 +3834,49 @@ mod tests {
             effective_agent_limits(&exposed_unknown, 200_000, 64_000),
             (200_000, 64_000)
         );
+    }
+
+    #[test]
+    fn dsh_models_yaml_declares_reasoning_levels_only_for_supported_models() {
+        let supported = AgentExposedModel {
+            key: "pool/codearts/deepseek-v4.1-flash".into(),
+            pool_id: "pool".into(),
+            pool_name: "Pool".into(),
+            model_id: "codearts/deepseek-v4.1-flash".into(),
+            display_name: "CodeArts · DeepSeek-V4.1-Flash".into(),
+            wire_model_id: "codearts/deepseek-v4.1-flash".into(),
+            is_claude_disguised: false,
+            account_count: 1,
+            healthy_account_count: 1,
+            tier_summary: "T1×1".into(),
+            is_default: true,
+            collision: false,
+            context_window: Some(200_000),
+            max_output_tokens: None,
+            supports_reasoning: true,
+        };
+        let yaml = build_dsh_models_yaml(std::slice::from_ref(&supported), "codearts/x");
+        assert!(yaml.contains("reasoningEfforts:"), "got:\n{yaml}");
+        for level in ["low", "medium", "high", "xhigh"] {
+            assert!(
+                yaml.contains(&format!("              {level}: \"{level}\"")),
+                "missing {level} in:\n{yaml}"
+            );
+        }
+
+        let variants = opencode_reasoning_variants(&supported).expect("variants");
+        let variants = variants.as_array().expect("variant array");
+        assert_eq!(variants.len(), 4);
+        assert_eq!(variants[0]["id"], "low");
+        assert_eq!(variants[0]["body"]["reasoning_effort"], "low");
+
+        let unsupported = AgentExposedModel {
+            supports_reasoning: false,
+            ..supported
+        };
+        assert!(opencode_reasoning_variants(&unsupported).is_none());
+        let plain = build_dsh_models_yaml(&[unsupported], "codearts/x");
+        assert!(!plain.contains("reasoningEfforts"), "got:\n{plain}");
     }
 
     #[test]

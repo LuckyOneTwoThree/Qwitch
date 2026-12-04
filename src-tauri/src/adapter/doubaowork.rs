@@ -168,7 +168,7 @@ impl DoubaoWorkAdapter {
                     supports_quota_query: true,
                     supports_daily_claim: true,
                     supports_client_switch: true,
-                    claim_requires_client_switch: true,
+                    claim_requires_client_switch: false,
                     supports_multi_instance: false,
                 },
             },
@@ -2246,43 +2246,35 @@ impl ToolAdapter for DoubaoWorkAdapter {
         cred: &CredentialEnvelope,
         precheck: Option<&QuotaSnapshot>,
     ) -> Result<ClaimResult, AdapterError> {
-        // 优先用客户端 Cookies 库的实时会话（服务端的「设备↔会话」绑定跟随客户端
-        // 正在使用的 sid）；快照 Cookie 仅作回退，快照缺失时保留原错误语义。
-        // 走到这里时本地在登校验已通过（客户端就是本账号），实时库里的会话必然
-        // 属于本账号。
-        let snapshot_cookie = Self::extract_cookie(cred);
-        let cookie = match self.live_client_cookie() {
-            Some(live) => {
-                let snap_len = snapshot_cookie.as_ref().map(|c| c.len()).unwrap_or(0);
-                let differs = snapshot_cookie.as_ref().map(|c| *c != live).unwrap_or(true);
-                eprintln!(
-                    "[doubaowork][claim] 使用客户端实时 Cookie（len={}，快照 len={snap_len}，与快照不同={differs}）",
-                    live.len()
-                );
-                live
-            }
-            None => {
-                eprintln!("[doubaowork][claim] 未取得实时 Cookie，使用快照 Cookie");
-                snapshot_cookie?
-            }
-        };
+        // 仅当本机桌面端当前登录的正是本账号时，才优先复用客户端 Cookies 库的实时会话；
+        // 其他非桌面在登账号直接使用各自凭据快照里的 Cookie 走纯 HTTP 签到，
+        // 绝不把桌面端别的账号的实时 Cookie 混用到当前账号上。
+        let matches_local_desktop = self
+            .host
+            .as_deref()
+            .and_then(|host| self.detect_local_active_uid(host))
+            .is_some_and(|active_uid| active_uid == cred.uid);
 
-        // 签到写接口会核对「设备 + 桌面端当前登录账号」：网页登录导入的其他账号
-        // 即使 landing 投放了签到卡片，写接口也只会稳定返回 710010702 系统错误。
-        // 提前拦截并给出可执行建议，避免批量签到反复撞墙、把工具误熔断。
-        if let Some(host) = self.host.as_deref() {
-            if let Some(active_uid) = self.detect_local_active_uid(host) {
-                if active_uid != cred.uid {
-                    return Ok(ClaimResult {
-                        claimed: false,
-                        reward_summary:
-                            "豆包工作签到绑定桌面端登录账号：请先把该账号「切至桌面端」再领取"
-                                .into(),
-                        updated_quota: None,
-                    });
+        let snapshot_cookie = Self::extract_cookie(cred);
+        let cookie = if matches_local_desktop {
+            match self.live_client_cookie() {
+                Some(live) => {
+                    let snap_len = snapshot_cookie.as_ref().map(|c| c.len()).unwrap_or(0);
+                    let differs = snapshot_cookie.as_ref().map(|c| *c != live).unwrap_or(true);
+                    eprintln!(
+                        "[doubaowork][claim] 使用客户端实时 Cookie（len={}，快照 len={snap_len}，与快照不同={differs}）",
+                        live.len()
+                    );
+                    live
+                }
+                None => {
+                    eprintln!("[doubaowork][claim] 未取得实时 Cookie，使用快照 Cookie");
+                    snapshot_cookie?
                 }
             }
-        }
+        } else {
+            snapshot_cookie?
+        };
 
         if let Some(q) = precheck {
             match q.claim_status {
@@ -3938,6 +3930,96 @@ mod tests {
             .map(|(_, v)| v.into_owned())
             .unwrap_or_default();
         assert!(!web_tab_id.is_empty(), "应生成非空 web_tab_id");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn claim_daily_succeeds_without_matching_local_desktop_account() {
+        use wiremock::matchers::header;
+
+        let root = std::env::temp_dir().join(format!("qwitch_doubao_pure_{}", Uuid::new_v4()));
+        let profile_dir = root.join("doubaowork");
+        std::fs::create_dir_all(profile_dir.join("Default")).unwrap();
+        // 本地桌面端登录的是另一个账号 "other_desktop_uid"
+        std::fs::write(
+            profile_dir.join("Default/Preferences"),
+            r#"{"saman":{"last_user":{"user_id":"other_desktop_uid"}}}"#,
+        )
+        .unwrap();
+
+        let server = MockServer::start().await;
+        let host: Arc<dyn PlatformHost> = Arc::new(DummyHost { root: root.clone() });
+        let adapter = DoubaoWorkAdapter::with_base_urls_and_host(
+            server.uri(),
+            server.uri(),
+            Arc::clone(&host),
+        );
+        assert!(!adapter.manifest().capabilities.claim_requires_client_switch);
+
+        let cred = CredentialEnvelope {
+            tool_id: "doubaowork".to_string(),
+            uid: "non_desktop_uid".to_string(),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::Token {
+                access_token: "sessionid=snapshot-only-cookie; odin_tt=abc".to_string(),
+                refresh_token: None,
+                expires_at: None,
+                extra: HashMap::new(),
+            },
+        };
+
+        Mock::given(method("POST"))
+            .and(path("/alice/ug/campaign/v3/detail/"))
+            .and(header("cookie", "sessionid=snapshot-only-cookie; odin_tt=abc"))
+            .respond_with(CheckinStateResponder::new(1, 1))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/alice/commerce/sale/subscription/list/"))
+            .and(header("cookie", "sessionid=snapshot-only-cookie; odin_tt=abc"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "data": { "groups": [] }
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/alice/ug/campaign/landing/get"))
+            .and(header("cookie", "sessionid=snapshot-only-cookie; odin_tt=abc"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "data": {
+                    "chosen_type": 3,
+                    "landing_cards": [{
+                        "card_code": "daily_signin",
+                        "buttons": [{ "interaction_type": 2, "button_id": "checkin" }]
+                    }]
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/alice/ug/campaign/landing/checkin"))
+            .and(header("cookie", "sessionid=snapshot-only-cookie; odin_tt=abc"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "data": { "checked_in": true, "continuous_days": 3 }
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+
+        let res = adapter
+            .claim_daily(&cred, None)
+            .await
+            .expect("pure-HTTP claim should succeed without switching desktop client");
+        assert!(res.claimed);
+        assert!(res.reward_summary.contains("3 天"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

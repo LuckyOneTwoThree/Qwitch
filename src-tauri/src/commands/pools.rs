@@ -165,14 +165,21 @@ pub async fn detect_agent_running_cmd(
     let plugins = Arc::clone(&state.plugins);
     tokio::task::spawn_blocking(move || {
         let snapshot = take_process_snapshot();
-        let cleared = reconcile_pending_restarts_with_snapshot(&db, &snapshot);
+        // 采集失败时不对账：空快照会被 is_pending_restart_satisfied 判成「进程已关闭」，
+        // 从而把全部 NeedsRestart 绑定误改写为 Bound 并落库。
+        let cleared = match snapshot.as_deref() {
+            Some(s) => reconcile_pending_restarts_with_snapshot(&db, s),
+            None => Vec::new(),
+        };
         let reg = plugins.read().ok();
         TargetAgentId::all()
             .into_iter()
             .filter(|agent_id| reg.as_ref().is_none_or(|r| r.is_enabled(agent_id.as_str())))
             .map(|agent_id| AgentRunningState {
                 agent_id,
-                running: agent_running_in_snapshot(agent_id, &snapshot),
+                running: snapshot
+                    .as_deref()
+                    .is_some_and(|s| agent_running_in_snapshot(agent_id, s)),
                 cleared_pending_restart: cleared.contains(&agent_id),
             })
             .collect()

@@ -1029,7 +1029,11 @@ fn proc_matches(pattern: &str) -> bool {
 /// 历史实现在每个 Agent 上各跑一次 `pgrep -f`（6 个 Agent 合计 7 个子进程），
 /// 而快照构建一次就要做一轮：本机实测 75.7ms → 12.1ms。这里统一成**一次**外部调用，
 /// 由 `agent_running_in_snapshot` 在内存里做匹配。
-fn process_snapshot() -> String {
+///
+/// 返回 `None` 表示**采集失败**（子进程超时 / 异常 / 输出为空）。调用方必须按「未知」
+/// 保守处理，绝不能与「本机没有任何进程」混为一谈：后者会误清「待重启」状态、
+/// 把「配置已写但客户端仍在跑旧配置」误记成「已生效」，并让终止流程提前判定进程已退出。
+fn process_snapshot() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
         // `pgrep -fl .` 输出「pid commandline」，一条命令拿到全部进程；
@@ -1039,15 +1043,16 @@ fn process_snapshot() -> String {
             if o.status.success() {
                 let text = String::from_utf8_lossy(&o.stdout).into_owned();
                 if !text.trim().is_empty() {
-                    return text;
+                    return Some(text);
                 }
             }
         }
         Command::new("ps")
             .args(["-Ao", "pid=,command="])
             .output()
+            .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default()
+            .filter(|s| !s.trim().is_empty())
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1056,8 +1061,9 @@ fn process_snapshot() -> String {
         // 该函数被前端每 6s 轮询一次；Windows 上若弹控制台黑框会形成周期性闪烁
         crate::platform::hide_console_std(&mut cmd);
         crate::platform::run_command_with_timeout(cmd, std::time::Duration::from_secs(5))
+            .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default()
+            .filter(|s| !s.trim().is_empty())
     }
 }
 
@@ -1110,7 +1116,7 @@ pub fn agent_running_in_snapshot(agent_id: TargetAgentId, snapshot: &str) -> boo
 }
 
 fn is_agent_app_running(agent_id: TargetAgentId) -> bool {
-    agent_running_in_snapshot(agent_id, &process_snapshot())
+    process_snapshot().is_some_and(|s| agent_running_in_snapshot(agent_id, &s))
 }
 
 fn is_restartable_desktop_agent(agent_id: TargetAgentId) -> bool {
@@ -1191,10 +1197,19 @@ pub fn is_pending_restart_satisfied(stale_pids: Option<&[u32]>, current_pids: &[
 /// 根据给定进程快照自动对账所有 `NeedsRestart` 绑定：
 /// 若进程已关闭或已更换为新 PID，自动恢复为 `Bound` 并写回数据库。
 /// 返回本次被自动清除「待重启」状态的 Agent 列表。
+///
+/// **空快照一律视为采集失败并直接返回**：`ps` / `tasklist` 成功时至少会列出自身进程，
+/// 因此空输出只可能来自子进程超时或异常。若把空快照当成「本机没有任何进程」，
+/// `is_pending_restart_satisfied` 会判定全部 `NeedsRestart` 已满足，把它们误改写成
+/// `Bound` 并落库 —— 用户会永久丢失「需要重启客户端」提示，而客户端仍在跑旧配置。
+/// 调用方已通过 `process_snapshot() -> Option<String>` 区分失败，这里是第二道防线。
 pub fn reconcile_pending_restarts_with_snapshot(
     db: &QwitchDatabase,
     snapshot: &str,
 ) -> Vec<TargetAgentId> {
+    if snapshot.trim().is_empty() {
+        return Vec::new();
+    }
     let Ok(stored_list) = db.get_stored_agent_bindings() else {
         return Vec::new();
     };
@@ -1230,25 +1245,33 @@ pub fn reconcile_pending_restarts_with_snapshot(
 }
 
 /// 获取一次进程快照，并对账「待重启」状态后返回所有 Agent 的 `(agent_id, running, cleared_pending_restart)`。
+///
+/// 快照采集失败时**跳过对账**：空快照会被 `is_pending_restart_satisfied` 判成「进程已关闭」，
+/// 从而把全部 `NeedsRestart` 绑定误改写为 `Bound` 并落库。
 pub fn collect_agent_running_states_and_reconcile(
     db: &QwitchDatabase,
 ) -> Vec<(TargetAgentId, bool, bool)> {
     let snapshot = process_snapshot();
-    let cleared = reconcile_pending_restarts_with_snapshot(db, &snapshot);
+    let cleared = match snapshot.as_deref() {
+        Some(s) => reconcile_pending_restarts_with_snapshot(db, s),
+        None => Vec::new(),
+    };
     TargetAgentId::all()
         .into_iter()
         .map(|id| {
             (
                 id,
-                agent_running_in_snapshot(id, &snapshot),
+                snapshot
+                    .as_deref()
+                    .is_some_and(|s| agent_running_in_snapshot(id, s)),
                 cleared.contains(&id),
             )
         })
         .collect()
 }
 
-/// 获取一次进程快照（供前端轻量轮询）。
-pub fn take_process_snapshot() -> String {
+/// 获取一次进程快照（供前端轻量轮询）；`None` 表示采集失败。
+pub fn take_process_snapshot() -> Option<String> {
     process_snapshot()
 }
 
@@ -1257,7 +1280,14 @@ pub fn collect_agent_running_states() -> Vec<(TargetAgentId, bool)> {
     let snapshot = process_snapshot();
     TargetAgentId::all()
         .into_iter()
-        .map(|id| (id, agent_running_in_snapshot(id, &snapshot)))
+        .map(|id| {
+            (
+                id,
+                snapshot
+                    .as_deref()
+                    .is_some_and(|s| agent_running_in_snapshot(id, s)),
+            )
+        })
         .collect()
 }
 
@@ -1406,7 +1436,10 @@ pub fn inspect_all_agent_bindings(
     // 单个快照服务全部 6 个 Agent：避免每个 Agent 各起一个 pgrep（本机实测省下约 64ms）。
     let snapshot = process_snapshot();
     if base_dir_override.is_none() {
-        let _ = reconcile_pending_restarts_with_snapshot(db, &snapshot);
+        // 采集失败时不对账：空快照会被当成「进程已关闭」从而误清全部「待重启」状态
+        if let Some(s) = snapshot.as_deref() {
+            let _ = reconcile_pending_restarts_with_snapshot(db, s);
+        }
     }
     let stored_list = db.get_stored_agent_bindings().map_err(|e| e.to_string())?;
     let mut out = Vec::with_capacity(TargetAgentId::all().len());
@@ -1430,7 +1463,7 @@ pub fn inspect_all_agent_bindings(
             port,
             global_proxy,
             base_dir_override,
-            Some(&snapshot),
+            snapshot.as_deref(),
         ));
     }
     Ok(out)
@@ -2386,14 +2419,25 @@ pub fn apply_agent_wiring(
 
     let (next_status, running_snapshot) = if is_restartable_desktop_agent(agent_id) {
         if base_dir_override.is_none() {
-            let snapshot = process_snapshot();
-            let pids = agent_pids_in_snapshot(agent_id, &snapshot);
-            if pids.is_empty() {
-                clean_opts.pending_restart_pids = None;
-                (AgentBindingStatus::Bound, Some(snapshot))
-            } else {
-                clean_opts.pending_restart_pids = Some(pids);
-                (AgentBindingStatus::NeedsRestart, Some(snapshot))
+            match process_snapshot() {
+                Some(snapshot) => {
+                    let pids = agent_pids_in_snapshot(agent_id, &snapshot);
+                    if pids.is_empty() {
+                        clean_opts.pending_restart_pids = None;
+                        (AgentBindingStatus::Bound, Some(snapshot))
+                    } else {
+                        clean_opts.pending_restart_pids = Some(pids);
+                        (AgentBindingStatus::NeedsRestart, Some(snapshot))
+                    }
+                }
+                None => {
+                    // 快照采集失败：无法确认客户端是否仍在运行，保守标记「待重启」。
+                    // 误报「待重启」只是多一次提示；误记「已生效」会让客户端一直跑旧配置
+                    // 而界面显示已生效，用户无从察觉。pending_restart_pids 留空，
+                    // 下次快照成功时由 reconcile 的兼容分支补录当前 PID。
+                    clean_opts.pending_restart_pids = None;
+                    (AgentBindingStatus::NeedsRestart, None)
+                }
             }
         } else {
             clean_opts.pending_restart_pids = None;
@@ -3288,7 +3332,9 @@ fn terminate_windows_process(exe_name: &str) {
     // 进程不存在时 taskkill 返回非 0，属正常情况，无需区分
     let _ = graceful.output();
     for _ in 0..24 {
-        if !contains_ignore_ascii_case(&process_snapshot(), exe_name) {
+        // 快照采集失败时**不能**当作「进程已退出」（否则会在进程仍存活时提前返回，
+        // 随后 restart 拉起第二个实例）。采集失败按「仍在运行」处理，继续等到超时后强杀。
+        if process_snapshot().is_some_and(|snap| !contains_ignore_ascii_case(&snap, exe_name)) {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
@@ -3309,17 +3355,19 @@ fn terminate_windows_process(exe_name: &str) {
 fn restart_windows_app(agent_id: TargetAgentId, claude_isolated: bool) -> Result<(), String> {
     let snap = process_snapshot();
     let Some(exe_name) = running_exe_names(agent_id).iter().copied().find(|exe| {
-        snap.lines().any(|line| {
-            let trimmed = line.trim();
-            if trimmed.starts_with('"') {
-                trimmed
-                    .split(',')
-                    .next()
-                    .map(|col| col.trim_matches('"').eq_ignore_ascii_case(exe))
-                    .unwrap_or(false)
-            } else {
-                contains_ignore_ascii_case(trimmed, exe)
-            }
+        snap.as_deref().is_some_and(|s| {
+            s.lines().any(|line| {
+                let trimmed = line.trim();
+                if trimmed.starts_with('"') {
+                    trimmed
+                        .split(',')
+                        .next()
+                        .map(|col| col.trim_matches('"').eq_ignore_ascii_case(exe))
+                        .unwrap_or(false)
+                } else {
+                    contains_ignore_ascii_case(trimmed, exe)
+                }
+            })
         })
     }) else {
         return Ok(());
@@ -3457,6 +3505,74 @@ mod tests {
         assert!(is_pending_restart_satisfied(Some(&[101, 102]), &[301, 302]));
         assert!(!is_pending_restart_satisfied(None, &[301]));
         assert!(is_pending_restart_satisfied(None, &[]));
+    }
+
+    /// 回归：进程快照采集失败（子进程超时/异常）曾返回空串，而空快照会被
+    /// `is_pending_restart_satisfied` 判成「进程已关闭」，导致全部 `NeedsRestart`
+    /// 绑定被误改写为 `Bound` 并落库 —— 用户永久丢失「需要重启」提示。
+    /// 空快照必须一律视为采集失败，不做任何对账。
+    #[test]
+    fn reconcile_never_clears_pending_restarts_on_empty_snapshot() {
+        let root = std::env::temp_dir().join(format!("qwitch-reconcile-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let db = QwitchDatabase::open(&root.join("qwitch.db")).expect("open db");
+        let mut options = default_options_for_agent(TargetAgentId::CodexDesktop);
+        options.pending_restart_pids = Some(vec![4242]);
+        db.upsert_agent_binding(&StoredAgentBinding {
+            agent_id: TargetAgentId::CodexDesktop,
+            mounted_pool_ids: vec!["pool-x".into()],
+            default_model_key: None,
+            options,
+            status: AgentBindingStatus::NeedsRestart,
+            last_hit_at: None,
+        })
+        .expect("seed needs-restart binding");
+
+        // 空快照 / 纯空白快照：必须原样保留 NeedsRestart，且不报告任何清除
+        for snap in ["", "   \n\t "] {
+            assert!(
+                reconcile_pending_restarts_with_snapshot(&db, snap).is_empty(),
+                "空快照不得对账（snap={snap:?}）"
+            );
+            let stored = db
+                .get_stored_agent_bindings()
+                .expect("read bindings")
+                .into_iter()
+                .find(|b| b.agent_id == TargetAgentId::CodexDesktop)
+                .expect("binding exists");
+            assert_eq!(
+                stored.status,
+                AgentBindingStatus::NeedsRestart,
+                "采集失败不得把 NeedsRestart 改写为 Bound（snap={snap:?}）"
+            );
+            assert_eq!(
+                stored.options.pending_restart_pids.as_deref(),
+                Some(&[4242u32][..]),
+                "采集失败不得清空 pending_restart_pids（snap={snap:?}）"
+            );
+        }
+
+        // 对照：非空快照必须仍然正常对账，证明守卫只拦「采集失败」而不误伤有效快照。
+        // 快照里只有无关进程 → 目标 Agent 确实不在运行 → 待重启应被正常清除。
+        let unrelated = "zzz-unrelated-process\n";
+        assert_eq!(
+            reconcile_pending_restarts_with_snapshot(&db, unrelated),
+            vec![TargetAgentId::CodexDesktop],
+            "有效快照必须照常对账（只拦空快照）"
+        );
+        let stored = db
+            .get_stored_agent_bindings()
+            .expect("read bindings")
+            .into_iter()
+            .find(|b| b.agent_id == TargetAgentId::CodexDesktop)
+            .expect("binding exists");
+        assert_eq!(
+            stored.status,
+            AgentBindingStatus::Bound,
+            "进程确实已退出时应恢复为 Bound"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(target_os = "macos")]

@@ -465,6 +465,28 @@ pub async fn check_gateway_port_available_cmd(
     .await
 }
 
+/// 端口探测结果。
+///
+/// 仅用于**尽早给出可执行提示**，不构成「端口可用」的保证：探测与后续真正 bind
+/// 之间存在天然时间窗（TOCTOU）。唯一权威始终是 `start_server` 内部的 bind，
+/// 因此探测通过也不代表后面一定成功（启动失败后需重新探测以如实回报）。
+enum PortProbe {
+    Free,
+    InUse,
+    Unavailable(String),
+}
+
+fn probe_port(port: u16) -> PortProbe {
+    match std::net::TcpListener::bind(("127.0.0.1", port)) {
+        Ok(listener) => {
+            drop(listener);
+            PortProbe::Free
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => PortProbe::InUse,
+        Err(e) => PortProbe::Unavailable(e.to_string()),
+    }
+}
+
 #[tauri::command]
 pub async fn update_gateway_port_cmd(
     app: AppHandle,
@@ -483,19 +505,13 @@ pub async fn update_gateway_port_cmd(
         return run_pool_blocking(move || build_workspace_state(&db, &master_key, &gateway)).await;
     }
     if old_port != port {
-        run_pool_blocking(move || {
-            match std::net::TcpListener::bind(("127.0.0.1", port)) {
-                Ok(listener) => {
-                    drop(listener);
-                    Ok(())
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                    Err(format!("端口 {port} 已被其它进程占用，请更换后再试"))
-                }
-                Err(e) => Err(format!("端口 {port} 不可用：{e}")),
+        match run_pool_blocking(move || Ok::<PortProbe, String>(probe_port(port))).await? {
+            PortProbe::Free => {}
+            PortProbe::InUse => {
+                return Err(format!("端口 {port} 已被其它进程占用，请更换后再试"));
             }
-        })
-        .await?;
+            PortProbe::Unavailable(e) => return Err(format!("端口 {port} 不可用：{e}")),
+        }
     }
     if was_running {
         state.gateway.stop_server_and_wait().await;
@@ -511,17 +527,52 @@ pub async fn update_gateway_port_cmd(
             )
             .await
         {
-            // 启动失败则回滚到旧端口并尽量恢复服务，避免“改端口把网关搞停”
-            let _ = state.gateway.set_port(old_port);
-            let _ = state
-                .gateway
-                .start_server(
-                    Arc::clone(&state.db),
-                    state.master_key,
-                    Arc::clone(&state.adapters),
-                )
-                .await;
-            return Err(format!("端口 {port} 启动失败，已回滚到 {old_port}：{e}"));
+            // 启动失败则回滚到旧端口并尽量恢复服务，避免「改端口把网关搞停」。
+            //
+            // 两处必须如实回报，不能想当然：
+            // 1) 探测与真正 bind 之间有 TOCTOU 时间窗，失败后重新探测才能把
+            //    「端口被抢占」如实说出来，而不是只丢一个 bind 原始错误；
+            // 2) 回滚本身也可能失败（旧端口同样被占）。历史实现用 `let _ =` 丢弃回滚结果，
+            //    却固定回报「已回滚到 {old_port}」—— 回滚失败时网关其实已停服，
+            //    用户会误以为服务还在，属于误导性错误信息。
+            let port_taken = run_pool_blocking(move || {
+                Ok::<bool, String>(matches!(probe_port(port), PortProbe::InUse))
+            })
+            .await
+            .unwrap_or(false);
+
+            let set_port_err = state.gateway.set_port(old_port).err();
+            let rollback_ok = if set_port_err.is_none() {
+                state
+                    .gateway
+                    .start_server(
+                        Arc::clone(&state.db),
+                        state.master_key,
+                        Arc::clone(&state.adapters),
+                    )
+                    .await
+                    .is_ok()
+            } else {
+                false
+            };
+
+            let reason = if port_taken {
+                format!("端口 {port} 已被其它进程占用（切换过程中被抢占）")
+            } else {
+                format!("端口 {port} 启动失败：{e}")
+            };
+            return Err(if rollback_ok {
+                format!("{reason}；已回滚到 {old_port} 并恢复服务")
+            } else {
+                match set_port_err {
+                    Some(se) => format!(
+                        "{reason}；回滚到 {old_port} 失败（{se}），网关当前处于停止状态，请手动重新启用"
+                    ),
+                    None => format!(
+                        "{reason}；回滚到 {old_port} 后仍无法启动，网关当前处于停止状态，请手动重新启用"
+                    ),
+                }
+            });
         }
     }
     let db = Arc::clone(&state.db);
@@ -1644,4 +1695,32 @@ pub async fn update_agent_tool_schedule_cmd(
     .await?;
     emit_workspace_updated(&app);
     Ok(ws)
+}
+
+#[cfg(test)]
+mod port_probe_tests {
+    use super::{probe_port, PortProbe};
+
+    /// 占用中的端口必须被识别为 `InUse`；释放后必须回到 `Free`。
+    ///
+    /// 这条用例锁定的是 `update_gateway_port_cmd` 的提示语义：探测结果只用于
+    /// 尽早给出可执行提示，`InUse` 时必须明确告知「被其它进程占用」，
+    /// 而不是笼统地报一个 bind 原始错误。
+    #[test]
+    fn occupied_port_is_reported_as_in_use_then_free_after_release() {
+        // 绑定 0 让内核分配一个空闲端口，避免与真实服务撞车
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral");
+        let port = listener.local_addr().expect("local addr").port();
+
+        assert!(
+            matches!(probe_port(port), PortProbe::InUse),
+            "端口 {port} 已被占用，探测必须返回 InUse"
+        );
+
+        drop(listener);
+        assert!(
+            matches!(probe_port(port), PortProbe::Free),
+            "端口 {port} 释放后探测必须返回 Free"
+        );
+    }
 }

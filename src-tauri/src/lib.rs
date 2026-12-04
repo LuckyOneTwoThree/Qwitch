@@ -90,7 +90,52 @@ pub fn refresh_tray_locale(app: &tauri::AppHandle, locale_pref: &str) {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// 安装全局 panic 钩子：写入数据目录下的 `panic.log` 并保留默认 stderr 输出。
+///
+/// 后台任务（spawn / 线程）panic 时此前只在开发者控制台可见，打包版用户
+/// 反馈「功能突然不工作了」时无任何可查证据；落盘后可直接让用户提供日志。
+fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let thread_name = thread.name().unwrap_or("unnamed");
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "<non-string panic payload>".to_string()
+        };
+        let line = format!(
+            "[{}] panic thread={} at {}: {}\n",
+            chrono::Utc::now().to_rfc3339(),
+            thread_name,
+            location,
+            payload
+        );
+        eprintln!("[Qwitch] {line}");
+        let dir = NativePlatformHost
+            .qwitch_data_dir()
+            .unwrap_or_else(|_| std::env::temp_dir());
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("panic.log"))
+        {
+            use std::io::Write;
+            let _ = file.write_all(line.as_bytes());
+        }
+        default_hook(info);
+    }));
+}
+
 pub fn run() {
+    install_panic_hook();
     let pending_migration_warning = Arc::new(std::sync::Mutex::new(Option::<String>::None));
     let pending_warning_setup = Arc::clone(&pending_migration_warning);
 

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "plugins": [
+    {
+      "id": "qoder_ingress",
+      "kind": "ingress",
+      "version": "1.0.0",
+      "path": "ingress/qoder"
+    },
+    {
+      "id": "codex_sub",
+      "kind": "egress",
+      "version": "1.0.0",
+      "path": "egress/codex-sub"
+    }
+  ]
+}

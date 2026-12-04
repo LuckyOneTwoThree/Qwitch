@@ -1,0 +1,39 @@
+name: Plugins CI
+
+on:
+  push:
+    paths:
+      - "qwitch-plugins/**"
+      - ".github/workflows/plugins-ci.yml"
+  pull_request:
+    paths:
+      - "qwitch-plugins/**"
+      - ".github/workflows/plugins-ci.yml"
+  workflow_dispatch:
+
+jobs:
+  validate-and-package:
+    name: Validate & package manifests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: qwitch-plugins
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Validate manifests
+        run: node scripts/validate-manifests.mjs
+
+      - name: Package plugins
+        run: node scripts/package-plugins.mjs
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwitch-plugins-dist
+          path: qwitch-plugins/dist/
+          if-no-files-found: error

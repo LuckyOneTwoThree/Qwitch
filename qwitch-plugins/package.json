@@ -1,0 +1,11 @@
+{
+  "name": "qwitch-plugins",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "validate": "node scripts/validate-manifests.mjs",
+    "pack": "node scripts/package-plugins.mjs",
+    "check": "node scripts/package-plugins.mjs --check"
+  }
+}

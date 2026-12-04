@@ -104,6 +104,26 @@ pub fn hide_console_tokio(cmd: &mut tokio::process::Command) -> &mut tokio::proc
     }
 }
 
+/// 异步子进程的限时等待：超时先 `start_kill` 再 `wait` 回收，避免子进程不退出时
+/// `.status().await` 永久挂住调用方（切号 / 拉起流程会整个卡死）。
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+async fn wait_status_with_timeout(
+    mut cmd: tokio::process::Command,
+    timeout: Duration,
+) -> Option<std::process::ExitStatus> {
+    let mut child = cmd.spawn().ok()?;
+    match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) => Some(status),
+        Ok(Err(_)) => None,
+        Err(_) => {
+            // 超时：必须先 start_kill 再 wait，否则 wait 永久阻塞、kill 永远不会执行
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            None
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn escape_pgrep_regex(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -1761,13 +1781,13 @@ impl PlatformHost for NativePlatformHost {
                     .trim_end_matches(".app")
                     .replace('\\', "\\\\")
                     .replace('"', "\\\"");
-                if let Ok(status) = tokio::process::Command::new("osascript")
-                    .args(["-e", &format!("tell application \"{clean}\" to quit")])
+                // osascript 在目标应用无响应 / 被系统弹窗挂住时会一直不返回，
+                // 不限时的话整个切号流程会卡死在这里（后面的 pkill 兜底永远走不到）。
+                let mut cmd = tokio::process::Command::new("osascript");
+                cmd.args(["-e", &format!("tell application \"{clean}\" to quit")])
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .await
-                {
+                    .stderr(Stdio::null());
+                if let Some(status) = wait_status_with_timeout(cmd, Duration::from_secs(5)).await {
                     if status.success() {
                         quit_requested = true;
                     }
@@ -1780,13 +1800,10 @@ impl PlatformHost for NativePlatformHost {
             for exe in &primary_names {
                 let mut cmd = tokio::process::Command::new("taskkill");
                 hide_console_tokio(&mut cmd);
-                if let Ok(status) = cmd
-                    .args(["/IM", exe])
+                cmd.args(["/IM", exe])
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .await
-                {
+                    .stderr(Stdio::null());
+                if let Some(status) = wait_status_with_timeout(cmd, Duration::from_secs(5)).await {
                     if status.success() {
                         quit_requested = true;
                     }

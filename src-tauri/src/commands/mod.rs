@@ -257,7 +257,25 @@ pub(crate) async fn record_import_quota_check(
         .unwrap_or_else(|_| cred.clone());
     let effective_cred = match adapter.refresh_credential(&current_cred).await {
         Ok(Some(updated)) => {
-            let _ = db.bind_account_credential(master_key, &summary.id, None, &updated);
+            // 刷新成功但落库失败时，内存用的是新令牌、库里还是旧的；若上游已轮换
+            // refreshToken，下次刷新会直接失败（账号永久失效），所以必须留痕。
+            if let Err(e) = db.bind_account_credential(master_key, &summary.id, None, &updated) {
+                eprintln!(
+                    "Qwitch 账号 {} 导入后刷新凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
+                    summary.id
+                );
+                let _ = db.append_action_log(
+                    Some(&summary.id),
+                    &summary.tool_id,
+                    "query",
+                    "failed",
+                    Some(&UnifiedErrorCode::InternalError),
+                    &format!(
+                        "{} 导入后刷新凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）：{e}",
+                        summary.label
+                    ),
+                );
+            }
             updated
         }
         Ok(None) => current_cred,

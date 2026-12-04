@@ -437,40 +437,63 @@ pub fn run() {
                                 match adapter.refresh_credential(&cred).await {
                                     Ok(Some(updated)) => {
                                         failed_until.remove(&acc.id);
-                                        if db_ka
-                                            .bind_account_credential(
-                                                &master_key_ka,
-                                                &acc.id,
-                                                None,
-                                                &updated,
-                                            )
-                                            .is_ok()
-                                        {
-                                            let _ = db_ka.append_action_log(
-                                                Some(&acc.id),
-                                                &summary.tool_id,
-                                                "keepalive",
-                                                "success",
-                                                None,
-                                                &format!(
-                                                    "后台已自动续期 {} 的登录态",
-                                                    summary.label
-                                                ),
-                                            );
-                                            let _ =
-                                                app_ka.emit("qwitch://account-updated", &acc.id);
-                                            let _ = app_ka.emit("qwitch://logs-updated", ());
-                                            // 续期成功即说明凭据已恢复可用。此前若因一次刷新
-                                            // 失败（含并发消费 refresh_token 导致的 invalid_grant）
-                                            // 被标记为 Expired，这里必须清掉——否则凭据明明已经
-                                            // 有效，界面却一直显示「凭据过期」并引导用户重新授权。
-                                            if summary.status == domain::AccountStatus::Expired {
-                                                let _ = db_ka.update_account_status(
-                                                    &acc.id,
-                                                    domain::AccountStatus::Active,
+                                        // 刷新成功但落库失败时，内存用的是新令牌、库里还是旧的；
+                                        // 若上游已轮换 refreshToken，下次刷新会直接失败（账号永久失效），
+                                        // 所以失败必须留痕，不能静默丢弃。
+                                        match db_ka.bind_account_credential(
+                                            &master_key_ka,
+                                            &acc.id,
+                                            None,
+                                            &updated,
+                                        ) {
+                                            Ok(_) => {
+                                                let _ = db_ka.append_action_log(
+                                                    Some(&acc.id),
+                                                    &summary.tool_id,
+                                                    "keepalive",
+                                                    "success",
+                                                    None,
+                                                    &format!(
+                                                        "后台已自动续期 {} 的登录态",
+                                                        summary.label
+                                                    ),
                                                 );
                                                 let _ = app_ka
                                                     .emit("qwitch://account-updated", &acc.id);
+                                                let _ = app_ka.emit("qwitch://logs-updated", ());
+                                                // 续期成功即说明凭据已恢复可用。此前若因一次刷新
+                                                // 失败（含并发消费 refresh_token 导致的 invalid_grant）
+                                                // 被标记为 Expired，这里必须清掉——否则凭据明明已经
+                                                // 有效，界面却一直显示「凭据过期」并引导用户重新授权。
+                                                if summary.status
+                                                    == domain::AccountStatus::Expired
+                                                {
+                                                    let _ = db_ka.update_account_status(
+                                                        &acc.id,
+                                                        domain::AccountStatus::Active,
+                                                    );
+                                                    let _ = app_ka
+                                                        .emit("qwitch://account-updated", &acc.id);
+                                                }
+                                            }
+                                            Err(e) => {
+                                                eprintln!(
+                                                    "Qwitch 账号 {} 后台续期后的凭据落库失败（重启后会回退旧令牌）: {e}",
+                                                    acc.id
+                                                );
+                                                let _ = db_ka.append_action_log(
+                                                    Some(&acc.id),
+                                                    &summary.tool_id,
+                                                    "keepalive",
+                                                    "failed",
+                                                    Some(
+                                                        &domain::UnifiedErrorCode::InternalError,
+                                                    ),
+                                                    &format!(
+                                                        "{} 后台续期后的凭据落库失败（重启后会回退旧令牌）：{e}",
+                                                        summary.label
+                                                    ),
+                                                );
                                             }
                                         }
                                     }

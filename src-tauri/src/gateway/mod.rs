@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -1064,9 +1064,9 @@ async fn write_http_response(
         head.push_str(&format!("{k}: {v}\r\n"));
     }
     head.push_str("\r\n");
-    stream.write_all(head.as_bytes()).await?;
-    stream.write_all(body).await?;
-    stream.flush().await
+    // 头与正文都必须限时写：慢读/挂起客户端会让 write_all 永久阻塞并一直占着并发 permit。
+    write_client_frame(stream, head.as_bytes()).await?;
+    write_client_frame(stream, body).await
 }
 
 fn resolve_target_pool_and_model(
@@ -1293,11 +1293,9 @@ async fn forward_codex_own_signin_request(
         let head = format!(
             "HTTP/1.1 {status_line}\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n"
         );
-        stream
-            .write_all(head.as_bytes())
+        write_client_frame(stream, head.as_bytes())
             .await
             .map_err(|e| format!("回写 Codex 客户端响应失败: {e}"))?;
-        stream.flush().await.ok();
         let mut total = 0usize;
         loop {
             match tokio::time::timeout(std::time::Duration::from_secs(180), resp.chunk()).await {
@@ -1306,10 +1304,11 @@ async fn forward_codex_own_signin_request(
                         "type": "error",
                         "error": { "type": "api_error", "message": "上游超过 180 秒无数据，已中断" }
                     });
-                    let _ = stream
-                        .write_all(format!("event: error\ndata: {frame}\n\n").as_bytes())
-                        .await;
-                    let _ = stream.flush().await;
+                    let _ = write_client_frame(
+                        stream,
+                        format!("event: error\ndata: {frame}\n\n").as_bytes(),
+                    )
+                    .await;
                     break;
                 }
                 Ok(Ok(Some(chunk))) => {
@@ -1317,10 +1316,9 @@ async fn forward_codex_own_signin_request(
                     if total as u64 > MAX_UPSTREAM_BODY {
                         break;
                     }
-                    if stream.write_all(&chunk).await.is_err() {
+                    if write_client_frame(stream, &chunk).await.is_err() {
                         break;
                     }
-                    stream.flush().await.ok();
                 }
                 Ok(Ok(None)) => break,
                 Ok(Err(e)) => {
@@ -1328,10 +1326,11 @@ async fn forward_codex_own_signin_request(
                         "type": "error",
                         "error": { "type": "api_error", "message": format!("上游流式中断：{}", e.without_url()) }
                     });
-                    let _ = stream
-                        .write_all(format!("event: error\ndata: {frame}\n\n").as_bytes())
-                        .await;
-                    let _ = stream.flush().await;
+                    let _ = write_client_frame(
+                        stream,
+                        format!("event: error\ndata: {frame}\n\n").as_bytes(),
+                    )
+                    .await;
                     break;
                 }
             }
@@ -2050,6 +2049,43 @@ pub(crate) fn first_sse_error_frame(raw: &str) -> Option<(u16, String)> {
         return Some((code, msg));
     }
     None
+}
+
+/// 2xx 的响应体里也可能写着错误：上游把鉴权失效 / 限流 / 内部错误塞进 200 的 body
+/// （或以 `data: {"error":…}` 帧收尾）。原样交给解析器会得到「成功的空回复」——
+/// 比报错更难排查，而且不会冷却、不会切号。这里把它还原成可路由的错误状态码，
+/// 让缓冲路径与真实 4xx/5xx 走同一套冷却 / 标过期 / 故障转移逻辑。
+fn error_code_in_success_body(body_txt: &str) -> Option<u16> {
+    let trimmed = body_txt.trim();
+    if let Some((code, _)) = first_sse_error_frame(trimmed) {
+        return Some(code);
+    }
+    let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+        return None;
+    };
+    if !v.is_object() {
+        return None;
+    }
+    // `"error": null` / `"error": {}` 在部分兼容实现里是正常响应的字段，不能当错误
+    let has_error_field = v.get("error").is_some_and(|e| match e {
+        Value::Null => false,
+        Value::Object(o) => !o.is_empty(),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        _ => true,
+    });
+    let type_is_error = v.get("type").and_then(Value::as_str) == Some("error")
+        || v.get("object").and_then(Value::as_str) == Some("error");
+    if !has_error_field && !type_is_error {
+        return None;
+    }
+    if is_auth_expired_response(200, trimmed) {
+        Some(401)
+    } else if is_concurrency_limit_response(200, trimmed) {
+        Some(429)
+    } else {
+        Some(502)
+    }
 }
 
 pub(super) async fn read_bounded_response_text(
@@ -3888,8 +3924,7 @@ fn tokens_of_trae(u: &Value) -> Option<Value> {
 
 async fn write_sse_head(stream: &mut TcpStream) -> std::io::Result<()> {
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n";
-    stream.write_all(head.as_bytes()).await?;
-    stream.flush().await
+    write_client_frame(stream, head.as_bytes()).await
 }
 
 async fn write_sse_frame(
@@ -3906,8 +3941,7 @@ async fn write_sse_frame(
     out.push_str("data: ");
     out.push_str(data);
     out.push_str("\n\n");
-    stream.write_all(out.as_bytes()).await?;
-    stream.flush().await
+    write_client_frame(stream, out.as_bytes()).await
 }
 
 fn map_finish_openai_to_anthropic(fr: &str) -> &'static str {
@@ -5047,8 +5081,7 @@ async fn relay_sse_stream(
     mut guard: Option<textguard::TextCallGuard>,
 ) -> std::io::Result<StreamUsage> {
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n";
-    stream.write_all(head.as_bytes()).await?;
-    stream.flush().await?;
+    write_client_frame(stream, head.as_bytes()).await?;
     let mut total_bytes: u64 = 0;
     let mut pending: Vec<u8> = Vec::new();
     let mut usage = StreamUsage::default();
@@ -5094,8 +5127,7 @@ async fn relay_sse_stream(
                     None => pending,
                 };
                 if !out.is_empty() {
-                    let _ = stream.write_all(&out).await;
-                    let _ = stream.flush().await;
+                    let _ = write_client_frame(stream, &out).await;
                 }
             }
             if let Some(g) = guard.as_mut() {
@@ -5104,8 +5136,7 @@ async fn relay_sse_stream(
                 // error 帧被忽略或造成状态冲突（违反「中断不伪造收尾」契约）。
                 let tail = g.on_abort();
                 if !tail.is_empty() {
-                    let _ = stream.write_all(&tail).await;
-                    let _ = stream.flush().await;
+                    let _ = write_client_frame(stream, &tail).await;
                 }
             }
             // 上游流中途断开时补一帧结构化错误再收尾。旧逻辑直接 break，
@@ -5126,8 +5157,7 @@ async fn relay_sse_stream(
                     })
                 ),
             };
-            let _ = stream.write_all(frame.as_bytes()).await;
-            let _ = stream.flush().await;
+            let _ = write_client_frame(stream, frame.as_bytes()).await;
             return Ok(usage);
         }
     }
@@ -5138,15 +5168,13 @@ async fn relay_sse_stream(
             None => pending,
         };
         if !out.is_empty() {
-            stream.write_all(&out).await?;
-            stream.flush().await?;
+            write_client_frame(stream, &out).await?;
         }
     }
     if let Some(g) = guard.as_mut() {
         let tail = g.on_end();
         if !tail.is_empty() {
-            stream.write_all(&tail).await?;
-            stream.flush().await?;
+            write_client_frame(stream, &tail).await?;
         }
     }
     Ok(usage)
@@ -6882,12 +6910,36 @@ async fn handle_http_connection(
                                     let refreshed_res =
                                         adapter.force_refresh_credential(&cred).await;
                                     if let Ok(Some(refreshed)) = refreshed_res {
-                                        let _ = db.bind_account_credential(
-                                            &master_key,
-                                            &cand.account_id,
-                                            None,
-                                            &refreshed,
-                                        );
+                                        // 刷新成功但落库失败时，内存用的是新令牌、库里还是旧的。
+                                        // 若上游已轮换 refreshToken，重启后下次刷新会直接失败（账号永久失效），
+                                        // 所以必须留痕，不能静默丢弃。
+                                        let bind_err = db
+                                            .bind_account_credential(
+                                                &master_key,
+                                                &cand.account_id,
+                                                None,
+                                                &refreshed,
+                                            )
+                                            .err();
+                                        if let Some(e) = &bind_err {
+                                            eprintln!(
+                                                "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
+                                                cand.account_id
+                                            );
+                                            let _ = db.append_action_log(
+                                                Some(&cand.account_id),
+                                                &cand.tool_id,
+                                                "gateway_refresh",
+                                                "failed",
+                                                Some(
+                                                    &crate::domain::UnifiedErrorCode::InternalError,
+                                                ),
+                                                &format!(
+                                                    "{} 刷新后的凭据落库失败（本次请求已用新令牌，重启后会回退旧令牌）：{e}",
+                                                    cand.label
+                                                ),
+                                            );
+                                        }
                                         cred = refreshed;
                                         drop(guard);
                                         attempts.push(RoutingAttempt {
@@ -6897,9 +6949,15 @@ async fn handle_http_connection(
                                             tier: Some(cand.tier),
                                             outcome: RoutingAttemptOutcome::Refreshed401,
                                             latency_ms: t_hop.elapsed().as_millis() as u64,
-                                            detail: format!(
-                                                "HTTP {code} 凭据过期单飞刷新并回写加密库"
-                                            ),
+                                            detail: if bind_err.is_some() {
+                                                format!(
+                                                    "HTTP {code} 凭据过期单飞刷新成功，但回写加密库失败（已留痕）"
+                                                )
+                                            } else {
+                                                format!(
+                                                    "HTTP {code} 凭据过期单飞刷新并回写加密库"
+                                                )
+                                            },
                                         });
                                         stream_res = send_upstream_stream(
                                             cand,
@@ -7005,12 +7063,32 @@ async fn handle_http_connection(
                     } else if let Ok(Some(refreshed)) =
                         adapter.force_refresh_credential(&cred).await
                     {
-                        let _ = db.bind_account_credential(
-                            &master_key,
-                            &cand.account_id,
-                            None,
-                            &refreshed,
-                        );
+                        // 同上：落库失败必须留痕，否则上游轮换 refreshToken 后账号会永久失效。
+                        let bind_err = db
+                            .bind_account_credential(
+                                &master_key,
+                                &cand.account_id,
+                                None,
+                                &refreshed,
+                            )
+                            .err();
+                        if let Some(e) = &bind_err {
+                            eprintln!(
+                                "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
+                                cand.account_id
+                            );
+                            let _ = db.append_action_log(
+                                Some(&cand.account_id),
+                                &cand.tool_id,
+                                "gateway_refresh",
+                                "failed",
+                                Some(&crate::domain::UnifiedErrorCode::InternalError),
+                                &format!(
+                                    "{} 刷新后的凭据落库失败（本次请求已用新令牌，重启后会回退旧令牌）：{e}",
+                                    cand.label
+                                ),
+                            );
+                        }
                         cred = refreshed;
                         drop(guard);
                         attempts.push(RoutingAttempt {
@@ -7020,7 +7098,11 @@ async fn handle_http_connection(
                             tier: Some(cand.tier),
                             outcome: RoutingAttemptOutcome::Refreshed401,
                             latency_ms: t_hop.elapsed().as_millis() as u64,
-                            detail: "401 单飞强制刷新凭据并回写加密库".into(),
+                            detail: if bind_err.is_some() {
+                                "401 单飞强制刷新凭据成功，但回写加密库失败（已留痕）".into()
+                            } else {
+                                "401 单飞强制刷新凭据并回写加密库".into()
+                            },
                         });
                         res =
                             call_upstream_member(cand, &cred, &ir_req, &plan.effective_model).await;
@@ -7033,6 +7115,18 @@ async fn handle_http_connection(
             if is_transient_transport_error(e) {
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                 res = call_upstream_member(cand, &cred, &ir_req, &plan.effective_model).await;
+            }
+        }
+
+        // 2xx 也可能带错误体：上游把鉴权失效 / 限流 / 内部错误写在 200 的 body 里。
+        // 先把它还原成错误状态码，下面才能走冷却 / 标过期 / 故障转移，而不是当成
+        // 「成功的空回复」直接回给客户端。
+        if let Ok((code, body_txt)) = &res {
+            if (200..300).contains(code) {
+                if let Some(err_code) = error_code_in_success_body(body_txt) {
+                    let body = body_txt.clone();
+                    res = Ok((err_code, body));
+                }
             }
         }
 
@@ -9052,7 +9146,7 @@ mod tests {
             .await
             .expect("forward");
             assert_eq!(res.0, 200);
-            let _ = s.shutdown().await;
+            let _ = tokio::io::AsyncWriteExt::shutdown(&mut s).await;
         });
 
         let client = reqwest::Client::new();
@@ -9630,5 +9724,61 @@ mod tests {
         // 正常流不应误报
         let ok = "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\ndata: [DONE]\n\n";
         assert!(first_sse_error_frame(ok).is_none());
+    }
+
+    /// 回归：2xx 的响应体里写着错误时，必须还原成可路由的错误状态码，
+    /// 否则缓冲路径会把它解析成「成功的空回复」，既不冷却也不切号。
+    #[test]
+    fn success_body_with_error_payload_is_remapped_to_error_status() {
+        // 普通 JSON 错误体
+        assert_eq!(
+            error_code_in_success_body(
+                r#"{"error":{"message":"上游内部错误","type":"server_error"}}"#
+            ),
+            Some(502)
+        );
+        // Anthropic 形态
+        assert_eq!(
+            error_code_in_success_body(r#"{"type":"error","error":{"message":"overloaded"}}"#),
+            Some(502)
+        );
+        // 错误体里带鉴权失效特征 → 401，才能触发标过期与刷新
+        assert_eq!(
+            error_code_in_success_body(
+                r#"{"error":{"message":"APIG.0301 verify ak sk signature fail"}}"#
+            ),
+            Some(401)
+        );
+        // 错误体里带限流特征 → 429，才能触发冷却与故障转移
+        assert_eq!(
+            error_code_in_success_body(r#"{"error":{"message":"并发会话数已达上限"}}"#),
+            Some(429)
+        );
+        // SSE 形态的错误帧
+        assert_eq!(
+            error_code_in_success_body(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: {\"error\":{\"message\":\"上游超时\"}}\n\n"
+            ),
+            Some(502)
+        );
+        // 正常响应体不得误报
+        assert_eq!(
+            error_code_in_success_body(
+                r#"{"id":"x","choices":[{"message":{"content":"你好"},"finish_reason":"stop"}]}"#
+            ),
+            None
+        );
+        // `"error": null` / 空对象在兼容实现里是正常字段
+        assert_eq!(
+            error_code_in_success_body(r#"{"id":"x","error":null,"choices":[]}"#),
+            None
+        );
+        assert_eq!(
+            error_code_in_success_body(r#"{"id":"x","error":{},"choices":[]}"#),
+            None
+        );
+        // 非 JSON（纯文本 / 空体）不猜
+        assert_eq!(error_code_in_success_body(""), None);
+        assert_eq!(error_code_in_success_body("ok"), None);
     }
 }

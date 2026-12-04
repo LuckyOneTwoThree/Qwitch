@@ -27,6 +27,13 @@ pub(crate) struct TextCallGuard {
     usage: Option<Value>,
     finish_reason: Option<String>,
     finished: bool,
+    /// 扣留期间是否剥离过上游的 `finish_reason` 且尚未透出去。
+    ///
+    /// 扣留中途若判定「不是标记」而提前放回正文，`holding` 会置假，`flush_held` 就不再
+    /// 补发收尾帧；而放回时用的是 `frame_without_content`（会剥掉 `finish_reason`），
+    /// 于是客户端整轮收不到任何终结帧——流看起来像是被截断了。记下这个状态，
+    /// `on_end` 时把收尾帧补回来。
+    finish_suppressed: bool,
 }
 
 impl TextCallGuard {
@@ -45,6 +52,7 @@ impl TextCallGuard {
             usage: None,
             finish_reason: None,
             finished: false,
+            finish_suppressed: false,
         }
     }
 
@@ -121,13 +129,13 @@ impl TextCallGuard {
                 let held = std::mem::take(&mut self.held);
                 self.holding = false;
                 if held.is_empty() {
-                    return raw.to_vec();
+                    return self.passthrough(raw.to_vec(), &finish);
                 }
                 let mut out = self.content_frame(&held);
                 out.extend_from_slice(raw);
-                return out;
+                return self.passthrough(out, &finish);
             }
-            return raw.to_vec();
+            return self.passthrough(raw.to_vec(), &finish);
         }
 
         let content = delta
@@ -141,34 +149,53 @@ impl TextCallGuard {
                     .and_then(|d| d.get("reasoning_content"))
                     .and_then(Value::as_str)
                     .is_some_and(|s| !s.is_empty());
-                if has_reasoning {
+                let out = if has_reasoning {
                     self.frame_without_content(&v)
                 } else {
                     Vec::new()
-                }
+                };
+                self.suppressed(out, &finish)
             } else {
-                raw.to_vec()
+                self.passthrough(raw.to_vec(), &finish)
             };
         }
         if self.holding {
             const MAX_TEXTGUARD_HELD_BYTES: usize = 8 * 1024 * 1024;
             self.held.push_str(content);
             if self.held.len() <= MAX_TEXTGUARD_HELD_BYTES && has_marker_start(&self.held) {
-                return self.frame_without_content(&v);
+                let out = self.frame_without_content(&v);
+                return self.suppressed(out, &finish);
             }
             // 攒出来的内容证明它不是标记（比如正好在一行 `a <` 处断帧），或已超过 8 MiB 缓冲上限：立刻放回
             let held = std::mem::take(&mut self.held);
             self.holding = false;
             let mut out = self.content_frame(&held);
             out.extend(self.frame_without_content(&v));
-            return out;
+            return self.suppressed(out, &finish);
         }
         if !self.native_calls && has_marker_start(content) {
             self.holding = true;
             self.held.push_str(content);
-            return self.frame_without_content(&v);
+            let out = self.frame_without_content(&v);
+            return self.suppressed(out, &finish);
         }
-        raw.to_vec()
+        self.passthrough(raw.to_vec(), &finish)
+    }
+
+    /// 本帧原样透传：若它自带 `finish_reason`，此前被剥离的收尾帧就由它顶上，`on_end` 不再补发。
+    fn passthrough(&mut self, out: Vec<u8>, finish: &Option<String>) -> Vec<u8> {
+        if finish.is_some() {
+            self.finish_suppressed = false;
+        }
+        out
+    }
+
+    /// 本帧的 `finish_reason` 被剥离（或整帧丢弃）：收尾帧留给 `on_end` 统一补发。
+    fn suppressed(&mut self, out: Vec<u8>, finish: &Option<String>) -> Vec<u8> {
+        if finish.is_some() {
+            self.finish_suppressed = true;
+        }
+        out
     }
 
     /// 流结束（或收到 `[DONE]`）时补齐：正文 + 调用 + 修正后的收尾帧。
@@ -192,10 +219,21 @@ impl TextCallGuard {
         }
         self.finished = true;
         if !self.holding {
+            // 扣留已提前放回（判定不是标记 / 超过缓冲上限）：正文与调用都已下发，
+            // 但放回时 `finish_reason` 被一并剥掉了。这里必须把收尾帧补回来，否则
+            // 客户端整轮收不到任何终结帧，会把这一轮当成「被截断」。
+            if emit_finish && self.finish_suppressed {
+                let finish = self
+                    .finish_reason
+                    .clone()
+                    .unwrap_or_else(|| "stop".to_string());
+                return self.finish_frame(&finish);
+            }
             return Vec::new();
         }
         let held = std::mem::take(&mut self.held);
         self.holding = false;
+        self.finish_suppressed = false;
         let split = split_text_calls(&held, &self.tool_names);
         let mut out = Vec::new();
         if !split.text.is_empty() {
@@ -548,5 +586,68 @@ mod tests {
         );
         assert!(out.contains("\"total_tokens\":7"), "usage 不能丢: {out}");
         assert!(out.contains("\"finish_reason\":\"tool_calls\""), "{out}");
+    }
+
+    /// 回归：扣留中途判定「不是标记」而提前放回正文时，放回帧会剥掉 `finish_reason`，
+    /// 而 `holding` 已置假、`flush_held` 不再补发收尾帧——客户端整轮收不到任何终结帧，
+    /// 会把这一轮当成「被截断」。`on_end` 必须把收尾帧补回来。
+    #[test]
+    fn released_hold_still_emits_finish_frame_on_end() {
+        let mut guard = TextCallGuard::new(names(&["bash"]), "m");
+        // `count < total` 尾部形似半截标记 → 进入扣留
+        let first = guard.on_frame(&chunk(json!({ "content": "count < total" }), Value::Null));
+        assert!(guard.holding, "尾部形似半截标记要扣住");
+        assert!(first.is_empty() || !String::from_utf8_lossy(&first).contains("count"));
+
+        // 下一帧证明它不是标记，且该帧自带 finish_reason：旧实现会把 finish_reason
+        // 剥掉后放回，on_end 因 !holding 直接返回空 —— 收尾帧彻底丢失。
+        let second = guard.on_frame(&chunk(json!({ "content": "。" }), json!("stop")));
+        assert!(!guard.holding, "判定不是标记后应立刻放回");
+        let released = String::from_utf8_lossy(&second).to_string();
+        assert!(
+            released.contains("count < total"),
+            "正文必须放回: {released}"
+        );
+        assert!(
+            !released.contains("\"finish_reason\":\"stop\""),
+            "放回帧的 finish_reason 已被剥离: {released}"
+        );
+
+        let end = String::from_utf8_lossy(&guard.on_end()).to_string();
+        assert!(
+            end.contains("\"finish_reason\":\"stop\""),
+            "on_end 必须补回被剥离的收尾帧: {end}"
+        );
+    }
+
+    /// 回归：上游已经原样透出过带 `finish_reason` 的帧时，`on_end` 不得重复补发。
+    #[test]
+    fn passthrough_finish_reason_is_not_duplicated_on_end() {
+        let mut guard = TextCallGuard::new(names(&["bash"]), "m");
+        // 扣留后被判定不是标记并放回（放回帧不带 finish_reason）
+        let _ = guard.on_frame(&chunk(json!({ "content": "count < total" }), Value::Null));
+        let _ = guard.on_frame(&chunk(json!({ "content": "。" }), Value::Null));
+        assert!(!guard.holding);
+        // 之后上游自己发了一帧带 finish_reason 的收尾帧：原样透传
+        let tail = guard.on_frame(&chunk(json!({}), json!("stop")));
+        assert!(String::from_utf8_lossy(&tail).contains("\"finish_reason\":\"stop\""));
+        assert!(
+            guard.on_end().is_empty(),
+            "收尾帧已透传，on_end 不应重复补发"
+        );
+    }
+
+    /// 回归：流在上游中断时，提前放回后同样不得补发终结性 finish_reason。
+    #[test]
+    fn released_hold_never_emits_finish_on_abort() {
+        let mut guard = TextCallGuard::new(names(&["bash"]), "m");
+        let _ = guard.on_frame(&chunk(json!({ "content": "count < total" }), Value::Null));
+        let _ = guard.on_frame(&chunk(json!({ "content": "。" }), json!("stop")));
+        let aborted = String::from_utf8_lossy(&guard.on_abort()).to_string();
+        assert!(
+            !aborted.contains("\"finish_reason\":\"stop\"")
+                && !aborted.contains("\"finish_reason\":\"tool_calls\""),
+            "中断路径不得伪造正常收尾: {aborted}"
+        );
     }
 }

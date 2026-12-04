@@ -1,0 +1,36 @@
+=== BEFORE ===
+// ~/.config/mimocode/mimocode.jsonc
+=== AFTER ===
+// ~/.config/mimocode/mimocode.jsonc
+{
+  "model": "qwitch/pool-phase0/deepseek-v4-pro",
+  "provider": {
+    "qwitch": {
+      "models": {
+        "pool-phase0/deepseek-v4-pro": {
+          "limit": {
+            "context": 1048576,
+            "output": 393216
+          },
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "name": "deepseek-v4-pro",
+          "tool_call": true
+        }
+      },
+      "name": "Qwitch 号池网关",
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "apiKey": "qwitch-bind-phase0-FIXED",
+        "baseURL": "http://127.0.0.1:18425/v1"
+      }
+    }
+  }
+}

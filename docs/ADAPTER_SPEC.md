@@ -286,3 +286,74 @@ Cookies、分区属性、sdk_storage）。要新增账号，必须在该账号�
 * **本机存储与授权**：支持内置 WebView OAuth 授权、本机客户端会话导入以及手动 JWT/Token 导入；不依赖外部运行时解密。
 * **额度与签到**：支持积分水位查询、每日签到领取（幂等处理「已签到」响应）与 `refresh_credential` 令牌临期轮换刷新（`40101` 映射为 `AuthExpired`）。
 * **本地网关推理通道**：已接入网关 API 代理与流式转发，支持 `tool_calls` 透传与号池调度。
+
+---
+
+## 3. 外部插件 RPC 协议 v2（`schemaVersion: 3`）
+
+> 状态：Phase 0 契约。实现从 Phase 3 开始；本节定义内核与外部子进程插件之间唯一允许的通信方式。
+
+### 3.1 传输与限制
+
+- stdio + NDJSON：一行一帧 UTF-8 JSON-RPC 2.0，一请求一响应；`Daemon` 模式按 `id` 多路复用。
+- 单帧上限 1 MiB；单次调用超时取 manifest `entry.timeoutMs`（默认 30s）。
+- 子进程必须 `env_clear()` 后仅注入白名单环境变量；stderr 只作脱敏日志，不得承载凭据。
+- 插件不得自行持久化凭据；所有密文只存在于 `qwitch.db`。
+
+### 3.2 方法表
+
+| 域 | 方法 | 入参要点 | 返回要点 | 主要失败码 |
+| --- | --- | --- | --- | --- |
+| 元信息 | `meta.describe` | — | `protocolVersion`、`capabilities[]`、`brand` | 未知版本安装期拦截 |
+| 元信息 | `ping` | — | `{ ok: true }` | `internal` |
+| Egress | `egress.sendStream` | `member`、`credential`、`irRequest`、`upstreamModel` | 流式帧 + 终帧 | `auth_expired` / `rate_limited` / `upstream_error` |
+| Egress | `egress.callBuffered` | 同上 | `{ status, body }` | 同上 |
+| 账号 | `account.importLocal` | 只读 host 能力 | `credential` | `client_not_found` / `invalid_credential` |
+| 账号 | `account.parseToken` | `rawInput` | `credential` | `invalid_input` |
+| 账号 | `account.inspectQuota` | `credential` | `quota` | `auth_expired` / `unsupported_capability` |
+| 账号 | `account.claimDaily` | `credential`、`precheck?`、`idempotencyKey` | `claimResult` | `device_daily_limit_reached` / `unsupported_capability` |
+| 账号 | `account.refresh` | `credential`、`force: bool` | `credential?` | `auth_expired` |
+| 账号 | `account.fetchProfile` | `credential` | `{ name?, email? }` | 可空 |
+| 账号 | `account.detectLocalActiveUid` | — | `uid?` | 只读，不得联网 |
+| 账号 | `account.detectLocalLoggedOut` | — | `bool?` | 只读 |
+| 账号 | `account.dailyClaimDeviceKey` | `credential?` | `key?` | 只读 |
+| 账号 | `account.applySession` / `account.backupSession` / `account.restoreSession` | `credential` / `host` | `{ ok }` / `backup` | `client_running` / `internal` |
+| 模型 | `models.discover` | `credential` | `[{ id, wireId?, displayName, contextWindow?, maxOutputTokens? }]` | `auth_expired` / `unsupported_capability` |
+| Ingress | `ingress.detect` / `buildSnippets` / `applyWiring` / `clearWiring` / `unbindRestore` / `processSnapshot` / `restartClient` | 与 `IngressPlugin` trait 对齐 | 与 trait 返回对齐 | `unsupported_capability` / `client_running` / `internal` |
+
+### 3.3 凭据边界（红线）
+
+1. 凭据只允许出现在单次调用的 `params.credential` 中；禁止通过 argv、环境变量或临时文件传递。
+2. 账号域方法返回的新凭据与 Egress 流的 `auth_refreshed` 事件，必须由内核按账号单飞锁加密写回 `qwitch.db`；插件不得自行写回。
+3. 错误体必须脱敏；内核检测到疑似 Token 时按 `redact_secrets` 处理后再落日志。
+4. 外部插件执行 `account.applySession` / `account.claimDaily` 前，必须先获得用户对该能力的显式授权。
+
+### 3.4 错误模型
+
+插件返回的 `error.code` 统一映射到内核 `UnifiedErrorCode`：
+
+| 插件错误码 | 内核语义 | 处理 |
+| --- | --- | --- |
+| `auth_expired` | `AuthExpired` | 触发单飞刷新；刷新失败则账号标过期 |
+| `risk_triggered` | `RiskTriggered` | 冷却并记风控事件 |
+| `rate_limited` | `RateLimited` | 429 冷却后故障转移 |
+| `device_daily_limit_reached` | `DeviceDailyLimitReached` | 停止当日重复领取 |
+| `client_running` | `ClientRunning` | 提示关闭客户端 |
+| `client_not_found` | `ClientNotFound` | 提示未安装/未登录 |
+| `unsupported_capability` | `UnsupportedCapability` | 不降级、不猜测 |
+| `invalid_input` / `invalid_credential` | `InvalidCredential` | 返回可操作提示 |
+| `upstream_error` / `network_error` / `internal` | 对应错误 | 按瞬时/终态策略处理 |
+
+未知错误码一律降级为 `internal`，不得当作成功。
+
+### 3.5 版本与能力协商
+
+- `meta.describe.protocolVersion` 必须为 `3`；`capabilities` 显式列出已实现的方法域。
+- 内核只调用插件已声明的方法；缺 `meta.describe` 视为 v2 Egress-only 插件。
+- 插件声明了内核不认识的**必需**能力 → 安装阶段拦截；未知**可选**能力 → 忽略并提示。
+- 新增方法属于次版本演进；删除/改签名必须提升 `schemaVersion`。
+
+### 3.6 幂等与单飞
+
+- `account.claimDaily` 必须携带 `idempotencyKey = account_id + date + device_key`；内核按账号单飞，插件侧仍需幂等。
+- `account.refresh` / `account.forceRefresh` 与网关 401 刷新共用同一按账号单飞锁，防止轮换型 `refreshToken` 被并发双消费。

@@ -300,18 +300,10 @@ pub struct PluginManifest {
 }
 
 /// 校验插件 ID：非空、<= 64 字符、ASCII 字母数字开头，仅允许小写字母、数字、`-`、`_`，且不含 `..`。
+///
+/// 与 `domain::AgentId::is_valid` 共用同一套规则，避免插件 ID 与 Agent ID 校验漂移。
 pub fn is_valid_plugin_id(id: &str) -> bool {
-    if id.is_empty() || id.len() > 64 || id.contains("..") {
-        return false;
-    }
-    let mut chars = id.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
+    crate::domain::AgentId::is_valid(id)
 }
 
 #[cfg(test)]

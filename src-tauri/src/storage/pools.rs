@@ -2425,6 +2425,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Phase 0 回归基线：`stash_aad` 的字节流是存量 AES-256-GCM 密文的解密前提，
+    /// `AgentId` 改造前后必须逐字节一致。
+    #[test]
+    fn phase0_stash_aad_golden_bytes_for_builtin_agents() {
+        let cases = [
+            (TargetAgentId::CodexDesktop, "codex_desktop"),
+            (TargetAgentId::ClaudeDesktop, "claude_desktop"),
+            (TargetAgentId::Dsh, "dsh"),
+            (TargetAgentId::Opencode, "opencode"),
+            (TargetAgentId::Mimo, "mimo"),
+            (TargetAgentId::Zcode, "zcode"),
+        ];
+        let path = "/tmp/qwitch/phase0/config.json";
+        for (agent, raw_id) in cases {
+            let expected = format!("stash:{raw_id}:{path}");
+            assert_eq!(stash_aad(agent, path), expected.as_bytes().to_vec());
+            let migrated = crate::domain::AgentId::from(agent);
+            assert_eq!(migrated.as_str(), raw_id);
+            assert_eq!(format!("stash:{}:{path}", migrated.as_str()), expected);
+        }
+    }
+
     #[test]
     fn encrypted_stash_roundtrip_preserves_first_snapshot() {
         let (db, key, dir) = temp_db("stash");

@@ -3544,7 +3544,7 @@ mod tests {
     use super::*;
     use crate::domain::{
         AffinityMode, CreatePoolInput, CreatePoolMemberInput, CredentialEnvelope,
-        CredentialPayload, MemberTier, PoolStrategy,
+        CredentialPayload, MemberTier, PoolMember, PoolModelPolicy, PoolStrategy, UpstreamChannel,
     };
     use std::collections::HashMap;
     use uuid::Uuid;
@@ -4637,5 +4637,96 @@ mod tests {
             escape_toml_basic_string(raw),
             "pool \\\"alpha\\\"\\\\beta\\nline2\\t"
         );
+    }
+
+    /// Phase 0 回归基线：6 个内置 Agent 的挂载片段必须保持稳定。
+    ///
+    /// 首次生成/有意更新时设置 `PHASE0_UPDATE_GOLDEN=1`，其余情况按文本逐字节比对。
+    /// 固定使用 `workbuddy` 的 `deepseek-v4-pro` 单成员池，避免依赖真实账号。
+    fn phase0_baseline_pool() -> crate::domain::AccountPool {
+        crate::domain::AccountPool {
+            id: "pool-phase0".into(),
+            slug: "pool-phase0".into(),
+            name: "Phase 0 基线池".into(),
+            description: String::new(),
+            scene_tag: "Coding".into(),
+            enabled: true,
+            strategy: PoolStrategy::QuotaFirst,
+            affinity_mode: AffinityMode::AutoCache,
+            skip_active_client_account: false,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: true,
+            fallback_api_key_enabled: true,
+            model_policies: vec![PoolModelPolicy {
+                model_id: "deepseek-v4-pro".into(),
+                enabled: true,
+                fallback_model_id: None,
+                claude_alias_id: None,
+                default_thinking: None,
+            }],
+            members: vec![PoolMember {
+                id: "member-phase0".into(),
+                account_id: "account-phase0".into(),
+                tool_id: "workbuddy".into(),
+                label: "基线账号".into(),
+                uid_masked: "phase0***".into(),
+                supported_models: vec!["deepseek-v4-pro".into()],
+                tier: MemberTier::T1Primary,
+                channel: UpstreamChannel::RustNative,
+                enabled: true,
+                priority: 1,
+                quota_percent: 80,
+                quota_text: "80%".into(),
+                quota_sort_value: 80.0,
+                cooldown_until_ms: None,
+                is_active_on_client: None,
+                account_status: Some("active".into()),
+                code_arts_mode: None,
+                last_latency_ms: Some(100),
+            }],
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: "2026-01-01T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn phase0_agent_wiring_snippets_match_golden() {
+        let pools = vec![phase0_baseline_pool()];
+        let mounted = vec!["pool-phase0".to_string()];
+        for agent in TargetAgentId::all() {
+            let options = default_options_for_agent(agent);
+            let (before, after) = build_agent_config_snippets(
+                agent,
+                &mounted,
+                Some("pool-phase0/deepseek-v4-pro"),
+                &pools,
+                "127.0.0.1",
+                18425,
+                &options,
+                false,
+            );
+            let rendered = format!("=== BEFORE ===\n{before}\n=== AFTER ===\n{after}\n")
+                .replace(&agent_token(agent), "qwitch-bind-phase0-FIXED");
+
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/agent_wiring")
+                .join(format!("{}.txt", agent.as_str()));
+            if std::env::var_os("PHASE0_UPDATE_GOLDEN").is_some() {
+                std::fs::create_dir_all(path.parent().expect("fixture dir"))
+                    .expect("create fixture dir");
+                std::fs::write(&path, &rendered).expect("write fixture");
+                continue;
+            }
+            let expected = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("读取基线 {} 失败: {e}", path.display()));
+            assert_eq!(
+                rendered,
+                expected,
+                "Agent {} 的挂载片段与 Phase 0 基线不一致",
+                agent.as_str()
+            );
+        }
     }
 }

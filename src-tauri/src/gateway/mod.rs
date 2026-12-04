@@ -10672,4 +10672,108 @@ mod tests {
         assert_eq!(error_code_in_success_body(""), None);
         assert_eq!(error_code_in_success_body("ok"), None);
     }
+
+    /// Phase 0 回归基线：SSE 转写结果的语义快照（去掉随机 id / created 后比对）。
+    fn phase0_normalize_sse(raw: &str) -> String {
+        let mut chunks = Vec::new();
+        for line in raw.lines() {
+            let Some(data) = line.strip_prefix("data:") else {
+                continue;
+            };
+            let data = data.trim();
+            if data.is_empty() {
+                continue;
+            }
+            if data == "[DONE]" {
+                chunks.push(serde_json::Value::String("[DONE]".into()));
+                continue;
+            }
+            let Ok(mut value) = serde_json::from_str::<serde_json::Value>(data) else {
+                continue;
+            };
+            if let Some(obj) = value.as_object_mut() {
+                if obj.contains_key("id") {
+                    obj.insert("id".into(), serde_json::json!("chatcmpl-FIXED"));
+                }
+                if obj.contains_key("created") {
+                    obj.insert("created".into(), serde_json::json!(0));
+                }
+            }
+            chunks.push(value);
+        }
+        serde_json::to_string_pretty(&chunks).expect("序列化 SSE 语义快照")
+    }
+
+    fn phase0_assert_sse_golden(name: &str, actual: &str) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/sse")
+            .join(name);
+        if std::env::var_os("PHASE0_UPDATE_GOLDEN").is_some() {
+            std::fs::create_dir_all(path.parent().expect("fixture dir"))
+                .expect("create fixture dir");
+            std::fs::write(&path, actual).expect("write sse fixture");
+            return;
+        }
+        let expected = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("读取 SSE 基线 {} 失败: {e}", path.display()));
+        assert_eq!(actual, expected, "SSE 基线漂移: {}", path.display());
+    }
+
+    #[test]
+    fn phase0_trae_sse_transcript_matches_golden() {
+        let raw = "event: output\ndata: {\"response\":\"你好\"}\n\nevent: output\ndata: {\"content\":\"世界\"}\n\nevent: extra_info\ndata: {\"content\":\"{\\\"reasoning_content\\\":\\\"全量答案\\\"}\"}\n\nevent: metadata\ndata: {\"model\":\"\"}\n\nevent: done\ndata: {\"finish_reason\":\"stop\"}\n\n";
+        let sse = trae_sse_to_openai(raw, "trae-model", "trae-model", &[]);
+        phase0_assert_sse_golden("trae_text.json", &phase0_normalize_sse(&sse));
+    }
+
+    #[test]
+    fn phase0_qoder_sse_transcript_matches_golden() {
+        let raw = concat!(
+            "data: {\"statusCodeValue\":200,\"body\":\"{\\\"choices\\\":[{\\\"delta\\\":{\\\"content\\\":\\\"你好\\\"},\\\"index\\\":0}]}\"}\n\n",
+            "data: {\"statusCodeValue\":200,\"body\":\"{\\\"choices\\\":[{\\\"delta\\\":{\\\"content\\\":\\\"世界\\\"},\\\"index\\\":0}]}\"}\n\n",
+            "data: {\"statusCodeValue\":200,\"body\":\"{\\\"choices\\\":[{\\\"delta\\\":{\\\"content\\\":\\\"\\\"},\\\"finish_reason\\\":\\\"stop\\\",\\\"index\\\":0}]}\"}\n\n",
+            "data: {\"statusCodeValue\":200,\"body\":\"{\\\"choices\\\":[],\\\"usage\\\":{\\\"prompt_tokens\\\":10,\\\"completion_tokens\\\":3,\\\"total_tokens\\\":13}}\"}\n\n",
+            "data: {\"statusCodeValue\":200,\"body\":\"[DONE]\",\"statusCode\":\"OK\"}\n\n",
+            "event:finish\ndata: {\"firstTokenDuration\":356}\n\n",
+        );
+        let sse = qoder_sse_to_openai(raw, "qoder-model", &[]);
+        phase0_assert_sse_golden("qoder_text.json", &phase0_normalize_sse(&sse));
+    }
+
+    /// Phase 0 回归基线：上游错误分类矩阵（成功 / 业务 400 / 401 / 403 / 429 / 5xx / 传输错误）。
+    #[test]
+    fn phase0_upstream_error_matrix_is_stable() {
+        let cases: &[(u16, &str, bool, bool, bool)] = &[
+            (200, r#"{"choices":[]}"#, false, false, false),
+            (
+                400,
+                r#"{"error":{"code":"invalid_model"}}"#,
+                false,
+                false,
+                false,
+            ),
+            (401, "", true, false, false),
+            (403, "forbidden", false, false, false),
+            (429, "", false, true, false),
+            (500, "internal error", false, false, false),
+            (0, "error sending request for url", false, false, true),
+        ];
+        for &(code, body, auth_expired, limit, transient) in cases {
+            assert_eq!(
+                is_auth_expired_response(code, body),
+                auth_expired,
+                "auth matrix drift code={code} body={body:?}"
+            );
+            assert_eq!(
+                is_concurrency_limit_response(code, body),
+                limit,
+                "limit matrix drift code={code} body={body:?}"
+            );
+            assert_eq!(
+                is_transient_transport_error(body),
+                transient,
+                "transient matrix drift code={code} body={body:?}"
+            );
+        }
+    }
 }

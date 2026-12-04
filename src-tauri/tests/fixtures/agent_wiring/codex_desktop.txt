@@ -1,0 +1,21 @@
+=== BEFORE ===
+# ~/.codex/config.toml
+model = "gpt-5.4"
+# 未写入 Qwitch provider
+=== AFTER ===
+# ~/.codex/config.toml
+# qwitch:managed-start
+model_provider = "qwitch"
+model = "pool-phase0/deepseek-v4-pro"
+model_catalog_json = "~/.codex/qwitch_models.json"
+# qwitch:managed-end
+
+[model_providers.qwitch]
+name = "Qwitch Multi-Pool Gateway"
+base_url = "http://127.0.0.1:18425/v1"
+wire_api = "responses"
+experimental_bearer_token = "qwitch-bind-phase0-FIXED"
+http_headers = { "x-openai-actor-authorization" = "qwitch" }
+requires_openai_auth = true
+# Catalog 模型清单:
+#   - pool-phase0/deepseek-v4-pro (deepseek-v4-pro, T1×1)

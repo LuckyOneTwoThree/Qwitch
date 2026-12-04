@@ -5,6 +5,7 @@ pub mod ingress;
 pub mod installer;
 pub mod manifest;
 pub mod registry;
+pub mod snapshot;
 pub mod subprocess;
 
 pub use compat::*;
@@ -14,6 +15,7 @@ pub use ingress::*;
 pub use installer::*;
 pub use manifest::*;
 pub use registry::*;
+pub use snapshot::*;
 pub use subprocess::*;
 
 #[cfg(test)]

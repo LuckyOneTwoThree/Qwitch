@@ -1,0 +1,52 @@
+[
+  {
+    "choices": [
+      {
+        "delta": {
+          "content": "",
+          "role": "assistant"
+        },
+        "finish_reason": null,
+        "index": 0
+      }
+    ],
+    "created": 0,
+    "id": "chatcmpl-FIXED",
+    "model": "qoder-model",
+    "object": "chat.completion.chunk"
+  },
+  {
+    "choices": [
+      {
+        "delta": {
+          "content": "你好世界"
+        },
+        "finish_reason": null,
+        "index": 0
+      }
+    ],
+    "created": 0,
+    "id": "chatcmpl-FIXED",
+    "model": "qoder-model",
+    "object": "chat.completion.chunk"
+  },
+  {
+    "choices": [
+      {
+        "delta": {},
+        "finish_reason": "stop",
+        "index": 0
+      }
+    ],
+    "created": 0,
+    "id": "chatcmpl-FIXED",
+    "model": "qoder-model",
+    "object": "chat.completion.chunk",
+    "usage": {
+      "completion_tokens": 3,
+      "prompt_tokens": 10,
+      "total_tokens": 13
+    }
+  },
+  "[DONE]"
+]

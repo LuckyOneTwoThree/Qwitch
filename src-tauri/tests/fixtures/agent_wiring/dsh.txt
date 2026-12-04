@@ -1,0 +1,32 @@
+=== BEFORE ===
+# ~/.dsh/profiles/desktop/cordis.patch.yml
+- id: llm-deepseek
+  config:
+    model: deepseek-chat
+
+# ~/.dsh/.credentials.yaml
+refs:
+  DEEPSEEK_API_KEY: "sk-orig-***"
+=== AFTER ===
+# ~/.dsh/profiles/desktop/cordis.patch.yml
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      qwitch:
+        displayName: Qwitch
+        apiKeyEnv: QWITCH_GATEWAY_KEY
+        api: openai-completions
+        baseURL: "http://127.0.0.1:18425/v1"
+        models:
+          - id: "pool-phase0/deepseek-v4-pro"
+            name: "deepseek-v4-pro"
+            contextWindow: 1048576
+            maxTokens: 393216
+            input: [text, image]
+        streamIdleTimeoutMs: 600000
+
+# ~/.dsh/.env & ~/.dsh/.credentials.yaml
+version: 1
+refs:
+  QWITCH_GATEWAY_KEY: "qwitch-bind-phase0-FIXED"

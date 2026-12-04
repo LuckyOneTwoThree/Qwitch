@@ -1,0 +1,39 @@
+=== BEFORE ===
+// ~/.config/opencode/opencode.jsonc
+{
+  "model": "deepseek/deepseek-chat"
+}
+=== AFTER ===
+// ~/.config/opencode/opencode.jsonc
+{
+  "model": "qwitch/pool-phase0/deepseek-v4-pro",
+  "providers": {
+    "qwitch": {
+      "models": {
+        "pool-phase0/deepseek-v4-pro": {
+          "capabilities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "tools": true
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 393216
+          },
+          "name": "deepseek-v4-pro"
+        }
+      },
+      "name": "Qwitch 号池网关",
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "settings": {
+        "apiKey": "qwitch-bind-phase0-FIXED",
+        "baseURL": "http://127.0.0.1:18425/v1"
+      }
+    }
+  }
+}

@@ -1,6 +1,8 @@
+pub mod agent_id;
 pub mod api_providers;
 pub mod model_meta;
 pub mod pools;
+pub use agent_id::*;
 pub use api_providers::*;
 pub use pools::*;
 

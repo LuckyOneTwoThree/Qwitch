@@ -1,0 +1,18 @@
+=== BEFORE ===
+// ~/.zcode/v2/config.json
+=== AFTER ===
+// ~/.zcode/v2/config.json
+{
+  "provider": {
+    "qwitch": {
+      "enabled": true,
+      "kind": "anthropic",
+      "name": "Qwitch 号池网关",
+      "options": {
+        "apiKey": "qwitch-bind-phase0-FIXED",
+        "baseURL": "http://127.0.0.1:18425"
+      },
+      "source": "custom"
+    }
+  }
+}

@@ -1,0 +1,23 @@
+=== BEFORE ===
+// ~/Library/Application Support/Claude-3p/claude_desktop_config.json
+{
+  "deploymentMode": "1p"
+}
+=== AFTER ===
+// ~/Library/Application Support/Claude-3p/claude_desktop_config.json
+{
+  "deploymentMode": "3p"
+}
+
+// ~/Library/Application Support/Claude-3p/configLibrary/00000000-0000-4000-8000-717769746368.json
+{
+  "inferenceProvider": "gateway",
+  "inferenceGatewayBaseUrl": "http://127.0.0.1:18425",
+  "inferenceGatewayApiKey": "qwitch-bind-phase0-FIXED",
+  "inferenceGatewayAuthScheme": "bearer",
+  "disableDeploymentModeChooser": true,
+  "coworkEgressAllowedHosts": ["*"],
+  "toolSearchEnabled": true
+}
+// GET /v1/models 暴露清单:
+//   ★ mythos-qwitch-e59536 -> display_name: "deepseek-v4-pro" (T1×1)

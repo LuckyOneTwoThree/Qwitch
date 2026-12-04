@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
+use super::snapshot::RegistrySnapshot;
 use crate::domain::{is_api_provider_tool_id, ApiProviderRecord, AuthMethod, WireProtocolKind};
 use crate::plugins::egress::{
     create_builtin_egress_transports, EgressTransport, StandardHttpEgress,
@@ -534,6 +535,49 @@ impl PluginRegistry {
             .collect();
         out.sort_by(|a, b| a.id().cmp(b.id()));
         out
+    }
+
+    /// 构建一份不可变快照。Phase 0 只增加读模型，不改变现有生产路径；
+    /// Phase 1 起由 `publish_registry_snapshot` 在每次写操作后统一发布。
+    pub fn build_snapshot(&self, generation: u64) -> RegistrySnapshot {
+        let mut egress_profiles = HashMap::new();
+        let mut egress_transports = HashMap::new();
+        let mut ingress_plugins = HashMap::new();
+        let mut display_names = HashMap::new();
+        let mut disabled = HashSet::new();
+
+        for rec in self.records.values() {
+            let id = &rec.manifest.id;
+            display_names.insert(id.clone(), rec.manifest.name.clone());
+            if !rec.enabled {
+                disabled.insert(id.clone());
+            }
+            if matches!(rec.manifest.kind, PluginKind::Egress | PluginKind::Hybrid) {
+                if let Some(profile) = &rec.manifest.egress_profile {
+                    egress_profiles.insert(id.clone(), profile.clone());
+                }
+                if let Some(transport) = self.egress_transports.get(id) {
+                    egress_transports.insert(id.clone(), Arc::clone(transport));
+                }
+            }
+            if matches!(rec.manifest.kind, PluginKind::Ingress | PluginKind::Hybrid) {
+                if let Some(plugin) = self.ingress_plugins.get(id) {
+                    ingress_plugins.insert(id.clone(), Arc::clone(plugin));
+                }
+            }
+        }
+
+        RegistrySnapshot {
+            generation,
+            records: self.records.clone(),
+            egress_profiles,
+            egress_transports,
+            tool_adapters: HashMap::new(),
+            model_discoverers: HashMap::new(),
+            ingress_plugins,
+            display_names,
+            disabled,
+        }
     }
 
     pub fn apply_stored_states(&mut self, states: &[StoredPluginState]) {

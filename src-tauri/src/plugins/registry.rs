@@ -2,7 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-use super::snapshot::RegistrySnapshot;
+use super::snapshot::{ModelDiscoverer, RegistrySnapshot};
+use crate::adapter::ToolAdapter;
 use crate::domain::{is_api_provider_tool_id, ApiProviderRecord, AuthMethod, WireProtocolKind};
 use crate::plugins::egress::{
     create_builtin_egress_transports, EgressTransport, StandardHttpEgress,
@@ -25,10 +26,23 @@ pub struct PluginRecord {
     pub plugin_dir: Option<PathBuf>,
 }
 
+/// 一个 Egress 插件的能力句柄集合（Phase 1）。
+///
+/// `adapter` / `transport` / `discoverer` 三者可以独立存在：
+/// v1 外部适配器只有 adapter，旧式内置出口只有 transport，Phase 3 才逐步补齐。
+#[derive(Clone)]
+pub struct RegisteredEgress {
+    pub manifest: PluginManifest,
+    pub adapter: Option<Arc<dyn ToolAdapter>>,
+    pub transport: Option<Arc<dyn EgressTransport>>,
+    pub discoverer: Option<Arc<dyn ModelDiscoverer>>,
+}
+
 pub struct PluginRegistry {
     builtins: HashMap<String, PluginManifest>,
     records: HashMap<String, PluginRecord>,
     egress_transports: HashMap<String, Arc<dyn EgressTransport>>,
+    registered_egress: HashMap<String, RegisteredEgress>,
     ingress_plugins: HashMap<String, Arc<dyn IngressPlugin>>,
 }
 
@@ -487,10 +501,25 @@ impl PluginRegistry {
         }
         let egress_transports = create_builtin_egress_transports();
         let ingress_plugins = create_builtin_ingress_plugins();
+        let mut registered_egress = HashMap::new();
+        for (id, transport) in &egress_transports {
+            if let Some(record) = records.get(id) {
+                registered_egress.insert(
+                    id.clone(),
+                    RegisteredEgress {
+                        manifest: record.manifest.clone(),
+                        adapter: None,
+                        transport: Some(Arc::clone(transport)),
+                        discoverer: None,
+                    },
+                );
+            }
+        }
         Self {
             builtins,
             records,
             egress_transports,
+            registered_egress,
             ingress_plugins,
         }
     }
@@ -500,8 +529,65 @@ impl PluginRegistry {
     }
 
     pub fn register_egress_transport(&mut self, transport: Arc<dyn EgressTransport>) {
+        let id = transport.id().to_string();
         self.egress_transports
-            .insert(transport.id().to_string(), transport);
+            .insert(id.clone(), Arc::clone(&transport));
+        let manifest = self.records.get(&id).map(|r| r.manifest.clone());
+        if let Some(manifest) = manifest {
+            self.registered_egress
+                .entry(id)
+                .and_modify(|entry| entry.transport = Some(Arc::clone(&transport)))
+                .or_insert(RegisteredEgress {
+                    manifest,
+                    adapter: None,
+                    transport: Some(transport),
+                    discoverer: None,
+                });
+        }
+    }
+
+    /// 把账号适配器挂到对应的 Egress 句柄上（Phase 1 双写入口）。
+    pub fn register_tool_adapter(&mut self, tool_id: &str, adapter: Arc<dyn ToolAdapter>) {
+        self.ensure_registered_egress(tool_id);
+        if let Some(entry) = self.registered_egress.get_mut(tool_id) {
+            entry.adapter = Some(adapter);
+        }
+    }
+
+    /// 把模型探测能力挂到对应的 Egress 句柄上（Phase 3 接入）。
+    pub fn register_model_discoverer(
+        &mut self,
+        tool_id: &str,
+        discoverer: Arc<dyn ModelDiscoverer>,
+    ) {
+        self.ensure_registered_egress(tool_id);
+        if let Some(entry) = self.registered_egress.get_mut(tool_id) {
+            entry.discoverer = Some(discoverer);
+        }
+    }
+
+    pub fn get_registered_egress(&self, tool_id: &str) -> Option<&RegisteredEgress> {
+        self.registered_egress.get(tool_id)
+    }
+
+    fn ensure_registered_egress(&mut self, tool_id: &str) {
+        if self.registered_egress.contains_key(tool_id) {
+            return;
+        }
+        let Some(record) = self.records.get(tool_id) else {
+            return;
+        };
+        let manifest = record.manifest.clone();
+        let transport = self.egress_transports.get(tool_id).cloned();
+        self.registered_egress.insert(
+            tool_id.to_string(),
+            RegisteredEgress {
+                manifest,
+                adapter: None,
+                transport,
+                discoverer: None,
+            },
+        );
     }
 
     pub fn register_ingress_plugin(&mut self, plugin: Arc<dyn IngressPlugin>) {
@@ -542,6 +628,8 @@ impl PluginRegistry {
     pub fn build_snapshot(&self, generation: u64) -> RegistrySnapshot {
         let mut egress_profiles = HashMap::new();
         let mut egress_transports = HashMap::new();
+        let mut tool_adapters = HashMap::new();
+        let mut model_discoverers = HashMap::new();
         let mut ingress_plugins = HashMap::new();
         let mut display_names = HashMap::new();
         let mut disabled = HashSet::new();
@@ -556,7 +644,12 @@ impl PluginRegistry {
                 if let Some(profile) = &rec.manifest.egress_profile {
                     egress_profiles.insert(id.clone(), profile.clone());
                 }
-                if let Some(transport) = self.egress_transports.get(id) {
+                let transport = self
+                    .registered_egress
+                    .get(id)
+                    .and_then(|entry| entry.transport.as_ref())
+                    .or_else(|| self.egress_transports.get(id));
+                if let Some(transport) = transport {
                     egress_transports.insert(id.clone(), Arc::clone(transport));
                 }
             }
@@ -567,13 +660,22 @@ impl PluginRegistry {
             }
         }
 
+        for (id, entry) in &self.registered_egress {
+            if let Some(adapter) = &entry.adapter {
+                tool_adapters.insert(id.clone(), Arc::clone(adapter));
+            }
+            if let Some(discoverer) = &entry.discoverer {
+                model_discoverers.insert(id.clone(), Arc::clone(discoverer));
+            }
+        }
+
         RegistrySnapshot {
             generation,
             records: self.records.clone(),
             egress_profiles,
             egress_transports,
-            tool_adapters: HashMap::new(),
-            model_discoverers: HashMap::new(),
+            tool_adapters,
+            model_discoverers,
             ingress_plugins,
             display_names,
             disabled,
@@ -600,6 +702,8 @@ impl PluginRegistry {
         }
         let overrides_builtin = self.builtins.contains_key(&manifest.id);
         let id = manifest.id.clone();
+        // 同 ID 热覆盖时先丢弃旧句柄，避免继续持有上一版插件的能力对象。
+        self.registered_egress.remove(&id);
         self.records.insert(
             id,
             PluginRecord {
@@ -624,6 +728,7 @@ impl PluginRegistry {
             return false;
         }
         self.egress_transports.remove(plugin_id);
+        self.registered_egress.remove(plugin_id);
         if let Some(builtin) = self.builtins.get(plugin_id) {
             self.records.insert(
                 plugin_id.to_string(),
@@ -639,7 +744,18 @@ impl PluginRegistry {
             for (tid, transport) in super::create_builtin_egress_transports() {
                 if tid == plugin_id {
                     self.egress_transports
-                        .insert(plugin_id.to_string(), transport);
+                        .insert(plugin_id.to_string(), Arc::clone(&transport));
+                    if let Some(record) = self.records.get(plugin_id) {
+                        self.registered_egress.insert(
+                            plugin_id.to_string(),
+                            RegisteredEgress {
+                                manifest: record.manifest.clone(),
+                                adapter: None,
+                                transport: Some(transport),
+                                discoverer: None,
+                            },
+                        );
+                    }
                     break;
                 }
             }
@@ -943,6 +1059,153 @@ pub fn global_egress_concurrent_with_desktop_client(tool_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter::{AdapterCapabilities, AdapterError, AdapterManifest, ClaimResult};
+    use crate::domain::{AuthMethod, CredentialEnvelope, QuotaSnapshot, UnifiedErrorCode};
+    use crate::platform::PlatformHost;
+    use crate::plugins::snapshot::DiscoveredModel;
+
+    struct StubAdapter {
+        manifest: AdapterManifest,
+    }
+
+    impl StubAdapter {
+        fn new(id: &str) -> Self {
+            Self {
+                manifest: AdapterManifest {
+                    id: id.to_string(),
+                    name: "stub".into(),
+                    version: "0".into(),
+                    is_builtin: false,
+                    capabilities: AdapterCapabilities {
+                        auth_methods: Vec::<AuthMethod>::new(),
+                        supports_quota_query: false,
+                        supports_daily_claim: false,
+                        supports_client_switch: false,
+                        claim_requires_client_switch: false,
+                        supports_multi_instance: false,
+                    },
+                },
+            }
+        }
+
+        fn err() -> AdapterError {
+            AdapterError::Unified {
+                code: UnifiedErrorCode::InternalError,
+                message: "stub".into(),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ToolAdapter for StubAdapter {
+        fn manifest(&self) -> &AdapterManifest {
+            &self.manifest
+        }
+
+        async fn import_from_local(
+            &self,
+            _host: &dyn PlatformHost,
+        ) -> Result<CredentialEnvelope, AdapterError> {
+            Err(Self::err())
+        }
+
+        async fn parse_manual_token(
+            &self,
+            _raw_input: &str,
+        ) -> Result<CredentialEnvelope, AdapterError> {
+            Err(Self::err())
+        }
+
+        async fn inspect_quota(
+            &self,
+            _cred: &CredentialEnvelope,
+        ) -> Result<QuotaSnapshot, AdapterError> {
+            Err(Self::err())
+        }
+
+        async fn claim_daily(
+            &self,
+            _cred: &CredentialEnvelope,
+            _precheck: Option<&QuotaSnapshot>,
+        ) -> Result<ClaimResult, AdapterError> {
+            Err(Self::err())
+        }
+
+        async fn apply_session(
+            &self,
+            _host: &dyn PlatformHost,
+            _cred: &CredentialEnvelope,
+        ) -> Result<(), AdapterError> {
+            Ok(())
+        }
+    }
+
+    struct StubDiscoverer;
+
+    #[async_trait::async_trait]
+    impl ModelDiscoverer for StubDiscoverer {
+        fn id(&self) -> &str {
+            "trae_cn"
+        }
+
+        async fn discover_models(
+            &self,
+            _cred: &CredentialEnvelope,
+        ) -> Result<Vec<DiscoveredModel>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn registered_egress_tracks_builtin_transport_and_snapshot_fields() {
+        let registry = PluginRegistry::new_with_builtins();
+        let entry = registry
+            .get_registered_egress("trae_cn")
+            .expect("builtin registered egress");
+        assert!(entry.transport.is_some());
+        assert!(entry.adapter.is_none());
+        assert!(entry.discoverer.is_none());
+
+        let snapshot = registry.build_snapshot(5);
+        assert!(snapshot.egress_transports.contains_key("trae_cn"));
+        assert!(snapshot.tool_adapters.is_empty());
+        assert!(snapshot.model_discoverers.is_empty());
+    }
+
+    #[test]
+    fn registering_adapter_and_discoverer_populates_snapshot() {
+        let mut registry = PluginRegistry::new_with_builtins();
+        registry.register_tool_adapter("trae_cn", Arc::new(StubAdapter::new("trae_cn")));
+        registry.register_model_discoverer("trae_cn", Arc::new(StubDiscoverer));
+
+        let snapshot = registry.build_snapshot(6);
+        assert_eq!(snapshot.generation, 6);
+        assert!(snapshot.tool_adapters.contains_key("trae_cn"));
+        assert!(snapshot.model_discoverers.contains_key("trae_cn"));
+        assert!(snapshot.egress_transports.contains_key("trae_cn"));
+        assert!(registry
+            .get_registered_egress("trae_cn")
+            .expect("registered egress")
+            .adapter
+            .is_some());
+    }
+
+    #[test]
+    fn external_override_drops_stale_registered_handles() {
+        let mut registry = PluginRegistry::new_with_builtins();
+        registry.register_tool_adapter("trae_cn", Arc::new(StubAdapter::new("trae_cn")));
+        let manifest = builtin_default_manifests()
+            .into_iter()
+            .find(|m| m.id == "trae_cn")
+            .expect("builtin trae manifest");
+        registry
+            .register_external(manifest, "hash".into(), PathBuf::from("/tmp"), true)
+            .expect("register external");
+
+        assert!(registry.get_registered_egress("trae_cn").is_none());
+        let snapshot = registry.build_snapshot(7);
+        assert!(!snapshot.tool_adapters.contains_key("trae_cn"));
+    }
 
     #[test]
     fn external_override_and_restore_builtin_works_cleanly() {

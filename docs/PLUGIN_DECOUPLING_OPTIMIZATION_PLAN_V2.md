@@ -477,3 +477,17 @@ flowchart LR
 **门禁结果**：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`（521 + 3）、`npx tsc --noEmit`、`npm test`（251）、`npm run build` 全部通过。
 
 **范围约束确认**：Phase 0 未删除 `AppState.adapters`、未切换任何生产读取路径、未修改 `TargetAgentId` 与 AAD 格式。基线更新方式见 `PHASE0_UPDATE_GOLDEN=1 cargo test phase0_`。
+
+---
+
+## 11. Phase 1 进度
+
+| 任务 | 状态 | 说明 |
+| --- | --- | --- |
+| T1.1 `RegisteredEgress` + 快照字段 | 完成 | `registry.rs` 新增 `RegisteredEgress { manifest, adapter?, transport?, discoverer? }`；内置 Egress 初始化即登记；新增 `register_tool_adapter` / `register_model_discoverer` / `get_registered_egress`；`build_snapshot` 开始从句柄填充 `tool_adapters` 与 `model_discoverers` |
+| T1.2 发布快照 | 待开始 | 启动/安装/启停/卸载统一调用 `publish_registry_snapshot` |
+| T1.3 读路径迁移 | 待开始 | 命令、网关 401、`switch.rs` 内部结构 |
+| T1.4 v1 shim 与迁移标记 | 待开始 | — |
+| T1.5 删除旧字段 | 待开始 | 依赖 T1.3 |
+
+**T1.1 双写约束**：生产读路径仍走 `AppState.adapters` 与旧静态表；`registered_egress` 只是并行维护的新句柄。外部插件同 ID 热覆盖时会先丢弃旧句柄，避免继续持有上一版 ability 对象。`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` 全绿。

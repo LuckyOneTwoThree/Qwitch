@@ -237,7 +237,10 @@ impl TextCallGuard {
         if finish.is_some() {
             self.finish_suppressed = false;
         }
-        if !self.emitted_tool_calls || finish.as_deref() == Some("tool_calls") {
+        // 只修正 "stop"：它表示「正常说完」，与已下发的工具调用直接冲突。
+        // "length"（被 max_tokens 截断）/"content_filter" 是另一类语义，必须原样保留，
+        // 否则客户端会误以为本轮完整结束并照常执行调用。
+        if !self.emitted_tool_calls || finish.as_deref() != Some("stop") {
             return raw;
         }
         let mut fixed = v.clone();

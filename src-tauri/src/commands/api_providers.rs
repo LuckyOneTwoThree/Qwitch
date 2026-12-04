@@ -155,18 +155,18 @@ pub async fn test_api_provider_cmd(
                 provider_account_ids.push(acc.id.clone());
             }
             if let Some(acc) = target_acc {
-                tested_account_id = Some(acc.id.clone());
-                tested_account_status = Some(acc.status.clone());
-                if probe_off_stored_base {
-                    // 只允许用表单里新填的 Key；库里那把不发往新地址
-                    fallback_key = None;
-                    tested_account_id = None;
-                } else if let Ok((_, env)) =
-                    state.db.get_account_credential(&state.master_key, &acc.id)
-                {
-                    if let CredentialPayload::Token { access_token, .. } = env.payload {
-                        if !access_token.trim().is_empty() {
-                            fallback_key = Some(access_token);
+                // 预演路径（表单里的 base_url 与库内不一致）只允许用表单里新填的 Key：
+                // 既不取库内凭据，也不把结果回写到这个账号上。
+                if !probe_off_stored_base {
+                    tested_account_id = Some(acc.id.clone());
+                    tested_account_status = Some(acc.status.clone());
+                    if let Ok((_, env)) =
+                        state.db.get_account_credential(&state.master_key, &acc.id)
+                    {
+                        if let CredentialPayload::Token { access_token, .. } = env.payload {
+                            if !access_token.trim().is_empty() {
+                                fallback_key = Some(access_token);
+                            }
                         }
                     }
                 }

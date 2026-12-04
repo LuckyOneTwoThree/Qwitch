@@ -4384,7 +4384,8 @@ async fn drain_openai_events_to_anthropic(
     st: &mut OpenAiToAnthropicState,
 ) -> std::io::Result<Option<String>> {
     let mut cursor = 0usize;
-    while let Some(rel) = buf[cursor..].find("\n\n") {
+    let mut err: Option<String> = None;
+    'frames: while let Some(rel) = buf[cursor..].find("\n\n") {
         let block = &buf[cursor..cursor + rel];
         cursor += rel + 2;
         for line in block.lines() {
@@ -4398,9 +4399,12 @@ async fn drain_openai_events_to_anthropic(
             let Ok(v) = serde_json::from_str::<Value>(data) else {
                 continue;
             };
-            // 上游用 200 + 错误帧回报失败时必须立刻中断，否则会被静默丢弃
+            // 上游用 200 + 错误帧回报失败时必须立刻中断，否则会被静默丢弃。
+            // 但**不能直接 return**：已处理过的块还没从 buf 里消费掉，relay 的流尾
+            // 会再 drain 一次，把同样的正文重复下发给客户端。
             if let Some(msg) = sse_error_frame_message(&v) {
-                return Ok(Some(msg));
+                err = Some(msg);
+                break 'frames;
             }
             if let Some(r) = v
                 .pointer("/choices/0/delta/reasoning_content")
@@ -4500,7 +4504,7 @@ async fn drain_openai_events_to_anthropic(
     if cursor > 0 {
         buf.drain(..cursor);
     }
-    Ok(None)
+    Ok(err)
 }
 
 /// OpenAI Chat 上游 → Anthropic 客户端（文本实时增量，工具块末尾整块给出以保证顺序语义）。
@@ -4697,7 +4701,8 @@ async fn drain_anthropic_events_to_openai(
     st: &mut AnthropicToOpenAiState,
 ) -> std::io::Result<Option<String>> {
     let mut cursor = 0usize;
-    while let Some(rel) = buf[cursor..].find("\n\n") {
+    let mut err: Option<String> = None;
+    'frames: while let Some(rel) = buf[cursor..].find("\n\n") {
         let block = &buf[cursor..cursor + rel];
         cursor += rel + 2;
         for line in block.lines() {
@@ -4711,9 +4716,12 @@ async fn drain_anthropic_events_to_openai(
             let Ok(v) = serde_json::from_str::<Value>(data) else {
                 continue;
             };
-            // 上游用 200 + 错误帧回报失败时必须立刻中断，否则会被静默丢弃
+            // 上游用 200 + 错误帧回报失败时必须立刻中断，否则会被静默丢弃。
+            // 但**不能直接 return**：已处理过的块还没从 buf 里消费掉，relay 的流尾
+            // 会再 drain 一次，把同样的正文重复下发给客户端。
             if let Some(msg) = sse_error_frame_message(&v) {
-                return Ok(Some(msg));
+                err = Some(msg);
+                break 'frames;
             }
             match v.get("type").and_then(Value::as_str).unwrap_or("") {
                 "content_block_start" => {
@@ -4778,7 +4786,7 @@ async fn drain_anthropic_events_to_openai(
     if cursor > 0 {
         buf.drain(..cursor);
     }
-    Ok(None)
+    Ok(err)
 }
 
 /// Anthropic 上游 → OpenAI Chat 客户端（文本实时增量，工具调用末尾整块给出）。
@@ -5189,7 +5197,8 @@ async fn drain_openai_events_to_responses(
     st: &mut ResponsesAccum,
 ) -> std::io::Result<Option<String>> {
     let mut cursor = 0usize;
-    while let Some(rel) = buf[cursor..].find("\n\n") {
+    let mut err: Option<String> = None;
+    'frames: while let Some(rel) = buf[cursor..].find("\n\n") {
         let block = &buf[cursor..cursor + rel];
         cursor += rel + 2;
         for line in block.lines() {
@@ -5203,9 +5212,12 @@ async fn drain_openai_events_to_responses(
             let Ok(v) = serde_json::from_str::<Value>(data) else {
                 continue;
             };
-            // 上游用 200 + 错误帧回报失败时必须立刻中断，否则会被静默丢弃
+            // 上游用 200 + 错误帧回报失败时必须立刻中断，否则会被静默丢弃。
+            // 但**不能直接 return**：已处理过的块还没从 buf 里消费掉，relay 的流尾
+            // 会再 drain 一次，把同样的正文重复下发给客户端。
             if let Some(msg) = sse_error_frame_message(&v) {
-                return Ok(Some(msg));
+                err = Some(msg);
+                break 'frames;
             }
             if let Some(t) = v
                 .pointer("/choices/0/delta/content")
@@ -5245,7 +5257,7 @@ async fn drain_openai_events_to_responses(
     if cursor > 0 {
         buf.drain(..cursor);
     }
-    Ok(None)
+    Ok(err)
 }
 
 async fn drain_anthropic_events_to_responses(
@@ -5255,7 +5267,8 @@ async fn drain_anthropic_events_to_responses(
     st: &mut ResponsesAccum,
 ) -> std::io::Result<Option<String>> {
     let mut cursor = 0usize;
-    while let Some(rel) = buf[cursor..].find("\n\n") {
+    let mut err: Option<String> = None;
+    'frames: while let Some(rel) = buf[cursor..].find("\n\n") {
         let block = &buf[cursor..cursor + rel];
         cursor += rel + 2;
         for line in block.lines() {
@@ -5269,9 +5282,12 @@ async fn drain_anthropic_events_to_responses(
             let Ok(v) = serde_json::from_str::<Value>(data) else {
                 continue;
             };
-            // 上游用 200 + 错误帧回报失败时必须立刻中断，否则会被静默丢弃
+            // 上游用 200 + 错误帧回报失败时必须立刻中断，否则会被静默丢弃。
+            // 但**不能直接 return**：已处理过的块还没从 buf 里消费掉，relay 的流尾
+            // 会再 drain 一次，把同样的正文重复下发给客户端。
             if let Some(msg) = sse_error_frame_message(&v) {
-                return Ok(Some(msg));
+                err = Some(msg);
+                break 'frames;
             }
             match v.get("type").and_then(Value::as_str).unwrap_or("") {
                 "content_block_start" => {
@@ -5327,7 +5343,7 @@ async fn drain_anthropic_events_to_responses(
     if cursor > 0 {
         buf.drain(..cursor);
     }
-    Ok(None)
+    Ok(err)
 }
 
 /// OpenAI Chat 上游 → OpenAI Responses 客户端（文本实时增量，工具末尾整块）。
@@ -9214,6 +9230,14 @@ mod tests {
             .expect("no io error")
             .expect("必须识别出错误帧");
         assert!(err.contains("quota exhausted"), "{err}");
+
+        // 已处理的块必须从缓冲区消费掉：relay 在中断分支前还会再 drain 一次流尾，
+        // 残留的块会把同样的正文重复下发给客户端。
+        assert!(buf.trim().is_empty(), "错误帧后的缓冲必须已消费: {buf:?}");
+        let again = drain_openai_events_to_anthropic(&mut buf, &mut client, &mut st)
+            .await
+            .expect("no io error");
+        assert!(again.is_none(), "流尾不应再次识别到错误并重复处理");
         accept.abort();
     }
 

@@ -1368,22 +1368,37 @@ impl NativePlatformHost {
                 .unwrap_or(false)
         };
 
-        let entry = if persistent {
+        // macOS 上主密钥一直留有 0600 明文镜像（见上面 keep_backup_copy 的说明）。
+        // 开发构建（`tauri dev`）每次重编译都会换掉二进制 cdhash，钥匙串 ACL 随之失效：
+        // 每次启动都弹「请输入登录钥匙串密码」，而读密钥在启动主路径上，点掉弹窗之前
+        // 应用一直卡着；请求进程先退出还会留下没人认领的系统弹窗。
+        // → debug 构建里只要文件镜像能通过指纹/密文样本校验，就完全不去碰钥匙串；
+        //   release 构建行为不变（仍是先钥匙串、失败才回落文件）。
+        let file_hex = std::fs::read_to_string(&key_file).ok();
+        let file_key_is_trusted = file_hex
+            .as_deref()
+            .and_then(Self::parse_hex_master_key)
+            .is_some_and(|key| Self::key_matches_expectation(&key, expectation));
+        // `cfg(test)` 仍按 release 语义跑：单测要覆盖「钥匙串条目被修复为正确钥」这条路径
+        let skip_keychain =
+            cfg!(debug_assertions) && !cfg!(test) && persistent && file_key_is_trusted;
+
+        let entry = if persistent && !skip_keychain {
             Entry::new(KEYRING_SERVICE, KEYRING_MASTER_USER).ok()
         } else {
             None
         };
         let keyring_hex = entry.as_ref().and_then(|kr| kr.get_password().ok());
         // 当前钥匙串条目缺失、格式非法或无法通过指纹/样本验证时，探测历史条目（避免正确钥正常启动时多一次钥匙串访问）
-        let legacy_hex =
-            if Self::should_probe_legacy_keyring(keyring_hex.as_deref(), persistent, expectation) {
-                Entry::new(LEGACY_KEYRING_SERVICE, KEYRING_MASTER_USER)
-                    .ok()
-                    .and_then(|kr| kr.get_password().ok())
-            } else {
-                None
-            };
-        let file_hex = std::fs::read_to_string(&key_file).ok();
+        let legacy_hex = if !skip_keychain
+            && Self::should_probe_legacy_keyring(keyring_hex.as_deref(), persistent, expectation)
+        {
+            Entry::new(LEGACY_KEYRING_SERVICE, KEYRING_MASTER_USER)
+                .ok()
+                .and_then(|kr| kr.get_password().ok())
+        } else {
+            None
+        };
 
         let (key, source) = Self::resolve_master_key_logic(
             keyring_hex.as_deref(),

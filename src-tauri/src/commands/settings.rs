@@ -7,7 +7,7 @@ use base64::{
     Engine as _,
 };
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::adapter::{AdapterManifest, ToolAdapter};
 use crate::domain::{
@@ -28,16 +28,21 @@ pub struct ClientHostStatus {
 }
 
 #[tauri::command]
-pub fn list_adapters(state: State<'_, AppState>) -> Vec<AdapterManifest> {
-    let reg = state.plugins.read().ok();
-    let mut list: Vec<AdapterManifest> = state
-        .adapters
-        .values()
-        .filter(|a| reg.as_ref().is_none_or(|r| r.is_enabled(&a.manifest().id)))
-        .map(|a| a.manifest().clone())
-        .collect();
-    list.sort_by(|a, b| b.is_builtin.cmp(&a.is_builtin).then(a.id.cmp(&b.id)));
-    list
+pub async fn list_adapters(state: State<'_, AppState>) -> Result<Vec<AdapterManifest>, String> {
+    let plugins = Arc::clone(&state.plugins);
+    let adapters = Arc::clone(&state.adapters);
+    tokio::task::spawn_blocking(move || {
+        let reg = plugins.read().ok();
+        let mut list: Vec<AdapterManifest> = adapters
+            .values()
+            .filter(|a| reg.as_ref().is_none_or(|r| r.is_enabled(&a.manifest().id)))
+            .map(|a| a.manifest().clone())
+            .collect();
+        list.sort_by(|a, b| b.is_builtin.cmp(&a.is_builtin).then(a.id.cmp(&b.id)));
+        list
+    })
+    .await
+    .map_err(|e| format!("读取适配器列表任务失败: {e}"))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,29 +97,47 @@ pub async fn request_plugin_trust(
     let id_for_dialog = id.clone();
     let display = format!("{} ({})", found.name, found.version);
 
-    // 原生模态对话框（AppKit NSAlert 等）必须在主线程执行
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.run_on_main_thread(move || {
-        let (title, detail) = crate::i18n::plugin_trust_dialog(
-            locale,
-            already_trusted,
-            &display,
-            &id_for_dialog,
-            &entry_summary,
-            &hash_preview,
-        );
-        let result = rfd::MessageDialog::new()
+    let (title, detail) = crate::i18n::plugin_trust_dialog(
+        locale,
+        already_trusted,
+        &display,
+        &id_for_dialog,
+        &entry_summary,
+        &hash_preview,
+    );
+    #[cfg(target_os = "macos")]
+    let confirmed = {
+        // 原生模态对话框（AppKit NSAlert）必须在主线程执行
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let app_c = app.clone();
+        app.run_on_main_thread(move || {
+            let mut dialog = rfd::MessageDialog::new()
+                .set_title(title)
+                .set_description(detail)
+                .set_level(rfd::MessageLevel::Warning)
+                .set_buttons(rfd::MessageButtons::YesNo);
+            if let Some(win) = app_c.get_webview_window("main") {
+                dialog = dialog.set_parent(&win);
+            }
+            let result = dialog.show();
+            let _ = tx.send(result == rfd::MessageDialogResult::Yes);
+        })
+        .map_err(|e| format!("调度信任确认对话框失败: {e}"))?;
+        rx.await
+            .map_err(|e| format!("信任确认对话框执行失败: {e}"))?
+    };
+    #[cfg(not(target_os = "macos"))]
+    let confirmed = {
+        let mut dialog = rfd::AsyncMessageDialog::new()
             .set_title(title)
             .set_description(detail)
             .set_level(rfd::MessageLevel::Warning)
-            .set_buttons(rfd::MessageButtons::YesNo)
-            .show();
-        let _ = tx.send(result == rfd::MessageDialogResult::Yes);
-    })
-    .map_err(|e| format!("调度信任确认对话框失败: {e}"))?;
-    let confirmed = rx
-        .await
-        .map_err(|e| format!("信任确认对话框执行失败: {e}"))?;
+            .set_buttons(rfd::MessageButtons::YesNo);
+        if let Some(win) = app.get_webview_window("main") {
+            dialog = dialog.set_parent(&win);
+        }
+        dialog.show().await == rfd::MessageDialogResult::Yes
+    };
 
     if !confirmed {
         return Err(crate::i18n::plugin_trust_cancelled(locale).into());
@@ -609,7 +632,7 @@ fn trae_snapshot_device_id(env: &CredentialEnvelope) -> Option<String> {
 
 /// 保活同步时，若账号保存的设备身份与本机当前设备不同，则保留账号自身的设备身份，
 /// 仅让 token 采用本机最新值。
-fn preserve_isolated_trae_device_identity(
+pub(crate) fn preserve_isolated_trae_device_identity(
     stored: &CredentialEnvelope,
     incoming: &mut CredentialEnvelope,
 ) {

@@ -555,11 +555,18 @@ pub async fn start_webview_oauth(
                 }
 
                 let close_cb_win = |app_ref: &AppHandle, win_l: &str| {
-                    if flow_seq_nav.load(Ordering::SeqCst) == flow_id {
-                        if let Some(win) = app_ref.get_webview_window(win_l) {
-                            let _ = win.close();
+                    let app_c = app_ref.clone();
+                    let win_c = win_l.to_string();
+                    let seq_c = Arc::clone(&flow_seq_nav);
+                    // Windows WebView2 的 on_navigation 运行在 NavigationStarting 同步 COM 回调内，
+                    // 直接 win.close() 会触发重入崩溃/死锁，需延后到异步任务中关闭。
+                    tauri::async_runtime::spawn(async move {
+                        if seq_c.load(Ordering::SeqCst) == flow_id {
+                            if let Some(win) = app_c.get_webview_window(&win_c) {
+                                let _ = win.close();
+                            }
                         }
-                    }
+                    });
                 };
 
                 match cb_res {
@@ -678,11 +685,16 @@ pub async fn start_webview_oauth(
                         .or_else(|| find_param("error"))
                         .unwrap_or_else(|| "CodeArts 授权回调缺少 code 参数，请重试".into());
                     let _ = app_nav.emit("qwitch://oauth-error", err_msg);
-                    if flow_seq_nav.load(Ordering::SeqCst) == flow_id {
-                        if let Some(win) = app_nav.get_webview_window(&win_label_nav) {
-                            let _ = win.close();
+                    let app_c = app_nav.clone();
+                    let win_c = win_label_nav.clone();
+                    let seq_c = Arc::clone(&flow_seq_nav);
+                    tauri::async_runtime::spawn(async move {
+                        if seq_c.load(Ordering::SeqCst) == flow_id {
+                            if let Some(win) = app_c.get_webview_window(&win_c) {
+                                let _ = win.close();
+                            }
                         }
-                    }
+                    });
                     return false;
                 };
 

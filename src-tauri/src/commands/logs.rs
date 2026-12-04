@@ -9,22 +9,25 @@ use crate::domain::{
 use super::AppState;
 
 #[tauri::command]
-pub fn get_action_logs(
+pub async fn get_action_logs(
     state: State<'_, AppState>,
     scope: Option<LogScope>,
     limit: Option<u32>,
     offset: Option<u32>,
     before_id: Option<i64>,
 ) -> Result<Vec<ActionLogItem>, String> {
-    state
-        .db
-        .list_action_logs(
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        db.list_action_logs(
             scope.unwrap_or(LogScope::Active),
             limit.unwrap_or(100).clamp(1, 2_000),
             offset.unwrap_or(0),
             before_id,
         )
         .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("读取日志任务失败: {e}"))?
 }
 
 /// 日志统计：对 `action_logs` 做无 WHERE 的 `SUM(CASE...)` 全表扫描，
@@ -39,43 +42,49 @@ pub async fn get_action_log_stats(state: State<'_, AppState>) -> Result<ActionLo
 }
 
 #[tauri::command]
-pub fn archive_action_logs(
+pub async fn archive_action_logs(
     app: AppHandle,
     state: State<'_, AppState>,
     request: ActionLogCleanupRequest,
 ) -> Result<usize, String> {
-    let count = state
-        .db
-        .archive_action_logs(&request)
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let count = tokio::task::spawn_blocking(move || {
+        db.archive_action_logs(&request).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("归档日志任务失败: {e}"))??;
     let _ = app.emit("qwitch://logs-updated", ());
     Ok(count)
 }
 
 #[tauri::command]
-pub fn unarchive_action_logs(
+pub async fn unarchive_action_logs(
     app: AppHandle,
     state: State<'_, AppState>,
     request: ActionLogCleanupRequest,
 ) -> Result<usize, String> {
-    let count = state
-        .db
-        .unarchive_action_logs(&request)
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let count = tokio::task::spawn_blocking(move || {
+        db.unarchive_action_logs(&request).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("取消归档日志任务失败: {e}"))??;
     let _ = app.emit("qwitch://logs-updated", ());
     Ok(count)
 }
 
 #[tauri::command]
-pub fn delete_action_logs(
+pub async fn delete_action_logs(
     app: AppHandle,
     state: State<'_, AppState>,
     request: ActionLogCleanupRequest,
 ) -> Result<usize, String> {
-    let count = state
-        .db
-        .delete_action_logs(&request)
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let count = tokio::task::spawn_blocking(move || {
+        db.delete_action_logs(&request).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("删除日志任务失败: {e}"))??;
     let _ = app.emit("qwitch://logs-updated", ());
     Ok(count)
 }

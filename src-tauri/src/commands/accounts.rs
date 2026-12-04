@@ -12,27 +12,27 @@ use super::profile::resolve_import_host;
 use super::{load_app_settings, schedule_import_quota_check, AppState};
 
 #[tauri::command]
-pub fn list_accounts(
+pub async fn list_accounts(
     state: State<'_, AppState>,
     tool_id: Option<String>,
 ) -> Result<Vec<AccountSummary>, String> {
-    state
-        .db
-        .list_accounts(tool_id.as_deref())
-        .map_err(|e| e.to_string())
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || db.list_accounts(tool_id.as_deref()).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("读取账号列表任务失败: {e}"))?
 }
 
 /// 单账号增量刷新：供前端在 `qwitch://account-updated` 事件后定向更新单卡，
 /// 避免每次事件都全量 `list_accounts` 拉取重渲染整棵账号树。
 #[tauri::command]
-pub fn get_account_summary(
+pub async fn get_account_summary(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<AccountSummary, String> {
-    state
-        .db
-        .get_account_summary(&account_id)
-        .map_err(|e| e.to_string())
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || db.get_account_summary(&account_id).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("读取账号摘要任务失败: {e}"))?
 }
 
 #[tauri::command]
@@ -107,6 +107,37 @@ pub async fn import_local_account(
     }
 
     let target_id = target_account_id.filter(|s| !s.trim().is_empty());
+    // 若用户从本机重导入一个原本绑定了外部隔离设备 profile 的 Trae 账号，
+    // 必须保留其原有的 trae_device.json，避免本机设备身份静默覆盖隔离设备身份。
+    if !is_external_profile && matches!(tool_id.as_str(), "trae" | "trae_cn") {
+        let existing_cred = if let Some(ref acc_id) = target_id {
+            state
+                .db
+                .get_account_credential(&state.master_key, acc_id)
+                .ok()
+                .map(|(_, c)| c)
+        } else if !envelope.uid.trim().is_empty()
+            && !crate::domain::CredentialEnvelope::is_fallback_uid(&envelope.uid)
+        {
+            state
+                .db
+                .find_account_id_by_uid(&state.master_key, &tool_id, &envelope.uid)
+                .ok()
+                .flatten()
+                .and_then(|(id, _)| {
+                    state
+                        .db
+                        .get_account_credential(&state.master_key, &id)
+                        .ok()
+                        .map(|(_, c)| c)
+                })
+        } else {
+            None
+        };
+        if let Some(existing) = existing_cred {
+            crate::commands::preserve_isolated_trae_device_identity(&existing, &mut envelope);
+        }
+    }
     let summary = if let Some(ref acc_id) = target_id {
         let label_override = (!label.trim().is_empty()).then_some(label.as_str());
         state
@@ -577,99 +608,114 @@ pub async fn refresh_account_quota(
 }
 
 #[tauri::command]
-pub fn delete_account(
+pub async fn delete_account(
     app: AppHandle,
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<(), String> {
-    let summary = state
-        .db
-        .get_account_summary(&account_id)
-        .map_err(|e| e.to_string())?;
-    state
-        .db
-        .delete_account(&account_id)
-        .map_err(|e| e.to_string())?;
-    state.gateway.forget_account(&account_id);
-    let _ = state.db.append_action_log(
-        None,
-        &summary.tool_id,
-        "import",
-        "success",
-        None,
-        &format!("已删除账号 {} ({})", summary.label, summary.uid_masked),
-    );
+    let db = Arc::clone(&state.db);
+    let gateway = Arc::clone(&state.gateway);
+    let aid = account_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let summary = db
+            .get_account_summary(&aid)
+            .map_err(|e| e.to_string())?;
+        db.delete_account(&aid).map_err(|e| e.to_string())?;
+        gateway.forget_account(&aid);
+        let _ = db.append_action_log(
+            None,
+            &summary.tool_id,
+            "import",
+            "success",
+            None,
+            &format!("已删除账号 {} ({})", summary.label, summary.uid_masked),
+        );
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("删除账号任务失败: {e}"))??;
     let _ = app.emit("qwitch://account-updated", &account_id);
     let _ = app.emit("qwitch://logs-updated", ());
     Ok(())
 }
 
 #[tauri::command]
-pub fn update_account_status(
+pub async fn update_account_status(
     app: AppHandle,
     state: State<'_, AppState>,
     account_id: String,
     status: AccountStatus,
 ) -> Result<(), String> {
-    state
-        .db
-        .update_account_status(&account_id, status.clone())
-        .map_err(|e| e.to_string())?;
-    if let Ok(summary) = state.db.get_account_summary(&account_id) {
-        let status_label = match status {
-            AccountStatus::Active => "正常",
-            AccountStatus::Expired => "凭据过期",
-            AccountStatus::RiskPaused => "风控暂停",
-            AccountStatus::Disabled => "已停用",
-        };
-        let _ = state.db.append_action_log(
-            Some(&summary.id),
-            &summary.tool_id,
-            "import",
-            "success",
-            None,
-            &format!(
-                "已将账号 {} ({}) 状态切换为{status_label}",
-                summary.label, summary.uid_masked
-            ),
-        );
-    }
+    let db = Arc::clone(&state.db);
+    let aid = account_id.clone();
+    tokio::task::spawn_blocking(move || {
+        db.update_account_status(&aid, status.clone())
+            .map_err(|e| e.to_string())?;
+        if let Ok(summary) = db.get_account_summary(&aid) {
+            let status_label = match status {
+                AccountStatus::Active => "正常",
+                AccountStatus::Expired => "凭据过期",
+                AccountStatus::RiskPaused => "风控暂停",
+                AccountStatus::Disabled => "已停用",
+            };
+            let _ = db.append_action_log(
+                Some(&summary.id),
+                &summary.tool_id,
+                "import",
+                "success",
+                None,
+                &format!(
+                    "已将账号 {} ({}) 状态切换为{status_label}",
+                    summary.label, summary.uid_masked
+                ),
+            );
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("更新账号状态任务失败: {e}"))??;
     let _ = app.emit("qwitch://account-updated", &account_id);
     let _ = app.emit("qwitch://logs-updated", ());
     Ok(())
 }
 
 #[tauri::command]
-pub fn rename_account(
+pub async fn rename_account(
     app: AppHandle,
     state: State<'_, AppState>,
     account_id: String,
     label: String,
 ) -> Result<AccountSummary, String> {
-    let restoring = label.trim().is_empty();
-    let summary = state
-        .db
-        .update_account_alias(&state.master_key, &account_id, &label)
-        .map_err(|e| e.to_string())?;
-    let log_msg = if restoring {
-        format!(
-            "已恢复账号 ({}) 为原用户名 {}",
-            summary.uid_masked, summary.label
-        )
-    } else {
-        format!(
-            "已将账号 ({}) 别名设置为 {}",
-            summary.uid_masked, summary.label
-        )
-    };
-    let _ = state.db.append_action_log(
-        Some(&summary.id),
-        &summary.tool_id,
-        "import",
-        "success",
-        None,
-        &log_msg,
-    );
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let summary = tokio::task::spawn_blocking(move || {
+        let restoring = label.trim().is_empty();
+        let summary = db
+            .update_account_alias(&master_key, &account_id, &label)
+            .map_err(|e| e.to_string())?;
+        let log_msg = if restoring {
+            format!(
+                "已恢复账号 ({}) 为原用户名 {}",
+                summary.uid_masked, summary.label
+            )
+        } else {
+            format!(
+                "已将账号 ({}) 别名设置为 {}",
+                summary.uid_masked, summary.label
+            )
+        };
+        let _ = db.append_action_log(
+            Some(&summary.id),
+            &summary.tool_id,
+            "import",
+            "success",
+            None,
+            &log_msg,
+        );
+        Ok::<AccountSummary, String>(summary)
+    })
+    .await
+    .map_err(|e| format!("重命名账号任务失败: {e}"))??;
     let _ = app.emit("qwitch://account-updated", &summary.id);
     let _ = app.emit("qwitch://logs-updated", ());
     Ok(summary)

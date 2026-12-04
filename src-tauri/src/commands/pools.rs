@@ -161,20 +161,24 @@ pub async fn get_pool_workspace_state(
 pub async fn detect_agent_running_cmd(
     state: State<'_, AppState>,
 ) -> Result<Vec<AgentRunningState>, String> {
-    let snapshot = tokio::task::spawn_blocking(take_process_snapshot)
-        .await
-        .map_err(|e| e.to_string())?;
-    let cleared = reconcile_pending_restarts_with_snapshot(&state.db, &snapshot);
-    let reg = state.plugins.read().ok();
-    Ok(TargetAgentId::all()
-        .into_iter()
-        .filter(|agent_id| reg.as_ref().is_none_or(|r| r.is_enabled(agent_id.as_str())))
-        .map(|agent_id| AgentRunningState {
-            agent_id,
-            running: agent_running_in_snapshot(agent_id, &snapshot),
-            cleared_pending_restart: cleared.contains(&agent_id),
-        })
-        .collect())
+    let db = Arc::clone(&state.db);
+    let plugins = Arc::clone(&state.plugins);
+    tokio::task::spawn_blocking(move || {
+        let snapshot = take_process_snapshot();
+        let cleared = reconcile_pending_restarts_with_snapshot(&db, &snapshot);
+        let reg = plugins.read().ok();
+        TargetAgentId::all()
+            .into_iter()
+            .filter(|agent_id| reg.as_ref().is_none_or(|r| r.is_enabled(agent_id.as_str())))
+            .map(|agent_id| AgentRunningState {
+                agent_id,
+                running: agent_running_in_snapshot(agent_id, &snapshot),
+                cleared_pending_restart: cleared.contains(&agent_id),
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// 套用工具级「内置推荐目录」（码道 / 有道龙虾 / 豆包工作等无探测接口的工具）。
@@ -271,7 +275,7 @@ async fn probe_account_models(
 /// 回退到静态目录 / 本机二级目录的结果一律不入库：
 /// 一旦入库，「探测失败」会被固化成「探测成功」，模型目录从此锁死在旧版本。
 fn persist_probe_results(
-    state: &AppState,
+    db: &crate::storage::QwitchDatabase,
     results: &AccountProbeResults,
 ) -> (usize, usize, usize, Vec<UpstreamModelProbeItem>) {
     let mut live_count = 0usize;
@@ -282,11 +286,7 @@ fn persist_probe_results(
     for (account_id, tool_id, outcome) in results {
         if outcome.is_authoritative() && !outcome.models.is_empty() {
             live_count += 1;
-            if let Err(err) =
-                state
-                    .db
-                    .save_cached_account_models(account_id, tool_id, &outcome.models)
-            {
+            if let Err(err) = db.save_cached_account_models(account_id, tool_id, &outcome.models) {
                 // 落库失败不改变探测事实，但必须让调用方知道缓存没写进去。
                 items.push(UpstreamModelProbeItem {
                     account_id: account_id.clone(),
@@ -326,14 +326,23 @@ pub async fn refresh_upstream_models_cmd(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let run = probe_account_models(&state, filter_id, false).await;
-    let (live_count, fallback_count, failed_count, items) =
-        persist_probe_results(&state, &run.results);
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let probed_count = run.results.len();
+    let (live_count, fallback_count, failed_count, items, workspace) =
+        run_pool_blocking(move || {
+            let (live_count, fallback_count, failed_count, items) =
+                persist_probe_results(&db, &run.results);
+            let workspace = build_workspace_state(&db, &master_key, &gateway)?;
+            Ok((live_count, fallback_count, failed_count, items, workspace))
+        })
+        .await?;
 
     emit_workspace_updated(&app);
-    let workspace = build_workspace_state(&state.db, &state.master_key, &state.gateway)?;
     Ok(RefreshUpstreamModelsResult {
         workspace,
-        probed_count: run.results.len(),
+        probed_count,
         live_count,
         fallback_count,
         failed_count,
@@ -357,15 +366,19 @@ pub async fn ensure_upstream_models_cmd(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let run = probe_account_models(&state, filter_id, true).await;
+    let probed_count = run.results.len();
+    let db = Arc::clone(&state.db);
     let (live_count, fallback_count, failed_count, _items) =
-        persist_probe_results(&state, &run.results);
+        tokio::task::spawn_blocking(move || persist_probe_results(&db, &run.results))
+            .await
+            .map_err(|e| format!("写入探测缓存任务失败: {e}"))?;
 
-    if !run.results.is_empty() {
+    if probed_count > 0 {
         emit_workspace_updated(&app);
     }
 
     Ok(EnsureUpstreamModelsResult {
-        probed_count: run.results.len(),
+        probed_count,
         skipped_count: run.fresh_skipped,
         no_credential_count: run.no_credential,
         live_count,
@@ -392,11 +405,14 @@ pub async fn toggle_gateway_server(
             .await?;
     }
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    run_pool_blocking(move || build_workspace_state(&db, &master_key, &gateway)).await
 }
 
 #[tauri::command]
-pub fn check_gateway_port_available_cmd(
+pub async fn check_gateway_port_available_cmd(
     state: State<'_, AppState>,
     port: u16,
 ) -> Result<GatewayPortCheck, String> {
@@ -407,35 +423,39 @@ pub fn check_gateway_port_available_cmd(
             message: "端口必须 >= 1024".into(),
         });
     }
-    let cur_running = state.gateway.is_running();
-    let cur_port = state.gateway.port();
-    if cur_running && cur_port == port {
-        return Ok(GatewayPortCheck {
-            available: true,
-            in_use_by_self: true,
-            message: "当前网关正在使用该端口".into(),
-        });
-    }
-    match std::net::TcpListener::bind(("127.0.0.1", port)) {
-        Ok(listener) => {
-            drop(listener);
-            Ok(GatewayPortCheck {
+    let gateway = Arc::clone(&state.gateway);
+    run_pool_blocking(move || {
+        let cur_running = gateway.is_running();
+        let cur_port = gateway.port();
+        if cur_running && cur_port == port {
+            return Ok(GatewayPortCheck {
                 available: true,
-                in_use_by_self: false,
-                message: "端口可用".into(),
-            })
+                in_use_by_self: true,
+                message: "当前网关正在使用该端口".into(),
+            });
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => Ok(GatewayPortCheck {
-            available: false,
-            in_use_by_self: false,
-            message: format!("端口 {port} 已被其它进程占用"),
-        }),
-        Err(e) => Ok(GatewayPortCheck {
-            available: false,
-            in_use_by_self: false,
-            message: format!("端口检测失败：{e}"),
-        }),
-    }
+        match std::net::TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => {
+                drop(listener);
+                Ok(GatewayPortCheck {
+                    available: true,
+                    in_use_by_self: false,
+                    message: "端口可用".into(),
+                })
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => Ok(GatewayPortCheck {
+                available: false,
+                in_use_by_self: false,
+                message: format!("端口 {port} 已被其它进程占用"),
+            }),
+            Err(e) => Ok(GatewayPortCheck {
+                available: false,
+                in_use_by_self: false,
+                message: format!("端口检测失败：{e}"),
+            }),
+        }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -450,16 +470,25 @@ pub async fn update_gateway_port_cmd(
     let was_running = state.gateway.is_running();
     let old_port = state.gateway.port();
     if was_running && old_port == port {
-        return build_workspace_state(&state.db, &state.master_key, &state.gateway);
+        let db = Arc::clone(&state.db);
+        let master_key = state.master_key;
+        let gateway = Arc::clone(&state.gateway);
+        return run_pool_blocking(move || build_workspace_state(&db, &master_key, &gateway)).await;
     }
     if old_port != port {
-        match std::net::TcpListener::bind(("127.0.0.1", port)) {
-            Ok(listener) => drop(listener),
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                return Err(format!("端口 {port} 已被其它进程占用，请更换后再试"));
+        run_pool_blocking(move || {
+            match std::net::TcpListener::bind(("127.0.0.1", port)) {
+                Ok(listener) => {
+                    drop(listener);
+                    Ok(())
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                    Err(format!("端口 {port} 已被其它进程占用，请更换后再试"))
+                }
+                Err(e) => Err(format!("端口 {port} 不可用：{e}")),
             }
-            Err(e) => return Err(format!("端口 {port} 不可用：{e}")),
-        }
+        })
+        .await?;
     }
     if was_running {
         state.gateway.stop_server_and_wait().await;
@@ -488,36 +517,47 @@ pub async fn update_gateway_port_cmd(
             return Err(format!("端口 {port} 启动失败，已回滚到 {old_port}：{e}"));
         }
     }
-    // 先持久化已生效的端口，避免后续单个 Agent 写入失败导致运行时端口与持久化配置失步
-    {
-        let mut settings = load_app_settings(&state.db);
-        settings.gateway_port = port;
-        if let Ok(json) = serde_json::to_string(&settings) {
-            let _ = state.db.set_setting(SETTINGS_KEY, &json);
-        }
-    }
-    // 重新同步已挂载 Agent 配置端口（单个失败不中断其余 Agent，并汇总回报）
-    let ws = build_workspace_state(&state.db, &state.master_key, &state.gateway)?;
-    let mut sync_errors: Vec<String> = Vec::new();
-    for b in &ws.agent_bindings {
-        if !b.mounted_pool_ids.is_empty() {
-            if let Err(err) = apply_agent_wiring(
-                &state.db,
-                &state.master_key,
-                b.agent_id,
-                &b.mounted_pool_ids,
-                b.default_model_key.as_deref(),
-                &b.options,
-                &ws.pools,
-                &ws.gateway.host,
-                port,
-                ws.gateway.global_proxy_detected,
-                None,
-            ) {
-                sync_errors.push(format!("{}：{}", b.name, err));
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let (sync_errors, ws) = run_pool_blocking(move || {
+        // 先持久化已生效的端口，避免后续单个 Agent 写入失败导致运行时端口与持久化配置失步
+        {
+            let mut settings = load_app_settings(&db);
+            settings.gateway_port = port;
+            if let Ok(json) = serde_json::to_string(&settings) {
+                let _ = db.set_setting(SETTINGS_KEY, &json);
             }
         }
-    }
+        // 重新同步已挂载 Agent 配置端口（单个失败不中断其余 Agent，并汇总回报）
+        let ws = build_workspace_state(&db, &master_key, &gateway)?;
+        let mut sync_errors: Vec<String> = Vec::new();
+        for b in &ws.agent_bindings {
+            if !b.mounted_pool_ids.is_empty() {
+                if let Err(err) = apply_agent_wiring(
+                    &db,
+                    &master_key,
+                    b.agent_id,
+                    &b.mounted_pool_ids,
+                    b.default_model_key.as_deref(),
+                    &b.options,
+                    &ws.pools,
+                    &ws.gateway.host,
+                    port,
+                    ws.gateway.global_proxy_detected,
+                    None,
+                ) {
+                    sync_errors.push(format!("{}：{}", b.name, err));
+                }
+            }
+        }
+        if !sync_errors.is_empty() {
+            return Ok((sync_errors, ws));
+        }
+        let ws = build_workspace_state(&db, &master_key, &gateway)?;
+        Ok((sync_errors, ws))
+    })
+    .await?;
     emit_workspace_updated(&app);
     if !sync_errors.is_empty() {
         return Err(format!(
@@ -525,7 +565,7 @@ pub async fn update_gateway_port_cmd(
             sync_errors.join("；")
         ));
     }
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
@@ -1302,22 +1342,29 @@ pub async fn restart_agent_client_cmd(
     state: State<'_, AppState>,
     agent_id: TargetAgentId,
 ) -> Result<PoolWorkspaceState, String> {
-    let gw = state.gateway.runtime_state();
-    let pools = state
-        .db
-        .list_pools(&state.master_key, &state.gateway.cooldown_snapshot())
-        .map_err(|e| e.to_string())?;
     let db = Arc::clone(&state.db);
-    let host = gw.host.clone();
-    let port = gw.port;
-    let global_proxy = gw.global_proxy_detected;
-    tokio::task::spawn_blocking(move || {
-        restart_agent_process(&db, agent_id, &pools, &host, port, global_proxy, None)
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = tokio::task::spawn_blocking(move || {
+        let gw = gateway.runtime_state();
+        let pools = db
+            .list_pools(&master_key, &gateway.cooldown_snapshot())
+            .map_err(|e| e.to_string())?;
+        restart_agent_process(
+            &db,
+            agent_id,
+            &pools,
+            &gw.host,
+            gw.port,
+            gw.global_proxy_detected,
+            None,
+        )?;
+        build_workspace_state(&db, &master_key, &gateway)
     })
     .await
     .map_err(|e| format!("重启客户端任务异常中断：{e}"))??;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[tauri::command]
@@ -1430,35 +1477,38 @@ pub async fn set_agent_tool_models_cmd(
     model_ids: Vec<String>,
     default_model_key: Option<String>,
 ) -> Result<PoolWorkspaceState, String> {
-    let gw = state.gateway.runtime_state();
-    let (pool_id, binding) = state
-        .db
-        .ensure_agent_dedicated_pool(&state.master_key, agent_id)
-        .map_err(|e| e.to_string())?;
-    state
-        .db
-        .set_pool_tool_models(&state.master_key, &pool_id, &tool_id, &model_ids)
-        .map_err(|e| e.to_string())?;
-    let pools = state
-        .db
-        .list_pools(&state.master_key, &state.gateway.cooldown_snapshot())
-        .map_err(|e| e.to_string())?;
-    let effective_default = default_model_key.or(binding.default_model_key);
-    let _ = apply_agent_wiring(
-        &state.db,
-        &state.master_key,
-        agent_id,
-        &[pool_id],
-        effective_default.as_deref(),
-        &binding.options,
-        &pools,
-        &gw.host,
-        gw.port,
-        gw.global_proxy_detected,
-        None,
-    )?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        let gw = gateway.runtime_state();
+        let (pool_id, binding) = db
+            .ensure_agent_dedicated_pool(&master_key, agent_id)
+            .map_err(|e| e.to_string())?;
+        db.set_pool_tool_models(&master_key, &pool_id, &tool_id, &model_ids)
+            .map_err(|e| e.to_string())?;
+        let pools = db
+            .list_pools(&master_key, &gateway.cooldown_snapshot())
+            .map_err(|e| e.to_string())?;
+        let effective_default = default_model_key.or(binding.default_model_key);
+        let _ = apply_agent_wiring(
+            &db,
+            &master_key,
+            agent_id,
+            &[pool_id],
+            effective_default.as_deref(),
+            &binding.options,
+            &pools,
+            &gw.host,
+            gw.port,
+            gw.global_proxy_detected,
+            None,
+        )?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 /// 「全部订阅」批量写入的一组模型方案。
@@ -1484,51 +1534,52 @@ pub async fn set_agent_tool_models_batch_cmd(
     entries: Vec<AgentToolModelPlanInput>,
 ) -> Result<PoolWorkspaceState, String> {
     if entries.is_empty() {
-        return build_workspace_state(&state.db, &state.master_key, &state.gateway);
+        let db = Arc::clone(&state.db);
+        let master_key = state.master_key;
+        let gateway = Arc::clone(&state.gateway);
+        return run_pool_blocking(move || build_workspace_state(&db, &master_key, &gateway)).await;
     }
     // 上限仅用于防御异常调用（正常最多 7 个订阅）
     if entries.len() > 16 {
         return Err("批量模型方案条目过多（上限 16）".to_string());
     }
-    let gw = state.gateway.runtime_state();
-    let (pool_id, binding) = state
-        .db
-        .ensure_agent_dedicated_pool(&state.master_key, agent_id)
-        .map_err(|e| e.to_string())?;
-    for entry in &entries {
-        state
-            .db
-            .set_pool_tool_models(
-                &state.master_key,
-                &pool_id,
-                &entry.tool_id,
-                &entry.model_ids,
-            )
-            .map_err(|e| format!("写入 {} 的模型方案失败: {e}", entry.tool_id))?;
-    }
-    let pools = state
-        .db
-        .list_pools(&state.master_key, &state.gateway.cooldown_snapshot())
-        .map_err(|e| e.to_string())?;
-    let effective_default = entries
-        .iter()
-        .find_map(|e| e.default_model_key.clone())
-        .or(binding.default_model_key);
-    let _ = apply_agent_wiring(
-        &state.db,
-        &state.master_key,
-        agent_id,
-        &[pool_id],
-        effective_default.as_deref(),
-        &binding.options,
-        &pools,
-        &gw.host,
-        gw.port,
-        gw.global_proxy_detected,
-        None,
-    )?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        let gw = gateway.runtime_state();
+        let (pool_id, binding) = db
+            .ensure_agent_dedicated_pool(&master_key, agent_id)
+            .map_err(|e| e.to_string())?;
+        for entry in &entries {
+            db.set_pool_tool_models(&master_key, &pool_id, &entry.tool_id, &entry.model_ids)
+                .map_err(|e| format!("写入 {} 的模型方案失败: {e}", entry.tool_id))?;
+        }
+        let pools = db
+            .list_pools(&master_key, &gateway.cooldown_snapshot())
+            .map_err(|e| e.to_string())?;
+        let effective_default = entries
+            .iter()
+            .find_map(|e| e.default_model_key.clone())
+            .or(binding.default_model_key);
+        let _ = apply_agent_wiring(
+            &db,
+            &master_key,
+            agent_id,
+            &[pool_id],
+            effective_default.as_deref(),
+            &binding.options,
+            &pools,
+            &gw.host,
+            gw.port,
+            gw.global_proxy_detected,
+            None,
+        )?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1544,15 +1595,16 @@ pub async fn update_agent_tool_schedule_cmd(
     skip_active_client_account: Option<bool>,
     cooldown_seconds: Option<u64>,
 ) -> Result<PoolWorkspaceState, String> {
-    let gw = state.gateway.runtime_state();
-    let (pool_id, binding) = state
-        .db
-        .ensure_agent_dedicated_pool(&state.master_key, agent_id)
-        .map_err(|e| e.to_string())?;
-    state
-        .db
-        .update_pool_tool_account_schedule(
-            &state.master_key,
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_pool_blocking(move || {
+        let gw = gateway.runtime_state();
+        let (pool_id, binding) = db
+            .ensure_agent_dedicated_pool(&master_key, agent_id)
+            .map_err(|e| e.to_string())?;
+        db.update_pool_tool_account_schedule(
+            &master_key,
             &pool_id,
             &tool_id,
             &ordered_account_ids,
@@ -1562,25 +1614,27 @@ pub async fn update_agent_tool_schedule_cmd(
             cooldown_seconds,
         )
         .map_err(|e| e.to_string())?;
-    let pools = state
-        .db
-        .list_pools(&state.master_key, &state.gateway.cooldown_snapshot())
-        .map_err(|e| e.to_string())?;
-    if !binding.mounted_pool_ids.is_empty() {
-        let _ = apply_agent_wiring(
-            &state.db,
-            &state.master_key,
-            agent_id,
-            &[pool_id],
-            binding.default_model_key.as_deref(),
-            &binding.options,
-            &pools,
-            &gw.host,
-            gw.port,
-            gw.global_proxy_detected,
-            None,
-        )?;
-    }
+        let pools = db
+            .list_pools(&master_key, &gateway.cooldown_snapshot())
+            .map_err(|e| e.to_string())?;
+        if !binding.mounted_pool_ids.is_empty() {
+            let _ = apply_agent_wiring(
+                &db,
+                &master_key,
+                agent_id,
+                &[pool_id],
+                binding.default_model_key.as_deref(),
+                &binding.options,
+                &pools,
+                &gw.host,
+                gw.port,
+                gw.global_proxy_detected,
+                None,
+            )?;
+        }
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
     emit_workspace_updated(&app);
-    build_workspace_state(&state.db, &state.master_key, &state.gateway)
+    Ok(ws)
 }

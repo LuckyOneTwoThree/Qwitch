@@ -681,6 +681,15 @@ pub fn run() {
                                     (raw_x as i32, raw_y as i32)
                                 };
 
+                                if let Some(state) = app.try_state::<AppState>() {
+                                    let now_ms = std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map(|d| d.as_millis() as u64)
+                                        .unwrap_or(0);
+                                    state
+                                        .tray_blur_suppress_until_ms
+                                        .store(now_ms.saturating_add(300), Ordering::SeqCst);
+                                }
                                 let _ = win
                                     .set_position(Position::Physical(PhysicalPosition::new(x, y)));
                                 let _ = win.show();
@@ -873,12 +882,35 @@ pub fn run() {
                         .map(|s| i18n::resolve_locale(&commands::load_app_settings(&s.db).locale))
                         .unwrap_or_else(|| i18n::resolve_locale("system"));
                     let (title, desc) = i18n::startup_security_warning_dialog(locale, &detail);
-                    let _ = app_handle.run_on_main_thread(move || {
-                        rfd::MessageDialog::new()
-                            .set_title(title)
-                            .set_description(desc)
-                            .set_level(rfd::MessageLevel::Warning)
-                            .show();
+                    let app_warn = app_handle.clone();
+                    // 延后到异步任务中再弹窗，避免在 RunEvent::Ready 首帧阻塞 WebView2 引导。
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                        #[cfg(target_os = "macos")]
+                        {
+                            let app_c = app_warn.clone();
+                            let _ = app_warn.run_on_main_thread(move || {
+                                let mut dialog = rfd::MessageDialog::new()
+                                    .set_title(title)
+                                    .set_description(desc)
+                                    .set_level(rfd::MessageLevel::Warning);
+                                if let Some(win) = app_c.get_webview_window("main") {
+                                    dialog = dialog.set_parent(&win);
+                                }
+                                dialog.show();
+                            });
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            let mut dialog = rfd::AsyncMessageDialog::new()
+                                .set_title(title)
+                                .set_description(desc)
+                                .set_level(rfd::MessageLevel::Warning);
+                            if let Some(win) = app_warn.get_webview_window("main") {
+                                dialog = dialog.set_parent(&win);
+                            }
+                            let _ = dialog.show().await;
+                        }
                     });
                 }
             }

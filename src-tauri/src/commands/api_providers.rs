@@ -1,3 +1,4 @@
+use std::sync::{Arc, RwLock};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::domain::{
@@ -5,14 +6,17 @@ use crate::domain::{
     ApiProviderTestInput, ApiProviderTestResult, CredentialPayload, SaveApiProviderInput,
     UpdateApiProviderKeyInput,
 };
-use crate::plugins::sync_global_registry_snapshot;
+use crate::plugins::{sync_global_registry_snapshot, PluginRegistry};
+use crate::storage::QwitchDatabase;
 
 use super::AppState;
 
-fn sync_api_providers_to_registry(state: &AppState) -> Result<Vec<ApiProviderRecord>, String> {
-    let providers = state.db.list_api_providers().map_err(|e| e.to_string())?;
-    let mut reg = state
-        .plugins
+fn sync_api_providers_to_registry(
+    db: &QwitchDatabase,
+    plugins: &RwLock<PluginRegistry>,
+) -> Result<Vec<ApiProviderRecord>, String> {
+    let providers = db.list_api_providers().map_err(|e| e.to_string())?;
+    let mut reg = plugins
         .write()
         .map_err(|_| "插件注册表锁异常".to_string())?;
     reg.sync_api_providers(&providers);
@@ -27,54 +31,72 @@ fn emit_api_provider_events(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub fn list_api_providers_cmd(
+pub async fn list_api_providers_cmd(
     state: State<'_, AppState>,
 ) -> Result<Vec<ApiProviderRecord>, String> {
-    state.db.list_api_providers().map_err(|e| e.to_string())
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || db.list_api_providers().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("读取 API 厂商任务失败: {e}"))?
 }
 
 #[tauri::command]
-pub fn save_api_provider_cmd(
+pub async fn save_api_provider_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     input: SaveApiProviderInput,
 ) -> Result<ApiProviderRecord, String> {
-    let saved = state
-        .db
-        .upsert_api_provider(&state.master_key, input)
-        .map_err(|e| e.to_string())?;
-    sync_api_providers_to_registry(&state)?;
+    let db = Arc::clone(&state.db);
+    let plugins = Arc::clone(&state.plugins);
+    let master_key = state.master_key;
+    let saved = tokio::task::spawn_blocking(move || {
+        let saved = db
+            .upsert_api_provider(&master_key, input)
+            .map_err(|e| e.to_string())?;
+        sync_api_providers_to_registry(&db, &plugins)?;
+        Ok::<ApiProviderRecord, String>(saved)
+    })
+    .await
+    .map_err(|e| format!("保存 API 厂商任务失败: {e}"))??;
     emit_api_provider_events(&app);
     Ok(saved)
 }
 
 #[tauri::command]
-pub fn delete_api_provider_cmd(
+pub async fn delete_api_provider_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
 ) -> Result<(), String> {
-    state
-        .db
-        .delete_api_provider(&id)
-        .map_err(|e| e.to_string())?;
-    sync_api_providers_to_registry(&state)?;
+    let db = Arc::clone(&state.db);
+    let plugins = Arc::clone(&state.plugins);
+    tokio::task::spawn_blocking(move || {
+        db.delete_api_provider(&id).map_err(|e| e.to_string())?;
+        sync_api_providers_to_registry(&db, &plugins)?;
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("删除 API 厂商任务失败: {e}"))??;
     emit_api_provider_events(&app);
     Ok(())
 }
 
 #[tauri::command]
-pub fn toggle_api_provider_cmd(
+pub async fn toggle_api_provider_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     enabled: bool,
 ) -> Result<Vec<ApiProviderRecord>, String> {
-    state
-        .db
-        .set_api_provider_enabled(&id, enabled)
-        .map_err(|e| e.to_string())?;
-    let providers = sync_api_providers_to_registry(&state)?;
+    let db = Arc::clone(&state.db);
+    let plugins = Arc::clone(&state.plugins);
+    let providers = tokio::task::spawn_blocking(move || {
+        db.set_api_provider_enabled(&id, enabled)
+            .map_err(|e| e.to_string())?;
+        sync_api_providers_to_registry(&db, &plugins)
+    })
+    .await
+    .map_err(|e| format!("切换 API 厂商任务失败: {e}"))??;
     emit_api_provider_events(&app);
     Ok(providers)
 }
@@ -180,45 +202,59 @@ pub async fn test_api_provider_cmd(
 }
 
 #[tauri::command]
-pub fn add_api_provider_key_cmd(
+pub async fn add_api_provider_key_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     input: AddApiProviderKeyInput,
 ) -> Result<AccountSummary, String> {
-    let summary = state
-        .db
-        .add_api_provider_key(&state.master_key, input)
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let summary = tokio::task::spawn_blocking(move || {
+        db.add_api_provider_key(&master_key, input)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("添加 API Key 任务失败: {e}"))??;
     emit_api_provider_events(&app);
     Ok(summary)
 }
 
 #[tauri::command]
-pub fn update_api_provider_key_cmd(
+pub async fn update_api_provider_key_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     input: UpdateApiProviderKeyInput,
 ) -> Result<AccountSummary, String> {
-    let summary = state
-        .db
-        .update_api_provider_key(&state.master_key, input)
-        .map_err(|e| e.to_string())?;
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let summary = tokio::task::spawn_blocking(move || {
+        db.update_api_provider_key(&master_key, input)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("更新 API Key 任务失败: {e}"))??;
     emit_api_provider_events(&app);
     Ok(summary)
 }
 
 #[tauri::command]
-pub fn save_api_provider_models_cmd(
+pub async fn save_api_provider_models_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     models: Vec<ApiManualModelEntry>,
 ) -> Result<ApiProviderRecord, String> {
-    let saved = state
-        .db
-        .save_api_provider_manual_models(&id, models)
-        .map_err(|e| e.to_string())?;
-    sync_api_providers_to_registry(&state)?;
+    let db = Arc::clone(&state.db);
+    let plugins = Arc::clone(&state.plugins);
+    let saved = tokio::task::spawn_blocking(move || {
+        let saved = db
+            .save_api_provider_manual_models(&id, models)
+            .map_err(|e| e.to_string())?;
+        sync_api_providers_to_registry(&db, &plugins)?;
+        Ok::<ApiProviderRecord, String>(saved)
+    })
+    .await
+    .map_err(|e| format!("保存 API 模型目录任务失败: {e}"))??;
     emit_api_provider_events(&app);
     Ok(saved)
 }

@@ -310,27 +310,50 @@ pub async fn inspect_profile_dir(
     .map_err(|e| format!("预检任务异常中断: {e}"))?
 }
 
-/// 原生“选择文件夹”对话框（macOS 需在主线程执行 rfd 弹窗）。
+/// 原生“选择文件夹”对话框（macOS 需在主线程执行 rfd 弹窗；Windows/Linux 使用异步弹窗并绑定父窗口）。
 #[tauri::command]
 pub async fn pick_folder(app: AppHandle, default_path: Option<String>) -> Option<String> {
-    let (tx, rx) = tokio::sync::oneshot::channel();
     let default = default_path.filter(|p| !p.trim().is_empty());
-    let spawn = app.run_on_main_thread(move || {
-        let mut dialog = rfd::FileDialog::new();
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let app_c = app.clone();
+        let spawn = app.run_on_main_thread(move || {
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(win) = app_c.get_webview_window("main") {
+                dialog = dialog.set_parent(&win);
+            }
+            if let Some(p) = default.as_deref() {
+                if std::path::Path::new(p).exists() {
+                    dialog = dialog.set_directory(p);
+                }
+            }
+            let picked = dialog
+                .pick_folder()
+                .map(|p| p.to_string_lossy().to_string());
+            let _ = tx.send(picked);
+        });
+        if spawn.is_err() {
+            return None;
+        }
+        rx.await.ok().flatten()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut dialog = rfd::AsyncFileDialog::new();
+        if let Some(win) = app.get_webview_window("main") {
+            dialog = dialog.set_parent(&win);
+        }
         if let Some(p) = default.as_deref() {
             if std::path::Path::new(p).exists() {
                 dialog = dialog.set_directory(p);
             }
         }
-        let picked = dialog
+        dialog
             .pick_folder()
-            .map(|p| p.to_string_lossy().to_string());
-        let _ = tx.send(picked);
-    });
-    if spawn.is_err() {
-        return None;
+            .await
+            .map(|h| h.path().to_string_lossy().to_string())
     }
-    rx.await.ok().flatten()
 }
 
 /// 原生“选择文件”对话框（用于选择导出的 zip 包）。
@@ -340,36 +363,72 @@ pub async fn pick_file(
     default_path: Option<String>,
     extensions: Option<Vec<String>>,
 ) -> Option<String> {
-    let (tx, rx) = tokio::sync::oneshot::channel();
     let def = default_path.filter(|p| !p.trim().is_empty());
     let exts: Vec<String> = extensions
         .filter(|e| !e.is_empty())
         .unwrap_or_else(|| vec!["zip".to_string()]);
-    let locale = app
-        .try_state::<AppState>()
-        .map(|s| crate::i18n::resolve_locale(&load_app_settings(&s.db).locale))
-        .unwrap_or_else(|| crate::i18n::resolve_locale("system"));
-    let spawn = app.run_on_main_thread(move || {
+    let locale = if let Some(st) = app.try_state::<AppState>() {
+        let db = Arc::clone(&st.db);
+        tokio::task::spawn_blocking(move || {
+            crate::i18n::resolve_locale(&load_app_settings(&db).locale)
+        })
+        .await
+        .unwrap_or_else(|_| crate::i18n::resolve_locale("system"))
+    } else {
+        crate::i18n::resolve_locale("system")
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let app_c = app.clone();
+        let spawn = app.run_on_main_thread(move || {
+            let ext_refs: Vec<&str> = exts.iter().map(String::as_str).collect();
+            let filter_label = if ext_refs.contains(&"json") {
+                crate::i18n::file_dialog_filter_plugin(locale)
+            } else {
+                crate::i18n::file_dialog_filter_trae_export(locale)
+            };
+            let mut dialog = rfd::FileDialog::new().add_filter(filter_label, &ext_refs);
+            if let Some(win) = app_c.get_webview_window("main") {
+                dialog = dialog.set_parent(&win);
+            }
+            if let Some(p) = def.as_deref() {
+                let path = std::path::Path::new(p);
+                if path.is_dir() {
+                    dialog = dialog.set_directory(path);
+                }
+            }
+            let picked = dialog.pick_file().map(|p| p.to_string_lossy().to_string());
+            let _ = tx.send(picked);
+        });
+        if spawn.is_err() {
+            return None;
+        }
+        rx.await.ok().flatten()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
         let ext_refs: Vec<&str> = exts.iter().map(String::as_str).collect();
         let filter_label = if ext_refs.contains(&"json") {
             crate::i18n::file_dialog_filter_plugin(locale)
         } else {
             crate::i18n::file_dialog_filter_trae_export(locale)
         };
-        let mut dialog = rfd::FileDialog::new().add_filter(filter_label, &ext_refs);
+        let mut dialog = rfd::AsyncFileDialog::new().add_filter(filter_label, &ext_refs);
+        if let Some(win) = app.get_webview_window("main") {
+            dialog = dialog.set_parent(&win);
+        }
         if let Some(p) = def.as_deref() {
             let path = std::path::Path::new(p);
             if path.is_dir() {
                 dialog = dialog.set_directory(path);
             }
         }
-        let picked = dialog.pick_file().map(|p| p.to_string_lossy().to_string());
-        let _ = tx.send(picked);
-    });
-    if spawn.is_err() {
-        return None;
+        dialog
+            .pick_file()
+            .await
+            .map(|h| h.path().to_string_lossy().to_string())
     }
-    rx.await.ok().flatten()
 }
 
 /// 拉起某工具的隔离 profile（`--user-data-dir`），用于首次在该 profile 登录以注册独立设备。

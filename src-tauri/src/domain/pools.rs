@@ -54,10 +54,7 @@ pub struct TraeRouteMeta {
 
 /// 工具 ID 别名归一：注册与查询使用同一套 key 规则。
 fn wire_registry_tool_key(tool_id: &str) -> &str {
-    match tool_id {
-        "qoder" => "qoder_cn",
-        other => other,
-    }
+    crate::providers::canonical_id(tool_id)
 }
 
 /// 登记一次实时探测/本机读取/人工维护得到的模型 wire ID（排除纯静态兜底 `"catalog"` 与预设 `"preset"`），
@@ -771,14 +768,10 @@ pub fn format_scoped_model_id(tool_id: &str, model_id: &str) -> String {
 }
 
 pub fn tool_short_display_name(tool_id: &str) -> &'static str {
+    if let Some(provider) = crate::providers::find(tool_id) {
+        return provider.short_name;
+    }
     match tool_id {
-        "workbuddy" => "WorkBuddy",
-        "minimax_code_cn" => "MiniMax",
-        "qoder_cn" | "qoder" => "Qoder CN",
-        "trae_cn" => "Trae CN",
-        "lobsterai" => "有道龙虾",
-        "doubaowork" => "豆包工作",
-        "codearts" => "码道 CodeArts",
         "custom_api_key" => "标准 API",
         _ => "订阅工具",
     }
@@ -786,14 +779,10 @@ pub fn tool_short_display_name(tool_id: &str) -> &'static str {
 
 /// 动态解析工具/API 厂商展示名（内置表优先，其次查询 PluginRegistry 全局名称映射）。
 pub fn tool_display_name(tool_id: &str) -> String {
+    if let Some(provider) = crate::providers::find(tool_id) {
+        return provider.display_name.to_string();
+    }
     match tool_id {
-        "workbuddy" => "WorkBuddy".to_string(),
-        "minimax_code_cn" => "MiniMax".to_string(),
-        "qoder_cn" | "qoder" => "Qoder CN".to_string(),
-        "trae_cn" => "Trae CN".to_string(),
-        "lobsterai" => "有道龙虾".to_string(),
-        "doubaowork" => "豆包工作".to_string(),
-        "codearts" => "码道 CodeArts".to_string(),
         "custom_api_key" => "标准 API".to_string(),
         _ => crate::plugins::registry::global_plugin_display_name(tool_id)
             .unwrap_or_else(|| tool_id.to_string()),
@@ -833,8 +822,10 @@ pub fn default_channel_for_tool(tool_id: &str) -> UpstreamChannel {
     if crate::domain::is_api_provider_tool_id(tool_id) {
         return UpstreamChannel::ApiKey;
     }
+    if let Some(provider) = crate::providers::find(tool_id) {
+        return provider.channel;
+    }
     match tool_id {
-        "minimax_code_cn" => UpstreamChannel::RustNative,
         "custom_api_key" => UpstreamChannel::ApiKey,
         _ => UpstreamChannel::OpencodeBridge,
     }
@@ -993,6 +984,13 @@ const CANONICAL_MODEL_SPECS: &[CanonicalModelSpec] = &[
         family: "Other",
     },
 ];
+
+/// 是否为归一化标准模型 ID（供各厂商 wire 映射复用）。
+pub(crate) fn is_canonical_model_id(model_id: &str) -> bool {
+    CANONICAL_MODEL_SPECS
+        .iter()
+        .any(|s| s.canonical_id == model_id)
+}
 
 /// 工具层原始模型 ID / Qoder 槽位 Key -> 跨工具标准 Canonical ID 的对齐表
 fn map_raw_to_canonical_id(
@@ -1337,97 +1335,8 @@ pub fn resolve_vendor_wire_model_id(tool_id: &str, canonical_or_raw_model_id: &s
         return live_wire;
     }
 
-    match tool_id {
-        "qoder_cn" | "qoder" => match cid {
-            "deepseek-v4-pro" => Some("dmodel".into()),
-            "deepseek-v4.1-flash" => Some("dfmodel".into()),
-            "glm-5.3" => Some("gmodel".into()),
-            "glm-5.3-flash" => Some("gfmodel".into()),
-            "kimi-k3.1-pro" => Some("kmodel_latest".into()),
-            "kimi-k2.8-preview" => Some("kmodel".into()),
-            "minimax-m3.1-flash" => Some("mmodel".into()),
-            "qwen4-max" => Some("qmodel_latest".into()),
-            "qwen3.8-max" => Some("qmodel_38max".into()),
-            "qwen3.8-flash" => Some("qfmodel".into()),
-            "step-5-preview" => Some("jmodel".into()),
-            "fast" => Some("fast".into()),
-            _ => None,
-        },
-        "workbuddy" => match cid {
-            "kimi-k3" => Some("kimi-k3-1".into()),
-            _ => {
-                if CANONICAL_MODEL_SPECS.iter().any(|s| s.canonical_id == cid) {
-                    Some(cid.to_string())
-                } else {
-                    None
-                }
-            }
-        },
-        "trae_cn" => match cid {
-            "deepseek-v4-pro" => Some("DeepSeek-V4-Pro".into()),
-            "doubao-seed-2.1-pro" => Some("Doubao-Seed-2.1-Pro".into()),
-            "doubao-seed-2.1-turbo" => Some("Doubao-Seed-2.1-Turbo".into()),
-            "doubao-seed-code" => Some("Doubao-Seed-Code".into()),
-            "deepseek-v4.1-flash"
-            | "glm-5.4"
-            | "glm-5.3"
-            | "glm-5.3-flash"
-            | "glm-5.2"
-            | "kimi-k3.1-pro"
-            | "kimi-k3"
-            | "kimi-k2.8-preview"
-            | "kimi-k2.7-code"
-            | "minimax-m3"
-            | "minimax-m3.1-flash"
-            | "mimo-v2.6-pro"
-            | "mimo-v2.6-flash"
-            | "step-5-preview"
-            | "qwen4-max"
-            | "qwen3.8-max"
-            | "qwen3.8-flash" => Some(cid.to_string()),
-            _ => None,
-        },
-        "minimax_code_cn" => match cid {
-            "minimax-m3.1-flash" => Some("MiniMax-M3.1-Flash".into()),
-            "minimax-m3" => Some("MiniMax-M3".into()),
-            "minimax-m2.7" => Some("MiniMax-M2.7".into()),
-            "minimax-m2.7-highspeed" => Some("MiniMax-M2.7-highspeed".into()),
-            _ => None,
-        },
-        "codearts" => match cid {
-            "openpangu-coder-pro" => Some("openPangu-Coder-Pro".into()),
-            "glm-5.3" => Some("glm-5.3".into()),
-            "glm-5.2" => Some("glm-5.2".into()),
-            "deepseek-v4-pro" => Some("deepseek-v4-pro".into()),
-            "deepseek-v4.1-flash"
-            | "deepseek-v4.1-flash-1017"
-            | "glm-5.3-flash"
-            | "kimi-k3.1-pro"
-            | "kimi-k3" => Some(cid.to_string()),
-            _ => None,
-        },
-        "doubaowork" => match cid {
-            "auto" => Some("9".into()),
-            "doubao-2.1-pro" => Some("5".into()),
-            "doubao-2.1-lite" => Some("seed-lite-7b".into()),
-            "deepseek-v4.1-flash" => Some("person-deepseek-v4-1-flash-261017".into()),
-            "deepseek-v4-pro" => Some("person-deepseek-v4-pro-ga-260813".into()),
-            "glm-5.4" => Some("person-glm-5-4".into()),
-            "kimi-k3.1-pro" => Some("person-kimi-k3-1-pro-261111".into()),
-            "kimi-k3.1-pro-fast" => Some("person-kimi-k3-1-pro-highspeed-261111".into()),
-            "kimi-k3" => Some("person-kimi-k3-261111".into()),
-            "glm-5.3" => Some("person-glm-5-3-261111".into()),
-            "glm-5.3-flash" => Some("person-glm-5-3-flash-261111".into()),
-            "qwen4-max" | "qwen-4-max" => Some("person-qwen4-max".into()),
-            "qwen3.8-max" | "qwen-3.8-max" => Some("person-qwen3-8-max".into()),
-            "qwen3.8-flash" | "qwen-3.8-flash" => Some("person-qwen3-8-flash".into()),
-            "mimo-v2.6-pro" => Some("person-mimo-v2-6-pro".into()),
-            "mimo-v2.6-flash" => Some("person-mimo-v2-6-flash".into()),
-            _ => None,
-        },
-        _ => None,
-    }
-    .unwrap_or_else(|| trimmed.to_string())
+    let mapped = crate::providers::find(tool_id).and_then(|provider| (provider.wire_model_id)(cid));
+    mapped.unwrap_or_else(|| trimmed.to_string())
 }
 
 fn catalog_opt(
@@ -1441,99 +1350,13 @@ fn catalog_opt(
 
 /// 经各厂商真实线上协议报文核验的兜底模型目录（在网络不可达或尚无在线缓存时启用）
 pub fn default_model_options_for_tool(tool_id: &str) -> Vec<UpstreamModelOption> {
+    // 静态目录只对规范 ID 生效：历史别名（trae/qoder）沿用旧兜底，避免行为漂移。
+    if let Some(provider) = crate::providers::find(tool_id) {
+        if provider.id == tool_id {
+            return (provider.default_models)(tool_id);
+        }
+    }
     match tool_id {
-        "workbuddy" => vec![
-            catalog_opt(tool_id, "deepseek-v4-pro", Some(0.51), false),
-            catalog_opt(tool_id, "deepseek-v4.1-flash", Some(0.11), false),
-            catalog_opt(tool_id, "glm-5.3", Some(0.69), false),
-            catalog_opt(tool_id, "glm-5.3-flash", Some(0.08), false),
-            catalog_opt(tool_id, "glm-5.2", Some(0.79), false),
-            catalog_opt(tool_id, "kimi-k3.1-pro", Some(0.97), false),
-            catalog_opt(tool_id, "kimi-k3-1", Some(1.62), false),
-            catalog_opt(tool_id, "kimi-k2.8-preview", Some(0.77), false),
-            catalog_opt(tool_id, "minimax-m3.1-flash", Some(0.08), false),
-            catalog_opt(tool_id, "step-5-preview", Some(0.33), false),
-            catalog_opt(tool_id, "mimo-v2.6-pro", Some(0.13), false),
-            catalog_opt(tool_id, "hy4flash-free", Some(0.0), true),
-            catalog_opt(tool_id, "hy4std", Some(0.29), false),
-            catalog_opt(tool_id, "hy4flash", Some(0.03), false),
-            catalog_opt(tool_id, "space-bunny", Some(0.08), false),
-            catalog_opt(tool_id, "auto", Some(0.0), false),
-        ],
-        "qoder_cn" => vec![
-            catalog_opt(tool_id, "dmodel", Some(0.5), false),
-            catalog_opt(tool_id, "dfmodel", Some(0.1), false),
-            catalog_opt(tool_id, "gmodel", Some(0.8), false),
-            catalog_opt(tool_id, "gfmodel", Some(0.1), false),
-            catalog_opt(tool_id, "kmodel_latest", Some(1.0), false),
-            catalog_opt(tool_id, "kmodel", Some(0.8), false),
-            catalog_opt(tool_id, "mmodel", Some(0.1), false),
-            catalog_opt(tool_id, "qmodel_latest", Some(0.4), false),
-            catalog_opt(tool_id, "qmodel_38max", Some(0.5), false),
-            catalog_opt(tool_id, "qfmodel", Some(0.1), false),
-            catalog_opt(tool_id, "jmodel", Some(0.3), false),
-            catalog_opt(tool_id, "fast", Some(0.6), false),
-        ],
-        "trae_cn" => vec![
-            catalog_opt(tool_id, "DeepSeek-V4-Pro", Some(0.72), false),
-            catalog_opt(tool_id, "deepseek-v4.1-flash", Some(0.12), false),
-            catalog_opt(tool_id, "glm-5.4", None, false),
-            catalog_opt(tool_id, "glm-5.3", Some(0.78), false),
-            catalog_opt(tool_id, "glm-5.3-flash", Some(0.08), false),
-            catalog_opt(tool_id, "glm-5.2", Some(0.78), false),
-            catalog_opt(tool_id, "kimi-k3.1-pro", Some(1.2), false),
-            catalog_opt(tool_id, "kimi-k3", Some(1.83), false),
-            catalog_opt(tool_id, "kimi-k2.8-preview", Some(0.98), false),
-            catalog_opt(tool_id, "kimi-k2.7-code", Some(0.83), false),
-            catalog_opt(tool_id, "minimax-m3.1-flash", Some(0.09), false),
-            catalog_opt(tool_id, "minimax-m3", Some(0.26), false),
-            catalog_opt(tool_id, "qwen4-max", None, false),
-            catalog_opt(tool_id, "qwen3.8-max", None, false),
-            catalog_opt(tool_id, "qwen3.8-flash", Some(0.08), false),
-            catalog_opt(tool_id, "step-5-preview", Some(0.48), false),
-            catalog_opt(tool_id, "mimo-v2.6-pro", Some(0.15), false),
-            catalog_opt(tool_id, "mimo-v2.6-flash", None, false),
-            catalog_opt(tool_id, "Doubao-Seed-2.1-Pro", Some(0.8), false),
-            catalog_opt(tool_id, "Doubao-Seed-2.1-Turbo", Some(0.2), false),
-            catalog_opt(tool_id, "Doubao-Seed-Code", Some(0.06), false),
-        ],
-        "minimax_code_cn" => vec![
-            catalog_opt(tool_id, "MiniMax-M3.1-Flash", Some(0.0), false),
-            catalog_opt(tool_id, "MiniMax-M3", Some(0.0), false),
-            catalog_opt(tool_id, "MiniMax-M2.7", Some(0.0), false),
-            catalog_opt(tool_id, "MiniMax-M2.7-highspeed", Some(0.0), false),
-        ],
-        // 码道没有可靠的模型目录接口（本地内核 `/cag/model` 需要 IDE 私有令牌，
-        // 云端 inferhub 路径未公开），历史上这里写死了 4 个猜测模型，实测与该账号
-        // 真实可用模型（deepseek-v4.1-flash / glm-5.3-flash / kimi-k3.1-pro / kimi-k3）
-        // 几乎零交集，等于凭空展示不存在的模型。这里不再编造，改为空目录：
-        // 真实目录由客户端内核日志探测（source=client）或用户一键套用内置预设。
-        "codearts" => vec![],
-        "doubaowork" => vec![
-            catalog_opt(tool_id, "auto", None, false),
-            catalog_opt(tool_id, "doubao-2.1-pro", None, false),
-            catalog_opt(tool_id, "doubao-2.1-lite", None, false),
-            catalog_opt(tool_id, "deepseek-v4.1-flash", None, false),
-            catalog_opt(tool_id, "deepseek-v4-pro", None, false),
-            catalog_opt(tool_id, "glm-5.4", None, false),
-            catalog_opt(tool_id, "glm-5.3", None, false),
-            catalog_opt(tool_id, "glm-5.3-flash", None, false),
-            catalog_opt(tool_id, "kimi-k3.1-pro", None, false),
-            catalog_opt(tool_id, "kimi-k3.1-pro-fast", None, false),
-            catalog_opt(tool_id, "kimi-k3", None, false),
-            catalog_opt(tool_id, "qwen-4-max", None, false),
-            catalog_opt(tool_id, "qwen-3.8-max", None, false),
-            catalog_opt(tool_id, "qwen-3.8-flash", None, false),
-            catalog_opt(tool_id, "mimo-v2.6-pro", None, false),
-            catalog_opt(tool_id, "mimo-v2.6-flash", None, false),
-        ],
-        "lobsterai" => vec![
-            catalog_opt(tool_id, "deepseek-v4-pro", None, false),
-            catalog_opt(tool_id, "deepseek-v4.1-flash", None, false),
-            catalog_opt(tool_id, "glm-5.3", None, false),
-            catalog_opt(tool_id, "kimi-k3.1-pro", None, false),
-            catalog_opt(tool_id, "qwen4-max", None, false),
-        ],
         "custom_api_key" => vec![
             catalog_opt(tool_id, "deepseek-v4-pro", None, false),
             catalog_opt(tool_id, "glm-5.3", None, false),

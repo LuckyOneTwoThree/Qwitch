@@ -57,7 +57,7 @@ const LOBSTERAI_CLIENT_CAPABILITIES: &str =
 /// 豆包工作 `brief_list` 动作条查询使用的官方 bot_id
 const DOUBAO_BRIEF_LIST_BOT_ID: &str = "7338286299411103781";
 
-fn discovery_http_client() -> Result<reqwest::Client, String> {
+pub(crate) fn discovery_http_client() -> Result<reqwest::Client, String> {
     static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
         std::sync::OnceLock::new();
     CLIENT
@@ -427,13 +427,11 @@ fn extract_live_context_limits(obj: &Value) -> (Option<u64>, Option<u64>, Vec<Co
 
 /// 从本地 magpie provider 缓存读取已探测的线上模型目录（二级真实目录缓存）
 pub fn load_magpie_provider_models(tool_id: &str) -> Option<Vec<UpstreamModelOption>> {
-    let provider_id = match tool_id {
-        "workbuddy" => "workbuddy",
-        "qoder_cn" => "qoder-cn",
-        "trae_cn" => "trae-cn",
-        "minimax_code_cn" => "minimax-code",
-        _ => return None,
-    };
+    let provider = crate::providers::find(tool_id)?;
+    if provider.id != tool_id {
+        return None;
+    }
+    let provider_id = provider.discovery_provider_id?;
 
     let raw = magpie_provider_cache_paths()
         .into_iter()
@@ -1386,7 +1384,7 @@ fn fallback_models(cred: &CredentialEnvelope) -> (Vec<UpstreamModelOption>, &'st
 ///
 /// 返回的是「模型预设」列表，逐项可能带 `modelId` / `id`；不可用的预设
 /// （`accessible == false`）要排除——它们在下拉框里也是灰的。
-async fn probe_lobsterai_models(
+pub(crate) async fn probe_lobsterai_models(
     client: &reqwest::Client,
     cred: &CredentialEnvelope,
 ) -> Result<Vec<UpstreamModelOption>, String> {
@@ -1704,7 +1702,7 @@ pub fn parse_doubao_brief_list(json: &Value) -> Vec<UpstreamModelOption> {
     dedup_model_options(out)
 }
 
-async fn probe_doubao_work_live_models(
+pub(crate) async fn probe_doubao_work_live_models(
     client: &reqwest::Client,
     cred: &CredentialEnvelope,
 ) -> Result<Vec<UpstreamModelOption>, String> {
@@ -1748,7 +1746,7 @@ async fn probe_doubao_work_live_models(
 /// 但它自己的「工作任务」模型菜单是真实存在的：magpie 的 doubao-work 插件
 /// 会把 `brief_list` 的结果缓存到 `magpie-doubao-work/<app>/models.json`。
 /// 我们只读这份缓存（不启动、不驱动客户端），拿到的是该账号菜单里真实可选的模型。
-fn probe_doubao_work_models() -> Result<Vec<UpstreamModelOption>, String> {
+pub(crate) fn probe_doubao_work_models() -> Result<Vec<UpstreamModelOption>, String> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         let home_dir = PathBuf::from(home);
@@ -1835,7 +1833,7 @@ fn doubao_models_from_cache(raw: &str) -> Option<Vec<UpstreamModelOption>> {
 /// `auth_token`，云端 inferhub 路径未公开），但 IDE 每次启动都会把完整配置
 /// POST 给内核，其中 `multimodalModels` 就是该账号当前可用的模型列表。
 /// 这份日志是本机明文、只读的，取模型名不涉及任何凭据。
-fn probe_codearts_client_models() -> Result<Vec<UpstreamModelOption>, String> {
+pub(crate) fn probe_codearts_client_models() -> Result<Vec<UpstreamModelOption>, String> {
     let mut logs: Vec<PathBuf> = Vec::new();
     for dir in codearts_log_dirs() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -1937,254 +1935,277 @@ fn codearts_models_from_kernel_log(text: &str) -> Option<Vec<UpstreamModelOption
     }
 }
 
+pub(crate) async fn probe_workbuddy_models(
+    cred: &CredentialEnvelope,
+) -> Result<Vec<UpstreamModelOption>, String> {
+    let client = discovery_http_client()?;
+    let params = extract_workbuddy_probe_params(cred).ok_or_else(|| {
+        "WorkBuddy 凭据缺少可用的 access token（需先完成一次在线授权）".to_string()
+    })?;
+    let base = params.endpoint;
+    let token = params.token;
+    let uid = params.uid;
+    let domain = params.domain;
+    let enterprise_id = params.enterprise_id;
+    let url = format!("{base}/v3/config");
+    let mut req = client
+        .get(&url)
+        .bearer_auth(&token)
+        .header("Accept", "application/json")
+        .header("X-Product", "SaaS")
+        .header("X-IDE-Type", "WorkBuddy")
+        .header("X-IDE-Name", "WorkBuddy")
+        .header("X-IDE-Version", "5.9.3")
+        .header("User-Agent", WORKBUDDY_USER_AGENT)
+        .header("X-Requested-With", "XMLHttpRequest");
+    if !uid.trim().is_empty() && !CredentialEnvelope::is_fallback_uid(&uid) {
+        req = req.header("X-User-Id", uid);
+    }
+    if let Some(dom) = domain.filter(|s| !s.trim().is_empty()) {
+        req = req.header("X-Domain", dom);
+    }
+    // 企业版账号必须携带企业/租户标识，否则拿不到企业模型或直接被拒
+    if let Some(eid) = enterprise_id.filter(|s| !s.trim().is_empty()) {
+        req = req.header("X-Enterprise-Id", eid.clone());
+        req = req.header("X-Tenant-Id", eid);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("请求 WorkBuddy 模型目录失败: {}", e.without_url()))?;
+    if !resp.status().is_success() {
+        return Err(format!("WorkBuddy 模型目录返回 HTTP {}", resp.status()));
+    }
+    let json: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析 WorkBuddy 模型目录失败: {e}"))?;
+    let parsed = parse_workbuddy_v3_config(&json);
+    if parsed.is_empty() {
+        Err("WorkBuddy 模型目录解析结果为空".into())
+    } else {
+        Ok(parsed)
+    }
+}
+
+pub(crate) async fn probe_qoder_cn_models(
+    cred: &CredentialEnvelope,
+) -> Result<Vec<UpstreamModelOption>, String> {
+    let client = discovery_http_client()?;
+    let (token_opt, _, mid_opt) = extract_token_and_extra(cred);
+    let token = token_opt.ok_or_else(|| "Qoder 凭据缺少 access token".to_string())?;
+    let url = "https://gateway.qoder.com.cn/algo/api/v2/model/list?Encode=1";
+    let machine_id = mid_opt.unwrap_or_default();
+    let mut req = client.get(url);
+    if let Ok(cosy_hdrs) = crate::adapter::qoder_cosy::cosy_headers(
+        url,
+        &cred.uid,
+        cred.display_name.as_deref().unwrap_or(""),
+        cred.display_email.as_deref().unwrap_or(""),
+        &token,
+        &machine_id,
+        "",
+        false,
+        None,
+        None,
+    ) {
+        for (k, v) in cosy_hdrs {
+            req = req.header(k, v);
+        }
+    } else {
+        req = req
+            .bearer_auth(&token)
+            .header("Accept", "application/json")
+            .header("User-Agent", "Qoder/claim")
+            .header("Cosy-ClientType", "10");
+        if !machine_id.trim().is_empty() {
+            req = req.header("Cosy-MachineId", machine_id);
+        }
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("请求 Qoder 模型目录失败: {}", e.without_url()))?;
+    if !resp.status().is_success() {
+        return Err(format!("Qoder 模型目录返回 HTTP {}", resp.status()));
+    }
+    let json: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析 Qoder 模型目录失败: {e}"))?;
+    let parsed = parse_qoder_model_list(&json);
+    if parsed.is_empty() {
+        Err("Qoder 模型目录解析结果为空".into())
+    } else {
+        Ok(parsed)
+    }
+}
+
+pub(crate) async fn probe_trae_cn_models(
+    cred: &CredentialEnvelope,
+) -> Result<Vec<UpstreamModelOption>, String> {
+    let client = discovery_http_client()?;
+    let (token_opt, _, _) = extract_token_and_extra(cred);
+    let token = token_opt.ok_or_else(|| "Trae CN 凭据缺少 access token".to_string())?;
+    let device_headers = if let CredentialPayload::LocalSnapshot { files } = &cred.payload {
+        extract_trae_device_headers(files)
+    } else {
+        Vec::new()
+    };
+    let build_trae_req = |url: &str| {
+        let mut req = client
+            .post(url)
+            .header("Authorization", format!("Cloud-IDE-JWT {token}"))
+            .header("X-Cloudide-Token", &token)
+            .header("x-ide-token", &token)
+            .header("x-uid", &cred.uid)
+            .header("x-app-id", TRAE_APP_ID)
+            .header("x-request-id", uuid::Uuid::new_v4().to_string())
+            .header("x-app-version", TRAE_SOLO_CLIENT_VERSION)
+            .header("x-app-version-code", TRAE_SOLO_CLIENT_VERSION_CODE)
+            .header("x-ide-version", TRAE_SOLO_CLIENT_VERSION)
+            .header("x-ide-version-code", TRAE_SOLO_CLIENT_VERSION_CODE)
+            .header("x-ide-version-type", "stable")
+            .header("Accept", "application/json")
+            .header("X-User-Region", "CN");
+        for (name, value) in &device_headers {
+            if name.eq_ignore_ascii_case("x-app-version")
+                || name.eq_ignore_ascii_case("x-app-version-code")
+                || name.eq_ignore_ascii_case("x-ide-version")
+                || name.eq_ignore_ascii_case("x-ide-version-code")
+                || name.eq_ignore_ascii_case("x-app-id")
+                || name.eq_ignore_ascii_case("x-uid")
+                || name.eq_ignore_ascii_case("x-request-id")
+            {
+                continue;
+            }
+            req = req.header(*name, value);
+        }
+        req
+    };
+
+    let batch_url = "https://trae-api-cn.mchost.guru/api/ide/v1/batch_get_detail_param";
+    let batch_resp = build_trae_req(batch_url)
+        .json(&json!({
+            "functions": TRAE_CHAT_FUNCTIONS,
+            "agent_type": "",
+            "current_config_info": { "config_name": "", "is_custom_model": false },
+            "mode_type": 0,
+            "access_type": 0,
+            "ab_force_vids": "",
+            "ab_autotest_advanced_mode": 0,
+            "show_custom_model": true
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("请求 Trae CN 模型目录失败: {}", e.without_url()))?;
+    let batch_status = batch_resp.status();
+    let mut parsed = if batch_status.is_success() {
+        let json: Value = batch_resp
+            .json()
+            .await
+            .map_err(|e| format!("解析 Trae CN 模型目录失败: {e}"))?;
+        parse_trae_detail_param(&json)
+    } else {
+        Vec::new()
+    };
+
+    // batch_get_detail_param 无结果时，按 Magpie 同款方式逐个拉取 get_detail_param
+    if parsed.is_empty() {
+        let single_url = "https://trae-api-cn.mchost.guru/api/ide/v1/get_detail_param";
+        let mut combined = Vec::new();
+        for func_name in TRAE_CHAT_FUNCTIONS {
+            let Ok(resp) = build_trae_req(single_url)
+                .json(&json!({
+                    "function": func_name,
+                    "config_names": Value::Null,
+                    "need_prompt": false,
+                    "current_config_info": Value::Null,
+                    "poly_prompt": true,
+                    "mode_type": Value::Null,
+                    "agent_type": Value::Null
+                }))
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            if let Ok(json) = resp.json::<Value>().await {
+                combined.extend(parse_trae_detail_param(&json));
+            }
+        }
+        parsed = dedup_model_options(combined);
+    }
+
+    if parsed.is_empty() {
+        if !batch_status.is_success() {
+            return Err(format!("Trae CN 模型目录返回 HTTP {batch_status}"));
+        }
+        Err("Trae CN 模型目录解析结果为空".into())
+    } else {
+        let _ = TRAE_APP_VERSION;
+        Ok(parsed)
+    }
+}
+
+pub(crate) async fn probe_minimax_code_cn_models(
+    cred: &CredentialEnvelope,
+) -> Result<Vec<UpstreamModelOption>, String> {
+    let client = discovery_http_client()?;
+    let (token_opt, _, _) = extract_token_and_extra(cred);
+    let url = "https://agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod";
+    let send_minimax = |token: Option<&str>| {
+        let mut req = client
+            .get(url)
+            .header("Accept", "application/json")
+            .header("User-Agent", "MiniMaxAgent")
+            .header("X-Mavis-Agent-Id", "main")
+            .header("X-Mavis-Timezone-Offset", "28800");
+        if let Some(t) = token.filter(|s| !s.trim().is_empty()) {
+            req = req.bearer_auth(t);
+        }
+        req.send()
+    };
+    let mut resp = send_minimax(token_opt.as_deref())
+        .await
+        .map_err(|e| format!("请求 MiniMax 模型目录失败: {}", e.without_url()))?;
+    if matches!(resp.status().as_u16(), 401 | 403)
+        && token_opt.as_deref().is_some_and(|s| !s.trim().is_empty())
+    {
+        resp = send_minimax(None)
+            .await
+            .map_err(|e| format!("匿名回退请求 MiniMax 模型目录失败: {}", e.without_url()))?;
+    }
+    if !resp.status().is_success() {
+        return Err(format!("MiniMax 模型目录返回 HTTP {}", resp.status()));
+    }
+    let json: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析 MiniMax 模型目录失败: {e}"))?;
+    let parsed = parse_minimax_models(&json);
+    if parsed.is_empty() {
+        Err("MiniMax 模型目录解析结果为空".into())
+    } else {
+        Ok(parsed)
+    }
+}
+
 async fn try_probe_live_models(
     cred: &CredentialEnvelope,
 ) -> Result<Vec<UpstreamModelOption>, String> {
     let client = discovery_http_client()?;
+    if let Some(provider) = crate::providers::find(&cred.tool_id) {
+        if provider.id == cred.tool_id.as_str() {
+            if let Some(probe) = provider.probe_models {
+                return probe(cred).await;
+            }
+        }
+    }
     match cred.tool_id.as_str() {
-        "workbuddy" => {
-            let params = extract_workbuddy_probe_params(cred).ok_or_else(|| {
-                "WorkBuddy 凭据缺少可用的 access token（需先完成一次在线授权）".to_string()
-            })?;
-            let base = params.endpoint;
-            let token = params.token;
-            let uid = params.uid;
-            let domain = params.domain;
-            let enterprise_id = params.enterprise_id;
-            let url = format!("{base}/v3/config");
-            let mut req = client
-                .get(&url)
-                .bearer_auth(&token)
-                .header("Accept", "application/json")
-                .header("X-Product", "SaaS")
-                .header("X-IDE-Type", "WorkBuddy")
-                .header("X-IDE-Name", "WorkBuddy")
-                .header("X-IDE-Version", "5.9.3")
-                .header("User-Agent", WORKBUDDY_USER_AGENT)
-                .header("X-Requested-With", "XMLHttpRequest");
-            if !uid.trim().is_empty() && !CredentialEnvelope::is_fallback_uid(&uid) {
-                req = req.header("X-User-Id", uid);
-            }
-            if let Some(dom) = domain.filter(|s| !s.trim().is_empty()) {
-                req = req.header("X-Domain", dom);
-            }
-            // 企业版账号必须携带企业/租户标识，否则拿不到企业模型或直接被拒
-            if let Some(eid) = enterprise_id.filter(|s| !s.trim().is_empty()) {
-                req = req.header("X-Enterprise-Id", eid.clone());
-                req = req.header("X-Tenant-Id", eid);
-            }
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| format!("请求 WorkBuddy 模型目录失败: {}", e.without_url()))?;
-            if !resp.status().is_success() {
-                return Err(format!("WorkBuddy 模型目录返回 HTTP {}", resp.status()));
-            }
-            let json: Value = resp
-                .json()
-                .await
-                .map_err(|e| format!("解析 WorkBuddy 模型目录失败: {e}"))?;
-            let parsed = parse_workbuddy_v3_config(&json);
-            if parsed.is_empty() {
-                Err("WorkBuddy 模型目录解析结果为空".into())
-            } else {
-                Ok(parsed)
-            }
-        }
-        "qoder_cn" => {
-            let (token_opt, _, mid_opt) = extract_token_and_extra(cred);
-            let token = token_opt.ok_or_else(|| "Qoder 凭据缺少 access token".to_string())?;
-            let url = "https://gateway.qoder.com.cn/algo/api/v2/model/list?Encode=1";
-            let machine_id = mid_opt.unwrap_or_default();
-            let mut req = client.get(url);
-            if let Ok(cosy_hdrs) = crate::adapter::qoder_cosy::cosy_headers(
-                url,
-                &cred.uid,
-                cred.display_name.as_deref().unwrap_or(""),
-                cred.display_email.as_deref().unwrap_or(""),
-                &token,
-                &machine_id,
-                "",
-                false,
-                None,
-                None,
-            ) {
-                for (k, v) in cosy_hdrs {
-                    req = req.header(k, v);
-                }
-            } else {
-                req = req
-                    .bearer_auth(&token)
-                    .header("Accept", "application/json")
-                    .header("User-Agent", "Qoder/claim")
-                    .header("Cosy-ClientType", "10");
-                if !machine_id.trim().is_empty() {
-                    req = req.header("Cosy-MachineId", machine_id);
-                }
-            }
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| format!("请求 Qoder 模型目录失败: {}", e.without_url()))?;
-            if !resp.status().is_success() {
-                return Err(format!("Qoder 模型目录返回 HTTP {}", resp.status()));
-            }
-            let json: Value = resp
-                .json()
-                .await
-                .map_err(|e| format!("解析 Qoder 模型目录失败: {e}"))?;
-            let parsed = parse_qoder_model_list(&json);
-            if parsed.is_empty() {
-                Err("Qoder 模型目录解析结果为空".into())
-            } else {
-                Ok(parsed)
-            }
-        }
-        "trae_cn" => {
-            let (token_opt, _, _) = extract_token_and_extra(cred);
-            let token = token_opt.ok_or_else(|| "Trae CN 凭据缺少 access token".to_string())?;
-            let device_headers = if let CredentialPayload::LocalSnapshot { files } = &cred.payload {
-                extract_trae_device_headers(files)
-            } else {
-                Vec::new()
-            };
-            let build_trae_req = |url: &str| {
-                let mut req = client
-                    .post(url)
-                    .header("Authorization", format!("Cloud-IDE-JWT {token}"))
-                    .header("X-Cloudide-Token", &token)
-                    .header("x-ide-token", &token)
-                    .header("x-uid", &cred.uid)
-                    .header("x-app-id", TRAE_APP_ID)
-                    .header("x-request-id", uuid::Uuid::new_v4().to_string())
-                    .header("x-app-version", TRAE_SOLO_CLIENT_VERSION)
-                    .header("x-app-version-code", TRAE_SOLO_CLIENT_VERSION_CODE)
-                    .header("x-ide-version", TRAE_SOLO_CLIENT_VERSION)
-                    .header("x-ide-version-code", TRAE_SOLO_CLIENT_VERSION_CODE)
-                    .header("x-ide-version-type", "stable")
-                    .header("Accept", "application/json")
-                    .header("X-User-Region", "CN");
-                for (name, value) in &device_headers {
-                    if name.eq_ignore_ascii_case("x-app-version")
-                        || name.eq_ignore_ascii_case("x-app-version-code")
-                        || name.eq_ignore_ascii_case("x-ide-version")
-                        || name.eq_ignore_ascii_case("x-ide-version-code")
-                        || name.eq_ignore_ascii_case("x-app-id")
-                        || name.eq_ignore_ascii_case("x-uid")
-                        || name.eq_ignore_ascii_case("x-request-id")
-                    {
-                        continue;
-                    }
-                    req = req.header(*name, value);
-                }
-                req
-            };
-
-            let batch_url = "https://trae-api-cn.mchost.guru/api/ide/v1/batch_get_detail_param";
-            let batch_resp = build_trae_req(batch_url)
-                .json(&json!({
-                    "functions": TRAE_CHAT_FUNCTIONS,
-                    "agent_type": "",
-                    "current_config_info": { "config_name": "", "is_custom_model": false },
-                    "mode_type": 0,
-                    "access_type": 0,
-                    "ab_force_vids": "",
-                    "ab_autotest_advanced_mode": 0,
-                    "show_custom_model": true
-                }))
-                .send()
-                .await
-                .map_err(|e| format!("请求 Trae CN 模型目录失败: {}", e.without_url()))?;
-            let batch_status = batch_resp.status();
-            let mut parsed = if batch_status.is_success() {
-                let json: Value = batch_resp
-                    .json()
-                    .await
-                    .map_err(|e| format!("解析 Trae CN 模型目录失败: {e}"))?;
-                parse_trae_detail_param(&json)
-            } else {
-                Vec::new()
-            };
-
-            // batch_get_detail_param 无结果时，按 Magpie 同款方式逐个拉取 get_detail_param
-            if parsed.is_empty() {
-                let single_url = "https://trae-api-cn.mchost.guru/api/ide/v1/get_detail_param";
-                let mut combined = Vec::new();
-                for func_name in TRAE_CHAT_FUNCTIONS {
-                    let Ok(resp) = build_trae_req(single_url)
-                        .json(&json!({
-                            "function": func_name,
-                            "config_names": Value::Null,
-                            "need_prompt": false,
-                            "current_config_info": Value::Null,
-                            "poly_prompt": true,
-                            "mode_type": Value::Null,
-                            "agent_type": Value::Null
-                        }))
-                        .send()
-                        .await
-                    else {
-                        continue;
-                    };
-                    if !resp.status().is_success() {
-                        continue;
-                    }
-                    if let Ok(json) = resp.json::<Value>().await {
-                        combined.extend(parse_trae_detail_param(&json));
-                    }
-                }
-                parsed = dedup_model_options(combined);
-            }
-
-            if parsed.is_empty() {
-                if !batch_status.is_success() {
-                    return Err(format!("Trae CN 模型目录返回 HTTP {batch_status}"));
-                }
-                Err("Trae CN 模型目录解析结果为空".into())
-            } else {
-                let _ = TRAE_APP_VERSION;
-                Ok(parsed)
-            }
-        }
-        "minimax_code_cn" => {
-            let (token_opt, _, _) = extract_token_and_extra(cred);
-            let url = "https://agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod";
-            let send_minimax = |token: Option<&str>| {
-                let mut req = client
-                    .get(url)
-                    .header("Accept", "application/json")
-                    .header("User-Agent", "MiniMaxAgent")
-                    .header("X-Mavis-Agent-Id", "main")
-                    .header("X-Mavis-Timezone-Offset", "28800");
-                if let Some(t) = token.filter(|s| !s.trim().is_empty()) {
-                    req = req.bearer_auth(t);
-                }
-                req.send()
-            };
-            let mut resp = send_minimax(token_opt.as_deref())
-                .await
-                .map_err(|e| format!("请求 MiniMax 模型目录失败: {}", e.without_url()))?;
-            if matches!(resp.status().as_u16(), 401 | 403)
-                && token_opt.as_deref().is_some_and(|s| !s.trim().is_empty())
-            {
-                resp = send_minimax(None).await.map_err(|e| {
-                    format!("匿名回退请求 MiniMax 模型目录失败: {}", e.without_url())
-                })?;
-            }
-            if !resp.status().is_success() {
-                return Err(format!("MiniMax 模型目录返回 HTTP {}", resp.status()));
-            }
-            let json: Value = resp
-                .json()
-                .await
-                .map_err(|e| format!("解析 MiniMax 模型目录失败: {e}"))?;
-            let parsed = parse_minimax_models(&json);
-            if parsed.is_empty() {
-                Err("MiniMax 模型目录解析结果为空".into())
-            } else {
-                Ok(parsed)
-            }
-        }
         "custom_api_key" => {
             let (token_opt, base_opt, _) = extract_token_and_extra(cred);
             let token = token_opt.ok_or_else(|| "自定义 API Key 缺少密钥".to_string())?;
@@ -2263,14 +2284,6 @@ async fn try_probe_live_models(
                 Ok(deduped)
             }
         }
-        // 码道没有可调用的模型接口，改从本机客户端读取真实清单
-        "codearts" => probe_codearts_client_models(),
-        "lobsterai" => probe_lobsterai_models(&client, cred).await,
-        // 豆包工作：优先实时请求 brief_list 接口，失败时回退本机 magpie 插件缓存
-        "doubaowork" => match probe_doubao_work_live_models(&client, cred).await {
-            Ok(models) => Ok(models),
-            Err(live_err) => probe_doubao_work_models().map_err(|_| live_err),
-        },
         other if crate::domain::is_api_provider_tool_id(other) => {
             let (token_opt, base_opt, _) = extract_token_and_extra(cred);
             let token = token_opt.ok_or_else(|| "API 资产缺少有效密钥".to_string())?;

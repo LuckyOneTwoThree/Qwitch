@@ -1,3 +1,4 @@
+#[path = "../providers/doubaowork/protocol.rs"]
 pub(crate) mod doubao;
 pub mod ir;
 mod reasoning;
@@ -1051,9 +1052,9 @@ fn rate_limit_cooldown_secs(pool: &AccountPool, tool_id: &str, is_session_cap: b
     if is_session_cap {
         return pool.cooldown_seconds.min(15);
     }
-    match tool_id {
-        "doubaowork" | "codearts" => pool.cooldown_seconds.min(15),
-        _ => pool.cooldown_seconds,
+    match crate::providers::find(tool_id).and_then(|p| p.cooldown_cap_secs) {
+        Some(cap) => pool.cooldown_seconds.min(cap),
+        None => pool.cooldown_seconds,
     }
 }
 

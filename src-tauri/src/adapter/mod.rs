@@ -1,13 +1,20 @@
+#[path = "../providers/codearts/adapter.rs"]
 pub mod codearts;
 pub mod common;
+#[path = "../providers/doubaowork/adapter.rs"]
 pub mod doubaowork;
 pub mod external;
+#[path = "../providers/lobsterai/adapter.rs"]
 pub mod lobsterai;
+#[path = "../providers/minimax_code_cn/adapter.rs"]
 pub mod minimax;
+#[path = "../providers/qoder_cn/adapter.rs"]
 pub mod qoder;
 pub mod qoder_cosy;
 pub mod safe_storage;
+#[path = "../providers/trae_cn/adapter.rs"]
 pub mod trae;
+#[path = "../providers/workbuddy/adapter.rs"]
 pub mod workbuddy;
 
 use async_trait::async_trait;
@@ -481,20 +488,14 @@ pub fn create_all_adapters_with_overrides(
     host: Arc<dyn PlatformHost>,
 ) -> HashMap<String, Arc<dyn ToolAdapter>> {
     let mut map: HashMap<String, Arc<dyn ToolAdapter>> = HashMap::new();
-    // 优先注册国内版内置适配器（Trae 国际版无每日积分签到，暂不纳入）
-    let builtins: Vec<Arc<dyn ToolAdapter>> = vec![
-        Arc::new(trae::TraeAdapter::with_host(true, Arc::clone(&host))),
-        // WorkBuddy / Qoder 同样注入宿主：其内部读取客户端配置（解密运行时路径、
-        // machine-id）必须走同一 PlatformHost，否则多实例 profile 隔离场景会
-        // 读到真实本机配置而非目标 profile。
-        Arc::new(workbuddy::WorkBuddyAdapter::with_host(Arc::clone(&host))),
-        Arc::new(qoder::QoderAdapter::with_host(Arc::clone(&host))),
-        Arc::new(minimax::MiniMaxAdapter::new()),
-        Arc::new(lobsterai::LobsterAiAdapter::new()),
-        Arc::new(doubaowork::DoubaoWorkAdapter::with_host(Arc::clone(&host))),
-        // CodeArts 为额度监控型适配器（无每日签到），见 adapter/codearts.rs 模块文档
-        Arc::new(codearts::CodeArtsAdapter::with_host(Arc::clone(&host))),
-    ];
+    // 内置适配器统一由 providers 厂商目录提供构造入口；顺序与展示顺序一致。
+    // 注入宿主的原因：Trae / WorkBuddy / Qoder / 豆包 / CodeArts 内部读取客户端
+    // 配置（解密运行时路径、machine-id）必须走同一 PlatformHost，否则多实例
+    // profile 隔离场景会读到真实本机配置而非目标 profile。
+    let builtins: Vec<Arc<dyn ToolAdapter>> = crate::providers::all()
+        .iter()
+        .map(|provider| (provider.adapter)(Arc::clone(&host)))
+        .collect();
     for adapter in builtins {
         map.insert(adapter.manifest().id.clone(), adapter);
     }

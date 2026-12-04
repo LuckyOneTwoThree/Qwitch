@@ -1,0 +1,171 @@
+//! 内置 Egress 厂商收口（Phase 4 T4.2）。
+//!
+//! 每个厂商一个目录，目录内承载该厂商的 Manifest、Adapter、Egress、Discoverer
+//! 与客户端路径 spec；核心模块只通过本模块查表，不再按厂商 ID 做业务分发。
+
+pub mod codearts;
+pub mod doubaowork;
+pub mod lobsterai;
+pub mod minimax_code_cn;
+pub mod qoder_cn;
+pub mod trae_cn;
+pub mod workbuddy;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::adapter::ToolAdapter;
+use crate::domain::{CredentialEnvelope, UpstreamChannel, UpstreamModelOption};
+use crate::platform::{ClientSpec, PlatformHost};
+use crate::plugins::egress::EgressTransport;
+use crate::plugins::manifest::{
+    EgressProfile, EgressProvides, PluginBrand, PluginKind, PluginManifest, PluginTransport,
+};
+
+pub type ProbeFuture<'a> =
+    futures_util::future::BoxFuture<'a, Result<Vec<UpstreamModelOption>, String>>;
+pub type ProbeFn = for<'a> fn(&'a CredentialEnvelope) -> ProbeFuture<'a>;
+
+/// 一个内置 Egress 厂商的静态描述。
+pub struct Provider {
+    pub id: &'static str,
+    pub manifest: fn() -> PluginManifest,
+    pub adapter: fn(Arc<dyn PlatformHost>) -> Arc<dyn ToolAdapter>,
+    pub egress: fn() -> Arc<dyn EgressTransport>,
+    pub paths: PathSpec,
+    /// 账号表里可能残留的历史别名（如 `trae` / `qoder`）。
+    pub aliases: &'static [&'static str],
+    pub display_name: &'static str,
+    pub short_name: &'static str,
+    pub channel: UpstreamChannel,
+    /// 429 冷却上限（秒）；`None` 表示沿用号池默认值。
+    pub cooldown_cap_secs: Option<u64>,
+    /// 本机 magpie provider 缓存里的厂商 ID。
+    pub discovery_provider_id: Option<&'static str>,
+    /// 厂商自己的实时模型目录探测入口。
+    pub probe_models: Option<ProbeFn>,
+    pub wire_model_id: fn(&str) -> Option<String>,
+    /// 静态兜底模型目录；`tool_id` 为调用方传入的原始 ID（可能是别名）。
+    pub default_models: fn(&str) -> Vec<UpstreamModelOption>,
+}
+
+/// 厂商客户端的安装/配置路径 spec。
+pub struct PathSpec {
+    pub client_spec: fn(&str) -> Option<ClientSpec>,
+    pub macos_config: fn(&str, &Path) -> Option<PathBuf>,
+    pub windows_config: fn(&str, &Path, &Path) -> Option<PathBuf>,
+}
+
+/// 按稳定的展示/探测顺序排列，注册表 manifest 汇总也依赖此顺序。
+pub const ALL: [Provider; 7] = [
+    trae_cn::PROVIDER,
+    workbuddy::PROVIDER,
+    qoder_cn::PROVIDER,
+    minimax_code_cn::PROVIDER,
+    lobsterai::PROVIDER,
+    doubaowork::PROVIDER,
+    codearts::PROVIDER,
+];
+
+pub fn all() -> &'static [Provider] {
+    &ALL
+}
+
+pub fn find(tool_id: &str) -> Option<&'static Provider> {
+    ALL.iter()
+        .find(|p| p.id == tool_id || p.aliases.contains(&tool_id))
+}
+
+/// 历史别名归一后的规范厂商 ID；未知 ID 原样返回。
+pub fn canonical_id(tool_id: &str) -> &str {
+    find(tool_id).map(|p| p.id).unwrap_or(tool_id)
+}
+
+/// 内置出口插件的统一 manifest 构造器。
+pub(crate) fn egress_manifest(
+    id: &str,
+    name: &str,
+    tagline: &str,
+    icon: &str,
+    accent: &str,
+    profile: EgressProfile,
+) -> PluginManifest {
+    PluginManifest {
+        schema_version: 2,
+        id: id.to_string(),
+        name: name.to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        kind: PluginKind::Egress,
+        transport: PluginTransport::Builtin,
+        platforms: Vec::new(),
+        brand: PluginBrand {
+            short_tagline: tagline.to_string(),
+            tagline: Some(tagline.to_string()),
+            icon: Some(icon.to_string()),
+            accent_color: Some(accent.to_string()),
+        },
+        entry: None,
+        egress_profile: Some(profile),
+        ingress_profile: None,
+    }
+}
+
+pub(crate) fn standard_egress_provides() -> EgressProvides {
+    EgressProvides {
+        streaming: true,
+        tools: true,
+        tool_choice: true,
+        vision: false,
+        thinking: true,
+        encrypted_reasoning: false,
+        json_schema: true,
+        count_tokens: false,
+        compact: false,
+    }
+}
+
+/// 构造 `source = catalog` 的静态兜底模型项。
+pub(crate) fn catalog_option(
+    tool_id: &str,
+    raw_id: &str,
+    rate: Option<f64>,
+    is_free: bool,
+) -> UpstreamModelOption {
+    crate::domain::pools::normalize_upstream_model(tool_id, raw_id, None, rate, is_free, "catalog")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn providers_cover_all_builtin_egress_with_full_wiring() {
+        let mut ids: Vec<&str> = all().iter().map(|provider| provider.id).collect();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            vec![
+                "codearts",
+                "doubaowork",
+                "lobsterai",
+                "minimax_code_cn",
+                "qoder_cn",
+                "trae_cn",
+                "workbuddy",
+            ]
+        );
+
+        for provider in all() {
+            assert_eq!((provider.manifest)().id, provider.id);
+            assert_eq!((provider.egress)().id(), provider.id);
+            let adapter = (provider.adapter)(Arc::new(crate::platform::NativePlatformHost));
+            assert_eq!(adapter.manifest().id, provider.id);
+            assert!((provider.paths.client_spec)(provider.id).is_some());
+            assert!(provider.probe_models.is_some());
+            assert_eq!(canonical_id(provider.id), provider.id);
+            for alias in provider.aliases {
+                assert_eq!(canonical_id(alias), provider.id);
+            }
+        }
+    }
+}

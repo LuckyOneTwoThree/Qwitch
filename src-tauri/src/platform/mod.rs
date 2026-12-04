@@ -426,72 +426,7 @@ pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<()
 }
 
 pub fn client_spec(tool_id: &str) -> Option<ClientSpec> {
-    match tool_id {
-        "trae" => Some(ClientSpec {
-            mac_app_names: &["Trae.app"],
-            mac_process_names: &["Trae"],
-            win_exe_names: &["Trae.exe"],
-            win_folder_names: &["Trae"],
-            mac_sidecar_process_names: &[],
-        }),
-        "trae_cn" => Some(ClientSpec {
-            mac_app_names: &["Trae CN.app"],
-            mac_process_names: &["Trae CN"],
-            win_exe_names: &["Trae CN.exe"],
-            win_folder_names: &["Trae CN"],
-            mac_sidecar_process_names: &[],
-        }),
-        "workbuddy" => Some(ClientSpec {
-            mac_app_names: &["WorkBuddy.app"],
-            mac_process_names: &["WorkBuddy"],
-            win_exe_names: &["WorkBuddy.exe"],
-            win_folder_names: &["WorkBuddy"],
-            mac_sidecar_process_names: &[],
-        }),
-        "qoder" => Some(ClientSpec {
-            mac_app_names: &["Qoder.app"],
-            mac_process_names: &["Qoder"],
-            win_exe_names: &["Qoder.exe"],
-            win_folder_names: &["Qoder"],
-            mac_sidecar_process_names: &[],
-        }),
-        "qoder_cn" => Some(ClientSpec {
-            mac_app_names: &["Qoder CN.app", "Qoder.app"],
-            mac_process_names: &["Qoder CN", "Qoder"],
-            win_exe_names: &["Qoder CN.exe", "Qoder.exe"],
-            win_folder_names: &["Qoder CN", "Qoder"],
-            mac_sidecar_process_names: &[],
-        }),
-        "minimax_code_cn" => Some(ClientSpec {
-            mac_app_names: &["MiniMax Code.app"],
-            mac_process_names: &["MiniMax Code"],
-            win_exe_names: &["MiniMax Code.exe"],
-            win_folder_names: &["MiniMax Code", "MiniMax"],
-            mac_sidecar_process_names: &[],
-        }),
-        "lobsterai" => Some(ClientSpec {
-            mac_app_names: &["LobsterAI.app"],
-            mac_process_names: &["LobsterAI"],
-            win_exe_names: &["LobsterAI.exe"],
-            win_folder_names: &["LobsterAI"],
-            mac_sidecar_process_names: &["openclaw-gateway"],
-        }),
-        "doubaowork" => Some(ClientSpec {
-            mac_app_names: &["DoubaoWork.app"],
-            mac_process_names: &["DoubaoWork", "DoubaoWork Browser"],
-            win_exe_names: &["DoubaoWork.exe"],
-            win_folder_names: &["DoubaoWork"],
-            mac_sidecar_process_names: &[],
-        }),
-        "codearts" => Some(ClientSpec {
-            mac_app_names: &["CodeArts.app"],
-            mac_process_names: &["CodeArts"],
-            win_exe_names: &["CodeArts.exe"],
-            win_folder_names: &["CodeArts"],
-            mac_sidecar_process_names: &[],
-        }),
-        _ => None,
-    }
+    crate::providers::find(tool_id).and_then(|provider| (provider.paths.client_spec)(tool_id))
 }
 
 #[async_trait]
@@ -1526,22 +1461,12 @@ impl PlatformHost for NativePlatformHost {
                 .map(PathBuf::from)
                 .ok_or_else(|| HostError::OperationFailed("HOME not set".into()))?;
             let app_support = home.join("Library/Application Support");
-            let path = match tool_id {
-                "trae" => app_support.join("Trae/User/globalStorage"),
-                "trae_cn" => app_support.join("Trae CN/User/globalStorage"),
-                "workbuddy" => app_support.join("CodeBuddyExtension/Data/Public/auth"),
-                "qoder" => find_latest_prefixed_dir(&app_support, "com.qoder.app")
-                    .unwrap_or_else(|| app_support.join("com.qoder.app")),
-                "qoder_cn" => find_latest_prefixed_dir(&app_support, "com.qodercn.app")
-                    .unwrap_or_else(|| app_support.join("com.qodercn.app")),
-                "minimax_code_cn" => app_support.join("MiniMax"),
-                "lobsterai" => app_support.join("LobsterAI"),
-                "doubaowork" => app_support.join("DoubaoWork"),
-                // CodeArts 的 Electron userData 目录为小写 `codearts`
-                "codearts" => app_support.join("codearts"),
-                _ => self.qwitch_data_dir()?.join("clients").join(tool_id),
-            };
-            Ok(path)
+            if let Some(provider) = crate::providers::find(tool_id) {
+                if let Some(path) = (provider.paths.macos_config)(tool_id, &app_support) {
+                    return Ok(path);
+                }
+            }
+            Ok(self.qwitch_data_dir()?.join("clients").join(tool_id))
         }
         #[cfg(target_os = "windows")]
         {
@@ -1551,25 +1476,12 @@ impl PlatformHost for NativePlatformHost {
             let local = std::env::var_os("LOCALAPPDATA")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| roaming.clone());
-            let path = match tool_id {
-                "trae" => roaming.join("Trae").join("User").join("globalStorage"),
-                "trae_cn" => roaming.join("Trae CN").join("User").join("globalStorage"),
-                "workbuddy" => local
-                    .join("CodeBuddyExtension")
-                    .join("Data")
-                    .join("Public")
-                    .join("auth"),
-                "qoder" => find_latest_prefixed_dir(&roaming, "com.qoder.app")
-                    .unwrap_or_else(|| roaming.join("com.qoder.app")),
-                "qoder_cn" => find_latest_prefixed_dir(&roaming, "com.qodercn.app")
-                    .unwrap_or_else(|| roaming.join("com.qodercn.app")),
-                "minimax_code_cn" => roaming.join("MiniMax"),
-                "lobsterai" => roaming.join("LobsterAI"),
-                "doubaowork" => local.join("DoubaoWork").join("User Data"),
-                "codearts" => roaming.join("codearts"),
-                _ => self.qwitch_data_dir()?.join("clients").join(tool_id),
-            };
-            Ok(path)
+            if let Some(provider) = crate::providers::find(tool_id) {
+                if let Some(path) = (provider.paths.windows_config)(tool_id, &roaming, &local) {
+                    return Ok(path);
+                }
+            }
+            Ok(self.qwitch_data_dir()?.join("clients").join(tool_id))
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
@@ -2396,7 +2308,7 @@ fn macos_current_uid() -> Option<String> {
     (!uid.is_empty()).then_some(uid)
 }
 
-fn find_latest_prefixed_dir(parent: &Path, prefix: &str) -> Option<PathBuf> {
+pub(crate) fn find_latest_prefixed_dir(parent: &Path, prefix: &str) -> Option<PathBuf> {
     let entries = std::fs::read_dir(parent).ok()?;
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
 

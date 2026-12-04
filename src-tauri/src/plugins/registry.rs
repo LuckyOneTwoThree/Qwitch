@@ -12,7 +12,7 @@ use crate::plugins::ingress::{create_builtin_ingress_plugins, IngressPlugin};
 use crate::plugins::manifest::{
     EgressAccountCapabilities, EgressConstraints, EgressProfile, EgressProvides, IngressOptional,
     IngressProfile, IngressQuirks, IngressRequires, ModelIdPolicy, PluginBrand, PluginKind,
-    PluginManifest, PluginSource, PluginTransport, SystemPromptPolicy, TokenSwitchPolicy,
+    PluginManifest, PluginSource, PluginTransport,
 };
 use crate::storage::plugins::StoredPluginState;
 
@@ -96,34 +96,6 @@ static GLOBAL_EGRESS_TRANSPORTS: RwLock<Option<HashMap<String, Arc<dyn EgressTra
 static GLOBAL_DISABLED_PLUGINS: RwLock<Option<HashSet<String>>> = RwLock::new(None);
 static GLOBAL_TOOL_DISPLAY_NAMES: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
 
-fn egress_manifest(
-    id: &str,
-    name: &str,
-    tagline: &str,
-    icon: &str,
-    accent: &str,
-    profile: EgressProfile,
-) -> PluginManifest {
-    PluginManifest {
-        schema_version: 2,
-        id: id.to_string(),
-        name: name.to_string(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        kind: PluginKind::Egress,
-        transport: PluginTransport::Builtin,
-        platforms: Vec::new(),
-        brand: PluginBrand {
-            short_tagline: tagline.to_string(),
-            tagline: Some(tagline.to_string()),
-            icon: Some(icon.to_string()),
-            accent_color: Some(accent.to_string()),
-        },
-        entry: None,
-        egress_profile: Some(profile),
-        ingress_profile: None,
-    }
-}
-
 fn ingress_manifest(
     id: &str,
     name: &str,
@@ -168,224 +140,13 @@ fn standard_egress_provides() -> EgressProvides {
 pub fn builtin_default_manifests() -> Vec<PluginManifest> {
     vec![
         // --- 7 Builtin Egress Plugins ---
-        egress_manifest(
-            "trae_cn",
-            "Trae CN",
-            "字节 AI IDE（国内版）",
-            "/icons/trae-cn.svg",
-            "#10b981",
-            EgressProfile {
-                wire_protocols: vec![WireProtocolKind::OpenaiChat],
-                auth_methods: vec![
-                    AuthMethod::LocalImport,
-                    AuthMethod::WebviewOauth,
-                    AuthMethod::TokenPaste,
-                ],
-                account_capabilities: EgressAccountCapabilities {
-                    supports_quota_query: true,
-                    supports_daily_claim: true,
-                    supports_client_switch: true,
-                    claim_requires_client_switch: false,
-                    supports_multi_instance: false,
-                    concurrent_with_desktop_client: false,
-                    token_switch: TokenSwitchPolicy::Always,
-                    local_snapshot_token_files: vec![
-                        "decrypted_token.txt".to_string(),
-                        "icube_auth_entries.json".to_string(),
-                    ],
-                },
-                provides: standard_egress_provides(),
-                constraints: EgressConstraints::default(),
-                declarative_http: None,
-                default_models: Vec::new(),
-            },
-        ),
-        egress_manifest(
-            "workbuddy",
-            "WorkBuddy",
-            "腾讯 AI 桌面协作助手",
-            "/icons/workbuddy.svg",
-            "#14b8a6",
-            EgressProfile {
-                wire_protocols: vec![WireProtocolKind::OpenaiChat],
-                auth_methods: vec![
-                    AuthMethod::LocalImport,
-                    AuthMethod::WebviewOauth,
-                    AuthMethod::TokenPaste,
-                ],
-                account_capabilities: EgressAccountCapabilities {
-                    supports_quota_query: true,
-                    supports_daily_claim: true,
-                    supports_client_switch: true,
-                    claim_requires_client_switch: false,
-                    supports_multi_instance: false,
-                    concurrent_with_desktop_client: false,
-                    token_switch: TokenSwitchPolicy::Always,
-                    local_snapshot_token_files: vec!["decrypted_token.txt".to_string()],
-                },
-                provides: standard_egress_provides(),
-                constraints: EgressConstraints {
-                    system_prompt_policy: SystemPromptPolicy::SanitizeAgentOpeners,
-                    ..Default::default()
-                },
-                declarative_http: None,
-                default_models: Vec::new(),
-            },
-        ),
-        egress_manifest(
-            "qoder_cn",
-            "Qoder CN",
-            "智能 Agent 编程工作台",
-            "/icons/qoder-cn.svg",
-            "#f59e0b",
-            EgressProfile {
-                wire_protocols: vec![WireProtocolKind::OpenaiChat],
-                auth_methods: vec![
-                    AuthMethod::LocalImport,
-                    AuthMethod::WebviewOauth,
-                    AuthMethod::TokenPaste,
-                ],
-                account_capabilities: EgressAccountCapabilities {
-                    supports_quota_query: true,
-                    supports_daily_claim: true,
-                    supports_client_switch: true,
-                    claim_requires_client_switch: false,
-                    supports_multi_instance: false,
-                    concurrent_with_desktop_client: true,
-                    token_switch: TokenSwitchPolicy::Never,
-                    local_snapshot_token_files: vec!["decrypted_token.txt".to_string()],
-                },
-                provides: standard_egress_provides(),
-                constraints: EgressConstraints::default(),
-                declarative_http: None,
-                default_models: Vec::new(),
-            },
-        ),
-        egress_manifest(
-            "minimax_code_cn",
-            "MiniMax Code CN",
-            "MiniMax Code 桌面版（国内版）",
-            "/icons/minimax-code.png?v=2",
-            "#0ea5e9",
-            EgressProfile {
-                wire_protocols: vec![WireProtocolKind::AnthropicMessages],
-                auth_methods: vec![
-                    AuthMethod::LocalImport,
-                    AuthMethod::WebviewOauth,
-                    AuthMethod::TokenPaste,
-                ],
-                account_capabilities: EgressAccountCapabilities {
-                    supports_quota_query: true,
-                    supports_daily_claim: true,
-                    supports_client_switch: true,
-                    claim_requires_client_switch: false,
-                    supports_multi_instance: false,
-                    concurrent_with_desktop_client: false,
-                    token_switch: TokenSwitchPolicy::Never,
-                    local_snapshot_token_files: vec![
-                        "decrypted_token.txt".to_string(),
-                        "auth.json".to_string(),
-                    ],
-                },
-                provides: EgressProvides {
-                    encrypted_reasoning: true,
-                    ..standard_egress_provides()
-                },
-                constraints: EgressConstraints::default(),
-                declarative_http: None,
-                default_models: Vec::new(),
-            },
-        ),
-        egress_manifest(
-            "lobsterai",
-            "LobsterAI",
-            "网易有道桌面 AI Agent",
-            "/icons/lobsterai.png",
-            "#f43f5e",
-            EgressProfile {
-                wire_protocols: vec![WireProtocolKind::OpenaiChat],
-                auth_methods: vec![
-                    AuthMethod::LocalImport,
-                    AuthMethod::WebviewOauth,
-                    AuthMethod::TokenPaste,
-                ],
-                account_capabilities: EgressAccountCapabilities {
-                    supports_quota_query: true,
-                    supports_daily_claim: true,
-                    supports_client_switch: true,
-                    claim_requires_client_switch: false,
-                    supports_multi_instance: false,
-                    concurrent_with_desktop_client: true,
-                    token_switch: TokenSwitchPolicy::Always,
-                    local_snapshot_token_files: vec!["decrypted_token.txt".to_string()],
-                },
-                provides: standard_egress_provides(),
-                constraints: EgressConstraints::default(),
-                declarative_http: None,
-                default_models: Vec::new(),
-            },
-        ),
-        egress_manifest(
-            "doubaowork",
-            "豆包工作",
-            "字节跳动豆包工作桌面 Agent",
-            "/icons/doubaowork.png",
-            "#6366f1",
-            EgressProfile {
-                wire_protocols: vec![WireProtocolKind::OpenaiChat],
-                auth_methods: vec![
-                    AuthMethod::LocalImport,
-                    AuthMethod::WebviewOauth,
-                    AuthMethod::TokenPaste,
-                ],
-                account_capabilities: EgressAccountCapabilities {
-                    supports_quota_query: true,
-                    supports_daily_claim: true,
-                    supports_client_switch: true,
-                    claim_requires_client_switch: true,
-                    supports_multi_instance: false,
-                    concurrent_with_desktop_client: true,
-                    token_switch: TokenSwitchPolicy::Never,
-                    local_snapshot_token_files: vec!["decrypted_token.txt".to_string()],
-                },
-                provides: standard_egress_provides(),
-                constraints: EgressConstraints::default(),
-                declarative_http: None,
-                default_models: Vec::new(),
-            },
-        ),
-        egress_manifest(
-            "codearts",
-            "码道 CodeArts",
-            "华为云 CodeArts 桌面 AI IDE",
-            "/icons/codearts.svg",
-            "#ef4444",
-            EgressProfile {
-                wire_protocols: vec![WireProtocolKind::OpenaiChat],
-                auth_methods: vec![
-                    AuthMethod::LocalImport,
-                    AuthMethod::WebviewOauth,
-                    AuthMethod::TokenPaste,
-                ],
-                account_capabilities: EgressAccountCapabilities {
-                    supports_quota_query: true,
-                    supports_daily_claim: true,
-                    supports_client_switch: cfg!(target_os = "macos"),
-                    claim_requires_client_switch: false,
-                    supports_multi_instance: false,
-                    concurrent_with_desktop_client: true,
-                    token_switch: TokenSwitchPolicy::RequiresSessionSnapshot,
-                    local_snapshot_token_files: Vec::new(),
-                },
-                provides: standard_egress_provides(),
-                constraints: EgressConstraints {
-                    must_stream: true,
-                    ..Default::default()
-                },
-                declarative_http: None,
-                default_models: Vec::new(),
-            },
-        ),
+        (crate::providers::trae_cn::PROVIDER.manifest)(),
+        (crate::providers::workbuddy::PROVIDER.manifest)(),
+        (crate::providers::qoder_cn::PROVIDER.manifest)(),
+        (crate::providers::minimax_code_cn::PROVIDER.manifest)(),
+        (crate::providers::lobsterai::PROVIDER.manifest)(),
+        (crate::providers::doubaowork::PROVIDER.manifest)(),
+        (crate::providers::codearts::PROVIDER.manifest)(),
         // --- 6 Builtin Ingress Plugins ---
         ingress_manifest(
             "dsh",

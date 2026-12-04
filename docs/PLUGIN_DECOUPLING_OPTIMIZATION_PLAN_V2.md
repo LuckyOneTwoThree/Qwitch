@@ -555,5 +555,8 @@ flowchart LR
 | 任务 | 状态 | 说明 |
 | --- | --- | --- |
 | T4.1 SSE/挂载 golden fixtures | 完成 | `scripts/record-plugin-golden.sh` 统一录制；7 个内置 Egress 各有一份上游 SSE 样本与语义 golden，6 个内置 Agent 挂载 diff 沿用既有基线；`PHASE0_UPDATE_GOLDEN` 回放零 diff |
+| T4.2 `providers/<vendor>/` 收口 | 完成 | 7 个厂商目录各含 `manifest.rs` / `adapter.rs` / `egress.rs` / `discoverer.rs` / `paths.rs`；adapter 与豆包协议文件物理迁入（`#[path]` 保持模块路径）；注册表 manifest、适配器与 Egress 工厂、`domain/pools`、`gateway` 冷却、`platform` 客户端路径、`model_discovery` 探针均改为 provider 查表 |
 
 **T4.1 回归基线固化**：新增 `tests/fixtures/sse/upstream/{trae_cn,workbuddy,qoder_cn,minimax_code_cn,lobsterai,doubaowork,codearts}.txt` 固定输入，测试分别经 Trae/Qoder 专用转换器、OpenAI 兼容 SSE 解析、Anthropic Messages SSE 解析、豆包原生事件解析后，统一渲染为下游 OpenAI `chat.completion.chunk` 语义快照（剥离随机 `id`/`created`）。新增 `phase4_goldens_cover_all_builtin_egress_vendors` 门禁，防止后续搬迁漏掉任一厂商；录制入口 `scripts/record-plugin-golden.sh` 同时覆盖 6 个内置 Agent 的挂载 diff。门禁：`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test`（556 + 3）/ `npx tsc --noEmit` / `npm test`（251）/ `npm run build` 全绿。
+
+**T4.2 厂商目录收口**：`src/providers/mod.rs` 提供 `Provider` 静态描述（manifest / adapter / egress / paths / 探针 / wire 映射 / 默认目录 / 展示名 / 冷却上限 / 别名），7 个厂商目录补齐五件套。适配器与豆包协议文件用 `#[path]` 物理迁入并保持 `super::` 语义，行为零改动；`builtin_default_manifests`、`create_all_adapters_with_overrides`、`create_builtin_egress_transports` 改为遍历 providers。`domain/pools.rs` 的展示名、通道、wire 映射与默认目录，`gateway/mod.rs` 的厂商冷却上限，`platform` 的客户端 spec/配置目录，`model_discovery` 的 magpie provider 与实时探针均改为 provider 查表；历史别名（`trae`/`qoder`）在 provider 内单独保留，避免行为漂移。门禁：`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test`（557 + 3）/ `npx tsc --noEmit` / `npm test`（251）/ `npm run build` 全绿，SSE golden 零 diff。

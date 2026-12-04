@@ -6,6 +6,7 @@ pub mod gateway;
 pub mod i18n;
 pub mod platform;
 pub mod plugins;
+pub mod providers;
 pub mod scheduler;
 pub mod storage;
 pub mod update;

@@ -1017,9 +1017,9 @@ fn running_exe_names(agent_id: TargetAgentId) -> &'static [&'static str] {
 /// 单次命令行匹配（重启流程等单点判断使用；批量场景走 `process_snapshot`）。
 #[cfg(target_os = "macos")]
 fn proc_matches(pattern: &str) -> bool {
-    Command::new("pgrep")
-        .args(["-f", pattern])
-        .output()
+    let mut cmd = Command::new("pgrep");
+    cmd.args(["-f", pattern]);
+    crate::platform::run_command_with_timeout(cmd, std::time::Duration::from_secs(5))
         .map(|o| o.status.success())
         .unwrap_or(false)
 }
@@ -1038,7 +1038,11 @@ fn process_snapshot() -> Option<String> {
     {
         // `pgrep -fl .` 输出「pid commandline」，一条命令拿到全部进程；
         // 失败时退回 ps，保证极端环境（pgrep 被限制）仍有结论。
-        let out = Command::new("pgrep").args(["-fl", "."]).output();
+        // 两个探测都限时：该函数被前端每 6s 轮询一次，子进程挂死会永久占住工作线程。
+        let mut pgrep = Command::new("pgrep");
+        pgrep.args(["-fl", "."]);
+        let out =
+            crate::platform::run_command_with_timeout(pgrep, std::time::Duration::from_secs(5));
         if let Ok(o) = out {
             if o.status.success() {
                 let text = String::from_utf8_lossy(&o.stdout).into_owned();
@@ -1047,9 +1051,9 @@ fn process_snapshot() -> Option<String> {
                 }
             }
         }
-        Command::new("ps")
-            .args(["-Ao", "pid=,command="])
-            .output()
+        let mut ps = Command::new("ps");
+        ps.args(["-Ao", "pid=,command="]);
+        crate::platform::run_command_with_timeout(ps, std::time::Duration::from_secs(5))
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .filter(|s| !s.trim().is_empty())
@@ -3168,11 +3172,7 @@ fn restart_codex_desktop_app() {
     // （仅 pkill app-server 会被桌面 supervisor 立即重新拉起，且 open -a 对已运行应用只是
     // 激活、不会重载配置，故必须“退出应用→重新打开”。）
     for name in ["ChatGPT", "Codex"] {
-        let running = Command::new("pgrep")
-            .args(["-x", name])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        let running = pgrep_exact(name);
         if !running {
             continue;
         }
@@ -3184,22 +3184,12 @@ fn restart_codex_desktop_app() {
             crate::platform::run_command_with_timeout(quit_cmd, std::time::Duration::from_secs(5));
         for _ in 0..24 {
             std::thread::sleep(std::time::Duration::from_millis(250));
-            let still = Command::new("pgrep")
-                .args(["-x", name])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            if !still {
+            if !pgrep_exact(name) {
                 break;
             }
         }
-        let still = Command::new("pgrep")
-            .args(["-x", name])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        if still {
-            let _ = Command::new("pkill").args(["-x", name]).output();
+        if pgrep_exact(name) {
+            let _ = run_bounded(cmd_with(Command::new("pkill"), |c| c.args(["-x", name])), 5);
         }
     }
     for app in ["/Applications/ChatGPT.app", "/Applications/Codex.app"] {
@@ -3212,9 +3202,7 @@ fn restart_codex_desktop_app() {
 
 #[cfg(target_os = "macos")]
 fn pgrep_exact(name: &str) -> bool {
-    Command::new("pgrep")
-        .args(["-x", name])
-        .output()
+    run_bounded(cmd_with(Command::new("pgrep"), |c| c.args(["-x", name])), 5)
         .map(|o| o.status.success())
         .unwrap_or(false)
 }
@@ -3240,13 +3228,25 @@ fn restart_claude_desktop_app(isolated: bool) {
             }
         }
         if proc_matches(pattern) || pgrep_exact("Claude") {
-            let _ = Command::new("pkill").args(["-x", "Claude"]).output();
-            let _ = Command::new("pkill").args(["-f", pattern]).output();
+            let _ = run_bounded(
+                cmd_with(Command::new("pkill"), |c| c.args(["-x", "Claude"])),
+                5,
+            );
+            let _ = run_bounded(
+                cmd_with(Command::new("pkill"), |c| c.args(["-f", pattern])),
+                5,
+            );
             std::thread::sleep(std::time::Duration::from_millis(400));
         }
         if proc_matches(pattern) || pgrep_exact("Claude") {
-            let _ = Command::new("pkill").args(["-9", "-x", "Claude"]).output();
-            let _ = Command::new("pkill").args(["-9", "-f", pattern]).output();
+            let _ = run_bounded(
+                cmd_with(Command::new("pkill"), |c| c.args(["-9", "-x", "Claude"])),
+                5,
+            );
+            let _ = run_bounded(
+                cmd_with(Command::new("pkill"), |c| c.args(["-9", "-f", pattern])),
+                5,
+            );
             std::thread::sleep(std::time::Duration::from_millis(400));
         }
     }
@@ -3290,7 +3290,10 @@ fn restart_macos_app(app_name: &str, bundle_id: &str, app_path: &str) {
                 break;
             }
         }
-        let _ = Command::new("pkill").args(["-f", app_path]).output();
+        let _ = run_bounded(
+            cmd_with(Command::new("pkill"), |c| c.args(["-f", app_path])),
+            5,
+        );
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     // 优先按 bundle id 打开（对已退出/未运行都可靠），失败再用 .app 路径
@@ -3349,8 +3352,8 @@ fn terminate_windows_process(exe_name: &str) {
     let mut graceful = Command::new("taskkill");
     graceful.args(["/IM", exe_name]);
     crate::platform::hide_console_std(&mut graceful);
-    // 进程不存在时 taskkill 返回非 0，属正常情况，无需区分
-    let _ = graceful.output();
+    // 进程不存在时 taskkill 返回非 0，属正常情况，无需区分；限时执行避免被挂死
+    let _ = crate::platform::run_command_with_timeout(graceful, std::time::Duration::from_secs(5));
     // 优雅结束轮询。快照采集失败时**不能**当作「进程已退出」（否则会在进程仍存活时
     // 提前返回，随后 restart 拉起第二个实例），但也不能无上限重试 —— 每次失败都要
     // 白等一个 5s 超时，24 轮最坏可达 126s。连续 2 次失败即转强杀（taskkill /F /T 幂等）。
@@ -3375,7 +3378,7 @@ fn terminate_windows_process(exe_name: &str) {
     let mut force = Command::new("taskkill");
     force.args(["/F", "/T", "/IM", exe_name]);
     crate::platform::hide_console_std(&mut force);
-    let _ = force.output();
+    let _ = crate::platform::run_command_with_timeout(force, std::time::Duration::from_secs(5));
     std::thread::sleep(std::time::Duration::from_millis(300));
 }
 
@@ -3453,9 +3456,12 @@ pub fn restart_agent_process(
         match agent_id {
             TargetAgentId::CodexDesktop => {
                 // 先杀掉后台 app-server，再真正重启 GPT/Codex 桌面应用（退出→重开）
-                let _ = Command::new("pkill")
-                    .args(["-f", "codex.*app-server"])
-                    .output();
+                let _ = run_bounded(
+                    cmd_with(Command::new("pkill"), |c| {
+                        c.args(["-f", "codex.*app-server"])
+                    }),
+                    5,
+                );
                 restart_codex_desktop_app();
             }
             TargetAgentId::ClaudeDesktop => {

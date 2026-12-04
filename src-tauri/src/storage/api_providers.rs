@@ -485,11 +485,14 @@ impl QwitchDatabase {
         )?;
 
         // 1) 继承同厂商已有账号的实时模型缓存
+        //    必须 JOIN accounts：历史版本删号时没清 `account_discovered_models`，
+        //    库里可能残留孤儿行，不 JOIN 会把已删账号的模型集继承给新 Key。
         let inherited_models: Option<String> = tx
             .query_row(
-                "SELECT models_json FROM account_discovered_models
-                 WHERE tool_id = ?1 AND account_id != ?2
-                 ORDER BY updated_at DESC LIMIT 1",
+                "SELECT m.models_json FROM account_discovered_models m
+                 JOIN accounts a ON a.id = m.account_id
+                 WHERE m.tool_id = ?1 AND m.account_id != ?2
+                 ORDER BY m.updated_at DESC LIMIT 1",
                 params![provider.id, account_id],
                 |r| r.get(0),
             )

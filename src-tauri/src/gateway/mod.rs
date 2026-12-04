@@ -4200,7 +4200,7 @@ async fn relay_openai_chat_to_anthropic(
     mut resp: reqwest::Response,
     model: &str,
     stream: &mut TcpStream,
-) -> std::io::Result<StreamUsage> {
+) -> std::io::Result<StreamOutcome> {
     write_sse_head(stream).await?;
     let msg_id = format!("msg_{}", &Uuid::new_v4().simple().to_string()[..12]);
     write_sse_frame(
@@ -4301,10 +4301,13 @@ async fn relay_openai_chat_to_anthropic(
             &json!({"type":"error","error":{"type":"api_error","message":format!("上游流中断，本次回复不完整: {err}")}}).to_string(),
         )
         .await?;
-        return Ok(StreamUsage {
-            input: st.in_tokens,
-            output: st.out_tokens,
-        });
+        return Ok(StreamOutcome::aborted(
+            StreamUsage {
+                input: st.in_tokens,
+                output: st.out_tokens,
+            },
+            err,
+        ));
     }
     let tools = st.tools.clone();
     for (_oi, id, name, args) in &tools {
@@ -4348,10 +4351,10 @@ async fn relay_openai_chat_to_anthropic(
         &json!({"type":"message_stop"}).to_string(),
     )
     .await?;
-    Ok(StreamUsage {
+    Ok(StreamOutcome::ok(StreamUsage {
         input: st.in_tokens,
         output: st.out_tokens,
-    })
+    }))
 }
 
 #[derive(Default)]
@@ -4455,7 +4458,7 @@ async fn relay_anthropic_to_openai_chat(
     mut resp: reqwest::Response,
     model: &str,
     stream: &mut TcpStream,
-) -> std::io::Result<StreamUsage> {
+) -> std::io::Result<StreamOutcome> {
     write_sse_head(stream).await?;
     let id = format!("chatcmpl-{}", &Uuid::new_v4().simple().to_string()[..12]);
     write_sse_frame(stream, None, &json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}).to_string()).await?;
@@ -4518,10 +4521,13 @@ async fn relay_anthropic_to_openai_chat(
         )
         .await?;
         write_sse_frame(stream, None, "[DONE]").await?;
-        return Ok(StreamUsage {
-            input: st.in_tokens,
-            output: st.out_tokens,
-        });
+        return Ok(StreamOutcome::aborted(
+            StreamUsage {
+                input: st.in_tokens,
+                output: st.out_tokens,
+            },
+            err,
+        ));
     }
     let tools = st.tools.clone();
     for (i, (_bi, tid, name, args)) in tools.iter().enumerate() {
@@ -4540,10 +4546,10 @@ async fn relay_anthropic_to_openai_chat(
     let final_chunk = json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{},"finish_reason":finish}]});
     write_sse_frame(stream, None, &final_chunk.to_string()).await?;
     write_sse_frame(stream, None, "[DONE]").await?;
-    Ok(StreamUsage {
+    Ok(StreamOutcome::ok(StreamUsage {
         input: st.in_tokens,
         output: st.out_tokens,
-    })
+    }))
 }
 
 #[derive(Default)]
@@ -4871,7 +4877,7 @@ async fn relay_openai_chat_to_responses(
     mut resp: reqwest::Response,
     model: &str,
     stream: &mut TcpStream,
-) -> std::io::Result<StreamUsage> {
+) -> std::io::Result<StreamOutcome> {
     write_sse_head(stream).await?;
     let mut st = new_responses_accum();
     responses_emit_created(&st, model, stream).await?;
@@ -4922,16 +4928,19 @@ async fn relay_openai_chat_to_responses(
             &json!({"type":"response.failed","response":{"id":format!("resp_{}",st.resp_id),"object":"response","status":"failed","model":model,"error":{"code":"upstream_stream_interrupted","message":format!("上游流中断，本次回复不完整: {err}")}}}).to_string(),
         )
         .await?;
-        return Ok(StreamUsage {
-            input: st.in_tokens,
-            output: st.out_tokens,
-        });
+        return Ok(StreamOutcome::aborted(
+            StreamUsage {
+                input: st.in_tokens,
+                output: st.out_tokens,
+            },
+            err,
+        ));
     }
     responses_finish(&mut st, model, stream).await?;
-    Ok(StreamUsage {
+    Ok(StreamOutcome::ok(StreamUsage {
         input: st.in_tokens,
         output: st.out_tokens,
-    })
+    }))
 }
 
 /// Anthropic 上游 → OpenAI Responses 客户端（文本实时增量，工具末尾整块）。
@@ -4939,7 +4948,7 @@ async fn relay_anthropic_to_responses(
     mut resp: reqwest::Response,
     model: &str,
     stream: &mut TcpStream,
-) -> std::io::Result<StreamUsage> {
+) -> std::io::Result<StreamOutcome> {
     write_sse_head(stream).await?;
     let mut st = new_responses_accum();
     responses_emit_created(&st, model, stream).await?;
@@ -4990,16 +4999,19 @@ async fn relay_anthropic_to_responses(
             &json!({"type":"response.failed","response":{"id":format!("resp_{}",st.resp_id),"object":"response","status":"failed","model":model,"error":{"code":"upstream_stream_interrupted","message":format!("上游流中断，本次回复不完整: {err}")}}}).to_string(),
         )
         .await?;
-        return Ok(StreamUsage {
-            input: st.in_tokens,
-            output: st.out_tokens,
-        });
+        return Ok(StreamOutcome::aborted(
+            StreamUsage {
+                input: st.in_tokens,
+                output: st.out_tokens,
+            },
+            err,
+        ));
     }
     responses_finish(&mut st, model, stream).await?;
-    Ok(StreamUsage {
+    Ok(StreamOutcome::ok(StreamUsage {
         input: st.in_tokens,
         output: st.out_tokens,
-    })
+    }))
 }
 
 /// 流式用量：透传路径原来一律记为 0，日志里「Token」列对大多数流量是错的。
@@ -5017,6 +5029,33 @@ impl StreamUsage {
     fn merge(&mut self, other: Self) {
         self.input = self.input.max(other.input);
         self.output = self.output.max(other.output);
+    }
+}
+
+/// 一次流式转发的结果：用量 + 是否被上游中断。
+///
+/// 中断（断流 / 空闲超时 / 超限）时客户端拿到的是「部分内容 + error 帧」，本轮并没有
+/// 正常完成。调用方必须据此把路由观测改记为失败，否则观测页会把截断的请求统计成成功。
+#[derive(Debug, Default, Clone)]
+pub(crate) struct StreamOutcome {
+    pub usage: StreamUsage,
+    /// 上游中断原因；`None` 表示正常收尾
+    pub interrupted: Option<String>,
+}
+
+impl StreamOutcome {
+    fn ok(usage: StreamUsage) -> Self {
+        Self {
+            usage,
+            interrupted: None,
+        }
+    }
+
+    fn aborted(usage: StreamUsage, reason: impl Into<String>) -> Self {
+        Self {
+            usage,
+            interrupted: Some(reason.into()),
+        }
     }
 }
 
@@ -5079,7 +5118,7 @@ async fn relay_sse_stream(
     stream: &mut TcpStream,
     protocol: WireProtocolKind,
     mut guard: Option<textguard::TextCallGuard>,
-) -> std::io::Result<StreamUsage> {
+) -> std::io::Result<StreamOutcome> {
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n";
     write_client_frame(stream, head.as_bytes()).await?;
     let mut total_bytes: u64 = 0;
@@ -5158,7 +5197,7 @@ async fn relay_sse_stream(
                 ),
             };
             let _ = write_client_frame(stream, frame.as_bytes()).await;
-            return Ok(usage);
+            return Ok(StreamOutcome::aborted(usage, msg));
         }
     }
     // 残余（上游没给结尾空行）也走一遍护栏，别让扣住的正文丢掉
@@ -5177,7 +5216,7 @@ async fn relay_sse_stream(
             write_client_frame(stream, &tail).await?;
         }
     }
-    Ok(usage)
+    Ok(StreamOutcome::ok(usage))
 }
 
 async fn call_upstream_member(
@@ -6779,7 +6818,8 @@ async fn handle_http_connection(
                             cache_affinity_hit: actual_affinity_hit,
                             ttft_ms: t_hop.elapsed().as_millis() as u64,
                             total_tokens: 0,
-                            attempts,
+                            // 留一份给流结束后的中断回填用（中断时要把原因追加到最后一次尝试上）
+                            attempts: attempts.clone(),
                         };
                         log_db_result("append_routing_trace", db.append_routing_trace(&trace));
                         log_db_result(
@@ -6790,7 +6830,7 @@ async fn handle_http_connection(
                                 actual_affinity_hit,
                             ),
                         );
-                        let usage = match kind {
+                        let outcome = match kind {
                             StreamKind::Passthrough => {
                                 // 带 tools 的 OpenAI Chat 同协议透传要过一遍文本工具调用护栏：
                                 // 上游若把调用写进正文（DSML），客户端只会看到一堆标签。
@@ -6821,10 +6861,26 @@ async fn handle_http_connection(
                                 relay_anthropic_to_responses(resp, &ir_req.model, stream).await?
                             }
                         };
-                        if usage.total() > 0 {
+                        if outcome.usage.total() > 0 {
                             log_db_result(
                                 "update_trace_tokens",
-                                db.update_trace_tokens(&trace.id, usage.total()),
+                                db.update_trace_tokens(&trace.id, outcome.usage.total()),
+                            );
+                        }
+                        if let Some(reason) = &outcome.interrupted {
+                            // 上游中途断开/超时/超限：客户端拿到的是「部分内容 + error 帧」，
+                            // 本轮并未正常完成。trace 是在流开始前按「成功」落的，这里必须改记失败，
+                            // 否则观测页会把被截断的请求统计成成功。
+                            if let Some(last) = attempts.last_mut() {
+                                last.detail.push_str(&format!(" | 流中断：{reason}"));
+                            }
+                            log_db_result(
+                                "update_trace_status",
+                                db.update_trace_status(
+                                    &trace.id,
+                                    RoutingTraceStatus::Failed,
+                                    &attempts,
+                                ),
                             );
                         }
                         return Ok(());

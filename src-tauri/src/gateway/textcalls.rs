@@ -323,24 +323,96 @@ fn finish_call(
 /// 流式护栏用它决定要不要停止逐帧转发：命中完整标记（含 `DSML` 字样）或尾部还挂着
 /// 半截标记前缀（`<`、`</`、`<|`、`<｜`…）时扣住，否则原样透传。
 pub(crate) fn has_marker_start(text: &str) -> bool {
-    if text.contains("DSML") || text.to_ascii_lowercase().contains("<tool_call") {
+    if text.contains("DSML") || contains_tool_call_marker(text) {
         return true;
     }
-    // 尾巴可能是刚写了一半的标记头。除了 `<` 之后的斜杠/空白/竖线，还要覆盖标记关键字
-    // 本身被切断的情况：例如流分片恰停在 `<｜｜DS` / `<｜｜DSM`，此时尾部含字母 D/S/M/L
-    // （或 `<tool_call` 的字母）也必须继续扣留，否则半截标记会被当正文放行、
-    // 后续帧不再进扣留，导致工具调用退化成纯文本标签。
-    match text.rfind('<') {
-        Some(at) => {
-            let tail = &text[at + 1..];
-            // 关键字前缀允许的最大长度（`tool_call` 较长，留足余量）
-            tail.chars().count() <= 16
-                && tail.chars().all(|c| {
-                    matches!(c, '/' | ' ' | '\t' | '\n' | '\r' | '|' | '｜')
-                        || "DSMLdsmltool_calk".contains(c)
-                })
+    tail_has_partial_marker(text)
+}
+
+/// 大小写无关地找 `<tool_call`（只含 ASCII，等价于整份 `to_ascii_lowercase()` 后再找，
+/// 但不分配整份副本）。
+fn contains_tool_call_marker(hay: &str) -> bool {
+    const NEEDLE: &[u8] = b"<tool_call";
+    let bytes = hay.as_bytes();
+    if bytes.len() < NEEDLE.len() {
+        return false;
+    }
+    bytes
+        .windows(NEEDLE.len())
+        .any(|w| w.eq_ignore_ascii_case(NEEDLE))
+}
+
+/// 尾部是否挂着半截标记前缀。
+///
+/// 尾巴可能是刚写了一半的标记头。除了 `<` 之后的斜杠/空白/竖线，还要覆盖标记关键字
+/// 本身被切断的情况：例如流分片恰停在 `<｜｜DS` / `<｜｜DSM`，此时尾部含字母 D/S/M/L
+/// （或 `<tool_call` 的字母）也必须继续扣留，否则半截标记会被当正文放行、
+/// 后续帧不再进扣留，导致工具调用退化成纯文本标签。
+///
+/// 只看尾部窗口：允许字符最多 16 个、每个最多 3 字节（`｜`），所以窗口内没有 `<`
+/// 就意味着最后一个 `<` 距尾部超过 96 字节、尾缀必然超过 16 个字符，判定为「不是」。
+fn tail_has_partial_marker(text: &str) -> bool {
+    let mut start = text.len().saturating_sub(MARKER_TAIL_WINDOW_BYTES);
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    let window = &text[start..];
+    let Some(at) = window.rfind('<') else {
+        return false;
+    };
+    let tail = &window[at + 1..];
+    // 关键字前缀允许的最大长度（`tool_call` 较长，留足余量）
+    tail.chars().count() <= 16
+        && tail.chars().all(|c| {
+            matches!(c, '/' | ' ' | '\t' | '\n' | '\r' | '|' | '｜')
+                || "DSMLdsmltool_calk".contains(c)
+        })
+}
+
+/// 尾部扫描窗口字节数（见 [`tail_has_partial_marker`]）。
+const MARKER_TAIL_WINDOW_BYTES: usize = 96;
+/// 增量扫描的重叠窗口：标记最长 10 字节（`<tool_call`），留 16 字节重叠足够跨帧命中。
+const MARKER_OVERLAP_BYTES: usize = 16;
+
+/// 扣留缓冲的增量版 [`has_marker_start`]。
+///
+/// 护栏在扣留期间每来一帧都要对**整份累积缓冲**判一次（上限 8 MiB），全量
+/// `contains` + 整份 `to_ascii_lowercase()` 叠加起来是 O(n²) 且每帧分配一份副本。
+/// 这里只扫新增部分（带重叠窗口兜住跨帧标记），并缓存「已确认出现完整标记」，
+/// 单次判定均摊 O(新增字节)。
+#[derive(Debug, Default)]
+pub(crate) struct MarkerStartScanner {
+    /// 已经扫过的字节数
+    scanned: usize,
+    /// 已确认缓冲里出现完整标记（`DSML` / `<tool_call`）：此后恒为 true
+    confirmed: bool,
+}
+
+impl MarkerStartScanner {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// `text` 必须是同一份缓冲的「只增不改」版本（护栏的 `held` 正是如此）。
+    pub(crate) fn check(&mut self, text: &str) -> bool {
+        if self.confirmed {
+            return true;
         }
-        None => false,
+        if text.len() < self.scanned {
+            // 缓冲被重置/替换：重新全量扫
+            self.scanned = 0;
+        }
+        let mut from = self.scanned.saturating_sub(MARKER_OVERLAP_BYTES);
+        while from < text.len() && !text.is_char_boundary(from) {
+            from += 1;
+        }
+        let window = &text[from..];
+        if window.contains("DSML") || contains_tool_call_marker(window) {
+            self.confirmed = true;
+            return true;
+        }
+        self.scanned = text.len();
+        tail_has_partial_marker(text)
     }
 }
 
@@ -549,6 +621,54 @@ mod tests {
                 "prefix {cut:?} 的 has_marker_start 判定错误"
             );
         }
+    }
+
+    /// 回归：增量扫描器必须与全量 `has_marker_start` 逐帧等价（含标记跨帧、尾部半截、
+    /// 缓冲被重置三种情形），否则护栏会在扣留期误放行或永久扣住。
+    #[test]
+    fn incremental_scanner_matches_full_scan_frame_by_frame() {
+        let samples = [
+            "普通正文，没有标记。",
+            "count < total",
+            "看这个 <｜",
+            "前缀 <｜｜DS",
+            "前缀 <｜｜DSML｜｜ calls>",
+            "大写 <TOOL_CALL> 形态",
+            "<|DSML|invoke name=\"read\">",
+            "尾巴 <tool_c",
+            "尾巴 <tool_cal",
+            "中文与 emoji 🐧 混排 <",
+            "超过十六个字符的尾巴 <abcdefghijklmnopq",
+        ];
+        for sample in samples {
+            // 逐字符追加，模拟最坏情况的流式分片
+            let mut scanner = MarkerStartScanner::new();
+            let mut acc = String::new();
+            for ch in sample.chars() {
+                acc.push(ch);
+                assert_eq!(
+                    scanner.check(&acc),
+                    has_marker_start(&acc),
+                    "分片 {acc:?} 的增量判定与全量不一致"
+                );
+            }
+        }
+
+        // 跨帧标记：标记正好被重叠窗口外的分片切开
+        let mut scanner = MarkerStartScanner::new();
+        let mut acc = String::from("前面一大段正文，足够长，长到超过重叠窗口");
+        assert_eq!(scanner.check(&acc), has_marker_start(&acc));
+        acc.push_str("<tool_");
+        assert_eq!(scanner.check(&acc), has_marker_start(&acc));
+        acc.push_str("call>");
+        assert!(scanner.check(&acc), "跨帧标记必须被识别");
+        assert!(scanner.check(&acc), "已确认后恒为 true");
+
+        // 缓冲被重置（护栏放回后重新扣留）：必须重新全量扫
+        let mut scanner = MarkerStartScanner::new();
+        assert!(scanner.check("<｜｜DSML｜｜ calls>"));
+        scanner = MarkerStartScanner::new();
+        assert!(!scanner.check("干净的新缓冲"));
     }
 
     /// 真实输出：双全角竖线、标签名前一个空格、闭合标签漏掉末尾竖线。

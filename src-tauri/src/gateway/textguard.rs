@@ -11,7 +11,7 @@
 
 use serde_json::{json, Value};
 
-use super::textcalls::{has_marker_start, split_text_calls, TextCall};
+use super::textcalls::{has_marker_start, split_text_calls, MarkerStartScanner, TextCall};
 
 pub(crate) struct TextCallGuard {
     tool_names: Vec<String>,
@@ -34,6 +34,8 @@ pub(crate) struct TextCallGuard {
     /// 于是客户端整轮收不到任何终结帧——流看起来像是被截断了。记下这个状态，
     /// `on_end` 时把收尾帧补回来。
     finish_suppressed: bool,
+    /// 扣留缓冲的增量标记扫描器（`held` 每次被清空时一并重置）
+    marker_scan: MarkerStartScanner,
 }
 
 impl TextCallGuard {
@@ -53,6 +55,7 @@ impl TextCallGuard {
             finish_reason: None,
             finished: false,
             finish_suppressed: false,
+            marker_scan: MarkerStartScanner::new(),
         }
     }
 
@@ -128,6 +131,7 @@ impl TextCallGuard {
                 // 上游自己给了结构化调用：扣住的正文原样放回，不再反解
                 let held = std::mem::take(&mut self.held);
                 self.holding = false;
+                self.marker_scan = MarkerStartScanner::new();
                 if held.is_empty() {
                     return self.passthrough(raw.to_vec(), &finish);
                 }
@@ -162,13 +166,16 @@ impl TextCallGuard {
         if self.holding {
             const MAX_TEXTGUARD_HELD_BYTES: usize = 8 * 1024 * 1024;
             self.held.push_str(content);
-            if self.held.len() <= MAX_TEXTGUARD_HELD_BYTES && has_marker_start(&self.held) {
+            // 扣留期间每帧都要判一次「整份缓冲是否还像标记」：用增量扫描器，
+            // 否则 8 MiB 上限下会退化成 O(n²) 且每帧分配一份小写副本。
+            if self.held.len() <= MAX_TEXTGUARD_HELD_BYTES && self.marker_scan.check(&self.held) {
                 let out = self.frame_without_content(&v);
                 return self.suppressed(out, &finish);
             }
             // 攒出来的内容证明它不是标记（比如正好在一行 `a <` 处断帧），或已超过 8 MiB 缓冲上限：立刻放回
             let held = std::mem::take(&mut self.held);
             self.holding = false;
+            self.marker_scan = MarkerStartScanner::new();
             let mut out = self.content_frame(&held);
             out.extend(self.frame_without_content(&v));
             return self.suppressed(out, &finish);
@@ -176,6 +183,7 @@ impl TextCallGuard {
         if !self.native_calls && has_marker_start(content) {
             self.holding = true;
             self.held.push_str(content);
+            self.marker_scan = MarkerStartScanner::new();
             let out = self.frame_without_content(&v);
             return self.suppressed(out, &finish);
         }
@@ -234,6 +242,7 @@ impl TextCallGuard {
         let held = std::mem::take(&mut self.held);
         self.holding = false;
         self.finish_suppressed = false;
+        self.marker_scan = MarkerStartScanner::new();
         let split = split_text_calls(&held, &self.tool_names);
         let mut out = Vec::new();
         if !split.text.is_empty() {

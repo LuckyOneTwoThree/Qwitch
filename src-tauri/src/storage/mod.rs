@@ -1153,11 +1153,16 @@ impl QwitchDatabase {
             }
             tx.commit()?;
         }
-        self.set_setting(FLAG, ALGO)?;
-        // 记录仍未升级的行：这些行仍可被跨账号密文移植解密，
-        // 启动时会据此告警，且下次启动继续尝试重封装。
+        // 记录仍未升级的行：这些行仍可被跨账号密文移植解密，启动时会据此告警，
+        // 且下次启动继续尝试重封装。
+        //
+        // 顺序很重要：先写清单，**最后**才写完成标记。反过来写的话，两次 set_setting
+        // 之间一旦进程被杀，完成标记已是「已迁移」而清单还是旧值（可能为空），下次启动
+        // 会走 `already_done && 清单为空` 的早退分支，这些行就永久停留在「AAD 可被绕过」
+        // 的兼容路径上，且不再告警。
         let failed_json = serde_json::to_string(&failed_ids)?;
         self.set_setting(Self::LEGACY_CRED_IDS_KEY, &failed_json)?;
+        self.set_setting(FLAG, ALGO)?;
         Ok(())
     }
 
@@ -1548,10 +1553,20 @@ impl QwitchDatabase {
 
     pub fn delete_account(&self, account_id: &str) -> Result<(), StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        let affected = conn.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;
+        let tx = conn.unchecked_transaction()?;
+        // `account_discovered_models` 没有外键（历史表结构），不显式清会留下孤儿行：
+        // 一是白占空间，二是新增同厂商 Key 时会被「继承模型缓存」的查询捞到，
+        // 把已删账号的模型集当成别人的缓存继承过来。`quota_snapshots` / `pool_members`
+        // 有 ON DELETE CASCADE，由外键负责。
+        tx.execute(
+            "DELETE FROM account_discovered_models WHERE account_id = ?1",
+            params![account_id],
+        )?;
+        let affected = tx.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;
         if affected == 0 {
             return Err(StorageError::NotFound(account_id.to_string()));
         }
+        tx.commit()?;
         Ok(())
     }
 

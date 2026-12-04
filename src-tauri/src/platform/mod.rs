@@ -754,11 +754,11 @@ impl NativePlatformHost {
     #[cfg(target_os = "macos")]
     fn is_macos_proc_running(proc_name: &str) -> Result<bool, HostError> {
         if proc_name.len() <= 15 {
-            let output = Command::new("pgrep")
-                .args(["-x", proc_name])
+            let mut cmd = Command::new("pgrep");
+            cmd.args(["-x", proc_name])
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .output()?;
+                .stderr(Stdio::null());
+            let output = run_command_with_timeout(cmd, Duration::from_secs(5))?;
             if !output.status.success() {
                 return Ok(false);
             }
@@ -769,22 +769,23 @@ impl NativePlatformHost {
             ));
         }
         let needle = format!("/Contents/MacOS/{}", escape_pgrep_regex(proc_name));
-        let output = Command::new("pgrep")
-            .args(["-f", &needle])
+        let mut cmd = Command::new("pgrep");
+        cmd.args(["-f", &needle])
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()?;
+            .stderr(Stdio::null());
+        let output = run_command_with_timeout(cmd, Duration::from_secs(5))?;
         if output.status.success()
             && Self::has_non_helper_pids(&String::from_utf8_lossy(&output.stdout), proc_name)
         {
             return Ok(true);
         }
         let prefix: String = proc_name.chars().take(15).collect();
-        let fallback_output = Command::new("pgrep")
+        let mut fallback = Command::new("pgrep");
+        fallback
             .args(["-x", &prefix])
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()?;
+            .stderr(Stdio::null());
+        let fallback_output = run_command_with_timeout(fallback, Duration::from_secs(5))?;
         if !fallback_output.status.success() {
             return Ok(false);
         }
@@ -817,12 +818,12 @@ impl NativePlatformHost {
     #[cfg(target_os = "macos")]
     fn has_non_helper_pids(pids_stdout: &str, proc_name: &str) -> bool {
         for pid in pids_stdout.split_whitespace() {
-            let ps_out = match Command::new("ps")
+            let mut ps_cmd = Command::new("ps");
+            ps_cmd
                 .args(["-p", pid, "-o", "command="])
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .output()
-            {
+                .stderr(Stdio::null());
+            let ps_out = match run_command_with_timeout(ps_cmd, Duration::from_secs(5)) {
                 Ok(out) => out,
                 // `ps` 不可用（沙箱 / TCC 拒绝执行）时，旧实现直接按「运行中」处理，
                 // 客户端退出后残留的 native-messaging-host 会让界面永远显示运行中。
@@ -858,12 +859,11 @@ impl NativePlatformHost {
     /// 且不经过 `ps`，因此在沙箱 / TCC 受限环境里仍可读。
     #[cfg(target_os = "macos")]
     fn command_line_for_pid(pid: &str, pattern: &str) -> Option<String> {
-        let output = Command::new("pgrep")
-            .args(["-fl", &escape_pgrep_regex(pattern)])
+        let mut cmd = Command::new("pgrep");
+        cmd.args(["-fl", &escape_pgrep_regex(pattern)])
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
+            .stderr(Stdio::null());
+        let output = run_command_with_timeout(cmd, Duration::from_secs(5)).ok()?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         for line in stdout.lines() {
             let line = line.trim();
@@ -960,12 +960,11 @@ impl NativePlatformHost {
     #[cfg(target_os = "macos")]
     fn is_macos_bundle_process_present(app_name: &str) -> bool {
         let bundle_needle = format!("/{}/Contents/MacOS/", escape_pgrep_regex(app_name));
-        Command::new("pgrep")
-            .args(["-f", &bundle_needle])
+        let mut cmd = Command::new("pgrep");
+        cmd.args(["-f", &bundle_needle])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+            .stderr(Stdio::null());
+        run_command_with_timeout(cmd, Duration::from_secs(5)).is_ok_and(|out| out.status.success())
     }
 
     /// 判断 Electron 系 macOS 应用的**主进程**是否在运行。
@@ -992,22 +991,23 @@ impl NativePlatformHost {
         // `ps -axo` 的全进程遍历开销（实测 ps ≈25ms vs pgrep ≈13ms，
         // 而该函数在切号弹窗、窗口聚焦等路径上会被反复调用）。
         let bundle_needle = format!("/{}/Contents/MacOS/", escape_pgrep_regex(app_name));
-        if !Command::new("pgrep")
+        let mut prefilter = Command::new("pgrep");
+        prefilter
             .args(["-f", &bundle_needle])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+            .stderr(Stdio::null());
+        if !run_command_with_timeout(prefilter, Duration::from_secs(5))
+            .is_ok_and(|out| out.status.success())
         {
             return false;
         }
 
-        let output = match Command::new("ps")
+        let mut ps_cmd = Command::new("ps");
+        ps_cmd
             .args(["-axo", "pid=,command="])
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()
-        {
+            .stderr(Stdio::null());
+        let output = match run_command_with_timeout(ps_cmd, Duration::from_secs(5)) {
             Ok(out) => out,
             // 受限环境（沙箱 / TCC 拒绝执行 ps）下 `ps` 会直接失败。
             // 旧实现在这里假定「运行中」，于是客户端退出后残留的
@@ -1015,7 +1015,9 @@ impl NativePlatformHost {
             // `pgrep -fl` 输出的「pid + 完整命令行」与 `ps -axo pid=,command=`
             // 同构，可直接复用同一套主/辅助进程判定，无需降级为猜测。
             Err(_) => {
-                return match Command::new("pgrep").args(["-fl", &bundle_needle]).output() {
+                let mut fallback = Command::new("pgrep");
+                fallback.args(["-fl", &bundle_needle]);
+                return match run_command_with_timeout(fallback, Duration::from_secs(5)) {
                     Ok(pg) if !pg.stdout.is_empty() => Self::parse_macos_ps_has_main_process(
                         &String::from_utf8_lossy(&pg.stdout),
                         app_name,
@@ -1639,13 +1641,13 @@ impl PlatformHost for NativePlatformHost {
     fn running_clients(&self, tool_ids: &[String]) -> Result<HashMap<String, bool>, HostError> {
         #[cfg(target_os = "macos")]
         {
-            let output = Command::new("ps")
-                .args(["-axo", "pid=,command="])
+            let mut cmd = Command::new("ps");
+            cmd.args(["-axo", "pid=,command="])
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .output();
+                .stderr(Stdio::null());
+            let output = run_command_with_timeout(cmd, Duration::from_secs(5));
             let Ok(output) = output else {
-                // ps 不可用（沙箱 / TCC）时退回逐工具探测，保证语义不变
+                // ps 不可用（沙箱 / TCC）或探测超时：退回逐工具探测，保证语义不变
                 let mut out = HashMap::new();
                 for tool_id in tool_ids {
                     out.insert(tool_id.clone(), self.is_client_running(tool_id)?);

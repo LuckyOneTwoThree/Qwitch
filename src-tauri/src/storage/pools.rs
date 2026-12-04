@@ -2166,6 +2166,28 @@ impl QwitchDatabase {
         Ok(())
     }
 
+    /// 流式请求的最终状态同样是「转发过程中才知道」的：trace 在首字节后按成功落库，
+    /// 若上游中途断开/超时/超限，必须在结束时改记失败并回填 attempts（否则观测页会把
+    /// 被截断的请求统计成成功）。
+    pub fn update_trace_status(
+        &self,
+        trace_id: &str,
+        status: RoutingTraceStatus,
+        attempts: &[RoutingAttempt],
+    ) -> Result<(), StorageError> {
+        let status_str = match status {
+            RoutingTraceStatus::Success => "success",
+            RoutingTraceStatus::FailoverSuccess => "failover_success",
+            RoutingTraceStatus::Failed => "failed",
+        };
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "UPDATE gateway_request_logs SET status = ?1, attempts_json = ?2 WHERE trace_id = ?3",
+            params![status_str, serde_json::to_string(attempts)?, trace_id],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn format_beijing_trace_timestamp(
         created_at_rfc3339: &str,
         now_utc: chrono::DateTime<Utc>,
@@ -2237,7 +2259,7 @@ impl QwitchDatabase {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::CredentialEnvelope;
+    use crate::domain::{CredentialEnvelope, RoutingAttemptOutcome};
 
     fn temp_db(name: &str) -> (QwitchDatabase, [u8; 32], std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("qwitch-pool-db-{name}-{}", Uuid::new_v4()));
@@ -2708,5 +2730,62 @@ mod tests {
             QwitchDatabase::format_beijing_trace_timestamp("2025-12-31T15:00:00Z", now),
             "2025-12-31 23:00:00"
         );
+    }
+
+    /// 回归：流式请求的 trace 先按「成功」落库，上游中断时必须能改记失败并回填 attempts，
+    /// 否则观测页会把被截断的请求统计成成功。
+    #[test]
+    fn trace_status_can_be_downgraded_to_failed_after_stream_interruption() {
+        let (db, _key, dir) = temp_db("trace-status");
+        let trace = RoutingTraceItem {
+            id: "tr-interrupt".into(),
+            timestamp: "10:00:00".into(),
+            agent_id: TargetAgentId::Opencode,
+            pool_id: "pool-1".into(),
+            pool_name: "池".into(),
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            upstream_protocol: WireProtocolKind::OpenaiChat,
+            requested_model: "m".into(),
+            final_account_label: "A".into(),
+            final_tool_id: "trae_cn".into(),
+            final_model: "m".into(),
+            status: RoutingTraceStatus::Success,
+            cache_affinity_hit: false,
+            ttft_ms: 12,
+            total_tokens: 0,
+            attempts: vec![RoutingAttempt {
+                account_label: "A".into(),
+                tool_id: "trae_cn".into(),
+                model: "m".into(),
+                tier: None,
+                outcome: RoutingAttemptOutcome::Ok,
+                latency_ms: 12,
+                detail: "网关实时流式透传成功".into(),
+            }],
+        };
+        db.append_routing_trace(&trace).expect("append");
+        db.update_trace_tokens("tr-interrupt", 42).expect("tokens");
+
+        let mut attempts = trace.attempts.clone();
+        attempts[0]
+            .detail
+            .push_str(" | 流中断：上游超过 180 秒无数据，已中断");
+        db.update_trace_status("tr-interrupt", RoutingTraceStatus::Failed, &attempts)
+            .expect("status");
+
+        let traces = db.list_routing_traces(10).expect("list");
+        let got = traces
+            .iter()
+            .find(|t| t.id == "tr-interrupt")
+            .expect("trace 应存在");
+        assert_eq!(got.status, RoutingTraceStatus::Failed);
+        assert_eq!(got.total_tokens, 42, "用量回填不能被状态回填覆盖");
+        assert!(
+            got.attempts[0].detail.contains("流中断"),
+            "中断原因必须回填到 attempts: {:?}",
+            got.attempts[0].detail
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

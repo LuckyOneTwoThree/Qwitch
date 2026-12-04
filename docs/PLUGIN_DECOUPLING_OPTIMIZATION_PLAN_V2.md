@@ -499,3 +499,13 @@ flowchart LR
 **T1.4 v1 迁移**：仅存在于 `<data_dir>/adapters/` 的 v1 外部适配器在启动时包装为 adapter-only `RegisteredEgress`，并生成诚实的 v2 shim manifest（`provides` 全 false，账号能力按 `AdapterCapabilities` 映射）。首次迁移写入 `plugin_states.migrated_from_v1 = 1`，后续启动复用已落库的启用状态，不重复迁移；v1 目录保持只读，不删除、不移动。
 
 **T1.5 Phase 1 收口**：删除 `AppState.adapters` 与 `AppStateClientSwitcher.adapters`；`tool_adapter` / `tool_adapter_map` 只读插件快照，OAuth、切号、网关 401 刷新、批量任务不再持有启动期 legacy 映射。网关 `start_server` / `handle_http_connection` 的旧参数暂以 `_adapters` 保留以缩小测试改动面，Phase 4 拆分网关时删除。`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test`（526 + 3）全绿。
+
+---
+
+## 12. Phase 2 进度
+
+| 任务 | 状态 | 说明 |
+| --- | --- | --- |
+| T2.4 `AgentId` 边界切换 | 完成 | `AgentBinding.agent_id`、`StoredAgentBinding.agent_id` 切到 `AgentId`；`get_stored_agent_bindings` 不再丢弃合法外部 ID；命令入参放宽为 `AgentId`，再经 `require_builtin_agent` 收窄给内置 `agent_wiring`；网关按字符串比对绑定 |
+
+**T2.4 边界收敛**：`agent_wiring` / `stash_aad` / `TargetAgentId` 内部穷尽匹配保持不变，只在命令、SQLite、前端 DTO 边界使用 `AgentId`。写入 `agent_bindings.agent_id` 与 `stash:` AAD 的字节完全沿用 `as_str()`，存量密文无需迁移；新增 `agent_binding_roundtrips_external_agent_id` 锁定外部 ID 可往返。门禁：`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test`（527 + 3）/ `npx tsc --noEmit` / `npm test`（251）/ `npm run build` 全绿。

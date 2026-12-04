@@ -354,10 +354,17 @@ pub fn run() {
                             if b.mounted_pool_ids.is_empty() {
                                 continue;
                             }
+                            let Some(agent_id) = b
+                                .agent_id
+                                .builtin()
+                                .map(crate::domain::TargetAgentId::from)
+                            else {
+                                continue;
+                            };
                             let _ = crate::agent_wiring::apply_agent_wiring(
                                 &db,
                                 &master_key,
-                                b.agent_id,
+                                agent_id,
                                 &b.mounted_pool_ids,
                                 b.default_model_key.as_deref(),
                                 &b.options,

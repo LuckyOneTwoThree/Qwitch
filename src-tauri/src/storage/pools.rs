@@ -9,11 +9,11 @@ use super::cst_offset;
 use crate::domain::{
     default_channel_for_tool, default_model_options_for_tool, format_scoped_model_id,
     normalize_canonical_model_id, split_scoped_model_id, sync_pool_model_policies, AccountPool,
-    AccountStatus, AffinityMode, AgentBindingOptions, AgentBindingStatus, CodeArtsAuthMode,
-    CreatePoolInput, CreatePoolMemberInput, CredentialPayload, MemberTier, PoolMember,
-    PoolModelPolicy, PoolStrategy, RoutingAttempt, RoutingTraceItem, RoutingTraceStatus,
-    TargetAgentId, UpdatePoolPatch, UpstreamAccountCandidate, UpstreamModelOption,
-    WireProtocolKind,
+    AccountStatus, AffinityMode, AgentBindingOptions, AgentBindingStatus, AgentId,
+    CodeArtsAuthMode, CreatePoolInput, CreatePoolMemberInput, CredentialPayload, MemberTier,
+    PoolMember, PoolModelPolicy, PoolStrategy, RoutingAttempt, RoutingTraceItem,
+    RoutingTraceStatus, TargetAgentId, UpdatePoolPatch, UpstreamAccountCandidate,
+    UpstreamModelOption, WireProtocolKind,
 };
 use crate::storage::model_discovery::load_magpie_provider_models;
 use crate::storage::{crypto, QwitchDatabase, StorageError};
@@ -36,7 +36,7 @@ fn is_model_cache_fresh(updated_at: &str) -> bool {
 
 #[derive(Debug, Clone)]
 pub struct StoredAgentBinding {
-    pub agent_id: TargetAgentId,
+    pub agent_id: AgentId,
     pub mounted_pool_ids: Vec<String>,
     pub default_model_key: Option<String>,
     pub options: AgentBindingOptions,
@@ -1316,14 +1316,14 @@ impl QwitchDatabase {
         let stored_opt = self
             .get_stored_agent_bindings()?
             .into_iter()
-            .find(|b| b.agent_id == agent_id);
+            .find(|b| b.agent_id == AgentId::from(agent_id));
 
         if pools.iter().any(|p| p.id == dedicated_id) {
             let was_unbound = stored_opt
                 .as_ref()
                 .is_none_or(|b| b.mounted_pool_ids.is_empty());
             let mut binding = stored_opt.unwrap_or(StoredAgentBinding {
-                agent_id,
+                agent_id: AgentId::from(agent_id),
                 mounted_pool_ids: vec![dedicated_id.clone()],
                 default_model_key: None,
                 options: Default::default(),
@@ -1534,7 +1534,7 @@ impl QwitchDatabase {
         }
 
         let binding = StoredAgentBinding {
-            agent_id,
+            agent_id: AgentId::from(agent_id),
             mounted_pool_ids: vec![dedicated_id.clone()],
             default_model_key: next_default_key,
             options: stored_opt.map(|b| b.options).unwrap_or_default(),
@@ -1986,7 +1986,7 @@ impl QwitchDatabase {
 
         let mut out = Vec::new();
         for (aid, pools_json, def_key, opts_json, status_raw, last_hit) in rows {
-            let Some(agent_id) = TargetAgentId::from_id(&aid) else {
+            let Ok(agent_id) = AgentId::new(aid) else {
                 continue;
             };
             let mounted_pool_ids: Vec<String> = serde_json::from_str(&pools_json)?;
@@ -2445,6 +2445,38 @@ mod tests {
             assert_eq!(migrated.as_str(), raw_id);
             assert_eq!(format!("stash:{}:{path}", migrated.as_str()), expected);
         }
+    }
+
+    /// T2.4：存储边界必须接受并原样返回外部 Agent ID。
+    ///
+    /// 历史实现在读取时用 `TargetAgentId::from_id` 过滤，未知 ID 会被静默丢弃，
+    /// 导致声明式 Ingress 的绑定永远读不回来。这里锁定「未知但合法」的 ID 可往返。
+    #[test]
+    fn agent_binding_roundtrips_external_agent_id() {
+        let (db, _key, dir) = temp_db("external-agent-binding");
+        let external = AgentId::new("qoder_ingress").expect("valid external id");
+        db.upsert_agent_binding(&StoredAgentBinding {
+            agent_id: external.clone(),
+            mounted_pool_ids: vec!["pool-external".into()],
+            default_model_key: None,
+            options: AgentBindingOptions::default(),
+            status: AgentBindingStatus::Bound,
+            last_hit_at: None,
+        })
+        .expect("upsert external binding");
+
+        let stored = db
+            .get_stored_agent_bindings()
+            .expect("read bindings")
+            .into_iter()
+            .find(|b| b.agent_id == external)
+            .expect("external binding must not be dropped");
+        assert_eq!(stored.agent_id.as_str(), "qoder_ingress");
+        assert!(stored.agent_id.builtin().is_none());
+        assert_eq!(stored.mounted_pool_ids, vec!["pool-external".to_string()]);
+        assert_eq!(stored.status, AgentBindingStatus::Bound);
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -6731,7 +6731,7 @@ async fn handle_http_connection(
         .and_then(|a| {
             stored_bindings
                 .iter()
-                .find(|b| b.agent_id == a)
+                .find(|b| b.agent_id.as_str() == a.as_str())
                 .map(|b| b.mounted_pool_ids.clone())
         })
         .filter(|ids| !ids.is_empty());
@@ -6748,7 +6748,7 @@ async fn handle_http_connection(
         let target_agent = caller_agent.unwrap_or(TargetAgentId::Opencode);
         let mounted_ids = stored_bindings
             .iter()
-            .find(|b| b.agent_id == target_agent)
+            .find(|b| b.agent_id.as_str() == target_agent.as_str())
             .map(|b| b.mounted_pool_ids.clone())
             .unwrap_or_else(|| {
                 pools

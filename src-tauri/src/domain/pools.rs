@@ -480,7 +480,7 @@ pub struct AgentBindingOptions {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentBinding {
-    pub agent_id: TargetAgentId,
+    pub agent_id: crate::domain::AgentId,
     pub name: String,
     pub subtitle: String,
     pub protocol: WireProtocolKind,

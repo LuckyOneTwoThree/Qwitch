@@ -9,8 +9,9 @@ use crate::agent_wiring::{
 };
 use crate::commands::{load_app_settings, AppState, SETTINGS_KEY};
 use crate::domain::{
-    AccountPool, AgentBinding, CreatePoolInput, MemberTier, PoolStrategy, PoolWorkspaceState,
-    RunPoolSimulationInput, RunPoolSimulationResult, TargetAgentId, UpdatePoolPatch,
+    AccountPool, AgentBinding, AgentId, CreatePoolInput, MemberTier, PoolStrategy,
+    PoolWorkspaceState, RunPoolSimulationInput, RunPoolSimulationResult, TargetAgentId,
+    UpdatePoolPatch,
 };
 use crate::gateway::GatewayRuntime;
 use crate::storage::model_discovery::ProbeOutcome;
@@ -31,7 +32,7 @@ pub struct ClearAllAgentsResult {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentRunningState {
-    pub agent_id: TargetAgentId,
+    pub agent_id: AgentId,
     pub running: bool,
     pub cleared_pending_restart: bool,
 }
@@ -133,6 +134,18 @@ fn emit_workspace_updated(app: &AppHandle) {
     let _ = app.emit("qwitch://pool-workspace-updated", ());
 }
 
+/// 把边界 `AgentId` 收窄为内置枚举。
+///
+/// 命令层的 `AgentId` 允许外部声明式 Agent 的 ID 通过反序列化，
+/// 但内置接线流程（`agent_wiring`）目前只处理 6 个内置 Agent；
+/// 外部 Agent 的挂载由 Phase 2 的声明式 Ingress 接管。
+fn require_builtin_agent(agent_id: &AgentId) -> Result<TargetAgentId, String> {
+    agent_id
+        .builtin()
+        .map(TargetAgentId::from)
+        .ok_or_else(|| format!("暂不支持外部 Agent：{agent_id}"))
+}
+
 async fn run_pool_blocking<T, F>(f: F) -> Result<T, String>
 where
     T: Send + 'static,
@@ -176,7 +189,7 @@ pub async fn detect_agent_running_cmd(
             .into_iter()
             .filter(|agent_id| reg.as_ref().is_none_or(|r| r.is_enabled(agent_id.as_str())))
             .map(|agent_id| AgentRunningState {
-                agent_id,
+                agent_id: agent_id.into(),
                 running: snapshot
                     .as_deref()
                     .is_some_and(|s| agent_running_in_snapshot(agent_id, s)),
@@ -592,10 +605,13 @@ pub async fn update_gateway_port_cmd(
         let mut sync_errors: Vec<String> = Vec::new();
         for b in &ws.agent_bindings {
             if !b.mounted_pool_ids.is_empty() {
+                let Some(agent_id) = b.agent_id.builtin().map(TargetAgentId::from) else {
+                    continue;
+                };
                 if let Err(err) = apply_agent_wiring(
                     &db,
                     &master_key,
-                    b.agent_id,
+                    agent_id,
                     &b.mounted_pool_ids,
                     b.default_model_key.as_deref(),
                     &b.options,
@@ -717,6 +733,9 @@ pub async fn delete_account_pool(
 
         for b in stored {
             if b.mounted_pool_ids.contains(&pool_id) {
+                let Some(agent_id) = b.agent_id.builtin().map(TargetAgentId::from) else {
+                    continue;
+                };
                 let next_mounted: Vec<String> = b
                     .mounted_pool_ids
                     .into_iter()
@@ -725,7 +744,7 @@ pub async fn delete_account_pool(
                 apply_agent_wiring(
                     &db,
                     &master_key,
-                    b.agent_id,
+                    agent_id,
                     &next_mounted,
                     b.default_model_key.as_deref(),
                     &b.options,
@@ -1045,10 +1064,11 @@ fn update_agent_mounted_pools_sync(
     db: &QwitchDatabase,
     master_key: &[u8; 32],
     gateway: &GatewayRuntime,
-    agent_id: TargetAgentId,
+    agent_id: AgentId,
     mounted_pool_ids: Vec<String>,
     default_model_key: Option<String>,
 ) -> Result<PoolWorkspaceState, String> {
+    let builtin = require_builtin_agent(&agent_id)?;
     let gw = gateway.runtime_state();
     let pools = db
         .list_pools(master_key, &gateway.cooldown_snapshot())
@@ -1068,7 +1088,7 @@ fn update_agent_mounted_pools_sync(
     let _binding: AgentBinding = apply_agent_wiring(
         db,
         master_key,
-        agent_id,
+        builtin,
         &mounted_pool_ids,
         effective_default.as_deref(),
         &options,
@@ -1085,7 +1105,7 @@ fn update_agent_mounted_pools_sync(
 pub async fn update_agent_mounted_pools_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
-    agent_id: TargetAgentId,
+    agent_id: AgentId,
     mounted_pool_ids: Vec<String>,
     default_model_key: Option<String>,
 ) -> Result<PoolWorkspaceState, String> {
@@ -1111,7 +1131,7 @@ pub async fn update_agent_mounted_pools_cmd(
 pub async fn set_agent_default_model_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
-    agent_id: TargetAgentId,
+    agent_id: AgentId,
     model_key: String,
 ) -> Result<PoolWorkspaceState, String> {
     let db = Arc::clone(&state.db);
@@ -1137,10 +1157,11 @@ pub async fn set_agent_default_model_cmd(
             }
         }
         let options = existing.map(|b| b.options).unwrap_or_default();
+        let builtin = require_builtin_agent(&agent_id)?;
         let _ = apply_agent_wiring(
             &db,
             &master_key,
-            agent_id,
+            builtin,
             &mounted,
             Some(&model_key),
             &options,
@@ -1162,7 +1183,7 @@ pub async fn mount_pool_to_agents_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     pool_id: String,
-    agent_ids: Vec<TargetAgentId>,
+    agent_ids: Vec<AgentId>,
 ) -> Result<PoolWorkspaceState, String> {
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
@@ -1184,10 +1205,11 @@ pub async fn mount_pool_to_agents_cmd(
             }
             let options = existing.map(|b| b.options.clone()).unwrap_or_default();
             let def_key = existing.and_then(|b| b.default_model_key.clone());
+            let builtin = require_builtin_agent(&agent_id)?;
             apply_agent_wiring(
                 &db,
                 &master_key,
-                agent_id,
+                builtin,
                 &mounted,
                 def_key.as_deref(),
                 &options,
@@ -1209,7 +1231,7 @@ pub async fn mount_pool_to_agents_cmd(
 pub async fn unmount_pool_from_agent_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
-    agent_id: TargetAgentId,
+    agent_id: AgentId,
     pool_id: String,
 ) -> Result<PoolWorkspaceState, String> {
     let db = Arc::clone(&state.db);
@@ -1246,12 +1268,13 @@ pub async fn unmount_pool_from_agent_cmd(
 pub async fn unbind_agent_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
-    agent_id: TargetAgentId,
+    agent_id: AgentId,
 ) -> Result<PoolWorkspaceState, String> {
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
     let ws = run_pool_blocking(move || {
+        let builtin = require_builtin_agent(&agent_id)?;
         let gw = gateway.runtime_state();
         let pools = db
             .list_pools(&master_key, &gateway.cooldown_snapshot())
@@ -1259,7 +1282,7 @@ pub async fn unbind_agent_cmd(
         unbind_and_restore_agent(
             &db,
             &master_key,
-            agent_id,
+            builtin,
             &pools,
             &gw.host,
             gw.port,
@@ -1277,13 +1300,14 @@ pub async fn unbind_agent_cmd(
 pub async fn clear_agent_wiring_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
-    agent_id: TargetAgentId,
+    agent_id: AgentId,
     mode: String,
 ) -> Result<PoolWorkspaceState, String> {
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
     let ws = run_pool_blocking(move || {
+        let builtin = require_builtin_agent(&agent_id)?;
         let gw = gateway.runtime_state();
         let pools = db
             .list_pools(&master_key, &gateway.cooldown_snapshot())
@@ -1291,7 +1315,7 @@ pub async fn clear_agent_wiring_cmd(
         clear_agent_wiring(
             &db,
             &master_key,
-            agent_id,
+            builtin,
             &pools,
             &gw.host,
             gw.port,
@@ -1358,12 +1382,13 @@ pub async fn clear_all_agent_wiring_cmd(
 pub async fn repair_agent_drift_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
-    agent_id: TargetAgentId,
+    agent_id: AgentId,
 ) -> Result<PoolWorkspaceState, String> {
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
     let ws = run_pool_blocking(move || {
+        let builtin = require_builtin_agent(&agent_id)?;
         let gw = gateway.runtime_state();
         let pools = db
             .list_pools(&master_key, &gateway.cooldown_snapshot())
@@ -1377,7 +1402,7 @@ pub async fn repair_agent_drift_cmd(
         apply_agent_wiring(
             &db,
             &master_key,
-            agent_id,
+            builtin,
             &existing.mounted_pool_ids,
             existing.default_model_key.as_deref(),
             &existing.options,
@@ -1398,19 +1423,20 @@ pub async fn repair_agent_drift_cmd(
 pub async fn restart_agent_client_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
-    agent_id: TargetAgentId,
+    agent_id: AgentId,
 ) -> Result<PoolWorkspaceState, String> {
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
     let ws = tokio::task::spawn_blocking(move || {
+        let builtin = require_builtin_agent(&agent_id)?;
         let gw = gateway.runtime_state();
         let pools = db
             .list_pools(&master_key, &gateway.cooldown_snapshot())
             .map_err(|e| e.to_string())?;
         restart_agent_process(
             &db,
-            agent_id,
+            builtin,
             &pools,
             &gw.host,
             gw.port,
@@ -1429,13 +1455,14 @@ pub async fn restart_agent_client_cmd(
 pub async fn toggle_agent_option_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
-    agent_id: TargetAgentId,
+    agent_id: AgentId,
     key: String,
 ) -> Result<PoolWorkspaceState, String> {
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
     let ws = run_pool_blocking(move || {
+        let builtin = require_builtin_agent(&agent_id)?;
         let gw = gateway.runtime_state();
         let pools = db
             .list_pools(&master_key, &gateway.cooldown_snapshot())
@@ -1481,7 +1508,7 @@ pub async fn toggle_agent_option_cmd(
             apply_agent_wiring(
                 &db,
                 &master_key,
-                agent_id,
+                builtin,
                 &stored.mounted_pool_ids,
                 stored.default_model_key.as_deref(),
                 &stored.options,
@@ -1530,7 +1557,7 @@ pub async fn run_pool_simulation_cmd(
 pub async fn set_agent_tool_models_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
-    agent_id: TargetAgentId,
+    agent_id: AgentId,
     tool_id: String,
     model_ids: Vec<String>,
     default_model_key: Option<String>,
@@ -1539,9 +1566,10 @@ pub async fn set_agent_tool_models_cmd(
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
     let ws = run_pool_blocking(move || {
+        let builtin = require_builtin_agent(&agent_id)?;
         let gw = gateway.runtime_state();
         let (pool_id, binding) = db
-            .ensure_agent_dedicated_pool(&master_key, agent_id)
+            .ensure_agent_dedicated_pool(&master_key, builtin)
             .map_err(|e| e.to_string())?;
         db.set_pool_tool_models(&master_key, &pool_id, &tool_id, &model_ids)
             .map_err(|e| e.to_string())?;
@@ -1552,7 +1580,7 @@ pub async fn set_agent_tool_models_cmd(
         let _ = apply_agent_wiring(
             &db,
             &master_key,
-            agent_id,
+            builtin,
             &[pool_id],
             effective_default.as_deref(),
             &binding.options,
@@ -1588,7 +1616,7 @@ pub struct AgentToolModelPlanInput {
 pub async fn set_agent_tool_models_batch_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
-    agent_id: TargetAgentId,
+    agent_id: AgentId,
     entries: Vec<AgentToolModelPlanInput>,
 ) -> Result<PoolWorkspaceState, String> {
     if entries.is_empty() {
@@ -1605,9 +1633,10 @@ pub async fn set_agent_tool_models_batch_cmd(
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
     let ws = run_pool_blocking(move || {
+        let builtin = require_builtin_agent(&agent_id)?;
         let gw = gateway.runtime_state();
         let (pool_id, binding) = db
-            .ensure_agent_dedicated_pool(&master_key, agent_id)
+            .ensure_agent_dedicated_pool(&master_key, builtin)
             .map_err(|e| e.to_string())?;
         for entry in &entries {
             db.set_pool_tool_models(&master_key, &pool_id, &entry.tool_id, &entry.model_ids)
@@ -1623,7 +1652,7 @@ pub async fn set_agent_tool_models_batch_cmd(
         let _ = apply_agent_wiring(
             &db,
             &master_key,
-            agent_id,
+            builtin,
             &[pool_id],
             effective_default.as_deref(),
             &binding.options,
@@ -1645,7 +1674,7 @@ pub async fn set_agent_tool_models_batch_cmd(
 pub async fn update_agent_tool_schedule_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
-    agent_id: TargetAgentId,
+    agent_id: AgentId,
     tool_id: String,
     ordered_account_ids: Vec<String>,
     enabled_account_ids: Vec<String>,
@@ -1657,9 +1686,10 @@ pub async fn update_agent_tool_schedule_cmd(
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
     let ws = run_pool_blocking(move || {
+        let builtin = require_builtin_agent(&agent_id)?;
         let gw = gateway.runtime_state();
         let (pool_id, binding) = db
-            .ensure_agent_dedicated_pool(&master_key, agent_id)
+            .ensure_agent_dedicated_pool(&master_key, builtin)
             .map_err(|e| e.to_string())?;
         db.update_pool_tool_account_schedule(
             &master_key,
@@ -1679,7 +1709,7 @@ pub async fn update_agent_tool_schedule_cmd(
             let _ = apply_agent_wiring(
                 &db,
                 &master_key,
-                agent_id,
+                builtin,
                 &[pool_id],
                 binding.default_model_key.as_deref(),
                 &binding.options,

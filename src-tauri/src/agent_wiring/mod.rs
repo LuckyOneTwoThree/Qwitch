@@ -5,7 +5,7 @@ use std::process::Command;
 use crate::adapter::write_private_file_atomic;
 use crate::domain::{
     compute_agent_exposed_models, AccountPool, AgentBinding, AgentBindingOptions,
-    AgentBindingStatus, AgentExposedModel, TargetAgentId, WireProtocolKind,
+    AgentBindingStatus, AgentExposedModel, AgentId, TargetAgentId, WireProtocolKind,
 };
 use crate::storage::pools::StoredAgentBinding;
 use crate::storage::QwitchDatabase;
@@ -1237,14 +1237,18 @@ pub fn reconcile_pending_restarts_with_snapshot(
         if stored.status != AgentBindingStatus::NeedsRestart {
             continue;
         }
+        // 内置 Agent 才参与「待重启」对账；外部声明式 Ingress 由插件自行处理。
+        let Some(agent_id) = stored.agent_id.builtin().map(TargetAgentId::from) else {
+            continue;
+        };
         if stored.mounted_pool_ids.is_empty() {
             stored.status = AgentBindingStatus::Unbound;
             stored.options.pending_restart_pids = None;
             let _ = db.upsert_agent_binding(&stored);
-            cleared.push(stored.agent_id);
+            cleared.push(agent_id);
             continue;
         }
-        let current_pids = agent_pids_in_snapshot(stored.agent_id, snapshot);
+        let current_pids = agent_pids_in_snapshot(agent_id, snapshot);
         if is_pending_restart_satisfied(
             stored.options.pending_restart_pids.as_deref(),
             &current_pids,
@@ -1252,7 +1256,7 @@ pub fn reconcile_pending_restarts_with_snapshot(
             stored.status = AgentBindingStatus::Bound;
             stored.options.pending_restart_pids = None;
             if db.upsert_agent_binding(&stored).is_ok() {
-                cleared.push(stored.agent_id);
+                cleared.push(agent_id);
             }
         } else if stored.options.pending_restart_pids.is_none() && !current_pids.is_empty() {
             // 兼容旧版本落盘的 NeedsRestart 记录：首次补录当前 PID，之后用户手动重启即可自动识别清除
@@ -1345,7 +1349,9 @@ fn agent_meta(agent_id: TargetAgentId) -> (&'static str, &'static str, WireProto
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_agent_binding_dto(
+    agent_id: TargetAgentId,
     stored: &StoredAgentBinding,
     all_pools: &[AccountPool],
     host: &str,
@@ -1355,16 +1361,10 @@ pub fn build_agent_binding_dto(
     // 批量构建时传入的一次性进程快照；单条构建传 None 由本函数自行探测
     running_snapshot: Option<&str>,
 ) -> AgentBinding {
-    let paths = resolve_agent_paths(stored.agent_id, &stored.options, base_dir_override);
+    let paths = resolve_agent_paths(agent_id, &stored.options, base_dir_override);
     let mut options = stored.options.clone();
-    let drift_reason = check_disk_drift(
-        stored.agent_id,
-        &stored.mounted_pool_ids,
-        &paths,
-        port,
-        &options,
-    );
-    if stored.agent_id == TargetAgentId::Dsh {
+    let drift_reason = check_disk_drift(agent_id, &stored.mounted_pool_ids, &paths, port, &options);
+    if agent_id == TargetAgentId::Dsh {
         let creds_written = paths
             .files
             .get(2)
@@ -1384,7 +1384,7 @@ pub fn build_agent_binding_dto(
     };
 
     let (before_snippet, after_snippet) = build_agent_config_snippets(
-        stored.agent_id,
+        agent_id,
         &stored.mounted_pool_ids,
         stored.default_model_key.as_deref(),
         all_pools,
@@ -1394,8 +1394,8 @@ pub fn build_agent_binding_dto(
         status == AgentBindingStatus::Drifted,
     );
 
-    let (name, subtitle, protocol) = agent_meta(stored.agent_id);
-    let proxy_warning = if stored.agent_id == TargetAgentId::CodexDesktop && global_proxy {
+    let (name, subtitle, protocol) = agent_meta(agent_id);
+    let proxy_warning = if agent_id == TargetAgentId::CodexDesktop && global_proxy {
         Some(
             "检测到系统开启 HTTP 全局代理，Codex 内置 reqwest 默认不读系统忽略列表，直连 127.0.0.1 可能返回 502（建议设置 NO_PROXY=127.0.0.1,localhost）"
                 .into(),
@@ -1405,7 +1405,7 @@ pub fn build_agent_binding_dto(
     };
 
     let restart_hint = if status == AgentBindingStatus::NeedsRestart {
-        Some(match stored.agent_id {
+        Some(match agent_id {
             TargetAgentId::ClaudeDesktop => {
                 "Claude 桌面版仅在启动时读取 3p 配置，请重启以拉取最新多号池 /v1/models".into()
             }
@@ -1419,15 +1419,15 @@ pub fn build_agent_binding_dto(
     };
 
     AgentBinding {
-        agent_id: stored.agent_id,
+        agent_id: agent_id.into(),
         name: name.into(),
         subtitle: subtitle.into(),
         protocol,
         config_path: paths.primary_display,
         installed: paths.installed,
         running: match running_snapshot {
-            Some(snapshot) => agent_running_in_snapshot(stored.agent_id, snapshot),
-            None => is_agent_app_running(stored.agent_id),
+            Some(snapshot) => agent_running_in_snapshot(agent_id, snapshot),
+            None => is_agent_app_running(agent_id),
         },
         version: paths.version,
         status,
@@ -1438,7 +1438,7 @@ pub fn build_agent_binding_dto(
         restart_hint,
         last_hit_at: stored.last_hit_at.clone(),
         options,
-        gateway_token: Some(agent_token(stored.agent_id)),
+        gateway_token: Some(agent_token(agent_id)),
         before_snippet,
         after_snippet,
     }
@@ -1465,10 +1465,10 @@ pub fn inspect_all_agent_bindings(
     for agent_id in TargetAgentId::all() {
         let stored = stored_list
             .iter()
-            .find(|b| b.agent_id == agent_id)
+            .find(|b| b.agent_id == AgentId::from(agent_id))
             .cloned()
             .unwrap_or_else(|| StoredAgentBinding {
-                agent_id,
+                agent_id: agent_id.into(),
                 mounted_pool_ids: Vec::new(),
                 default_model_key: None,
                 options: default_options_for_agent(agent_id),
@@ -1476,6 +1476,7 @@ pub fn inspect_all_agent_bindings(
                 last_hit_at: None,
             });
         out.push(build_agent_binding_dto(
+            agent_id,
             &stored,
             all_pools,
             host,
@@ -2468,7 +2469,7 @@ pub fn apply_agent_wiring(
     };
 
     let stored = StoredAgentBinding {
-        agent_id,
+        agent_id: agent_id.into(),
         mounted_pool_ids: mounted_pool_ids.to_vec(),
         default_model_key: effective_default_key,
         options: clean_opts,
@@ -2479,6 +2480,7 @@ pub fn apply_agent_wiring(
         .map_err(|e| e.to_string())?;
 
     Ok(build_agent_binding_dto(
+        agent_id,
         &stored,
         all_pools,
         host,
@@ -3030,7 +3032,10 @@ pub fn clear_agent_wiring(
     let existing_opts = db
         .get_stored_agent_bindings()
         .ok()
-        .and_then(|list| list.into_iter().find(|b| b.agent_id == agent_id))
+        .and_then(|list| {
+            list.into_iter()
+                .find(|b| b.agent_id == AgentId::from(agent_id))
+        })
         .map(|b| b.options)
         .unwrap_or_else(|| default_options_for_agent(agent_id));
     let paths = resolve_agent_paths(agent_id, &existing_opts, base_dir_override);
@@ -3039,7 +3044,7 @@ pub fn clear_agent_wiring(
     let mut existing_opts = existing_opts;
     existing_opts.pending_restart_pids = None;
     let stored = StoredAgentBinding {
-        agent_id,
+        agent_id: agent_id.into(),
         mounted_pool_ids: Vec::new(),
         default_model_key: None,
         options: existing_opts,
@@ -3050,6 +3055,7 @@ pub fn clear_agent_wiring(
         .map_err(|e| e.to_string())?;
     let _ = db.clear_agent_dedicated_pool_models(agent_id);
     Ok(build_agent_binding_dto(
+        agent_id,
         &stored,
         all_pools,
         host,
@@ -3128,14 +3134,17 @@ pub fn unbind_and_restore_agent(
     let existing_opts = db
         .get_stored_agent_bindings()
         .ok()
-        .and_then(|list| list.into_iter().find(|b| b.agent_id == agent_id))
+        .and_then(|list| {
+            list.into_iter()
+                .find(|b| b.agent_id == AgentId::from(agent_id))
+        })
         .map(|b| b.options)
         .unwrap_or_else(|| default_options_for_agent(agent_id));
 
     let mut existing_opts = existing_opts;
     existing_opts.pending_restart_pids = None;
     let stored = StoredAgentBinding {
-        agent_id,
+        agent_id: agent_id.into(),
         mounted_pool_ids: Vec::new(),
         default_model_key: None,
         options: existing_opts,
@@ -3147,6 +3156,7 @@ pub fn unbind_and_restore_agent(
     let _ = db.clear_agent_dedicated_pool_models(agent_id);
 
     Ok(build_agent_binding_dto(
+        agent_id,
         &stored,
         all_pools,
         host,
@@ -3456,9 +3466,9 @@ pub fn restart_agent_process(
     let stored_list = db.get_stored_agent_bindings().map_err(|e| e.to_string())?;
     let mut stored = stored_list
         .into_iter()
-        .find(|b| b.agent_id == agent_id)
+        .find(|b| b.agent_id == AgentId::from(agent_id))
         .unwrap_or_else(|| StoredAgentBinding {
-            agent_id,
+            agent_id: agent_id.into(),
             mounted_pool_ids: Vec::new(),
             default_model_key: None,
             options: default_options_for_agent(agent_id),
@@ -3529,6 +3539,7 @@ pub fn restart_agent_process(
         .map_err(|e| e.to_string())?;
 
     Ok(build_agent_binding_dto(
+        agent_id,
         &stored,
         all_pools,
         host,
@@ -3573,7 +3584,7 @@ mod tests {
         let mut options = default_options_for_agent(TargetAgentId::CodexDesktop);
         options.pending_restart_pids = Some(vec![4242]);
         db.upsert_agent_binding(&StoredAgentBinding {
-            agent_id: TargetAgentId::CodexDesktop,
+            agent_id: TargetAgentId::CodexDesktop.into(),
             mounted_pool_ids: vec!["pool-x".into()],
             default_model_key: None,
             options,
@@ -3592,7 +3603,7 @@ mod tests {
                 .get_stored_agent_bindings()
                 .expect("read bindings")
                 .into_iter()
-                .find(|b| b.agent_id == TargetAgentId::CodexDesktop)
+                .find(|b| b.agent_id == AgentId::from(TargetAgentId::CodexDesktop))
                 .expect("binding exists");
             assert_eq!(
                 stored.status,
@@ -3618,7 +3629,7 @@ mod tests {
             .get_stored_agent_bindings()
             .expect("read bindings")
             .into_iter()
-            .find(|b| b.agent_id == TargetAgentId::CodexDesktop)
+            .find(|b| b.agent_id == AgentId::from(TargetAgentId::CodexDesktop))
             .expect("binding exists");
         assert_eq!(
             stored.status,
@@ -3832,7 +3843,7 @@ mod tests {
                 .unwrap();
         let dsh = inspected
             .iter()
-            .find(|b| b.agent_id == TargetAgentId::Dsh)
+            .find(|b| b.agent_id == AgentId::from(TargetAgentId::Dsh))
             .unwrap();
         assert_eq!(dsh.status, AgentBindingStatus::Drifted);
 

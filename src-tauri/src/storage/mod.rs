@@ -488,9 +488,15 @@ impl QwitchDatabase {
                          status = {status_sql},
                          encrypted_credential = ?5, has_local_snapshot = ?6, has_api_token = ?7,
                          device_id_masked = ?8, device_type = ?9,
-                         credential_expires_at = ?10, renewal_mode = ?11, updated_at = ?12
+                         credential_expires_at = ?10, renewal_mode = ?11, updated_at = ?12,
+                         uid_hash = ?14
                      WHERE id = ?13"
                 );
+                // uid_hash 必须跟随合并后的权威 uid 同步刷新：否则某账号曾以 fallback UID 落库、
+                // 之后以真实 UID 再次导入时，查找键 (tool_id, uid_hash) 仍匹配不到旧行，
+                // 会走 INSERT 生成重复账号。这里与 uid_masked 一致地取 merged.uid。
+                let merged_uid_hash =
+                    crypto::compute_uid_hash_hmac(master_key, &merged.tool_id, &merged.uid);
                 conn.execute(
                     &update_sql,
                     params![
@@ -506,7 +512,8 @@ impl QwitchDatabase {
                         cred_expires_at,
                         renewal_mode,
                         now,
-                        id
+                        id,
+                        merged_uid_hash
                     ],
                 )?;
                 id

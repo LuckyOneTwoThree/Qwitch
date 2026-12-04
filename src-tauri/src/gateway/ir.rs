@@ -143,6 +143,13 @@ pub struct IrRequest {
     pub temperature: Option<f64>,
     /// 客户端显式指定的思考模式；`None` 表示未指定。
     pub thinking: Option<ThinkingMode>,
+    /// 会话/对话标识（网关从 `x-conversation-id` / `x-session-id` 解析）。
+    ///
+    /// Trae 的 `session_id` 需要**同一对话的多轮请求保持一致**：Trae 按请求携带的 session
+    /// 计数会话，一次用户发送里跨多步（回传 tool 结果、重试、另一函数作答）算同一会话。
+    /// 若每轮换新 session，Trae 会把每轮当成全新对话、丢失上下文，多轮工具任务会退化成
+    /// 「回个短句、不干活」。其它上游可忽略此字段。
+    pub session: Option<String>,
 }
 
 impl IrRequest {
@@ -424,6 +431,7 @@ pub fn parse_openai_chat_request(body: &Value) -> Result<IrRequest, String> {
         max_tokens,
         temperature,
         thinking: parse_chat_thinking(body),
+        session: None,
     })
 }
 
@@ -566,6 +574,7 @@ pub fn parse_anthropic_messages_request(body: &Value) -> Result<IrRequest, Strin
         max_tokens,
         temperature,
         thinking: parse_anthropic_thinking(body),
+        session: None,
     })
 }
 
@@ -740,6 +749,7 @@ pub fn parse_openai_responses_request(body: &Value) -> Result<IrRequest, String>
         max_tokens,
         temperature,
         thinking: parse_responses_thinking(body),
+        session: None,
     })
 }
 

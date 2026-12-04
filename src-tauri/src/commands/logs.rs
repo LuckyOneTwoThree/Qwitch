@@ -65,7 +65,8 @@ pub async fn unarchive_action_logs(
 ) -> Result<usize, String> {
     let db = Arc::clone(&state.db);
     let count = tokio::task::spawn_blocking(move || {
-        db.unarchive_action_logs(&request).map_err(|e| e.to_string())
+        db.unarchive_action_logs(&request)
+            .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("取消归档日志任务失败: {e}"))??;

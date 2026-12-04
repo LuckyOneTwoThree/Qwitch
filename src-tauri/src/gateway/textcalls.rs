@@ -326,14 +326,19 @@ pub(crate) fn has_marker_start(text: &str) -> bool {
     if text.contains("DSML") || text.to_ascii_lowercase().contains("<tool_call") {
         return true;
     }
-    // 尾巴可能是刚写了一半的标记头：`<` 之后只有斜杠/空白/竖线
+    // 尾巴可能是刚写了一半的标记头。除了 `<` 之后的斜杠/空白/竖线，还要覆盖标记关键字
+    // 本身被切断的情况：例如流分片恰停在 `<｜｜DS` / `<｜｜DSM`，此时尾部含字母 D/S/M/L
+    // （或 `<tool_call` 的字母）也必须继续扣留，否则半截标记会被当正文放行、
+    // 后续帧不再进扣留，导致工具调用退化成纯文本标签。
     match text.rfind('<') {
         Some(at) => {
             let tail = &text[at + 1..];
-            tail.chars().count() <= 8
-                && tail
-                    .chars()
-                    .all(|c| matches!(c, '/' | ' ' | '\t' | '\n' | '\r' | '|' | '｜'))
+            // 关键字前缀允许的最大长度（`tool_call` 较长，留足余量）
+            tail.chars().count() <= 16
+                && tail.chars().all(|c| {
+                    matches!(c, '/' | ' ' | '\t' | '\n' | '\r' | '|' | '｜')
+                        || "DSMLdsmltool_calk".contains(c)
+                })
         }
         None => false,
     }
@@ -518,6 +523,32 @@ mod tests {
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// 回归：标记关键字被流分片切断在字母中间（`<｜｜D` / `<｜｜DS` / `<｜｜DSM`）时，
+    /// `has_marker_start` 必须仍判定为「可能延续」而继续扣留；否则半截标记会被当正文放行，
+    /// 后续帧不再进扣留，工具调用退化成纯文本标签。
+    #[test]
+    fn marker_prefix_cut_mid_keyword_still_held() {
+        for (cut, want) in [
+            ("<", true),
+            ("<｜", true),
+            ("<｜｜", true),
+            ("<｜｜D", true),
+            ("<｜｜DS", true),
+            ("<｜｜DSM", true),
+            ("<｜｜DSML", true),
+            ("<tool_c", true),
+            ("<tool_cal", true),
+            ("正常文本 a ", false),
+            ("普通 <code> 片段", false),
+        ] {
+            assert_eq!(
+                has_marker_start(&format!("前文一些字{cut}")),
+                want,
+                "prefix {cut:?} 的 has_marker_start 判定错误"
+            );
+        }
     }
 
     /// 真实输出：双全角竖线、标签名前一个空格、闭合标签漏掉末尾竖线。

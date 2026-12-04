@@ -3977,14 +3977,20 @@ mod tests {
 
         Mock::given(method("POST"))
             .and(path("/alice/ug/campaign/v3/detail/"))
-            .and(header("cookie", "sessionid=snapshot-only-cookie; odin_tt=abc"))
+            .and(header(
+                "cookie",
+                "sessionid=snapshot-only-cookie; odin_tt=abc",
+            ))
             .respond_with(CheckinStateResponder::new(1, 1))
             .mount(&server)
             .await;
 
         Mock::given(method("POST"))
             .and(path("/alice/commerce/sale/subscription/list/"))
-            .and(header("cookie", "sessionid=snapshot-only-cookie; odin_tt=abc"))
+            .and(header(
+                "cookie",
+                "sessionid=snapshot-only-cookie; odin_tt=abc",
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "code": 0,
                 "data": { "groups": [] }
@@ -3994,7 +4000,10 @@ mod tests {
 
         Mock::given(method("POST"))
             .and(path("/alice/ug/campaign/landing/get"))
-            .and(header("cookie", "sessionid=snapshot-only-cookie; odin_tt=abc"))
+            .and(header(
+                "cookie",
+                "sessionid=snapshot-only-cookie; odin_tt=abc",
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "code": 0,
                 "data": {
@@ -4010,7 +4019,10 @@ mod tests {
 
         Mock::given(method("POST"))
             .and(path("/alice/ug/campaign/landing/checkin"))
-            .and(header("cookie", "sessionid=snapshot-only-cookie; odin_tt=abc"))
+            .and(header(
+                "cookie",
+                "sessionid=snapshot-only-cookie; odin_tt=abc",
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "code": 0,
                 "data": { "checked_in": true, "continuous_days": 3 }

@@ -446,9 +446,7 @@ impl GatewayRuntime {
         adapters: Arc<HashMap<String, Arc<dyn ToolAdapter>>>,
     ) -> Result<u16, String> {
         let _lifecycle = self.lifecycle_lock.lock().await;
-        let gen_at_start = self
-            .lifecycle_gen
-            .load(std::sync::atomic::Ordering::SeqCst);
+        let gen_at_start = self.lifecycle_gen.load(std::sync::atomic::Ordering::SeqCst);
         let (host, port, already_running) = {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             (g.host.clone(), g.port, g.running)
@@ -472,11 +470,7 @@ impl GatewayRuntime {
         let listener = TcpListener::bind(format!("{host}:{port}"))
             .await
             .map_err(|e| format!("无法绑定网关端口 {host}:{port}: {e}"))?;
-        if self
-            .lifecycle_gen
-            .load(std::sync::atomic::Ordering::SeqCst)
-            != gen_at_start
-        {
+        if self.lifecycle_gen.load(std::sync::atomic::Ordering::SeqCst) != gen_at_start {
             return Err("网关在启动过程中被停止".into());
         }
         let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
@@ -524,11 +518,7 @@ impl GatewayRuntime {
 
         {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if self
-                .lifecycle_gen
-                .load(std::sync::atomic::Ordering::SeqCst)
-                != gen_at_start
-            {
+            if self.lifecycle_gen.load(std::sync::atomic::Ordering::SeqCst) != gen_at_start {
                 let _ = tx.send(());
                 handle.abort();
                 return Err("网关在启动过程中被停止".into());
@@ -1887,6 +1877,27 @@ fn is_workbuddy_channel_blocked(status: u16, body: &str) -> bool {
 const MAX_UPSTREAM_BODY: u64 = 64 * 1024 * 1024;
 const SSE_RELAY_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 const MAX_SSE_LINE_BUF_BYTES: usize = 8 * 1024 * 1024;
+/// 向客户端写一帧的写超时：慢读/挂起客户端（TCP 窗口为 0）会让 write_all 永久阻塞，
+/// 从而一直持有连接信号量 permit；128 个这类连接即可耗尽并发额度导致新连接 503。
+/// 超时即丢弃该连接（I/O 错误返回，连接任务结束并释放 permit）。
+const CLIENT_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// 带超时地向客户端写入一整块并 flush。超时返回 TimedOut I/O 错误，供调用方终止连接释放资源。
+async fn write_client_frame(stream: &mut TcpStream, bytes: &[u8]) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    match tokio::time::timeout(CLIENT_WRITE_TIMEOUT, async {
+        stream.write_all(bytes).await?;
+        stream.flush().await
+    })
+    .await
+    {
+        Ok(r) => r,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "向客户端写入超时（疑似慢读/挂起连接），已断开",
+        )),
+    }
+}
 
 async fn read_bounded_response_bytes(
     mut resp: reqwest::Response,
@@ -2419,6 +2430,26 @@ pub(crate) async fn send_codearts_stream(
 /// 工具回合也必须按 Trae 的原生形状回灌：assistant 带 `tool_calls`
 /// （`function_call.{name,arguments}`），tool 回合带 `tool_call_id`。少了它们，上游认不出
 /// 「这条结果是哪一次调用」，模型只能在正文里把调用写出来——那正是 DSML 乱码的来源。
+/// 由会话 key 派生**稳定**、UUID 形态的 Trae `session_id`：同一对话多轮得到同一个值，
+/// 使 Trae 把它们当作同一会话（保留上下文与工具链）。用 SHA-256 前 16 字节拼成 UUID 文本，
+/// 设置版本位为 4，仅借用 UUID 形态，非随机。
+fn stable_session_uuid(session_key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"qwitch-trae-session|");
+    hasher.update(session_key.as_bytes());
+    let d = hasher.finalize();
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&d[..16]);
+    // 版本位 4 / variant 位，保证形态合法
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    )
+}
+
 fn build_trae_body_with_route(ir_req: &IrRequest, route: &TraeRouteMeta) -> Result<Value, String> {
     let openai_body = to_upstream_openai_chat_body(ir_req, &route.config_name, true, None);
     let tools: Vec<Value> = openai_body
@@ -2444,7 +2475,7 @@ fn build_trae_body_with_route(ir_req: &IrRequest, route: &TraeRouteMeta) -> Resu
                         .cloned()
                         .unwrap_or_default();
                     if raw_calls.is_empty() {
-                        messages.push(json!({ "role": role, "content": [{ "text": text }] }));
+                        messages.push(json!({ "role": role, "content": trae_text_blocks(&text) }));
                         continue;
                     }
                     if native {
@@ -2456,7 +2487,7 @@ fn build_trae_body_with_route(ir_req: &IrRequest, route: &TraeRouteMeta) -> Resu
                                 "content": if text.is_empty() {
                                     Value::Null
                                 } else {
-                                    json!([{ "text": text }])
+                                    trae_text_blocks(&text)
                                 },
                                 "tool_calls": calls,
                             }));
@@ -2470,7 +2501,7 @@ fn build_trae_body_with_route(ir_req: &IrRequest, route: &TraeRouteMeta) -> Resu
                             text.push_str(&line);
                         }
                     }
-                    messages.push(json!({ "role": role, "content": [{ "text": text }] }));
+                    messages.push(json!({ "role": role, "content": trae_text_blocks(&text) }));
                 }
                 "tool" => {
                     let id = m.get("tool_call_id").and_then(Value::as_str).unwrap_or("");
@@ -2484,22 +2515,41 @@ fn build_trae_body_with_route(ir_req: &IrRequest, route: &TraeRouteMeta) -> Resu
                         messages.push(json!({
                             "role": "tool",
                             "tool_call_id": id,
-                            "content": [{ "text": text }],
+                            "content": trae_text_blocks(&text),
                         }));
                     } else {
                         let id = if id.is_empty() { "?" } else { id };
                         let text = format!("Result of the tool (call {id}):\n{text}");
-                        messages.push(json!({ "role": "user", "content": [{ "text": text }] }));
+                        messages
+                            .push(json!({ "role": "user", "content": trae_text_blocks(&text) }));
                     }
                 }
-                _ => messages.push(json!({ "role": role, "content": [{ "text": text }] })),
+                _ => messages.push(json!({ "role": role, "content": trae_text_blocks(&text) })),
             }
         }
     }
     if messages.is_empty() {
         return Err("Trae 请求体为空（无有效对话消息）".to_string());
     }
+    // Trae 不接受两条同角色消息相邻（agent 常产生「我先看一下」+ 紧接着的调用、或多段
+    // assistant 轮）。按 Trae 自己的做法折叠：连续 assistant 合并正文并拼接 tool_calls，
+    // 连续 user 合并正文；tool 回合自成一条、不与任何消息合并。不合并时上游可能错位解析、
+    // 工具链断裂。
+    let messages = merge_trae_consecutive_roles(messages);
 
+    // session_id 必须**同一对话的多轮保持一致**：Trae 按请求携带的 session 计数会话，
+    // 一次用户发送里跨多步（回传 tool 结果、重试、另一函数作答）算同一会话；若每轮换新
+    // UUID，Trae 会把每轮当成全新对话、丢掉上下文，多轮 Agent 任务会退化成「回个短句、
+    // 不干活」。这里用会话 key 的稳定哈希生成 UUID 形态的 session_id；无会话 key 时回退随机。
+    let session_id = match ir_req
+        .session
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(sk) => stable_session_uuid(sk),
+        None => Uuid::new_v4().to_string(),
+    };
     let mut body = json!({
         "messages": messages,
         "function": "chat_v3",
@@ -2507,8 +2557,9 @@ fn build_trae_body_with_route(ir_req: &IrRequest, route: &TraeRouteMeta) -> Resu
         "model": route.config_name,
         "stream": true,
         "request_id": Uuid::new_v4().to_string(),
-        "session_id": Uuid::new_v4().to_string(),
+        "session_id": session_id,
     });
+
     if let Some(model_name) = route
         .model_name
         .as_deref()
@@ -2525,12 +2576,21 @@ fn build_trae_body_with_route(ir_req: &IrRequest, route: &TraeRouteMeta) -> Resu
         body["reasoning_effort"] = json!(effort);
     }
     let most_out = route.max_output_tokens.filter(|&n| n > 0);
-    if let Some(asked) = ir_req.max_tokens.filter(|&n| n > 0) {
-        let clamped = most_out.map(|m| asked.min(m)).unwrap_or(asked);
-        body["max_tokens"] = json!(clamped);
+    // Trae 的 `llm_utils_chat` 在请求未带 max_tokens 时会把同一模型的回复**砍在 2000
+    // 输出 token**（magpie/opencode-trae-auth index.mjs 真实抓包注释：enterprise 席位
+    // "every reply stopped at exactly 2000 output tokens"）。Agent 场景常不显式给
+    // max_tokens，若不兜底，模型会在 2000 token 处突兀停住，表现为「回复很短、任务没做完」。
+    // 因此这里**始终**下发 max_tokens：显式值按模型上限收敛，否则用模型上限，再否则给
+    // 一个足够大的安全默认，避免 2000 截断。
+    const TRAE_DEFAULT_MAX_TOKENS: u64 = 8192;
+    let effective_max = if let Some(asked) = ir_req.max_tokens.filter(|&n| n > 0) {
+        most_out.map(|m| asked.min(m)).unwrap_or(asked)
     } else if let Some(most) = most_out {
-        body["max_tokens"] = json!(most);
-    }
+        most
+    } else {
+        TRAE_DEFAULT_MAX_TOKENS
+    };
+    body["max_tokens"] = json!(effective_max);
     if route.is_max {
         if let Some(win) = route.context_window.filter(|&w| w > 0) {
             let out_budget = body.get("max_tokens").and_then(Value::as_u64).unwrap_or(0);
@@ -2597,6 +2657,81 @@ fn trae_message_text(m: &Value) -> String {
             .join(""),
         _ => String::new(),
     }
+}
+
+/// 构造 Trae 的文本内容块数组：`[{ "type": "text", "text": ... }]`。
+/// 带 `type` 是 Trae `LLMRawMessageContent` 的规范形态（参考 magpie 抓包实现），
+/// 工具轮/tool 回合缺 `type` 更易被服务端读成异常。
+fn trae_text_blocks(text: &str) -> Value {
+    json!([{ "type": "text", "text": text }])
+}
+
+/// 折叠 Trae 请求里**连续同角色**的消息：Trae 不接受两条同角色消息相邻。
+/// - 连续 `assistant`：正文以空行拼接，`tool_calls` 追加到同一列表（保留各自的 function_call）；
+/// - 连续 `user`：正文以空行拼接；
+/// - `tool` 回合自成一条，绝不与相邻消息合并（工具结果必须紧随其调用、不可被打断）；
+/// - `system` 不参与合并。
+fn merge_trae_consecutive_roles(messages: Vec<Value>) -> Vec<Value> {
+    fn blocks_text(v: &Value) -> String {
+        match v.get("content") {
+            Some(Value::Array(parts)) => parts
+                .iter()
+                .filter_map(|p| p.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+            Some(Value::String(s)) => s.clone(),
+            _ => String::new(),
+        }
+    }
+    let mut out: Vec<Value> = Vec::new();
+    for m in messages {
+        let role = m
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mergeable = role == "assistant" || role == "user";
+        if mergeable {
+            if let Some(last) = out.last_mut() {
+                let last_role = last.get("role").and_then(Value::as_str).unwrap_or("");
+                if last_role == role {
+                    // 合并正文
+                    let merged_text = {
+                        let lt = blocks_text(last);
+                        let mt = blocks_text(&m);
+                        match (lt.is_empty(), mt.is_empty()) {
+                            (true, true) => String::new(),
+                            (true, false) => mt,
+                            (false, true) => lt,
+                            (false, false) => format!("{lt}\n\n{mt}"),
+                        }
+                    };
+                    // 合并 tool_calls（仅 assistant 会有）
+                    let mut merged_calls: Vec<Value> = last
+                        .get("tool_calls")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    if let Some(mc) = m.get("tool_calls").and_then(Value::as_array) {
+                        merged_calls.extend(mc.iter().cloned());
+                    }
+                    let content = if merged_text.is_empty() && !merged_calls.is_empty() {
+                        Value::Null
+                    } else {
+                        trae_text_blocks(&merged_text)
+                    };
+                    let mut obj = json!({ "role": role, "content": content });
+                    if !merged_calls.is_empty() {
+                        obj["tool_calls"] = Value::Array(merged_calls);
+                    }
+                    *last = obj;
+                    continue;
+                }
+            }
+        }
+        out.push(m);
+    }
+    out
 }
 
 /// 一条历史 `tool_calls[*]` 转成 Trae 的回合条目。
@@ -3795,6 +3930,33 @@ async fn relay_openai_chat_to_anthropic(
     }
     if let Some(err) = upstream_interrupted {
         // Anthropic 客户端：以 error 事件终止本轮，不伪造 message_delta/message_stop。
+        // 但上游中断前已解析出的工具调用必须补发（否则整轮工具调用作废），
+        // 只发 tool_use 的 block 帧、不发正常收尾。
+        let tools = st.tools.clone();
+        for (_oi, id, name, args) in &tools {
+            let bi = st.next_block;
+            st.next_block += 1;
+            write_sse_frame(
+                stream,
+                Some("content_block_start"),
+                &json!({"type":"content_block_start","index":bi,"content_block":{"type":"tool_use","id":id,"name":name,"input":{}}}).to_string(),
+            )
+            .await?;
+            if !args.is_empty() {
+                write_sse_frame(
+                    stream,
+                    Some("content_block_delta"),
+                    &json!({"type":"content_block_delta","index":bi,"delta":{"type":"input_json_delta","partial_json":args}}).to_string(),
+                )
+                .await?;
+            }
+            write_sse_frame(
+                stream,
+                Some("content_block_stop"),
+                &json!({"type":"content_block_stop","index":bi}).to_string(),
+            )
+            .await?;
+        }
         write_sse_frame(
             stream,
             Some("error"),
@@ -4001,6 +4163,16 @@ async fn relay_anthropic_to_openai_chat(
     drain_anthropic_events_to_openai(&mut buf, stream, &id, model, &mut st).await?;
     if let Some(err) = upstream_interrupted {
         // OpenAI Chat 客户端：以兼容的 error 块终止，不伪造 finish_reason 正常收尾。
+        // 但中断前已解析出的工具调用必须先补发（finish_reason 仍保持 null，交由后续 error 终止）。
+        let tools = st.tools.clone();
+        for (i, (_bi, tid, name, args)) in tools.iter().enumerate() {
+            let first = json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{"tool_calls":[{"index":i,"id":tid,"type":"function","function":{"name":name,"arguments":""}}]},"finish_reason":null}]});
+            write_sse_frame(stream, None, &first.to_string()).await?;
+            if !args.is_empty() {
+                let args_chunk = json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{"tool_calls":[{"index":i,"function":{"arguments":args}}]},"finish_reason":null}]});
+                write_sse_frame(stream, None, &args_chunk.to_string()).await?;
+            }
+        }
         write_sse_frame(
             stream,
             None,
@@ -4130,6 +4302,46 @@ async fn responses_text_delta(
     Ok(())
 }
 
+/// 把累积的工具调用按 Responses 的 function_call item 帧形态下发（正常收尾与中断补发共用）。
+async fn responses_emit_tools(
+    st: &mut ResponsesAccum,
+    stream: &mut TcpStream,
+    output_index: &mut usize,
+) -> std::io::Result<()> {
+    st.tools.sort_by_key(|e| e.0);
+    for (i, (_idx, call_id, name, args)) in st.tools.iter().enumerate() {
+        let fc_id = format!("fc_{i}_{}", st.resp_id);
+        write_sse_frame(
+            stream,
+            Some("response.output_item.added"),
+            &json!({"type":"response.output_item.added","output_index":*output_index,"item":{"id":fc_id,"type":"function_call","status":"in_progress","call_id":call_id,"name":name,"arguments":""}}).to_string(),
+        )
+        .await?;
+        if !args.is_empty() {
+            write_sse_frame(
+                stream,
+                Some("response.function_call_arguments.delta"),
+                &json!({"type":"response.function_call_arguments.delta","item_id":fc_id,"output_index":*output_index,"delta":args}).to_string(),
+            )
+            .await?;
+        }
+        write_sse_frame(
+            stream,
+            Some("response.function_call_arguments.done"),
+            &json!({"type":"response.function_call_arguments.done","item_id":fc_id,"output_index":*output_index,"arguments":args}).to_string(),
+        )
+        .await?;
+        write_sse_frame(
+            stream,
+            Some("response.output_item.done"),
+            &json!({"type":"response.output_item.done","output_index":*output_index,"item":{"id":fc_id,"type":"function_call","status":"completed","call_id":call_id,"name":name,"arguments":args}}).to_string(),
+        )
+        .await?;
+        *output_index += 1;
+    }
+    Ok(())
+}
+
 async fn responses_finish(
     st: &mut ResponsesAccum,
     model: &str,
@@ -4159,36 +4371,7 @@ async fn responses_finish(
         output_index = 1;
     }
     st.tools.sort_by_key(|e| e.0);
-    for (i, (_idx, call_id, name, args)) in st.tools.iter().enumerate() {
-        let fc_id = format!("fc_{i}_{}", st.resp_id);
-        write_sse_frame(
-            stream,
-            Some("response.output_item.added"),
-            &json!({"type":"response.output_item.added","output_index":output_index,"item":{"id":fc_id,"type":"function_call","status":"in_progress","call_id":call_id,"name":name,"arguments":""}}).to_string(),
-        )
-        .await?;
-        if !args.is_empty() {
-            write_sse_frame(
-                stream,
-                Some("response.function_call_arguments.delta"),
-                &json!({"type":"response.function_call_arguments.delta","item_id":fc_id,"output_index":output_index,"delta":args}).to_string(),
-            )
-            .await?;
-        }
-        write_sse_frame(
-            stream,
-            Some("response.function_call_arguments.done"),
-            &json!({"type":"response.function_call_arguments.done","item_id":fc_id,"output_index":output_index,"arguments":args}).to_string(),
-        )
-        .await?;
-        write_sse_frame(
-            stream,
-            Some("response.output_item.done"),
-            &json!({"type":"response.output_item.done","output_index":output_index,"item":{"id":fc_id,"type":"function_call","status":"completed","call_id":call_id,"name":name,"arguments":args}}).to_string(),
-        )
-        .await?;
-        output_index += 1;
-    }
+    responses_emit_tools(st, stream, &mut output_index).await?;
     let ir = IrResponse {
         id: st.resp_id.clone(),
         model: model.to_string(),
@@ -4413,6 +4596,9 @@ async fn relay_openai_chat_to_responses(
     drain_openai_events_to_responses(&mut buf, model, stream, &mut st).await?;
     if let Some(err) = upstream_interrupted {
         // Responses 客户端：response.failed 显式终止，不伪造 response.completed。
+        // 中断前已解析出的工具调用以 function_call item 帧补发，避免整轮工具调用作废。
+        let mut tool_index = if st.message_started { 1usize } else { 0usize };
+        responses_emit_tools(&mut st, stream, &mut tool_index).await?;
         write_sse_frame(
             stream,
             Some("response.failed"),
@@ -4478,6 +4664,9 @@ async fn relay_anthropic_to_responses(
     drain_anthropic_events_to_responses(&mut buf, model, stream, &mut st).await?;
     if let Some(err) = upstream_interrupted {
         // Responses 客户端：response.failed 显式终止，不伪造 response.completed。
+        // 中断前已解析出的工具调用以 function_call item 帧补发，避免整轮工具调用作废。
+        let mut tool_index = if st.message_started { 1usize } else { 0usize };
+        responses_emit_tools(&mut st, stream, &mut tool_index).await?;
         write_sse_frame(
             stream,
             Some("response.failed"),
@@ -4598,8 +4787,7 @@ async fn relay_sse_stream(
                             None => frame,
                         };
                         if !out.is_empty() {
-                            stream.write_all(&out).await?;
-                            stream.flush().await?;
+                            write_client_frame(stream, &out).await?;
                         }
                     }
                     if pending.len() > MAX_SSE_LINE_BUF_BYTES {
@@ -4628,7 +4816,10 @@ async fn relay_sse_stream(
                 }
             }
             if let Some(g) = guard.as_mut() {
-                let tail = g.on_end();
+                // 中断场景：只补发被扣留的正文 + 已解析 tool_calls，绝不补发 finish_reason
+                // 正常收尾帧。否则客户端会据首个 finish 判定本轮已完成并落历史，紧随其后的
+                // error 帧被忽略或造成状态冲突（违反「中断不伪造收尾」契约）。
+                let tail = g.on_abort();
                 if !tail.is_empty() {
                     let _ = stream.write_all(&tail).await;
                     let _ = stream.flush().await;
@@ -5913,6 +6104,13 @@ async fn handle_http_connection(
         .get("x-conversation-id")
         .or_else(|| headers.get("x-session-id"))
         .cloned();
+    // 把会话标识带进 IR，供 Trae 等需要会话粘性的上游生成稳定 session_id。
+    // 必须在 with_pool_default 之后（ir_req 已是最终形态），单处赋值即可。
+    let ir_req = {
+        let mut r = ir_req;
+        r.session = session_key.clone();
+        r
+    };
     let affinity_snap =
         runtime.lookup_affinity_subset(&pool, &requested_model, session_key.as_deref());
     let now = chrono::Utc::now().timestamp_millis();
@@ -6878,6 +7076,7 @@ mod tests {
             max_tokens: Some(1024),
             temperature: None,
             thinking: None,
+            session: None,
         };
         let body = build_trae_body(&ir, "deepseek-v4.1-flash").expect("应能构造请求体");
         // Trae 只认字符串形态的 parameters，传对象会被判 4001
@@ -6900,6 +7099,141 @@ mod tests {
             .expect("tool 回合");
         assert_eq!(tool["tool_call_id"], "call_1");
         assert!(tool["content"].is_array(), "content 必须是块数组: {body}");
+        // 内容块必须是带 type 的规范形态 {type:"text", text:...}
+        assert_eq!(
+            tool["content"][0]["type"], "text",
+            "content 块需带 type: {body}"
+        );
+    }
+
+    #[test]
+    fn build_trae_body_always_sends_max_tokens_default() {
+        // 回归：Agent 常不显式给 max_tokens。若不兜底，Trae 会把回复砍在 2000 token
+        // （表现为「回复很短、任务没做完」）。这里断言无任何上限时仍下发一个足够大的值。
+        use crate::gateway::ir::{IrMessage, IrPart, IrRole};
+        let ir = IrRequest {
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            model: "trae_cn/deepseek-v4.1-flash".to_string(),
+            stream: true,
+            system_prompt: None,
+            messages: vec![IrMessage {
+                role: IrRole::User,
+                parts: vec![IrPart::Text("hi".to_string())],
+            }],
+            tools: vec![],
+            tool_choice: None,
+            max_tokens: None,
+            temperature: None,
+            thinking: None,
+            session: None,
+        };
+        let route = TraeRouteMeta {
+            config_name: "deepseek-v4.1-flash".to_string(),
+            ..Default::default()
+        };
+        let body = build_trae_body_with_route(&ir, &route).expect("构造请求体");
+        let mt = body["max_tokens"].as_u64().expect("必须带 max_tokens");
+        assert!(mt > 2000, "max_tokens 必须大于 2000 以免被截断，实际 {mt}");
+    }
+
+    #[test]
+    fn build_trae_body_session_id_stable_per_session() {
+        // 回归：同一会话多轮必须得到同一 session_id（否则 Trae 每轮当新对话、丢上下文，
+        // 多轮工具任务退化成「回个短句不干活」）；不同会话必须不同。
+        fn make(session: Option<&str>) -> Value {
+            use crate::gateway::ir::{IrMessage, IrPart, IrRole};
+            let ir = IrRequest {
+                incoming_protocol: WireProtocolKind::OpenaiChat,
+                model: "trae_cn/deepseek-v4.1-flash".to_string(),
+                stream: true,
+                system_prompt: None,
+                messages: vec![IrMessage {
+                    role: IrRole::User,
+                    parts: vec![IrPart::Text("hi".to_string())],
+                }],
+                tools: vec![],
+                tool_choice: None,
+                max_tokens: None,
+                temperature: None,
+                thinking: None,
+                session: session.map(str::to_string),
+            };
+            let route = TraeRouteMeta {
+                config_name: "deepseek-v4.1-flash".to_string(),
+                ..Default::default()
+            };
+            build_trae_body_with_route(&ir, &route).expect("构造请求体")
+        }
+        let a1 = make(Some("conv-abc"))["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let a2 = make(Some("conv-abc"))["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let b = make(Some("conv-xyz"))["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(a1, a2, "同一会话两轮 session_id 必须一致");
+        assert_ne!(a1, b, "不同会话 session_id 必须不同");
+    }
+
+    #[test]
+    fn build_trae_body_merges_consecutive_same_role() {
+        // 回归：Trae 不接受两条同角色相邻消息；连续 assistant / 连续 user 必须折叠。
+        use crate::gateway::ir::{IrMessage, IrPart, IrRole};
+        let ir = IrRequest {
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            model: "trae_cn/deepseek-v4.1-flash".to_string(),
+            stream: true,
+            system_prompt: None,
+            messages: vec![
+                IrMessage {
+                    role: IrRole::User,
+                    parts: vec![IrPart::Text("第一段".to_string())],
+                },
+                IrMessage {
+                    role: IrRole::User,
+                    parts: vec![IrPart::Text("第二段".to_string())],
+                },
+                IrMessage {
+                    role: IrRole::Assistant,
+                    parts: vec![IrPart::Text("a1".to_string())],
+                },
+                IrMessage {
+                    role: IrRole::Assistant,
+                    parts: vec![IrPart::Text("a2".to_string())],
+                },
+            ],
+            tools: vec![],
+            tool_choice: None,
+            max_tokens: None,
+            temperature: None,
+            thinking: None,
+            session: None,
+        };
+        let route = TraeRouteMeta {
+            config_name: "deepseek-v4.1-flash".to_string(),
+            ..Default::default()
+        };
+        let body = build_trae_body_with_route(&ir, &route).expect("构造请求体");
+        let msgs = body["messages"].as_array().expect("messages");
+        // 两条 user 应折叠成一条，两条 assistant 折叠成一条 → 共 2 条
+        assert_eq!(msgs.len(), 2, "连续同角色消息必须折叠: {body}");
+        assert_eq!(msgs[0]["role"], "user");
+        let u = msgs[0]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            u.contains("第一段") && u.contains("第二段"),
+            "user 正文需合并: {body}"
+        );
+        assert_eq!(msgs[1]["role"], "assistant");
+        let a = msgs[1]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            a.contains("a1") && a.contains("a2"),
+            "assistant 正文需合并: {body}"
+        );
     }
 
     #[test]
@@ -6923,6 +7257,7 @@ mod tests {
             max_tokens: None,
             temperature: None,
             thinking: None,
+            session: None,
         };
         let body = build_trae_body(&ir, "m").expect("应能构造请求体");
         assert!(body.get("tools").is_none(), "没有声明工具就不发 tools");
@@ -6950,6 +7285,7 @@ mod tests {
             max_tokens: None,
             temperature: None,
             thinking: None,
+            session: None,
         };
         let route = TraeRouteMeta {
             config_name: "deepseek-v4.1-flash".to_string(),
@@ -6988,6 +7324,7 @@ mod tests {
             max_tokens: None,
             temperature: None,
             thinking,
+            session: None,
         };
         let route = TraeRouteMeta {
             config_name: "deepseek-v4.1-flash".to_string(),
@@ -8587,6 +8924,7 @@ mod tests {
             max_tokens: Some(128),
             temperature: None,
             thinking: None,
+            session: None,
         };
 
         let (code, body_txt) =

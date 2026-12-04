@@ -144,9 +144,7 @@ pub async fn toggle_plugin_cmd(
     let db = Arc::clone(&state.db);
     let dtos = tokio::task::spawn_blocking(move || {
         let (kind_str, src_str) = {
-            let reg = plugins
-                .read()
-                .map_err(|_| "插件注册表锁异常".to_string())?;
+            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
             let rec = reg
                 .get(&plugin_id)
                 .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
@@ -343,9 +341,7 @@ pub async fn remove_external_plugin_cmd(
     tokio::task::spawn_blocking(move || {
         let data_dir = host.qwitch_data_dir().map_err(|e| e.to_string())?;
         {
-            let reg = plugins
-                .read()
-                .map_err(|_| "插件注册表锁异常".to_string())?;
+            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
             let rec = reg
                 .get(&plugin_id)
                 .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
@@ -399,9 +395,7 @@ pub async fn check_agent_egress_compatibility_cmd(
     let db = Arc::clone(&state.db);
     tokio::task::spawn_blocking(move || {
         let (ingress, egress_profiles) = {
-            let reg = plugins
-                .read()
-                .map_err(|_| "插件注册表锁异常".to_string())?;
+            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
             let ingress = reg
                 .ingress_profile(&agent_id)
                 .ok_or_else(|| format!("未找到已启用的入口插件: {agent_id}"))?
@@ -445,9 +439,7 @@ pub async fn probe_egress_capabilities_cmd(
     let db = Arc::clone(&state.db);
     tokio::task::spawn_blocking(move || {
         let profile = {
-            let reg = plugins
-                .read()
-                .map_err(|_| "插件注册表锁异常".to_string())?;
+            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
             reg.egress_profile(&egress_plugin_id)
                 .ok_or_else(|| format!("未找到已启用的出口插件: {egress_plugin_id}"))?
                 .clone()

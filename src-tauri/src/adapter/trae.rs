@@ -3616,8 +3616,7 @@ mod tests {
 
     #[tokio::test]
     async fn import_from_local_extracts_refresh_token_and_legacy_snapshot_refreshes() {
-        let dir =
-            std::env::temp_dir().join(format!("qwitch_trae_imp_rt_{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("qwitch_trae_imp_rt_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let auth_payload = serde_json::json!({
             "token": "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE5MDAwMDAwMDB9.old",
@@ -3672,10 +3671,7 @@ mod tests {
 
         let mut legacy_files = HashMap::new();
         let mut entries = Map::new();
-        entries.insert(
-            PRIMARY_AUTH_KEY.to_string(),
-            Value::String(encrypted_entry),
-        );
+        entries.insert(PRIMARY_AUTH_KEY.to_string(), Value::String(encrypted_entry));
         legacy_files.insert(
             SNAPSHOT_AUTH_KEY.to_string(),
             BASE64.encode(serde_json::to_vec(&entries).unwrap()),
@@ -3712,8 +3708,7 @@ mod tests {
 
     #[test]
     fn apply_vscdb_auth_entries_preserves_device_and_usertag_keys() {
-        let dir =
-            std::env::temp_dir().join(format!("qwitch_trae_vscdb_{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("qwitch_trae_vscdb_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join(STATE_VSCDB);
         {
@@ -3800,8 +3795,7 @@ mod tests {
     /// → `apply_session` 写回磁盘后再次导入，仍是磁盘那份新 RT。
     #[tokio::test]
     async fn same_account_reclaim_preserves_disk_rotated_refresh_token() {
-        let dir =
-            std::env::temp_dir().join(format!("qwitch_trae_same_{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("qwitch_trae_same_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
 
         let disk_entry = TraeAdapter::encrypt_tc_string(

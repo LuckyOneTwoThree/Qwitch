@@ -3310,8 +3310,8 @@ fn windows_process_exe_path(exe_name: &str) -> Option<PathBuf> {
     let mut cmd = Command::new(ps);
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
     crate::platform::hide_console_std(&mut cmd);
-    let out = crate::platform::run_command_with_timeout(cmd, std::time::Duration::from_secs(15))
-        .ok()?;
+    let out =
+        crate::platform::run_command_with_timeout(cmd, std::time::Duration::from_secs(15)).ok()?;
     if !out.status.success() {
         return None;
     }

@@ -631,6 +631,7 @@ mod tests {
             max_tokens: Some(1024),
             temperature: None,
             thinking: None,
+            session: None,
         };
         let b = build_qoder_body(
             &ir,

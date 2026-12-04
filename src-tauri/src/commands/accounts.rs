@@ -17,9 +17,12 @@ pub async fn list_accounts(
     tool_id: Option<String>,
 ) -> Result<Vec<AccountSummary>, String> {
     let db = Arc::clone(&state.db);
-    tokio::task::spawn_blocking(move || db.list_accounts(tool_id.as_deref()).map_err(|e| e.to_string()))
-        .await
-        .map_err(|e| format!("读取账号列表任务失败: {e}"))?
+    tokio::task::spawn_blocking(move || {
+        db.list_accounts(tool_id.as_deref())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("读取账号列表任务失败: {e}"))?
 }
 
 /// 单账号增量刷新：供前端在 `qwitch://account-updated` 事件后定向更新单卡，
@@ -30,9 +33,12 @@ pub async fn get_account_summary(
     account_id: String,
 ) -> Result<AccountSummary, String> {
     let db = Arc::clone(&state.db);
-    tokio::task::spawn_blocking(move || db.get_account_summary(&account_id).map_err(|e| e.to_string()))
-        .await
-        .map_err(|e| format!("读取账号摘要任务失败: {e}"))?
+    tokio::task::spawn_blocking(move || {
+        db.get_account_summary(&account_id)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("读取账号摘要任务失败: {e}"))?
 }
 
 #[tauri::command]
@@ -617,9 +623,7 @@ pub async fn delete_account(
     let gateway = Arc::clone(&state.gateway);
     let aid = account_id.clone();
     tokio::task::spawn_blocking(move || {
-        let summary = db
-            .get_account_summary(&aid)
-            .map_err(|e| e.to_string())?;
+        let summary = db.get_account_summary(&aid).map_err(|e| e.to_string())?;
         db.delete_account(&aid).map_err(|e| e.to_string())?;
         gateway.forget_account(&aid);
         let _ = db.append_action_log(

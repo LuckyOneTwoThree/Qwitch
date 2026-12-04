@@ -1060,9 +1060,10 @@ impl NativePlatformHost {
                 let mut cmd = Command::new("tasklist");
                 hide_console_std(&mut cmd);
                 cmd.args(["/FI", &format!("IMAGENAME eq {exe}"), "/FO", "CSV", "/NH"]);
-                let output = run_command_with_timeout(cmd, Duration::from_secs(5)).map_err(|e| {
-                    HostError::OperationFailed(format!("检测进程 {exe} 超时或失败: {e}"))
-                })?;
+                let output =
+                    run_command_with_timeout(cmd, Duration::from_secs(5)).map_err(|e| {
+                        HostError::OperationFailed(format!("检测进程 {exe} 超时或失败: {e}"))
+                    })?;
                 let stdout = String::from_utf8_lossy(&output.stdout).to_lowercase();
                 let target_quoted = format!("\"{}\"", exe.to_lowercase());
                 if stdout.contains(&target_quoted) {

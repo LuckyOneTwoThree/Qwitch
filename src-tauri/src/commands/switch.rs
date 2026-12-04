@@ -430,6 +430,12 @@ pub(crate) async fn perform_switch_core(
     // 必须放在回吸**之后**：此时 cred 已是最权威的一份（磁盘会话优先）。
     // 若刚才是从磁盘回吸到的目标账号会话，则跳过预刷新 —— 磁盘上的令牌就是客户端最新
     // 用过的那份，再刷新等于白消费一次，且失败时会把磁盘的新 RT 写坏。
+    //
+    // 关键时序：预刷新拿到的新 refreshToken 在这里**只保留在内存**（cred = updated），
+    // 不立即落库。落库推迟到 `apply_session` 写盘成功之后（见下方 pending_rotate）。
+    // 若在写盘前就把新 RT 落库、而 apply_session 又失败回滚到「预刷新前的旧磁盘会话」，
+    // 就会造成「库里是新 RT、磁盘是已被消费的旧 RT」的错配，客户端下次启动直接跳重新登录。
+    let mut pending_rotate: Option<crate::domain::CredentialEnvelope> = None;
     if matches!(summary.tool_id.as_str(), "trae" | "trae_cn") && !cred_reclaimed_from_disk {
         let now_secs = chrono::Utc::now().timestamp();
         let needs_pre_refresh = crate::adapter::trae::TraeAdapter::token_exp_secs(&cred)
@@ -439,26 +445,8 @@ pub(crate) async fn perform_switch_core(
             let _guard = lock.lock().await;
             // 刷新失败（离线 / 令牌已被拒）沿用库内凭据继续切号，行为与历史一致。
             if let Ok(Some(updated)) = adapter.force_refresh_credential(&cred).await {
-                // refreshToken 已被服务端一次性轮换：落库失败绝不能丢弃新凭据，
-                // 否则库里只剩已被消费的旧 RT，该账号下次切号必然失败且只能重新登录。
-                // 此时磁盘尚未写入，中止切号不会破坏任何会话文件。
-                let mut bound =
-                    db.bind_account_credential(master_key, &summary.id, None, &updated);
-                if bound.is_err() {
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                    bound = db.bind_account_credential(master_key, &summary.id, None, &updated);
-                }
-                if let Err(e) = bound {
-                    let msg = format!(
-                        "预刷新 token 成功但写入账号库失败，已中止切号以保护账号（会话文件未被改动）：{e}；请重试切号"
-                    );
-                    log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &msg);
-                    // 客户端此前已被终止，这里尽力拉回，避免用户被留在「客户端已关闭」状态
-                    if running {
-                        let _ = host.launch_client(&exe, &[]);
-                    }
-                    return Err(msg);
-                }
+                // 新 RT 仅为内存态；写盘成功后再持久化（见下方 apply 之后）。
+                pending_rotate = Some(updated.clone());
                 cred = updated;
             }
         }
@@ -477,9 +465,34 @@ pub(crate) async fn perform_switch_core(
         if running {
             let _ = host.launch_client(&exe, &[]);
         }
+        // 写盘失败：磁盘已回滚到预刷新前的旧会话；此时库里仍是旧 RT（我们刻意未提前落库），
+        // 库/盘两侧都停在「预刷新前」的一致状态。已被这次刷新消费掉的旧 RT 会失效，
+        // 下次切号会重新回吸/预刷新，最坏需一次重新登录，但不会出现库盘错配且更易自愈。
         let msg = format!("写入新会话失败，{note}: {e}");
         log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &msg);
         return Err(msg);
+    }
+
+    // 写盘成功后才持久化预刷新得到的新 RT。此处若落库失败不能丢弃已轮换的新凭据：
+    // 重试并留痕；最坏是库内凭据滞后（磁盘已是新 RT，客户端可用），下次保活会再次回吸。
+    if let Some(updated) = pending_rotate.take() {
+        let mut bound = db.bind_account_credential(master_key, &summary.id, None, &updated);
+        if bound.is_err() {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            bound = db.bind_account_credential(master_key, &summary.id, None, &updated);
+        }
+        if let Err(e) = bound {
+            let _ = db.append_action_log(
+                Some(&summary.id),
+                &summary.tool_id,
+                "switch",
+                "failed",
+                Some(&UnifiedErrorCode::InternalError),
+                &format!(
+                    "预刷新 token 已写入磁盘但写回账号库失败：{e}；库内凭据将滞后于磁盘，下次保活会重新回吸"
+                ),
+            );
+        }
     }
 
     let _ = app.emit(
@@ -552,20 +565,32 @@ pub(crate) async fn perform_switch_core(
         return Err(msg);
     }
 
+    // 活跃态落库失败不应把整次切号判为失败：此时会话已写入、客户端已拉起，切换事实上已生效。
+    // 若这里 return Err，单账号场景会误导用户以为失败；更严重的是批量冷切的「切回原账号」
+    // 判定读的是库内 is_active_on_client，一旦失真会错误跳过切回、把用户留在临停账号上。
+    // 因此降级为 note 提示（并留痕），不影响返回结果。
     let mut set_active_err = db.set_active_on_client(&summary.tool_id, &summary.id).err();
     if set_active_err.is_some() {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         set_active_err = db.set_active_on_client(&summary.tool_id, &summary.id).err();
     }
-    if let Some(e) = set_active_err {
-        let msg = format!(
-            "客户端已完成切号并重启，但本地活跃状态落盘失败（{e}）；无需重复切号，请刷新界面后重试"
+    let active_flag_note = if let Some(e) = set_active_err {
+        let _ = db.append_action_log(
+            Some(&summary.id),
+            &summary.tool_id,
+            "switch",
+            "success",
+            None,
+            &format!("切号已生效但本地活跃状态落盘失败：{e}"),
         );
-        log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &msg);
-        return Err(msg);
-    }
+        Some(format!(
+            "切号已生效，但本地活跃状态记录失败（{e}）；不影响使用，可刷新界面重试"
+        ))
+    } else {
+        None
+    };
 
-    let note = if liveness_confirmed {
+    let mut note = if liveness_confirmed {
         None
     } else {
         Some(
@@ -573,6 +598,12 @@ pub(crate) async fn perform_switch_core(
                 .to_string(),
         )
     };
+    if let Some(af) = active_flag_note {
+        note = Some(match note {
+            Some(n) => format!("{n}；{af}"),
+            None => af,
+        });
+    }
 
     let _ = db.append_action_log(
         Some(&summary.id),
@@ -673,6 +704,23 @@ impl crate::scheduler::ClientSwitcher for AppStateClientSwitcher {
     }
 
     fn current_active_account_id(&self, tool_id: &str) -> Option<String> {
+        // 优先用磁盘权威活跃态：批量冷切的「切回原账号」判定依赖此值，若只信库内标记，
+        // 一旦 set_active_on_client 落库失败导致库内滞后，就会错误跳过切回、把用户留在
+        // 临停账号上。适配器能识别本机在登 uid 时以磁盘为准，识别不到再退回库内标记。
+        if let Some(adapter) = self.adapters.get(tool_id) {
+            if let Some(uid) = adapter.detect_local_active_uid(self.host.as_ref()) {
+                if !uid.trim().is_empty()
+                    && !crate::domain::CredentialEnvelope::is_fallback_uid(&uid)
+                {
+                    if let Ok(Some((id, _))) =
+                        self.db
+                            .find_account_id_by_uid(&self.master_key, tool_id, &uid)
+                    {
+                        return Some(id);
+                    }
+                }
+            }
+        }
         self.db.get_active_account_id(tool_id).ok().flatten()
     }
 }

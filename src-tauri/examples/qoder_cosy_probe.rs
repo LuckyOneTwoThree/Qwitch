@@ -111,6 +111,7 @@ fn main() {
         max_tokens: Some(256),
         temperature: None,
         thinking: None,
+        session: None,
     };
 
     let model_key = "dfmodel";

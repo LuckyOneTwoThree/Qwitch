@@ -2283,6 +2283,7 @@ mod tests {
             temperature: None,
             max_tokens: None,
             thinking: None,
+            session: None,
         };
         let prompt = build_doubao_prompt(&ir);
         assert!(prompt.len() <= MAX_PROMPT_BYTES);

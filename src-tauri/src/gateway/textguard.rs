@@ -173,6 +173,20 @@ impl TextCallGuard {
 
     /// 流结束（或收到 `[DONE]`）时补齐：正文 + 调用 + 修正后的收尾帧。
     pub(crate) fn on_end(&mut self) -> Vec<u8> {
+        self.flush_held(true)
+    }
+
+    /// 流在上游中断（断流/超时/超限）时调用：补齐被扣留的正文与已解析的 tool_calls，
+    /// 但**不**补发 `finish_reason` 收尾帧。
+    ///
+    /// 中断场景下调用方随后会补一帧结构化 error；若这里也发正常收尾帧，客户端会据首个
+    /// `finish_reason` 判定本轮已完成并落历史，随后的 error 帧被忽略或造成状态冲突，
+    /// 违反「中断不伪造正常收尾」的契约。已生成的内容仍必须补发，否则整轮工具调用作废。
+    pub(crate) fn on_abort(&mut self) -> Vec<u8> {
+        self.flush_held(false)
+    }
+
+    fn flush_held(&mut self, emit_finish: bool) -> Vec<u8> {
         if self.finished {
             return Vec::new();
         }
@@ -190,14 +204,16 @@ impl TextCallGuard {
         for (index, call) in split.calls.iter().enumerate() {
             out.extend(self.tool_call_frames(index, call));
         }
-        let finish = if split.calls.is_empty() {
-            self.finish_reason
-                .clone()
-                .unwrap_or_else(|| "stop".to_string())
-        } else {
-            "tool_calls".to_string()
-        };
-        out.extend(self.finish_frame(&finish));
+        if emit_finish {
+            let finish = if split.calls.is_empty() {
+                self.finish_reason
+                    .clone()
+                    .unwrap_or_else(|| "stop".to_string())
+            } else {
+                "tool_calls".to_string()
+            };
+            out.extend(self.finish_frame(&finish));
+        }
         out
     }
 
@@ -388,6 +404,39 @@ mod tests {
         assert!(
             !out_str.contains("\"content\""),
             "正文必须被剥离: {out_str}"
+        );
+    }
+
+    /// 回归：流在上游中断时，`on_abort` 必须补发被扣留的正文 + 已解析 tool_calls，
+    /// 但**不得**补发 `finish_reason` 收尾帧（否则客户端会据首个 finish 判定完成，
+    /// 紧随其后的 error 帧被忽略，违反「中断不伪造收尾」契约）。
+    #[test]
+    fn on_abort_replays_content_and_calls_but_never_emits_finish() {
+        let mut guard = TextCallGuard::new(names(&["bash"]), "m");
+        // 触发扣留：正文里出现完整标记件
+        let _ = guard.on_frame(&chunk(
+            json!({ "content": "<｜DSML｜｜invoke name=\"bash\"｜></｜DSML｜｜invoke｜>" }),
+            Value::Null,
+        ));
+        assert!(guard.holding, "应进入扣留态");
+
+        let aborted = String::from_utf8_lossy(&guard.on_abort()).to_string();
+        // tool_calls delta 帧会带 `finish_reason: null`（正常），真正禁止的是「终结性 finish」
+        // （finish_reason 为 "tool_calls"/"stop" 等非 null 值）——那会让客户端提前判定完成。
+        assert!(
+            !aborted.contains("\"finish_reason\":\"tool_calls\"")
+                && !aborted.contains("\"finish_reason\":\"stop\""),
+            "中断补发不得携带终结性 finish_reason: {aborted}"
+        );
+        assert!(
+            aborted.contains("tool_calls"),
+            "中断补发仍必须保留已解析的工具调用，不能整轮作废: {aborted}"
+        );
+
+        // on_abort 已把 finished 置真，再次 on_end 应为空（幂等，不重复补发）
+        assert!(
+            guard.on_end().is_empty(),
+            "on_abort 后 on_end 不应再补发任何帧"
         );
     }
 

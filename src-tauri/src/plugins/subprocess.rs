@@ -1303,6 +1303,30 @@ impl SubprocessPluginHost {
 }
 
 #[async_trait]
+impl crate::plugins::snapshot::ModelDiscoverer for SubprocessPluginHost {
+    fn id(&self) -> &str {
+        &self.manifest.id
+    }
+
+    async fn discover_models(
+        &self,
+        cred: &CredentialEnvelope,
+    ) -> Result<Vec<crate::plugins::snapshot::DiscoveredModel>, String> {
+        let models = SubprocessPluginHost::discover_models(self, cred).await?;
+        Ok(models
+            .into_iter()
+            .map(|m| crate::plugins::snapshot::DiscoveredModel {
+                id: m.id,
+                wire_id: Some(m.vendor_wire_id).filter(|w| !w.is_empty()),
+                display_name: m.display_name,
+                context_window: m.context_window,
+                max_output_tokens: m.max_output_tokens,
+            })
+            .collect())
+    }
+}
+
+#[async_trait]
 impl EgressTransport for SubprocessPluginHost {
     fn id(&self) -> &str {
         &self.manifest.id
@@ -1498,6 +1522,19 @@ rl.on('line', (line) => {
         let models = host.discover_models(&cred).await.unwrap();
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "gpt-5.4");
+
+        // T3.3：`ModelDiscoverer` trait 需把桥接类型映射为插件契约里的
+        // `DiscoveredModel`（wire_id 取 vendor wire id）。
+        let trait_models =
+            <SubprocessPluginHost as crate::plugins::snapshot::ModelDiscoverer>::discover_models(
+                &host, &cred,
+            )
+            .await
+            .unwrap();
+        assert_eq!(trait_models.len(), 1);
+        assert_eq!(trait_models[0].id, "gpt-5.4");
+        assert_eq!(trait_models[0].wire_id.as_deref(), Some("gpt-5.4"));
+        assert_eq!(trait_models[0].display_name, "GPT-5.4");
 
         let out = host
             .invoke_stream_raw(

@@ -100,6 +100,29 @@ pub(crate) fn build_external_egress_transport(
     }
 }
 
+/// 为外部 Subprocess Egress/Hybrid 插件构建模型发现器。
+///
+/// 与 egress host 共用同一 `(plugin_id, pinned_hash)` daemon 池 key，
+/// 因此即使各自持有 host 句柄，实际子进程仍会复用。
+pub(crate) fn build_external_model_discoverer(
+    manifest: &PluginManifest,
+    plugin_dir: &std::path::Path,
+    pinned_hash: &str,
+) -> Option<Arc<dyn crate::plugins::ModelDiscoverer>> {
+    if !matches!(manifest.kind, PluginKind::Egress | PluginKind::Hybrid)
+        || manifest.transport != PluginTransport::Subprocess
+    {
+        return None;
+    }
+    SubprocessPluginHost::new(
+        manifest.clone(),
+        plugin_dir.to_path_buf(),
+        pinned_hash.to_string(),
+    )
+    .ok()
+    .map(|host| Arc::new(host) as Arc<dyn crate::plugins::ModelDiscoverer>)
+}
+
 /// 从清单构建外部入口插件。非入口插件返回 `Ok(None)`；
 /// 入口插件的非声明式 transport 明确报错（Phase 2 不支持 Subprocess/Hybrid）。
 pub(crate) fn build_external_ingress_plugin(
@@ -397,6 +420,7 @@ pub async fn install_external_plugin_cmd(
             .map_err(|e| format!("提交插件目录任务失败: {e}"))??;
 
     let transport = build_external_egress_transport(&manifest, &final_dir, &hash);
+    let discoverer = build_external_model_discoverer(&manifest, &final_dir, &hash);
     let now = Utc::now().to_rfc3339();
     let stored = StoredPluginState {
         plugin_id: manifest.id.clone(),
@@ -426,6 +450,9 @@ pub async fn install_external_plugin_cmd(
         }
         if let Some(plugin) = ingress_plugin {
             reg.register_ingress_plugin(plugin);
+        }
+        if let Some(discoverer) = discoverer {
+            reg.register_model_discoverer(&manifest.id, discoverer);
         }
         sync_global_registry_snapshot(&reg);
         let rec = reg

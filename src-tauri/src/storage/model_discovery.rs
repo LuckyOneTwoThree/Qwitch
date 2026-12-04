@@ -1304,6 +1304,50 @@ fn extract_minimax_token_from_auth_json(files: &HashMap<String, String>) -> Opti
 /// 返回值显式区分实时探测与回退来源，调用方据此决定是否写入 live 缓存、
 /// 以及如何向用户反馈真实结果（而不是一律报成功）。
 pub async fn probe_models_for_account(cred: &CredentialEnvelope) -> ProbeOutcome {
+    // 外部/声明式插件通过注册表注入的 ModelDiscoverer 探测；内置工具未注册时
+    // 继续走上游 HTTP 探测，保持既有行为不变。`global_model_discoverer` 已过滤停用插件。
+    let discoverer = crate::plugins::global_model_discoverer(&cred.tool_id);
+    probe_models_for_account_with(cred, discoverer.as_deref()).await
+}
+
+/// 可注入 `ModelDiscoverer` 的探测入口（供单测与后续探针复用）。
+pub async fn probe_models_for_account_with(
+    cred: &CredentialEnvelope,
+    discoverer: Option<&dyn crate::plugins::snapshot::ModelDiscoverer>,
+) -> ProbeOutcome {
+    if let Some(discoverer) = discoverer {
+        match discoverer.discover_models(cred).await {
+            Ok(models) if !models.is_empty() => {
+                let options: Vec<UpstreamModelOption> = models
+                    .into_iter()
+                    .map(|model| UpstreamModelOption {
+                        id: model.id.clone(),
+                        display_name: model.display_name,
+                        vendor_wire_id: model.wire_id.unwrap_or_else(|| model.id.clone()),
+                        context_window: model.context_window,
+                        max_output_tokens: model.max_output_tokens,
+                        source: "live".to_string(),
+                        ..UpstreamModelOption::default()
+                    })
+                    .collect();
+                crate::domain::register_live_wire_ids(&cred.tool_id, &options);
+                return ProbeOutcome::live(options);
+            }
+            Ok(_) => {
+                let (models, source) = fallback_models(cred);
+                return ProbeOutcome::fallback(
+                    models,
+                    source,
+                    Some("插件 discover_models 返回空模型列表".to_string()),
+                );
+            }
+            Err(err) => {
+                let (models, source) = fallback_models(cred);
+                return ProbeOutcome::fallback(models, source, Some(err));
+            }
+        }
+    }
+
     match try_probe_live_models(cred).await {
         Ok(models) if !models.is_empty() => {
             // 实时结果登记到 wire-id 注册表：静态映射表未收录的模型，
@@ -3708,5 +3752,123 @@ mod tests {
             .collect();
         assert_eq!(candidate_probe_models(None, &[], &many).len(), 3);
         assert!(candidate_probe_models(None, &[], &[]).is_empty());
+    }
+
+    /// T3.3：外部插件注入的 `ModelDiscoverer` 结果按 `live` 落库，并登记 wire ID。
+    struct StubDiscoverer {
+        models: Vec<crate::plugins::snapshot::DiscoveredModel>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::plugins::snapshot::ModelDiscoverer for StubDiscoverer {
+        fn id(&self) -> &str {
+            "stub"
+        }
+
+        async fn discover_models(
+            &self,
+            _cred: &CredentialEnvelope,
+        ) -> Result<Vec<crate::plugins::snapshot::DiscoveredModel>, String> {
+            Ok(self.models.clone())
+        }
+    }
+
+    fn stub_cred(tool_id: &str) -> CredentialEnvelope {
+        CredentialEnvelope {
+            tool_id: tool_id.into(),
+            uid: "u1".into(),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::Token {
+                access_token: "tok".into(),
+                refresh_token: None,
+                expires_at: None,
+                extra: HashMap::new(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn plugin_discoverer_models_are_live_and_register_wire_ids() {
+        let tool_id = "t33_plugin_live";
+        let cred = stub_cred(tool_id);
+        let discoverer = StubDiscoverer {
+            models: vec![crate::plugins::snapshot::DiscoveredModel {
+                id: "gpt-5.4".into(),
+                wire_id: Some("GPT-5.4-raw".into()),
+                display_name: "GPT-5.4".into(),
+                context_window: Some(400_000),
+                max_output_tokens: Some(128_000),
+            }],
+        };
+
+        let outcome = probe_models_for_account_with(&cred, Some(&discoverer)).await;
+        assert!(outcome.is_live());
+        assert!(outcome.is_authoritative());
+        assert!(outcome.error.is_none());
+        assert_eq!(outcome.models.len(), 1);
+        assert_eq!(outcome.models[0].source, "live");
+        assert_eq!(outcome.models[0].vendor_wire_id, "GPT-5.4-raw");
+        // 探测结果需登记到进程内注册表，网关解析 wire ID 才能命中。
+        assert_eq!(
+            crate::domain::live_wire_model_id(tool_id, "gpt-5.4").as_deref(),
+            Some("GPT-5.4-raw")
+        );
+        assert_eq!(
+            crate::domain::resolve_model_limits(Some(tool_id), "gpt-5.4"),
+            (Some(400_000), Some(128_000))
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_plugin_discovery_falls_back_as_non_authoritative() {
+        let tool_id = "t33_plugin_empty";
+        let cred = stub_cred(tool_id);
+        let discoverer = StubDiscoverer { models: Vec::new() };
+
+        let outcome = probe_models_for_account_with(&cred, Some(&discoverer)).await;
+        assert!(!outcome.is_authoritative());
+        assert_eq!(outcome.source, "catalog");
+        assert!(outcome
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("空模型列表")));
+    }
+
+    /// 验收「入库测试」：插件探测结果只有 `live` 才允许写 `account_discovered_models`。
+    #[tokio::test]
+    async fn plugin_discovered_models_are_persisted_to_account_cache() {
+        let tool_id = "t33_plugin_persist";
+        let dir = std::env::temp_dir().join(format!("qwitch-models-{}", uuid::Uuid::new_v4()));
+        let db =
+            crate::storage::QwitchDatabase::open(&dir.join("qwitch.db")).expect("open temp db");
+        let cred = stub_cred(tool_id);
+        let account_id = db
+            .upsert_account(&[7u8; 32], Some("T3.3"), &cred)
+            .expect("seed account")
+            .id;
+
+        let discoverer = StubDiscoverer {
+            models: vec![crate::plugins::snapshot::DiscoveredModel {
+                id: "gpt-5.4".into(),
+                wire_id: Some("GPT-5.4-raw".into()),
+                display_name: "GPT-5.4".into(),
+                context_window: None,
+                max_output_tokens: None,
+            }],
+        };
+        let outcome = probe_models_for_account_with(&cred, Some(&discoverer)).await;
+        assert!(outcome.is_authoritative());
+        db.save_cached_account_models(&account_id, tool_id, &outcome.models)
+            .expect("persist live models");
+
+        let map = db.load_cached_models_map().expect("load cache");
+        let cached = map.get(&account_id).expect("models persisted");
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].id, "gpt-5.4");
+        assert_eq!(cached[0].vendor_wire_id, "GPT-5.4-raw");
+        assert_eq!(cached[0].source, "live");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

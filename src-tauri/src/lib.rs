@@ -288,6 +288,12 @@ pub fn run() {
                     let ingress = commands::build_external_ingress_plugin(&manifest)
                         .ok()
                         .flatten();
+                    let discoverer = commands::build_external_model_discoverer(
+                        &manifest,
+                        &dir,
+                        &actual_hash,
+                    );
+                    let plugin_id = manifest.id.clone();
                     if plugin_registry
                         .register_external(manifest, actual_hash, dir, st.enabled)
                         .is_ok()
@@ -297,6 +303,9 @@ pub fn run() {
                         }
                         if let Some(plugin) = ingress {
                             plugin_registry.register_ingress_plugin(plugin);
+                        }
+                        if let Some(discoverer) = discoverer {
+                            plugin_registry.register_model_discoverer(&plugin_id, discoverer);
                         }
                     }
                 }

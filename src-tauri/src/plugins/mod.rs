@@ -76,4 +76,53 @@ mod e2e_tests {
         assert!(committed.join("manifest.json").is_file());
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    /// `qwitch-plugins/` 仓库的样例必须能在不重新编译主程序的前提下安装并被注册表识别。
+    #[test]
+    fn qwitch_plugins_repo_samples_install_without_recompile() {
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let plugin_repo = repo_root.join("qwitch-plugins");
+        let tmp = std::env::temp_dir().join(format!("qwitch_plugin_repo_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // 走真实安装路径：暂存 → 校验 → 落盘到 data_dir/plugins/<id>。
+        for rel in ["ingress/qoder", "egress/codex-sub"] {
+            let staged = stage_dir_plugin(&plugin_repo.join(rel), &tmp, &HashSet::new()).unwrap();
+            let committed = commit_staged_plugin(staged, &tmp).unwrap();
+            assert!(
+                committed.join("manifest.json").is_file(),
+                "{rel} 应落盘为可直接导入的插件目录"
+            );
+        }
+
+        // 扫描外部插件目录，模拟应用启动时的装载流程。
+        let scanned = scan_external_plugins_v2(&tmp);
+        let ids: HashSet<String> = scanned
+            .iter()
+            .map(|(_, manifest, _)| manifest.id.clone())
+            .collect();
+        assert!(ids.contains("qoder_ingress"), "应发现 qoder_ingress");
+        assert!(ids.contains("codex_sub"), "应发现 codex_sub");
+
+        // 注册到全新注册表：不重新编译即可出现在启用列表并提供 profile。
+        let mut reg = PluginRegistry::new_with_builtins();
+        for (dir, manifest, hash) in scanned {
+            reg.register_external(manifest, hash, dir, true).unwrap();
+        }
+        assert!(reg.ingress_profile("qoder_ingress").is_some());
+        assert!(reg.egress_profile("codex_sub").is_some());
+        assert!(reg
+            .list_enabled_ingress()
+            .iter()
+            .any(|r| r.manifest.id == "qoder_ingress"));
+        assert!(reg
+            .list_enabled_egress()
+            .iter()
+            .any(|r| r.manifest.id == "codex_sub"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

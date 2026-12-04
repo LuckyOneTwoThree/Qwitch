@@ -125,10 +125,12 @@ export function PoolSimulationModal({
     }
   };
 
-  const executeSimulation = (overrideFailureMode?: RunPoolSimulationInput["failureMode"]) => {
+  const executeSimulation = async (overrideFailureMode?: RunPoolSimulationInput["failureMode"]) => {
     if (!activePool || !effectiveModelId) return;
     const modeToRun = overrideFailureMode ?? failureMode;
-    const res = runPoolSimulation({
+    // 先启动进度动画，再等后端权威结果（真机路径会走一次 IPC）
+    setRunningStep(1);
+    const res = await runPoolSimulation({
       agentId,
       poolId: activePool.id,
       modelId: effectiveModelId,
@@ -137,7 +139,6 @@ export function PoolSimulationModal({
       sessionKey: `sim-session-${sessionSeq}`,
     });
     setResultTrace(res.trace);
-    setRunningStep(1);
     setTurnCount((c) => c + 1);
   };
 
@@ -506,7 +507,7 @@ export function PoolSimulationModal({
                 type="button"
                 onClick={() => {
                   setFailureMode("none");
-                  executeSimulation("none");
+                  void executeSimulation("none");
                 }}
                 disabled={!activePool || !effectiveModelId}
                 className="btn btn-md btn-brand-soft gap-1.5"
@@ -517,7 +518,7 @@ export function PoolSimulationModal({
             )}
             <button
               type="button"
-              onClick={() => executeSimulation()}
+              onClick={() => void executeSimulation()}
               disabled={!activePool || !effectiveModelId}
               className="btn btn-md btn-primary gap-1.5"
             >

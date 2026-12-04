@@ -163,15 +163,15 @@ describe("usePoolPrototypeStore v2", () => {
     }
   });
 
-  it("enforces strict model lock, intra-tool quota ordering, 429 cooldown failover, and session affinity", () => {
+  it("enforces strict model lock, intra-tool quota ordering, 429 cooldown failover, and session affinity", async () => {
     const { result } = renderHook(() => usePoolPrototype(), {
       wrapper: createWrapper(),
     });
 
     // 请求主力池的 kimi-k3.1-pro（仅 T1 WorkBuddy×2 支持；WorkBuddy 主号 73% 优先于 副号 62%）
     let cooledId = "";
-    act(() => {
-      const sim1 = result.current.runPoolSimulation({
+    await act(async () => {
+      const sim1 = await result.current.runPoolSimulation({
         agentId: "claude_desktop",
         poolId: "pool-coding-main",
         modelId: "kimi-k3.1-pro",
@@ -188,8 +188,8 @@ describe("usePoolPrototypeStore v2", () => {
     });
 
     // 同会话连续发下一条请求：主号还在冷却，自动由 2 号通过 Prompt Cache 亲和直接命中
-    act(() => {
-      const sim2 = result.current.runPoolSimulation({
+    await act(async () => {
+      const sim2 = await result.current.runPoolSimulation({
         agentId: "claude_desktop",
         poolId: "pool-coding-main",
         modelId: "kimi-k3.1-pro",
@@ -203,8 +203,8 @@ describe("usePoolPrototypeStore v2", () => {
     });
 
     // 若再给第 2 号也触发 429，严格锁模下绝不私自切到 MiniMax 或 DeepSeek，必须明确失败
-    act(() => {
-      const sim3 = result.current.runPoolSimulation({
+    await act(async () => {
+      const sim3 = await result.current.runPoolSimulation({
         agentId: "claude_desktop",
         poolId: "pool-coding-main",
         modelId: "kimi-k3.1-pro",
@@ -225,7 +225,7 @@ describe("usePoolPrototypeStore v2", () => {
     ).toBeUndefined();
   });
 
-  it("supports explicit fallback model when explicitly configured by user", () => {
+  it("supports explicit fallback model when explicitly configured by user", async () => {
     const { result } = renderHook(() => usePoolPrototype(), {
       wrapper: createWrapper(),
     });
@@ -250,8 +250,8 @@ describe("usePoolPrototypeStore v2", () => {
     });
 
     // 再发请求，因显式配置了 fallbackModelId，允许安全降级到 deepseek-v4-pro
-    act(() => {
-      const res = result.current.runPoolSimulation({
+    await act(async () => {
+      const res = await result.current.runPoolSimulation({
         agentId: "claude_desktop",
         poolId: "pool-coding-main",
         modelId: "kimi-k3.1-pro",
@@ -264,7 +264,7 @@ describe("usePoolPrototypeStore v2", () => {
     });
   });
 
-  it("supports agent-centric batch model selection, primary account promotion, quota sorting, and scoped simulation", () => {
+  it("supports agent-centric batch model selection, primary account promotion, quota sorting, and scoped simulation", async () => {
     const { result } = renderHook(() => usePoolPrototype(), {
       wrapper: createWrapper(),
     });
@@ -313,8 +313,8 @@ describe("usePoolPrototypeStore v2", () => {
 
     // 运行 scoped 请求 workbuddy/deepseek-v4-pro：必须仅在 WorkBuddy 内先打新主号、429 后切备用号
     const dedicatedPoolId = result.current.getAgentPrimaryPool("codex_desktop")!.id;
-    act(() => {
-      const sim = result.current.runPoolSimulation({
+    await act(async () => {
+      const sim = await result.current.runPoolSimulation({
         agentId: "codex_desktop",
         poolId: dedicatedPoolId,
         modelId: "workbuddy/deepseek-v4-pro",

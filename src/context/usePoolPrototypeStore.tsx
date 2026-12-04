@@ -150,7 +150,7 @@ export interface PoolPrototypeContextValue {
   detectAgentEnvironment: () => Promise<void>;
   detectingAgents: boolean;
   refreshAgentRunning: () => void;
-  runPoolSimulation: (input: RunPoolSimulationInput) => RunPoolSimulationResult;
+  runPoolSimulation: (input: RunPoolSimulationInput) => Promise<RunPoolSimulationResult>;
   getAgentToolModelOptions: (toolId: string) => CatalogModelEntry[];
   getAgentToolEnabledModelIds: (agentId: TargetAgentId, toolId: string) => string[];
   getAgentToolAccounts: (agentId: TargetAgentId, toolId: string) => PoolMember[];
@@ -447,7 +447,7 @@ const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
   detectAgentEnvironment: async () => {},
   detectingAgents: false,
   refreshAgentRunning: () => {},
-  runPoolSimulation: () => ({
+  runPoolSimulation: async () => ({
     trace: FALLBACK_EMPTY_TRACE,
   }),
   getAgentToolModelOptions: (toolId: string) =>
@@ -2535,7 +2535,7 @@ export function PoolPrototypeProvider({
   }, [isTauriRuntime]);
 
   const runPoolSimulation = useCallback(
-    (input: RunPoolSimulationInput): RunPoolSimulationResult => {
+    async (input: RunPoolSimulationInput): Promise<RunPoolSimulationResult> => {
       const now = Date.now();
       setNowMs(now);
       const pool = pools.find((p) => p.id === input.poolId) ?? pools[0];
@@ -2837,9 +2837,29 @@ export function PoolPrototypeProvider({
         attempts,
       };
 
-      // 真机（Tauri）下以 run_pool_simulation_cmd 落库后的 workspace 刷新为唯一真源，
-      // 不再做乐观本地写入，避免「本地 TS 结果」与「后端 Rust 结果」双写抖动；
-      // 浏览器 Mock 模式（非 Tauri）仍本地推演。
+      const notifyForTrace = (trace: RoutingTraceItem) => {
+        notify(
+          trace.status === "failover_success"
+            ? t("pool.toast.routeTestFailover", {
+                label: trace.finalAccountLabel,
+                model: trace.finalModel,
+              })
+            : trace.status === "success"
+              ? t("pool.toast.routeTestSuccess", {
+                  label: trace.finalAccountLabel,
+                  model: trace.finalModel,
+                  latency: trace.ttftMs,
+                })
+              : t("pool.toast.routeTestStrictFailed", { model: trace.requestedModel }),
+          trace.status === "failed"
+            ? "error"
+            : trace.status === "failover_success"
+              ? "warning"
+              : "success"
+        );
+      };
+
+      // 浏览器 Mock 模式没有后端，保留本地推演作为唯一数据源。
       if (!isTauriRuntime) {
         setTraces((prev) => [newTrace, ...prev]);
         setPools((prev) =>
@@ -2863,50 +2883,44 @@ export function PoolPrototypeProvider({
             b.agentId === input.agentId ? { ...b, lastHitAt: t("pool.label.justNow") } : b
           )
         );
+        notifyForTrace(newTrace);
+        return {
+          trace: newTrace,
+          cooledMemberId,
+        };
       }
 
-      notify(
-        status === "failover_success"
-          ? t("pool.toast.routeTestFailover", {
-              label: finalMember?.label ?? "",
-              model: effectiveModel,
-            })
-          : status === "success"
-            ? t("pool.toast.routeTestSuccess", {
-                label: finalMember?.label ?? "",
-                model: effectiveModel,
-                latency: totalLatency,
-              })
-            : t("pool.toast.routeTestStrictFailed", { model: requestedModel }),
-        status === "failed" ? "error" : status === "failover_success" ? "warning" : "success"
-      );
-
-      if (isTauriRuntime) {
-        void (async () => {
-          try {
-            const { invoke } = await import("@tauri-apps/api/core");
-            await invoke<RunPoolSimulationResult>("run_pool_simulation_cmd", {
-              input: {
-                agentId: input.agentId,
-                poolId: input.poolId,
-                modelId: input.modelId,
-                prompt: input.prompt,
-                failureMode: input.failureMode,
-                sessionKey: input.sessionKey ?? null,
-              },
-            });
-            void refreshWorkspace();
-          } catch (err) {
-            notify(t("pool.toast.simulationPersistFailed", { err: err instanceof Error ? err.message : String(err) }), "error");
-            void refreshWorkspace();
-          }
-        })();
+      // 真机（Tauri）下后端 `run_simulation` 与真实路由共用同一套候选筛选、
+      // 运行时冷却、disabled 状态与桌面端活跃探测，必须以后端返回为唯一真源；
+      // 本地推演只用于浏览器 Mock，且仅在后端命令失败时作为兜底展示。
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const res = await invoke<RunPoolSimulationResult>("run_pool_simulation_cmd", {
+          input: {
+            agentId: input.agentId,
+            poolId: input.poolId,
+            modelId: input.modelId,
+            prompt: input.prompt,
+            failureMode: input.failureMode,
+            sessionKey: input.sessionKey ?? null,
+          },
+        });
+        notifyForTrace(res.trace);
+        void refreshWorkspace();
+        return res;
+      } catch (err) {
+        notify(
+          t("pool.toast.simulationPersistFailed", {
+            err: err instanceof Error ? err.message : String(err),
+          }),
+          "error"
+        );
+        void refreshWorkspace();
+        return {
+          trace: newTrace,
+          cooledMemberId,
+        };
       }
-
-      return {
-        trace: newTrace,
-        cooledMemberId,
-      };
     },
     [isTauriRuntime, notify, pools, refreshWorkspace]
   );

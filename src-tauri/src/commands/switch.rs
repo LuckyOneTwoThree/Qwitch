@@ -187,6 +187,43 @@ pub(crate) async fn perform_switch_core(
         return Err("CLIENT_RUNNING".into());
     }
 
+    // Trae CN 启动若发现 token 剩余寿命 <= 24h 会立刻触发 NEED_REFRESH；
+    // 切号前先静默预刷新到新鲜 token（并配合最新的 tokenReleaseAt），让客户端启动直接走 VALID_TOKEN。
+    //
+    // 刻意放在「终止客户端 / 备份会话」**之前**：预刷新只写账号库、不碰磁盘，
+    // 因此后续任何环节失败都不会让磁盘上的旧会话与库内已轮换的 refreshToken 失配。
+    // 反之若放在写会话之后，apply_session 失败回滚会把已被服务端消费的旧 RT 写回磁盘，
+    // 客户端刷新必然失败并跳「重新登录」。
+    if matches!(summary.tool_id.as_str(), "trae" | "trae_cn") {
+        let now_secs = chrono::Utc::now().timestamp();
+        let needs_pre_refresh = crate::adapter::trae::TraeAdapter::token_exp_secs(&cred)
+            .is_none_or(|exp| exp - now_secs <= 24 * 3600 + 300);
+        if needs_pre_refresh {
+            let lock = gateway.refresh_lock_for(&summary.id);
+            let _guard = lock.lock().await;
+            // 刷新失败（离线 / 令牌已被拒）沿用库内凭据继续切号，行为与历史一致。
+            if let Ok(Some(updated)) = adapter.force_refresh_credential(&cred).await {
+                // refreshToken 已被服务端一次性轮换：落库失败绝不能丢弃新凭据，
+                // 否则库里只剩已被消费的旧 RT，该账号下次切号必然失败且只能重新登录。
+                // 此时磁盘与客户端均未被改动，直接中止切号是最安全的处置。
+                let mut bound =
+                    db.bind_account_credential(master_key, &summary.id, None, &updated);
+                if bound.is_err() {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    bound = db.bind_account_credential(master_key, &summary.id, None, &updated);
+                }
+                if let Err(e) = bound {
+                    let msg = format!(
+                        "预刷新 token 成功但写入账号库失败，已中止切号以保护账号（客户端与会话文件均未改动）：{e}；请重试切号"
+                    );
+                    log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &msg);
+                    return Err(msg);
+                }
+                cred = updated;
+            }
+        }
+    }
+
     if running {
         let _ = app.emit(
             "qwitch://switch-progress",
@@ -373,26 +410,6 @@ pub(crate) async fn perform_switch_core(
             phase: "writing".into(),
         },
     );
-
-    // Trae CN 启动若发现 token 剩余寿命 <= 24h 会立刻触发 NEED_REFRESH；
-    // 切号前先静默预刷新到新鲜 token（并配合最新的 tokenReleaseAt），让客户端启动直接走 VALID_TOKEN。
-    if matches!(summary.tool_id.as_str(), "trae" | "trae_cn") {
-        let now_secs = chrono::Utc::now().timestamp();
-        let needs_pre_refresh = crate::adapter::trae::TraeAdapter::token_exp_secs(&cred)
-            .is_none_or(|exp| exp - now_secs <= 24 * 3600 + 300);
-        if needs_pre_refresh {
-            let lock = gateway.refresh_lock_for(&summary.id);
-            let _guard = lock.lock().await;
-            if let Ok(Some(updated)) = adapter.force_refresh_credential(&cred).await {
-                if db
-                    .bind_account_credential(master_key, &summary.id, None, &updated)
-                    .is_ok()
-                {
-                    cred = updated;
-                }
-            }
-        }
-    }
 
     if let Err(e) = adapter.apply_session(host.as_ref(), &cred).await {
         let note = restore_session_note(adapter, host.as_ref(), &backup).await;

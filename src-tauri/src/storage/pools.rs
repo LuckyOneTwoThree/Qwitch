@@ -1018,6 +1018,7 @@ impl QwitchDatabase {
         let mut ids: Vec<String> = stmt
             .query_map(params![pool_id], |r| r.get(0))?
             .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
         let Some(idx) = ids.iter().position(|id| id == member_id) else {
             return Err(StorageError::NotFound(member_id.to_string()));
         };
@@ -1030,12 +1031,14 @@ impl QwitchDatabase {
         };
         if let Some(tidx) = target_idx {
             ids.swap(idx, tidx);
+            let tx = conn.unchecked_transaction()?;
             for (i, id) in ids.iter().enumerate() {
-                conn.execute(
+                tx.execute(
                     "UPDATE pool_members SET priority = ?1 WHERE id = ?2",
                     params![(i + 1) as i64, id],
                 )?;
             }
+            tx.commit()?;
         }
         Ok(())
     }
@@ -1147,11 +1150,13 @@ impl QwitchDatabase {
         } else {
             models.push(norm_id);
         }
-        conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
             "UPDATE pool_members SET supported_models_json = ?1 WHERE id = ?2",
             params![serde_json::to_string(&models)?, member_id],
         )?;
-        Self::resync_pool_policies_locked(&conn, pool_id)?;
+        Self::resync_pool_policies_locked(&tx, pool_id)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1269,14 +1274,16 @@ impl QwitchDatabase {
     ) -> Result<(), StorageError> {
         let dedicated_id = format!("pool-agent-{}", agent_id.as_str());
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
             "UPDATE pool_members SET supported_models_json = '[]' WHERE pool_id = ?1",
             params![dedicated_id],
         )?;
-        conn.execute(
+        tx.execute(
             "DELETE FROM pool_model_policies WHERE pool_id = ?1",
             params![dedicated_id],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1439,7 +1446,8 @@ impl QwitchDatabase {
             slug
         };
 
-        conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO account_pools (
                 id, slug, name, description, scene_tag, strategy, affinity_mode,
                 skip_active_client_account, cooldown_seconds, auto_refresh_on_401,
@@ -1466,7 +1474,7 @@ impl QwitchDatabase {
             if !candidate_map.contains_key(&m.account_id) {
                 continue;
             }
-            conn.execute(
+            tx.execute(
                 "INSERT INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled, last_latency_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
@@ -1481,7 +1489,8 @@ impl QwitchDatabase {
                 ],
             )?;
         }
-        Self::resync_pool_policies_locked(&conn, &dedicated_id)?;
+        Self::resync_pool_policies_locked(&tx, &dedicated_id)?;
+        tx.commit()?;
         drop(conn);
 
         let mut next_default_key = stored_opt
@@ -1696,6 +1705,7 @@ impl QwitchDatabase {
             existing.unwrap_or_else(|| "[]".to_string())
         };
 
+        let tx = conn.unchecked_transaction()?;
         for cand in candidates.iter().filter(|c| c.tool_id == tool_id) {
             if !tool_member_by_acc.contains_key(&cand.account_id) {
                 let mid = format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]);
@@ -1704,7 +1714,7 @@ impl QwitchDatabase {
                 } else {
                     MemberTier::T1Primary
                 };
-                conn.execute(
+                tx.execute(
                     "INSERT INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
                     params![
@@ -1726,7 +1736,7 @@ impl QwitchDatabase {
         let mut remaining_accs: Vec<(String, i64)> = tool_member_by_acc
             .iter()
             .map(|(aid, mid)| {
-                let prio = conn
+                let prio = tx
                     .query_row(
                         "SELECT priority FROM pool_members WHERE id = ?1",
                         params![mid],
@@ -1756,12 +1766,13 @@ impl QwitchDatabase {
             if let Some(mid) = tool_member_by_acc.get(aid) {
                 let prio = tool_slots.get(idx).copied().unwrap_or((idx + 1) as i64);
                 let is_en = enabled_set.contains(aid.as_str()) as i64;
-                conn.execute(
+                tx.execute(
                     "UPDATE pool_members SET priority = ?1, enabled = ?2 WHERE id = ?3",
                     params![prio, is_en, mid],
                 )?;
             }
         }
+        tx.commit()?;
         Ok(())
     }
 

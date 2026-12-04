@@ -5,15 +5,17 @@ use std::path::Path;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::domain::WireProtocolKind;
+use crate::domain::{AgentBindingStatus, WireProtocolKind};
+use crate::gateway::GatewayRuntime;
 use crate::plugins::{
     commit_staged_plugin, discard_staged_plugin, remove_external_plugin_dir, stage_dir_plugin,
     stage_json_plugin, stage_zip_plugin, sync_global_registry_snapshot, BridgeMatrix,
-    CompatibilityEngine, CompatibilityReport, DeclarativeEgressPlugin, EgressTransport, PluginKind,
-    PluginManifest, PluginRecord, PluginSource, PluginTransport, ProbeCapabilities,
-    SubprocessPluginHost,
+    CompatibilityEngine, CompatibilityReport, DeclarativeEgressPlugin, DeclarativeIngressPlugin,
+    EgressTransport, IngressPlugin, PluginKind, PluginManifest, PluginRecord, PluginSource,
+    PluginTransport, ProbeCapabilities, SubprocessPluginHost,
 };
 use crate::storage::plugins::{StoredCapabilityProbe, StoredPluginState};
+use crate::storage::QwitchDatabase;
 
 use super::AppState;
 
@@ -98,6 +100,71 @@ pub(crate) fn build_external_egress_transport(
     }
 }
 
+/// 从清单构建外部入口插件。非入口插件返回 `Ok(None)`；
+/// 入口插件的非声明式 transport 明确报错（Phase 2 不支持 Subprocess/Hybrid）。
+pub(crate) fn build_external_ingress_plugin(
+    manifest: &PluginManifest,
+) -> Result<Option<Arc<dyn IngressPlugin>>, String> {
+    if !matches!(manifest.kind, PluginKind::Ingress | PluginKind::Hybrid) {
+        return Ok(None);
+    }
+    if manifest.kind == PluginKind::Hybrid {
+        return Err(format!(
+            "暂不支持 Hybrid 入口插件 {}（Phase 2 仅支持 declarative Ingress）",
+            manifest.id
+        ));
+    }
+    match manifest.transport {
+        PluginTransport::Declarative => DeclarativeIngressPlugin::from_manifest(manifest)
+            .map(|p| Some(Arc::new(p) as Arc<dyn IngressPlugin>)),
+        PluginTransport::Subprocess | PluginTransport::Builtin => Err(format!(
+            "暂不支持入口插件 {} 的 {:?} transport（仅支持 declarative）",
+            manifest.id, manifest.transport
+        )),
+    }
+}
+
+/// 判断某 Agent 是否存在需要清理的绑定（已挂载或非 Unbound 状态）。
+fn binding_needs_unbind(db: &QwitchDatabase, agent_id: &str) -> Result<bool, String> {
+    let Some(binding) = db
+        .get_stored_agent_bindings()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|b| b.agent_id.as_str() == agent_id)
+    else {
+        return Ok(false);
+    };
+    Ok(!binding.mounted_pool_ids.is_empty() || binding.status != AgentBindingStatus::Unbound)
+}
+
+/// 停用/卸载入口插件前，若处于 bound/drifted 等状态，先执行 `unbind_and_restore`。
+///
+/// 返回是否真的执行了还原。失败会阻止后续停用/删除，避免留下半挂载配置。
+fn unbind_ingress_before_removal(
+    db: &QwitchDatabase,
+    plugin: &dyn IngressPlugin,
+    master_key: &[u8; 32],
+    gateway: &GatewayRuntime,
+) -> Result<bool, String> {
+    if !binding_needs_unbind(db, plugin.id())? {
+        return Ok(false);
+    }
+    let gw = gateway.runtime_state();
+    let pools = db
+        .list_pools(master_key, &gateway.cooldown_snapshot())
+        .map_err(|e| e.to_string())?;
+    plugin.unbind_and_restore(
+        db,
+        master_key,
+        &pools,
+        &gw.host,
+        gw.port,
+        gw.global_proxy_detected,
+        None,
+    )?;
+    Ok(true)
+}
+
 fn kind_to_str(kind: PluginKind) -> &'static str {
     match kind {
         PluginKind::Egress => "egress",
@@ -142,6 +209,8 @@ pub async fn toggle_plugin_cmd(
 ) -> Result<Vec<PluginItemDto>, String> {
     let plugins = Arc::clone(&state.plugins);
     let db = Arc::clone(&state.db);
+    let gateway = Arc::clone(&state.gateway);
+    let master_key = state.master_key;
     let dtos = tokio::task::spawn_blocking(move || {
         let (kind_str, src_str) = {
             let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
@@ -156,6 +225,17 @@ pub async fn toggle_plugin_cmd(
             }
             (kind_to_str(rec.manifest.kind), source_to_str(rec.source))
         };
+
+        // 停用入口插件前先还原它写过的客户端配置，避免留下半挂载状态。
+        if !enabled {
+            let ingress = {
+                let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+                reg.get_registered_ingress_plugin(&plugin_id)
+            };
+            if let Some(plugin) = ingress {
+                unbind_ingress_before_removal(&db, plugin.as_ref(), &master_key, &gateway)?;
+            }
+        }
 
         db.set_plugin_enabled(&plugin_id, kind_str, src_str, enabled)
             .map_err(|e| e.to_string())?;
@@ -225,6 +305,15 @@ pub async fn install_external_plugin_cmd(
     })
     .await
     .map_err(|e| format!("暂存插件任务失败: {e}"))??;
+
+    // 入口插件必须在提交前确认可构建，避免装完后才发现 transport 不支持。
+    let ingress_plugin = match build_external_ingress_plugin(&staged.manifest) {
+        Ok(plugin) => plugin,
+        Err(reason) => {
+            discard_staged_plugin(&staged);
+            return Err(reason);
+        }
+    };
 
     let locale = crate::i18n::resolve_locale(&super::load_app_settings(&state.db).locale);
     let hash_preview: String = staged.content_hash.chars().take(12).collect();
@@ -335,6 +424,9 @@ pub async fn install_external_plugin_cmd(
         if let Some(tr) = transport {
             reg.register_egress_transport(tr);
         }
+        if let Some(plugin) = ingress_plugin {
+            reg.register_ingress_plugin(plugin);
+        }
         sync_global_registry_snapshot(&reg);
         let rec = reg
             .get(&manifest.id)
@@ -355,9 +447,11 @@ pub async fn remove_external_plugin_cmd(
     let host = Arc::clone(&state.host);
     let plugins = Arc::clone(&state.plugins);
     let db = Arc::clone(&state.db);
+    let gateway = Arc::clone(&state.gateway);
+    let master_key = state.master_key;
     tokio::task::spawn_blocking(move || {
         let data_dir = host.qwitch_data_dir().map_err(|e| e.to_string())?;
-        {
+        let ingress = {
             let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
             let rec = reg
                 .get(&plugin_id)
@@ -365,6 +459,11 @@ pub async fn remove_external_plugin_cmd(
             if rec.source != PluginSource::External {
                 return Err("默认内置插件不可物理删除，请改用「停用」开关".into());
             }
+            reg.get_registered_ingress_plugin(&plugin_id)
+        };
+        // 删除插件目录前先还原入口配置；失败则中止卸载。
+        if let Some(plugin) = ingress {
+            unbind_ingress_before_removal(&db, plugin.as_ref(), &master_key, &gateway)?;
         }
         remove_external_plugin_dir(&data_dir, &plugin_id)?;
         let restored_builtin = {
@@ -503,4 +602,97 @@ pub async fn probe_egress_capabilities_cmd(
     })
     .await
     .map_err(|e| format!("能力探测任务失败: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{AgentBindingOptions, AgentId};
+    use crate::storage::pools::StoredAgentBinding;
+    use serde_json::json;
+
+    fn test_ingress_manifest(id: &str) -> PluginManifest {
+        serde_json::from_value(json!({
+            "id": id,
+            "name": "T2.3 Probe",
+            "version": "1.0.0",
+            "kind": "ingress",
+            "transport": "declarative",
+            "ingressProfile": {
+                "wireProtocols": ["openai_chat"],
+                "declarativeWiring": {
+                    "detect": {
+                        "macosConfigPaths": ["~/.t23-probe/config.json"],
+                        "windowsConfigPaths": ["%USERPROFILE%\\.t23-probe\\config.json"],
+                        "macosProcessPatterns": ["T23Probe"],
+                        "windowsExeNames": ["T23Probe.exe"]
+                    },
+                    "patch": {
+                        "format": "json",
+                        "targetFileIndex": 0,
+                        "setKeys": { "providers.qwitch.baseURL": "{{baseUrl}}/v1" },
+                        "driftAssertContains": ["qwitch"]
+                    }
+                }
+            }
+        }))
+        .expect("valid test manifest")
+    }
+
+    #[test]
+    fn bound_ingress_is_unbound_before_disable_or_remove() {
+        let root = std::env::temp_dir().join(format!("qwitch_t23_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let db = QwitchDatabase::open(&root.join("qwitch.db")).expect("open db");
+        let plugin = DeclarativeIngressPlugin::from_manifest(&test_ingress_manifest("t23_probe"))
+            .expect("build ingress plugin");
+        let agent_id = AgentId::new("t23_probe").unwrap();
+        db.upsert_agent_binding(&StoredAgentBinding {
+            agent_id: agent_id.clone(),
+            mounted_pool_ids: vec!["pool-1".into()],
+            default_model_key: None,
+            options: AgentBindingOptions::default(),
+            status: AgentBindingStatus::Bound,
+            last_hit_at: None,
+        })
+        .unwrap();
+
+        let gateway = GatewayRuntime::new();
+        let restored =
+            unbind_ingress_before_removal(&db, &plugin, &[7u8; 32], &gateway).expect("unbind");
+        assert!(restored);
+
+        let stored = db
+            .get_stored_agent_bindings()
+            .unwrap()
+            .into_iter()
+            .find(|b| b.agent_id == agent_id)
+            .expect("binding kept");
+        assert!(stored.mounted_pool_ids.is_empty());
+        assert_eq!(stored.status, AgentBindingStatus::Unbound);
+
+        assert!(
+            !unbind_ingress_before_removal(&db, &plugin, &[7u8; 32], &gateway).unwrap(),
+            "已还原后再次调用应为 no-op"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unsupported_ingress_transport_is_rejected() {
+        let mut manifest = test_ingress_manifest("t23_probe");
+        manifest.transport = PluginTransport::Subprocess;
+        let err = build_external_ingress_plugin(&manifest)
+            .err()
+            .expect("must reject subprocess ingress");
+        assert!(err.contains("暂不支持"), "unexpected error: {err}");
+
+        manifest.kind = PluginKind::Hybrid;
+        manifest.transport = PluginTransport::Declarative;
+        let err = build_external_ingress_plugin(&manifest)
+            .err()
+            .expect("must reject hybrid ingress");
+        assert!(err.contains("Hybrid"), "unexpected error: {err}");
+    }
 }

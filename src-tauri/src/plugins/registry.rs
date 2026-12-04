@@ -689,6 +689,14 @@ impl PluginRegistry {
         self.ingress_plugins.get(agent_id).cloned()
     }
 
+    /// 不受 enabled 状态影响地读取已注册入口插件。
+    ///
+    /// 卸载/停用前需要先执行 `unbind_and_restore`，此时插件可能已处于停用态，
+    /// 不能复用 `get_ingress_plugin` 的启用过滤。
+    pub fn get_registered_ingress_plugin(&self, agent_id: &str) -> Option<Arc<dyn IngressPlugin>> {
+        self.ingress_plugins.get(agent_id).cloned()
+    }
+
     pub fn list_enabled_ingress_plugins(&self) -> Vec<Arc<dyn IngressPlugin>> {
         let mut out: Vec<Arc<dyn IngressPlugin>> = self
             .ingress_plugins
@@ -780,6 +788,11 @@ impl PluginRegistry {
         }
         let overrides_builtin = self.builtins.contains_key(&manifest.id);
         let id = manifest.id.clone();
+        // 外部同 ID 覆盖时先摘掉旧的内置入口，等待调用方注册新的入口插件，
+        // 避免旧内置实现继续响应（入口与出口必须来自同一份 manifest）。
+        if matches!(manifest.kind, PluginKind::Ingress | PluginKind::Hybrid) {
+            self.ingress_plugins.remove(&id);
+        }
         // 同 ID 热覆盖时保留 adapter/discoverer（内置账号能力仍可用），
         // 但必须先摘掉旧 transport，等待新插件重新注册后再启用。
         let previous = self.registered_egress.remove(&id);
@@ -812,6 +825,14 @@ impl PluginRegistry {
             return false;
         }
         self.egress_transports.remove(plugin_id);
+        // 卸下外部入口实现；若存在同 ID 内置入口，恢复内置版本。
+        self.ingress_plugins.remove(plugin_id);
+        if self.builtins.contains_key(plugin_id) {
+            if let Some(builtin_ingress) = create_builtin_ingress_plugins().remove(plugin_id) {
+                self.ingress_plugins
+                    .insert(plugin_id.to_string(), builtin_ingress);
+            }
+        }
         let previous = self.registered_egress.remove(plugin_id);
         if let Some(builtin) = self.builtins.get(plugin_id) {
             self.records.insert(

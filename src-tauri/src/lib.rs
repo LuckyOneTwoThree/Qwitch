@@ -285,12 +285,18 @@ pub fn run() {
                 if let Some(st) = matched_state {
                     let transport =
                         commands::build_external_egress_transport(&manifest, &dir, &actual_hash);
+                    let ingress = commands::build_external_ingress_plugin(&manifest)
+                        .ok()
+                        .flatten();
                     if plugin_registry
                         .register_external(manifest, actual_hash, dir, st.enabled)
                         .is_ok()
                     {
                         if let Some(tr) = transport {
                             plugin_registry.register_egress_transport(tr);
+                        }
+                        if let Some(plugin) = ingress {
+                            plugin_registry.register_ingress_plugin(plugin);
                         }
                     }
                 }

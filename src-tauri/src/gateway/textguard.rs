@@ -36,6 +36,8 @@ pub(crate) struct TextCallGuard {
     finish_suppressed: bool,
     /// 扣留缓冲的增量标记扫描器（`held` 每次被清空时一并重置）
     marker_scan: MarkerStartScanner,
+    /// 超限放回时已经下发过结构化 tool_calls：收尾帧必须用 `tool_calls` 而不是上游的 `stop`
+    emitted_tool_calls: bool,
 }
 
 impl TextCallGuard {
@@ -56,6 +58,7 @@ impl TextCallGuard {
             finished: false,
             finish_suppressed: false,
             marker_scan: MarkerStartScanner::new(),
+            emitted_tool_calls: false,
         }
     }
 
@@ -176,7 +179,23 @@ impl TextCallGuard {
             let held = std::mem::take(&mut self.held);
             self.holding = false;
             self.marker_scan = MarkerStartScanner::new();
-            let mut out = self.content_frame(&held);
+            let mut out = Vec::new();
+            if held.len() > MAX_TEXTGUARD_HELD_BYTES {
+                // 超限时不能整坨当正文回吐：扣留期间已经成形的工具调用会以 DSML 原文
+                // 直接显示给用户。按流尾同样的方式拆成「正文 + 结构化 tool_calls」。
+                let split = split_text_calls(&held, &self.tool_names);
+                if !split.text.is_empty() {
+                    out.extend(self.content_frame(&split.text));
+                }
+                for (index, call) in split.calls.iter().enumerate() {
+                    out.extend(self.tool_call_frames(index, call));
+                }
+                if !split.calls.is_empty() {
+                    self.emitted_tool_calls = true;
+                }
+            } else {
+                out.extend(self.content_frame(&held));
+            }
             out.extend(self.frame_without_content(&v));
             return self.suppressed(out, &finish);
         }
@@ -231,10 +250,13 @@ impl TextCallGuard {
             // 但放回时 `finish_reason` 被一并剥掉了。这里必须把收尾帧补回来，否则
             // 客户端整轮收不到任何终结帧，会把这一轮当成「被截断」。
             if emit_finish && self.finish_suppressed {
-                let finish = self
-                    .finish_reason
-                    .clone()
-                    .unwrap_or_else(|| "stop".to_string());
+                let finish = if self.emitted_tool_calls {
+                    "tool_calls".to_string()
+                } else {
+                    self.finish_reason
+                        .clone()
+                        .unwrap_or_else(|| "stop".to_string())
+                };
                 return self.finish_frame(&finish);
             }
             return Vec::new();
@@ -657,6 +679,33 @@ mod tests {
             !aborted.contains("\"finish_reason\":\"stop\"")
                 && !aborted.contains("\"finish_reason\":\"tool_calls\""),
             "中断路径不得伪造正常收尾: {aborted}"
+        );
+    }
+
+    /// 回归：扣留缓冲超过 8 MiB 放回时，不能把已解析出的工具调用当 DSML 原文吐给用户。
+    #[test]
+    fn over_limit_release_splits_tool_calls_instead_of_leaking_dsml() {
+        let mut guard = TextCallGuard::new(names(&["bash"]), "m");
+        let call = "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">pwd</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n<｜｜DSML｜｜ calls>";
+        let _ = guard.on_frame(&chunk(json!({ "content": call }), Value::Null));
+        assert!(guard.holding, "含完整标记应进入扣留态");
+
+        // 单帧把缓冲推过 8 MiB 上限，触发「超限放回」分支
+        let huge = "x".repeat(8 * 1024 * 1024 + 1);
+        let out = guard.on_frame(&chunk(json!({ "content": huge }), json!("stop")));
+        let released = String::from_utf8_lossy(&out).to_string();
+        assert!(
+            !released.contains("DSML"),
+            "标记不能以原文泄漏: {}",
+            &released[..200.min(released.len())]
+        );
+        assert!(released.contains("tool_calls"), "应下发结构化调用");
+        assert!(released.contains("pwd"), "调用参数必须保留");
+
+        let end = String::from_utf8_lossy(&guard.on_end()).to_string();
+        assert!(
+            end.contains("\"finish_reason\":\"tool_calls\""),
+            "超限放回后收尾帧必须是 tool_calls: {end}"
         );
     }
 }

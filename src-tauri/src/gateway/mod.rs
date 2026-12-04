@@ -991,6 +991,7 @@ fn auth_expired_reason(tool_id: &str, body: &str) -> String {
             } else {
                 format!("{code}: {msg}")
             };
+            let base = redact_secrets(&base);
             if tool_id == "codearts" {
                 return format!(
                     "{base}（AK/SK 临时凭据已失效/不存在，请在码道客户端重新登录后重新导入）"
@@ -999,8 +1000,111 @@ fn auth_expired_reason(tool_id: &str, body: &str) -> String {
             return base;
         }
     }
-    let snippet: String = body.chars().take(120).collect();
+    let snippet = redact_secrets(&body.chars().take(160).collect::<String>());
     snippet
+}
+
+/// 上游错误体里常回显请求里的凭据（Bearer、access_token、api_key、JWT、sk- 前缀密钥等）。
+/// 这些串会随 routing attempt 落库并在观测页展示，必须在入库前抹掉。
+fn redact_secrets(input: &str) -> String {
+    const SENSITIVE_KEYS: [&str; 8] = [
+        "access_token",
+        "refresh_token",
+        "client_secret",
+        "authorization",
+        "api_key",
+        "apikey",
+        "token",
+        "secret",
+    ];
+    fn starts_with_ci(rest: &str, key: &str) -> bool {
+        rest.as_bytes()
+            .get(..key.len())
+            .is_some_and(|b| b.eq_ignore_ascii_case(key.as_bytes()))
+    }
+    fn is_ident_byte(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b == b'_'
+    }
+    fn is_value_delimiter(b: u8) -> bool {
+        b.is_ascii_whitespace()
+            || matches!(
+                b,
+                b'"' | b'\'' | b'&' | b',' | b'}' | b']' | b';' | b'<' | b'>'
+            )
+    }
+
+    let mut out = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let rest = &input[i..];
+        // 词边界：避免把 `mytoken=...` 里的 token 半截当敏感键
+        let boundary = i == 0 || !is_ident_byte(bytes[i - 1]);
+        // Bearer <token>
+        if boundary && rest.len() > 7 && rest[..7].eq_ignore_ascii_case("bearer ") {
+            out.push_str("Bearer ***");
+            let mut j = i + 7;
+            while j < bytes.len() && !is_value_delimiter(bytes[j]) {
+                j += 1;
+            }
+            i = j;
+            continue;
+        }
+        // key=value / "key":"value" / Authorization: Bearer ...（后两者交给上面的 Bearer 分支）
+        if boundary {
+            if let Some(key) = SENSITIVE_KEYS.iter().find(|k| starts_with_ci(rest, k)) {
+                let mut j = i + key.len();
+                // JSON 形态：键名后面先跟一个闭合引号，再跟冒号
+                if bytes.get(j) == Some(&b'"') {
+                    j += 1;
+                }
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if matches!(bytes.get(j), Some(b'=') | Some(b':')) {
+                    j += 1;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    // 值的起始引号（JSON / 带引号字符串）
+                    if bytes.get(j) == Some(&b'"') {
+                        j += 1;
+                    }
+                    let value_start = j;
+                    while j < bytes.len() && !is_value_delimiter(bytes[j]) {
+                        j += 1;
+                    }
+                    if j > value_start {
+                        out.push_str("***");
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+        }
+        // sk- 前缀密钥与 JWT（eyJ...）等长串
+        if boundary && (rest.starts_with("sk-") || rest.starts_with("eyJ")) {
+            let mut j = i;
+            while j < bytes.len()
+                && (bytes[j].is_ascii_alphanumeric()
+                    || bytes[j] == b'-'
+                    || bytes[j] == b'_'
+                    || bytes[j] == b'.')
+            {
+                j += 1;
+            }
+            if j - i >= 16 {
+                out.push_str("***");
+                i = j;
+                continue;
+            }
+        }
+        // 其余字符按 UTF-8 边界原样复制
+        let ch = rest.chars().next().unwrap_or('?');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 fn is_valid_loopback_host(host: &str) -> bool {
@@ -1312,7 +1416,7 @@ async fn forward_codex_own_signin_request(
                 Err(_) => {
                     let frame = json!({
                         "type": "error",
-                        "error": { "type": "api_error", "message": "上游超过 180 秒无数据，已中断" }
+                        "error": { "type": "api_error", "message": SSE_IDLE_TIMEOUT_MESSAGE }
                     });
                     let _ = write_client_frame(
                         stream,
@@ -1885,6 +1989,8 @@ fn is_workbuddy_channel_blocked(status: u16, body: &str) -> bool {
 #[allow(clippy::type_complexity)]
 const MAX_UPSTREAM_BODY: u64 = 64 * 1024 * 1024;
 const SSE_RELAY_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+/// 空闲超时提示文案：与 [`SSE_RELAY_IDLE_TIMEOUT`] 绑定，避免改超时常量时文案仍是旧值。
+const SSE_IDLE_TIMEOUT_MESSAGE: &str = "上游超过 180 秒无数据，已中断";
 const MAX_SSE_LINE_BUF_BYTES: usize = 8 * 1024 * 1024;
 /// 向客户端写一帧的写超时：慢读/挂起客户端（TCP 窗口为 0）会让 write_all 永久阻塞，
 /// 从而一直持有连接信号量 permit；128 个这类连接即可耗尽并发额度导致新连接 503。
@@ -4280,7 +4386,7 @@ async fn relay_openai_chat_to_anthropic(
                 break;
             }
             Err(_) => {
-                upstream_interrupted = Some("上游超过 180 秒无数据，已中断".to_string());
+                upstream_interrupted = Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string());
                 break;
             }
         }
@@ -4535,7 +4641,7 @@ async fn relay_anthropic_to_openai_chat(
                 break;
             }
             Err(_) => {
-                upstream_interrupted = Some("上游超过 180 秒无数据，已中断".to_string());
+                upstream_interrupted = Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string());
                 break;
             }
         }
@@ -4950,7 +5056,7 @@ async fn relay_openai_chat_to_responses(
                 break;
             }
             Err(_) => {
-                upstream_interrupted = Some("上游超过 180 秒无数据，已中断".to_string());
+                upstream_interrupted = Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string());
                 break;
             }
         }
@@ -5021,7 +5127,7 @@ async fn relay_anthropic_to_responses(
                 break;
             }
             Err(_) => {
-                upstream_interrupted = Some("上游超过 180 秒无数据，已中断".to_string());
+                upstream_interrupted = Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string());
                 break;
             }
         }
@@ -5197,7 +5303,7 @@ async fn relay_sse_stream(
             }
             Ok(Ok(None)) => break,
             Ok(Err(e)) => Some(format!("上游流式传输中断：{}", e.without_url())),
-            Err(_) => Some("上游超过 180 秒无数据，已中断".to_string()),
+            Err(_) => Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string()),
         };
         if let Some(msg) = interrupted_msg {
             // 上游中断前护栏可能已扣住正文与待合成的 tool_calls：必须先补发，
@@ -8519,6 +8625,39 @@ mod tests {
         assert!(r.contains("APIG.0301"));
         assert!(r.contains("access key"));
         assert!(r.contains("重新登录"));
+    }
+
+    #[test]
+    fn redacts_credentials_in_upstream_error_bodies() {
+        // JSON 键值（上游错误体最常见形态）：键名后的闭合引号 + 冒号不能挡住脱敏
+        let json_body = r#"{"access_token":"at-1234567890","refresh_token":"rt-abcdef"}"#;
+        let redacted = redact_secrets(json_body);
+        assert!(!redacted.contains("at-1234567890"), "{redacted}");
+        assert!(!redacted.contains("rt-abcdef"), "{redacted}");
+        assert!(redacted.contains("***"), "{redacted}");
+
+        // URL query / header / Bearer
+        let mixed = "GET /v1?api_key=sk-abcdefghijklmnopqrstuvwxyz&x=1 Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig";
+        let redacted = redact_secrets(mixed);
+        assert!(!redacted.contains("sk-abcdefghijklmnopqrstuvwxyz"));
+        assert!(!redacted.contains("eyJhbGciOiJIUzI1NiJ9.payload.sig"));
+        assert!(redacted.contains("***"));
+        assert!(redacted.contains("x=1"), "普通参数不能被误删: {redacted}");
+        assert!(
+            redact_secrets("Bearer abcdefghijklmnop").contains("Bearer ***"),
+            "Bearer 前缀应保留形状便于排查"
+        );
+
+        // 普通文本与形似敏感键的单词（tokenizer / tokens）不应被误伤
+        let plain = "total tokens: 42, tokenizer ready";
+        assert_eq!(redact_secrets(plain), plain);
+
+        // error_msg 里回显的凭据也必须脱敏，不能只处理无 JSON 结构的兜底片段
+        let r = auth_expired_reason(
+            "custom_api_key",
+            r#"{"message":"invalid token: Bearer sk-abcdefghijklmnopqrstuvwxyz"}"#,
+        );
+        assert!(!r.contains("sk-abcdefghijklmnopqrstuvwxyz"), "{r}");
     }
 
     #[tokio::test]

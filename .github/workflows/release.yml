@@ -58,8 +58,21 @@ jobs:
             }
             process.exit(1);
           ')"
-          echo "Tag: $TAG | Expected: $EXPECTED_VER | package.json: $PKG_VER | tauri.conf.json: $TAURI_VER | Cargo.toml: $CARGO_VER"
-          if [ "$PKG_VER" != "$EXPECTED_VER" ] || [ "$TAURI_VER" != "$EXPECTED_VER" ] || [ "$CARGO_VER" != "$EXPECTED_VER" ]; then
+          # Cargo.lock 里 qwitch 包的版本必须同步：漏改时本地 cargo 会自动改写 lock，
+          # 但 CI 用 --locked 会直接失败，或打出与 tag 版本不一致的二进制。
+          LOCK_VER="$(node -e '
+            const fs = require("fs");
+            const lines = fs.readFileSync("src-tauri/Cargo.lock", "utf8").split(/\r?\n/);
+            for (let i = 0; i < lines.length; i++) {
+              if (lines[i].trim() === "name = \"qwitch\"") {
+                const m = (lines[i + 1] || "").trim().match(/^version\s*=\s*"([^"]+)"/);
+                if (m) { console.log(m[1]); process.exit(0); }
+              }
+            }
+            process.exit(1);
+          ')"
+          echo "Tag: $TAG | Expected: $EXPECTED_VER | package.json: $PKG_VER | tauri.conf.json: $TAURI_VER | Cargo.toml: $CARGO_VER | Cargo.lock: $LOCK_VER"
+          if [ "$PKG_VER" != "$EXPECTED_VER" ] || [ "$TAURI_VER" != "$EXPECTED_VER" ] || [ "$CARGO_VER" != "$EXPECTED_VER" ] || [ "$LOCK_VER" != "$EXPECTED_VER" ]; then
             echo "Version mismatch against tag $TAG" >&2
             exit 1
           fi
@@ -89,10 +102,19 @@ jobs:
           fi
           echo "CHANGELOG.md 已包含 ${VER} 的变更记录"
       - run: npm ci
-      - run: npm audit --omit=dev
+      # 只卡 high/critical：低危告警（多为传递依赖的 dev-only 路径）不应拦住发版
+      - run: npm audit --omit=dev --audit-level=high
       - run: npm run lint
       - run: npm run build
       - run: npm test
+      - name: Shell 脚本静态检查
+        run: shellcheck -S warning scripts/*.sh
+      - name: Rust 依赖漏洞扫描
+        uses: taiki-e/install-action@cargo-audit
+      - name: Rust dependency audit
+        # 与 ci.yml 的 audit job 保持同一口径：RUSTSEC-2024-0429 (glib 0.18.5) 为 tauri 2.x
+        # Linux gtk 传递依赖，不涉及 macOS/Windows 且未调用 VariantStrIter
+        run: cargo audit --file src-tauri/Cargo.lock --ignore RUSTSEC-2024-0429
 
   build:
     needs: verify

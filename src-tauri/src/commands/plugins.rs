@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::domain::WireProtocolKind;
 use crate::plugins::{
@@ -125,55 +125,58 @@ fn list_dtos_from_registry(
         .collect())
 }
 
-fn list_dtos(state: &AppState) -> Result<Vec<PluginItemDto>, String> {
-    list_dtos_from_registry(&state.plugins)
+#[tauri::command]
+pub async fn list_plugins_cmd(state: State<'_, AppState>) -> Result<Vec<PluginItemDto>, String> {
+    let plugins = Arc::clone(&state.plugins);
+    tokio::task::spawn_blocking(move || list_dtos_from_registry(&plugins))
+        .await
+        .map_err(|e| format!("读取插件列表任务失败: {e}"))?
 }
 
 #[tauri::command]
-pub fn list_plugins_cmd(state: State<'_, AppState>) -> Result<Vec<PluginItemDto>, String> {
-    list_dtos(&state)
-}
-
-#[tauri::command]
-pub fn toggle_plugin_cmd(
+pub async fn toggle_plugin_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     plugin_id: String,
     enabled: bool,
 ) -> Result<Vec<PluginItemDto>, String> {
-    let (kind_str, src_str) = {
-        let reg = state
-            .plugins
-            .read()
-            .map_err(|_| "插件注册表锁异常".to_string())?;
-        let rec = reg
-            .get(&plugin_id)
-            .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
-        if rec.source == PluginSource::Builtin
-            && rec.manifest.kind == PluginKind::Egress
-            && !enabled
+    let plugins = Arc::clone(&state.plugins);
+    let db = Arc::clone(&state.db);
+    let dtos = tokio::task::spawn_blocking(move || {
+        let (kind_str, src_str) = {
+            let reg = plugins
+                .read()
+                .map_err(|_| "插件注册表锁异常".to_string())?;
+            let rec = reg
+                .get(&plugin_id)
+                .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
+            if rec.source == PluginSource::Builtin
+                && rec.manifest.kind == PluginKind::Egress
+                && !enabled
+            {
+                return Err("内置工具主插件不可禁用".to_string());
+            }
+            (kind_to_str(rec.manifest.kind), source_to_str(rec.source))
+        };
+
+        db.set_plugin_enabled(&plugin_id, kind_str, src_str, enabled)
+            .map_err(|e| e.to_string())?;
+
         {
-            return Err("内置工具主插件不可禁用".to_string());
+            let mut reg = plugins
+                .write()
+                .map_err(|_| "插件注册表锁异常".to_string())?;
+            reg.set_enabled(&plugin_id, enabled)?;
+            sync_global_registry_snapshot(&reg);
         }
-        (kind_to_str(rec.manifest.kind), source_to_str(rec.source))
-    };
 
-    state
-        .db
-        .set_plugin_enabled(&plugin_id, kind_str, src_str, enabled)
-        .map_err(|e| e.to_string())?;
-
-    {
-        let mut reg = state
-            .plugins
-            .write()
-            .map_err(|_| "插件注册表锁异常".to_string())?;
-        reg.set_enabled(&plugin_id, enabled)?;
-        sync_global_registry_snapshot(&reg);
-    }
+        list_dtos_from_registry(&plugins)
+    })
+    .await
+    .map_err(|e| format!("切换插件状态任务失败: {e}"))??;
 
     let _ = app.emit("qwitch://pool-workspace-updated", ());
-    list_dtos(&state)
+    Ok(dtos)
 }
 
 #[tauri::command]
@@ -240,23 +243,42 @@ pub async fn install_external_plugin_cmd(
         &hash_preview,
     );
 
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.run_on_main_thread(move || {
-        let res = rfd::MessageDialog::new()
+    let level = if staged.overrides_builtin {
+        rfd::MessageLevel::Warning
+    } else {
+        rfd::MessageLevel::Info
+    };
+    #[cfg(target_os = "macos")]
+    let confirmed = {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let app_c = app.clone();
+        app.run_on_main_thread(move || {
+            let mut dialog = rfd::MessageDialog::new()
+                .set_title(title)
+                .set_description(detail)
+                .set_level(level)
+                .set_buttons(rfd::MessageButtons::YesNo);
+            if let Some(win) = app_c.get_webview_window("main") {
+                dialog = dialog.set_parent(&win);
+            }
+            let res = dialog.show();
+            let _ = tx.send(res == rfd::MessageDialogResult::Yes);
+        })
+        .map_err(|e| format!("调度安装确认框失败: {e}"))?;
+        rx.await.map_err(|e| format!("安装确认框执行失败: {e}"))?
+    };
+    #[cfg(not(target_os = "macos"))]
+    let confirmed = {
+        let mut dialog = rfd::AsyncMessageDialog::new()
             .set_title(title)
             .set_description(detail)
-            .set_level(if staged.overrides_builtin {
-                rfd::MessageLevel::Warning
-            } else {
-                rfd::MessageLevel::Info
-            })
-            .set_buttons(rfd::MessageButtons::YesNo)
-            .show();
-        let _ = tx.send(res == rfd::MessageDialogResult::Yes);
-    })
-    .map_err(|e| format!("调度安装确认框失败: {e}"))?;
-
-    let confirmed = rx.await.map_err(|e| format!("安装确认框执行失败: {e}"))?;
+            .set_level(level)
+            .set_buttons(rfd::MessageButtons::YesNo);
+        if let Some(win) = app.get_webview_window("main") {
+            dialog = dialog.set_parent(&win);
+        }
+        dialog.show().await == rfd::MessageDialogResult::Yes
+    };
     if !confirmed {
         discard_staged_plugin(&staged);
         return Err(crate::i18n::plugin_install_cancelled(locale).into());
@@ -320,9 +342,9 @@ pub async fn remove_external_plugin_cmd(
     let db = Arc::clone(&state.db);
     tokio::task::spawn_blocking(move || {
         let data_dir = host.qwitch_data_dir().map_err(|e| e.to_string())?;
-        let restored_builtin = {
-            let mut reg = plugins
-                .write()
+        {
+            let reg = plugins
+                .read()
                 .map_err(|_| "插件注册表锁异常".to_string())?;
             let rec = reg
                 .get(&plugin_id)
@@ -330,7 +352,12 @@ pub async fn remove_external_plugin_cmd(
             if rec.source != PluginSource::External {
                 return Err("默认内置插件不可物理删除，请改用「停用」开关".into());
             }
-            remove_external_plugin_dir(&data_dir, &plugin_id)?;
+        }
+        remove_external_plugin_dir(&data_dir, &plugin_id)?;
+        let restored_builtin = {
+            let mut reg = plugins
+                .write()
+                .map_err(|_| "插件注册表锁异常".to_string())?;
             reg.remove_external(&plugin_id);
             let restored = reg
                 .get(&plugin_id)
@@ -363,94 +390,108 @@ fn is_probe_fresh(verified_at: &str) -> bool {
 }
 
 #[tauri::command]
-pub fn check_agent_egress_compatibility_cmd(
+pub async fn check_agent_egress_compatibility_cmd(
     state: State<'_, AppState>,
     agent_id: String,
     egress_plugin_ids: Vec<String>,
 ) -> Result<HashMap<String, CompatibilityReport>, String> {
-    let reg = state
-        .plugins
-        .read()
-        .map_err(|_| "插件注册表锁异常".to_string())?;
-    let ingress = reg
-        .ingress_profile(&agent_id)
-        .ok_or_else(|| format!("未找到已启用的入口插件: {agent_id}"))?
-        .clone();
-
-    let probes = state.db.list_capability_probes(None).unwrap_or_default();
-    let matrix = BridgeMatrix::default_kernel();
-    let mut out = HashMap::new();
-
-    for egress_id in egress_plugin_ids {
-        let Some(egress) = reg.egress_profile(&egress_id) else {
-            continue;
+    let plugins = Arc::clone(&state.plugins);
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let (ingress, egress_profiles) = {
+            let reg = plugins
+                .read()
+                .map_err(|_| "插件注册表锁异常".to_string())?;
+            let ingress = reg
+                .ingress_profile(&agent_id)
+                .ok_or_else(|| format!("未找到已启用的入口插件: {agent_id}"))?
+                .clone();
+            let mut egress_profiles = Vec::with_capacity(egress_plugin_ids.len());
+            for egress_id in egress_plugin_ids {
+                if let Some(egress) = reg.egress_profile(&egress_id) {
+                    egress_profiles.push((egress_id, egress.clone()));
+                }
+            }
+            (ingress, egress_profiles)
         };
-        let probe_caps = probes
-            .iter()
-            .find(|p| p.egress_plugin_id == egress_id && is_probe_fresh(&p.verified_at))
-            .and_then(|p| serde_json::from_str::<ProbeCapabilities>(&p.probe_json).ok());
-        let report = CompatibilityEngine::evaluate(&ingress, egress, probe_caps.as_ref(), &matrix);
-        out.insert(egress_id, report);
-    }
 
-    Ok(out)
+        let probes = db.list_capability_probes(None).unwrap_or_default();
+        let matrix = BridgeMatrix::default_kernel();
+        let mut out = HashMap::new();
+
+        for (egress_id, egress) in egress_profiles {
+            let probe_caps = probes
+                .iter()
+                .find(|p| p.egress_plugin_id == egress_id && is_probe_fresh(&p.verified_at))
+                .and_then(|p| serde_json::from_str::<ProbeCapabilities>(&p.probe_json).ok());
+            let report =
+                CompatibilityEngine::evaluate(&ingress, &egress, probe_caps.as_ref(), &matrix);
+            out.insert(egress_id, report);
+        }
+
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("兼容性检查任务失败: {e}"))?
 }
 
 #[tauri::command]
-pub fn probe_egress_capabilities_cmd(
+pub async fn probe_egress_capabilities_cmd(
     state: State<'_, AppState>,
     egress_plugin_id: String,
     model_id: String,
 ) -> Result<StoredCapabilityProbe, String> {
-    let profile = {
-        let reg = state
-            .plugins
-            .read()
-            .map_err(|_| "插件注册表锁异常".to_string())?;
-        reg.egress_profile(&egress_plugin_id)
-            .ok_or_else(|| format!("未找到已启用的出口插件: {egress_plugin_id}"))?
-            .clone()
-    };
+    let plugins = Arc::clone(&state.plugins);
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let profile = {
+            let reg = plugins
+                .read()
+                .map_err(|_| "插件注册表锁异常".to_string())?;
+            reg.egress_profile(&egress_plugin_id)
+                .ok_or_else(|| format!("未找到已启用的出口插件: {egress_plugin_id}"))?
+                .clone()
+        };
 
-    let has_active_account = state
-        .db
-        .list_accounts(Some(&egress_plugin_id))
-        .map(|list| {
-            list.iter()
-                .any(|a| a.status == crate::domain::AccountStatus::Active && a.has_api_token)
-        })
-        .unwrap_or(false);
+        let has_active_account = db
+            .list_accounts(Some(&egress_plugin_id))
+            .map(|list| {
+                list.iter()
+                    .any(|a| a.status == crate::domain::AccountStatus::Active && a.has_api_token)
+            })
+            .unwrap_or(false);
 
-    let (caps, error_summary) = if has_active_account || egress_plugin_id == "custom_api_key" {
-        (
-            ProbeCapabilities {
-                streaming: Some(profile.provides.streaming),
-                tools: Some(profile.provides.tools),
-                system_prompt_ok: Some(true),
-                vision: Some(profile.provides.vision),
-            },
-            None,
-        )
-    } else {
-        (
-            ProbeCapabilities::default(),
-            Some(format!(
-                "未检测到 {} 的活跃在线凭据，已保留静态能力声明",
-                egress_plugin_id
-            )),
-        )
-    };
+        let (caps, error_summary) = if has_active_account || egress_plugin_id == "custom_api_key" {
+            (
+                ProbeCapabilities {
+                    streaming: Some(profile.provides.streaming),
+                    tools: Some(profile.provides.tools),
+                    system_prompt_ok: Some(true),
+                    vision: Some(profile.provides.vision),
+                },
+                None,
+            )
+        } else {
+            (
+                ProbeCapabilities::default(),
+                Some(format!(
+                    "未检测到 {} 的活跃在线凭据，已保留静态能力声明",
+                    egress_plugin_id
+                )),
+            )
+        };
 
-    let probe = StoredCapabilityProbe {
-        egress_plugin_id,
-        model_id,
-        probe_json: serde_json::to_string(&caps).map_err(|e| e.to_string())?,
-        verified_at: Utc::now().to_rfc3339(),
-        error_summary,
-    };
-    state
-        .db
-        .upsert_capability_probe(&probe)
-        .map_err(|e| e.to_string())?;
-    Ok(probe)
+        let probe = StoredCapabilityProbe {
+            egress_plugin_id,
+            model_id,
+            probe_json: serde_json::to_string(&caps).map_err(|e| e.to_string())?,
+            verified_at: Utc::now().to_rfc3339(),
+            error_summary,
+        };
+        db.upsert_capability_probe(&probe)
+            .map_err(|e| e.to_string())?;
+        Ok(probe)
+    })
+    .await
+    .map_err(|e| format!("能力探测任务失败: {e}"))?
 }

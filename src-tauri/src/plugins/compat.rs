@@ -171,25 +171,36 @@ impl CompatibilityEngine {
         let probe_status = match probe {
             None => ProbeStatus::Unverified,
             Some(p) => {
-                let mut any_failed = false;
-                if p.streaming == Some(false) {
-                    effective_provides.streaming = false;
-                    any_failed = true;
-                }
-                if p.tools == Some(false) {
-                    effective_provides.tools = false;
-                    any_failed = true;
-                }
-                if p.vision == Some(false) {
-                    effective_provides.vision = false;
-                }
-                if p.system_prompt_ok == Some(false) {
-                    any_failed = true;
-                }
-                if any_failed {
-                    ProbeStatus::ProbeFailed
+                // 全空的探针结果表示「实测未能得出结论」（例如探针请求失败，
+                // 调用方回退到静态声明）。此时必须保持 Unverified，不能因为
+                // 没有 false 就误判为 Verified。
+                let inconclusive = p.streaming.is_none()
+                    && p.tools.is_none()
+                    && p.system_prompt_ok.is_none()
+                    && p.vision.is_none();
+                if inconclusive {
+                    ProbeStatus::Unverified
                 } else {
-                    ProbeStatus::Verified
+                    let mut any_failed = false;
+                    if p.streaming == Some(false) {
+                        effective_provides.streaming = false;
+                        any_failed = true;
+                    }
+                    if p.tools == Some(false) {
+                        effective_provides.tools = false;
+                        any_failed = true;
+                    }
+                    if p.vision == Some(false) {
+                        effective_provides.vision = false;
+                    }
+                    if p.system_prompt_ok == Some(false) {
+                        any_failed = true;
+                    }
+                    if any_failed {
+                        ProbeStatus::ProbeFailed
+                    } else {
+                        ProbeStatus::Verified
+                    }
                 }
             }
         };
@@ -600,6 +611,19 @@ mod tests {
         assert_eq!(report.level, CompatibilityLevel::Incompatible);
         assert_eq!(report.probe_status, ProbeStatus::ProbeFailed);
         assert!(report.issues.iter().any(|i| i.code == "MISSING_TOOLS"));
+    }
+
+    #[test]
+    fn inconclusive_probe_stays_unverified_and_keeps_static_provides() {
+        // 探针请求失败时调用方返回全空能力；此时不得把静态声明误判为已验证。
+        let report = CompatibilityEngine::evaluate(
+            &qoder_ingress(),
+            &codex_sub_egress(),
+            Some(&ProbeCapabilities::default()),
+            &BridgeMatrix::default_kernel(),
+        );
+        assert_eq!(report.probe_status, ProbeStatus::Unverified);
+        assert!(!report.issues.iter().any(|i| i.code == "MISSING_TOOLS"));
     }
 
     #[test]

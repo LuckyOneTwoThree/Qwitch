@@ -1,19 +1,24 @@
 use chrono::Utc;
 use serde::Serialize;
+use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::adapter::ToolAdapter;
-use crate::domain::{AgentBindingStatus, WireProtocolKind};
+use crate::domain::{
+    AgentBindingStatus, CredentialEnvelope, MemberTier, PoolMember, UpstreamChannel,
+    WireProtocolKind,
+};
+use crate::gateway::ir::{IrMessage, IrPart, IrRequest, IrRole};
 use crate::gateway::GatewayRuntime;
 use crate::plugins::{
     commit_staged_plugin, discard_staged_plugin, remove_external_plugin_dir, stage_dir_plugin,
     stage_json_plugin, stage_zip_plugin, sync_global_registry_snapshot, BridgeMatrix,
     CompatibilityEngine, CompatibilityReport, DeclarativeEgressPlugin, DeclarativeIngressPlugin,
-    EgressTransport, IngressPlugin, PluginKind, PluginManifest, PluginRecord, PluginSource,
-    PluginTransport, ProbeCapabilities, SubprocessPluginHost,
+    EgressProfile, EgressTransport, IngressPlugin, PluginKind, PluginManifest, PluginRecord,
+    PluginSource, PluginTransport, ProbeCapabilities, SubprocessPluginHost,
 };
 use crate::storage::plugins::{StoredCapabilityProbe, StoredPluginState};
 use crate::storage::QwitchDatabase;
@@ -600,6 +605,171 @@ pub async fn check_agent_egress_compatibility_cmd(
     .map_err(|e| format!("兼容性检查任务失败: {e}"))?
 }
 
+/// 构造极轻能力探针请求：基础流式 + 极简 `ping` tool + system prompt。
+///
+/// 三者同时命中：任何一项不被上游接受，都会在响应里体现，用于实测覆写静态
+/// `provides`；不包含图像，避免把昂贵的多模态请求塞进探针。
+fn build_probe_request(profile: &EgressProfile, model_id: &str) -> IrRequest {
+    let incoming_protocol = profile
+        .wire_protocols
+        .first()
+        .copied()
+        .unwrap_or(WireProtocolKind::OpenaiChat);
+    let tools = vec![json!({
+        "type": "function",
+        "function": {
+            "name": "qwitch_probe_ping",
+            "description": "Return the word ping. Used only as a capability probe.",
+            "parameters": { "type": "object", "properties": {}, "required": [] }
+        }
+    })];
+    IrRequest {
+        incoming_protocol,
+        model: model_id.to_string(),
+        stream: true,
+        system_prompt: Some(
+            "You are a connectivity probe. Reply with the single word: ping.".to_string(),
+        ),
+        messages: vec![IrMessage {
+            role: IrRole::User,
+            parts: vec![IrPart::Text("ping".to_string())],
+        }],
+        tools,
+        tool_choice: None,
+        max_tokens: Some(8),
+        temperature: Some(0.0),
+        thinking: None,
+        session: None,
+    }
+}
+
+fn probe_member(summary: &crate::domain::AccountSummary, model_id: &str) -> PoolMember {
+    PoolMember {
+        id: format!("probe:{}", summary.id),
+        account_id: summary.id.clone(),
+        tool_id: summary.tool_id.clone(),
+        label: summary.label.clone(),
+        uid_masked: summary.uid_masked.clone(),
+        supported_models: vec![model_id.to_string()],
+        tier: MemberTier::T1Primary,
+        channel: UpstreamChannel::RustNative,
+        enabled: true,
+        priority: 0,
+        quota_percent: 0,
+        quota_text: String::new(),
+        quota_sort_value: 0.0,
+        cooldown_until_ms: None,
+        is_active_on_client: Some(false),
+        account_status: Some("active".to_string()),
+        code_arts_mode: None,
+        last_latency_ms: None,
+    }
+}
+
+/// 把探针响应翻译成能力结论。
+///
+/// - 2xx：请求同时携带流式、tool 与 system prompt，视为三项均可用；
+/// - 400/404/405/415/422：按错误体语义只降级对应能力（覆写静态 `provides`）；
+/// - 其它状态（401/403/429/5xx 等）：保留静态声明（返回全空能力 + 错误摘要），
+///   交由兼容性引擎判定为 `Unverified`，绝不误判为已验证。
+fn classify_probe_response(status: u16, body: &str) -> (ProbeCapabilities, Option<String>) {
+    if (200..300).contains(&status) {
+        return (
+            ProbeCapabilities {
+                streaming: Some(true),
+                tools: Some(true),
+                system_prompt_ok: Some(true),
+                vision: None,
+            },
+            None,
+        );
+    }
+
+    let client_error = matches!(status, 400 | 404 | 405 | 415 | 422);
+    if client_error {
+        let lower = body.to_ascii_lowercase();
+        let mentions = |needles: &[&str]| needles.iter().any(|n| lower.contains(n));
+        let mut caps = ProbeCapabilities::default();
+        let mut downgraded = false;
+        if mentions(&["tool", "function"]) {
+            caps.tools = Some(false);
+            downgraded = true;
+        }
+        if mentions(&[
+            "system prompt",
+            "system message",
+            "system role",
+            "role: system",
+            "system is not",
+        ]) {
+            caps.system_prompt_ok = Some(false);
+            downgraded = true;
+        }
+        if mentions(&["stream", "event-stream", "sse"]) {
+            caps.streaming = Some(false);
+            downgraded = true;
+        }
+        if downgraded {
+            return (
+                caps,
+                Some(format!("探针实测返回 {status}，已覆写对应能力声明")),
+            );
+        }
+    }
+
+    let summary: String = body.chars().take(200).collect();
+    (
+        ProbeCapabilities::default(),
+        Some(format!(
+            "能力探针返回 {status}，已保留静态能力声明: {summary}"
+        )),
+    )
+}
+
+/// 真实轻量探针：通过 `EgressTransport` 发往上游并读取响应。
+async fn probe_egress_capabilities_with(
+    transport: &dyn EgressTransport,
+    member: &PoolMember,
+    cred: &CredentialEnvelope,
+    profile: &EgressProfile,
+    model_id: &str,
+) -> (ProbeCapabilities, Option<String>) {
+    let request = build_probe_request(profile, model_id);
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        transport.send_stream(member, cred, &request, model_id),
+    )
+    .await;
+
+    let resp = match outcome {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(e)) => {
+            return (
+                ProbeCapabilities::default(),
+                Some(format!("能力探针请求失败，已保留静态能力声明: {e}")),
+            );
+        }
+        Err(_) => {
+            return (
+                ProbeCapabilities::default(),
+                Some("能力探针超时，已保留静态能力声明".to_string()),
+            );
+        }
+    };
+
+    let status = resp.status().as_u16();
+    // 探针只关心状态与少量错误正文，读取上限由网关统一约束。
+    let body = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        crate::gateway::read_bounded_response_text(resp, &member.tool_id),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default();
+    classify_probe_response(status, &body)
+}
+
 #[tauri::command]
 pub async fn probe_egress_capabilities_cmd(
     state: State<'_, AppState>,
@@ -608,62 +778,92 @@ pub async fn probe_egress_capabilities_cmd(
 ) -> Result<StoredCapabilityProbe, String> {
     let plugins = Arc::clone(&state.plugins);
     let db = Arc::clone(&state.db);
-    tokio::task::spawn_blocking(move || {
-        let profile = {
+    let db_lookup = Arc::clone(&db);
+    let master_key = state.master_key;
+    let probe_id = egress_plugin_id.clone();
+    let probe_model = model_id.clone();
+
+    let (profile, transport, credential, cached) = tokio::task::spawn_blocking(move || {
+        let (profile, transport) = {
             let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
-            reg.egress_profile(&egress_plugin_id)
-                .ok_or_else(|| format!("未找到已启用的出口插件: {egress_plugin_id}"))?
-                .clone()
+            let profile = reg
+                .egress_profile(&probe_id)
+                .ok_or_else(|| format!("未找到已启用的出口插件: {probe_id}"))?
+                .clone();
+            (profile, reg.get_egress_transport(&probe_id))
         };
 
-        let has_active_account = db
-            .list_accounts(Some(&egress_plugin_id))
-            .map(|list| {
-                list.iter()
-                    .any(|a| a.status == crate::domain::AccountStatus::Active && a.has_api_token)
-            })
-            .unwrap_or(false);
+        // 7 天缓存：成功探针直接复用，失败探针保留重试机会。
+        if let Ok(Some(existing)) = db_lookup.get_capability_probe(&probe_id, &probe_model) {
+            if is_probe_fresh(&existing.verified_at) && existing.error_summary.is_none() {
+                return Ok::<_, String>((profile, transport, None, Some(existing)));
+            }
+        }
 
-        let (caps, error_summary) = if has_active_account || egress_plugin_id == "custom_api_key" {
-            (
-                ProbeCapabilities {
-                    streaming: Some(profile.provides.streaming),
-                    tools: Some(profile.provides.tools),
-                    system_prompt_ok: Some(true),
-                    vision: Some(profile.provides.vision),
-                },
-                None,
-            )
-        } else {
-            (
-                ProbeCapabilities::default(),
-                Some(format!(
-                    "未检测到 {} 的活跃在线凭据，已保留静态能力声明",
-                    egress_plugin_id
-                )),
-            )
-        };
-
-        let probe = StoredCapabilityProbe {
-            egress_plugin_id,
-            model_id,
-            probe_json: serde_json::to_string(&caps).map_err(|e| e.to_string())?,
-            verified_at: Utc::now().to_rfc3339(),
-            error_summary,
-        };
-        db.upsert_capability_probe(&probe)
-            .map_err(|e| e.to_string())?;
-        Ok(probe)
+        let credential = db_lookup
+            .list_accounts(Some(&probe_id))
+            .unwrap_or_default()
+            .into_iter()
+            .find(|a| a.status == crate::domain::AccountStatus::Active && a.has_api_token)
+            .and_then(|summary| {
+                db_lookup
+                    .get_account_credential(&master_key, &summary.id)
+                    .ok()
+            });
+        Ok((profile, transport, credential, None))
     })
     .await
-    .map_err(|e| format!("能力探测任务失败: {e}"))?
+    .map_err(|e| format!("能力探测任务失败: {e}"))??;
+
+    if let Some(existing) = cached {
+        return Ok(existing);
+    }
+
+    let (caps, error_summary) = match (transport, credential) {
+        (Some(transport), Some((summary, cred))) => {
+            let member = probe_member(&summary, &model_id);
+            probe_egress_capabilities_with(transport.as_ref(), &member, &cred, &profile, &model_id)
+                .await
+        }
+        _ if egress_plugin_id == "custom_api_key" => (
+            ProbeCapabilities {
+                streaming: Some(profile.provides.streaming),
+                tools: Some(profile.provides.tools),
+                system_prompt_ok: Some(true),
+                vision: Some(profile.provides.vision),
+            },
+            None,
+        ),
+        _ => (
+            ProbeCapabilities::default(),
+            Some(format!(
+                "未检测到 {} 的活跃在线凭据，已保留静态能力声明",
+                egress_plugin_id
+            )),
+        ),
+    };
+
+    let probe = StoredCapabilityProbe {
+        egress_plugin_id,
+        model_id,
+        probe_json: serde_json::to_string(&caps).map_err(|e| e.to_string())?,
+        verified_at: Utc::now().to_rfc3339(),
+        error_summary,
+    };
+    let stored = probe.clone();
+    tokio::task::spawn_blocking(move || db.upsert_capability_probe(&probe))
+        .await
+        .map_err(|e| format!("能力探测入库任务失败: {e}"))?
+        .map_err(|e| e.to_string())?;
+    Ok(stored)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{AgentBindingOptions, AgentId};
+    use crate::domain::{AgentBindingOptions, AgentId, CredentialPayload};
     use crate::storage::pools::StoredAgentBinding;
+    use async_trait::async_trait;
     use serde_json::json;
 
     fn test_ingress_manifest(id: &str) -> PluginManifest {
@@ -749,5 +949,153 @@ mod tests {
             .err()
             .expect("must reject hybrid ingress");
         assert!(err.contains("Hybrid"), "unexpected error: {err}");
+    }
+
+    struct FakeProbeTransport {
+        outcome: Result<(u16, String), String>,
+    }
+
+    #[async_trait]
+    impl EgressTransport for FakeProbeTransport {
+        fn id(&self) -> &str {
+            "fake_probe"
+        }
+
+        async fn send_stream(
+            &self,
+            _member: &PoolMember,
+            _cred: &CredentialEnvelope,
+            _ir_req: &IrRequest,
+            _upstream_model: &str,
+        ) -> Result<reqwest::Response, String> {
+            let (status, body) = self.outcome.as_ref().map_err(|e| e.clone())?;
+            let http_resp = http::Response::builder()
+                .status(reqwest::StatusCode::from_u16(*status).unwrap())
+                .header("content-type", "text/event-stream")
+                .body(reqwest::Body::from(body.clone()))
+                .map_err(|e| e.to_string())?;
+            Ok(reqwest::Response::from(http_resp))
+        }
+
+        async fn call_buffered(
+            &self,
+            _member: &PoolMember,
+            _cred: &CredentialEnvelope,
+            _ir_req: &IrRequest,
+            _upstream_model: &str,
+        ) -> Result<(u16, String), String> {
+            self.outcome.clone()
+        }
+    }
+
+    fn probe_test_member() -> PoolMember {
+        PoolMember {
+            id: "probe:acc".into(),
+            account_id: "acc".into(),
+            tool_id: "acct_sub_test".into(),
+            label: "probe".into(),
+            uid_masked: "u***1".into(),
+            supported_models: vec!["m".into()],
+            tier: MemberTier::T1Primary,
+            channel: UpstreamChannel::RustNative,
+            enabled: true,
+            priority: 0,
+            quota_percent: 0,
+            quota_text: String::new(),
+            quota_sort_value: 0.0,
+            cooldown_until_ms: None,
+            is_active_on_client: Some(false),
+            account_status: Some("active".into()),
+            code_arts_mode: None,
+            last_latency_ms: None,
+        }
+    }
+
+    fn probe_test_cred() -> CredentialEnvelope {
+        CredentialEnvelope {
+            tool_id: "acct_sub_test".into(),
+            uid: "u1".into(),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::Token {
+                access_token: "tok".into(),
+                refresh_token: None,
+                expires_at: None,
+                extra: HashMap::new(),
+            },
+        }
+    }
+
+    fn probe_test_profile() -> EgressProfile {
+        EgressProfile {
+            wire_protocols: vec![WireProtocolKind::OpenaiChat],
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn successful_probe_marks_stream_tools_and_system_prompt_supported() {
+        let transport = FakeProbeTransport {
+            outcome: Ok((200, "data: ping\n".into())),
+        };
+        let (caps, error) = probe_egress_capabilities_with(
+            &transport,
+            &probe_test_member(),
+            &probe_test_cred(),
+            &probe_test_profile(),
+            "m",
+        )
+        .await;
+        assert_eq!(caps.streaming, Some(true));
+        assert_eq!(caps.tools, Some(true));
+        assert_eq!(caps.system_prompt_ok, Some(true));
+        assert_eq!(caps.vision, None);
+        assert!(error.is_none());
+    }
+
+    #[tokio::test]
+    async fn probe_capability_error_downgrades_only_matching_capability() {
+        let transport = FakeProbeTransport {
+            outcome: Ok((
+                400,
+                r#"{"error":{"message":"tools are not supported"}}"#.into(),
+            )),
+        };
+        let (caps, error) = probe_egress_capabilities_with(
+            &transport,
+            &probe_test_member(),
+            &probe_test_cred(),
+            &probe_test_profile(),
+            "m",
+        )
+        .await;
+        assert_eq!(caps.tools, Some(false));
+        assert_eq!(caps.streaming, None);
+        assert_eq!(caps.system_prompt_ok, None);
+        assert_eq!(caps.vision, None);
+        assert!(error.is_some());
+    }
+
+    #[tokio::test]
+    async fn transient_probe_failure_falls_back_to_static_declaration() {
+        for outcome in [
+            Ok((401, r#"{"error":"invalid token"}"#.to_string())),
+            Err("network down".to_string()),
+        ] {
+            let transport = FakeProbeTransport { outcome };
+            let (caps, error) = probe_egress_capabilities_with(
+                &transport,
+                &probe_test_member(),
+                &probe_test_cred(),
+                &probe_test_profile(),
+                "m",
+            )
+            .await;
+            assert_eq!(caps.streaming, None);
+            assert_eq!(caps.tools, None);
+            assert_eq!(caps.system_prompt_ok, None);
+            assert_eq!(caps.vision, None);
+            assert!(error.is_some());
+        }
     }
 }

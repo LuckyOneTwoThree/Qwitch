@@ -626,17 +626,20 @@ export function AgentBindingsView({
   }, []);
 
   const copyText = (id: string, text: string) => {
+    const markCopied = () => {
+      setCopiedId(id);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedId((prev) => (prev === id ? null : prev));
+      }, 1500);
+    };
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).catch(() => {});
+      // 只有真正写入成功才显示「已复制」
+      void navigator.clipboard.writeText(text).then(markCopied).catch(() => {});
     }
-    setCopiedId(id);
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = window.setTimeout(() => {
-      copyTimerRef.current = null;
-      setCopiedId((prev) => (prev === id ? null : prev));
-    }, 1500);
   };
 
   const openDiffForMountChange = (binding: AgentBinding, nextPoolIds: string[]) => {

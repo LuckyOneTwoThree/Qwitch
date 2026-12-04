@@ -57,6 +57,7 @@ interface QwitchContextValue {
   refreshClientStatuses: (toolIds?: ToolId[]) => Promise<void>;
   reconcileActiveAccounts: () => Promise<void>;
   refreshAccountQuota: (accountId: string) => Promise<void>;
+  refreshAccountQuotas: (accountIds: string[]) => Promise<{ success: number; failed: number }>;
   refreshAllQuotas: (toolId?: ToolId) => Promise<boolean>;
   claimDailyBatch: (targetIds?: string[], toolId?: ToolId, includeUnknown?: boolean) => Promise<void>;
   requestColdSwitch: (account: AccountSummary) => void;
@@ -78,6 +79,10 @@ interface QwitchContextValue {
   previewLocalAccount: (toolId: ToolId, accountId?: string) => Promise<LocalAccountPreview>;
   renameAccount: (accountId: string, label: string) => Promise<void>;
   toggleAccountDisabled: (accountId: string) => Promise<void>;
+  toggleAccountsDisabled: (
+    accountIds: string[],
+    disabled: boolean
+  ) => Promise<{ success: number; failed: number }>;
   recoverAccount: (accountId: string) => Promise<void>;
   /// 启动工具官方客户端（用于让客户端自行刷新托管凭据）
   launchToolClient: (toolId: string) => Promise<void>;
@@ -237,6 +242,7 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
     refreshClientStatuses,
     reconcileActiveAccounts,
     refreshAccountQuota,
+    refreshAccountQuotas,
     refreshAllQuotas,
     claimDailyBatch,
     requestColdSwitch,
@@ -250,6 +256,7 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
     previewLocalAccount,
     renameAccount,
     toggleAccountDisabled,
+    toggleAccountsDisabled,
     recoverAccount,
     launchToolClient,
     captureLocalSession,
@@ -299,6 +306,7 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       refreshClientStatuses,
       reconcileActiveAccounts,
       refreshAccountQuota,
+      refreshAccountQuotas,
       refreshAllQuotas,
       claimDailyBatch,
       requestColdSwitch,
@@ -312,6 +320,7 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       previewLocalAccount,
       renameAccount,
       toggleAccountDisabled,
+      toggleAccountsDisabled,
       recoverAccount,
       launchToolClient,
       captureLocalSession,
@@ -356,6 +365,7 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       refreshClientStatuses,
       reconcileActiveAccounts,
       refreshAccountQuota,
+      refreshAccountQuotas,
       refreshAllQuotas,
       claimDailyBatch,
       requestColdSwitch,
@@ -369,6 +379,7 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       previewLocalAccount,
       renameAccount,
       toggleAccountDisabled,
+      toggleAccountsDisabled,
       recoverAccount,
       launchToolClient,
       captureLocalSession,

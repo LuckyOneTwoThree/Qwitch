@@ -219,6 +219,8 @@ export function RoutingTraceView({
   >("all");
   const [search, setSearch] = useState("");
   const userToggledRef = useRef(false);
+  const filterKey = `${agentFilter}|${toolFilter}|${statusFilter}|${search}`;
+  const prevFilterKeyRef = useRef(filterKey);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(traces[0]?.id ?? null);
   const [refreshing, setRefreshing] = useState(false);
@@ -244,17 +246,20 @@ export function RoutingTraceView({
           `  ${i + 1}. ${a.accountLabel} (${a.model}) -> ${a.outcome} (${a.latencyMs}ms): ${a.detail}`
       ),
     ];
+    const markCopied = () => {
+      setCopiedTraceId(trace.id);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedTraceId((prev) => (prev === trace.id ? null : prev));
+      }, 1500);
+    };
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(lines.join("\n")).catch(() => {});
+      // 只有真正写入成功才显示「已复制」；权限拒绝/非安全上下文不能假装成功。
+      void navigator.clipboard.writeText(lines.join("\n")).then(markCopied).catch(() => {});
     }
-    setCopiedTraceId(trace.id);
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = window.setTimeout(() => {
-      copyTimerRef.current = null;
-      setCopiedTraceId((prev) => (prev === trace.id ? null : prev));
-    }, 1500);
   };
 
   useEffect(() => {
@@ -341,6 +346,12 @@ export function RoutingTraceView({
   }, [traces, agentFilter, toolFilter, statusFilter, search, apiProviderNameMap]);
 
   useEffect(() => {
+    // 筛选条件变化后恢复自动跟随：否则一次手动点击会让后续筛选永远不再自动选中，
+    // 详情区回退到 filteredTraces[0]，但列表高亮仍停留在已不可见的 selectedId。
+    if (prevFilterKeyRef.current !== filterKey) {
+      prevFilterKeyRef.current = filterKey;
+      userToggledRef.current = false;
+    }
     if (filteredTraces.length === 0) {
       if (selectedId !== null && !userToggledRef.current) setSelectedId(null);
       return;
@@ -349,7 +360,7 @@ export function RoutingTraceView({
     if (!stillVisible && !userToggledRef.current) {
       setSelectedId(filteredTraces[0].id);
     }
-  }, [filteredTraces, selectedId]);
+  }, [filteredTraces, selectedId, filterKey]);
 
   const selectedTrace = useMemo(
     () => filteredTraces.find((t) => t.id === selectedId) ?? filteredTraces[0] ?? null,

@@ -58,7 +58,8 @@ describe("domain/time · 相对时间表达", () => {
 
   it("昨天显示「昨天 HH:MM」，更早显示日期——绝不返回无法判断日期的裸时刻", () => {
     const yesterday = formatRelativeSyncTime("2026-03-14T01:30:00.000Z", NOW);
-    expect(yesterday.startsWith("昨天")).toBe(true);
+    // 日界与时刻都必须按 CST：01:30Z === 09:30 CST，不能显示成本地时区时刻
+    expect(yesterday).toBe("昨天 09:30");
     expect(yesterday).not.toMatch(/^\d{2}:\d{2}$/);
 
     expect(formatRelativeSyncTime("2026-03-10T01:30:00.000Z", NOW)).toMatch(/^\d+月\d+日$/);

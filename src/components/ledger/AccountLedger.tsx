@@ -69,9 +69,11 @@ export function AccountLedger({
     adapters,
     clientStatuses,
     refreshAccountQuota,
+    refreshAccountQuotas,
     claimDailyBatch,
     requestColdSwitch,
     toggleAccountDisabled,
+    toggleAccountsDisabled,
     deleteAccount,
     launchToolClient,
   } = useQwitch();
@@ -571,9 +573,7 @@ export function AccountLedger({
                 setBatchRefreshing(true);
                 void (async () => {
                   try {
-                    for (const id of selectedIds) {
-                      await refreshAccountQuota(id).catch(() => undefined);
-                    }
+                    await refreshAccountQuotas([...selectedIds]);
                   } finally {
                     setBatchRefreshing(false);
                   }
@@ -606,15 +606,7 @@ export function AccountLedger({
                   setBulkBusy(true);
                   void (async () => {
                     try {
-                      // 逐个 try/catch：单个账号失败不得中断其余账号，
-                      // 否则用户会看到「批量停用」只生效了一部分且无任何提示。
-                      for (const id of activeSelectedIds) {
-                        try {
-                          await toggleAccountDisabled(id);
-                        } catch (err) {
-                          console.warn("[Qwitch] 批量停用账号失败:", id, err);
-                        }
-                      }
+                      await toggleAccountsDisabled(activeSelectedIds, true);
                     } finally {
                       setBulkBusy(false);
                     }
@@ -635,13 +627,7 @@ export function AccountLedger({
                   setBulkBusy(true);
                   void (async () => {
                     try {
-                      for (const id of disabledSelectedIds) {
-                        try {
-                          await toggleAccountDisabled(id);
-                        } catch (err) {
-                          console.warn("[Qwitch] 批量启用账号失败:", id, err);
-                        }
-                      }
+                      await toggleAccountsDisabled(disabledSelectedIds, false);
                     } finally {
                       setBulkBusy(false);
                     }

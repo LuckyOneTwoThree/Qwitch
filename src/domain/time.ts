@@ -11,7 +11,7 @@
  * - 过期判定：快照不属于今日 CST 日时即为「过期快照」，需要显式提示。
  */
 
-import { formatMonthDay, formatTime, t } from "../i18n";
+import { formatMonthDay, t } from "../i18n";
 
 const CST_OFFSET_MS = 8 * 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
@@ -85,7 +85,12 @@ export function formatRelativeSyncTime(iso?: string, now: number = Date.now()): 
   if (hours < 24 && isSameCstDay(iso, now)) return t("time.hoursAgo", { count: hours });
 
   const d = new Date(ms);
-  const hhmm = formatTime(d, { hour: "2-digit", minute: "2-digit", hour12: false });
+  // 日界按 CST 判定，展示时刻也必须按 CST，否则非 UTC+8 机器上会出现
+  // 「昨天」配本地时刻（实为前天时刻）的双基准错位。
+  const cst = new Date(ms + CST_OFFSET_MS);
+  const hhmm = `${String(cst.getUTCHours()).padStart(2, "0")}:${String(
+    cst.getUTCMinutes()
+  ).padStart(2, "0")}`;
   if (cstDayDistance(ms, now) === -1) return t("time.yesterday", { time: hhmm });
   return formatMonthDay(d);
 }

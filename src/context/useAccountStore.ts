@@ -617,6 +617,56 @@ export function useAccountStore({
     [accounts, appendLog, isTauriRuntime, showToast, syncFromBackend]
   );
 
+  /**
+   * 批量刷新额度：串行调用单账号刷新命令，但只在整批结束后同步一次后端状态、
+   * 弹一条汇总 toast。避免 N 个账号触发 N 次全量回读和 N 条互相覆盖的提示。
+   */
+  const refreshAccountQuotas = useCallback(
+    async (accountIds: string[]): Promise<{ success: number; failed: number }> => {
+      const targets = accountIds
+        .map((id) => accounts.find((a) => a.id === id))
+        .filter((a): a is AccountSummary => Boolean(a));
+      if (targets.length === 0) return { success: 0, failed: 0 };
+
+      if (!isTauriRuntime) {
+        await sleep(450);
+        const now = new Date().toISOString();
+        const ids = new Set(targets.map((a) => a.id));
+        setAccounts((prev) =>
+          prev.map((acc) =>
+            ids.has(acc.id) && acc.latestQuota
+              ? { ...acc, updatedAt: now, latestQuota: { ...acc.latestQuota, fetchedAt: now } }
+              : acc
+          )
+        );
+        showToast(t("toast.accountQuotaBatchRefreshed", { count: targets.length }), "success");
+        return { success: targets.length, failed: 0 };
+      }
+
+      let success = 0;
+      let failed = 0;
+      for (const target of targets) {
+        try {
+          await invoke("refresh_account_quota", { accountId: target.id });
+          success += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      await syncFromBackend();
+      if (failed === 0) {
+        showToast(t("toast.accountQuotaBatchRefreshed", { count: success }), "success");
+      } else {
+        showToast(
+          t("toast.accountBatchPartialFailed", { success, failed }),
+          success === 0 ? "error" : "warning"
+        );
+      }
+      return { success, failed };
+    },
+    [accounts, isTauriRuntime, showToast, syncFromBackend]
+  );
+
   const refreshAllQuotas = useCallback(
     async (toolId?: ToolId): Promise<boolean> => {
       if (batchProgress?.running || batchLaunchLockRef.current) {
@@ -977,11 +1027,15 @@ export function useAccountStore({
                 : prev
             );
           })
-          .catch(() => {});
+          .catch((err) => {
+            if (coldSwitchDetectSeqRef.current !== seq) return;
+            // 探测失败不能静默：保留「假设客户端在运行」的安全默认值，同时告知用户。
+            showToast(t("toast.clientStatusDetectFailed", { err: String(err) }), "warning");
+          });
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 省略的均为 useRef/useState setter，引用恒定（见文件头说明）
-    [isTauriRuntime]
+    [isTauriRuntime, showToast]
   );
 
   const cancelColdSwitch = useCallback(() => {
@@ -1387,6 +1441,61 @@ export function useAccountStore({
   );
 
   /**
+   * 批量停用/启用：逐项收集失败，整批结束后同步一次后端并弹汇总 toast。
+   * 单条失败不再只写 console.warn，也不会被后续成功提示覆盖。
+   */
+  const toggleAccountsDisabled = useCallback(
+    async (
+      accountIds: string[],
+      disabled: boolean
+    ): Promise<{ success: number; failed: number }> => {
+      if (accountIds.length === 0) return { success: 0, failed: 0 };
+      const nextStatus = disabled ? "disabled" : "active";
+
+      if (!isTauriRuntime) {
+        const ids = new Set(accountIds);
+        setAccounts((prev) =>
+          prev.map((acc) => (ids.has(acc.id) ? { ...acc, status: nextStatus } : acc))
+        );
+        showToast(
+          t(disabled ? "toast.accountBatchDisabled" : "toast.accountBatchEnabled", {
+            count: accountIds.length,
+          }),
+          "info"
+        );
+        return { success: accountIds.length, failed: 0 };
+      }
+
+      let success = 0;
+      let failed = 0;
+      for (const accountId of accountIds) {
+        try {
+          await invoke("update_account_status", { accountId, status: nextStatus });
+          success += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      await syncFromBackend();
+      if (failed === 0) {
+        showToast(
+          t(disabled ? "toast.accountBatchDisabled" : "toast.accountBatchEnabled", {
+            count: success,
+          }),
+          "info"
+        );
+      } else {
+        showToast(
+          t("toast.accountBatchPartialFailed", { success, failed }),
+          success === 0 ? "error" : "warning"
+        );
+      }
+      return { success, failed };
+    },
+    [isTauriRuntime, showToast, syncFromBackend]
+  );
+
+  /**
    * 采集本机当前登录账号的会话快照，绑定到指定账号。
    *
    * 用于 Qoder：其 auth.v1.dat 为 Chromium Safe Storage 加密，无法由在线授权的
@@ -1682,6 +1791,7 @@ export function useAccountStore({
     refreshClientStatuses,
     reconcileActiveAccounts,
     refreshAccountQuota,
+    refreshAccountQuotas,
     refreshAllQuotas,
     claimDailyBatch,
     requestColdSwitch,
@@ -1695,6 +1805,7 @@ export function useAccountStore({
     previewLocalAccount,
     renameAccount,
     toggleAccountDisabled,
+    toggleAccountsDisabled,
     recoverAccount,
     launchToolClient,
     captureLocalSession,

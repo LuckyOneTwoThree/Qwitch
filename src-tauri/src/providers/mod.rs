@@ -104,6 +104,15 @@ pub(crate) fn egress_manifest(
             icon: Some(icon.to_string()),
             accent_color: Some(accent.to_string()),
         },
+        // 内置插件随主程序发布，天然满足版本要求；思考档位沿用网关既有语义：
+        // 具体上游会在路由期按模型声明裁剪，未声明档位的外部插件则不下发。
+        min_qwitch_version: None,
+        reasoning_efforts: Some(vec![
+            "low".into(),
+            "medium".into(),
+            "high".into(),
+            "xhigh".into(),
+        ]),
         entry: None,
         egress_profile: Some(profile),
         ingress_profile: None,

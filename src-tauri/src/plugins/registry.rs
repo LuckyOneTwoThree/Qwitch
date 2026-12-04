@@ -21,6 +21,8 @@ fn v1_adapter_shim_manifest(adapter: &crate::adapter::AdapterManifest, id: &str)
     let caps = &adapter.capabilities;
     PluginManifest {
         schema_version: 2,
+        min_qwitch_version: None,
+        reasoning_efforts: None,
         id: id.to_string(),
         name: adapter.name.clone(),
         version: adapter.version.clone(),
@@ -105,6 +107,8 @@ fn ingress_manifest(
 ) -> PluginManifest {
     PluginManifest {
         schema_version: 2,
+        min_qwitch_version: None,
+        reasoning_efforts: None,
         id: id.to_string(),
         name: name.to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -775,6 +779,8 @@ impl PluginRegistry {
             };
             let manifest = PluginManifest {
                 schema_version: 2,
+                min_qwitch_version: None,
+                reasoning_efforts: None,
                 id: p.id.clone(),
                 name: p.name.clone(),
                 version: "1.0.0".to_string(),

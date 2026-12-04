@@ -17,8 +17,9 @@ use crate::plugins::{
     commit_staged_plugin, discard_staged_plugin, remove_external_plugin_dir, stage_dir_plugin,
     stage_json_plugin, stage_zip_plugin, sync_global_registry_snapshot, BridgeMatrix,
     CompatibilityEngine, CompatibilityReport, DeclarativeEgressPlugin, DeclarativeIngressPlugin,
-    EgressProfile, EgressTransport, IngressPlugin, PluginCapability, PluginKind, PluginManifest,
-    PluginRecord, PluginSource, PluginTransport, ProbeCapabilities, SubprocessPluginHost,
+    EgressAccountCapabilities, EgressProfile, EgressTransport, IngressPlugin, IngressProfile,
+    PluginBrand, PluginCapability, PluginKind, PluginManifest, PluginRecord, PluginSource,
+    PluginTransport, ProbeCapabilities, SubprocessPluginHost,
 };
 use crate::storage::plugins::{StoredCapabilityProbe, StoredPluginState};
 use crate::storage::QwitchDatabase;
@@ -41,6 +42,23 @@ pub struct PluginItemDto {
     pub pinned_hash: Option<String>,
     pub overrides_builtin: bool,
     pub short_tagline: String,
+    /// 插件品牌全量信息（名称/标语/图标/品牌色），前端据此渲染图标与主题色。
+    pub brand: PluginBrand,
+    /// 上游账号能力（查额/签到/切号/令牌文件等）；仅 Egress 插件有值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_capabilities: Option<EgressAccountCapabilities>,
+    /// 上游能力摘要；仅 Egress 插件有值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_profile: Option<EgressProfile>,
+    /// 下游（Agent）能力摘要；仅 Ingress 插件有值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingress_profile: Option<IngressProfile>,
+    /// 支持的思考档位；空数组表示前端不得显示思考强度控件。
+    #[serde(default)]
+    pub reasoning_efforts: Vec<String>,
+    /// 插件要求的最低 Qwitch 版本；内置插件为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_qwitch_version: Option<String>,
     pub wire_protocols: Vec<WireProtocolKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provides_tools: Option<bool>,
@@ -74,6 +92,16 @@ fn record_to_dto(rec: &PluginRecord) -> PluginItemDto {
         pinned_hash: rec.pinned_hash.clone(),
         overrides_builtin: rec.overrides_builtin,
         short_tagline: rec.manifest.brand.short_tagline.clone(),
+        brand: rec.manifest.brand.clone(),
+        account_capabilities: rec
+            .manifest
+            .egress_profile
+            .as_ref()
+            .map(|p| p.account_capabilities.clone()),
+        egress_profile: rec.manifest.egress_profile.clone(),
+        ingress_profile: rec.manifest.ingress_profile.clone(),
+        reasoning_efforts: rec.manifest.reasoning_efforts.clone().unwrap_or_default(),
+        min_qwitch_version: rec.manifest.min_qwitch_version.clone(),
         wire_protocols,
         provides_tools: rec
             .manifest
@@ -955,6 +983,51 @@ mod tests {
             }
         }))
         .expect("valid test manifest")
+    }
+
+    #[test]
+    fn plugin_dto_carries_brand_profiles_and_compat_metadata() {
+        let manifest: PluginManifest = serde_json::from_value(json!({
+            "id": "ext_meta",
+            "name": "Ext",
+            "version": "1.2.3",
+            "kind": "egress",
+            "transport": "subprocess",
+            "brand": {
+                "shortTagline": "short",
+                "tagline": "long",
+                "icon": "data:image/png;base64,AA",
+                "accentColor": "#123456"
+            },
+            "minQwitchVersion": "0.9.14",
+            "reasoningEfforts": ["low", "high"],
+            "egressProfile": {
+                "accountCapabilities": {
+                    "supportsQuotaQuery": true,
+                    "supportsDailyClaim": false
+                }
+            }
+        }))
+        .expect("valid metadata manifest");
+        let rec = PluginRecord {
+            manifest,
+            source: PluginSource::External,
+            enabled: true,
+            pinned_hash: None,
+            overrides_builtin: false,
+            plugin_dir: None,
+        };
+
+        let dto = record_to_dto(&rec);
+        assert_eq!(dto.brand.icon.as_deref(), Some("data:image/png;base64,AA"));
+        assert_eq!(dto.brand.accent_color.as_deref(), Some("#123456"));
+        assert_eq!(dto.min_qwitch_version.as_deref(), Some("0.9.14"));
+        assert_eq!(dto.reasoning_efforts, vec!["low", "high"]);
+        let caps = dto.account_capabilities.as_ref().expect("caps");
+        assert!(caps.supports_quota_query);
+        assert!(!caps.supports_daily_claim);
+        assert!(dto.egress_profile.is_some());
+        assert!(dto.ingress_profile.is_none());
     }
 
     #[test]

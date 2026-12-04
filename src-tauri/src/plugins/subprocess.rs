@@ -1936,6 +1936,8 @@ rl.on('line', (line) => {
         std::fs::write(dir.join("plugin.mjs"), script).unwrap();
         let manifest = PluginManifest {
             schema_version: 2,
+            min_qwitch_version: None,
+            reasoning_efforts: None,
             id: "codex_sub_test".into(),
             name: "Codex Test".into(),
             version: "1.0.0".into(),
@@ -2048,6 +2050,8 @@ rl.on('line', (line) => {
         std::fs::write(dir.join("daemon.mjs"), script).unwrap();
         let manifest = PluginManifest {
             schema_version: 2,
+            min_qwitch_version: None,
+            reasoning_efforts: None,
             id: "daemon_pool_test".into(),
             name: "Daemon Test".into(),
             version: "1.0.0".into(),
@@ -2210,6 +2214,8 @@ rl.on('line', (line) => {
         std::fs::write(dir.join("account.mjs"), script).unwrap();
         let manifest = PluginManifest {
             schema_version: 2,
+            min_qwitch_version: None,
+            reasoning_efforts: None,
             id: "acct_sub_test".into(),
             name: "Account Test".into(),
             version: "1.0.0".into(),

@@ -316,6 +316,14 @@ pub struct PluginManifest {
     pub platforms: Vec<String>,
     #[serde(default)]
     pub brand: PluginBrand,
+    /// 插件要求的最低 Qwitch 版本（semver）；安装器在落盘前校验，内置插件为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_qwitch_version: Option<String>,
+    /// 插件支持的思考档位（如 `low`/`medium`/`high`/`xhigh`）。
+    ///
+    /// 未声明的插件（尤其是外部插件）一律视为不支持思考强度控制，前端不得显示该控件。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_efforts: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<PluginEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

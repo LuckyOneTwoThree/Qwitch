@@ -1344,6 +1344,8 @@ mod tests {
 
         PluginManifest {
             schema_version: 2,
+            min_qwitch_version: None,
+            reasoning_efforts: None,
             id: "qoder_ide".into(),
             name: "Qoder IDE".into(),
             version: "1.0.0".into(),

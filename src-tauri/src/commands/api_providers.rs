@@ -101,6 +101,14 @@ pub async fn toggle_api_provider_cmd(
     Ok(providers)
 }
 
+/// 比较两个 Base URL 是否指向同一地址（忽略首尾空白、末尾斜杠与大小写）。
+fn same_base_url(a: &str, b: &str) -> bool {
+    fn norm(s: &str) -> String {
+        s.trim().trim_end_matches('/').to_ascii_lowercase()
+    }
+    !norm(a).is_empty() && norm(a) == norm(b)
+}
+
 #[tauri::command]
 pub async fn test_api_provider_cmd(
     app: AppHandle,
@@ -112,6 +120,9 @@ pub async fn test_api_provider_cmd(
     let mut tested_account_status: Option<AccountStatus> = None;
     let mut provider_account_ids: Vec<String> = Vec::new();
     let mut fallback_models: Vec<ApiManualModelEntry> = Vec::new();
+    // 表单里的 base_url 与库内不一致 = 「改完还没保存」的预演。
+    // 这种请求绝不能拿库内真实 Key 去发未知地址，也不能回写账号状态/模型缓存。
+    let mut probe_off_stored_base = false;
 
     if let Some(pid) = input
         .provider_id
@@ -121,6 +132,7 @@ pub async fn test_api_provider_cmd(
     {
         if let Ok(Some(provider)) = state.db.get_api_provider(pid) {
             fallback_models = provider.manual_models;
+            probe_off_stored_base = !same_base_url(&provider.base_url, &input.base_url);
         }
         if let Ok(accounts) = state.db.list_accounts(Some(pid)) {
             let requested_aid = input
@@ -145,7 +157,13 @@ pub async fn test_api_provider_cmd(
             if let Some(acc) = target_acc {
                 tested_account_id = Some(acc.id.clone());
                 tested_account_status = Some(acc.status.clone());
-                if let Ok((_, env)) = state.db.get_account_credential(&state.master_key, &acc.id) {
+                if probe_off_stored_base {
+                    // 只允许用表单里新填的 Key；库里那把不发往新地址
+                    fallback_key = None;
+                    tested_account_id = None;
+                } else if let Ok((_, env)) =
+                    state.db.get_account_credential(&state.master_key, &acc.id)
+                {
                     if let CredentialPayload::Token { access_token, .. } = env.payload {
                         if !access_token.trim().is_empty() {
                             fallback_key = Some(access_token);
@@ -156,6 +174,34 @@ pub async fn test_api_provider_cmd(
         }
     }
 
+    let typed_key = input
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if probe_off_stored_base && typed_key.is_none() {
+        // 明确拒绝而不是静默用「或添加的 Key」：否则用户会以为测的是库内那把 Key，
+        // 实际却把库内 Key 发到了表单里的新地址。
+        return Ok(ApiProviderTestResult {
+            ok: false,
+            latency_ms: 0,
+            discovered_models: Vec::new(),
+            model_count: 0,
+            endpoint_preview: crate::domain::build_upstream_endpoint(
+                &input.base_url,
+                input.wire_protocol,
+            ),
+            account_id: None,
+            inference_verified: false,
+            credential_rejected: false,
+            http_status: None,
+            error: Some(
+                "已修改 Base URL 且未填写 Key：为避免把已有 Key 发往新地址，请先填入该地址使用的 Key 再测试"
+                    .into(),
+            ),
+        });
+    }
+
     let mut result = crate::storage::model_discovery::test_api_provider_connection(
         &input,
         fallback_key.as_deref(),
@@ -164,6 +210,12 @@ pub async fn test_api_provider_cmd(
     .await;
     if result.account_id.is_none() {
         result.account_id = tested_account_id.clone();
+    }
+
+    if probe_off_stored_base {
+        // 测试的是「还没保存的新 Base URL」：结果只回给弹窗，不写回厂商/账号/模型缓存，
+        // 否则一次预演就会改写库内真实账号的状态（如 401 → expired 被调度器永久排除）。
+        return Ok(result);
     }
 
     if let Some(pid) = input
@@ -294,6 +346,45 @@ fn next_account_status_after_probe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 回归：编辑厂商时改了 Base URL 再点「测试连接」，不能把库内真实 Key 发往新地址。
+    /// 判定边界：只有指向同一地址（忽略空白/末尾斜杠/大小写）才允许复用库内凭据。
+    #[test]
+    fn base_url_matching_gates_stored_credential_reuse() {
+        assert!(same_base_url(
+            "https://api.example.com/v1",
+            "https://api.example.com/v1"
+        ));
+        assert!(same_base_url(
+            "https://api.example.com/v1/",
+            "https://api.example.com/v1"
+        ));
+        assert!(same_base_url(
+            "  HTTPS://API.Example.com/v1  ",
+            "https://api.example.com/v1"
+        ));
+
+        // 换主机 / 换路径 / 换协议 / 加端口：一律视为不同地址（不得复用库内 Key）
+        assert!(!same_base_url(
+            "https://api.example.com/v1",
+            "https://evil.example.net/v1"
+        ));
+        assert!(!same_base_url(
+            "https://api.example.com/v1",
+            "https://api.example.com/v2"
+        ));
+        assert!(!same_base_url(
+            "https://api.example.com/v1",
+            "http://api.example.com/v1"
+        ));
+        assert!(!same_base_url(
+            "https://api.example.com:8443/v1",
+            "https://api.example.com/v1"
+        ));
+        // 空值不能算命中，否则空 Base URL 会被当成「与库内一致」
+        assert!(!same_base_url("https://api.example.com/v1", ""));
+        assert!(!same_base_url("", ""));
+    }
 
     #[test]
     fn probe_failure_only_downgrades_on_credential_rejection() {

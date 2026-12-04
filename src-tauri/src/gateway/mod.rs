@@ -32,7 +32,7 @@ use ir::{
     to_anthropic_messages_response, to_anthropic_messages_sse, to_openai_chat_response,
     to_openai_chat_sse, to_openai_responses_response, to_openai_responses_sse,
     to_upstream_anthropic_body, to_upstream_openai_chat_body, to_upstream_openai_responses_body,
-    IrRequest, IrResponse, IrUsage,
+    tool_calls_disabled, IrRequest, IrResponse, IrUsage,
 };
 use reasoning::plan_thinking;
 use scheduler::{select_candidates_for_request_with_context, RequestFeatures};
@@ -2791,6 +2791,13 @@ fn trae_tool_choice(choice: &Value) -> Value {
     }
 }
 
+/// 「只思考、没作答」时追问的一句话。
+///
+/// 措辞对齐参考实现（magpie `opencode-trae-auth` 的 `THINK_ON`）：明确告诉模型上一轮是
+/// 在思考里耗尽/中断的，要求别再从头推理，直接给正文或发调用——否则它很可能把同一段
+/// 思考再写一遍，又得到一轮空回答。
+const TRAE_THINK_ON: &str = "Your previous reply ended while you were still reasoning, before any answer was written. Do not start the reasoning over: keep what is left of it short, then write the answer or make the tool call directly.";
+
 /// Trae CN 对话上游：IDE agent 私有协议 `POST {host}/api/agent/v3/llm_utils_chat`。
 ///
 /// 协议依据 magpie 的 `opencode-trae-auth`：
@@ -2839,35 +2846,39 @@ pub(crate) async fn send_trae_stream(
     let uid = identity.uid.clone();
 
     let url = format!("{host}/api/agent/v3/llm_utils_chat");
-    let mut req = client
-        .post(&url)
-        .header("Content-Type", "application/json")
-        .header("Accept", "text/event-stream")
-        .header("Authorization", format!("Cloud-IDE-JWT {token}"))
-        .header("X-Cloudide-Token", &token)
-        .header("x-ide-token", &token)
-        .header("x-app-id", "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8")
-        .header("x-app-version", &app_version)
-        .header("x-app-version-code", "20260917")
-        .header("x-ide-version", &app_version)
-        .header("x-ide-version-code", "20260917")
-        .header("x-ide-version-type", "stable")
-        .header("x-device-type", "windows")
-        .header("x-os-version", "Windows 10")
-        .header("x-system-type", "Windows")
-        .header("x-device-cpu", "AMD")
-        .header("x-request-id", Uuid::new_v4().to_string())
-        .json(&body);
-    if !device_id.trim().is_empty() {
-        req = req
-            .header("x-device-id", &device_id)
-            .header("x-machine-id", &device_id);
-    }
-    if !uid.trim().is_empty() {
-        req = req.header("x-uid", &uid);
-    }
+    // 头一整套每次都得带齐，所以做成可复用的构造器（空回合追问要再发一次）
+    let build = |body: &Value| {
+        let mut req = client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
+            .header("Authorization", format!("Cloud-IDE-JWT {token}"))
+            .header("X-Cloudide-Token", &token)
+            .header("x-ide-token", &token)
+            .header("x-app-id", "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8")
+            .header("x-app-version", &app_version)
+            .header("x-app-version-code", "20260917")
+            .header("x-ide-version", &app_version)
+            .header("x-ide-version-code", "20260917")
+            .header("x-ide-version-type", "stable")
+            .header("x-device-type", "windows")
+            .header("x-os-version", "Windows 10")
+            .header("x-system-type", "Windows")
+            .header("x-device-cpu", "AMD")
+            .header("x-request-id", Uuid::new_v4().to_string())
+            .json(body);
+        if !device_id.trim().is_empty() {
+            req = req
+                .header("x-device-id", &device_id)
+                .header("x-machine-id", &device_id);
+        }
+        if !uid.trim().is_empty() {
+            req = req.header("x-uid", &uid);
+        }
+        req
+    };
 
-    let resp = req
+    let resp = build(&body)
         .send()
         .await
         .map_err(|e| format!("Trae 上游请求失败: {}", e.without_url()))?;
@@ -2906,13 +2917,42 @@ pub(crate) async fn send_trae_stream(
         ));
     }
 
+    // `tool_choice:"none"` 时不做任何反解：客户端已明确要求不要调用工具
+    let tool_names = if tool_calls_disabled(&ir_req.tool_choice) {
+        Vec::new()
+    } else {
+        declared_tool_names(&ir_req.tools)
+    };
+    let mut turn = parse_trae_sse(&raw);
+    // 空回合兜底：模型只思考、没写正文也没发调用就收尾。客户端会判 EMPTY_RESPONSE 并
+    // 退避重试，但它要重发整段（Agent 场景 16k+）上下文；在网关内追问一次更省，
+    // 且能保住已有的思考，不让这一轮白烧。追问只有一次，再空就照实交回给客户端。
+    if turn.is_empty(&tool_names) {
+        let mut retry_body = body.clone();
+        // request_id 每请求唯一，重发必须换新的（session_id 保持不变，仍是同一对话）
+        retry_body["request_id"] = json!(Uuid::new_v4().to_string());
+        if let Some(msgs) = retry_body.get_mut("messages").and_then(Value::as_array_mut) {
+            msgs.push(json!({
+                "role": "user",
+                "content": trae_text_blocks(TRAE_THINK_ON),
+            }));
+            // Trae 不接受相邻同角色消息，合并规则与正常请求一致
+            let merged = merge_trae_consecutive_roles(std::mem::take(msgs));
+            *msgs = merged;
+        }
+        if let Ok(resp) = build(&retry_body).send().await {
+            if resp.status().is_success() {
+                if let Ok(next_raw) = read_bounded_response_text(resp, "Trae").await {
+                    if trae_first_error(200, &next_raw).is_none() {
+                        turn.absorb(parse_trae_sse(&next_raw));
+                    }
+                }
+            }
+        }
+    }
+
     // 正常：把 Trae 原生 SSE 转成 OpenAI chat.completion.chunk SSE 字节
-    let openai_sse = trae_sse_to_openai(
-        &raw,
-        &ir_req.model,
-        wire_model,
-        &declared_tool_names(&ir_req.tools),
-    );
+    let openai_sse = render_trae_turn(turn, &ir_req.model, &tool_names);
     Ok(synthetic_response(
         reqwest::StatusCode::OK,
         "text/event-stream; charset=utf-8",
@@ -3022,7 +3062,12 @@ pub(crate) async fn send_qoder_stream(
         ));
     }
 
-    let openai_sse = qoder_sse_to_openai(&raw, &ir_req.model, &declared_tool_names(&ir_req.tools));
+    let qoder_names = if tool_calls_disabled(&ir_req.tool_choice) {
+        Vec::new()
+    } else {
+        declared_tool_names(&ir_req.tools)
+    };
+    let openai_sse = qoder_sse_to_openai(&raw, &ir_req.model, &qoder_names);
     Ok(synthetic_response(
         reqwest::StatusCode::OK,
         "text/event-stream; charset=utf-8",
@@ -3155,6 +3200,10 @@ fn qoder_sse_to_openai(raw: &str, model: &str, tool_names: &[String]) -> String 
     let mut last_usage: Option<Value> = None;
     let mut finish_reason: Option<Value> = None;
     let mut text_all = String::new();
+    // 上游已经用结构化方式给了调用：此时不再按文本反解，避免同一次调用下发两遍
+    let mut saw_native = false;
+    // 旧式 `delta.function_call`（单调用、无 index/id）需要自己编号并补 id
+    let mut legacy_call_id: Option<String> = None;
 
     for line in raw.lines() {
         let Some(data) = line.trim().strip_prefix("data:") else {
@@ -3210,11 +3259,39 @@ fn qoder_sse_to_openai(raw: &str, model: &str, tool_names: &[String]) -> String 
                 out_delta.insert("reasoning_content".into(), json!(r));
             }
         }
-        if let Some(tc) = delta
+        // 结构化调用可能挂在 `delta.tool_calls`（OpenAI 形状），也可能被上游提到
+        // `choices[0].tool_calls`（部分兼容层这么发）；两种都当原生通道透传
+        let native_calls = delta
             .get("tool_calls")
+            .or_else(|| chunk.pointer("/choices/0/tool_calls"))
             .filter(|v| v.as_array().is_some_and(|arr| !arr.is_empty()))
-        {
-            out_delta.insert("tool_calls".into(), tc.clone());
+            .cloned();
+        if let Some(tc) = native_calls {
+            saw_native = true;
+            out_delta.insert("tool_calls".into(), tc);
+        } else if let Some(fc) = delta.get("function_call").filter(|v| v.is_object()) {
+            // 单调用旧形态：首片给 id/name，后续片只给 arguments
+            saw_native = true;
+            let name = fc.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = fc.get("arguments").and_then(Value::as_str).unwrap_or("");
+            if legacy_call_id.is_some() {
+                if !args.is_empty() {
+                    out_delta.insert(
+                        "tool_calls".into(),
+                        json!([{ "index": 0, "function": { "arguments": args } }]),
+                    );
+                }
+            } else if !name.is_empty() {
+                let id = format!("call_{}", &Uuid::new_v4().simple().to_string()[..12]);
+                legacy_call_id = Some(id.clone());
+                out_delta.insert(
+                    "tool_calls".into(),
+                    json!([{
+                        "index": 0, "id": id, "type": "function",
+                        "function": { "name": declared_tool_name(tool_names, name), "arguments": "" },
+                    }]),
+                );
+            }
         }
         if !out_delta.is_empty() {
             out.push_str(&format!(
@@ -3240,7 +3317,7 @@ fn qoder_sse_to_openai(raw: &str, model: &str, tool_names: &[String]) -> String 
                    "choices":[{"index":0,"delta":{"content":split.text},"finish_reason":Value::Null}]})
         ));
     }
-    if !split.calls.is_empty() {
+    if !saw_native && !split.calls.is_empty() {
         for (i, call) in split.calls.iter().enumerate() {
             let call_id = format!("call_{}", &Uuid::new_v4().simple().to_string()[..12]);
             out.push_str(&format!(
@@ -3257,6 +3334,11 @@ fn qoder_sse_to_openai(raw: &str, model: &str, tool_names: &[String]) -> String 
                            "index": i, "function": { "arguments": call.arguments }}]},"finish_reason":Value::Null}]})
             ));
         }
+        finish_reason = Some(json!("tool_calls"));
+    }
+    // 原生通道给了调用但上游没报结束原因时，也要如实标成 tool_calls，
+    // 否则客户端会按 stop 收尾、把这一轮当纯文本结束
+    if saw_native && finish_reason.is_none() {
         finish_reason = Some(json!("tool_calls"));
     }
     // 结束帧：带上 finish_reason 与累积到的 usage（Qoder 的 usage 常在 finish 之后的
@@ -3397,42 +3479,54 @@ fn trae_first_error(status: u16, raw: &str) -> Option<(Option<String>, String)> 
     None
 }
 
-/// 把 Trae 原生 SSE 转成 OpenAI `chat.completion.chunk` SSE 文本。
-/// 逐事件读取：文本字段合并为增量 delta，token_usage→usage 收尾，
-/// done/finish_reason→结束并发送 [DONE]。
-///
-/// 正文里写出来的工具调用在这里读成结构化 `tool_calls`：Trae 上游只回文本，客户端只认
-/// 结构，不转换就会把 DSML 标记当正文显示出来（见 `textcalls` 模块）。
-fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str, tool_names: &[String]) -> String {
-    let normalized = raw.replace("\r\n", "\n");
-    let id = format!(
-        "chatcmpl-trae-{}",
-        &Uuid::new_v4().simple().to_string()[..12]
-    );
-    let created = chrono::Utc::now().timestamp();
-    let mut out = String::new();
-    let mut finish_reason = "stop".to_string();
-    let mut usage_obj: Option<Value> = None;
-    // 正文与思考先攒起来：正文里的调用标记可能跨事件，边收边发会把半截标记漏给客户端
-    let mut text_all = String::new();
-    let mut reasoning_all: Vec<String> = Vec::new();
+/// Trae 一轮回答的全部素材（解析与渲染分开，是为了「空回合追问」能复用解析结果）。
+#[derive(Debug, Default)]
+struct TraeTurn {
+    /// 正文（`response` / `content` / `delta.content`，已过滤 IDE 自己的进度提示）
+    text: String,
+    /// 思考增量（`reasoning_content` / `reasoning`）
+    reasoning: Vec<String>,
+    /// 原生结构化调用（`output.tool_calls` 分片合并后）
+    native: Vec<TraeNativeCall>,
+    /// OpenAI 语义的结束原因
+    finish_reason: String,
+    usage: Option<Value>,
+}
 
-    let push_chunk =
-        |out: &mut String, delta: Value, finish: Option<&str>, usage: &Option<Value>| {
-            let mut payload = json!({
-                "id": id,
-                "object": "chat.completion.chunk",
-                "created": created,
-                "model": model,
-                "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }],
-            });
-            if let Some(u) = usage {
-                payload["usage"] = u.clone();
-            }
-            out.push_str("data: ");
-            out.push_str(&payload.to_string());
-            out.push_str("\n\n");
-        };
+impl TraeTurn {
+    /// 这一轮是否「什么都没写」：没有正文（或正文只剩调用标记壳）、没有原生调用、
+    /// 文本反解也没得出调用。Trae 偶尔只思考就收尾，客户端会判空响应、整轮作废。
+    fn is_empty(&self, tool_names: &[String]) -> bool {
+        if !self.native.is_empty() {
+            return false;
+        }
+        let split = textcalls::split_text_calls(&self.text, tool_names);
+        split.text.trim().is_empty() && split.calls.is_empty()
+    }
+
+    /// 追问一轮后接上前一轮的思考，正文/调用/结束原因以新一轮为准。
+    fn absorb(&mut self, next: TraeTurn) {
+        self.reasoning.extend(next.reasoning);
+        self.text = next.text;
+        self.native = next.native;
+        self.finish_reason = next.finish_reason;
+        if next.usage.is_some() {
+            self.usage = next.usage;
+        }
+    }
+}
+
+/// 逐事件解析 Trae 原生 SSE。
+///
+/// 只有 `output`（或无事件名）承载模型增量；`metadata` / `timing_cost` / `extra_info` /
+/// `token_usage` / `done` 是控制事件，`extra_info.content` 虽然含全量答案，但它是重复的
+/// JSON 串，当正文读会污染输出。
+fn parse_trae_sse(raw: &str) -> TraeTurn {
+    let normalized = raw.replace("\r\n", "\n");
+    let mut turn = TraeTurn {
+        finish_reason: "stop".to_string(),
+        ..Default::default()
+    };
 
     for block in normalized.split("\n\n") {
         let mut event = String::new();
@@ -3457,16 +3551,16 @@ fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str, tool_names: &[S
             // 仍处理 usage / finish 控制事件
             if event == "token_usage" {
                 if let Some(u) = tokens_of_trae(&v) {
-                    usage_obj = Some(u);
+                    turn.usage = Some(u);
                 }
             }
             if event == "done" || event == "response_done" || event == "stream_done" {
                 if let Some(u) = v.get("usage").and_then(tokens_of_trae) {
-                    usage_obj = Some(u);
+                    turn.usage = Some(u);
                 }
             }
             if let Some(fr) = v.get("finish_reason").and_then(Value::as_str) {
-                finish_reason = match fr.to_lowercase().as_str() {
+                turn.finish_reason = match fr.to_lowercase().as_str() {
                     "length" | "max_tokens" | "max_output_tokens" | "max_length" => {
                         "length".to_string()
                     }
@@ -3496,19 +3590,22 @@ fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str, tool_names: &[S
             .unwrap_or("")
             .to_string();
         if let Some(r) = reasoning {
-            reasoning_all.push(r);
+            turn.reasoning.push(r);
         }
         if !text.is_empty()
             && !text.starts_with("Building prompt:")
             && !text.starts_with("Completed building prompt")
         {
-            text_all.push_str(&text);
+            turn.text.push_str(&text);
+        }
+        if let Some(calls) = v.get("tool_calls").and_then(Value::as_array) {
+            merge_trae_native_calls(&mut turn.native, calls);
         }
         if let Some(u) = v.get("usage").and_then(tokens_of_trae) {
-            usage_obj = Some(u);
+            turn.usage = Some(u);
         }
         if let Some(fr) = v.get("finish_reason").and_then(Value::as_str) {
-            finish_reason = match fr.to_lowercase().as_str() {
+            turn.finish_reason = match fr.to_lowercase().as_str() {
                 "length" | "max_tokens" | "max_output_tokens" | "max_length" => {
                     "length".to_string()
                 }
@@ -3517,7 +3614,38 @@ fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str, tool_names: &[S
             };
         }
     }
-    let split = textcalls::split_text_calls(&text_all, tool_names);
+    turn
+}
+/// 把解析结果渲染成 OpenAI `chat.completion.chunk` SSE：role → 思考/正文 → 调用 →
+/// 带 usage 的收尾帧 → `[DONE]`。
+///
+/// 正文里写出来的工具调用（DSML / `<tool_call>`）在这里读成结构化 `tool_calls`：
+/// 客户端只认结构，不转换就会把标记当正文显示（见 `textcalls` 模块）。
+fn render_trae_turn(turn: TraeTurn, model: &str, tool_names: &[String]) -> String {
+    let id = format!(
+        "chatcmpl-trae-{}",
+        &Uuid::new_v4().simple().to_string()[..12]
+    );
+    let created = chrono::Utc::now().timestamp();
+    let mut out = String::new();
+    let mut finish_reason = turn.finish_reason.clone();
+    let push_chunk =
+        |out: &mut String, delta: Value, finish: Option<&str>, usage: &Option<Value>| {
+            let mut payload = json!({
+                "id": id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model,
+                "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }],
+            });
+            if let Some(u) = usage {
+                payload["usage"] = u.clone();
+            }
+            out.push_str("data: ");
+            out.push_str(&payload.to_string());
+            out.push_str("\n\n");
+        };
+    let split = textcalls::split_text_calls(&turn.text, tool_names);
     let no_usage: Option<Value> = None;
     push_chunk(
         &mut out,
@@ -3525,23 +3653,61 @@ fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str, tool_names: &[S
         None,
         &no_usage,
     );
-    for r in reasoning_all {
+    for r in turn.reasoning {
         push_chunk(&mut out, json!({ "reasoning_content": r }), None, &no_usage);
     }
     if !split.text.is_empty() {
         push_chunk(&mut out, json!({ "content": split.text }), None, &no_usage);
     }
-    if !split.calls.is_empty() {
-        // 与 OpenAI 流式工具调用同形：首帧给 id/name，次帧给 arguments
-        for (i, call) in split.calls.iter().enumerate() {
-            let call_id = format!("call_{}", &Uuid::new_v4().simple().to_string()[..12]);
+    if turn.native.is_empty() {
+        if !split.calls.is_empty() {
+            // 与 OpenAI 流式工具调用同形：首帧给 id/name，次帧给 arguments
+            for (i, call) in split.calls.iter().enumerate() {
+                let call_id = format!("call_{}", &Uuid::new_v4().simple().to_string()[..12]);
+                push_chunk(
+                    &mut out,
+                    json!({ "tool_calls": [{
+                        "index": i,
+                        "id": call_id,
+                        "type": "function",
+                        "function": { "name": call.name, "arguments": "" },
+                    }]}),
+                    None,
+                    &no_usage,
+                );
+                push_chunk(
+                    &mut out,
+                    json!({ "tool_calls": [{
+                        "index": i,
+                        "function": { "arguments": call.arguments },
+                    }]}),
+                    None,
+                    &no_usage,
+                );
+            }
+            finish_reason = "tool_calls".to_string();
+        }
+    } else {
+        // 原生调用优先：`split.text` 已把正文里的 DSML 剥掉，此时再按文本反解
+        // 只会和原生通道重复下发同一次调用
+        for (i, call) in turn.native.iter().enumerate() {
+            if call.name.is_empty() {
+                continue;
+            }
+            let index = call.index.unwrap_or(i as u64);
+            let call_id = if call.id.is_empty() {
+                format!("call_{}", &Uuid::new_v4().simple().to_string()[..12])
+            } else {
+                call.id.clone()
+            };
+            let name = declared_tool_name(tool_names, &call.name);
             push_chunk(
                 &mut out,
                 json!({ "tool_calls": [{
-                    "index": i,
+                    "index": index,
                     "id": call_id,
                     "type": "function",
-                    "function": { "name": call.name, "arguments": "" },
+                    "function": { "name": name, "arguments": "" },
                 }]}),
                 None,
                 &no_usage,
@@ -3549,7 +3715,7 @@ fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str, tool_names: &[S
             push_chunk(
                 &mut out,
                 json!({ "tool_calls": [{
-                    "index": i,
+                    "index": index,
                     "function": { "arguments": call.arguments },
                 }]}),
                 None,
@@ -3566,7 +3732,7 @@ fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str, tool_names: &[S
         "model": model,
         "choices": [{ "index": 0, "delta": {}, "finish_reason": finish_reason }],
     });
-    if let Some(u) = &usage_obj {
+    if let Some(u) = &turn.usage {
         end["usage"] = u.clone();
     }
     out.push_str("data: ");
@@ -3574,6 +3740,115 @@ fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str, tool_names: &[S
     out.push_str("\n\n");
     out.push_str("data: [DONE]\n\n");
     out
+}
+
+#[cfg(test)]
+fn trae_sse_to_openai(raw: &str, model: &str, _wire_model: &str, tool_names: &[String]) -> String {
+    render_trae_turn(parse_trae_sse(raw), model, tool_names)
+}
+
+/// Trae 原生工具调用的一条累积记录（`data.tool_calls` 分片合并后）。
+#[derive(Debug, Default, Clone)]
+struct TraeNativeCall {
+    index: Option<u64>,
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+/// 把 `output` 事件里的 `tool_calls` 分片合并成完整调用。
+///
+/// Trae 只在首片带 `id`/`type`/`name`，后续片只带 `arguments` 的新增片段；换模型时
+/// 参数也可能按「到目前为止的全量」重复下发。两种形态都要吃得下，否则参数会被拼成
+/// 两截 JSON，或被覆盖成最后一片。
+fn merge_trae_native_calls(acc: &mut Vec<TraeNativeCall>, frames: &[Value]) {
+    for frame in frames {
+        if !frame.is_object() {
+            continue;
+        }
+        // 参考实现（opencode-trae-auth）用的是 `function_call`，OpenAI 形状是
+        // `function`；同一份代码里两种都要认
+        let function = frame
+            .get("function")
+            .or_else(|| frame.get("function_call"))
+            .unwrap_or(frame);
+        let name = function
+            .get("name")
+            .and_then(Value::as_str)
+            .or_else(|| frame.get("tool_name").and_then(Value::as_str))
+            .unwrap_or("");
+        let arguments = match function.get("arguments") {
+            Some(Value::String(s)) => s.clone(),
+            Some(v @ Value::Object(_)) => v.to_string(),
+            _ => String::new(),
+        };
+        let id = frame.get("id").and_then(Value::as_str).unwrap_or("");
+        let index = frame.get("index").and_then(Value::as_u64);
+        // 空片（Trae 会补一帧全是空串的收尾）没有信息量
+        if name.is_empty() && id.is_empty() && arguments.is_empty() && index.is_none() {
+            continue;
+        }
+        let slot = if id.is_empty() {
+            None
+        } else {
+            acc.iter().position(|c| c.id == id)
+        };
+        let slot = slot
+            .or_else(|| index.and_then(|i| acc.iter().position(|c| c.index == Some(i))))
+            // 既无 id 也无 index 的纯参片段：归给最后一条还没写完的调用
+            .or_else(|| acc.iter().rposition(|c| !is_complete_json(&c.arguments)));
+        let Some(at) = slot else {
+            if name.is_empty() {
+                continue; // 首片（带名字的那片）丢了，无从归属
+            }
+            acc.push(TraeNativeCall {
+                index,
+                id: id.to_string(),
+                name: name.to_string(),
+                arguments,
+            });
+            continue;
+        };
+        let call = &mut acc[at];
+        if call.id.is_empty() && !id.is_empty() {
+            call.id = id.to_string();
+        }
+        if call.index.is_none() {
+            call.index = index;
+        }
+        // 名字同样按「增量还是全量」处理：以已有名字开头视为同一名字更完整的快照
+        if !name.is_empty()
+            && (call.name.is_empty() || (name.starts_with(&call.name) && name != call.name))
+        {
+            call.name = name.to_string();
+        }
+        merge_trae_arguments(&mut call.arguments, &arguments);
+    }
+}
+
+fn merge_trae_arguments(accumulated: &mut String, next: &str) {
+    if next.is_empty() || accumulated.starts_with(next) {
+        return; // 空片，或同一段被重复下发
+    }
+    if next.starts_with(accumulated.as_str()) || is_complete_json(accumulated) {
+        *accumulated = next.to_string(); // 全量快照
+    } else {
+        accumulated.push_str(next); // 增量片段
+    }
+}
+
+fn is_complete_json(text: &str) -> bool {
+    let trimmed = text.trim();
+    !trimmed.is_empty() && serde_json::from_str::<Value>(trimmed).is_ok()
+}
+
+/// 模型可能把名字写成另一种大小写（`Bash` / `bash`）：下发客户端声明的那个写法。
+fn declared_tool_name(tool_names: &[String], name: &str) -> String {
+    tool_names
+        .iter()
+        .find(|n| n.eq_ignore_ascii_case(name))
+        .cloned()
+        .unwrap_or_else(|| name.to_string())
 }
 
 fn tokens_of_trae(u: &Value) -> Option<Value> {
@@ -3715,6 +3990,56 @@ struct OpenAiToAnthropicState {
     tools: Vec<(i64, String, String, String)>,
 }
 
+/// 从一帧 OpenAI 形状的数据里取出结构化调用，容忍上游用过的三种历史形态：
+///
+/// - `choices[0].delta.tool_calls`：标准流式；
+/// - `choices[0].tool_calls`：部分兼容层把调用提到 choice 级别，不在 delta 里；
+/// - `choices[0].delta.function_call`：旧式单调用，没有 index/id（固定按 0 号归并）。
+///
+/// 返回 `(index, id, name, arguments_delta)`，空字段留空串由调用方决定怎么合并。
+/// 只读这几种形状是历史遗留：任何一条漏读，整轮调用就变成「只有文字/只有思考」。
+fn openai_frame_tool_calls(v: &Value) -> Vec<(i64, String, String, String)> {
+    let choice = v.pointer("/choices/0");
+    let delta = choice.and_then(|c| c.get("delta"));
+    let mut out: Vec<(i64, String, String, String)> = Vec::new();
+    let arrays = [
+        delta.and_then(|d| d.get("tool_calls")),
+        choice.and_then(|c| c.get("tool_calls")),
+    ];
+    for arr in arrays.into_iter().flatten() {
+        let Some(arr) = arr.as_array() else { continue };
+        for tc in arr {
+            let index = tc.get("index").and_then(Value::as_i64).unwrap_or(0);
+            let id = tc.get("id").and_then(Value::as_str).unwrap_or("");
+            let name = tc
+                .pointer("/function/name")
+                .or_else(|| tc.pointer("/function_call/name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let args = tc
+                .pointer("/function/arguments")
+                .or_else(|| tc.pointer("/function_call/arguments"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if id.is_empty() && name.is_empty() && args.is_empty() {
+                continue;
+            }
+            out.push((index, id.to_string(), name.to_string(), args.to_string()));
+        }
+    }
+    if let Some(fc) = delta
+        .and_then(|d| d.get("function_call"))
+        .filter(|v| v.is_object())
+    {
+        let name = fc.get("name").and_then(Value::as_str).unwrap_or("");
+        let args = fc.get("arguments").and_then(Value::as_str).unwrap_or("");
+        if !name.is_empty() || !args.is_empty() {
+            out.push((0, String::new(), name.to_string(), args.to_string()));
+        }
+    }
+    out
+}
+
 async fn drain_openai_events_to_anthropic(
     buf: &mut String,
     stream: &mut TcpStream,
@@ -3794,40 +4119,19 @@ async fn drain_openai_events_to_anthropic(
                     .await?;
                 }
             }
-            if let Some(arr) = v
-                .pointer("/choices/0/delta/tool_calls")
-                .and_then(Value::as_array)
-            {
-                for tc in arr {
-                    let oi = tc.get("index").and_then(Value::as_i64).unwrap_or(0);
-                    let id = tc
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let name = tc
-                        .pointer("/function/name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let args = tc
-                        .pointer("/function/arguments")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    if !st.tools.iter().any(|e| e.0 == oi) {
-                        st.tools
-                            .push((oi, String::new(), String::new(), String::new()));
+            for (oi, id, name, args) in openai_frame_tool_calls(&v) {
+                if !st.tools.iter().any(|e| e.0 == oi) {
+                    st.tools
+                        .push((oi, String::new(), String::new(), String::new()));
+                }
+                if let Some(slot) = st.tools.iter_mut().find(|e| e.0 == oi) {
+                    if !id.is_empty() {
+                        slot.1 = id;
                     }
-                    if let Some(slot) = st.tools.iter_mut().find(|e| e.0 == oi) {
-                        if !id.is_empty() {
-                            slot.1 = id;
-                        }
-                        if !name.is_empty() {
-                            slot.2 = name;
-                        }
-                        slot.3.push_str(&args);
+                    if !name.is_empty() {
+                        slot.2 = name;
                     }
+                    slot.3.push_str(&args);
                 }
             }
             if let Some(fr) = v
@@ -4428,36 +4732,15 @@ async fn drain_openai_events_to_responses(
             {
                 responses_text_delta(st, model, t, stream).await?;
             }
-            if let Some(arr) = v
-                .pointer("/choices/0/delta/tool_calls")
-                .and_then(Value::as_array)
-            {
-                for tc in arr {
-                    let oi = tc.get("index").and_then(Value::as_i64).unwrap_or(0);
-                    let id = tc
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let name = tc
-                        .pointer("/function/name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let args = tc
-                        .pointer("/function/arguments")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let slot = resp_tool_slot(st, oi);
-                    if !id.is_empty() {
-                        slot.1 = id;
-                    }
-                    if !name.is_empty() {
-                        slot.2 = name;
-                    }
-                    slot.3.push_str(&args);
+            for (oi, id, name, args) in openai_frame_tool_calls(&v) {
+                let slot = resp_tool_slot(st, oi);
+                if !id.is_empty() {
+                    slot.1 = id;
                 }
+                if !name.is_empty() {
+                    slot.2 = name;
+                }
+                slot.3.push_str(&args);
             }
             if let Some(o) = v
                 .pointer("/usage/completion_tokens")
@@ -5128,7 +5411,36 @@ pub(crate) async fn call_workbuddy_buffered(
     unreachable!()
 }
 
-fn parse_upstream_response_body(body_txt: &str, model: &str) -> IrResponse {
+/// 缓冲路径的统一出口：解析上游响应，再把「写在正文里的工具调用」读成结构化调用。
+///
+/// 缓冲路径（WorkBuddy / 码道 / 龙虾 / API 资产）拿到的是一整段文本，路上没有流式护栏，
+/// 上游若把调用写进正文，客户端就只会看到一堆标记、且拿不到任何调用。规则与流式护栏
+/// 一致：不自洽就原文交回，绝不吞正文。
+fn parse_upstream_response_body(body_txt: &str, model: &str, tool_names: &[String]) -> IrResponse {
+    let mut resp = parse_upstream_response_body_raw(body_txt, model);
+    let split = textcalls::split_text_calls(&resp.text, tool_names);
+    if split.text != resp.text {
+        resp.text = split.text;
+    }
+    if resp.tool_calls.is_empty() && !split.calls.is_empty() {
+        resp.tool_calls = split
+            .calls
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| (format!("call_{i}"), c.name, c.arguments))
+            .collect();
+    }
+    // 有调用就必须以 tool_calls 收尾：上游常把带调用的回答也报成 stop，
+    // 客户端据此判定「本轮只是普通回复」，工具不会被执行
+    if !resp.tool_calls.is_empty()
+        && (resp.finish_reason.is_empty() || resp.finish_reason == "stop")
+    {
+        resp.finish_reason = "tool_calls".to_string();
+    }
+    resp
+}
+
+fn parse_upstream_response_body_raw(body_txt: &str, model: &str) -> IrResponse {
     let trimmed_body = body_txt.trim();
     if let Ok(parsed) = serde_json::from_str::<Value>(trimmed_body) {
         if parsed.is_object() {
@@ -5153,7 +5465,10 @@ fn parse_upstream_response_body(body_txt: &str, model: &str) -> IrResponse {
                     arr.iter()
                         .enumerate()
                         .filter_map(|(idx, tc)| {
-                            let name = tc.pointer("/function/name").and_then(Value::as_str)?;
+                            let name = tc
+                                .pointer("/function/name")
+                                .or_else(|| tc.pointer("/function_call/name"))
+                                .and_then(Value::as_str)?;
                             let id = tc
                                 .get("id")
                                 .and_then(Value::as_str)
@@ -5162,6 +5477,7 @@ fn parse_upstream_response_body(body_txt: &str, model: &str) -> IrResponse {
                                 .unwrap_or_else(|| format!("call_{idx}"));
                             let args = tc
                                 .pointer("/function/arguments")
+                                .or_else(|| tc.pointer("/function_call/arguments"))
                                 .and_then(Value::as_str)
                                 .unwrap_or("{}")
                                 .to_string();
@@ -5170,6 +5486,33 @@ fn parse_upstream_response_body(body_txt: &str, model: &str) -> IrResponse {
                         .collect()
                 })
                 .unwrap_or_default();
+            // 旧式单调用 `message.function_call`（OpenAI 早期的函数调用形态，仍在上游流通）
+            if let Some(fc) = parsed
+                .pointer("/choices/0/message/function_call")
+                .filter(|v| v.is_object())
+            {
+                if let Some(name) = fc.get("name").and_then(Value::as_str) {
+                    let args = fc
+                        .get("arguments")
+                        .and_then(Value::as_str)
+                        .unwrap_or("{}")
+                        .to_string();
+                    tool_calls.push((format!("call_{}", tool_calls.len()), name.to_string(), args));
+                }
+            }
+            // 正文有时以内容块数组下发（`[{type:"text",text:"…"}]`），只认字符串会整段丢失
+            if text.is_empty() {
+                if let Some(parts) = parsed
+                    .pointer("/choices/0/message/content")
+                    .and_then(Value::as_array)
+                {
+                    for part in parts {
+                        if let Some(s) = part.get("text").and_then(Value::as_str) {
+                            text.push_str(s);
+                        }
+                    }
+                }
+            }
 
             if let Some(blocks) = parsed.get("content").and_then(Value::as_array) {
                 for block in blocks {
@@ -5303,29 +5646,19 @@ fn parse_upstream_response_body(body_txt: &str, model: &str) -> IrResponse {
                 {
                     thinking.push_str(r);
                 }
-                if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
-                    for tc in tcs {
-                        let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                        let entry = tool_calls_map.entry(idx).or_insert_with(|| {
-                            (format!("call_{idx}"), String::new(), String::new())
-                        });
-                        if let Some(id) = tc
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                        {
-                            entry.0 = id.to_string();
-                        }
-                        if let Some(name) = tc.pointer("/function/name").and_then(Value::as_str) {
-                            entry.1.push_str(name);
-                        }
-                        if let Some(args) =
-                            tc.pointer("/function/arguments").and_then(Value::as_str)
-                        {
-                            entry.2.push_str(args);
-                        }
-                    }
+            }
+            for (oi, id, name, args) in openai_frame_tool_calls(&chunk) {
+                let idx = oi.max(0) as usize;
+                let entry = tool_calls_map
+                    .entry(idx)
+                    .or_insert_with(|| (format!("call_{idx}"), String::new(), String::new()));
+                if !id.is_empty() {
+                    entry.0 = id;
                 }
+                if !name.is_empty() {
+                    entry.1 = name;
+                }
+                entry.2.push_str(&args);
             }
         }
 
@@ -6432,10 +6765,12 @@ async fn handle_http_connection(
                         let usage = match kind {
                             StreamKind::Passthrough => {
                                 // 带 tools 的 OpenAI Chat 同协议透传要过一遍文本工具调用护栏：
-                                // 上游若把调用写进正文（DSML），客户端只会看到一堆标签
+                                // 上游若把调用写进正文（DSML），客户端只会看到一堆标签。
+                                // `tool_choice:"none"` 时挂上反而是错的（会把标记变成真调用）。
                                 let guard = (ir_req.incoming_protocol
                                     == WireProtocolKind::OpenaiChat
-                                    && !ir_req.tools.is_empty())
+                                    && !ir_req.tools.is_empty()
+                                    && !tool_calls_disabled(&ir_req.tool_choice))
                                 .then(|| {
                                     textguard::TextCallGuard::new(
                                         declared_tool_names(&ir_req.tools),
@@ -6703,7 +7038,13 @@ async fn handle_http_connection(
 
         match res {
             Ok((code, body_txt)) if (200..300).contains(&code) => {
-                let ir_resp = parse_upstream_response_body(&body_txt, &ir_req.model);
+                let buffered_names = if tool_calls_disabled(&ir_req.tool_choice) {
+                    Vec::new()
+                } else {
+                    declared_tool_names(&ir_req.tools)
+                };
+                let ir_resp =
+                    parse_upstream_response_body(&body_txt, &ir_req.model, &buffered_names);
                 attempts.push(RoutingAttempt {
                     account_label: cand.label.clone(),
                     tool_id: cand.tool_id.clone(),
@@ -7023,6 +7364,60 @@ mod tests {
         );
         assert!(sse.contains("\"name\":\"bash\""), "{sse}");
         assert!(sse.contains("pwd"), "参数要下发: {sse}");
+    }
+
+    /// 真实字节（2026-12-04 抓包，QWITCH_TRACE_TRAE_RAW）：Trae 在 tools 生效时
+    /// 不回正文，而是把调用放在 `output` 事件的 `tool_calls` 里，参数分片追加、
+    /// 只有首片带 id/name。漏读这条通道 → 该轮只剩 reasoning，客户端判 EMPTY_RESPONSE。
+    #[test]
+    fn trae_sse_to_openai_keeps_native_tool_calls() {
+        let raw = concat!(
+            "event: output\ndata: {\"response\":\"\",\"reasoning_content\":\"Let me run ls.\",\"tool_calls\":null}\n\n",
+            "event: output\ndata: {\"response\":\"\",\"reasoning_content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_00_rfq7l7ir6wzq19o5sxd7amai\",\"type\":\"function\",\"function_call\":{\"name\":\"bash\",\"arguments\":\"\"}}]}\n\n",
+            "event: output\ndata: {\"response\":\"\",\"reasoning_content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"\",\"type\":\"\",\"function_call\":{\"name\":\"\",\"arguments\":\"{\\\"command\\\": \\\"pwd \\\"\"}}]}\n\n",
+            "event: output\ndata: {\"response\":\"\",\"reasoning_content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"\",\"type\":\"\",\"function_call\":{\"name\":\"\",\"arguments\":\"&& ls -la\\\", \\\"description\\\": \\\"列出根目录\\\"}\"}}]}\n\n",
+            "event: token_usage\ndata: {\"prompt_tokens\":16877,\"completion_tokens\":195}\n\n",
+            "event: done\ndata: {\"finish_reason\":\"stop\"}\n\n"
+        );
+        let names = vec!["bash".to_string()];
+        let sse = trae_sse_to_openai(raw, "trae-model", "trae-model", &names);
+        assert!(
+            sse.contains("\"finish_reason\":\"tool_calls\""),
+            "原生调用必须把收尾改成 tool_calls: {sse}"
+        );
+        assert!(sse.contains("\"name\":\"bash\""), "{sse}");
+        assert!(
+            sse.contains("call_00_rfq7l7ir6wzq19o5sxd7amai"),
+            "Trae 给的调用 id 要原样下发（客户端按它对 tool 结果）: {sse}"
+        );
+        assert!(sse.contains("ls -la"), "参数分片必须拼全: {sse}");
+        assert!(sse.contains("列出根目录"), "参数分片必须拼全: {sse}");
+        assert!(sse.contains("Let me run ls."), "思考不能丢: {sse}");
+    }
+
+    #[test]
+    fn trae_native_arguments_merge_fragments_and_snapshots() {
+        let mut acc: Vec<TraeNativeCall> = Vec::new();
+        let piece = |args: &str| json!({ "index": 0, "function_call": { "arguments": args } });
+        merge_trae_native_calls(
+            &mut acc,
+            &[json!({
+                "index": 0, "id": "call_1", "function_call": { "name": "bash", "arguments": "" }
+            })],
+        );
+        // 增量片段
+        merge_trae_native_calls(&mut acc, &[piece("{\"command\":")]);
+        merge_trae_native_calls(&mut acc, &[piece("\"ls\"")]);
+        merge_trae_native_calls(&mut acc, &[piece("}")]);
+        // 全量快照（到目前为止的完整参数再来一遍，只是多了 description）
+        let full = "{\"command\":\"ls\",\"description\":\"列目录\"}";
+        merge_trae_native_calls(&mut acc, &[piece(full)]);
+        assert_eq!(acc.len(), 1);
+        assert_eq!(acc[0].name, "bash");
+        assert_eq!(acc[0].id, "call_1");
+        let args: Value = serde_json::from_str(&acc[0].arguments).expect("参数必须是完整 JSON");
+        assert_eq!(args["command"], "ls");
+        assert_eq!(args["description"], "列目录");
     }
 
     #[test]
@@ -7609,6 +8004,102 @@ mod tests {
         );
         rt.stop_server();
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn gateway_trae_asks_again_when_first_reply_only_reasons() {
+        // 线上真实形态：Trae 只回了 reasoning 就 done，正文与调用都为空。
+        // 期望网关自己追问一次（带 THINK_ON），并把第二次的正文交给客户端，
+        // 不要把一个空回合丢给客户端去退避重试。
+        let mock = MockServer::start().await;
+        let reasoning_only = "event: output\ndata: {\"response\":\"\",\"reasoning_content\":\"Let me look.\",\"tool_calls\":null}\n\nevent: done\ndata: {\"finish_reason\":\"stop\"}\n\n";
+        Mock::given(method("POST"))
+            .and(path("/api/agent/v3/llm_utils_chat"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(reasoning_only),
+            )
+            .up_to_n_times(1)
+            .mount(&mock)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/agent/v3/llm_utils_chat"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(
+                        "event: output\ndata: {\"response\":\"根目录有 src 和 docs。\"}\n\nevent: done\ndata: {\"finish_reason\":\"stop\"}\n\n",
+                    ),
+            )
+            .mount(&mock)
+            .await;
+
+        let (_db, rt, port, root, model_id) = spawn_gateway_with_custom_account(
+            "trae_cn",
+            "Doubao-Seed-2.1-Turbo",
+            mock.uri(),
+            "trae",
+        )
+        .await;
+        let resp = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .bearer_auth("qwitch-bind-opencode")
+            .json(&json!({
+                "model": model_id,
+                "stream": true,
+                "messages": [{ "role": "user", "content": "根目录有什么" }],
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let body = resp.text().await.unwrap();
+        assert!(
+            body.contains("根目录有 src 和 docs。"),
+            "追问得到的正文必须下发: {body}"
+        );
+        assert!(body.contains("Let me look."), "第一轮的思考不能丢: {body}");
+
+        let received = mock.received_requests().await.unwrap();
+        assert_eq!(received.len(), 2, "空回合必须只追问一次");
+        let retry: Value = serde_json::from_slice(&received[1].body).unwrap();
+        let msgs = retry["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 1, "相邻 user 消息要合并成一条: {retry}");
+        assert!(
+            msgs[0]["content"][0]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("Do not start the reasoning over")),
+            "追问要明确告诉模型别再从头推理: {retry}"
+        );
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn qoder_reads_legacy_function_call_and_top_level_tool_calls() {
+        // 旧式 `delta.function_call`：无 index/id，首片带 name，后续片只带参数片段
+        let legacy = concat!(
+            "data: {\"body\":\"{\\\"choices\\\":[{\\\"delta\\\":{\\\"function_call\\\":{\\\"name\\\":\\\"bash\\\",\\\"arguments\\\":\\\"\\\"}},\\\"index\\\":0}]}\"}\n\n",
+            "data: {\"body\":\"{\\\"choices\\\":[{\\\"delta\\\":{\\\"function_call\\\":{\\\"arguments\\\":\\\"{\\\\\\\"command\\\\\\\":\\\\\\\"ls\\\\\\\"}\\\"}},\\\"index\\\":0}]}\"}\n\n",
+            "data: {\"body\":\"[DONE]\"}\n\n",
+        );
+        let sse = qoder_sse_to_openai(legacy, "qoder-model", &["bash".to_string()]);
+        assert!(sse.contains("\"name\":\"bash\""), "{sse}");
+        assert!(sse.contains("\"finish_reason\":\"tool_calls\""), "{sse}");
+        assert!(sse.contains("command"), "参数分片要下发: {sse}");
+        assert_eq!(
+            sse.matches("\"id\":\"call_").count(),
+            1,
+            "只补一次 id: {sse}"
+        );
+
+        // 有些兼容层把 tool_calls 提到 choices[0]（而不是 delta 内）
+        let top_level = "data: {\"body\":\"{\\\"choices\\\":[{\\\"tool_calls\\\":[{\\\"index\\\":0,\\\"id\\\":\\\"call_x\\\",\\\"type\\\":\\\"function\\\",\\\"function\\\":{\\\"name\\\":\\\"bash\\\",\\\"arguments\\\":\\\"{}\\\"}}],\\\"index\\\":0}]}\"}\n\ndata: {\"body\":\"[DONE]\"}\n\n";
+        let sse = qoder_sse_to_openai(top_level, "qoder-model", &["bash".to_string()]);
+        assert!(sse.contains("\"tool_calls\""), "{sse}");
+        assert!(sse.contains("call_x"), "调用 id 要透传: {sse}");
+        assert!(sse.contains("\"finish_reason\":\"tool_calls\""), "{sse}");
     }
 
     #[tokio::test]
@@ -8607,6 +9098,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(tmp);
     }
 
+    #[test]
+    fn openai_frame_tool_calls_reads_all_historical_shapes() {
+        // 标准流式
+        let v = json!({"choices":[{"delta":{"tool_calls":[
+            {"index":0,"id":"call_a","function":{"name":"bash","arguments":"{\"c\":"}}]}}]});
+        let out = openai_frame_tool_calls(&v);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].1, "call_a");
+        assert_eq!(out[0].2, "bash");
+
+        // 调用被提到 choice 级别（部分兼容层）
+        let v = json!({"choices":[{"tool_calls":[
+            {"index":1,"id":"call_b","function":{"name":"read","arguments":"{}"}}]}]});
+        let out = openai_frame_tool_calls(&v);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].0, 1);
+        assert_eq!(out[0].2, "read");
+
+        // 旧式单调用 `delta.function_call`
+        let v = json!({"choices":[{"delta":{"function_call":{"name":"bash","arguments":"{}\""}}}]});
+        let out = openai_frame_tool_calls(&v);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].2, "bash");
+
+        // 纯文本帧不应造出调用
+        assert!(
+            openai_frame_tool_calls(&json!({"choices":[{"delta":{"content":"hi"}}]})).is_empty()
+        );
+    }
+
+    #[test]
+    fn buffered_parse_reads_legacy_and_block_shapes() {
+        // 旧式 message.function_call
+        let ir = parse_upstream_response_body(
+            r#"{"choices":[{"message":{"content":"","function_call":{"name":"bash","arguments":"{\"command\":\"ls\"}"}},"finish_reason":"stop"}]}"#,
+            "custom/model",
+            &["bash".to_string()],
+        );
+        assert_eq!(ir.tool_calls.len(), 1);
+        assert_eq!(ir.tool_calls[0].1, "bash");
+        assert_eq!(ir.finish_reason, "tool_calls");
+
+        // 正文是内容块数组
+        let ir = parse_upstream_response_body(
+            r#"{"choices":[{"message":{"content":[{"type":"text","text":"你好"},{"type":"text","text":"，世界"}]},"finish_reason":"stop"}]}"#,
+            "custom/model",
+            &[],
+        );
+        assert_eq!(ir.text, "你好，世界");
+
+        // 正文里写出来的 DSML 调用（缓冲路径没有流式护栏，必须在这里反解）
+        let dsml = "<｜DSML｜｜ calls>\n<｜DSML｜｜ invoke name=\"bash\"><｜DSML｜｜ parameter name=\"command\" string=\"true\">pwd</｜DSML｜｜ parameter></｜DSML｜｜ invoke>\n</｜DSML｜｜ calls>";
+        let ir = parse_upstream_response_body(
+            &json!({"choices":[{"message":{"content":dsml},"finish_reason":"stop"}]}).to_string(),
+            "custom/model",
+            &["bash".to_string()],
+        );
+        assert_eq!(ir.tool_calls.len(), 1, "缓冲路径必须反解出调用");
+        assert_eq!(ir.text, "", "标记不能留在正文里");
+        assert_eq!(ir.finish_reason, "tool_calls");
+    }
+
     #[tokio::test]
     async fn workbuddy_uses_v2_stream_and_parses_sse_and_json_responses() {
         let sse_sample = concat!(
@@ -8615,7 +9168,7 @@ mod tests {
             "data: {\"choices\":[{\"delta\":{\"content\":\"world\",\"tool_calls\":[{\"index\":0,\"id\":\"call_wb_1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":22}}\n\n",
             "data: [DONE]\n\n"
         );
-        let sse_ir = parse_upstream_response_body(sse_sample, "workbuddy/hy4flash-free");
+        let sse_ir = parse_upstream_response_body(sse_sample, "workbuddy/hy4flash-free", &[]);
         assert_eq!(sse_ir.text, "hello world");
         assert_eq!(sse_ir.thinking.as_deref(), Some("think-"));
         assert_eq!(sse_ir.finish_reason, "tool_calls");
@@ -8629,6 +9182,7 @@ mod tests {
         let json_ir = parse_upstream_response_body(
             r#"{"choices":[{"message":{"content":"plain ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4}}"#,
             "custom/model",
+            &[],
         );
         assert_eq!(json_ir.text, "plain ok");
         assert_eq!(json_ir.usage.input_tokens, 3);

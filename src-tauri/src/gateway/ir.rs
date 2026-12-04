@@ -841,6 +841,20 @@ fn canonical_tools(tools: &[Value]) -> Vec<(String, String, Value)> {
     out
 }
 
+/// 客户端是否明确要求「不要调用工具」：OpenAI 用字符串 `"none"`，Anthropic 用
+/// `{"type":"none"}`。这种请求即使声明了 tools，也不能把正文里的标记反解成调用——
+/// 否则会违背客户端的显式约束。
+pub(crate) fn tool_calls_disabled(choice: &Option<Value>) -> bool {
+    match choice {
+        Some(Value::String(s)) => s.eq_ignore_ascii_case("none"),
+        Some(v) => v
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.eq_ignore_ascii_case("none")),
+        None => false,
+    }
+}
+
 /// 本次请求声明过的工具名，协议无关。
 ///
 /// 文本工具调用反解只认这些名字：模型在讲解场景里同样会写出字面标记，不能把
@@ -2205,6 +2219,17 @@ pub fn to_openai_responses_sse(resp: &IrResponse) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_calls_disabled_reads_both_protocols() {
+        assert!(tool_calls_disabled(&Some(json!("none"))));
+        assert!(tool_calls_disabled(&Some(json!({ "type": "none" }))));
+        assert!(!tool_calls_disabled(&Some(json!("auto"))));
+        assert!(!tool_calls_disabled(&Some(
+            json!({ "type": "function", "function": { "name": "bash" } })
+        )));
+        assert!(!tool_calls_disabled(&None));
+    }
 
     #[test]
     fn parses_all_three_protocols_and_strips_cross_protocol_thinking_signatures() {

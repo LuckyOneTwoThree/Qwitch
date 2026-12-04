@@ -1773,6 +1773,14 @@ pub fn to_anthropic_messages_response(resp: &IrResponse) -> Value {
 
 pub fn to_openai_responses_response(resp: &IrResponse) -> Value {
     let mut output = Vec::new();
+    // 思考内容以 reasoning item 保留在 output 里，不能静默消失。
+    if let Some(thinking) = resp.thinking.as_deref().filter(|t| !t.is_empty()) {
+        output.push(json!({
+            "id": format!("rs_{}", resp.id),
+            "type": "reasoning",
+            "summary": [{ "type": "summary_text", "text": thinking }]
+        }));
+    }
     if !resp.text.is_empty() || resp.tool_calls.is_empty() {
         output.push(json!({
             "id": format!("msg_{}", resp.id),
@@ -2447,6 +2455,28 @@ mod tests {
         assert!(p_item_done < p_fc_delta);
         assert!(p_fc_delta < p_fc_done);
         assert!(p_fc_done < p_completed);
+    }
+
+    #[test]
+    fn responses_response_keeps_thinking_as_reasoning_item() {
+        let resp = IrResponse {
+            id: "r2".into(),
+            model: "m".into(),
+            text: "答案".into(),
+            thinking: Some("先想一下".into()),
+            tool_calls: vec![],
+            finish_reason: "stop".into(),
+            usage: IrUsage {
+                input_tokens: 1,
+                output_tokens: 2,
+            },
+        };
+        let json_out = to_openai_responses_response(&resp);
+        let output = json_out["output"].as_array().unwrap();
+        assert_eq!(output[0]["type"], "reasoning", "{json_out}");
+        assert_eq!(output[0]["summary"][0]["text"], "先想一下");
+        assert_eq!(output[1]["type"], "message", "{json_out}");
+        assert_eq!(output[1]["content"][0]["text"], "答案");
     }
 
     #[test]

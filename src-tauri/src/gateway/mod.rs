@@ -2752,7 +2752,12 @@ fn build_trae_body_with_route(ir_req: &IrRequest, route: &TraeRouteMeta) -> Resu
     } else if let Some(most) = most_out {
         most
     } else {
-        TRAE_DEFAULT_MAX_TOKENS
+        // 元数据缺 max_output_tokens 时退回安全默认值；但仍按 context_window 收敛，
+        // 避免小窗口模型收到超过其上下文上限的 max_tokens 而直接 400。
+        route
+            .context_window
+            .map(|win| TRAE_DEFAULT_MAX_TOKENS.min((win / 2).max(512)))
+            .unwrap_or(TRAE_DEFAULT_MAX_TOKENS)
     };
     body["max_tokens"] = json!(effective_max);
     if route.is_max {
@@ -2811,12 +2816,26 @@ fn build_trae_body(ir_req: &IrRequest, wire_model: &str) -> Result<Value, String
     )
 }
 
+/// 提取 Trae 文本内容块；非文本块（图片/音频/附件）用占位符保留，
+/// 避免多模态输入被静默丢弃后模型对「看不见的附件」胡答。
+fn trae_part_text(part: &Value) -> Option<String> {
+    if let Some(text) = part.get("text").and_then(Value::as_str) {
+        return Some(text.to_string());
+    }
+    match part.get("type").and_then(Value::as_str) {
+        Some("image_url") | Some("image") => Some("[图片]".to_string()),
+        Some("input_audio") | Some("audio") => Some("[音频]".to_string()),
+        Some("file") => Some("[附件]".to_string()),
+        _ => None,
+    }
+}
+
 fn trae_message_text(m: &Value) -> String {
     match m.get("content") {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(parts)) => parts
             .iter()
-            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .filter_map(trae_part_text)
             .collect::<Vec<_>>()
             .join(""),
         _ => String::new(),
@@ -2840,7 +2859,7 @@ fn merge_trae_consecutive_roles(messages: Vec<Value>) -> Vec<Value> {
         match v.get("content") {
             Some(Value::Array(parts)) => parts
                 .iter()
-                .filter_map(|p| p.get("text").and_then(Value::as_str))
+                .filter_map(trae_part_text)
                 .collect::<Vec<_>>()
                 .join("\n\n"),
             Some(Value::String(s)) => s.clone(),
@@ -4713,9 +4732,16 @@ async fn relay_anthropic_to_openai_chat(
 struct ResponsesAccum {
     resp_id: String,
     text: String,
+    /// 上游思考增量：Responses 客户端也应看到 reasoning item，而不是被静默丢弃。
+    reasoning_started: bool,
+    reasoning_text: String,
     /// (上游工具序号/块序号, call_id, name, arguments)
     tools: Vec<(i64, String, String, String)>,
     message_started: bool,
+    /// 各 item 在 Responses `output` 数组里的稳定序号（reasoning / message / function_call）
+    reasoning_index: usize,
+    message_index: usize,
+    next_output_index: usize,
     in_tokens: u64,
     out_tokens: u64,
 }
@@ -4758,6 +4784,84 @@ async fn responses_emit_created(
     .await
 }
 
+async fn responses_ensure_reasoning(
+    st: &mut ResponsesAccum,
+    stream: &mut TcpStream,
+) -> std::io::Result<()> {
+    if st.reasoning_started {
+        return Ok(());
+    }
+    st.reasoning_started = true;
+    st.reasoning_index = st.next_output_index;
+    st.next_output_index += 1;
+    let item_id = format!("rs_{}", st.resp_id);
+    let idx = st.reasoning_index;
+    write_sse_frame(
+        stream,
+        Some("response.output_item.added"),
+        &json!({"type":"response.output_item.added","output_index":idx,"item":{"id":item_id,"type":"reasoning","summary":[]}}).to_string(),
+    )
+    .await?;
+    write_sse_frame(
+        stream,
+        Some("response.reasoning_summary_part.added"),
+        &json!({"type":"response.reasoning_summary_part.added","item_id":item_id,"output_index":idx,"summary_index":0,"part":{"type":"summary_text","text":""}}).to_string(),
+    )
+    .await
+}
+
+async fn responses_reasoning_delta(
+    st: &mut ResponsesAccum,
+    delta: &str,
+    stream: &mut TcpStream,
+) -> std::io::Result<()> {
+    if delta.is_empty() {
+        return Ok(());
+    }
+    responses_ensure_reasoning(st, stream).await?;
+    let item_id = format!("rs_{}", st.resp_id);
+    let idx = st.reasoning_index;
+    write_sse_frame(
+        stream,
+        Some("response.reasoning_summary_text.delta"),
+        &json!({"type":"response.reasoning_summary_text.delta","item_id":item_id,"output_index":idx,"summary_index":0,"delta":delta}).to_string(),
+    )
+    .await?;
+    st.reasoning_text.push_str(delta);
+    Ok(())
+}
+
+/// 收尾 reasoning item：先于 message/tool 的 done 帧下发，保证 output 顺序与流一致。
+async fn responses_finish_reasoning(
+    st: &ResponsesAccum,
+    stream: &mut TcpStream,
+) -> std::io::Result<()> {
+    if !st.reasoning_started {
+        return Ok(());
+    }
+    let item_id = format!("rs_{}", st.resp_id);
+    let idx = st.reasoning_index;
+    let text = st.reasoning_text.clone();
+    write_sse_frame(
+        stream,
+        Some("response.reasoning_summary_text.done"),
+        &json!({"type":"response.reasoning_summary_text.done","item_id":item_id,"output_index":idx,"summary_index":0,"text":text}).to_string(),
+    )
+    .await?;
+    write_sse_frame(
+        stream,
+        Some("response.reasoning_summary_part.done"),
+        &json!({"type":"response.reasoning_summary_part.done","item_id":item_id,"output_index":idx,"summary_index":0,"part":{"type":"summary_text","text":text}}).to_string(),
+    )
+    .await?;
+    write_sse_frame(
+        stream,
+        Some("response.output_item.done"),
+        &json!({"type":"response.output_item.done","output_index":idx,"item":{"id":item_id,"type":"reasoning","summary":[{"type":"summary_text","text":text}]}}).to_string(),
+    )
+    .await
+}
+
 async fn responses_ensure_message(
     st: &mut ResponsesAccum,
     stream: &mut TcpStream,
@@ -4766,17 +4870,20 @@ async fn responses_ensure_message(
         return Ok(());
     }
     st.message_started = true;
+    st.message_index = st.next_output_index;
+    st.next_output_index += 1;
+    let idx = st.message_index;
     let msg_id = format!("msg_{}", st.resp_id);
     write_sse_frame(
         stream,
         Some("response.output_item.added"),
-        &json!({"type":"response.output_item.added","output_index":0,"item":{"id":msg_id,"type":"message","status":"in_progress","role":"assistant","content":[]}}).to_string(),
+        &json!({"type":"response.output_item.added","output_index":idx,"item":{"id":msg_id,"type":"message","status":"in_progress","role":"assistant","content":[]}}).to_string(),
     )
     .await?;
     write_sse_frame(
         stream,
         Some("response.content_part.added"),
-        &json!({"type":"response.content_part.added","item_id":msg_id,"output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}).to_string(),
+        &json!({"type":"response.content_part.added","item_id":msg_id,"output_index":idx,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}).to_string(),
     )
     .await
 }
@@ -4793,10 +4900,11 @@ async fn responses_text_delta(
     let _ = model;
     responses_ensure_message(st, stream).await?;
     let msg_id = format!("msg_{}", st.resp_id);
+    let idx = st.message_index;
     write_sse_frame(
         stream,
         Some("response.output_text.delta"),
-        &json!({"type":"response.output_text.delta","item_id":msg_id,"output_index":0,"content_index":0,"delta":delta}).to_string(),
+        &json!({"type":"response.output_text.delta","item_id":msg_id,"output_index":idx,"content_index":0,"delta":delta}).to_string(),
     )
     .await?;
     st.text.push_str(delta);
@@ -4854,36 +4962,41 @@ async fn responses_finish(
     model: &str,
     stream: &mut TcpStream,
 ) -> std::io::Result<()> {
+    responses_finish_reasoning(st, stream).await?;
     let msg_id = format!("msg_{}", st.resp_id);
-    let mut output_index = 0usize;
     if st.message_started {
+        let idx = st.message_index;
         write_sse_frame(
             stream,
             Some("response.output_text.done"),
-            &json!({"type":"response.output_text.done","item_id":msg_id,"output_index":0,"content_index":0,"text":st.text}).to_string(),
+            &json!({"type":"response.output_text.done","item_id":msg_id,"output_index":idx,"content_index":0,"text":st.text}).to_string(),
         )
         .await?;
         write_sse_frame(
             stream,
             Some("response.content_part.done"),
-            &json!({"type":"response.content_part.done","item_id":msg_id,"output_index":0,"content_index":0,"part":{"type":"output_text","text":st.text,"annotations":[]}}).to_string(),
+            &json!({"type":"response.content_part.done","item_id":msg_id,"output_index":idx,"content_index":0,"part":{"type":"output_text","text":st.text,"annotations":[]}}).to_string(),
         )
         .await?;
         write_sse_frame(
             stream,
             Some("response.output_item.done"),
-            &json!({"type":"response.output_item.done","output_index":0,"item":{"id":msg_id,"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":st.text,"annotations":[]}]}}).to_string(),
+            &json!({"type":"response.output_item.done","output_index":idx,"item":{"id":msg_id,"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":st.text,"annotations":[]}]}}).to_string(),
         )
         .await?;
-        output_index = 1;
     }
+    let mut output_index = st.next_output_index;
     st.tools.sort_by_key(|e| e.0);
     responses_emit_tools(st, stream, &mut output_index).await?;
     let ir = IrResponse {
         id: st.resp_id.clone(),
         model: model.to_string(),
         text: st.text.clone(),
-        thinking: None,
+        thinking: if st.reasoning_text.is_empty() {
+            None
+        } else {
+            Some(st.reasoning_text.clone())
+        },
         tool_calls: st
             .tools
             .iter()
@@ -4934,6 +5047,14 @@ async fn drain_openai_events_to_responses(
                 .and_then(Value::as_str)
             {
                 responses_text_delta(st, model, t, stream).await?;
+            }
+            // Responses 客户端也应拿到思考增量；此前 reasoning_content 被整段丢弃。
+            if let Some(r) = v
+                .pointer("/choices/0/delta/reasoning_content")
+                .or_else(|| v.pointer("/choices/0/delta/reasoning"))
+                .and_then(Value::as_str)
+            {
+                responses_reasoning_delta(st, r, stream).await?;
             }
             for (oi, id, name, args) in openai_frame_tool_calls(&v) {
                 let slot = resp_tool_slot(st, oi);
@@ -5006,6 +5127,11 @@ async fn drain_anthropic_events_to_responses(
                 "content_block_delta" => {
                     if let Some(t) = v.pointer("/delta/text").and_then(Value::as_str) {
                         responses_text_delta(st, model, t, stream).await?;
+                    }
+                    if v.pointer("/delta/type").and_then(Value::as_str) == Some("thinking_delta") {
+                        if let Some(t) = v.pointer("/delta/thinking").and_then(Value::as_str) {
+                            responses_reasoning_delta(st, t, stream).await?;
+                        }
                     }
                     if let Some(pj) = v.pointer("/delta/partial_json").and_then(Value::as_str) {
                         let bi = v.get("index").and_then(Value::as_i64).unwrap_or(0);
@@ -5083,7 +5209,8 @@ async fn relay_openai_chat_to_responses(
     if let Some(err) = upstream_interrupted {
         // Responses 客户端：response.failed 显式终止，不伪造 response.completed。
         // 中断前已解析出的工具调用以 function_call item 帧补发，避免整轮工具调用作废。
-        let mut tool_index = if st.message_started { 1usize } else { 0usize };
+        responses_finish_reasoning(&st, stream).await?;
+        let mut tool_index = st.next_output_index;
         responses_emit_tools(&mut st, stream, &mut tool_index).await?;
         write_sse_frame(
             stream,
@@ -5154,7 +5281,8 @@ async fn relay_anthropic_to_responses(
     if let Some(err) = upstream_interrupted {
         // Responses 客户端：response.failed 显式终止，不伪造 response.completed。
         // 中断前已解析出的工具调用以 function_call item 帧补发，避免整轮工具调用作废。
-        let mut tool_index = if st.message_started { 1usize } else { 0usize };
+        responses_finish_reasoning(&st, stream).await?;
+        let mut tool_index = st.next_output_index;
         responses_emit_tools(&mut st, stream, &mut tool_index).await?;
         write_sse_frame(
             stream,
@@ -5272,6 +5400,29 @@ fn take_sse_frame(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
     None
 }
 
+/// 构造「上游流中断」的终止帧。
+///
+/// OpenAI Chat 分支**不再**补 `data: [DONE]`：`[DONE]` 是正常收尾信号，跟在 error 后面
+/// 会让部分客户端忽略错误、把截断内容当完整回合落库。中断语义统一为「只发 error，
+/// 随后由连接关闭终止」。
+fn stream_interrupt_frame(protocol: WireProtocolKind, msg: &str) -> String {
+    match protocol {
+        WireProtocolKind::AnthropicMessages => format!(
+            "event: error\ndata: {}\n\n",
+            json!({
+                "type": "error",
+                "error": { "type": "api_error", "message": msg }
+            })
+        ),
+        _ => format!(
+            "data: {}\n\n",
+            json!({
+                "error": { "message": msg, "type": "stream_interrupted" }
+            })
+        ),
+    }
+}
+
 /// 将上游 SSE 响应逐帧转发给客户端（无 Content-Length，Connection: close）。
 ///
 /// `guard` 存在时逐帧过一遍文本工具调用护栏（只对带 `tools` 的 OpenAI Chat 请求生效）；
@@ -5344,21 +5495,7 @@ async fn relay_sse_stream(
             // 上游流中途断开时补一帧结构化错误再收尾。旧逻辑直接 break，
             // 客户端只看到连接被截断，于是报「unexpected end of stream」
             // 这类与真实原因无关的协议错误。
-            let frame = match protocol {
-                WireProtocolKind::AnthropicMessages => format!(
-                    "event: error\ndata: {}\n\n",
-                    json!({
-                        "type": "error",
-                        "error": { "type": "api_error", "message": msg }
-                    })
-                ),
-                _ => format!(
-                    "data: {}\n\ndata: [DONE]\n\n",
-                    json!({
-                        "error": { "message": msg, "type": "stream_interrupted" }
-                    })
-                ),
-            };
+            let frame = stream_interrupt_frame(protocol, &msg);
             let _ = write_client_frame(stream, frame.as_bytes()).await;
             return Ok(StreamOutcome::aborted(usage, msg));
         }
@@ -7905,6 +8042,79 @@ mod tests {
     }
 
     #[test]
+    fn build_trae_body_clamps_default_max_tokens_by_context_window() {
+        // 回归：模型元数据缺 max_output_tokens 时不能用 8192 硬顶；
+        // 小上下文模型必须按窗口收敛，否则上游直接 400。
+        use crate::gateway::ir::{IrMessage, IrPart, IrRole};
+        fn make(context_window: Option<u64>) -> Value {
+            let ir = IrRequest {
+                incoming_protocol: WireProtocolKind::OpenaiChat,
+                model: "trae_cn/m".to_string(),
+                stream: true,
+                system_prompt: None,
+                messages: vec![IrMessage {
+                    role: IrRole::User,
+                    parts: vec![IrPart::Text("hi".to_string())],
+                }],
+                tools: vec![],
+                tool_choice: None,
+                max_tokens: None,
+                temperature: None,
+                thinking: None,
+                session: None,
+            };
+            let route = TraeRouteMeta {
+                config_name: "m".to_string(),
+                context_window,
+                ..Default::default()
+            };
+            build_trae_body_with_route(&ir, &route).expect("构造请求体")
+        }
+        assert_eq!(make(Some(4096))["max_tokens"].as_u64(), Some(2048));
+        assert_eq!(make(Some(200_000))["max_tokens"].as_u64(), Some(8192));
+        assert_eq!(make(None)["max_tokens"].as_u64(), Some(8192));
+    }
+
+    #[test]
+    fn build_trae_body_keeps_multimodal_placeholder() {
+        // 回归：Trae 只吃文本，图片/附件块不能静默消失，至少要留占位符。
+        use crate::gateway::ir::{IrMessage, IrPart, IrRole};
+        let ir = IrRequest {
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            model: "trae_cn/m".to_string(),
+            stream: true,
+            system_prompt: None,
+            messages: vec![IrMessage {
+                role: IrRole::User,
+                parts: vec![
+                    IrPart::Text("看这张图".to_string()),
+                    IrPart::Image {
+                        media_type: "image/png".to_string(),
+                        data_base64: Some("aGVsbG8=".to_string()),
+                        url: None,
+                    },
+                ],
+            }],
+            tools: vec![],
+            tool_choice: None,
+            max_tokens: None,
+            temperature: None,
+            thinking: None,
+            session: None,
+        };
+        let route = TraeRouteMeta {
+            config_name: "m".to_string(),
+            ..Default::default()
+        };
+        let body = build_trae_body_with_route(&ir, &route).expect("构造请求体");
+        let text = body["messages"][0]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("");
+        assert!(text.contains("看这张图"), "{body}");
+        assert!(text.contains("[图片]"), "图片块不能被静默丢弃: {body}");
+    }
+
+    #[test]
     fn build_trae_body_merges_consecutive_same_role() {
         // 回归：Trae 不接受两条同角色相邻消息；连续 assistant / 连续 user 必须折叠。
         use crate::gateway::ir::{IrMessage, IrPart, IrRole};
@@ -9976,6 +10186,18 @@ mod tests {
             "上游 HTTP 400: invalid model"
         ));
         assert!(!is_transient_transport_error("凭据失效"));
+    }
+
+    #[test]
+    fn stream_interrupt_frame_never_appends_done_for_openai() {
+        // 中断是失败语义：不能再补正常收尾的 [DONE]，否则客户端会把截断当完整回合。
+        let openai = stream_interrupt_frame(WireProtocolKind::OpenaiChat, "上游断开");
+        assert!(openai.contains("stream_interrupted"), "{openai}");
+        assert!(!openai.contains("[DONE]"), "{openai}");
+
+        let anthropic = stream_interrupt_frame(WireProtocolKind::AnthropicMessages, "上游断开");
+        assert!(anthropic.starts_with("event: error"), "{anthropic}");
+        assert!(anthropic.contains("\"type\":\"error\""), "{anthropic}");
     }
 
     #[test]

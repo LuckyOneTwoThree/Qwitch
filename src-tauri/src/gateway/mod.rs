@@ -4614,6 +4614,26 @@ async fn relay_sse_stream(
             Err(_) => Some("上游超过 180 秒无数据，已中断".to_string()),
         };
         if let Some(msg) = interrupted_msg {
+            // 上游中断前护栏可能已扣住正文与待合成的 tool_calls：必须先补发，
+            // 否则已生成的内容和工具调用会随中断一起丢失，客户端只拿到一个 error 帧，
+            // 整轮请求（含已经解析出的工具调用）直接作废。
+            if !pending.is_empty() {
+                let out = match guard.as_mut() {
+                    Some(g) => g.on_frame(&pending),
+                    None => pending,
+                };
+                if !out.is_empty() {
+                    let _ = stream.write_all(&out).await;
+                    let _ = stream.flush().await;
+                }
+            }
+            if let Some(g) = guard.as_mut() {
+                let tail = g.on_end();
+                if !tail.is_empty() {
+                    let _ = stream.write_all(&tail).await;
+                    let _ = stream.flush().await;
+                }
+            }
             // 上游流中途断开时补一帧结构化错误再收尾。旧逻辑直接 break，
             // 客户端只看到连接被截断，于是报「unexpected end of stream」
             // 这类与真实原因无关的协议错误。

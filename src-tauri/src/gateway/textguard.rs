@@ -203,20 +203,25 @@ impl TextCallGuard {
 
     fn frame_without_content(&self, v: &Value) -> Vec<u8> {
         let mut stripped = v.clone();
-        if let Some(delta) = stripped.pointer_mut("/choices/0/delta") {
-            if let Some(obj) = delta.as_object_mut() {
-                obj.remove("content");
-            }
-        }
-        if let Some(obj) = stripped.get_mut("choices") {
-            if let Some(first) = obj.get_mut(0) {
-                if let Some(delta) = first.get_mut("delta") {
-                    if delta.as_object().is_some_and(|o| o.is_empty()) {
-                        // 空 delta 没有信息量，整帧丢掉
-                        return Vec::new();
-                    }
+        if let Some(choice) = stripped.pointer_mut("/choices/0") {
+            if let Some(obj) = choice.as_object_mut() {
+                // `finish_reason` 必须一并剥离。护栏扣留期间要等 `on_end` 统一补发
+                // 「正文 + tool_calls + 修正后的 finish_reason」；若这里把上游的
+                // `finish_reason` 透出去，客户端会提前判定流已结束，随后补发的正文与
+                // tool_calls 就变成「finish 之后的数据」，被截断或直接丢弃。
+                obj.remove("finish_reason");
+                if let Some(delta) = obj.get_mut("delta").and_then(Value::as_object_mut) {
+                    delta.remove("content");
                 }
             }
+        }
+        // 空 delta 没有信息量，整帧丢掉
+        let delta_empty = stripped
+            .pointer("/choices/0/delta")
+            .and_then(Value::as_object)
+            .is_some_and(|o| o.is_empty());
+        if delta_empty {
+            return Vec::new();
         }
         format!("data: {stripped}\n\n").into_bytes()
     }
@@ -309,6 +314,81 @@ mod tests {
         let f = chunk(json!({ "content": "你好，世界" }), Value::Null);
         assert_eq!(guard.on_frame(&f), f, "普通正文必须逐字节原样转发");
         assert!(!guard.holding, "不应进入扣留态");
+    }
+
+    /// 回归：扣留期间透出的帧必须剥离 `finish_reason`。
+    /// 上游常把最后一段正文 / reasoning_content 与 `finish_reason: "stop"` 放在同一帧，
+    /// 若护栏只剥 `content` 而把 `finish_reason` 透出去，客户端会提前判定流已结束，
+    /// 随后 `on_end` 补发的正文与 `tool_calls` 变成「finish 之后的数据」而被截断或丢弃。
+    #[test]
+    fn held_frames_never_leak_finish_reason_before_on_end() {
+        let mut guard = TextCallGuard::new(names(&["bash"]), "m");
+        // 触发扣留：正文里出现完整标记
+        let first = guard.on_frame(&chunk(
+            json!({ "content": "<｜DSML｜｜invoke name=\"bash\"｜></｜DSML｜｜invoke｜>" }),
+            Value::Null,
+        ));
+        assert!(guard.holding, "应进入扣留态");
+        assert!(
+            !String::from_utf8_lossy(&first).contains("finish_reason"),
+            "扣留帧不得携带 finish_reason: {}",
+            String::from_utf8_lossy(&first)
+        );
+
+        // 收尾帧与最后一段 reasoning_content 同帧：旧实现会把 finish_reason 透出去
+        let tail_frame = frame(json!({
+            "id": "chatcmpl-x", "object": "chat.completion.chunk", "created": 1, "model": "m",
+            "choices": [{
+                "index": 0,
+                "delta": { "reasoning_content": "思考中" },
+                "finish_reason": "stop"
+            }]
+        }));
+        let out = guard.on_frame(&tail_frame);
+        let out_str = String::from_utf8_lossy(&out).to_string();
+        assert!(
+            out_str.contains("reasoning_content"),
+            "reasoning_content 必须保留: {out_str}"
+        );
+        assert!(
+            !out_str.contains("finish_reason"),
+            "扣留期间不得透出 finish_reason: {out_str}"
+        );
+        assert!(
+            !out_str.contains("\"content\""),
+            "正文必须被剥离: {out_str}"
+        );
+
+        // on_end 统一补发正文 + tool_calls + 修正后的收尾帧
+        let end = String::from_utf8_lossy(&guard.on_end()).to_string();
+        assert!(
+            end.contains("\"finish_reason\":\"tool_calls\""),
+            "on_end 必须补发修正后的 finish_reason: {end}"
+        );
+        assert!(
+            end.contains("tool_calls"),
+            "on_end 必须补发反解出的工具调用: {end}"
+        );
+    }
+
+    /// 回归：扣留期间正文帧与 `finish_reason` 同帧时同样不得泄漏。
+    #[test]
+    fn held_content_frame_with_finish_reason_strips_both() {
+        let mut guard = TextCallGuard::new(names(&["bash"]), "m");
+        let out = guard.on_frame(&chunk(
+            json!({ "content": "<｜DSML｜｜invoke name=\"bash\"｜>" }),
+            json!("stop"),
+        ));
+        let out_str = String::from_utf8_lossy(&out).to_string();
+        assert!(guard.holding, "应进入扣留态");
+        assert!(
+            !out_str.contains("finish_reason"),
+            "扣留帧不得携带 finish_reason: {out_str}"
+        );
+        assert!(
+            !out_str.contains("\"content\""),
+            "正文必须被剥离: {out_str}"
+        );
     }
 
     #[test]

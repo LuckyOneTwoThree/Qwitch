@@ -1044,7 +1044,11 @@ fn redact_secrets(input: &str) -> String {
         // 词边界：避免把 `mytoken=...` 里的 token 半截当敏感键
         let boundary = i == 0 || !is_ident_byte(bytes[i - 1]);
         // Bearer <token>
-        if boundary && rest.len() > 7 && rest[..7].eq_ignore_ascii_case("bearer ") {
+        // 必须走 `starts_with_ci`（内部按 `as_bytes().get(..len)` 比较）：直接对 `&str`
+        // 下标切片 `rest[..7]` 会在第 7 字节落在多字节字符中间时 panic
+        // （如 "认证失败：凭据已过期"，第 7 字节是 '失' 的第 2 个字节）。上游中文鉴权
+        // 错误体极常见，这条一旦 panic 就是连接任务直接 unwinding、既不 failover 也不落观测。
+        if boundary && starts_with_ci(rest, "bearer ") {
             out.push_str("Bearer ***");
             let mut j = i + 7;
             while j < bytes.len() && !is_value_delimiter(bytes[j]) {
@@ -8884,6 +8888,61 @@ mod tests {
             r#"{"message":"invalid token: Bearer sk-abcdefghijklmnopqrstuvwxyz"}"#,
         );
         assert!(!r.contains("sk-abcdefghijklmnopqrstuvwxyz"), "{r}");
+    }
+
+    /// 回归：`redact_secrets` 曾用 `rest[..7]` 对 `&str` 做字节下标切片，只要第 7 个字节
+    /// 落在多字节字符中间就 panic（`byte index 7 is not a char boundary`）。
+    /// 上游中文鉴权错误体（豆包 / Trae CN / 码道 / 智谱等）几乎全是这种形态，一旦命中就是
+    /// 连接任务直接 unwinding：既不 failover，也不写路由观测。
+    #[test]
+    fn redact_secrets_never_panics_on_non_ascii_bodies() {
+        // 每个案件都是「字节长度 > 7 且第 7 字节落在字符内部」的形态
+        let cases = [
+            "认证失败：凭据已过期",
+            "额度刷新失败",
+            "凭证已失效，请重新登录",
+            "鉴权异常 Bearer abcdefghijklmnop",
+            "🔒🔑 未授权",
+            "错误",
+            "",
+            "a",
+            "Bearer ",
+            "Bearer 中文令牌",
+            "日本語のエラーメッセージです",
+            "Ошибка авторизации",
+            "허가되지 않은 요청",
+        ];
+        for case in cases {
+            // 能跑完即通过：旧实现会在其中若干个上 panic
+            let out = redact_secrets(case);
+            assert!(
+                out.chars().count() <= case.chars().count() + 8,
+                "脱敏后不应显著变长: {case} -> {out}"
+            );
+        }
+
+        // Bearer 分支在非 ASCII 前缀下仍要正确工作
+        assert!(redact_secrets("Bearer 中文令牌 abc").contains("Bearer ***"));
+        assert!(redact_secrets("bearer 中文令牌 abc").contains("Bearer ***"));
+        // 大小写不敏感必须保留（原来靠 eq_ignore_ascii_case）
+        assert!(redact_secrets("BEARER sk-abcdefghijklmnop").contains("Bearer ***"));
+        // 非词边界的伪 Bearer 不应被吃掉
+        assert_eq!(redact_secrets("xBearing ok"), "xBearing ok");
+    }
+
+    #[test]
+    fn auth_expired_reason_handles_chinese_upstream_error_body() {
+        // 端到端：这正是 panic 的实际触发路径（鉴权失效分支直接喂上游原文）
+        let r = auth_expired_reason(
+            "doubaowork",
+            r#"{"error_msg":"认证失败：凭据已过期，请重新登录","error_code":"10001"}"#,
+        );
+        assert!(r.contains("认证失败"), "{r}");
+        assert!(r.contains("10001"), "{r}");
+
+        // 完全不带 JSON 结构的中文错误体走兜底片段分支
+        let r = auth_expired_reason("trae", "额度刷新失败：登录态已失效");
+        assert!(r.contains("额度刷新失败"), "{r}");
     }
 
     #[tokio::test]

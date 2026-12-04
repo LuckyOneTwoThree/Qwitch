@@ -50,9 +50,23 @@ impl TextCallGuard {
 
     /// 处理一个完整的 SSE 帧，返回需要写给客户端的字节。
     pub(crate) fn on_frame(&mut self, raw: &[u8]) -> Vec<u8> {
-        let trimmed = String::from_utf8_lossy(raw);
-        let trimmed = trimmed.trim();
-        let payload = trimmed.strip_prefix("data:").map(str::trim).unwrap_or("");
+        let text = String::from_utf8_lossy(raw);
+        let mut data_lines: Vec<&str> = Vec::new();
+        for line in text.lines() {
+            let line = line.trim_end_matches('\r');
+            if let Some(rest) = line.strip_prefix("data:") {
+                data_lines.push(rest.strip_prefix(' ').unwrap_or(rest));
+            }
+        }
+        let payload_joined;
+        let payload = if data_lines.is_empty() {
+            ""
+        } else if data_lines.len() == 1 {
+            data_lines[0].trim()
+        } else {
+            payload_joined = data_lines.join("\n");
+            payload_joined.trim()
+        };
         if payload == "[DONE]" {
             let mut out = self.on_end();
             out.extend_from_slice(raw);
@@ -121,9 +135,17 @@ impl TextCallGuard {
             .and_then(Value::as_str)
             .unwrap_or("");
         if content.is_empty() {
-            // 纯收尾帧：扣住时先不发，等 on_end 补完调用再发
+            // 纯收尾帧或仅含 reasoning_content 的帧：扣住时保留 reasoning_content 并剥离正文/finish_reason
             return if self.holding {
-                Vec::new()
+                let has_reasoning = delta
+                    .and_then(|d| d.get("reasoning_content"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty());
+                if has_reasoning {
+                    self.frame_without_content(&v)
+                } else {
+                    Vec::new()
+                }
             } else {
                 raw.to_vec()
             };

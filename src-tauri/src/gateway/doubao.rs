@@ -1941,10 +1941,13 @@ pub(crate) async fn send_doubao_stream(
     // 并发闸门在真正发请求之前就取得，并把许可搬进转发任务——否则只是「读上游」
     // 排队，上游压力与 429 风险一点没减。
     let semaphore = semaphore_for(&member.account_id);
-    let permit = semaphore
-        .acquire_owned()
-        .await
-        .map_err(|e| format!("豆包工作并发闸门异常: {e}"))?;
+    let permit = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        semaphore.acquire_owned(),
+    )
+    .await
+    .map_err(|_| "豆包工作账号并发排队超时，请稍后重试或切换账号".to_string())?
+    .map_err(|e| format!("豆包工作并发闸门异常: {e}"))?;
 
     let state = ensure_session_state(client, &member.account_id, &cookie_header).await;
     let mut spec = resolve_doubao_model_spec(wire_model);

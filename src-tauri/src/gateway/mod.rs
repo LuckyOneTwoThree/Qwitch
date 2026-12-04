@@ -61,6 +61,8 @@ pub struct GatewayRuntime {
     inner: Mutex<GatewayInner>,
     /// 启停生命周期异步互斥锁，避免并发 start_server / stop_server 竞态
     lifecycle_lock: tokio::sync::Mutex<()>,
+    /// 启停世代计数：同步 stop_server() 递增此值，防止与正在 bind 的异步 start_server() 竞态
+    lifecycle_gen: std::sync::atomic::AtomicU64,
     /// 按 `account_id` 隔离的 RefreshSingleFlight 锁（完全独立于 AntiRiskScheduler 队列锁）
     refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// 路由快照缓存（号池 + Agent 绑定），避免每个请求都查 SQLite 并逐账号解密凭据
@@ -103,6 +105,7 @@ impl GatewayRuntime {
                     .unwrap_or(false),
             }),
             lifecycle_lock: tokio::sync::Mutex::new(()),
+            lifecycle_gen: std::sync::atomic::AtomicU64::new(0),
             refresh_locks: Mutex::new(HashMap::new()),
             routing_snapshot: Mutex::new(None),
         }
@@ -443,6 +446,9 @@ impl GatewayRuntime {
         adapters: Arc<HashMap<String, Arc<dyn ToolAdapter>>>,
     ) -> Result<u16, String> {
         let _lifecycle = self.lifecycle_lock.lock().await;
+        let gen_at_start = self
+            .lifecycle_gen
+            .load(std::sync::atomic::Ordering::SeqCst);
         let (host, port, already_running) = {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             (g.host.clone(), g.port, g.running)
@@ -466,6 +472,13 @@ impl GatewayRuntime {
         let listener = TcpListener::bind(format!("{host}:{port}"))
             .await
             .map_err(|e| format!("无法绑定网关端口 {host}:{port}: {e}"))?;
+        if self
+            .lifecycle_gen
+            .load(std::sync::atomic::Ordering::SeqCst)
+            != gen_at_start
+        {
+            return Err("网关在启动过程中被停止".into());
+        }
         let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
         let (tx, mut rx) = oneshot::channel::<()>();
 
@@ -480,6 +493,7 @@ impl GatewayRuntime {
                     }
                     accepted = listener.accept() => {
                         let Ok((mut stream, _peer)) = accepted else {
+                            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                             continue;
                         };
                         let Ok(permit) = conn_sem.clone().try_acquire_owned() else {
@@ -510,6 +524,15 @@ impl GatewayRuntime {
 
         {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if self
+                .lifecycle_gen
+                .load(std::sync::atomic::Ordering::SeqCst)
+                != gen_at_start
+            {
+                let _ = tx.send(());
+                handle.abort();
+                return Err("网关在启动过程中被停止".into());
+            }
             g.running = true;
             g.port = bound_port;
             g.shutdown_tx = Some(tx);
@@ -520,6 +543,8 @@ impl GatewayRuntime {
     }
 
     pub fn stop_server(&self) {
+        self.lifecycle_gen
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.running = false;
         if let Some(tx) = g.shutdown_tx.take() {
@@ -3748,6 +3773,9 @@ async fn relay_openai_chat_to_anthropic(
         }
     }
     decoder.finish(&mut buf);
+    if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
+        buf.push_str("\n\n");
+    }
     drain_openai_events_to_anthropic(&mut buf, stream, &mut st).await?;
     if let Some(thi) = st.thinking_idx.take() {
         write_sse_frame(
@@ -3967,6 +3995,9 @@ async fn relay_anthropic_to_openai_chat(
         }
     }
     decoder.finish(&mut buf);
+    if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
+        buf.push_str("\n\n");
+    }
     drain_anthropic_events_to_openai(&mut buf, stream, &id, model, &mut st).await?;
     if let Some(err) = upstream_interrupted {
         // OpenAI Chat 客户端：以兼容的 error 块终止，不伪造 finish_reason 正常收尾。
@@ -4376,6 +4407,9 @@ async fn relay_openai_chat_to_responses(
         }
     }
     decoder.finish(&mut buf);
+    if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
+        buf.push_str("\n\n");
+    }
     drain_openai_events_to_responses(&mut buf, model, stream, &mut st).await?;
     if let Some(err) = upstream_interrupted {
         // Responses 客户端：response.failed 显式终止，不伪造 response.completed。
@@ -4438,6 +4472,9 @@ async fn relay_anthropic_to_responses(
         }
     }
     decoder.finish(&mut buf);
+    if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
+        buf.push_str("\n\n");
+    }
     drain_anthropic_events_to_responses(&mut buf, model, stream, &mut st).await?;
     if let Some(err) = upstream_interrupted {
         // Responses 客户端：response.failed 显式终止，不伪造 response.completed。
@@ -4565,7 +4602,11 @@ async fn relay_sse_stream(
                             stream.flush().await?;
                         }
                     }
-                    None
+                    if pending.len() > MAX_SSE_LINE_BUF_BYTES {
+                        Some("上游 SSE 单帧超过大小上限，已中断".to_string())
+                    } else {
+                        None
+                    }
                 }
             }
             Ok(Ok(None)) => break,
@@ -4593,7 +4634,7 @@ async fn relay_sse_stream(
             };
             let _ = stream.write_all(frame.as_bytes()).await;
             let _ = stream.flush().await;
-            break;
+            return Ok(usage);
         }
     }
     // 残余（上游没给结尾空行）也走一遍护栏，别让扣住的正文丢掉
@@ -4765,9 +4806,17 @@ pub(crate) async fn send_workbuddy_stream(
         resolve_upstream_auth_with_default(member, cred, "https://copilot.tencent.com")?;
     let (_, bare_upstream_model) = crate::domain::split_scoped_model_id(upstream_model);
     let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare_upstream_model);
+    let max_output =
+        crate::domain::resolve_model_limits(Some(member.tool_id.as_str()), &wire_model).1;
+    let thinking = plan_thinking(
+        ir_req.thinking,
+        &member.tool_id,
+        WireProtocolKind::OpenaiChat,
+        max_output,
+    );
     let base = base_url.trim_end_matches('/');
     let url = format!("{base}/v2/chat/completions");
-    let mut body = to_upstream_openai_chat_body(ir_req, &wire_model, true, None);
+    let mut body = to_upstream_openai_chat_body(ir_req, &wire_model, true, thinking.chat_effort);
     sanitize_workbuddy_chat_body(&mut body);
 
     for attempt in 0..2 {
@@ -4821,9 +4870,17 @@ pub(crate) async fn call_workbuddy_buffered(
         resolve_upstream_auth_with_default(member, cred, "https://copilot.tencent.com")?;
     let (_, bare_upstream_model) = crate::domain::split_scoped_model_id(upstream_model);
     let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare_upstream_model);
+    let max_output =
+        crate::domain::resolve_model_limits(Some(member.tool_id.as_str()), &wire_model).1;
+    let thinking = plan_thinking(
+        ir_req.thinking,
+        &member.tool_id,
+        WireProtocolKind::OpenaiChat,
+        max_output,
+    );
     let base = base_url.trim_end_matches('/');
     let url = format!("{base}/v2/chat/completions");
-    let mut body = to_upstream_openai_chat_body(ir_req, &wire_model, true, None);
+    let mut body = to_upstream_openai_chat_body(ir_req, &wire_model, true, thinking.chat_effort);
     sanitize_workbuddy_chat_body(&mut body);
 
     for attempt in 0..2 {

@@ -384,7 +384,9 @@ pub fn next_available_at(
         if !crate::plugins::registry::global_is_plugin_enabled(&m.tool_id) {
             continue;
         }
-        if m.tier == MemberTier::T3Fallback && !pool.fallback_api_key_enabled {
+        if !pool.fallback_api_key_enabled
+            && (m.tier == MemberTier::T3Fallback || m.tool_id == "custom_api_key")
+        {
             continue;
         }
         let model_matches = targets.iter().any(|t| {

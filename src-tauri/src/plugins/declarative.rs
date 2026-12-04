@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use crate::adapter::write_private_file_atomic;
@@ -355,11 +356,31 @@ impl DeclarativeIngressPlugin {
         base_dir_override: Option<&Path>,
     ) -> Result<PathBuf, String> {
         let target = self.target_path(base_dir_override)?;
-        let doc = self.render_patched_value(ctx, &target)?;
-        let serialized =
-            serde_json::to_string_pretty(&doc).map_err(|e| format!("序列化配置失败: {e}"))?;
-        write_private_file_atomic(&target, serialized.as_bytes()).map_err(|e| e.to_string())?;
+        let existing = if target.exists() {
+            std::fs::read_to_string(&target)
+                .map_err(|e| format!("读取配置 {} 失败: {e}", target.display()))?
+        } else {
+            String::new()
+        };
+        // 空配置没有可保留的注释，直接走结构化生成；已有配置一律按字节区间补丁，
+        // 任何无法安全定位（重复键/语法异常/路径穿过数组）的情况都会中止写入。
+        let patched = if existing.trim().is_empty() {
+            let doc = self.render_patched_value(ctx, &target)?;
+            serde_json::to_string_pretty(&doc).map_err(|e| format!("序列化配置失败: {e}"))?
+        } else {
+            patch_jsonc_preserving_comments(&existing, &self.rendered_patch_map(ctx))?
+        };
+        write_private_file_atomic(&target, patched.as_bytes()).map_err(|e| e.to_string())?;
         Ok(target)
+    }
+
+    fn rendered_patch_map(&self, ctx: &TemplateContext) -> HashMap<String, Value> {
+        self.spec
+            .patch
+            .set_keys
+            .iter()
+            .map(|(k, v)| (k.clone(), render_template_value(v, ctx)))
+            .collect()
     }
 
     fn template_context(
@@ -493,12 +514,15 @@ impl DeclarativeIngressPlugin {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .unwrap_or_default();
         let ctx = self.template_context(mounted_pool_ids, default_model_key, all_pools, host, port);
-        let after = self
-            .target_path(None)
-            .ok()
-            .and_then(|target| self.render_patched_value(&ctx, &target).ok())
-            .and_then(|doc| serde_json::to_string_pretty(&doc).ok())
-            .unwrap_or_default();
+        let after = if before.trim().is_empty() {
+            self.target_path(None)
+                .ok()
+                .and_then(|target| self.render_patched_value(&ctx, &target).ok())
+                .and_then(|doc| serde_json::to_string_pretty(&doc).ok())
+        } else {
+            patch_jsonc_preserving_comments(&before, &self.rendered_patch_map(&ctx)).ok()
+        }
+        .unwrap_or_default();
         (before, after)
     }
 
@@ -692,14 +716,10 @@ impl IngressPlugin for DeclarativeIngressPlugin {
 
         if let Ok(target) = self.target_path(base_dir_override) {
             if let Ok(raw) = std::fs::read_to_string(&target) {
-                let stripped = strip_jsonc_comments(&raw);
-                if let Ok(mut doc) = serde_json::from_str::<Value>(&stripped) {
-                    for dotted_key in self.spec.patch.set_keys.keys() {
-                        remove_dotted_json_key(&mut doc, dotted_key);
-                    }
-                    let serialized = serde_json::to_string_pretty(&doc)
-                        .map_err(|e| format!("序列化配置失败: {e}"))?;
-                    write_private_file_atomic(&target, serialized.as_bytes())
+                if !raw.trim().is_empty() {
+                    let keys: Vec<String> = self.spec.patch.set_keys.keys().cloned().collect();
+                    let patched = remove_jsonc_keys_preserving_comments(&raw, &keys)?;
+                    write_private_file_atomic(&target, patched.as_bytes())
                         .map_err(|e| e.to_string())?;
                 }
             }
@@ -855,6 +875,415 @@ pub fn strip_jsonc_comments(input: &str) -> String {
     out
 }
 
+/// JSONC 语法树节点：只记录字节区间与对象成员，用于按区间打补丁。
+#[derive(Debug, Clone)]
+struct JsoncNode {
+    start: usize,
+    end: usize,
+    kind: JsoncKind,
+}
+
+#[derive(Debug, Clone)]
+enum JsoncKind {
+    Object(Vec<JsoncMember>),
+    Array,
+    Scalar,
+}
+
+#[derive(Debug, Clone)]
+struct JsoncMember {
+    key: String,
+    key_start: usize,
+    value: JsoncNode,
+    /// 该成员之后的逗号字节位置（若存在）。
+    comma_after: Option<usize>,
+}
+
+struct JsoncParser<'a> {
+    src: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsoncParser<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            src: src.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.src.get(self.pos).copied()
+    }
+
+    fn skip_trivia(&mut self) -> Result<(), String> {
+        loop {
+            while matches!(self.src.get(self.pos), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+                self.pos += 1;
+            }
+            if self.src[self.pos..].starts_with(b"//") {
+                self.pos += 2;
+                while self.pos < self.src.len() && self.src[self.pos] != b'\n' {
+                    self.pos += 1;
+                }
+                continue;
+            }
+            if self.src[self.pos..].starts_with(b"/*") {
+                self.pos += 2;
+                while self.pos + 1 < self.src.len()
+                    && !(self.src[self.pos] == b'*' && self.src[self.pos + 1] == b'/')
+                {
+                    self.pos += 1;
+                }
+                if self.pos + 1 >= self.src.len() {
+                    return Err("JSONC 块注释未闭合".into());
+                }
+                self.pos += 2;
+                continue;
+            }
+            return Ok(());
+        }
+    }
+
+    fn scan_string(&mut self) -> Result<usize, String> {
+        if self.peek() != Some(b'"') {
+            return Err("JSONC 期望字符串".into());
+        }
+        self.pos += 1;
+        while let Some(c) = self.peek() {
+            match c {
+                b'\\' => {
+                    self.pos += 1;
+                    if self.pos >= self.src.len() {
+                        return Err("JSONC 字符串转义不完整".into());
+                    }
+                    self.pos += 1;
+                }
+                b'"' => {
+                    self.pos += 1;
+                    return Ok(self.pos);
+                }
+                b'\n' | b'\r' => return Err("JSONC 字符串未闭合".into()),
+                _ => self.pos += 1,
+            }
+        }
+        Err("JSONC 字符串未闭合".into())
+    }
+
+    fn parse_value(&mut self) -> Result<JsoncNode, String> {
+        self.skip_trivia()?;
+        let start = self.pos;
+        match self.peek() {
+            Some(b'{') => self.parse_object(),
+            Some(b'[') => self.parse_array(),
+            Some(b'"') => {
+                let end = self.scan_string()?;
+                Ok(JsoncNode {
+                    start,
+                    end,
+                    kind: JsoncKind::Scalar,
+                })
+            }
+            Some(_) => {
+                while let Some(c) = self.peek() {
+                    if matches!(c, b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n' | b'/') {
+                        break;
+                    }
+                    self.pos += 1;
+                }
+                if self.pos == start {
+                    return Err("JSONC 值不合法".into());
+                }
+                let token = std::str::from_utf8(&self.src[start..self.pos])
+                    .map_err(|_| "JSONC 值不是合法 UTF-8".to_string())?;
+                serde_json::from_str::<Value>(token)
+                    .map_err(|e| format!("JSONC 值 `{token}` 不合法: {e}"))?;
+                Ok(JsoncNode {
+                    start,
+                    end: self.pos,
+                    kind: JsoncKind::Scalar,
+                })
+            }
+            None => Err("JSONC 意外结束".into()),
+        }
+    }
+
+    fn parse_object(&mut self) -> Result<JsoncNode, String> {
+        let start = self.pos;
+        self.pos += 1; // {
+        let mut members: Vec<JsoncMember> = Vec::new();
+        loop {
+            self.skip_trivia()?;
+            match self.peek() {
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(JsoncNode {
+                        start,
+                        end: self.pos,
+                        kind: JsoncKind::Object(members),
+                    });
+                }
+                Some(b'"') => {
+                    let key_start = self.pos;
+                    let key_end = self.scan_string()?;
+                    let key_raw = std::str::from_utf8(&self.src[key_start..key_end])
+                        .map_err(|_| "JSONC 键不是合法 UTF-8".to_string())?;
+                    let key = serde_json::from_str::<String>(key_raw)
+                        .map_err(|e| format!("JSONC 键 {key_raw} 不合法: {e}"))?;
+                    self.skip_trivia()?;
+                    if self.peek() != Some(b':') {
+                        return Err(format!("JSONC 键 {key} 后缺少冒号"));
+                    }
+                    self.pos += 1;
+                    let value = self.parse_value()?;
+                    if members.iter().any(|m| m.key == key) {
+                        return Err(format!("JSONC 存在重复键 {key}，无法安全补丁"));
+                    }
+                    self.skip_trivia()?;
+                    let mut comma_after = None;
+                    if self.peek() == Some(b',') {
+                        comma_after = Some(self.pos);
+                        self.pos += 1;
+                    }
+                    members.push(JsoncMember {
+                        key,
+                        key_start,
+                        value,
+                        comma_after,
+                    });
+                }
+                Some(_) => return Err("JSONC 对象成员必须以字符串键开始".into()),
+                None => return Err("JSONC 对象未闭合".into()),
+            }
+        }
+    }
+
+    fn parse_array(&mut self) -> Result<JsoncNode, String> {
+        let start = self.pos;
+        self.pos += 1; // [
+        loop {
+            self.skip_trivia()?;
+            if self.peek() == Some(b']') {
+                self.pos += 1;
+                return Ok(JsoncNode {
+                    start,
+                    end: self.pos,
+                    kind: JsoncKind::Array,
+                });
+            }
+            // 数组内部不参与点分键补丁，只需完整解析以保持区间正确。
+            self.parse_value()?;
+            self.skip_trivia()?;
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(JsoncNode {
+                        start,
+                        end: self.pos,
+                        kind: JsoncKind::Array,
+                    });
+                }
+                _ => return Err("JSONC 数组缺少逗号或 ]".into()),
+            }
+        }
+    }
+}
+
+fn parse_jsonc_spans(raw: &str) -> Result<JsoncNode, String> {
+    if strip_jsonc_comments(raw).trim().is_empty() {
+        return Err("JSONC 配置为空".into());
+    }
+    // 先借助 serde 做一次整体语法校验，再构建带区间的语法树。
+    let stripped = strip_jsonc_comments(raw);
+    serde_json::from_str::<Value>(&stripped).map_err(|e| format!("解析 JSONC 失败: {e}"))?;
+    let mut parser = JsoncParser::new(raw);
+    let node = parser.parse_value()?;
+    parser.skip_trivia()?;
+    if parser.pos != raw.len() {
+        return Err("JSONC 根值之后存在多余内容".into());
+    }
+    Ok(node)
+}
+
+fn build_nested_value(path: &[&str], value: Value) -> Value {
+    let mut nested = value;
+    for part in path.iter().rev() {
+        let mut map = serde_json::Map::new();
+        map.insert((*part).to_string(), nested);
+        nested = Value::Object(map);
+    }
+    nested
+}
+
+fn insert_jsonc_member(
+    raw: &str,
+    node: &JsoncNode,
+    key: &str,
+    value: &Value,
+) -> Result<String, String> {
+    let JsoncKind::Object(members) = &node.kind else {
+        return Err("JSONC 路径穿过非对象节点，无法新增键".into());
+    };
+    let close = node.end - 1;
+    let close_line_start = raw[..close].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let close_prefix = &raw[close_line_start..close];
+    // 单行对象（`{ ... }`）的 `}` 不在行首，此时不能把整行前缀当缩进。
+    let close_indent = if close_prefix.chars().all(|c| c == ' ' || c == '\t') {
+        close_prefix.to_string()
+    } else {
+        String::new()
+    };
+    let child_indent = members
+        .first()
+        .and_then(|first| {
+            let line_start = raw[..first.key_start]
+                .rfind('\n')
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            let candidate = &raw[line_start..first.key_start];
+            (!candidate.is_empty() && candidate.chars().all(|c| c == ' ' || c == '\t'))
+                .then(|| candidate.to_string())
+        })
+        .unwrap_or_else(|| format!("{close_indent}  "));
+    let key_json = serde_json::to_string(key).map_err(|e| e.to_string())?;
+    let value_json = serde_json::to_string(value).map_err(|e| e.to_string())?;
+
+    if let Some(last) = members.last() {
+        let insert_pos = last.comma_after.map(|c| c + 1).unwrap_or(last.value.end);
+        let prefix = if last.comma_after.is_some() { "" } else { "," };
+        let insertion = format!("{prefix}\n{child_indent}{key_json}: {value_json}");
+        Ok(format!(
+            "{}{}{}",
+            &raw[..insert_pos],
+            insertion,
+            &raw[insert_pos..]
+        ))
+    } else {
+        let insertion = format!("\n{child_indent}{key_json}: {value_json}\n{close_indent}");
+        Ok(format!("{}{}{}", &raw[..close], insertion, &raw[close..]))
+    }
+}
+
+fn patch_one_jsonc(raw: &str, parts: &[&str], value: &Value) -> Result<String, String> {
+    let root = parse_jsonc_spans(raw)?;
+    let mut node = &root;
+    for (idx, part) in parts[..parts.len() - 1].iter().enumerate() {
+        let JsoncKind::Object(members) = &node.kind else {
+            return Err(format!(
+                "JSONC 路径 {} 穿过非对象节点",
+                parts[..=idx].join(".")
+            ));
+        };
+        match members.iter().find(|m| m.key == *part) {
+            Some(member) => node = &member.value,
+            None => {
+                let nested = build_nested_value(&parts[idx + 1..], value.clone());
+                return insert_jsonc_member(raw, node, part, &nested);
+            }
+        }
+    }
+
+    let JsoncKind::Object(members) = &node.kind else {
+        return Err(format!("JSONC 路径 {} 的父节点不是对象", parts.join(".")));
+    };
+    let leaf = parts[parts.len() - 1];
+    match members.iter().find(|m| m.key == leaf) {
+        Some(member) => {
+            let encoded = serde_json::to_string(value).map_err(|e| e.to_string())?;
+            Ok(format!(
+                "{}{}{}",
+                &raw[..member.value.start],
+                encoded,
+                &raw[member.value.end..]
+            ))
+        }
+        None => insert_jsonc_member(raw, node, leaf, value),
+    }
+}
+
+/// 以字节区间方式写入 JSONC，保留所有未被修改的注释与排版。
+///
+/// 无法安全定位（语法异常、重复键、路径穿过数组/标量）时返回 `Err`，
+/// 调用方必须中止写入，禁止退化成全量重写丢注释。
+pub fn patch_jsonc_preserving_comments(
+    raw: &str,
+    set_keys: &HashMap<String, Value>,
+) -> Result<String, String> {
+    let mut text = raw.to_string();
+    let mut keys: Vec<&String> = set_keys.keys().collect();
+    keys.sort();
+    for key in keys {
+        let parts: Vec<&str> = key.split('.').filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() {
+            continue;
+        }
+        let value = set_keys
+            .get(key)
+            .ok_or_else(|| format!("缺少键 {key} 的补丁值"))?;
+        text = patch_one_jsonc(&text, &parts, value)?;
+    }
+    Ok(text)
+}
+
+fn remove_one_jsonc(raw: &str, parts: &[&str]) -> Result<String, String> {
+    let root = parse_jsonc_spans(raw)?;
+    let mut node = &root;
+    for part in &parts[..parts.len() - 1] {
+        let JsoncKind::Object(members) = &node.kind else {
+            return Ok(raw.to_string());
+        };
+        let Some(member) = members.iter().find(|m| m.key == *part) else {
+            return Ok(raw.to_string());
+        };
+        node = &member.value;
+    }
+
+    let JsoncKind::Object(members) = &node.kind else {
+        return Ok(raw.to_string());
+    };
+    let leaf = parts[parts.len() - 1];
+    let Some(index) = members.iter().position(|m| m.key == leaf) else {
+        return Ok(raw.to_string());
+    };
+    let member = &members[index];
+    let mut start = member.key_start;
+    let mut end = member.value.end;
+    if let Some(comma) = member.comma_after {
+        end = comma + 1;
+    } else if index > 0 {
+        start = members[index - 1]
+            .comma_after
+            .unwrap_or(members[index - 1].value.end);
+    }
+    let line_start = raw[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    if raw[line_start..start]
+        .chars()
+        .all(|c| c == ' ' || c == '\t')
+    {
+        start = line_start;
+    }
+    while end < raw.len() && matches!(raw.as_bytes()[end], b' ' | b'\t' | b'\r') {
+        end += 1;
+    }
+    Ok(format!("{}{}", &raw[..start], &raw[end..]))
+}
+
+/// 以字节区间方式删除 Qwitch 写入的键，保留其他键与注释。
+pub fn remove_jsonc_keys_preserving_comments(raw: &str, keys: &[String]) -> Result<String, String> {
+    let mut text = raw.to_string();
+    let mut sorted: Vec<&String> = keys.iter().collect();
+    sorted.sort();
+    for key in sorted {
+        let parts: Vec<&str> = key.split('.').filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() {
+            continue;
+        }
+        text = remove_one_jsonc(&text, &parts)?;
+    }
+    Ok(text)
+}
+
 pub fn apply_dotted_json_patch(doc: &mut Value, dotted_key: &str, value: Value) {
     let parts: Vec<&str> = dotted_key.split('.').filter(|s| !s.is_empty()).collect();
     if parts.is_empty() {
@@ -874,24 +1303,6 @@ pub fn apply_dotted_json_patch(doc: &mut Value, dotted_key: &str, value: Value) 
     }
     if let Some(obj) = cur.as_object_mut() {
         obj.insert(parts[parts.len() - 1].to_string(), value);
-    }
-}
-
-/// 删除点分键对应的 JSON 值（仅清理叶子，不主动回收空的父对象）。
-pub fn remove_dotted_json_key(doc: &mut Value, dotted_key: &str) {
-    let parts: Vec<&str> = dotted_key.split('.').filter(|s| !s.is_empty()).collect();
-    if parts.is_empty() {
-        return;
-    }
-    let mut cur = doc;
-    for part in &parts[..parts.len() - 1] {
-        let Some(next) = cur.get_mut(*part) else {
-            return;
-        };
-        cur = next;
-    }
-    if let Some(obj) = cur.as_object_mut() {
-        obj.remove(parts[parts.len() - 1]);
     }
 }
 
@@ -971,6 +1382,140 @@ mod tests {
         );
     }
 
+    fn patch_map(pairs: Vec<(&str, Value)>) -> HashMap<String, Value> {
+        pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+    }
+
+    #[test]
+    fn jsonc_patch_preserves_comments_and_formatting() {
+        let raw = r#"{
+  // 顶部注释
+  "theme": "dark", /* inline */
+  "providers": {
+    // 旧地址
+    "qwitch": { "baseURL": "http://old", "note": "keep" },
+    "other": { "x": 1 } // 行尾注释
+  },
+  "list": [1, 2] // 数组注释
+}
+"#;
+        let patched = patch_jsonc_preserving_comments(
+            raw,
+            &patch_map(vec![
+                ("providers.qwitch.baseURL", json!("http://new/v1")),
+                ("theme", json!("light")),
+            ]),
+        )
+        .expect("patch");
+
+        for needle in [
+            "// 顶部注释",
+            "/* inline */",
+            "// 旧地址",
+            "// 行尾注释",
+            "// 数组注释",
+            "\"note\": \"keep\"",
+            "\"list\": [1, 2]",
+        ] {
+            assert!(
+                patched.contains(needle),
+                "注释/未修改内容丢失: {needle}\n{patched}"
+            );
+        }
+        let parsed: Value = serde_json::from_str(&strip_jsonc_comments(&patched)).unwrap();
+        assert_eq!(parsed["theme"], "light");
+        assert_eq!(parsed["providers"]["qwitch"]["baseURL"], "http://new/v1");
+        assert_eq!(parsed["providers"]["other"]["x"], 1);
+    }
+
+    #[test]
+    fn jsonc_patch_inserts_missing_nested_keys_without_losing_comments() {
+        let raw = r#"{
+  // keep me
+  "providers": {
+    "qwitch": {
+      "baseURL": "http://old" // url comment
+    }
+  }
+}
+"#;
+        let patched = patch_jsonc_preserving_comments(
+            raw,
+            &patch_map(vec![
+                ("providers.qwitch.apiKey", json!("sk-test")),
+                ("newVendor.endpoint.url", json!("http://vendor")),
+            ]),
+        )
+        .expect("insert patch");
+
+        assert!(patched.contains("// keep me"));
+        assert!(patched.contains("// url comment"));
+        let parsed: Value = serde_json::from_str(&strip_jsonc_comments(&patched)).unwrap();
+        assert_eq!(parsed["providers"]["qwitch"]["apiKey"], "sk-test");
+        assert_eq!(parsed["providers"]["qwitch"]["baseURL"], "http://old");
+        assert_eq!(parsed["newVendor"]["endpoint"]["url"], "http://vendor");
+    }
+
+    #[test]
+    fn jsonc_patch_aborts_on_duplicate_keys() {
+        let raw = r#"{"a": 1, "a": 2, // ambiguous
+  "b": 3}"#;
+        let err = patch_jsonc_preserving_comments(raw, &patch_map(vec![("b", json!(4))]))
+            .expect_err("duplicate keys must abort");
+        assert!(err.contains("重复键"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn jsonc_patch_failure_leaves_file_untouched() {
+        let root =
+            std::env::temp_dir().join(format!("qwitch_decl_jsonc_fail_{}", uuid::Uuid::new_v4()));
+        let cfg_dir = root.join(".qoder");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        let config_path = cfg_dir.join("config.jsonc");
+        let original = "{\"a\": 1, \"a\": 2}\n";
+        std::fs::write(&config_path, original).unwrap();
+
+        let plugin =
+            DeclarativeIngressPlugin::from_manifest(&sample_declarative_ingress()).unwrap();
+        let ctx = plugin.template_context(&[], None, &[], "127.0.0.1", 8187);
+        let err = plugin
+            .apply_patch_to_disk(&ctx, Some(&root))
+            .expect_err("ambiguous config must abort");
+        assert!(err.contains("重复键"), "unexpected error: {err}");
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            original,
+            "失败时必须保持原文件不变"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn jsonc_remove_preserves_unrelated_comments() {
+        let raw = r#"{
+  // account section
+  "providers": {
+    "qwitch": {
+      // injected
+      "baseURL": "http://old",
+      "apiKey": "sk-test" // secret
+    },
+    "other": { "x": 1 } // untouched
+  }
+}
+"#;
+        let patched =
+            remove_jsonc_keys_preserving_comments(raw, &["providers.qwitch.baseURL".to_string()])
+                .expect("remove key");
+        assert!(patched.contains("// account section"));
+        assert!(patched.contains("// untouched"));
+        assert!(patched.contains("\"apiKey\": \"sk-test\""));
+        let parsed: Value = serde_json::from_str(&strip_jsonc_comments(&patched)).unwrap();
+        assert!(parsed["providers"]["qwitch"].get("baseURL").is_none());
+        assert_eq!(parsed["providers"]["other"]["x"], 1);
+    }
+
     #[test]
     fn declarative_ingress_patches_checks_drift_and_matches_process() {
         let root =
@@ -996,8 +1541,9 @@ mod tests {
             models_map: json!({ "gpt-5.4": { "name": "GPT-5.4" } }),
         };
         let written = plugin.apply_patch_to_disk(&ctx, Some(&root)).unwrap();
-        let updated: Value =
-            serde_json::from_str(&std::fs::read_to_string(&written).unwrap()).unwrap();
+        let written_raw = std::fs::read_to_string(&written).unwrap();
+        // T2.2：写回保留注释，因此读取时先剥离注释再解析。
+        let updated: Value = serde_json::from_str(&strip_jsonc_comments(&written_raw)).unwrap();
         assert_eq!(updated["theme"], "dark");
         assert_eq!(
             updated["providers"]["qwitch"]["baseURL"],
@@ -1054,8 +1600,10 @@ mod tests {
             AgentBindingStatus::Bound | AgentBindingStatus::NeedsRestart
         ));
 
-        let updated: Value =
-            serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+        let updated: Value = serde_json::from_str(&strip_jsonc_comments(
+            &std::fs::read_to_string(&config_path).unwrap(),
+        ))
+        .unwrap();
         assert_eq!(updated["theme"], "dark");
         assert_eq!(
             updated["providers"]["qwitch"]["baseURL"],

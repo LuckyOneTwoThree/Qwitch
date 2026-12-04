@@ -98,6 +98,8 @@ export interface AgentBinding {
   lastHitAt?: string;
   options: AgentBindingOptions;
   gatewayToken?: string;
+  /** 网关地址/端口变化后是否需要重启客户端才能生效（由后端按入口能力下发）。 */
+  requiresRestartOnGatewayChange?: boolean;
   beforeSnippet: string;
   afterSnippet: string;
 }

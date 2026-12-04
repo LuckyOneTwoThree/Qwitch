@@ -585,6 +585,7 @@ impl DeclarativeIngressPlugin {
             last_hit_at: stored.last_hit_at.clone(),
             options: stored.options.clone(),
             gateway_token: Some(crate::agent_wiring::agent_token_for_id(&self.id)),
+            requires_restart_on_gateway_change: false,
             before_snippet,
             after_snippet,
         }
@@ -631,6 +632,18 @@ impl IngressPlugin for DeclarativeIngressPlugin {
 
     fn pids_in_snapshot(&self, snapshot: &str) -> Vec<u32> {
         DeclarativeIngressPlugin::pids_in_snapshot(self, snapshot)
+    }
+
+    fn binding_dto(
+        &self,
+        stored: &StoredAgentBinding,
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+        _global_proxy_detected: bool,
+        base_dir_override: Option<&Path>,
+    ) -> AgentBinding {
+        self.build_binding_dto(stored, all_pools, host, port, base_dir_override)
     }
 
     fn apply_wiring(

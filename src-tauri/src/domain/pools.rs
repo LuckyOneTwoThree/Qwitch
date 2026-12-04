@@ -499,6 +499,10 @@ pub struct AgentBinding {
     pub options: AgentBindingOptions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_token: Option<String>,
+    /// 网关地址/端口变化后是否需要重启该客户端才能生效。
+    /// 桌面客户端会缓存配置；CLI/声明式入口通常按请求读取，无需重启。
+    #[serde(default)]
+    pub requires_restart_on_gateway_change: bool,
     pub before_snippet: String,
     pub after_snippet: String,
 }

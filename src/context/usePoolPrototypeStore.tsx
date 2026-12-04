@@ -38,7 +38,6 @@ import {
   INITIAL_POOLS,
   INITIAL_ROUTING_TRACES,
   MEMBER_TIER_META,
-  TARGET_AGENT_ORDER,
   TOOL_SHORT_LABELS,
   UPSTREAM_MODEL_OPTIONS,
   buildAgentConfigSnippets,
@@ -1242,12 +1241,8 @@ export function PoolPrototypeProvider({
 
   // 实时同步每个 Agent 的多号池配置 Diff 与代理预警（Tauri 模式优先保留 Rust 磁盘探测结果）
   const agentBindings = useMemo<AgentBinding[]>(() => {
-    const ordered = [...rawBindings].sort((a, b) => {
-      const ia = TARGET_AGENT_ORDER.indexOf(a.agentId);
-      const ib = TARGET_AGENT_ORDER.indexOf(b.agentId);
-      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-    });
-    return ordered.map((binding) => {
+    // 顺序由后端注册表快照决定（内置在前、外部入口按 ID 排序），前端不再维护静态顺序表。
+    return rawBindings.map((binding) => {
       const validPoolIds = binding.mountedPoolIds.filter((pid) =>
         pools.some((p) => p.id === pid)
       );
@@ -1353,14 +1348,8 @@ export function PoolPrototypeProvider({
           selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
           applyWorkspaceState(ws);
         }
-        const desktopIds: TargetAgentId[] = [
-          "claude_desktop",
-          "codex_desktop",
-          "mimo",
-          "zcode",
-        ];
         const runningDesktopAgentNames = ws.agentBindings
-          .filter((b) => desktopIds.includes(b.agentId) && b.running)
+          .filter((b) => b.requiresRestartOnGatewayChange === true && b.running)
           .map((b) => b.name);
         notify(
           t("pool.toast.portUpdated", { port }),
@@ -1403,12 +1392,7 @@ export function PoolPrototypeProvider({
     if (!isTauriRuntime) {
       return { restarted: [], failed: [], count: 0 };
     }
-    const desktopIds: TargetAgentId[] = [
-      "claude_desktop",
-      "codex_desktop",
-      "mimo",
-      "zcode",
-    ];
+    // 需要重启的桌面端由后端 DTO 标记，前端不再维护 Agent ID 白名单。
     const restarted: string[] = [];
     const failed: string[] = [];
     try {
@@ -1427,7 +1411,7 @@ export function PoolPrototypeProvider({
         /* 刷新失败则沿用本地状态 */
       }
       const targets = bindings.filter(
-        (b) => desktopIds.includes(b.agentId) && b.running
+        (b) => b.requiresRestartOnGatewayChange === true && b.running
       );
       if (targets.length === 0) {
         notify(t("pool.toast.noRunningAgents"), "info");
@@ -2083,11 +2067,7 @@ export function PoolPrototypeProvider({
             };
           }
           const needsRestart =
-            b.running &&
-            (agentId === "claude_desktop" ||
-              agentId === "codex_desktop" ||
-              agentId === "mimo" ||
-              agentId === "zcode");
+            b.running && b.requiresRestartOnGatewayChange === true;
           const nextDefault = resolveValidDefaultModelKey(
             agentId,
             uniqueIds,
@@ -2189,11 +2169,7 @@ export function PoolPrototypeProvider({
             ? b.mountedPoolIds
             : [...b.mountedPoolIds, poolId];
           const needsRestart =
-            b.running &&
-            (b.agentId === "claude_desktop" ||
-              b.agentId === "codex_desktop" ||
-              b.agentId === "mimo" ||
-              b.agentId === "zcode");
+            b.running && b.requiresRestartOnGatewayChange === true;
           const nextDefault = resolveValidDefaultModelKey(
             b.agentId,
             nextMounted,
@@ -3102,11 +3078,7 @@ export function PoolPrototypeProvider({
           );
         computedDefaultKey = validDefault;
         const needsRestart =
-          b.running &&
-          (agentId === "claude_desktop" ||
-            agentId === "codex_desktop" ||
-            agentId === "mimo" ||
-            agentId === "zcode");
+          b.running && b.requiresRestartOnGatewayChange === true;
         const nextStatus: AgentBinding["status"] =
           b.status === "drifted"
             ? "bound"
@@ -3277,11 +3249,7 @@ export function PoolPrototypeProvider({
       const updatedBindings: AgentBinding[] = nextBindings.map((b) => {
         if (b.agentId !== agentId) return b;
         const needsRestart =
-          b.running &&
-          (agentId === "claude_desktop" ||
-            agentId === "codex_desktop" ||
-            agentId === "mimo" ||
-            agentId === "zcode");
+          b.running && b.requiresRestartOnGatewayChange === true;
         const nextStatus: AgentBinding["status"] = needsRestart
           ? "needs_restart"
           : "bound";
@@ -3507,7 +3475,7 @@ export function PoolPrototypeProvider({
       const sourceOrder = getAgentToolAccounts(sourceAgentId, toolId);
       const orderedIds = sourceOrder.map((m) => m.accountId);
       const enabledSet = new Set(sourceOrder.filter((m) => m.enabled).map((m) => m.accountId));
-      const allAgents = TARGET_AGENT_ORDER;
+      const allAgents = agentBindings.map((b) => b.agentId);
       for (const targetAgentId of allAgents) {
         if (targetAgentId === sourceAgentId) continue;
         commitAgentToolAccountSchedule(
@@ -3542,7 +3510,13 @@ export function PoolPrototypeProvider({
         "success"
       );
     },
-    [commitAgentToolAccountSchedule, getAgentPrimaryPool, getAgentToolAccounts, notify]
+    [
+      agentBindings,
+      commitAgentToolAccountSchedule,
+      getAgentPrimaryPool,
+      getAgentToolAccounts,
+      notify,
+    ]
   );
 
   /** 某个 Agent 当前在哪些订阅工具上配过模型（方案覆盖的工具集合）。 */
@@ -3701,7 +3675,7 @@ export function PoolPrototypeProvider({
     (sourceAgentId: TargetAgentId, toolId: string): number => {
       const toolLabel = TOOL_SHORT_LABELS[toolId] ?? toolId;
       let synced = 0;
-      for (const targetAgentId of TARGET_AGENT_ORDER) {
+      for (const targetAgentId of agentBindings.map((b) => b.agentId)) {
         if (targetAgentId === sourceAgentId) continue;
         const entry = buildBatchEntry(sourceAgentId, targetAgentId, toolId);
         if (!entry) continue;
@@ -3715,7 +3689,7 @@ export function PoolPrototypeProvider({
       }
       return synced;
     },
-    [buildBatchEntry, commitModelPlanBatch, notify]
+    [agentBindings, buildBatchEntry, commitModelPlanBatch, notify]
   );
 
   /**
@@ -3763,7 +3737,7 @@ export function PoolPrototypeProvider({
       }
       let syncedAgents = 0;
       let syncedGroups = 0;
-      for (const targetAgentId of TARGET_AGENT_ORDER) {
+      for (const targetAgentId of agentBindings.map((b) => b.agentId)) {
         if (targetAgentId === sourceAgentId) continue;
         const entries: Array<{
           toolId: string;
@@ -3788,7 +3762,13 @@ export function PoolPrototypeProvider({
       }
       return syncedAgents;
     },
-    [buildBatchEntry, commitModelPlanBatch, getAgentConfiguredToolIds, notify]
+    [
+      agentBindings,
+      buildBatchEntry,
+      commitModelPlanBatch,
+      getAgentConfiguredToolIds,
+      notify,
+    ]
   );
 
   const value = useMemo<PoolPrototypeContextValue>(

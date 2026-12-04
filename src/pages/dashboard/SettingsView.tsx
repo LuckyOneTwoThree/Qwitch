@@ -170,11 +170,7 @@ export function SettingsView({
     logRetention.maxActiveCount !== (appSettings.logMaxActiveCount ?? 2000);
   const runningDesktopAgents = useMemo(
     () =>
-      agentBindings.filter(
-        (b) =>
-          ["claude_desktop", "codex_desktop", "mimo", "zcode"].includes(b.agentId) &&
-          b.running
-      ),
+      agentBindings.filter((b) => b.requiresRestartOnGatewayChange === true && b.running),
     [agentBindings]
   );
   const portBusy = portChecking || portApplying;

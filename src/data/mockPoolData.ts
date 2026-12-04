@@ -1455,15 +1455,6 @@ export function buildAgentConfigSnippets(
   }
 }
 
-export const TARGET_AGENT_ORDER: readonly TargetAgentId[] = [
-  "dsh",
-  "opencode",
-  "codex_desktop",
-  "claude_desktop",
-  "mimo",
-  "zcode",
-];
-
 export function createInitialAgentBindings(
   pools: AccountPool[],
   gateway: GatewayRuntimeState
@@ -1513,6 +1504,7 @@ export function createInitialAgentBindings(
       configPath: "~/.codex/config.toml",
       installed: true,
       running: true,
+      requiresRestartOnGatewayChange: true,
       version: "26.1021",
       status: "unbound",
       mountedPoolIds: [],
@@ -1532,6 +1524,7 @@ export function createInitialAgentBindings(
       configPath: "~/Library/Application Support/Claude-3p/configLibrary/",
       installed: true,
       running: true,
+      requiresRestartOnGatewayChange: true,
       version: "2.7032.0",
       status: "bound",
       mountedPoolIds: ["pool-coding-main", "pool-deep-reason"],
@@ -1549,6 +1542,7 @@ export function createInitialAgentBindings(
       configPath: "~/.config/mimocode/mimocode.jsonc",
       installed: true,
       running: true,
+      requiresRestartOnGatewayChange: true,
       version: "MiMo Code",
       status: "unbound",
       mountedPoolIds: [],
@@ -1563,6 +1557,7 @@ export function createInitialAgentBindings(
       configPath: "~/.zcode/v2/config.json",
       installed: true,
       running: true,
+      requiresRestartOnGatewayChange: true,
       version: "ZCode",
       status: "unbound",
       mountedPoolIds: [],

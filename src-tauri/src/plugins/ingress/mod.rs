@@ -37,6 +37,19 @@ pub trait IngressPlugin: Send + Sync {
     fn is_running_in_snapshot(&self, snapshot: &str) -> bool;
     fn pids_in_snapshot(&self, snapshot: &str) -> Vec<u32>;
 
+    /// 把已存储的绑定渲染成给前端的 DTO（不写盘）。
+    ///
+    /// 内置与声明式入口各自复用既有 DTO 构建逻辑，列表因此可以完全由注册表驱动。
+    fn binding_dto(
+        &self,
+        stored: &crate::storage::pools::StoredAgentBinding,
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+        global_proxy_detected: bool,
+        base_dir_override: Option<&Path>,
+    ) -> AgentBinding;
+
     fn apply_wiring(
         &self,
         db: &QwitchDatabase,
@@ -180,6 +193,27 @@ impl IngressPlugin for BuiltinIngressPlugin {
 
     fn pids_in_snapshot(&self, snapshot: &str) -> Vec<u32> {
         crate::agent_wiring::agent_pids_in_snapshot(self.agent, snapshot)
+    }
+
+    fn binding_dto(
+        &self,
+        stored: &crate::storage::pools::StoredAgentBinding,
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+        global_proxy_detected: bool,
+        base_dir_override: Option<&Path>,
+    ) -> AgentBinding {
+        crate::agent_wiring::build_agent_binding_dto(
+            self.agent,
+            stored,
+            all_pools,
+            host,
+            port,
+            global_proxy_detected,
+            base_dir_override,
+            None,
+        )
     }
 
     fn apply_wiring(

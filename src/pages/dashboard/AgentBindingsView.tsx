@@ -322,7 +322,7 @@ export function AgentBindingsView({
     ("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
 
   const [selectedAgentId, setSelectedAgentId] = useState<TargetAgentId>(
-    highlightAgentId ?? agentBindings[0]?.agentId ?? "dsh"
+    highlightAgentId ?? agentBindings[0]?.agentId ?? ""
   );
   const [subTab, setSubTab] = useState<AgentSubTab>("models");
   // 默认不预设工具：由 orderedToolIds 的第一项决定当前工具，避免"没导入 workbuddy

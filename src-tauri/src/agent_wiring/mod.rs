@@ -1439,6 +1439,13 @@ pub fn build_agent_binding_dto(
         last_hit_at: stored.last_hit_at.clone(),
         options,
         gateway_token: Some(agent_token(agent_id)),
+        requires_restart_on_gateway_change: matches!(
+            agent_id,
+            TargetAgentId::ClaudeDesktop
+                | TargetAgentId::CodexDesktop
+                | TargetAgentId::Mimo
+                | TargetAgentId::Zcode
+        ),
         before_snippet,
         after_snippet,
     }
@@ -1485,6 +1492,45 @@ pub fn inspect_all_agent_bindings(
             base_dir_override,
             snapshot.as_deref(),
         ));
+    }
+
+    // T2.5：外部声明式入口也来自注册表快照，列表不再只服务 6 个内置 Agent。
+    if let Some(registry_snapshot) = crate::plugins::global_registry_snapshot() {
+        let mut external_ids: Vec<String> = registry_snapshot
+            .ingress_plugins
+            .keys()
+            .filter(|id| TargetAgentId::from_id(id).is_none() && registry_snapshot.is_enabled(id))
+            .cloned()
+            .collect();
+        external_ids.sort();
+        for id in external_ids {
+            let Some(plugin) = registry_snapshot.ingress_plugins.get(&id) else {
+                continue;
+            };
+            let Ok(agent_id) = AgentId::new(&id) else {
+                continue;
+            };
+            let stored = stored_list
+                .iter()
+                .find(|b| b.agent_id == agent_id)
+                .cloned()
+                .unwrap_or_else(|| StoredAgentBinding {
+                    agent_id: agent_id.clone(),
+                    mounted_pool_ids: Vec::new(),
+                    default_model_key: None,
+                    options: plugin.default_options(),
+                    status: AgentBindingStatus::Unbound,
+                    last_hit_at: None,
+                });
+            out.push(plugin.binding_dto(
+                &stored,
+                all_pools,
+                host,
+                port,
+                global_proxy,
+                base_dir_override,
+            ));
+        }
     }
     Ok(out)
 }

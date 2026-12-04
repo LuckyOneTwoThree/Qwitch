@@ -18,6 +18,7 @@ fn main() {
         "request_plugin_trust",
         "list_plugins_cmd",
         "toggle_plugin_cmd",
+        "set_plugin_permissions_cmd",
         "install_external_plugin_cmd",
         "remove_external_plugin_cmd",
         "check_agent_egress_compatibility_cmd",

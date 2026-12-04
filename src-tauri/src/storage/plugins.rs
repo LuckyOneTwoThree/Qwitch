@@ -2,6 +2,7 @@ use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::plugins::PluginCapability;
 use crate::storage::{QwitchDatabase, StorageError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -17,6 +18,9 @@ pub struct StoredPluginState {
     /// 是否由 v1 `<data_dir>/adapters/` 一次性迁移而来（Phase 1 T1.4）。
     #[serde(default)]
     pub migrated_from_v1: bool,
+    /// 外部插件已获授权的写操作能力；默认空（全部拒绝）。
+    #[serde(default)]
+    pub permissions: Vec<PluginCapability>,
     pub installed_at: String,
     pub updated_at: String,
 }
@@ -36,7 +40,7 @@ impl QwitchDatabase {
     pub fn list_plugin_states(&self) -> Result<Vec<StoredPluginState>, StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let mut stmt = conn.prepare(
-            "SELECT plugin_id, kind, source, enabled, pinned_hash, overrides_builtin, migrated_from_v1, installed_at, updated_at
+            "SELECT plugin_id, kind, source, enabled, pinned_hash, overrides_builtin, migrated_from_v1, permissions, installed_at, updated_at
              FROM plugin_states
              ORDER BY plugin_id ASC",
         )?;
@@ -49,8 +53,9 @@ impl QwitchDatabase {
                 pinned_hash: row.get(4)?,
                 overrides_builtin: row.get::<_, i64>(5)? != 0,
                 migrated_from_v1: row.get::<_, i64>(6)? != 0,
-                installed_at: row.get(7)?,
-                updated_at: row.get(8)?,
+                permissions: serde_json::from_str(&row.get::<_, String>(7)?).unwrap_or_default(),
+                installed_at: row.get(8)?,
+                updated_at: row.get(9)?,
             })
         })?;
         let mut out = Vec::new();
@@ -64,8 +69,8 @@ impl QwitchDatabase {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         conn.execute(
             "INSERT INTO plugin_states
-             (plugin_id, kind, source, enabled, pinned_hash, overrides_builtin, migrated_from_v1, installed_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             (plugin_id, kind, source, enabled, pinned_hash, overrides_builtin, migrated_from_v1, permissions, installed_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(plugin_id) DO UPDATE SET
                kind = excluded.kind,
                source = excluded.source,
@@ -82,9 +87,44 @@ impl QwitchDatabase {
                 state.pinned_hash,
                 if state.overrides_builtin { 1 } else { 0 },
                 if state.migrated_from_v1 { 1 } else { 0 },
+                serde_json::to_string(&state.permissions).unwrap_or_else(|_| "[]".to_string()),
                 state.installed_at,
                 state.updated_at,
             ],
+        )?;
+        Ok(())
+    }
+
+    /// 读取外部插件已授权能力；未登记的插件返回空集合（默认拒绝）。
+    pub fn plugin_permissions(
+        &self,
+        plugin_id: &str,
+    ) -> Result<Vec<PluginCapability>, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT permissions FROM plugin_states WHERE plugin_id = ?1",
+                params![plugin_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default())
+    }
+
+    /// 覆盖写入外部插件授权集合（仅允许显式授予，默认空）。
+    pub fn set_plugin_permissions(
+        &self,
+        plugin_id: &str,
+        permissions: &[PluginCapability],
+    ) -> Result<(), StorageError> {
+        let now = Utc::now().to_rfc3339();
+        let raw = serde_json::to_string(permissions).unwrap_or_else(|_| "[]".to_string());
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "UPDATE plugin_states SET permissions = ?1, updated_at = ?2 WHERE plugin_id = ?3",
+            params![raw, now, plugin_id],
         )?;
         Ok(())
     }
@@ -247,6 +287,7 @@ mod tests {
             pinned_hash: Some("abc123".into()),
             overrides_builtin: false,
             migrated_from_v1: true,
+            permissions: vec![PluginCapability::DailyClaim],
             installed_at: "2026-11-28T00:00:00Z".into(),
             updated_at: "2026-11-28T00:00:00Z".into(),
         };
@@ -255,6 +296,29 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0], state);
         assert!(list[0].migrated_from_v1);
+        assert_eq!(
+            db.plugin_permissions("codex_sub").unwrap(),
+            vec![PluginCapability::DailyClaim]
+        );
+
+        // 覆盖安装不得重置已授权能力。
+        db.upsert_plugin_state(&StoredPluginState {
+            pinned_hash: Some("def456".into()),
+            permissions: vec![],
+            ..state.clone()
+        })
+        .unwrap();
+        assert_eq!(
+            db.plugin_permissions("codex_sub").unwrap(),
+            vec![PluginCapability::DailyClaim]
+        );
+
+        db.set_plugin_permissions("codex_sub", &[PluginCapability::ClientSwitch])
+            .unwrap();
+        assert_eq!(
+            db.plugin_permissions("codex_sub").unwrap(),
+            vec![PluginCapability::ClientSwitch]
+        );
 
         db.set_plugin_enabled("codex_sub", "egress", "external", false)
             .unwrap();

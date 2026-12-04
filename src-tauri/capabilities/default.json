@@ -23,6 +23,7 @@
     "allow-request-plugin-trust",
     "allow-list-plugins-cmd",
     "allow-toggle-plugin-cmd",
+    "allow-set-plugin-permissions-cmd",
     "allow-install-external-plugin-cmd",
     "allow-remove-external-plugin-cmd",
     "allow-check-agent-egress-compatibility-cmd",

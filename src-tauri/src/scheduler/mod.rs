@@ -7,7 +7,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Mutex;
 
-use crate::adapter::ToolAdapter;
+use crate::adapter::{AdapterError, ToolAdapter};
 use crate::domain::{AccountStatus, ClaimStatus, UnifiedErrorCode};
 use crate::storage::QwitchDatabase;
 
@@ -514,8 +514,19 @@ impl AntiRiskScheduler {
                         outcome: None,
                     });
 
-                    // 2. 执行手动领取（复用前置快照，避免适配器重复查状态）
-                    match adapter.claim_daily(&cred, Some(&quota)).await {
+                    // 2. 执行手动领取（复用前置快照，避免适配器重复查状态）。
+                    //    外部插件默认无签到权限，必须先显式授权。
+                    let claim_result = match crate::plugins::authorize_external_write(
+                        db.as_ref(),
+                        Some(&summary.id),
+                        &summary.tool_id,
+                        adapter.manifest().is_builtin,
+                        crate::plugins::PluginCapability::DailyClaim,
+                    ) {
+                        Ok(()) => adapter.claim_daily(&cred, Some(&quota)).await,
+                        Err((code, message)) => Err(AdapterError::Unified { code, message }),
+                    };
+                    match claim_result {
                         Ok(res) => {
                             reset_tool_breaker_counter(
                                 &summary.tool_id,
@@ -933,14 +944,24 @@ impl AntiRiskScheduler {
                 outcome: None,
             });
 
-            let mut claim_res = adapter.claim_daily(&cred, None).await;
+            // 外部插件默认无签到权限：未授权时直接失败，且不进入冷切重试。
+            let (mut claim_res, claim_authorized) = match crate::plugins::authorize_external_write(
+                db.as_ref(),
+                Some(&summary.id),
+                &summary.tool_id,
+                adapter.manifest().is_builtin,
+                crate::plugins::PluginCapability::DailyClaim,
+            ) {
+                Ok(()) => (adapter.claim_daily(&cred, None).await, true),
+                Err((code, message)) => (Err(AdapterError::Unified { code, message }), false),
+            };
             // 刚冷切拉起的客户端，登录会话与活动数据就绪有滞后：
             // - Err(UnsupportedCapability)（写接口 710010702）：客户端尚未完成
             //   「设备-账号」绑定切换就收到领取请求，带退避重试。旧实现仅重试
             //   1 次且 sleep 被 jitter 配置 gate（时序补偿不该依赖风控抖动设置）。
             // - Ok(claimed=false) 且提示「暂不支持每日签到」：可能是切号后 v3
             //   活动数据未就绪的瞬时态，同样重查；「已签过」「试用上限」不重查。
-            if !already_active {
+            if claim_authorized && !already_active {
                 // 冷切拉起后客户端要完成启动 + 登录同步（Cookie 可能轮换），
                 // 每次重试都会经 claim_daily 重新读取实时 Cookie，窗口给足。
                 for wait_ms in [3000u64, 6000u64] {

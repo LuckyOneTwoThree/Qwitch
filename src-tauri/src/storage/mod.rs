@@ -350,6 +350,7 @@ impl QwitchDatabase {
                 pinned_hash TEXT,
                 overrides_builtin INTEGER NOT NULL DEFAULT 0,
                 migrated_from_v1 INTEGER NOT NULL DEFAULT 0,
+                permissions TEXT NOT NULL DEFAULT '[]',
                 installed_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -402,6 +403,10 @@ impl QwitchDatabase {
         exec_add_column(
             &conn,
             "ALTER TABLE plugin_states ADD COLUMN migrated_from_v1 INTEGER NOT NULL DEFAULT 0",
+        )?;
+        exec_add_column(
+            &conn,
+            "ALTER TABLE plugin_states ADD COLUMN permissions TEXT NOT NULL DEFAULT '[]'",
         )?;
         Ok(())
     }

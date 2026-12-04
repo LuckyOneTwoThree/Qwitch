@@ -9,7 +9,7 @@ import {
   Puzzle,
   Trash2,
 } from "lucide-react";
-import type { PluginItemDto } from "../../types/plugin";
+import type { PluginCapability, PluginItemDto } from "../../types/plugin";
 import { isApiProviderToolId } from "../../types/apiProvider";
 import { ToolBrandIcon } from "../ToolBrandIcon";
 import { AgentBrandIcon, type AgentIconKind } from "../AgentBrandIcon";
@@ -103,6 +103,29 @@ export function PluginCenterCard({
     }
   };
 
+  const handlePermission = async (
+    plugin: PluginItemDto,
+    capability: PluginCapability,
+    granted: boolean
+  ) => {
+    setBusyId(plugin.id);
+    try {
+      const nextPermissions = granted
+        ? Array.from(new Set([...plugin.permissions, capability]))
+        : plugin.permissions.filter((p) => p !== capability);
+      const next = await invoke<PluginItemDto[]>("set_plugin_permissions_cmd", {
+        pluginId: plugin.id,
+        permissions: nextPermissions,
+      });
+      setPlugins(next);
+      onPluginsChanged?.();
+    } catch (e) {
+      onToast(String(e), "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleRemove = async (plugin: PluginItemDto) => {
     setBusyId(plugin.id);
     try {
@@ -179,12 +202,14 @@ export function PluginCenterCard({
         <div className="grid grid-cols-1 gap-2 @md:grid-cols-2">
           {items.map((p) => {
             const isApiAsset = isEgress && isApiProviderToolId(p.id);
+            const isExternalEgress = isEgress && p.source === "external";
             return (
               <div
                 key={`${role}-${p.id}`}
-                className="flex items-center justify-between gap-2.5 rounded-xl border border-zinc-200/80 bg-white/85 px-3 py-2.5 text-xs dark:border-white/[0.08] dark:bg-zinc-900/70"
+                className="flex flex-col gap-1.5 rounded-xl border border-zinc-200/80 bg-white/85 px-3 py-2.5 text-xs dark:border-white/[0.08] dark:bg-zinc-900/70"
               >
-                <div className="flex min-w-0 items-center gap-2.5">
+                <div className="flex items-center justify-between gap-2.5">
+                  <div className="flex min-w-0 items-center gap-2.5">
                   {isEgress ? (
                     <ToolBrandIcon toolId={p.id} size="sm" decorative />
                   ) : (
@@ -260,6 +285,32 @@ export function PluginCenterCard({
                     />
                   </button>
                 </div>
+                </div>
+                {isExternalEgress && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-dashed border-zinc-200/70 pt-1.5 text-[11px] text-zinc-500 dark:border-white/[0.06] dark:text-zinc-400">
+                    <span>{t("plugins.permissionsLabel")}</span>
+                    {(
+                      [
+                        ["client_switch", t("plugins.permission.client_switch")],
+                        ["daily_claim", t("plugins.permission.daily_claim")],
+                      ] as const
+                    ).map(([capability, label]) => {
+                      const granted = p.permissions.includes(capability);
+                      return (
+                        <label key={capability} className="inline-flex items-center gap-1">
+                          <input
+                            type="checkbox"
+                            className="accent-sky-500"
+                            checked={granted}
+                            disabled={busyId === p.id}
+                            onChange={() => void handlePermission(p, capability, !granted)}
+                          />
+                          {label}
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             );
           })}

@@ -166,6 +166,18 @@ pub(crate) async fn perform_switch_core(
         return Err(msg);
     }
 
+    // 外部插件默认无写权限：冷切前必须已在插件中心显式授权。
+    if let Err((code, msg)) = crate::plugins::authorize_external_write(
+        db,
+        Some(&summary.id),
+        &summary.tool_id,
+        adapter.manifest().is_builtin,
+        crate::plugins::PluginCapability::ClientSwitch,
+    ) {
+        log_switch_failure(db, app, &summary, code, &msg);
+        return Err(msg);
+    }
+
     let settings = load_app_settings(db);
     let Some(exe) = resolve_client_executable(host.as_ref(), &settings, &summary.tool_id) else {
         let msg = format!(

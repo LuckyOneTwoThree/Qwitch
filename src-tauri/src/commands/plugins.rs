@@ -17,8 +17,8 @@ use crate::plugins::{
     commit_staged_plugin, discard_staged_plugin, remove_external_plugin_dir, stage_dir_plugin,
     stage_json_plugin, stage_zip_plugin, sync_global_registry_snapshot, BridgeMatrix,
     CompatibilityEngine, CompatibilityReport, DeclarativeEgressPlugin, DeclarativeIngressPlugin,
-    EgressProfile, EgressTransport, IngressPlugin, PluginKind, PluginManifest, PluginRecord,
-    PluginSource, PluginTransport, ProbeCapabilities, SubprocessPluginHost,
+    EgressProfile, EgressTransport, IngressPlugin, PluginCapability, PluginKind, PluginManifest,
+    PluginRecord, PluginSource, PluginTransport, ProbeCapabilities, SubprocessPluginHost,
 };
 use crate::storage::plugins::{StoredCapabilityProbe, StoredPluginState};
 use crate::storage::QwitchDatabase;
@@ -46,6 +46,9 @@ pub struct PluginItemDto {
     pub provides_tools: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires_tools: Option<bool>,
+    /// 外部插件已授权的写操作能力；内置插件恒为空。
+    #[serde(default)]
+    pub permissions: Vec<PluginCapability>,
 }
 
 fn record_to_dto(rec: &PluginRecord) -> PluginItemDto {
@@ -82,6 +85,22 @@ fn record_to_dto(rec: &PluginRecord) -> PluginItemDto {
             .ingress_profile
             .as_ref()
             .map(|p| p.requires.tools),
+        permissions: Vec::new(),
+    }
+}
+
+fn apply_plugin_permissions(dtos: &mut [PluginItemDto], db: &crate::storage::QwitchDatabase) {
+    let Ok(states) = db.list_plugin_states() else {
+        return;
+    };
+    let map: HashMap<&str, &[PluginCapability]> = states
+        .iter()
+        .map(|s| (s.plugin_id.as_str(), s.permissions.as_slice()))
+        .collect();
+    for dto in dtos {
+        if let Some(perms) = map.get(dto.id.as_str()) {
+            dto.permissions = perms.to_vec();
+        }
     }
 }
 
@@ -247,9 +266,14 @@ fn list_dtos_from_registry(
 #[tauri::command]
 pub async fn list_plugins_cmd(state: State<'_, AppState>) -> Result<Vec<PluginItemDto>, String> {
     let plugins = Arc::clone(&state.plugins);
-    tokio::task::spawn_blocking(move || list_dtos_from_registry(&plugins))
-        .await
-        .map_err(|e| format!("读取插件列表任务失败: {e}"))?
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let mut dtos = list_dtos_from_registry(&plugins)?;
+        apply_plugin_permissions(&mut dtos, &db);
+        Ok(dtos)
+    })
+    .await
+    .map_err(|e| format!("读取插件列表任务失败: {e}"))?
 }
 
 #[tauri::command]
@@ -300,10 +324,45 @@ pub async fn toggle_plugin_cmd(
             sync_global_registry_snapshot(&reg);
         }
 
-        list_dtos_from_registry(&plugins)
+        let mut dtos = list_dtos_from_registry(&plugins)?;
+        apply_plugin_permissions(&mut dtos, &db);
+        Ok(dtos)
     })
     .await
     .map_err(|e| format!("切换插件状态任务失败: {e}"))??;
+
+    let _ = app.emit("qwitch://pool-workspace-updated", ());
+    Ok(dtos)
+}
+
+/// 覆盖写入外部插件授权集合；内置插件不需要授权。
+#[tauri::command]
+pub async fn set_plugin_permissions_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    plugin_id: String,
+    permissions: Vec<PluginCapability>,
+) -> Result<Vec<PluginItemDto>, String> {
+    let plugins = Arc::clone(&state.plugins);
+    let db = Arc::clone(&state.db);
+    let dtos = tokio::task::spawn_blocking(move || {
+        {
+            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+            let rec = reg
+                .get(&plugin_id)
+                .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
+            if rec.source != PluginSource::External {
+                return Err("内置插件无需授权".to_string());
+            }
+        }
+        db.set_plugin_permissions(&plugin_id, &permissions)
+            .map_err(|e| e.to_string())?;
+        let mut dtos = list_dtos_from_registry(&plugins)?;
+        apply_plugin_permissions(&mut dtos, &db);
+        Ok(dtos)
+    })
+    .await
+    .map_err(|e| format!("写入插件授权任务失败: {e}"))??;
 
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     Ok(dtos)
@@ -460,6 +519,7 @@ pub async fn install_external_plugin_cmd(
         pinned_hash: Some(hash.clone()),
         overrides_builtin,
         migrated_from_v1: false,
+        permissions: Vec::new(),
         installed_at: now.clone(),
         updated_at: now,
     };
@@ -469,7 +529,7 @@ pub async fn install_external_plugin_cmd(
         .upsert_plugin_state(&stored)
         .map_err(|e| e.to_string())?;
 
-    let dto = {
+    let mut dto = {
         let mut reg = state
             .plugins
             .write()
@@ -493,6 +553,11 @@ pub async fn install_external_plugin_cmd(
             .ok_or_else(|| "注册插件后读取失败".to_string())?;
         record_to_dto(rec)
     };
+    // 覆盖安装保留既有授权；新装插件默认无授权。
+    dto.permissions = state
+        .db
+        .plugin_permissions(&manifest.id)
+        .unwrap_or_default();
 
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     Ok(dto)
@@ -545,7 +610,9 @@ pub async fn remove_external_plugin_cmd(
                 .map_err(|e| e.to_string())?;
         }
         let _ = app.emit("qwitch://pool-workspace-updated", ());
-        list_dtos_from_registry(&plugins)
+        let mut dtos = list_dtos_from_registry(&plugins)?;
+        apply_plugin_permissions(&mut dtos, &db);
+        Ok(dtos)
     })
     .await
     .map_err(|e| format!("后台任务执行失败: {e}"))?

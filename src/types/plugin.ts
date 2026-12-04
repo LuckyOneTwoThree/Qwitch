@@ -3,6 +3,7 @@ import type { WireProtocolKind } from "./pool";
 export type PluginKind = "egress" | "ingress" | "hybrid";
 export type PluginTransport = "builtin" | "declarative" | "subprocess";
 export type PluginSource = "builtin" | "external";
+export type PluginCapability = "client_switch" | "daily_claim";
 
 export interface PluginItemDto {
   id: string;
@@ -18,6 +19,7 @@ export interface PluginItemDto {
   wireProtocols: WireProtocolKind[];
   providesTools?: boolean;
   requiresTools?: boolean;
+  permissions: PluginCapability[];
 }
 
 export type CompatibilityLevel = "compatible" | "degraded" | "incompatible";

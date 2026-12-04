@@ -347,6 +347,7 @@ pub fn run() {
                         pinned_hash,
                         overrides_builtin: false,
                         migrated_from_v1: true,
+                        permissions: Vec::new(),
                         installed_at: now.clone(),
                         updated_at: now,
                     });
@@ -910,6 +911,7 @@ pub fn run() {
             commands::request_plugin_trust,
             commands::list_plugins_cmd,
             commands::toggle_plugin_cmd,
+            commands::set_plugin_permissions_cmd,
             commands::install_external_plugin_cmd,
             commands::remove_external_plugin_cmd,
             commands::check_agent_egress_compatibility_cmd,

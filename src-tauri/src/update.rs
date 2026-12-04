@@ -593,8 +593,26 @@ pub async fn download_and_install_update(
 
         verify_checksum(&client, &checksums_url, &file_name, &bytes).await?;
 
+        // 临时安装包名做字符白名单净化：`file_name` 来自更新元数据，而 UAC 提权兜底要走
+        // `cmd /C start`，cmd 会对 `&` `^` `(` `)` 等元字符做自己的解析（Rust 的 arg 转义
+        // 规则对 cmd.exe 无效）。保留扩展名（安装器可能依赖），其余字符一律替换为 `_`。
+        let safe_name: String = file_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let safe_name = if safe_name.trim_matches('.').is_empty() {
+            "installer.exe".to_string()
+        } else {
+            safe_name
+        };
         let path = std::env::temp_dir().join(format!(
-            "qwitch-update-{}-{file_name}",
+            "qwitch-update-{}-{safe_name}",
             uuid::Uuid::new_v4()
         ));
         let path_write = path.clone();

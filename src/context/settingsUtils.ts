@@ -68,12 +68,12 @@ export function normalizeAppSettings(
     startMinimized: raw?.startMinimized ?? fallback.startMinimized ?? false,
     autoRefreshOnStartup:
       raw?.autoRefreshOnStartup ?? fallback.autoRefreshOnStartup ?? false,
-    autoRefreshIntervalMinutes: Math.min(
-      10080,
-      sanitizeNonNegativeInt(
-        raw?.autoRefreshIntervalMinutes,
-        fallback.autoRefreshIntervalMinutes ?? 0
-      )
+    // 读路径**不**做上限钳制：已持久化的更大间隔若在读取时被静默改成 7 天，
+    // 用户会看到自己配的值莫名变小且无任何提示。上限只在写路径
+    // （sanitizeAppSettingsPatch）强制，新输入不会越界。
+    autoRefreshIntervalMinutes: sanitizeNonNegativeInt(
+      raw?.autoRefreshIntervalMinutes,
+      fallback.autoRefreshIntervalMinutes ?? 0
     ),
     autoClaimDaily: raw?.autoClaimDaily ?? fallback.autoClaimDaily ?? false,
     trustedAdapters: raw?.trustedAdapters ?? fallback.trustedAdapters ?? [],

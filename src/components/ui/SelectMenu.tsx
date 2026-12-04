@@ -115,8 +115,9 @@ export function SelectMenu({
     };
     const onResize = () => schedulePositionUpdate();
     const onScroll = (e: Event) => {
-      const target = e.target as Node | null;
-      if (target && menuRef.current?.contains(target)) {
+      const target = e.target;
+      // `Node.contains(window)` 会抛 TypeError：window 级 scroll 的 target 不是 Node
+      if (target instanceof Node && menuRef.current?.contains(target)) {
         return;
       }
       schedulePositionUpdate();

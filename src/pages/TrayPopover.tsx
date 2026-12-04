@@ -635,13 +635,21 @@ export function TrayPopover({
                   onClick={() => {
                     if (repairingAll) return;
                     setRepairingAll(true);
-                    try {
-                      for (const d of driftedAgents) {
-                        repairAgentDrift(d.agentId);
+                    void (async () => {
+                      try {
+                        // 逐个 await + 单点容错：守卫必须等后端真正返回才解锁，
+                        // 且单个 Agent 修复失败不得中断其余 Agent。
+                        for (const d of driftedAgents) {
+                          try {
+                            await repairAgentDrift(d.agentId);
+                          } catch (err) {
+                            console.warn("[Qwitch] 修复 Agent 漂移失败:", d.agentId, err);
+                          }
+                        }
+                      } finally {
+                        setRepairingAll(false);
                       }
-                    } finally {
-                      window.setTimeout(() => setRepairingAll(false), 400);
-                    }
+                    })();
                   }}
                   className="btn btn-xs btn-primary shrink-0"
                 >

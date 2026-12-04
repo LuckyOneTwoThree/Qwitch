@@ -102,6 +102,11 @@ export function useSlidingIndicator(
         }
       });
       ro.observe(container);
+      // 除容器与激活项外，一并观察直接子节点：容器宽度固定时，兄弟节点变宽会让激活项的
+      // offsetLeft 变化而容器与激活项自身的尺寸都不变，此时只有观察兄弟节点才能触发重测。
+      for (const child of Array.from(container.children)) {
+        ro.observe(child);
+      }
       observerRef.current = ro;
     }
     measureRef.current();

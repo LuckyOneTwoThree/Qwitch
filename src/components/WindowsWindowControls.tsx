@@ -17,9 +17,16 @@ export function WindowsWindowControls() {
     let unlisten: (() => void) | null = null;
     let resizeTimer: number | null = null;
     let inFlight = false;
+    let pending = false;
 
     const syncMaximized = async () => {
-      if (inFlight) return;
+      // 查询在途时不能直接丢弃：resize 事件按 120ms 去抖后只剩最后一次，
+      // 若它恰好落在上一次查询未完成期间而被丢掉，就不会再有事件来纠正按钮状态。
+      // 改为记 pending，结束后补查一次。
+      if (inFlight) {
+        pending = true;
+        return;
+      }
       inFlight = true;
       try {
         const maximized = await getCurrentWindow().isMaximized();
@@ -28,6 +35,10 @@ export function WindowsWindowControls() {
         /* ignore */
       } finally {
         inFlight = false;
+        if (pending && active) {
+          pending = false;
+          void syncMaximized();
+        }
       }
     };
 

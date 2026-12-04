@@ -143,7 +143,7 @@ export interface PoolPrototypeContextValue {
   unbindAgent: (agentId: TargetAgentId) => void;
   clearAgentWiring: (agentId: TargetAgentId, mode: "restore" | "force") => void;
   clearAllAgentWiring: (mode: "restore" | "force", stopGateway: boolean) => void;
-  repairAgentDrift: (agentId: TargetAgentId) => void;
+  repairAgentDrift: (agentId: TargetAgentId) => Promise<boolean>;
   restartAgentClient: (agentId: TargetAgentId) => Promise<void>;
   restartingAgentId: TargetAgentId | null;
   toggleAgentOption: (agentId: TargetAgentId, key: keyof AgentBindingOptions) => void;
@@ -329,7 +329,26 @@ function safeRandomUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  // 降级路径仍需产出**合法 UUID v4**：这些 id 会作为号池/成员/路由轨迹的持久化键，
+  // 用 `Date.now()-Math.random()` 拼出的非 UUID 串一旦被后端或存储层校验就会失败。
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40; // version 4
+  bytes[8] = (bytes[8] & 0x3f) | 0x80; // variant 10
+  const hex: string[] = [];
+  for (let i = 0; i < bytes.length; i += 1) {
+    hex.push(bytes[i].toString(16).padStart(2, "0"));
+  }
+  return (
+    `${hex.slice(0, 4).join("")}-${hex.slice(4, 6).join("")}-${hex.slice(6, 8).join("")}-` +
+    `${hex.slice(8, 10).join("")}-${hex.slice(10, 16).join("")}`
+  );
 }
 
 const FALLBACK_EMPTY_POOL: AccountPool = {
@@ -421,7 +440,7 @@ const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
   unbindAgent: () => {},
   clearAgentWiring: () => {},
   clearAllAgentWiring: () => {},
-  repairAgentDrift: () => {},
+  repairAgentDrift: async () => true,
   restartAgentClient: async () => {},
   restartingAgentId: null,
   toggleAgentOption: () => {},
@@ -2322,7 +2341,7 @@ export function PoolPrototypeProvider({
   );
 
   const repairAgentDrift = useCallback(
-    (agentId: TargetAgentId) => {
+    async (agentId: TargetAgentId): Promise<boolean> => {
       setRawBindings((prev) =>
         prev.map((b) => {
           if (b.agentId !== agentId) return b;
@@ -2340,8 +2359,12 @@ export function PoolPrototypeProvider({
         })
       );
       const agentName = rawBindings.find((b) => b.agentId === agentId)?.name ?? agentId;
-      notify(t("pool.toast.driftFixed", { name: agentName }), "success");
-      void syncWorkspaceCommand("repair_agent_drift_cmd", { agentId });
+      // 乐观更新先行、命令后到：必须返回 Promise 让调用方能真正等待，
+      // 否则「一键修复」的并发守卫只是 400ms 定时器，后端请求仍在飞就能再次点击。
+      // 失败时 syncWorkspaceCommand 会弹错误 toast 并 refreshWorkspace 回正乐观状态。
+      const ok = await syncWorkspaceCommand("repair_agent_drift_cmd", { agentId });
+      if (ok) notify(t("pool.toast.driftFixed", { name: agentName }), "success");
+      return ok;
     },
     [notify, rawBindings, syncWorkspaceCommand]
   );

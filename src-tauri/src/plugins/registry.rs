@@ -267,7 +267,7 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
                     supports_quota_query: true,
                     supports_daily_claim: true,
                     supports_client_switch: true,
-                    claim_requires_client_switch: false,
+                    claim_requires_client_switch: true,
                     supports_multi_instance: false,
                     concurrent_with_desktop_client: true,
                 },

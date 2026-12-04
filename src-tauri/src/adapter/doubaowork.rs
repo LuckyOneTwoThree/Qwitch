@@ -168,7 +168,12 @@ impl DoubaoWorkAdapter {
                     supports_quota_query: true,
                     supports_daily_claim: true,
                     supports_client_switch: true,
-                    claim_requires_client_switch: false,
+                    // 必须为 true：调度器仍按 `has_local_snapshot` 门控冷切领取
+                    // （scheduler/mod.rs 缺快照即跳过），前端 selectors 也据此把缺快照账号
+                    // 排除出候选并计入「待补快照」。此处若为 false 会出现「前端计入待领、
+                    // 后端每次跳过」的口径分裂。纯 HTTP 签到能力由 claim_daily 内部兜底，
+                    // 不依赖该标志。
+                    claim_requires_client_switch: true,
                     supports_multi_instance: false,
                 },
             },
@@ -3955,7 +3960,7 @@ mod tests {
             server.uri(),
             Arc::clone(&host),
         );
-        assert!(!adapter.manifest().capabilities.claim_requires_client_switch);
+        assert!(adapter.manifest().capabilities.claim_requires_client_switch);
 
         let cred = CredentialEnvelope {
             tool_id: "doubaowork".to_string(),

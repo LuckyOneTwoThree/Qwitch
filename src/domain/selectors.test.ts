@@ -219,7 +219,7 @@ describe("selectClaimCandidates", () => {
     expect(candidates.map((c) => c.id)).toEqual(["b"]);
   });
 
-  it("缺本机快照的冷切账号不计入候选，但纯网络签到账号（含豆包工作）缺快照仍可正常领取", () => {
+  it("缺本机快照的冷切账号不计入候选，但纯网络签到账号缺快照仍可正常领取", () => {
     const accounts = [
       makeAcc({ id: "a", toolId: "custom_switch_tool", latestQuota: available }),
       makeAcc({ id: "b", toolId: "custom_switch_tool", hasLocalSnapshot: false, latestQuota: available }),
@@ -228,11 +228,13 @@ describe("selectClaimCandidates", () => {
     ];
     const testAdapters = [
       ...adapters,
-      makeAdapter("doubaowork"),
+      // 豆包与后端一致：调度器仍按 has_local_snapshot 门控冷切领取，
+      // 因此前端也必须把缺快照账号排除出候选，否则会出现「前端计入待领、后端每次跳过」
+      makeAdapter("doubaowork", true, true),
       makeAdapter("custom_switch_tool", true, true),
     ];
     const candidates = selectClaimCandidates(accounts, testAdapters);
-    expect(candidates.map((c) => c.id)).toEqual(["a", "c", "d"]);
+    expect(candidates.map((c) => c.id)).toEqual(["a", "c"]);
     // 定向点击也不应把缺快照的冷切账号放进批量队列
     const targeted = selectClaimCandidates(accounts, testAdapters, { targetIds: ["b"] });
     expect(targeted.map((c) => c.id)).toEqual([]);
@@ -240,12 +242,12 @@ describe("selectClaimCandidates", () => {
 });
 
 describe("selectScopedStats 缺快照统计", () => {
-  const adapters = [makeAdapter("custom_switch_tool", true, true), makeAdapter("trae_cn")];
+  const adapters = [makeAdapter("doubaowork", true, true), makeAdapter("trae_cn")];
   it("缺快照冷切账号归入 unclaimedSnapshotMissingCount 而非待领", () => {
     const accounts = [
       makeAcc({
         id: "a",
-        toolId: "custom_switch_tool",
+        toolId: "doubaowork",
         hasLocalSnapshot: false,
         latestQuota: { claimStatus: "available", buckets: [], fetchedAt: NOW_ISO },
       }),

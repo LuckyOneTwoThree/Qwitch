@@ -102,7 +102,7 @@ export const MOCK_ADAPTERS: AdapterManifest[] = import.meta.env.DEV
       supportsQuotaQuery: true,
       supportsDailyClaim: true,
       supportsClientSwitch: true,
-      claimRequiresClientSwitch: false,
+      claimRequiresClientSwitch: true,
       supportsMultiInstance: false,
     },
   },

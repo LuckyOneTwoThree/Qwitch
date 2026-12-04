@@ -16,7 +16,7 @@ use crate::domain::CredentialEnvelope;
 
 use super::egress::EgressTransport;
 use super::ingress::IngressPlugin;
-use super::manifest::EgressProfile;
+use super::manifest::{EgressAccountCapabilities, EgressProfile, TokenSwitchPolicy};
 use super::registry::{PluginRecord, PluginRegistry};
 
 /// 外部插件 `models.discover` 返回的一条模型记录。
@@ -134,6 +134,101 @@ pub fn global_ingress_plugin(agent_id: &str) -> Option<Arc<dyn IngressPlugin>> {
     snapshot.ingress_plugins.get(agent_id).cloned()
 }
 
+/// 历史工具 ID 的别名归一（账号表里可能仍有 `trae` / `qoder`）。
+fn canonical_capability_key(tool_id: &str) -> &str {
+    match tool_id {
+        "qoder" => "qoder_cn",
+        "trae" => "trae_cn",
+        other => other,
+    }
+}
+
+/// 纯令牌凭据携带完整会话快照的 `extra` 键（码道切号依赖它还原本机会话）。
+const SESSION_SNAPSHOT_EXTRA: &str = "session_snapshot_b64";
+
+fn builtin_capabilities() -> &'static HashMap<String, EgressAccountCapabilities> {
+    static BUILTIN: std::sync::OnceLock<HashMap<String, EgressAccountCapabilities>> =
+        std::sync::OnceLock::new();
+    BUILTIN.get_or_init(|| {
+        super::registry::builtin_default_manifests()
+            .into_iter()
+            .filter_map(|manifest| {
+                manifest
+                    .egress_profile
+                    .map(|profile| (manifest.id, profile.account_capabilities))
+            })
+            .collect()
+    })
+}
+
+/// 取某工具声明的账号能力：优先当前注册表快照（含外部插件），
+/// 测试或快照未建立时回退到内置清单。未知工具返回 `None`。
+fn declared_capabilities(tool_id: &str) -> Option<EgressAccountCapabilities> {
+    let key = canonical_capability_key(tool_id);
+    if let Some(snapshot) = global_registry_snapshot() {
+        if let Some(profile) = snapshot
+            .record(key)
+            .and_then(|rec| rec.manifest.egress_profile.as_ref())
+        {
+            return Some(profile.account_capabilities.clone());
+        }
+    }
+    builtin_capabilities().get(key).cloned()
+}
+
+/// 按 manifest 声明与凭据形态解析账号能力。
+///
+/// 未知插件（无 manifest）不再乐观兜底：`can_switch` 恒为 `false`，
+/// `has_api_token` 只在凭据形态本身可判定时（Token / Cookies）为真。
+pub fn resolve_account_capabilities(
+    tool_id: &str,
+    payload: &crate::domain::CredentialPayload,
+) -> crate::domain::AccountCapabilities {
+    resolve_account_capabilities_with(declared_capabilities(tool_id).as_ref(), payload)
+}
+
+fn resolve_account_capabilities_with(
+    declared: Option<&EgressAccountCapabilities>,
+    payload: &crate::domain::CredentialPayload,
+) -> crate::domain::AccountCapabilities {
+    use crate::domain::{AccountCapabilities, CredentialPayload};
+
+    match payload {
+        CredentialPayload::Token { extra, .. } => {
+            let can_switch = match declared.map(|c| c.token_switch).unwrap_or_default() {
+                TokenSwitchPolicy::Never => false,
+                TokenSwitchPolicy::Always => true,
+                TokenSwitchPolicy::RequiresSessionSnapshot => {
+                    extra.contains_key(SESSION_SNAPSHOT_EXTRA)
+                }
+            };
+            AccountCapabilities {
+                has_local_snapshot: can_switch,
+                can_switch,
+                has_api_token: true,
+            }
+        }
+        CredentialPayload::LocalSnapshot { files } => {
+            let can_switch = declared.is_some_and(|c| c.supports_client_switch);
+            let has_api_token = declared.is_some_and(|c| {
+                c.local_snapshot_token_files
+                    .iter()
+                    .any(|file| files.contains_key(file))
+            });
+            AccountCapabilities {
+                has_local_snapshot: true,
+                can_switch,
+                has_api_token,
+            }
+        }
+        CredentialPayload::Cookies { .. } => AccountCapabilities {
+            has_local_snapshot: false,
+            can_switch: false,
+            has_api_token: true,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,5 +280,91 @@ mod tests {
         assert!(snapshot.is_enabled("workbuddy"));
         assert!(global_tool_adapter("trae_cn").is_none());
         assert!(global_model_discoverer("trae_cn").is_none());
+    }
+
+    fn token_payload(extra: &[(&str, &str)]) -> crate::domain::CredentialPayload {
+        use crate::domain::CredentialPayload;
+        CredentialPayload::Token {
+            access_token: "tok".into(),
+            refresh_token: None,
+            expires_at: None,
+            extra: extra
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        }
+    }
+
+    fn snapshot_payload(files: &[&str]) -> crate::domain::CredentialPayload {
+        use crate::domain::CredentialPayload;
+        CredentialPayload::LocalSnapshot {
+            files: files
+                .iter()
+                .map(|f| (f.to_string(), "x".to_string()))
+                .collect(),
+        }
+    }
+
+    /// T3.4 验收：未知插件 + LocalSnapshot 不得被误判为可切号/可查额。
+    #[test]
+    fn unknown_plugin_local_snapshot_is_not_misjudged() {
+        let caps = resolve_account_capabilities(
+            "unknown_external_plugin",
+            &snapshot_payload(&["auth.v1.dat"]),
+        );
+        assert!(caps.has_local_snapshot);
+        assert!(!caps.can_switch, "未知插件不得被判定为可切号");
+        assert!(!caps.has_api_token, "未知插件不得被判定为可查额");
+    }
+
+    #[test]
+    fn builtin_capabilities_follow_manifest_and_payload_shape() {
+        // Trae：快照里的 decrypted_token 使查额可用，且支持本机切号。
+        let trae = resolve_account_capabilities(
+            "trae_cn",
+            &snapshot_payload(&["auth.v1.dat", "decrypted_token.txt"]),
+        );
+        assert!(trae.has_local_snapshot && trae.can_switch && trae.has_api_token);
+
+        // Qoder：快照可切号，但纯加密快照没有可查额令牌。
+        let qoder = resolve_account_capabilities("qoder", &snapshot_payload(&["auth.v1.dat"]));
+        assert!(qoder.has_local_snapshot && qoder.can_switch);
+        assert!(!qoder.has_api_token);
+
+        // 纯令牌：WorkBuddy 可写回，Qoder 不可写回。
+        assert!(resolve_account_capabilities("workbuddy", &token_payload(&[])).can_switch);
+        assert!(!resolve_account_capabilities("qoder_cn", &token_payload(&[])).can_switch);
+
+        // 码道：只有带完整会话快照的令牌才能切号。
+        assert!(
+            resolve_account_capabilities(
+                "codearts",
+                &token_payload(&[("session_snapshot_b64", "snap")])
+            )
+            .can_switch
+        );
+        assert!(!resolve_account_capabilities("codearts", &token_payload(&[])).can_switch);
+    }
+
+    /// 外部插件的能力完全由 manifest 声明决定。
+    #[test]
+    fn external_manifest_declaration_drives_capabilities() {
+        let declared = EgressAccountCapabilities {
+            supports_client_switch: true,
+            token_switch: TokenSwitchPolicy::Always,
+            local_snapshot_token_files: vec!["session.json".into()],
+            ..Default::default()
+        };
+        let snap = resolve_account_capabilities_with(
+            Some(&declared),
+            &snapshot_payload(&["session.json"]),
+        );
+        assert!(snap.has_local_snapshot && snap.can_switch && snap.has_api_token);
+        assert!(resolve_account_capabilities_with(Some(&declared), &token_payload(&[])).can_switch);
+
+        // 未声明该快照文件时不得推断有令牌。
+        let no_token =
+            resolve_account_capabilities_with(Some(&declared), &snapshot_payload(&["other.dat"]));
+        assert!(!no_token.has_api_token);
     }
 }

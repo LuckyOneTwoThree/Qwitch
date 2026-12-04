@@ -466,7 +466,7 @@ impl QwitchDatabase {
                 let uid_masked = crypto::mask_uid(&merged.uid);
                 let email_masked = merged.display_email.as_deref().map(crypto::mask_email);
                 let encrypted_cred = crypto::encrypt_credential(master_key, &aad, &merged)?;
-                let (has_snap, has_tok) = merged.capability_flags();
+                let caps = merged.account_capabilities();
                 let (cred_expires_at, renewal_mode) = merged.renewal_metadata();
                 let (dev_masked, dev_type) = merged
                     .device_identity()
@@ -492,7 +492,7 @@ impl QwitchDatabase {
                 };
                 let account_name = (!new_default.is_empty()).then_some(new_default);
 
-                let (_, incoming_has_token) = envelope.capability_flags();
+                let incoming_has_token = envelope.account_capabilities().has_api_token;
                 let status_sql = if incoming_has_token {
                     "CASE WHEN status IN ('disabled', 'risk_paused') THEN status ELSE 'active' END"
                 } else {
@@ -521,8 +521,8 @@ impl QwitchDatabase {
                         uid_masked,
                         email_masked,
                         encrypted_cred,
-                        has_snap as i64,
-                        has_tok as i64,
+                        caps.has_local_snapshot as i64,
+                        caps.has_api_token as i64,
                         dev_masked,
                         dev_type,
                         cred_expires_at,
@@ -543,7 +543,7 @@ impl QwitchDatabase {
                 let email_masked = envelope.display_email.as_deref().map(crypto::mask_email);
                 let aad = crypto::credential_aad(&envelope.tool_id, &id);
                 let encrypted_cred = crypto::encrypt_credential(master_key, &aad, envelope)?;
-                let (has_snap, has_tok) = envelope.capability_flags();
+                let caps = envelope.account_capabilities();
                 let (cred_expires_at, renewal_mode) = envelope.renewal_metadata();
                 let (dev_masked, dev_type) = envelope
                     .device_identity()
@@ -566,8 +566,8 @@ impl QwitchDatabase {
                         uid_masked,
                         uid_hash,
                         email_masked,
-                        has_snap as i64,
-                        has_tok as i64,
+                        caps.has_local_snapshot as i64,
+                        caps.has_api_token as i64,
                         dev_masked,
                         dev_type,
                         encrypted_cred,
@@ -674,13 +674,13 @@ impl QwitchDatabase {
         let email_masked = merged.display_email.as_deref().map(crypto::mask_email);
         let aad = crypto::credential_aad(&merged.tool_id, account_id);
         let encrypted_cred = crypto::encrypt_credential(master_key, &aad, &merged)?;
-        let (has_snap, has_tok) = merged.capability_flags();
+        let caps = merged.account_capabilities();
         let (cred_expires_at, renewal_mode) = merged.renewal_metadata();
         let (dev_masked, dev_type) = merged
             .device_identity()
             .map(|(m, t)| (Some(m), t))
             .unwrap_or((None, None));
-        let incoming_has_token = incoming.capability_flags().1;
+        let incoming_has_token = incoming.account_capabilities().has_api_token;
         // 旧的自动生成 label（等于旧默认昵称/脱敏 UID）允许在拿到更准昵称后刷新；自定义备注保持。
         let label_was_auto = existing_label == default_account_label(&old_env);
         let new_default = default_account_label(&merged);
@@ -721,8 +721,8 @@ impl QwitchDatabase {
                 uid_hash,
                 email_masked,
                 encrypted_cred,
-                has_snap as i64,
-                has_tok as i64,
+                caps.has_local_snapshot as i64,
+                caps.has_api_token as i64,
                 dev_masked,
                 dev_type,
                 cred_expires_at,

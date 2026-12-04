@@ -79,6 +79,22 @@ pub enum ModelIdPolicy {
     AnthropicWhitelistAlias,
 }
 
+/// 仅凭 Token 凭据（没有本机快照）能否写回客户端完成切号。
+///
+/// 与 `supports_client_switch`（本机快照切号）区分：部分厂商可以用明文令牌
+/// 重建客户端配置，另一些必须依赖原始快照文件。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenSwitchPolicy {
+    /// 纯令牌凭据不可写回客户端。
+    #[default]
+    Never,
+    /// 纯令牌凭据可直接写回。
+    Always,
+    /// 只有携带完整会话快照（`session_snapshot_b64`）的令牌才可写回。
+    RequiresSessionSnapshot,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct EgressAccountCapabilities {
@@ -94,6 +110,15 @@ pub struct EgressAccountCapabilities {
     pub supports_multi_instance: bool,
     #[serde(default)]
     pub concurrent_with_desktop_client: bool,
+    /// 纯令牌凭据的切号能力（默认不可）。
+    #[serde(default)]
+    pub token_switch: TokenSwitchPolicy,
+    /// 本机快照中代表「可直接用于查额/签到的 API 令牌」的文件键。
+    ///
+    /// 命中任一文件即视为有令牌；未声明的插件（含未知外部插件）一律视为没有，
+    /// 避免历史 `_ => true` 的乐观兜底把无令牌快照误判为可查额。
+    #[serde(default)]
+    pub local_snapshot_token_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

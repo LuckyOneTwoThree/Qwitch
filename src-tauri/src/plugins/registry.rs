@@ -12,7 +12,7 @@ use crate::plugins::ingress::{create_builtin_ingress_plugins, IngressPlugin};
 use crate::plugins::manifest::{
     EgressAccountCapabilities, EgressConstraints, EgressProfile, EgressProvides, IngressOptional,
     IngressProfile, IngressQuirks, IngressRequires, ModelIdPolicy, PluginBrand, PluginKind,
-    PluginManifest, PluginSource, PluginTransport, SystemPromptPolicy,
+    PluginManifest, PluginSource, PluginTransport, SystemPromptPolicy, TokenSwitchPolicy,
 };
 use crate::storage::plugins::StoredPluginState;
 
@@ -39,6 +39,16 @@ fn v1_adapter_shim_manifest(adapter: &crate::adapter::AdapterManifest, id: &str)
                 claim_requires_client_switch: caps.claim_requires_client_switch,
                 supports_multi_instance: caps.supports_multi_instance,
                 concurrent_with_desktop_client: false,
+                // v1 适配器按既有约定把明文令牌写入 `decrypted_token.txt`；
+                // 无查额/签到能力的适配器不声明令牌文件。令牌切号能力未知，保守关闭。
+                local_snapshot_token_files: if caps.supports_quota_query
+                    || caps.supports_daily_claim
+                {
+                    vec!["decrypted_token.txt".to_string()]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
             },
             provides: EgressProvides::default(),
             constraints: EgressConstraints::default(),
@@ -178,6 +188,11 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
                     claim_requires_client_switch: false,
                     supports_multi_instance: false,
                     concurrent_with_desktop_client: false,
+                    token_switch: TokenSwitchPolicy::Always,
+                    local_snapshot_token_files: vec![
+                        "decrypted_token.txt".to_string(),
+                        "icube_auth_entries.json".to_string(),
+                    ],
                 },
                 provides: standard_egress_provides(),
                 constraints: EgressConstraints::default(),
@@ -205,6 +220,8 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
                     claim_requires_client_switch: false,
                     supports_multi_instance: false,
                     concurrent_with_desktop_client: false,
+                    token_switch: TokenSwitchPolicy::Always,
+                    local_snapshot_token_files: vec!["decrypted_token.txt".to_string()],
                 },
                 provides: standard_egress_provides(),
                 constraints: EgressConstraints {
@@ -235,6 +252,8 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
                     claim_requires_client_switch: false,
                     supports_multi_instance: false,
                     concurrent_with_desktop_client: true,
+                    token_switch: TokenSwitchPolicy::Never,
+                    local_snapshot_token_files: vec!["decrypted_token.txt".to_string()],
                 },
                 provides: standard_egress_provides(),
                 constraints: EgressConstraints::default(),
@@ -262,6 +281,11 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
                     claim_requires_client_switch: false,
                     supports_multi_instance: false,
                     concurrent_with_desktop_client: false,
+                    token_switch: TokenSwitchPolicy::Never,
+                    local_snapshot_token_files: vec![
+                        "decrypted_token.txt".to_string(),
+                        "auth.json".to_string(),
+                    ],
                 },
                 provides: EgressProvides {
                     encrypted_reasoning: true,
@@ -292,6 +316,8 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
                     claim_requires_client_switch: false,
                     supports_multi_instance: false,
                     concurrent_with_desktop_client: true,
+                    token_switch: TokenSwitchPolicy::Always,
+                    local_snapshot_token_files: vec!["decrypted_token.txt".to_string()],
                 },
                 provides: standard_egress_provides(),
                 constraints: EgressConstraints::default(),
@@ -319,6 +345,8 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
                     claim_requires_client_switch: true,
                     supports_multi_instance: false,
                     concurrent_with_desktop_client: true,
+                    token_switch: TokenSwitchPolicy::Never,
+                    local_snapshot_token_files: vec!["decrypted_token.txt".to_string()],
                 },
                 provides: standard_egress_provides(),
                 constraints: EgressConstraints::default(),
@@ -346,6 +374,8 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
                     claim_requires_client_switch: false,
                     supports_multi_instance: false,
                     concurrent_with_desktop_client: true,
+                    token_switch: TokenSwitchPolicy::RequiresSessionSnapshot,
+                    local_snapshot_token_files: Vec::new(),
                 },
                 provides: standard_egress_provides(),
                 constraints: EgressConstraints {

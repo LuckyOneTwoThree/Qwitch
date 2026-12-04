@@ -529,7 +529,7 @@ flowchart LR
 | T3.1 auth_patch 回传与落盘 | 完成 | `EgressTransport` 新增带通道的流式/非流式方法；Subprocess 插件转发 `auth_refreshed.authPatch`；网关在账号单飞锁内合并 Token 字段并加密落盘 |
 | T3.2 Daemon 进程池 | 完成 | 按 `(plugin_id, pinned_hash)` 复用进程；并发上限 4；60s 空闲回收；`abort` 帧取消单个请求 |
 | T3.3 `ModelDiscoverer` 接入 | 完成 | `probe_models_for_account` 优先查注册表 discoverer；结果映射为 `source=live` 并登记 wire ID / 上下文档位；外部 Subprocess 插件在启动与安装路径注册 |
-| T3.4 能力解析 manifest 化 | 待开始 | — |
+| T3.4 能力解析 manifest 化 | 完成 | 新增 `AccountCapabilities` 与 `resolve_account_capabilities`；`capability_flags` 去除 `match tool_id`；未知插件不再乐观兜底；`storage` 合并判定改用解析结果 |
 | T3.5 `SubprocessPluginHost` 实现 `ToolAdapter` | 待开始 | — |
 | T3.6 真实能力探针 | 待开始 | — |
 | T3.7 外部插件权限授权与审计 | 待开始 | — |
@@ -539,5 +539,7 @@ flowchart LR
 **T3.2 Daemon 进程池**：`SubprocessPluginHost` 在 `entry.mode == daemon` 时走进程池：按 `(plugin_id, pinned_hash)` 共享一个长驻进程，stdin 写请求、stdout 按帧 `id` 分发到对应请求通道，支持 `head/chunk/done/error/auth_refreshed` 多路复用。并发上限 4（`Semaphore`），60s 空闲由后台 reaper 回收；请求超时或客户端断开时发送 `abort` JSON-RPC 通知并清理 pending。新增 node daemon 测试覆盖进程复用、并发多路复用、空闲回收后重启；`cargo test` 537 + 3 全绿。
 
 **T3.3 ModelDiscoverer 接入**：`probe_models_for_account` 先查 `global_registry_snapshot().model_discoverers`，命中则调用插件 `discover_models`；结果映射为 `UpstreamModelOption { source: "live" }` 并 `register_live_wire_ids`，空列表/错误仍回退本机缓存或静态目录且不写权威缓存。为便于测试新增可注入的 `probe_models_for_account_with(cred, Option<&dyn ModelDiscoverer>)`。`SubprocessPluginHost` 实现 `ModelDiscoverer`（`wire_id` 取 vendor wire id）；启动扫描与外部插件安装路径为 Egress/Hybrid Subprocess 插件构造并注册 discoverer，与 egress host 共用同一 daemon 池 key。新增测试覆盖 live 映射 + wire ID/上限登记、空列表非权威回退，以及探测结果写入 `account_discovered_models` 的入库闭环。
+
+**T3.4 能力解析 manifest 化**：删除 `CredentialEnvelope::capability_flags` 中的 `match tool_id`，改为 `plugins::resolve_account_capabilities(tool_id, payload)`：能力声明来自注册表快照的 `egressProfile.accountCapabilities`，快照未建立时回退内置清单；返回 `AccountCapabilities { has_local_snapshot, can_switch, has_api_token }`。清单新增 `tokenSwitch`（`never/always/requires_session_snapshot`）与 `localSnapshotTokenFiles`，内置 7 厂商与 v1 shim 按原行为声明。未知插件 `can_switch=false`、`has_api_token` 仅由 Token/Cookies 形态判定（LocalSnapshot 不再 `_ => true`）；`storage` 的 upsert/bind 合并判定改用解析结果。新增未知插件不误判、内置能力随清单与凭据形态变化、外部清单独立驱动能力三组测试。
 
 **T2.4 边界收敛**：`agent_wiring` / `stash_aad` / `TargetAgentId` 内部穷尽匹配保持不变，只在命令、SQLite、前端 DTO 边界使用 `AgentId`。写入 `agent_bindings.agent_id` 与 `stash:` AAD 的字节完全沿用 `as_str()`，存量密文无需迁移；新增 `agent_binding_roundtrips_external_agent_id` 锁定外部 ID 可往返。门禁：`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test`（527 + 3）/ `npx tsc --noEmit` / `npm test`（251）/ `npm run build` 全绿。

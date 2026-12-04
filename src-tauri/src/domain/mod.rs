@@ -268,6 +268,20 @@ pub enum CredentialPayload {
     },
 }
 
+/// 账号能力解析结果（manifest 驱动 + 凭据形态判定）。
+///
+/// 替代历史上 `capability_flags` 里的厂商硬编码：声明来自插件清单的
+/// `egressProfile.accountCapabilities`，凭据形态只负责判断「声明是否真的可用」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountCapabilities {
+    /// 是否具备本机快照（或可写回的本机凭据），用于冷切门控。
+    pub has_local_snapshot: bool,
+    /// 是否可把凭据写回本机客户端完成切号。
+    pub can_switch: bool,
+    /// 是否带有可用于查额/签到的 API 令牌。
+    pub has_api_token: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CredentialEnvelope {
     pub tool_id: String,
@@ -279,38 +293,19 @@ pub struct CredentialEnvelope {
 }
 
 impl CredentialEnvelope {
+    /// 账号能力（manifest 驱动）。
+    ///
+    /// `(has_local_snapshot, has_api_token)` 兼容旧调用方；切号能力通过
+    /// [`Self::account_capabilities`] 获取。
     pub fn capability_flags(&self) -> (bool, bool) {
-        match &self.payload {
-            CredentialPayload::Token { extra, .. } => {
-                let can_switch = match self.tool_id.as_str() {
-                    "trae" | "trae_cn" | "workbuddy" | "lobsterai" => true,
-                    // 码道：只有本机导入留下的完整 session 快照才能重加密写回
-                    "codearts" => extra.contains_key("session_snapshot_b64"),
-                    _ => false,
-                };
-                (can_switch, true)
-            }
-            CredentialPayload::LocalSnapshot { files } => {
-                let has_local_snapshot = true;
-                let has_api_token = match self.tool_id.as_str() {
-                    // 仅存在已解密 token 缓存才算就绪；纯加密快照需本机客户端解密，
-                    // 不再无条件虚报"查额与签到就绪"
-                    "workbuddy" => files.contains_key("decrypted_token.txt"),
-                    "qoder" | "qoder_cn" => files.contains_key("decrypted_token.txt"),
-                    "doubaowork" => files.contains_key("decrypted_token.txt"),
-                    "minimax_code_cn" => {
-                        files.contains_key("decrypted_token.txt") || files.contains_key("auth.json")
-                    }
-                    "trae" | "trae_cn" => {
-                        files.contains_key("decrypted_token.txt")
-                            || Self::snapshot_has_trae_token(files)
-                    }
-                    _ => true,
-                };
-                (has_local_snapshot, has_api_token)
-            }
-            CredentialPayload::Cookies { .. } => (false, true),
-        }
+        let caps = self.account_capabilities();
+        (caps.has_local_snapshot, caps.has_api_token)
+    }
+
+    /// 解析账号能力：能力声明来自插件注册表（内置厂商由内置清单兜底），
+    /// 未知插件不做乐观兜底。
+    pub fn account_capabilities(&self) -> AccountCapabilities {
+        crate::plugins::resolve_account_capabilities(&self.tool_id, &self.payload)
     }
 
     /// 返回 `(credential_expires_at_rfc3339, renewal_mode)` 用于前端安全展示续期方式与有效期。
@@ -456,36 +451,6 @@ impl CredentialEnvelope {
             }
             Err(_) => false,
         }
-    }
-
-    fn snapshot_has_trae_token(files: &HashMap<String, String>) -> bool {
-        let Some(b64) = files.get("icube_auth_entries.json") else {
-            return false;
-        };
-        let Ok(bytes) = BASE64.decode(b64) else {
-            return false;
-        };
-        let Ok(entries) =
-            serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes)
-        else {
-            return false;
-        };
-        let primary = entries
-            .get("iCubeAuthInfo://icube.cloudide")
-            .or_else(|| entries.values().next());
-        let Some(raw_str) = primary.and_then(|v| v.as_str()) else {
-            return false;
-        };
-        if !raw_str.trim_start().starts_with('{') {
-            return false;
-        }
-        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw_str) else {
-            return false;
-        };
-        parsed
-            .get("token")
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| !s.trim().is_empty())
     }
 
     pub(crate) fn is_fallback_uid(uid: &str) -> bool {

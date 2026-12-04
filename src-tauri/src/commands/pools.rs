@@ -1718,9 +1718,20 @@ mod port_probe_tests {
         );
 
         drop(listener);
+        // 端口刚释放的瞬间，同进程里并行跑的其它用例可能恰好抢到同一个临时端口，
+        // 于是探测返回 InUse——那是调度竞态，不是探测逻辑回归。给一个很短的窗口重试，
+        // 持续 InUse 才判失败。
+        let mut probe = probe_port(port);
+        for _ in 0..50 {
+            if matches!(probe, PortProbe::Free) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            probe = probe_port(port);
+        }
         assert!(
-            matches!(probe_port(port), PortProbe::Free),
-            "端口 {port} 释放后探测必须返回 Free"
+            matches!(probe, PortProbe::Free),
+            "端口 {port} 释放后探测必须返回 Free（持续 InUse 多半是并行用例抢占了该临时端口）"
         );
     }
 }

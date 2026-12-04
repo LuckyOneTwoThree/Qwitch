@@ -346,13 +346,21 @@ pub fn plugin_install_dialog(
 ) -> (String, String) {
     // 入口命令与 base_url 是这份插件「真正会执行什么 / 会把凭据发到哪里」的直接证据，
     // 确认框必须列出来，否则用户只能凭名字判断来源可信度。
+    //
+    // 标签必须随 locale 走：这两行原本硬编码简体中文，语义是「安全证据」，
+    // 繁体/英文界面里混入简体标签反而降低可信度提示的作用。
+    let (cmd_label, url_label, sep) = match locale {
+        ResolvedLocale::ZhCn => ("入口命令", "上游地址", "："),
+        ResolvedLocale::ZhTw => ("入口指令", "上游位址", "："),
+        ResolvedLocale::En => ("Entry command", "Base URL", ": "),
+    };
     let extra = {
         let mut s = String::new();
         if let Some(cmd) = entry_command.filter(|c| !c.trim().is_empty()) {
-            s.push_str(&format!("入口命令：{cmd}\n"));
+            s.push_str(&format!("{cmd_label}{sep}{cmd}\n"));
         }
         if let Some(url) = base_url.filter(|u| !u.trim().is_empty()) {
-            s.push_str(&format!("上游地址：{url}\n"));
+            s.push_str(&format!("{url_label}{sep}{url}\n"));
         }
         s
     };
@@ -682,6 +690,37 @@ mod tests {
             // 入口命令与上游地址必须出现在确认框里，否则用户无法判断插件真正会做什么
             assert!(detail.contains("node index.js --serve"), "{detail}");
             assert!(detail.contains("https://api.example.com"), "{detail}");
+            // 回归：这两行标签曾硬编码简体中文，繁中/英文弹窗会混入简体字
+            match locale {
+                ResolvedLocale::ZhCn => {
+                    assert!(detail.contains("入口命令"), "{detail}");
+                    assert!(detail.contains("上游地址"), "{detail}");
+                }
+                ResolvedLocale::ZhTw => {
+                    assert!(detail.contains("入口指令"), "{detail}");
+                    assert!(detail.contains("上游位址"), "{detail}");
+                    assert!(
+                        !detail.contains("入口命令"),
+                        "繁中弹窗不得混入简体: {detail}"
+                    );
+                    assert!(
+                        !detail.contains("上游地址"),
+                        "繁中弹窗不得混入简体: {detail}"
+                    );
+                }
+                ResolvedLocale::En => {
+                    assert!(detail.contains("Entry command"), "{detail}");
+                    assert!(detail.contains("Base URL"), "{detail}");
+                    assert!(
+                        !detail.contains("入口命令"),
+                        "英文弹窗不得混入中文: {detail}"
+                    );
+                    assert!(
+                        !detail.contains("上游地址"),
+                        "英文弹窗不得混入中文: {detail}"
+                    );
+                }
+            }
             assert!(!plugin_install_cancelled(locale).is_empty());
             assert!(!file_dialog_filter_plugin(locale).is_empty());
             assert!(!file_dialog_filter_trae_export(locale).is_empty());

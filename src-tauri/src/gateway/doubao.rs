@@ -1462,11 +1462,13 @@ impl SseEmitter {
     }
 
     async fn fail(&self, msg: &str) {
+        // 中断只发 error，不补 `data: [DONE]`：`[DONE]` 是「本轮正常结束」的信号，
+        // 跟在 error 后面会让部分客户端把截断内容当成完整回合落历史。
+        // 这是 0.9.14 统一的中断语义（OpenAI Chat 同协议透传已按此实现）。
         let frame = json!({
             "error": { "message": msg, "type": "doubaowork_error" }
         });
         self.raw(&format!("data: {frame}\n\n")).await;
-        self.raw("data: [DONE]\n\n").await;
     }
 }
 
@@ -2090,6 +2092,42 @@ pub(crate) async fn send_doubao_stream(
 
 #[cfg(test)]
 mod tests {
+
+    /// 回归：中断只发 error，不补 `data: [DONE]`——后者是「本轮正常结束」的信号，
+    /// 跟在 error 后面会让部分客户端把截断内容当成完整回合落历史。
+    #[tokio::test]
+    async fn sse_fail_emits_error_without_done() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let em = SseEmitter::new(tx, "doubao-pro");
+        em.fail("上游流中断，本次回复不完整").await;
+        drop(em);
+
+        let mut out = Vec::new();
+        while let Some(Ok(chunk)) = rx.recv().await {
+            out.extend_from_slice(&chunk);
+        }
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("上游流中断"), "{text}");
+        assert!(text.contains("\"error\""), "{text}");
+        assert!(!text.contains("[DONE]"), "中断不得补 [DONE]: {text}");
+    }
+
+    /// 正常收尾仍然要有 [DONE]，别把上面的修复扩大化。
+    #[tokio::test]
+    async fn sse_finish_still_emits_done() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let em = SseEmitter::new(tx, "doubao-pro");
+        em.finish("stop").await;
+        drop(em);
+        let mut out = Vec::new();
+        while let Some(Ok(chunk)) = rx.recv().await {
+            out.extend_from_slice(&chunk);
+        }
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("\"finish_reason\":\"stop\""), "{text}");
+        assert!(text.contains("[DONE]"), "{text}");
+    }
+
     use super::*;
     use crate::domain::WireProtocolKind;
     use crate::gateway::ir::IrMessage;

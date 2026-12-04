@@ -4266,6 +4266,16 @@ fn openai_frame_tool_calls(v: &Value) -> Vec<(i64, String, String, String)> {
 ///
 /// 命中时由 relay 统一走「中断」分支：按目标协议下发 error 帧、不伪造收尾，
 /// 并把 StreamOutcome 记为 aborted（从而把 trace 改记为 failed）。
+/// 工具调用 id 兜底：部分兼容层只回参数不回 id，空 id 会让客户端无法把调用与结果配对。
+/// 流式帧与 `response.completed` 里的 call_id 必须用同一套兜底，否则两处对不上。
+fn tool_call_id_or_index(id: &str, index: usize) -> String {
+    if id.trim().is_empty() {
+        format!("call_{index}")
+    } else {
+        id.to_string()
+    }
+}
+
 fn sse_error_frame_message(v: &Value) -> Option<String> {
     let type_is_error = matches!(
         v.get("type").and_then(Value::as_str),
@@ -4521,6 +4531,7 @@ async fn relay_openai_chat_to_anthropic(
         for (_oi, id, name, args) in &tools {
             let bi = st.next_block;
             st.next_block += 1;
+            let id = tool_call_id_or_index(id, bi);
             write_sse_frame(
                 stream,
                 Some("content_block_start"),
@@ -4775,6 +4786,7 @@ async fn relay_anthropic_to_openai_chat(
         // 但中断前已解析出的工具调用必须先补发（finish_reason 仍保持 null，交由后续 error 终止）。
         let tools = st.tools.clone();
         for (i, (_bi, tid, name, args)) in tools.iter().enumerate() {
+            let tid = tool_call_id_or_index(tid, i);
             let first = json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{"tool_calls":[{"index":i,"id":tid,"type":"function","function":{"name":name,"arguments":""}}]},"finish_reason":null}]});
             write_sse_frame(stream, None, &first.to_string()).await?;
             if !args.is_empty() {
@@ -4788,7 +4800,8 @@ async fn relay_anthropic_to_openai_chat(
             &json!({"error":{"message":format!("上游流中断，本次回复不完整: {err}"),"type":"api_error"}}).to_string(),
         )
         .await?;
-        write_sse_frame(stream, None, "[DONE]").await?;
+        // 中断只发 error，不补 `[DONE]`（0.9.14 契约）：[DONE] 是「本轮正常结束」的
+        // 信号，跟在 error 后面会让部分客户端把截断内容当完整回合落历史。
         return Ok(StreamOutcome::aborted(
             StreamUsage {
                 input: st.in_tokens,
@@ -4799,6 +4812,7 @@ async fn relay_anthropic_to_openai_chat(
     }
     let tools = st.tools.clone();
     for (i, (_bi, tid, name, args)) in tools.iter().enumerate() {
+        let tid = tool_call_id_or_index(tid, i);
         let first = json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{"tool_calls":[{"index":i,"id":tid,"type":"function","function":{"name":name,"arguments":""}}]},"finish_reason":null}]});
         write_sse_frame(stream, None, &first.to_string()).await?;
         if !args.is_empty() {
@@ -5012,11 +5026,7 @@ async fn responses_emit_tools(
     st.tools.sort_by_key(|e| e.0);
     for (i, (_idx, call_id, name, args)) in st.tools.iter().enumerate() {
         // 上游部分兼容层只回参数、不回 id：空 call_id 会让客户端工具调用无法配对。
-        let call_id = if call_id.is_empty() {
-            format!("call_{i}")
-        } else {
-            call_id.clone()
-        };
+        let call_id = tool_call_id_or_index(call_id, i);
         let fc_id = format!("fc_{i}_{}", st.resp_id);
         write_sse_frame(
             stream,
@@ -5092,7 +5102,8 @@ async fn responses_finish(
         tool_calls: st
             .tools
             .iter()
-            .map(|(_i, c, n, a)| (c.clone(), n.clone(), a.clone()))
+            .enumerate()
+            .map(|(i, (_oi, c, n, a))| (tool_call_id_or_index(c, i), n.clone(), a.clone()))
             .collect(),
         finish_reason: if st.tools.is_empty() {
             "stop".into()
@@ -9067,6 +9078,17 @@ mod tests {
         // 完全不带 JSON 结构的中文错误体走兜底片段分支
         let r = auth_expired_reason("trae", "额度刷新失败：登录态已失效");
         assert!(r.contains("额度刷新失败"), "{r}");
+    }
+
+    /// 流式帧与 completed 里的 call_id 必须用同一套兜底，否则客户端配不上调用与结果。
+    #[test]
+    fn empty_tool_call_ids_fall_back_to_stable_index() {
+        assert_eq!(tool_call_id_or_index("call_abc", 3), "call_abc");
+        assert_eq!(tool_call_id_or_index("", 0), "call_0");
+        assert_eq!(tool_call_id_or_index("   ", 2), "call_2");
+        // 同一次响应里两处（流式帧 / completed）用同一 index 必须得到同一个 id
+        let ids: Vec<String> = (0..3).map(|i| tool_call_id_or_index("", i)).collect();
+        assert_eq!(ids, vec!["call_0", "call_1", "call_2"]);
     }
 
     /// 回归：跨协议 relay 的 drain 只认内容事件，上游 200 + SSE 错误帧会落进

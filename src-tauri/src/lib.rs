@@ -293,6 +293,8 @@ pub fn run() {
                         &dir,
                         &actual_hash,
                     );
+                    let tool_adapter =
+                        commands::build_external_tool_adapter(&manifest, &dir, &actual_hash);
                     let plugin_id = manifest.id.clone();
                     if plugin_registry
                         .register_external(manifest, actual_hash, dir, st.enabled)
@@ -306,6 +308,9 @@ pub fn run() {
                         }
                         if let Some(discoverer) = discoverer {
                             plugin_registry.register_model_discoverer(&plugin_id, discoverer);
+                        }
+                        if let Some(adapter) = tool_adapter {
+                            plugin_registry.register_tool_adapter(&plugin_id, adapter);
                         }
                     }
                 }

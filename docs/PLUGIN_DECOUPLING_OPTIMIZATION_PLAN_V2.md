@@ -530,7 +530,7 @@ flowchart LR
 | T3.2 Daemon 进程池 | 完成 | 按 `(plugin_id, pinned_hash)` 复用进程；并发上限 4；60s 空闲回收；`abort` 帧取消单个请求 |
 | T3.3 `ModelDiscoverer` 接入 | 完成 | `probe_models_for_account` 优先查注册表 discoverer；结果映射为 `source=live` 并登记 wire ID / 上下文档位；外部 Subprocess 插件在启动与安装路径注册 |
 | T3.4 能力解析 manifest 化 | 完成 | 新增 `AccountCapabilities` 与 `resolve_account_capabilities`；`capability_flags` 去除 `match tool_id`；未知插件不再乐观兜底；`storage` 合并判定改用解析结果 |
-| T3.5 `SubprocessPluginHost` 实现 `ToolAdapter` | 待开始 | — |
+| T3.5 `SubprocessPluginHost` 实现 `ToolAdapter` | 完成 | 由 `PluginManifest` 派生 `AdapterManifest`；账号域全方法走 JSON-RPC（Oneshot 一请求一进程、Daemon 复用池），同步本地探针按契约返回 `None`；错误码映射 `UnifiedErrorCode`；新增 `SessionBackup` 不透明句柄支持外部插件冷切回滚；启动与安装路径注册外部 Subprocess 适配器 |
 | T3.6 真实能力探针 | 待开始 | — |
 | T3.7 外部插件权限授权与审计 | 待开始 | — |
 

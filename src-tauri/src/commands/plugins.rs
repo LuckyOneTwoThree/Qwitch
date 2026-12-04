@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::adapter::ToolAdapter;
 use crate::domain::{AgentBindingStatus, WireProtocolKind};
 use crate::gateway::GatewayRuntime;
 use crate::plugins::{
@@ -121,6 +122,29 @@ pub(crate) fn build_external_model_discoverer(
     )
     .ok()
     .map(|host| Arc::new(host) as Arc<dyn crate::plugins::ModelDiscoverer>)
+}
+
+/// 为外部 Subprocess Egress/Hybrid 插件构建账号适配器。
+///
+/// 与 egress host / discoverer 共用同一 `(plugin_id, pinned_hash)` daemon 池 key，
+/// Daemon 模式下实际子进程仍会复用。
+pub(crate) fn build_external_tool_adapter(
+    manifest: &PluginManifest,
+    plugin_dir: &std::path::Path,
+    pinned_hash: &str,
+) -> Option<Arc<dyn ToolAdapter>> {
+    if !matches!(manifest.kind, PluginKind::Egress | PluginKind::Hybrid)
+        || manifest.transport != PluginTransport::Subprocess
+    {
+        return None;
+    }
+    SubprocessPluginHost::new(
+        manifest.clone(),
+        plugin_dir.to_path_buf(),
+        pinned_hash.to_string(),
+    )
+    .ok()
+    .map(|host| Arc::new(host) as Arc<dyn ToolAdapter>)
 }
 
 /// 从清单构建外部入口插件。非入口插件返回 `Ok(None)`；
@@ -421,6 +445,7 @@ pub async fn install_external_plugin_cmd(
 
     let transport = build_external_egress_transport(&manifest, &final_dir, &hash);
     let discoverer = build_external_model_discoverer(&manifest, &final_dir, &hash);
+    let tool_adapter = build_external_tool_adapter(&manifest, &final_dir, &hash);
     let now = Utc::now().to_rfc3339();
     let stored = StoredPluginState {
         plugin_id: manifest.id.clone(),
@@ -453,6 +478,9 @@ pub async fn install_external_plugin_cmd(
         }
         if let Some(discoverer) = discoverer {
             reg.register_model_discoverer(&manifest.id, discoverer);
+        }
+        if let Some(adapter) = tool_adapter {
+            reg.register_tool_adapter(&manifest.id, adapter);
         }
         sync_global_registry_snapshot(&reg);
         let rec = reg

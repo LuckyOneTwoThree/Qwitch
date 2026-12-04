@@ -17,14 +17,19 @@ use crate::adapter::external::{
     adapter_content_hash, is_valid_entry_args, is_valid_entry_command, resolve_exec_command,
     ALLOWED_PLUGIN_ENV_VARS,
 };
+use crate::adapter::{
+    restore_files, AdapterCapabilities, AdapterError, AdapterManifest, ClaimResult, SessionBackup,
+    ToolAdapter,
+};
 use crate::domain::{
     resolve_vendor_wire_model_id, split_scoped_model_id, CredentialEnvelope, PoolMember,
-    UpstreamModelOption, WireProtocolKind,
+    QuotaSnapshot, UnifiedErrorCode, UpstreamModelOption, WireProtocolKind,
 };
 use crate::gateway::ir::{
     to_upstream_anthropic_body, to_upstream_openai_chat_body, to_upstream_openai_responses_body,
     IrRequest,
 };
+use crate::platform::PlatformHost;
 use crate::plugins::egress::EgressTransport;
 use crate::plugins::manifest::{PluginEntry, PluginEntryMode, PluginManifest};
 
@@ -78,6 +83,95 @@ pub struct SubprocessStreamOutput {
     pub headers: HashMap<String, String>,
     pub body: Vec<u8>,
     pub auth_patch: Option<Value>,
+}
+
+/// 插件返回的 JSON-RPC 错误。保留插件声明的错误码，供 `ToolAdapter` 映射到
+/// [`UnifiedErrorCode`]；缺省或未知错误码一律降级为 `internal`。
+#[derive(Debug, Clone)]
+struct PluginRpcError {
+    code: Option<String>,
+    message: String,
+}
+
+impl PluginRpcError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            code: None,
+            message: message.into(),
+        }
+    }
+
+    /// 插件未实现该方法（`unsupported_capability` 或 JSON-RPC `method not found`）。
+    fn is_unsupported(&self) -> bool {
+        matches!(
+            self.code.as_deref(),
+            Some("unsupported_capability" | "method_not_found" | "-32601")
+        )
+    }
+
+    fn into_adapter_error(self) -> AdapterError {
+        AdapterError::Unified {
+            code: map_plugin_error_code(self.code.as_deref()),
+            message: self.message,
+        }
+    }
+}
+
+fn map_plugin_error_code(code: Option<&str>) -> UnifiedErrorCode {
+    match code.unwrap_or_default() {
+        "auth_expired" => UnifiedErrorCode::AuthExpired,
+        "risk_triggered" => UnifiedErrorCode::RiskTriggered,
+        "rate_limited" => UnifiedErrorCode::RateLimited,
+        "device_daily_limit_reached" => UnifiedErrorCode::DeviceDailyLimitReached,
+        "network_error" => UnifiedErrorCode::NetworkError,
+        "client_running" => UnifiedErrorCode::ClientRunning,
+        "client_not_found" => UnifiedErrorCode::ClientNotFound,
+        "unsupported_capability" => UnifiedErrorCode::UnsupportedCapability,
+        "invalid_input" | "invalid_credential" => UnifiedErrorCode::InvalidCredential,
+        _ => UnifiedErrorCode::InternalError,
+    }
+}
+
+/// 解析单帧 JSON-RPC 响应：优先返回 `result`，`error` 则带上插件错误码。
+fn parse_rpc_frame(frame: Value) -> Result<Value, PluginRpcError> {
+    if let Some(err) = frame.get("error") {
+        let code = err.get("code").map(|c| {
+            c.as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| c.to_string())
+        });
+        let message = err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("插件返回错误")
+            .to_string();
+        return Err(PluginRpcError { code, message });
+    }
+    Ok(frame.get("result").cloned().unwrap_or(Value::Null))
+}
+
+fn ensure_ok_result(value: &Value, method: &str) -> Result<(), AdapterError> {
+    let ok = match value {
+        Value::Null => true,
+        Value::Bool(ok) => *ok,
+        Value::Object(map) => map.get("ok").and_then(Value::as_bool).unwrap_or(true),
+        _ => true,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(AdapterError::Unified {
+            code: UnifiedErrorCode::InternalError,
+            message: format!("插件 {method} 返回失败"),
+        })
+    }
+}
+
+fn credential_from_value(value: Value) -> Result<CredentialEnvelope, AdapterError> {
+    serde_json::from_value(value).map_err(|e| AdapterError::Unified {
+        code: UnifiedErrorCode::InternalError,
+        message: format!("解析插件返回的凭据失败: {e}"),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -402,11 +496,32 @@ async fn open_daemon_call(
 
 pub struct SubprocessPluginHost {
     manifest: PluginManifest,
+    /// 由 `PluginManifest` 派生的账号适配器清单（供 `ToolAdapter` 同步读取）。
+    adapter_manifest: AdapterManifest,
     plugin_dir: PathBuf,
     entry: PluginEntry,
     pinned_hash: String,
     /// 完整性校验结果缓存（含失败结果），避免每次调用都全量哈希插件目录
     integrity_cache: std::sync::Mutex<Option<(Instant, Result<(), String>)>>,
+}
+
+fn adapter_manifest_from_plugin(manifest: &PluginManifest) -> AdapterManifest {
+    let profile = manifest.egress_profile.as_ref();
+    let caps = profile.map(|p| &p.account_capabilities);
+    AdapterManifest {
+        id: manifest.id.clone(),
+        name: manifest.name.clone(),
+        version: manifest.version.clone(),
+        is_builtin: false,
+        capabilities: AdapterCapabilities {
+            auth_methods: profile.map(|p| p.auth_methods.clone()).unwrap_or_default(),
+            supports_quota_query: caps.is_some_and(|c| c.supports_quota_query),
+            supports_daily_claim: caps.is_some_and(|c| c.supports_daily_claim),
+            supports_client_switch: caps.is_some_and(|c| c.supports_client_switch),
+            claim_requires_client_switch: caps.is_some_and(|c| c.claim_requires_client_switch),
+            supports_multi_instance: caps.is_some_and(|c| c.supports_multi_instance),
+        },
+    }
 }
 
 impl SubprocessPluginHost {
@@ -419,8 +534,10 @@ impl SubprocessPluginHost {
             .entry
             .clone()
             .ok_or_else(|| format!("subprocess 插件 {} 缺少 entry", manifest.id))?;
+        let adapter_manifest = adapter_manifest_from_plugin(&manifest);
         Ok(Self {
             manifest,
+            adapter_manifest,
             plugin_dir,
             entry,
             pinned_hash,
@@ -518,6 +635,133 @@ impl SubprocessPluginHost {
         }
         crate::platform::hide_console_tokio(&mut cmd);
         cmd
+    }
+
+    fn rpc_timeout(&self) -> Duration {
+        Duration::from_millis(self.entry.timeout_ms.clamp(1000, 60_000))
+    }
+
+    /// 只读 host 描述：外部插件据此定位客户端配置，内核不暴露 `qwitch.db` 路径。
+    fn host_descriptor(&self, host: &dyn PlatformHost) -> Value {
+        let tool_id = &self.manifest.id;
+        let config_dir = host
+            .client_config_dir(tool_id)
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned());
+        json!({
+            "toolId": tool_id,
+            "os": std::env::consts::OS,
+            "configDir": config_dir,
+        })
+    }
+
+    /// 账号域 RPC 入口：Daemon 模式复用进程池，Oneshot 模式一请求一进程。
+    async fn call_account_rpc(&self, method: &str, params: Value) -> Result<Value, PluginRpcError> {
+        if self.entry.mode == PluginEntryMode::Daemon {
+            self.call_account_rpc_daemon(method, params).await
+        } else {
+            self.call_account_rpc_oneshot(method, params).await
+        }
+    }
+
+    async fn call_account_rpc_oneshot(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, PluginRpcError> {
+        self.verify_integrity_async()
+            .await
+            .map_err(PluginRpcError::new)?;
+        let req_id = Uuid::new_v4().to_string();
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": method,
+            "params": params,
+        });
+        let mut child = self
+            .spawn_command()
+            .spawn()
+            .map_err(|e| PluginRpcError::new(format!("启动插件 {} 失败: {e}", self.manifest.id)))?;
+        let timeout = self.rpc_timeout();
+        let mut stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+
+        let result = tokio::time::timeout(timeout, async {
+            if let Some(mut s) = stdin.take() {
+                let mut line = request.to_string().into_bytes();
+                line.push(b'\n');
+                let _ = s.write_all(&line).await;
+                let _ = s.shutdown().await;
+            }
+            let Some(out) = stdout else {
+                return Err(PluginRpcError::new("插件无标准输出"));
+            };
+            let mut reader = BufReader::new(out);
+            while let Some(line) = read_bounded_line(&mut reader, MAX_SUBPROCESS_LINE_BYTES)
+                .await
+                .map_err(PluginRpcError::new)?
+            {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let parsed: Value = serde_json::from_str(trimmed)
+                    .map_err(|e| PluginRpcError::new(format!("解析插件响应失败: {e}")))?;
+                if parsed.get("id").and_then(Value::as_str) != Some(req_id.as_str()) {
+                    continue;
+                }
+                return parse_rpc_frame(parsed);
+            }
+            Err(PluginRpcError::new(format!(
+                "插件 {} 未返回 {method} 响应",
+                self.manifest.id
+            )))
+        })
+        .await;
+
+        // 请求结束（成功、失败或超时）都主动回收，避免继承管道的孙进程把 wait 挂死。
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        match result {
+            Ok(inner) => inner,
+            Err(_) => Err(PluginRpcError::new(format!(
+                "插件 {} {method} 超时",
+                self.manifest.id
+            ))),
+        }
+    }
+
+    async fn call_account_rpc_daemon(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, PluginRpcError> {
+        let req_id = Uuid::new_v4().to_string();
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": method,
+            "params": params,
+        });
+        let mut call = open_daemon_call(self, request)
+            .await
+            .map_err(PluginRpcError::new)?;
+        let frame = call
+            .next_frame(self.rpc_timeout())
+            .await
+            .map_err(PluginRpcError::new)?;
+        call.finish();
+        if let Some(event) = frame.get("event").and_then(Value::as_str) {
+            let message = frame
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("未提供错误信息");
+            return Err(PluginRpcError::new(format!(
+                "插件 {method} 返回了非账号响应事件 {event}: {message}"
+            )));
+        }
+        parse_rpc_frame(frame)
     }
 
     pub async fn discover_models(
@@ -1425,11 +1669,210 @@ impl EgressTransport for SubprocessPluginHost {
     }
 }
 
+#[async_trait]
+impl ToolAdapter for SubprocessPluginHost {
+    fn manifest(&self) -> &AdapterManifest {
+        &self.adapter_manifest
+    }
+
+    // 以下同步探针按 `ToolAdapter` 契约严禁联网或拉起外部解密子进程；
+    // 外部子进程插件无法在同步上下文内完成 RPC，故一律返回「无法判断」。
+    fn detect_local_active_uid(&self, _host: &dyn PlatformHost) -> Option<String> {
+        None
+    }
+
+    fn detect_local_logged_out(&self, _host: &dyn PlatformHost) -> Option<bool> {
+        None
+    }
+
+    fn daily_claim_device_key(&self) -> Option<String> {
+        None
+    }
+
+    async fn import_from_local(
+        &self,
+        host: &dyn PlatformHost,
+    ) -> Result<CredentialEnvelope, AdapterError> {
+        let value = self
+            .call_account_rpc(
+                "account.importLocal",
+                json!({ "host": self.host_descriptor(host) }),
+            )
+            .await
+            .map_err(PluginRpcError::into_adapter_error)?;
+        credential_from_value(value)
+    }
+
+    async fn parse_manual_token(
+        &self,
+        raw_input: &str,
+    ) -> Result<CredentialEnvelope, AdapterError> {
+        let value = self
+            .call_account_rpc("account.parseToken", json!({ "rawInput": raw_input }))
+            .await
+            .map_err(PluginRpcError::into_adapter_error)?;
+        credential_from_value(value)
+    }
+
+    async fn inspect_quota(
+        &self,
+        cred: &CredentialEnvelope,
+    ) -> Result<QuotaSnapshot, AdapterError> {
+        let value = self
+            .call_account_rpc("account.inspectQuota", json!({ "credential": cred }))
+            .await
+            .map_err(PluginRpcError::into_adapter_error)?;
+        serde_json::from_value(value).map_err(|e| AdapterError::Unified {
+            code: UnifiedErrorCode::InternalError,
+            message: format!("解析插件返回的额度失败: {e}"),
+        })
+    }
+
+    async fn claim_daily(
+        &self,
+        cred: &CredentialEnvelope,
+        precheck: Option<&QuotaSnapshot>,
+    ) -> Result<ClaimResult, AdapterError> {
+        let device_key = self
+            .daily_claim_device_key_for(cred)
+            .unwrap_or_else(|| cred.uid.clone());
+        let day = chrono::Utc::now().format("%Y-%m-%d");
+        let mut params = json!({
+            "credential": cred,
+            "idempotencyKey": format!("{}:{day}:{device_key}", cred.tool_id),
+        });
+        if let Some(precheck) = precheck {
+            params["precheck"] = serde_json::to_value(precheck).unwrap_or(Value::Null);
+        }
+        let value = self
+            .call_account_rpc("account.claimDaily", params)
+            .await
+            .map_err(PluginRpcError::into_adapter_error)?;
+        serde_json::from_value(value).map_err(|e| AdapterError::Unified {
+            code: UnifiedErrorCode::InternalError,
+            message: format!("解析插件返回的签到结果失败: {e}"),
+        })
+    }
+
+    async fn refresh_credential(
+        &self,
+        cred: &CredentialEnvelope,
+    ) -> Result<Option<CredentialEnvelope>, AdapterError> {
+        self.account_refresh(cred, false).await
+    }
+
+    async fn force_refresh_credential(
+        &self,
+        cred: &CredentialEnvelope,
+    ) -> Result<Option<CredentialEnvelope>, AdapterError> {
+        self.account_refresh(cred, true).await
+    }
+
+    async fn fetch_account_profile(
+        &self,
+        cred: &CredentialEnvelope,
+    ) -> Option<(Option<String>, Option<String>)> {
+        let value = self
+            .call_account_rpc("account.fetchProfile", json!({ "credential": cred }))
+            .await
+            .ok()?;
+        if value.is_null() {
+            return None;
+        }
+        let name = value
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let email = value
+            .get("email")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        Some((name, email))
+    }
+
+    async fn apply_session(
+        &self,
+        host: &dyn PlatformHost,
+        cred: &CredentialEnvelope,
+    ) -> Result<(), AdapterError> {
+        let value = self
+            .call_account_rpc(
+                "account.applySession",
+                json!({
+                    "credential": cred,
+                    "host": self.host_descriptor(host),
+                }),
+            )
+            .await
+            .map_err(PluginRpcError::into_adapter_error)?;
+        ensure_ok_result(&value, "account.applySession")
+    }
+
+    async fn backup_session(&self, host: &dyn PlatformHost) -> Result<SessionBackup, AdapterError> {
+        match self
+            .call_account_rpc(
+                "account.backupSession",
+                json!({ "host": self.host_descriptor(host) }),
+            )
+            .await
+        {
+            Ok(value) => Ok(SessionBackup::default().with_opaque(value)),
+            // 插件不提供备份不影响切号主流程：退化为无备份。
+            Err(e) if e.is_unsupported() => Ok(SessionBackup::default()),
+            Err(e) => Err(e.into_adapter_error()),
+        }
+    }
+
+    async fn restore_session(
+        &self,
+        host: &dyn PlatformHost,
+        backup: &SessionBackup,
+    ) -> Result<(), AdapterError> {
+        let Some(opaque) = backup.opaque_payload() else {
+            return restore_files(backup);
+        };
+        let value = self
+            .call_account_rpc(
+                "account.restoreSession",
+                json!({
+                    "host": self.host_descriptor(host),
+                    "backup": opaque,
+                }),
+            )
+            .await
+            .map_err(PluginRpcError::into_adapter_error)?;
+        ensure_ok_result(&value, "account.restoreSession")
+    }
+}
+
+impl SubprocessPluginHost {
+    async fn account_refresh(
+        &self,
+        cred: &CredentialEnvelope,
+        force: bool,
+    ) -> Result<Option<CredentialEnvelope>, AdapterError> {
+        let value = self
+            .call_account_rpc(
+                "account.refresh",
+                json!({ "credential": cred, "force": force }),
+            )
+            .await
+            .map_err(PluginRpcError::into_adapter_error)?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        credential_from_value(value).map(Some)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::CredentialPayload;
-    use crate::plugins::manifest::{PluginBrand, PluginEntryMode, PluginKind, PluginTransport};
+    use crate::domain::{AuthMethod, CredentialPayload};
+    use crate::plugins::manifest::{
+        EgressAccountCapabilities, EgressProfile, PluginBrand, PluginEntryMode, PluginKind,
+        PluginTransport,
+    };
 
     fn has_node() -> bool {
         std::process::Command::new("node")
@@ -1690,6 +2133,171 @@ rl.on('line', (line) => {
             .unwrap();
         assert_eq!((status, body.as_str()), (200, "ok"));
         assert_eq!(starts(), 2, "空闲回收后应重新启动 daemon");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T3.5：外部 subprocess 插件通过 `ToolAdapter` 全方法 RPC 完成
+    /// 导入 / 解析令牌 / 查额 / 签到 / 刷新 / 冷切（备份→写回→回滚）。
+    #[tokio::test]
+    async fn tool_adapter_imports_queries_claims_and_cold_switches() {
+        if !has_node() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("qwitch_account_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = r#"
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  const id = req.id;
+  const reply = (result) => {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+    process.exit(0);
+  };
+  const reject = (code, message) => {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }) + '\n');
+    process.exit(0);
+  };
+  const cred = (uid, token) => ({
+    tool_id: 'acct_sub_test',
+    uid,
+    display_name: null,
+    display_email: null,
+    payload: {
+      kind: 'token',
+      access_token: token,
+      refresh_token: null,
+      expires_at: null,
+      extra: {}
+    }
+  });
+  switch (req.method) {
+    case 'account.importLocal':
+      return reply(cred('u-import', 'tok_import'));
+    case 'account.parseToken':
+      return reply(cred('u-parse', req.params.rawInput));
+    case 'account.inspectQuota':
+      return reply({
+        planName: 'Pro',
+        claimStatus: 'available',
+        buckets: [],
+        fetchedAt: '2026-12-04T00:00:00Z'
+      });
+    case 'account.claimDaily':
+      if (!req.params.idempotencyKey) return reject('invalid_input', 'missing idempotencyKey');
+      return reply({ claimed: true, rewardSummary: 'ok', updatedQuota: null });
+    case 'account.refresh':
+      return reply(cred('u-refreshed', req.params.force ? 'tok_forced' : 'tok_refreshed'));
+    case 'account.fetchProfile':
+      return reply({ name: 'New Name', email: 'a@b.c' });
+    case 'account.applySession':
+      return reply({ ok: true });
+    case 'account.backupSession':
+      return reply({ files: { 'session.json': 'orig' } });
+    case 'account.restoreSession':
+      if (!req.params.backup || req.params.backup.files['session.json'] !== 'orig') {
+        return reject('internal', 'backup missing');
+      }
+      return reply({ ok: true });
+    default:
+      return reject('unsupported_capability', 'unsupported method');
+  }
+});
+"#;
+        std::fs::write(dir.join("account.mjs"), script).unwrap();
+        let manifest = PluginManifest {
+            schema_version: 2,
+            id: "acct_sub_test".into(),
+            name: "Account Test".into(),
+            version: "1.0.0".into(),
+            kind: PluginKind::Egress,
+            transport: PluginTransport::Subprocess,
+            platforms: Vec::new(),
+            brand: PluginBrand::default(),
+            entry: Some(PluginEntry {
+                command: "node".into(),
+                args: vec!["account.mjs".into()],
+                mode: PluginEntryMode::Oneshot,
+                timeout_ms: 10_000,
+            }),
+            egress_profile: Some(EgressProfile {
+                auth_methods: vec![AuthMethod::LocalImport, AuthMethod::TokenPaste],
+                account_capabilities: EgressAccountCapabilities {
+                    supports_quota_query: true,
+                    supports_daily_claim: true,
+                    supports_client_switch: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            ingress_profile: None,
+        };
+        std::fs::write(
+            dir.join("manifest.json"),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let hash = adapter_content_hash(&dir).unwrap();
+        let adapter: Arc<dyn ToolAdapter> =
+            Arc::new(SubprocessPluginHost::new(manifest, dir.clone(), hash).unwrap());
+        let platform = crate::platform::NativePlatformHost;
+        let cred = dummy_cred("acct_sub_test");
+
+        // 清单派生的能力必须如实反映外部插件声明。
+        assert_eq!(adapter.manifest().id, "acct_sub_test");
+        assert!(!adapter.manifest().is_builtin);
+        assert!(adapter.manifest().capabilities.supports_quota_query);
+        assert!(adapter.manifest().capabilities.supports_daily_claim);
+        assert!(adapter.manifest().capabilities.supports_client_switch);
+        assert_eq!(adapter.manifest().capabilities.auth_methods.len(), 2);
+
+        let imported = adapter.import_from_local(&platform).await.unwrap();
+        assert_eq!(imported.uid, "u-import");
+
+        let parsed = adapter.parse_manual_token("raw-token").await.unwrap();
+        assert_eq!(parsed.uid, "u-parse");
+        assert!(matches!(
+            parsed.payload,
+            CredentialPayload::Token {
+                ref access_token,
+                ..
+            } if access_token == "raw-token"
+        ));
+
+        let quota = adapter.inspect_quota(&cred).await.unwrap();
+        assert_eq!(quota.plan_name.as_deref(), Some("Pro"));
+
+        let claim = adapter.claim_daily(&cred, Some(&quota)).await.unwrap();
+        assert!(claim.claimed);
+
+        let refreshed = adapter.refresh_credential(&cred).await.unwrap().unwrap();
+        assert_eq!(refreshed.uid, "u-refreshed");
+        let forced = adapter
+            .force_refresh_credential(&cred)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            forced.payload,
+            CredentialPayload::Token {
+                ref access_token,
+                ..
+            } if access_token == "tok_forced"
+        ));
+
+        let profile = adapter.fetch_account_profile(&cred).await.unwrap();
+        assert_eq!(profile.0.as_deref(), Some("New Name"));
+        assert_eq!(profile.1.as_deref(), Some("a@b.c"));
+
+        // 冷切：备份句柄由插件自管，内核只在回滚时原样回传。
+        let backup = adapter.backup_session(&platform).await.unwrap();
+        assert!(backup.opaque_payload().is_some());
+        adapter.apply_session(&platform, &cred).await.unwrap();
+        adapter.restore_session(&platform, &backup).await.unwrap();
 
         let _ = std::fs::remove_dir_all(&dir);
     }

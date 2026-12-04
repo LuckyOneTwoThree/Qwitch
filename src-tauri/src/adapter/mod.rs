@@ -82,6 +82,11 @@ enum BackupEntry {
 pub struct SessionBackup {
     entries: Vec<(std::path::PathBuf, BackupEntry)>,
     _temp_dir: Option<std::sync::Arc<BackupTempDir>>,
+    /// 外部子进程插件自管的备份句柄：内核不解析，只在回滚时原样回传。
+    ///
+    /// 内置适配器把备份落到 `entries`；外部插件无法把文件内容交给内核，
+    /// 因此用不透明 JSON 承载插件侧的快照标识。
+    opaque: Option<serde_json::Value>,
 }
 
 impl SessionBackup {
@@ -95,6 +100,16 @@ impl SessionBackup {
 
     pub fn backed_up_paths(&self) -> impl Iterator<Item = &std::path::Path> {
         self.entries.iter().map(|(p, _)| p.as_path())
+    }
+
+    /// 外部插件自管备份句柄（原样回传，不做解释）。
+    pub fn opaque_payload(&self) -> Option<&serde_json::Value> {
+        self.opaque.as_ref()
+    }
+
+    pub fn with_opaque(mut self, payload: serde_json::Value) -> Self {
+        self.opaque = Some(payload);
+        self
     }
 }
 
@@ -172,6 +187,7 @@ pub fn backup_files(paths: &[std::path::PathBuf]) -> Result<SessionBackup, Adapt
     Ok(SessionBackup {
         entries,
         _temp_dir: temp_dir,
+        opaque: None,
     })
 }
 

@@ -30,3 +30,6 @@ probe-out/
 qwitch/
 *.snapshot/
 *.bak/
+
+# Trae 分享包临时产物（本地生成，不随仓库分发）
+.trae-html-share-packages/

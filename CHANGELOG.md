@@ -60,6 +60,18 @@
 - **Trae / Responses 兼容**：Trae 缺 `max_output_tokens` 时按上下文窗口收敛 `max_tokens`，多模态块以占位符保留；Trae 上游缺终止事件时明确标记截断；Responses 客户端保留 reasoning item 与思考增量；上游工具调用 id 为空时按序号兜底。
 - **前端交互与决策工具一致性**：路由模拟直接采用后端权威结果，冷却、disabled、桌面端活跃探测与插件能力与真实路由同源，不再展示前端推演和查不到的 trace id；台账批量查额/批量启停改为整批一次同步 + 一条成功/失败汇总；「昨天 HH:MM」统一按 CST；冷切客户端状态探测失败保留安全默认值并提示；复制成功后才显示「已复制」；筛选变化后恢复路由观测自动跟随。
 - **异常兜底**：前端补齐 `unhandledrejection` / `error` 全局捕获；Rust 增加 panic hook，将线程、位置与负载写入数据目录 `panic.log`。
+- **上游中文鉴权错误体不再触发崩溃（P0）**：`redact_secrets` 的 Bearer 分支对 `&str` 做字节下标切片 `rest[..7]`，第 7 字节落在多字节字符中间即 panic（`认证失败：凭据已过期` 必崩）。国内平台上游客服/鉴权错误体几乎全中文，命中后连接任务直接 unwinding：客户端断连、不 failover、不写路由观测。改用字节安全比较并补非 ASCII 回归测试。
+- **批量任务失败不再显示绿色「已完成」**：批量终态由命令层无条件补发，会把调度器刚发出的「成功 N 个，跳过 M 个，异常 K 个」覆盖成通用文案；而前端对查额批次直接短路判定成功，真机路径又从不设置 `outcome`。现在 `outcome`（success / failure / all-skipped）由后端按真实计数归类下发，命令层仅在 panic 或调度器返回错误时补发终态。
+- **上游错误体在落库与回客户端前脱敏**：此前只有鉴权失效分支脱敏，通用 HTTP 错误分支会把上游原文写进 `gateway_request_logs.attempts_json` 并回显客户端（上游常回显 `Authorization` / `api_key` / `sk-`）。现在拼装 `detail` 时即脱敏，存储层序列化前再兜底一次。
+- **「测试连接」不再把库内 Key 发往改过的 Base URL**：编辑已保存厂商后修改 Base URL 且未填 Key 时，后端曾取出库内首把真实 Key 向新地址发起请求（并可把库内真实账号标成 expired）。现在表单地址与库内不一致即视为「未保存的预演」：不复用库内凭据、不回写账号状态与模型缓存。
+- **跨协议流式不再静默吞掉上游错误帧**：OpenAI↔Anthropic↔Responses 四条 relay 只认内容事件，上游 200 + `{"error":...}` / `response.failed` 帧会落进默认分支丢弃，随后照常补 `finish_reason` + `[DONE]`：客户端把截断内容当成功空回复、不重试，观测页还记为成功。现在识别错误帧即中止，按目标协议下发 error / `response.failed` 并把 trace 改记为失败。
+- **中断语义统一**：豆包 `SseEmitter::fail` 与跨协议 relay 中断分支不再在 error 之后补 `data: [DONE]`（`[DONE]` 是正常收尾信号）；空 `tool_call_id` 的序号兜底统一到流式帧与 `response.completed` 两处，避免同一次响应的 `call_id` 前后不一致。
+- **Responses SSE 补齐思考增量**：`to_openai_responses_sse` 曾跳过 reasoning item，导致流式事件的 `output_index` 与 `response.completed.response.output` 下标整体错位、客户端收不到思考增量。现在按官方事件序列下发 reasoning 并把 message / function_call 顺延。
+- **2xx 携带错误体先归一化再决定刷新**：`error_code_in_success_body` 原本在 401 单飞刷新判定之后执行，200 + 鉴权错误体永远走不到刷新；同时补上 `auth_expired` / `authentication_error` / `invalid_api_key` 一类显式错误类型到 401、限流类到 429 的映射。
+- **文本护栏超限放回的收尾与序号**：超过 8 MiB 放回并下发结构化 `tool_calls` 后，上游再发 `finish_reason: "stop"` 不再原样透出；二次扣留的工具序号从水位接续，不会覆盖先前已发出的调用。
+- **探测型子进程统一限时**：`bun` / `node` / `scutil --proxy` / `opencode --version`、macOS `defaults read`、Windows 自启动 `reg add`、非 macOS `pkill` 全部改走 5s 限时执行，消除「启动挂死 + `spawn_blocking` 线程无上界泄漏」。
+- **真实 UID 升级 fallback 行**：修正前一条「刷新 uid_hash」实际为空操作的问题——真实 UID 到来时用「同一份凭据」找回 fallback 行并就地升级，不再新增重复账号（两条都会进号池候选，旧凭据还会引发上游 401）。
+- **插件信任弹窗标签国际化**：入口命令与上游地址两行标签不再硬编码简体中文，繁中/英文界面不再混入简体。
 
 ### 安全
 

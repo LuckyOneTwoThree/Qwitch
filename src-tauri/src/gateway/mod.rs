@@ -1007,9 +1007,19 @@ fn auth_expired_reason(tool_id: &str, body: &str) -> String {
     snippet
 }
 
+/// 上游错误体 → 可直接进 `RoutingAttempt.detail` / 回给客户端的片段。
+///
+/// `detail` 会随 `attempts_json` 落进 SQLite 并在观测页展示，同一段文本还会被当作
+/// 失败摘要回给客户端，因此上游原文必须先截断再脱敏。之前只有鉴权失效分支走了
+/// `auth_expired_reason`（内部脱敏），通用 `HttpError` 两处直接切了原文。
+fn redact_upstream_body(body: &str, take: usize) -> String {
+    let snippet: String = body.chars().take(take).collect();
+    redact_secrets(&snippet)
+}
+
 /// 上游错误体里常回显请求里的凭据（Bearer、access_token、api_key、JWT、sk- 前缀密钥等）。
 /// 这些串会随 routing attempt 落库并在观测页展示，必须在入库前抹掉。
-fn redact_secrets(input: &str) -> String {
+pub(crate) fn redact_secrets(input: &str) -> String {
     const SENSITIVE_KEYS: [&str; 8] = [
         "access_token",
         "refresh_token",
@@ -7372,7 +7382,7 @@ async fn handle_http_connection(
                                 latency_ms: t_hop.elapsed().as_millis() as u64,
                                 detail: format!(
                                     "上游 HTTP {code}（非限流）: {}",
-                                    body_txt.chars().take(120).collect::<String>()
+                                    redact_upstream_body(&body_txt, 120)
                                 ),
                             });
                             break;
@@ -7575,10 +7585,7 @@ async fn handle_http_connection(
                     tier: Some(cand.tier),
                     outcome: RoutingAttemptOutcome::HttpError,
                     latency_ms: t_hop.elapsed().as_millis() as u64,
-                    detail: format!(
-                        "HTTP {code}: {}",
-                        err_body.chars().take(80).collect::<String>()
-                    ),
+                    detail: format!("HTTP {code}: {}", redact_upstream_body(&err_body, 80)),
                 });
             }
             Err(e) => {
@@ -8930,9 +8937,25 @@ mod tests {
         assert_eq!(redact_secrets("xBearing ok"), "xBearing ok");
     }
 
+    /// 回归：通用 HttpError 分支曾把上游错误体原文塞进 detail——既写进
+    /// `gateway_request_logs.attempts_json`，又被当作失败摘要回给客户端。
+    #[test]
+    fn upstream_error_detail_is_redacted_before_storage_and_client() {
+        let body = r#"{"error":{"message":"bad request"},"received":{"Authorization":"Bearer sk-abcdefghijklmnop","api_key":"ak-1234567890"}}"#;
+        let detail = redact_upstream_body(body, 200);
+        assert!(!detail.contains("sk-abcdefghijklmnop"), "{detail}");
+        assert!(!detail.contains("ak-1234567890"), "{detail}");
+        assert!(detail.contains("***"), "{detail}");
+        // 中文错误体不能因为脱敏而 panic（与 P0 同一函数）
+        let zh = redact_upstream_body("认证失败：凭据已过期，token 已吊销", 200);
+        assert!(zh.contains("认证失败"), "{zh}");
+        // 超长正文按字符截断，不会切在字节中间
+        let long = "失".repeat(300);
+        assert_eq!(redact_upstream_body(&long, 10).chars().count(), 10);
+    }
+
     #[test]
     fn auth_expired_reason_handles_chinese_upstream_error_body() {
-        // 端到端：这正是 panic 的实际触发路径（鉴权失效分支直接喂上游原文）
         let r = auth_expired_reason(
             "doubaowork",
             r#"{"error_msg":"认证失败：凭据已过期，请重新登录","error_code":"10001"}"#,

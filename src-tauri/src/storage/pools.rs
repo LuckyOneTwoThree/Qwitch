@@ -210,6 +210,24 @@ fn stash_aad(agent_id: TargetAgentId, file_path: &str) -> Vec<u8> {
     format!("stash:{}:{file_path}", agent_id.as_str()).into_bytes()
 }
 
+/// 落库前对每条 attempt 的 `detail` 再做一次脱敏。
+///
+/// `detail` 会把上游错误体截断后拼进来，而上游错误体常回显请求里的
+/// `Authorization` / `api_key` / `sk-` 密钥。这些明文一旦写进
+/// `gateway_request_logs.attempts_json` 就会长期驻留，并原样显示在观测页。
+/// 网关侧已在拼装 `detail` 时脱敏，这里是存储层的兜底（新增 attempt 构造点时不会再漏）。
+fn attempts_json_for_storage(attempts: &[RoutingAttempt]) -> Result<String, StorageError> {
+    let redacted: Vec<RoutingAttempt> = attempts
+        .iter()
+        .map(|a| {
+            let mut cloned = a.clone();
+            cloned.detail = crate::gateway::redact_secrets(&a.detail);
+            cloned
+        })
+        .collect();
+    Ok(serde_json::to_string(&redacted)?)
+}
+
 impl QwitchDatabase {
     pub fn detect_codearts_auth_mode(
         &self,
@@ -2138,7 +2156,7 @@ impl QwitchDatabase {
                 trace.cache_affinity_hit as i64,
                 trace.ttft_ms as i64,
                 trace.total_tokens as i64,
-                serde_json::to_string(&trace.attempts)?,
+                attempts_json_for_storage(&trace.attempts)?,
                 now
             ],
         )?;
@@ -2189,7 +2207,7 @@ impl QwitchDatabase {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         conn.execute(
             "UPDATE gateway_request_logs SET status = ?1, attempts_json = ?2 WHERE trace_id = ?3",
-            params![status_str, serde_json::to_string(attempts)?, trace_id],
+            params![status_str, attempts_json_for_storage(attempts)?, trace_id],
         )?;
         Ok(())
     }
@@ -2793,5 +2811,51 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::*;
+    use crate::domain::RoutingAttemptOutcome;
+
+    fn attempt(detail: &str) -> RoutingAttempt {
+        RoutingAttempt {
+            account_label: "账号 A".into(),
+            tool_id: "doubaowork".into(),
+            model: "doubao-pro".into(),
+            tier: None,
+            outcome: RoutingAttemptOutcome::HttpError,
+            latency_ms: 12,
+            detail: detail.to_string(),
+        }
+    }
+
+    /// 上游错误体常回显请求凭据，落库前必须抹掉（此前只有鉴权失效分支做脱敏）。
+    #[test]
+    fn storage_redacts_credentials_in_attempt_details() {
+        let attempts = vec![attempt(
+            r#"上游 HTTP 400（非限流）: {"error":"invalid","echo":{"Authorization":"Bearer sk-abcdefghijklmnopqrst","api_key":"ak-1234567890"}}"#,
+        )];
+        let json = attempts_json_for_storage(&attempts).expect("serialize");
+        assert!(!json.contains("sk-abcdefghijklmnopqrst"), "{json}");
+        assert!(!json.contains("ak-1234567890"), "{json}");
+        assert!(json.contains("***"), "{json}");
+        // 结构本身必须仍然是合法 JSON，且非敏感内容保留
+        let back: Vec<RoutingAttempt> = serde_json::from_str(&json).expect("valid json");
+        assert_eq!(back.len(), 1);
+        assert!(
+            back[0].detail.contains("上游 HTTP 400"),
+            "{:?}",
+            back[0].detail
+        );
+    }
+
+    #[test]
+    fn storage_keeps_plain_details_untouched() {
+        let attempts = vec![attempt("HTTP 429 限流，置入 30s 冷却并切换下一账号")];
+        let json = attempts_json_for_storage(&attempts).expect("serialize");
+        assert!(json.contains("HTTP 429 限流"), "{json}");
+        assert!(!json.contains("***"), "{json}");
     }
 }

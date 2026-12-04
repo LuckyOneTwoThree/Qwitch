@@ -33,41 +33,67 @@ fn unsupported_platform() -> AdapterError {
 }
 
 /// 从 Keychain 读取 `<AppName> Safe Storage` 的密码。
+///
+/// 走 `/usr/bin/security` 子进程：这条命令在需要授权时会弹系统密码框，
+/// **用户不点它就永远不返回**。所以必须带上限——早期实现直接 `Command::output()`
+/// 等待，实测本机每次要卡 ~10s，最坏情况（钥匙串被锁 / 弹窗没人理）会把
+/// 「导入账号 / 切号」这条路径的线程永久挂住。
 #[cfg(target_os = "macos")]
 pub(crate) fn macos_safe_storage_password(app_name: &str) -> Result<String, AdapterError> {
-    use std::process::Command;
+    // 单测不碰真实钥匙串：既避免每次跑套件都等系统授权（实测 ~10s/次），
+    // 也让用例不依赖本机是否装过豆包/码道。
+    #[cfg(test)]
+    {
+        let _ = app_name;
+        Ok("qwitch-test-safe-storage".to_string())
+    }
 
-    let service = format!("{app_name} Safe Storage");
-    let output = Command::new("security")
-        .args([
+    #[cfg(not(test))]
+    {
+        use std::process::Command;
+        use std::time::Duration;
+
+        // 授权弹窗要留出用户输入密码的时间；超时即强杀，绝不让线程无限等待
+        const LOOKUP_TIMEOUT: Duration = Duration::from_secs(15);
+        let service = format!("{app_name} Safe Storage");
+        let mut cmd = Command::new("security");
+        cmd.args([
             "find-generic-password",
             "-s",
             &service,
             "-a",
             app_name,
             "-w",
-        ])
-        .output()
-        .map_err(|e| AdapterError::Unified {
-            code: UnifiedErrorCode::InternalError,
-            message: format!("调用 security 读取钥匙串失败: {e}"),
+        ]);
+        let output = crate::platform::run_command_with_timeout(cmd, LOOKUP_TIMEOUT).map_err(|e| {
+            AdapterError::Unified {
+                code: UnifiedErrorCode::InternalError,
+                message: if e.kind() == std::io::ErrorKind::TimedOut {
+                    format!(
+                        "读取钥匙串条目「{service}」超时（系统授权弹窗未被确认），请在「钥匙串访问」中允许 Qwitch 访问该条目后重试"
+                    )
+                } else {
+                    format!("调用 security 读取钥匙串失败: {e}")
+                },
+            }
         })?;
-    if !output.status.success() {
-        return Err(AdapterError::Unified {
-            code: UnifiedErrorCode::InvalidCredential,
-            message: format!(
-                "未能从钥匙串读取「{service}」，请在系统「钥匙串访问」中允许 Qwitch 访问该条目"
-            ),
-        });
+        if !output.status.success() {
+            return Err(AdapterError::Unified {
+                code: UnifiedErrorCode::InvalidCredential,
+                message: format!(
+                    "未能从钥匙串读取「{service}」，请在系统「钥匙串访问」中允许 Qwitch 访问该条目"
+                ),
+            });
+        }
+        let pw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if pw.is_empty() {
+            return Err(AdapterError::Unified {
+                code: UnifiedErrorCode::InvalidCredential,
+                message: format!("钥匙串条目「{service}」为空"),
+            });
+        }
+        Ok(pw)
     }
-    let pw = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if pw.is_empty() {
-        return Err(AdapterError::Unified {
-            code: UnifiedErrorCode::InvalidCredential,
-            message: format!("钥匙串条目「{service}」为空"),
-        });
-    }
-    Ok(pw)
 }
 
 #[cfg(not(target_os = "macos"))]

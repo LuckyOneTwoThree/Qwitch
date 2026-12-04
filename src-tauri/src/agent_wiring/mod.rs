@@ -3161,9 +3161,12 @@ fn restart_codex_desktop_app() {
         if !running {
             continue;
         }
-        let _ = Command::new("osascript")
-            .args(["-e", &format!("tell application \"{name}\" to quit")])
-            .output();
+        // 退出请求可能被应用自己的模态框（未保存文档、更新提示）挡住，
+        // 无上限等待会把「接入 Agent」这条路径一起挂死；限时后下面还有轮询兜底。
+        let mut quit_cmd = Command::new("osascript");
+        quit_cmd.args(["-e", &format!("tell application \"{name}\" to quit")]);
+        let _ =
+            crate::platform::run_command_with_timeout(quit_cmd, std::time::Duration::from_secs(5));
         for _ in 0..24 {
             std::thread::sleep(std::time::Duration::from_millis(250));
             let still = Command::new("pgrep")

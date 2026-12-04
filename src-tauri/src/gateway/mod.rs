@@ -2214,10 +2214,68 @@ fn error_code_in_success_body(body_txt: &str) -> Option<u16> {
     }
     if is_auth_expired_response(200, trimmed) {
         Some(401)
-    } else if is_concurrency_limit_response(200, trimmed) {
+    } else if is_concurrency_limit_response(200, trimmed) || looks_like_rate_limit_body(trimmed) {
         Some(429)
+    } else if looks_like_auth_error_body(trimmed) {
+        // 显式鉴权类错误类型（如 `{"error":{"type":"auth_expired"}}`）：不依赖厂商
+        // 错误码 needle，直接按 401 处理，才能进入单飞刷新分支而不是当成通用 502。
+        Some(401)
     } else {
         Some(502)
+    }
+}
+
+/// 2xx 响应体里的错误是否属于「限流」类（可冷却 + Failover）。
+///
+/// 注意不含 `overloaded`：Anthropic 的 overloaded_error 属于服务端过载，走通用 502
+/// failover 即可（保持既有语义），不属于需要给该账号打冷却的限流。
+fn looks_like_rate_limit_body(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    [
+        "rate_limit",
+        "too many requests",
+        "throttl",
+        "insufficient_quota",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// 2xx 响应体里的错误是否属于「凭据/鉴权」类。
+///
+/// `is_auth_expired_response` 只认华为云一类厂商错误码；而多数兼容实现用
+/// `error.type` / `error.code` 表达鉴权失效（`auth_expired`、`authentication_error`、
+/// `invalid_api_key`…）。这类体若不识成 401，就会被归成通用 502，既不触发
+/// `auto_refresh_on_401` 单飞刷新，也不会把账号标过期。
+fn looks_like_auth_error_body(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    [
+        "auth_expired",
+        "authentication_error",
+        "invalid_api_key",
+        "invalid_token",
+        "token_expired",
+        "unauthorized",
+        "permission_denied",
+        "insufficient_permissions",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// 把 2xx 响应体里的错误还原成可路由的错误状态码。
+///
+/// 必须在「是否要单飞刷新」判定**之前**执行：否则 200 + 鉴权错误体的响应会在刷新
+/// 判定时以 `(200, ...)` 落空（`is_auth_expired_response(200, ..)` 不命中厂商码），
+/// 等还原成 401 时刷新早已错过。
+fn normalize_success_body_error(res: &mut Result<(u16, String), String>) {
+    if let Ok((code, body)) = res {
+        if (200..300).contains(code) {
+            if let Some(err_code) = error_code_in_success_body(body) {
+                let body = body.clone();
+                *res = Ok((err_code, body));
+            }
+        }
     }
 }
 
@@ -7526,6 +7584,9 @@ async fn handle_http_connection(
             continue;
         }
         let mut res = call_upstream_member(cand, &cred, &ir_req, &plan.effective_model).await;
+        // 先还原 2xx 错误体，再判「是否需要单飞刷新」——顺序反了就会漏掉
+        // 「HTTP 200 + 鉴权错误体」这种上游（见 normalize_success_body_error 注释）。
+        normalize_success_body_error(&mut res);
 
         if let Ok((code, ref body_txt)) = res {
             if is_auth_expired_response(code, body_txt)
@@ -7604,6 +7665,7 @@ async fn handle_http_connection(
                         });
                         res =
                             call_upstream_member(cand, &cred, &ir_req, &plan.effective_model).await;
+                        normalize_success_body_error(&mut res);
                     }
                 }
             }
@@ -7613,18 +7675,7 @@ async fn handle_http_connection(
             if is_transient_transport_error(e) {
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                 res = call_upstream_member(cand, &cred, &ir_req, &plan.effective_model).await;
-            }
-        }
-
-        // 2xx 也可能带错误体：上游把鉴权失效 / 限流 / 内部错误写在 200 的 body 里。
-        // 先把它还原成错误状态码，下面才能走冷却 / 标过期 / 故障转移，而不是当成
-        // 「成功的空回复」直接回给客户端。
-        if let Ok((code, body_txt)) = &res {
-            if (200..300).contains(code) {
-                if let Some(err_code) = error_code_in_success_body(body_txt) {
-                    let body = body_txt.clone();
-                    res = Ok((err_code, body));
-                }
+                normalize_success_body_error(&mut res);
             }
         }
 
@@ -10377,6 +10428,52 @@ mod tests {
         decoder2.finish(&mut out2);
         assert!(!out2.contains('\u{FFFD}'));
         assert_eq!(out2, sample.replace("\r\n", "\n"));
+    }
+
+    /// 回归：200 + 鉴权错误体必须先还原成 401，才能进入单飞刷新。
+    /// 旧实现把归一化放在刷新判定之后，导致这类响应落到通用 502。
+    #[test]
+    fn success_body_with_auth_error_normalizes_to_401_before_refresh_gate() {
+        // 厂商码形态（裸 error_code/error_msg 无 error 字段的由更前面的 needle 判定覆盖，
+        // 这里统一在带 error 字段的错误体上验证）
+        let mut res: Result<(u16, String), String> = Ok((
+            200,
+            r#"{"error":{"code":"APIG.0602","message":"security token has expired"}}"#.to_string(),
+        ));
+        normalize_success_body_error(&mut res);
+        assert_eq!(res.as_ref().unwrap().0, 401);
+
+        // 显式鉴权类型（无厂商码）：此前会被归成 502，刷新判定永远命不中
+        let mut res: Result<(u16, String), String> = Ok((
+            200,
+            r#"{"error":{"type":"auth_expired","message":"凭据已过期"}}"#.to_string(),
+        ));
+        normalize_success_body_error(&mut res);
+        assert_eq!(res.as_ref().unwrap().0, 401, "auth_expired 必须映射到 401");
+
+        // 限流仍走 429
+        let mut res: Result<(u16, String), String> = Ok((
+            200,
+            r#"{"error":{"type":"rate_limit_exceeded"}}"#.to_string(),
+        ));
+        normalize_success_body_error(&mut res);
+        assert_eq!(res.as_ref().unwrap().0, 429);
+
+        // 普通错误体仍是 502，不会被当成鉴权问题
+        let mut res: Result<(u16, String), String> = Ok((
+            200,
+            r#"{"error":{"type":"invalid_request_error"}}"#.to_string(),
+        ));
+        normalize_success_body_error(&mut res);
+        assert_eq!(res.as_ref().unwrap().0, 502);
+
+        // 正常 2xx 不动
+        let mut res: Result<(u16, String), String> = Ok((
+            200,
+            r#"{"choices":[{"message":{"content":"hi"}}]}"#.to_string(),
+        ));
+        normalize_success_body_error(&mut res);
+        assert_eq!(res.as_ref().unwrap().0, 200);
     }
 
     #[test]

@@ -4,10 +4,13 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
+use tokio::sync::{mpsc, Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use crate::adapter::external::{
@@ -23,7 +26,7 @@ use crate::gateway::ir::{
     IrRequest,
 };
 use crate::plugins::egress::EgressTransport;
-use crate::plugins::manifest::{PluginEntry, PluginManifest};
+use crate::plugins::manifest::{PluginEntry, PluginEntryMode, PluginManifest};
 
 const MAX_SUBPROCESS_STREAM_BODY: usize = 64 * 1024 * 1024;
 const MAX_SUBPROCESS_LINE_BYTES: usize = 8 * 1024 * 1024;
@@ -75,6 +78,326 @@ pub struct SubprocessStreamOutput {
     pub headers: HashMap<String, String>,
     pub body: Vec<u8>,
     pub auth_patch: Option<Value>,
+}
+
+// ---------------------------------------------------------------------------
+// Daemon 进程池
+// ---------------------------------------------------------------------------
+
+const DAEMON_MAX_CONCURRENCY: usize = 4;
+const DAEMON_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[cfg(test)]
+static DAEMON_IDLE_OVERRIDE: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+
+fn daemon_idle_timeout() -> Duration {
+    #[cfg(test)]
+    if let Some(value) = DAEMON_IDLE_OVERRIDE.get() {
+        return *value;
+    }
+    DAEMON_IDLE_TIMEOUT
+}
+
+#[cfg(test)]
+pub(crate) fn set_daemon_idle_timeout_for_test(timeout: Duration) {
+    let _ = DAEMON_IDLE_OVERRIDE.set(timeout);
+}
+
+struct DaemonProcess {
+    stdin_tx: mpsc::UnboundedSender<String>,
+    pending: Arc<std::sync::Mutex<HashMap<String, mpsc::UnboundedSender<Value>>>>,
+    in_flight: Arc<AtomicUsize>,
+    last_used: Arc<std::sync::Mutex<Instant>>,
+    dead: Arc<AtomicBool>,
+    child: Arc<AsyncMutex<tokio::process::Child>>,
+}
+
+impl DaemonProcess {
+    fn is_alive(&self) -> bool {
+        !self.dead.load(Ordering::SeqCst)
+    }
+
+    fn touch(&self) {
+        if let Ok(mut last) = self.last_used.lock() {
+            *last = Instant::now();
+        }
+    }
+
+    fn send_abort(&self, request_id: &str) {
+        let frame = json!({
+            "jsonrpc": "2.0",
+            "method": "abort",
+            "params": { "id": request_id }
+        });
+        let _ = self.stdin_tx.send(frame.to_string());
+    }
+
+    async fn kill(&self) {
+        self.dead.store(true, Ordering::SeqCst);
+        let mut child = self.child.lock().await;
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    }
+}
+
+struct DaemonPool {
+    slot: AsyncMutex<Option<Arc<DaemonProcess>>>,
+    permits: Arc<Semaphore>,
+    idle_timeout: Duration,
+}
+
+fn daemon_pool_for(host: &SubprocessPluginHost) -> Arc<DaemonPool> {
+    static POOLS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Arc<DaemonPool>>>> =
+        std::sync::OnceLock::new();
+    let key = format!("{}:{}", host.manifest.id, host.pinned_hash);
+    let pools = POOLS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let mut guard = pools.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pool) = guard.get(&key) {
+        return Arc::clone(pool);
+    }
+    let pool = Arc::new(DaemonPool {
+        slot: AsyncMutex::new(None),
+        permits: Arc::new(Semaphore::new(DAEMON_MAX_CONCURRENCY)),
+        idle_timeout: daemon_idle_timeout(),
+    });
+    DaemonPool::start_reaper(&pool);
+    guard.insert(key, Arc::clone(&pool));
+    pool
+}
+
+impl DaemonPool {
+    fn start_reaper(pool: &Arc<Self>) {
+        let weak = Arc::downgrade(pool);
+        let idle_timeout = pool.idle_timeout;
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(idle_timeout).await;
+                let Some(pool) = weak.upgrade() else {
+                    break;
+                };
+                let process = {
+                    let mut slot = pool.slot.lock().await;
+                    let should_reap = slot.as_ref().is_some_and(|process| {
+                        process.in_flight.load(Ordering::SeqCst) == 0
+                            && process
+                                .last_used
+                                .lock()
+                                .map(|last| last.elapsed() >= idle_timeout)
+                                .unwrap_or(false)
+                    });
+                    if should_reap {
+                        slot.take()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(process) = process {
+                    process.kill().await;
+                }
+            }
+        });
+    }
+
+    async fn spawn_process(
+        &self,
+        host: &SubprocessPluginHost,
+    ) -> Result<Arc<DaemonProcess>, String> {
+        let mut child = host
+            .spawn_command()
+            .spawn()
+            .map_err(|e| format!("启动插件 {} daemon 失败: {e}", host.manifest.id))?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| format!("插件 {} daemon 缺少 stdin", host.manifest.id))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| format!("插件 {} daemon 缺少 stdout", host.manifest.id))?;
+
+        let pending: Arc<std::sync::Mutex<HashMap<String, mpsc::UnboundedSender<Value>>>> =
+            Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let last_used = Arc::new(std::sync::Mutex::new(Instant::now()));
+        let dead = Arc::new(AtomicBool::new(false));
+        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
+
+        let writer_dead = Arc::clone(&dead);
+        let writer_pending = Arc::clone(&pending);
+        tokio::spawn(async move {
+            while let Some(line) = stdin_rx.recv().await {
+                if stdin.write_all(line.as_bytes()).await.is_err()
+                    || stdin.write_all(b"\n").await.is_err()
+                    || stdin.flush().await.is_err()
+                {
+                    break;
+                }
+            }
+            writer_dead.store(true, Ordering::SeqCst);
+            if let Ok(mut map) = writer_pending.lock() {
+                map.clear();
+            }
+        });
+
+        let reader_dead = Arc::clone(&dead);
+        let reader_pending = Arc::clone(&pending);
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let line = match read_bounded_line(&mut reader, MAX_SUBPROCESS_LINE_BYTES).await {
+                    Ok(Some(line)) => line,
+                    _ => break,
+                };
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(frame) = serde_json::from_str::<Value>(trimmed) else {
+                    continue;
+                };
+                let Some(id) = frame.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let terminal = matches!(
+                    frame.get("event").and_then(Value::as_str),
+                    Some("done" | "error")
+                );
+                let sender = reader_pending.lock().ok().and_then(|mut map| {
+                    let sender = map.get(id).cloned();
+                    if terminal {
+                        map.remove(id);
+                    }
+                    sender
+                });
+                if let Some(sender) = sender {
+                    let _ = sender.send(frame);
+                }
+            }
+            reader_dead.store(true, Ordering::SeqCst);
+            if let Ok(mut map) = reader_pending.lock() {
+                for (_, sender) in map.drain() {
+                    let _ = sender.send(json!({
+                        "event": "error",
+                        "message": "插件 daemon 进程已退出"
+                    }));
+                }
+            }
+        });
+
+        Ok(Arc::new(DaemonProcess {
+            stdin_tx,
+            pending,
+            in_flight,
+            last_used,
+            dead,
+            child: Arc::new(AsyncMutex::new(child)),
+        }))
+    }
+
+    async fn acquire(
+        &self,
+        host: &SubprocessPluginHost,
+    ) -> Result<(Arc<DaemonProcess>, OwnedSemaphorePermit), String> {
+        let permit = Arc::clone(&self.permits)
+            .acquire_owned()
+            .await
+            .map_err(|_| "daemon 并发信号量已关闭".to_string())?;
+        let mut slot = self.slot.lock().await;
+        if let Some(process) = slot.as_ref() {
+            let idle = process
+                .last_used
+                .lock()
+                .map(|last| last.elapsed())
+                .unwrap_or(self.idle_timeout);
+            if process.is_alive() && idle < self.idle_timeout {
+                process.touch();
+                return Ok((Arc::clone(process), permit));
+            }
+        }
+        *slot = None;
+        let process = self.spawn_process(host).await?;
+        *slot = Some(Arc::clone(&process));
+        Ok((process, permit))
+    }
+}
+
+struct DaemonCall {
+    id: String,
+    rx: mpsc::UnboundedReceiver<Value>,
+    process: Arc<DaemonProcess>,
+    permit: Option<OwnedSemaphorePermit>,
+    finished: bool,
+}
+
+impl DaemonCall {
+    async fn next_frame(&mut self, timeout: Duration) -> Result<Value, String> {
+        match tokio::time::timeout(timeout, self.rx.recv()).await {
+            Ok(Some(frame)) => Ok(frame),
+            Ok(None) => Err("插件 daemon 未返回响应".to_string()),
+            Err(_) => {
+                self.process.send_abort(&self.id);
+                Err("插件 daemon 响应超时".to_string())
+            }
+        }
+    }
+
+    fn finish(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        if let Ok(mut map) = self.process.pending.lock() {
+            map.remove(&self.id);
+        }
+        self.process.in_flight.fetch_sub(1, Ordering::SeqCst);
+        self.process.touch();
+        self.permit.take();
+    }
+}
+
+impl Drop for DaemonCall {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.process.send_abort(&self.id);
+            self.finished = true;
+            if let Ok(mut map) = self.process.pending.lock() {
+                map.remove(&self.id);
+            }
+            self.process.in_flight.fetch_sub(1, Ordering::SeqCst);
+            self.process.touch();
+        }
+    }
+}
+
+async fn open_daemon_call(
+    host: &SubprocessPluginHost,
+    request: Value,
+) -> Result<DaemonCall, String> {
+    host.verify_integrity_async().await?;
+    let pool = daemon_pool_for(host);
+    let (process, permit) = pool.acquire(host).await?;
+    let id = request
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "daemon 请求缺少 id".to_string())?
+        .to_string();
+    let (tx, rx) = mpsc::unbounded_channel();
+    if let Ok(mut map) = process.pending.lock() {
+        map.insert(id.clone(), tx);
+    }
+    process.in_flight.fetch_add(1, Ordering::SeqCst);
+    process.touch();
+    let call = DaemonCall {
+        id,
+        rx,
+        process,
+        permit: Some(permit),
+        finished: false,
+    };
+    if call.process.stdin_tx.send(request.to_string()).is_err() {
+        return Err("插件 daemon 写入请求失败".to_string());
+    }
+    Ok(call)
 }
 
 pub struct SubprocessPluginHost {
@@ -309,6 +632,30 @@ impl SubprocessPluginHost {
         (protocol, wire_model, body, stream)
     }
 
+    fn invoke_stream_request(
+        &self,
+        request_id: &str,
+        cred: &CredentialEnvelope,
+        protocol: WireProtocolKind,
+        wire_model: &str,
+        body: &Value,
+        stream: bool,
+    ) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "invoke_stream",
+            "params": {
+                "requestId": request_id,
+                "credential": cred,
+                "protocol": protocol,
+                "wireModel": wire_model,
+                "body": body,
+                "stream": stream
+            }
+        })
+    }
+
     /// 以增量方式调用插件：等首帧 `head` 拿到状态码后立刻返回可流式读取的响应，
     /// 后续 `chunk` 由后台任务逐条解码后推入响应 body。
     ///
@@ -341,19 +688,7 @@ impl SubprocessPluginHost {
         auth_patch_tx: Option<crate::plugins::egress::AuthPatchSender>,
     ) -> Result<(u16, HashMap<String, String>, reqwest::Response), String> {
         self.verify_integrity_async().await?;
-        let req = json!({
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "method": "invoke_stream",
-            "params": {
-                "requestId": request_id,
-                "credential": cred,
-                "protocol": protocol,
-                "wireModel": wire_model,
-                "body": body,
-                "stream": stream
-            }
-        });
+        let req = self.invoke_stream_request(request_id, cred, protocol, wire_model, body, stream);
         let mut child = self
             .spawn_command()
             .spawn()
@@ -602,19 +937,7 @@ impl SubprocessPluginHost {
         stream: bool,
     ) -> Result<SubprocessStreamOutput, String> {
         self.verify_integrity_async().await?;
-        let req = json!({
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "method": "invoke_stream",
-            "params": {
-                "requestId": request_id,
-                "credential": cred,
-                "protocol": protocol,
-                "wireModel": wire_model,
-                "body": body,
-                "stream": stream
-            }
-        });
+        let req = self.invoke_stream_request(request_id, cred, protocol, wire_model, body, stream);
         let mut child = self
             .spawn_command()
             .spawn()
@@ -743,6 +1066,242 @@ impl SubprocessPluginHost {
     }
 }
 
+impl SubprocessPluginHost {
+    async fn daemon_send_stream(
+        &self,
+        cred: &CredentialEnvelope,
+        protocol: WireProtocolKind,
+        wire_model: &str,
+        body: &Value,
+        stream: bool,
+        auth_patch_tx: Option<&crate::plugins::egress::AuthPatchSender>,
+    ) -> Result<reqwest::Response, String> {
+        let request_id = Uuid::new_v4().to_string();
+        let request =
+            self.invoke_stream_request(&request_id, cred, protocol, wire_model, body, stream);
+        let mut call = open_daemon_call(self, request).await?;
+        let head_timeout = Duration::from_millis(self.entry.timeout_ms.clamp(1000, 120_000));
+        let mut status = 502u16;
+        let mut headers = HashMap::new();
+        loop {
+            let frame = call.next_frame(head_timeout).await?;
+            if let Some(err) = frame.get("error") {
+                let msg = err
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("插件 daemon 返回错误");
+                call.finish();
+                return Err(msg.to_string());
+            }
+            match frame.get("event").and_then(Value::as_str) {
+                Some("head") => {
+                    if let Some(code) = frame
+                        .get("status")
+                        .and_then(Value::as_u64)
+                        .and_then(|c| u16::try_from(c).ok())
+                        .filter(|c| (100..=599).contains(c))
+                    {
+                        status = code;
+                    }
+                    if let Some(obj) = frame.get("headers").and_then(Value::as_object) {
+                        for (k, v) in obj {
+                            if let Some(vs) = v.as_str() {
+                                headers.insert(k.to_ascii_lowercase(), vs.to_string());
+                            }
+                        }
+                    }
+                    break;
+                }
+                Some("auth_refreshed") => {
+                    if let (Some(patch), Some(tx)) =
+                        (frame.get("authPatch").cloned(), auth_patch_tx)
+                    {
+                        let _ = tx.send(patch);
+                    }
+                }
+                Some("done") => {
+                    call.finish();
+                    return Err("插件 daemon 在返回 head 前结束".to_string());
+                }
+                _ => {}
+            }
+        }
+
+        let patch_tx = auth_patch_tx.cloned();
+        let body_stream = futures_util::stream::unfold(call, move |mut call| {
+            let patch_tx = patch_tx.clone();
+            async move {
+                loop {
+                    let frame = match call.next_frame(Duration::from_secs(120)).await {
+                        Ok(frame) => frame,
+                        Err(err) => {
+                            call.finish();
+                            return Some((Err(std::io::Error::other(err)), call));
+                        }
+                    };
+                    if let Some(err) = frame.get("error") {
+                        call.finish();
+                        let msg = err
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("插件 daemon 返回错误")
+                            .to_string();
+                        return Some((Err(std::io::Error::other(msg)), call));
+                    }
+                    match frame.get("event").and_then(Value::as_str) {
+                        Some("auth_refreshed") => {
+                            if let (Some(patch), Some(tx)) =
+                                (frame.get("authPatch").cloned(), patch_tx.as_ref())
+                            {
+                                let _ = tx.send(patch);
+                            }
+                        }
+                        Some("chunk") => {
+                            let Some(b64) = frame.get("dataBase64").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            match BASE64.decode(b64) {
+                                Ok(bytes) => return Some((Ok(bytes), call)),
+                                Err(e) => {
+                                    call.finish();
+                                    return Some((
+                                        Err(std::io::Error::new(
+                                            std::io::ErrorKind::InvalidData,
+                                            format!("解码插件 chunk 失败: {e}"),
+                                        )),
+                                        call,
+                                    ));
+                                }
+                            }
+                        }
+                        Some("error") => {
+                            call.finish();
+                            let msg = frame
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("外部插件推理失败")
+                                .to_string();
+                            return Some((Err(std::io::Error::other(msg)), call));
+                        }
+                        Some("done") => {
+                            call.finish();
+                            return None;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+
+        let content_type = headers.get("content-type").cloned().unwrap_or_else(|| {
+            if stream {
+                "text/event-stream; charset=utf-8".to_string()
+            } else {
+                "application/json".to_string()
+            }
+        });
+        let http_resp = http::Response::builder()
+            .status(
+                reqwest::StatusCode::from_u16(status)
+                    .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR),
+            )
+            .header("content-type", content_type)
+            .header("cache-control", "no-cache")
+            .body(reqwest::Body::wrap_stream(body_stream))
+            .map_err(|e| format!("构造插件 daemon 流式响应失败: {e}"))?;
+        Ok(reqwest::Response::from(http_resp))
+    }
+
+    async fn daemon_call_buffered(
+        &self,
+        cred: &CredentialEnvelope,
+        protocol: WireProtocolKind,
+        wire_model: &str,
+        body: &Value,
+        stream: bool,
+        auth_patch_tx: Option<&crate::plugins::egress::AuthPatchSender>,
+    ) -> Result<(u16, String), String> {
+        let request_id = Uuid::new_v4().to_string();
+        let request =
+            self.invoke_stream_request(&request_id, cred, protocol, wire_model, body, stream);
+        let mut call = open_daemon_call(self, request).await?;
+        let timeout = Duration::from_millis(self.entry.timeout_ms.clamp(1000, 120_000));
+        let mut status = 502u16;
+        let mut body_bytes = Vec::new();
+        loop {
+            let frame = call.next_frame(timeout).await?;
+            if let Some(err) = frame.get("error") {
+                call.finish();
+                let msg = err
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("插件 daemon 返回错误");
+                return Err(msg.to_string());
+            }
+            match frame.get("event").and_then(Value::as_str) {
+                Some("head") => {
+                    if let Some(code) = frame
+                        .get("status")
+                        .and_then(Value::as_u64)
+                        .and_then(|c| u16::try_from(c).ok())
+                    {
+                        status = code;
+                    }
+                }
+                Some("auth_refreshed") => {
+                    if let (Some(patch), Some(tx)) =
+                        (frame.get("authPatch").cloned(), auth_patch_tx)
+                    {
+                        let _ = tx.send(patch);
+                    }
+                }
+                Some("chunk") => {
+                    let Some(b64) = frame.get("dataBase64").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let bytes = BASE64
+                        .decode(b64)
+                        .map_err(|e| format!("解码插件 chunk 失败: {e}"))?;
+                    if body_bytes.len().saturating_add(bytes.len()) > MAX_SUBPROCESS_STREAM_BODY {
+                        call.finish();
+                        return Err("外部插件输出超过 64MB 上限".to_string());
+                    }
+                    body_bytes.extend_from_slice(&bytes);
+                }
+                Some("error") => {
+                    call.finish();
+                    let msg = frame
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("外部插件推理失败");
+                    return Err(msg.to_string());
+                }
+                Some("done") => {
+                    if let Some(code) = frame
+                        .get("status")
+                        .and_then(Value::as_u64)
+                        .and_then(|c| u16::try_from(c).ok())
+                    {
+                        status = code;
+                    }
+                    if let Some(text) = frame.get("body").and_then(Value::as_str) {
+                        body_bytes.extend_from_slice(text.as_bytes());
+                    }
+                    break;
+                }
+                _ => {
+                    if let Some(result) = frame.get("result") {
+                        body_bytes.extend_from_slice(result.to_string().as_bytes());
+                        break;
+                    }
+                }
+            }
+        }
+        call.finish();
+        Ok((status, String::from_utf8_lossy(&body_bytes).into_owned()))
+    }
+}
+
 #[async_trait]
 impl EgressTransport for SubprocessPluginHost {
     fn id(&self) -> &str {
@@ -791,6 +1350,11 @@ impl EgressTransport for SubprocessPluginHost {
     ) -> Result<reqwest::Response, String> {
         let (protocol, wire_model, body, stream) =
             self.build_invoke_request(&member.tool_id, ir_req, upstream_model);
+        if self.entry.mode == PluginEntryMode::Daemon {
+            return self
+                .daemon_send_stream(cred, protocol, &wire_model, &body, stream, auth_patch_tx)
+                .await;
+        }
         let req_id = Uuid::new_v4().to_string();
         let (_, _, resp) = self
             .invoke_stream_incremental_with_patch(
@@ -816,6 +1380,11 @@ impl EgressTransport for SubprocessPluginHost {
     ) -> Result<(u16, String), String> {
         let (protocol, wire_model, body, stream) =
             self.build_invoke_request(&member.tool_id, ir_req, upstream_model);
+        if self.entry.mode == PluginEntryMode::Daemon {
+            return self
+                .daemon_call_buffered(cred, protocol, &wire_model, &body, stream, auth_patch_tx)
+                .await;
+        }
         let req_id = Uuid::new_v4().to_string();
         let out = self
             .invoke_stream_raw_with_patch(
@@ -966,6 +1535,124 @@ rl.on('line', (line) => {
         let reloaded = SubprocessPluginHost::new(manifest, dir.clone(), hash).unwrap();
         let tampered_err = reloaded.discover_models(&cred).await.unwrap_err();
         assert!(tampered_err.contains("哈希不一致"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T3.2：daemon 进程池复用同一进程、按 id 多路复用，空闲超时后回收并按需重启。
+    #[tokio::test]
+    async fn daemon_pool_reuses_multiplexes_and_reaps_idle_process() {
+        if !has_node() {
+            return;
+        }
+        set_daemon_idle_timeout_for_test(Duration::from_millis(200));
+        let dir = std::env::temp_dir().join(format!("qwitch_daemon_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = r#"
+import readline from 'node:readline';
+import fs from 'node:fs';
+const counter = process.argv[2];
+fs.appendFileSync(counter, 'start\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  const req = JSON.parse(line);
+  if (req.method === 'abort') return;
+  const id = req.id;
+  setTimeout(() => {
+    process.stdout.write(JSON.stringify({ id, event: 'head', status: 200, headers: { 'content-type': 'application/json' } }) + '\n');
+    process.stdout.write(JSON.stringify({ id, event: 'chunk', dataBase64: Buffer.from('ok').toString('base64') }) + '\n');
+    process.stdout.write(JSON.stringify({ id, event: 'done' }) + '\n');
+  }, 10);
+});
+"#;
+        std::fs::write(dir.join("daemon.mjs"), script).unwrap();
+        let manifest = PluginManifest {
+            schema_version: 2,
+            id: "daemon_pool_test".into(),
+            name: "Daemon Test".into(),
+            version: "1.0.0".into(),
+            kind: PluginKind::Egress,
+            transport: PluginTransport::Subprocess,
+            platforms: Vec::new(),
+            brand: PluginBrand::default(),
+            entry: Some(PluginEntry {
+                command: "node".into(),
+                args: vec!["daemon.mjs".into(), "starts.txt".into()],
+                mode: PluginEntryMode::Daemon,
+                timeout_ms: 10_000,
+            }),
+            egress_profile: None,
+            ingress_profile: None,
+        };
+        std::fs::write(
+            dir.join("manifest.json"),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        let hash = adapter_content_hash(&dir).unwrap();
+        let host = SubprocessPluginHost::new(manifest, dir.clone(), hash).unwrap();
+        let cred = dummy_cred("daemon_pool_test");
+        let starts = || {
+            std::fs::read_to_string(dir.join("starts.txt"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+
+        let (status, body) = host
+            .daemon_call_buffered(
+                &cred,
+                WireProtocolKind::OpenaiChat,
+                "m",
+                &json!({"input":"hi"}),
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!((status, body.as_str()), (200, "ok"));
+        assert_eq!(starts(), 1, "首次调用应启动一个 daemon");
+
+        // 并发两次调用应复用同一进程，并按 id 分发各自响应。
+        let body_a = json!({"input":"a"});
+        let body_b = json!({"input":"b"});
+        let (a, b) = tokio::join!(
+            host.daemon_call_buffered(
+                &cred,
+                WireProtocolKind::OpenaiChat,
+                "m",
+                &body_a,
+                false,
+                None
+            ),
+            host.daemon_call_buffered(
+                &cred,
+                WireProtocolKind::OpenaiChat,
+                "m",
+                &body_b,
+                false,
+                None
+            ),
+        );
+        assert_eq!(a.unwrap().1, "ok");
+        assert_eq!(b.unwrap().1, "ok");
+        assert_eq!(starts(), 1, "并发调用不得重复启动进程");
+
+        // 超过空闲阈值后进程应被回收；下一次调用重新拉起。
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let (status, body) = host
+            .daemon_call_buffered(
+                &cred,
+                WireProtocolKind::OpenaiChat,
+                "m",
+                &json!({"input":"again"}),
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!((status, body.as_str()), (200, "ok"));
+        assert_eq!(starts(), 2, "空闲回收后应重新启动 daemon");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -296,6 +296,7 @@ Cookies、分区属性、sdk_storage）。要新增账号，必须在该账号�
 ### 3.1 传输与限制
 
 - stdio + NDJSON：一行一帧 UTF-8 JSON-RPC 2.0，一请求一响应；`Daemon` 模式按 `id` 多路复用。
+- `Daemon` 模式进程按 `(plugin_id, pinned_hash)` 复用，宿主并发上限 4，空闲 60s 回收；宿主可发送 `{"jsonrpc":"2.0","method":"abort","params":{"id":"<请求 id>"}}` 通知插件取消单个请求。
 - 单帧上限 1 MiB；单次调用超时取 manifest `entry.timeoutMs`（默认 30s）。
 - 子进程必须 `env_clear()` 后仅注入白名单环境变量；stderr 只作脱敏日志，不得承载凭据。
 - 插件不得自行持久化凭据；所有密文只存在于 `qwitch.db`。

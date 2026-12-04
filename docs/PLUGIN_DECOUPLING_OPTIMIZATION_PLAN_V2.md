@@ -520,4 +520,17 @@ flowchart LR
 
 **T2.5 列表动态化**：`IngressPlugin::binding_dto` 让内置与声明式入口共用同一套 DTO 渲染；`inspect_all_agent_bindings` 在内置 6 个之后追加注册表中已启用的外部入口（按 ID 排序）。新增 `requiresRestartOnGatewayChange` 字段替代前端 4 组 Agent ID 白名单；移除 `TARGET_AGENT_ORDER` 与默认 `"dsh"` 回退，同步/重启用 `agentBindings` 实际列表。前端门禁：`npx tsc --noEmit` / `npm test`（39 文件）/ `npm run build` 全绿；Phase 2 收口。
 
+---
+
+## 13. Phase 3 进度
+
+| 任务 | 状态 | 说明 |
+| --- | --- | --- |
+| T3.1 auth_patch 回传与落盘 | 完成 | `EgressTransport` 新增带通道的流式/非流式方法；Subprocess 插件转发 `auth_refreshed.authPatch`；网关在账号单飞锁内合并 Token 字段并加密落盘 |
+| T3.2 上下文压缩/截断 | 待开始 | — |
+| T3.3 resume 与多轮 context | 待开始 | — |
+| T3.4 能力解析 manifest 化 | 待开始 | — |
+
+**T3.1 凭据刷新闭环**：`EgressTransport::send_stream_with_patch` / `call_buffered_with_patch` 默认委托原方法，仅 Subprocess 插件覆写；流式路径在 head 前置与流式循环内都能捕获 `auth_refreshed`，非流式路径在 `done` 后回传。网关用 `spawn_auth_patch_sink` 异步消费，`persist_egress_auth_patch` 先取 `refresh_lock_for(account_id)` 单飞锁，再读加密凭据、合并 `accessToken/refreshToken/expiresAt`（兼容秒/毫秒及 RFC3339），仅在发生变化时 `bind_account_credential` 回写，避免无意义重写密文。新增落盘与 no-op 回归测试；`cargo test` 536 + 3 全绿。
+
 **T2.4 边界收敛**：`agent_wiring` / `stash_aad` / `TargetAgentId` 内部穷尽匹配保持不变，只在命令、SQLite、前端 DTO 边界使用 `AgentId`。写入 `agent_bindings.agent_id` 与 `stash:` AAD 的字节完全沿用 `as_str()`，存量密文无需迁移；新增 `agent_binding_roundtrips_external_agent_id` 锁定外部 ID 可往返。门禁：`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test`（527 + 3）/ `npx tsc --noEmit` / `npm test`（251）/ `npm run build` 全绿。

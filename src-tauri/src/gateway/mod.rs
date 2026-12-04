@@ -84,6 +84,119 @@ impl Default for GatewayRuntime {
     }
 }
 
+fn normalize_auth_patch_expiry(value: &Value) -> Option<i64> {
+    match value {
+        Value::String(s) if !s.trim().is_empty() => chrono::DateTime::parse_from_rfc3339(s.trim())
+            .ok()
+            .map(|d| d.timestamp_millis()),
+        Value::Number(n) => {
+            let raw = n.as_i64()?;
+            // 兼容秒/毫秒时间戳：毫秒级数值远大于 1e10。
+            Some(if raw > 10_000_000_000 {
+                raw
+            } else {
+                raw * 1000
+            })
+        }
+        _ => None,
+    }
+}
+
+/// 把插件回传的 `authPatch` 合并进 Token 凭据，返回是否发生变化。
+fn apply_egress_auth_patch(env: &mut CredentialEnvelope, patch: &Value) -> Result<bool, String> {
+    let CredentialPayload::Token {
+        access_token,
+        refresh_token,
+        expires_at,
+        ..
+    } = &mut env.payload
+    else {
+        return Err("authPatch 仅支持 Token 凭据".into());
+    };
+    let string_field = |names: &[&str]| {
+        names.iter().find_map(|name| {
+            patch
+                .get(*name)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+    };
+    let mut changed = false;
+    if let Some(next) = string_field(&["accessToken", "access_token"]) {
+        if *access_token != next {
+            *access_token = next;
+            changed = true;
+        }
+    }
+    if let Some(next) = string_field(&["refreshToken", "refresh_token"]) {
+        if refresh_token.as_deref() != Some(next.as_str()) {
+            *refresh_token = Some(next);
+            changed = true;
+        }
+    }
+    if let Some(raw) = patch.get("expiresAt").or_else(|| patch.get("expires_at")) {
+        if let Some(next) = normalize_auth_patch_expiry(raw) {
+            if *expires_at != Some(next) {
+                *expires_at = Some(next);
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// 在账号级单飞锁内读取凭据、应用补丁并加密落盘。
+async fn persist_egress_auth_patch(
+    runtime: &GatewayRuntime,
+    db: &QwitchDatabase,
+    master_key: &[u8; 32],
+    account_id: &str,
+    tool_id: &str,
+    patch: &Value,
+) -> Result<bool, String> {
+    let lock = runtime.refresh_lock_for(account_id);
+    let _guard = lock.lock().await;
+    let (summary, mut env) = db
+        .get_account_credential(master_key, account_id)
+        .map_err(|e| format!("读取凭据失败: {e}"))?;
+    if summary.tool_id != tool_id {
+        return Err(format!(
+            "authPatch 账号工具不匹配: 期望 {tool_id}，实际 {}",
+            summary.tool_id
+        ));
+    }
+    if !apply_egress_auth_patch(&mut env, patch)? {
+        return Ok(false);
+    }
+    db.bind_account_credential(master_key, account_id, None, &env)
+        .map_err(|e| format!("写回刷新后的凭据失败: {e}"))?;
+    Ok(true)
+}
+
+/// 为一次上游调用创建 authPatch 接收通道；消费端异步落盘，不阻塞流式响应。
+fn spawn_auth_patch_sink(
+    runtime: Arc<GatewayRuntime>,
+    db: Arc<QwitchDatabase>,
+    master_key: [u8; 32],
+    account_id: String,
+    tool_id: String,
+) -> crate::plugins::egress::AuthPatchSender {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(patch) = rx.recv().await {
+            if let Err(err) =
+                persist_egress_auth_patch(&runtime, &db, &master_key, &account_id, &tool_id, &patch)
+                    .await
+            {
+                eprintln!("[gateway] authPatch 落盘失败: {err}");
+            }
+        }
+    });
+    tx
+}
+
 impl GatewayRuntime {
     pub fn new() -> Self {
         Self {
@@ -2458,6 +2571,7 @@ async fn send_upstream_stream(
     cred: &CredentialEnvelope,
     ir_req: &IrRequest,
     upstream_model: &str,
+    auth_patch_tx: Option<&crate::plugins::egress::AuthPatchSender>,
 ) -> Result<reqwest::Response, String> {
     if !crate::plugins::registry::global_is_plugin_enabled(&member.tool_id) {
         return Err(format!(
@@ -2467,7 +2581,7 @@ async fn send_upstream_stream(
     }
     if let Some(transport) = crate::plugins::registry::global_egress_transport(&member.tool_id) {
         return transport
-            .send_stream(member, cred, ir_req, upstream_model)
+            .send_stream_with_patch(member, cred, ir_req, upstream_model, auth_patch_tx)
             .await;
     }
     send_standard_http_stream(
@@ -5724,6 +5838,7 @@ async fn call_upstream_member(
     cred: &CredentialEnvelope,
     ir_req: &IrRequest,
     upstream_model: &str,
+    auth_patch_tx: Option<&crate::plugins::egress::AuthPatchSender>,
 ) -> Result<(u16, String), String> {
     if !crate::plugins::registry::global_is_plugin_enabled(&member.tool_id) {
         return Err(format!(
@@ -5733,7 +5848,7 @@ async fn call_upstream_member(
     }
     if let Some(transport) = crate::plugins::registry::global_egress_transport(&member.tool_id) {
         return transport
-            .call_buffered(member, cred, ir_req, upstream_model)
+            .call_buffered_with_patch(member, cred, ir_req, upstream_model, auth_patch_tx)
             .await;
     }
     call_standard_http_buffered(
@@ -7239,8 +7354,21 @@ async fn handle_http_connection(
         if let Some(kind) = stream_kind {
             let mut did_auth_refresh = false;
             let mut transient_retried = false;
-            let mut stream_res =
-                send_upstream_stream(cand, &cred, &ir_req, &plan.effective_model).await;
+            let auth_patch_tx = spawn_auth_patch_sink(
+                Arc::clone(&runtime),
+                Arc::clone(&db),
+                master_key,
+                cand.account_id.clone(),
+                cand.tool_id.clone(),
+            );
+            let mut stream_res = send_upstream_stream(
+                cand,
+                &cred,
+                &ir_req,
+                &plan.effective_model,
+                Some(&auth_patch_tx),
+            )
+            .await;
             loop {
                 match stream_res {
                     Ok(resp) if resp.status().is_success() => {
@@ -7477,6 +7605,7 @@ async fn handle_http_connection(
                                             &cred,
                                             &ir_req,
                                             &plan.effective_model,
+                                            Some(&auth_patch_tx),
                                         )
                                         .await;
                                         continue;
@@ -7538,6 +7667,7 @@ async fn handle_http_connection(
                                             &cred,
                                             &ir_req,
                                             &plan.effective_model,
+                                            Some(&auth_patch_tx),
                                         )
                                         .await;
                                         continue;
@@ -7581,8 +7711,14 @@ async fn handle_http_connection(
                         // 重试一次通常就恢复；不重试会让单账号号池的每次抖动都变成报错。
                         transient_retried = true;
                         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                        stream_res =
-                            send_upstream_stream(cand, &cred, &ir_req, &plan.effective_model).await;
+                        stream_res = send_upstream_stream(
+                            cand,
+                            &cred,
+                            &ir_req,
+                            &plan.effective_model,
+                            Some(&auth_patch_tx),
+                        )
+                        .await;
                         continue;
                     }
                     Err(e) => {
@@ -7601,7 +7737,21 @@ async fn handle_http_connection(
             }
             continue;
         }
-        let mut res = call_upstream_member(cand, &cred, &ir_req, &plan.effective_model).await;
+        let auth_patch_tx = spawn_auth_patch_sink(
+            Arc::clone(&runtime),
+            Arc::clone(&db),
+            master_key,
+            cand.account_id.clone(),
+            cand.tool_id.clone(),
+        );
+        let mut res = call_upstream_member(
+            cand,
+            &cred,
+            &ir_req,
+            &plan.effective_model,
+            Some(&auth_patch_tx),
+        )
+        .await;
         // 先还原 2xx 错误体，再判「是否需要单飞刷新」——顺序反了就会漏掉
         // 「HTTP 200 + 鉴权错误体」这种上游（见 normalize_success_body_error 注释）。
         normalize_success_body_error(&mut res);
@@ -7635,8 +7785,14 @@ async fn handle_http_connection(
                             latency_ms: t_hop.elapsed().as_millis() as u64,
                             detail: "401 复用并发单飞已刷新的最新凭据重试".into(),
                         });
-                        res =
-                            call_upstream_member(cand, &cred, &ir_req, &plan.effective_model).await;
+                        res = call_upstream_member(
+                            cand,
+                            &cred,
+                            &ir_req,
+                            &plan.effective_model,
+                            Some(&auth_patch_tx),
+                        )
+                        .await;
                     } else if let Ok(Some(refreshed)) =
                         adapter.force_refresh_credential(&cred).await
                     {
@@ -7681,8 +7837,14 @@ async fn handle_http_connection(
                                 "401 单飞强制刷新凭据并回写加密库".into()
                             },
                         });
-                        res =
-                            call_upstream_member(cand, &cred, &ir_req, &plan.effective_model).await;
+                        res = call_upstream_member(
+                            cand,
+                            &cred,
+                            &ir_req,
+                            &plan.effective_model,
+                            Some(&auth_patch_tx),
+                        )
+                        .await;
                         normalize_success_body_error(&mut res);
                     }
                 }
@@ -7692,7 +7854,14 @@ async fn handle_http_connection(
         if let Err(e) = &res {
             if is_transient_transport_error(e) {
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                res = call_upstream_member(cand, &cred, &ir_req, &plan.effective_model).await;
+                res = call_upstream_member(
+                    cand,
+                    &cred,
+                    &ir_req,
+                    &plan.effective_model,
+                    Some(&auth_patch_tx),
+                )
+                .await;
                 normalize_success_body_error(&mut res);
             }
         }
@@ -10411,7 +10580,7 @@ mod tests {
         };
 
         let (code, body_txt) =
-            call_upstream_member(&member, &cred, &ir_req, "workbuddy/hy4flash-free")
+            call_upstream_member(&member, &cred, &ir_req, "workbuddy/hy4flash-free", None)
                 .await
                 .unwrap();
         assert_eq!(code, 200);
@@ -10777,5 +10946,68 @@ mod tests {
                 "transient matrix drift code={code} body={body:?}"
             );
         }
+    }
+
+    /// T3.1：插件回传的 authPatch 必须在账号单飞锁内合并并加密落盘。
+    #[tokio::test]
+    async fn egress_auth_patch_updates_encrypted_credential() {
+        let root = std::env::temp_dir().join(format!("qwitch_auth_patch_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let db = QwitchDatabase::open(&root.join("qwitch.db")).unwrap();
+        let key = [9u8; 32];
+        let acc = db
+            .upsert_account(
+                &key,
+                Some("auth-patch"),
+                &CredentialEnvelope {
+                    tool_id: "custom_api_key".into(),
+                    uid: "sk-orig".into(),
+                    display_name: None,
+                    display_email: None,
+                    payload: CredentialPayload::Token {
+                        access_token: "sk-orig".into(),
+                        refresh_token: Some("r1".into()),
+                        expires_at: Some(1_000),
+                        extra: HashMap::new(),
+                    },
+                },
+            )
+            .unwrap();
+        let runtime = GatewayRuntime::new();
+        let patch = json!({
+            "accessToken": "sk-new",
+            "refreshToken": "r2",
+            "expiresAt": 1_900_000_000i64,
+        });
+
+        let changed =
+            persist_egress_auth_patch(&runtime, &db, &key, &acc.id, "custom_api_key", &patch)
+                .await
+                .expect("persist auth patch");
+        assert!(changed);
+
+        let (_, env) = db.get_account_credential(&key, &acc.id).unwrap();
+        match env.payload {
+            CredentialPayload::Token {
+                access_token,
+                refresh_token,
+                expires_at,
+                ..
+            } => {
+                assert_eq!(access_token, "sk-new");
+                assert_eq!(refresh_token.as_deref(), Some("r2"));
+                assert_eq!(expires_at, Some(1_900_000_000_000));
+            }
+            other => panic!("unexpected payload: {other:?}"),
+        }
+
+        // 相同补丁再次写入应为 no-op，避免无意义地重写密文。
+        assert!(
+            !persist_egress_auth_patch(&runtime, &db, &key, &acc.id, "custom_api_key", &patch,)
+                .await
+                .unwrap()
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

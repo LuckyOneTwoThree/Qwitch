@@ -2,8 +2,15 @@ use async_trait::async_trait;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use serde_json::Value;
+
 use crate::domain::{ApiAuthScheme, CredentialEnvelope, PoolMember, WireProtocolKind};
 use crate::gateway::ir::IrRequest;
+
+/// 外部插件在代理过程中刷新凭据后，把 `auth_refreshed.authPatch` 回传给网关的通道。
+///
+/// 网关侧统一用单飞锁把补丁合并进加密凭据；插件实现只需发送补丁，无需接触存储。
+pub type AuthPatchSender = tokio::sync::mpsc::UnboundedSender<Value>;
 
 #[async_trait]
 pub trait EgressTransport: Send + Sync {
@@ -24,6 +31,31 @@ pub trait EgressTransport: Send + Sync {
         ir_req: &IrRequest,
         upstream_model: &str,
     ) -> Result<(u16, String), String>;
+
+    /// 支持回传 `authPatch` 的流式入口。默认实现忽略通道。
+    async fn send_stream_with_patch(
+        &self,
+        member: &PoolMember,
+        cred: &CredentialEnvelope,
+        ir_req: &IrRequest,
+        upstream_model: &str,
+        _auth_patch_tx: Option<&AuthPatchSender>,
+    ) -> Result<reqwest::Response, String> {
+        self.send_stream(member, cred, ir_req, upstream_model).await
+    }
+
+    /// 支持回传 `authPatch` 的非流式入口。默认实现忽略通道。
+    async fn call_buffered_with_patch(
+        &self,
+        member: &PoolMember,
+        cred: &CredentialEnvelope,
+        ir_req: &IrRequest,
+        upstream_model: &str,
+        _auth_patch_tx: Option<&AuthPatchSender>,
+    ) -> Result<(u16, String), String> {
+        self.call_buffered(member, cred, ir_req, upstream_model)
+            .await
+    }
 }
 
 pub struct StandardHttpEgress {

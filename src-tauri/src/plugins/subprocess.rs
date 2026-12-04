@@ -314,7 +314,6 @@ impl SubprocessPluginHost {
     ///
     /// 这样客户端不必等插件把整段 SSE 收完才看到首字节；客户端断开时 mpsc 接收端
     /// 被丢弃，后台任务随即退出并回收插件进程（`kill_on_drop` 兜底）。
-    #[allow(clippy::type_complexity)]
     pub async fn invoke_stream_incremental(
         &self,
         request_id: &str,
@@ -323,6 +322,23 @@ impl SubprocessPluginHost {
         wire_model: &str,
         body: &Value,
         stream: bool,
+    ) -> Result<(u16, HashMap<String, String>, reqwest::Response), String> {
+        self.invoke_stream_incremental_with_patch(
+            request_id, cred, protocol, wire_model, body, stream, None,
+        )
+        .await
+    }
+
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    pub async fn invoke_stream_incremental_with_patch(
+        &self,
+        request_id: &str,
+        cred: &CredentialEnvelope,
+        protocol: WireProtocolKind,
+        wire_model: &str,
+        body: &Value,
+        stream: bool,
+        auth_patch_tx: Option<crate::plugins::egress::AuthPatchSender>,
     ) -> Result<(u16, HashMap<String, String>, reqwest::Response), String> {
         self.verify_integrity_async().await?;
         let req = json!({
@@ -376,6 +392,13 @@ impl SubprocessPluginHost {
                     continue;
                 };
                 match ev.get("event").and_then(Value::as_str) {
+                    Some("auth_refreshed") => {
+                        if let Some(patch) = ev.get("authPatch").cloned() {
+                            if let Some(tx) = auth_patch_tx.as_ref() {
+                                let _ = tx.send(patch);
+                            }
+                        }
+                    }
                     Some("head") => {
                         if let Some(valid_code) = ev
                             .get("status")
@@ -437,6 +460,7 @@ impl SubprocessPluginHost {
 
         let (tx, rx) =
             tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(MAX_SUBPROCESS_CHUNKS);
+        let stream_auth_patch_tx = auth_patch_tx;
         tokio::spawn(async move {
             let mut child = child;
             let mut sent_bytes = 0usize;
@@ -485,6 +509,13 @@ impl SubprocessPluginHost {
                             continue;
                         };
                         match ev.get("event").and_then(Value::as_str) {
+                            Some("auth_refreshed") => {
+                                if let Some(patch) = ev.get("authPatch").cloned() {
+                                    if let Some(tx) = stream_auth_patch_tx.as_ref() {
+                                        let _ = tx.send(patch);
+                                    }
+                                }
+                            }
                             Some("chunk") => {
                                 let Some(b64) = ev.get("dataBase64").and_then(Value::as_str) else {
                                     continue;
@@ -689,6 +720,27 @@ impl SubprocessPluginHost {
             }
         }
     }
+
+    /// 非流式调用，并把插件刷新后的 `authPatch` 回传给网关。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn invoke_stream_raw_with_patch(
+        &self,
+        request_id: &str,
+        cred: &CredentialEnvelope,
+        protocol: WireProtocolKind,
+        wire_model: &str,
+        body: &Value,
+        stream: bool,
+        auth_patch_tx: Option<crate::plugins::egress::AuthPatchSender>,
+    ) -> Result<SubprocessStreamOutput, String> {
+        let out = self
+            .invoke_stream_raw(request_id, cred, protocol, wire_model, body, stream)
+            .await?;
+        if let (Some(patch), Some(tx)) = (out.auth_patch.clone(), auth_patch_tx) {
+            let _ = tx.send(patch);
+        }
+        Ok(out)
+    }
 }
 
 #[async_trait]
@@ -725,6 +777,56 @@ impl EgressTransport for SubprocessPluginHost {
         let req_id = Uuid::new_v4().to_string();
         let out = self
             .invoke_stream_raw(&req_id, cred, protocol, &wire_model, &body, stream)
+            .await?;
+        Ok((out.status, String::from_utf8_lossy(&out.body).to_string()))
+    }
+
+    async fn send_stream_with_patch(
+        &self,
+        member: &PoolMember,
+        cred: &CredentialEnvelope,
+        ir_req: &IrRequest,
+        upstream_model: &str,
+        auth_patch_tx: Option<&crate::plugins::egress::AuthPatchSender>,
+    ) -> Result<reqwest::Response, String> {
+        let (protocol, wire_model, body, stream) =
+            self.build_invoke_request(&member.tool_id, ir_req, upstream_model);
+        let req_id = Uuid::new_v4().to_string();
+        let (_, _, resp) = self
+            .invoke_stream_incremental_with_patch(
+                &req_id,
+                cred,
+                protocol,
+                &wire_model,
+                &body,
+                stream,
+                auth_patch_tx.cloned(),
+            )
+            .await?;
+        Ok(resp)
+    }
+
+    async fn call_buffered_with_patch(
+        &self,
+        member: &PoolMember,
+        cred: &CredentialEnvelope,
+        ir_req: &IrRequest,
+        upstream_model: &str,
+        auth_patch_tx: Option<&crate::plugins::egress::AuthPatchSender>,
+    ) -> Result<(u16, String), String> {
+        let (protocol, wire_model, body, stream) =
+            self.build_invoke_request(&member.tool_id, ir_req, upstream_model);
+        let req_id = Uuid::new_v4().to_string();
+        let out = self
+            .invoke_stream_raw_with_patch(
+                &req_id,
+                cred,
+                protocol,
+                &wire_model,
+                &body,
+                stream,
+                auth_patch_tx.cloned(),
+            )
             .await?;
         Ok((out.status, String::from_utf8_lossy(&out.body).to_string()))
     }

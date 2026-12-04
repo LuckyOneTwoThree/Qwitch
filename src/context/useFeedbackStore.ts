@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast } from "./useToast";
 import { useAppUpdate } from "./useAppUpdate";
-import { batchOutcome } from "../components/BatchClaimBanner";
+import { batchOutcome } from "../domain/batchOutcome";
 import type { BatchProgressState, SwitchDialogState } from "../types/qwitch";
 
 interface UseFeedbackStoreArgs {
@@ -37,7 +37,7 @@ export function useFeedbackStore({ isTauriRuntime }: UseFeedbackStoreArgs) {
     if (!batchProgress || batchProgress.running) return;
     const summary = batchProgress.summaryText ?? "";
     const hasFailure =
-      batchOutcome(summary, batchProgress.action === "refresh", batchProgress.outcome) ===
+      batchOutcome(summary, batchProgress.outcome) ===
       "failure";
     const delayMs = hasFailure ? 5000 : 3200;
     batchDismissTimerRef.current = window.setTimeout(() => {

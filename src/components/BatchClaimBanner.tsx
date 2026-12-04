@@ -1,44 +1,7 @@
 import { AlertTriangle, CheckCircle2, Info, Loader2, X } from "lucide-react";
 import { useFeedback } from "../context/QwitchContext";
 import { useI18n } from "../i18n";
-
-/** 批量完成的视觉归类：失败（异常/失败字样）、全部跳过（无一成功）、成功。
- *  旧的实现只认「异常/失败」，冷切批次全部被跳过时（如豆包缺快照、已签过）
- *  也会显示绿色成功样式，用户会误以为「打开了客户端但什么都没发生」是成功。 */
-export function batchOutcome(
-  statusLine: string,
-  isRefresh: boolean,
-  explicitOutcome?: "success" | "failure" | "all-skipped"
-): "failure" | "all-skipped" | "success" {
-  if (explicitOutcome) return explicitOutcome;
-  if (!isRefresh) {
-    // 兼容三语摘要：历史/兜底路径可能没有 explicitOutcome，
-    // 不能只认中文「异常/失败」，否则英文与繁中会被误判为成功。
-    if (
-      /异常\s+[1-9]/.test(statusLine) ||
-      statusLine.includes("失败") ||
-      statusLine.includes("失敗") ||
-      /failed\s+[1-9]/i.test(statusLine)
-    ) {
-      return "failure";
-    }
-    const claimed = Number(
-      statusLine.match(/成功\s+(\d+)/)?.[1] ??
-        statusLine.match(/succeeded\s+(\d+)/i)?.[1] ??
-        1
-    );
-    const skipped = Number(
-      statusLine.match(/跳过\s+(\d+)/)?.[1] ??
-        statusLine.match(/跳過\s+(\d+)/)?.[1] ??
-        statusLine.match(/skipped\s+(\d+)/i)?.[1] ??
-        0
-    );
-    if (claimed === 0 && skipped > 0) {
-      return "all-skipped";
-    }
-  }
-  return "success";
-}
+import { batchOutcome } from "../domain/batchOutcome";
 
 export function BatchClaimBanner({
   compact = false,
@@ -93,7 +56,7 @@ export function BatchClaimBanner({
 
   if (inline) {
     if (!batchProgress.running) {
-      const outcome = batchOutcome(statusLine, isRefresh, batchProgress.outcome);
+      const outcome = batchOutcome(statusLine, batchProgress.outcome);
       const hasFailure = outcome === "failure";
       const allSkipped = outcome === "all-skipped";
       return (
@@ -171,7 +134,7 @@ export function BatchClaimBanner({
   }
 
   if (!batchProgress.running) {
-    const outcome = batchOutcome(statusLine, isRefresh, batchProgress.outcome);
+    const outcome = batchOutcome(statusLine, batchProgress.outcome);
     const hasFailure = outcome === "failure";
     const allSkipped = outcome === "all-skipped";
 

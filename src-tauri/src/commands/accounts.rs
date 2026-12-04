@@ -808,15 +808,17 @@ pub async fn refresh_quota_batch(
             phase: "checking".into(),
             jitter_seconds: None,
             summary_text: Some("正在初始化批量队列…".into()),
+            outcome: None,
         },
     );
 
     tokio::spawn(async move {
         let _guard = guard;
         let total = account_ids.len();
-        // 无论正常结束、提前返回还是 panic，都必须发一次终态事件：前端以
-        // `batchProgress.running` 为守卫，一旦收不到 running=false 就会永久卡在运行态，
-        // 用户既看不到失败原因也无法再次发起批量。
+        // 前端以 `batchProgress.running` 为守卫，收不到 `running=false` 就会永久卡在
+        // 运行态，因此 panic 必须补发终态。但**正常完成时不能补发**：调度器已经发出过
+        // 一条带真实计数的终态（"成功 N 个，跳过 M 个，异常 K 个"），再补一条通用文案
+        // 会被前端整体替换掉，用户就看不到真实统计了。
         let outcome = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
             scheduler.run_quota_refresh_batch(
                 &app,
@@ -828,20 +830,35 @@ pub async fn refresh_quota_batch(
             ),
         ))
         .await;
-        emit_batch_terminal(&app, "refresh", total, outcome.is_err());
+        if let Some(reason) = terminal_needed(&outcome) {
+            emit_batch_terminal(&app, "refresh", total, &reason);
+        }
     });
 
     Ok(())
 }
 
-/// 批量任务的终态事件兜底：正常结束时是一次幂等重复，异常/panic 时是唯一的解锁信号。
+/// 判断是否需要在命令层补发终态事件。
+///
+/// - `Ok(Ok(()))`：调度器正常跑完，终态（含计数与 outcome）已由它自己发出 → 不补发。
+/// - `Ok(Err(e))`：调度器返回错误，可能中途提前退出、终态没发出去 → 必须补发。
+/// - `Err(_)`：panic → 必须补发，否则前端永久卡在运行态。
+fn terminal_needed(
+    outcome: &Result<Result<(), String>, Box<dyn std::any::Any + Send>>,
+) -> Option<String> {
+    match outcome {
+        Ok(Ok(())) => None,
+        Ok(Err(e)) => Some(format!("批量任务异常中断：{e}")),
+        Err(_) => Some("批量任务异常终止，已中断".to_string()),
+    }
+}
+
+/// 批量任务的终态事件兜底：仅在调度器异常退出（Err / panic）时调用。
 ///
 /// 前端以 `batchProgress.running` 为守卫（见 `useAccountStore`），收不到 `running=false`
 /// 就会永久卡在运行态：用户看不到失败原因，也无法再次发起批量。
-fn emit_batch_terminal(app: &AppHandle, action: &str, total: usize, panicked: bool) {
-    if panicked {
-        eprintln!("Qwitch 批量{action}任务 panic，已补发终态事件");
-    }
+fn emit_batch_terminal(app: &AppHandle, action: &str, total: usize, reason: &str) {
+    eprintln!("Qwitch 批量{action}任务未发出终态，补发：{reason}");
     let _ = app.emit(
         "qwitch://batch-progress",
         crate::scheduler::BatchProgressEvent {
@@ -852,11 +869,9 @@ fn emit_batch_terminal(app: &AppHandle, action: &str, total: usize, panicked: bo
             current_label: None,
             phase: "done".into(),
             jitter_seconds: None,
-            summary_text: Some(if panicked {
-                "批量任务异常终止，已中断".to_string()
-            } else {
-                "批量任务已完成".to_string()
-            }),
+            summary_text: Some(reason.to_string()),
+            // 走到这里说明调度器没给出终态（panic / 提前 Err），一律按失败呈现
+            outcome: Some(crate::scheduler::BatchOutcome::Failure),
         },
     );
 }
@@ -912,6 +927,7 @@ pub async fn claim_daily_batch(
             phase: "checking".into(),
             jitter_seconds: None,
             summary_text: Some("正在初始化批量队列…".into()),
+            outcome: None,
         },
     );
 
@@ -1016,7 +1032,16 @@ pub async fn claim_daily_batch(
             }
         }))
         .await;
-        emit_batch_terminal(&app, "claim", total_for_terminal, outcome.is_err());
+        // 领取路径由网络批与冷切批各发一次带计数的终态，命令层只兜 panic：
+        // 每条 `run_*_batch` 自己负责在正常/失败结束时发出终态。
+        if outcome.is_err() {
+            emit_batch_terminal(
+                &app,
+                "claim",
+                total_for_terminal,
+                "批量任务异常终止，已中断",
+            );
+        }
     });
 
     Ok(())
@@ -1025,6 +1050,24 @@ pub async fn claim_daily_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 回归：正常完成时命令层**不能**再补一条通用终态，否则会覆盖调度器刚发出的
+    /// 「成功 N / 跳过 M / 异常 K」统计（前端是整体替换，不是合并）。
+    #[test]
+    fn terminal_event_only_sent_when_scheduler_never_finished() {
+        let ok: Result<Result<(), String>, Box<dyn std::any::Any + Send>> = Ok(Ok(()));
+        assert_eq!(terminal_needed(&ok), None, "正常完成不应补发终态");
+
+        let failed: Result<Result<(), String>, Box<dyn std::any::Any + Send>> =
+            Ok(Err("队列忙".to_string()));
+        let reason = terminal_needed(&failed).expect("调度器 Err 必须补发终态");
+        assert!(reason.contains("队列忙"), "{reason}");
+
+        let panicked: Result<Result<(), String>, Box<dyn std::any::Any + Send>> =
+            Err(Box::new("boom"));
+        let reason = terminal_needed(&panicked).expect("panic 必须补发终态");
+        assert!(reason.contains("异常终止"), "{reason}");
+    }
 
     #[test]
     fn claim_batch_prioritizes_active_client_account() {

@@ -1,6 +1,6 @@
 use chrono::Utc;
 use rand::Rng;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,6 +37,36 @@ pub struct BatchProgressEvent {
     pub phase: String, // "checking" | "claiming" | "jitter_wait" | "done"
     pub jitter_seconds: Option<f64>,
     pub summary_text: Option<String>,
+    /// 终态归类，由后端权威给出（前端不再靠正则解析摘要文案）。
+    /// 非终态事件为 None，序列化时省略该字段。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<BatchOutcome>,
+}
+
+/// 批量任务的终态归类。
+///
+/// 之前这张判断完全落在前端：`batchOutcome()` 靠正则匹配摘要文案（且对 refresh 直接
+/// 短路返回 success），真机路径又从不设置 outcome，导致"有账号失败甚至任务 panic，
+/// 横幅仍是绿色成功"。归类口径属于后端业务判定，应由后端给出结果、前端只负责渲染。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BatchOutcome {
+    Success,
+    Failure,
+    AllSkipped,
+}
+
+impl BatchOutcome {
+    /// 有失败/熔断/切号失败 → Failure；一个都没成功但有跳过 → AllSkipped；其余 Success。
+    pub fn classify(succeeded: usize, skipped: usize, failed: usize, other_failed: usize) -> Self {
+        if failed > 0 || other_failed > 0 {
+            Self::Failure
+        } else if succeeded == 0 && skipped > 0 {
+            Self::AllSkipped
+        } else {
+            Self::Success
+        }
+    }
 }
 
 pub trait SchedulerEventSink: Send + Sync {
@@ -197,6 +227,7 @@ impl AntiRiskScheduler {
             phase: "checking".into(),
             jitter_seconds: None,
             summary_text: Some("正在初始化批量队列…".into()),
+            outcome: None,
         });
 
         let mut claimed_count: usize = 0;
@@ -384,6 +415,7 @@ impl AntiRiskScheduler {
                         phase: "jitter_wait".into(),
                         jitter_seconds: Some((extra_ms as f64) / 1000.0),
                         summary_text: Some("切换设备身份，冷却中…".into()),
+                        outcome: None,
                     });
                     if extra_ms > 0 {
                         tokio::time::sleep(Duration::from_millis(extra_ms)).await;
@@ -403,6 +435,7 @@ impl AntiRiskScheduler {
                 phase: "checking".into(),
                 jitter_seconds: None,
                 summary_text: None,
+                outcome: None,
             });
 
             // 1. 幂等前置校验：先查状态再决定是否领取（Fail-Closed）
@@ -478,6 +511,7 @@ impl AntiRiskScheduler {
                         phase: "claiming".into(),
                         jitter_seconds: None,
                         summary_text: None,
+                        outcome: None,
                     });
 
                     // 2. 执行手动领取（复用前置快照，避免适配器重复查状态）
@@ -612,6 +646,7 @@ impl AntiRiskScheduler {
                         phase: "jitter_wait".into(),
                         jitter_seconds: Some((wait_ms as f64) / 1000.0),
                         summary_text: None,
+                        outcome: None,
                     });
                     tokio::time::sleep(Duration::from_millis(wait_ms)).await;
                 }
@@ -640,6 +675,12 @@ impl AntiRiskScheduler {
             phase: "done".into(),
             jitter_seconds: None,
             summary_text: Some(summary_text),
+            outcome: Some(BatchOutcome::classify(
+                claimed_count,
+                skipped_count,
+                failed_count,
+                risk_broken_tools.len(),
+            )),
         });
         sink.emit_logs_updated();
 
@@ -696,6 +737,7 @@ impl AntiRiskScheduler {
             phase: "checking".into(),
             jitter_seconds: None,
             summary_text: Some("正在准备串行冷切领取…".into()),
+            outcome: None,
         });
 
         let mut claimed_count: usize = 0;
@@ -861,6 +903,7 @@ impl AntiRiskScheduler {
                     phase: "switching".into(),
                     jitter_seconds: None,
                     summary_text: Some(format!("正在切换桌面端到 {}…", summary.label)),
+                    outcome: None,
                 });
                 if let Err(e) = switcher.switch_to(&summary.id).await {
                     failed_count += 1;
@@ -887,6 +930,7 @@ impl AntiRiskScheduler {
                 phase: "claiming".into(),
                 jitter_seconds: None,
                 summary_text: None,
+                outcome: None,
             });
 
             let mut claim_res = adapter.claim_daily(&cred, None).await;
@@ -1016,6 +1060,7 @@ impl AntiRiskScheduler {
                         phase: "jitter_wait".into(),
                         jitter_seconds: Some((wait_ms as f64) / 1000.0),
                         summary_text: None,
+                        outcome: None,
                     });
                     tokio::time::sleep(Duration::from_millis(wait_ms)).await;
                 }
@@ -1040,6 +1085,7 @@ impl AntiRiskScheduler {
                         phase: "restoring".into(),
                         jitter_seconds: None,
                         summary_text: Some("正在切回原桌面端账号…".into()),
+                        outcome: None,
                     });
                 }
                 let _ = switcher.switch_to(restore_id).await;
@@ -1068,6 +1114,13 @@ impl AntiRiskScheduler {
             phase: "done".into(),
             jitter_seconds: None,
             summary_text: Some(summary_text),
+            // 冷切失败（切不过去 / 切不回）与异常一样，都意味着有账号没跑成
+            outcome: Some(BatchOutcome::classify(
+                claimed_count,
+                skipped_count,
+                failed_count,
+                switch_failed.len(),
+            )),
         });
         sink.emit_logs_updated();
         Ok(())
@@ -1111,6 +1164,7 @@ impl AntiRiskScheduler {
             phase: "checking".into(),
             jitter_seconds: None,
             summary_text: Some("正在初始化批量队列…".into()),
+            outcome: None,
         });
 
         let mut refreshed_count: usize = 0;
@@ -1241,6 +1295,7 @@ impl AntiRiskScheduler {
                 phase: "checking".into(),
                 jitter_seconds: None,
                 summary_text: None,
+                outcome: None,
             });
 
             match adapter.inspect_quota(&cred).await {
@@ -1307,6 +1362,7 @@ impl AntiRiskScheduler {
                         phase: "jitter_wait".into(),
                         jitter_seconds: Some((wait_ms as f64) / 1000.0),
                         summary_text: None,
+                        outcome: None,
                     });
                     tokio::time::sleep(Duration::from_millis(wait_ms)).await;
                 }
@@ -1330,6 +1386,12 @@ impl AntiRiskScheduler {
             phase: "done".into(),
             jitter_seconds: None,
             summary_text: Some(summary_text),
+            outcome: Some(BatchOutcome::classify(
+                refreshed_count,
+                skipped_count,
+                failed_count,
+                risk_broken_tools.len(),
+            )),
         });
         sink.emit_logs_updated();
 
@@ -1435,6 +1497,50 @@ mod tests {
     use async_trait::async_trait;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex as StdMutex;
+
+    /// 终态归类是后端业务判定，前端只渲染。这里锁定三个口径边界。
+    #[test]
+    fn batch_outcome_classification() {
+        // 有异常 → 失败，哪怕也有成功
+        assert_eq!(BatchOutcome::classify(3, 1, 2, 0), BatchOutcome::Failure);
+        // 有熔断 / 冷切失败 → 也算失败
+        assert_eq!(BatchOutcome::classify(3, 0, 0, 1), BatchOutcome::Failure);
+        // 一个没成功但全是跳过 → 全部跳过（不是成功，也不是失败）
+        assert_eq!(BatchOutcome::classify(0, 4, 0, 0), BatchOutcome::AllSkipped);
+        // 有成功且无异常 → 成功
+        assert_eq!(BatchOutcome::classify(2, 3, 0, 0), BatchOutcome::Success);
+        // 边界：什么都没发生（0 成功 0 跳过 0 异常）按成功，避免空批次报红
+        assert_eq!(BatchOutcome::classify(0, 0, 0, 0), BatchOutcome::Success);
+    }
+
+    /// 序列化口径必须与前端 `BatchProgressState.outcome` 完全一致。
+    #[test]
+    fn batch_outcome_serializes_kebab_case_and_omits_none() {
+        assert_eq!(
+            serde_json::to_string(&BatchOutcome::AllSkipped).unwrap(),
+            "\"all-skipped\""
+        );
+        assert_eq!(
+            serde_json::to_string(&BatchOutcome::Failure).unwrap(),
+            "\"failure\""
+        );
+        let ev = BatchProgressEvent {
+            action: "refresh".into(),
+            running: true,
+            total: 1,
+            completed: 0,
+            current_label: None,
+            phase: "checking".into(),
+            jitter_seconds: None,
+            summary_text: None,
+            outcome: None,
+        };
+        let json = serde_json::to_string(&ev).unwrap();
+        assert!(
+            !json.contains("outcome"),
+            "非终态事件不应带 outcome: {json}"
+        );
+    }
 
     #[derive(Default)]
     struct MockEventSink {

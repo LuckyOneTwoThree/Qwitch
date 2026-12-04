@@ -606,8 +606,14 @@ export function AccountLedger({
                   setBulkBusy(true);
                   void (async () => {
                     try {
+                      // 逐个 try/catch：单个账号失败不得中断其余账号，
+                      // 否则用户会看到「批量停用」只生效了一部分且无任何提示。
                       for (const id of activeSelectedIds) {
-                        await toggleAccountDisabled(id);
+                        try {
+                          await toggleAccountDisabled(id);
+                        } catch (err) {
+                          console.warn("[Qwitch] 批量停用账号失败:", id, err);
+                        }
                       }
                     } finally {
                       setBulkBusy(false);
@@ -630,7 +636,11 @@ export function AccountLedger({
                   void (async () => {
                     try {
                       for (const id of disabledSelectedIds) {
-                        await toggleAccountDisabled(id);
+                        try {
+                          await toggleAccountDisabled(id);
+                        } catch (err) {
+                          console.warn("[Qwitch] 批量启用账号失败:", id, err);
+                        }
                       }
                     } finally {
                       setBulkBusy(false);

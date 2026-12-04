@@ -86,7 +86,7 @@ export interface PoolPrototypeContextValue {
   agentBindings: AgentBinding[];
   traces: RoutingTraceItem[];
   isRefreshingModels: boolean;
-  refreshWorkspace: () => Promise<void>;
+  refreshWorkspace: () => Promise<boolean>;
   refreshUpstreamModels: (accountId?: string) => Promise<void>;
   /** TTL 感知的自动探测：只探测缓存已过期/缺失的账号，静默失败 */
   ensureUpstreamModels: (accountId?: string) => Promise<void>;
@@ -383,7 +383,7 @@ const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
   agentBindings: createInitialAgentBindings([], INITIAL_GATEWAY_STATE),
   traces: [],
   isRefreshingModels: false,
-  refreshWorkspace: async () => {},
+  refreshWorkspace: async () => false,
   refreshUpstreamModels: async () => {},
   ensureUpstreamModels: async () => {},
   toggleGateway: async () => {},
@@ -904,15 +904,16 @@ export function PoolPrototypeProvider({
     );
   }, []);
 
-  const refreshWorkspace = useCallback(async () => {
-    if (!isTauriRuntime) return;
+  const refreshWorkspace = useCallback(async (): Promise<boolean> => {
+    if (!isTauriRuntime) return false;
     const seq = ++opSeqRef.current;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const ws = await invoke<PoolWorkspaceState>("get_pool_workspace_state");
-      if (seq < appliedSeqRef.current) return;
+      if (seq < appliedSeqRef.current) return false;
       appliedSeqRef.current = seq;
       applyWorkspaceState(ws);
+      return true;
     } catch (err) {
       // 读取失败也要放行「已就绪」：否则视图会永远停在骨架态。
       // 此时展示的是空集合 + 一条错误 toast，用户还能点刷新重试。
@@ -923,6 +924,7 @@ export function PoolPrototypeProvider({
         }),
         "error"
       );
+      return false;
     }
   }, [applyWorkspaceState, isTauriRuntime, notify]);
 
@@ -1136,21 +1138,29 @@ export function PoolPrototypeProvider({
           trayDirty = true;
           return;
         }
-        trayDirty = false;
-        void refreshWorkspace();
+        // 只有快照真正应用成功才清脏标记：读取失败时保留标记，下次显示时自动重试，
+        // 否则隐藏期间的状态变化会因为一次失败而永久丢失。
+        void refreshWorkspace().then((applied) => {
+          if (applied) trayDirty = false;
+        });
       }, 80);
     };
 
+    let trayFlushing = false;
     const flushTrayDirty = () => {
       if (
         !disposed &&
+        !trayFlushing &&
         isTrayWindow &&
         trayDirty &&
         typeof document !== "undefined" &&
         document.visibilityState === "visible"
       ) {
-        trayDirty = false;
-        void refreshWorkspace();
+        trayFlushing = true;
+        void refreshWorkspace().then((applied) => {
+          trayFlushing = false;
+          if (applied) trayDirty = false;
+        });
       }
     };
     if (isTrayWindow && typeof document !== "undefined") {

@@ -36,6 +36,10 @@ pub fn hide_console_std(cmd: &mut Command) -> &mut Command {
 }
 
 /// 带超时的同步子进程执行（读取 stdout/stderr 后限时等待退出，超时则强杀，避免 Windows WMI/杀毒挂死工作线程）。
+///
+/// 子进程退出后仍给读取线程一个**宽限期**：若孙进程继承了 stdout/stderr 管道并一直不关闭，
+/// `read_to_end` 永不返回，直接 `join()` 会把阻塞线程永久挂死（此时超时保护已失效）。
+/// 宽限期满即放弃该流（返回空），读取线程随管道关闭自然结束。
 pub fn run_command_with_timeout(
     mut cmd: Command,
     timeout: Duration,
@@ -43,18 +47,20 @@ pub fn run_command_with_timeout(
     use std::io::Read;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
-    let stdout_handle = child.stdout.take().map(|mut s| {
+    let (stdout_tx, stdout_rx) = std::sync::mpsc::channel();
+    let (stderr_tx, stderr_rx) = std::sync::mpsc::channel();
+    let _stdout_thread = child.stdout.take().map(|mut s| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let _ = s.read_to_end(&mut buf);
-            buf
+            let _ = stdout_tx.send(buf);
         })
     });
-    let stderr_handle = child.stderr.take().map(|mut s| {
+    let _stderr_thread = child.stderr.take().map(|mut s| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let _ = s.read_to_end(&mut buf);
-            buf
+            let _ = stderr_tx.send(buf);
         })
     });
     let deadline = Instant::now() + timeout;
@@ -65,8 +71,6 @@ pub fn run_command_with_timeout(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    drop(stdout_handle);
-                    drop(stderr_handle);
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
                         "subprocess timed out",
@@ -76,12 +80,10 @@ pub fn run_command_with_timeout(
             }
         }
     };
-    let stdout = stdout_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let stderr = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
+    // 子进程已退出，正常情况下管道立刻 EOF；给 2s 宽限期兜住孙进程持有管道的情况
+    let grace = Duration::from_secs(2);
+    let stdout = stdout_rx.recv_timeout(grace).unwrap_or_default();
+    let stderr = stderr_rx.recv_timeout(grace).unwrap_or_default();
     Ok(std::process::Output {
         status,
         stdout,

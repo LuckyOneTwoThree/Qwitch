@@ -76,7 +76,10 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
   const loadMoreLogs = useCallback(async () => {
     if (!isTauriRuntime || loadingMoreLogsRef.current) return;
     loadingMoreLogsRef.current = true;
-    const seq = ++logRequestSeqRef.current;
+    // 只读序号、不递增：`refreshLogs` / `resetPagination` 自己会递增序号让在途的
+    // loadMore 失效；反向递增会让在途的**全量**刷新（含 syncFromBackend 的
+    // requestSnapshot/commitSnapshot）被判定为过期而静默丢弃，日志列表停在旧数据。
+    const seq = logRequestSeqRef.current;
     const scope = logScopeRef.current;
     const currentLogs = logsRef.current;
     const cursorId = currentLogs.length > 0 ? currentLogs[currentLogs.length - 1].id : null;

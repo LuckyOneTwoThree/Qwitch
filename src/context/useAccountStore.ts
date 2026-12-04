@@ -255,8 +255,8 @@ export function useAccountStore({
     }
   }, [isTauriRuntime]);
 
-  const syncFromBackend = useCallback(async () => {
-    if (!isTauriRuntime) return;
+  const syncFromBackend = useCallback(async (): Promise<boolean> => {
+    if (!isTauriRuntime) return false;
     const { seq, scope, limit } = requestSnapshot();
     accountSyncSeqRef.current += 1;
     const accountSeq = accountSyncSeqRef.current;
@@ -285,7 +285,7 @@ export function useAccountStore({
       // 账号/适配器同样需要序号守卫：并发调用（如事件去抖与手动刷新重叠）时，
       // 先发出但后返回的旧响应会覆盖新状态，表现为「已删除的账号又回来」。
       if (accountSeq !== accountSyncSeqRef.current) {
-        return;
+        return false;
       }
       setAdapters(adList);
       setAccounts(accList);
@@ -296,8 +296,10 @@ export function useAccountStore({
         settingsLoadedRef.current = true;
         applyIncomingSettings(settings, true);
       }
+      return true;
     } catch (err) {
       showToast(t("toast.accountSyncFailed", { err: String(err) }), "error");
+      return false;
     } finally {
       setIsInitializing(false);
     }
@@ -307,8 +309,8 @@ export function useAccountStore({
   // 任一 id 取不到（如删除/工具级事件传的是 tool_id）则回退全量同步以保持一致。
   // 只校验「期间未发生更新的全量同步」而非互斥增量序号，避免相邻两次单卡刷新互相丢弃。
   const refreshAccountSummaries = useCallback(
-    async (ids: string[]) => {
-      if (!isTauriRuntime || ids.length === 0) return;
+    async (ids: string[]): Promise<boolean> => {
+      if (!isTauriRuntime || ids.length === 0) return false;
       const baseFullSeq = accountSyncSeqRef.current;
       try {
         const fetched = await Promise.all(
@@ -317,11 +319,10 @@ export function useAccountStore({
           )
         );
         if (baseFullSeq !== accountSyncSeqRef.current) {
-          return;
+          return false;
         }
         if (fetched.some((a) => a === null)) {
-          await syncFromBackend();
-          return;
+          return syncFromBackend();
         }
         const list = fetched as AccountSummary[];
         setAccounts((prev) => {
@@ -347,9 +348,10 @@ export function useAccountStore({
           const added = list.filter((a) => !prevIds.has(a.id));
           return [...added, ...updated];
         });
+        return true;
       } catch (err) {
         showToast(t("toast.accountTargetedRefreshFailed", { err: String(err) }), "error");
-        await syncFromBackend();
+        return syncFromBackend();
       }
     },
     [isTauriRuntime, showToast, syncFromBackend]
@@ -393,16 +395,23 @@ export function useAccountStore({
     };
 
     let trayDirty = false;
+    let trayFlushing = false;
     const flushTrayDirty = () => {
       if (
         !cancelled &&
+        !trayFlushing &&
         isTrayWindow &&
         trayDirty &&
         typeof document !== "undefined" &&
         document.visibilityState === "visible"
       ) {
-        trayDirty = false;
-        void syncFromBackend();
+        trayFlushing = true;
+        // 只有同步真正应用成功才清脏标记：失败时保留标记，下次显示时自动重试，
+        // 否则隐藏期间的状态变化会因为一次失败而永久丢失。
+        void syncFromBackend().then((applied) => {
+          trayFlushing = false;
+          if (applied) trayDirty = false;
+        });
       }
     };
     if (isTrayWindow && typeof document !== "undefined") {
@@ -477,9 +486,13 @@ export function useAccountStore({
           return;
         }
         if (needFull || ids.length === 0) {
-          void syncFromBackend();
+          void syncFromBackend().then((applied) => {
+            if (applied) trayDirty = false;
+          });
         } else {
-          void refreshAccountSummaries(ids);
+          void refreshAccountSummaries(ids).then((applied) => {
+            if (applied) trayDirty = false;
+          });
         }
       }, 100);
     });

@@ -49,7 +49,7 @@ export function useApiProviderStore({
   isTauriRuntime: boolean;
   isTrayWindow: boolean;
   showToast: (message: string, tone?: ToastTone) => void;
-  refreshAccounts: () => Promise<void>;
+  refreshAccounts: () => Promise<boolean>;
 }) {
   const [apiProviders, setApiProviders] = useState<ApiProviderRecord[]>(() =>
     isTauriRuntime ? [] : MOCK_INITIAL_PROVIDERS

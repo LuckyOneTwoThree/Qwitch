@@ -3310,7 +3310,7 @@ fn windows_process_exe_path(exe_name: &str) -> Option<PathBuf> {
     let mut cmd = Command::new(ps);
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
     crate::platform::hide_console_std(&mut cmd);
-    let out = crate::platform::run_command_with_timeout(cmd, std::time::Duration::from_secs(5))
+    let out = crate::platform::run_command_with_timeout(cmd, std::time::Duration::from_secs(15))
         .ok()?;
     if !out.status.success() {
         return None;
@@ -3331,11 +3331,24 @@ fn terminate_windows_process(exe_name: &str) {
     crate::platform::hide_console_std(&mut graceful);
     // 进程不存在时 taskkill 返回非 0，属正常情况，无需区分
     let _ = graceful.output();
+    // 优雅结束轮询。快照采集失败时**不能**当作「进程已退出」（否则会在进程仍存活时
+    // 提前返回，随后 restart 拉起第二个实例），但也不能无上限重试 —— 每次失败都要
+    // 白等一个 5s 超时，24 轮最坏可达 126s。连续 2 次失败即转强杀（taskkill /F /T 幂等）。
+    let mut consecutive_snapshot_failures = 0u32;
     for _ in 0..24 {
-        // 快照采集失败时**不能**当作「进程已退出」（否则会在进程仍存活时提前返回，
-        // 随后 restart 拉起第二个实例）。采集失败按「仍在运行」处理，继续等到超时后强杀。
-        if process_snapshot().is_some_and(|snap| !contains_ignore_ascii_case(&snap, exe_name)) {
-            return;
+        match process_snapshot() {
+            Some(snap) => {
+                consecutive_snapshot_failures = 0;
+                if !contains_ignore_ascii_case(&snap, exe_name) {
+                    return;
+                }
+            }
+            None => {
+                consecutive_snapshot_failures += 1;
+                if consecutive_snapshot_failures >= 2 {
+                    break;
+                }
+            }
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }

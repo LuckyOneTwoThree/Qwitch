@@ -146,7 +146,7 @@ pub(crate) async fn perform_switch_core(
     account_id: &str,
     force_kill: bool,
 ) -> Result<SwitchDesktopAccountResult, String> {
-    let (summary, cred) = db
+    let (summary, mut cred) = db
         .get_account_credential(master_key, account_id)
         .map_err(|e| e.to_string())?;
 
@@ -323,6 +323,47 @@ pub(crate) async fn perform_switch_core(
                 "码道切号前回吸本机会话失败（快照读取）：{e}；若该账号 refreshToken 已被客户端轮换，下次切回可能需要重新登录"
             )),
         }
+    } else if matches!(summary.tool_id.as_str(), "trae" | "trae_cn") {
+        // Trae 桌面端使用期间可能自动刷新并轮换 refreshToken；切号覆盖前先回吸本机最新会话，
+        // 同时保护被切走账号原有的隔离设备身份（trae_device.json），避免下次切回时跳「重新登录」。
+        if let Ok(mut outgoing_env) = adapter.import_from_local(host.as_ref()).await {
+            if !outgoing_env.uid.trim().is_empty()
+                && !crate::domain::CredentialEnvelope::is_fallback_uid(&outgoing_env.uid)
+            {
+                if let Ok(Some((outgoing_id, _))) =
+                    db.find_account_id_by_uid(master_key, &summary.tool_id, &outgoing_env.uid)
+                {
+                    if outgoing_id != summary.id {
+                        let reclaim_lock = gateway.refresh_lock_for(&outgoing_id);
+                        let _reclaim_guard = reclaim_lock.lock().await;
+                        if let Ok((_, existing_cred)) =
+                            db.get_account_credential(master_key, &outgoing_id)
+                        {
+                            crate::commands::preserve_isolated_trae_device_identity(
+                                &existing_cred,
+                                &mut outgoing_env,
+                            );
+                            let updated_cred = existing_cred.merge_from(&outgoing_env);
+                            if let Err(e) = db.bind_account_credential(
+                                master_key,
+                                &outgoing_id,
+                                None,
+                                &updated_cred,
+                            ) {
+                                let _ = db.append_action_log(
+                                    Some(&summary.id),
+                                    &summary.tool_id,
+                                    "switch",
+                                    "failed",
+                                    Some(&UnifiedErrorCode::InternalError),
+                                    &format!("Trae 切号回吸被切走账号会话失败：{e}"),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     let _ = app.emit(
@@ -332,6 +373,26 @@ pub(crate) async fn perform_switch_core(
             phase: "writing".into(),
         },
     );
+
+    // Trae CN 启动若发现 token 剩余寿命 <= 24h 会立刻触发 NEED_REFRESH；
+    // 切号前先静默预刷新到新鲜 token（并配合最新的 tokenReleaseAt），让客户端启动直接走 VALID_TOKEN。
+    if matches!(summary.tool_id.as_str(), "trae" | "trae_cn") {
+        let now_secs = chrono::Utc::now().timestamp();
+        let needs_pre_refresh = crate::adapter::trae::TraeAdapter::token_exp_secs(&cred)
+            .is_none_or(|exp| exp - now_secs <= 24 * 3600 + 300);
+        if needs_pre_refresh {
+            let lock = gateway.refresh_lock_for(&summary.id);
+            let _guard = lock.lock().await;
+            if let Ok(Some(updated)) = adapter.force_refresh_credential(&cred).await {
+                if db
+                    .bind_account_credential(master_key, &summary.id, None, &updated)
+                    .is_ok()
+                {
+                    cred = updated;
+                }
+            }
+        }
+    }
 
     if let Err(e) = adapter.apply_session(host.as_ref(), &cred).await {
         let note = restore_session_note(adapter, host.as_ref(), &backup).await;

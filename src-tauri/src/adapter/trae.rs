@@ -599,7 +599,13 @@ impl TraeAdapter {
         tool_id: &str,
         parsed: &Value,
         raw_for_hash: &str,
-    ) -> (String, Option<String>, Option<String>, Option<String>) {
+    ) -> (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) {
         let uid = parsed
             .get("userId")
             .or_else(|| parsed.get("uid"))
@@ -628,16 +634,32 @@ impl TraeAdapter {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string());
-        (uid, name, email, token)
+        let refresh_token = parsed
+            .get("refreshToken")
+            .or_else(|| parsed.get("refresh_token"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        (uid, name, email, token, refresh_token)
     }
 
     fn extract_identity_from_auth_entries(
         tool_id: &str,
         entries: &Map<String, Value>,
-    ) -> (String, Option<String>, Option<String>, Option<String>) {
-        let primary = entries
-            .get(PRIMARY_AUTH_KEY)
-            .or_else(|| entries.values().next());
+    ) -> (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) {
+        let primary = entries.get(PRIMARY_AUTH_KEY).or_else(|| {
+            entries
+                .iter()
+                .find(|(k, _)| !k.starts_with(DEVICE_CRED_PREFIX) && k.as_str() != USERTAG_KEY)
+                .map(|(_, v)| v)
+        });
 
         if let Some(val) = primary {
             if let Some(raw_str) = val.as_str() {
@@ -649,13 +671,20 @@ impl TraeAdapter {
                     return Self::extract_identity_from_json(tool_id, &parsed, raw_str);
                 }
                 // 无法解密时生成稳定指纹 UID 用于防重复绑定，原样保留密文用于冷切换
-                return (Self::hash_fallback_uid(tool_id, raw_str), None, None, None);
+                return (
+                    Self::hash_fallback_uid(tool_id, raw_str),
+                    None,
+                    None,
+                    None,
+                    None,
+                );
             }
         }
 
         let serialized = serde_json::to_string(entries).unwrap_or_default();
         (
             Self::hash_fallback_uid(tool_id, &serialized),
+            None,
             None,
             None,
             None,
@@ -714,7 +743,9 @@ impl TraeAdapter {
             message: format!("开启 Trae state.vscdb 事务失败: {e}"),
         })?;
         tx.execute(
-            "DELETE FROM ItemTable WHERE key LIKE 'iCubeAuthInfo://%'",
+            "DELETE FROM ItemTable WHERE key LIKE 'iCubeAuthInfo://%' \
+             AND key NOT LIKE 'iCubeAuthInfo://icube-dc:%' \
+             AND key != 'iCubeAuthInfo://usertag'",
             [],
         )
         .map_err(|e| AdapterError::Unified {
@@ -722,18 +753,23 @@ impl TraeAdapter {
             message: format!("清理 Trae state.vscdb 旧登录态失败: {e}"),
         })?;
         for (k, v) in entries {
+            if k.starts_with(DEVICE_CRED_PREFIX) {
+                continue;
+            }
             let val_str = match v {
                 Value::String(s) => s.clone(),
                 other => other.to_string(),
             };
-            tx.execute(
-                "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?1, ?2)",
-                rusqlite::params![k, val_str],
-            )
-            .map_err(|e| AdapterError::Unified {
-                code: UnifiedErrorCode::InternalError,
-                message: format!("写入 Trae state.vscdb 登录态失败: {e}"),
-            })?;
+            let sql = if k.as_str() == USERTAG_KEY {
+                "INSERT OR IGNORE INTO ItemTable (key, value) VALUES (?1, ?2)"
+            } else {
+                "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?1, ?2)"
+            };
+            tx.execute(sql, rusqlite::params![k, val_str])
+                .map_err(|e| AdapterError::Unified {
+                    code: UnifiedErrorCode::InternalError,
+                    message: format!("写入 Trae state.vscdb 登录态失败: {e}"),
+                })?;
         }
         tx.commit().map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
@@ -805,7 +841,7 @@ impl TraeAdapter {
                             if let Ok(entries) =
                                 serde_json::from_slice::<Map<String, Value>>(&bytes)
                             {
-                                let (_, _, _, tok) = Self::extract_identity_from_auth_entries(
+                                let (_, _, _, tok, _) = Self::extract_identity_from_auth_entries(
                                     self.tool_id(),
                                     &entries,
                                 );
@@ -1186,6 +1222,10 @@ impl TraeAdapter {
             payload.insert("refreshToken".into(), Value::String(refresh.to_string()));
         }
         payload.insert("expiredAt".into(), Value::String(expired_at));
+        payload.insert(
+            "tokenReleaseAt".into(),
+            Value::String(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
+        );
         payload.insert("userId".into(), Value::String(cred.uid.clone()));
         payload.insert(
             "host".into(),
@@ -1231,7 +1271,47 @@ impl TraeAdapter {
                 Value::String(dt.to_rfc3339_opts(SecondsFormat::Millis, true)),
             );
         }
+        obj.insert(
+            "tokenReleaseAt".to_string(),
+            Value::String(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
+        );
+        if obj
+            .get("refreshExpiredAt")
+            .and_then(|v| v.as_str())
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .is_some_and(|dt| dt.timestamp() <= Utc::now().timestamp())
+        {
+            obj.remove("refreshExpiredAt");
+        }
         Some(parsed)
+    }
+
+    /// 提取 Trae 凭据里访问令牌的 JWT `exp` 秒级时间戳（供切号前判断是否临期需要预刷新）。
+    pub(crate) fn token_exp_secs(cred: &CredentialEnvelope) -> Option<i64> {
+        let tok = match &cred.payload {
+            CredentialPayload::Token {
+                access_token,
+                expires_at,
+                ..
+            } => {
+                if let Some(exp) = expires_at {
+                    return Some(if *exp >= 10_000_000_000 {
+                        *exp / 1000
+                    } else {
+                        *exp
+                    });
+                }
+                Some(access_token.clone())
+            }
+            CredentialPayload::LocalSnapshot { files } => files
+                .get(DECRYPTED_TOKEN_FILE)
+                .and_then(|b64| BASE64.decode(b64).ok())
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            CredentialPayload::Cookies { .. } => None,
+        }?;
+        Self::extract_jwt_claims(&tok).and_then(|c| c.get("exp").and_then(|v| v.as_i64()))
     }
 
     fn collect_server_entries(root: &Value) -> Map<String, Value> {
@@ -1281,13 +1361,26 @@ impl TraeAdapter {
                 (access_token.clone(), rt, *expires_at)
             }
             CredentialPayload::LocalSnapshot { files } => {
-                let Some(rt) = files
+                let rt_from_file = files
                     .get(DECRYPTED_REFRESH_TOKEN_FILE)
                     .and_then(|b64| BASE64.decode(b64).ok())
                     .and_then(|bytes| String::from_utf8(bytes).ok())
                     .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                else {
+                    .filter(|s| !s.is_empty());
+                // 兼容历史版本导入的快照：若尚未写入 decrypted_refresh_token.txt，
+                // 尝试从 icube_auth_entries.json 解密提取 refreshToken 作为兜底。
+                let rt_from_snapshot = if rt_from_file.is_none() {
+                    files
+                        .get(SNAPSHOT_AUTH_KEY)
+                        .and_then(|b64| BASE64.decode(b64).ok())
+                        .and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok())
+                        .and_then(|entries| {
+                            Self::extract_identity_from_auth_entries(self.tool_id(), &entries).4
+                        })
+                } else {
+                    None
+                };
+                let Some(rt) = rt_from_file.or(rt_from_snapshot) else {
                     return Ok(None);
                 };
                 let access_token = self.extract_token_from_cred(cred).0.unwrap_or_default();
@@ -1783,7 +1876,7 @@ impl ToolAdapter for TraeAdapter {
         let raw = std::fs::read(config_dir.join(STORAGE_JSON)).ok()?;
         let storage_val: Value = serde_json::from_slice(&raw).ok()?;
         let auth_entries = Self::parse_auth_entries_from_storage(&storage_val).ok()?;
-        let (uid, _, _, _) =
+        let (uid, _, _, _, _) =
             Self::extract_identity_from_auth_entries(self.tool_id(), &auth_entries);
         let trimmed = uid.trim();
         if trimmed.is_empty() || CredentialEnvelope::is_fallback_uid(trimmed) {
@@ -1846,7 +1939,7 @@ impl ToolAdapter for TraeAdapter {
             })?;
 
         let auth_entries = Self::parse_auth_entries_from_storage(&storage_val)?;
-        let (uid, name, email, token_opt) =
+        let (uid, name, email, token_opt, refresh_opt) =
             Self::extract_identity_from_auth_entries(self.tool_id(), &auth_entries);
 
         let entries_bytes =
@@ -1861,6 +1954,12 @@ impl ToolAdapter for TraeAdapter {
             files.insert(
                 DECRYPTED_TOKEN_FILE.to_string(),
                 BASE64.encode(tok.as_bytes()),
+            );
+        }
+        if let Some(rt) = refresh_opt {
+            files.insert(
+                DECRYPTED_REFRESH_TOKEN_FILE.to_string(),
+                BASE64.encode(rt.as_bytes()),
             );
         }
 
@@ -1932,7 +2031,7 @@ impl ToolAdapter for TraeAdapter {
             if let Some(obj) = val.as_object() {
                 if obj.keys().any(|k| k.starts_with("iCubeAuthInfo://")) {
                     let entries = Self::parse_auth_entries_from_storage(&val)?;
-                    let (uid, name, email, token_opt) =
+                    let (uid, name, email, token_opt, refresh_opt) =
                         Self::extract_identity_from_auth_entries(self.tool_id(), &entries);
                     let entries_bytes =
                         serde_json::to_vec(&entries).map_err(|e| AdapterError::Unified {
@@ -1945,6 +2044,12 @@ impl ToolAdapter for TraeAdapter {
                         files.insert(
                             DECRYPTED_TOKEN_FILE.to_string(),
                             BASE64.encode(tok.as_bytes()),
+                        );
+                    }
+                    if let Some(rt) = refresh_opt {
+                        files.insert(
+                            DECRYPTED_REFRESH_TOKEN_FILE.to_string(),
+                            BASE64.encode(rt.as_bytes()),
                         );
                     }
                     let server_entries = Self::collect_server_entries(&val);
@@ -2969,6 +3074,12 @@ mod tests {
             decoded.pointer("/account/scope").and_then(|v| v.as_str()),
             Some("marscode")
         );
+        let release_at = decoded
+            .get("tokenReleaseAt")
+            .and_then(|v| v.as_str())
+            .expect("tokenReleaseAt must be updated");
+        assert_ne!(release_at, "2020-01-01T00:00:00.000Z");
+        assert!(decoded.get("refreshExpiredAt").is_none());
         assert_eq!(
             decoded.get("userId").and_then(|v| v.as_str()),
             Some("3704729780097880")
@@ -3074,6 +3185,8 @@ mod tests {
             "token": "stale-token",
             "refreshToken": "stale-refresh",
             "expiredAt": "2020-01-01T00:00:00.000Z",
+            "tokenReleaseAt": "2020-01-01T00:00:00.000Z",
+            "refreshExpiredAt": "2020-02-01T00:00:00.000Z",
             "host": "https://client.example",
             "userId": "3704729780097880",
             "account": { "scope": "marscode" }
@@ -3134,6 +3247,12 @@ mod tests {
             decoded.pointer("/account/scope").and_then(|v| v.as_str()),
             Some("marscode")
         );
+        let release_at = decoded
+            .get("tokenReleaseAt")
+            .and_then(|v| v.as_str())
+            .expect("tokenReleaseAt must be updated");
+        assert_ne!(release_at, "2020-01-01T00:00:00.000Z");
+        assert!(decoded.get("refreshExpiredAt").is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3493,5 +3612,183 @@ mod tests {
             }
             _ => panic!("expected LocalSnapshot"),
         }
+    }
+
+    #[tokio::test]
+    async fn import_from_local_extracts_refresh_token_and_legacy_snapshot_refreshes() {
+        let dir =
+            std::env::temp_dir().join(format!("qwitch_trae_imp_rt_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let auth_payload = serde_json::json!({
+            "token": "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE5MDAwMDAwMDB9.old",
+            "refreshToken": "rt-from-storage",
+            "userId": "3704729780097880",
+            "account": { "username": "alice" }
+        });
+        let encrypted_entry = TraeAdapter::encrypt_tc_string(&auth_payload.to_string()).unwrap();
+        std::fs::write(
+            dir.join(STORAGE_JSON),
+            serde_json::json!({
+                "iCubeAuthInfo://icube.cloudide": encrypted_entry
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let host = TestHost(dir.clone());
+        let adapter = TraeAdapter::new(true);
+        let env = adapter
+            .import_from_local(&host)
+            .await
+            .expect("import_from_local ok");
+        match &env.payload {
+            CredentialPayload::LocalSnapshot { files } => {
+                assert_eq!(
+                    BASE64
+                        .decode(files.get(DECRYPTED_REFRESH_TOKEN_FILE).expect("rt file"))
+                        .unwrap(),
+                    b"rt-from-storage"
+                );
+            }
+            _ => panic!("expected LocalSnapshot"),
+        }
+
+        // 模拟历史版本导入的快照（没有 decrypted_refresh_token.txt，只有 icube_auth_entries.json）
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/cloudide/api/v3/trae/oauth/ExchangeToken"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "Result": {
+                    "Token": "jwt-legacy-refreshed",
+                    "RefreshToken": "rt-legacy-refreshed",
+                    "TokenExpireAt": Utc::now().timestamp() + 7200
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut legacy_files = HashMap::new();
+        let mut entries = Map::new();
+        entries.insert(
+            PRIMARY_AUTH_KEY.to_string(),
+            Value::String(encrypted_entry),
+        );
+        legacy_files.insert(
+            SNAPSHOT_AUTH_KEY.to_string(),
+            BASE64.encode(serde_json::to_vec(&entries).unwrap()),
+        );
+        let legacy_cred = CredentialEnvelope {
+            tool_id: "trae_cn".to_string(),
+            uid: "3704729780097880".to_string(),
+            display_name: Some("alice".to_string()),
+            display_email: None,
+            payload: CredentialPayload::LocalSnapshot {
+                files: legacy_files,
+            },
+        };
+        let adapter_srv = TraeAdapter::with_api_base(true, server.uri());
+        let refreshed = adapter_srv
+            .force_refresh_credential(&legacy_cred)
+            .await
+            .expect("legacy refresh ok")
+            .expect("updated envelope");
+        match &refreshed.payload {
+            CredentialPayload::LocalSnapshot { files } => {
+                assert_eq!(
+                    BASE64
+                        .decode(files.get(DECRYPTED_REFRESH_TOKEN_FILE).unwrap())
+                        .unwrap(),
+                    b"rt-legacy-refreshed"
+                );
+            }
+            _ => panic!("expected LocalSnapshot"),
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_vscdb_auth_entries_preserves_device_and_usertag_keys() {
+        let dir =
+            std::env::temp_dir().join(format!("qwitch_trae_vscdb_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join(STATE_VSCDB);
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute(
+                "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO ItemTable (key, value) VALUES (?1, ?2)",
+                rusqlite::params!["iCubeAuthInfo://icube-dc:999", "local-dc"],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO ItemTable (key, value) VALUES (?1, ?2)",
+                rusqlite::params!["iCubeAuthInfo://usertag", "local-usertag"],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO ItemTable (key, value) VALUES (?1, ?2)",
+                rusqlite::params!["iCubeAuthInfo://icube.cloudide", "old-account"],
+            )
+            .unwrap();
+        }
+
+        let mut new_entries = Map::new();
+        new_entries.insert(
+            "iCubeAuthInfo://icube-dc:111".to_string(),
+            Value::String("foreign-dc".to_string()),
+        );
+        new_entries.insert(
+            "iCubeAuthInfo://usertag".to_string(),
+            Value::String("foreign-usertag".to_string()),
+        );
+        new_entries.insert(
+            "iCubeAuthInfo://icube.cloudide".to_string(),
+            Value::String("new-account".to_string()),
+        );
+        TraeAdapter::apply_vscdb_auth_entries(&db_path, &new_entries).unwrap();
+
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let dc: String = conn
+            .query_row(
+                "SELECT value FROM ItemTable WHERE key = 'iCubeAuthInfo://icube-dc:999'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let foreign_dc: Option<String> = conn
+            .query_row(
+                "SELECT value FROM ItemTable WHERE key = 'iCubeAuthInfo://icube-dc:111'",
+                [],
+                |r| r.get(0),
+            )
+            .ok();
+        let usertag: String = conn
+            .query_row(
+                "SELECT value FROM ItemTable WHERE key = 'iCubeAuthInfo://usertag'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let primary: String = conn
+            .query_row(
+                "SELECT value FROM ItemTable WHERE key = 'iCubeAuthInfo://icube.cloudide'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dc, "local-dc");
+        assert!(foreign_dc.is_none());
+        assert_eq!(usertag, "local-usertag");
+        assert_eq!(primary, "new-account");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

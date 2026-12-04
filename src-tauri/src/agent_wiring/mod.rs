@@ -1055,7 +1055,7 @@ fn process_snapshot() -> String {
         cmd.args(["/FO", "CSV", "/NH"]);
         // 该函数被前端每 6s 轮询一次；Windows 上若弹控制台黑框会形成周期性闪烁
         crate::platform::hide_console_std(&mut cmd);
-        cmd.output()
+        crate::platform::run_command_with_timeout(cmd, std::time::Duration::from_secs(5))
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default()
     }
@@ -2491,8 +2491,8 @@ fn verify_agent_written_config(
         TargetAgentId::Mimo => {
             let path = paths.files.first().ok_or("MiMo 配置路径缺失")?;
             let doc = read_jsonc_for_check(path)?;
-            // MiMo 的 schema 目前只有 `provider` 一种形状
-            verify_opencode_like_provider(&doc, true, "MiMo", path)?;
+            let legacy = options.opencode_schema_version.as_deref() != Some("v2");
+            verify_opencode_like_provider(&doc, legacy, "MiMo", path)?;
         }
         TargetAgentId::Zcode => {
             let cfg = paths.files.first().ok_or("ZCode 配置路径缺失")?;
@@ -3248,7 +3248,8 @@ fn windows_process_exe_path(exe_name: &str) -> Option<PathBuf> {
     // exe 名来自内置常量表（running_exe_name），不含引号，可安全内插；
     // 仍用单引号包裹，避免名称中的空格/括号破坏 PowerShell 语法。
     let script = format!(
-        "Get-Process -Name '{stem}' -ErrorAction SilentlyContinue | \
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+         Get-Process -Name '{stem}' -ErrorAction SilentlyContinue | \
          Where-Object {{ $_.Path }} | Select-Object -First 1 -ExpandProperty Path"
     );
     // 优先用绝对路径的 powershell.exe：GUI 进程的 PATH 未必包含 System32
@@ -3265,7 +3266,8 @@ fn windows_process_exe_path(exe_name: &str) -> Option<PathBuf> {
     let mut cmd = Command::new(ps);
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
     crate::platform::hide_console_std(&mut cmd);
-    let out = cmd.output().ok()?;
+    let out = crate::platform::run_command_with_timeout(cmd, std::time::Duration::from_secs(5))
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -3323,12 +3325,12 @@ fn restart_windows_app(agent_id: TargetAgentId, claude_isolated: bool) -> Result
         return Ok(());
     };
     let exe_path = windows_process_exe_path(exe_name).filter(|p| p.is_file());
-    terminate_windows_process(exe_name);
     let Some(path) = exe_path else {
         return Err(format!(
-            "已关闭 {exe_name}，但未能定位其可执行文件路径，请手动重新打开客户端"
+            "未能定位 {exe_name} 的可执行文件路径，已取消重启，请手动重启客户端"
         ));
     };
+    terminate_windows_process(exe_name);
     let mut cmd = Command::new(path);
     cmd.env_remove("ELECTRON_RUN_AS_NODE")
         .env_remove("NODE_OPTIONS");

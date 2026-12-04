@@ -35,6 +35,60 @@ pub fn hide_console_std(cmd: &mut Command) -> &mut Command {
     }
 }
 
+/// 带超时的同步子进程执行（读取 stdout/stderr 后限时等待退出，超时则强杀，避免 Windows WMI/杀毒挂死工作线程）。
+pub fn run_command_with_timeout(
+    mut cmd: Command,
+    timeout: Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let stdout_handle = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    drop(stdout_handle);
+                    drop(stderr_handle);
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "subprocess timed out",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    };
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// [`hide_console_std`] 的 tokio 版本。
 pub fn hide_console_tokio(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
     #[cfg(target_os = "windows")]
@@ -1003,9 +1057,10 @@ impl NativePlatformHost {
             for exe in primary_names {
                 let mut cmd = Command::new("tasklist");
                 hide_console_std(&mut cmd);
-                let output = cmd
-                    .args(["/FI", &format!("IMAGENAME eq {exe}"), "/FO", "CSV", "/NH"])
-                    .output()?;
+                cmd.args(["/FI", &format!("IMAGENAME eq {exe}"), "/FO", "CSV", "/NH"]);
+                let output = run_command_with_timeout(cmd, Duration::from_secs(5)).map_err(|e| {
+                    HostError::OperationFailed(format!("检测进程 {exe} 超时或失败: {e}"))
+                })?;
                 let stdout = String::from_utf8_lossy(&output.stdout).to_lowercase();
                 let target_quoted = format!("\"{}\"", exe.to_lowercase());
                 if stdout.contains(&target_quoted) {
@@ -1578,7 +1633,8 @@ impl PlatformHost for NativePlatformHost {
         {
             let mut cmd = Command::new("tasklist");
             hide_console_std(&mut cmd);
-            let output = cmd.args(["/FO", "CSV", "/NH"]).output()?;
+            cmd.args(["/FO", "CSV", "/NH"]);
+            let output = run_command_with_timeout(cmd, Duration::from_secs(5))?;
             let stdout = String::from_utf8_lossy(&output.stdout).to_lowercase();
             let mut out = HashMap::new();
             for tool_id in tool_ids {

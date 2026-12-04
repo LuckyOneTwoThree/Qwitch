@@ -2073,6 +2073,84 @@ pub fn to_openai_responses_sse(resp: &IrResponse) -> String {
     );
 
     let mut output_index = 0usize;
+    // 思考增量必须与 `to_openai_responses_response` 的 output 顺序保持一致：
+    // 那边把 reasoning 放在 output[0]、message 放在 output[1]、function_call 放 output[2..]。
+    // 这里若跳过 reasoning，流式事件的 output_index 就会与最终
+    // `response.completed.response.output` 的下标整体错位，客户端在流式阶段也收不到思考增量。
+    if let Some(thinking) = resp.thinking.as_deref().filter(|t| !t.is_empty()) {
+        let rs_id = format!("rs_{}", resp.id);
+        push_named_sse(
+            &mut out,
+            "response.output_item.added",
+            json!({
+                "type": "response.output_item.added",
+                "output_index": output_index,
+                "item": {
+                    "id": &rs_id,
+                    "type": "reasoning",
+                    "summary": []
+                }
+            }),
+        );
+        push_named_sse(
+            &mut out,
+            "response.reasoning_summary_part.added",
+            json!({
+                "type": "response.reasoning_summary_part.added",
+                "item_id": &rs_id,
+                "output_index": output_index,
+                "summary_index": 0,
+                "part": { "type": "summary_text", "text": "" }
+            }),
+        );
+        push_named_sse(
+            &mut out,
+            "response.reasoning_summary_text.delta",
+            json!({
+                "type": "response.reasoning_summary_text.delta",
+                "item_id": &rs_id,
+                "output_index": output_index,
+                "summary_index": 0,
+                "delta": thinking
+            }),
+        );
+        push_named_sse(
+            &mut out,
+            "response.reasoning_summary_text.done",
+            json!({
+                "type": "response.reasoning_summary_text.done",
+                "item_id": &rs_id,
+                "output_index": output_index,
+                "summary_index": 0,
+                "text": thinking
+            }),
+        );
+        push_named_sse(
+            &mut out,
+            "response.reasoning_summary_part.done",
+            json!({
+                "type": "response.reasoning_summary_part.done",
+                "item_id": &rs_id,
+                "output_index": output_index,
+                "summary_index": 0,
+                "part": { "type": "summary_text", "text": thinking }
+            }),
+        );
+        push_named_sse(
+            &mut out,
+            "response.output_item.done",
+            json!({
+                "type": "response.output_item.done",
+                "output_index": output_index,
+                "item": {
+                    "id": &rs_id,
+                    "type": "reasoning",
+                    "summary": [{ "type": "summary_text", "text": thinking }]
+                }
+            }),
+        );
+        output_index += 1;
+    }
     if !resp.text.is_empty() || resp.tool_calls.is_empty() {
         let msg_id = format!("msg_{}", resp.id);
         push_named_sse(
@@ -2477,6 +2555,87 @@ mod tests {
         assert_eq!(output[0]["summary"][0]["text"], "先想一下");
         assert_eq!(output[1]["type"], "message", "{json_out}");
         assert_eq!(output[1]["content"][0]["text"], "答案");
+    }
+
+    /// 回归：SSE 合成曾整个跳过 reasoning item，导致流式事件的 output_index 与
+    /// `response.completed.response.output` 的下标错位，且客户端收不到思考增量。
+    #[test]
+    fn responses_sse_keeps_reasoning_and_keeps_indices_aligned() {
+        let resp = IrResponse {
+            id: "r3".into(),
+            model: "m".into(),
+            text: "答案".into(),
+            thinking: Some("先想一下".into()),
+            tool_calls: vec![(
+                "call_9".into(),
+                "read_file".into(),
+                "{\"path\":\"a\"}".into(),
+            )],
+            finish_reason: "tool_calls".into(),
+            usage: IrUsage {
+                input_tokens: 1,
+                output_tokens: 2,
+            },
+        };
+        let sse = to_openai_responses_sse(&resp);
+
+        // 按 (event, data) 解析，避免依赖 JSON 键序
+        let mut events: Vec<(String, Value)> = Vec::new();
+        let mut cur: Option<String> = None;
+        for line in sse.lines() {
+            if let Some(name) = line.strip_prefix("event: ") {
+                cur = Some(name.trim().to_string());
+            } else if let Some(data) = line.strip_prefix("data: ") {
+                if let (Some(name), Ok(v)) = (cur.clone(), serde_json::from_str::<Value>(data)) {
+                    events.push((name, v));
+                }
+            }
+        }
+
+        // 1) 思考增量必须下发
+        let delta = events
+            .iter()
+            .find(|(name, _)| name == "response.reasoning_summary_text.delta")
+            .map(|(_, v)| v.clone())
+            .expect("必须下发 reasoning 增量");
+        assert_eq!(delta["delta"], "先想一下");
+        assert_eq!(delta["output_index"], 0, "reasoning 占 output[0]");
+
+        // 2) 各 item 的 output_index 与完成事件里的 output 下标一一对齐
+        let added: Vec<(u64, String)> = events
+            .iter()
+            .filter(|(name, _)| name == "response.output_item.added")
+            .map(|(_, v)| {
+                (
+                    v["output_index"].as_u64().unwrap_or(9),
+                    v["item"]["type"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            added,
+            vec![
+                (0, "reasoning".to_string()),
+                (1, "message".to_string()),
+                (2, "function_call".to_string()),
+            ],
+            "流式 output_index 必须与 completed.output 顺序一致"
+        );
+
+        // 3) completed 里的 output 顺序与流式事件一致
+        let completed = events
+            .iter()
+            .find(|(name, _)| name == "response.completed")
+            .map(|(_, v)| v.clone())
+            .expect("completed 帧");
+        let output = completed["response"]["output"]
+            .as_array()
+            .expect("output 数组");
+        assert_eq!(output.len(), 3, "{completed}");
+        assert_eq!(output[0]["type"], "reasoning", "{completed}");
+        assert_eq!(output[1]["type"], "message", "{completed}");
+        assert_eq!(output[2]["type"], "function_call", "{completed}");
+        assert_eq!(output[2]["call_id"], "call_9", "{completed}");
     }
 
     #[test]

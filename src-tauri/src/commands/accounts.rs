@@ -532,12 +532,20 @@ pub async fn refresh_account_quota(
                 .unwrap_or(cred);
             match adapter.force_refresh_credential(&latest_cred).await {
                 Ok(Some(refreshed)) => {
-                    let _ = state.db.bind_account_credential(
+                    // 刷新成功但落库失败时，内存用的是新令牌、库里还是旧的。若上游已轮换
+                    // refreshToken，下次刷新会直接失败（账号永久失效），所以必须留痕，
+                    // 不能像过去那样静默丢弃。
+                    if let Err(e) = state.db.bind_account_credential(
                         &state.master_key,
                         &summary.id,
                         None,
                         &refreshed,
-                    );
+                    ) {
+                        eprintln!(
+                            "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
+                            summary.id
+                        );
+                    }
                     active_cred = refreshed;
                     adapter.inspect_quota(&active_cred).await
                 }

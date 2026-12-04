@@ -687,7 +687,6 @@ pub(crate) struct AppStateClientSwitcher {
     pub db: Arc<QwitchDatabase>,
     pub master_key: [u8; 32],
     pub host: Arc<dyn PlatformHost>,
-    pub adapters: Arc<HashMap<String, Arc<dyn ToolAdapter>>>,
     pub switching_in_progress: Arc<AtomicBool>,
     pub tray_blur_suppress_until_ms: Arc<AtomicU64>,
     pub gateway: Arc<crate::gateway::GatewayRuntime>,
@@ -695,14 +694,12 @@ pub(crate) struct AppStateClientSwitcher {
 }
 
 impl AppStateClientSwitcher {
-    /// T1.3：优先使用插件快照，legacy 映射仅作兜底。
     fn resolve_adapter(&self, tool_id: &str) -> Option<Arc<dyn ToolAdapter>> {
         crate::plugins::global_tool_adapter_handle(tool_id)
-            .or_else(|| self.adapters.get(tool_id).cloned())
     }
 
     fn adapter_map(&self) -> Arc<HashMap<String, Arc<dyn ToolAdapter>>> {
-        crate::plugins::global_tool_adapters().unwrap_or_else(|| Arc::clone(&self.adapters))
+        crate::plugins::global_tool_adapters().unwrap_or_default()
     }
 }
 

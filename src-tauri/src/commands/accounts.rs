@@ -1004,7 +1004,6 @@ pub async fn claim_daily_batch(
                     db: Arc::clone(&db),
                     master_key,
                     host: Arc::clone(&host),
-                    adapters: Arc::clone(&adapters),
                     switching_in_progress: Arc::clone(&switching_in_progress),
                     tray_blur_suppress_until_ms: Arc::clone(&tray_blur_suppress_until_ms),
                     gateway: Arc::clone(&gateway),

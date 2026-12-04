@@ -443,7 +443,7 @@ impl GatewayRuntime {
         self: &Arc<Self>,
         db: Arc<QwitchDatabase>,
         master_key: [u8; 32],
-        adapters: Arc<HashMap<String, Arc<dyn ToolAdapter>>>,
+        _adapters: Arc<HashMap<String, Arc<dyn ToolAdapter>>>,
     ) -> Result<u16, String> {
         let _lifecycle = self.lifecycle_lock.lock().await;
         let gen_at_start = self.lifecycle_gen.load(std::sync::atomic::Ordering::SeqCst);
@@ -516,7 +516,7 @@ impl GatewayRuntime {
                         };
                         let rt = Arc::clone(&runtime);
                         let db_c = Arc::clone(&db);
-                        let ad_c = Arc::clone(&adapters);
+                        let ad_c = Arc::clone(&_adapters);
                         tokio::spawn(async move {
                             let _permit = permit;
                             let _ = handle_http_connection(stream, rt, db_c, master_key, ad_c).await;
@@ -6465,7 +6465,7 @@ async fn handle_http_connection(
     runtime: Arc<GatewayRuntime>,
     db: Arc<QwitchDatabase>,
     master_key: [u8; 32],
-    adapters: Arc<HashMap<String, Arc<dyn ToolAdapter>>>,
+    _adapters: Arc<HashMap<String, Arc<dyn ToolAdapter>>>,
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(&mut stream);
     let mut request_line = String::new();
@@ -7444,10 +7444,9 @@ async fn handle_http_connection(
                                 && cand.tool_id != "custom_api_key"
                             {
                                 did_auth_refresh = true;
-                                let adapter =
+                                if let Some(adapter) =
                                     crate::plugins::global_tool_adapter_handle(&cand.tool_id)
-                                        .or_else(|| adapters.get(&cand.tool_id).cloned());
-                                if let Some(adapter) = adapter {
+                                {
                                     let lock = runtime.refresh_lock_for(&cand.account_id);
                                     let guard = lock.lock().await;
                                     let prev_json = serde_json::to_value(&cred).ok();
@@ -7613,9 +7612,7 @@ async fn handle_http_connection(
                 && !crate::domain::is_api_provider_tool_id(&cand.tool_id)
                 && cand.tool_id != "custom_api_key"
             {
-                let adapter = crate::plugins::global_tool_adapter_handle(&cand.tool_id)
-                    .or_else(|| adapters.get(&cand.tool_id).cloned());
-                if let Some(adapter) = adapter {
+                if let Some(adapter) = crate::plugins::global_tool_adapter_handle(&cand.tool_id) {
                     let lock = runtime.refresh_lock_for(&cand.account_id);
                     let guard = lock.lock().await;
                     let prev_json = serde_json::to_value(&cred).ok();

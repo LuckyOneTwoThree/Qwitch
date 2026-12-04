@@ -121,7 +121,6 @@ pub struct AppState {
     pub db: Arc<QwitchDatabase>,
     pub master_key: [u8; 32],
     pub host: Arc<dyn PlatformHost>,
-    pub adapters: Arc<HashMap<String, Arc<dyn ToolAdapter>>>,
     pub plugins: Arc<std::sync::RwLock<crate::plugins::PluginRegistry>>,
     pub scheduler: Arc<AntiRiskScheduler>,
     pub gateway: Arc<GatewayRuntime>,
@@ -144,15 +143,14 @@ pub struct AppState {
     pub plugin_trust_tickets: Arc<std::sync::Mutex<PluginTrustTicketMap>>,
 }
 
-/// T1.3：优先从插件快照读取账号适配器；快照尚未建立时回退启动期 legacy 映射。
-pub fn tool_adapter(state: &AppState, tool_id: &str) -> Option<Arc<dyn ToolAdapter>> {
+/// 从插件快照读取账号适配器。
+pub fn tool_adapter(_state: &AppState, tool_id: &str) -> Option<Arc<dyn ToolAdapter>> {
     crate::plugins::global_tool_adapter_handle(tool_id)
-        .or_else(|| state.adapters.get(tool_id).cloned())
 }
 
-/// T1.3：批量任务/列表命令使用的一次性适配器视图。
-pub fn tool_adapter_map(state: &AppState) -> Arc<HashMap<String, Arc<dyn ToolAdapter>>> {
-    crate::plugins::global_tool_adapters().unwrap_or_else(|| Arc::clone(&state.adapters))
+/// 批量任务/列表命令使用的一次性适配器视图。
+pub fn tool_adapter_map(_state: &AppState) -> Arc<HashMap<String, Arc<dyn ToolAdapter>>> {
+    crate::plugins::global_tool_adapters().unwrap_or_default()
 }
 
 /// 信任票据有效期（毫秒）。用户从「点击启用」到「保存设置」通常数秒内完成。

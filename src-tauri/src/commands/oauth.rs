@@ -471,10 +471,7 @@ pub async fn start_webview_oauth(
         return Err(format!("授权入口地址不在官方 HTTPS 白名单内: {parsed_url}"));
     }
 
-    let adapter = state
-        .adapters
-        .get(&tool_id)
-        .cloned()
+    let adapter = super::tool_adapter(&state, &tool_id)
         .ok_or_else(|| format!("适配器 {tool_id} 尚未注册"))?;
 
     let db = Arc::clone(&state.db);

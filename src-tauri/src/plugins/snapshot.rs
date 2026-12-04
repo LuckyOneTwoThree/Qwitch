@@ -98,8 +98,7 @@ pub fn global_tool_adapter(tool_id: &str) -> Option<Arc<dyn ToolAdapter>> {
 
 /// 与 [`global_tool_adapter`] 相同，但不做停用过滤。
 ///
-/// T1.3 迁移读路径时使用：旧 `AppState.adapters` 本身不过滤停用状态，
-/// 账号层是否允许操作由上层能力校验决定，避免迁移改变既有行为。
+/// 账号适配器查询不在这里过滤停用状态，是否允许操作由上层能力校验决定。
 pub fn global_tool_adapter_handle(tool_id: &str) -> Option<Arc<dyn ToolAdapter>> {
     global_registry_snapshot()?
         .tool_adapters
@@ -109,8 +108,8 @@ pub fn global_tool_adapter_handle(tool_id: &str) -> Option<Arc<dyn ToolAdapter>>
 
 /// 一次性取出当前全部适配器句柄，供批量任务/列表类命令使用。
 ///
-/// 返回 `None` 表示快照尚未建立或没有任何适配器，调用方应回退到启动期的
-/// legacy `AppState.adapters`；正常启动后快照一定包含全部内置与受信外部适配器。
+/// 返回 `None` 表示快照尚未建立或没有任何适配器；正常启动后快照一定包含
+/// 全部内置与受信外部适配器。
 pub fn global_tool_adapters() -> Option<Arc<HashMap<String, Arc<dyn ToolAdapter>>>> {
     let snapshot = global_registry_snapshot()?;
     if snapshot.tool_adapters.is_empty() {

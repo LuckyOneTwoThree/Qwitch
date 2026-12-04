@@ -385,7 +385,6 @@ pub fn run() {
                 db,
                 master_key,
                 host,
-                adapters,
                 plugins,
                 scheduler,
                 gateway,
@@ -820,7 +819,8 @@ pub fn run() {
                                         .start_server(
                                             Arc::clone(&state.db),
                                             state.master_key,
-                                            Arc::clone(&state.adapters),
+                                            crate::plugins::global_tool_adapters()
+                                                .unwrap_or_default(),
                                         )
                                         .await;
                                 }

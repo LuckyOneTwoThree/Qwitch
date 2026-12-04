@@ -488,7 +488,7 @@ flowchart LR
 | T1.2 发布快照 | 完成 | `sync_global_registry_snapshot` 末尾统一发布 `RegistrySnapshot`；启动、安装、启停、卸载与 API Provider 同步全部经由该函数，旧静态表暂时保留 |
 | T1.3 读路径迁移 | 完成 | 启动期注册全部内置/受信外部适配器；命令、网关 401、`switch.rs`、设置与后台保活统一走快照优先、legacy 兜底 |
 | T1.4 v1 shim 与迁移标记 | 完成 | v1 外部适配器包装为 adapter-only `RegisteredEgress` + 诚实 shim manifest；`plugin_states.migrated_from_v1` 一次性落库；v1 目录只读保留 |
-| T1.5 删除旧字段 | 待开始 | 依赖 T1.3 |
+| T1.5 删除旧字段 | 完成 | 删除 `AppState.adapters` 与 `AppStateClientSwitcher.adapters`；所有读路径只依赖插件快照 |
 
 **T1.1 双写约束**：生产读路径仍走 `AppState.adapters` 与旧静态表；`registered_egress` 只是并行维护的新句柄。外部插件同 ID 热覆盖时会先丢弃旧句柄，避免继续持有上一版 ability 对象。`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` 全绿。
 
@@ -497,3 +497,5 @@ flowchart LR
 **T1.3 读路径收口**：启动期把内置与受信外部适配器注册进插件注册表；命令、网关 401 刷新、`AppStateClientSwitcher`、设置页与后台保活统一使用 `tool_adapter` / `tool_adapter_map`（快照优先、legacy 兜底）。`global_tool_adapter_handle` 不过滤停用状态，以保持旧 `AppState.adapters` 的账号操作行为。外部插件同 ID 覆盖时保留内置 adapter、摘除旧 transport，避免能力泄漏；恢复内置时再按需重新注册 transport。
 
 **T1.4 v1 迁移**：仅存在于 `<data_dir>/adapters/` 的 v1 外部适配器在启动时包装为 adapter-only `RegisteredEgress`，并生成诚实的 v2 shim manifest（`provides` 全 false，账号能力按 `AdapterCapabilities` 映射）。首次迁移写入 `plugin_states.migrated_from_v1 = 1`，后续启动复用已落库的启用状态，不重复迁移；v1 目录保持只读，不删除、不移动。
+
+**T1.5 Phase 1 收口**：删除 `AppState.adapters` 与 `AppStateClientSwitcher.adapters`；`tool_adapter` / `tool_adapter_map` 只读插件快照，OAuth、切号、网关 401 刷新、批量任务不再持有启动期 legacy 映射。网关 `start_server` / `handle_http_connection` 的旧参数暂以 `_adapters` 保留以缩小测试改动面，Phase 4 拆分网关时删除。`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test`（526 + 3）全绿。

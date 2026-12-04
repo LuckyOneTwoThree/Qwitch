@@ -597,10 +597,34 @@ pub async fn download_and_install_update(
             "qwitch-update-{}-{file_name}",
             uuid::Uuid::new_v4()
         ));
-        std::fs::write(&path, &bytes).map_err(|e| format!("写入临时安装包失败：{e}"))?;
-        if let Err(e) = tokio::process::Command::new(&path).spawn() {
-            let _ = std::fs::remove_file(&path);
-            return Err(format!("启动安装程序失败：{e}"));
+        let path_write = path.clone();
+        tokio::task::spawn_blocking(move || std::fs::write(&path_write, &bytes))
+            .await
+            .map_err(|e| format!("写入临时安装包任务失败：{e}"))?
+            .map_err(|e| format!("写入临时安装包失败：{e}"))?;
+
+        let spawn_result = tokio::process::Command::new(&path).spawn();
+        if let Err(e) = spawn_result {
+            #[cfg(target_os = "windows")]
+            if e.raw_os_error() == Some(740) {
+                // ERROR_ELEVATION_REQUIRED: 需要 UAC 提权时改走 cmd /C start 触发 ShellExecute 提权提示
+                let mut shell_cmd = tokio::process::Command::new("cmd");
+                shell_cmd.args(["/C", "start", ""]);
+                shell_cmd.arg(&path);
+                crate::platform::hide_console_tokio(&mut shell_cmd);
+                if let Err(e2) = shell_cmd.spawn() {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(format!("启动提权安装程序失败：{e2}"));
+                }
+            } else {
+                let _ = std::fs::remove_file(&path);
+                return Err(format!("启动安装程序失败：{e}"));
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = std::fs::remove_file(&path);
+                return Err(format!("启动安装程序失败：{e}"));
+            }
         }
 
         let app_exit = app.clone();

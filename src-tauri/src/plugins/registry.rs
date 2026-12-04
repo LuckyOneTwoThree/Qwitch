@@ -32,7 +32,8 @@ pub struct PluginRecord {
 /// v1 外部适配器只有 adapter，旧式内置出口只有 transport，Phase 3 才逐步补齐。
 #[derive(Clone)]
 pub struct RegisteredEgress {
-    pub manifest: PluginManifest,
+    /// v2 插件清单；v1 外部适配器没有 v2 manifest，因此允许为空。
+    pub manifest: Option<PluginManifest>,
     pub adapter: Option<Arc<dyn ToolAdapter>>,
     pub transport: Option<Arc<dyn EgressTransport>>,
     pub discoverer: Option<Arc<dyn ModelDiscoverer>>,
@@ -507,7 +508,7 @@ impl PluginRegistry {
                 registered_egress.insert(
                     id.clone(),
                     RegisteredEgress {
-                        manifest: record.manifest.clone(),
+                        manifest: Some(record.manifest.clone()),
                         adapter: None,
                         transport: Some(Arc::clone(transport)),
                         discoverer: None,
@@ -533,17 +534,20 @@ impl PluginRegistry {
         self.egress_transports
             .insert(id.clone(), Arc::clone(&transport));
         let manifest = self.records.get(&id).map(|r| r.manifest.clone());
-        if let Some(manifest) = manifest {
-            self.registered_egress
-                .entry(id)
-                .and_modify(|entry| entry.transport = Some(Arc::clone(&transport)))
-                .or_insert(RegisteredEgress {
-                    manifest,
-                    adapter: None,
-                    transport: Some(transport),
-                    discoverer: None,
-                });
-        }
+        self.registered_egress
+            .entry(id)
+            .and_modify(|entry| {
+                entry.transport = Some(Arc::clone(&transport));
+                if let Some(manifest) = &manifest {
+                    entry.manifest = Some(manifest.clone());
+                }
+            })
+            .or_insert(RegisteredEgress {
+                manifest,
+                adapter: None,
+                transport: Some(transport),
+                discoverer: None,
+            });
     }
 
     /// 把账号适配器挂到对应的 Egress 句柄上（Phase 1 双写入口）。
@@ -574,10 +578,8 @@ impl PluginRegistry {
         if self.registered_egress.contains_key(tool_id) {
             return;
         }
-        let Some(record) = self.records.get(tool_id) else {
-            return;
-        };
-        let manifest = record.manifest.clone();
+        // v1 外部适配器可能没有 v2 plugin record；此时仍建立 adapter-only 句柄。
+        let manifest = self.records.get(tool_id).map(|r| r.manifest.clone());
         let transport = self.egress_transports.get(tool_id).cloned();
         self.registered_egress.insert(
             tool_id.to_string(),
@@ -644,13 +646,14 @@ impl PluginRegistry {
                 if let Some(profile) = &rec.manifest.egress_profile {
                     egress_profiles.insert(id.clone(), profile.clone());
                 }
-                let transport = self
-                    .registered_egress
-                    .get(id)
-                    .and_then(|entry| entry.transport.as_ref())
-                    .or_else(|| self.egress_transports.get(id));
+                // 句柄存在时以其 transport 为准：None 表示热覆盖后尚未重新注册，
+                // 此时不能回退到旧 transport，否则会把上一版插件的能力泄漏出去。
+                let transport = match self.registered_egress.get(id) {
+                    Some(entry) => entry.transport.clone(),
+                    None => self.egress_transports.get(id).cloned(),
+                };
                 if let Some(transport) = transport {
-                    egress_transports.insert(id.clone(), Arc::clone(transport));
+                    egress_transports.insert(id.clone(), transport);
                 }
             }
             if matches!(rec.manifest.kind, PluginKind::Ingress | PluginKind::Hybrid) {
@@ -702,10 +705,11 @@ impl PluginRegistry {
         }
         let overrides_builtin = self.builtins.contains_key(&manifest.id);
         let id = manifest.id.clone();
-        // 同 ID 热覆盖时先丢弃旧句柄，避免继续持有上一版插件的能力对象。
-        self.registered_egress.remove(&id);
+        // 同 ID 热覆盖时保留 adapter/discoverer（内置账号能力仍可用），
+        // 但必须先摘掉旧 transport，等待新插件重新注册后再启用。
+        let previous = self.registered_egress.remove(&id);
         self.records.insert(
-            id,
+            id.clone(),
             PluginRecord {
                 manifest,
                 source: PluginSource::External,
@@ -715,6 +719,11 @@ impl PluginRegistry {
                 plugin_dir: Some(dir),
             },
         );
+        if let Some(mut entry) = previous {
+            entry.manifest = self.records.get(&id).map(|r| r.manifest.clone());
+            entry.transport = None;
+            self.registered_egress.insert(id, entry);
+        }
         Ok(())
     }
 
@@ -728,7 +737,7 @@ impl PluginRegistry {
             return false;
         }
         self.egress_transports.remove(plugin_id);
-        self.registered_egress.remove(plugin_id);
+        let previous = self.registered_egress.remove(plugin_id);
         if let Some(builtin) = self.builtins.get(plugin_id) {
             self.records.insert(
                 plugin_id.to_string(),
@@ -749,10 +758,10 @@ impl PluginRegistry {
                         self.registered_egress.insert(
                             plugin_id.to_string(),
                             RegisteredEgress {
-                                manifest: record.manifest.clone(),
-                                adapter: None,
+                                manifest: Some(record.manifest.clone()),
+                                adapter: previous.as_ref().and_then(|e| e.adapter.clone()),
                                 transport: Some(transport),
-                                discoverer: None,
+                                discoverer: previous.as_ref().and_then(|e| e.discoverer.clone()),
                             },
                         );
                     }
@@ -1198,7 +1207,7 @@ mod tests {
     }
 
     #[test]
-    fn external_override_drops_stale_registered_handles() {
+    fn external_override_preserves_adapter_and_hides_stale_transport() {
         let mut registry = PluginRegistry::new_with_builtins();
         registry.register_tool_adapter("trae_cn", Arc::new(StubAdapter::new("trae_cn")));
         let manifest = builtin_default_manifests()
@@ -1209,9 +1218,18 @@ mod tests {
             .register_external(manifest, "hash".into(), PathBuf::from("/tmp"), true)
             .expect("register external");
 
-        assert!(registry.get_registered_egress("trae_cn").is_none());
+        let entry = registry
+            .get_registered_egress("trae_cn")
+            .expect("preserved entry");
+        assert!(entry.adapter.is_some(), "内置账号能力应被保留");
+        assert!(entry.transport.is_none(), "旧 transport 必须等待重新注册");
+
         let snapshot = registry.build_snapshot(7);
-        assert!(!snapshot.tool_adapters.contains_key("trae_cn"));
+        assert!(snapshot.tool_adapters.contains_key("trae_cn"));
+        assert!(
+            !snapshot.egress_transports.contains_key("trae_cn"),
+            "热覆盖期间不得回落旧 transport"
+        );
     }
 
     #[test]
@@ -1231,6 +1249,9 @@ mod tests {
         assert!(snapshot.generation > before);
         assert!(snapshot.disabled.contains("trae_cn"));
         assert!(snapshot.tool_adapters.contains_key("trae_cn"));
+        // 批量读路径使用的整体视图同样来自快照。
+        let adapters = crate::plugins::global_tool_adapters().expect("global adapter map");
+        assert!(adapters.contains_key("trae_cn"));
         // 禁用后，新建模的按能力查询必须返回 None。
         assert!(crate::plugins::global_tool_adapter("trae_cn").is_none());
     }

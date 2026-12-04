@@ -443,7 +443,7 @@ pub async fn launch_tool_profile(
     if dir.is_empty() {
         return Err("profile_dir 不能为空".into());
     }
-    let Some(adapter) = state.adapters.get(&tool_id).cloned() else {
+    let Some(adapter) = super::tool_adapter(&state, &tool_id) else {
         return Err(format!("未知工具适配器: {tool_id}"));
     };
     if !adapter.manifest().capabilities.supports_multi_instance {

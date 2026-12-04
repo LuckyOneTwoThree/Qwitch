@@ -299,6 +299,11 @@ pub fn run() {
             if let Ok(api_providers) = db.list_api_providers() {
                 plugin_registry.sync_api_providers(&api_providers);
             }
+            // T1.3：把启动期构建的适配器（内置 + 受信外部）注册进统一注册表，
+            // 让快照成为读路径的单一来源；旧 AppState.adapters 暂时保留作兜底。
+            for (id, adapter) in adapters.iter() {
+                plugin_registry.register_tool_adapter(id, Arc::clone(adapter));
+            }
             plugins::sync_global_registry_snapshot(&plugin_registry);
             let plugins = Arc::new(std::sync::RwLock::new(plugin_registry));
             let gateway_runtime = GatewayRuntime::new();
@@ -403,7 +408,7 @@ pub fn run() {
                 let db_ka = Arc::clone(&st.db);
                 let master_key_ka = st.master_key;
                 let host_ka = Arc::clone(&st.host);
-                let adapters_ka = Arc::clone(&st.adapters);
+                let adapters_ka = commands::tool_adapter_map(st.inner());
                 let gateway_ka = Arc::clone(&st.gateway);
                 let switching_ka = Arc::clone(&st.switching_in_progress);
                 let app_ka = app.handle().clone();

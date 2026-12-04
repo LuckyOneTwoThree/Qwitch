@@ -51,9 +51,7 @@ pub async fn import_local_account(
     profile_dir: Option<String>,
     device_platform: Option<String>,
 ) -> Result<AccountSummary, String> {
-    let adapter = state
-        .adapters
-        .get(&tool_id)
+    let adapter = super::tool_adapter(&state, &tool_id)
         .ok_or_else(|| format!("适配器 {tool_id} 尚未注册"))?;
     if !adapter
         .manifest()
@@ -167,7 +165,7 @@ pub async fn import_local_account(
         &app,
         &state.db,
         &state.master_key,
-        adapter,
+        &adapter,
         &summary,
         &cred_for_quota,
         &state.scheduler,
@@ -231,9 +229,7 @@ pub async fn preview_local_account(
     account_id: Option<String>,
     profile_dir: Option<String>,
 ) -> Result<LocalAccountPreview, String> {
-    let adapter = state
-        .adapters
-        .get(&tool_id)
+    let adapter = super::tool_adapter(&state, &tool_id)
         .ok_or_else(|| format!("适配器 {tool_id} 尚未注册"))?;
     if !adapter
         .manifest()
@@ -294,9 +290,7 @@ pub async fn add_account_by_token(
     raw_input: String,
     target_account_id: Option<String>,
 ) -> Result<AccountSummary, String> {
-    let adapter = state
-        .adapters
-        .get(&tool_id)
+    let adapter = super::tool_adapter(&state, &tool_id)
         .ok_or_else(|| format!("适配器 {tool_id} 尚未注册"))?;
     if !adapter
         .manifest()
@@ -342,7 +336,7 @@ pub async fn add_account_by_token(
         &app,
         &state.db,
         &state.master_key,
-        adapter,
+        &adapter,
         &summary,
         &cred_for_quota,
         &state.scheduler,
@@ -445,9 +439,7 @@ pub async fn refresh_account_quota(
         .get_account_credential(&state.master_key, &account_id)
         .map_err(|e| e.to_string())?;
 
-    let adapter = state
-        .adapters
-        .get(&summary.tool_id)
+    let adapter = super::tool_adapter(&state, &summary.tool_id)
         .ok_or_else(|| format!("适配器 {} 尚未注册", summary.tool_id))?;
     if !adapter.manifest().capabilities.supports_quota_query {
         return Err(format!("适配器 {} 不支持额度查询", summary.tool_id));
@@ -788,7 +780,7 @@ pub async fn refresh_quota_batch(
     };
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
-    let adapters = Arc::clone(&state.adapters);
+    let adapters = super::tool_adapter_map(&state);
     let scheduler = Arc::clone(&state.scheduler);
     // 重入即拒绝：快速双击/双窗口并发不再排队覆盖进度
     let guard = scheduler
@@ -898,7 +890,7 @@ pub async fn claim_daily_batch(
     };
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
-    let adapters = Arc::clone(&state.adapters);
+    let adapters = super::tool_adapter_map(&state);
     let scheduler = Arc::clone(&state.scheduler);
     let host = Arc::clone(&state.host);
     let switching_in_progress = Arc::clone(&state.switching_in_progress);

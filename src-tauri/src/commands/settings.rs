@@ -30,7 +30,7 @@ pub struct ClientHostStatus {
 #[tauri::command]
 pub async fn list_adapters(state: State<'_, AppState>) -> Result<Vec<AdapterManifest>, String> {
     let plugins = Arc::clone(&state.plugins);
-    let adapters = Arc::clone(&state.adapters);
+    let adapters = super::tool_adapter_map(&state);
     tokio::task::spawn_blocking(move || {
         let reg = plugins.read().ok();
         let mut list: Vec<AdapterManifest> = adapters
@@ -502,8 +502,8 @@ pub async fn reconcile_active_accounts(
     }
 
     let host = Arc::clone(&state.host);
-    let candidates: Vec<(String, Arc<dyn ToolAdapter>)> = state
-        .adapters
+    let adapters = super::tool_adapter_map(&state);
+    let candidates: Vec<(String, Arc<dyn ToolAdapter>)> = adapters
         .iter()
         .filter(|(_, adapter)| {
             adapter
@@ -554,14 +554,14 @@ pub async fn reconcile_active_accounts(
                 {
                     let _ = app.emit("qwitch://account-updated", &id);
                 }
-                if let Some(adapter) = state.adapters.get(&tool_id) {
+                if let Some(adapter) = super::tool_adapter(&state, &tool_id) {
                     let lock = state.gateway.refresh_lock_for(&id);
                     let _guard = lock.lock().await;
                     if sync_active_local_credential_if_fresher(
                         &state.db,
                         &state.master_key,
                         &state.host,
-                        adapter,
+                        &adapter,
                         &id,
                     )
                     .await

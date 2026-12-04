@@ -407,7 +407,7 @@ pub async fn toggle_gateway_server(
             .start_server(
                 Arc::clone(&state.db),
                 state.master_key,
-                Arc::clone(&state.adapters),
+                super::tool_adapter_map(&state),
             )
             .await?;
     }
@@ -523,7 +523,7 @@ pub async fn update_gateway_port_cmd(
             .start_server(
                 Arc::clone(&state.db),
                 state.master_key,
-                Arc::clone(&state.adapters),
+                super::tool_adapter_map(&state),
             )
             .await
         {
@@ -548,7 +548,7 @@ pub async fn update_gateway_port_cmd(
                     .start_server(
                         Arc::clone(&state.db),
                         state.master_key,
-                        Arc::clone(&state.adapters),
+                        super::tool_adapter_map(&state),
                     )
                     .await
                     .is_ok()

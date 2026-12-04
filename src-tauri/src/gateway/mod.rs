@@ -7444,7 +7444,10 @@ async fn handle_http_connection(
                                 && cand.tool_id != "custom_api_key"
                             {
                                 did_auth_refresh = true;
-                                if let Some(adapter) = adapters.get(&cand.tool_id) {
+                                let adapter =
+                                    crate::plugins::global_tool_adapter_handle(&cand.tool_id)
+                                        .or_else(|| adapters.get(&cand.tool_id).cloned());
+                                if let Some(adapter) = adapter {
                                     let lock = runtime.refresh_lock_for(&cand.account_id);
                                     let guard = lock.lock().await;
                                     let prev_json = serde_json::to_value(&cred).ok();
@@ -7610,7 +7613,9 @@ async fn handle_http_connection(
                 && !crate::domain::is_api_provider_tool_id(&cand.tool_id)
                 && cand.tool_id != "custom_api_key"
             {
-                if let Some(adapter) = adapters.get(&cand.tool_id) {
+                let adapter = crate::plugins::global_tool_adapter_handle(&cand.tool_id)
+                    .or_else(|| adapters.get(&cand.tool_id).cloned());
+                if let Some(adapter) = adapter {
                     let lock = runtime.refresh_lock_for(&cand.account_id);
                     let guard = lock.lock().await;
                     let prev_json = serde_json::to_value(&cred).ok();

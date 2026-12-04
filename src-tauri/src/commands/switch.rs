@@ -115,12 +115,13 @@ pub async fn switch_desktop_account(
         .try_lock_owned()
         .map_err(|_| "已有批量查额或签到任务正在进行，请等待完成后再试".to_string())?;
 
+    let adapters = super::tool_adapter_map(&state);
     perform_switch_core(
         &app,
         &state.db,
         &state.master_key,
         &state.host,
-        &state.adapters,
+        &adapters,
         &state.tray_blur_suppress_until_ms,
         &state.gateway,
         &account_id,
@@ -693,16 +694,29 @@ pub(crate) struct AppStateClientSwitcher {
     pub force_kill: bool,
 }
 
+impl AppStateClientSwitcher {
+    /// T1.3：优先使用插件快照，legacy 映射仅作兜底。
+    fn resolve_adapter(&self, tool_id: &str) -> Option<Arc<dyn ToolAdapter>> {
+        crate::plugins::global_tool_adapter_handle(tool_id)
+            .or_else(|| self.adapters.get(tool_id).cloned())
+    }
+
+    fn adapter_map(&self) -> Arc<HashMap<String, Arc<dyn ToolAdapter>>> {
+        crate::plugins::global_tool_adapters().unwrap_or_else(|| Arc::clone(&self.adapters))
+    }
+}
+
 #[async_trait::async_trait]
 impl crate::scheduler::ClientSwitcher for AppStateClientSwitcher {
     async fn switch_to(&self, account_id: &str) -> Result<(), String> {
         let _guard = SwitchFlagGuard::try_acquire(Arc::clone(&self.switching_in_progress))?;
+        let adapters = self.adapter_map();
         perform_switch_core(
             &self.app,
             &self.db,
             &self.master_key,
             &self.host,
-            &self.adapters,
+            &adapters,
             &self.tray_blur_suppress_until_ms,
             &self.gateway,
             account_id,
@@ -714,7 +728,7 @@ impl crate::scheduler::ClientSwitcher for AppStateClientSwitcher {
         // 避免刚拉起进程就 0ms 打签到写接口触发 710010702。
         if let Ok((summary, cred)) = self.db.get_account_credential(&self.master_key, account_id) {
             if summary.tool_id == "doubaowork" {
-                if let Some(adapter) = self.adapters.get(&summary.tool_id) {
+                if let Some(adapter) = self.resolve_adapter(&summary.tool_id) {
                     for _ in 0..10 {
                         if adapter
                             .detect_local_active_uid(self.host.as_ref())
@@ -736,7 +750,7 @@ impl crate::scheduler::ClientSwitcher for AppStateClientSwitcher {
         // 优先用磁盘权威活跃态：批量冷切的「切回原账号」判定依赖此值，若只信库内标记，
         // 一旦 set_active_on_client 落库失败导致库内滞后，就会错误跳过切回、把用户留在
         // 临停账号上。适配器能识别本机在登 uid 时以磁盘为准，识别不到再退回库内标记。
-        if let Some(adapter) = self.adapters.get(tool_id) {
+        if let Some(adapter) = self.resolve_adapter(tool_id) {
             if let Some(uid) = adapter.detect_local_active_uid(self.host.as_ref()) {
                 if !uid.trim().is_empty()
                     && !crate::domain::CredentialEnvelope::is_fallback_uid(&uid)

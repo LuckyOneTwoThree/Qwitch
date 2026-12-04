@@ -554,6 +554,9 @@ impl GatewayRuntime {
 
     pub async fn stop_server_and_wait(&self) {
         let _lifecycle = self.lifecycle_lock.lock().await;
+        // 与同步版 `stop_server` 保持同一语义：递增世代计数，令启动中的任务能感知到这次停止。
+        self.lifecycle_gen
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let handle = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.running = false;
@@ -4456,7 +4459,12 @@ async fn relay_openai_chat_to_anthropic(
         ));
     }
     let tools = st.tools.clone();
-    for (_oi, id, name, args) in &tools {
+    for (idx, (_oi, id, name, args)) in tools.iter().enumerate() {
+        let id = if id.is_empty() {
+            format!("call_{idx}")
+        } else {
+            id.clone()
+        };
         let bi = st.next_block;
         st.next_block += 1;
         write_sse_frame(
@@ -4803,6 +4811,12 @@ async fn responses_emit_tools(
 ) -> std::io::Result<()> {
     st.tools.sort_by_key(|e| e.0);
     for (i, (_idx, call_id, name, args)) in st.tools.iter().enumerate() {
+        // 上游部分兼容层只回参数、不回 id：空 call_id 会让客户端工具调用无法配对。
+        let call_id = if call_id.is_empty() {
+            format!("call_{i}")
+        } else {
+            call_id.clone()
+        };
         let fc_id = format!("fc_{i}_{}", st.resp_id);
         write_sse_frame(
             stream,
@@ -5760,8 +5774,9 @@ fn parse_upstream_response_body_raw(body_txt: &str, model: &str) -> IrResponse {
                                 let id = block
                                     .get("id")
                                     .and_then(Value::as_str)
-                                    .unwrap_or("call_0")
-                                    .to_string();
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| format!("call_{}", tool_calls.len()));
                                 let args = block
                                     .get("input")
                                     .map(|v| v.to_string())
@@ -5908,8 +5923,9 @@ fn parse_upstream_response_body_raw(body_txt: &str, model: &str) -> IrResponse {
                     let id = chunk
                         .pointer("/content_block/id")
                         .and_then(Value::as_str)
-                        .unwrap_or("call_0")
-                        .to_string();
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("call_{idx}"));
                     let name = chunk
                         .pointer("/content_block/name")
                         .and_then(Value::as_str)

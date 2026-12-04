@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+use super::cst_offset;
 use crate::domain::{
     default_channel_for_tool, default_model_options_for_tool, format_scoped_model_id,
     normalize_canonical_model_id, split_scoped_model_id, sync_pool_model_policies, AccountPool,
@@ -1904,7 +1905,12 @@ impl QwitchDatabase {
         cache_hit: bool,
     ) -> Result<(), StorageError> {
         let now = Utc::now().to_rfc3339();
-        let today = Utc::now().format("%Y-%m-%d").to_string();
+        // 观测页与「今日签到」都按北京时间展示/判定；统计日界若用 UTC，
+        // 每天 00:00–08:00 的请求会被算到前一天，和用户看到的日期对不上。
+        let today = Utc::now()
+            .with_timezone(&cst_offset())
+            .format("%Y-%m-%d")
+            .to_string();
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let row: Option<(i64, i64, i64, Option<String>)> = conn
             .query_row(

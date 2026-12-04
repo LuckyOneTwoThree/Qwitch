@@ -312,6 +312,18 @@ fn database_upsert_merge_bind_switch_and_settings() {
         Some(r#"{"jitterMinMs":2000}"#)
     );
 
+    // 删号必须回收按账号 id 存储的豆包拒绝标记，避免 app_settings 随导入/删除增长
+    let reject_key = doubaowork_claim_reject_key(&acc2.id);
+    db.set_setting(&reject_key, "\"2026-12-04T10:00:00+08:00\"")
+        .expect("set reject marker");
+    db.delete_account(&acc2.id).expect("delete account");
+    assert!(
+        db.get_setting(&reject_key)
+            .expect("get reject marker")
+            .is_none(),
+        "删号后不应残留按账号 id 的 app_settings"
+    );
+
     let _ = std::fs::remove_file(&db_path);
 }
 

@@ -70,9 +70,12 @@ fn build_client_no_redirect(timeout_secs: u64) -> Result<reqwest::Client, String
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn build_download_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
+fn build_download_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
+        // 安装包可达 200 MiB：不能用「整请求总超时」，慢速链路会被 300s 直接掐断。
+        // 连接与单次读取分别限时，既避免挂死，也给大文件留足时间。
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60))
         .user_agent(format!("Qwitch/{}", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 5 {
@@ -510,6 +513,34 @@ async fn verify_checksum(
     Ok(())
 }
 
+/// 清理上次自动更新遗留的临时安装包。
+///
+/// 进程拉起安装器后会在 900ms 内退出，此时安装包仍被安装器占用，不能立即删除；
+/// 下次检查更新时顺手清掉 24 小时前的残留，避免 `%TEMP%` 长期堆积 200 MiB 级文件。
+#[cfg(target_os = "windows")]
+fn clean_stale_update_files() {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.starts_with("qwitch-update-") {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age.as_secs() > 24 * 60 * 60);
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Windows：下载官方安装包、校验 SHA256 后拉起安装程序，并退出 Qwitch 以便覆盖安装。
 #[tauri::command]
 pub async fn download_and_install_update(
@@ -533,7 +564,7 @@ pub async fn download_and_install_update(
         let checksums_url = checksums_url
             .ok_or_else(|| "发布资产缺少 SHA256SUMS.txt，已中止自动安装".to_string())?;
 
-        let client = build_download_client(300)?;
+        let client = build_download_client()?;
         let url = validate_official_repo_url(&asset_url)?;
 
         // 安装前重新确认「目标确实是当前最新版本」：阻断降级安装与跨版本替换。
@@ -611,6 +642,7 @@ pub async fn download_and_install_update(
         } else {
             safe_name
         };
+        clean_stale_update_files();
         let path = std::env::temp_dir().join(format!(
             "qwitch-update-{}-{safe_name}",
             uuid::Uuid::new_v4()

@@ -1562,6 +1562,12 @@ impl QwitchDatabase {
             "DELETE FROM account_discovered_models WHERE account_id = ?1",
             params![account_id],
         )?;
+        // 豆包「当日被拒」标记按账号 id 存在 app_settings 里；删号不回收到会让
+        // KV 表随「导入-删除」循环无限增长，且新账号碰巧复用 id 时会继承旧阻断。
+        tx.execute(
+            "DELETE FROM app_settings WHERE key = ?1",
+            params![doubaowork_claim_reject_key(account_id)],
+        )?;
         let affected = tx.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;
         if affected == 0 {
             return Err(StorageError::NotFound(account_id.to_string()));

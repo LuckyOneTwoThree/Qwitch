@@ -1,0 +1,13 @@
+data: {"statusCodeValue":200,"body":"{\"choices\":[{\"delta\":{\"content\":\"你好\"},\"index\":0}]}"}
+
+data: {"statusCodeValue":200,"body":"{\"choices\":[{\"delta\":{\"content\":\"世界\"},\"index\":0}]}"}
+
+data: {"statusCodeValue":200,"body":"{\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\",\"index\":0}]}"}
+
+data: {"statusCodeValue":200,"body":"{\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":3,\"total_tokens\":13}}"}
+
+data: {"statusCodeValue":200,"body":"[DONE]","statusCode":"OK"}
+
+event:finish
+data: {"firstTokenDuration":356}
+

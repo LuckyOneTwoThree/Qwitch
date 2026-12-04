@@ -1,0 +1,49 @@
+[
+  {
+    "choices": [
+      {
+        "delta": {
+          "reasoning_content": "先想",
+          "role": "assistant"
+        },
+        "finish_reason": null,
+        "index": 0
+      }
+    ],
+    "id": "chatcmpl-FIXED",
+    "model": "codearts/codearts-x",
+    "object": "chat.completion.chunk"
+  },
+  {
+    "choices": [
+      {
+        "delta": {
+          "content": "你好世界"
+        },
+        "finish_reason": null,
+        "index": 0
+      }
+    ],
+    "id": "chatcmpl-FIXED",
+    "model": "codearts/codearts-x",
+    "object": "chat.completion.chunk"
+  },
+  {
+    "choices": [
+      {
+        "delta": {},
+        "finish_reason": "stop",
+        "index": 0
+      }
+    ],
+    "id": "chatcmpl-FIXED",
+    "model": "codearts/codearts-x",
+    "object": "chat.completion.chunk",
+    "usage": {
+      "completion_tokens": 5,
+      "prompt_tokens": 11,
+      "total_tokens": 16
+    }
+  },
+  "[DONE]"
+]

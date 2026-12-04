@@ -10845,7 +10845,7 @@ mod tests {
     }
 
     /// Phase 0 回归基线：SSE 转写结果的语义快照（去掉随机 id / created 后比对）。
-    fn phase0_normalize_sse(raw: &str) -> String {
+    pub(crate) fn phase0_normalize_sse(raw: &str) -> String {
         let mut chunks = Vec::new();
         for line in raw.lines() {
             let Some(data) = line.strip_prefix("data:") else {
@@ -10875,7 +10875,7 @@ mod tests {
         serde_json::to_string_pretty(&chunks).expect("序列化 SSE 语义快照")
     }
 
-    fn phase0_assert_sse_golden(name: &str, actual: &str) {
+    pub(crate) fn phase0_assert_sse_golden(name: &str, actual: &str) {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/sse")
             .join(name);
@@ -10890,25 +10890,84 @@ mod tests {
         assert_eq!(actual, expected, "SSE 基线漂移: {}", path.display());
     }
 
+    /// T4.1：读取固定上游 SSE 样本，保证录制与回放使用同一份输入。
+    pub(crate) fn phase0_upstream_sse(name: &str) -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/sse/upstream")
+            .join(name);
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("读取上游 SSE 样本 {} 失败: {e}", path.display()))
+    }
+
     #[test]
     fn phase0_trae_sse_transcript_matches_golden() {
-        let raw = "event: output\ndata: {\"response\":\"你好\"}\n\nevent: output\ndata: {\"content\":\"世界\"}\n\nevent: extra_info\ndata: {\"content\":\"{\\\"reasoning_content\\\":\\\"全量答案\\\"}\"}\n\nevent: metadata\ndata: {\"model\":\"\"}\n\nevent: done\ndata: {\"finish_reason\":\"stop\"}\n\n";
-        let sse = trae_sse_to_openai(raw, "trae-model", "trae-model", &[]);
-        phase0_assert_sse_golden("trae_text.json", &phase0_normalize_sse(&sse));
+        let raw = phase0_upstream_sse("trae_cn.txt");
+        let sse = trae_sse_to_openai(&raw, "trae-model", "trae-model", &[]);
+        phase0_assert_sse_golden("trae_cn.json", &phase0_normalize_sse(&sse));
     }
 
     #[test]
     fn phase0_qoder_sse_transcript_matches_golden() {
-        let raw = concat!(
-            "data: {\"statusCodeValue\":200,\"body\":\"{\\\"choices\\\":[{\\\"delta\\\":{\\\"content\\\":\\\"你好\\\"},\\\"index\\\":0}]}\"}\n\n",
-            "data: {\"statusCodeValue\":200,\"body\":\"{\\\"choices\\\":[{\\\"delta\\\":{\\\"content\\\":\\\"世界\\\"},\\\"index\\\":0}]}\"}\n\n",
-            "data: {\"statusCodeValue\":200,\"body\":\"{\\\"choices\\\":[{\\\"delta\\\":{\\\"content\\\":\\\"\\\"},\\\"finish_reason\\\":\\\"stop\\\",\\\"index\\\":0}]}\"}\n\n",
-            "data: {\"statusCodeValue\":200,\"body\":\"{\\\"choices\\\":[],\\\"usage\\\":{\\\"prompt_tokens\\\":10,\\\"completion_tokens\\\":3,\\\"total_tokens\\\":13}}\"}\n\n",
-            "data: {\"statusCodeValue\":200,\"body\":\"[DONE]\",\"statusCode\":\"OK\"}\n\n",
-            "event:finish\ndata: {\"firstTokenDuration\":356}\n\n",
-        );
-        let sse = qoder_sse_to_openai(raw, "qoder-model", &[]);
-        phase0_assert_sse_golden("qoder_text.json", &phase0_normalize_sse(&sse));
+        let raw = phase0_upstream_sse("qoder_cn.txt");
+        let sse = qoder_sse_to_openai(&raw, "qoder-model", &[]);
+        phase0_assert_sse_golden("qoder_cn.json", &phase0_normalize_sse(&sse));
+    }
+
+    /// OpenAI 兼容上游（码道 / WorkBuddy / 有道龙虾）走同一条 SSE 解析 →
+    /// 下游 `chat.completion.chunk` 渲染链路，只是样本不同。
+    fn phase0_openai_compatible_sse_transcript(vendor: &str, model: &str) {
+        let raw = phase0_upstream_sse(&format!("{vendor}.txt"));
+        let ir_resp = parse_upstream_response_body(&raw, model, &[]);
+        let sse = to_openai_chat_sse(&ir_resp);
+        phase0_assert_sse_golden(&format!("{vendor}.json"), &phase0_normalize_sse(&sse));
+    }
+
+    #[test]
+    fn phase0_codearts_sse_transcript_matches_golden() {
+        phase0_openai_compatible_sse_transcript("codearts", "codearts/codearts-x");
+    }
+
+    #[test]
+    fn phase0_workbuddy_sse_transcript_matches_golden() {
+        phase0_openai_compatible_sse_transcript("workbuddy", "workbuddy/workbuddy-x");
+    }
+
+    #[test]
+    fn phase0_lobsterai_sse_transcript_matches_golden() {
+        phase0_openai_compatible_sse_transcript("lobsterai", "lobsterai/lobsterai-x");
+    }
+
+    /// MiniMax 上游是 Anthropic Messages SSE，经跨协议解析后渲染成 OpenAI SSE。
+    #[test]
+    fn phase0_minimax_sse_transcript_matches_golden() {
+        let raw = phase0_upstream_sse("minimax_code_cn.txt");
+        let ir_resp = parse_upstream_response_body(&raw, "minimax_code_cn/MiniMax-M2.5", &[]);
+        let sse = to_openai_chat_sse(&ir_resp);
+        phase0_assert_sse_golden("minimax_code_cn.json", &phase0_normalize_sse(&sse));
+    }
+
+    /// T4.1 门禁：7 个内置 Egress 都必须同时具备上游样本与 golden。
+    #[test]
+    fn phase4_goldens_cover_all_builtin_egress_vendors() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sse");
+        for vendor in [
+            "trae_cn",
+            "workbuddy",
+            "qoder_cn",
+            "minimax_code_cn",
+            "lobsterai",
+            "doubaowork",
+            "codearts",
+        ] {
+            let upstream = dir.join("upstream").join(format!("{vendor}.txt"));
+            assert!(
+                upstream.is_file(),
+                "缺少上游 SSE 样本: {}",
+                upstream.display()
+            );
+            let golden = dir.join(format!("{vendor}.json"));
+            assert!(golden.is_file(), "缺少 SSE golden: {}", golden.display());
+        }
     }
 
     /// Phase 0 回归基线：上游错误分类矩阵（成功 / 业务 400 / 401 / 403 / 429 / 5xx / 传输错误）。

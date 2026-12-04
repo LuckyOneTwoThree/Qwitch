@@ -1,0 +1,15 @@
+event: output
+data: {"response":"你好"}
+
+event: output
+data: {"content":"世界"}
+
+event: extra_info
+data: {"content":"{\"reasoning_content\":\"全量答案\"}"}
+
+event: metadata
+data: {"model":""}
+
+event: done
+data: {"finish_reason":"stop"}
+

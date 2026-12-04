@@ -1,0 +1,62 @@
+[
+  {
+    "choices": [
+      {
+        "delta": {
+          "content": "",
+          "role": "assistant"
+        },
+        "finish_reason": null,
+        "index": 0
+      }
+    ],
+    "created": 0,
+    "id": "chatcmpl-FIXED",
+    "model": "doubaowork/deepseek-v4.1-flash",
+    "object": "chat.completion.chunk"
+  },
+  {
+    "choices": [
+      {
+        "delta": {
+          "reasoning_content": "先想一下"
+        },
+        "finish_reason": null,
+        "index": 0
+      }
+    ],
+    "created": 0,
+    "id": "chatcmpl-FIXED",
+    "model": "doubaowork/deepseek-v4.1-flash",
+    "object": "chat.completion.chunk"
+  },
+  {
+    "choices": [
+      {
+        "delta": {
+          "content": "你好世界"
+        },
+        "finish_reason": null,
+        "index": 0
+      }
+    ],
+    "created": 0,
+    "id": "chatcmpl-FIXED",
+    "model": "doubaowork/deepseek-v4.1-flash",
+    "object": "chat.completion.chunk"
+  },
+  {
+    "choices": [
+      {
+        "delta": {},
+        "finish_reason": "stop",
+        "index": 0
+      }
+    ],
+    "created": 0,
+    "id": "chatcmpl-FIXED",
+    "model": "doubaowork/deepseek-v4.1-flash",
+    "object": "chat.completion.chunk"
+  },
+  "[DONE]"
+]

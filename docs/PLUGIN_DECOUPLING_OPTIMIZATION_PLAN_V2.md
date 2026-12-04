@@ -547,3 +547,13 @@ flowchart LR
 **T3.7 外部插件权限授权与审计**：`plugin_states` 新增 `permissions TEXT NOT NULL DEFAULT '[]'`（含旧库 `ALTER TABLE` 迁移），`StoredPluginState.permissions: Vec<PluginCapability>` 承载 `client_switch` / `daily_claim`，默认空表示全部拒绝；覆盖安装（`upsert_plugin_state`）不覆盖该列，避免升级重置授权。新增 `plugins::permissions` 统一闸门 `authorize_external_write`：内置适配器直接放行，外部插件未授权返回 `UnsupportedCapability`、超限返回 `RateLimited`，并写 `action_logs`（`plugin_permission` / `denied|rate_limited|allowed`）；限流为每 `(插件, 能力)` 60 次/60 秒滑动窗口，满足批量签到同时限制失控写操作。冷切在 `switch_account_cmd` 解析适配器后、拉起客户端前统一拦截；签到在调度器两条领取路径校验，未授权直接失败且不进入冷切重试。新增 `set_plugin_permissions_cmd` 与 `PluginItemDto.permissions`，插件中心为外部出口插件渲染「桌面端冷切 / 每日签到」授权勾选并即时回写。`build.rs`、`capabilities/default.json`、`capabilities/tray.json` 同步登记新命令；新增授权/拒绝审计、覆盖安装保留授权、限流三组单测；`cargo test` 550 + 3 全绿。
 
 **T2.4 边界收敛**：`agent_wiring` / `stash_aad` / `TargetAgentId` 内部穷尽匹配保持不变，只在命令、SQLite、前端 DTO 边界使用 `AgentId`。写入 `agent_bindings.agent_id` 与 `stash:` AAD 的字节完全沿用 `as_str()`，存量密文无需迁移；新增 `agent_binding_roundtrips_external_agent_id` 锁定外部 ID 可往返。门禁：`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test`（527 + 3）/ `npx tsc --noEmit` / `npm test`（251）/ `npm run build` 全绿。
+
+---
+
+## 14. Phase 4 进度
+
+| 任务 | 状态 | 说明 |
+| --- | --- | --- |
+| T4.1 SSE/挂载 golden fixtures | 完成 | `scripts/record-plugin-golden.sh` 统一录制；7 个内置 Egress 各有一份上游 SSE 样本与语义 golden，6 个内置 Agent 挂载 diff 沿用既有基线；`PHASE0_UPDATE_GOLDEN` 回放零 diff |
+
+**T4.1 回归基线固化**：新增 `tests/fixtures/sse/upstream/{trae_cn,workbuddy,qoder_cn,minimax_code_cn,lobsterai,doubaowork,codearts}.txt` 固定输入，测试分别经 Trae/Qoder 专用转换器、OpenAI 兼容 SSE 解析、Anthropic Messages SSE 解析、豆包原生事件解析后，统一渲染为下游 OpenAI `chat.completion.chunk` 语义快照（剥离随机 `id`/`created`）。新增 `phase4_goldens_cover_all_builtin_egress_vendors` 门禁，防止后续搬迁漏掉任一厂商；录制入口 `scripts/record-plugin-golden.sh` 同时覆盖 6 个内置 Agent 的挂载 diff。门禁：`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test`（556 + 3）/ `npx tsc --noEmit` / `npm test`（251）/ `npm run build` 全绿。

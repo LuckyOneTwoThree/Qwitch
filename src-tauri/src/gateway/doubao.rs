@@ -2363,6 +2363,20 @@ mod tests {
         assert_eq!(parsed.content, "你好世界");
     }
 
+    /// T4.1：豆包原生 SSE → OpenAI SSE 的固定 transcript（零 diff 基线）。
+    #[test]
+    fn phase0_doubaowork_sse_transcript_matches_golden() {
+        use crate::gateway::tests::{
+            phase0_assert_sse_golden, phase0_normalize_sse, phase0_upstream_sse,
+        };
+
+        let raw = phase0_upstream_sse("doubaowork.txt");
+        let parsed = parse_doubao_sse(&raw);
+        assert!(parsed.error.is_none(), "上游样本不应包含错误事件");
+        let sse = build_openai_sse_response("doubaowork/deepseek-v4.1-flash", &parsed, false);
+        phase0_assert_sse_golden("doubaowork.json", &phase0_normalize_sse(&sse));
+    }
+
     #[test]
     fn converts_tool_json_reply_into_openai_tool_calls_sse() {
         let parsed = DoubaoParsedStream {

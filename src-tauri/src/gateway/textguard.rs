@@ -38,6 +38,11 @@ pub(crate) struct TextCallGuard {
     marker_scan: MarkerStartScanner,
     /// 超限放回时已经下发过结构化 tool_calls：收尾帧必须用 `tool_calls` 而不是上游的 `stop`
     emitted_tool_calls: bool,
+    /// 已下发的工具调用序号水位。
+    ///
+    /// 超限放回后若再次进入扣留，序号必须从这里接着排；否则新一轮从 0 开始会把先前
+    /// 已发出的 `index: 0` 覆盖掉，客户端只看到最后一批调用。
+    next_tool_index: usize,
 }
 
 impl TextCallGuard {
@@ -57,6 +62,7 @@ impl TextCallGuard {
             finish_reason: None,
             finished: false,
             finish_suppressed: false,
+            next_tool_index: 0,
             marker_scan: MarkerStartScanner::new(),
             emitted_tool_calls: false,
         }
@@ -163,7 +169,7 @@ impl TextCallGuard {
                 };
                 self.suppressed(out, &finish)
             } else {
-                self.passthrough(raw.to_vec(), &finish)
+                self.passthrough_with_aligned_finish(raw.to_vec(), &v, &finish)
             };
         }
         if self.holding {
@@ -187,7 +193,9 @@ impl TextCallGuard {
                 if !split.text.is_empty() {
                     out.extend(self.content_frame(&split.text));
                 }
-                for (index, call) in split.calls.iter().enumerate() {
+                for call in split.calls.iter() {
+                    let index = self.next_tool_index;
+                    self.next_tool_index += 1;
                     out.extend(self.tool_call_frames(index, call));
                 }
                 if !split.calls.is_empty() {
@@ -206,7 +214,7 @@ impl TextCallGuard {
             let out = self.frame_without_content(&v);
             return self.suppressed(out, &finish);
         }
-        self.passthrough(raw.to_vec(), &finish)
+        self.passthrough_with_aligned_finish(raw.to_vec(), &v, &finish)
     }
 
     /// 本帧原样透传：若它自带 `finish_reason`，此前被剥离的收尾帧就由它顶上，`on_end` 不再补发。
@@ -215,6 +223,28 @@ impl TextCallGuard {
             self.finish_suppressed = false;
         }
         out
+    }
+
+    /// 透传最后一帧，但**修正**收尾原因：本轮已经下发过结构化 tool_calls 时，
+    /// 上游仍可能给 `finish_reason: "stop"`，照原样透出会让客户端把这一轮当成
+    /// 「有正文、无工具调用」的普通回复，工具调用被丢弃。
+    fn passthrough_with_aligned_finish(
+        &mut self,
+        raw: Vec<u8>,
+        v: &Value,
+        finish: &Option<String>,
+    ) -> Vec<u8> {
+        if finish.is_some() {
+            self.finish_suppressed = false;
+        }
+        if !self.emitted_tool_calls || finish.as_deref() == Some("tool_calls") {
+            return raw;
+        }
+        let mut fixed = v.clone();
+        if let Some(choice) = fixed.pointer_mut("/choices/0") {
+            choice["finish_reason"] = json!("tool_calls");
+        }
+        format!("data: {fixed}\n\n").into_bytes()
     }
 
     /// 本帧的 `finish_reason` 被剥离（或整帧丢弃）：收尾帧留给 `on_end` 统一补发。
@@ -270,11 +300,15 @@ impl TextCallGuard {
         if !split.text.is_empty() {
             out.extend(self.content_frame(&split.text));
         }
-        for (index, call) in split.calls.iter().enumerate() {
+        for call in split.calls.iter() {
+            let index = self.next_tool_index;
+            self.next_tool_index += 1;
             out.extend(self.tool_call_frames(index, call));
         }
         if emit_finish {
-            let finish = if split.calls.is_empty() {
+            // 只要这一轮下发过任何结构化调用（含超限放回那批），收尾就必须是
+            // `tool_calls`：否则客户端会以 `stop` 判定本轮已正常结束，丢掉工具调用。
+            let finish = if split.calls.is_empty() && !self.emitted_tool_calls {
                 self.finish_reason
                     .clone()
                     .unwrap_or_else(|| "stop".to_string())
@@ -706,6 +740,56 @@ mod tests {
         assert!(
             end.contains("\"finish_reason\":\"tool_calls\""),
             "超限放回后收尾帧必须是 tool_calls: {end}"
+        );
+    }
+
+    const DSML_CALL: &str = "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"bash\">\n<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">pwd</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n<｜｜DSML｜｜ calls>";
+
+    /// 回归：超限放回并下发过结构化 tool_calls 之后，上游若再给
+    /// `finish_reason: "stop"`，照原样透出会让客户端把本轮当普通回复、丢掉工具调用。
+    #[test]
+    fn late_stop_finish_is_realigned_after_over_limit_tool_calls() {
+        let mut guard = TextCallGuard::new(names(&["bash"]), "m");
+        let _ = guard.on_frame(&chunk(json!({ "content": DSML_CALL }), Value::Null));
+        assert!(guard.holding);
+
+        let huge = "x".repeat(8 * 1024 * 1024 + 1);
+        let out = guard.on_frame(&chunk(json!({ "content": huge }), Value::Null));
+        assert!(String::from_utf8_lossy(&out).contains("tool_calls"));
+
+        // 上游随后单独发一帧普通 stop 收尾
+        let late = guard.on_frame(&chunk(json!({}), json!("stop")));
+        let text = String::from_utf8_lossy(&late).to_string();
+        assert!(
+            text.contains("\"finish_reason\":\"tool_calls\""),
+            "已发过 tool_calls 时收尾必须改写为 tool_calls: {text}"
+        );
+        assert!(!text.contains("\"finish_reason\":\"stop\""), "{text}");
+    }
+
+    /// 回归：超限放回后再次进入扣留，新一轮工具调用序号必须接着排，
+    /// 不能从 0 重新开始覆盖先前已发出的调用。
+    #[test]
+    fn second_hold_continues_tool_index_instead_of_restarting() {
+        let mut guard = TextCallGuard::new(names(&["bash"]), "m");
+        let _ = guard.on_frame(&chunk(json!({ "content": DSML_CALL }), Value::Null));
+        let huge = "x".repeat(8 * 1024 * 1024 + 1);
+        let first = guard.on_frame(&chunk(json!({ "content": huge }), Value::Null));
+        let first_text = String::from_utf8_lossy(&first).to_string();
+        assert!(first_text.contains("\"index\":0"), "首批调用应为 index 0");
+
+        // 再次形成标记 → 二次扣留
+        let _ = guard.on_frame(&chunk(json!({ "content": DSML_CALL }), Value::Null));
+        assert!(guard.holding, "应重新进入扣留态");
+        let end = String::from_utf8_lossy(&guard.on_end()).to_string();
+        assert!(end.contains("\"index\":1"), "二次调用序号必须接续: {end}");
+        assert!(
+            !end.contains("\"index\":0,\"type\":\"function\""),
+            "不能覆盖先前已发出的 tool index 0（choices 层的 index:0 不算）: {end}"
+        );
+        assert!(
+            end.contains("\"finish_reason\":\"tool_calls\""),
+            "收尾必须是 tool_calls: {end}"
         );
     }
 }

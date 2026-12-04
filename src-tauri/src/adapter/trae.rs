@@ -3791,4 +3791,108 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// 回归：切到「本机已在登的同一个账号」时，磁盘上的会话比库里更新
+    /// （客户端自刷新已轮换 refreshToken）。若跳过回吸直接 apply_session，
+    /// 就会用库里的旧 RT 覆盖磁盘上的新 RT，客户端启动刷新必失败并跳「重新登录」。
+    ///
+    /// 该用例锁定修复后的不变量：同账号回吸 → `merge_from` 让磁盘 token 胜出
+    /// → `apply_session` 写回磁盘后再次导入，仍是磁盘那份新 RT。
+    #[tokio::test]
+    async fn same_account_reclaim_preserves_disk_rotated_refresh_token() {
+        let dir =
+            std::env::temp_dir().join(format!("qwitch_trae_same_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let disk_entry = TraeAdapter::encrypt_tc_string(
+            &serde_json::json!({
+                "token": "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE5MDAwMDAwMDB9.disk",
+                "refreshToken": "rt-disk",
+                "userId": "3704729780097880",
+                "account": { "username": "alice" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(STORAGE_JSON),
+            serde_json::json!({ PRIMARY_AUTH_KEY: disk_entry }).to_string(),
+        )
+        .unwrap();
+
+        // 库里的旧凭据：refreshToken 已被客户端消费
+        let db_entry = TraeAdapter::encrypt_tc_string(
+            &serde_json::json!({
+                "token": "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE5MDAwMDAwMDB9.db",
+                "refreshToken": "rt-db",
+                "userId": "3704729780097880",
+                "account": { "username": "alice" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut db_auth = Map::new();
+        db_auth.insert(PRIMARY_AUTH_KEY.to_string(), Value::String(db_entry));
+        let mut db_files = HashMap::new();
+        db_files.insert(
+            SNAPSHOT_AUTH_KEY.to_string(),
+            BASE64.encode(serde_json::to_vec(&db_auth).unwrap()),
+        );
+        db_files.insert(
+            DECRYPTED_TOKEN_FILE.to_string(),
+            BASE64.encode(b"old-db-token"),
+        );
+        db_files.insert(
+            DECRYPTED_REFRESH_TOKEN_FILE.to_string(),
+            BASE64.encode(b"rt-db"),
+        );
+        let stored = CredentialEnvelope {
+            tool_id: "trae_cn".to_string(),
+            uid: "3704729780097880".to_string(),
+            display_name: Some("alice".to_string()),
+            display_email: None,
+            payload: CredentialPayload::LocalSnapshot { files: db_files },
+        };
+
+        let host = TestHost(dir.clone());
+        let adapter = TraeAdapter::new(true);
+
+        let disk_env = adapter
+            .import_from_local(&host)
+            .await
+            .expect("import disk session");
+        let merged = stored.merge_from(&disk_env);
+
+        let rt_of = |env: &CredentialEnvelope| -> String {
+            match &env.payload {
+                CredentialPayload::LocalSnapshot { files } => files
+                    .get(DECRYPTED_REFRESH_TOKEN_FILE)
+                    .and_then(|b64| BASE64.decode(b64).ok())
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .expect("refresh token file"),
+                _ => panic!("expected LocalSnapshot"),
+            }
+        };
+        assert_eq!(
+            rt_of(&merged),
+            "rt-disk",
+            "回吸必须让磁盘上的新 refreshToken 胜出，不能退回库里的旧值"
+        );
+
+        adapter
+            .apply_session(&host, &merged)
+            .await
+            .expect("apply session");
+        let after = adapter
+            .import_from_local(&host)
+            .await
+            .expect("re-import after apply");
+        assert_eq!(
+            rt_of(&after),
+            "rt-disk",
+            "写回磁盘后仍必须是客户端刚轮换出的新 refreshToken"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

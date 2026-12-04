@@ -187,42 +187,12 @@ pub(crate) async fn perform_switch_core(
         return Err("CLIENT_RUNNING".into());
     }
 
-    // Trae CN 启动若发现 token 剩余寿命 <= 24h 会立刻触发 NEED_REFRESH；
-    // 切号前先静默预刷新到新鲜 token（并配合最新的 tokenReleaseAt），让客户端启动直接走 VALID_TOKEN。
-    //
-    // 刻意放在「终止客户端 / 备份会话」**之前**：预刷新只写账号库、不碰磁盘，
-    // 因此后续任何环节失败都不会让磁盘上的旧会话与库内已轮换的 refreshToken 失配。
-    // 反之若放在写会话之后，apply_session 失败回滚会把已被服务端消费的旧 RT 写回磁盘，
-    // 客户端刷新必然失败并跳「重新登录」。
-    if matches!(summary.tool_id.as_str(), "trae" | "trae_cn") {
-        let now_secs = chrono::Utc::now().timestamp();
-        let needs_pre_refresh = crate::adapter::trae::TraeAdapter::token_exp_secs(&cred)
-            .is_none_or(|exp| exp - now_secs <= 24 * 3600 + 300);
-        if needs_pre_refresh {
-            let lock = gateway.refresh_lock_for(&summary.id);
-            let _guard = lock.lock().await;
-            // 刷新失败（离线 / 令牌已被拒）沿用库内凭据继续切号，行为与历史一致。
-            if let Ok(Some(updated)) = adapter.force_refresh_credential(&cred).await {
-                // refreshToken 已被服务端一次性轮换：落库失败绝不能丢弃新凭据，
-                // 否则库里只剩已被消费的旧 RT，该账号下次切号必然失败且只能重新登录。
-                // 此时磁盘与客户端均未被改动，直接中止切号是最安全的处置。
-                let mut bound =
-                    db.bind_account_credential(master_key, &summary.id, None, &updated);
-                if bound.is_err() {
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                    bound = db.bind_account_credential(master_key, &summary.id, None, &updated);
-                }
-                if let Err(e) = bound {
-                    let msg = format!(
-                        "预刷新 token 成功但写入账号库失败，已中止切号以保护账号（客户端与会话文件均未改动）：{e}；请重试切号"
-                    );
-                    log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &msg);
-                    return Err(msg);
-                }
-                cred = updated;
-            }
-        }
-    }
+    // 注意：Trae 的 token 预刷新**不能**放在这里。
+    // 预刷新会用库里的 refreshToken 向服务端换新令牌（一次性轮换），而本机在登账号的
+    // 磁盘会话可能已经比库里更新（客户端自刷新过）。若先刷新再读磁盘，就会出现
+    // 「库里换了新 RT，磁盘上仍是刚被消费掉的旧 RT」或反向回退的错配。
+    // 正确顺序是：终止客户端 → 备份 → 回吸磁盘会话（权威） → 再决定是否预刷新
+    // → 最后才写回磁盘。预刷新逻辑见下方回吸之后的分支。
 
     if running {
         let _ = app.emit(
@@ -261,6 +231,11 @@ pub(crate) async fn perform_switch_core(
             return Err(msg);
         }
     };
+
+    // 本机在登会话若就是「目标账号本人」，回吸会把磁盘上的最新会话并入 cred，
+    // 此时不需要（也不应该）再预刷新：磁盘上的令牌就是客户端刚用过的最新一份，
+    // 再刷新等于平白消费掉它。
+    let mut cred_reclaimed_from_disk = false;
 
     // 码道切号前把即将被覆盖的本机在登会话回吸进对应账号库：
     // 码道客户端每 1 小时会自动轮换一次性 refreshToken，若直接覆盖而不先回存，
@@ -387,38 +362,58 @@ pub(crate) async fn perform_switch_core(
                     match db.find_account_id_by_uid(master_key, &summary.tool_id, &outgoing_env.uid)
                     {
                         Ok(Some((outgoing_id, _))) => {
-                            if outgoing_id != summary.id {
-                                let reclaim_lock = gateway.refresh_lock_for(&outgoing_id);
-                                let _reclaim_guard = reclaim_lock.lock().await;
-                                match db.get_account_credential(master_key, &outgoing_id) {
-                                    Ok((_, existing_cred)) => {
-                                        crate::commands::preserve_isolated_trae_device_identity(
-                                            &existing_cred,
-                                            &mut outgoing_env,
-                                        );
-                                        let updated_cred = existing_cred.merge_from(&outgoing_env);
-                                        if let Err(e) = db.bind_account_credential(
-                                            master_key,
-                                            &outgoing_id,
-                                            None,
-                                            &updated_cred,
-                                        ) {
+                            // 无论本机在登的是「别的账号」还是「目标账号本人」，都要回吸：
+                            // - 别的账号：避免它被覆盖后库里只剩已被客户端消费的旧 RT；
+                            // - 目标账号本人（outgoing_id == summary.id）：磁盘上的令牌是客户端
+                            //   刚自刷新过的最新一份，比库里更新。若不回吸而直接 apply_session，
+                            //   就会用库里的旧 RT 覆盖磁盘上的新 RT，客户端启动即需重新登录。
+                            let reclaim_lock = gateway.refresh_lock_for(&outgoing_id);
+                            let _reclaim_guard = reclaim_lock.lock().await;
+                            match db.get_account_credential(master_key, &outgoing_id) {
+                                Ok((_, existing_cred)) => {
+                                    // 隔离设备账号：保留库里的 trae_device.json，
+                                    // 只吸收磁盘上的 token / 认证条目
+                                    crate::commands::preserve_isolated_trae_device_identity(
+                                        &existing_cred,
+                                        &mut outgoing_env,
+                                    );
+                                    let updated_cred = existing_cred.merge_from(&outgoing_env);
+                                    let is_target = outgoing_id == summary.id;
+                                    if let Err(e) = db.bind_account_credential(
+                                        master_key,
+                                        &outgoing_id,
+                                        None,
+                                        &updated_cred,
+                                    ) {
+                                        if is_target {
+                                            // 目标账号落库失败不阻断切号：内存里的 cred 仍可用，
+                                            // 最坏只是库内凭据滞后，下次保活会重新回吸。
+                                            reclaim_failure(format!(
+                                                "Trae 切号回吸：目标账号最新本机会话写回账号库失败：{e}；库内凭据保持原值"
+                                            ));
+                                        } else {
                                             reclaim_failure(format!(
                                                 "Trae 切号回吸：最新本机会话写回账号库失败：{e}；下次切回该账号可能需要重新登录"
                                             ));
                                         }
                                     }
-                                    Err(e) => reclaim_failure(format!(
-                                        "Trae 切号回吸：读取被切走账号凭据失败：{e}；下次切回该账号可能需要重新登录"
-                                    )),
+                                    if is_target {
+                                        // 用磁盘上的权威会话继续切号，后面的 apply_session
+                                        // 等价于把磁盘内容原样写回，不会冲掉客户端刚轮换的 RT。
+                                        cred = updated_cred;
+                                        cred_reclaimed_from_disk = true;
+                                    }
                                 }
+                                Err(e) => reclaim_failure(format!(
+                                    "Trae 切号回吸：读取在登账号凭据失败：{e}；下次切回该账号可能需要重新登录"
+                                )),
                             }
                         }
                         Ok(None) => {
                             // 本机在登账号不在 Qwitch 库中，无需回吸
                         }
                         Err(e) => reclaim_failure(format!(
-                            "Trae 切号回吸：查找被切走账号失败：{e}；下次切回该账号可能需要重新登录"
+                            "Trae 切号回吸：查找在登账号失败：{e}；下次切回该账号可能需要重新登录"
                         )),
                     }
                 }
@@ -426,6 +421,46 @@ pub(crate) async fn perform_switch_core(
             Err(e) => reclaim_failure(format!(
                 "Trae 切号前回吸本机会话失败（快照读取）：{e}；若该账号 refreshToken 已被客户端轮换，下次切回可能需要重新登录"
             )),
+        }
+    }
+
+    // Trae CN 启动若发现 token 剩余寿命 <= 24h 会立刻触发 NEED_REFRESH；
+    // 写会话前先静默预刷新到新鲜 token（并配合最新的 tokenReleaseAt），让客户端启动直接走 VALID_TOKEN。
+    //
+    // 必须放在回吸**之后**：此时 cred 已是最权威的一份（磁盘会话优先）。
+    // 若刚才是从磁盘回吸到的目标账号会话，则跳过预刷新 —— 磁盘上的令牌就是客户端最新
+    // 用过的那份，再刷新等于白消费一次，且失败时会把磁盘的新 RT 写坏。
+    if matches!(summary.tool_id.as_str(), "trae" | "trae_cn") && !cred_reclaimed_from_disk {
+        let now_secs = chrono::Utc::now().timestamp();
+        let needs_pre_refresh = crate::adapter::trae::TraeAdapter::token_exp_secs(&cred)
+            .is_none_or(|exp| exp - now_secs <= 24 * 3600 + 300);
+        if needs_pre_refresh {
+            let lock = gateway.refresh_lock_for(&summary.id);
+            let _guard = lock.lock().await;
+            // 刷新失败（离线 / 令牌已被拒）沿用库内凭据继续切号，行为与历史一致。
+            if let Ok(Some(updated)) = adapter.force_refresh_credential(&cred).await {
+                // refreshToken 已被服务端一次性轮换：落库失败绝不能丢弃新凭据，
+                // 否则库里只剩已被消费的旧 RT，该账号下次切号必然失败且只能重新登录。
+                // 此时磁盘尚未写入，中止切号不会破坏任何会话文件。
+                let mut bound =
+                    db.bind_account_credential(master_key, &summary.id, None, &updated);
+                if bound.is_err() {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    bound = db.bind_account_credential(master_key, &summary.id, None, &updated);
+                }
+                if let Err(e) = bound {
+                    let msg = format!(
+                        "预刷新 token 成功但写入账号库失败，已中止切号以保护账号（会话文件未被改动）：{e}；请重试切号"
+                    );
+                    log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &msg);
+                    // 客户端此前已被终止，这里尽力拉回，避免用户被留在「客户端已关闭」状态
+                    if running {
+                        let _ = host.launch_client(&exe, &[]);
+                    }
+                    return Err(msg);
+                }
+                cred = updated;
+            }
         }
     }
 

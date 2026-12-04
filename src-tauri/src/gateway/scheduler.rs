@@ -81,6 +81,17 @@ fn sort_members_in_tier(
     }
 }
 
+/// 「兜底 API Key」成员判定。
+///
+/// 路由（`collect_for_model`）与可用性估算（`next_available_at`）必须共用同一口径：
+/// 历史实现两侧各写一份，`next_available_at` 曾把**所有** T3Fallback 成员都排除，
+/// 而路由只排除 `custom_api_key` 与 API 厂商的 T3 —— 用户手动把订阅账号设为 T3 时，
+/// 会出现「路由实际会用它，可用性却报告池子不可用」的分裂。
+fn is_fallback_api_key_member(m: &PoolMember) -> bool {
+    m.tool_id == "custom_api_key"
+        || (crate::domain::is_api_provider_tool_id(&m.tool_id) && m.tier == MemberTier::T3Fallback)
+}
+
 fn collect_for_model(
     pool: &AccountPool,
     target_model: &str,
@@ -112,10 +123,7 @@ fn collect_for_model(
         if !crate::plugins::registry::global_is_plugin_enabled(&m.tool_id) {
             continue;
         }
-        let is_fallback_api_key = m.tool_id == "custom_api_key"
-            || (crate::domain::is_api_provider_tool_id(&m.tool_id)
-                && m.tier == MemberTier::T3Fallback);
-        if is_fallback_api_key && !pool.fallback_api_key_enabled {
+        if is_fallback_api_key_member(m) && !pool.fallback_api_key_enabled {
             continue;
         }
         if matches!(
@@ -384,9 +392,7 @@ pub fn next_available_at(
         if !crate::plugins::registry::global_is_plugin_enabled(&m.tool_id) {
             continue;
         }
-        if !pool.fallback_api_key_enabled
-            && (m.tier == MemberTier::T3Fallback || m.tool_id == "custom_api_key")
-        {
+        if !pool.fallback_api_key_enabled && is_fallback_api_key_member(m) {
             continue;
         }
         let model_matches = targets.iter().any(|t| {
@@ -1138,5 +1144,79 @@ mod tests {
             next_available_at(&pool_t3_disabled, "claude-sonnet-4.6", &cooldowns, now),
             Some(now + 3_000)
         );
+    }
+
+    /// 回归：`next_available_at` 曾把**所有** T3Fallback 成员都排除，而路由
+    /// （`collect_for_model`）只排除 `custom_api_key` 与 API 厂商的 T3。
+    /// 用户手动把订阅账号设为 T3 时，会出现「路由实际会用它，可用性却报告池子
+    /// 只能等冷却」的分裂。两侧现在共用 `is_fallback_api_key_member`。
+    #[test]
+    fn next_available_at_keeps_t3_subscription_members_when_fallback_disabled() {
+        let now = 1_700_000_000_000i64;
+        let mut cooled = make_member(
+            "cooled",
+            "workbuddy",
+            MemberTier::T1Primary,
+            1,
+            50,
+            &["claude-sonnet-4.6"],
+        );
+        cooled.cooldown_until_ms = Some(now + 3_000);
+        let mut cooldowns = HashMap::new();
+        cooldowns.insert("cooled".to_string(), now + 3_000);
+
+        // 订阅型（非 api_ 前缀）账号被用户手动设为 T3：路由仍会调度它
+        let t3_subscription = make_member(
+            "t3sub",
+            "workbuddy",
+            MemberTier::T3Fallback,
+            2,
+            50,
+            &["claude-sonnet-4.6"],
+        );
+
+        let mut pool = pool_with_members(vec![cooled, t3_subscription]);
+        pool.fallback_api_key_enabled = false;
+        assert_eq!(
+            next_available_at(&pool, "claude-sonnet-4.6", &cooldowns, now),
+            None,
+            "T3 订阅成员在兜底开关关闭时仍应计为可用（与路由口径一致）"
+        );
+    }
+
+    /// `custom_api_key` 与 API 厂商的 T3 在兜底开关关闭时必须被两侧一致排除。
+    #[test]
+    fn next_available_at_still_excludes_fallback_api_key_members() {
+        let now = 1_700_000_000_000i64;
+        let mut cooled = make_member(
+            "cooled",
+            "workbuddy",
+            MemberTier::T1Primary,
+            1,
+            50,
+            &["claude-sonnet-4.6"],
+        );
+        cooled.cooldown_until_ms = Some(now + 3_000);
+        let mut cooldowns = HashMap::new();
+        cooldowns.insert("cooled".to_string(), now + 3_000);
+
+        for (id, tool_id) in [("ck", "custom_api_key"), ("ap", "api_custom")] {
+            let mut member = make_member(
+                id,
+                tool_id,
+                MemberTier::T3Fallback,
+                2,
+                50,
+                &["claude-sonnet-4.6"],
+            );
+            member.cooldown_until_ms = None;
+            let mut pool = pool_with_members(vec![cooled.clone(), member]);
+            pool.fallback_api_key_enabled = false;
+            assert_eq!(
+                next_available_at(&pool, "claude-sonnet-4.6", &cooldowns, now),
+                Some(now + 3_000),
+                "{tool_id} 在兜底开关关闭时必须被排除"
+            );
+        }
     }
 }

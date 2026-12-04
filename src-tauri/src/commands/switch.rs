@@ -363,43 +363,69 @@ pub(crate) async fn perform_switch_core(
     } else if matches!(summary.tool_id.as_str(), "trae" | "trae_cn") {
         // Trae 桌面端使用期间可能自动刷新并轮换 refreshToken；切号覆盖前先回吸本机最新会话，
         // 同时保护被切走账号原有的隔离设备身份（trae_device.json），避免下次切回时跳「重新登录」。
-        if let Ok(mut outgoing_env) = adapter.import_from_local(host.as_ref()).await {
-            if !outgoing_env.uid.trim().is_empty()
-                && !crate::domain::CredentialEnvelope::is_fallback_uid(&outgoing_env.uid)
-            {
-                if let Ok(Some((outgoing_id, _))) =
-                    db.find_account_id_by_uid(master_key, &summary.tool_id, &outgoing_env.uid)
+        //
+        // 回吸任何一步失败都必须留痕（与码道分支一致）：refreshToken 已被客户端轮换时，
+        // 回吸失败意味着库里只剩已被消费的旧令牌，下次切回该账号会跳「重新登录」，
+        // 若日志里没有任何线索就无从排查。
+        let reclaim_failure = |msg: String| {
+            let _ = db.append_action_log(
+                Some(&summary.id),
+                &summary.tool_id,
+                "switch",
+                "failed",
+                Some(&UnifiedErrorCode::InternalError),
+                &msg,
+            );
+        };
+        match adapter.import_from_local(host.as_ref()).await {
+            Ok(mut outgoing_env) => {
+                if outgoing_env.uid.trim().is_empty()
+                    || crate::domain::CredentialEnvelope::is_fallback_uid(&outgoing_env.uid)
                 {
-                    if outgoing_id != summary.id {
-                        let reclaim_lock = gateway.refresh_lock_for(&outgoing_id);
-                        let _reclaim_guard = reclaim_lock.lock().await;
-                        if let Ok((_, existing_cred)) =
-                            db.get_account_credential(master_key, &outgoing_id)
-                        {
-                            crate::commands::preserve_isolated_trae_device_identity(
-                                &existing_cred,
-                                &mut outgoing_env,
-                            );
-                            let updated_cred = existing_cred.merge_from(&outgoing_env);
-                            if let Err(e) = db.bind_account_credential(
-                                master_key,
-                                &outgoing_id,
-                                None,
-                                &updated_cred,
-                            ) {
-                                let _ = db.append_action_log(
-                                    Some(&summary.id),
-                                    &summary.tool_id,
-                                    "switch",
-                                    "failed",
-                                    Some(&UnifiedErrorCode::InternalError),
-                                    &format!("Trae 切号回吸被切走账号会话失败：{e}"),
-                                );
+                    // 本机在登会话无法归属到具体账号（无 UID / fallback UID），不回吸也不算失败
+                } else {
+                    match db.find_account_id_by_uid(master_key, &summary.tool_id, &outgoing_env.uid)
+                    {
+                        Ok(Some((outgoing_id, _))) => {
+                            if outgoing_id != summary.id {
+                                let reclaim_lock = gateway.refresh_lock_for(&outgoing_id);
+                                let _reclaim_guard = reclaim_lock.lock().await;
+                                match db.get_account_credential(master_key, &outgoing_id) {
+                                    Ok((_, existing_cred)) => {
+                                        crate::commands::preserve_isolated_trae_device_identity(
+                                            &existing_cred,
+                                            &mut outgoing_env,
+                                        );
+                                        let updated_cred = existing_cred.merge_from(&outgoing_env);
+                                        if let Err(e) = db.bind_account_credential(
+                                            master_key,
+                                            &outgoing_id,
+                                            None,
+                                            &updated_cred,
+                                        ) {
+                                            reclaim_failure(format!(
+                                                "Trae 切号回吸：最新本机会话写回账号库失败：{e}；下次切回该账号可能需要重新登录"
+                                            ));
+                                        }
+                                    }
+                                    Err(e) => reclaim_failure(format!(
+                                        "Trae 切号回吸：读取被切走账号凭据失败：{e}；下次切回该账号可能需要重新登录"
+                                    )),
+                                }
                             }
                         }
+                        Ok(None) => {
+                            // 本机在登账号不在 Qwitch 库中，无需回吸
+                        }
+                        Err(e) => reclaim_failure(format!(
+                            "Trae 切号回吸：查找被切走账号失败：{e}；下次切回该账号可能需要重新登录"
+                        )),
                     }
                 }
             }
+            Err(e) => reclaim_failure(format!(
+                "Trae 切号前回吸本机会话失败（快照读取）：{e}；若该账号 refreshToken 已被客户端轮换，下次切回可能需要重新登录"
+            )),
         }
     }
 

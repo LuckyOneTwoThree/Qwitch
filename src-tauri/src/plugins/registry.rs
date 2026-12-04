@@ -1208,6 +1208,16 @@ mod tests {
             .list_enabled_egress()
             .iter()
             .any(|r| r.manifest.id == "trae_cn"));
+        // T4.5：停用不是删除，内置 Egress 记录仍在（只读归档），可随时恢复。
+        assert!(reg.get("trae_cn").is_some());
+
+        reg.set_enabled("trae_cn", true).unwrap();
+        assert!(reg.is_enabled("trae_cn"));
+        assert!(reg.get_egress_transport("trae_cn").is_some());
+        assert!(reg
+            .list_enabled_egress()
+            .iter()
+            .any(|r| r.manifest.id == "trae_cn"));
 
         reg.set_enabled("opencode", false).unwrap();
         assert!(reg.get_ingress_plugin("opencode").is_none());

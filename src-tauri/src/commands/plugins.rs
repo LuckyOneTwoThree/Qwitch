@@ -293,12 +293,8 @@ pub async fn toggle_plugin_cmd(
             let rec = reg
                 .get(&plugin_id)
                 .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
-            if rec.source == PluginSource::Builtin
-                && rec.manifest.kind == PluginKind::Egress
-                && !enabled
-            {
-                return Err("内置工具主插件不可禁用".to_string());
-            }
+            // T4.5：内置 Egress 与外部插件同权，可停用/恢复。内置插件仍是只读归档
+            // （不可物理删除），停用后仍保留 manifest 记录，重新开启即可恢复。
             (kind_to_str(rec.manifest.kind), source_to_str(rec.source))
         };
 
@@ -326,7 +322,7 @@ pub async fn toggle_plugin_cmd(
 
         let mut dtos = list_dtos_from_registry(&plugins)?;
         apply_plugin_permissions(&mut dtos, &db);
-        Ok(dtos)
+        Ok::<Vec<PluginItemDto>, String>(dtos)
     })
     .await
     .map_err(|e| format!("切换插件状态任务失败: {e}"))??;

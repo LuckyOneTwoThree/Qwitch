@@ -115,9 +115,15 @@ fn platform_locale_tag() -> Option<String> {
     {
         use std::process::Command;
 
-        if let Ok(output) = Command::new("defaults")
-            .args(["read", "-g", "AppleLanguages"])
-            .output()
+        // `defaults` 在少数环境（被 MDM/安全软件挂起）会阻塞；本函数在启动路径上，
+        // 无超时会让窗口永远不出现。
+        let lang_cmd = {
+            let mut c = Command::new("defaults");
+            c.args(["read", "-g", "AppleLanguages"]);
+            c
+        };
+        if let Ok(output) =
+            crate::platform::run_command_with_timeout(lang_cmd, std::time::Duration::from_secs(5))
         {
             if output.status.success() {
                 let raw = String::from_utf8_lossy(&output.stdout);
@@ -127,10 +133,16 @@ fn platform_locale_tag() -> Option<String> {
             }
         }
 
-        let output = Command::new("defaults")
-            .args(["read", "-g", "AppleLocale"])
-            .output()
-            .ok()?;
+        let locale_cmd = {
+            let mut c = Command::new("defaults");
+            c.args(["read", "-g", "AppleLocale"]);
+            c
+        };
+        let output = crate::platform::run_command_with_timeout(
+            locale_cmd,
+            std::time::Duration::from_secs(5),
+        )
+        .ok()?;
         if !output.status.success() {
             return None;
         }

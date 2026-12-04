@@ -2050,11 +2050,12 @@ impl PlatformHost for NativePlatformHost {
                 let value = format!("\"{}\" --autostart", exe.to_string_lossy());
                 let mut cmd = Command::new("reg");
                 hide_console_std(&mut cmd);
-                let output = cmd
-                    .args([
-                        "add", RUN_KEY, "/v", "Qwitch", "/t", "REG_SZ", "/d", &value, "/f",
-                    ])
-                    .output()
+                cmd.args([
+                    "add", RUN_KEY, "/v", "Qwitch", "/t", "REG_SZ", "/d", &value, "/f",
+                ]);
+                // 注册表操作被安全软件拦截时有概率长时间无响应；这里限时，
+                // 超时按失败上报，避免设置页永久卡住。
+                let output = run_command_with_timeout(cmd, Duration::from_secs(10))
                     .map_err(|e| format!("执行 reg add 失败: {e}"))?;
                 if !output.status.success() {
                     return Err(format!(
@@ -2425,6 +2426,26 @@ fn find_latest_prefixed_dir(parent: &Path, prefix: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+
+    /// 限时执行器是网关/接入侧所有探测型子进程的安全网：必须真的在超时后杀掉子进程
+    /// 并返回，否则调用方（尤其是 spawn_blocking 里的 runtime_state）会永久占住线程。
+    #[test]
+    fn run_command_with_timeout_kills_hanging_child() {
+        if cfg!(not(unix)) {
+            return;
+        }
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30"]);
+        let started = Instant::now();
+        let res = run_command_with_timeout(cmd, Duration::from_millis(300));
+        let elapsed = started.elapsed();
+        assert!(res.is_err(), "超时应返回 Err，而不是等到子进程自然结束");
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "超时后必须尽快返回，实际耗时 {elapsed:?}"
+        );
+    }
+
     use super::*;
     use uuid::Uuid;
 

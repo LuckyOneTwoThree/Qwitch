@@ -252,7 +252,9 @@ fn detect_bridge_runtime_uncached() -> (String, String) {
         cmd.arg("--version");
         // 探测型子进程：Windows 下不能弹控制台黑框（release 构建无父控制台可继承）
         crate::platform::hide_console_std(&mut cmd);
-        if let Ok(out) = cmd.output() {
+        // 探测型子进程必须限时：本函数在启动路径与 `runtime_state()` 上被调用，
+        // 子进程挂死会永久占住工作线程（TTL 缓存只在探测返回后才写入）。
+        if let Ok(out) = crate::platform::run_command_with_timeout(cmd, PROBE_TIMEOUT) {
             if out.status.success() {
                 let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 return ("bun_ready".into(), format!("Bun {ver}"));
@@ -269,7 +271,7 @@ fn detect_bridge_runtime_uncached() -> (String, String) {
         let mut cmd = Command::new(&bin);
         cmd.arg("--version");
         crate::platform::hide_console_std(&mut cmd);
-        if let Ok(out) = cmd.output() {
+        if let Ok(out) = crate::platform::run_command_with_timeout(cmd, PROBE_TIMEOUT) {
             if out.status.success() {
                 let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 return ("node_ready".into(), format!("Node {ver} (回退)"));
@@ -320,7 +322,14 @@ fn detect_global_proxy_active_uncached() -> bool {
         if env_proxy_active {
             return true;
         }
-        if let Ok(out) = Command::new("scutil").arg("--proxy").output() {
+        if let Ok(out) = crate::platform::run_command_with_timeout(
+            {
+                let mut c = Command::new("scutil");
+                c.arg("--proxy");
+                c
+            },
+            PROBE_TIMEOUT,
+        ) {
             if out.status.success() {
                 let text = String::from_utf8_lossy(&out.stdout);
                 let http_on = text.contains("HTTPEnable : 1") || text.contains("HTTPSEnable : 1");
@@ -336,6 +345,13 @@ fn detect_global_proxy_active_uncached() -> bool {
         env_proxy_active
     }
 }
+
+/// 探测型子进程（bun/node/scutil/opencode --version 等）的统一超时。
+///
+/// 这些探测出现在启动迁移路径与 `runtime_state()` 上，后者被号池命令以
+/// `spawn_blocking` 调用 14 处；子进程挂死会永久占住工作线程，而结果缓存只在
+/// 探测返回后才写入，等于每次调用都再挂死一次。
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
@@ -454,8 +470,7 @@ fn resolve_agent_paths(
             let mut version_cmd = Command::new("opencode");
             version_cmd.arg("--version");
             crate::platform::hide_console_std(&mut version_cmd);
-            let version = version_cmd
-                .output()
+            let version = crate::platform::run_command_with_timeout(version_cmd, PROBE_TIMEOUT)
                 .ok()
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -3490,9 +3505,9 @@ pub fn restart_agent_process(
 
         #[cfg(all(unix, not(target_os = "macos")))]
         if agent_id == TargetAgentId::CodexDesktop {
-            let _ = Command::new("pkill")
-                .args(["-f", "codex.*app-server"])
-                .output();
+            let mut pkill = Command::new("pkill");
+            pkill.args(["-f", "codex.*app-server"]);
+            let _ = crate::platform::run_command_with_timeout(pkill, PROBE_TIMEOUT);
         }
 
         // Windows：此前完全没有分支，导致「重启客户端」只重写了配置文件、进程没重启，

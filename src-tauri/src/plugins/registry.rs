@@ -806,12 +806,9 @@ impl PluginRegistry {
     }
 }
 
+/// 历史别名归一：单一真相源是 `providers::canonical_id`，注册表不再维护厂商字面量。
 fn canonical_tool_lookup_key(tool_id: &str) -> &str {
-    match tool_id {
-        "qoder" => "qoder_cn",
-        "trae" => "trae_cn",
-        other => other,
-    }
+    crate::providers::canonical_id(tool_id)
 }
 
 /// 将运行期可变 `PluginRegistry` 的 Egress Profile 与 Transport 快照同步至全局读表，
@@ -889,6 +886,16 @@ pub fn global_is_plugin_enabled(plugin_id: &str) -> bool {
     true
 }
 
+/// 内置 Egress Transport 的静态兜底表：`providers::all()` 是唯一来源。
+///
+/// 高频路径（每请求 `global_egress_transport`）在注册表快照尚未发布时会走到这里，
+/// 若每次 miss 都重建整张表会产生持续分配；用 `OnceLock` 缓存一次即可。
+fn builtin_egress_transports() -> &'static HashMap<String, Arc<dyn EgressTransport>> {
+    static CACHE: std::sync::OnceLock<HashMap<String, Arc<dyn EgressTransport>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(create_builtin_egress_transports)
+}
+
 pub fn global_egress_transport(tool_id: &str) -> Option<Arc<dyn EgressTransport>> {
     let key = canonical_tool_lookup_key(tool_id);
     if let Ok(guard) = GLOBAL_EGRESS_TRANSPORTS.read() {
@@ -896,7 +903,7 @@ pub fn global_egress_transport(tool_id: &str) -> Option<Arc<dyn EgressTransport>
             return map.get(tool_id).or_else(|| map.get(key)).cloned();
         }
     }
-    create_builtin_egress_transports().get(key).cloned()
+    builtin_egress_transports().get(key).cloned()
 }
 
 fn builtin_egress_fallback_map() -> HashMap<String, EgressProfile> {
@@ -932,16 +939,8 @@ pub fn is_registered_egress_id(id: &str) -> bool {
             return map.contains_key(key) || map.contains_key(id);
         }
     }
-    matches!(
-        key,
-        "workbuddy"
-            | "minimax_code_cn"
-            | "qoder_cn"
-            | "trae_cn"
-            | "lobsterai"
-            | "doubaowork"
-            | "codearts"
-    ) || is_api_provider_tool_id(id)
+    // 厂商集合来自 provider 表（含历史别名），不再在注册表里重复维护 7 个字面量。
+    crate::providers::find(key).is_some() || is_api_provider_tool_id(id)
 }
 
 pub fn global_egress_profile(tool_id: &str) -> Option<EgressProfile> {

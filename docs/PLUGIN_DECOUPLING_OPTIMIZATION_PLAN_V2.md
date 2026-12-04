@@ -506,6 +506,9 @@ flowchart LR
 
 | 任务 | 状态 | 说明 |
 | --- | --- | --- |
+| T2.1 `DeclarativeIngressPlugin` 实现 trait | 完成 | 实现 `IngressPlugin`：snippet 预览、apply/clear/unbind、JSON/JSONC 点分补丁、stash 还原、进程匹配与 PID 解析；stash 存储边界改为 `&str` |
 | T2.4 `AgentId` 边界切换 | 完成 | `AgentBinding.agent_id`、`StoredAgentBinding.agent_id` 切到 `AgentId`；`get_stored_agent_bindings` 不再丢弃合法外部 ID；命令入参放宽为 `AgentId`，再经 `require_builtin_agent` 收窄给内置 `agent_wiring`；网关按字符串比对绑定 |
+
+**T2.1 声明式入口闭环**：`DeclarativeIngressPlugin` 现在可直接作为 `dyn IngressPlugin` 使用。`apply_wiring` 先按原始 ID 加密 stash 目标配置，再按 manifest 的 `setKeys` 渲染 `{{baseUrl}}/{{port}}/{{gatewayToken}}/{{defaultModel}}/{{modelsMap}}` 并原子写入；`clear_wiring("restore")` 逐字节还原 stash，`force` 仅删除 Qwitch 写入的点分键；`unbind_and_restore` 与内置语义一致。`stash_aad` 保持 `stash:{agent_id}:{path}` 字节格式，外部 ID 直接参与 AAD。新增 e2e 测试覆盖 apply → stash → restore 全流程（528 + 3 全绿）。
 
 **T2.4 边界收敛**：`agent_wiring` / `stash_aad` / `TargetAgentId` 内部穷尽匹配保持不变，只在命令、SQLite、前端 DTO 边界使用 `AgentId`。写入 `agent_bindings.agent_id` 与 `stash:` AAD 的字节完全沿用 `as_str()`，存量密文无需迁移；新增 `agent_binding_roundtrips_external_agent_id` 锁定外部 ID 可往返。门禁：`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test`（527 + 3）/ `npx tsc --noEmit` / `npm test`（251）/ `npm run build` 全绿。

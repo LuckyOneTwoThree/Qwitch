@@ -206,8 +206,8 @@ fn quota_sort_value(summary: &crate::domain::AccountSummary) -> f64 {
     }
 }
 
-fn stash_aad(agent_id: TargetAgentId, file_path: &str) -> Vec<u8> {
-    format!("stash:{}:{file_path}", agent_id.as_str()).into_bytes()
+fn stash_aad(agent_id: &str, file_path: &str) -> Vec<u8> {
+    format!("stash:{agent_id}:{file_path}").into_bytes()
 }
 
 /// 落库前对每条 attempt 的 `detail` 再做一次脱敏。
@@ -2035,7 +2035,7 @@ impl QwitchDatabase {
     pub fn save_agent_stash(
         &self,
         master_key: &[u8; 32],
-        agent_id: TargetAgentId,
+        agent_id: &str,
         file_path: &str,
         original_existed: bool,
         original_content: Option<&[u8]>,
@@ -2045,7 +2045,7 @@ impl QwitchDatabase {
         let already: bool = conn
             .query_row(
                 "SELECT 1 FROM agent_config_stashes WHERE agent_id = ?1 AND file_path = ?2",
-                params![agent_id.as_str(), file_path],
+                params![agent_id, file_path],
                 |_| Ok(true),
             )
             .optional()?
@@ -2067,13 +2067,7 @@ impl QwitchDatabase {
             "INSERT INTO agent_config_stashes (
                 agent_id, file_path, original_existed, original_content_encrypted, captured_at
              ) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                agent_id.as_str(),
-                file_path,
-                original_existed as i64,
-                encrypted,
-                now
-            ],
+            params![agent_id, file_path, original_existed as i64, encrypted, now],
         )?;
         Ok(())
     }
@@ -2081,7 +2075,7 @@ impl QwitchDatabase {
     pub fn get_agent_stashes(
         &self,
         master_key: &[u8; 32],
-        agent_id: TargetAgentId,
+        agent_id: &str,
     ) -> Result<Vec<RestoredStashFile>, StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let mut stmt = conn.prepare(
@@ -2089,7 +2083,7 @@ impl QwitchDatabase {
              FROM agent_config_stashes WHERE agent_id = ?1",
         )?;
         let rows = stmt
-            .query_map(params![agent_id.as_str()], |r| {
+            .query_map(params![agent_id], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, i64>(1)? != 0,
@@ -2117,11 +2111,11 @@ impl QwitchDatabase {
         Ok(out)
     }
 
-    pub fn delete_agent_stashes(&self, agent_id: TargetAgentId) -> Result<(), StorageError> {
+    pub fn delete_agent_stashes(&self, agent_id: &str) -> Result<(), StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         conn.execute(
             "DELETE FROM agent_config_stashes WHERE agent_id = ?1",
-            params![agent_id.as_str()],
+            params![agent_id],
         )?;
         Ok(())
     }
@@ -2440,7 +2434,7 @@ mod tests {
         let path = "/tmp/qwitch/phase0/config.json";
         for (agent, raw_id) in cases {
             let expected = format!("stash:{raw_id}:{path}");
-            assert_eq!(stash_aad(agent, path), expected.as_bytes().to_vec());
+            assert_eq!(stash_aad(raw_id, path), expected.as_bytes().to_vec());
             let migrated = crate::domain::AgentId::from(agent);
             assert_eq!(migrated.as_str(), raw_id);
             assert_eq!(format!("stash:{}:{path}", migrated.as_str()), expected);
@@ -2484,7 +2478,7 @@ mod tests {
         let (db, key, dir) = temp_db("stash");
         db.save_agent_stash(
             &key,
-            TargetAgentId::Dsh,
+            TargetAgentId::Dsh.as_str(),
             "/tmp/test-dsh/.env",
             true,
             Some(b"DEEPSEEK_API_KEY=sk-orig\n"),
@@ -2493,7 +2487,7 @@ mod tests {
         // 再次保存同一路径不应覆盖原值
         db.save_agent_stash(
             &key,
-            TargetAgentId::Dsh,
+            TargetAgentId::Dsh.as_str(),
             "/tmp/test-dsh/.env",
             true,
             Some(b"OVERWRITTEN"),
@@ -2501,7 +2495,7 @@ mod tests {
         .expect("ignore second");
 
         let restored = db
-            .get_agent_stashes(&key, TargetAgentId::Dsh)
+            .get_agent_stashes(&key, TargetAgentId::Dsh.as_str())
             .expect("get stashes");
         assert_eq!(restored.len(), 1);
         assert!(restored[0].original_existed);

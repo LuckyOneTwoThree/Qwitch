@@ -3,11 +3,16 @@ use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 
 use crate::adapter::write_private_file_atomic;
-use crate::domain::{CredentialEnvelope, PoolMember};
+use crate::domain::{
+    AccountPool, AgentBinding, AgentBindingOptions, AgentBindingStatus, AgentId,
+    CredentialEnvelope, PoolMember, WireProtocolKind,
+};
 use crate::gateway::ir::IrRequest;
 use crate::plugins::egress::{EgressTransport, StandardHttpEgress};
-use crate::plugins::ingress::IngressDetectInfo;
+use crate::plugins::ingress::{IngressDetectInfo, IngressPlugin};
 use crate::plugins::manifest::{DeclarativeWiringSpec, PluginManifest, PluginTransport};
+use crate::storage::pools::StoredAgentBinding;
+use crate::storage::QwitchDatabase;
 
 pub struct DeclarativeEgressPlugin {
     inner: StandardHttpEgress,
@@ -184,6 +189,8 @@ fn resolve_anchor_and_rel(
 pub struct DeclarativeIngressPlugin {
     id: String,
     name: String,
+    subtitle: String,
+    protocol: WireProtocolKind,
     spec: DeclarativeWiringSpec,
 }
 
@@ -200,9 +207,20 @@ impl DeclarativeIngressPlugin {
             .declarative_wiring
             .clone()
             .ok_or_else(|| format!("声明式入口插件 {} 缺少 declarativeWiring", manifest.id))?;
+        let protocol = profile
+            .wire_protocols
+            .first()
+            .copied()
+            .unwrap_or(WireProtocolKind::OpenaiChat);
+        let subtitle = format!(
+            "声明式入口 · {} 补丁",
+            spec.patch.format.trim().to_ascii_uppercase()
+        );
         Ok(Self {
             id: manifest.id.clone(),
             name: manifest.name.clone(),
+            subtitle,
+            protocol,
             spec,
         })
     }
@@ -288,18 +306,16 @@ impl DeclarativeIngressPlugin {
         }
     }
 
-    pub fn apply_patch_to_disk(
-        &self,
-        ctx: &TemplateContext,
-        base_dir_override: Option<&Path>,
-    ) -> Result<PathBuf, String> {
+    fn target_path(&self, base_dir_override: Option<&Path>) -> Result<PathBuf, String> {
         let idx = self.spec.patch.target_file_index;
         let raw_path = self
             .configured_raw_paths()
             .get(idx)
             .ok_or_else(|| format!("声明式入口 {} 缺少目标配置文件索引 {idx}", self.id))?;
-        let target = Self::resolve_path_checked(raw_path, base_dir_override)?;
+        Self::resolve_path_checked(raw_path, base_dir_override)
+    }
 
+    fn ensure_supported_format(&self) -> Result<(), String> {
         let format_lower = self.spec.patch.format.trim().to_ascii_lowercase();
         if !matches!(format_lower.as_str(), "json" | "jsonc") {
             return Err(format!(
@@ -307,9 +323,13 @@ impl DeclarativeIngressPlugin {
                 self.id, self.spec.patch.format
             ));
         }
+        Ok(())
+    }
 
+    fn render_patched_value(&self, ctx: &TemplateContext, target: &Path) -> Result<Value, String> {
+        self.ensure_supported_format()?;
         let mut doc = if target.exists() {
-            let raw = std::fs::read_to_string(&target)
+            let raw = std::fs::read_to_string(target)
                 .map_err(|e| format!("读取配置 {} 失败: {e}", target.display()))?;
             let stripped = strip_jsonc_comments(&raw);
             if stripped.trim().is_empty() {
@@ -326,11 +346,57 @@ impl DeclarativeIngressPlugin {
             let rendered = render_template_value(tpl_val, ctx);
             apply_dotted_json_patch(&mut doc, dotted_key, rendered);
         }
+        Ok(doc)
+    }
 
+    pub fn apply_patch_to_disk(
+        &self,
+        ctx: &TemplateContext,
+        base_dir_override: Option<&Path>,
+    ) -> Result<PathBuf, String> {
+        let target = self.target_path(base_dir_override)?;
+        let doc = self.render_patched_value(ctx, &target)?;
         let serialized =
             serde_json::to_string_pretty(&doc).map_err(|e| format!("序列化配置失败: {e}"))?;
         write_private_file_atomic(&target, serialized.as_bytes()).map_err(|e| e.to_string())?;
         Ok(target)
+    }
+
+    fn template_context(
+        &self,
+        mounted_pool_ids: &[String],
+        default_model_key: Option<&str>,
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+    ) -> TemplateContext {
+        let exposed = crate::domain::compute_ingress_exposed_models(
+            None,
+            mounted_pool_ids,
+            default_model_key,
+            all_pools,
+            chrono::Utc::now().timestamp_millis(),
+        );
+        let mut models_map = serde_json::Map::new();
+        for m in &exposed {
+            models_map.insert(
+                m.wire_model_id.clone(),
+                json!({ "name": m.display_name.clone() }),
+            );
+        }
+        let default_model = exposed
+            .iter()
+            .find(|m| m.is_default)
+            .or_else(|| exposed.first())
+            .map(|m| m.wire_model_id.clone())
+            .unwrap_or_else(|| "coding-main/deepseek-v4-pro".into());
+        TemplateContext {
+            base_url: format!("http://{host}:{port}"),
+            port,
+            gateway_token: crate::agent_wiring::agent_token_for_id(&self.id),
+            default_model,
+            models_map: Value::Object(models_map),
+        }
     }
 
     pub fn check_drift(&self, port: u16, base_dir_override: Option<&Path>) -> Option<String> {
@@ -360,6 +426,346 @@ impl DeclarativeIngressPlugin {
         patterns
             .iter()
             .any(|p| !p.is_empty() && lower.contains(&p.to_ascii_lowercase()))
+    }
+
+    fn pids_in_snapshot(&self, snapshot: &str) -> Vec<u32> {
+        if snapshot.is_empty() {
+            return Vec::new();
+        }
+        let mut pids = Vec::new();
+        #[cfg(target_os = "macos")]
+        {
+            for line in snapshot.lines() {
+                let trimmed = line.trim_start();
+                if trimmed.is_empty()
+                    || !self
+                        .spec
+                        .detect
+                        .macos_process_patterns
+                        .iter()
+                        .any(|p| !p.is_empty() && trimmed.contains(p))
+                {
+                    continue;
+                }
+                if let Some(pid_token) = trimmed.split_whitespace().next() {
+                    if let Ok(pid) = pid_token.parse::<u32>() {
+                        pids.push(pid);
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let exes = &self.spec.detect.windows_exe_names;
+            for line in snapshot.lines() {
+                let trimmed = line.trim();
+                if !trimmed.starts_with('"') {
+                    continue;
+                }
+                let mut cols = trimmed.split(',');
+                let img = cols.next().map(|c| c.trim_matches('"')).unwrap_or("");
+                if !exes.iter().any(|exe| img.eq_ignore_ascii_case(exe)) {
+                    continue;
+                }
+                if let Some(pid_col) = cols.next() {
+                    if let Ok(pid) = pid_col.trim_matches('"').trim().parse::<u32>() {
+                        pids.push(pid);
+                    }
+                }
+            }
+        }
+        pids.sort_unstable();
+        pids.dedup();
+        pids
+    }
+
+    fn snippet_pair(
+        &self,
+        mounted_pool_ids: &[String],
+        default_model_key: Option<&str>,
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+    ) -> (String, String) {
+        let before = self
+            .target_path(None)
+            .ok()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default();
+        let ctx = self.template_context(mounted_pool_ids, default_model_key, all_pools, host, port);
+        let after = self
+            .target_path(None)
+            .ok()
+            .and_then(|target| self.render_patched_value(&ctx, &target).ok())
+            .and_then(|doc| serde_json::to_string_pretty(&doc).ok())
+            .unwrap_or_default();
+        (before, after)
+    }
+
+    fn existing_options(&self, db: &QwitchDatabase) -> AgentBindingOptions {
+        db.get_stored_agent_bindings()
+            .ok()
+            .and_then(|list| {
+                list.into_iter()
+                    .find(|b| b.agent_id.as_str() == self.id)
+                    .map(|b| b.options)
+            })
+            .unwrap_or_default()
+    }
+
+    fn build_binding_dto(
+        &self,
+        stored: &StoredAgentBinding,
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+        base_dir_override: Option<&Path>,
+    ) -> AgentBinding {
+        let (before_snippet, after_snippet) = self.snippet_pair(
+            &stored.mounted_pool_ids,
+            stored.default_model_key.as_deref(),
+            all_pools,
+            host,
+            port,
+        );
+        let drift_reason = self.check_drift(port, base_dir_override);
+        let status = if stored.mounted_pool_ids.is_empty() {
+            AgentBindingStatus::Unbound
+        } else if drift_reason.is_some() {
+            AgentBindingStatus::Drifted
+        } else {
+            stored.status
+        };
+        let snapshot = crate::agent_wiring::take_process_snapshot();
+        AgentBinding {
+            agent_id: stored.agent_id.clone(),
+            name: self.name.clone(),
+            subtitle: self.subtitle.clone(),
+            protocol: self.protocol,
+            config_path: self
+                .target_path(base_dir_override)
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            installed: self.detect(base_dir_override).installed,
+            running: snapshot
+                .as_deref()
+                .is_some_and(|s| self.is_running_in_snapshot(s)),
+            version: "declarative".into(),
+            status,
+            mounted_pool_ids: stored.mounted_pool_ids.clone(),
+            default_model_key: stored.default_model_key.clone(),
+            drift_reason,
+            proxy_warning: None,
+            restart_hint: (status == AgentBindingStatus::NeedsRestart)
+                .then(|| "配置已更新，重启目标客户端后生效".into()),
+            last_hit_at: stored.last_hit_at.clone(),
+            options: stored.options.clone(),
+            gateway_token: Some(crate::agent_wiring::agent_token_for_id(&self.id)),
+            before_snippet,
+            after_snippet,
+        }
+    }
+}
+
+impl IngressPlugin for DeclarativeIngressPlugin {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn display_name(&self) -> &str {
+        &self.name
+    }
+
+    fn subtitle(&self) -> &str {
+        &self.subtitle
+    }
+
+    fn protocol(&self) -> WireProtocolKind {
+        self.protocol
+    }
+
+    fn default_options(&self) -> AgentBindingOptions {
+        AgentBindingOptions::default()
+    }
+
+    fn build_snippets(
+        &self,
+        mounted_pool_ids: &[String],
+        default_model_key: Option<&str>,
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+        _options: &AgentBindingOptions,
+        _is_drifted: bool,
+    ) -> (String, String) {
+        self.snippet_pair(mounted_pool_ids, default_model_key, all_pools, host, port)
+    }
+
+    fn is_running_in_snapshot(&self, snapshot: &str) -> bool {
+        DeclarativeIngressPlugin::is_running_in_snapshot(self, snapshot)
+    }
+
+    fn pids_in_snapshot(&self, snapshot: &str) -> Vec<u32> {
+        DeclarativeIngressPlugin::pids_in_snapshot(self, snapshot)
+    }
+
+    fn apply_wiring(
+        &self,
+        db: &QwitchDatabase,
+        master_key: &[u8; 32],
+        mounted_pool_ids: &[String],
+        default_model_key: Option<&str>,
+        options: &AgentBindingOptions,
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+        _global_proxy_detected: bool,
+        base_dir_override: Option<&Path>,
+    ) -> Result<AgentBinding, String> {
+        let target = self.target_path(base_dir_override)?;
+        let existed = target.exists();
+        let original = if existed {
+            std::fs::read(&target).ok()
+        } else {
+            None
+        };
+        db.save_agent_stash(
+            master_key,
+            &self.id,
+            &target.to_string_lossy(),
+            existed,
+            original.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+
+        let ctx = self.template_context(mounted_pool_ids, default_model_key, all_pools, host, port);
+        self.apply_patch_to_disk(&ctx, base_dir_override)?;
+
+        let snapshot = crate::agent_wiring::take_process_snapshot();
+        let running_pids = snapshot
+            .as_deref()
+            .map(|s| self.pids_in_snapshot(s))
+            .unwrap_or_default();
+        let mut stored_options = options.clone();
+        let status = if running_pids.is_empty() {
+            stored_options.pending_restart_pids = None;
+            AgentBindingStatus::Bound
+        } else {
+            stored_options.pending_restart_pids = Some(running_pids);
+            AgentBindingStatus::NeedsRestart
+        };
+        let stored = StoredAgentBinding {
+            agent_id: AgentId::new(&self.id)?,
+            mounted_pool_ids: mounted_pool_ids.to_vec(),
+            default_model_key: default_model_key.map(ToOwned::to_owned),
+            options: stored_options,
+            status,
+            last_hit_at: None,
+        };
+        db.upsert_agent_binding(&stored)
+            .map_err(|e| e.to_string())?;
+        Ok(self.build_binding_dto(&stored, all_pools, host, port, base_dir_override))
+    }
+
+    fn clear_wiring(
+        &self,
+        db: &QwitchDatabase,
+        master_key: &[u8; 32],
+        mode: &str,
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+        _global_proxy_detected: bool,
+        base_dir_override: Option<&Path>,
+    ) -> Result<AgentBinding, String> {
+        if mode != "force" {
+            return self.unbind_and_restore(
+                db,
+                master_key,
+                all_pools,
+                host,
+                port,
+                false,
+                base_dir_override,
+            );
+        }
+
+        if let Ok(target) = self.target_path(base_dir_override) {
+            if let Ok(raw) = std::fs::read_to_string(&target) {
+                let stripped = strip_jsonc_comments(&raw);
+                if let Ok(mut doc) = serde_json::from_str::<Value>(&stripped) {
+                    for dotted_key in self.spec.patch.set_keys.keys() {
+                        remove_dotted_json_key(&mut doc, dotted_key);
+                    }
+                    let serialized = serde_json::to_string_pretty(&doc)
+                        .map_err(|e| format!("序列化配置失败: {e}"))?;
+                    write_private_file_atomic(&target, serialized.as_bytes())
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+
+        let _ = db.delete_agent_stashes(&self.id);
+        let mut options = self.existing_options(db);
+        options.pending_restart_pids = None;
+        let stored = StoredAgentBinding {
+            agent_id: AgentId::new(&self.id)?,
+            mounted_pool_ids: Vec::new(),
+            default_model_key: None,
+            options,
+            status: AgentBindingStatus::Unbound,
+            last_hit_at: None,
+        };
+        db.upsert_agent_binding(&stored)
+            .map_err(|e| e.to_string())?;
+        Ok(self.build_binding_dto(&stored, all_pools, host, port, base_dir_override))
+    }
+
+    fn unbind_and_restore(
+        &self,
+        db: &QwitchDatabase,
+        master_key: &[u8; 32],
+        all_pools: &[AccountPool],
+        host: &str,
+        port: u16,
+        _global_proxy_detected: bool,
+        base_dir_override: Option<&Path>,
+    ) -> Result<AgentBinding, String> {
+        let stashes = db
+            .get_agent_stashes(master_key, &self.id)
+            .map_err(|e| e.to_string())?;
+        for item in &stashes {
+            let p = PathBuf::from(&item.file_path);
+            if item.original_existed {
+                if let Some(bytes) = &item.original_content {
+                    write_private_file_atomic(&p, bytes).map_err(|e| e.to_string())?;
+                }
+            } else {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+        let _ = db.delete_agent_stashes(&self.id);
+
+        let mut options = self.existing_options(db);
+        options.pending_restart_pids = None;
+        let stored = StoredAgentBinding {
+            agent_id: AgentId::new(&self.id)?,
+            mounted_pool_ids: Vec::new(),
+            default_model_key: None,
+            options,
+            status: AgentBindingStatus::Unbound,
+            last_hit_at: None,
+        };
+        db.upsert_agent_binding(&stored)
+            .map_err(|e| e.to_string())?;
+        Ok(self.build_binding_dto(&stored, all_pools, host, port, base_dir_override))
+    }
+
+    fn restart_client(&self, _options: &AgentBindingOptions) -> Result<String, String> {
+        Err(format!(
+            "声明式入口 {} 不支持自动重启客户端，请手动重启后生效",
+            self.name
+        ))
     }
 }
 
@@ -468,6 +874,24 @@ pub fn apply_dotted_json_patch(doc: &mut Value, dotted_key: &str, value: Value) 
     }
     if let Some(obj) = cur.as_object_mut() {
         obj.insert(parts[parts.len() - 1].to_string(), value);
+    }
+}
+
+/// 删除点分键对应的 JSON 值（仅清理叶子，不主动回收空的父对象）。
+pub fn remove_dotted_json_key(doc: &mut Value, dotted_key: &str) {
+    let parts: Vec<&str> = dotted_key.split('.').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return;
+    }
+    let mut cur = doc;
+    for part in &parts[..parts.len() - 1] {
+        let Some(next) = cur.get_mut(*part) else {
+            return;
+        };
+        cur = next;
+    }
+    if let Some(obj) = cur.as_object_mut() {
+        obj.remove(parts[parts.len() - 1]);
     }
 }
 
@@ -590,6 +1014,90 @@ mod tests {
         assert!(plugin.is_running_in_snapshot("123 /Applications/Qoder.app/Contents/MacOS/Qoder"));
         #[cfg(not(target_os = "macos"))]
         assert!(plugin.is_running_in_snapshot("Qoder.exe 1234"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn declarative_ingress_trait_applies_stashes_clears_and_restores() {
+        let root = std::env::temp_dir().join(format!("qwitch_decl_trait_{}", uuid::Uuid::new_v4()));
+        let cfg_dir = root.join(".qoder");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        let config_path = cfg_dir.join("config.jsonc");
+        let original = "// original comment\n{\"theme\": \"dark\"}\n";
+        std::fs::write(&config_path, original).unwrap();
+
+        let plugin =
+            DeclarativeIngressPlugin::from_manifest(&sample_declarative_ingress()).unwrap();
+        let db = QwitchDatabase::open(&root.join("qwitch.db")).expect("open db");
+        let key = [7u8; 32];
+        let pools: Vec<AccountPool> = Vec::new();
+
+        let binding = plugin
+            .apply_wiring(
+                &db,
+                &key,
+                &["pool-1".to_string()],
+                None,
+                &AgentBindingOptions::default(),
+                &pools,
+                "127.0.0.1",
+                8187,
+                false,
+                Some(&root),
+            )
+            .expect("apply declarative wiring");
+        assert_eq!(binding.agent_id.as_str(), "qoder_ide");
+        assert_eq!(binding.mounted_pool_ids, vec!["pool-1".to_string()]);
+        assert!(matches!(
+            binding.status,
+            AgentBindingStatus::Bound | AgentBindingStatus::NeedsRestart
+        ));
+
+        let updated: Value =
+            serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+        assert_eq!(updated["theme"], "dark");
+        assert_eq!(
+            updated["providers"]["qwitch"]["baseURL"],
+            "http://127.0.0.1:8187/v1"
+        );
+
+        // 外部 AgentID 的 stash 必须以原始 ID 落库，并可读回。
+        let stashes = db
+            .get_agent_stashes(&key, "qoder_ide")
+            .expect("read stashes");
+        assert_eq!(stashes.len(), 1);
+        assert_eq!(
+            stashes[0].original_content.as_deref(),
+            Some(original.as_bytes())
+        );
+
+        let cleared = plugin
+            .clear_wiring(
+                &db,
+                &key,
+                "restore",
+                &pools,
+                "127.0.0.1",
+                8187,
+                false,
+                Some(&root),
+            )
+            .expect("clear declarative wiring");
+        assert_eq!(cleared.status, AgentBindingStatus::Unbound);
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            original,
+            "restore 必须逐字节还原原始配置"
+        );
+
+        let stored = db
+            .get_stored_agent_bindings()
+            .expect("read bindings")
+            .into_iter()
+            .find(|b| b.agent_id.as_str() == "qoder_ide")
+            .expect("external binding persisted");
+        assert!(stored.mounted_pool_ids.is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
     }

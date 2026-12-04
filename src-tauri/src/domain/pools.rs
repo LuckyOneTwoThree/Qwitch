@@ -1729,6 +1729,24 @@ pub fn compute_agent_exposed_models(
     all_pools: &[AccountPool],
     now_ms: i64,
 ) -> Vec<AgentExposedModel> {
+    compute_ingress_exposed_models(
+        Some(agent_id),
+        mounted_pool_ids,
+        default_model_key,
+        all_pools,
+        now_ms,
+    )
+}
+
+/// 与 [`compute_agent_exposed_models`] 相同，但允许外部声明式入口传入 `None`：
+/// 无内置 Agent 语义（如 Claude 伪装 ID）时，统一使用通用 wire ID。
+pub fn compute_ingress_exposed_models(
+    agent_id: Option<TargetAgentId>,
+    mounted_pool_ids: &[String],
+    default_model_key: Option<&str>,
+    all_pools: &[AccountPool],
+    now_ms: i64,
+) -> Vec<AgentExposedModel> {
     struct Raw<'a> {
         pool: &'a AccountPool,
         policy: &'a PoolModelPolicy,
@@ -1814,7 +1832,7 @@ pub fn compute_agent_exposed_models(
             } else {
                 item.policy.model_id.clone()
             };
-            let wire_model_id = if agent_id == TargetAgentId::ClaudeDesktop {
+            let wire_model_id = if agent_id == Some(TargetAgentId::ClaudeDesktop) {
                 if scoped_tid.is_some() && is_anthropic_model_name(bare_model) && !collision {
                     bare_model.to_string()
                 } else {
@@ -1832,7 +1850,7 @@ pub fn compute_agent_exposed_models(
                 format!("{}/{}", item.pool.slug, item.policy.model_id)
             };
             let is_claude_disguised =
-                agent_id == TargetAgentId::ClaudeDesktop && wire_model_id != bare_model;
+                agent_id == Some(TargetAgentId::ClaudeDesktop) && wire_model_id != bare_model;
             let is_default = if has_explicit_default {
                 default_model_key == Some(key.as_str())
             } else {

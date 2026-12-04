@@ -1499,10 +1499,10 @@ fn stash_original_files(
         let path_str = p.to_string_lossy().to_string();
         match std::fs::read(p) {
             Ok(bytes) => db
-                .save_agent_stash(master_key, agent_id, &path_str, true, Some(&bytes))
+                .save_agent_stash(master_key, agent_id.as_str(), &path_str, true, Some(&bytes))
                 .map_err(|e| e.to_string())?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => db
-                .save_agent_stash(master_key, agent_id, &path_str, false, None)
+                .save_agent_stash(master_key, agent_id.as_str(), &path_str, false, None)
                 .map_err(|e| e.to_string())?,
             Err(e) => return Err(format!("读取原始配置 {} 失败: {e}", p.display())),
         }
@@ -2422,7 +2422,7 @@ pub fn apply_agent_wiring(
         Ok(())
     })();
     if let Err(e) = write_result {
-        if let Ok(stashes) = db.get_agent_stashes(master_key, agent_id) {
+        if let Ok(stashes) = db.get_agent_stashes(master_key, agent_id.as_str()) {
             for item in &stashes {
                 let p = PathBuf::from(&item.file_path);
                 if item.original_existed {
@@ -3015,7 +3015,7 @@ pub fn clear_agent_wiring(
     mode: &str,
 ) -> Result<AgentBinding, String> {
     let stashes = db
-        .get_agent_stashes(master_key, agent_id)
+        .get_agent_stashes(master_key, agent_id.as_str())
         .map_err(|e| e.to_string())?;
     if mode != "force" && !stashes.is_empty() {
         return unbind_and_restore_agent(
@@ -3040,7 +3040,7 @@ pub fn clear_agent_wiring(
         .unwrap_or_else(|| default_options_for_agent(agent_id));
     let paths = resolve_agent_paths(agent_id, &existing_opts, base_dir_override);
     remove_qwitch_writes(agent_id, &paths, &existing_opts)?;
-    let _ = db.delete_agent_stashes(agent_id);
+    let _ = db.delete_agent_stashes(agent_id.as_str());
     let mut existing_opts = existing_opts;
     existing_opts.pending_restart_pids = None;
     let stored = StoredAgentBinding {
@@ -3078,7 +3078,7 @@ pub fn unbind_and_restore_agent(
     base_dir_override: Option<&Path>,
 ) -> Result<AgentBinding, String> {
     let stashes = db
-        .get_agent_stashes(master_key, agent_id)
+        .get_agent_stashes(master_key, agent_id.as_str())
         .map_err(|e| e.to_string())?;
 
     for item in &stashes {
@@ -3129,7 +3129,7 @@ pub fn unbind_and_restore_agent(
         }
     }
 
-    let _ = db.delete_agent_stashes(agent_id);
+    let _ = db.delete_agent_stashes(agent_id.as_str());
 
     let existing_opts = db
         .get_stored_agent_bindings()

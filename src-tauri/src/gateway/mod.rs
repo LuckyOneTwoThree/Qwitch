@@ -4256,11 +4256,65 @@ fn openai_frame_tool_calls(v: &Value) -> Vec<(i64, String, String, String)> {
     out
 }
 
+/// 从上游 SSE 数据帧里识别「错误帧」，返回可读错误描述。
+///
+/// 上游经常用 HTTP 200 + SSE 错误帧回报失败（`{"error":{...}}`、
+/// `{"type":"error","error":{...}}`、Responses 的 `response.failed`）。跨协议 relay 的
+/// 四个 drain 只认内容事件，这些帧原本落进 `_ => {}` 被静默丢弃，随后照常补
+/// `finish_reason` + `[DONE]`：客户端把本轮判成「成功但内容为空」、不重试，
+/// trace 也停在 Success，观测页完全看不到错误。
+///
+/// 命中时由 relay 统一走「中断」分支：按目标协议下发 error 帧、不伪造收尾，
+/// 并把 StreamOutcome 记为 aborted（从而把 trace 改记为 failed）。
+fn sse_error_frame_message(v: &Value) -> Option<String> {
+    let type_is_error = matches!(
+        v.get("type").and_then(Value::as_str),
+        Some("error") | Some("response.failed")
+    );
+    // `"error": null` / `"error": {}` 在部分兼容实现里是正常字段，不能当错误
+    let error_is_empty = match v.get("error") {
+        None | Some(Value::Null) => true,
+        Some(Value::Object(o)) => o.is_empty(),
+        Some(Value::String(s)) => s.is_empty(),
+        Some(Value::Array(a)) => a.is_empty(),
+        _ => false,
+    };
+    if !type_is_error && error_is_empty {
+        return None;
+    }
+    let pick = |vals: &[Option<&Value>]| -> Option<String> {
+        vals.iter().flatten().find_map(|x| {
+            x.as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+        })
+    };
+    let message = pick(&[
+        v.pointer("/error/message"),
+        v.pointer("/error/msg"),
+        v.pointer("/response/error/message"),
+        v.get("message"),
+        v.pointer("/error"),
+        v.pointer("/response/error/message"),
+    ])
+    .or_else(|| {
+        pick(&[
+            v.pointer("/error/code"),
+            v.pointer("/error/type"),
+            v.pointer("/response/error/code"),
+        ])
+    });
+    let message = message.unwrap_or_else(|| "上游返回错误帧".to_string());
+    // 错误描述同样可能回显请求凭据，进 trace 前先脱敏
+    Some(redact_secrets(&message))
+}
+
 async fn drain_openai_events_to_anthropic(
     buf: &mut String,
     stream: &mut TcpStream,
     st: &mut OpenAiToAnthropicState,
-) -> std::io::Result<()> {
+) -> std::io::Result<Option<String>> {
     let mut cursor = 0usize;
     while let Some(rel) = buf[cursor..].find("\n\n") {
         let block = &buf[cursor..cursor + rel];
@@ -4276,6 +4330,10 @@ async fn drain_openai_events_to_anthropic(
             let Ok(v) = serde_json::from_str::<Value>(data) else {
                 continue;
             };
+            // 上游用 200 + 错误帧回报失败时必须立刻中断，否则会被静默丢弃
+            if let Some(msg) = sse_error_frame_message(&v) {
+                return Ok(Some(msg));
+            }
             if let Some(r) = v
                 .pointer("/choices/0/delta/reasoning_content")
                 .or_else(|| v.pointer("/choices/0/delta/reasoning"))
@@ -4374,7 +4432,7 @@ async fn drain_openai_events_to_anthropic(
     if cursor > 0 {
         buf.drain(..cursor);
     }
-    Ok(())
+    Ok(None)
 }
 
 /// OpenAI Chat 上游 → Anthropic 客户端（文本实时增量，工具块末尾整块给出以保证顺序语义）。
@@ -4410,7 +4468,12 @@ async fn relay_openai_chat_to_anthropic(
                     break;
                 }
                 decoder.push_chunk(&bytes, &mut buf);
-                drain_openai_events_to_anthropic(&mut buf, stream, &mut st).await?;
+                if let Some(msg) =
+                    drain_openai_events_to_anthropic(&mut buf, stream, &mut st).await?
+                {
+                    upstream_interrupted = Some(msg);
+                    break;
+                }
                 if buf.len() > MAX_SSE_LINE_BUF_BYTES {
                     upstream_interrupted = Some("上游流单帧缓冲超过上限，已中断".to_string());
                     break;
@@ -4431,7 +4494,9 @@ async fn relay_openai_chat_to_anthropic(
     if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
         buf.push_str("\n\n");
     }
-    drain_openai_events_to_anthropic(&mut buf, stream, &mut st).await?;
+    if let Some(msg) = drain_openai_events_to_anthropic(&mut buf, stream, &mut st).await? {
+        upstream_interrupted.get_or_insert(msg);
+    }
     if let Some(thi) = st.thinking_idx.take() {
         write_sse_frame(
             stream,
@@ -4561,7 +4626,7 @@ async fn drain_anthropic_events_to_openai(
     id: &str,
     model: &str,
     st: &mut AnthropicToOpenAiState,
-) -> std::io::Result<()> {
+) -> std::io::Result<Option<String>> {
     let mut cursor = 0usize;
     while let Some(rel) = buf[cursor..].find("\n\n") {
         let block = &buf[cursor..cursor + rel];
@@ -4577,6 +4642,10 @@ async fn drain_anthropic_events_to_openai(
             let Ok(v) = serde_json::from_str::<Value>(data) else {
                 continue;
             };
+            // 上游用 200 + 错误帧回报失败时必须立刻中断，否则会被静默丢弃
+            if let Some(msg) = sse_error_frame_message(&v) {
+                return Ok(Some(msg));
+            }
             match v.get("type").and_then(Value::as_str).unwrap_or("") {
                 "content_block_start" => {
                     if v.pointer("/content_block/type").and_then(Value::as_str) == Some("tool_use")
@@ -4640,7 +4709,7 @@ async fn drain_anthropic_events_to_openai(
     if cursor > 0 {
         buf.drain(..cursor);
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Anthropic 上游 → OpenAI Chat 客户端（文本实时增量，工具调用末尾整块给出）。
@@ -4670,7 +4739,12 @@ async fn relay_anthropic_to_openai_chat(
                     break;
                 }
                 decoder.push_chunk(&bytes, &mut buf);
-                drain_anthropic_events_to_openai(&mut buf, stream, &id, model, &mut st).await?;
+                if let Some(msg) =
+                    drain_anthropic_events_to_openai(&mut buf, stream, &id, model, &mut st).await?
+                {
+                    upstream_interrupted = Some(msg);
+                    break;
+                }
                 if buf.len() > MAX_SSE_LINE_BUF_BYTES {
                     upstream_interrupted = Some("上游流单帧缓冲超过上限，已中断".to_string());
                     break;
@@ -4691,7 +4765,11 @@ async fn relay_anthropic_to_openai_chat(
     if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
         buf.push_str("\n\n");
     }
-    drain_anthropic_events_to_openai(&mut buf, stream, &id, model, &mut st).await?;
+    if let Some(msg) =
+        drain_anthropic_events_to_openai(&mut buf, stream, &id, model, &mut st).await?
+    {
+        upstream_interrupted.get_or_insert(msg);
+    }
     if let Some(err) = upstream_interrupted {
         // OpenAI Chat 客户端：以兼容的 error 块终止，不伪造 finish_reason 正常收尾。
         // 但中断前已解析出的工具调用必须先补发（finish_reason 仍保持 null，交由后续 error 终止）。
@@ -5040,7 +5118,7 @@ async fn drain_openai_events_to_responses(
     model: &str,
     stream: &mut TcpStream,
     st: &mut ResponsesAccum,
-) -> std::io::Result<()> {
+) -> std::io::Result<Option<String>> {
     let mut cursor = 0usize;
     while let Some(rel) = buf[cursor..].find("\n\n") {
         let block = &buf[cursor..cursor + rel];
@@ -5056,6 +5134,10 @@ async fn drain_openai_events_to_responses(
             let Ok(v) = serde_json::from_str::<Value>(data) else {
                 continue;
             };
+            // 上游用 200 + 错误帧回报失败时必须立刻中断，否则会被静默丢弃
+            if let Some(msg) = sse_error_frame_message(&v) {
+                return Ok(Some(msg));
+            }
             if let Some(t) = v
                 .pointer("/choices/0/delta/content")
                 .and_then(Value::as_str)
@@ -5094,7 +5176,7 @@ async fn drain_openai_events_to_responses(
     if cursor > 0 {
         buf.drain(..cursor);
     }
-    Ok(())
+    Ok(None)
 }
 
 async fn drain_anthropic_events_to_responses(
@@ -5102,7 +5184,7 @@ async fn drain_anthropic_events_to_responses(
     model: &str,
     stream: &mut TcpStream,
     st: &mut ResponsesAccum,
-) -> std::io::Result<()> {
+) -> std::io::Result<Option<String>> {
     let mut cursor = 0usize;
     while let Some(rel) = buf[cursor..].find("\n\n") {
         let block = &buf[cursor..cursor + rel];
@@ -5118,6 +5200,10 @@ async fn drain_anthropic_events_to_responses(
             let Ok(v) = serde_json::from_str::<Value>(data) else {
                 continue;
             };
+            // 上游用 200 + 错误帧回报失败时必须立刻中断，否则会被静默丢弃
+            if let Some(msg) = sse_error_frame_message(&v) {
+                return Ok(Some(msg));
+            }
             match v.get("type").and_then(Value::as_str).unwrap_or("") {
                 "content_block_start" => {
                     if v.pointer("/content_block/type").and_then(Value::as_str) == Some("tool_use")
@@ -5172,7 +5258,7 @@ async fn drain_anthropic_events_to_responses(
     if cursor > 0 {
         buf.drain(..cursor);
     }
-    Ok(())
+    Ok(None)
 }
 
 /// OpenAI Chat 上游 → OpenAI Responses 客户端（文本实时增量，工具末尾整块）。
@@ -5198,7 +5284,12 @@ async fn relay_openai_chat_to_responses(
                     break;
                 }
                 decoder.push_chunk(&bytes, &mut buf);
-                drain_openai_events_to_responses(&mut buf, model, stream, &mut st).await?;
+                if let Some(msg) =
+                    drain_openai_events_to_responses(&mut buf, model, stream, &mut st).await?
+                {
+                    upstream_interrupted = Some(msg);
+                    break;
+                }
                 if buf.len() > MAX_SSE_LINE_BUF_BYTES {
                     upstream_interrupted = Some("上游流单帧缓冲超过上限，已中断".to_string());
                     break;
@@ -5219,7 +5310,9 @@ async fn relay_openai_chat_to_responses(
     if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
         buf.push_str("\n\n");
     }
-    drain_openai_events_to_responses(&mut buf, model, stream, &mut st).await?;
+    if let Some(msg) = drain_openai_events_to_responses(&mut buf, model, stream, &mut st).await? {
+        upstream_interrupted.get_or_insert(msg);
+    }
     if let Some(err) = upstream_interrupted {
         // Responses 客户端：response.failed 显式终止，不伪造 response.completed。
         // 中断前已解析出的工具调用以 function_call item 帧补发，避免整轮工具调用作废。
@@ -5270,7 +5363,12 @@ async fn relay_anthropic_to_responses(
                     break;
                 }
                 decoder.push_chunk(&bytes, &mut buf);
-                drain_anthropic_events_to_responses(&mut buf, model, stream, &mut st).await?;
+                if let Some(msg) =
+                    drain_anthropic_events_to_responses(&mut buf, model, stream, &mut st).await?
+                {
+                    upstream_interrupted = Some(msg);
+                    break;
+                }
                 if buf.len() > MAX_SSE_LINE_BUF_BYTES {
                     upstream_interrupted = Some("上游流单帧缓冲超过上限，已中断".to_string());
                     break;
@@ -5291,7 +5389,10 @@ async fn relay_anthropic_to_responses(
     if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
         buf.push_str("\n\n");
     }
-    drain_anthropic_events_to_responses(&mut buf, model, stream, &mut st).await?;
+    if let Some(msg) = drain_anthropic_events_to_responses(&mut buf, model, stream, &mut st).await?
+    {
+        upstream_interrupted.get_or_insert(msg);
+    }
     if let Some(err) = upstream_interrupted {
         // Responses 客户端：response.failed 显式终止，不伪造 response.completed。
         // 中断前已解析出的工具调用以 function_call item 帧补发，避免整轮工具调用作废。
@@ -8966,6 +9067,81 @@ mod tests {
         // 完全不带 JSON 结构的中文错误体走兜底片段分支
         let r = auth_expired_reason("trae", "额度刷新失败：登录态已失效");
         assert!(r.contains("额度刷新失败"), "{r}");
+    }
+
+    /// 回归：跨协议 relay 的 drain 只认内容事件，上游 200 + SSE 错误帧会落进
+    /// `_ => {}` 被静默丢弃，随后照常补 finish_reason + [DONE]，客户端把截断的
+    /// 本轮当成成功空回复，trace 也停在 Success。
+    #[test]
+    fn sse_error_frames_are_detected_in_all_upstream_shapes() {
+        // OpenAI Chat 风格
+        assert!(sse_error_frame_message(&json!({
+            "error": {"message": "rate limit exceeded", "type": "rate_limit_error"}
+        }))
+        .is_some_and(|m| m.contains("rate limit")));
+        // Anthropic 风格
+        assert!(sse_error_frame_message(&json!({
+            "type": "error",
+            "error": {"type": "overloaded_error", "message": "Overloaded"}
+        }))
+        .is_some_and(|m| m.contains("Overloaded")));
+        // Responses 风格
+        assert!(sse_error_frame_message(&json!({
+            "type": "response.failed",
+            "response": {"status": "failed", "error": {"code": "server_error", "message": "boom"}}
+        }))
+        .is_some_and(|m| m.contains("boom")));
+        // 只有 code、没有 message
+        assert!(
+            sse_error_frame_message(&json!({"error": {"code": "invalid_api_key"}}))
+                .is_some_and(|m| m.contains("invalid_api_key"))
+        );
+        // 字符串形态
+        assert!(sse_error_frame_message(&json!({"error": "unauthorized"})).is_some());
+
+        // 正常帧不能被误判
+        assert!(sse_error_frame_message(&json!({
+            "choices": [{"delta": {"content": "hi"}, "finish_reason": null}]
+        }))
+        .is_none());
+        assert!(sse_error_frame_message(&json!({"error": null})).is_none());
+        assert!(sse_error_frame_message(&json!({"error": {}})).is_none());
+        assert!(sse_error_frame_message(&json!({"type": "message_delta"})).is_none());
+
+        // 错误文案里的凭据同样要脱敏后才能进 trace / 回客户端
+        let msg = sse_error_frame_message(&json!({
+            "error": {"message": "bad key Bearer sk-abcdefghijklmnopqrst", "code": "401"}
+        }))
+        .expect("should detect");
+        assert!(!msg.contains("sk-abcdefghijklmnopqrst"), "{msg}");
+    }
+
+    /// drain 命中错误帧必须立刻中止并回传错误，而不是继续按成功收尾。
+    #[tokio::test]
+    async fn drain_aborts_on_upstream_error_frame() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            // 保持连接存活，避免对端写失败
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            drop(sock);
+        });
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+
+        let mut buf = String::from(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\ndata: {\"error\":{\"message\":\"quota exhausted\",\"type\":\"insufficient_quota\"}}\n\n",
+        );
+        let mut st = OpenAiToAnthropicState {
+            stop_reason: "end_turn".into(),
+            ..Default::default()
+        };
+        let err = drain_openai_events_to_anthropic(&mut buf, &mut client, &mut st)
+            .await
+            .expect("no io error")
+            .expect("必须识别出错误帧");
+        assert!(err.contains("quota exhausted"), "{err}");
+        accept.abort();
     }
 
     #[tokio::test]

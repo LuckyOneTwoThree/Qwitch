@@ -1400,12 +1400,18 @@ fn handle_adapter_failure(
     err: crate::adapter::AdapterError,
 ) -> UnifiedErrorCode {
     let crate::adapter::AdapterError::Unified { code, message } = err;
-    match code {
-        UnifiedErrorCode::AuthExpired => {
-            let _ = db.update_account_status(account_id, AccountStatus::Expired);
+    // 状态落库失败必须留痕：DB 是单连接 + busy_timeout，写失败只可能是磁盘/库级故障，
+    // 此时账号会一直停在 Active，调度按「正常」反复重试，现象与真实原因完全对不上。
+    // （同一时刻 append_action_log 大概率也写不进去，所以只打一行 stderr，不做重试。）
+    let mark = |status: AccountStatus| {
+        if let Err(e) = db.update_account_status(account_id, status) {
+            eprintln!("Qwitch 账号 {account_id}（{tool_id}）状态落库失败: {e}");
         }
+    };
+    match code {
+        UnifiedErrorCode::AuthExpired => mark(AccountStatus::Expired),
         UnifiedErrorCode::RiskTriggered | UnifiedErrorCode::RateLimited => {
-            let _ = db.update_account_status(account_id, AccountStatus::RiskPaused);
+            mark(AccountStatus::RiskPaused)
         }
         _ => {}
     }

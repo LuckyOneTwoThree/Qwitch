@@ -2278,10 +2278,9 @@ pub fn is_macos_launch_agent_disabled(print_disabled_output: &str, label: &str) 
 
 #[cfg(target_os = "macos")]
 fn macos_is_service_disabled(uid: &str, label: &str) -> bool {
-    let Ok(out) = Command::new("launchctl")
-        .args(["print-disabled", &format!("gui/{uid}")])
-        .output()
-    else {
+    let mut cmd = Command::new("launchctl");
+    cmd.args(["print-disabled", &format!("gui/{uid}")]);
+    let Ok(out) = run_command_with_timeout(cmd, Duration::from_secs(5)) else {
         return false;
     };
     if !out.status.success() {
@@ -2294,19 +2293,22 @@ fn macos_is_service_disabled(uid: &str, label: &str) -> bool {
 #[cfg(target_os = "macos")]
 fn macos_bootout_and_wait(uid: &str) {
     let target = format!("gui/{uid}/dev.qwitch.app");
-    let _ = Command::new("launchctl")
+    // launchctl 在服务状态异常时可能挂住；这些调用跑在登录项设置/启动流程上，必须限时
+    let mut bootout = Command::new("launchctl");
+    bootout
         .args(["bootout", &target])
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+        .stderr(Stdio::null());
+    let _ = run_command_with_timeout(bootout, Duration::from_secs(5));
     // launchctl bootout 为异步卸载：短轮询确认服务已从 gui/<uid> 域卸载，避免紧接着 bootstrap 报竞态错误
     for _ in 0..10 {
-        let still_loaded = Command::new("launchctl")
+        let mut probe = Command::new("launchctl");
+        probe
             .args(["print", &target])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
+            .stderr(Stdio::null());
+        let still_loaded = run_command_with_timeout(probe, Duration::from_secs(3))
+            .map(|o| o.status.success())
             .unwrap_or(false);
         if !still_loaded {
             break;
@@ -2322,9 +2324,9 @@ fn macos_bootstrap_with_retry(uid: &str, plist_path: &Path) -> Result<(), String
     let delays_ms = [150u64, 300u64, 0u64];
     let mut last_detail = String::new();
     for (attempt, delay_ms) in delays_ms.iter().enumerate() {
-        let out = Command::new("launchctl")
-            .args(["bootstrap", &domain, &plist_str])
-            .output()
+        let mut cmd = Command::new("launchctl");
+        cmd.args(["bootstrap", &domain, &plist_str]);
+        let out = run_command_with_timeout(cmd, Duration::from_secs(10))
             .map_err(|e| format!("执行 launchctl bootstrap 失败: {e}"))?;
         if out.status.success() {
             return Ok(());

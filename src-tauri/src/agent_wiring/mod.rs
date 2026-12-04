@@ -3147,6 +3147,21 @@ fn open_cmd() -> Command {
     c
 }
 
+/// 限时执行一个外部命令：`osascript` / `open` / `pkill` 都可能被应用自身的模态框
+/// （未保存文档、更新提示）或 LaunchServices 卡住，裸等会让整条「接入 Agent」命令
+/// 永远不返回。超时按「未成功」处理，由调用方走既有的兜底分支。
+#[cfg(target_os = "macos")]
+fn run_bounded(cmd: Command, secs: u64) -> Option<std::process::Output> {
+    crate::platform::run_command_with_timeout(cmd, std::time::Duration::from_secs(secs)).ok()
+}
+
+/// `Command::args/arg` 返回 `&mut Command`，而限时执行需要按值拿走；这里收敛成一行。
+#[cfg(target_os = "macos")]
+fn cmd_with(mut cmd: Command, f: impl FnOnce(&mut Command) -> &mut Command) -> Command {
+    f(&mut cmd);
+    cmd
+}
+
 #[cfg(target_os = "macos")]
 fn restart_codex_desktop_app() {
     // 真正退出并重新打开 GPT/Codex 桌面应用，确保它加载最新的 ~/.codex/config.toml
@@ -3189,7 +3204,7 @@ fn restart_codex_desktop_app() {
     }
     for app in ["/Applications/ChatGPT.app", "/Applications/Codex.app"] {
         if std::path::Path::new(app).exists() {
-            let _ = open_cmd().arg(app).status();
+            let _ = run_bounded(cmd_with(open_cmd(), |c| c.arg(app)), 5);
             break;
         }
     }
@@ -3212,12 +3227,12 @@ fn restart_claude_desktop_app(isolated: bool) {
     let pattern = "/Applications/Claude.app/";
     let running = proc_matches(pattern) || pgrep_exact("Claude");
     if running {
-        let _ = Command::new("osascript")
-            .args([
-                "-e",
-                "tell application id \"com.anthropic.claudefordesktop\" to quit",
-            ])
-            .output();
+        let mut quit = Command::new("osascript");
+        quit.args([
+            "-e",
+            "tell application id \"com.anthropic.claudefordesktop\" to quit",
+        ]);
+        let _ = run_bounded(quit, 5);
         for _ in 0..40 {
             std::thread::sleep(std::time::Duration::from_millis(150));
             if !proc_matches(pattern) && !pgrep_exact("Claude") {
@@ -3238,20 +3253,25 @@ fn restart_claude_desktop_app(isolated: bool) {
     if isolated {
         let data_dir = home_dir().join("Library/Application Support/Claude-Qwitch-3p");
         let arg = format!("--user-data-dir={}", data_dir.display());
-        let status = open_cmd()
-            .args(["-n", "-a", app_path, "--args", &arg])
-            .status();
-        if !matches!(status, Ok(s) if s.success()) {
-            let _ = open_cmd().args(["-n", "-a", app_path]).status();
+        let status = run_bounded(
+            cmd_with(open_cmd(), |c| {
+                c.args(["-n", "-a", app_path, "--args", &arg])
+            }),
+            10,
+        );
+        if !status.is_some_and(|o| o.status.success()) {
+            let _ = run_bounded(cmd_with(open_cmd(), |c| c.args(["-n", "-a", app_path])), 10);
         }
     } else {
-        let opened = open_cmd()
-            .args(["-n", "-b", "com.anthropic.claudefordesktop"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let opened = run_bounded(
+            cmd_with(open_cmd(), |c| {
+                c.args(["-n", "-b", "com.anthropic.claudefordesktop"])
+            }),
+            10,
+        )
+        .is_some_and(|o| o.status.success());
         if !opened {
-            let _ = open_cmd().args(["-n", "-a", app_path]).status();
+            let _ = run_bounded(cmd_with(open_cmd(), |c| c.args(["-n", "-a", app_path])), 10);
         }
     }
 }
@@ -3261,9 +3281,9 @@ fn restart_macos_app(app_name: &str, bundle_id: &str, app_path: &str) {
     let running = proc_matches(app_path);
     if running {
         // 优雅退出（若在运行）：osascript quit → 等待 → 杀掉该 bundle 的残留辅助进程
-        let _ = Command::new("osascript")
-            .args(["-e", &format!("tell application \"{app_name}\" to quit")])
-            .output();
+        let mut quit = Command::new("osascript");
+        quit.args(["-e", &format!("tell application \"{app_name}\" to quit")]);
+        let _ = run_bounded(quit, 5);
         for _ in 0..24 {
             std::thread::sleep(std::time::Duration::from_millis(250));
             if !proc_matches(app_path) {
@@ -3274,13 +3294,10 @@ fn restart_macos_app(app_name: &str, bundle_id: &str, app_path: &str) {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     // 优先按 bundle id 打开（对已退出/未运行都可靠），失败再用 .app 路径
-    let opened = open_cmd()
-        .args(["-b", bundle_id])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+    let opened = run_bounded(cmd_with(open_cmd(), |c| c.args(["-b", bundle_id])), 10)
+        .is_some_and(|o| o.status.success());
     if !opened {
-        let _ = open_cmd().arg(app_path).status();
+        let _ = run_bounded(cmd_with(open_cmd(), |c| c.arg(app_path)), 10);
     }
 }
 

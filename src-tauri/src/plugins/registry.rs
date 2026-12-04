@@ -920,6 +920,11 @@ fn canonical_tool_lookup_key(tool_id: &str) -> &str {
 
 /// 将运行期可变 `PluginRegistry` 的 Egress Profile 与 Transport 快照同步至全局读表，
 /// 供 `split_scoped_model_id`、`scheduler` 与 `gateway` 高频路径零锁阻塞读取。
+///
+/// Phase 1（T1.2）起，本函数同时发布一份带单调代次的 [`RegistrySnapshot`]；
+/// 启动、安装、启停、卸载与 API Provider 同步都经由这里，保证新增/移除的
+/// `ToolAdapter` / `ModelDiscoverer` 句柄不会遗漏。旧静态表暂时保留，供 T1.3 前的
+/// 生产读路径继续使用。
 pub fn sync_global_registry_snapshot(registry: &PluginRegistry) {
     let mut profile_map = HashMap::new();
     let mut transport_map = HashMap::new();
@@ -964,6 +969,8 @@ pub fn sync_global_registry_snapshot(registry: &PluginRegistry) {
             .unwrap_or_else(|e| e.into_inner());
         *guard = Some(name_map);
     }
+    // 与旧静态表并行发布不可变快照，读路径在 T1.3 逐步切换。
+    super::snapshot::publish_registry_snapshot(registry);
 }
 
 pub fn global_plugin_display_name(tool_id: &str) -> Option<String> {
@@ -1205,6 +1212,27 @@ mod tests {
         assert!(registry.get_registered_egress("trae_cn").is_none());
         let snapshot = registry.build_snapshot(7);
         assert!(!snapshot.tool_adapters.contains_key("trae_cn"));
+    }
+
+    #[test]
+    fn sync_global_registry_snapshot_publishes_snapshot() {
+        let mut registry = PluginRegistry::new_with_builtins();
+        registry.register_tool_adapter("trae_cn", Arc::new(StubAdapter::new("trae_cn")));
+        registry
+            .set_enabled("trae_cn", false)
+            .expect("disable trae");
+
+        let before = crate::plugins::global_registry_snapshot()
+            .map(|snapshot| snapshot.generation)
+            .unwrap_or(0);
+        sync_global_registry_snapshot(&registry);
+
+        let snapshot = crate::plugins::global_registry_snapshot().expect("published snapshot");
+        assert!(snapshot.generation > before);
+        assert!(snapshot.disabled.contains("trae_cn"));
+        assert!(snapshot.tool_adapters.contains_key("trae_cn"));
+        // 禁用后，新建模的按能力查询必须返回 None。
+        assert!(crate::plugins::global_tool_adapter("trae_cn").is_none());
     }
 
     #[test]

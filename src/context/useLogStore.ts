@@ -76,7 +76,7 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
   const loadMoreLogs = useCallback(async () => {
     if (!isTauriRuntime || loadingMoreLogsRef.current) return;
     loadingMoreLogsRef.current = true;
-    const seq = logRequestSeqRef.current;
+    const seq = ++logRequestSeqRef.current;
     const scope = logScopeRef.current;
     const currentLogs = logsRef.current;
     const cursorId = currentLogs.length > 0 ? currentLogs[currentLogs.length - 1].id : null;
@@ -129,7 +129,7 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
   const hasMoreLogs = useMemo(() => {
     if (!isTauriRuntime) return false;
     const total = logScope === "archived" ? logStats.archivedCount : logStats.activeCount;
-    return logsState.length < total;
+    return logsState.length < Math.min(total, LOG_MAX_LIMIT);
   }, [isTauriRuntime, logScope, logStats.activeCount, logStats.archivedCount, logsState.length]);
 
   const archiveLogs = useCallback(

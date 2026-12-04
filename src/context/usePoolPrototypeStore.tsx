@@ -325,6 +325,13 @@ function probeTone(result: RefreshUpstreamModelsResult): ToastTone {
 const detectTauriRuntime = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+function safeRandomUuid(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 const FALLBACK_EMPTY_POOL: AccountPool = {
   id: "fallback-empty-pool",
   slug: "fallback-empty-pool",
@@ -845,10 +852,37 @@ export function PoolPrototypeProvider({
 
   useEffect(() => {
     if (!hasActiveCooldown) return;
-    const timer = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(timer);
+    let timer: number | null = null;
+    const startTimer = () => {
+      if (timer !== null) return;
+      timer = window.setInterval(() => {
+        setNowMs(Date.now());
+      }, 1000);
+    };
+    const stopTimer = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+    const syncVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        stopTimer();
+      } else {
+        setNowMs(Date.now());
+        startTimer();
+      }
+    };
+    syncVisibility();
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", syncVisibility);
+    }
+    return () => {
+      stopTimer();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", syncVisibility);
+      }
+    };
   }, [hasActiveCooldown]);
 
   const notify = useCallback(
@@ -1070,14 +1104,21 @@ export function PoolPrototypeProvider({
     const unlisteners: Array<() => void> = [];
     let debounceTimer: number | null = null;
 
-    let pendingAllowsSelfSkip = false;
+    const isTrayWindow =
+      typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).get("view") === "tray";
+    let trayDirty = false;
+    let pendingAllowsSelfSkip: boolean | null = null;
     const scheduleRefresh = (allowSelfEventSkip: boolean) => {
-      pendingAllowsSelfSkip = pendingAllowsSelfSkip || allowSelfEventSkip;
+      pendingAllowsSelfSkip =
+        pendingAllowsSelfSkip === null
+          ? allowSelfEventSkip
+          : pendingAllowsSelfSkip && allowSelfEventSkip;
       if (debounceTimer !== null) window.clearTimeout(debounceTimer);
       debounceTimer = window.setTimeout(() => {
         debounceTimer = null;
-        const canSkip = pendingAllowsSelfSkip;
-        pendingAllowsSelfSkip = false;
+        const canSkip = pendingAllowsSelfSkip ?? false;
+        pendingAllowsSelfSkip = null;
         if (disposed) return;
         // 只跳过「自己命令刚回填快照」对应的 pool-workspace-updated 事件；
         // account-updated 不应消费 selfEventGuardRef，避免误吞后续 pool-workspace-updated。
@@ -1086,13 +1127,38 @@ export function PoolPrototypeProvider({
           selfEventGuardRef.current = decision.next;
           if (decision.skip) return;
         }
+        // 隐藏的托盘窗口不在后台触发全量 get_pool_workspace_state，改为仅打脏标记，显示时再刷新
+        if (
+          isTrayWindow &&
+          typeof document !== "undefined" &&
+          document.visibilityState === "hidden"
+        ) {
+          trayDirty = true;
+          return;
+        }
+        trayDirty = false;
         void refreshWorkspace();
       }, 80);
     };
 
-    const isTrayWindow =
-      typeof window !== "undefined" &&
-      new URLSearchParams(window.location.search).get("view") === "tray";
+    const flushTrayDirty = () => {
+      if (
+        !disposed &&
+        isTrayWindow &&
+        trayDirty &&
+        typeof document !== "undefined" &&
+        document.visibilityState === "visible"
+      ) {
+        trayDirty = false;
+        void refreshWorkspace();
+      }
+    };
+    if (isTrayWindow && typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", flushTrayDirty);
+    }
+    if (isTrayWindow && typeof window !== "undefined") {
+      window.addEventListener("focus", flushTrayDirty);
+    }
 
     void refreshWorkspace();
     // 启动时补一次 TTL 感知的探测：缓存缺失或已过期的账号在这里被拉齐，
@@ -1135,6 +1201,12 @@ export function PoolPrototypeProvider({
     return () => {
       disposed = true;
       if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      if (isTrayWindow && typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", flushTrayDirty);
+      }
+      if (isTrayWindow && typeof window !== "undefined") {
+        window.removeEventListener("focus", flushTrayDirty);
+      }
       for (const unlisten of unlisteners) unlisten();
     };
   }, [ensureUpstreamModels, isTauriRuntime, refreshWorkspace]);
@@ -1390,10 +1462,10 @@ export function PoolPrototypeProvider({
     (input: CreatePoolInput): AccountPool => {
       const id =
         input.id ??
-        `pool-${crypto.randomUUID()}`;
+        `pool-${safeRandomUuid()}`;
       const slug = slugifyPoolName(input.name);
       const members: PoolMember[] = input.members.map((item, idx) => ({
-        id: `pm-${crypto.randomUUID()}`,
+        id: `pm-${safeRandomUuid()}`,
         accountId: item.candidate.accountId,
         toolId: item.candidate.toolId,
         label: item.candidate.label,
@@ -1686,7 +1758,8 @@ export function PoolPrototypeProvider({
           };
         })
       );
-      notify(t("pool.toast.tierAdjusted", { tier: MEMBER_TIER_META[tier].label }), "success");
+      const tierLabel = MEMBER_TIER_META[tier]?.label ?? tier;
+      notify(t("pool.toast.tierAdjusted", { tier: tierLabel }), "success");
       void syncWorkspaceCommand("update_account_pool_member_tier", {
         poolId,
         memberId,
@@ -1796,7 +1869,7 @@ export function PoolPrototypeProvider({
 
           const startPriority = nextMembers.length + 1;
           const appended: PoolMember[] = Array.from(byAccId.values()).map((item, idx) => ({
-            id: `pm-${crypto.randomUUID()}`,
+            id: `pm-${safeRandomUuid()}`,
             accountId: item.candidate.accountId,
             toolId: item.candidate.toolId,
             label: item.candidate.label,
@@ -2436,7 +2509,7 @@ export function PoolPrototypeProvider({
       const incomingProtocol = getAgentIncomingProtocol(input.agentId);
       if (!pool) {
         const emptyTrace: RoutingTraceItem = {
-          id: `tr-${crypto.randomUUID()}`,
+          id: `tr-${safeRandomUuid()}`,
           timestamp: formatTimeHms(new Date(now)),
           agentId: input.agentId,
           poolId: input.poolId,
@@ -2571,7 +2644,10 @@ export function PoolPrototypeProvider({
             tier: first.tier,
             outcome: "429_cooldown",
             latencyMs: 185,
-            detail: t("pool.sim.first429", { tier: MEMBER_TIER_META[first.tier].shortLabel, secs: pool.cooldownSeconds }),
+            detail: t("pool.sim.first429", {
+              tier: MEMBER_TIER_META[first.tier]?.shortLabel ?? first.tier,
+              secs: pool.cooldownSeconds,
+            }),
           });
           attempts.push({
             accountLabel: second.label,
@@ -2580,7 +2656,16 @@ export function PoolPrototypeProvider({
             tier: second.tier,
             outcome: "ok",
             latencyMs: second.lastLatencyMs ?? 560,
-            detail: t("pool.sim.secondTookOver", { tier: MEMBER_TIER_META[second.tier].shortLabel, model: effectiveModel, channel: second.channel === "rust_native" ? t("pool.sim.channel.rust") : second.channel === "api_key" ? t("pool.sim.channel.apiKey") : t("pool.sim.channel.bridge") }),
+            detail: t("pool.sim.secondTookOver", {
+              tier: MEMBER_TIER_META[second.tier]?.shortLabel ?? second.tier,
+              model: effectiveModel,
+              channel:
+                second.channel === "rust_native"
+                  ? t("pool.sim.channel.rust")
+                  : second.channel === "api_key"
+                    ? t("pool.sim.channel.apiKey")
+                    : t("pool.sim.channel.bridge"),
+            }),
           });
         } else {
           const only = eligible[0];
@@ -2673,7 +2758,18 @@ export function PoolPrototypeProvider({
             ? t("pool.sim.fallbackTookOver", { model: effectiveModel })
             : affinityMatched
               ? t("pool.sim.cacheAffinity", { label: first.label })
-              : t("pool.sim.matched", { tier: MEMBER_TIER_META[first.tier].shortLabel, basis: pool.strategy === "quota_first" ? t("pool.sim.basis.quota") : pool.strategy === "drain" ? t("pool.sim.basis.drain") : pool.strategy === "order" ? t("pool.sim.basis.order") : t("pool.sim.basis.rotation"), model: effectiveModel }),
+              : t("pool.sim.matched", {
+                  tier: MEMBER_TIER_META[first.tier]?.shortLabel ?? first.tier,
+                  basis:
+                    pool.strategy === "quota_first"
+                      ? t("pool.sim.basis.quota")
+                      : pool.strategy === "drain"
+                        ? t("pool.sim.basis.drain")
+                        : pool.strategy === "order"
+                          ? t("pool.sim.basis.order")
+                          : t("pool.sim.basis.rotation"),
+                  model: effectiveModel,
+                }),
         });
       }
 
@@ -2690,7 +2786,7 @@ export function PoolPrototypeProvider({
       const tokenEstimate = Math.max(1200, input.prompt.trim().length * 38 + 2400);
 
       const newTrace: RoutingTraceItem = {
-        id: `tr-${crypto.randomUUID()}`,
+        id: `tr-${safeRandomUuid()}`,
         timestamp: formatTimeHms(new Date(now)),
         agentId: input.agentId,
         poolId: pool.id,

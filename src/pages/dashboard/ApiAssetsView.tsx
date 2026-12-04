@@ -914,6 +914,7 @@ export function ApiAssetsView({
       <Modal
         open={Boolean(keyModal)}
         onClose={() => setKeyModal(null)}
+        disableClose={keySaving}
         labelledBy="api-key-modal-title"
         flush
         maxWidthClass="max-w-md"
@@ -987,6 +988,7 @@ export function ApiAssetsView({
             <div className="flex justify-end gap-2 border-t border-zinc-200/70 px-5 py-3 dark:border-white/[0.08]">
               <button
                 type="button"
+                disabled={keySaving}
                 onClick={() => setKeyModal(null)}
                 className="btn btn-sm btn-secondary"
               >

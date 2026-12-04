@@ -133,10 +133,17 @@ export function TrayPopover({
     primaryLabel: updatePrimaryLabel,
   } = useUpdateActions();
 
+  const lastFocusProbeAtRef = useRef(0);
+  const [repairingAll, setRepairingAll] = useState(false);
+
   useEffect(() => {
+    lastFocusProbeAtRef.current = Date.now();
     void refreshClientStatuses();
     refreshAgentRunning();
     const handleFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusProbeAtRef.current < 5000) return;
+      lastFocusProbeAtRef.current = now;
       void refreshClientStatuses();
       refreshAgentRunning();
     };
@@ -624,9 +631,16 @@ export function TrayPopover({
                 </span>
                 <button
                   type="button"
+                  disabled={repairingAll}
                   onClick={() => {
-                    for (const d of driftedAgents) {
-                      repairAgentDrift(d.agentId);
+                    if (repairingAll) return;
+                    setRepairingAll(true);
+                    try {
+                      for (const d of driftedAgents) {
+                        repairAgentDrift(d.agentId);
+                      }
+                    } finally {
+                      window.setTimeout(() => setRepairingAll(false), 400);
                     }
                   }}
                   className="btn btn-xs btn-primary shrink-0"

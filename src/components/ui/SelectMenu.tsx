@@ -62,11 +62,12 @@ export function SelectMenu({
       Math.max(8, rect.left),
       Math.max(8, window.innerWidth - menuWidth - 8)
     );
-    setCoords({
-      top,
-      left,
-      minWidth: Math.max(rect.width, minMenuWidth),
-    });
+    const nextMinWidth = Math.max(rect.width, minMenuWidth);
+    setCoords((prev) =>
+      prev.top === top && prev.left === left && prev.minWidth === nextMinWidth
+        ? prev
+        : { top, left, minWidth: nextMinWidth }
+    );
   }, [minMenuWidth, options.length]);
 
   useLayoutEffect(() => {
@@ -98,7 +99,28 @@ export function SelectMenu({
       setOpen(false);
     };
 
-    const onResizeOrScroll = () => updatePosition();
+    let posRafId: number | null = null;
+    const schedulePositionUpdate = () => {
+      if (posRafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(posRafId);
+      }
+      if (typeof requestAnimationFrame === "function") {
+        posRafId = requestAnimationFrame(() => {
+          posRafId = null;
+          updatePosition();
+        });
+      } else {
+        updatePosition();
+      }
+    };
+    const onResize = () => schedulePositionUpdate();
+    const onScroll = (e: Event) => {
+      const target = e.target as Node | null;
+      if (target && menuRef.current?.contains(target)) {
+        return;
+      }
+      schedulePositionUpdate();
+    };
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -130,14 +152,17 @@ export function SelectMenu({
 
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey, true);
-    window.addEventListener("resize", onResizeOrScroll);
-    window.addEventListener("scroll", onResizeOrScroll, true);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       cancelAnimationFrame(rafId);
+      if (posRafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(posRafId);
+      }
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("resize", onResizeOrScroll);
-      window.removeEventListener("scroll", onResizeOrScroll, true);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [open, updatePosition]);
 

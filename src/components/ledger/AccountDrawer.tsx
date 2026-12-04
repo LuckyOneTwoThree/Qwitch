@@ -220,6 +220,9 @@ export function AccountDrawer({
 
   const account = accountProp ?? cachedAccount;
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -233,14 +236,14 @@ export function AccountDrawer({
         return;
       }
       e.stopPropagation();
-      onClose();
+      onCloseRef.current();
     };
     document.addEventListener("keydown", onKey);
     // 焦点落在面板本身（tabIndex=-1）而不是关闭按钮：
     // 屏幕阅读器会播报面板标题，同时不会给鼠标用户画一个突兀的焦点环。
     panelRef.current?.focus({ preventScroll: true });
     return () => document.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open]);
 
   useEffect(() => {
     if (open) return;

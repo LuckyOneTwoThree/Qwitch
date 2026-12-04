@@ -305,17 +305,18 @@ export function useAccountStore({
 
   // 定向增量刷新若干账号（`qwitch://account-updated` 后只取被改动账号），
   // 任一 id 取不到（如删除/工具级事件传的是 tool_id）则回退全量同步以保持一致。
+  // 只校验「期间未发生更新的全量同步」而非互斥增量序号，避免相邻两次单卡刷新互相丢弃。
   const refreshAccountSummaries = useCallback(
     async (ids: string[]) => {
       if (!isTauriRuntime || ids.length === 0) return;
-      const seq = ++accountSyncSeqRef.current;
+      const baseFullSeq = accountSyncSeqRef.current;
       try {
         const fetched = await Promise.all(
           ids.map((id) =>
             invoke<AccountSummary>("get_account_summary", { accountId: id }).catch(() => null)
           )
         );
-        if (seq !== accountSyncSeqRef.current) {
+        if (baseFullSeq !== accountSyncSeqRef.current) {
           return;
         }
         if (fetched.some((a) => a === null)) {
@@ -391,7 +392,35 @@ export function useAccountStore({
         .catch((err) => console.warn(t("dev.listenFailed", { event }), err));
     };
 
+    let trayDirty = false;
+    const flushTrayDirty = () => {
+      if (
+        !cancelled &&
+        isTrayWindow &&
+        trayDirty &&
+        typeof document !== "undefined" &&
+        document.visibilityState === "visible"
+      ) {
+        trayDirty = false;
+        void syncFromBackend();
+      }
+    };
+    if (isTrayWindow && typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", flushTrayDirty);
+    }
+    if (isTrayWindow && typeof window !== "undefined") {
+      window.addEventListener("focus", flushTrayDirty);
+    }
+
     const scheduleSync = () => {
+      if (
+        isTrayWindow &&
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        trayDirty = true;
+        return;
+      }
       if (syncDebounceTimerRef.current !== null) {
         window.clearTimeout(syncDebounceTimerRef.current);
       }
@@ -439,6 +468,14 @@ export function useAccountStore({
         pendingFullAccountSyncRef.current = false;
         const ids = Array.from(pendingAccountIdsRef.current);
         pendingAccountIdsRef.current.clear();
+        if (
+          isTrayWindow &&
+          typeof document !== "undefined" &&
+          document.visibilityState === "hidden"
+        ) {
+          trayDirty = true;
+          return;
+        }
         if (needFull || ids.length === 0) {
           void syncFromBackend();
         } else {
@@ -504,6 +541,12 @@ export function useAccountStore({
       }
       for (const unlisten of unlisteners) {
         unlisten();
+      }
+      if (isTrayWindow && typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", flushTrayDirty);
+      }
+      if (isTrayWindow && typeof window !== "undefined") {
+        window.removeEventListener("focus", flushTrayDirty);
       }
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 省略的均为 useRef/useState setter，引用恒定（见文件头说明）

@@ -192,6 +192,12 @@ export function SettingsView({
     setPortChecking(true);
     try {
       setPortCheck(await checkGatewayPort(p));
+    } catch (err) {
+      setPortCheck({
+        available: false,
+        inUseBySelf: false,
+        message: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setPortChecking(false);
     }
@@ -226,6 +232,12 @@ export function SettingsView({
           message: res.message ?? t("settings.portUpdateFailed"),
         });
       }
+    } catch (err) {
+      setPortCheck({
+        available: false,
+        inUseBySelf: false,
+        message: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setPortApplying(false);
     }

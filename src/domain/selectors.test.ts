@@ -29,7 +29,11 @@ function makeAcc(partial: Partial<AccountSummary> = {}): AccountSummary {
   };
 }
 
-function makeAdapter(id: string, supportsDailyClaim = true): AdapterManifest {
+function makeAdapter(
+  id: string,
+  supportsDailyClaim = true,
+  claimRequiresClientSwitch = false
+): AdapterManifest {
   return {
     id,
     name: id,
@@ -40,7 +44,7 @@ function makeAdapter(id: string, supportsDailyClaim = true): AdapterManifest {
       supportsQuotaQuery: true,
       supportsDailyClaim,
       supportsClientSwitch: true,
-      claimRequiresClientSwitch: id === "doubaowork",
+      claimRequiresClientSwitch,
       supportsMultiInstance: false,
     },
   };
@@ -215,15 +219,20 @@ describe("selectClaimCandidates", () => {
     expect(candidates.map((c) => c.id)).toEqual(["b"]);
   });
 
-  it("缺本机快照的冷切账号不计入候选，但纯网络签到账号缺快照仍可正常领取", () => {
+  it("缺本机快照的冷切账号不计入候选，但纯网络签到账号（含豆包工作）缺快照仍可正常领取", () => {
     const accounts = [
-      makeAcc({ id: "a", toolId: "doubaowork", latestQuota: available }),
-      makeAcc({ id: "b", toolId: "doubaowork", hasLocalSnapshot: false, latestQuota: available }),
+      makeAcc({ id: "a", toolId: "custom_switch_tool", latestQuota: available }),
+      makeAcc({ id: "b", toolId: "custom_switch_tool", hasLocalSnapshot: false, latestQuota: available }),
       makeAcc({ id: "c", toolId: "trae_cn", hasLocalSnapshot: false, latestQuota: available }),
+      makeAcc({ id: "d", toolId: "doubaowork", hasLocalSnapshot: false, latestQuota: available }),
     ];
-    const testAdapters = [...adapters, makeAdapter("doubaowork")];
+    const testAdapters = [
+      ...adapters,
+      makeAdapter("doubaowork"),
+      makeAdapter("custom_switch_tool", true, true),
+    ];
     const candidates = selectClaimCandidates(accounts, testAdapters);
-    expect(candidates.map((c) => c.id)).toEqual(["a", "c"]);
+    expect(candidates.map((c) => c.id)).toEqual(["a", "c", "d"]);
     // 定向点击也不应把缺快照的冷切账号放进批量队列
     const targeted = selectClaimCandidates(accounts, testAdapters, { targetIds: ["b"] });
     expect(targeted.map((c) => c.id)).toEqual([]);
@@ -231,12 +240,12 @@ describe("selectClaimCandidates", () => {
 });
 
 describe("selectScopedStats 缺快照统计", () => {
-  const adapters = [makeAdapter("doubaowork"), makeAdapter("trae_cn")];
-  it("缺快照账号归入 unclaimedSnapshotMissingCount 而非待领", () => {
+  const adapters = [makeAdapter("custom_switch_tool", true, true), makeAdapter("trae_cn")];
+  it("缺快照冷切账号归入 unclaimedSnapshotMissingCount 而非待领", () => {
     const accounts = [
       makeAcc({
         id: "a",
-        toolId: "doubaowork",
+        toolId: "custom_switch_tool",
         hasLocalSnapshot: false,
         latestQuota: { claimStatus: "available", buckets: [], fetchedAt: NOW_ISO },
       }),

@@ -261,10 +261,9 @@ export function ImportAccountModal({
         );
         return;
       }
-      // 与本机同一设备的 profile 无法提供独立设备身份，多设备签到会互相冲突，直接拦截。
+      // 与本机同一设备的 profile 仅提示风险（多设备每日签到可能受限），不阻断多账号切号/网关导入
       if (inspectResult?.sameAsLocal === true) {
         showToast(t("import.sameAsLocal"), "warning");
-        return;
       }
     }
     setSubmitting(true);

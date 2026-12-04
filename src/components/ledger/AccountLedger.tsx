@@ -105,6 +105,8 @@ export function AccountLedger({
     });
   };
 
+  const [bulkBusy, setBulkBusy] = useState(false);
+
   const runForAccount = useCallback(
     async (account: AccountSummary, run: () => Promise<void>) => {
       markBusy([account.id], true);
@@ -600,9 +602,19 @@ export function AccountLedger({
               <button
                 type="button"
                 onClick={() => {
-                  for (const id of activeSelectedIds) void toggleAccountDisabled(id);
+                  if (bulkBusy) return;
+                  setBulkBusy(true);
+                  void (async () => {
+                    try {
+                      for (const id of activeSelectedIds) {
+                        await toggleAccountDisabled(id);
+                      }
+                    } finally {
+                      setBulkBusy(false);
+                    }
+                  })();
                 }}
-                disabled={batchRunning}
+                disabled={batchRunning || bulkBusy}
                 className="btn btn-sm btn-ghost gap-1"
               >
                 <PauseCircle className="h-3 w-3" aria-hidden="true" />
@@ -613,9 +625,19 @@ export function AccountLedger({
               <button
                 type="button"
                 onClick={() => {
-                  for (const id of disabledSelectedIds) void toggleAccountDisabled(id);
+                  if (bulkBusy) return;
+                  setBulkBusy(true);
+                  void (async () => {
+                    try {
+                      for (const id of disabledSelectedIds) {
+                        await toggleAccountDisabled(id);
+                      }
+                    } finally {
+                      setBulkBusy(false);
+                    }
+                  })();
                 }}
-                disabled={batchRunning}
+                disabled={batchRunning || bulkBusy}
                 className="btn btn-sm btn-ghost gap-1"
               >
                 <PlayCircle className="h-3 w-3" aria-hidden="true" />

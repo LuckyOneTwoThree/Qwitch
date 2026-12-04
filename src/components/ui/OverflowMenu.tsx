@@ -51,7 +51,11 @@ export function OverflowMenu({
       Math.max(8, rect.left),
       Math.max(8, window.innerWidth - menuWidth - 8)
     );
-    setCoords({ top, left, placement });
+    setCoords((prev) =>
+      prev.top === top && prev.left === left && prev.placement === placement
+        ? prev
+        : { top, left, placement }
+    );
   }, [items.length]);
 
   useLayoutEffect(() => {
@@ -113,18 +117,42 @@ export function OverflowMenu({
       }
     };
 
-    const onScrollOrResize = () => updatePosition();
+    let posRafId: number | null = null;
+    const schedulePositionUpdate = () => {
+      if (posRafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(posRafId);
+      }
+      if (typeof requestAnimationFrame === "function") {
+        posRafId = requestAnimationFrame(() => {
+          posRafId = null;
+          updatePosition();
+        });
+      } else {
+        updatePosition();
+      }
+    };
+    const onResize = () => schedulePositionUpdate();
+    const onScroll = (e: Event) => {
+      const target = e.target as Node | null;
+      if (target && menuRef.current?.contains(target)) {
+        return;
+      }
+      schedulePositionUpdate();
+    };
 
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey, true);
-    window.addEventListener("resize", onScrollOrResize);
-    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       cancelAnimationFrame(rafId);
+      if (posRafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(posRafId);
+      }
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("resize", onScrollOrResize);
-      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [open, updatePosition]);
 

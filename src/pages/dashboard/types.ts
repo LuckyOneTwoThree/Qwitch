@@ -65,6 +65,8 @@ export function getActionTypeLabel(actionType: ActionLogItem["actionType"]): str
       return t("logs.action.import");
     case "keepalive":
       return t("logs.action.keepalive");
+    default:
+      return actionType || "-";
   }
 }
 

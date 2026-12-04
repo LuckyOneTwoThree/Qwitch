@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
@@ -54,11 +54,14 @@ export function useApiProviderStore({
   const [apiProviders, setApiProviders] = useState<ApiProviderRecord[]>(() =>
     isTauriRuntime ? [] : MOCK_INITIAL_PROVIDERS
   );
+  const requestSeqRef = useRef(0);
 
   const refreshApiProviders = useCallback(async () => {
     if (!isTauriRuntime) return;
+    const seq = ++requestSeqRef.current;
     try {
       const list = await invoke<ApiProviderRecord[]>("list_api_providers_cmd");
+      if (seq !== requestSeqRef.current) return;
       setApiProviders(list);
     } catch (err) {
       console.warn("[Qwitch] list_api_providers_cmd failed:", err);
@@ -160,12 +163,15 @@ export function useApiProviderStore({
         );
         return;
       }
+      const seq = ++requestSeqRef.current;
       try {
         const list = await invoke<ApiProviderRecord[]>("toggle_api_provider_cmd", {
           id,
           enabled,
         });
-        setApiProviders(list);
+        if (seq === requestSeqRef.current) {
+          setApiProviders(list);
+        }
       } catch (err) {
         showToast(t("toast.apiToggleFailed", { err: String(err) }), "error");
       }

@@ -74,11 +74,11 @@ function TraceInspectorContent({
           <div className="flex flex-wrap items-center gap-1.5 text-zinc-500 dark:text-zinc-400">
             <span>{t("routing.protocolBridge")}</span>
             <span className="font-medium text-zinc-800 dark:text-zinc-200">
-              {WIRE_PROTOCOL_META[trace.incomingProtocol].label}
+              {WIRE_PROTOCOL_META[trace.incomingProtocol]?.label ?? trace.incomingProtocol}
             </span>
             <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span className="font-medium text-zinc-800 dark:text-zinc-200">
-              {WIRE_PROTOCOL_META[trace.upstreamProtocol].label}
+              {WIRE_PROTOCOL_META[trace.upstreamProtocol]?.label ?? trace.upstreamProtocol}
             </span>
           </div>
           {trace.cacheAffinityHit && (
@@ -145,9 +145,9 @@ function TraceInspectorContent({
                         </span>
                         {att.tier && (
                           <span
-                            className={`badge whitespace-nowrap ${MEMBER_TIER_META[att.tier].badgeClass}`}
+                            className={`badge whitespace-nowrap ${MEMBER_TIER_META[att.tier]?.badgeClass ?? "badge-neutral"}`}
                           >
-                            {MEMBER_TIER_META[att.tier].shortLabel}
+                            {MEMBER_TIER_META[att.tier]?.shortLabel ?? att.tier}
                           </span>
                         )}
                         <code className="break-all font-mono text-[11px] text-zinc-500">
@@ -235,7 +235,7 @@ export function RoutingTraceView({
   const copyTraceSummary = (trace: RoutingTraceItem) => {
     const lines = [
       `[${trace.timestamp}] ${trace.agentId} · ${trace.poolName} (${trace.status})`,
-      `Protocol: ${WIRE_PROTOCOL_META[trace.incomingProtocol].label} -> ${WIRE_PROTOCOL_META[trace.upstreamProtocol].label}`,
+      `Protocol: ${WIRE_PROTOCOL_META[trace.incomingProtocol]?.label ?? trace.incomingProtocol} -> ${WIRE_PROTOCOL_META[trace.upstreamProtocol]?.label ?? trace.upstreamProtocol}`,
       `Model: ${trace.requestedModel} -> ${trace.finalModel}`,
       `Metrics: TTFT ${trace.ttftMs}ms, ${trace.totalTokens} tok, cacheAffinity=${trace.cacheAffinityHit}`,
       `Attempts (${trace.attempts.length}):`,

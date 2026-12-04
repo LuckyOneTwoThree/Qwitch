@@ -68,9 +68,12 @@ export function normalizeAppSettings(
     startMinimized: raw?.startMinimized ?? fallback.startMinimized ?? false,
     autoRefreshOnStartup:
       raw?.autoRefreshOnStartup ?? fallback.autoRefreshOnStartup ?? false,
-    autoRefreshIntervalMinutes: sanitizeNonNegativeInt(
-      raw?.autoRefreshIntervalMinutes,
-      fallback.autoRefreshIntervalMinutes ?? 0
+    autoRefreshIntervalMinutes: Math.min(
+      10080,
+      sanitizeNonNegativeInt(
+        raw?.autoRefreshIntervalMinutes,
+        fallback.autoRefreshIntervalMinutes ?? 0
+      )
     ),
     autoClaimDaily: raw?.autoClaimDaily ?? fallback.autoClaimDaily ?? false,
     trustedAdapters: raw?.trustedAdapters ?? fallback.trustedAdapters ?? [],
@@ -95,9 +98,9 @@ export function sanitizeAppSettingsPatch(next: Partial<AppSettings>): Partial<Ap
     sanitized.logMaxActiveCount = sanitizeNonNegativeInt(next.logMaxActiveCount, 0);
   }
   if (next.autoRefreshIntervalMinutes !== undefined) {
-    sanitized.autoRefreshIntervalMinutes = sanitizeNonNegativeInt(
-      next.autoRefreshIntervalMinutes,
-      0
+    sanitized.autoRefreshIntervalMinutes = Math.min(
+      10080,
+      sanitizeNonNegativeInt(next.autoRefreshIntervalMinutes, 0)
     );
   }
   if (next.gatewayPort !== undefined) {

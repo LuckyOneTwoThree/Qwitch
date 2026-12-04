@@ -111,24 +111,48 @@ export function Tooltip({
 
     top = Math.max(margin, Math.min(top, window.innerHeight - tipHeight - margin));
     left = Math.max(margin, Math.min(left, window.innerWidth - tipWidth - margin));
-    setCoords({ top, left });
+    setCoords((prev) => (prev.top === top && prev.left === left ? prev : { top, left }));
   }, [side]);
 
   useLayoutEffect(() => {
     if (!visible) return;
     updatePosition();
-    const onScrollOrResize = () => updatePosition();
+    let posRafId: number | null = null;
+    const schedulePositionUpdate = () => {
+      if (posRafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(posRafId);
+      }
+      if (typeof requestAnimationFrame === "function") {
+        posRafId = requestAnimationFrame(() => {
+          posRafId = null;
+          updatePosition();
+        });
+      } else {
+        updatePosition();
+      }
+    };
+    const onResize = () => schedulePositionUpdate();
+    const onScroll = (e: Event) => {
+      const target = e.target as Node | null;
+      if (target && tipRef.current?.contains(target)) {
+        return;
+      }
+      schedulePositionUpdate();
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         hide();
       }
     };
-    window.addEventListener("scroll", onScrollOrResize, true);
-    window.addEventListener("resize", onScrollOrResize);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
     window.addEventListener("keydown", onKeyDown);
     return () => {
-      window.removeEventListener("scroll", onScrollOrResize, true);
-      window.removeEventListener("resize", onScrollOrResize);
+      if (posRafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(posRafId);
+      }
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [visible, updatePosition, hide, content, subtitle, shortcut]);
@@ -162,7 +186,14 @@ export function Tooltip({
     },
     onFocus: (e: React.FocusEvent<HTMLElement>) => {
       childProps.onFocus?.(e);
-      if (e.currentTarget.matches(":focus-visible")) {
+      let isFocusVisible = true;
+      try {
+        isFocusVisible = e.currentTarget.matches(":focus-visible");
+      } catch {
+        // 旧版 WKWebView（macOS < 12.3）不支持 :focus-visible 选择器，降级为显示
+        isFocusVisible = true;
+      }
+      if (isFocusVisible) {
         scheduleShow(e.currentTarget);
       }
     },

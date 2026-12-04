@@ -1176,7 +1176,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       }
                       const q = agentSearch.trim().toLowerCase();
                       if (!q) return true;
-                      const protoLabel = WIRE_PROTOCOL_META[b.protocol].label.toLowerCase();
+                      const protoLabel = (WIRE_PROTOCOL_META[b.protocol]?.label ?? b.protocol).toLowerCase();
                       return (
                         b.name.toLowerCase().includes(q) ||
                         b.agentId.toLowerCase().includes(q) ||
@@ -1199,7 +1199,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   const statusMeta = agentStatusMeta(binding.status);
                   const tipParts = [
                     getAgentDisplayName(binding.agentId, binding.name),
-                    WIRE_PROTOCOL_META[binding.protocol].label,
+                    WIRE_PROTOCOL_META[binding.protocol]?.label ?? binding.protocol,
                     statusMeta.label,
                     defModel
                       ? t("agents.ui.defaultModelShort", {
@@ -1237,7 +1237,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                         disabled={!agentRailCollapsed}
                         side="right"
                         content={getAgentDisplayName(binding.agentId, binding.name)}
-                        subtitle={`${WIRE_PROTOCOL_META[binding.protocol].label} · ${
+                        subtitle={`${WIRE_PROTOCOL_META[binding.protocol]?.label ?? binding.protocol} · ${
                           defModel
                             ? shortModelLabel(defModel.displayName)
                             : statusMeta.label
@@ -1291,7 +1291,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                           </div>
                           <div className="mt-0.5 hidden items-center gap-1 truncate text-[11px] text-zinc-500 dark:text-zinc-400 @3xl:flex">
                             <span className="shrink-0">
-                              {WIRE_PROTOCOL_META[binding.protocol].label}
+                              {WIRE_PROTOCOL_META[binding.protocol]?.label ?? binding.protocol}
                             </span>
                             <span>·</span>
                             <span className="truncate">
@@ -1407,9 +1407,9 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       renderStatusBadge(activeBinding.status, true)
                     )}
                     <span
-                      className={`badge hidden shrink-0 @lg/studio:inline-flex ${WIRE_PROTOCOL_META[activeBinding.protocol].badgeClass}`}
+                      className={`badge hidden shrink-0 @lg/studio:inline-flex ${WIRE_PROTOCOL_META[activeBinding.protocol]?.badgeClass ?? "badge-neutral"}`}
                     >
-                      {WIRE_PROTOCOL_META[activeBinding.protocol].label}
+                      {WIRE_PROTOCOL_META[activeBinding.protocol]?.label ?? activeBinding.protocol}
                     </span>
                   </div>
                   <div className="mt-0.5 flex items-center gap-2 truncate text-[11px] text-zinc-500 dark:text-zinc-400">

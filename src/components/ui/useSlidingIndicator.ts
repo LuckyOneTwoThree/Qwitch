@@ -72,26 +72,39 @@ export function useSlidingIndicator(
 
   const measureRef = useRef(measure);
   measureRef.current = measure;
+  const rafRef = useRef<number | null>(null);
 
-  // 每次提交检查容器 DOM 是否刚从 null 挂载或被替换为新节点，避免条件渲染导致漏测或泄漏旧节点观察器
+  // 仅在容器 DOM 刚从 null 挂载或被替换为新节点时重绑观察器并测量；
+  // 容器未变时直接返回，避免每次无关重渲染都触发同步回流。
   useLayoutEffect(() => {
     const container = containerRef.current;
-    if (observedContainerRef.current !== container) {
-      if (observerRef.current) {
-        observerRef.current.disconnect();
-        observerRef.current = null;
-      }
-      observedActiveRef.current = null;
-      observedContainerRef.current = container;
-      if (container && typeof ResizeObserver !== "undefined") {
-        const ro = new ResizeObserver(() => {
-          measureRef.current();
-        });
-        ro.observe(container);
-        observerRef.current = ro;
-      }
+    if (observedContainerRef.current === container) {
+      return;
     }
-    measure();
+    if (observerRef.current) {
+      observerRef.current.disconnect();
+      observerRef.current = null;
+    }
+    observedActiveRef.current = null;
+    observedContainerRef.current = container;
+    if (container && typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(() => {
+        if (rafRef.current !== null && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(rafRef.current);
+        }
+        if (typeof requestAnimationFrame === "function") {
+          rafRef.current = requestAnimationFrame(() => {
+            rafRef.current = null;
+            measureRef.current();
+          });
+        } else {
+          measureRef.current();
+        }
+      });
+      ro.observe(container);
+      observerRef.current = ro;
+    }
+    measureRef.current();
   });
 
   useLayoutEffect(() => {
@@ -101,6 +114,10 @@ export function useSlidingIndicator(
   useLayoutEffect(() => {
     if (typeof ResizeObserver !== "undefined") {
       return () => {
+        if (rafRef.current !== null && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
         observerRef.current?.disconnect();
         observerRef.current = null;
         observedContainerRef.current = null;

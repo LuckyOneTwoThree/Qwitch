@@ -74,7 +74,7 @@ export function isAccountClaimBlockedByMissingSnapshot(
   if (adapter?.capabilities.claimRequiresClientSwitch !== undefined) {
     return adapter.capabilities.claimRequiresClientSwitch;
   }
-  return acc.toolId === "doubaowork";
+  return false;
 }
 
 export function isAccountNeedingAttention(
@@ -372,7 +372,7 @@ function isAccountClaimableWithAdapter(
 ): boolean {
   const supportsClaim = adapter ? adapter.capabilities.supportsDailyClaim : false;
   const claimRequiresSwitch =
-    adapter?.capabilities.claimRequiresClientSwitch ?? acc.toolId === "doubaowork";
+    adapter?.capabilities.claimRequiresClientSwitch ?? false;
   return (
     supportsClaim &&
     acc.status === "active" &&

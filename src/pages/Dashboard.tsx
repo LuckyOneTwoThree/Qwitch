@@ -705,8 +705,9 @@ export function Dashboard({
   }, [filteredLogs]);
 
   const visibleLogIds = useMemo(() => filteredLogs.map((l) => l.id), [filteredLogs]);
+  const selectedLogIdSet = useMemo(() => new Set(selectedLogIds), [selectedLogIds]);
   const allVisibleLogsSelected =
-    visibleLogIds.length > 0 && visibleLogIds.every((id) => selectedLogIds.includes(id));
+    visibleLogIds.length > 0 && visibleLogIds.every((id) => selectedLogIdSet.has(id));
 
   const toggleSelectLog = (id: number) => {
     setSelectedLogIds((prev) =>
@@ -1069,6 +1070,10 @@ export function Dashboard({
     (nav === "all" || scopeAccounts.length > 1 || isFiltered);
   const currentLogTotal =
     logScope === "archived" ? logStats.archivedCount : logStats.activeCount;
+
+  const handleCloseDetailDrawer = useCallback(() => {
+    setDetailAccountId(null);
+  }, []);
 
   return (
     <div className="relative flex h-full overflow-hidden bg-[#f6f7f9] text-zinc-900 dark:bg-[#0c0d10] dark:text-zinc-100">
@@ -2695,7 +2700,7 @@ export function Dashboard({
         account={detailAccount}
         returnFocusTo={detailReturnFocusRef.current}
         onOpenBindModal={openBindModal}
-        onClose={() => setDetailAccountId(null)}
+        onClose={handleCloseDetailDrawer}
       />
       </ErrorBoundary>
     </div>

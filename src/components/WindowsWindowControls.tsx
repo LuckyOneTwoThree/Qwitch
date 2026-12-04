@@ -15,13 +15,19 @@ export function WindowsWindowControls() {
     if (!isTauri()) return;
     let active = true;
     let unlisten: (() => void) | null = null;
+    let resizeTimer: number | null = null;
+    let inFlight = false;
 
     const syncMaximized = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const maximized = await getCurrentWindow().isMaximized();
         if (active) setIsMaximized(maximized);
       } catch {
         /* ignore */
+      } finally {
+        inFlight = false;
       }
     };
 
@@ -29,7 +35,11 @@ export function WindowsWindowControls() {
     void (async () => {
       try {
         const fn = await getCurrentWindow().onResized(() => {
-          void syncMaximized();
+          if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+          resizeTimer = window.setTimeout(() => {
+            resizeTimer = null;
+            void syncMaximized();
+          }, 120);
         });
         if (active) {
           unlisten = fn;
@@ -43,6 +53,7 @@ export function WindowsWindowControls() {
 
     return () => {
       active = false;
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       if (unlisten) unlisten();
     };
   }, []);

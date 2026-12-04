@@ -1742,3 +1742,79 @@ fn unbound_dedicated_pool_clears_stale_models_on_remount_and_cleanup() {
         .collect();
     assert_eq!(enabled_ids, vec!["workbuddy/deepseek-v4-pro"]);
 }
+
+/// 回归：fallback → 真实 UID 曾产生重复账号（CHANGELOG 里那条「刷新 uid_hash」
+/// 实为空操作）。真实 UID 到来时应把旧行的 uid_hash 升级，而不是新插一行。
+#[test]
+fn real_uid_upgrades_fallback_row_instead_of_inserting_duplicate() {
+    let dir = temp_data_dir("fallback_uid_merge");
+    let key = [12u8; 32];
+    let db = QwitchDatabase::open(&dir.join("qwitch.db")).expect("open");
+
+    // 1) 只有合成 uid（fallback）时先落一行
+    let mut fallback = token_envelope("trae_cn_abc123def456");
+    fallback.tool_id = "trae_cn".to_string();
+    let first = db
+        .upsert_account(&key, Some("我的 Trae"), &fallback)
+        .expect("insert fallback");
+    assert_eq!(db.list_accounts(Some("trae_cn")).expect("list").len(), 1);
+
+    // 2) 同一份凭据再次导入，这次拿到了真实 UID
+    let mut real = fallback.clone();
+    real.uid = "user_real_uid_7788".to_string();
+    let second = db
+        .upsert_account(&key, None, &real)
+        .expect("upsert real uid");
+
+    let list = db.list_accounts(Some("trae_cn")).expect("list");
+    assert_eq!(list.len(), 1, "同一凭据不得产生第二条账号: {list:?}");
+    assert_eq!(second.id, first.id, "必须就地升级原行而不是新增");
+
+    // 3) uid_hash 必须已指向真实 UID：按真实 UID 能查到这一行
+    let found = db
+        .find_account_id_by_uid(&key, "trae_cn", "user_real_uid_7788")
+        .expect("find by uid");
+    assert_eq!(found.map(|(id, _)| id), Some(first.id.clone()));
+
+    // 4) 凭据里的 uid 也已是真实值，且自定义备注保留
+    let (summary, env) = db.get_account_credential(&key, &first.id).expect("cred");
+    assert_eq!(env.uid, "user_real_uid_7788");
+    assert_eq!(summary.label, "我的 Trae");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 不同凭据不能被误合并：fallback 行与新凭据（不同 token）必须各自成行。
+#[test]
+fn different_credentials_are_not_merged_into_fallback_row() {
+    let dir = temp_data_dir("fallback_uid_no_merge");
+    let key = [13u8; 32];
+    let db = QwitchDatabase::open(&dir.join("qwitch.db")).expect("open");
+
+    let mut a = token_envelope("trae_cn_aaaaaaaaaaaa");
+    a.tool_id = "trae_cn".to_string();
+    a.payload = CredentialPayload::Token {
+        access_token: "token-A".into(),
+        refresh_token: None,
+        expires_at: None,
+        extra: HashMap::new(),
+    };
+    db.upsert_account(&key, Some("A"), &a).expect("insert A");
+
+    let mut b = a.clone();
+    b.uid = "user_b".into();
+    b.payload = CredentialPayload::Token {
+        access_token: "token-B".into(),
+        refresh_token: None,
+        expires_at: None,
+        extra: HashMap::new(),
+    };
+    db.upsert_account(&key, Some("B"), &b).expect("insert B");
+
+    assert_eq!(
+        db.list_accounts(Some("trae_cn")).expect("list").len(),
+        2,
+        "不同凭据必须是两条账号"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

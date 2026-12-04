@@ -412,13 +412,24 @@ impl QwitchDatabase {
 
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
 
-        let existing: Option<(String, String, Vec<u8>)> = conn
+        let by_hash: Option<(String, String, Vec<u8>)> = conn
             .query_row(
                 "SELECT id, label, encrypted_credential FROM accounts WHERE tool_id = ?1 AND uid_hash = ?2",
                 params![envelope.tool_id, uid_hash],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
+
+        // 真实 UID 首次到来时，旧行存的是 HMAC(合成 fallback uid)，按 uid_hash 永远查不到。
+        // 若此时直接 INSERT，就会多出一条重复账号（两条都进号池候选，旧凭据还会引发上游 401）。
+        // 用「同一份凭据」做身份证据把它找回来，走合并分支把 uid_hash 升级成真实 UID。
+        let existing = match by_hash {
+            Some(row) => Some(row),
+            None if !CredentialEnvelope::is_fallback_uid(&envelope.uid) => {
+                self.find_fallback_row_by_credential_locked(&conn, master_key, envelope)?
+            }
+            None => None,
+        };
 
         let account_id = match existing {
             Some((id, stored_label, old_blob)) => {
@@ -964,6 +975,67 @@ impl QwitchDatabase {
 
         apply_doubaowork_claim_block(self, &mut results);
         Ok(results)
+    }
+
+    /// 按「同一份凭据」查找仍是 fallback uid 的旧行。
+    ///
+    /// 归因：`upsert_account` 按 `(tool_id, uid_hash)` 查行，而 fallback 行存的是
+    /// HMAC(合成 uid)。真实 UID 到来时必然查不到 → 走 INSERT 生成重复账号；
+    /// 同时 UPDATE 里的 `uid_hash = ?14` 只在「已按该 hash 查到行」时才执行，那时
+    /// merged.uid ≡ 入参 uid，所以那条「刷新 uid_hash」的修复实际是空操作。
+    ///
+    /// 这里用凭据本身作身份证据：同一工具下解密各行，`access_token` 完全一致、
+    /// 且旧行仍是 fallback uid 的，视为同一条账号记录。多个候选时不猜（返回 None）。
+    fn find_fallback_row_by_credential_locked(
+        &self,
+        conn: &rusqlite::Connection,
+        master_key: &[u8; 32],
+        incoming: &CredentialEnvelope,
+    ) -> Result<Option<(String, String, Vec<u8>)>, StorageError> {
+        let CredentialPayload::Token { access_token, .. } = &incoming.payload else {
+            // 快照类凭据没有可比的短凭据，保守跳过（宁可新增也不误合并）
+            return Ok(None);
+        };
+        if access_token.trim().is_empty() {
+            return Ok(None);
+        }
+        let mut stmt = conn
+            .prepare("SELECT id, label, encrypted_credential FROM accounts WHERE tool_id = ?1")?;
+        let rows = stmt
+            .query_map(params![incoming.tool_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut hit: Option<(String, String, Vec<u8>)> = None;
+        for (id, label, blob) in rows {
+            let aad = crypto::credential_aad(&incoming.tool_id, &id);
+            let Ok(old) = crypto::decrypt_credential(master_key, &aad, &blob) else {
+                continue;
+            };
+            if !CredentialEnvelope::is_fallback_uid(&old.uid) {
+                continue;
+            }
+            let CredentialPayload::Token {
+                access_token: old_token,
+                ..
+            } = &old.payload
+            else {
+                continue;
+            };
+            if old_token == access_token {
+                if hit.is_some() {
+                    // 多行同凭据：数据已经异常，不在这里猜
+                    return Ok(None);
+                }
+                hit = Some((id, label, blob));
+            }
+        }
+        Ok(hit)
     }
 
     /// 按真实 UID 查找已存在的账号（用于关联本机前的归属预检）

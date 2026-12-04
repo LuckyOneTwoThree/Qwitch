@@ -316,6 +316,7 @@ pub async fn install_external_plugin_cmd(
         enabled: true,
         pinned_hash: Some(hash.clone()),
         overrides_builtin,
+        migrated_from_v1: false,
         installed_at: now.clone(),
         updated_at: now,
     };

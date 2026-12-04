@@ -14,6 +14,9 @@ pub struct StoredPluginState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_hash: Option<String>,
     pub overrides_builtin: bool,
+    /// 是否由 v1 `<data_dir>/adapters/` 一次性迁移而来（Phase 1 T1.4）。
+    #[serde(default)]
+    pub migrated_from_v1: bool,
     pub installed_at: String,
     pub updated_at: String,
 }
@@ -33,7 +36,7 @@ impl QwitchDatabase {
     pub fn list_plugin_states(&self) -> Result<Vec<StoredPluginState>, StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let mut stmt = conn.prepare(
-            "SELECT plugin_id, kind, source, enabled, pinned_hash, overrides_builtin, installed_at, updated_at
+            "SELECT plugin_id, kind, source, enabled, pinned_hash, overrides_builtin, migrated_from_v1, installed_at, updated_at
              FROM plugin_states
              ORDER BY plugin_id ASC",
         )?;
@@ -45,8 +48,9 @@ impl QwitchDatabase {
                 enabled: row.get::<_, i64>(3)? != 0,
                 pinned_hash: row.get(4)?,
                 overrides_builtin: row.get::<_, i64>(5)? != 0,
-                installed_at: row.get(6)?,
-                updated_at: row.get(7)?,
+                migrated_from_v1: row.get::<_, i64>(6)? != 0,
+                installed_at: row.get(7)?,
+                updated_at: row.get(8)?,
             })
         })?;
         let mut out = Vec::new();
@@ -60,14 +64,15 @@ impl QwitchDatabase {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         conn.execute(
             "INSERT INTO plugin_states
-             (plugin_id, kind, source, enabled, pinned_hash, overrides_builtin, installed_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             (plugin_id, kind, source, enabled, pinned_hash, overrides_builtin, migrated_from_v1, installed_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(plugin_id) DO UPDATE SET
                kind = excluded.kind,
                source = excluded.source,
                enabled = excluded.enabled,
                pinned_hash = excluded.pinned_hash,
                overrides_builtin = excluded.overrides_builtin,
+               migrated_from_v1 = excluded.migrated_from_v1,
                updated_at = excluded.updated_at",
             params![
                 state.plugin_id,
@@ -76,6 +81,7 @@ impl QwitchDatabase {
                 if state.enabled { 1 } else { 0 },
                 state.pinned_hash,
                 if state.overrides_builtin { 1 } else { 0 },
+                if state.migrated_from_v1 { 1 } else { 0 },
                 state.installed_at,
                 state.updated_at,
             ],
@@ -94,8 +100,8 @@ impl QwitchDatabase {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         conn.execute(
             "INSERT INTO plugin_states
-             (plugin_id, kind, source, enabled, pinned_hash, overrides_builtin, installed_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, NULL, 0, ?5, ?5)
+             (plugin_id, kind, source, enabled, pinned_hash, overrides_builtin, migrated_from_v1, installed_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, NULL, 0, 0, ?5, ?5)
              ON CONFLICT(plugin_id) DO UPDATE SET
                enabled = excluded.enabled,
                updated_at = excluded.updated_at",
@@ -240,6 +246,7 @@ mod tests {
             enabled: true,
             pinned_hash: Some("abc123".into()),
             overrides_builtin: false,
+            migrated_from_v1: true,
             installed_at: "2026-11-28T00:00:00Z".into(),
             updated_at: "2026-11-28T00:00:00Z".into(),
         };
@@ -247,6 +254,7 @@ mod tests {
         let list = db.list_plugin_states().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0], state);
+        assert!(list[0].migrated_from_v1);
 
         db.set_plugin_enabled("codex_sub", "egress", "external", false)
             .unwrap();

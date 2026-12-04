@@ -487,7 +487,7 @@ flowchart LR
 | T1.1 `RegisteredEgress` + 快照字段 | 完成 | `registry.rs` 新增 `RegisteredEgress { manifest, adapter?, transport?, discoverer? }`；内置 Egress 初始化即登记；新增 `register_tool_adapter` / `register_model_discoverer` / `get_registered_egress`；`build_snapshot` 开始从句柄填充 `tool_adapters` 与 `model_discoverers` |
 | T1.2 发布快照 | 完成 | `sync_global_registry_snapshot` 末尾统一发布 `RegistrySnapshot`；启动、安装、启停、卸载与 API Provider 同步全部经由该函数，旧静态表暂时保留 |
 | T1.3 读路径迁移 | 完成 | 启动期注册全部内置/受信外部适配器；命令、网关 401、`switch.rs`、设置与后台保活统一走快照优先、legacy 兜底 |
-| T1.4 v1 shim 与迁移标记 | 待开始 | — |
+| T1.4 v1 shim 与迁移标记 | 完成 | v1 外部适配器包装为 adapter-only `RegisteredEgress` + 诚实 shim manifest；`plugin_states.migrated_from_v1` 一次性落库；v1 目录只读保留 |
 | T1.5 删除旧字段 | 待开始 | 依赖 T1.3 |
 
 **T1.1 双写约束**：生产读路径仍走 `AppState.adapters` 与旧静态表；`registered_egress` 只是并行维护的新句柄。外部插件同 ID 热覆盖时会先丢弃旧句柄，避免继续持有上一版 ability 对象。`cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` 全绿。
@@ -495,3 +495,5 @@ flowchart LR
 **T1.2 发布收口**：`sync_global_registry_snapshot` 成为唯一快照发布入口；启动、安装、启停、卸载与 API Provider 同步全部复用，后续新增的注册表写操作必须同样调用它。新增单测验证禁用插件后 `global_tool_adapter` 返回 `None`。
 
 **T1.3 读路径收口**：启动期把内置与受信外部适配器注册进插件注册表；命令、网关 401 刷新、`AppStateClientSwitcher`、设置页与后台保活统一使用 `tool_adapter` / `tool_adapter_map`（快照优先、legacy 兜底）。`global_tool_adapter_handle` 不过滤停用状态，以保持旧 `AppState.adapters` 的账号操作行为。外部插件同 ID 覆盖时保留内置 adapter、摘除旧 transport，避免能力泄漏；恢复内置时再按需重新注册 transport。
+
+**T1.4 v1 迁移**：仅存在于 `<data_dir>/adapters/` 的 v1 外部适配器在启动时包装为 adapter-only `RegisteredEgress`，并生成诚实的 v2 shim manifest（`provides` 全 false，账号能力按 `AdapterCapabilities` 映射）。首次迁移写入 `plugin_states.migrated_from_v1 = 1`，后续启动复用已落库的启用状态，不重复迁移；v1 目录保持只读，不删除、不移动。

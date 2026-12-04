@@ -349,6 +349,7 @@ impl QwitchDatabase {
                 enabled INTEGER NOT NULL DEFAULT 1,
                 pinned_hash TEXT,
                 overrides_builtin INTEGER NOT NULL DEFAULT 0,
+                migrated_from_v1 INTEGER NOT NULL DEFAULT 0,
                 installed_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -397,6 +398,10 @@ impl QwitchDatabase {
         exec_add_column(
             &conn,
             "ALTER TABLE pool_model_policies ADD COLUMN default_thinking TEXT",
+        )?;
+        exec_add_column(
+            &conn,
+            "ALTER TABLE plugin_states ADD COLUMN migrated_from_v1 INTEGER NOT NULL DEFAULT 0",
         )?;
         Ok(())
     }

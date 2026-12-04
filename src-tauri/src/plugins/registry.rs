@@ -16,6 +16,39 @@ use crate::plugins::manifest::{
 };
 use crate::storage::plugins::StoredPluginState;
 
+/// 为 v1 外部适配器生成最小但诚实的 v2 manifest。
+fn v1_adapter_shim_manifest(adapter: &crate::adapter::AdapterManifest, id: &str) -> PluginManifest {
+    let caps = &adapter.capabilities;
+    PluginManifest {
+        schema_version: 2,
+        id: id.to_string(),
+        name: adapter.name.clone(),
+        version: adapter.version.clone(),
+        kind: PluginKind::Egress,
+        transport: PluginTransport::Subprocess,
+        platforms: Vec::new(),
+        brand: PluginBrand::default(),
+        entry: None,
+        egress_profile: Some(EgressProfile {
+            wire_protocols: Vec::new(),
+            auth_methods: caps.auth_methods.clone(),
+            account_capabilities: EgressAccountCapabilities {
+                supports_quota_query: caps.supports_quota_query,
+                supports_daily_claim: caps.supports_daily_claim,
+                supports_client_switch: caps.supports_client_switch,
+                claim_requires_client_switch: caps.claim_requires_client_switch,
+                supports_multi_instance: caps.supports_multi_instance,
+                concurrent_with_desktop_client: false,
+            },
+            provides: EgressProvides::default(),
+            constraints: EgressConstraints::default(),
+            declarative_http: None,
+            default_models: Vec::new(),
+        }),
+        ingress_profile: None,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PluginRecord {
     pub manifest: PluginManifest,
@@ -548,6 +581,48 @@ impl PluginRegistry {
                 transport: Some(transport),
                 discoverer: None,
             });
+    }
+
+    /// 把 v1 `<data_dir>/adapters/` 的外部适配器包装成统一注册表条目（Phase 1 T1.4）。
+    ///
+    /// 不删除、不移动 v1 目录；只在内存中生成一份诚实的 shim manifest：
+    /// `provides` 全部为 false，账号能力按 `AdapterCapabilities` 映射。
+    /// 返回 `true` 表示本次新插入了 shim，调用方应持久化 `migrated_from_v1` 标记。
+    pub fn register_external_adapter_shim(
+        &mut self,
+        adapter: Arc<dyn ToolAdapter>,
+        enabled: bool,
+        pinned_hash: Option<String>,
+    ) -> bool {
+        let id = adapter.manifest().id.clone();
+        if self.records.contains_key(&id) {
+            // 已有 v2 记录（内置或外部插件），只补挂 adapter，不重复迁移。
+            self.register_tool_adapter(&id, adapter);
+            return false;
+        }
+        let manifest = v1_adapter_shim_manifest(adapter.manifest(), &id);
+        let registered_manifest = manifest.clone();
+        self.records.insert(
+            id.clone(),
+            PluginRecord {
+                manifest,
+                source: PluginSource::External,
+                enabled,
+                pinned_hash,
+                overrides_builtin: false,
+                plugin_dir: None,
+            },
+        );
+        self.registered_egress.insert(
+            id,
+            RegisteredEgress {
+                manifest: Some(registered_manifest),
+                adapter: Some(adapter),
+                transport: None,
+                discoverer: None,
+            },
+        );
+        true
     }
 
     /// 把账号适配器挂到对应的 Egress 句柄上（Phase 1 双写入口）。
@@ -1230,6 +1305,31 @@ mod tests {
             !snapshot.egress_transports.contains_key("trae_cn"),
             "热覆盖期间不得回落旧 transport"
         );
+    }
+
+    #[test]
+    fn v1_adapter_shim_is_registered_once_and_keeps_ability() {
+        let mut registry = PluginRegistry::new_with_builtins();
+        let adapter: Arc<dyn ToolAdapter> = Arc::new(StubAdapter::new("legacy_ext"));
+
+        assert!(registry.register_external_adapter_shim(
+            Arc::clone(&adapter),
+            true,
+            Some("hash".into())
+        ));
+        assert!(!registry.register_external_adapter_shim(adapter, true, Some("hash".into())));
+
+        let record = registry.get("legacy_ext").expect("v1 shim record");
+        assert_eq!(record.source, PluginSource::External);
+        assert!(record.manifest.egress_profile.is_some());
+        assert!(registry
+            .get_registered_egress("legacy_ext")
+            .expect("shim handle")
+            .adapter
+            .is_some());
+
+        let snapshot = registry.build_snapshot(8);
+        assert!(snapshot.tool_adapters.contains_key("legacy_ext"));
     }
 
     #[test]

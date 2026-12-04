@@ -299,10 +299,38 @@ pub fn run() {
             if let Ok(api_providers) = db.list_api_providers() {
                 plugin_registry.sync_api_providers(&api_providers);
             }
-            // T1.3：把启动期构建的适配器（内置 + 受信外部）注册进统一注册表，
-            // 让快照成为读路径的单一来源；旧 AppState.adapters 暂时保留作兜底。
+            // T1.3 / T1.4：把启动期构建的适配器注册进统一注册表。
+            // - 内置与已有 v2 记录的插件：直接补挂 adapter；
+            // - 仅存在于 <data_dir>/adapters/ 的 v1 外部适配器：生成 adapter-only shim，
+            //   并在首次迁移时写入 migrated_from_v1 标记（旧目录保持只读，不删除）。
             for (id, adapter) in adapters.iter() {
-                plugin_registry.register_tool_adapter(id, Arc::clone(adapter));
+                if adapter.manifest().is_builtin || plugin_registry.get(id).is_some() {
+                    plugin_registry.register_tool_adapter(id, Arc::clone(adapter));
+                    continue;
+                }
+                let previous = stored_states.iter().find(|state| state.plugin_id == *id);
+                let enabled = previous.map(|state| state.enabled).unwrap_or(true);
+                let already_migrated = previous.is_some_and(|state| state.migrated_from_v1);
+                let pinned_hash = startup_settings.trusted_adapter_hashes.get(id).cloned();
+                let inserted = plugin_registry.register_external_adapter_shim(
+                    Arc::clone(adapter),
+                    enabled,
+                    pinned_hash.clone(),
+                );
+                if inserted && !already_migrated {
+                    let now = chrono::Utc::now().to_rfc3339();
+                    let _ = db.upsert_plugin_state(&crate::storage::plugins::StoredPluginState {
+                        plugin_id: id.clone(),
+                        kind: "egress".into(),
+                        source: "external".into(),
+                        enabled,
+                        pinned_hash,
+                        overrides_builtin: false,
+                        migrated_from_v1: true,
+                        installed_at: now.clone(),
+                        updated_at: now,
+                    });
+                }
             }
             plugins::sync_global_registry_snapshot(&plugin_registry);
             let plugins = Arc::new(std::sync::RwLock::new(plugin_registry));

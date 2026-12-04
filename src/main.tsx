@@ -2,6 +2,8 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
+import { getMockPlugins } from "./data/mockStoreLoader";
+import { loadPluginCatalog } from "./domain/pluginCatalog";
 import "./index.css";
 
 // ErrorBoundary 只能兜住 React 渲染期异常；异步任务、事件回调与原生 Promise
@@ -18,10 +20,18 @@ function installGlobalErrorHandlers() {
 
 installGlobalErrorHandlers();
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  </React.StrictMode>
-);
+// 插件目录是名称/图标/品牌色/排序的单一真相源：首帧渲染前先拉取一次，
+// 避免组件先按空目录渲染后不再重算。浏览器预览使用 DEV 夹具。
+async function bootstrap() {
+  const isTauriRuntime = "__TAURI_INTERNALS__" in window;
+  await loadPluginCatalog(isTauriRuntime ? undefined : getMockPlugins());
+  ReactDOM.createRoot(document.getElementById("root")!).render(
+    <React.StrictMode>
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+    </React.StrictMode>
+  );
+}
+
+void bootstrap();

@@ -39,7 +39,6 @@ import { useOptionalQwitch } from "../../context/QwitchContext";
 import { useCooldownNowMs, usePoolPrototype } from "../../context/usePoolPrototypeStore";
 import { isApiProviderToolId } from "../../types/apiProvider";
 import {
-  TOOL_SHORT_LABELS,
   WIRE_PROTOCOL_META,
   buildAgentConfigSnippets,
   buildLiveModelLabels,
@@ -50,7 +49,7 @@ import {
 import type { AgentBinding, PoolStrategy, TargetAgentId } from "../../types/pool";
 import type { CompatibilityReport } from "../../types/plugin";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../../components/AgentBrandIcon";
-import { getAgentDisplayName } from "../../domain/toolRegistry";
+import { getAgentDisplayName, getToolBrandMeta } from "../../domain/toolRegistry";
 import { CompatibilityBadge } from "../../components/plugins/CompatibilityBadge";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { OverflowMenu } from "../../components/ui/OverflowMenu";
@@ -265,8 +264,8 @@ export function AgentBindingsView({
   );
   const resolveToolName = useMemo(
     () => (tid: string) =>
-      apiProviderMap.get(tid)?.name ?? TOOL_SHORT_LABELS[tid] ?? tid,
-    [apiProviderMap]
+      apiProviderMap.get(tid)?.name ?? getToolBrandMeta(tid, qwitchCtx?.adapters).name,
+    [apiProviderMap, qwitchCtx?.adapters]
   );
 
   const nowMs = useCooldownNowMs();

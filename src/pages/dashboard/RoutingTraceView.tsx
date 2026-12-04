@@ -21,11 +21,10 @@ import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
 import { useOptionalQwitch } from "../../context/QwitchContext";
 import {
   MEMBER_TIER_META,
-  TOOL_SHORT_LABELS,
   WIRE_PROTOCOL_META,
   splitScopedModelId,
 } from "../../data/mockPoolData";
-import { BUILTIN_TOOL_ORDER } from "../../domain/toolRegistry";
+import { getToolBrandMeta, getToolDisplayOrder } from "../../domain/toolRegistry";
 import type { RoutingTraceItem, TargetAgentId } from "../../types/pool";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../../components/AgentBrandIcon";
 import { t as translate, useI18n } from "../../i18n";
@@ -298,7 +297,7 @@ export function RoutingTraceView({
   );
 
   const toolFilterItems = useMemo(() => {
-    const ordered: string[] = [...BUILTIN_TOOL_ORDER];
+    const ordered: string[] = getToolDisplayOrder();
     const extras = new Set<string>();
     for (const c of candidates) {
       if (!ordered.includes(c.toolId)) extras.add(c.toolId);
@@ -312,7 +311,9 @@ export function RoutingTraceView({
     return allIds
       .map((tid) => ({
         toolId: tid,
-        label: apiProviderNameMap.get(tid) ?? TOOL_SHORT_LABELS[tid] ?? tid,
+        label:
+          apiProviderNameMap.get(tid) ??
+          getToolBrandMeta(tid, qwitchCtx?.adapters).name,
         count: traces.filter((t) => traceMatchesTool(t, tid)).length,
       }))
       .filter(
@@ -321,7 +322,7 @@ export function RoutingTraceView({
           candidates.some((c) => c.toolId === item.toolId) ||
           toolFilter === item.toolId
       );
-  }, [candidates, traces, toolFilter, apiProviderNameMap]);
+  }, [candidates, traces, toolFilter, apiProviderNameMap, qwitchCtx?.adapters]);
 
   const filteredTraces = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -332,8 +333,7 @@ export function RoutingTraceView({
       if (!q) return true;
       const toolName = (
         apiProviderNameMap.get(t.finalToolId) ??
-        TOOL_SHORT_LABELS[t.finalToolId] ??
-        t.finalToolId
+        getToolBrandMeta(t.finalToolId, qwitchCtx?.adapters).name
       ).toLowerCase();
       return (
         t.poolName.toLowerCase().includes(q) ||
@@ -343,7 +343,15 @@ export function RoutingTraceView({
         toolName.includes(q)
       );
     });
-  }, [traces, agentFilter, toolFilter, statusFilter, search, apiProviderNameMap]);
+  }, [
+    traces,
+    agentFilter,
+    toolFilter,
+    statusFilter,
+    search,
+    apiProviderNameMap,
+    qwitchCtx?.adapters,
+  ]);
 
   useEffect(() => {
     // 筛选条件变化后恢复自动跟随：否则一次手动点击会让后续筛选永远不再自动选中，

@@ -1,11 +1,12 @@
 import React, { useEffect, useId, useState } from "react";
 import { Layers } from "lucide-react";
+import { usePluginCatalog } from "../domain/pluginCatalog";
 import { getToolBrandMeta as resolveToolBrandMeta } from "../domain/toolRegistry";
 import { isApiProviderToolId } from "../types/apiProvider";
 import type { AdapterManifest } from "../types/qwitch";
 import { ApiProviderIconByToolId } from "./ApiProviderIcon";
 
-export { getToolBrandMeta, TOOL_BRAND_META, type ToolBrandMeta } from "../domain/toolRegistry";
+export { getToolBrandMeta, type ToolBrandMeta } from "../domain/toolRegistry";
 
 /**
  * 尺寸刻度对齐 4px 栅格：16 / 24 / 36 / 44 px。
@@ -31,6 +32,8 @@ export const ToolBrandIcon = React.memo(function ToolBrandIcon({
   className?: string;
   decorative?: boolean;
 }) {
+  // 订阅插件目录：安装/启停外部插件后图标与品牌信息同步刷新。
+  usePluginCatalog();
   const meta = resolveToolBrandMeta(toolId, adapters);
   const sizeClass = SIZE_CLASSES[size];
   const [iconFailed, setIconFailed] = useState(false);

@@ -3,18 +3,11 @@
 // 抽成纯函数是为了可测：这里决定要不要给某个订阅工具留位置，直接关系到「没导入的
 // 订阅资产不要占着切换栏」这条产品约定。
 
-/** 侧栏/切换栏的默认排序（与内置适配器顺序一致）。 */
-export const DEFAULT_TOOL_ORDER = [
-  "workbuddy",
-  "qoder_cn",
-  "trae_cn",
-  "minimax_code_cn",
-  "lobsterai",
-  "doubaowork",
-  "codearts",
-] as const;
+import { getEgressPluginOrder } from "../../domain/pluginCatalog";
 
 export interface ToolRailInput {
+  /** 工具展示顺序；缺省读取插件目录（内置 manifest 声明顺序 + 外部插件）。 */
+  toolOrder?: ReadonlyArray<string>;
   /** 有上游账号的订阅工具（每个账号算一次） */
   candidateToolIds: ReadonlyArray<string>;
   /** 已启用、且配有 Key 的 API 厂商 id */
@@ -43,8 +36,9 @@ export function buildToolRailIds(input: ToolRailInput): string[] {
     if (id) ids.add(id);
   }
 
+  const order = input.toolOrder ?? getEgressPluginOrder();
   const rank = (id: string) => {
-    const at = DEFAULT_TOOL_ORDER.indexOf(id as (typeof DEFAULT_TOOL_ORDER)[number]);
+    const at = order.indexOf(id);
     return at === -1 ? Number.MAX_SAFE_INTEGER : at;
   };
 

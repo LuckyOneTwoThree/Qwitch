@@ -17,6 +17,7 @@ import type {
   UpstreamModelOption,
   WireProtocolKind,
 } from "../types/pool";
+import { getToolBrandMeta } from "../domain/toolRegistry";
 
 export const MEMBER_TIER_META: Record<
   MemberTier,
@@ -595,18 +596,6 @@ export const SCOPED_TOOL_IDS = new Set([
   "custom_api_key",
 ]);
 
-export const TOOL_SHORT_LABELS: Record<string, string> = {
-  workbuddy: "WorkBuddy",
-  minimax_code_cn: "MiniMax",
-  qoder_cn: "Qoder CN",
-  qoder: "Qoder CN",
-  trae_cn: "Trae CN",
-  lobsterai: "有道龙虾",
-  doubaowork: "豆包工作",
-  codearts: "码道 CodeArts",
-  custom_api_key: "标准 API",
-};
-
 export function splitScopedModelId(raw: string): {
   toolId: string | null;
   modelId: string;
@@ -892,8 +881,8 @@ export function computeAgentExposedModels(
       : policy.modelId;
     const displayName = scopedTid
       ? collision
-        ? `${TOOL_SHORT_LABELS[scopedTid] ?? scopedTid} · ${humanLabel} · ${pool.name}`
-        : `${TOOL_SHORT_LABELS[scopedTid] ?? scopedTid} · ${humanLabel}`
+        ? `${getToolBrandMeta(scopedTid).name} · ${humanLabel} · ${pool.name}`
+        : `${getToolBrandMeta(scopedTid).name} · ${humanLabel}`
       : collision
         ? `${policy.modelId} · ${pool.name}`
         : policy.modelId;

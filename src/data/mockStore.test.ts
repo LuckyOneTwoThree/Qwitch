@@ -1,10 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { BUILTIN_TOOL_ORDER } from "../domain/toolRegistry";
 import { INITIAL_ACCOUNTS, MOCK_ADAPTERS } from "./mockStore";
+
+const BUILTIN_TOOL_IDS = [
+  "trae_cn",
+  "workbuddy",
+  "qoder_cn",
+  "minimax_code_cn",
+  "lobsterai",
+  "doubaowork",
+  "codearts",
+];
 
 describe("mockStore parity", () => {
   it("has an adapter and an account for every built-in tool", () => {
-    for (const id of BUILTIN_TOOL_ORDER) {
+    for (const id of BUILTIN_TOOL_IDS) {
       expect(MOCK_ADAPTERS.some((a) => a.id === id)).toBe(true);
       expect(INITIAL_ACCOUNTS.some((a) => a.toolId === id)).toBe(true);
     }

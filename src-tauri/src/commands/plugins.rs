@@ -34,6 +34,8 @@ pub struct PluginItemDto {
     pub id: String,
     pub name: String,
     pub version: String,
+    /// 展示顺序：内置插件按 manifest 声明顺序（7 Egress + 6 Ingress），外部插件随后。
+    pub order: u32,
     pub kind: PluginKind,
     pub transport: PluginTransport,
     pub source: PluginSource,
@@ -85,6 +87,7 @@ fn record_to_dto(rec: &PluginRecord) -> PluginItemDto {
         id: rec.manifest.id.clone(),
         name: rec.manifest.name.clone(),
         version: rec.manifest.version.clone(),
+        order: 0,
         kind: rec.manifest.kind,
         transport: rec.manifest.transport,
         source: rec.source,
@@ -283,12 +286,29 @@ fn list_dtos_from_registry(
     plugins: &std::sync::RwLock<crate::plugins::PluginRegistry>,
 ) -> Result<Vec<PluginItemDto>, String> {
     let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
-    Ok(reg
+    let mut dtos: Vec<PluginItemDto> = reg
         .list_all()
         .into_iter()
         .filter(|r| !crate::domain::is_api_provider_tool_id(&r.manifest.id))
         .map(record_to_dto)
-        .collect())
+        .collect();
+    drop(reg);
+
+    // 展示顺序以内置 manifest 的声明顺序为单一真相源，外部插件按 id 排在后面。
+    // 顺序写入 `order`，前端无需再维护 BUILTIN_TOOL_ORDER / DEFAULT_TOOL_ORDER。
+    let builtin_order: HashMap<String, u32> = crate::plugins::registry::builtin_default_manifests()
+        .into_iter()
+        .enumerate()
+        .map(|(index, manifest)| (manifest.id, index as u32))
+        .collect();
+    dtos.sort_by(|a, b| {
+        let rank = |id: &str| builtin_order.get(id).copied().unwrap_or(u32::MAX);
+        rank(&a.id).cmp(&rank(&b.id)).then_with(|| a.id.cmp(&b.id))
+    });
+    for (index, dto) in dtos.iter_mut().enumerate() {
+        dto.order = index as u32;
+    }
+    Ok(dtos)
 }
 
 #[tauri::command]

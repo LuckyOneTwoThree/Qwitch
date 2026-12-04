@@ -1,14 +1,55 @@
 import type { WireProtocolKind } from "./pool";
+import type { AuthMethod } from "./qwitch";
 
 export type PluginKind = "egress" | "ingress" | "hybrid";
 export type PluginTransport = "builtin" | "declarative" | "subprocess";
 export type PluginSource = "builtin" | "external";
 export type PluginCapability = "client_switch" | "daily_claim";
+export type TokenSwitchPolicy = "never" | "always" | "requires_session_snapshot";
+
+/** 插件品牌信息：图标与品牌色由后端单一真相源下发，内置文案仍走 i18n。 */
+export interface PluginBrand {
+  shortTagline: string;
+  tagline?: string;
+  icon?: string;
+  accentColor?: string;
+}
+
+export interface EgressAccountCapabilities {
+  supportsQuotaQuery: boolean;
+  supportsDailyClaim: boolean;
+  supportsClientSwitch: boolean;
+  claimRequiresClientSwitch: boolean;
+  supportsMultiInstance: boolean;
+  concurrentWithDesktopClient: boolean;
+  tokenSwitch: TokenSwitchPolicy;
+  localSnapshotTokenFiles: string[];
+}
+
+export interface EgressProfile {
+  wireProtocols: WireProtocolKind[];
+  authMethods: AuthMethod[];
+  accountCapabilities: EgressAccountCapabilities;
+  provides: Record<string, boolean>;
+  constraints: Record<string, unknown>;
+  declarativeHttp?: Record<string, unknown>;
+  defaultModels: string[];
+}
+
+export interface IngressProfile {
+  wireProtocols: WireProtocolKind[];
+  requires: Record<string, boolean>;
+  optional: Record<string, boolean>;
+  quirks: Record<string, unknown>;
+  declarativeWiring?: Record<string, unknown>;
+}
 
 export interface PluginItemDto {
   id: string;
   name: string;
   version: string;
+  /** 展示顺序：内置插件按 manifest 声明顺序，外部插件随后。 */
+  order: number;
   kind: PluginKind;
   transport: PluginTransport;
   source: PluginSource;
@@ -16,6 +57,13 @@ export interface PluginItemDto {
   pinnedHash?: string;
   overridesBuiltin: boolean;
   shortTagline: string;
+  brand: PluginBrand;
+  accountCapabilities?: EgressAccountCapabilities;
+  egressProfile?: EgressProfile;
+  ingressProfile?: IngressProfile;
+  /** 支持的思考档位；空数组表示不得显示思考强度控件。 */
+  reasoningEfforts: string[];
+  minQwitchVersion?: string;
   wireProtocols: WireProtocolKind[];
   providesTools?: boolean;
   requiresTools?: boolean;

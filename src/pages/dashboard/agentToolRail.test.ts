@@ -1,12 +1,26 @@
 import { describe, expect, it } from "vitest";
 import { buildToolRailIds } from "./agentToolRail";
 
+/** 生产环境由插件目录下发；测试显式传入，避免依赖后端。 */
+const TOOL_ORDER = [
+  "trae_cn",
+  "workbuddy",
+  "qoder_cn",
+  "minimax_code_cn",
+  "lobsterai",
+  "doubaowork",
+  "codearts",
+];
+
 describe("buildToolRailIds", () => {
   it("只列出有账号的订阅工具，不铺内置全集", () => {
     // 旧实现从 7 个内置工具出发，于是没导入的 qoder/lobsterai/… 也占一排切换项
     expect(
-      buildToolRailIds({ candidateToolIds: ["trae_cn", "trae_cn", "workbuddy"] })
-    ).toEqual(["workbuddy", "trae_cn"]);
+      buildToolRailIds({
+        candidateToolIds: ["trae_cn", "trae_cn", "workbuddy"],
+        toolOrder: TOOL_ORDER,
+      })
+    ).toEqual(["trae_cn", "workbuddy"]);
   });
 
   it("已配过模型但账号已被删的工具仍保留，便于清理残留配置", () => {
@@ -36,6 +50,7 @@ describe("buildToolRailIds", () => {
     expect(
       buildToolRailIds({
         candidateToolIds: ["codearts", "codearts", "codearts", "workbuddy"],
+        toolOrder: TOOL_ORDER,
       })
     ).toEqual(["workbuddy", "codearts"]);
   });

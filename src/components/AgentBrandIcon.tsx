@@ -1,5 +1,6 @@
 import React from "react";
 import { KeyRound, TerminalSquare } from "lucide-react";
+import { getPluginById, usePluginCatalog } from "../domain/pluginCatalog";
 import type { TargetAgentId } from "../types/pool";
 import { ToolBrandIcon } from "./ToolBrandIcon";
 
@@ -12,25 +13,9 @@ const SIZE_CLASSES: Record<"xs" | "sm" | "md" | "lg", string> = {
 
 export type AgentIconKind = TargetAgentId | "custom_endpoint";
 
-const AGENT_ICON_SRC: Partial<Record<AgentIconKind, string>> = {
-  codex_desktop: "/icons/agent-codex.png",
-  claude_desktop: "/icons/agent-claude.png",
-  dsh: "/icons/agent-dsh.png",
-  opencode: "/icons/agent-opencode.png",
-  mimo: "/icons/agent-mimo.png",
-  zcode: "/icons/agent-zcode.png",
-};
-
-const AGENT_SURFACE_STYLE: Partial<Record<string, string>> = {
-  codex_desktop: "bg-transparent ring-1 ring-black/10 shadow-2xs dark:ring-white/12",
-  claude_desktop: "bg-transparent ring-1 ring-black/10 shadow-2xs dark:ring-white/12",
-  dsh: "bg-transparent ring-1 ring-black/10 shadow-2xs dark:ring-white/12",
-  opencode: "bg-transparent ring-1 ring-black/10 shadow-2xs dark:ring-white/12",
-  mimo: "bg-transparent ring-1 ring-black/10 shadow-2xs dark:ring-white/12",
-  zcode: "bg-transparent ring-1 ring-black/10 shadow-2xs dark:ring-white/12",
-  custom_endpoint:
-    "bg-zinc-100 text-zinc-700 ring-1 ring-black/8 shadow-2xs dark:bg-zinc-800 dark:text-zinc-300 dark:ring-white/12",
-};
+/** 有 manifest 图标的 Agent 使用透明底板，避免图标外再套一层灰底。 */
+const ICON_SURFACE_STYLE =
+  "bg-transparent ring-1 ring-black/10 shadow-2xs dark:ring-white/12";
 const DEFAULT_AGENT_SURFACE_STYLE =
   "bg-zinc-100 text-zinc-700 ring-1 ring-black/8 shadow-2xs dark:bg-zinc-800 dark:text-zinc-300 dark:ring-white/12";
 
@@ -45,11 +30,13 @@ export const AgentBrandIcon = React.memo(function AgentBrandIcon({
   className?: string;
   decorative?: boolean;
 }) {
+  // 内置/外部 Agent 的图标统一由 ingress manifest 下发，本地不再维护图标表。
+  usePluginCatalog();
   const boxClass = SIZE_CLASSES[size];
-  const surfaceClass = AGENT_SURFACE_STYLE[agentId] ?? DEFAULT_AGENT_SURFACE_STYLE;
+  const src = getPluginById(agentId)?.brand?.icon;
+  const surfaceClass = src ? ICON_SURFACE_STYLE : DEFAULT_AGENT_SURFACE_STYLE;
 
   const renderMark = () => {
-    const src = AGENT_ICON_SRC[agentId];
     if (src) {
       return <img src={src} alt="" className="h-full w-full object-contain" draggable={false} />;
     }

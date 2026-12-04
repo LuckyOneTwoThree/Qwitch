@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { setPluginCatalog } from "../../domain/pluginCatalog";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -44,6 +45,7 @@ export function PluginCenterCard({
     try {
       const list = await invoke<PluginItemDto[]>("list_plugins_cmd");
       setPlugins(list);
+      setPluginCatalog(list);
     } catch (e) {
       onToast(String(e), "error");
     } finally {
@@ -88,6 +90,7 @@ export function PluginCenterCard({
         enabled: !plugin.enabled,
       });
       setPlugins(next);
+      setPluginCatalog(next);
       onPluginsChanged?.();
       onToast(
         t("plugins.toggledToast", {
@@ -118,6 +121,7 @@ export function PluginCenterCard({
         permissions: nextPermissions,
       });
       setPlugins(next);
+      setPluginCatalog(next);
       onPluginsChanged?.();
     } catch (e) {
       onToast(String(e), "error");
@@ -133,6 +137,7 @@ export function PluginCenterCard({
         pluginId: plugin.id,
       });
       setPlugins(next);
+      setPluginCatalog(next);
       onPluginsChanged?.();
       onToast(
         plugin.overridesBuiltin

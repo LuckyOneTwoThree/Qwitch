@@ -349,8 +349,8 @@ export const FLAT_SORT_TIER = {
  * 的顺序。这带来两个实际问题：
  *
  * 1. 工具顺序是 `tool_id` 字典序（minimax → qoder → trae → workbuddy），
- *    与分组视图的 `BUILTIN_TOOL_ORDER`（trae → workbuddy → qoder → minimax → lobsterai → doubaowork）
- *    恰好相反。用户在两个视图间切换时所有卡片位置全变，观感混乱。
+ *    与分组视图的插件 `order`（内置 manifest 声明顺序）恰好相反。用户在两个视图
+ *    间切换时所有卡片位置全变，观感混乱。
  * 2. `is_active_on_client` 的优先级在 `tool_id` 之后，导致「当前挂载的账号」
  *    会被字典序更靠前的工具挤到后面 —— 用户最该第一眼看到的信息被淹没。
  *
@@ -358,7 +358,7 @@ export const FLAT_SORT_TIER = {
  * label）重新排序，不依赖后端改动，也不扩展 DTO：
  *
  * - 分层：待处理 → 可领取 → 挂载中 → 其余
- * - 层内：按 `BUILTIN_TOOL_ORDER` 排工具，与分组视图一致
+ * - 层内：按插件 `order` 排工具，与分组视图一致
  * - 工具内：保持传入顺序（后端已按 created_at 稳定排序，等于「先导入的在前」）
  *
  * 排序是**稳定**的：同层同工具内不重排，避免每次刷新卡片跳动。

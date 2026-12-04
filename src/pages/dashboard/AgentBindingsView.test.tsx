@@ -1,8 +1,15 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { PoolPrototypeProvider } from "../../context/usePoolPrototypeStore";
+import { getMockPlugins } from "../../data/mockStoreLoader";
+import { loadPluginCatalog } from "../../domain/pluginCatalog";
 import { AgentBindingsView } from "./AgentBindingsView";
+
+beforeAll(async () => {
+  // 与生产启动一致：首帧渲染前先装载插件目录（测试使用 DEV 夹具）。
+  await loadPluginCatalog(getMockPlugins());
+});
 
 afterEach(cleanup);
 
@@ -30,9 +37,10 @@ describe("AgentBindingsView (Agent-centric tool/model & same-tool account schedu
     // 切换到 Claude 桌面版测试「全选当前」「清空本工具」与「设为默认」
     const claudeCard = screen.getByRole("region", { name: "Claude 桌面版 挂载卡片" });
     fireEvent.click(within(claudeCard).getByRole("button", { name: /Claude 桌面版/ }));
-    const modelSection = screen.getByRole("region", { name: "WorkBuddy 订阅模型选择" });
+    // 默认工具取插件目录顺序的第一个（内置 manifest 声明顺序：Trae CN 在前）
+    const modelSection = screen.getByRole("region", { name: "Trae CN 订阅模型选择" });
     fireEvent.click(within(modelSection).getByRole("button", { name: "全选当前" }));
-    expect(within(modelSection).getByText(/\/ 15 个模型/)).toBeTruthy();
+    expect(within(modelSection).getByText(/\/ 17 个模型/)).toBeTruthy();
 
     // 切换到 Qoder CN 订阅工具并批量选中低倍率模型、设第一个为默认
     const toolTabs = screen.getByRole("tablist", { name: "订阅工具切换栏" });

@@ -1,4 +1,5 @@
 import type { AccountSummary, ActionLogItem, AdapterManifest } from "../types/qwitch";
+import type { PluginCatalogEntry } from "../domain/pluginCatalog";
 import { INITIAL_ACCOUNTS, INITIAL_LOGS, MOCK_ADAPTERS } from "./mockStore";
 
 /**
@@ -27,6 +28,27 @@ const DEV = import.meta.env.DEV;
 const EMPTY_ACCOUNTS: AccountSummary[] = [];
 const EMPTY_LOGS: ActionLogItem[] = [];
 const EMPTY_ADAPTERS: AdapterManifest[] = [];
+const EMPTY_PLUGINS: PluginCatalogEntry[] = [];
+
+/**
+ * 浏览器预览用的插件目录夹具：仅 DEV 生效，生产构建返回空数组。
+ * 与 MOCK_ADAPTERS 一样属于开发期假数据，不参与真实运行时元数据决策。
+ */
+const PREVIEW_PLUGINS: PluginCatalogEntry[] = [
+  { id: "trae_cn", name: "Trae CN", kind: "egress", source: "builtin", order: 0, brand: { shortTagline: "", icon: "/icons/trae-cn.svg", accentColor: "#10b981" } },
+  { id: "workbuddy", name: "WorkBuddy", kind: "egress", source: "builtin", order: 1, brand: { shortTagline: "", icon: "/icons/workbuddy.svg", accentColor: "#14b8a6" } },
+  { id: "qoder_cn", name: "Qoder CN", kind: "egress", source: "builtin", order: 2, brand: { shortTagline: "", icon: "/icons/qoder-cn.svg", accentColor: "#f59e0b" } },
+  { id: "minimax_code_cn", name: "MiniMax Code CN", kind: "egress", source: "builtin", order: 3, brand: { shortTagline: "", icon: "/icons/minimax-code.png?v=2", accentColor: "#0ea5e9" } },
+  { id: "lobsterai", name: "LobsterAI", kind: "egress", source: "builtin", order: 4, brand: { shortTagline: "", icon: "/icons/lobsterai.png", accentColor: "#f43f5e" } },
+  { id: "doubaowork", name: "豆包工作", kind: "egress", source: "builtin", order: 5, brand: { shortTagline: "", icon: "/icons/doubaowork.png", accentColor: "#6366f1" } },
+  { id: "codearts", name: "码道 CodeArts", kind: "egress", source: "builtin", order: 6, brand: { shortTagline: "", icon: "/icons/codearts.svg", accentColor: "#ef4444" } },
+  { id: "dsh", name: "DeepSeek Harness", kind: "ingress", source: "builtin", order: 7, brand: { shortTagline: "", icon: "/icons/agent-dsh.png" } },
+  { id: "opencode", name: "OpenCode", kind: "ingress", source: "builtin", order: 8, brand: { shortTagline: "", icon: "/icons/agent-opencode.png" } },
+  { id: "codex_desktop", name: "Codex 桌面版", kind: "ingress", source: "builtin", order: 9, brand: { shortTagline: "", icon: "/icons/agent-codex.png" } },
+  { id: "claude_desktop", name: "Claude 桌面版", kind: "ingress", source: "builtin", order: 10, brand: { shortTagline: "", icon: "/icons/agent-claude.png" } },
+  { id: "mimo", name: "MiMo Code", kind: "ingress", source: "builtin", order: 11, brand: { shortTagline: "", icon: "/icons/agent-mimo.png" } },
+  { id: "zcode", name: "ZCode", kind: "ingress", source: "builtin", order: 12, brand: { shortTagline: "", icon: "/icons/agent-zcode.png" } },
+];
 
 export function getMockAccounts(): AccountSummary[] {
   return DEV ? INITIAL_ACCOUNTS : EMPTY_ACCOUNTS;
@@ -38,4 +60,8 @@ export function getMockLogs(): ActionLogItem[] {
 
 export function getMockAdapters(): AdapterManifest[] {
   return DEV ? MOCK_ADAPTERS : EMPTY_ADAPTERS;
+}
+
+export function getMockPlugins(): PluginCatalogEntry[] {
+  return DEV ? PREVIEW_PLUGINS : EMPTY_PLUGINS;
 }

@@ -1,5 +1,6 @@
-import { t } from "../i18n";
+import { t, type MessageKey } from "../i18n";
 import type { AdapterManifest, ToolId } from "../types/qwitch";
+import { getEgressPlugins, getPluginById, type PluginCatalogEntry } from "./pluginCatalog";
 
 export interface ToolBrandMeta {
   id: string;
@@ -7,140 +8,59 @@ export interface ToolBrandMeta {
   shortTagline: string;
   tagline: string;
   icon?: string;
-  accentDot: string;
-  badgeClass: string;
-  softBgClass: string;
+  accentColor?: string;
 }
 
-export const TOOL_BRAND_META: Record<string, ToolBrandMeta> = {
-  trae: {
-    id: "trae",
-    name: "Trae",
-    get shortTagline() { return t("tools.trae.short"); },
-    get tagline() { return t("tools.trae.tagline"); },
-    icon: "/icons/trae-cn.svg",
-    accentDot: "bg-emerald-500",
-    badgeClass:
-      "border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-    softBgClass: "bg-emerald-500/8",
-  },
-  trae_cn: {
-    id: "trae_cn",
-    name: "Trae CN",
-    get shortTagline() { return t("tools.traeCn.short"); },
-    get tagline() { return t("tools.traeCn.tagline"); },
-    icon: "/icons/trae-cn.svg",
-    accentDot: "bg-emerald-500",
-    badgeClass:
-      "border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-    softBgClass: "bg-emerald-500/8",
-  },
-  workbuddy: {
-    id: "workbuddy",
-    name: "WorkBuddy",
-    get shortTagline() { return t("tools.workbuddy.short"); },
-    get tagline() { return t("tools.workbuddy.tagline"); },
-    icon: "/icons/workbuddy.svg",
-    accentDot: "bg-teal-500",
-    badgeClass:
-      "border-teal-500/20 bg-teal-500/10 text-teal-700 dark:text-teal-300",
-    softBgClass: "bg-teal-500/8",
-  },
-  qoder: {
-    id: "qoder",
-    name: "Qoder",
-    get shortTagline() { return t("tools.qoder.short"); },
-    get tagline() { return t("tools.qoder.tagline"); },
-    icon: "/icons/qoder-cn.svg",
-    accentDot: "bg-amber-500",
-    badgeClass:
-      "border-amber-500/20 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-    softBgClass: "bg-amber-500/8",
-  },
-  qoder_cn: {
-    id: "qoder_cn",
-    name: "Qoder CN",
-    get shortTagline() { return t("tools.qoderCn.short"); },
-    get tagline() { return t("tools.qoderCn.tagline"); },
-    icon: "/icons/qoder-cn.svg",
-    accentDot: "bg-amber-500",
-    badgeClass:
-      "border-amber-500/20 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-    softBgClass: "bg-amber-500/8",
-  },
-  minimax_code_cn: {
-    id: "minimax_code_cn",
-    name: "MiniMax Code CN",
-    get shortTagline() { return t("tools.minimaxCodeCn.short"); },
-    get tagline() { return t("tools.minimaxCodeCn.tagline"); },
-    icon: "/icons/minimax-code.png?v=2",
-    accentDot: "bg-sky-500",
-    badgeClass:
-      "border-sky-500/20 bg-sky-500/10 text-sky-700 dark:text-sky-300",
-    softBgClass: "bg-sky-500/8",
-  },
-  lobsterai: {
-    id: "lobsterai",
-    name: "LobsterAI",
-    get shortTagline() { return t("tools.lobsterai.short"); },
-    get tagline() { return t("tools.lobsterai.tagline"); },
-    icon: "/icons/lobsterai.png",
-    accentDot: "bg-rose-500",
-    badgeClass:
-      "border-rose-500/20 bg-rose-500/10 text-rose-700 dark:text-rose-300",
-    softBgClass: "bg-rose-500/8",
-  },
-  doubaowork: {
-    id: "doubaowork",
-    get name() { return t("tools.doubaowork.name"); },
-    get shortTagline() { return t("tools.doubaowork.short"); },
-    get tagline() { return t("tools.doubaowork.tagline"); },
-    icon: "/icons/doubaowork.png",
-    accentDot: "bg-indigo-500",
-    badgeClass:
-      "border-indigo-500/20 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
-    softBgClass: "bg-indigo-500/8",
-  },
-  codearts: {
-    id: "codearts",
-    get name() { return t("tools.codearts.name"); },
-    get shortTagline() { return t("tools.codearts.short"); },
-    get tagline() { return t("tools.codearts.tagline"); },
-    icon: "/icons/codearts.svg",
-    accentDot: "bg-red-500",
-    badgeClass:
-      "border-red-500/20 bg-red-500/10 text-red-700 dark:text-red-300",
-    softBgClass: "bg-red-500/8",
-  },
-};
+/** `minimax_code_cn` -> `minimaxCodeCn`，用于拼内置文案的 i18n key。 */
+function toI18nSuffix(id: string): string {
+  return id.replace(/_([a-z0-9])/g, (_, char: string) => char.toUpperCase());
+}
 
-export const BUILTIN_TOOL_ORDER: ToolId[] = [
-  "trae_cn",
-  "workbuddy",
-  "qoder_cn",
-  "minimax_code_cn",
-  "lobsterai",
-  "doubaowork",
-  "codearts",
-];
+/** 内置插件的名称/标语仍以 i18n 为单一真相源；缺失时返回 undefined 交给 manifest。 */
+function builtinCopy(id: string): { name?: string; short?: string; tagline?: string } {
+  const suffix = toI18nSuffix(id);
+  const pick = (kind: "name" | "short" | "tagline"): string | undefined => {
+    const key = `tools.${suffix}.${kind}`;
+    const value = t(key as MessageKey);
+    return value === key ? undefined : value;
+  };
+  return { name: pick("name"), short: pick("short"), tagline: pick("tagline") };
+}
+
+function isBuiltinTool(
+  adapter: AdapterManifest | undefined,
+  plugin: PluginCatalogEntry | undefined
+): boolean {
+  if (plugin) return plugin.source === "builtin";
+  return adapter?.isBuiltin ?? true;
+}
 
 export function getToolBrandMeta(
   toolId: string,
   adapters?: AdapterManifest[]
 ): ToolBrandMeta {
-  const builtin = TOOL_BRAND_META[toolId];
-  if (builtin) return builtin;
+  const plugin = getPluginById(toolId);
+  const adapter = adapters?.find((item) => item.id === toolId);
+  const builtin = isBuiltinTool(adapter, plugin);
+  const copy = builtin ? builtinCopy(toolId) : {};
+  const brand = plugin?.brand;
+  const brandShort = brand?.shortTagline?.trim() || undefined;
+  const brandTagline = brand?.tagline?.trim() || undefined;
 
-  const adapter = adapters?.find((a) => a.id === toolId);
   return {
     id: toolId,
-    name: adapter?.name ?? toolId,
-    shortTagline: adapter?.isBuiltin ? t("tools.generic.builtinShort") : t("tools.generic.externalShort"),
-    tagline: adapter?.isBuiltin ? t("tools.generic.builtinTagline") : t("tools.generic.externalTagline"),
-    accentDot: "bg-zinc-500",
-    badgeClass:
-      "border-zinc-500/20 bg-zinc-500/10 text-zinc-700 dark:text-zinc-300",
-    softBgClass: "bg-zinc-500/8",
+    name: copy.name ?? plugin?.name ?? adapter?.name ?? toolId,
+    shortTagline:
+      copy.short ??
+      brandShort ??
+      (builtin ? t("tools.generic.builtinShort") : t("tools.generic.externalShort")),
+    tagline:
+      copy.tagline ??
+      brandTagline ??
+      brandShort ??
+      (builtin ? t("tools.generic.builtinTagline") : t("tools.generic.externalTagline")),
+    icon: brand?.icon,
+    accentColor: brand?.accentColor,
   };
 }
 
@@ -152,40 +72,56 @@ export interface VisibleToolEntry {
   isBuiltin: boolean;
 }
 
+/**
+ * 可见的 Egress 工具列表。
+ *
+ * 顺序来自后端 `PluginItemDto.order`（内置 manifest 声明顺序 + 外部插件），
+ * 不再维护本地 `BUILTIN_TOOL_ORDER`。浏览器预览 / 单元测试没有插件目录时，
+ * 退化为适配器返回顺序。
+ */
 export function getVisibleTools(
   adapters: AdapterManifest[],
   _locale?: string
 ): VisibleToolEntry[] {
   void _locale;
   const byId = new Map<string, AdapterManifest>();
-  for (const ad of adapters) {
-    byId.set(ad.id, ad);
-  }
+  for (const adapter of adapters) byId.set(adapter.id, adapter);
 
-  const orderedIds: string[] = [];
-  for (const id of BUILTIN_TOOL_ORDER) {
-    if (byId.has(id) || adapters.length === 0) {
-      orderedIds.push(id);
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const push = (id: string) => {
+    if (!seen.has(id)) {
+      seen.add(id);
+      ordered.push(id);
     }
-  }
-  for (const ad of adapters) {
-    if (!orderedIds.includes(ad.id)) {
-      orderedIds.push(ad.id);
-    }
-  }
+  };
 
-  return orderedIds.map((id) => {
-    const meta = getToolBrandMeta(id, adapters);
-    const ad = byId.get(id);
-    const hasBuiltinMeta = Boolean(TOOL_BRAND_META[id]);
-    return {
-      id,
-      name: hasBuiltinMeta ? meta.name : (ad?.name ?? meta.name),
-      shortTagline: meta.shortTagline,
-      tagline: meta.tagline,
-      isBuiltin: ad?.isBuiltin ?? true,
-    };
-  });
+  const catalogEgress = getEgressPlugins();
+  if (catalogEgress.length > 0) {
+    for (const plugin of catalogEgress) push(plugin.id);
+  } else {
+    for (const adapter of adapters) push(adapter.id);
+  }
+  for (const adapter of adapters) push(adapter.id);
+
+  return ordered
+    .filter((id) => adapters.length === 0 || byId.has(id))
+    .map((id) => {
+      const meta = getToolBrandMeta(id, adapters);
+      const adapter = byId.get(id);
+      return {
+        id,
+        name: meta.name,
+        shortTagline: meta.shortTagline,
+        tagline: meta.tagline,
+        isBuiltin: adapter?.isBuiltin ?? getPluginById(id)?.source === "builtin",
+      };
+    });
+}
+
+/** 供筛选器/分组使用的工具展示顺序；没有目录时返回空数组。 */
+export function getToolDisplayOrder(): string[] {
+  return getEgressPlugins().map((plugin) => plugin.id);
 }
 
 export function getAgentDisplayName(agentId: string, fallbackName: string): string {

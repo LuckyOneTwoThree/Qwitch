@@ -303,7 +303,7 @@ describe("sortAccountsForFlatView", () => {
     expect(sorted.map((a) => a.id)).toEqual(["x", "c", "a", "n"]);
   });
 
-  it("层内按工具顺序排列，与分组视图的 BUILTIN_TOOL_ORDER 一致", () => {
+  it("层内按工具顺序排列，与分组视图的插件顺序一致", () => {
     // 全部为 normal 层，验证工具顺序为 trae → workbuddy → qoder → minimax → lobsterai → doubaowork
     const accounts = [
       makeAcc({ id: "dw", toolId: "doubaowork", label: "豆包工作" }),

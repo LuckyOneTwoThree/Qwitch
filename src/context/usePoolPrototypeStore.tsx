@@ -9,6 +9,7 @@ import React, {
 } from "react";
 import { t } from "../i18n";
 import { splitModelTierId } from "../domain/modelMeta";
+import { getToolBrandMeta } from "../domain/toolRegistry";
 import type { ToastTone } from "../types/qwitch";
 import {
   EMPTY_GUARD,
@@ -38,7 +39,6 @@ import {
   INITIAL_POOLS,
   INITIAL_ROUTING_TRACES,
   MEMBER_TIER_META,
-  TOOL_SHORT_LABELS,
   UPSTREAM_MODEL_OPTIONS,
   buildAgentConfigSnippets,
   buildClaudeModelAlias,
@@ -3111,7 +3111,7 @@ export function PoolPrototypeProvider({
       setPools(updatedPools);
       setRawBindings(updatedBindings);
 
-      const toolLabel = TOOL_SHORT_LABELS[toolId] ?? toolId;
+      const toolLabel = getToolBrandMeta(toolId).name;
       if (opts?.skipWrite) return;
       queueModelWrite({
         agentId,
@@ -3266,7 +3266,7 @@ export function PoolPrototypeProvider({
       setPools(updatedPools);
       setRawBindings(updatedBindings);
 
-      const toolLabel = TOOL_SHORT_LABELS[toolId] ?? toolId;
+      const toolLabel = getToolBrandMeta(toolId).name;
       notify(t("pool.toast.defaultModelSet", { tool: toolLabel, model: bare }), "success");
 
       cancelPendingModelWrites(agentId, toolId);
@@ -3506,7 +3506,7 @@ export function PoolPrototypeProvider({
         );
       }
       notify(
-        t("pool.toast.scheduleSyncedAll", { tool: TOOL_SHORT_LABELS[toolId] ?? toolId }),
+        t("pool.toast.scheduleSyncedAll", { tool: getToolBrandMeta(toolId).name }),
         "success"
       );
     },
@@ -3588,7 +3588,7 @@ export function PoolPrototypeProvider({
     ): number => {
       if (fromAgentId === toAgentId) return 0;
       const silent = opts?.silent ?? false;
-      const toolLabel = TOOL_SHORT_LABELS[toolId] ?? toolId;
+      const toolLabel = getToolBrandMeta(toolId).name;
       if (getAgentToolEnabledModelIds(fromAgentId, toolId).length === 0) {
         if (!silent) {
           const fromName =
@@ -3673,7 +3673,7 @@ export function PoolPrototypeProvider({
   /** 把当前 Agent 的模型方案同步到其余全部 Agent（仅当前订阅工具）。 */
   const syncAgentToolModelPlanToAllAgents = useCallback(
     (sourceAgentId: TargetAgentId, toolId: string): number => {
-      const toolLabel = TOOL_SHORT_LABELS[toolId] ?? toolId;
+      const toolLabel = getToolBrandMeta(toolId).name;
       let synced = 0;
       for (const targetAgentId of agentBindings.map((b) => b.agentId)) {
         if (targetAgentId === sourceAgentId) continue;

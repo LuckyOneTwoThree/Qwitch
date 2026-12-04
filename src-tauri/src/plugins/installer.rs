@@ -40,6 +40,8 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
         return Err(format!("非法插件 ID: {}", manifest.id));
     }
 
+    validate_min_qwitch_version(&manifest)?;
+
     if manifest.transport == PluginTransport::Subprocess {
         let entry = manifest
             .entry
@@ -70,6 +72,31 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
 
     let hash = adapter_content_hash(dir)?;
     Ok((manifest, hash))
+}
+
+/// 校验插件声明的最低主程序版本（含）：不满足时在解包/落盘前拦截。
+///
+/// `minQwitchVersion` 是精确版本号（如 `0.9.14`），语义为「当前 Qwitch >= 该版本」。
+/// 内置插件不声明该字段，永远通过。
+fn validate_min_qwitch_version(manifest: &PluginManifest) -> Result<(), String> {
+    let Some(raw) = manifest.min_qwitch_version.as_deref() else {
+        return Ok(());
+    };
+    let min = semver::Version::parse(raw).map_err(|e| {
+        format!(
+            "插件 {} 的 minQwitchVersion 非法（{raw}）：{e}",
+            manifest.id
+        )
+    })?;
+    let current = semver::Version::parse(env!("CARGO_PKG_VERSION"))
+        .map_err(|e| format!("读取当前 Qwitch 版本失败：{e}"))?;
+    if current < min {
+        return Err(format!(
+            "插件 {} 要求 Qwitch >= {min}，当前版本为 {current}，请先升级 Qwitch 再安装",
+            manifest.id
+        ));
+    }
+    Ok(())
 }
 
 fn create_staging_dir(data_dir: &Path) -> Result<PathBuf, String> {
@@ -525,6 +552,34 @@ mod tests {
 
         assert!(remove_external_plugin_dir(&root, "qoder_custom").unwrap());
         assert!(scan_external_plugins_v2(&root).is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_plugin_requiring_newer_qwitch() {
+        let root = std::env::temp_dir().join(format!("qwitch_minver_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let manifest = |min_ver: &str| {
+            serde_json::json!({
+                "schemaVersion": 2,
+                "id": "future_plugin",
+                "name": "Future",
+                "version": "0.1.0",
+                "kind": "ingress",
+                "transport": "declarative",
+                "minQwitchVersion": min_ver
+            })
+            .to_string()
+        };
+
+        std::fs::write(root.join("manifest.json"), manifest("999.0.0")).unwrap();
+        let err = validate_plugin_dir(&root).expect_err("未来版本插件必须被拦截");
+        assert!(err.contains("minQwitchVersion") || err.contains("Qwitch"));
+        assert!(err.contains("999.0.0"), "错误信息应包含要求版本：{err}");
+
+        std::fs::write(root.join("manifest.json"), manifest("0.0.1")).unwrap();
+        assert!(validate_plugin_dir(&root).is_ok(), "旧版本要求应放行");
 
         let _ = std::fs::remove_dir_all(&root);
     }

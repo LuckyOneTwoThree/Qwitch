@@ -1402,8 +1402,13 @@ fn validate_trae_callback_origin(req_str: &str) -> Result<Option<String>, ()> {
         if !is_allowed_trae_callback_source(&ref_url) {
             return Err(());
         }
+        return Ok(None);
     }
-    Ok(None)
+    // 两个头都没有就一律拒绝：Trae 的真实回调是授权页用 fetch/XHR 打过来的（代码里为此
+    // 专门处理了 OPTIONS 预检与 Private-Network 头），必然带 Origin。放行「无头」请求等于
+    // 给任意网页（`referrerpolicy="no-referrer"` 的 img/导航）与本地进程留了凭据注入入口：
+    // 只要猜中随机端口，就能把自己的 userJwt 塞进用户的 Qwitch 账号。
+    Err(())
 }
 
 fn trae_cors_headers(allowed_origin: Option<&str>) -> String {
@@ -1674,8 +1679,13 @@ mod tests {
             Some("https://www.trae.cn")
         );
 
-        let ok_no_origin = "GET /authorize?userJwt=x HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n";
-        assert_eq!(validate_trae_callback_origin(ok_no_origin).unwrap(), None);
+        let ok_referer = "GET /authorize?userJwt=x HTTP/1.1\r\nReferer: https://www.trae.cn/authorization\r\n\r\n";
+        assert_eq!(validate_trae_callback_origin(ok_referer).unwrap(), None);
+
+        // 两个头都缺失：必须拒绝，否则网页（no-referrer 的 img/导航）与本地进程
+        // 只要猜中随机端口就能把自己的 userJwt 注入用户账号
+        let no_headers = "GET /authorize?userJwt=x HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n";
+        assert!(validate_trae_callback_origin(no_headers).is_err());
 
         let bad_origin =
             "GET /authorize?userJwt=evil HTTP/1.1\r\nOrigin: https://evil.example\r\n\r\n";

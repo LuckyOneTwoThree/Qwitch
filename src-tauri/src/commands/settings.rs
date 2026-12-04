@@ -630,6 +630,14 @@ pub(crate) fn preserve_isolated_trae_device_identity(
         trae_snapshot_device_id(stored),
         trae_snapshot_device_id(incoming),
     ) else {
+        // 两侧有一侧读不到 device_id 就无法比对，保护会静默跳过：本机设备身份可能就此
+        // 覆盖掉隔离设备的身份，导致多设备签到静默失效。必须留痕，不能无声返回。
+        eprintln!(
+            "Qwitch 账号 {} 保活同步未能比对设备身份（库内 device_id={}，本机 device_id={}），隔离设备身份保护已跳过",
+            stored.uid,
+            trae_snapshot_device_id(stored).is_some(),
+            trae_snapshot_device_id(incoming).is_some()
+        );
         return;
     };
     if stored_dev == incoming_dev {
@@ -639,9 +647,17 @@ pub(crate) fn preserve_isolated_trae_device_identity(
         files: stored_files,
     } = &stored.payload
     else {
+        eprintln!(
+            "Qwitch 账号 {} 库内凭据不是本机快照形态，隔离设备身份保护已跳过（device_id {} != {}）",
+            stored.uid, stored_dev, incoming_dev
+        );
         return;
     };
     let Some(device_blob) = stored_files.get("trae_device.json").cloned() else {
+        eprintln!(
+            "Qwitch 账号 {} 库内快照缺少 trae_device.json，隔离设备身份保护已跳过（device_id {} != {}）",
+            stored.uid, stored_dev, incoming_dev
+        );
         return;
     };
     if let CredentialPayload::LocalSnapshot {

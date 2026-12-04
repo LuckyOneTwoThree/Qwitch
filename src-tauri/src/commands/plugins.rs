@@ -230,6 +230,20 @@ pub async fn install_external_plugin_cmd(
     let hash_preview: String = staged.content_hash.chars().take(12).collect();
     let kind_str = format!("{:?}", staged.manifest.kind);
     let transport_str = format!("{:?}", staged.manifest.transport);
+    // 确认框必须展示「会执行什么 / 会把凭据发到哪里」：入口命令与 base_url
+    let entry_command = staged.manifest.entry.as_ref().map(|e| {
+        if e.args.is_empty() {
+            e.command.clone()
+        } else {
+            format!("{} {}", e.command, e.args.join(" "))
+        }
+    });
+    let base_url = staged
+        .manifest
+        .egress_profile
+        .as_ref()
+        .and_then(|p| p.declarative_http.as_ref())
+        .map(|h| h.base_url.clone());
     let (title, detail) = crate::i18n::plugin_install_dialog(
         locale,
         staged.overrides_builtin,
@@ -239,6 +253,8 @@ pub async fn install_external_plugin_cmd(
         &kind_str,
         &transport_str,
         &hash_preview,
+        entry_command.as_deref(),
+        base_url.as_deref(),
     );
 
     let level = if staged.overrides_builtin {

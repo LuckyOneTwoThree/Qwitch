@@ -329,7 +329,21 @@ pub fn plugin_install_dialog(
     kind: &str,
     transport: &str,
     hash_preview: &str,
+    entry_command: Option<&str>,
+    base_url: Option<&str>,
 ) -> (String, String) {
+    // 入口命令与 base_url 是这份插件「真正会执行什么 / 会把凭据发到哪里」的直接证据，
+    // 确认框必须列出来，否则用户只能凭名字判断来源可信度。
+    let extra = {
+        let mut s = String::new();
+        if let Some(cmd) = entry_command.filter(|c| !c.trim().is_empty()) {
+            s.push_str(&format!("入口命令：{cmd}\n"));
+        }
+        if let Some(url) = base_url.filter(|u| !u.trim().is_empty()) {
+            s.push_str(&format!("上游地址：{url}\n"));
+        }
+        s
+    };
     match locale {
         ResolvedLocale::ZhCn => {
             let title = if overrides_builtin {
@@ -343,7 +357,7 @@ pub fn plugin_install_dialog(
                 ""
             };
             let detail = format!(
-                "插件名称：{name}\n插件 ID：{id}\n版本：{version}\n类型：{kind} / {transport}\nSHA-256 指纹：{hash_preview}…{override_notice}\n\n仅在你确认该插件来源可信时继续安装。"
+                "插件名称：{name}\n插件 ID：{id}\n版本：{version}\n类型：{kind} / {transport}\n{extra}SHA-256 指纹：{hash_preview}…{override_notice}\n\n仅在你确认该插件来源可信时继续安装。"
             );
             (title.to_string(), detail)
         }
@@ -359,7 +373,7 @@ pub fn plugin_install_dialog(
                 ""
             };
             let detail = format!(
-                "外掛名稱：{name}\n外掛 ID：{id}\n版本：{version}\n類型：{kind} / {transport}\nSHA-256 指紋：{hash_preview}…{override_notice}\n\n僅在你確認此外掛來源可信時繼續安裝。"
+                "外掛名稱：{name}\n外掛 ID：{id}\n版本：{version}\n類型：{kind} / {transport}\n{extra}SHA-256 指紋：{hash_preview}…{override_notice}\n\n僅在你確認此外掛來源可信時繼續安裝。"
             );
             (title.to_string(), detail)
         }
@@ -375,7 +389,7 @@ pub fn plugin_install_dialog(
                 ""
             };
             let detail = format!(
-                "Plugin: {name}\nID: {id}\nVersion: {version}\nType: {kind} / {transport}\nSHA-256: {hash_preview}…{override_notice}\n\nContinue only if you trust the source of this plugin."
+                "Plugin: {name}\nID: {id}\nVersion: {version}\nType: {kind} / {transport}\n{extra}SHA-256: {hash_preview}…{override_notice}\n\nContinue only if you trust the source of this plugin."
             );
             (title.to_string(), detail)
         }
@@ -648,9 +662,14 @@ mod tests {
                 "Egress",
                 "Subprocess",
                 "abcdef123456",
+                Some("node index.js --serve"),
+                Some("https://api.example.com"),
             );
             assert!(!title.is_empty());
             assert!(detail.contains("my_plugin"));
+            // 入口命令与上游地址必须出现在确认框里，否则用户无法判断插件真正会做什么
+            assert!(detail.contains("node index.js --serve"), "{detail}");
+            assert!(detail.contains("https://api.example.com"), "{detail}");
             assert!(!plugin_install_cancelled(locale).is_empty());
             assert!(!file_dialog_filter_plugin(locale).is_empty());
             assert!(!file_dialog_filter_trae_export(locale).is_empty());

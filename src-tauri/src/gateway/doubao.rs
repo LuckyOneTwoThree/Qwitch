@@ -971,18 +971,32 @@ impl SseEventBuffer {
         // 统一之后只需要找 "\n\n" 一种分帧符。
         self.buf
             .extend(chunk.iter().copied().filter(|b| *b != b'\r'));
+        // 一次遍历切出所有完整事件块，最后只 drain 一次：逐块 drain + 每次从头重扫
+        // 在单个大 chunk 里会退化成 O(n²)（每个事件都要 memmove 整份剩余缓冲）。
         let mut out = Vec::new();
-        while let Some(pos) = find_subslice(&self.buf, b"\n\n") {
-            let block: Vec<u8> = self.buf.drain(..pos + 2).collect();
-            let text = String::from_utf8_lossy(&block).to_string();
+        let mut cursor = 0usize;
+        while let Some(rel) = find_subslice(&self.buf[cursor..], b"\n\n") {
+            let end = cursor + rel + 2;
+            let text = String::from_utf8_lossy(&self.buf[cursor..end]).to_string();
             if let Some(ev) = parse_event_block(&text) {
                 out.push(ev);
             }
+            cursor = end;
+        }
+        if cursor > 0 {
+            self.buf.drain(..cursor);
         }
         if self.buf.len() > MAX_DOUBAO_STREAM_BUFFER_BYTES {
-            // 防止缺少 `\n\n` 分隔符的畸形流无限撑爆内存
+            // 防止缺少 `\n\n` 分隔符的畸形流无限撑爆内存。
+            // 保留点必须对齐到行首：否则会从 UTF-8 多字节字符中间切开，残留半个事件
+            // 被 lossy 解码成一串 U+FFFD，还会污染紧随其后的正常事件。
             let keep_from = self.buf.len() - MAX_DOUBAO_STREAM_BUFFER_BYTES / 2;
-            self.buf.drain(..keep_from);
+            let aligned = self.buf[keep_from..]
+                .iter()
+                .position(|b| *b == b'\n')
+                .map(|p| keep_from + p + 1)
+                .unwrap_or(self.buf.len());
+            self.buf.drain(..aligned);
         }
         out
     }
@@ -1361,7 +1375,10 @@ const MAX_CONCURRENT_PER_ACCOUNT: usize = 2;
 
 /// 首帧预读超时：在此时间内必须拿到首个有效增量或明确错误，
 /// 否则返回 502 让网关触发账号冷却或故障转移，而不是先吐假 200。
-const FIRST_EVENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+///
+/// 必须覆盖实测最坏首字延迟：豆包网页出口冷启动/长思考时 TTFB 实测可达 398s，
+/// 旧的 45s 会把健康账号的正常慢启动误判成故障（502 → 冷却 → 故障转移）。
+const FIRST_EVENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(420);
 
 /// 上游空闲超时：这么久没有任何数据就判定流已死，给客户端一个明确错误，
 /// 而不是让它无限等待。

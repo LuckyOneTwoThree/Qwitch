@@ -273,6 +273,9 @@ impl QwitchDatabase {
         }
 
         if let Some(ref ids) = req.ids {
+            // 按 400 条分批是为了避开 SQLite 变量数上限；分批之间必须放进同一事务，
+            // 否则中途失败会留下一半已删一半未删的状态，用户只能靠肉眼核对哪些还在。
+            let tx = conn.unchecked_transaction()?;
             let mut total = 0usize;
             for chunk in ids.chunks(400) {
                 let mut chunk_clauses = clauses.clone();
@@ -283,8 +286,9 @@ impl QwitchDatabase {
                     chunk_params.push(Value::Integer(*id));
                 }
                 let sql = format!("{sql_prefix} WHERE {}", chunk_clauses.join(" AND "));
-                total += conn.execute(&sql, params_from_iter(chunk_params))?;
+                total += tx.execute(&sql, params_from_iter(chunk_params))?;
             }
+            tx.commit()?;
             return Ok(total);
         }
 

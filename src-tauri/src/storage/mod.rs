@@ -1584,7 +1584,10 @@ impl QwitchDatabase {
             .unwrap_or_else(|_| Utc::now())
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
-        conn.execute(
+        // 插入与裁剪放同一事务：分开执行时，裁剪失败会留下超过 20 条的历史快照
+        // （本次插入已生效），长期运行会让额度快照表持续膨胀。
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO quota_snapshots (id, account_id, plan_name, claim_status, buckets_json, fetched_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
@@ -1597,7 +1600,7 @@ impl QwitchDatabase {
             ],
         )?;
         // 单账号最多保留最近 20 条额度快照，防止长期运行导致数据库膨胀
-        let _ = conn.execute(
+        tx.execute(
             "DELETE FROM quota_snapshots
              WHERE account_id = ?1
                AND id NOT IN (
@@ -1607,7 +1610,8 @@ impl QwitchDatabase {
                    LIMIT 20
                )",
             params![account_id],
-        );
+        )?;
+        tx.commit()?;
         Ok(())
     }
 }

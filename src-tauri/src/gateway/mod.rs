@@ -490,19 +490,29 @@ impl GatewayRuntime {
                             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                             continue;
                         };
-                        let Ok(permit) = conn_sem.clone().try_acquire_owned() else {
-                            let _ = tokio::time::timeout(
-                                std::time::Duration::from_secs(1),
-                                write_http_response(
-                                    &mut stream,
-                                    "503 Service Unavailable",
-                                    "application/json",
-                                    br#"{"error":"Gateway connection limit reached"}"#,
-                                    &[],
-                                ),
-                            )
-                            .await;
-                            continue;
+                        // 并发额度满了先短暂排队（吸收 Agent 的突发并发），仍拿不到再回
+                        // 503 + Retry-After，让客户端知道该重试而不是当成硬失败。
+                        let permit = match tokio::time::timeout(
+                            std::time::Duration::from_secs(2),
+                            conn_sem.clone().acquire_owned(),
+                        )
+                        .await
+                        {
+                            Ok(Ok(permit)) => permit,
+                            _ => {
+                                let _ = tokio::time::timeout(
+                                    std::time::Duration::from_secs(1),
+                                    write_http_response(
+                                        &mut stream,
+                                        "503 Service Unavailable",
+                                        "application/json",
+                                        br#"{"error":"Gateway connection limit reached"}"#,
+                                        &[("Retry-After", "1")],
+                                    ),
+                                )
+                                .await;
+                                continue;
+                            }
                         };
                         let rt = Arc::clone(&runtime);
                         let db_c = Arc::clone(&db);
@@ -2584,7 +2594,16 @@ fn build_trae_body_with_route(ir_req: &IrRequest, route: &TraeRouteMeta) -> Resu
         .filter(|s| !s.is_empty())
     {
         Some(sk) => stable_session_uuid(sk),
-        None => Uuid::new_v4().to_string(),
+        None => {
+            // 客户端没带会话标识时只能回退随机：Trae 会把每轮当新会话，多轮 Agent 任务会
+            // 退化成「回个短句、不干活」。这里不猜内容哈希兜底（会把两段无关对话串成同一
+            // 会话，风险更大），只留痕便于定位是哪个客户端没带会话头。
+            eprintln!(
+                "Qwitch Trae 请求缺少会话标识（x-conversation-id / x-session-id），session_id 回退随机，多轮上下文可能丢失（model={}）",
+                ir_req.model
+            );
+            Uuid::new_v4().to_string()
+        }
     };
     let mut body = json!({
         "messages": messages,
@@ -2988,6 +3007,16 @@ pub(crate) async fn send_trae_stream(
     }
 
     // 正常：把 Trae 原生 SSE 转成 OpenAI chat.completion.chunk SSE 字节
+    if !turn.terminated {
+        // 上游没给终止事件（done / [DONE] / 显式 finish_reason）就断了：这一轮是截断的。
+        // 照旧发 finish_reason:"stop" 会让客户端把半截回复当完整回合写进会话历史。
+        // 按 OpenAI 语义改成 "length"，客户端会按「被截断」处理（续写或重试）。
+        eprintln!(
+            "Qwitch Trae 上游流缺少终止事件，按截断处理（finish_reason=length，model={}）",
+            ir_req.model
+        );
+        turn.finish_reason = "length".to_string();
+    }
     let openai_sse = render_trae_turn(turn, &ir_req.model, &tool_names);
     Ok(synthetic_response(
         reqwest::StatusCode::OK,
@@ -3526,6 +3555,9 @@ struct TraeTurn {
     native: Vec<TraeNativeCall>,
     /// OpenAI 语义的结束原因
     finish_reason: String,
+    /// 是否见过上游的终止事件（`done` / `response_done` / `stream_done` / `[DONE]`）
+    /// 或显式 `finish_reason`。缺终止事件说明上游流被截断，不能当正常收尾交给客户端。
+    terminated: bool,
     usage: Option<Value>,
 }
 
@@ -3546,6 +3578,7 @@ impl TraeTurn {
         self.text = next.text;
         self.native = next.native;
         self.finish_reason = next.finish_reason;
+        self.terminated = next.terminated;
         if next.usage.is_some() {
             self.usage = next.usage;
         }
@@ -3574,7 +3607,11 @@ fn parse_trae_sse(raw: &str) -> TraeTurn {
                 data_line = d.trim().to_string();
             }
         }
-        if data_line.is_empty() || data_line == "[DONE]" {
+        if data_line.is_empty() {
+            continue;
+        }
+        if data_line == "[DONE]" {
+            turn.terminated = true;
             continue;
         }
         let Ok(v) = serde_json::from_str::<Value>(&data_line) else {
@@ -3591,11 +3628,13 @@ fn parse_trae_sse(raw: &str) -> TraeTurn {
                 }
             }
             if event == "done" || event == "response_done" || event == "stream_done" {
+                turn.terminated = true;
                 if let Some(u) = v.get("usage").and_then(tokens_of_trae) {
                     turn.usage = Some(u);
                 }
             }
             if let Some(fr) = v.get("finish_reason").and_then(Value::as_str) {
+                turn.terminated = true;
                 turn.finish_reason = match fr.to_lowercase().as_str() {
                     "length" | "max_tokens" | "max_output_tokens" | "max_length" => {
                         "length".to_string()
@@ -3641,6 +3680,7 @@ fn parse_trae_sse(raw: &str) -> TraeTurn {
             turn.usage = Some(u);
         }
         if let Some(fr) = v.get("finish_reason").and_then(Value::as_str) {
+            turn.terminated = true;
             turn.finish_reason = match fr.to_lowercase().as_str() {
                 "length" | "max_tokens" | "max_output_tokens" | "max_length" => {
                     "length".to_string()
@@ -4342,7 +4382,10 @@ async fn relay_openai_chat_to_anthropic(
     write_sse_frame(
         stream,
         Some("message_delta"),
-        &json!({"type":"message_delta","delta":{"stop_reason":stop,"stop_sequence":null},"usage":{"output_tokens":st.out_tokens}}).to_string(),
+        // message_start 里的 input_tokens 只能先填 0（OpenAI 上游的 usage 到流尾才知道），
+        // 所以收尾帧必须把 input_tokens 一并带上，否则客户端的上下文占用统计恒为 0，
+        // 会一直不触发压缩直到被上游拒掉。
+        &json!({"type":"message_delta","delta":{"stop_reason":stop,"stop_sequence":null},"usage":{"input_tokens":st.in_tokens,"output_tokens":st.out_tokens}}).to_string(),
     )
     .await?;
     write_sse_frame(
@@ -5304,7 +5347,10 @@ pub(crate) async fn call_standard_http_buffered(
     for (k, v) in &extra_headers {
         req = req.header(*k, v);
     }
-    let resp = req.send().await.map_err(|e| format!("上游请求失败: {e}"))?;
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("上游请求失败: {}", e.without_url()))?;
     let code = resp.status().as_u16();
     let text = read_bounded_response_text(resp, "standard_http").await?;
     Ok((code, text))
@@ -5345,7 +5391,10 @@ pub(crate) async fn call_minimax_buffered(
     for (k, v) in &extra_headers {
         req = req.header(*k, v);
     }
-    let resp = req.send().await.map_err(|e| format!("上游请求失败: {e}"))?;
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("上游请求失败: {}", e.without_url()))?;
     let code = resp.status().as_u16();
     let text = read_bounded_response_text(resp, "minimax").await?;
     Ok((code, text))
@@ -5400,7 +5449,10 @@ pub(crate) async fn send_workbuddy_stream(
             req = req.header(*k, v);
         }
 
-        let resp = req.send().await.map_err(|e| format!("上游请求失败: {e}"))?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("上游请求失败: {}", e.without_url()))?;
         if resp.status().is_success() || attempt == 1 {
             return Ok(resp);
         }
@@ -5464,7 +5516,10 @@ pub(crate) async fn call_workbuddy_buffered(
             req = req.header(*k, v);
         }
 
-        let resp = req.send().await.map_err(|e| format!("上游请求失败: {e}"))?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("上游请求失败: {}", e.without_url()))?;
         let code = resp.status().as_u16();
         let text = read_bounded_response_text(resp, "workbuddy").await?;
         if attempt == 0
@@ -6320,7 +6375,9 @@ async fn handle_http_connection(
     }
 
     if method == "POST" && path == "/v1/messages/count_tokens" {
-        let est = (body_bytes.len() / 4).max(16);
+        // 按字符数估而不是按字节数/4：中文一个汉字占 3 字节 UTF-8，按字节算会把中文内容
+        // 低估到 1/3 以下，Agent 据此裁剪上下文时会过早截断。
+        let est = String::from_utf8_lossy(&body_bytes).chars().count().max(16) as u64;
         let out = json!({ "input_tokens": est, "estimated": true });
         return write_http_response(
             stream,

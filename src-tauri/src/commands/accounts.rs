@@ -813,12 +813,52 @@ pub async fn refresh_quota_batch(
 
     tokio::spawn(async move {
         let _guard = guard;
-        let _ = scheduler
-            .run_quota_refresh_batch(&app, &db, &master_key, &adapters, account_ids, jitter)
-            .await;
+        let total = account_ids.len();
+        // 无论正常结束、提前返回还是 panic，都必须发一次终态事件：前端以
+        // `batchProgress.running` 为守卫，一旦收不到 running=false 就会永久卡在运行态，
+        // 用户既看不到失败原因也无法再次发起批量。
+        let outcome = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+            scheduler.run_quota_refresh_batch(
+                &app,
+                &db,
+                &master_key,
+                &adapters,
+                account_ids,
+                jitter,
+            ),
+        ))
+        .await;
+        emit_batch_terminal(&app, "refresh", total, outcome.is_err());
     });
 
     Ok(())
+}
+
+/// 批量任务的终态事件兜底：正常结束时是一次幂等重复，异常/panic 时是唯一的解锁信号。
+///
+/// 前端以 `batchProgress.running` 为守卫（见 `useAccountStore`），收不到 `running=false`
+/// 就会永久卡在运行态：用户看不到失败原因，也无法再次发起批量。
+fn emit_batch_terminal(app: &AppHandle, action: &str, total: usize, panicked: bool) {
+    if panicked {
+        eprintln!("Qwitch 批量{action}任务 panic，已补发终态事件");
+    }
+    let _ = app.emit(
+        "qwitch://batch-progress",
+        crate::scheduler::BatchProgressEvent {
+            action: action.to_string(),
+            running: false,
+            total,
+            completed: total,
+            current_label: None,
+            phase: "done".into(),
+            jitter_seconds: None,
+            summary_text: Some(if panicked {
+                "批量任务异常终止，已中断".to_string()
+            } else {
+                "批量任务已完成".to_string()
+            }),
+        },
+    );
 }
 
 #[tauri::command]
@@ -877,100 +917,106 @@ pub async fn claim_daily_batch(
 
     tokio::spawn(async move {
         let _guard = guard;
+        let total_for_terminal = total;
 
-        // 按「是否需要冷切桌面端」分流：豆包等签到绑定本机在登账号的工具，
-        // 必须串行冷切后领取；其余纯网络工具沿用现有并发批处理。
-        let (switch_ids, network_ids): (Vec<String>, Vec<String>) = {
-            let mut switch_ids = Vec::new();
-            let mut network_ids = Vec::new();
-            for id in &account_ids {
-                let needs_switch = db
-                    .get_account_summary(id)
-                    .ok()
-                    .and_then(|s| adapters.get(&s.tool_id).cloned())
-                    .map(|a| a.manifest().capabilities.claim_requires_client_switch)
-                    .unwrap_or(false);
-                if needs_switch {
-                    switch_ids.push(id.clone());
-                } else {
-                    network_ids.push(id.clone());
+        let outcome = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(async {
+            // 按「是否需要冷切桌面端」分流：豆包等签到绑定本机在登账号的工具，
+            // 必须串行冷切后领取；其余纯网络工具沿用现有并发批处理。
+            let (switch_ids, network_ids): (Vec<String>, Vec<String>) = {
+                let mut switch_ids = Vec::new();
+                let mut network_ids = Vec::new();
+                for id in &account_ids {
+                    let needs_switch = db
+                        .get_account_summary(id)
+                        .ok()
+                        .and_then(|s| adapters.get(&s.tool_id).cloned())
+                        .map(|a| a.manifest().capabilities.claim_requires_client_switch)
+                        .unwrap_or(false);
+                    if needs_switch {
+                        switch_ids.push(id.clone());
+                    } else {
+                        network_ids.push(id.clone());
+                    }
                 }
-            }
-            (switch_ids, network_ids)
-        };
-
-        struct ChainedClaimSink<'a>(&'a AppHandle);
-        impl crate::scheduler::SchedulerEventSink for ChainedClaimSink<'_> {
-            fn emit_batch_progress(&self, mut event: crate::scheduler::BatchProgressEvent) {
-                if event.phase == "done" && !event.running {
-                    event.running = true;
-                    event.phase = "checking".into();
-                    event.summary_text = Some("纯网络账号领取完成，正在进入桌面冷切领取…".into());
-                }
-                let _ = self.0.emit("qwitch://batch-progress", event);
-            }
-
-            fn emit_account_updated(&self, account_id: &str) {
-                let _ = self.0.emit("qwitch://account-updated", account_id);
-            }
-
-            fn emit_logs_updated(&self) {
-                let _ = self.0.emit("qwitch://logs-updated", ());
-            }
-        }
-
-        if !network_ids.is_empty() {
-            if !switch_ids.is_empty() {
-                let sink = ChainedClaimSink(&app);
-                let _ = scheduler
-                    .run_daily_claim_batch_with_sink(
-                        &sink,
-                        &db,
-                        &master_key,
-                        &adapters,
-                        network_ids,
-                        jitter.clone(),
-                        (1200, 2600),
-                    )
-                    .await;
-            } else {
-                let _ = scheduler
-                    .run_daily_claim_batch(
-                        &app,
-                        &db,
-                        &master_key,
-                        &adapters,
-                        network_ids,
-                        jitter.clone(),
-                    )
-                    .await;
-            }
-        }
-
-        if !switch_ids.is_empty() {
-            let switcher = crate::commands::switch::AppStateClientSwitcher {
-                app: app.clone(),
-                db: Arc::clone(&db),
-                master_key,
-                host: Arc::clone(&host),
-                adapters: Arc::clone(&adapters),
-                switching_in_progress: Arc::clone(&switching_in_progress),
-                tray_blur_suppress_until_ms: Arc::clone(&tray_blur_suppress_until_ms),
-                gateway: Arc::clone(&gateway),
-                force_kill: true,
+                (switch_ids, network_ids)
             };
-            let _ = scheduler
-                .run_daily_claim_switch_batch_with_sink(
-                    &app,
-                    &switcher,
-                    &db,
-                    &master_key,
-                    &adapters,
-                    switch_ids,
-                    jitter,
-                )
-                .await;
-        }
+
+            struct ChainedClaimSink<'a>(&'a AppHandle);
+            impl crate::scheduler::SchedulerEventSink for ChainedClaimSink<'_> {
+                fn emit_batch_progress(&self, mut event: crate::scheduler::BatchProgressEvent) {
+                    if event.phase == "done" && !event.running {
+                        event.running = true;
+                        event.phase = "checking".into();
+                        event.summary_text =
+                            Some("纯网络账号领取完成，正在进入桌面冷切领取…".into());
+                    }
+                    let _ = self.0.emit("qwitch://batch-progress", event);
+                }
+
+                fn emit_account_updated(&self, account_id: &str) {
+                    let _ = self.0.emit("qwitch://account-updated", account_id);
+                }
+
+                fn emit_logs_updated(&self) {
+                    let _ = self.0.emit("qwitch://logs-updated", ());
+                }
+            }
+
+            if !network_ids.is_empty() {
+                if !switch_ids.is_empty() {
+                    let sink = ChainedClaimSink(&app);
+                    let _ = scheduler
+                        .run_daily_claim_batch_with_sink(
+                            &sink,
+                            &db,
+                            &master_key,
+                            &adapters,
+                            network_ids,
+                            jitter.clone(),
+                            (1200, 2600),
+                        )
+                        .await;
+                } else {
+                    let _ = scheduler
+                        .run_daily_claim_batch(
+                            &app,
+                            &db,
+                            &master_key,
+                            &adapters,
+                            network_ids,
+                            jitter.clone(),
+                        )
+                        .await;
+                }
+            }
+
+            if !switch_ids.is_empty() {
+                let switcher = crate::commands::switch::AppStateClientSwitcher {
+                    app: app.clone(),
+                    db: Arc::clone(&db),
+                    master_key,
+                    host: Arc::clone(&host),
+                    adapters: Arc::clone(&adapters),
+                    switching_in_progress: Arc::clone(&switching_in_progress),
+                    tray_blur_suppress_until_ms: Arc::clone(&tray_blur_suppress_until_ms),
+                    gateway: Arc::clone(&gateway),
+                    force_kill: true,
+                };
+                let _ = scheduler
+                    .run_daily_claim_switch_batch_with_sink(
+                        &app,
+                        &switcher,
+                        &db,
+                        &master_key,
+                        &adapters,
+                        switch_ids,
+                        jitter,
+                    )
+                    .await;
+            }
+        }))
+        .await;
+        emit_batch_terminal(&app, "claim", total_for_terminal, outcome.is_err());
     });
 
     Ok(())

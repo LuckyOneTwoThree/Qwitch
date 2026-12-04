@@ -462,12 +462,41 @@ pub(crate) async fn perform_switch_core(
 
     if let Err(e) = adapter.apply_session(host.as_ref(), &cred).await {
         let note = restore_session_note(adapter, host.as_ref(), &backup).await;
+        // 预刷新得到的新 RT 已被上游轮换，旧 RT 必然失效。若在这里把它丢掉，库与盘两侧
+        // 都只剩失效的旧 RT，下次刷新必然失败，账号会永久失效、只能重新登录。因此即使
+        // 写盘失败也要把新 RT 落库：磁盘停在回滚后的旧会话（客户端需重新登录），但库里
+        // 留着有效 RT，下次切号/保活能自愈。
+        if let Some(updated) = pending_rotate.take() {
+            match db.bind_account_credential(master_key, &summary.id, None, &updated) {
+                Ok(_) => {
+                    let _ = db.append_action_log(
+                        Some(&summary.id),
+                        &summary.tool_id,
+                        "switch",
+                        "failed",
+                        Some(&UnifiedErrorCode::InternalError),
+                        "写盘失败已回滚磁盘会话；预刷新得到的新 RT 已落库，避免账号因旧 RT 失效而永久不可用",
+                    );
+                }
+                Err(bind_err) => {
+                    let _ = db.append_action_log(
+                        Some(&summary.id),
+                        &summary.tool_id,
+                        "switch",
+                        "failed",
+                        Some(&UnifiedErrorCode::InternalError),
+                        &format!(
+                            "写盘失败已回滚磁盘会话，且预刷新得到的新 RT 落库失败（账号可能需要重新登录）：{bind_err}"
+                        ),
+                    );
+                }
+            }
+        }
         if running {
             let _ = host.launch_client(&exe, &[]);
         }
-        // 写盘失败：磁盘已回滚到预刷新前的旧会话；此时库里仍是旧 RT（我们刻意未提前落库），
-        // 库/盘两侧都停在「预刷新前」的一致状态。已被这次刷新消费掉的旧 RT 会失效，
-        // 下次切号会重新回吸/预刷新，最坏需一次重新登录，但不会出现库盘错配且更易自愈。
+        // 写盘失败：磁盘已回滚到预刷新前的旧会话；已被这次刷新消费掉的旧 RT 会失效，
+        // 靠上面落库的新 RT 在下次切号/保活时自愈，最坏需一次重新登录，但不会永久失效。
         let msg = format!("写入新会话失败，{note}: {e}");
         log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &msg);
         return Err(msg);

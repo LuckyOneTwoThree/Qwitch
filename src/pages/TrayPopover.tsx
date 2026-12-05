@@ -74,13 +74,16 @@ export function TrayPopover({
   const pluginCatalog = usePluginCatalog();
 
   const accounts = useMemo(
-    () =>
-      allAccounts.filter((a) => {
+    () => {
+      // 目录快照变化时强制重算：getPluginById 读取的是模块级目录。
+      void pluginCatalog;
+      return allAccounts.filter((a) => {
         if (isApiProviderToolId(a.toolId)) return false;
         // 插件被移出用户集合后，其残留账号不应继续出现在托盘。
         // 目录里不存在的工具保持可见，避免启动期目录未就绪时整表消失。
         return getPluginById(a.toolId)?.added !== false;
-      }),
+      });
+    },
     [allAccounts, pluginCatalog]
   );
 

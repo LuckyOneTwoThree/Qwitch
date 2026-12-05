@@ -237,11 +237,7 @@ impl BuiltinAgentLogic for MimoPlugin {
         }
         #[cfg(target_os = "windows")]
         {
-            return super::common::restart_windows_app(
-                self.agent(),
-                self.running_exe_names(),
-                false,
-            );
+            super::common::restart_windows_app(self.agent(), self.running_exe_names(), false)?;
         }
         Ok(())
     }

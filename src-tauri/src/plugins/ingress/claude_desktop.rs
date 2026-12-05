@@ -463,11 +463,11 @@ impl BuiltinAgentLogic for ClaudeDesktopPlugin {
         }
         #[cfg(target_os = "windows")]
         {
-            return super::common::restart_windows_app(
+            super::common::restart_windows_app(
                 self.agent(),
                 self.running_exe_names(),
                 options.claude_isolated_twin.unwrap_or(false),
-            );
+            )?;
         }
         Ok(())
     }

@@ -54,6 +54,8 @@ export interface AccountLedgerProps {
   onOpenDetail?: (account: AccountSummary) => void;
   /** 已选但不在当前筛选里的数量，用于批量条提示 */
   hiddenSelectedCount?: number;
+  /** 仪表盘「需手动领取」跳转定位时的短暂高亮行 */
+  highlightedAccountId?: string | null;
 }
 
 export function AccountLedger({
@@ -64,6 +66,7 @@ export function AccountLedger({
   onSelectedIdsChange,
   onOpenDetail,
   hiddenSelectedCount = 0,
+  highlightedAccountId = null,
 }: AccountLedgerProps) {
   const {
     adapters,
@@ -280,6 +283,7 @@ export function AccountLedger({
           return (
             <div
               key={account.id}
+              id={`account-${account.id}`}
               role="row"
               ref={(el) => {
                 rowRefs.current[index] = el;
@@ -294,7 +298,9 @@ export function AccountLedger({
               onFocus={() => setActiveIndex(index)}
               onClick={() => setActiveIndex(index)}
               onDoubleClick={() => onOpenDetail?.(account)}
-              className="ledger-grid ledger-row cursor-default"
+              className={`ledger-grid ledger-row cursor-default ${
+                highlightedAccountId === account.id ? "account-focus-row" : ""
+              }`}
             >
               <span role="gridcell" className="flex items-center">
                 <button

@@ -311,6 +311,14 @@ describe("Dashboard 指标口径自洽", () => {
     }
   });
 
+  it("点击「需在卡片手动领取」切到今日待领筛选，方便定位手动领取账号", () => {
+    render(<Dashboard />);
+    const badge = screen.getByTitle(/豆包改为手动领取/);
+    fireEvent.click(badge);
+    const claimableCard = screen.getByTitle("仅显示今日待领取额度的账号");
+    expect(claimableCard.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("KPI 卡标签与筛选芯片标签一一对应，卡片数字即点击后可见的集合大小", () => {
     render(<Dashboard />);
 

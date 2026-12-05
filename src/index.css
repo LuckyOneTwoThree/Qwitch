@@ -1035,6 +1035,42 @@
   }
 }
 
+/* 仪表盘「需手动领取」跳转定位：目标卡片/行短暂描边，2.4s 后淡出 */
+@keyframes qw-focus-ring {
+  0% {
+    outline-color: rgba(14, 165, 233, 0.9);
+  }
+  70% {
+    outline-color: rgba(14, 165, 233, 0.75);
+  }
+  100% {
+    outline-color: rgba(14, 165, 233, 0);
+  }
+}
+
+.account-focus {
+  outline: 2px solid rgba(14, 165, 233, 0.9);
+  outline-offset: 3px;
+  border-radius: 16px;
+  animation: qw-focus-ring 2.4s ease-out forwards;
+}
+
+@keyframes qw-focus-row {
+  0% {
+    background-color: rgba(14, 165, 233, 0.18);
+  }
+  70% {
+    background-color: rgba(14, 165, 233, 0.14);
+  }
+  100% {
+    background-color: rgba(14, 165, 233, 0);
+  }
+}
+
+.account-focus-row {
+  animation: qw-focus-row 2.4s ease-out forwards;
+}
+
 /* 尊重「减少动态效果」偏好：禁用装饰性入场/悬停位移，同时保留加载旋转指示器的可读性 */
 @media (prefers-reduced-motion: reduce) {
   *,

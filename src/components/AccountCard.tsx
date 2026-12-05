@@ -41,10 +41,13 @@ export const AccountCard = React.memo(function AccountCard({
   account,
   onOpenBindModal,
   onOpenDetail,
+  highlighted = false,
 }: {
   account: AccountSummary;
   onOpenBindModal?: (account: AccountSummary, preferredMethod?: AuthMethod) => void;
   onOpenDetail?: (account: AccountSummary) => void;
+  /** 仪表盘「需手动领取」跳转定位时的短暂高亮 */
+  highlighted?: boolean;
 }) {
   const {
     refreshAccountQuota,
@@ -308,13 +311,14 @@ export const AccountCard = React.memo(function AccountCard({
   return (
     <>
       <div
+        id={`account-${account.id}`}
         className={`group surface-card surface-interactive flex h-full flex-col p-3.5 ${
           account.isActiveOnClient
             ? "border-emerald-500/35 ring-1 ring-emerald-500/20 shadow-[0_2px_12px_-2px_rgba(16,185,129,0.12)] dark:border-emerald-400/30 dark:ring-emerald-400/20"
             : isDisabled
               ? "bg-zinc-50/70 opacity-80 dark:bg-white/[0.02]"
               : ""
-        }`}
+        } ${highlighted ? "account-focus" : ""}`}
       >
         <div className="flex flex-col">
           <div className="flex items-start justify-between gap-2">

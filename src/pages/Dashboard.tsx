@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Activity,
+  ArrowRight,
   ArrowUpDown,
   CheckCircle2,
   CircleAlert,
@@ -345,6 +346,9 @@ export function Dashboard({
   const [ledgerSort, setLedgerSort] = useState<LedgerSortKey>("risk");
   const [selectedAccountIds, setSelectedAccountIds] = useState<Set<string>>(() => new Set());
   const [detailAccountId, setDetailAccountId] = useState<string | null>(null);
+  // 「需手动领取」跳转定位：短暂高亮目标卡片/行
+  const [focusAccountId, setFocusAccountId] = useState<string | null>(null);
+  const focusAccountTimerRef = useRef<number | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const detailReturnFocusRef = useRef<HTMLElement | null>(null);
   const [logActionFilter, setLogActionFilter] = useState<LogActionFilter>("all");
@@ -1083,6 +1087,43 @@ export function Dashboard({
     })();
   };
 
+  /**
+   * 点击「N 需在卡片手动领取」：切到「今日待领」筛选，滚动到第一个手动领取账号
+   * 并短暂高亮，省得用户自己在长列表里找。
+   */
+  const handleFocusManualClaim = useCallback(() => {
+    const target = accounts.find(
+      (acc) => acc.toolId === "doubaowork" && isAccountClaimable(acc, adapters)
+    );
+    if (searchQuery.trim()) setSearchQuery("");
+    setStatusFilter("claimable");
+    if (!target) return;
+    if (focusAccountTimerRef.current !== null) {
+      window.clearTimeout(focusAccountTimerRef.current);
+    }
+    setFocusAccountId(target.id);
+    // 等筛选后的列表渲染完再滚动
+    window.setTimeout(() => {
+      // jsdom / 老 WebView 可能没有 scrollIntoView，缺失时静默跳过（高亮仍生效）
+      document
+        .getElementById(`account-${target.id}`)
+        ?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    }, 120);
+    focusAccountTimerRef.current = window.setTimeout(() => {
+      focusAccountTimerRef.current = null;
+      setFocusAccountId(null);
+    }, 2600);
+  }, [accounts, adapters, searchQuery]);
+
+  useEffect(
+    () => () => {
+      if (focusAccountTimerRef.current !== null) {
+        window.clearTimeout(focusAccountTimerRef.current);
+      }
+    },
+    []
+  );
+
   const isFiltered = Boolean(searchQuery.trim()) || statusFilter !== "all";
   const showFilterToolbar =
     scopeAccounts.length > 0 &&
@@ -1761,14 +1802,16 @@ export function Dashboard({
                     {scopedStats.manualClaimCount > 0 &&
                       scopedStats.claimActionState !== "all_claimed" && (
                         // 手动领取型工具（豆包）不进「一键领取」：批量会串行杀/启客户端，
-                        // 打断用户正在做的事。提示到卡片上单独点领取。
-                        <span
+                        // 打断用户正在做的事。点击可切到「今日待领」并滚动定位到该账号。
+                        <button
+                          type="button"
+                          onClick={handleFocusManualClaim}
                           title={t("dashboard.claimManualHint")}
-                          className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-zinc-300/70 bg-zinc-100/80 px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:border-zinc-600/40 dark:bg-zinc-800/60 dark:text-zinc-300"
+                          className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-sky-500/30 bg-sky-500/8 px-2.5 py-1.5 text-xs font-medium text-sky-800 transition-colors hover:border-sky-500/50 hover:bg-sky-500/15 dark:border-sky-400/25 dark:bg-sky-500/10 dark:text-sky-300 dark:hover:bg-sky-500/20"
                         >
-                          <CircleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                           {t("dashboard.claimManualCount", { count: scopedStats.manualClaimCount })}
-                        </span>
+                        </button>
                       )}
                   </>
                 )}
@@ -2433,6 +2476,7 @@ export function Dashboard({
                 <AccountLedger
                   accounts={filteredAccounts}
                   sort={ledgerSort}
+                  highlightedAccountId={focusAccountId}
                   onSortChange={setLedgerSort}
                   selectedIds={selectedAccountIds}
                   onSelectedIdsChange={setSelectedAccountIds}
@@ -2545,6 +2589,7 @@ export function Dashboard({
                           <AccountCard
                             key={acc.id}
                             account={acc}
+                            highlighted={focusAccountId === acc.id}
                             onOpenBindModal={openBindModal}
                             onOpenDetail={handleOpenAccountDetail}
                           />
@@ -2567,6 +2612,7 @@ export function Dashboard({
                     <AccountCard
                       key={acc.id}
                       account={acc}
+                      highlighted={focusAccountId === acc.id}
                       onOpenBindModal={openBindModal}
                       onOpenDetail={handleOpenAccountDetail}
                     />

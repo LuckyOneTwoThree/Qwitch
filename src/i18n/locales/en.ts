@@ -47,6 +47,7 @@ export const en: MessageDictionary = {
   "status.claimUnknown": "Unverified",
   "status.claimAvailable": "Claimable",
   "status.claimDone": "Claimed",
+  "status.claimUnsupported": "No check-in campaign",
 
   // ---- Ledger Bands & Sort ----
   "ledger.band.blocked": "Blocked",
@@ -209,6 +210,8 @@ export const en: MessageDictionary = {
   "card.claimNeedsSnapshotTitle": "Local snapshot missing; capture snapshot before auto-switching to claim",
   "claim.manual.title": "Finish check-in in the Doubao client",
   "claim.manual.desc": "The server did not accept the background check-in. Open the client on this account and click \"Check in\" in the bottom-left popup.",
+  "claim.manual.needsDesktop": "{label} can only be claimed while the desktop client is signed in as this account. \"Open client\" switches and launches it, then click \"Check in\" in the popup.",
+  "claim.manual.whereHint": "No popup? Click the avatar at the top-left → sidebar \"Use Doubao for free\" → Check in.",
   "claim.manual.step1": "Open the client and switch to this account",
   "claim.manual.step2": "Click \"Check in\" in the bottom-left popup",
   "claim.manual.step3": "Qwitch verifies the result automatically",

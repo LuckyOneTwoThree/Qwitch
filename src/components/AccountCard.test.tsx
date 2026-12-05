@@ -268,13 +268,13 @@ describe("AccountCard", () => {
     expect(queryBtn.title).toContain("已停用");
   });
 
-  it("豆包「领取」走纯 HTTP 手动流程，不再触发批量冷切", () => {
+  it("豆包已在桌面端在登时，领取先走纯 HTTP，不触发批量冷切", () => {
     const dwAcc: AccountSummary = {
       ...account,
-      id: "acc-dw-snap",
+      id: "acc-dw-active",
       toolId: "doubaowork",
-      label: "豆包非在登有快照",
-      isActiveOnClient: false,
+      label: "豆包在登",
+      isActiveOnClient: true,
       hasLocalSnapshot: true,
     };
     render(<AccountCard account={dwAcc} />);
@@ -282,23 +282,24 @@ describe("AccountCard", () => {
     expect(claimBtn.disabled).toBe(false);
     expect(claimBtn.title).toContain("后台领取");
     fireEvent.click(claimBtn);
-    expect(ctx.claimDoubaoworkHttp).toHaveBeenCalledWith("acc-dw-snap");
+    expect(ctx.claimDoubaoworkHttp).toHaveBeenCalledWith("acc-dw-active");
     expect(ctx.claimDailyBatch).not.toHaveBeenCalled();
   });
 
-  it("豆包缺快照也允许先试后台领取（纯 HTTP 不需要快照）", () => {
-    const dwNoSnap: AccountSummary = {
+  it("豆包不在桌面端在登时，直接弹「打开客户端签到」引导（实测纯 HTTP 必被拒）", () => {
+    const dwOff: AccountSummary = {
       ...account,
-      id: "acc-dw-nosnap",
+      id: "acc-dw-off",
       toolId: "doubaowork",
-      label: "豆包缺快照",
+      label: "豆包非在登",
       isActiveOnClient: false,
-      hasLocalSnapshot: false,
+      hasLocalSnapshot: true,
     };
-    render(<AccountCard account={dwNoSnap} />);
+    render(<AccountCard account={dwOff} />);
     const claimBtn = screen.getByRole("button", { name: /领取/ }) as HTMLButtonElement;
     expect(claimBtn.disabled).toBe(false);
     fireEvent.click(claimBtn);
-    expect(ctx.claimDoubaoworkHttp).toHaveBeenCalledWith("acc-dw-nosnap");
+    expect(ctx.claimDoubaoworkHttp).not.toHaveBeenCalled();
+    expect(screen.getByText("在豆包客户端完成签到")).toBeTruthy();
   });
 });

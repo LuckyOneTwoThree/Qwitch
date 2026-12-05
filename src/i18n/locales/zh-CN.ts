@@ -45,6 +45,7 @@ export const zhCN = {
   "status.claimUnknown": "状态待核实",
   "status.claimAvailable": "今日待领",
   "status.claimDone": "今日已领",
+  "status.claimUnsupported": "暂无签到活动",
 
   // ---- 台账排序与风险分带 ----
   "ledger.band.blocked": "阻断",
@@ -207,6 +208,8 @@ export const zhCN = {
   "card.claimNeedsSnapshotTitle": "该账号缺少本机切号快照，无法自动冷切领取，请先补快照",
   "claim.manual.title": "在豆包客户端完成签到",
   "claim.manual.desc": "服务端没有接受这次后台签到。打开客户端并切到该账号后，在左下角的签到弹窗里点「签到」即可。",
+  "claim.manual.needsDesktop": "「{label}」需要桌面端当前登录的正是该账号才能签到。点「打开客户端」会自动切换并启动，然后在签到弹窗里点「签到」。",
+  "claim.manual.whereHint": "没看到签到弹窗？点左上角头像 → 侧边栏「免费用豆包」→ 签到。",
   "claim.manual.step1": "打开客户端并切换到该账号",
   "claim.manual.step2": "在左下角签到弹窗点「签到」",
   "claim.manual.step3": "Qwitch 会自动核验结果",

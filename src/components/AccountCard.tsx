@@ -146,6 +146,14 @@ export const AccountCard = React.memo(function AccountCard({
    */
   const handleDoubaoClaim = async () => {
     if (claiming) return;
+    // 实测（2026-12-06）：桌面端不在该账号时，纯 HTTP 写接口会被服务端以
+    // 710010702 拒绝。直接进「打开客户端签到」引导，省掉一次必然失败的请求
+    // 和几秒钟的「领取中」等待。
+    if (!account.isActiveOnClient) {
+      setManualClaimMessage(t("claim.manual.needsDesktop", { label: account.label }));
+      setManualClaimOpen(true);
+      return;
+    }
     setClaiming(true);
     try {
       const result = await claimDoubaoworkHttp(account.id);

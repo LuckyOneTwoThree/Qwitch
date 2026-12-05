@@ -50,6 +50,7 @@ fn main() {
         "update_account_status",
         "rename_account",
         "claim_daily_batch",
+        "claim_daily_http",
         "get_action_logs",
         "get_action_log_stats",
         "archive_action_logs",

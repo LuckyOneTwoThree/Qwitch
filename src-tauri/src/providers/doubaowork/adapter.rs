@@ -1209,6 +1209,28 @@ impl DoubaoWorkAdapter {
         }
     }
 
+    /// 选择本次请求使用的 Cookie。
+    ///
+    /// 桌面端当前登录的正是本账号时，优先用客户端 Cookies 库里的**实时会话**：
+    /// 服务端的活动投放/签到绑定跟随客户端正在使用的 sid，快照里的旧 Cookie
+    /// 可能仍能鉴权，却拿不到 `daily_signin` 任务（表现为「暂无签到活动」）。
+    /// 其他账号一律用各自凭据快照，绝不把桌面端别的账号的会话混用。
+    fn effective_cookie(&self, cred: &CredentialEnvelope) -> Result<String, AdapterError> {
+        let snapshot = Self::extract_cookie(cred);
+        let matches_local_desktop = self
+            .host
+            .as_deref()
+            .and_then(|host| self.detect_local_active_uid(host))
+            .is_some_and(|active_uid| active_uid == cred.uid);
+        if matches_local_desktop {
+            if let Some(live) = self.live_client_cookie() {
+                return Ok(live);
+            }
+            eprintln!("[doubaowork] 实时 Cookie 不可用，回退凭据快照");
+        }
+        snapshot
+    }
+
     fn parse_quota_summary(data: &Value) -> (String, Vec<QuotaBucket>) {
         let mut buckets = Vec::new();
         append_section_buckets(
@@ -2096,7 +2118,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
         &self,
         cred: &CredentialEnvelope,
     ) -> Result<QuotaSnapshot, AdapterError> {
-        let cookie = Self::extract_cookie(cred)?;
+        let cookie = self.effective_cookie(cred)?;
         let summary_data = self.fetch_quota_summary(&cookie, cred).await?;
         let (mut plan_name, mut buckets) = Self::parse_quota_summary(&summary_data);
 
@@ -2117,12 +2139,39 @@ impl ToolAdapter for DoubaoWorkAdapter {
         // 每日签到状态探测：以 campaign v3 detail 的 `daily_checkin` 为权威源，
         // `landing/get` 只作为补充（它只反映卡片投放，不反映已签事实）。
         // 认证/风控/限流错误向上熔断，其余异常降级为 Unknown。
+        //
+        // 注意 `Unsupported` 是「账号确实没有投放签到任务」的终态，UI 会隐藏领取
+        // 入口。只有「任务列表非空、但里面没有 daily_signin」才配得上这个结论；
+        // 任务列表缺失/为空（活动数据尚未下发、新一天刷新窗口、服务端降级）必须
+        // 判为 Unknown，否则卡片会像「已领/无活动」一样静默，用户无从重试。
         let mut claim_status = match self.fetch_campaign_v3_detail(&cookie, cred).await {
-            Ok(v3) => match Self::daily_checkin_state(&v3) {
-                Some((true, _)) => ClaimStatus::Claimed,
-                Some((false, _)) => ClaimStatus::Available,
-                None => ClaimStatus::Unsupported,
-            },
+            Ok(v3) => {
+                let tasks = v3.get("tasks").and_then(|v| v.as_array());
+                let has_tasks = tasks.is_some_and(|list| !list.is_empty());
+                match Self::daily_checkin_state(&v3) {
+                    Some((true, _)) => ClaimStatus::Claimed,
+                    Some((false, _)) => ClaimStatus::Available,
+                    None if has_tasks => {
+                        let codes: Vec<String> = tasks
+                            .map(|list| {
+                                list.iter()
+                                    .filter_map(|t| t.get("campaign_code").and_then(non_empty_str))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        eprintln!(
+                            "[doubaowork][quota] v3 有任务但没有 daily_signin：codes={codes:?}，判为未投放"
+                        );
+                        ClaimStatus::Unsupported
+                    }
+                    None => {
+                        eprintln!(
+                            "[doubaowork][quota] v3 未返回任务列表（活动数据可能未就绪），判为待核实"
+                        );
+                        ClaimStatus::Unknown
+                    }
+                }
+            }
             Err(
                 e @ AdapterError::Unified {
                     code:
@@ -2135,9 +2184,14 @@ impl ToolAdapter for DoubaoWorkAdapter {
             Err(_) => ClaimStatus::Unknown,
         };
 
+        // landing 只作为「已签」的旁证：它说 Available/Unsupported 都不可信
+        // （只反映卡片投放），不能据此把账号判成终态。
         if claim_status == ClaimStatus::Unknown {
             claim_status = match self.fetch_landing_page(&cookie, cred).await {
-                Ok(landing) => Self::claim_status_from_landing(&landing),
+                Ok(landing) => match Self::claim_status_from_landing(&landing) {
+                    ClaimStatus::Claimed => ClaimStatus::Claimed,
+                    _ => ClaimStatus::Unknown,
+                },
                 Err(
                     e @ AdapterError::Unified {
                         code:
@@ -2168,35 +2222,8 @@ impl ToolAdapter for DoubaoWorkAdapter {
         cred: &CredentialEnvelope,
         precheck: Option<&QuotaSnapshot>,
     ) -> Result<ClaimResult, AdapterError> {
-        // 仅当本机桌面端当前登录的正是本账号时，才优先复用客户端 Cookies 库的实时会话；
-        // 其他非桌面在登账号直接使用各自凭据快照里的 Cookie 走纯 HTTP 签到，
-        // 绝不把桌面端别的账号的实时 Cookie 混用到当前账号上。
-        let matches_local_desktop = self
-            .host
-            .as_deref()
-            .and_then(|host| self.detect_local_active_uid(host))
-            .is_some_and(|active_uid| active_uid == cred.uid);
-
-        let snapshot_cookie = Self::extract_cookie(cred);
-        let cookie = if matches_local_desktop {
-            match self.live_client_cookie() {
-                Some(live) => {
-                    let snap_len = snapshot_cookie.as_ref().map(|c| c.len()).unwrap_or(0);
-                    let differs = snapshot_cookie.as_ref().map(|c| *c != live).unwrap_or(true);
-                    eprintln!(
-                        "[doubaowork][claim] 使用客户端实时 Cookie（len={}，快照 len={snap_len}，与快照不同={differs}）",
-                        live.len()
-                    );
-                    live
-                }
-                None => {
-                    eprintln!("[doubaowork][claim] 未取得实时 Cookie，使用快照 Cookie");
-                    snapshot_cookie?
-                }
-            }
-        } else {
-            snapshot_cookie?
-        };
+        // 在登账号用客户端实时会话，其余账号用各自快照（见 effective_cookie）。
+        let cookie = self.effective_cookie(cred)?;
 
         if let Some(q) = precheck {
             match q.claim_status {
@@ -2234,12 +2261,23 @@ impl ToolAdapter for DoubaoWorkAdapter {
                 }
                 Some((false, days)) => current_days = days,
                 None => {
-                    // 该账号没有投放签到任务：不再尝试写接口，直接判定不支持。
-                    return Ok(ClaimResult {
-                        claimed: false,
-                        reward_summary: "当前账号暂不支持每日签到".into(),
-                        updated_quota: None,
-                    });
+                    // 只有「任务列表非空但没有 daily_signin」才是真的未投放；
+                    // 任务列表缺失（活动数据未下发/服务端降级）不能据此下结论，
+                    // 继续走写接口——写接口才是发放与否的权威。
+                    let has_tasks = v3
+                        .get("tasks")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|list| !list.is_empty());
+                    if has_tasks {
+                        return Ok(ClaimResult {
+                            claimed: false,
+                            reward_summary: "当前账号暂不支持每日签到".into(),
+                            updated_quota: None,
+                        });
+                    }
+                    eprintln!(
+                        "[doubaowork][claim] v3 未返回任务列表，跳过状态预判，继续尝试写接口"
+                    );
                 }
             },
             Err(

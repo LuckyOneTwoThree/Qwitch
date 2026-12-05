@@ -80,7 +80,14 @@ export function AccountStatusBadge({
 
 export function ClaimStatusBadge({ status }: { status: ClaimStatus }) {
   const { t } = useI18n();
-  if (status === "unsupported") return null;
+  if (status === "unsupported") {
+    // 不能返回 null：账号没有签到任务时界面一片空白，会被误读成「已领」。
+    return (
+      <span className="text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+        {t("status.claimUnsupported")}
+      </span>
+    );
+  }
 
   if (status === "unknown") {
     return (

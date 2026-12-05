@@ -47,6 +47,7 @@ export const zhTW: MessageDictionary = {
   "status.claimUnknown": "狀態待核實",
   "status.claimAvailable": "今日待領",
   "status.claimDone": "今日已領",
+  "status.claimUnsupported": "暫無簽到活動",
 
   // ---- 台帳排序與風險分帶 ----
   "ledger.band.blocked": "阻斷",
@@ -209,6 +210,8 @@ export const zhTW: MessageDictionary = {
   "card.claimNeedsSnapshotTitle": "該帳號缺少本機切號快照，無法自動冷切領取，請先補快照",
   "claim.manual.title": "在豆包用戶端完成簽到",
   "claim.manual.desc": "伺服器沒有接受這次背景簽到。開啟用戶端並切到該帳號後，在左下角的簽到彈窗點「簽到」即可。",
+  "claim.manual.needsDesktop": "「{label}」需要桌面端目前登入的正是該帳號才能簽到。點「開啟用戶端」會自動切換並啟動，然後在簽到彈窗點「簽到」。",
+  "claim.manual.whereHint": "沒看到簽到彈窗？點左上角頭像 → 側邊欄「免費用豆包」→ 簽到。",
   "claim.manual.step1": "開啟用戶端並切換到該帳號",
   "claim.manual.step2": "在左下角簽到彈窗點「簽到」",
   "claim.manual.step3": "Qwitch 會自動核驗結果",

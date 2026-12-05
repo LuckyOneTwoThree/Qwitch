@@ -34,7 +34,11 @@ export function DoubaoManualClaimModal({
   const { switchAccountForClaim, verifyClaimStatus } = useQwitch();
   const { t } = useI18n();
   const titleId = useId();
-  const [phase, setPhase] = useState<Phase>("intro");
+  // 客户端已经在该账号上时（isActiveOnClient），不需要再走「打开客户端」，
+  // 直接进入等待签到状态。
+  const [phase, setPhase] = useState<Phase>(
+    account?.isActiveOnClient ? "waiting" : "intro"
+  );
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(POLL_WINDOW_MS / 1000);
@@ -45,10 +49,12 @@ export function DoubaoManualClaimModal({
   // 每次换账号重新开始，避免上一个账号的 done/error 状态串台
   useEffect(() => {
     if (!accountId) return;
-    setPhase("intro");
+    setPhase(account?.isActiveOnClient ? "waiting" : "intro");
     setError("");
     setChecking(false);
     setSecondsLeft(POLL_WINDOW_MS / 1000);
+    // 只在换账号时重置；isActiveOnClient 变化不重开流程
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountId]);
 
   useEffect(() => {
@@ -221,6 +227,9 @@ export function DoubaoManualClaimModal({
             {secondsLeft > 0
               ? t("claim.manual.waitingHint", { seconds: secondsLeft })
               : t("claim.manual.timeoutHint")}
+          </p>
+          <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+            {t("claim.manual.whereHint")}
           </p>
           <div className="flex justify-end gap-2">
             <button

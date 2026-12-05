@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { KeyRound, TerminalSquare } from "lucide-react";
 import { getPluginById, usePluginCatalog } from "../domain/pluginCatalog";
 import type { TargetAgentId } from "../types/pool";
@@ -32,13 +32,23 @@ export const AgentBrandIcon = React.memo(function AgentBrandIcon({
 }) {
   // 内置/外部 Agent 的图标统一由 ingress manifest 下发，本地不再维护图标表。
   usePluginCatalog();
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const boxClass = SIZE_CLASSES[size];
   const src = getPluginById(agentId)?.brand?.icon;
-  const surfaceClass = src ? ICON_SURFACE_STYLE : DEFAULT_AGENT_SURFACE_STYLE;
+  const showImage = Boolean(src && src !== failedSrc);
+  const surfaceClass = showImage ? ICON_SURFACE_STYLE : DEFAULT_AGENT_SURFACE_STYLE;
 
   const renderMark = () => {
-    if (src) {
-      return <img src={src} alt="" className="h-full w-full object-contain" draggable={false} />;
+    if (showImage && src) {
+      return (
+        <img
+          src={src}
+          alt=""
+          className="h-full w-full object-contain"
+          draggable={false}
+          onError={() => setFailedSrc(src)}
+        />
+      );
     }
     return <TerminalSquare className="h-1/2 w-1/2" aria-hidden="true" />;
   };

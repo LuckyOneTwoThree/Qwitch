@@ -462,7 +462,11 @@ export function AgentBindingsView({
 
   useEffect(() => {
     const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-    if (!isTauri || !activeBinding?.agentId || !orderedToolIdsKey) return;
+    if (!isTauri || !activeBinding?.agentId || !orderedToolIdsKey) {
+      // 没有可用 Agent/工具时清空旧兼容性结果，避免展示已不存在的工具行。
+      setCompatMap({});
+      return;
+    }
     let cancelled = false;
     invoke<Record<string, CompatibilityReport>>("check_agent_egress_compatibility_cmd", {
       agentId: activeBinding.agentId,

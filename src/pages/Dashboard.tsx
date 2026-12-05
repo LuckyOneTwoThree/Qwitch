@@ -494,8 +494,9 @@ export function Dashboard({
 
   const scopedStats = useMemo(() => {
     void cstDayKey;
+    void pluginCatalog;
     return selectScopedStats(scopeAccounts, adapters, clientStatuses, activeToolFilter);
-  }, [scopeAccounts, adapters, clientStatuses, activeToolFilter, cstDayKey]);
+  }, [scopeAccounts, adapters, clientStatuses, activeToolFilter, cstDayKey, pluginCatalog]);
 
   const filteredAccounts = useMemo(() => {
     void cstDayKey;
@@ -525,10 +526,10 @@ export function Dashboard({
 
   // 平铺视图排序：待处理 → 可领取 → 挂载中 → 其余；层内按工具顺序，
   // 与分组视图共享插件 `order`，避免切换视图时卡片位置全变。
-  const sortedFlatAccounts = useMemo(
-    () => sortAccountsForFlatView(filteredAccounts, adapters),
-    [filteredAccounts, adapters]
-  );
+  const sortedFlatAccounts = useMemo(() => {
+    void pluginCatalog;
+    return sortAccountsForFlatView(filteredAccounts, adapters);
+  }, [filteredAccounts, adapters, pluginCatalog]);
 
   const groupedModules = useMemo(() => {
     const isFiltering = Boolean(searchQuery.trim()) || statusFilter !== "all";

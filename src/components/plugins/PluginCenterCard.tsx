@@ -470,8 +470,8 @@ export function PluginCenterCard({
     (direction: PluginDirection) => (event: DragEndEvent) => {
       setActiveDrag(null);
       // 搜索会过滤展示列表，此时拖动排序语义含糊（全量索引 vs 可见索引），
-      // 直接禁用；清空搜索后再排序。
-      if (search.trim()) return;
+      // 直接禁用；清空搜索后再排序。任何启停/卸载进行中也不允许并发拖拽。
+      if (search.trim() || busyId !== null) return;
       const { active, over } = event;
       if (!over || active.id === over.id) return;
       const fullIds = sortDirection(
@@ -499,6 +499,8 @@ export function PluginCenterCard({
     } catch (e) {
       onToast(String(e), "error");
       await loadPlugins();
+      // 部分 ID 可能已添加成功，必须通知父级刷新账号模拟器等派生数据。
+      onPluginsChanged?.();
     } finally {
       setBusyId(null);
     }
@@ -671,7 +673,7 @@ export function PluginCenterCard({
                     plugin={plugin}
                     direction={direction}
                     busy={busyId === plugin.id}
-                    dragDisabled={search.trim().length > 0}
+                    dragDisabled={search.trim().length > 0 || busyId !== null}
                     onToggle={(item) => void handleToggle(item)}
                     onRemove={setPendingRemove}
                     onPermission={(item, capability, granted) =>

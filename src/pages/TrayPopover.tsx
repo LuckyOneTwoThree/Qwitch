@@ -172,16 +172,17 @@ export function TrayPopover({
     return () => window.removeEventListener("blur", handleBlur);
   }, [cancelColdSwitch, switchDialog.account, switchDialog.phase]);
 
-  const visibleTools = useMemo(
-    () => getVisibleTools(adapters, resolvedLocale).filter((tool) => tool.enabled),
-    [adapters, resolvedLocale]
-  );
+  const visibleTools = useMemo(() => {
+    void pluginCatalog;
+    return getVisibleTools(adapters, resolvedLocale).filter((tool) => tool.enabled);
+  }, [adapters, resolvedLocale, pluginCatalog]);
   const isBusy = Boolean(batchProgress?.running);
 
   const globalStats = useMemo(() => {
     void cstDayKey;
+    void pluginCatalog;
     return selectScopedStats(accounts, adapters, clientStatuses);
-  }, [accounts, adapters, clientStatuses, cstDayKey]);
+  }, [accounts, adapters, clientStatuses, cstDayKey, pluginCatalog]);
 
   const toolGroups = useMemo(() => {
     const knownToolIds = new Set<string>(visibleTools.map((t) => t.id));

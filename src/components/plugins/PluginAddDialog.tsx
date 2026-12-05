@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { FolderPlus, Loader2, PackagePlus, Search, Trash2, X } from "lucide-react";
 import { useI18n } from "../../i18n";
 import type { PluginItemDto } from "../../types/plugin";
@@ -31,6 +31,15 @@ export function PluginAddDialog({
   const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
+
+  // 父组件在「清理残留数据」等场景会直接关闭弹窗而不走 close()，
+  // 这里兜底清空搜索与勾选，避免下次打开看到上一次的陈旧状态。
+  useEffect(() => {
+    if (!open) {
+      setQuery("");
+      setSelected(new Set());
+    }
+  }, [open]);
 
   const available = useMemo(() => {
     const q = query.trim().toLowerCase();

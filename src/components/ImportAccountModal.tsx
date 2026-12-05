@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { getVisibleTools } from "../domain/toolRegistry";
+import { usePluginCatalog } from "../domain/pluginCatalog";
 import { ToolBrandIcon } from "./ToolBrandIcon";
 import { Modal } from "./ui/Modal";
 import { useI18n } from "../i18n";
@@ -47,11 +48,33 @@ export function ImportAccountModal({
   const { t, resolvedLocale } = useI18n();
   const { adapters, importAccount, pickFolder, pickFile, inspectProfileDir } = useQwitch();
   const { showToast } = useFeedback();
+  // 订阅插件目录：插件被停用/移除后，弹窗必须立即收起对应工具，而不是等适配器刷新。
+  const pluginCatalog = usePluginCatalog();
+  const enabledPluginIds = useMemo(
+    () =>
+      new Set(
+        pluginCatalog
+          .filter(
+            (plugin) =>
+              plugin.enabled &&
+              plugin.added !== false &&
+              (plugin.kind === "egress" || plugin.kind === "hybrid")
+          )
+          .map((plugin) => plugin.id)
+      ),
+    [pluginCatalog]
+  );
   const titleId = useId();
   const visibleTools = useMemo(
     // 停用的插件不接受新账号导入；已有账号仍在订阅资产页保留。
-    () => getVisibleTools(adapters, resolvedLocale).filter((tool) => tool.enabled),
-    [adapters, resolvedLocale]
+    () =>
+      getVisibleTools(adapters, resolvedLocale).filter(
+        (tool) =>
+          tool.enabled &&
+          // 目录尚未加载成功时不做二次过滤，避免误伤全部工具。
+          (pluginCatalog.length === 0 || enabledPluginIds.has(tool.id))
+      ),
+    [adapters, resolvedLocale, pluginCatalog.length, enabledPluginIds]
   );
 
   const [toolId, setToolId] = useState<ToolId>("trae_cn");
@@ -134,7 +157,8 @@ export function ImportAccountModal({
       return;
     }
 
-    const fallbackTool = visibleTools[0]?.id ?? "trae_cn";
+    const fallbackTool = visibleTools[0]?.id;
+    if (!fallbackTool) return;
     const initialTool =
       defaultToolId && visibleTools.some((t) => t.id === defaultToolId)
         ? defaultToolId
@@ -158,6 +182,16 @@ export function ImportAccountModal({
       setMethod(methods[0]);
     }
   }, [open, toolId, method, getSupportedMethods]);
+
+  // 当前工具被停用/移除后自动切到仍可用的工具；编辑既有账号时保持原工具不变。
+  useEffect(() => {
+    if (!open || targetAccount) return;
+    if (visibleTools.some((tool) => tool.id === toolId)) return;
+    const next = visibleTools[0]?.id;
+    if (next) setToolId(next);
+  }, [open, targetAccount, visibleTools, toolId]);
+
+  const noAvailableTools = visibleTools.length === 0;
 
   const supportedMethods = getSupportedMethods(toolId);
   // 目前仅 Trae CN 支持“隔离设备 profile”多开签到；后续可依 adapter 能力位扩展
@@ -669,6 +703,7 @@ export function ImportAccountModal({
             type="submit"
             disabled={
               submitting ||
+              noAvailableTools ||
               (isDeviceProfile &&
                 (inspecting ||
                   Boolean(inspectError) ||

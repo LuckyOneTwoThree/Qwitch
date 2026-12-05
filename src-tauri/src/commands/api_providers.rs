@@ -58,6 +58,7 @@ pub async fn save_api_provider_cmd(
     })
     .await
     .map_err(|e| format!("保存 API 厂商任务失败: {e}"))??;
+    state.gateway.invalidate_routing_snapshot();
     emit_api_provider_events(&app);
     Ok(saved)
 }
@@ -70,8 +71,21 @@ pub async fn delete_api_provider_cmd(
 ) -> Result<(), String> {
     let db = Arc::clone(&state.db);
     let plugins = Arc::clone(&state.plugins);
+    let gateway = Arc::clone(&state.gateway);
     tokio::task::spawn_blocking(move || {
+        // 删库前先取出关联账号，逐个清理网关内存态（账号锁/冷却/路由快照）。
+        let account_ids: Vec<String> = db
+            .list_accounts(None)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|acc| acc.tool_id == id)
+            .map(|acc| acc.id)
+            .collect();
         db.delete_api_provider(&id).map_err(|e| e.to_string())?;
+        for account_id in account_ids {
+            gateway.forget_account(&account_id);
+        }
+        gateway.invalidate_routing_snapshot();
         sync_api_providers_to_registry(&db, &plugins)?;
         Ok::<(), String>(())
     })
@@ -97,6 +111,7 @@ pub async fn toggle_api_provider_cmd(
     })
     .await
     .map_err(|e| format!("切换 API 厂商任务失败: {e}"))??;
+    state.gateway.invalidate_routing_snapshot();
     emit_api_provider_events(&app);
     Ok(providers)
 }

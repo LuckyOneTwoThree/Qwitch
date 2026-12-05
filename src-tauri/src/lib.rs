@@ -1061,6 +1061,8 @@ pub fn run() {
             // 退出前把 WAL 合并回主库并清空 -wal：避免残留大体积 -wal 占用磁盘，
             // 也让下次启动直接读主库。覆盖所有退出路径（菜单退出 / 关闭窗口 / exit()）。
             if let tauri::RunEvent::Exit = event {
+                // 退出前先回收外部插件的 daemon 常驻进程，避免遗留子进程。
+                crate::plugins::shutdown_daemon_pools(None);
                 if let Some(state) = app_handle.try_state::<commands::AppState>() {
                     state.gateway.stop_server();
                     let db = std::sync::Arc::clone(&state.db);

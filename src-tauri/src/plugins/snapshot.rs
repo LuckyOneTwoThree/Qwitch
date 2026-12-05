@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::adapter::ToolAdapter;
 use crate::domain::CredentialEnvelope;
+use crate::providers::canonical_id;
 
 use super::egress::EgressTransport;
 use super::ingress::IngressPlugin;
@@ -60,11 +61,11 @@ pub struct RegistrySnapshot {
 
 impl RegistrySnapshot {
     pub fn is_enabled(&self, plugin_id: &str) -> bool {
-        !self.disabled.contains(plugin_id)
+        !self.disabled.contains(canonical_id(plugin_id))
     }
 
     pub fn record(&self, plugin_id: &str) -> Option<&PluginRecord> {
-        self.records.get(plugin_id)
+        self.records.get(canonical_id(plugin_id))
     }
 
     /// 该内置 ID 当前是否由已启用的外部插件覆盖。
@@ -72,6 +73,7 @@ impl RegistrySnapshot {
     /// 覆盖安装后注册表记录属于外部插件，调用方不能再用内置实现短路，
     /// 否则列表展示与挂载/解绑操作会绕开用户实际安装的入口插件。
     pub fn is_external_override(&self, plugin_id: &str) -> bool {
+        let plugin_id = canonical_id(plugin_id);
         self.records.get(plugin_id).is_some_and(|record| {
             record.overrides_builtin
                 && record.source == super::manifest::PluginSource::External
@@ -102,6 +104,7 @@ pub fn global_registry_snapshot() -> Option<Arc<RegistrySnapshot>> {
 
 pub fn global_tool_adapter(tool_id: &str) -> Option<Arc<dyn ToolAdapter>> {
     let snapshot = global_registry_snapshot()?;
+    let tool_id = canonical_id(tool_id);
     if !snapshot.is_enabled(tool_id) {
         return None;
     }
@@ -114,7 +117,7 @@ pub fn global_tool_adapter(tool_id: &str) -> Option<Arc<dyn ToolAdapter>> {
 pub fn global_tool_adapter_handle(tool_id: &str) -> Option<Arc<dyn ToolAdapter>> {
     global_registry_snapshot()?
         .tool_adapters
-        .get(tool_id)
+        .get(canonical_id(tool_id))
         .cloned()
 }
 
@@ -132,6 +135,7 @@ pub fn global_tool_adapters() -> Option<Arc<HashMap<String, Arc<dyn ToolAdapter>
 
 pub fn global_model_discoverer(tool_id: &str) -> Option<Arc<dyn ModelDiscoverer>> {
     let snapshot = global_registry_snapshot()?;
+    let tool_id = canonical_id(tool_id);
     if !snapshot.is_enabled(tool_id) {
         return None;
     }
@@ -144,15 +148,6 @@ pub fn global_ingress_plugin(agent_id: &str) -> Option<Arc<dyn IngressPlugin>> {
         return None;
     }
     snapshot.ingress_plugins.get(agent_id).cloned()
-}
-
-/// 历史工具 ID 的别名归一（账号表里可能仍有 `trae` / `qoder`）。
-fn canonical_capability_key(tool_id: &str) -> &str {
-    match tool_id {
-        "qoder" => "qoder_cn",
-        "trae" => "trae_cn",
-        other => other,
-    }
 }
 
 /// 纯令牌凭据携带完整会话快照的 `extra` 键（码道切号依赖它还原本机会话）。
@@ -176,7 +171,7 @@ fn builtin_capabilities() -> &'static HashMap<String, EgressAccountCapabilities>
 /// 取某工具声明的账号能力：优先当前注册表快照（含外部插件），
 /// 测试或快照未建立时回退到内置清单。未知工具返回 `None`。
 fn declared_capabilities(tool_id: &str) -> Option<EgressAccountCapabilities> {
-    let key = canonical_capability_key(tool_id);
+    let key = canonical_id(tool_id);
     if let Some(snapshot) = global_registry_snapshot() {
         if let Some(profile) = snapshot
             .record(key)
@@ -277,6 +272,22 @@ mod tests {
         // Phase 0 尚未把 ToolAdapter/ModelDiscoverer 注入注册表。
         assert!(snapshot.tool_adapters.is_empty());
         assert!(snapshot.model_discoverers.is_empty());
+    }
+
+    #[test]
+    fn legacy_tool_aliases_resolve_to_canonical_ids() {
+        let mut registry = PluginRegistry::new_with_builtins();
+        registry
+            .set_enabled("trae_cn", false)
+            .expect("disable trae");
+        let snapshot = registry.build_snapshot(1);
+
+        // 老库账号 tool_id 可能仍是 "trae"/"qoder"：停用与查表都必须按规范 ID 判定。
+        assert!(!snapshot.is_enabled("trae"));
+        assert!(!snapshot.is_enabled("trae_cn"));
+        assert!(snapshot.is_enabled("qoder"));
+        assert!(snapshot.record("trae").is_some());
+        assert!(snapshot.record("qoder").is_some());
     }
 
     #[test]

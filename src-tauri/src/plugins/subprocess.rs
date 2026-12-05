@@ -265,6 +265,27 @@ fn daemon_pool_for(host: &SubprocessPluginHost) -> Arc<DaemonPool> {
     pool
 }
 
+/// 主动关闭指定插件（`None` 表示全部）的 daemon 进程池。
+///
+/// 停用/卸载/覆盖安装与应用退出时调用。移除池会丢弃进程句柄，
+/// `kill_on_drop` 随即终止子进程；在途请求持有的句柄会在请求结束后释放。
+pub fn shutdown_daemon_pools(plugin_id: Option<&str>) {
+    let removed: Vec<Arc<DaemonPool>> = {
+        let mut guard = daemon_pools().lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<String> = guard
+            .keys()
+            .filter(|key| {
+                plugin_id.is_none_or(|id| key.split_once(':').is_some_and(|(pid, _)| pid == id))
+            })
+            .cloned()
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| guard.remove(&key))
+            .collect()
+    };
+    drop(removed);
+}
+
 impl DaemonPool {
     fn start_reaper(pool: &Arc<Self>) {
         let weak = Arc::downgrade(pool);
@@ -367,6 +388,7 @@ impl DaemonPool {
 
         let reader_dead = Arc::clone(&dead);
         let reader_pending = Arc::clone(&pending);
+        let reader_last_used = Arc::clone(&last_used);
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             loop {
@@ -374,6 +396,11 @@ impl DaemonPool {
                     Ok(Some(line)) => line,
                     _ => break,
                 };
+                // 每收到一帧就续期：长流式请求期间进程必须保持「正在使用」，
+                // 否则会被空闲回收或下一次 acquire 当作过期进程替换掉。
+                if let Ok(mut last) = reader_last_used.lock() {
+                    *last = Instant::now();
+                }
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
@@ -430,17 +457,23 @@ impl DaemonPool {
             .map_err(|_| "daemon 并发信号量已关闭".to_string())?;
         let mut slot = self.slot.lock().await;
         if let Some(process) = slot.as_ref() {
+            let in_flight = process.in_flight.load(Ordering::SeqCst);
             let idle = process
                 .last_used
                 .lock()
                 .map(|last| last.elapsed())
                 .unwrap_or(self.idle_timeout);
-            if process.is_alive() && idle < self.idle_timeout {
+            // 有在途请求时不得回收/替换：即使超过空闲阈值也要复用，
+            // 否则会杀掉正在输出的流式响应。
+            if process.is_alive() && (in_flight > 0 || idle < self.idle_timeout) {
                 process.touch();
                 return Ok((Arc::clone(process), permit));
             }
         }
-        *slot = None;
+        if let Some(stale) = slot.take() {
+            // 显式终止被替换的旧进程；kill_on_drop 只是兜底，主动回收更及时。
+            tokio::spawn(async move { stale.kill().await });
+        }
         let process = self.spawn_process(host).await?;
         *slot = Some(Arc::clone(&process));
         Ok((process, permit))
@@ -800,6 +833,14 @@ impl SubprocessPluginHost {
         &self,
         cred: &CredentialEnvelope,
     ) -> Result<Vec<UpstreamModelOption>, String> {
+        // Daemon 插件必须复用常驻进程，否则每次探测模型都会新起一个进程。
+        if self.entry.mode == PluginEntryMode::Daemon {
+            let value = self
+                .call_account_rpc("discover_models", json!({ "credential": cred }))
+                .await
+                .map_err(|e| e.message)?;
+            return serde_json::from_value(value).map_err(|e| format!("解析模型列表失败: {e}"));
+        }
         self.verify_integrity_async().await?;
         let req_id = Uuid::new_v4().to_string();
         let req = json!({
@@ -1399,20 +1440,32 @@ impl SubprocessPluginHost {
                     call.finish();
                     return Err("插件 daemon 在返回 head 前结束".to_string());
                 }
+                Some("error") => {
+                    call.finish();
+                    let msg = frame
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("插件 daemon 返回错误")
+                        .to_string();
+                    return Err(msg);
+                }
                 _ => {}
             }
         }
 
         let patch_tx = auth_patch_tx.cloned();
-        let body_stream = futures_util::stream::unfold(call, move |mut call| {
+        // 状态用 `Option` 包裹：一旦出错/结束就交还 `None`，后续轮询直接结束流，
+        // 避免 unfold 在同一个坏调用上无限重复返回 Err。
+        let body_stream = futures_util::stream::unfold(Some((call, 0usize)), move |state| {
             let patch_tx = patch_tx.clone();
             async move {
+                let (mut call, mut sent_bytes) = state?;
                 loop {
                     let frame = match call.next_frame(Duration::from_secs(120)).await {
                         Ok(frame) => frame,
                         Err(err) => {
                             call.finish();
-                            return Some((Err(std::io::Error::other(err)), call));
+                            return Some((Err(std::io::Error::other(err)), None));
                         }
                     };
                     if let Some(err) = frame.get("error") {
@@ -1422,7 +1475,7 @@ impl SubprocessPluginHost {
                             .and_then(Value::as_str)
                             .unwrap_or("插件 daemon 返回错误")
                             .to_string();
-                        return Some((Err(std::io::Error::other(msg)), call));
+                        return Some((Err(std::io::Error::other(msg)), None));
                     }
                     match frame.get("event").and_then(Value::as_str) {
                         Some("auth_refreshed") => {
@@ -1437,7 +1490,19 @@ impl SubprocessPluginHost {
                                 continue;
                             };
                             match BASE64.decode(b64) {
-                                Ok(bytes) => return Some((Ok(bytes), call)),
+                                Ok(bytes) => {
+                                    sent_bytes = sent_bytes.saturating_add(bytes.len());
+                                    if sent_bytes > MAX_SUBPROCESS_STREAM_BODY {
+                                        call.finish();
+                                        return Some((
+                                            Err(std::io::Error::other(
+                                                "外部插件流式输出超过 64MB 上限",
+                                            )),
+                                            None,
+                                        ));
+                                    }
+                                    return Some((Ok(bytes), Some((call, sent_bytes))));
+                                }
                                 Err(e) => {
                                     call.finish();
                                     return Some((
@@ -1445,7 +1510,7 @@ impl SubprocessPluginHost {
                                             std::io::ErrorKind::InvalidData,
                                             format!("解码插件 chunk 失败: {e}"),
                                         )),
-                                        call,
+                                        None,
                                     ));
                                 }
                             }
@@ -1457,7 +1522,7 @@ impl SubprocessPluginHost {
                                 .and_then(Value::as_str)
                                 .unwrap_or("外部插件推理失败")
                                 .to_string();
-                            return Some((Err(std::io::Error::other(msg)), call));
+                            return Some((Err(std::io::Error::other(msg)), None));
                         }
                         Some("done") => {
                             call.finish();
@@ -1617,6 +1682,11 @@ impl EgressTransport for SubprocessPluginHost {
     ) -> Result<reqwest::Response, String> {
         let (protocol, wire_model, body, stream) =
             self.build_invoke_request(&member.tool_id, ir_req, upstream_model);
+        if self.entry.mode == PluginEntryMode::Daemon {
+            return self
+                .daemon_send_stream(cred, protocol, &wire_model, &body, stream, None)
+                .await;
+        }
         let req_id = Uuid::new_v4().to_string();
         let (_, _, resp) = self
             .invoke_stream_incremental(&req_id, cred, protocol, &wire_model, &body, stream)
@@ -1633,6 +1703,11 @@ impl EgressTransport for SubprocessPluginHost {
     ) -> Result<(u16, String), String> {
         let (protocol, wire_model, body, stream) =
             self.build_invoke_request(&member.tool_id, ir_req, upstream_model);
+        if self.entry.mode == PluginEntryMode::Daemon {
+            return self
+                .daemon_call_buffered(cred, protocol, &wire_model, &body, stream, None)
+                .await;
+        }
         let req_id = Uuid::new_v4().to_string();
         let out = self
             .invoke_stream_raw(&req_id, cred, protocol, &wire_model, &body, stream)

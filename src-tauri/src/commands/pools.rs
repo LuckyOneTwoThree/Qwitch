@@ -260,6 +260,10 @@ async fn probe_account_models(
     let mut fresh_skipped = 0usize;
     let mut no_credential = 0usize;
     for acc in target_accounts {
+        // 停用/移除插件的账号不再探测：外部插件会因此拉起子进程或发起上游请求。
+        if !crate::plugins::registry::global_is_plugin_enabled(&acc.tool_id) {
+            continue;
+        }
         if let Some(fid) = account_id {
             if acc.id != fid {
                 continue;

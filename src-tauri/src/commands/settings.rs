@@ -505,12 +505,14 @@ pub async fn reconcile_active_accounts(
     let adapters = super::tool_adapter_map(&state);
     let candidates: Vec<(String, Arc<dyn ToolAdapter>)> = adapters
         .iter()
-        .filter(|(_, adapter)| {
-            adapter
-                .manifest()
-                .capabilities
-                .auth_methods
-                .contains(&AuthMethod::LocalImport)
+        .filter(|(tool_id, adapter)| {
+            // 停用/移除的插件不得再触发本机活跃态扫描（外部插件会拉起子进程）。
+            crate::plugins::registry::global_is_plugin_enabled(tool_id)
+                && adapter
+                    .manifest()
+                    .capabilities
+                    .auth_methods
+                    .contains(&AuthMethod::LocalImport)
         })
         .map(|(k, v)| (k.clone(), Arc::clone(v)))
         .collect();

@@ -425,6 +425,8 @@ pub async fn toggle_plugin_cmd(
             if let Some(plugin) = ingress {
                 unbind_ingress_before_removal(&db, plugin.as_ref(), &master_key, &gateway)?;
             }
+            // 停用即回收 daemon 常驻进程：不该让停用插件的子进程继续存活。
+            crate::plugins::shutdown_daemon_pools(Some(&plugin_id));
         }
 
         db.set_plugin_enabled(&plugin_id, kind_str, src_str, enabled)
@@ -446,6 +448,8 @@ pub async fn toggle_plugin_cmd(
     .await
     .map_err(|e| format!("切换插件状态任务失败: {e}"))??;
 
+    // 启停会改变可用工具与入口绑定，立即失效网关路由快照。
+    state.gateway.invalidate_routing_snapshot();
     emit_plugins_updated(&app);
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     Ok(dtos)
@@ -495,6 +499,7 @@ pub async fn add_plugin_cmd(
     .await
     .map_err(|e| format!("添加插件任务失败: {e}"))??;
 
+    state.gateway.invalidate_routing_snapshot();
     emit_plugins_updated(&app);
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     Ok(dtos)
@@ -562,6 +567,7 @@ pub async fn remove_plugin_cmd(
     .await
     .map_err(|e| format!("移除插件任务失败: {e}"))??;
 
+    state.gateway.invalidate_routing_snapshot();
     emit_plugins_updated(&app);
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     Ok(dtos)
@@ -930,6 +936,8 @@ pub async fn install_external_plugin_cmd(
             .plugins
             .write()
             .map_err(|_| "插件注册表锁异常".to_string())?;
+        // 覆盖安装前先回收旧版本的 daemon 进程，避免新旧两版同时驻留。
+        crate::plugins::shutdown_daemon_pools(Some(&manifest.id));
         reg.register_external(manifest.clone(), hash, final_dir, true)?;
         if let Some(tr) = transport {
             reg.register_egress_transport(tr);
@@ -949,12 +957,13 @@ pub async fn install_external_plugin_cmd(
             .ok_or_else(|| "注册插件后读取失败".to_string())?;
         record_to_dto(rec)
     };
-    // 覆盖安装保留既有授权；新装插件默认无授权。
+    // 同版本覆盖保留既有授权（存储层按 pinned_hash 判定）；新版本或新装为空。
     dto.permissions = state
         .db
         .plugin_permissions(&manifest.id)
         .unwrap_or_default();
 
+    state.gateway.invalidate_routing_snapshot();
     emit_plugins_updated(&app);
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     Ok(dto)
@@ -989,6 +998,8 @@ pub async fn remove_external_plugin_cmd(
             unbind_ingress_before_removal(&db, plugin.as_ref(), &master_key, &gateway)?;
         }
         remove_external_plugin_dir(&data_dir, &plugin_id)?;
+        // 卸载后立即回收该插件的 daemon 进程，不等待空闲超时。
+        crate::plugins::shutdown_daemon_pools(Some(&plugin_id));
         let restored_builtin = {
             let mut reg = plugins
                 .write()
@@ -1039,6 +1050,7 @@ pub async fn remove_external_plugin_cmd(
                 }
             }
         }
+        gateway.invalidate_routing_snapshot();
         emit_plugins_updated(&app);
         let _ = app.emit("qwitch://pool-workspace-updated", ());
         let orders = load_plugin_orders(&db);

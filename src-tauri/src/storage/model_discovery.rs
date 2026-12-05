@@ -428,7 +428,8 @@ fn extract_live_context_limits(obj: &Value) -> (Option<u64>, Option<u64>, Vec<Co
 /// 从本地 magpie provider 缓存读取已探测的线上模型目录（二级真实目录缓存）
 pub fn load_magpie_provider_models(tool_id: &str) -> Option<Vec<UpstreamModelOption>> {
     let provider = crate::providers::find(tool_id)?;
-    if provider.id != tool_id {
+    // 历史别名（trae/qoder）也要能读到同一份本机缓存；`find` 已覆盖别名。
+    if provider.id != crate::providers::canonical_id(tool_id) {
         return None;
     }
     let provider_id = provider.discovery_provider_id?;

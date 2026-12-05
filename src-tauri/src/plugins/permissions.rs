@@ -81,7 +81,11 @@ pub fn authorize_external_write(
         return Ok(());
     }
 
-    let granted = db.plugin_permissions(tool_id).unwrap_or_default();
+    // 账号表可能残留历史别名（trae/qoder），权限按规范工具 ID 查询，
+    // 否则老库账号会永远查不到已授权的插件能力。
+    let granted = db
+        .plugin_permissions(crate::providers::canonical_id(tool_id))
+        .unwrap_or_default();
     if !granted.contains(&capability) {
         let message = format!(
             "外部插件 {tool_id} 未获授权执行{}，请在插件中心授权后重试",

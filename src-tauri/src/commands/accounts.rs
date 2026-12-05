@@ -387,7 +387,7 @@ pub async fn capture_local_session(
         .get_account_credential(&state.master_key, &account_id)
         .map_err(|e| e.to_string())?;
 
-    if summary.tool_id != "qoder_cn" {
+    if crate::providers::canonical_id(&summary.tool_id) != "qoder_cn" {
         return Err(format!("{} 暂不支持采集本机会话快照", summary.tool_id));
     }
 
@@ -742,7 +742,7 @@ fn prioritize_active_trae_account_on_client(db: &QwitchDatabase, ids: Vec<String
 
     for (index, id) in ids.into_iter().enumerate() {
         if let Ok(summary) = db.get_account_summary(&id) {
-            if summary.tool_id == "trae_cn" {
+            if crate::providers::canonical_id(&summary.tool_id) == "trae_cn" {
                 trae_positions.push(index);
                 if summary.is_active_on_client {
                     active_trae.push(id);

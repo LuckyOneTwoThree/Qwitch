@@ -140,6 +140,7 @@ mod tests {
             kind: "egress".into(),
             source: "external".into(),
             enabled: true,
+            added: true,
             pinned_hash: None,
             overrides_builtin: false,
             migrated_from_v1: false,

@@ -347,6 +347,7 @@ impl QwitchDatabase {
                 kind TEXT NOT NULL,
                 source TEXT NOT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1,
+                added INTEGER NOT NULL DEFAULT 1,
                 pinned_hash TEXT,
                 overrides_builtin INTEGER NOT NULL DEFAULT 0,
                 migrated_from_v1 INTEGER NOT NULL DEFAULT 0,
@@ -362,6 +363,15 @@ impl QwitchDatabase {
                 verified_at TEXT NOT NULL,
                 error_summary TEXT,
                 PRIMARY KEY (egress_plugin_id, model_id)
+            );
+
+            -- 插件展示优先级：出口/入口各自独立排序，hybrid 在两个方向各有一行。
+            CREATE TABLE IF NOT EXISTS plugin_orders (
+                direction TEXT NOT NULL,
+                plugin_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (direction, plugin_id)
             );
 
             CREATE TABLE IF NOT EXISTS api_providers (
@@ -407,6 +417,11 @@ impl QwitchDatabase {
         exec_add_column(
             &conn,
             "ALTER TABLE plugin_states ADD COLUMN permissions TEXT NOT NULL DEFAULT '[]'",
+        )?;
+        // 老数据默认视为“已添加”，避免升级后内置插件集体消失。
+        exec_add_column(
+            &conn,
+            "ALTER TABLE plugin_states ADD COLUMN added INTEGER NOT NULL DEFAULT 1",
         )?;
         Ok(())
     }

@@ -70,6 +70,10 @@ export interface VisibleToolEntry {
   shortTagline: string;
   tagline: string;
   isBuiltin: boolean;
+  /** 是否已添加；正常列表只会返回 true。 */
+  added: boolean;
+  /** 是否启用；停用插件仍出现在订阅资产页，但不进入 Agent 接入。 */
+  enabled: boolean;
 }
 
 /**
@@ -98,30 +102,43 @@ export function getVisibleTools(
 
   const catalogEgress = getEgressPlugins();
   if (catalogEgress.length > 0) {
-    for (const plugin of catalogEgress) push(plugin.id);
-  } else {
-    for (const adapter of adapters) push(adapter.id);
+    // 订阅资产列表认「已添加」：停用只影响 Agent 接入，不应该让账号页消失。
+    for (const plugin of catalogEgress) {
+      if (plugin.added !== false) push(plugin.id);
+    }
   }
   for (const adapter of adapters) push(adapter.id);
 
   return ordered
-    .filter((id) => adapters.length === 0 || byId.has(id))
+    .filter((id) => {
+      // 移除（added=false）的插件不再出现在任何列表；停用（enabled=false）仅从 Agent 接入隐藏。
+      // 目录里的已添加插件以目录为准：它的适配器可能因停用而不在 adapters 里。
+      const plugin = getPluginById(id);
+      if (plugin?.added === false) return false;
+      if (plugin) return true;
+      return adapters.length === 0 || byId.has(id);
+    })
     .map((id) => {
       const meta = getToolBrandMeta(id, adapters);
       const adapter = byId.get(id);
+      const plugin = getPluginById(id);
       return {
         id,
         name: meta.name,
         shortTagline: meta.shortTagline,
         tagline: meta.tagline,
-        isBuiltin: adapter?.isBuiltin ?? getPluginById(id)?.source === "builtin",
+        isBuiltin: adapter?.isBuiltin ?? plugin?.source === "builtin",
+        added: plugin?.added !== false,
+        enabled: plugin?.enabled !== false,
       };
     });
 }
 
-/** 供筛选器/分组使用的工具展示顺序；没有目录时返回空数组。 */
+/** 供筛选器/分组使用的工具展示顺序（仅已启用）；没有目录时返回空数组。 */
 export function getToolDisplayOrder(): string[] {
-  return getEgressPlugins().map((plugin) => plugin.id);
+  return getEgressPlugins()
+    .filter((plugin) => plugin.added !== false && plugin.enabled)
+    .map((plugin) => plugin.id);
 }
 
 export function getAgentDisplayName(agentId: string, fallbackName: string): string {

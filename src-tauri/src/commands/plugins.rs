@@ -14,12 +14,12 @@ use crate::domain::{
 use crate::gateway::ir::{IrMessage, IrPart, IrRequest, IrRole};
 use crate::gateway::GatewayRuntime;
 use crate::plugins::{
-    commit_staged_plugin, discard_staged_plugin, remove_external_plugin_dir, stage_dir_plugin,
-    stage_json_plugin, stage_zip_plugin, sync_global_registry_snapshot, BridgeMatrix,
-    CompatibilityEngine, CompatibilityReport, DeclarativeEgressPlugin, DeclarativeIngressPlugin,
-    EgressAccountCapabilities, EgressProfile, EgressTransport, IngressPlugin, IngressProfile,
-    PluginBrand, PluginCapability, PluginKind, PluginManifest, PluginRecord, PluginSource,
-    PluginTransport, ProbeCapabilities, SubprocessPluginHost,
+    commit_staged_plugin, discard_staged_plugin, order_index, remove_external_plugin_dir,
+    stage_dir_plugin, stage_json_plugin, stage_zip_plugin, sync_global_registry_snapshot,
+    BridgeMatrix, CompatibilityEngine, CompatibilityReport, DeclarativeEgressPlugin,
+    DeclarativeIngressPlugin, EgressAccountCapabilities, EgressProfile, EgressTransport,
+    IngressPlugin, IngressProfile, PluginBrand, PluginCapability, PluginKind, PluginManifest,
+    PluginRecord, PluginSource, PluginTransport, ProbeCapabilities, SubprocessPluginHost,
 };
 use crate::storage::plugins::{StoredCapabilityProbe, StoredPluginState};
 use crate::storage::QwitchDatabase;
@@ -34,12 +34,20 @@ pub struct PluginItemDto {
     pub id: String,
     pub name: String,
     pub version: String,
-    /// 展示顺序：内置插件按 manifest 声明顺序（7 Egress + 6 Ingress），外部插件随后。
+    /// 兼容字段：Egress 插件取出口位次，Ingress-only 插件取入口位次。
     pub order: u32,
+    /// 出口方向的用户排序位次；非 Egress 插件为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_order: Option<u32>,
+    /// 入口方向的用户排序位次；非 Ingress 插件为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingress_order: Option<u32>,
     pub kind: PluginKind,
     pub transport: PluginTransport,
     pub source: PluginSource,
     pub enabled: bool,
+    /// 是否已加入用户插件集合；false 时只在“可添加”区展示。
+    pub added: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_hash: Option<String>,
     pub overrides_builtin: bool,
@@ -88,10 +96,13 @@ fn record_to_dto(rec: &PluginRecord) -> PluginItemDto {
         name: rec.manifest.name.clone(),
         version: rec.manifest.version.clone(),
         order: 0,
+        egress_order: None,
+        ingress_order: None,
         kind: rec.manifest.kind,
         transport: rec.manifest.transport,
         source: rec.source,
         enabled: rec.enabled,
+        added: rec.added,
         pinned_hash: rec.pinned_hash.clone(),
         overrides_builtin: rec.overrides_builtin,
         short_tagline: rec.manifest.brand.short_tagline.clone(),
@@ -282,8 +293,31 @@ fn source_to_str(source: PluginSource) -> &'static str {
     }
 }
 
+/// 某个方向的用户排序（来自 `plugin_orders` 表）。
+#[derive(Debug, Default, Clone)]
+struct PluginOrders {
+    egress: Vec<String>,
+    ingress: Vec<String>,
+}
+
+fn load_plugin_orders(db: &QwitchDatabase) -> PluginOrders {
+    PluginOrders {
+        egress: db.list_plugin_orders("egress").unwrap_or_default(),
+        ingress: db.list_plugin_orders("ingress").unwrap_or_default(),
+    }
+}
+
+fn normalize_plugin_direction(direction: &str) -> Result<&'static str, String> {
+    match direction {
+        "egress" => Ok("egress"),
+        "ingress" => Ok("ingress"),
+        _ => Err(format!("未知插件方向: {direction}")),
+    }
+}
+
 fn list_dtos_from_registry(
     plugins: &std::sync::RwLock<crate::plugins::PluginRegistry>,
+    orders: &PluginOrders,
 ) -> Result<Vec<PluginItemDto>, String> {
     let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
     let mut dtos: Vec<PluginItemDto> = reg
@@ -294,8 +328,8 @@ fn list_dtos_from_registry(
         .collect();
     drop(reg);
 
-    // 展示顺序以内置 manifest 的声明顺序为单一真相源，外部插件按 id 排在后面。
-    // 顺序写入 `order`，前端无需再维护 BUILTIN_TOOL_ORDER / DEFAULT_TOOL_ORDER。
+    // 默认顺序以内置 manifest 的声明顺序为单一真相源，外部插件按 id 排在后面。
+    // 用户排序只在默认顺序之上做「已保存的在前、新增的按默认顺序追加」的合并。
     let builtin_order: HashMap<String, u32> = crate::plugins::registry::builtin_default_manifests()
         .into_iter()
         .enumerate()
@@ -305,8 +339,24 @@ fn list_dtos_from_registry(
         let rank = |id: &str| builtin_order.get(id).copied().unwrap_or(u32::MAX);
         rank(&a.id).cmp(&rank(&b.id)).then_with(|| a.id.cmp(&b.id))
     });
-    for (index, dto) in dtos.iter_mut().enumerate() {
-        dto.order = index as u32;
+
+    let egress_default: Vec<String> = dtos
+        .iter()
+        .filter(|dto| matches!(dto.kind, PluginKind::Egress | PluginKind::Hybrid))
+        .map(|dto| dto.id.clone())
+        .collect();
+    let ingress_default: Vec<String> = dtos
+        .iter()
+        .filter(|dto| matches!(dto.kind, PluginKind::Ingress | PluginKind::Hybrid))
+        .map(|dto| dto.id.clone())
+        .collect();
+    let egress_index = order_index(&egress_default, &orders.egress);
+    let ingress_index = order_index(&ingress_default, &orders.ingress);
+
+    for dto in &mut dtos {
+        dto.egress_order = egress_index.get(&dto.id).copied();
+        dto.ingress_order = ingress_index.get(&dto.id).copied();
+        dto.order = dto.egress_order.or(dto.ingress_order).unwrap_or(0);
     }
     Ok(dtos)
 }
@@ -316,7 +366,8 @@ pub async fn list_plugins_cmd(state: State<'_, AppState>) -> Result<Vec<PluginIt
     let plugins = Arc::clone(&state.plugins);
     let db = Arc::clone(&state.db);
     tokio::task::spawn_blocking(move || {
-        let mut dtos = list_dtos_from_registry(&plugins)?;
+        let orders = load_plugin_orders(&db);
+        let mut dtos = list_dtos_from_registry(&plugins, &orders)?;
         apply_plugin_permissions(&mut dtos, &db);
         Ok(dtos)
     })
@@ -336,15 +387,22 @@ pub async fn toggle_plugin_cmd(
     let gateway = Arc::clone(&state.gateway);
     let master_key = state.master_key;
     let dtos = tokio::task::spawn_blocking(move || {
-        let (kind_str, src_str) = {
+        let (kind_str, src_str, added) = {
             let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
             let rec = reg
                 .get(&plugin_id)
                 .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
             // T4.5：内置 Egress 与外部插件同权，可停用/恢复。内置插件仍是只读归档
             // （不可物理删除），停用后仍保留 manifest 记录，重新开启即可恢复。
-            (kind_to_str(rec.manifest.kind), source_to_str(rec.source))
+            (
+                kind_to_str(rec.manifest.kind),
+                source_to_str(rec.source),
+                rec.added,
+            )
         };
+        if !added {
+            return Err("插件尚未添加，请先添加".to_string());
+        }
 
         // 停用入口插件前先还原它写过的客户端配置，避免留下半挂载状态。
         if !enabled {
@@ -368,12 +426,196 @@ pub async fn toggle_plugin_cmd(
             sync_global_registry_snapshot(&reg);
         }
 
-        let mut dtos = list_dtos_from_registry(&plugins)?;
+        let orders = load_plugin_orders(&db);
+        let mut dtos = list_dtos_from_registry(&plugins, &orders)?;
         apply_plugin_permissions(&mut dtos, &db);
         Ok::<Vec<PluginItemDto>, String>(dtos)
     })
     .await
     .map_err(|e| format!("切换插件状态任务失败: {e}"))??;
+
+    let _ = app.emit("qwitch://pool-workspace-updated", ());
+    Ok(dtos)
+}
+
+/// 把内置插件加入用户插件集合；添加即启用。
+#[tauri::command]
+pub async fn add_plugin_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    plugin_id: String,
+) -> Result<Vec<PluginItemDto>, String> {
+    let plugins = Arc::clone(&state.plugins);
+    let db = Arc::clone(&state.db);
+    let dtos = tokio::task::spawn_blocking(move || {
+        let (kind_str, src_str, is_builtin) = {
+            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+            let rec = reg
+                .get(&plugin_id)
+                .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
+            (
+                kind_to_str(rec.manifest.kind),
+                source_to_str(rec.source),
+                matches!(rec.source, PluginSource::Builtin),
+            )
+        };
+        if !is_builtin {
+            return Err("外部插件请通过导入添加".to_string());
+        }
+        db.set_plugin_added(&plugin_id, kind_str, src_str, true)
+            .map_err(|e| e.to_string())?;
+        {
+            let mut reg = plugins
+                .write()
+                .map_err(|_| "插件注册表锁异常".to_string())?;
+            reg.set_added(&plugin_id, true)?;
+            sync_global_registry_snapshot(&reg);
+        }
+        let orders = load_plugin_orders(&db);
+        let mut dtos = list_dtos_from_registry(&plugins, &orders)?;
+        apply_plugin_permissions(&mut dtos, &db);
+        Ok::<Vec<PluginItemDto>, String>(dtos)
+    })
+    .await
+    .map_err(|e| format!("添加插件任务失败: {e}"))??;
+
+    let _ = app.emit("qwitch://pool-workspace-updated", ());
+    Ok(dtos)
+}
+
+/// 从用户插件集合移除内置插件：隐藏并停用，保留账号/绑定数据。
+#[tauri::command]
+pub async fn remove_plugin_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    plugin_id: String,
+) -> Result<Vec<PluginItemDto>, String> {
+    let plugins = Arc::clone(&state.plugins);
+    let db = Arc::clone(&state.db);
+    let gateway = Arc::clone(&state.gateway);
+    let master_key = state.master_key;
+    let dtos = tokio::task::spawn_blocking(move || {
+        let (kind_str, src_str, is_builtin, was_enabled) = {
+            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+            let rec = reg
+                .get(&plugin_id)
+                .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
+            (
+                kind_to_str(rec.manifest.kind),
+                source_to_str(rec.source),
+                matches!(rec.source, PluginSource::Builtin),
+                rec.enabled,
+            )
+        };
+        if !is_builtin {
+            return Err("外部插件请使用卸载".to_string());
+        }
+
+        // 移除入口插件等同于停用：先还原它写过的客户端配置。
+        if was_enabled {
+            let ingress = {
+                let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+                reg.get_registered_ingress_plugin(&plugin_id)
+            };
+            if let Some(plugin) = ingress {
+                unbind_ingress_before_removal(&db, plugin.as_ref(), &master_key, &gateway)?;
+            }
+        }
+
+        db.set_plugin_added(&plugin_id, kind_str, src_str, false)
+            .map_err(|e| e.to_string())?;
+        {
+            let mut reg = plugins
+                .write()
+                .map_err(|_| "插件注册表锁异常".to_string())?;
+            reg.set_added(&plugin_id, false)?;
+            sync_global_registry_snapshot(&reg);
+        }
+        let orders = load_plugin_orders(&db);
+        let mut dtos = list_dtos_from_registry(&plugins, &orders)?;
+        apply_plugin_permissions(&mut dtos, &db);
+        Ok::<Vec<PluginItemDto>, String>(dtos)
+    })
+    .await
+    .map_err(|e| format!("移除插件任务失败: {e}"))??;
+
+    let _ = app.emit("qwitch://pool-workspace-updated", ());
+    Ok(dtos)
+}
+
+/// 覆盖写入某个方向的展示顺序。
+///
+/// 前端上移/下移后回传该方向的完整 id 列表；后端校验「全量、无重复、无未知 id」，
+/// 避免部分更新把顺序写成空洞。
+#[tauri::command]
+pub async fn set_plugin_order_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    direction: String,
+    ordered_ids: Vec<String>,
+) -> Result<Vec<PluginItemDto>, String> {
+    let plugins = Arc::clone(&state.plugins);
+    let db = Arc::clone(&state.db);
+    let dtos = tokio::task::spawn_blocking(move || {
+        let direction = normalize_plugin_direction(&direction)?;
+        let known: HashSet<String> = {
+            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+            reg.list_all()
+                .into_iter()
+                // 与“已添加”列表保持一致：API 厂商由独立页面管理；未添加的内置插件
+                // 不占排序位，重新添加时会按默认顺序追加。
+                .filter(|rec| rec.added)
+                .filter(|rec| !crate::domain::is_api_provider_tool_id(&rec.manifest.id))
+                .filter(|rec| match direction {
+                    "egress" => {
+                        matches!(rec.manifest.kind, PluginKind::Egress | PluginKind::Hybrid)
+                    }
+                    _ => matches!(rec.manifest.kind, PluginKind::Ingress | PluginKind::Hybrid),
+                })
+                .map(|rec| rec.manifest.id.clone())
+                .collect()
+        };
+        let provided: HashSet<String> = ordered_ids.iter().cloned().collect();
+        if provided.len() != ordered_ids.len() {
+            return Err("排序列表包含重复插件".to_string());
+        }
+        if provided != known {
+            return Err("排序列表与当前插件集合不一致，请刷新后重试".to_string());
+        }
+        db.set_plugin_orders(direction, &ordered_ids)
+            .map_err(|e| e.to_string())?;
+        let orders = load_plugin_orders(&db);
+        let mut dtos = list_dtos_from_registry(&plugins, &orders)?;
+        apply_plugin_permissions(&mut dtos, &db);
+        Ok::<Vec<PluginItemDto>, String>(dtos)
+    })
+    .await
+    .map_err(|e| format!("写入插件顺序任务失败: {e}"))??;
+
+    let _ = app.emit("qwitch://pool-workspace-updated", ());
+    Ok(dtos)
+}
+
+/// 清除某个方向的用户排序，回退到内置 manifest 的默认顺序。
+#[tauri::command]
+pub async fn reset_plugin_order_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    direction: String,
+) -> Result<Vec<PluginItemDto>, String> {
+    let plugins = Arc::clone(&state.plugins);
+    let db = Arc::clone(&state.db);
+    let dtos = tokio::task::spawn_blocking(move || {
+        let direction = normalize_plugin_direction(&direction)?;
+        db.clear_plugin_orders(direction)
+            .map_err(|e| e.to_string())?;
+        let orders = load_plugin_orders(&db);
+        let mut dtos = list_dtos_from_registry(&plugins, &orders)?;
+        apply_plugin_permissions(&mut dtos, &db);
+        Ok::<Vec<PluginItemDto>, String>(dtos)
+    })
+    .await
+    .map_err(|e| format!("重置插件顺序任务失败: {e}"))??;
 
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     Ok(dtos)
@@ -401,7 +643,8 @@ pub async fn set_plugin_permissions_cmd(
         }
         db.set_plugin_permissions(&plugin_id, &permissions)
             .map_err(|e| e.to_string())?;
-        let mut dtos = list_dtos_from_registry(&plugins)?;
+        let orders = load_plugin_orders(&db);
+        let mut dtos = list_dtos_from_registry(&plugins, &orders)?;
         apply_plugin_permissions(&mut dtos, &db);
         Ok(dtos)
     })
@@ -560,6 +803,7 @@ pub async fn install_external_plugin_cmd(
         kind: kind_to_str(manifest.kind).to_string(),
         source: "external".to_string(),
         enabled: true,
+        added: true,
         pinned_hash: Some(hash.clone()),
         overrides_builtin,
         migrated_from_v1: false,
@@ -654,7 +898,8 @@ pub async fn remove_external_plugin_cmd(
                 .map_err(|e| e.to_string())?;
         }
         let _ = app.emit("qwitch://pool-workspace-updated", ());
-        let mut dtos = list_dtos_from_registry(&plugins)?;
+        let orders = load_plugin_orders(&db);
+        let mut dtos = list_dtos_from_registry(&plugins, &orders)?;
         apply_plugin_permissions(&mut dtos, &db);
         Ok(dtos)
     })
@@ -1033,6 +1278,7 @@ mod tests {
             manifest,
             source: PluginSource::External,
             enabled: true,
+            added: true,
             pinned_hash: None,
             overrides_builtin: false,
             plugin_dir: None,

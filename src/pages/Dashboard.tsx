@@ -58,6 +58,7 @@ import { QwitchLogo, ToolBrandIcon } from "../components/ToolBrandIcon";
 import { UpdateBanner } from "../components/UpdateBanner";
 import { WindowsWindowControls } from "../components/WindowsWindowControls";
 import { useUpdateActions } from "../context/useUpdateActions";
+import { getPluginById, usePluginCatalog } from "../domain/pluginCatalog";
 import { getToolBrandMeta, getVisibleTools } from "../domain/toolRegistry";
 import {
   isAccountClaimable,
@@ -354,15 +355,32 @@ export function Dashboard({
 
   const [confirmLogAction, setConfirmLogAction] = useState<ConfirmLogAction | null>(null);
 
-  const visibleTools = useMemo(
-    () => getVisibleTools(adapters, resolvedLocale),
-    [adapters, resolvedLocale]
-  );
+  // 订阅插件目录：启停/排序变化后工具列表立即重算，而不是等适配器重新拉取。
+  const pluginCatalog = usePluginCatalog();
+  // 移除（added=false）的插件不再出现在订阅资产页；停用仍保留账号展示。
+  const installedAccounts = useMemo(() => {
+    void pluginCatalog;
+    return accounts.filter((acc) => {
+      const plugin = getPluginById(acc.toolId);
+      return !plugin || plugin.added !== false;
+    });
+  }, [accounts, pluginCatalog]);
+  const visibleAgentBindings = useMemo(() => {
+    void pluginCatalog;
+    return agentBindings.filter((binding) => {
+      const plugin = getPluginById(binding.agentId);
+      return !plugin || (plugin.added !== false && plugin.enabled !== false);
+    });
+  }, [agentBindings, pluginCatalog]);
+  const visibleTools = useMemo(() => {
+    void pluginCatalog;
+    return getVisibleTools(adapters, resolvedLocale);
+  }, [adapters, resolvedLocale, pluginCatalog]);
   const accountCountByTool = useMemo(() => {
     const m = new Map<string, number>();
-    for (const acc of accounts) m.set(acc.toolId, (m.get(acc.toolId) ?? 0) + 1);
+    for (const acc of installedAccounts) m.set(acc.toolId, (m.get(acc.toolId) ?? 0) + 1);
     return m;
-  }, [accounts]);
+  }, [installedAccounts]);
   const orderedVisibleTools = useMemo(() => {
     const populated = visibleTools.filter((t) => (accountCountByTool.get(t.id) ?? 0) > 0);
     const empty = visibleTools.filter((t) => (accountCountByTool.get(t.id) ?? 0) === 0);
@@ -370,8 +388,8 @@ export function Dashboard({
   }, [visibleTools, accountCountByTool]);
 
   const subscriptionAccounts = useMemo(
-    () => accounts.filter((a) => !isApiProviderToolId(a.toolId)),
-    [accounts]
+    () => installedAccounts.filter((a) => !isApiProviderToolId(a.toolId)),
+    [installedAccounts]
   );
 
   const apiKeyCount = useMemo(
@@ -470,8 +488,8 @@ export function Dashboard({
     !isApiAssetsSection;
 
   const scopeAccounts = useMemo(
-    () => (isAccountSection ? selectScopeAccounts(accounts, activeToolFilter) : []),
-    [accounts, activeToolFilter, isAccountSection]
+    () => (isAccountSection ? selectScopeAccounts(installedAccounts, activeToolFilter) : []),
+    [installedAccounts, activeToolFilter, isAccountSection]
   );
 
   const scopedStats = useMemo(() => {
@@ -538,9 +556,9 @@ export function Dashboard({
       .filter((group) =>
         isFiltering
           ? group.accounts.length > 0
-          : group.accounts.length > 0 || accounts.length === 0
+          : group.accounts.length > 0 || installedAccounts.length === 0
       );
-  }, [filteredAccounts, searchQuery, statusFilter, clientStatuses, accounts.length, visibleTools, adapters]);
+  }, [filteredAccounts, searchQuery, statusFilter, clientStatuses, installedAccounts.length, visibleTools, adapters]);
 
   useEffect(() => {
     setStatusFilter("all");
@@ -882,12 +900,12 @@ export function Dashboard({
   ]);
 
   const boundAgentCount = useMemo(
-    () => agentBindings.filter((b) => b.mountedPoolIds.length > 0).length,
-    [agentBindings]
+    () => visibleAgentBindings.filter((b) => b.mountedPoolIds.length > 0).length,
+    [visibleAgentBindings]
   );
   const driftedAgentCount = useMemo(
-    () => agentBindings.filter((b) => b.status === "drifted").length,
-    [agentBindings]
+    () => visibleAgentBindings.filter((b) => b.status === "drifted").length,
+    [visibleAgentBindings]
   );
 
   const headerTitle = useMemo(() => {
@@ -938,7 +956,7 @@ export function Dashboard({
           : "";
       return `${t("dashboard.subtitleAgents", {
         bound: boundAgentCount,
-        total: agentBindings.length,
+        total: visibleAgentBindings.length,
       })}${drift}`;
     }
     if (nav === "routing") {
@@ -982,7 +1000,7 @@ export function Dashboard({
     latestSyncLabel,
     sidebarTools.length,
     boundAgentCount,
-    agentBindings.length,
+    visibleAgentBindings.length,
     driftedAgentCount,
     gateway,
     traces.length,
@@ -1278,7 +1296,7 @@ export function Dashboard({
                   disabled={!sidebarCollapsed}
                   side="right"
                   content={t("dashboard.navAgents")}
-                  subtitle={isInitializing ? "—" : `${boundAgentCount}/${agentBindings.length}`}
+                  subtitle={isInitializing ? "—" : `${boundAgentCount}/${visibleAgentBindings.length}`}
                   statusDotClass={driftedAgentCount > 0 ? "bg-amber-500" : undefined}
                 >
                   <button
@@ -1322,7 +1340,7 @@ export function Dashboard({
                                 : "text-zinc-400 dark:text-zinc-500"
                           }
                         >
-                          {isInitializing ? "—" : `${boundAgentCount}/${agentBindings.length}`}
+                          {isInitializing ? "—" : `${boundAgentCount}/${visibleAgentBindings.length}`}
                         </span>
                       </span>
                     </>

@@ -49,7 +49,8 @@ export function ImportAccountModal({
   const { showToast } = useFeedback();
   const titleId = useId();
   const visibleTools = useMemo(
-    () => getVisibleTools(adapters, resolvedLocale),
+    // 停用的插件不接受新账号导入；已有账号仍在订阅资产页保留。
+    () => getVisibleTools(adapters, resolvedLocale).filter((tool) => tool.enabled),
     [adapters, resolvedLocale]
   );
 

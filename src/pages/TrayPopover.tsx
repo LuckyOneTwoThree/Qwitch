@@ -162,7 +162,7 @@ export function TrayPopover({
   }, [cancelColdSwitch, switchDialog.account, switchDialog.phase]);
 
   const visibleTools = useMemo(
-    () => getVisibleTools(adapters, resolvedLocale),
+    () => getVisibleTools(adapters, resolvedLocale).filter((tool) => tool.enabled),
     [adapters, resolvedLocale]
   );
   const isBusy = Boolean(batchProgress?.running);

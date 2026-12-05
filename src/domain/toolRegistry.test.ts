@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { t } from "../i18n";
 import type { AdapterManifest } from "../types/qwitch";
+import { setPluginCatalog } from "./pluginCatalog";
 import { getToolBrandMeta, getVisibleTools } from "./toolRegistry";
 
 const BUILTIN_IDS = [
@@ -48,5 +49,67 @@ describe("toolRegistry", () => {
   it("没有插件目录时可见工具保持适配器顺序", () => {
     const adapters = BUILTIN_IDS.map((id) => makeAdapter(id));
     expect(getVisibleTools(adapters).map((tool) => tool.id)).toEqual(BUILTIN_IDS);
+  });
+
+  it("停用插件仍保留在订阅资产列表里，但标记为未启用", () => {
+    setPluginCatalog([
+      {
+        id: "trae_cn",
+        name: "Trae CN",
+        kind: "egress",
+        source: "builtin",
+        enabled: true,
+        order: 0,
+        brand: { shortTagline: "" },
+      },
+      {
+        id: "workbuddy",
+        name: "WorkBuddy",
+        kind: "egress",
+        source: "builtin",
+        enabled: false,
+        order: 1,
+        brand: { shortTagline: "" },
+      },
+    ]);
+    try {
+      const adapters = [makeAdapter("trae_cn")];
+      const tools = getVisibleTools(adapters);
+      expect(tools.map((tool) => tool.id)).toEqual(["trae_cn", "workbuddy"]);
+      expect(tools.find((tool) => tool.id === "workbuddy")?.enabled).toBe(false);
+    } finally {
+      setPluginCatalog([]);
+    }
+  });
+
+  it("未添加插件不出现在可见工具里", () => {
+    setPluginCatalog([
+      {
+        id: "trae_cn",
+        name: "Trae CN",
+        kind: "egress",
+        source: "builtin",
+        added: true,
+        enabled: true,
+        order: 0,
+        brand: { shortTagline: "" },
+      },
+      {
+        id: "workbuddy",
+        name: "WorkBuddy",
+        kind: "egress",
+        source: "builtin",
+        added: false,
+        enabled: false,
+        order: 1,
+        brand: { shortTagline: "" },
+      },
+    ]);
+    try {
+      const adapters = [makeAdapter("trae_cn")];
+      expect(getVisibleTools(adapters).map((tool) => tool.id)).toEqual(["trae_cn"]);
+    } finally {
+      setPluginCatalog([]);
+    }
   });
 });

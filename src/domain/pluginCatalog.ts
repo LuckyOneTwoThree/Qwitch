@@ -14,8 +14,33 @@ export interface PluginCatalogEntry {
   name: string;
   kind: PluginKind;
   source: PluginSource;
+  /** 预览夹具可省略；进入目录前会被归一化为 true。 */
+  enabled?: boolean;
+  /** 预览夹具可省略；进入目录前会被归一化为 true。 */
+  added?: boolean;
+  /** 兼容字段：Egress 取出口位次，Ingress-only 取入口位次。 */
   order: number;
+  /** 出口方向的用户排序位次；缺省时回退到 order。 */
+  egressOrder?: number;
+  /** 入口方向的用户排序位次；缺省时回退到 order。 */
+  ingressOrder?: number;
   brand: PluginBrand;
+}
+
+function normalizeEntry(entry: PluginCatalogEntry | PluginItemDto): PluginCatalogEntry {
+  const order = entry.order ?? 0;
+  return {
+    id: entry.id,
+    name: entry.name,
+    kind: entry.kind,
+    source: entry.source,
+    enabled: entry.enabled ?? true,
+    added: entry.added ?? true,
+    order,
+    egressOrder: entry.egressOrder ?? order,
+    ingressOrder: entry.ingressOrder ?? order,
+    brand: entry.brand ?? { shortTagline: "" },
+  };
 }
 
 const listeners = new Set<() => void>();
@@ -27,8 +52,10 @@ function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-function publish(next: ReadonlyArray<PluginCatalogEntry>): void {
-  catalog = [...next].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+function publish(next: ReadonlyArray<PluginCatalogEntry | PluginItemDto>): void {
+  catalog = next
+    .map(normalizeEntry)
+    .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
   for (const listener of listeners) listener();
 }
 
@@ -41,16 +68,33 @@ export function getPluginById(id: string): PluginCatalogEntry | undefined {
 }
 
 export function getEgressPlugins(): PluginCatalogEntry[] {
-  return catalog.filter((plugin) => plugin.kind === "egress" || plugin.kind === "hybrid");
+  return catalog
+    .filter((plugin) => plugin.kind === "egress" || plugin.kind === "hybrid")
+    .sort(
+      (a, b) =>
+        (a.egressOrder ?? a.order) - (b.egressOrder ?? b.order) ||
+        a.id.localeCompare(b.id)
+    );
 }
 
 export function getIngressPlugins(): PluginCatalogEntry[] {
-  return catalog.filter((plugin) => plugin.kind === "ingress" || plugin.kind === "hybrid");
+  return catalog
+    .filter((plugin) => plugin.kind === "ingress" || plugin.kind === "hybrid")
+    .sort(
+      (a, b) =>
+        (a.ingressOrder ?? a.order) - (b.ingressOrder ?? b.order) ||
+        a.id.localeCompare(b.id)
+    );
 }
 
-/** 内置 Egress 的展示顺序（catalog 已按 `order` 排序）。 */
+/** Egress 的展示顺序（按出口方向的用户排序）。 */
 export function getEgressPluginOrder(): string[] {
   return getEgressPlugins().map((plugin) => plugin.id);
+}
+
+/** Ingress 的展示顺序（按入口方向的用户排序）。 */
+export function getIngressPluginOrder(): string[] {
+  return getIngressPlugins().map((plugin) => plugin.id);
 }
 
 export function subscribePluginCatalog(listener: () => void): () => void {
@@ -84,7 +128,7 @@ export function loadPluginCatalog(preview?: ReadonlyArray<PluginCatalogEntry>): 
 }
 
 /** 插件安装/启停/删除后同步内存目录，避免其他视图继续使用旧元数据。 */
-export function setPluginCatalog(list: ReadonlyArray<PluginCatalogEntry>): void {
+export function setPluginCatalog(list: ReadonlyArray<PluginCatalogEntry | PluginItemDto>): void {
   publish(list);
 }
 

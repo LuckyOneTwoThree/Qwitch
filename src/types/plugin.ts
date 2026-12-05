@@ -48,12 +48,18 @@ export interface PluginItemDto {
   id: string;
   name: string;
   version: string;
-  /** 展示顺序：内置插件按 manifest 声明顺序，外部插件随后。 */
+  /** 兼容字段：Egress 取出口位次，Ingress-only 取入口位次。 */
   order: number;
   kind: PluginKind;
   transport: PluginTransport;
   source: PluginSource;
   enabled: boolean;
+  /** 是否已加入用户插件集合；false 时只在“可添加”区展示。 */
+  added: boolean;
+  /** 出口方向的用户排序位次；非 Egress 插件为空。 */
+  egressOrder?: number;
+  /** 入口方向的用户排序位次；非 Ingress 插件为空。 */
+  ingressOrder?: number;
   pinnedHash?: string;
   overridesBuiltin: boolean;
   shortTagline: string;

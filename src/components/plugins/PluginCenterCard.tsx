@@ -1,22 +1,276 @@
-import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { setPluginCatalog } from "../../domain/pluginCatalog";
 import {
-  ArrowDownLeft,
-  ArrowUpRight,
-  FolderPlus,
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+  type DragStartEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  arrayMove,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  CircleMinus,
+  GripVertical,
   Loader2,
-  PackagePlus,
+  Plus,
   Puzzle,
+  RotateCcw,
+  Search,
   Trash2,
 } from "lucide-react";
-import type { PluginCapability, PluginItemDto } from "../../types/plugin";
-import { isApiProviderToolId } from "../../types/apiProvider";
-import { ToolBrandIcon } from "../ToolBrandIcon";
-import { AgentBrandIcon, type AgentIconKind } from "../AgentBrandIcon";
+import { setPluginCatalog } from "../../domain/pluginCatalog";
 import { useI18n } from "../../i18n";
+import type { PluginCapability, PluginItemDto } from "../../types/plugin";
+import { AgentBrandIcon, type AgentIconKind } from "../AgentBrandIcon";
+import { ToolBrandIcon } from "../ToolBrandIcon";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { PluginAddDialog } from "./PluginAddDialog";
 
 type PluginModuleFilter = "all" | "egress" | "ingress";
+type PluginDirection = "egress" | "ingress";
+
+function PluginMark({
+  plugin,
+  direction,
+}: {
+  plugin: PluginItemDto;
+  direction: PluginDirection;
+}) {
+  return direction === "egress" ? (
+    <ToolBrandIcon toolId={plugin.id} size="sm" decorative />
+  ) : (
+    <AgentBrandIcon agentId={plugin.id as AgentIconKind} size="sm" decorative />
+  );
+}
+
+function DragPreviewRow({
+  plugin,
+  direction,
+}: {
+  plugin: PluginItemDto;
+  direction: PluginDirection;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="flex select-none items-center gap-2.5 rounded-xl border border-zinc-200 bg-white px-2.5 py-2.5 shadow-2xl ring-1 ring-black/5 dark:border-white/15 dark:bg-zinc-900">
+      <PluginMark plugin={plugin} direction={direction} />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+            {plugin.name}
+          </span>
+          <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+            {plugin.kind === "hybrid"
+              ? t("plugins.hybridBadge")
+              : plugin.kind === "ingress"
+                ? t("plugins.kindIngress")
+                : t("plugins.kindEgress")}
+          </span>
+        </div>
+        <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+          {plugin.brand.shortTagline || `${plugin.id} · v${plugin.version}`}
+        </p>
+      </div>
+      <GripVertical className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
+    </div>
+  );
+}
+
+function SortablePluginRow({
+  plugin,
+  direction,
+  busy,
+  onToggle,
+  onRemove,
+  onPermission,
+}: {
+  plugin: PluginItemDto;
+  direction: PluginDirection;
+  busy: boolean;
+  onToggle: (plugin: PluginItemDto) => void;
+  onRemove: (plugin: PluginItemDto) => void;
+  onPermission: (
+    plugin: PluginItemDto,
+    capability: PluginCapability,
+    granted: boolean
+  ) => void;
+}) {
+  const { t } = useI18n();
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    setActivatorNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: plugin.id });
+  const transportLabel: Record<PluginItemDto["transport"], string> = {
+    builtin: t("plugins.transport.builtin"),
+    declarative: t("plugins.transport.declarative"),
+    subprocess: t("plugins.transport.subprocess"),
+  };
+  const isExternalEgress = direction === "egress" && plugin.source === "external";
+
+  return (
+    <li
+      ref={setNodeRef}
+      style={{
+        transform: CSS.Transform.toString(transform),
+        transition,
+        zIndex: isDragging ? 1 : undefined,
+        willChange: "transform",
+      }}
+      className={`group transition-colors ${
+        isDragging
+          ? "opacity-30"
+          : "hover:bg-zinc-50/80 dark:hover:bg-white/[0.03]"
+      }`}
+    >
+      <div className="flex items-center gap-2.5 px-2.5 py-2.5">
+        <button
+          ref={setActivatorNodeRef}
+          type="button"
+          {...attributes}
+          {...listeners}
+          aria-label={t("plugins.dragAria")}
+          title={t("plugins.dragAria")}
+          className="inline-flex h-8 w-6 shrink-0 touch-none cursor-grab items-center justify-center rounded text-zinc-400 opacity-70 hover:bg-zinc-100 hover:text-zinc-600 hover:opacity-100 focus-visible:opacity-100 active:cursor-grabbing dark:hover:bg-white/[0.08] dark:hover:text-zinc-200"
+        >
+          <GripVertical className="h-4 w-4" aria-hidden="true" />
+        </button>
+
+        <PluginMark plugin={plugin} direction={direction} />
+
+        <div
+          {...listeners}
+          className="min-w-0 flex-1 cursor-grab select-none active:cursor-grabbing"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+              {plugin.name}
+            </span>
+            {!plugin.enabled && (
+              <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                {t("plugins.disabledBadge")}
+              </span>
+            )}
+            {plugin.kind === "hybrid" && (
+              <span className="rounded bg-teal-500/12 px-1.5 py-0.5 text-[10px] text-teal-700 dark:bg-teal-400/15 dark:text-teal-300">
+                {t("plugins.hybridBadge")}
+              </span>
+            )}
+            <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+              {transportLabel[plugin.transport]}
+            </span>
+            {plugin.source === "external" && (
+              <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-700 dark:bg-sky-400/15 dark:text-sky-300">
+                {t("plugins.externalBadge")}
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+            {plugin.brand.shortTagline || `${plugin.id} · v${plugin.version}`}
+          </p>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {plugin.source === "external" ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onRemove(plugin)}
+              title={
+                plugin.overridesBuiltin
+                  ? t("plugins.restoreBuiltinTitle")
+                  : t("plugins.uninstallTitle")
+              }
+              aria-label={
+                plugin.overridesBuiltin
+                  ? t("plugins.restoreBuiltinTitle")
+                  : t("plugins.uninstallTitle")
+              }
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 hover:bg-rose-500/10 hover:text-rose-600 disabled:opacity-40 dark:hover:text-rose-400"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onRemove(plugin)}
+              title={t("plugins.removeBuiltinTitle")}
+              aria-label={t("plugins.removeBuiltinTitle")}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-40 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200"
+            >
+              <CircleMinus className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={plugin.enabled}
+            aria-label={t("plugins.toggleAria", {
+              action: plugin.enabled
+                ? t("plugins.actionDisable")
+                : t("plugins.actionEnable"),
+              name: plugin.name,
+            })}
+            disabled={busy}
+            onClick={() => onToggle(plugin)}
+            className={`relative h-5 w-9 shrink-0 rounded-full transition disabled:opacity-50 ${
+              plugin.enabled ? "bg-emerald-500" : "bg-zinc-300 dark:bg-zinc-600"
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-[left] duration-150 ease-[var(--ease-soft)] ${
+                plugin.enabled ? "left-4.5" : "left-0.5"
+              }`}
+            />
+          </button>
+        </div>
+      </div>
+
+      {isExternalEgress && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-dashed border-zinc-200/70 px-3 py-1.5 pl-10 text-[11px] text-zinc-500 dark:border-white/[0.06] dark:text-zinc-400">
+          <span>{t("plugins.permissionsLabel")}</span>
+          {(
+            [
+              ["client_switch", t("plugins.permission.client_switch")],
+              ["daily_claim", t("plugins.permission.daily_claim")],
+            ] as const
+          ).map(([capability, label]) => {
+            const granted = plugin.permissions.includes(capability);
+            return (
+              <label key={capability} className="inline-flex items-center gap-1">
+                <input
+                  type="checkbox"
+                  className="accent-sky-500"
+                  checked={granted}
+                  disabled={busy}
+                  onChange={() => onPermission(plugin, capability, !granted)}
+                />
+                {label}
+              </label>
+            );
+          })}
+        </div>
+      )}
+    </li>
+  );
+}
 
 export function PluginCenterCard({
   isTauriRuntime,
@@ -28,16 +282,24 @@ export function PluginCenterCard({
   onPluginsChanged?: () => void;
 }) {
   const { t } = useI18n();
-  const transportLabel: Record<PluginItemDto["transport"], string> = {
-    builtin: t("plugins.transport.builtin"),
-    declarative: t("plugins.transport.declarative"),
-    subprocess: t("plugins.transport.subprocess"),
-  };
   const [plugins, setPlugins] = useState<PluginItemDto[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
   const [moduleFilter, setModuleFilter] = useState<PluginModuleFilter>("all");
+  const [search, setSearch] = useState("");
+  const [addOpen, setAddOpen] = useState(false);
+  const [pendingRemove, setPendingRemove] = useState<PluginItemDto | null>(null);
+  const [activeDrag, setActiveDrag] = useState<{
+    plugin: PluginItemDto;
+    direction: PluginDirection;
+    width: number;
+  } | null>(null);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+  );
 
   const loadPlugins = useCallback(async () => {
     if (!isTauriRuntime) return;
@@ -57,6 +319,12 @@ export function PluginCenterCard({
     void loadPlugins();
   }, [loadPlugins]);
 
+  const applyList = (next: PluginItemDto[]) => {
+    setPlugins(next);
+    setPluginCatalog(next);
+    onPluginsChanged?.();
+  };
+
   const handleInstallPath = async (sourcePath: string | null) => {
     if (!sourcePath) return;
     setInstalling(true);
@@ -69,16 +337,25 @@ export function PluginCenterCard({
       onToast(t("plugins.installedToast", { name: installed.name, id: installed.id }), "success");
     } catch (e) {
       const msg = String(e);
-      // 后端取消文案随语言变化；取消是用户主动行为，不应弹错误提示。
       const cancelled =
         msg.includes(t("plugins.cancelledText")) ||
         /cancel+ed/i.test(msg) ||
         msg.includes("trust was not granted");
-      if (!cancelled) {
-        onToast(msg, "error");
-      }
+      if (!cancelled) onToast(msg, "error");
     } finally {
       setInstalling(false);
+    }
+  };
+
+  const pickAndInstall = async (kind: "file" | "folder") => {
+    try {
+      const picked = await invoke<string | null>(
+        kind === "file" ? "pick_file" : "pick_folder",
+        kind === "file" ? { extensions: ["zip", "json"] } : {}
+      );
+      await handleInstallPath(picked);
+    } catch (e) {
+      onToast(String(e), "error");
     }
   };
 
@@ -89,14 +366,159 @@ export function PluginCenterCard({
         pluginId: plugin.id,
         enabled: !plugin.enabled,
       });
-      setPlugins(next);
-      setPluginCatalog(next);
-      onPluginsChanged?.();
+      applyList(next);
       onToast(
         t("plugins.toggledToast", {
           name: plugin.name,
           state: !plugin.enabled ? t("common.enabled") : t("common.disabled"),
         }),
+        "success"
+      );
+    } catch (e) {
+      onToast(String(e), "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const installed = useMemo(
+    () => plugins.filter((plugin) => plugin.added !== false),
+    [plugins]
+  );
+
+  const directionOf = (plugin: PluginItemDto, direction: PluginDirection) =>
+    direction === "egress"
+      ? plugin.kind === "egress" || plugin.kind === "hybrid"
+      : plugin.kind === "ingress" || plugin.kind === "hybrid";
+
+  const orderOf = (plugin: PluginItemDto, direction: PluginDirection) =>
+    direction === "egress"
+      ? (plugin.egressOrder ?? plugin.order)
+      : (plugin.ingressOrder ?? plugin.order);
+
+  const sortDirection = (list: PluginItemDto[], direction: PluginDirection) =>
+    [...list].sort(
+      (a, b) => orderOf(a, direction) - orderOf(b, direction) || a.id.localeCompare(b.id)
+    );
+
+  const applyOrderLocally = (direction: PluginDirection, ids: string[]) => {
+    setPlugins((prev) =>
+      prev.map((plugin) => {
+        const index = ids.indexOf(plugin.id);
+        if (index < 0) return plugin;
+        return direction === "egress"
+          ? { ...plugin, egressOrder: index, order: index }
+          : {
+              ...plugin,
+              ingressOrder: index,
+              order: plugin.kind === "ingress" ? index : plugin.order,
+            };
+      })
+    );
+  };
+
+  const persistOrder = async (direction: PluginDirection, orderedIds: string[]) => {
+    setBusyId(`order:${direction}`);
+    try {
+      const next = await invoke<PluginItemDto[]>("set_plugin_order_cmd", {
+        direction,
+        orderedIds,
+      });
+      applyList(next);
+    } catch (e) {
+      onToast(String(e), "error");
+      await loadPlugins();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleResetOrder = async (direction: PluginDirection) => {
+    setBusyId(`order:${direction}`);
+    try {
+      const next = await invoke<PluginItemDto[]>("reset_plugin_order_cmd", {
+        direction,
+      });
+      applyList(next);
+      onToast(t("plugins.resetOrderToast"), "success");
+    } catch (e) {
+      onToast(String(e), "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDragStart = (direction: PluginDirection) => (event: DragStartEvent) => {
+    const plugin = installed.find((item) => item.id === String(event.active.id));
+    if (!plugin) return;
+    setActiveDrag({
+      plugin,
+      direction,
+      width: event.active.rect.current.initial?.width ?? 420,
+    });
+  };
+
+  const handleDragEnd =
+    (direction: PluginDirection) => (event: DragEndEvent) => {
+      setActiveDrag(null);
+      const { active, over } = event;
+      if (!over || active.id === over.id) return;
+      const fullIds = sortDirection(
+        installed.filter((plugin) => directionOf(plugin, direction)),
+        direction
+      ).map((plugin) => plugin.id);
+      const from = fullIds.indexOf(String(active.id));
+      const to = fullIds.indexOf(String(over.id));
+      if (from < 0 || to < 0 || from === to) return;
+      const nextIds = arrayMove(fullIds, from, to);
+      applyOrderLocally(direction, nextIds);
+      void persistOrder(direction, nextIds);
+    };
+
+  const handleAddMany = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    setBusyId("add");
+    try {
+      let last: PluginItemDto[] | null = null;
+      for (const id of ids) {
+        last = await invoke<PluginItemDto[]>("add_plugin_cmd", { pluginId: id });
+      }
+      if (last) applyList(last);
+      onToast(t("plugins.addedManyToast", { count: ids.length }), "success");
+    } catch (e) {
+      onToast(String(e), "error");
+      await loadPlugins();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRemoveBuiltin = async (plugin: PluginItemDto) => {
+    setBusyId(plugin.id);
+    try {
+      const next = await invoke<PluginItemDto[]>("remove_plugin_cmd", {
+        pluginId: plugin.id,
+      });
+      applyList(next);
+      onToast(t("plugins.removedBuiltinToast", { name: plugin.name }), "success");
+    } catch (e) {
+      onToast(String(e), "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRemoveExternal = async (plugin: PluginItemDto) => {
+    setBusyId(plugin.id);
+    try {
+      const next = await invoke<PluginItemDto[]>("remove_external_plugin_cmd", {
+        pluginId: plugin.id,
+      });
+      applyList(next);
+      onToast(
+        plugin.overridesBuiltin
+          ? t("plugins.removedOverrideToast", { name: plugin.name })
+          : t("plugins.removedToast", { name: plugin.name }),
         "success"
       );
     } catch (e) {
@@ -115,14 +537,12 @@ export function PluginCenterCard({
     try {
       const nextPermissions = granted
         ? Array.from(new Set([...plugin.permissions, capability]))
-        : plugin.permissions.filter((p) => p !== capability);
+        : plugin.permissions.filter((item) => item !== capability);
       const next = await invoke<PluginItemDto[]>("set_plugin_permissions_cmd", {
         pluginId: plugin.id,
         permissions: nextPermissions,
       });
-      setPlugins(next);
-      setPluginCatalog(next);
-      onPluginsChanged?.();
+      applyList(next);
     } catch (e) {
       onToast(String(e), "error");
     } finally {
@@ -130,203 +550,134 @@ export function PluginCenterCard({
     }
   };
 
-  const handleRemove = async (plugin: PluginItemDto) => {
-    setBusyId(plugin.id);
-    try {
-      const next = await invoke<PluginItemDto[]>("remove_external_plugin_cmd", {
-        pluginId: plugin.id,
-      });
-      setPlugins(next);
-      setPluginCatalog(next);
-      onPluginsChanged?.();
-      onToast(
-        plugin.overridesBuiltin
-          ? t("plugins.removedOverrideToast", { name: plugin.name })
-          : t("plugins.removedToast", { name: plugin.name }),
-        "success"
-      );
-    } catch (e) {
-      onToast(String(e), "error");
-    } finally {
-      setBusyId(null);
-    }
+  const searchMatch = (plugin: PluginItemDto) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return [plugin.name, plugin.id, plugin.brand.shortTagline]
+      .join(" ")
+      .toLowerCase()
+      .includes(q);
   };
 
-  const egressList = plugins.filter((p) => p.kind === "egress" || p.kind === "hybrid");
-  const ingressList = plugins.filter((p) => p.kind === "ingress" || p.kind === "hybrid");
-  const egressEnabledCount = egressList.filter((p) => p.enabled).length;
-  const ingressEnabledCount = ingressList.filter((p) => p.enabled).length;
+  const egressList = useMemo(
+    () =>
+      sortDirection(
+        installed.filter(
+          (plugin) => directionOf(plugin, "egress") && searchMatch(plugin)
+        ),
+        "egress"
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [installed, search]
+  );
+  const ingressList = useMemo(
+    () =>
+      sortDirection(
+        installed.filter(
+          (plugin) => directionOf(plugin, "ingress") && searchMatch(plugin)
+        ),
+        "ingress"
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [installed, search]
+  );
 
-  const renderGroup = (
-    role: "egress" | "ingress",
+  const renderSection = (
+    direction: PluginDirection,
     title: string,
     subtitle: string,
-    items: PluginItemDto[],
-    enabledCount: number
+    items: PluginItemDto[]
   ) => {
-    const isEgress = role === "egress";
-    const DirectionIcon = isEgress ? ArrowUpRight : ArrowDownLeft;
-
+    const enabledCount = items.filter((plugin) => plugin.enabled).length;
     return (
-      <section
-        className={`mt-4 rounded-2xl border p-3.5 ${
-          isEgress
-            ? "border-emerald-500/20 bg-emerald-500/[0.03] dark:border-emerald-400/20 dark:bg-emerald-400/[0.03]"
-            : "border-indigo-500/20 bg-indigo-500/[0.03] dark:border-indigo-400/20 dark:bg-indigo-400/[0.03]"
-        }`}
-      >
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <section className="mt-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
           <div className="flex items-center gap-2">
-            <span
-              className={`grid h-6 w-6 place-items-center rounded-lg ${
-                isEgress
-                  ? "bg-emerald-500/15 text-emerald-700 dark:bg-emerald-400/20 dark:text-emerald-300"
-                  : "bg-indigo-500/15 text-indigo-700 dark:bg-indigo-400/20 dark:text-indigo-300"
-              }`}
-            >
-              <DirectionIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+              {title}
             </span>
-            <div>
-              <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                {title}
-              </div>
-              <div className="text-[11px] text-zinc-500 dark:text-zinc-400">{subtitle}</div>
-            </div>
+            <span className="text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
+              {t("plugins.enabledCount", { enabled: enabledCount, total: items.length })}
+            </span>
           </div>
-          <span
-            className={`rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${
-              isEgress
-                ? "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300"
-                : "bg-indigo-500/12 text-indigo-700 dark:bg-indigo-400/15 dark:text-indigo-300"
-            }`}
+          {items.length > 0 && (
+            <button
+              type="button"
+              disabled={busyId === `order:${direction}`}
+              onClick={() => void handleResetOrder(direction)}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
+            >
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              {t("plugins.resetOrder")}
+            </button>
+          )}
+        </div>
+        <p className="mt-0.5 px-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+          {subtitle}
+        </p>
+
+        {items.length === 0 ? (
+          <p className="mt-2 rounded-lg border border-dashed border-zinc-200 px-3 py-4 text-center text-[11px] text-zinc-500 dark:border-white/10 dark:text-zinc-400">
+            {t("plugins.emptySection")}
+          </p>
+        ) : (
+          <DndContext
+            sensors={sensors}
+            collisionDetection={closestCenter}
+            onDragStart={handleDragStart(direction)}
+            onDragEnd={handleDragEnd(direction)}
+            onDragCancel={() => setActiveDrag(null)}
           >
-            {t("plugins.enabledCount", { enabled: enabledCount, total: items.length })}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 gap-2 @md:grid-cols-2">
-          {items.map((p) => {
-            const isApiAsset = isEgress && isApiProviderToolId(p.id);
-            const isExternalEgress = isEgress && p.source === "external";
-            return (
-              <div
-                key={`${role}-${p.id}`}
-                className="flex flex-col gap-1.5 rounded-xl border border-zinc-200/80 bg-white/85 px-3 py-2.5 text-xs dark:border-white/[0.08] dark:bg-zinc-900/70"
-              >
-                <div className="flex items-center justify-between gap-2.5">
-                  <div className="flex min-w-0 items-center gap-2.5">
-                  {isEgress ? (
-                    <ToolBrandIcon toolId={p.id} size="sm" decorative />
-                  ) : (
-                    <AgentBrandIcon agentId={p.id as AgentIconKind} size="sm" decorative />
-                  )}
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
-                        {p.name}
-                      </span>
-                      <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-                        {transportLabel[p.transport]}
-                      </span>
-                      {isApiAsset && (
-                        <span className="rounded bg-sky-500/12 px-1.5 py-0.5 text-[10px] text-sky-700 dark:bg-sky-400/15 dark:text-sky-300">
-                          {t("plugins.apiAssetBadge")}
-                        </span>
-                      )}
-                      {p.source === "external" && (
-                        <span className="rounded bg-violet-500/12 px-1.5 py-0.5 text-[10px] text-violet-700 dark:bg-violet-400/15 dark:text-violet-300">
-                          {t("plugins.externalBadge")}
-                        </span>
-                      )}
-                      {p.overridesBuiltin && (
-                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
-                          {t("plugins.overridesBadge")}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-                      {p.id} · v{p.version}
-                      {p.wireProtocols.length > 0 ? ` · ${p.wireProtocols.join(", ")}` : ""}
-                      {p.pinnedHash ? ` · #${p.pinnedHash.slice(0, 8)}` : ""}
-                    </div>
-                  </div>
+            <SortableContext
+              items={items.map((plugin) => plugin.id)}
+              strategy={verticalListSortingStrategy}
+            >
+              <ul className="mt-2 overflow-hidden rounded-xl border border-zinc-200/80 bg-white/80 dark:border-white/[0.08] dark:bg-zinc-900/50">
+                {items.map((plugin) => (
+                  <SortablePluginRow
+                    key={plugin.id}
+                    plugin={plugin}
+                    direction={direction}
+                    busy={busyId === plugin.id}
+                    onToggle={(item) => void handleToggle(item)}
+                    onRemove={setPendingRemove}
+                    onPermission={(item, capability, granted) =>
+                      void handlePermission(item, capability, granted)
+                    }
+                  />
+                ))}
+              </ul>
+            </SortableContext>
+            <DragOverlay
+              dropAnimation={{
+                duration: 180,
+                easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+              }}
+            >
+              {activeDrag?.direction === direction ? (
+                <div style={{ width: activeDrag.width }}>
+                  <DragPreviewRow
+                    plugin={activeDrag.plugin}
+                    direction={activeDrag.direction}
+                  />
                 </div>
-
-                <div className="flex shrink-0 items-center gap-2">
-                  {p.source === "external" && (
-                    <button
-                      type="button"
-                      disabled={busyId === p.id}
-                      onClick={() => void handleRemove(p)}
-                      title={
-                        p.overridesBuiltin
-                          ? t("plugins.restoreBuiltinTitle")
-                          : t("plugins.uninstallTitle")
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/25 bg-rose-500/8 px-2 py-1 text-[11px] text-rose-700 hover:bg-rose-500/15 disabled:opacity-50 dark:text-rose-300"
-                    >
-                      <Trash2 className="h-3 w-3" aria-hidden="true" />
-                      {p.overridesBuiltin ? t("plugins.restoreBuiltin") : t("plugins.uninstall")}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={p.enabled}
-                    aria-label={t("plugins.toggleAria", {
-                      action: p.enabled ? t("plugins.actionDisable") : t("plugins.actionEnable"),
-                      name: p.name,
-                    })}
-                    disabled={busyId === p.id}
-                    onClick={() => void handleToggle(p)}
-                    className={`relative h-5 w-9 shrink-0 rounded-full transition disabled:opacity-50 ${
-                      p.enabled ? "bg-emerald-500" : "bg-zinc-300 dark:bg-zinc-600"
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-[left] duration-150 ease-[var(--ease-soft)] ${
-                        p.enabled ? "left-4.5" : "left-0.5"
-                      }`}
-                    />
-                  </button>
-                </div>
-                </div>
-                {isExternalEgress && (
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-dashed border-zinc-200/70 pt-1.5 text-[11px] text-zinc-500 dark:border-white/[0.06] dark:text-zinc-400">
-                    <span>{t("plugins.permissionsLabel")}</span>
-                    {(
-                      [
-                        ["client_switch", t("plugins.permission.client_switch")],
-                        ["daily_claim", t("plugins.permission.daily_claim")],
-                      ] as const
-                    ).map(([capability, label]) => {
-                      const granted = p.permissions.includes(capability);
-                      return (
-                        <label key={capability} className="inline-flex items-center gap-1">
-                          <input
-                            type="checkbox"
-                            className="accent-sky-500"
-                            checked={granted}
-                            disabled={busyId === p.id}
-                            onChange={() => void handlePermission(p, capability, !granted)}
-                          />
-                          {label}
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+              ) : null}
+            </DragOverlay>
+          </DndContext>
+        )}
       </section>
     );
   };
 
+  const tabCounts = {
+    all: installed.length,
+    egress: installed.filter((plugin) => directionOf(plugin, "egress")).length,
+    ingress: installed.filter((plugin) => directionOf(plugin, "ingress")).length,
+  };
+
   return (
     <div className="surface-card p-5 @lg:col-span-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex items-center gap-2 text-sm font-semibold">
             <Puzzle className="h-4 w-4 text-sky-500" aria-hidden="true" />
@@ -336,48 +687,15 @@ export function PluginCenterCard({
             {t("plugins.centerDesc")}
           </p>
         </div>
-
         {isTauriRuntime && (
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={installing}
-              onClick={async () => {
-                try {
-                  const picked = await invoke<string | null>("pick_file", {
-                    extensions: ["zip", "json"],
-                  });
-                  await handleInstallPath(picked);
-                } catch (e) {
-                  onToast(String(e), "error");
-                }
-              }}
-              className="btn btn-sm btn-primary gap-1.5 whitespace-nowrap disabled:opacity-50"
-            >
-              {installing ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <PackagePlus className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              {t("plugins.importFile")}
-            </button>
-            <button
-              type="button"
-              disabled={installing}
-              onClick={async () => {
-                try {
-                  const picked = await invoke<string | null>("pick_folder", {});
-                  await handleInstallPath(picked);
-                } catch (e) {
-                  onToast(String(e), "error");
-                }
-              }}
-              className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap disabled:opacity-50"
-            >
-              <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
-              {t("plugins.importFolder")}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setAddOpen(true)}
+            className="btn btn-sm btn-primary gap-1.5 whitespace-nowrap"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("plugins.addPlugin")}
+          </button>
         )}
       </div>
 
@@ -392,49 +710,137 @@ export function PluginCenterCard({
         </div>
       ) : (
         <>
-          <div className="mt-3 flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { id: "all", label: t("plugins.filterAll", { count: plugins.length }) },
-                { id: "egress", label: t("plugins.filterEgress", { count: egressList.length }) },
-                { id: "ingress", label: t("plugins.filterIngress", { count: ingressList.length }) },
-              ] as const
-            ).map((tab) => {
-              const active = moduleFilter === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setModuleFilter(tab.id)}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                    active
-                      ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                      : "bg-zinc-100 text-zinc-600 hover:text-zinc-900 dark:bg-white/[0.06] dark:text-zinc-300"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  {
+                    id: "all",
+                    label: t("plugins.filterAll", { count: tabCounts.all }),
+                  },
+                  {
+                    id: "egress",
+                    label: t("plugins.filterEgress", { count: tabCounts.egress }),
+                  },
+                  {
+                    id: "ingress",
+                    label: t("plugins.filterIngress", { count: tabCounts.ingress }),
+                  },
+                ] as const
+              ).map((tab) => {
+                const active = moduleFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setModuleFilter(tab.id)}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                      active
+                        ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                        : "bg-zinc-100 text-zinc-600 hover:text-zinc-900 dark:bg-white/[0.06] dark:text-zinc-300"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="relative w-full max-w-[220px]">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
+                aria-hidden="true"
+              />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t("plugins.searchPlaceholder")}
+                className="w-full rounded-lg border border-zinc-200 bg-white py-1.5 pl-8 pr-3 text-xs text-zinc-800 outline-none transition focus:border-sky-400 focus:ring-2 focus:ring-sky-500/15 dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-100"
+              />
+            </div>
           </div>
-          {(moduleFilter === "all" || moduleFilter === "egress") &&
-            renderGroup(
-              "egress",
-              t("plugins.egressTitle"),
-              t("plugins.egressSubtitle"),
-              egressList,
-              egressEnabledCount
-            )}
-          {(moduleFilter === "all" || moduleFilter === "ingress") &&
-            renderGroup(
-              "ingress",
-              t("plugins.ingressTitle"),
-              t("plugins.ingressSubtitle"),
-              ingressList,
-              ingressEnabledCount
-            )}
+
+          {installed.length === 0 ? (
+            <div className="mt-4 rounded-xl border border-dashed border-zinc-200 px-4 py-8 text-center dark:border-white/10">
+              <Puzzle
+                className="mx-auto h-6 w-6 text-zinc-300 dark:text-zinc-600"
+                aria-hidden="true"
+              />
+              <p className="mt-2 text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                {t("plugins.emptyInstalled")}
+              </p>
+              <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                {t("plugins.emptyInstalledDesc")}
+              </p>
+              {isTauriRuntime && (
+                <button
+                  type="button"
+                  onClick={() => setAddOpen(true)}
+                  className="btn btn-sm btn-primary mt-3 gap-1.5"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  {t("plugins.addPlugin")}
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              {(moduleFilter === "all" || moduleFilter === "egress") &&
+                renderSection(
+                  "egress",
+                  t("plugins.egressTitle"),
+                  t("plugins.egressSubtitle"),
+                  egressList
+                )}
+              {(moduleFilter === "all" || moduleFilter === "ingress") &&
+                renderSection(
+                  "ingress",
+                  t("plugins.ingressTitle"),
+                  t("plugins.ingressSubtitle"),
+                  ingressList
+                )}
+            </>
+          )}
         </>
       )}
+
+      <PluginAddDialog
+        open={addOpen}
+        plugins={plugins}
+        busy={busyId === "add"}
+        installing={installing}
+        onClose={() => setAddOpen(false)}
+        onAdd={handleAddMany}
+        onImportFile={() => void pickAndInstall("file")}
+        onImportFolder={() => void pickAndInstall("folder")}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingRemove)}
+        title={
+          pendingRemove?.source === "external"
+            ? t("plugins.confirmUninstallTitle")
+            : t("plugins.confirmRemoveTitle")
+        }
+        description={
+          pendingRemove?.source === "external"
+            ? t("plugins.confirmUninstallDesc", { name: pendingRemove?.name ?? "" })
+            : t("plugins.confirmRemoveDesc", { name: pendingRemove?.name ?? "" })
+        }
+        confirmLabel={
+          pendingRemove?.source === "external"
+            ? t("plugins.uninstall")
+            : t("plugins.removeBuiltin")
+        }
+        danger={pendingRemove?.source === "external"}
+        onCancel={() => setPendingRemove(null)}
+        onConfirm={async () => {
+          const plugin = pendingRemove;
+          setPendingRemove(null);
+          if (!plugin) return;
+          if (plugin.source === "external") await handleRemoveExternal(plugin);
+          else await handleRemoveBuiltin(plugin);
+        }}
+      />
     </div>
   );
 }

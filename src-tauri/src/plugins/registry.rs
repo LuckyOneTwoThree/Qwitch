@@ -66,6 +66,8 @@ pub struct PluginRecord {
     pub manifest: PluginManifest,
     pub source: PluginSource,
     pub enabled: bool,
+    /// 是否已加入用户插件集合；内置插件移除后置 false，注册表仍保留 manifest。
+    pub added: bool,
     pub pinned_hash: Option<String>,
     pub overrides_builtin: bool,
     pub plugin_dir: Option<PathBuf>,
@@ -322,6 +324,7 @@ impl PluginRegistry {
                     manifest,
                     source: PluginSource::Builtin,
                     enabled: true,
+                    added: true,
                     pinned_hash: None,
                     overrides_builtin: false,
                     plugin_dir: None,
@@ -354,7 +357,9 @@ impl PluginRegistry {
     }
 
     pub fn is_enabled(&self, plugin_id: &str) -> bool {
-        self.records.get(plugin_id).is_none_or(|r| r.enabled)
+        self.records
+            .get(plugin_id)
+            .is_none_or(|r| r.added && r.enabled)
     }
 
     pub fn register_egress_transport(&mut self, transport: Arc<dyn EgressTransport>) {
@@ -403,6 +408,7 @@ impl PluginRegistry {
                 manifest,
                 source: PluginSource::External,
                 enabled,
+                added: true,
                 pinned_hash,
                 overrides_builtin: false,
                 plugin_dir: None,
@@ -566,7 +572,8 @@ impl PluginRegistry {
     pub fn apply_stored_states(&mut self, states: &[StoredPluginState]) {
         for st in states {
             if let Some(rec) = self.records.get_mut(&st.plugin_id) {
-                rec.enabled = st.enabled;
+                rec.added = st.added;
+                rec.enabled = st.added && st.enabled;
             }
         }
     }
@@ -597,6 +604,7 @@ impl PluginRegistry {
                 manifest,
                 source: PluginSource::External,
                 enabled,
+                added: true,
                 pinned_hash: Some(pinned_hash),
                 overrides_builtin,
                 plugin_dir: Some(dir),
@@ -636,6 +644,7 @@ impl PluginRegistry {
                     manifest: builtin.clone(),
                     source: PluginSource::Builtin,
                     enabled: true,
+                    added: true,
                     pinned_hash: None,
                     overrides_builtin: false,
                     plugin_dir: None,
@@ -669,7 +678,20 @@ impl PluginRegistry {
         let Some(rec) = self.records.get_mut(plugin_id) else {
             return Err(format!("找不到插件: {plugin_id}"));
         };
+        if !rec.added {
+            return Err(format!("插件未添加: {plugin_id}"));
+        }
         rec.enabled = enabled;
+        Ok(())
+    }
+
+    /// 添加/移除内置插件：添加即启用；移除后保留 manifest 供“可添加”区展示。
+    pub fn set_added(&mut self, plugin_id: &str, added: bool) -> Result<(), String> {
+        let Some(rec) = self.records.get_mut(plugin_id) else {
+            return Err(format!("找不到插件: {plugin_id}"));
+        };
+        rec.added = added;
+        rec.enabled = added;
         Ok(())
     }
 
@@ -688,7 +710,9 @@ impl PluginRegistry {
             .records
             .values()
             .filter(|r| {
-                r.enabled && matches!(r.manifest.kind, PluginKind::Egress | PluginKind::Hybrid)
+                r.added
+                    && r.enabled
+                    && matches!(r.manifest.kind, PluginKind::Egress | PluginKind::Hybrid)
             })
             .collect();
         out.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
@@ -700,7 +724,9 @@ impl PluginRegistry {
             .records
             .values()
             .filter(|r| {
-                r.enabled && matches!(r.manifest.kind, PluginKind::Ingress | PluginKind::Hybrid)
+                r.added
+                    && r.enabled
+                    && matches!(r.manifest.kind, PluginKind::Ingress | PluginKind::Hybrid)
             })
             .collect();
         out.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
@@ -710,14 +736,14 @@ impl PluginRegistry {
     pub fn egress_profile(&self, tool_id: &str) -> Option<&EgressProfile> {
         self.records
             .get(tool_id)
-            .filter(|r| r.enabled)
+            .filter(|r| r.added && r.enabled)
             .and_then(|r| r.manifest.egress_profile.as_ref())
     }
 
     pub fn ingress_profile(&self, agent_id: &str) -> Option<&IngressProfile> {
         self.records
             .get(agent_id)
-            .filter(|r| r.enabled)
+            .filter(|r| r.added && r.enabled)
             .and_then(|r| r.manifest.ingress_profile.as_ref())
     }
 
@@ -803,6 +829,7 @@ impl PluginRegistry {
                     manifest,
                     source: PluginSource::Builtin,
                     enabled: p.enabled,
+                    added: true,
                     pinned_hash: None,
                     overrides_builtin: false,
                     plugin_dir: None,

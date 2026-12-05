@@ -3,7 +3,7 @@
 // 抽成纯函数是为了可测：这里决定要不要给某个订阅工具留位置，直接关系到「没导入的
 // 订阅资产不要占着切换栏」这条产品约定。
 
-import { getEgressPluginOrder } from "../../domain/pluginCatalog";
+import { getEgressPluginOrder, getPluginById } from "../../domain/pluginCatalog";
 
 export interface ToolRailInput {
   /** 工具展示顺序；缺省读取插件目录（内置 manifest 声明顺序 + 外部插件）。 */
@@ -34,6 +34,14 @@ export function buildToolRailIds(input: ToolRailInput): string[] {
   }
   for (const id of input.configuredToolIds ?? []) {
     if (id) ids.add(id);
+  }
+
+  // 插件被移除或停用后，账号数据仍保留，但切换栏不再展示。
+  for (const id of Array.from(ids)) {
+    const plugin = getPluginById(id);
+    if (plugin && (plugin.added === false || plugin.enabled === false)) {
+      ids.delete(id);
+    }
   }
 
   const order = input.toolOrder ?? getEgressPluginOrder();

@@ -42,6 +42,7 @@ import { UpdateCard } from "../../components/UpdateCard";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
 import { ToolBrandIcon } from "../../components/ToolBrandIcon";
+import { usePluginCatalog } from "../../domain/pluginCatalog";
 import { getToolBrandMeta, getVisibleTools } from "../../domain/toolRegistry";
 import type { Dispatch, SetStateAction } from "react";
 import type { ExternalAdapterInfo } from "../../types/qwitch";
@@ -241,13 +242,15 @@ export function SettingsView({
   useEffect(() => {
     setPortInput(String(gateway.port));
   }, [gateway.port]);
+  const pluginCatalog = usePluginCatalog();
   const orderedAdapters = useMemo(() => {
+    void pluginCatalog;
     if (adapters.length === 0) return [];
     const byId = new Map(adapters.map((ad) => [ad.id, ad] as const));
     return getVisibleTools(adapters)
       .map((entry) => byId.get(entry.id))
       .filter((ad): ad is NonNullable<typeof ad> => Boolean(ad));
-  }, [adapters]);
+  }, [adapters, pluginCatalog]);
   const runningClientsCount = useMemo(
     () =>
       orderedAdapters.filter(

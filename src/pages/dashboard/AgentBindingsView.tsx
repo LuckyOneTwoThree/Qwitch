@@ -69,6 +69,7 @@ import {
   hasDistinctContextTiers,
   splitModelTierId,
 } from "../../domain/modelMeta";
+import { getPluginById, usePluginCatalog } from "../../domain/pluginCatalog";
 import { buildToolRailIds } from "./agentToolRail";
 import { t as translate, useI18n, type MessageKey } from "../../i18n";
 
@@ -274,7 +275,7 @@ export function AgentBindingsView({
     pools,
     candidates,
     isWorkspaceReady,
-    agentBindings,
+    agentBindings: allAgentBindings,
     isRefreshingModels,
     refreshUpstreamModels,
     cycleBridgeRuntime,
@@ -315,6 +316,16 @@ export function AgentBindingsView({
     copyAgentAllToolModelPlans,
     syncAllToolModelPlansToAllAgents,
   } = usePoolPrototype();
+
+  // 入口插件被移除或停用后，Agent 接入列表不再展示它；历史绑定数据仍保留。
+  const pluginCatalog = usePluginCatalog();
+  const agentBindings = useMemo(() => {
+    void pluginCatalog;
+    return allAgentBindings.filter((binding) => {
+      const plugin = getPluginById(binding.agentId);
+      return !plugin || (plugin.added !== false && plugin.enabled !== false);
+    });
+  }, [allAgentBindings, pluginCatalog]);
 
   const isTauriRuntime =
     typeof window !== "undefined" &&
@@ -429,15 +440,17 @@ export function AgentBindingsView({
   // 一份静态模型目录——选中的模型根本没有账号可路由，纯属噪音。没有账号的工具不出现，
   // 它们的入口是「订阅账号 → 导入账号」。
   const orderedToolIds = useMemo(
-    () =>
-      buildToolRailIds({
+    () => {
+      void pluginCatalog;
+      return buildToolRailIds({
         candidateToolIds: candidates.map((c) => c.toolId),
         enabledApiProviderIds: apiProviders.filter((p) => p.enabled).map((p) => p.id),
         configuredToolIds: activeBinding
           ? getAgentConfiguredToolIds(activeBinding.agentId)
           : [],
-      }),
-    [candidates, apiProviders, activeBinding, getAgentConfiguredToolIds]
+      });
+    },
+    [candidates, apiProviders, activeBinding, getAgentConfiguredToolIds, pluginCatalog]
   );
 
   const activeToolId = useMemo(

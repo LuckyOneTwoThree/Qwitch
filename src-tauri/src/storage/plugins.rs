@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use crate::plugins::PluginCapability;
 use crate::storage::{QwitchDatabase, StorageError};
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredPluginState {
@@ -12,6 +16,9 @@ pub struct StoredPluginState {
     pub kind: String,
     pub source: String,
     pub enabled: bool,
+    /// 是否已加入用户的插件集合；移除内置插件时置 false 并保留账号/绑定数据。
+    #[serde(default = "default_true")]
+    pub added: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_hash: Option<String>,
     pub overrides_builtin: bool,
@@ -40,7 +47,7 @@ impl QwitchDatabase {
     pub fn list_plugin_states(&self) -> Result<Vec<StoredPluginState>, StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let mut stmt = conn.prepare(
-            "SELECT plugin_id, kind, source, enabled, pinned_hash, overrides_builtin, migrated_from_v1, permissions, installed_at, updated_at
+            "SELECT plugin_id, kind, source, enabled, added, pinned_hash, overrides_builtin, migrated_from_v1, permissions, installed_at, updated_at
              FROM plugin_states
              ORDER BY plugin_id ASC",
         )?;
@@ -50,12 +57,13 @@ impl QwitchDatabase {
                 kind: row.get(1)?,
                 source: row.get(2)?,
                 enabled: row.get::<_, i64>(3)? != 0,
-                pinned_hash: row.get(4)?,
-                overrides_builtin: row.get::<_, i64>(5)? != 0,
-                migrated_from_v1: row.get::<_, i64>(6)? != 0,
-                permissions: serde_json::from_str(&row.get::<_, String>(7)?).unwrap_or_default(),
-                installed_at: row.get(8)?,
-                updated_at: row.get(9)?,
+                added: row.get::<_, i64>(4)? != 0,
+                pinned_hash: row.get(5)?,
+                overrides_builtin: row.get::<_, i64>(6)? != 0,
+                migrated_from_v1: row.get::<_, i64>(7)? != 0,
+                permissions: serde_json::from_str(&row.get::<_, String>(8)?).unwrap_or_default(),
+                installed_at: row.get(9)?,
+                updated_at: row.get(10)?,
             })
         })?;
         let mut out = Vec::new();
@@ -69,12 +77,13 @@ impl QwitchDatabase {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         conn.execute(
             "INSERT INTO plugin_states
-             (plugin_id, kind, source, enabled, pinned_hash, overrides_builtin, migrated_from_v1, permissions, installed_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             (plugin_id, kind, source, enabled, added, pinned_hash, overrides_builtin, migrated_from_v1, permissions, installed_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(plugin_id) DO UPDATE SET
                kind = excluded.kind,
                source = excluded.source,
                enabled = excluded.enabled,
+               added = excluded.added,
                pinned_hash = excluded.pinned_hash,
                overrides_builtin = excluded.overrides_builtin,
                migrated_from_v1 = excluded.migrated_from_v1,
@@ -84,6 +93,7 @@ impl QwitchDatabase {
                 state.kind,
                 state.source,
                 if state.enabled { 1 } else { 0 },
+                if state.added { 1 } else { 0 },
                 state.pinned_hash,
                 if state.overrides_builtin { 1 } else { 0 },
                 if state.migrated_from_v1 { 1 } else { 0 },
@@ -150,11 +160,84 @@ impl QwitchDatabase {
         Ok(())
     }
 
+    /// 添加/移除内置插件：`added=true` 同时启用；`added=false` 同时停用并保留账号/绑定数据。
+    pub fn set_plugin_added(
+        &self,
+        plugin_id: &str,
+        kind: &str,
+        source: &str,
+        added: bool,
+    ) -> Result<(), StorageError> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "INSERT INTO plugin_states
+             (plugin_id, kind, source, enabled, added, pinned_hash, overrides_builtin, migrated_from_v1, installed_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4, NULL, 0, 0, ?5, ?5)
+             ON CONFLICT(plugin_id) DO UPDATE SET
+               added = excluded.added,
+               enabled = excluded.enabled,
+               updated_at = excluded.updated_at",
+            params![plugin_id, kind, source, if added { 1 } else { 0 }, now],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_plugin_state(&self, plugin_id: &str) -> Result<(), StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         conn.execute(
             "DELETE FROM plugin_states WHERE plugin_id = ?1",
             params![plugin_id],
+        )?;
+        Ok(())
+    }
+
+    /// 读取某个方向（egress / ingress）的用户排序；未保存过时返回空数组。
+    pub fn list_plugin_orders(&self, direction: &str) -> Result<Vec<String>, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT plugin_id FROM plugin_orders WHERE direction = ?1 ORDER BY position ASC",
+        )?;
+        let rows = stmt.query_map(params![direction], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// 覆盖写入某个方向的完整排序（事务内先删后插，避免留下半套顺序）。
+    pub fn set_plugin_orders(
+        &self,
+        direction: &str,
+        ordered_ids: &[String],
+    ) -> Result<(), StorageError> {
+        let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM plugin_orders WHERE direction = ?1",
+            params![direction],
+        )?;
+        let now = Utc::now().to_rfc3339();
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO plugin_orders (direction, plugin_id, position, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (index, plugin_id) in ordered_ids.iter().enumerate() {
+                stmt.execute(params![direction, plugin_id, index as i64, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 清除某个方向的用户排序，恢复内置默认顺序。
+    pub fn clear_plugin_orders(&self, direction: &str) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "DELETE FROM plugin_orders WHERE direction = ?1",
+            params![direction],
         )?;
         Ok(())
     }
@@ -284,6 +367,7 @@ mod tests {
             kind: "egress".into(),
             source: "external".into(),
             enabled: true,
+            added: true,
             pinned_hash: Some("abc123".into()),
             overrides_builtin: false,
             migrated_from_v1: true,
@@ -324,6 +408,29 @@ mod tests {
             .unwrap();
         assert!(!db.list_plugin_states().unwrap()[0].enabled);
 
+        // 移除内置插件：added=false 同时停用，状态行仍保留（账号/绑定数据不删）。
+        db.set_plugin_added("trae_cn", "egress", "builtin", false)
+            .unwrap();
+        let trae = db
+            .list_plugin_states()
+            .unwrap()
+            .into_iter()
+            .find(|state| state.plugin_id == "trae_cn")
+            .unwrap();
+        assert!(!trae.added);
+        assert!(!trae.enabled);
+
+        db.set_plugin_added("trae_cn", "egress", "builtin", true)
+            .unwrap();
+        let trae = db
+            .list_plugin_states()
+            .unwrap()
+            .into_iter()
+            .find(|state| state.plugin_id == "trae_cn")
+            .unwrap();
+        assert!(trae.added);
+        assert!(trae.enabled);
+
         let probe = StoredCapabilityProbe {
             egress_plugin_id: "codex_sub".into(),
             model_id: "gpt-5.4".into(),
@@ -348,7 +455,47 @@ mod tests {
             .is_none());
 
         db.delete_plugin_state("codex_sub").unwrap();
+        db.delete_plugin_state("trae_cn").unwrap();
         assert!(db.list_plugin_states().unwrap().is_empty());
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn plugin_orders_are_direction_scoped_and_replaceable() {
+        let path = std::env::temp_dir().join(format!(
+            "qwitch_plugin_order_db_{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let db = QwitchDatabase::open(&path).unwrap();
+
+        assert!(db.list_plugin_orders("egress").unwrap().is_empty());
+
+        let egress = vec![
+            "trae_cn".to_string(),
+            "qoder_cn".to_string(),
+            "workbuddy".to_string(),
+        ];
+        let ingress = vec!["dsh".to_string(), "opencode".to_string()];
+        db.set_plugin_orders("egress", &egress).unwrap();
+        db.set_plugin_orders("ingress", &ingress).unwrap();
+
+        assert_eq!(db.list_plugin_orders("egress").unwrap(), egress);
+        assert_eq!(db.list_plugin_orders("ingress").unwrap(), ingress);
+
+        // 覆盖写入必须整体替换，而不是追加。
+        let reordered = vec![
+            "workbuddy".to_string(),
+            "trae_cn".to_string(),
+            "qoder_cn".to_string(),
+        ];
+        db.set_plugin_orders("egress", &reordered).unwrap();
+        assert_eq!(db.list_plugin_orders("egress").unwrap(), reordered);
+
+        db.clear_plugin_orders("egress").unwrap();
+        assert!(db.list_plugin_orders("egress").unwrap().is_empty());
+        // 清空出口不影响入口。
+        assert_eq!(db.list_plugin_orders("ingress").unwrap(), ingress);
 
         let _ = std::fs::remove_file(&path);
     }

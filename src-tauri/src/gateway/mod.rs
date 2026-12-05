@@ -17,9 +17,11 @@ use uuid::Uuid;
 
 use crate::adapter::common::{limited_redirect_long_running_http_client, long_running_http_client};
 use crate::adapter::ToolAdapter;
-use crate::agent_wiring::{agent_id_from_token, detect_bridge_runtime, detect_global_proxy_active};
+use crate::agent_wiring::{
+    agent_id_from_token, agent_id_str_from_token, detect_bridge_runtime, detect_global_proxy_active,
+};
 use crate::domain::{
-    compute_agent_exposed_models, resolve_trae_route_meta, resolve_vendor_wire_model_id,
+    compute_ingress_exposed_models, resolve_trae_route_meta, resolve_vendor_wire_model_id,
     upstream_model_protocol, AccountPool, CredentialEnvelope, CredentialPayload,
     GatewayRuntimeState, PoolMember, RoutingAttempt, RoutingAttemptOutcome, RoutingTraceItem,
     RoutingTraceStatus, RunPoolSimulationInput, RunPoolSimulationResult, SimulationFailureMode,
@@ -2567,6 +2569,15 @@ fn apply_standard_http_auth(
 
 /// 以流式（SSE）方式向上游发起「与客户端同协议」的请求，返回未读取 body 的响应，
 /// 供调用方在首字节前完成状态判定后直接透传给客户端。
+/// 无注册 transport 时是否允许回退到标准 HTTP 转发。
+///
+/// 仅 API 厂商账号（`api_*`）与标准 API Key 兜底没有插件传输层，
+/// 其余工具（尤其是外部 Egress 插件）缺失 transport 时必须 fail-closed，
+/// 不能静默把流量/凭据发往默认的 `api.openai.com`。
+fn standard_http_fallback_allowed(tool_id: &str) -> bool {
+    crate::domain::is_api_provider_tool_id(tool_id) || tool_id == "custom_api_key"
+}
+
 async fn send_upstream_stream(
     member: &PoolMember,
     cred: &CredentialEnvelope,
@@ -2584,6 +2595,12 @@ async fn send_upstream_stream(
         return transport
             .send_stream_with_patch(member, cred, ir_req, upstream_model, auth_patch_tx)
             .await;
+    }
+    if !standard_http_fallback_allowed(&member.tool_id) {
+        return Err(format!(
+            "出口插件 {} 未提供可用的传输层，已拒绝转发请求（请重新安装或启用该插件）",
+            member.tool_id
+        ));
     }
     send_standard_http_stream(
         member,
@@ -5852,6 +5869,12 @@ async fn call_upstream_member(
             .call_buffered_with_patch(member, cred, ir_req, upstream_model, auth_patch_tx)
             .await;
     }
+    if !standard_http_fallback_allowed(&member.tool_id) {
+        return Err(format!(
+            "出口插件 {} 未提供可用的传输层，已拒绝转发请求（请重新安装或启用该插件）",
+            member.tool_id
+        ));
+    }
     call_standard_http_buffered(
         member,
         cred,
@@ -6615,7 +6638,7 @@ async fn handle_http_connection(
     }
     let method = parts[0].to_string();
     let full_target = parts[1];
-    let (path, query_str) = match full_target.split_once('?') {
+    let (path, _query_str) = match full_target.split_once('?') {
         Some((p, q)) => (p.to_string(), q),
         None => (full_target.to_string(), ""),
     };
@@ -6714,12 +6737,37 @@ async fn handle_http_connection(
         })
         .or_else(|| headers.get("x-api-key").map(String::as_str))
         .unwrap_or("");
-    if agent_id_from_token(auth_token).is_none() {
+    // 调用方身份只接受网关绑定令牌：内置 Agent，或注册表中已启用的外部 Ingress 插件。
+    // 外部 Ingress 同样需要参与鉴权，否则其注入的客户端配置永远无法访问网关。
+    let caller_agent_id = match agent_id_from_token(auth_token) {
+        Some(builtin) => Some(builtin.as_str().to_string()),
+        None => crate::plugins::snapshot::global_registry_snapshot().and_then(|snapshot| {
+            let candidates = snapshot
+                .ingress_plugins
+                .keys()
+                .filter(|id| snapshot.is_enabled(id))
+                .cloned()
+                .collect::<Vec<_>>();
+            agent_id_str_from_token(auth_token, &candidates)
+        }),
+    };
+    let Some(caller_agent_id) = caller_agent_id else {
         return write_http_response(
             stream_from_reader(reader),
             "401 Unauthorized",
             "application/json",
             br#"{"error":"Missing or invalid gateway binding token"}"#,
+            &[],
+        )
+        .await;
+    };
+    // 插件停用/移除后，即使客户端仍持有旧 token，也必须立即拒绝。
+    if !crate::plugins::registry::global_is_plugin_enabled(&caller_agent_id) {
+        return write_http_response(
+            stream_from_reader(reader),
+            "403 Forbidden",
+            "application/json",
+            br#"{"error":"Agent plugin is disabled"}"#,
             &[],
         )
         .await;
@@ -6777,45 +6825,9 @@ async fn handle_http_connection(
         .await;
     }
 
-    let query_agent = query_str
-        .split('&')
-        .filter_map(|kv| kv.split_once('='))
-        .find(|(k, _)| *k == "agent")
-        .and_then(|(_, v)| TargetAgentId::from_id(v));
-    let ua_agent = headers.get("user-agent").and_then(|ua| {
-        let lower = ua.to_ascii_lowercase();
-        if lower.contains("claude") {
-            Some(TargetAgentId::ClaudeDesktop)
-        } else if lower.contains("codex") {
-            Some(TargetAgentId::CodexDesktop)
-        } else if lower.contains("dsh") || lower.contains("deepseek") {
-            Some(TargetAgentId::Dsh)
-        } else if lower.contains("opencode") {
-            Some(TargetAgentId::Opencode)
-        } else if lower.contains("mimocode") || lower.contains("mimo") {
-            Some(TargetAgentId::Mimo)
-        } else if lower.contains("zcode") {
-            Some(TargetAgentId::Zcode)
-        } else {
-            None
-        }
-    });
-    let actor_agent = headers
-        .get("x-openai-actor-authorization")
-        .filter(|v| v.trim().eq_ignore_ascii_case("qwitch"))
-        .map(|_| TargetAgentId::CodexDesktop);
-    // 鉴权已前置到读 body 之前（见上）；这里仅回收调用方身份供路由使用。
-    let caller_agent = agent_id_from_token(auth_token)
-        .or(query_agent)
-        .or(actor_agent)
-        .or(ua_agent)
-        .or_else(|| {
-            if path.starts_with("/v1/responses") {
-                Some(TargetAgentId::CodexDesktop)
-            } else {
-                None
-            }
-        });
+    // 调用方身份已经在鉴权阶段由绑定令牌唯一确定，不再信任 query、User-Agent
+    // 或 actor 头等客户端可伪造的 ambient 信息。
+    let caller_agent = TargetAgentId::from_id(&caller_agent_id);
 
     let cooldowns = runtime.cooldown_snapshot();
     // 号池与 Agent 绑定走 1.5s TTL 快照缓存：同一波并发请求只需查询一次 SQLite
@@ -6841,16 +6853,28 @@ async fn handle_http_connection(
         }
     };
 
-    // 跨池隔离：仅当本次调用方 Agent 已显式挂载若干池时，才把可路由范围收敛到
-    // 这些池，避免“只挂载了池 A 的 Agent 请求到池 B 的同名模型”。
-    let mounted_for_caller: Option<Vec<String>> = caller_agent
-        .and_then(|a| {
-            stored_bindings
-                .iter()
-                .find(|b| b.agent_id.as_str() == a.as_str())
-                .map(|b| b.mounted_pool_ids.clone())
-        })
-        .filter(|ids| !ids.is_empty());
+    // 跨池隔离：
+    // - 绑定记录存在但 mounted_pool_ids 为空：说明该 Agent 已被显式解绑，必须拒绝，
+    //   否则客户端持有的旧 token 仍可路由到全部号池；
+    // - 完全没有绑定记录：保留旧客户端的默认全池行为；
+    // - 绑定记录非空：把可路由范围收敛到挂载池，避免跨池同名模型串用。
+    let mounted_for_caller: Option<Vec<String>> = stored_bindings
+        .iter()
+        .find(|b| b.agent_id.as_str() == caller_agent_id.as_str())
+        .map(|b| b.mounted_pool_ids.clone());
+    if mounted_for_caller
+        .as_ref()
+        .is_some_and(|ids| ids.is_empty())
+    {
+        return write_http_response(
+            stream,
+            "403 Forbidden",
+            "application/json",
+            br#"{"error":"Agent has no mounted pools"}"#,
+            &[],
+        )
+        .await;
+    }
     let routed_pools: Vec<AccountPool> = match &mounted_for_caller {
         Some(ids) => pools
             .iter()
@@ -6861,20 +6885,15 @@ async fn handle_http_connection(
     };
 
     if method == "GET" && path == "/v1/models" {
-        let target_agent = caller_agent.unwrap_or(TargetAgentId::Opencode);
-        let mounted_ids = stored_bindings
-            .iter()
-            .find(|b| b.agent_id.as_str() == target_agent.as_str())
-            .map(|b| b.mounted_pool_ids.clone())
-            .unwrap_or_else(|| {
-                pools
-                    .iter()
-                    .filter(|p| p.enabled)
-                    .map(|p| p.id.clone())
-                    .collect()
-            });
-        let exposed = compute_agent_exposed_models(
-            target_agent,
+        let mounted_ids = mounted_for_caller.clone().unwrap_or_else(|| {
+            pools
+                .iter()
+                .filter(|p| p.enabled)
+                .map(|p| p.id.clone())
+                .collect()
+        });
+        let exposed = compute_ingress_exposed_models(
+            caller_agent,
             &mounted_ids,
             None,
             &pools,
@@ -9771,6 +9790,39 @@ mod tests {
             .next()
             .unwrap_or_else(|| model_id.to_string());
         (db, rt, port, root, actual_model)
+    }
+
+    #[tokio::test]
+    async fn gateway_rejects_agent_with_empty_mounted_pools() {
+        // 显式解绑后，客户端若仍持有旧 token，不允许回落到全部号池。
+        let (db, rt, port, root, model_id) = spawn_gateway_with_custom_account(
+            "trae_cn",
+            "Doubao-Seed-2.1-Turbo",
+            "http://127.0.0.1:1".into(),
+            "unbound",
+        )
+        .await;
+        db.upsert_agent_binding(&crate::storage::pools::StoredAgentBinding {
+            agent_id: crate::domain::AgentId::new("opencode").expect("agent id"),
+            mounted_pool_ids: Vec::new(),
+            default_model_key: None,
+            options: Default::default(),
+            status: crate::domain::AgentBindingStatus::Unbound,
+            last_hit_at: None,
+        })
+        .expect("seed empty binding");
+        let resp = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .bearer_auth("qwitch-bind-opencode")
+            .json(&json!({"model": model_id, "messages": [{"role": "user", "content": "hi"}]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 403);
+        let body = resp.text().await.unwrap();
+        assert!(body.contains("no mounted pools"), "body: {body}");
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]

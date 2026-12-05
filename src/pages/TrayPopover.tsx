@@ -23,6 +23,7 @@ import { isApiProviderToolId } from "../types/apiProvider";
 import { usePoolPrototype } from "../context/usePoolPrototypeStore";
 import { useUpdateActions } from "../context/useUpdateActions";
 import { getToolBrandMeta, getVisibleTools } from "../domain/toolRegistry";
+import { getPluginById, usePluginCatalog } from "../domain/pluginCatalog";
 import {
   getEffectiveClaimStatus,
   isAccountClaimBlockedByMissingSnapshot,
@@ -70,10 +71,17 @@ export function TrayPopover({
     isTauriRuntime,
   } = useQwitch();
   const { switchDialog, batchProgress, updateInfo } = useFeedback();
+  const pluginCatalog = usePluginCatalog();
 
   const accounts = useMemo(
-    () => allAccounts.filter((a) => !isApiProviderToolId(a.toolId)),
-    [allAccounts]
+    () =>
+      allAccounts.filter((a) => {
+        if (isApiProviderToolId(a.toolId)) return false;
+        // 插件被移出用户集合后，其残留账号不应继续出现在托盘。
+        // 目录里不存在的工具保持可见，避免启动期目录未就绪时整表消失。
+        return getPluginById(a.toolId)?.added !== false;
+      }),
+    [allAccounts, pluginCatalog]
   );
 
   const [trayTab, setTrayTab] = useState<"accounts" | "pools">("accounts");

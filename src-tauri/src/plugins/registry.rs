@@ -450,6 +450,36 @@ impl PluginRegistry {
         self.registered_egress.get(tool_id)
     }
 
+    pub fn has_tool_adapter(&self, tool_id: &str) -> bool {
+        self.registered_egress
+            .get(tool_id)
+            .and_then(|entry| entry.adapter.as_ref())
+            .is_some()
+    }
+
+    /// 启动期补挂内置 adapter。
+    ///
+    /// 外部 v2 插件记录已经注册了自己的 adapter 时，绝不能被内置实现覆盖，
+    /// 否则重启后账号导入/额度/签到/切号会静默切回内置逻辑，并绕过
+    /// `is_builtin` 权限闸门。仅当外部记录没有 adapter（如声明式覆盖）时，
+    /// 才补挂内置 adapter 作为账号能力兜底。
+    pub fn register_startup_builtin_adapter(
+        &mut self,
+        tool_id: &str,
+        adapter: Arc<dyn ToolAdapter>,
+    ) {
+        match self.records.get(tool_id).map(|record| record.source) {
+            Some(PluginSource::Builtin) | None => {
+                self.register_tool_adapter(tool_id, adapter);
+            }
+            Some(_) => {
+                if !self.has_tool_adapter(tool_id) {
+                    self.register_tool_adapter(tool_id, adapter);
+                }
+            }
+        }
+    }
+
     fn ensure_registered_egress(&mut self, tool_id: &str) {
         if self.registered_egress.contains_key(tool_id) {
             return;
@@ -589,13 +619,12 @@ impl PluginRegistry {
         }
         let overrides_builtin = self.builtins.contains_key(&manifest.id);
         let id = manifest.id.clone();
-        // 外部同 ID 覆盖时先摘掉旧的内置入口，等待调用方注册新的入口插件，
-        // 避免旧内置实现继续响应（入口与出口必须来自同一份 manifest）。
-        if matches!(manifest.kind, PluginKind::Ingress | PluginKind::Hybrid) {
-            self.ingress_plugins.remove(&id);
-        }
-        // 同 ID 热覆盖时保留 adapter/discoverer（内置账号能力仍可用），
-        // 但必须先摘掉旧 transport，等待新插件重新注册后再启用。
+        // 外部同 ID 覆盖时先摘掉旧入口插件，无论新插件是什么 kind：
+        // 跨类型覆盖（如 Egress 覆盖内置 Ingress ID）也不能让旧入口继续响应。
+        self.ingress_plugins.remove(&id);
+        // 同 ID 热覆盖时必须同时摘掉旧 transport 句柄与旧注册视图，
+        // 否则新插件传输层构建失败时，网关仍会继续使用上一版（甚至内置）transport。
+        self.egress_transports.remove(&id);
         let previous = self.registered_egress.remove(&id);
         self.records.insert(
             id.clone(),
@@ -968,6 +997,21 @@ fn builtin_egress_fallback_map() -> HashMap<String, EgressProfile> {
 
 pub fn is_registered_egress_id(id: &str) -> bool {
     let key = canonical_tool_lookup_key(id);
+    // 停用（enabled=false）不等于「未注册」：已停用/待清理插件的 scoped 模型 ID
+    // 仍必须能被正确拆分，否则 `split_scoped_model_id` 会退化为整串当模型名，
+    // `format_scoped_model_id` 还会产生双重前缀。快照的 records 保留全部记录，
+    // 不受 enabled 过滤，因此以它作为最权威的判定来源。
+    if let Some(snapshot) = crate::plugins::snapshot::global_registry_snapshot() {
+        let is_egress = |record_id: &str| {
+            snapshot
+                .records
+                .get(record_id)
+                .is_some_and(|r| matches!(r.manifest.kind, PluginKind::Egress | PluginKind::Hybrid))
+        };
+        if is_egress(key) || is_egress(id) {
+            return true;
+        }
+    }
     if let Ok(guard) = GLOBAL_EGRESS_PROFILES.read() {
         if let Some(map) = guard.as_ref() {
             return map.contains_key(key) || map.contains_key(id);
@@ -1006,12 +1050,16 @@ mod tests {
 
     impl StubAdapter {
         fn new(id: &str) -> Self {
+            Self::with_builtin(id, false)
+        }
+
+        fn with_builtin(id: &str, is_builtin: bool) -> Self {
             Self {
                 manifest: AdapterManifest {
                     id: id.to_string(),
                     name: "stub".into(),
                     version: "0".into(),
-                    is_builtin: false,
+                    is_builtin,
                     capabilities: AdapterCapabilities {
                         auth_methods: Vec::<AuthMethod>::new(),
                         supports_quota_query: false,
@@ -1202,6 +1250,67 @@ mod tests {
     }
 
     #[test]
+    fn hot_override_clears_stale_transport_and_cross_type_ingress() {
+        let mut reg = PluginRegistry::new_with_builtins();
+        assert!(reg.get_egress_transport("trae_cn").is_some());
+        assert!(reg.get_registered_ingress_plugin("opencode").is_some());
+
+        // 无法构建新 transport 的外部 Egress 覆盖内置出口时，旧 transport 必须被摘除，
+        // 否则网关会继续用上一版（甚至内置）传输层转发流量。
+        let mut egress_override = builtin_default_manifests()
+            .into_iter()
+            .find(|m| m.id == "trae_cn")
+            .expect("builtin trae manifest");
+        egress_override.transport = PluginTransport::Declarative;
+        egress_override.egress_profile = None;
+        reg.register_external(egress_override, "h1".into(), PathBuf::from("/tmp"), true)
+            .expect("register external egress override");
+        assert!(
+            reg.get_egress_transport("trae_cn").is_none(),
+            "热覆盖后旧 transport 必须失效"
+        );
+
+        // 跨类型覆盖内置入口（用 Egress 插件占用 opencode ID）必须摘除旧入口插件。
+        let mut cross_type = builtin_default_manifests()
+            .into_iter()
+            .find(|m| m.id == "trae_cn")
+            .expect("builtin trae manifest");
+        cross_type.id = "opencode".into();
+        cross_type.kind = PluginKind::Egress;
+        cross_type.egress_profile = None;
+        cross_type.ingress_profile = None;
+        reg.register_external(cross_type, "h2".into(), PathBuf::from("/tmp"), true)
+            .expect("register cross-type override");
+        assert!(
+            reg.get_registered_ingress_plugin("opencode").is_none(),
+            "跨类型覆盖必须摘除旧入口插件"
+        );
+    }
+
+    #[test]
+    fn disabled_external_egress_still_counts_as_registered() {
+        let mut reg = PluginRegistry::new_with_builtins();
+        let mut manifest = builtin_default_manifests()
+            .into_iter()
+            .find(|m| m.id == "trae_cn")
+            .expect("builtin trae manifest");
+        manifest.id = "ext_disabled_test".into();
+        manifest.transport = PluginTransport::Declarative;
+        reg.register_external(manifest, "h3".into(), PathBuf::from("/tmp"), true)
+            .expect("register external egress");
+        sync_global_registry_snapshot(&reg);
+
+        reg.set_enabled("ext_disabled_test", false)
+            .expect("disable external egress");
+        sync_global_registry_snapshot(&reg);
+
+        assert!(
+            is_registered_egress_id("ext_disabled_test"),
+            "停用插件仍应参与 scoped 模型 ID 拆分，避免清理模型配置时产生损坏 ID"
+        );
+    }
+
+    #[test]
     fn external_override_and_restore_builtin_works_cleanly() {
         let mut reg = PluginRegistry::new_with_builtins();
         reg.register_tool_adapter("trae_cn", Arc::new(StubAdapter::new("trae_cn")));
@@ -1272,5 +1381,77 @@ mod tests {
             .list_enabled_ingress_plugins()
             .iter()
             .any(|p| p.id() == "opencode"));
+    }
+
+    #[test]
+    fn startup_builtin_adapter_does_not_override_external_v2_adapter() {
+        let mut registry = PluginRegistry::new_with_builtins();
+        let manifest = builtin_default_manifests()
+            .into_iter()
+            .find(|m| m.id == "trae_cn")
+            .expect("builtin trae manifest");
+        registry
+            .register_external(manifest, "hash".into(), PathBuf::from("/tmp"), true)
+            .expect("register external override");
+        registry.register_tool_adapter("trae_cn", Arc::new(StubAdapter::new("trae_cn")));
+
+        registry.register_startup_builtin_adapter(
+            "trae_cn",
+            Arc::new(StubAdapter::with_builtin("trae_cn", true)),
+        );
+
+        let adapter = registry
+            .get_registered_egress("trae_cn")
+            .expect("external entry")
+            .adapter
+            .clone()
+            .expect("adapter present");
+        assert!(
+            !adapter.manifest().is_builtin,
+            "外部 v2 adapter 不得在启动期被内置实现覆盖"
+        );
+    }
+
+    #[test]
+    fn startup_builtin_adapter_falls_back_when_external_has_no_adapter() {
+        let mut registry = PluginRegistry::new_with_builtins();
+        let manifest = builtin_default_manifests()
+            .into_iter()
+            .find(|m| m.id == "trae_cn")
+            .expect("builtin trae manifest");
+        registry
+            .register_external(manifest, "hash".into(), PathBuf::from("/tmp"), true)
+            .expect("register external override");
+        assert!(!registry.has_tool_adapter("trae_cn"));
+
+        registry.register_startup_builtin_adapter(
+            "trae_cn",
+            Arc::new(StubAdapter::with_builtin("trae_cn", true)),
+        );
+
+        let adapter = registry
+            .get_registered_egress("trae_cn")
+            .expect("external entry")
+            .adapter
+            .clone()
+            .expect("fallback adapter");
+        assert!(
+            adapter.manifest().is_builtin,
+            "声明式覆盖没有账号 adapter 时应保留内置兜底"
+        );
+    }
+
+    #[test]
+    fn startup_builtin_adapter_still_registers_for_builtin_record() {
+        let mut registry = PluginRegistry::new_with_builtins();
+        registry.register_startup_builtin_adapter(
+            "trae_cn",
+            Arc::new(StubAdapter::with_builtin("trae_cn", true)),
+        );
+        assert!(registry.has_tool_adapter("trae_cn"));
+        assert!(registry
+            .get_registered_egress("trae_cn")
+            .and_then(|entry| entry.adapter.as_ref())
+            .is_some_and(|adapter| adapter.manifest().is_builtin));
     }
 }

@@ -321,6 +321,37 @@ fn dsh_wiring_detects_missing_credentials_drift_and_restores_cleanly() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// 插件中心保存的入口排序必须真正作用于 Agent 接入列表，而不只影响插件卡片。
+#[test]
+fn inspect_all_agent_bindings_applies_saved_ingress_order() {
+    let (db, _key, root, home_dir, pools) = setup_wiring_env();
+
+    let default_list =
+        inspect_all_agent_bindings(&db, &pools, "127.0.0.1", 18425, false, Some(&home_dir))
+            .unwrap();
+    assert_eq!(
+        default_list[0].agent_id.as_str(),
+        "dsh",
+        "默认顺序应为内置声明顺序"
+    );
+
+    db.set_plugin_orders(
+        "ingress",
+        &["claude_desktop".to_string(), "zcode".to_string()],
+    )
+    .unwrap();
+
+    let ordered =
+        inspect_all_agent_bindings(&db, &pools, "127.0.0.1", 18425, false, Some(&home_dir))
+            .unwrap();
+    assert_eq!(ordered[0].agent_id.as_str(), "claude_desktop");
+    assert_eq!(ordered[1].agent_id.as_str(), "zcode");
+    // 未出现在排序表中的入口保持默认相对顺序追加。
+    assert_eq!(ordered[2].agent_id.as_str(), "dsh");
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn codex_unbind_restores_top_model_while_preserving_qwitch_provider_table() {
     let (db, key, root, home_dir, pools) = setup_wiring_env();

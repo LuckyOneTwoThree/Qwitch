@@ -1,6 +1,7 @@
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 use crate::adapter::write_private_file_atomic;
 use crate::domain::{
@@ -16,6 +17,7 @@ use super::dsh::DshPlugin;
 use super::mimo::MimoPlugin;
 use super::opencode::OpencodePlugin;
 use super::zcode::ZcodePlugin;
+use super::IngressPlugin;
 
 /// 转义双引号 YAML 字符串中的控制字符与引号，防止池名称/模型名破坏配置。
 pub(crate) fn escape_yaml_double_quoted(raw: &str) -> String {
@@ -1274,6 +1276,24 @@ pub fn inspect_all_agent_bindings(
             ));
         }
     }
+    // 应用插件中心保存的入口排序：已排序的入口按位次在前，未出现在
+    // 排序表中的入口（新添加/内置）保持默认相对顺序追加。
+    let ingress_order = db.list_plugin_orders("ingress").unwrap_or_default();
+    if !ingress_order.is_empty() {
+        out.sort_by(|a, b| {
+            let rank = |binding: &AgentBinding| {
+                ingress_order
+                    .iter()
+                    .position(|id| id == binding.agent_id.as_str())
+            };
+            match (rank(a), rank(b)) {
+                (Some(x), Some(y)) => x.cmp(&y),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+        });
+    }
     Ok(out)
 }
 
@@ -1792,6 +1812,237 @@ pub fn restart_agent_process(
         base_dir_override,
         None,
     ))
+}
+
+/// 按开放 `AgentId` 解析入口插件。
+///
+/// 内置 Agent 直接走既有的内置接线函数；外部 Agent 必须存在于当前注册表快照
+/// 且未被停用，否则返回明确错误，避免 UI 上的绑定操作静默失败。
+fn resolve_ingress_plugin(agent_id: &AgentId) -> Result<Arc<dyn IngressPlugin>, String> {
+    crate::plugins::snapshot::global_ingress_plugin(agent_id.as_str())
+        .ok_or_else(|| format!("未找到已启用的入口插件：{agent_id}"))
+}
+
+/// [`apply_agent_wiring`] 的开放 ID 版本：外部声明式 Ingress 复用同一条挂载路径。
+///
+/// `mounted_pool_ids` 为空时与内置语义一致——解绑并还原原配置，不写入空绑定。
+#[allow(clippy::too_many_arguments)]
+pub fn apply_agent_wiring_for(
+    db: &QwitchDatabase,
+    master_key: &[u8; 32],
+    agent_id: &AgentId,
+    mounted_pool_ids: &[String],
+    default_model_key: Option<&str>,
+    options: &AgentBindingOptions,
+    all_pools: &[AccountPool],
+    host: &str,
+    port: u16,
+    global_proxy: bool,
+    base_dir_override: Option<&Path>,
+) -> Result<AgentBinding, String> {
+    if mounted_pool_ids.is_empty() {
+        return unbind_and_restore_agent_for(
+            db,
+            master_key,
+            agent_id,
+            all_pools,
+            host,
+            port,
+            global_proxy,
+            base_dir_override,
+        );
+    }
+    if let Some(builtin) = TargetAgentId::from_id(agent_id.as_str()) {
+        return apply_agent_wiring(
+            db,
+            master_key,
+            builtin,
+            mounted_pool_ids,
+            default_model_key,
+            options,
+            all_pools,
+            host,
+            port,
+            global_proxy,
+            base_dir_override,
+        );
+    }
+    resolve_ingress_plugin(agent_id)?.apply_wiring(
+        db,
+        master_key,
+        mounted_pool_ids,
+        default_model_key,
+        options,
+        all_pools,
+        host,
+        port,
+        global_proxy,
+        base_dir_override,
+    )
+}
+
+/// [`clear_agent_wiring`] 的开放 ID 版本。
+#[allow(clippy::too_many_arguments)]
+pub fn clear_agent_wiring_for(
+    db: &QwitchDatabase,
+    master_key: &[u8; 32],
+    agent_id: &AgentId,
+    all_pools: &[AccountPool],
+    host: &str,
+    port: u16,
+    global_proxy: bool,
+    base_dir_override: Option<&Path>,
+    mode: &str,
+) -> Result<AgentBinding, String> {
+    if let Some(builtin) = TargetAgentId::from_id(agent_id.as_str()) {
+        return clear_agent_wiring(
+            db,
+            master_key,
+            builtin,
+            all_pools,
+            host,
+            port,
+            global_proxy,
+            base_dir_override,
+            mode,
+        );
+    }
+    let binding = resolve_ingress_plugin(agent_id)?.clear_wiring(
+        db,
+        master_key,
+        mode,
+        all_pools,
+        host,
+        port,
+        global_proxy,
+        base_dir_override,
+    )?;
+    // 与内置清理保持一致：解绑后专属号池里的模型方案也应失效，
+    // 否则下次重新挂载前会残留上一次的旧模型选择。
+    let _ = db.clear_agent_dedicated_pool_models_for(agent_id);
+    Ok(binding)
+}
+
+/// [`unbind_and_restore_agent`] 的开放 ID 版本。
+#[allow(clippy::too_many_arguments)]
+pub fn unbind_and_restore_agent_for(
+    db: &QwitchDatabase,
+    master_key: &[u8; 32],
+    agent_id: &AgentId,
+    all_pools: &[AccountPool],
+    host: &str,
+    port: u16,
+    global_proxy: bool,
+    base_dir_override: Option<&Path>,
+) -> Result<AgentBinding, String> {
+    if let Some(builtin) = TargetAgentId::from_id(agent_id.as_str()) {
+        return unbind_and_restore_agent(
+            db,
+            master_key,
+            builtin,
+            all_pools,
+            host,
+            port,
+            global_proxy,
+            base_dir_override,
+        );
+    }
+    let binding = resolve_ingress_plugin(agent_id)?.unbind_and_restore(
+        db,
+        master_key,
+        all_pools,
+        host,
+        port,
+        global_proxy,
+        base_dir_override,
+    )?;
+    let _ = db.clear_agent_dedicated_pool_models_for(agent_id);
+    Ok(binding)
+}
+
+/// [`restart_agent_process`] 的开放 ID 版本。
+///
+/// 内置 Agent 仍调用真实的重启流程；外部插件通过 `restart_client` 自行决定
+/// 是否支持自动重启（声明式入口目前只提示用户手动重启）。
+#[allow(clippy::too_many_arguments)]
+pub fn restart_agent_process_for(
+    db: &QwitchDatabase,
+    agent_id: &AgentId,
+    all_pools: &[AccountPool],
+    host: &str,
+    port: u16,
+    global_proxy: bool,
+    base_dir_override: Option<&Path>,
+) -> Result<AgentBinding, String> {
+    if let Some(builtin) = TargetAgentId::from_id(agent_id.as_str()) {
+        return restart_agent_process(
+            db,
+            builtin,
+            all_pools,
+            host,
+            port,
+            global_proxy,
+            base_dir_override,
+        );
+    }
+
+    let plugin = resolve_ingress_plugin(agent_id)?;
+    let mut stored = db
+        .get_stored_agent_bindings()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|b| b.agent_id == *agent_id)
+        .unwrap_or_else(|| StoredAgentBinding {
+            agent_id: agent_id.clone(),
+            mounted_pool_ids: Vec::new(),
+            default_model_key: None,
+            options: plugin.default_options(),
+            status: AgentBindingStatus::Unbound,
+            last_hit_at: None,
+        });
+
+    if base_dir_override.is_none() {
+        plugin.restart_client(&stored.options)?;
+    }
+
+    stored.options.pending_restart_pids = None;
+    stored.status = if stored.mounted_pool_ids.is_empty() {
+        AgentBindingStatus::Unbound
+    } else {
+        AgentBindingStatus::Bound
+    };
+    db.upsert_agent_binding(&stored)
+        .map_err(|e| e.to_string())?;
+
+    Ok(plugin.binding_dto(
+        &stored,
+        all_pools,
+        host,
+        port,
+        global_proxy,
+        base_dir_override,
+    ))
+}
+
+/// 当前可操作的入口 Agent：6 个内置 Agent + 已启用的外部声明式入口。
+///
+/// 供「断开全部 Agent」这类批量命令使用，避免只清理内置 Agent 而漏掉外部入口。
+pub fn list_ingress_agent_ids() -> Vec<AgentId> {
+    let mut ids: Vec<AgentId> = TargetAgentId::all()
+        .into_iter()
+        .map(AgentId::from)
+        .collect();
+    if let Some(snapshot) = crate::plugins::global_registry_snapshot() {
+        let mut external: Vec<String> = snapshot
+            .ingress_plugins
+            .keys()
+            .filter(|id| TargetAgentId::from_id(id).is_none() && snapshot.is_enabled(id))
+            .cloned()
+            .collect();
+        external.sort();
+        ids.extend(external.iter().filter_map(|id| AgentId::new(id).ok()));
+    }
+    ids
 }
 
 #[cfg(test)]

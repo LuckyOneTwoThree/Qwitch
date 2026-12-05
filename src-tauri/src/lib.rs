@@ -325,8 +325,16 @@ pub fn run() {
             // - 仅存在于 <data_dir>/adapters/ 的 v1 外部适配器：生成 adapter-only shim，
             //   并在首次迁移时写入 migrated_from_v1 标记（旧目录保持只读，不删除）。
             for (id, adapter) in adapters.iter() {
-                if adapter.manifest().is_builtin || plugin_registry.get(id).is_some() {
-                    plugin_registry.register_tool_adapter(id, Arc::clone(adapter));
+                if adapter.manifest().is_builtin {
+                    // 内置 adapter 只在内置记录或外部记录尚无 adapter 时补挂；
+                    // 外部 v2 插件自带 adapter 时不得被覆盖，否则重启后会失去
+                    // 外部账号能力并绕过 is_builtin 权限闸门。
+                    plugin_registry.register_startup_builtin_adapter(id, Arc::clone(adapter));
+                    continue;
+                }
+                if plugin_registry.get(id).is_some() {
+                    // v2 外部插件记录已经拥有该 ID，v1 adapter 只能用于
+                    // “仅存在于 adapters/ 的插件”，不能覆盖 v2 实现。
                     continue;
                 }
                 let previous = stored_states.iter().find(|state| state.plugin_id == *id);
@@ -377,17 +385,10 @@ pub fn run() {
                             if b.mounted_pool_ids.is_empty() {
                                 continue;
                             }
-                            let Some(agent_id) = b
-                                .agent_id
-                                .builtin()
-                                .map(crate::domain::TargetAgentId::from)
-                            else {
-                                continue;
-                            };
-                            let _ = crate::agent_wiring::apply_agent_wiring(
+                            let _ = crate::agent_wiring::apply_agent_wiring_for(
                                 &db,
                                 &master_key,
-                                agent_id,
+                                &b.agent_id,
                                 &b.mounted_pool_ids,
                                 b.default_model_key.as_deref(),
                                 &b.options,
@@ -466,7 +467,6 @@ pub fn run() {
                 let db_ka = Arc::clone(&st.db);
                 let master_key_ka = st.master_key;
                 let host_ka = Arc::clone(&st.host);
-                let adapters_ka = commands::tool_adapter_map(st.inner());
                 let gateway_ka = Arc::clone(&st.gateway);
                 let switching_ka = Arc::clone(&st.switching_in_progress);
                 let app_ka = app.handle().clone();
@@ -500,7 +500,11 @@ pub fn run() {
                                 if domain::is_api_provider_tool_id(&acc.tool_id) {
                                     continue;
                                 }
-                                let Some(adapter) = adapters_ka.get(&acc.tool_id) else {
+                                // 每轮按账号从当前快照解析适配器：插件安装/卸载/覆盖后
+                                // 保活循环必须立刻使用新实现，不能继续用启动期捕获的旧表。
+                                let Some(adapter) =
+                                    crate::plugins::global_tool_adapter_handle(&acc.tool_id)
+                                else {
                                     continue;
                                 };
                                 let lock = gateway_ka.refresh_lock_for(&acc.id);
@@ -517,7 +521,7 @@ pub fn run() {
                                         &db_ka,
                                         &master_key_ka,
                                         &host_ka,
-                                        adapter,
+                                        &adapter,
                                         &acc.id,
                                     )
                                     .await

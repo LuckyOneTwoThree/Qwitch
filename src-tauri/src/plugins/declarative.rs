@@ -99,30 +99,37 @@ pub fn validate_declarative_config_path(raw: &str) -> Result<(), String> {
         return Err(format!("声明式入口配置路径包含控制字符: {raw}"));
     }
     let normalized = trimmed.replace('\\', "/");
-    let rest = normalized
-        .strip_prefix("~/")
-        .or_else(|| normalized.strip_prefix("%USERPROFILE%/"))
-        .or_else(|| normalized.strip_prefix("%APPDATA%/"))
-        .or_else(|| normalized.strip_prefix("%LOCALAPPDATA%/"))
-        .ok_or_else(|| {
-            format!(
-                "声明式入口配置路径必须以 ~/、%USERPROFILE%/、%APPDATA%/ 或 %LOCALAPPDATA%/ 开头: {raw}"
-            )
-        })?;
-    let mut has_normal = false;
+    let (prefix, rest) = if let Some(rest) = normalized.strip_prefix("~/") {
+        ("~/", rest)
+    } else if let Some(rest) = normalized.strip_prefix("%USERPROFILE%/") {
+        ("%USERPROFILE%/", rest)
+    } else if let Some(rest) = normalized.strip_prefix("%APPDATA%/") {
+        ("%APPDATA%/", rest)
+    } else if let Some(rest) = normalized.strip_prefix("%LOCALAPPDATA%/") {
+        ("%LOCALAPPDATA%/", rest)
+    } else {
+        return Err(format!(
+            "声明式入口配置路径必须以 ~/、%USERPROFILE%/、%APPDATA%/ 或 %LOCALAPPDATA%/ 开头: {raw}"
+        ));
+    };
+    let mut segments: Vec<String> = Vec::new();
     for comp in Path::new(rest).components() {
         match comp {
-            Component::Normal(_) => has_normal = true,
+            Component::Normal(seg) => segments.push(seg.to_string_lossy().into_owned()),
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(format!("声明式入口配置路径包含非法遍历或绝对段: {raw}"));
             }
         }
     }
-    if !has_normal {
+    if segments.is_empty() {
         return Err(format!("声明式入口配置路径缺少有效文件名: {raw}"));
     }
-    let ext = Path::new(rest)
+    // 必须先用归一化后的路径做数据目录黑名单检查：
+    // `Application Support/./qwitch` 这类冗余段会在 OS 解析后落回 Qwitch 数据目录，
+    // 但原始字符串并不包含 `application support/qwitch`，直接匹配会被绕过。
+    let rest_normalized = segments.join("/");
+    let ext = Path::new(&rest_normalized)
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase());
@@ -131,8 +138,8 @@ pub fn validate_declarative_config_path(raw: &str) -> Result<(), String> {
             "声明式入口配置路径仅允许 .json 或 .jsonc 文件: {raw}"
         ));
     }
-    let norm_lower = normalized.to_ascii_lowercase();
-    let rest_lower = rest.to_ascii_lowercase();
+    let rest_lower = rest_normalized.to_ascii_lowercase();
+    let norm_lower = format!("{}{}", prefix.to_ascii_lowercase(), rest_lower);
     if rest_lower == ".qwitch"
         || rest_lower.starts_with(".qwitch/")
         || rest_lower.contains("/.qwitch/")
@@ -1666,6 +1673,67 @@ mod tests {
     }
 
     #[test]
+    fn generic_dispatch_wires_and_clears_external_ingress() {
+        let root =
+            std::env::temp_dir().join(format!("qwitch_generic_dispatch_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let db = QwitchDatabase::open(&root.join("qwitch.db")).expect("open db");
+        let key = [7u8; 32];
+
+        let manifest = sample_declarative_ingress();
+        let plugin = std::sync::Arc::new(
+            DeclarativeIngressPlugin::from_manifest(&manifest).expect("declarative plugin"),
+        );
+        let mut registry = crate::plugins::PluginRegistry::new_with_builtins();
+        registry
+            .register_external(manifest, "hash".into(), root.clone(), true)
+            .expect("register external ingress");
+        registry.register_ingress_plugin(plugin);
+        crate::plugins::sync_global_registry_snapshot(&registry);
+
+        let agent_id = AgentId::new("qoder_ide").unwrap();
+        let pools: Vec<AccountPool> = Vec::new();
+
+        // 通用分派必须把外部 Agent 交给注册表中的 IngressPlugin，而不是拒绝。
+        let binding = crate::agent_wiring::apply_agent_wiring_for(
+            &db,
+            &key,
+            &agent_id,
+            &["pool-1".to_string()],
+            None,
+            &AgentBindingOptions::default(),
+            &pools,
+            "127.0.0.1",
+            8187,
+            false,
+            Some(&root),
+        )
+        .expect("generic dispatch applies external wiring");
+        assert_eq!(binding.agent_id, agent_id);
+        assert_eq!(binding.mounted_pool_ids, vec!["pool-1".to_string()]);
+        assert!(root.join(".qoder/config.jsonc").exists());
+        assert!(crate::agent_wiring::list_ingress_agent_ids()
+            .iter()
+            .any(|id| id == &agent_id));
+
+        let cleared = crate::agent_wiring::clear_agent_wiring_for(
+            &db,
+            &key,
+            &agent_id,
+            &pools,
+            "127.0.0.1",
+            8187,
+            false,
+            Some(&root),
+            "restore",
+        )
+        .expect("generic dispatch clears external wiring");
+        assert_eq!(cleared.status, AgentBindingStatus::Unbound);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn validates_declarative_config_paths_against_traversal_and_absolute_escapes() {
         assert!(validate_declarative_config_path(
             "~/Library/Application Support/MyAgent/config.json"
@@ -1688,5 +1756,20 @@ mod tests {
                 .is_err()
         );
         assert!(validate_declarative_config_path("%APPDATA%\\qwitch\\settings.json").is_err());
+        // 冗余 `./` 段在 OS 解析后仍会落回 Qwitch 数据目录，必须按归一化路径拦截。
+        assert!(validate_declarative_config_path(
+            "~/Library/Application Support/./qwitch/plugins/p/manifest.json"
+        )
+        .is_err());
+        assert!(validate_declarative_config_path("%APPDATA%/./qwitch/settings.json").is_err());
+        assert!(validate_declarative_config_path(
+            "~/.local/share/./qwitch/plugins/p/manifest.json"
+        )
+        .is_err());
+        // 非 Qwitch 目录中的 `./` 仍应允许，避免过度拦截。
+        assert!(validate_declarative_config_path(
+            "~/Library/Application Support/./MyAgent/./config.json"
+        )
+        .is_ok());
     }
 }

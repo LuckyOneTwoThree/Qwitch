@@ -293,6 +293,14 @@ fn source_to_str(source: PluginSource) -> &'static str {
     }
 }
 
+/// 广播插件集合变更。
+///
+/// 主窗口与托盘是两个独立 webview，各自缓存插件目录；命令返回值只会更新
+/// 发起方，因此所有插件写命令都必须额外 emit 该事件，让其他窗口重新拉取。
+fn emit_plugins_updated(app: &AppHandle) {
+    let _ = app.emit("qwitch://plugins-updated", ());
+}
+
 /// 某个方向的用户排序（来自 `plugin_orders` 表）。
 #[derive(Debug, Default, Clone)]
 struct PluginOrders {
@@ -434,6 +442,7 @@ pub async fn toggle_plugin_cmd(
     .await
     .map_err(|e| format!("切换插件状态任务失败: {e}"))??;
 
+    emit_plugins_updated(&app);
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     Ok(dtos)
 }
@@ -482,6 +491,7 @@ pub async fn add_plugin_cmd(
     .await
     .map_err(|e| format!("添加插件任务失败: {e}"))??;
 
+    emit_plugins_updated(&app);
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     Ok(dtos)
 }
@@ -548,6 +558,7 @@ pub async fn remove_plugin_cmd(
     .await
     .map_err(|e| format!("移除插件任务失败: {e}"))??;
 
+    emit_plugins_updated(&app);
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     Ok(dtos)
 }
@@ -607,7 +618,9 @@ pub async fn purge_removed_plugin_data_cmd(
     .await
     .map_err(|e| format!("清理插件数据任务失败: {e}"))??;
 
+    emit_plugins_updated(&app);
     let _ = app.emit("qwitch://pool-workspace-updated", ());
+    let _ = app.emit("qwitch://account-updated", ());
     let _ = app.emit("qwitch://logs-updated", ());
     Ok(purged)
 }
@@ -661,6 +674,7 @@ pub async fn set_plugin_order_cmd(
     .await
     .map_err(|e| format!("写入插件顺序任务失败: {e}"))??;
 
+    emit_plugins_updated(&app);
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     Ok(dtos)
 }
@@ -686,6 +700,7 @@ pub async fn reset_plugin_order_cmd(
     .await
     .map_err(|e| format!("重置插件顺序任务失败: {e}"))??;
 
+    emit_plugins_updated(&app);
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     Ok(dtos)
 }
@@ -720,6 +735,7 @@ pub async fn set_plugin_permissions_cmd(
     .await
     .map_err(|e| format!("写入插件授权任务失败: {e}"))??;
 
+    emit_plugins_updated(&app);
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     Ok(dtos)
 }
@@ -781,6 +797,25 @@ pub async fn install_external_plugin_cmd(
             return Err(reason);
         }
     };
+
+    // 出口插件同理：无法构建 transport 时若继续安装，会得到一个「已启用但网关只会
+    // 拒绝转发」的僵尸插件，用户既用不了也难以自查，因此直接在落盘前中止。
+    if matches!(
+        staged.manifest.kind,
+        PluginKind::Egress | PluginKind::Hybrid
+    ) && build_external_egress_transport(
+        &staged.manifest,
+        &staged.staging_dir,
+        &staged.content_hash,
+    )
+    .is_none()
+    {
+        discard_staged_plugin(&staged);
+        return Err(format!(
+            "插件 {} 声明为出口插件，但无法构建出口 transport（请检查 egressProfile / declarativeHttp 或 entry）",
+            staged.manifest.id
+        ));
+    }
 
     let locale = crate::i18n::resolve_locale(&super::load_app_settings(&state.db).locale);
     let hash_preview: String = staged.content_hash.chars().take(12).collect();
@@ -916,6 +951,7 @@ pub async fn install_external_plugin_cmd(
         .plugin_permissions(&manifest.id)
         .unwrap_or_default();
 
+    emit_plugins_updated(&app);
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     Ok(dto)
 }
@@ -978,6 +1014,7 @@ pub async fn remove_external_plugin_cmd(
             // 物理卸载：连排序孤儿记录一并清理。
             let _ = db.delete_plugin_orders_for(&plugin_id);
         }
+        emit_plugins_updated(&app);
         let _ = app.emit("qwitch://pool-workspace-updated", ());
         let orders = load_plugin_orders(&db);
         let mut dtos = list_dtos_from_registry(&plugins, &orders)?;
@@ -1375,6 +1412,24 @@ mod tests {
         assert!(!caps.supports_daily_claim);
         assert!(dto.egress_profile.is_some());
         assert!(dto.ingress_profile.is_none());
+    }
+
+    /// 出口插件缺少可构建的 transport 时，安装流程必须中止而不是装出僵尸插件。
+    #[test]
+    fn egress_transport_build_fails_without_declarative_http() {
+        let manifest: PluginManifest = serde_json::from_value(json!({
+            "id": "zombie_egress",
+            "name": "Zombie Egress",
+            "version": "1.0.0",
+            "kind": "egress",
+            "transport": "declarative",
+            "egressProfile": { "wireProtocols": ["openai_chat"] }
+        }))
+        .expect("valid manifest");
+        assert!(
+            build_external_egress_transport(&manifest, Path::new("/tmp"), "hash").is_none(),
+            "缺少 declarativeHttp 的出口插件不应构建出 transport"
+        );
     }
 
     #[test]

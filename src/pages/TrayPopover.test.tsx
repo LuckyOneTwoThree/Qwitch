@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { INITIAL_ACCOUNTS, MOCK_ADAPTERS } from "../data/mockStore";
 import { createInitialAgentBindings, INITIAL_GATEWAY_STATE, makeDefaultModelKey } from "../data/mockPoolData";
 import type { AccountPool, AgentBinding, RoutingTraceItem } from "../types/pool";
+import { setPluginCatalog } from "../domain/pluginCatalog";
 
 const h = vi.hoisted(() => ({
   useQwitch: vi.fn(),
@@ -28,6 +29,7 @@ import { TrayPopover } from "./TrayPopover";
 
 afterEach(() => {
   h.poolOverride = null;
+  setPluginCatalog([]);
   cleanup();
 });
 
@@ -496,5 +498,22 @@ describe("TrayPopover", () => {
 
     render(<TrayPopover onOpenMain={vi.fn()} />);
     expect(screen.getAllByText("已过期").length).toBeGreaterThan(0);
+  });
+
+  it("已移出插件集合的工具账号不再出现在托盘", () => {
+    setPluginCatalog([
+      {
+        id: "trae_cn",
+        name: "Trae CN",
+        kind: "egress",
+        source: "builtin",
+        added: false,
+        order: 0,
+        brand: { shortTagline: "" },
+      },
+    ]);
+
+    render(<TrayPopover onOpenMain={vi.fn()} />);
+    expect(screen.queryByText(/Trae CN · 主力工作号/)).toBeNull();
   });
 });

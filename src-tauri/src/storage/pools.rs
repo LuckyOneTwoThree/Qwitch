@@ -1291,6 +1291,13 @@ impl QwitchDatabase {
         &self,
         agent_id: TargetAgentId,
     ) -> Result<(), StorageError> {
+        self.clear_agent_dedicated_pool_models_for(&AgentId::from(agent_id))
+    }
+
+    pub fn clear_agent_dedicated_pool_models_for(
+        &self,
+        agent_id: &AgentId,
+    ) -> Result<(), StorageError> {
         let dedicated_id = format!("pool-agent-{}", agent_id.as_str());
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let tx = conn.unchecked_transaction()?;
@@ -1311,19 +1318,38 @@ impl QwitchDatabase {
         master_key: &[u8; 32],
         agent_id: TargetAgentId,
     ) -> Result<(String, StoredAgentBinding), StorageError> {
+        let agent_name = match agent_id {
+            TargetAgentId::ClaudeDesktop => "Claude 桌面版",
+            TargetAgentId::Opencode => "OpenCode",
+            TargetAgentId::Dsh => "DeepSeek Harness",
+            TargetAgentId::CodexDesktop => "Codex 桌面版",
+            TargetAgentId::Mimo => "MiMo Code",
+            TargetAgentId::Zcode => "ZCode",
+        };
+        self.ensure_agent_dedicated_pool_for(master_key, &AgentId::from(agent_id), agent_name)
+    }
+
+    /// 与 [`ensure_agent_dedicated_pool`] 相同，但接受开放 AgentId，
+    /// 供外部 Ingress 插件复用专属号池与模型方案能力。
+    pub fn ensure_agent_dedicated_pool_for(
+        &self,
+        master_key: &[u8; 32],
+        agent_id: &AgentId,
+        agent_name: &str,
+    ) -> Result<(String, StoredAgentBinding), StorageError> {
         let dedicated_id = format!("pool-agent-{}", agent_id.as_str());
         let pools = self.list_pools(master_key, &HashMap::new())?;
         let stored_opt = self
             .get_stored_agent_bindings()?
             .into_iter()
-            .find(|b| b.agent_id == AgentId::from(agent_id));
+            .find(|b| b.agent_id == *agent_id);
 
         if pools.iter().any(|p| p.id == dedicated_id) {
             let was_unbound = stored_opt
                 .as_ref()
                 .is_none_or(|b| b.mounted_pool_ids.is_empty());
             let mut binding = stored_opt.unwrap_or(StoredAgentBinding {
-                agent_id: AgentId::from(agent_id),
+                agent_id: agent_id.clone(),
                 mounted_pool_ids: vec![dedicated_id.clone()],
                 default_model_key: None,
                 options: Default::default(),
@@ -1331,7 +1357,7 @@ impl QwitchDatabase {
                 last_hit_at: None,
             });
             if was_unbound {
-                self.clear_agent_dedicated_pool_models(agent_id)?;
+                self.clear_agent_dedicated_pool_models_for(agent_id)?;
                 binding.default_model_key = None;
             }
             if binding.mounted_pool_ids != vec![dedicated_id.clone()] || was_unbound {
@@ -1341,14 +1367,6 @@ impl QwitchDatabase {
             return Ok((dedicated_id, binding));
         }
 
-        let agent_name = match agent_id {
-            TargetAgentId::ClaudeDesktop => "Claude 桌面版",
-            TargetAgentId::Opencode => "OpenCode",
-            TargetAgentId::Dsh => "DeepSeek Harness",
-            TargetAgentId::CodexDesktop => "Codex 桌面版",
-            TargetAgentId::Mimo => "MiMo Code",
-            TargetAgentId::Zcode => "ZCode",
-        };
         let now = Utc::now().to_rfc3339();
         let candidates = self.list_upstream_candidates(master_key)?;
         let candidate_map: HashMap<String, UpstreamAccountCandidate> = candidates
@@ -1534,7 +1552,7 @@ impl QwitchDatabase {
         }
 
         let binding = StoredAgentBinding {
-            agent_id: AgentId::from(agent_id),
+            agent_id: agent_id.clone(),
             mounted_pool_ids: vec![dedicated_id.clone()],
             default_model_key: next_default_key,
             options: stored_opt.map(|b| b.options).unwrap_or_default(),

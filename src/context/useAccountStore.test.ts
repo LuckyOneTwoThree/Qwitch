@@ -337,6 +337,7 @@ describe("useAccountStore", () => {
     expect(registered).toContain("qwitch://account-updated");
     expect(registered).toContain("qwitch://batch-progress");
     expect(registered).toContain("qwitch://logs-updated");
+    expect(registered).toContain("qwitch://plugins-updated");
 
     unmount();
 
@@ -363,6 +364,53 @@ describe("useAccountStore", () => {
     // 因此 settings-updated 等事件在托盘窗口也会注册。
     expect(registered).toContain("qwitch://account-updated");
     expect(registered).toContain("qwitch://settings-updated");
+    expect(registered).toContain("qwitch://plugins-updated");
+  });
+
+  it("插件集合变更事件触发跨窗口目录重拉与账号全量同步", async () => {
+    const { deps } = makeDeps({ isTauriRuntime: true });
+    const listeners = new Map<string, (ev: { payload: unknown }) => void>();
+    h.listen.mockImplementation(
+      async (event: string, cb: (ev: { payload: unknown }) => void) => {
+        listeners.set(event, cb);
+        return () => {};
+      }
+    );
+    h.invoke.mockResolvedValue([]);
+    // 目录加载基于 window.__TAURI_INTERNALS__ 判定运行时，测试中显式标记。
+    const runtimeWindow = window as unknown as { __TAURI_INTERNALS__?: unknown };
+    runtimeWindow.__TAURI_INTERNALS__ = {};
+
+    vi.useFakeTimers();
+    try {
+      renderHook(() => useAccountStore(deps));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const onPluginsUpdated = listeners.get("qwitch://plugins-updated");
+      expect(onPluginsUpdated).toBeDefined();
+
+      h.invoke.mockClear();
+      await act(async () => {
+        onPluginsUpdated!({ payload: undefined });
+        vi.advanceTimersByTime(150);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const cmds = h.invoke.mock.calls.map((c) => c[0]);
+      // 插件目录：托盘等其它 webview 需要拿到最新集合与排序
+      expect(cmds).toContain("list_plugins_cmd");
+      // 适配器/账号：安装卸载后立即同步，避免残留或缺失卡片
+      expect(cmds).toContain("list_adapters");
+      expect(cmds).toContain("list_accounts");
+    } finally {
+      vi.useRealTimers();
+      delete runtimeWindow.__TAURI_INTERNALS__;
+    }
   });
 
   it("托盘窗口同样触发更新检查（否则更新条带永远不显示）", async () => {

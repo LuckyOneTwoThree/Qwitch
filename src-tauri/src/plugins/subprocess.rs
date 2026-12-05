@@ -235,21 +235,27 @@ impl DaemonProcess {
 }
 
 struct DaemonPool {
+    key: String,
     slot: AsyncMutex<Option<Arc<DaemonProcess>>>,
     permits: Arc<Semaphore>,
     idle_timeout: Duration,
 }
 
-fn daemon_pool_for(host: &SubprocessPluginHost) -> Arc<DaemonPool> {
+fn daemon_pools() -> &'static std::sync::Mutex<HashMap<String, Arc<DaemonPool>>> {
     static POOLS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Arc<DaemonPool>>>> =
         std::sync::OnceLock::new();
+    POOLS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn daemon_pool_for(host: &SubprocessPluginHost) -> Arc<DaemonPool> {
     let key = format!("{}:{}", host.manifest.id, host.pinned_hash);
-    let pools = POOLS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let pools = daemon_pools();
     let mut guard = pools.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(pool) = guard.get(&key) {
         return Arc::clone(pool);
     }
     let pool = Arc::new(DaemonPool {
+        key: key.clone(),
         slot: AsyncMutex::new(None),
         permits: Arc::new(Semaphore::new(DAEMON_MAX_CONCURRENCY)),
         idle_timeout: daemon_idle_timeout(),
@@ -287,6 +293,26 @@ impl DaemonPool {
                 };
                 if let Some(process) = process {
                     process.kill().await;
+                }
+                // 池内无进程且没有其他持有者时，把 (plugin_id, pinned_hash) 条目
+                // 从全局表移除并结束 reaper：否则每次升级/卸载都会留下一个
+                // 永不释放的池与一条常驻定时任务。
+                let empty = pool.slot.lock().await.is_none();
+                // POOLS 表 + 本次 upgrade 各持 1 个强引用；大于 2 说明仍有调用方在用。
+                if empty && Arc::strong_count(&pool) <= 2 {
+                    let removed = {
+                        let mut guard = daemon_pools().lock().unwrap_or_else(|e| e.into_inner());
+                        match guard.get(&pool.key) {
+                            Some(existing) if Arc::ptr_eq(existing, &pool) => {
+                                guard.remove(&pool.key);
+                                true
+                            }
+                            _ => false,
+                        }
+                    };
+                    if removed {
+                        break;
+                    }
                 }
             }
         });
@@ -329,7 +355,13 @@ impl DaemonPool {
             }
             writer_dead.store(true, Ordering::SeqCst);
             if let Ok(mut map) = writer_pending.lock() {
-                map.clear();
+                // 写端断开后必须立刻通知在途请求，否则它们只能等到 120s 超时才失败。
+                for (_, sender) in map.drain() {
+                    let _ = sender.send(json!({
+                        "event": "error",
+                        "message": "插件 daemon 写入失败或已关闭"
+                    }));
+                }
             }
         });
 
@@ -2074,6 +2106,7 @@ rl.on('line', (line) => {
         )
         .unwrap();
         let hash = adapter_content_hash(&dir).unwrap();
+        let pool_key = format!("daemon_pool_test:{hash}");
         let host = SubprocessPluginHost::new(manifest, dir.clone(), hash).unwrap();
         let cred = dummy_cred("daemon_pool_test");
         let starts = || {
@@ -2137,6 +2170,16 @@ rl.on('line', (line) => {
             .unwrap();
         assert_eq!((status, body.as_str()), (200, "ok"));
         assert_eq!(starts(), 2, "空闲回收后应重新启动 daemon");
+
+        // 空闲后池条目本身也应被移除，避免升级/卸载留下永不释放的 reaper 任务。
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(
+            !daemon_pools()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&pool_key),
+            "空闲 daemon 池应从全局表移除"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

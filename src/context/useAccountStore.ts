@@ -14,6 +14,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getMockAccounts, getMockAdapters } from "../data/mockStoreLoader";
+import { reloadPluginCatalog } from "../domain/pluginCatalog";
 import { t } from "../i18n";
 import {
   getEffectiveClaimStatus,
@@ -499,6 +500,13 @@ export function useAccountStore({
 
     register<string>("qwitch://oauth-error", (msg) => {
       showToast(msg, "error");
+    });
+
+    // 插件集合变更（安装/卸载/启停/排序）会改变可用适配器与账号归属；
+    // 托盘是独立 webview，命令返回值只更新发起方，必须让每个窗口都重拉目录与账号池。
+    register<unknown>("qwitch://plugins-updated", () => {
+      void reloadPluginCatalog();
+      scheduleSync();
     });
 
     register<{ accountId: string; phase: SwitchDialogState["phase"] }>(

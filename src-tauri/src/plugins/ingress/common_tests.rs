@@ -1212,7 +1212,9 @@ fn phase0_agent_wiring_snippets_match_golden() {
             continue;
         }
         let expected = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("读取基线 {} 失败: {e}", path.display()));
+            .unwrap_or_else(|e| panic!("读取基线 {} 失败: {e}", path.display()))
+            // Windows 检出默认 CRLF，而渲染结果始终是 LF，比对前统一换行符。
+            .replace("\r\n", "\n");
         assert_eq!(
             rendered,
             expected,

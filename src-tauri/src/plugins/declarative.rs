@@ -362,6 +362,7 @@ impl DeclarativeIngressPlugin {
         ctx: &TemplateContext,
         base_dir_override: Option<&Path>,
     ) -> Result<PathBuf, String> {
+        self.ensure_supported_format()?;
         let target = self.target_path(base_dir_override)?;
         let existing = if target.exists() {
             std::fs::read_to_string(&target)
@@ -369,14 +370,15 @@ impl DeclarativeIngressPlugin {
         } else {
             String::new()
         };
-        // 空配置没有可保留的注释，直接走结构化生成；已有配置一律按字节区间补丁，
-        // 任何无法安全定位（重复键/语法异常/路径穿过数组）的情况都会中止写入。
-        let patched = if existing.trim().is_empty() {
-            let doc = self.render_patched_value(ctx, &target)?;
-            serde_json::to_string_pretty(&doc).map_err(|e| format!("序列化配置失败: {e}"))?
-        } else {
-            patch_jsonc_preserving_comments(&existing, &self.rendered_patch_map(ctx))?
-        };
+        // 空配置或只有注释时没有可保留的注释语义，直接走结构化生成；已有配置一律按
+        // 字节区间补丁，任何无法安全定位（重复键/语法异常/路径穿过数组）都会中止写入。
+        let patched =
+            if existing.trim().is_empty() || strip_jsonc_comments(&existing).trim().is_empty() {
+                let doc = self.render_patched_value(ctx, &target)?;
+                serde_json::to_string_pretty(&doc).map_err(|e| format!("序列化配置失败: {e}"))?
+            } else {
+                patch_jsonc_preserving_comments(&existing, &self.rendered_patch_map(ctx))?
+            };
         write_private_file_atomic(&target, patched.as_bytes()).map_err(|e| e.to_string())?;
         Ok(target)
     }
@@ -428,8 +430,12 @@ impl DeclarativeIngressPlugin {
     }
 
     pub fn check_drift(&self, port: u16, base_dir_override: Option<&Path>) -> Option<String> {
-        let files = self.configured_paths(base_dir_override);
-        let target = files.get(self.spec.patch.target_file_index)?;
+        // 必须按原始路径索引解析，不能使用过滤后的 `configured_paths`：
+        // 某个路径解析失败会让后续索引整体错位，漂移检查会读错文件。
+        let raw_path = self
+            .configured_raw_paths()
+            .get(self.spec.patch.target_file_index)?;
+        let target = Self::resolve_path_checked(raw_path, base_dir_override).ok()?;
         let content = std::fs::read_to_string(target).unwrap_or_default();
         let port_str = port.to_string();
         for assertion in &self.spec.patch.drift_assert_contains {
@@ -465,13 +471,14 @@ impl DeclarativeIngressPlugin {
         {
             for line in snapshot.lines() {
                 let trimmed = line.trim_start();
+                let lower = trimmed.to_ascii_lowercase();
                 if trimmed.is_empty()
                     || !self
                         .spec
                         .detect
                         .macos_process_patterns
                         .iter()
-                        .any(|p| !p.is_empty() && trimmed.contains(p))
+                        .any(|p| !p.is_empty() && lower.contains(&p.to_ascii_lowercase()))
                 {
                     continue;
                 }
@@ -514,15 +521,16 @@ impl DeclarativeIngressPlugin {
         all_pools: &[AccountPool],
         host: &str,
         port: u16,
+        base_dir_override: Option<&Path>,
     ) -> (String, String) {
         let before = self
-            .target_path(None)
+            .target_path(base_dir_override)
             .ok()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .unwrap_or_default();
         let ctx = self.template_context(mounted_pool_ids, default_model_key, all_pools, host, port);
         let after = if before.trim().is_empty() {
-            self.target_path(None)
+            self.target_path(base_dir_override)
                 .ok()
                 .and_then(|target| self.render_patched_value(&ctx, &target).ok())
                 .and_then(|doc| serde_json::to_string_pretty(&doc).ok())
@@ -558,6 +566,7 @@ impl DeclarativeIngressPlugin {
             all_pools,
             host,
             port,
+            base_dir_override,
         );
         let drift_reason = self.check_drift(port, base_dir_override);
         let status = if stored.mounted_pool_ids.is_empty() {
@@ -630,7 +639,14 @@ impl IngressPlugin for DeclarativeIngressPlugin {
         _options: &AgentBindingOptions,
         _is_drifted: bool,
     ) -> (String, String) {
-        self.snippet_pair(mounted_pool_ids, default_model_key, all_pools, host, port)
+        self.snippet_pair(
+            mounted_pool_ids,
+            default_model_key,
+            all_pools,
+            host,
+            port,
+            None,
+        )
     }
 
     fn is_running_in_snapshot(&self, snapshot: &str) -> bool {
@@ -1071,6 +1087,10 @@ impl<'a> JsoncParser<'a> {
                         value,
                         comma_after,
                     });
+                    // 尾随逗号允许，但成员之间必须用逗号分隔；去掉 serde 兜底后需自行校验。
+                    if comma_after.is_none() && self.peek() != Some(b'}') {
+                        return Err("JSONC 对象成员之间缺少逗号".into());
+                    }
                 }
                 Some(_) => return Err("JSONC 对象成员必须以字符串键开始".into()),
                 None => return Err("JSONC 对象未闭合".into()),
@@ -1114,9 +1134,8 @@ fn parse_jsonc_spans(raw: &str) -> Result<JsoncNode, String> {
     if strip_jsonc_comments(raw).trim().is_empty() {
         return Err("JSONC 配置为空".into());
     }
-    // 先借助 serde 做一次整体语法校验，再构建带区间的语法树。
-    let stripped = strip_jsonc_comments(raw);
-    serde_json::from_str::<Value>(&stripped).map_err(|e| format!("解析 JSONC 失败: {e}"))?;
+    // 不再用 serde 二次校验：标准 JSON 解析器会拒绝 JSONC 的尾随逗号，
+    // 而下面的解析器本身已逐值校验标量/键并拒绝重复键，严格度足够。
     let mut parser = JsoncParser::new(raw);
     let node = parser.parse_value()?;
     parser.skip_trivia()?;
@@ -1267,15 +1286,10 @@ fn remove_one_jsonc(raw: &str, parts: &[&str]) -> Result<String, String> {
         return Ok(raw.to_string());
     };
     let member = &members[index];
+    // 先只删除成员自身（含行首缩进与行尾空白），注释行保持原样；
+    // 再单独删除前一个成员尾随的逗号。若从逗号起删，会把上一行的注释一并吃掉。
     let mut start = member.key_start;
     let mut end = member.value.end;
-    if let Some(comma) = member.comma_after {
-        end = comma + 1;
-    } else if index > 0 {
-        start = members[index - 1]
-            .comma_after
-            .unwrap_or(members[index - 1].value.end);
-    }
     let line_start = raw[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
     if raw[line_start..start]
         .chars()
@@ -1283,10 +1297,20 @@ fn remove_one_jsonc(raw: &str, parts: &[&str]) -> Result<String, String> {
     {
         start = line_start;
     }
+    if let Some(comma) = member.comma_after {
+        end = comma + 1;
+    }
     while end < raw.len() && matches!(raw.as_bytes()[end], b' ' | b'\t' | b'\r') {
         end += 1;
     }
-    Ok(format!("{}{}", &raw[..start], &raw[end..]))
+    let mut text = format!("{}{}", &raw[..start], &raw[end..]);
+    // 被删成员没有尾随逗号时，前一个成员的逗号必须一起去掉，否则尾部留下悬空逗号。
+    if member.comma_after.is_none() && index > 0 {
+        if let Some(comma) = members[index - 1].comma_after {
+            text.replace_range(comma..comma + 1, "");
+        }
+    }
+    Ok(text)
 }
 
 /// 以字节区间方式删除 Qwitch 写入的键，保留其他键与注释。
@@ -1536,6 +1560,35 @@ mod tests {
         let parsed: Value = serde_json::from_str(&strip_jsonc_comments(&patched)).unwrap();
         assert!(parsed["providers"]["qwitch"].get("baseURL").is_none());
         assert_eq!(parsed["providers"]["other"]["x"], 1);
+    }
+
+    #[test]
+    fn jsonc_patch_accepts_trailing_comma() {
+        let raw = r#"{
+  "theme": "dark", // trailing comma is valid JSONC
+}
+"#;
+        let patched =
+            patch_jsonc_preserving_comments(raw, &patch_map(vec![("theme", json!("light"))]))
+                .expect("trailing comma must parse");
+        // 补丁只替换值，尾随逗号仍按 JSONC 语义保留。
+        assert!(
+            patched.contains("\"theme\": \"light\""),
+            "patched: {patched}"
+        );
+        assert!(patched.contains("trailing comma"));
+        assert!(parse_jsonc_spans(&patched).is_ok());
+    }
+
+    #[test]
+    fn jsonc_remove_last_member_keeps_previous_line_comment() {
+        let raw = "{\n  \"a\": 1, // keep a\n  \"b\": 2\n}\n";
+        let patched = remove_jsonc_keys_preserving_comments(raw, &["b".to_string()])
+            .expect("remove last member");
+        assert!(patched.contains("// keep a"), "上一行注释被误删: {patched}");
+        let parsed: Value = serde_json::from_str(&strip_jsonc_comments(&patched)).unwrap();
+        assert_eq!(parsed["a"], 1);
+        assert!(parsed.get("b").is_none());
     }
 
     #[test]

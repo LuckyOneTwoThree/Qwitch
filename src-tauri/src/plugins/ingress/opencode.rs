@@ -215,7 +215,11 @@ impl BuiltinAgentLogic for OpencodePlugin {
             return None;
         }
         let content = std::fs::read_to_string(&paths.files[0]).unwrap_or_default();
-        let wants_v1 = options.opencode_schema_version.as_deref() == Some("v1");
+        // 与写入路径保持一致：options 未显式指定版本时按探测到的客户端版本回退。
+        let wants_v1 = opencode_uses_legacy_provider_section(
+            options.opencode_schema_version.as_deref(),
+            &paths.version,
+        );
         let has_key = if wants_v1 {
             content.contains("\"provider\"")
         } else {

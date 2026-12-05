@@ -297,6 +297,7 @@ export function PluginCenterCard({
   const [search, setSearch] = useState("");
   const [addOpen, setAddOpen] = useState(false);
   const [pendingRemove, setPendingRemove] = useState<PluginItemDto | null>(null);
+  const [pendingPurge, setPendingPurge] = useState<PluginItemDto | null>(null);
   const [activeDrag, setActiveDrag] = useState<{
     plugin: PluginItemDto;
     direction: PluginDirection;
@@ -511,6 +512,27 @@ export function PluginCenterCard({
       });
       applyList(next);
       onToast(t("plugins.removedBuiltinToast", { name: plugin.name }), "success");
+    } catch (e) {
+      onToast(String(e), "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRequestPurge = (plugin: PluginItemDto) => {
+    setAddOpen(false);
+    setPendingPurge(plugin);
+  };
+
+  const handlePurgeRemovedData = async (plugin: PluginItemDto) => {
+    setBusyId(`purge:${plugin.id}`);
+    try {
+      const count = await invoke<number>("purge_removed_plugin_data_cmd", {
+        pluginId: plugin.id,
+      });
+      onToast(t("plugins.purgeDataToast", { count }), "success");
+      await loadPlugins();
+      onPluginsChanged?.();
     } catch (e) {
       onToast(String(e), "error");
     } finally {
@@ -823,6 +845,7 @@ export function PluginCenterCard({
         onAdd={handleAddMany}
         onImportFile={() => void pickAndInstall("file")}
         onImportFolder={() => void pickAndInstall("folder")}
+        onRequestPurge={handleRequestPurge}
       />
 
       <ConfirmDialog
@@ -850,6 +873,22 @@ export function PluginCenterCard({
           if (!plugin) return;
           if (plugin.source === "external") await handleRemoveExternal(plugin);
           else await handleRemoveBuiltin(plugin);
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingPurge)}
+        title={t("plugins.confirmPurgeTitle")}
+        description={t("plugins.confirmPurgeDesc", {
+          name: pendingPurge?.name ?? "",
+        })}
+        confirmLabel={t("plugins.purgeConfirmLabel")}
+        danger
+        onCancel={() => setPendingPurge(null)}
+        onConfirm={async () => {
+          const plugin = pendingPurge;
+          setPendingPurge(null);
+          if (plugin) await handlePurgeRemovedData(plugin);
         }}
       />
     </div>

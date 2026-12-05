@@ -552,6 +552,66 @@ pub async fn remove_plugin_cmd(
     Ok(dtos)
 }
 
+/// 清理「已移除」插件的残留数据（账号/凭据/模型缓存/能力探针）。
+///
+/// 只允许对 `added == false` 的内置插件执行；插件记录与停用状态保留，
+/// 因此清理后仍能在「添加插件」里重新加入。该操作不可恢复。
+#[tauri::command]
+pub async fn purge_removed_plugin_data_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    plugin_id: String,
+) -> Result<usize, String> {
+    let db = Arc::clone(&state.db);
+    let gateway = Arc::clone(&state.gateway);
+    let plugins = Arc::clone(&state.plugins);
+    let purged = tokio::task::spawn_blocking(move || {
+        {
+            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+            let rec = reg
+                .get(&plugin_id)
+                .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
+            if rec.source != PluginSource::Builtin {
+                return Err("外部插件请直接卸载".to_string());
+            }
+            if rec.added {
+                return Err("只能清理已移除插件的残留数据".to_string());
+            }
+        }
+
+        // 账号表可能仍残留历史别名（如 trae / qoder），一并清理。
+        let mut tool_ids = vec![plugin_id.clone()];
+        if let Some(provider) = crate::providers::find(&plugin_id) {
+            tool_ids.extend(provider.aliases.iter().map(|alias| alias.to_string()));
+        }
+
+        let accounts = db.list_accounts(None).map_err(|e| e.to_string())?;
+        let mut deleted = 0usize;
+        for account in accounts {
+            if !tool_ids.iter().any(|tid| tid == &account.tool_id) {
+                continue;
+            }
+            db.delete_account(&account.id).map_err(|e| e.to_string())?;
+            gateway.forget_account(&account.id);
+            deleted += 1;
+        }
+
+        // 删号已按账号清过一遍；这里再按工具兜底清理历史孤儿缓存。
+        for tool_id in &tool_ids {
+            let _ = db.delete_discovered_models_for_tool(tool_id);
+        }
+        let _ = db.delete_capability_probes_for_plugin(&plugin_id);
+        let _ = db.delete_plugin_orders_for(&plugin_id);
+        Ok::<usize, String>(deleted)
+    })
+    .await
+    .map_err(|e| format!("清理插件数据任务失败: {e}"))??;
+
+    let _ = app.emit("qwitch://pool-workspace-updated", ());
+    let _ = app.emit("qwitch://logs-updated", ());
+    Ok(purged)
+}
+
 /// 覆盖写入某个方向的展示顺序。
 ///
 /// 前端上移/下移后回传该方向的完整 id 列表；后端校验「全量、无重复、无未知 id」，

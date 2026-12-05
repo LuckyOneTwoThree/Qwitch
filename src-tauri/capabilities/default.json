@@ -25,6 +25,7 @@
     "allow-toggle-plugin-cmd",
     "allow-add-plugin-cmd",
     "allow-remove-plugin-cmd",
+    "allow-purge-removed-plugin-data-cmd",
     "allow-set-plugin-order-cmd",
     "allow-reset-plugin-order-cmd",
     "allow-set-plugin-permissions-cmd",

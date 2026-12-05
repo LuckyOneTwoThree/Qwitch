@@ -20,6 +20,7 @@ fn main() {
         "toggle_plugin_cmd",
         "add_plugin_cmd",
         "remove_plugin_cmd",
+        "purge_removed_plugin_data_cmd",
         "set_plugin_order_cmd",
         "reset_plugin_order_cmd",
         "set_plugin_permissions_cmd",

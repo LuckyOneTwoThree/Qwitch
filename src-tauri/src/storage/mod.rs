@@ -1673,6 +1673,16 @@ impl QwitchDatabase {
         Ok(())
     }
 
+    /// 清理某工具的全部账号模型缓存（历史孤儿无外键，清理已移除插件时必须显式删除）。
+    pub fn delete_discovered_models_for_tool(&self, tool_id: &str) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "DELETE FROM account_discovered_models WHERE tool_id = ?1",
+            params![tool_id],
+        )?;
+        Ok(())
+    }
+
     pub fn save_quota_snapshot(
         &self,
         account_id: &str,

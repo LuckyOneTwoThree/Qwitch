@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { FolderPlus, Loader2, PackagePlus, Search, X } from "lucide-react";
+import { FolderPlus, Loader2, PackagePlus, Search, Trash2, X } from "lucide-react";
 import { useI18n } from "../../i18n";
 import type { PluginItemDto } from "../../types/plugin";
 import { AgentBrandIcon, type AgentIconKind } from "../AgentBrandIcon";
@@ -15,6 +15,7 @@ export function PluginAddDialog({
   onAdd,
   onImportFile,
   onImportFolder,
+  onRequestPurge,
 }: {
   open: boolean;
   plugins: PluginItemDto[];
@@ -24,6 +25,8 @@ export function PluginAddDialog({
   onAdd: (ids: string[]) => void | Promise<void>;
   onImportFile: () => void;
   onImportFolder: () => void;
+  /** 请求清理某「已移除」插件的残留数据（父组件负责二次确认）。 */
+  onRequestPurge: (plugin: PluginItemDto) => void;
 }) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
@@ -118,8 +121,8 @@ export function PluginAddDialog({
             {available.map((plugin) => {
               const checked = selected.has(plugin.id);
               return (
-                <li key={plugin.id}>
-                  <label className="flex cursor-pointer items-center gap-3 px-5 py-3 transition hover:bg-zinc-50 dark:hover:bg-white/[0.03]">
+                <li key={plugin.id} className="flex items-center gap-1 pr-2">
+                  <label className="flex flex-1 cursor-pointer items-center gap-3 px-5 py-3 transition hover:bg-zinc-50 dark:hover:bg-white/[0.03]">
                     <input
                       type="checkbox"
                       checked={checked}
@@ -153,6 +156,15 @@ export function PluginAddDialog({
                       </p>
                     </div>
                   </label>
+                  <button
+                    type="button"
+                    onClick={() => onRequestPurge(plugin)}
+                    title={t("plugins.purgeData")}
+                    aria-label={t("plugins.purgeData")}
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
                 </li>
               );
             })}

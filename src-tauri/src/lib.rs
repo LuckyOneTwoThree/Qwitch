@@ -916,6 +916,7 @@ pub fn run() {
             commands::toggle_plugin_cmd,
             commands::add_plugin_cmd,
             commands::remove_plugin_cmd,
+            commands::purge_removed_plugin_data_cmd,
             commands::set_plugin_order_cmd,
             commands::reset_plugin_order_cmd,
             commands::set_plugin_permissions_cmd,

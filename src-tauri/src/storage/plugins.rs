@@ -366,6 +366,19 @@ impl QwitchDatabase {
         )?;
         Ok(())
     }
+
+    /// 删除某个出口插件的全部能力探针缓存（清理已移除插件数据时使用）。
+    pub fn delete_capability_probes_for_plugin(
+        &self,
+        egress_plugin_id: &str,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "DELETE FROM plugin_capability_probes WHERE egress_plugin_id = ?1",
+            params![egress_plugin_id],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -455,20 +468,25 @@ mod tests {
             error_summary: None,
         };
         db.upsert_capability_probe(&probe).unwrap();
+        db.upsert_capability_probe(&StoredCapabilityProbe {
+            model_id: "gpt-5.4-mini".into(),
+            ..probe.clone()
+        })
+        .unwrap();
         assert_eq!(
             db.get_capability_probe("codex_sub", "gpt-5.4").unwrap(),
             Some(probe)
         );
         assert_eq!(
             db.list_capability_probes(Some("codex_sub")).unwrap().len(),
-            1
+            2
         );
 
-        db.delete_capability_probe("codex_sub", "gpt-5.4").unwrap();
+        db.delete_capability_probes_for_plugin("codex_sub").unwrap();
         assert!(db
-            .get_capability_probe("codex_sub", "gpt-5.4")
+            .list_capability_probes(Some("codex_sub"))
             .unwrap()
-            .is_none());
+            .is_empty());
 
         db.delete_plugin_state("codex_sub").unwrap();
         db.delete_plugin_state("trae_cn").unwrap();

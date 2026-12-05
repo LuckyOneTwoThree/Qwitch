@@ -66,6 +66,18 @@ impl RegistrySnapshot {
     pub fn record(&self, plugin_id: &str) -> Option<&PluginRecord> {
         self.records.get(plugin_id)
     }
+
+    /// 该内置 ID 当前是否由已启用的外部插件覆盖。
+    ///
+    /// 覆盖安装后注册表记录属于外部插件，调用方不能再用内置实现短路，
+    /// 否则列表展示与挂载/解绑操作会绕开用户实际安装的入口插件。
+    pub fn is_external_override(&self, plugin_id: &str) -> bool {
+        self.records.get(plugin_id).is_some_and(|record| {
+            record.overrides_builtin
+                && record.source == super::manifest::PluginSource::External
+                && self.is_enabled(plugin_id)
+        })
+    }
 }
 
 static GLOBAL_SNAPSHOT: RwLock<Option<Arc<RegistrySnapshot>>> = RwLock::new(None);

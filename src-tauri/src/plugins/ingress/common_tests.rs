@@ -77,7 +77,7 @@ fn reconcile_never_clears_pending_restarts_on_empty_snapshot() {
     let unrelated = "zzz-unrelated-process\n";
     assert_eq!(
         reconcile_pending_restarts_with_snapshot(&db, unrelated),
-        vec![TargetAgentId::CodexDesktop],
+        vec![AgentId::from(TargetAgentId::CodexDesktop)],
         "有效快照必须照常对账（只拦空快照）"
     );
     let stored = db

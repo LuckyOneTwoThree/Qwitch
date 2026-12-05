@@ -1349,6 +1349,33 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_reports_external_override_only_when_enabled() {
+        let mut reg = PluginRegistry::new_with_builtins();
+        let mut ext = builtin_default_manifests()
+            .into_iter()
+            .find(|m| m.id == "opencode")
+            .expect("builtin opencode manifest");
+        ext.version = "9.9.9".into();
+        reg.register_external(ext, "deadbeef".into(), PathBuf::from("/tmp/opencode"), true)
+            .expect("register external override");
+
+        let enabled = reg.build_snapshot(1);
+        assert!(
+            enabled.is_external_override("opencode"),
+            "启用的外部覆盖必须绕过内置短路"
+        );
+
+        reg.set_enabled("opencode", false)
+            .expect("disable override");
+        let disabled = reg.build_snapshot(2);
+        assert!(
+            !disabled.is_external_override("opencode"),
+            "停用后必须回退到内置实现"
+        );
+        assert!(!disabled.is_external_override("trae_cn"));
+    }
+
+    #[test]
     fn disabling_plugin_hides_it_from_enabled_lists_and_transports() {
         let mut reg = PluginRegistry::new_with_builtins();
         assert!(reg.is_enabled("trae_cn"));

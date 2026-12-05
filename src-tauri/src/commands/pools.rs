@@ -3,7 +3,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::agent_wiring::{
-    agent_running_in_snapshot, apply_agent_wiring_for, clear_agent_wiring_for,
+    apply_agent_wiring_for, clear_agent_wiring_for, ingress_running_in_snapshot,
     inspect_all_agent_bindings, list_ingress_agent_ids, reconcile_pending_restarts_with_snapshot,
     restart_agent_process_for, take_process_snapshot, unbind_and_restore_agent_for,
 };
@@ -189,15 +189,15 @@ pub async fn detect_agent_running_cmd(
             None => Vec::new(),
         };
         let reg = plugins.read().ok();
-        TargetAgentId::all()
+        list_ingress_agent_ids()
             .into_iter()
             .filter(|agent_id| reg.as_ref().is_none_or(|r| r.is_enabled(agent_id.as_str())))
             .map(|agent_id| AgentRunningState {
-                agent_id: agent_id.into(),
                 running: snapshot
                     .as_deref()
-                    .is_some_and(|s| agent_running_in_snapshot(agent_id, s)),
+                    .is_some_and(|s| ingress_running_in_snapshot(&agent_id, s)),
                 cleared_pending_restart: cleared.contains(&agent_id),
+                agent_id,
             })
             .collect()
     })

@@ -212,6 +212,16 @@ impl QwitchDatabase {
         Ok(out)
     }
 
+    /// 删除插件在两个方向上的排序记录（移除/卸载后避免留下孤儿数据）。
+    pub fn delete_plugin_orders_for(&self, plugin_id: &str) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "DELETE FROM plugin_orders WHERE plugin_id = ?1",
+            params![plugin_id],
+        )?;
+        Ok(())
+    }
+
     /// 覆盖写入某个方向的完整排序（事务内先删后插，避免留下半套顺序）。
     pub fn set_plugin_orders(
         &self,
@@ -502,6 +512,27 @@ mod tests {
         assert!(db.list_plugin_orders("egress").unwrap().is_empty());
         // 清空出口不影响入口。
         assert_eq!(db.list_plugin_orders("ingress").unwrap(), ingress);
+
+        // 按插件删除：两个方向的孤儿记录都要清掉。
+        db.set_plugin_orders("egress", &reordered).unwrap();
+        db.set_plugin_orders(
+            "ingress",
+            &[
+                "dsh".to_string(),
+                "trae_cn".to_string(),
+                "opencode".to_string(),
+            ],
+        )
+        .unwrap();
+        db.delete_plugin_orders_for("trae_cn").unwrap();
+        assert_eq!(
+            db.list_plugin_orders("egress").unwrap(),
+            vec!["workbuddy".to_string(), "qoder_cn".to_string()]
+        );
+        assert_eq!(
+            db.list_plugin_orders("ingress").unwrap(),
+            vec!["dsh".to_string(), "opencode".to_string()]
+        );
 
         let _ = std::fs::remove_file(&path);
     }

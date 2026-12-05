@@ -531,6 +531,8 @@ pub async fn remove_plugin_cmd(
 
         db.set_plugin_added(&plugin_id, kind_str, src_str, false)
             .map_err(|e| e.to_string())?;
+        // 移除后不再保留该插件的排序孤儿记录。
+        let _ = db.delete_plugin_orders_for(&plugin_id);
         {
             let mut reg = plugins
                 .write()
@@ -913,6 +915,8 @@ pub async fn remove_external_plugin_cmd(
         } else {
             db.delete_plugin_state(&plugin_id)
                 .map_err(|e| e.to_string())?;
+            // 物理卸载：连排序孤儿记录一并清理。
+            let _ = db.delete_plugin_orders_for(&plugin_id);
         }
         let _ = app.emit("qwitch://pool-workspace-updated", ());
         let orders = load_plugin_orders(&db);

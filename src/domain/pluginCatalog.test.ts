@@ -59,4 +59,12 @@ describe("pluginCatalog", () => {
     expect(getPluginById("added")?.added).toBe(true);
     expect(getPluginById("available")?.added).toBe(false);
   });
+
+  it("历史别名归一后可查到规范插件", () => {
+    setPluginCatalog([entry("trae_cn", "egress", 0), entry("qoder_cn", "egress", 1)]);
+
+    expect(getPluginById("trae")?.id).toBe("trae_cn");
+    expect(getPluginById("qoder")?.id).toBe("qoder_cn");
+    expect(getPluginById("unknown")).toBeUndefined();
+  });
 });

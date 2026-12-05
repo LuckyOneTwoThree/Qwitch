@@ -112,4 +112,35 @@ describe("toolRegistry", () => {
       setPluginCatalog([]);
     }
   });
+
+  it("没有账号适配器的外部出口插件不进入订阅资产列表", () => {
+    setPluginCatalog([
+      {
+        id: "trae_cn",
+        name: "Trae CN",
+        kind: "egress",
+        source: "builtin",
+        added: true,
+        enabled: true,
+        order: 0,
+        brand: { shortTagline: "" },
+      },
+      {
+        id: "declarative_router",
+        name: "Declarative Router",
+        kind: "egress",
+        source: "external",
+        added: true,
+        enabled: true,
+        order: 1,
+        brand: { shortTagline: "" },
+      },
+    ]);
+    try {
+      const adapters = [makeAdapter("trae_cn")];
+      expect(getVisibleTools(adapters).map((tool) => tool.id)).toEqual(["trae_cn"]);
+    } finally {
+      setPluginCatalog([]);
+    }
+  });
 });

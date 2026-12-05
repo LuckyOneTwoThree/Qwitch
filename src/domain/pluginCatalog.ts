@@ -63,8 +63,19 @@ export function getPluginCatalog(): PluginCatalogEntry[] {
   return catalog;
 }
 
+/** 账号表历史别名归一（与后端 `providers::canonical_id` 保持同一张表）。 */
+const TOOL_ID_ALIASES: Record<string, string> = {
+  trae: "trae_cn",
+  qoder: "qoder_cn",
+};
+
+export function canonicalToolId(toolId: string): string {
+  return TOOL_ID_ALIASES[toolId] ?? toolId;
+}
+
 export function getPluginById(id: string): PluginCatalogEntry | undefined {
-  return catalog.find((plugin) => plugin.id === id);
+  const canonical = canonicalToolId(id);
+  return catalog.find((plugin) => plugin.id === canonical);
 }
 
 export function getEgressPlugins(): PluginCatalogEntry[] {

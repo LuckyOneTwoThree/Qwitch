@@ -115,7 +115,12 @@ export function getVisibleTools(
       // 目录里的已添加插件以目录为准：它的适配器可能因停用而不在 adapters 里。
       const plugin = getPluginById(id);
       if (plugin?.added === false) return false;
-      if (plugin) return true;
+      if (plugin) {
+        // 内置插件即使停用（list_adapters 会过滤掉）也要保留在订阅资产页；
+        // 外部插件必须确实提供账号适配器，否则声明式路由插件会变成无法导入的幽灵工具。
+        if (plugin.source === "builtin") return true;
+        return byId.has(id);
+      }
       return adapters.length === 0 || byId.has(id);
     })
     .map((id) => {

@@ -473,14 +473,13 @@ impl PluginRegistry {
     }
 
     pub fn get_egress_transport(&self, tool_id: &str) -> Option<Arc<dyn EgressTransport>> {
+        // 必须先把历史别名归一成规范 ID 再校验启用状态。
+        // 否则 `is_enabled("trae")` 会因为「无记录即启用」而放行已停用的 `trae_cn`。
         let key = canonical_tool_lookup_key(tool_id);
-        if !self.is_enabled(key) && !self.is_enabled(tool_id) {
+        if !self.is_enabled(key) {
             return None;
         }
-        self.egress_transports
-            .get(tool_id)
-            .or_else(|| self.egress_transports.get(key))
-            .cloned()
+        self.egress_transports.get(key).cloned()
     }
 
     pub fn get_ingress_plugin(&self, agent_id: &str) -> Option<Arc<dyn IngressPlugin>> {
@@ -1250,6 +1249,8 @@ mod tests {
         reg.set_enabled("trae_cn", false).unwrap();
         assert!(!reg.is_enabled("trae_cn"));
         assert!(reg.get_egress_transport("trae_cn").is_none());
+        // 历史别名不能绕过停用校验。
+        assert!(reg.get_egress_transport("trae").is_none());
         assert!(!reg
             .list_enabled_egress()
             .iter()

@@ -801,6 +801,8 @@ impl PluginRegistry {
         for id in old_ids {
             self.records.remove(&id);
             self.egress_transports.remove(&id);
+            // 同步移除 Egress 句柄，否则快照仍会带上已删除 API 厂商的适配器/探测器。
+            self.registered_egress.remove(&id);
         }
 
         for p in providers {

@@ -606,15 +606,13 @@ pub async fn purge_removed_plugin_data_cmd(
             tool_ids.extend(provider.aliases.iter().map(|alias| alias.to_string()));
         }
 
-        let accounts = db.list_accounts(None).map_err(|e| e.to_string())?;
-        let mut deleted = 0usize;
-        for account in accounts {
-            if !tool_ids.iter().any(|tid| tid == &account.tool_id) {
-                continue;
-            }
-            db.delete_account(&account.id).map_err(|e| e.to_string())?;
-            gateway.forget_account(&account.id);
-            deleted += 1;
+        // 账号删除与关联缓存清理放在同一事务里，避免中途失败留下半清理状态。
+        let deleted_ids = db
+            .delete_accounts_for_tool_ids(&tool_ids)
+            .map_err(|e| e.to_string())?;
+        let deleted = deleted_ids.len();
+        for account_id in &deleted_ids {
+            gateway.forget_account(account_id);
         }
 
         // 删号已按账号清过一遍；这里再按工具兜底清理历史孤儿缓存。
@@ -1026,8 +1024,9 @@ pub async fn remove_external_plugin_cmd(
         } else {
             db.delete_plugin_state(&plugin_id)
                 .map_err(|e| e.to_string())?;
-            // 物理卸载：连排序孤儿记录一并清理。
+            // 物理卸载：连排序与能力探测缓存一并清理。
             let _ = db.delete_plugin_orders_for(&plugin_id);
+            let _ = db.delete_capability_probes_for_plugin(&plugin_id);
         }
 
         // v1 迁移来源的插件还可能在 <data_dir>/adapters/<id> 留有旧目录，并在

@@ -523,7 +523,8 @@ impl IngressPlugin for OpencodePlugin {
         )
     }
 
-    fn restart_client(&self, _options: &AgentBindingOptions) -> Result<String, String> {
+    fn restart_client(&self, options: &AgentBindingOptions) -> Result<String, String> {
+        self.restart_process(options)?;
         Ok(self.id().to_string())
     }
 }

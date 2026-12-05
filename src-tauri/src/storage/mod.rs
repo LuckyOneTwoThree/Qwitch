@@ -1673,6 +1673,41 @@ impl QwitchDatabase {
         Ok(())
     }
 
+    /// 按工具 ID 批量删除账号（单事务），返回被删除的账号 ID 供调用方清理内存态。
+    ///
+    /// 与 [`Self::delete_account`] 保持一致的关联清理，避免清理已移除插件时
+    /// 中途失败留下「部分账号已删、部分未删」的不可重入状态。
+    pub fn delete_accounts_for_tool_ids(
+        &self,
+        tool_ids: &[String],
+    ) -> Result<Vec<String>, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let tx = conn.unchecked_transaction()?;
+        let mut ids = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT id FROM accounts WHERE tool_id = ?1")?;
+            for tool_id in tool_ids {
+                let rows = stmt.query_map(params![tool_id], |row| row.get::<_, String>(0))?;
+                for row in rows {
+                    ids.push(row?);
+                }
+            }
+        }
+        for id in &ids {
+            tx.execute(
+                "DELETE FROM account_discovered_models WHERE account_id = ?1",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM app_settings WHERE key = ?1",
+                params![doubaowork_claim_reject_key(id)],
+            )?;
+            tx.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
+        }
+        tx.commit()?;
+        Ok(ids)
+    }
+
     /// 清理某工具的全部账号模型缓存（历史孤儿无外键，清理已移除插件时必须显式删除）。
     pub fn delete_discovered_models_for_tool(&self, tool_id: &str) -> Result<(), StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;

@@ -21,7 +21,7 @@
     "wireProtocols": ["openai_responses"],
     "authMethods": ["local_import", "token_paste"],
     "accountCapabilities": {
-      "supportsQuotaQuery": true,
+      "supportsQuotaQuery": false,
       "supportsDailyClaim": false,
       "supportsClientSwitch": false,
       "claimRequiresClientSwitch": false,

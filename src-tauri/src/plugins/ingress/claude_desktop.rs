@@ -624,7 +624,8 @@ impl IngressPlugin for ClaudeDesktopPlugin {
         )
     }
 
-    fn restart_client(&self, _options: &AgentBindingOptions) -> Result<String, String> {
+    fn restart_client(&self, options: &AgentBindingOptions) -> Result<String, String> {
+        self.restart_process(options)?;
         Ok("claude_desktop".into())
     }
 }

@@ -39,6 +39,24 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
     if !is_valid_plugin_id(&manifest.id) {
         return Err(format!("非法插件 ID: {}", manifest.id));
     }
+    if manifest.schema_version != 2 {
+        return Err(format!(
+            "插件 {} 的 schemaVersion={} 不受支持，当前仅支持 2",
+            manifest.id, manifest.schema_version
+        ));
+    }
+    if manifest.transport == PluginTransport::Builtin {
+        return Err(format!(
+            "插件 {} 不得声明 transport=builtin：内置传输只能由 Qwitch 自身提供",
+            manifest.id
+        ));
+    }
+    if crate::domain::is_api_provider_tool_id(&manifest.id) {
+        return Err(format!(
+            "插件 ID {} 保留给 API 供应商，不能作为外部插件安装",
+            manifest.id
+        ));
+    }
 
     validate_min_qwitch_version(&manifest)?;
 
@@ -590,6 +608,40 @@ mod tests {
 
         std::fs::write(root.join("manifest.json"), manifest("0.0.1")).unwrap();
         assert!(validate_plugin_dir(&root).is_ok(), "旧版本要求应放行");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_unsupported_schema_builtin_transport_and_api_ids() {
+        let root = std::env::temp_dir().join(format!("qwitch_manifest_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let write = |extra: serde_json::Value| {
+            let mut base = serde_json::json!({
+                "schemaVersion": 2,
+                "id": "my_plugin",
+                "name": "My Plugin",
+                "version": "0.1.0",
+                "kind": "ingress",
+                "transport": "declarative"
+            });
+            base.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            std::fs::write(root.join("manifest.json"), base.to_string()).unwrap();
+        };
+
+        write(serde_json::json!({ "schemaVersion": 1 }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("schemaVersion"), "实际错误：{err}");
+
+        write(serde_json::json!({ "transport": "builtin" }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("transport"), "实际错误：{err}");
+
+        write(serde_json::json!({ "id": "api_my_provider" }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("API 供应商"), "实际错误：{err}");
 
         let _ = std::fs::remove_dir_all(&root);
     }

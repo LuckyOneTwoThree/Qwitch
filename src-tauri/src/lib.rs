@@ -502,8 +502,9 @@ pub fn run() {
                                 }
                                 // 每轮按账号从当前快照解析适配器：插件安装/卸载/覆盖后
                                 // 保活循环必须立刻使用新实现，不能继续用启动期捕获的旧表。
+                                // 必须过滤停用插件，否则已停用的外部插件仍会被保活拉起。
                                 let Some(adapter) =
-                                    crate::plugins::global_tool_adapter_handle(&acc.tool_id)
+                                    crate::plugins::global_tool_adapter(&acc.tool_id)
                                 else {
                                     continue;
                                 };

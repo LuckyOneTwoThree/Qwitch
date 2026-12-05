@@ -87,6 +87,13 @@ impl QwitchDatabase {
                pinned_hash = excluded.pinned_hash,
                overrides_builtin = excluded.overrides_builtin,
                migrated_from_v1 = excluded.migrated_from_v1,
+               -- 同一版本内保留用户已授予的权限；覆盖安装新版本（pinned_hash 变化）时
+               -- 必须重置为空，避免新代码静默继承旧版已被批准的高危写权限。
+               permissions = CASE
+                 WHEN plugin_states.pinned_hash IS excluded.pinned_hash
+                   THEN plugin_states.permissions
+                 ELSE excluded.permissions
+               END,
                updated_at = excluded.updated_at",
             params![
                 state.plugin_id,
@@ -414,9 +421,8 @@ mod tests {
             vec![PluginCapability::DailyClaim]
         );
 
-        // 覆盖安装不得重置已授权能力。
+        // 同版本覆盖（pinned_hash 未变）保留已授权能力。
         db.upsert_plugin_state(&StoredPluginState {
-            pinned_hash: Some("def456".into()),
             permissions: vec![],
             ..state.clone()
         })
@@ -425,6 +431,15 @@ mod tests {
             db.plugin_permissions("codex_sub").unwrap(),
             vec![PluginCapability::DailyClaim]
         );
+
+        // 新版本覆盖（内容哈希已变）必须重置旧授权，避免新代码静默继承写权限。
+        db.upsert_plugin_state(&StoredPluginState {
+            pinned_hash: Some("def456".into()),
+            permissions: vec![],
+            ..state.clone()
+        })
+        .unwrap();
+        assert!(db.plugin_permissions("codex_sub").unwrap().is_empty());
 
         db.set_plugin_permissions("codex_sub", &[PluginCapability::ClientSwitch])
             .unwrap();

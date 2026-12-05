@@ -6856,16 +6856,19 @@ async fn handle_http_connection(
     // 跨池隔离：
     // - 绑定记录存在但 mounted_pool_ids 为空：说明该 Agent 已被显式解绑，必须拒绝，
     //   否则客户端持有的旧 token 仍可路由到全部号池；
-    // - 完全没有绑定记录：保留旧客户端的默认全池行为；
+    // - 外部 Ingress 完全没有绑定记录：同样拒绝。外部入口由用户显式安装并挂载，
+    //   不存在「旧客户端默认全池」的兼容需求；
+    // - 内置 Agent 没有绑定记录：保留旧客户端的默认全池行为；
     // - 绑定记录非空：把可路由范围收敛到挂载池，避免跨池同名模型串用。
     let mounted_for_caller: Option<Vec<String>> = stored_bindings
         .iter()
         .find(|b| b.agent_id.as_str() == caller_agent_id.as_str())
         .map(|b| b.mounted_pool_ids.clone());
-    if mounted_for_caller
+    let unmounted = mounted_for_caller
         .as_ref()
         .is_some_and(|ids| ids.is_empty())
-    {
+        || (mounted_for_caller.is_none() && caller_agent.is_none());
+    if unmounted {
         return write_http_response(
             stream,
             "403 Forbidden",
@@ -7593,7 +7596,7 @@ async fn handle_http_connection(
                             {
                                 did_auth_refresh = true;
                                 if let Some(adapter) =
-                                    crate::plugins::global_tool_adapter_handle(&cand.tool_id)
+                                    crate::plugins::global_tool_adapter(&cand.tool_id)
                                 {
                                     let lock = runtime.refresh_lock_for(&cand.account_id);
                                     let guard = lock.lock().await;
@@ -7782,7 +7785,7 @@ async fn handle_http_connection(
                 && !crate::domain::is_api_provider_tool_id(&cand.tool_id)
                 && cand.tool_id != "custom_api_key"
             {
-                if let Some(adapter) = crate::plugins::global_tool_adapter_handle(&cand.tool_id) {
+                if let Some(adapter) = crate::plugins::global_tool_adapter(&cand.tool_id) {
                     let lock = runtime.refresh_lock_for(&cand.account_id);
                     let guard = lock.lock().await;
                     let prev_json = serde_json::to_value(&cred).ok();

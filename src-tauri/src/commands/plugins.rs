@@ -24,7 +24,7 @@ use crate::plugins::{
 use crate::storage::plugins::{StoredCapabilityProbe, StoredPluginState};
 use crate::storage::QwitchDatabase;
 
-use super::AppState;
+use super::{load_app_settings, AppState, SETTINGS_KEY};
 
 const PROBE_TTL_DAYS: i64 = 7;
 
@@ -395,6 +395,10 @@ pub async fn toggle_plugin_cmd(
     let gateway = Arc::clone(&state.gateway);
     let master_key = state.master_key;
     let dtos = tokio::task::spawn_blocking(move || {
+        // API 供应商是账号配置的投影，不是可安装插件；插件中心不得启停它们。
+        if crate::domain::is_api_provider_tool_id(&plugin_id) {
+            return Err("API 供应商由账号配置管理，不能在插件中心启停".to_string());
+        }
         let (kind_str, src_str, added) = {
             let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
             let rec = reg
@@ -1013,6 +1017,27 @@ pub async fn remove_external_plugin_cmd(
                 .map_err(|e| e.to_string())?;
             // 物理卸载：连排序孤儿记录一并清理。
             let _ = db.delete_plugin_orders_for(&plugin_id);
+        }
+
+        // v1 迁移来源的插件还可能在 <data_dir>/adapters/<id> 留有旧目录，并在
+        // app_settings 中保留信任记录。不清掉的话，下次启动会重新迁移并自动启用，
+        // 表现为「卸载后重启复活」。
+        if crate::adapter::is_valid_adapter_id(&plugin_id) {
+            let legacy_dir = data_dir.join("adapters").join(&plugin_id);
+            if legacy_dir.exists() {
+                let _ = std::fs::remove_dir_all(&legacy_dir);
+            }
+        }
+        {
+            let mut settings = load_app_settings(&db);
+            let trusted_before = settings.trusted_adapters.len();
+            settings.trusted_adapters.retain(|id| id != &plugin_id);
+            let hash_removed = settings.trusted_adapter_hashes.remove(&plugin_id).is_some();
+            if settings.trusted_adapters.len() != trusted_before || hash_removed {
+                if let Ok(json) = serde_json::to_string(&settings) {
+                    let _ = db.set_setting(SETTINGS_KEY, &json);
+                }
+            }
         }
         emit_plugins_updated(&app);
         let _ = app.emit("qwitch://pool-workspace-updated", ());

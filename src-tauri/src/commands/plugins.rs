@@ -462,6 +462,9 @@ pub async fn add_plugin_cmd(
         if !is_builtin {
             return Err("外部插件请通过导入添加".to_string());
         }
+        if crate::domain::is_api_provider_tool_id(&plugin_id) {
+            return Err("API 厂商插件请在「API 厂商」页面管理".to_string());
+        }
         db.set_plugin_added(&plugin_id, kind_str, src_str, true)
             .map_err(|e| e.to_string())?;
         {
@@ -508,6 +511,9 @@ pub async fn remove_plugin_cmd(
         };
         if !is_builtin {
             return Err("外部插件请使用卸载".to_string());
+        }
+        if crate::domain::is_api_provider_tool_id(&plugin_id) {
+            return Err("API 厂商插件请在「API 厂商」页面管理".to_string());
         }
 
         // 移除入口插件等同于停用：只要仍处于 bound/drifted 状态就先还原客户端配置。

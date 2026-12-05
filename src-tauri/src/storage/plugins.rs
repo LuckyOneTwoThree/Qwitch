@@ -132,10 +132,16 @@ impl QwitchDatabase {
         let now = Utc::now().to_rfc3339();
         let raw = serde_json::to_string(permissions).unwrap_or_else(|_| "[]".to_string());
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        conn.execute(
+        let changed = conn.execute(
             "UPDATE plugin_states SET permissions = ?1, updated_at = ?2 WHERE plugin_id = ?3",
             params![raw, now, plugin_id],
         )?;
+        // 不允许「静默成功」：没有状态行时授权实际未落库，必须让调用方知道。
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!(
+                "plugin state not found: {plugin_id}"
+            )));
+        }
         Ok(())
     }
 

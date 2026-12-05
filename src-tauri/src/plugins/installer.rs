@@ -461,9 +461,19 @@ pub fn scan_external_plugins_v2(data_dir: &Path) -> Vec<(PathBuf, PluginManifest
         let Some(dir_name) = dir.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if let Ok((manifest, hash)) = validate_plugin_dir(&dir) {
-            if manifest.id == dir_name {
-                out.push((dir, manifest, hash));
+        match validate_plugin_dir(&dir) {
+            Ok((manifest, hash)) => {
+                if manifest.id == dir_name {
+                    out.push((dir, manifest, hash));
+                } else {
+                    eprintln!(
+                        "[Qwitch] 跳过外部插件目录 {dir:?}: manifest id `{}` 与目录名 `{dir_name}` 不一致",
+                        manifest.id
+                    );
+                }
+            }
+            Err(err) => {
+                eprintln!("[Qwitch] 跳过外部插件目录 {dir:?}: {err}");
             }
         }
     }

@@ -134,6 +134,9 @@ export function loadPluginCatalog(preview?: ReadonlyArray<PluginCatalogEntry>): 
     .then((list) => publish(list))
     .catch((error) => {
       console.error("[Qwitch] 读取插件目录失败:", error);
+      // 允许后续调用重试：否则启动期一次失败会让目录永久为空，
+      // 依赖插件元数据的视图只能退回兜底数据。
+      loadPromise = null;
     });
   return loadPromise;
 }

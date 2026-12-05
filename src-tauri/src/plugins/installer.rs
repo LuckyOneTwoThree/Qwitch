@@ -39,6 +39,22 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
     if !is_valid_plugin_id(&manifest.id) {
         return Err(format!("非法插件 ID: {}", manifest.id));
     }
+    // 外部插件 ID 归一化（`_` → `-`）后不得与内置 Agent 的绑定令牌 slug 相同：
+    // 令牌按 slug 生成，`claude-desktop` 与内置 `claude_desktop` 会得到同一令牌，
+    // 网关会把该外部入口识别成内置 Agent（无绑定时默认全池），绕过「外部入口必须
+    // 显式挂载」的跨池隔离。精确覆盖内置 ID（下划线形式）属于合法覆盖，不受影响。
+    if crate::domain::TargetAgentId::from_id(&manifest.id).is_none() {
+        let normalized = manifest.id.replace('_', "-");
+        if crate::domain::TargetAgentId::all()
+            .iter()
+            .any(|agent| agent.as_str().replace('_', "-") == normalized)
+        {
+            return Err(format!(
+                "插件 ID {} 与内置 Agent 的网关绑定令牌冲突，请更换 ID",
+                manifest.id
+            ));
+        }
+    }
     if manifest.schema_version != 2 {
         return Err(format!(
             "插件 {} 的 schemaVersion={} 不受支持，当前仅支持 2",
@@ -642,6 +658,16 @@ mod tests {
         write(serde_json::json!({ "id": "api_my_provider" }));
         let err = validate_plugin_dir(&root).unwrap_err();
         assert!(err.contains("API 供应商"), "实际错误：{err}");
+
+        // 归一化后与内置入口令牌 slug 冲突的外部 ID 必须拒绝，否则网关会把它误认成
+        // 内置 Agent，绕过外部入口的挂载隔离。
+        write(serde_json::json!({ "id": "claude-desktop" }));
+        let err = validate_plugin_dir(&root).unwrap_err();
+        assert!(err.contains("令牌冲突"), "实际错误：{err}");
+
+        // 精确覆盖内置 ID（下划线形式）属于合法覆盖，仍应放行。
+        write(serde_json::json!({ "id": "claude_desktop" }));
+        assert!(validate_plugin_dir(&root).is_ok());
 
         let _ = std::fs::remove_dir_all(&root);
     }

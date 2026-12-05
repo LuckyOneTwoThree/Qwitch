@@ -53,10 +53,6 @@ const DEFAULT_CHECKIN_SCENE: &str = "pc_incentive_task_mvp_v3";
 const CAMPAIGN_GROUP_CODE: &str = "pc_incentive_task_mvp_v3";
 /// 每日签到在 campaign 内的 item 编码（客户端 `daily_signin` 卡片 `task_code`）。
 const DAILY_SIGNIN_ITEM_CODE: &str = "daily_signin";
-/// 活动规则：单用户通过本活动可获得的专业版试用总天数上限为 20 天。
-/// 账号持有超过该天数的活动赠送套餐时，服务端发放校验会失败（AGW 兜底码 710010702），
-/// 因此本地直接判定为不可领，避免无意义地反复打写接口。
-const CAMPAIGN_TRIAL_CAP_DAYS: i64 = 20;
 pub(crate) const DOUBAO_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const SNAPSHOT_ZIP_KEY: &str = "doubaowork_profile.zip";
@@ -66,9 +62,9 @@ const SNAPSHOT_TOKEN_FILE: &str = "decrypted_token.txt";
 const SNAPSHOT_PROFILE_FILE: &str = "profile_dir.txt";
 const DEFAULT_PROFILE_NAME: &str = "Default";
 
-/// 设备级每日签到标记的 key（见 `daily_claim_device_key`）。标记存于本机 DB，
-/// 固定 key 即表达「这台机器的豆包客户端」；storage 组装账号摘要时用它计算
-/// `claimBlockReason`，前端据此禁用领取按钮。
+/// 历史设备级每日签到标记的 key。现已不再使用：官方活动规则只规定
+/// 「每日签到每天可领取 1 次、次日刷新」（按账号），没有设备配额；
+/// 早期把 710010702 归因为「按设备每日一次」属误判，故不再写/读该标记。
 pub const DOUBAOWORK_DEVICE_CLAIM_KEY: &str = "doubaowork_desktop_client";
 
 const MAX_SNAPSHOT_ZIP_BYTES: usize = 80 * 1024 * 1024;
@@ -168,12 +164,10 @@ impl DoubaoWorkAdapter {
                     supports_quota_query: true,
                     supports_daily_claim: true,
                     supports_client_switch: true,
-                    // 必须为 true：调度器仍按 `has_local_snapshot` 门控冷切领取
-                    // （scheduler/mod.rs 缺快照即跳过），前端 selectors 也据此把缺快照账号
-                    // 排除出候选并计入「待补快照」。此处若为 false 会出现「前端计入待领、
-                    // 后端每次跳过」的口径分裂。纯 HTTP 签到能力由 claim_daily 内部兜底，
-                    // 不依赖该标志。
-                    claim_requires_client_switch: true,
+                    // 领取不再强制冷切：`claim_daily` 在账号非桌面在登时用凭据快照
+                    // 走纯 HTTP（不杀/不启客户端），失败再由前端引导「打开客户端签到」。
+                    // 因此这里为 false，批量领取不会再为豆包串行冷切全部账号。
+                    claim_requires_client_switch: false,
                     supports_multi_instance: false,
                 },
             },
@@ -1162,7 +1156,7 @@ impl DoubaoWorkAdapter {
                 }) => AdapterError::Unified {
                     code: UnifiedErrorCode::UnsupportedCapability,
                     message: format!(
-                        "{message}；若持续失败，通常是活动试用天数已达上限或该账号未获活动资格"
+                        "{message}；若持续失败，可在豆包客户端内确认今日是否已签到，或该账号暂未获得活动资格"
                     ),
                 },
                 Err(err) => err,
@@ -1177,37 +1171,6 @@ impl DoubaoWorkAdapter {
             code: UnifiedErrorCode::NetworkError,
             message: format!("豆包工作每日签到未完成（已连续 {current_days} 天）"),
         }))
-    }
-
-    /// 查询订阅列表，提取「活动赠送的专业版试用套餐」天数。
-    ///
-    /// 活动规则第六条规定单用户通过活动可获得的试用总天数上限为 20 天；
-    /// 账号持有超限的赠送套餐时，服务端发放校验会失败并返回 AGW 兜底码
-    /// `710010702`（`landing/checkin` 与 `item/reward/claim` 都是如此）。
-    /// 因此这里先读订阅数据，命中超限就直接判为不可领，不再打写接口。
-    ///
-    /// 返回 `None` 表示无法判定（接口异常或结构缺失），调用方按原逻辑继续。
-    async fn fetch_campaign_trial_days(
-        &self,
-        cookie: &str,
-        cred: &CredentialEnvelope,
-    ) -> Option<i64> {
-        let query = self.build_doubao_query(Some(cred));
-        let path = format!("/alice/commerce/sale/subscription/list/?{query}");
-        let raw = self
-            .post_with_cookie(
-                &path,
-                cookie,
-                &serde_json::json!({ "product_lines": ["membership"] }),
-                "查询豆包工作订阅",
-            )
-            .await
-            .ok()?;
-        if raw.get("code").and_then(int_field) != Some(0) {
-            return None;
-        }
-        let data = raw.get("data")?;
-        Some(Self::max_campaign_trial_days(data))
     }
 
     /// 读取客户端 Cookies 库中「当前在登 profile」的实时 Cookie。
@@ -1244,46 +1207,6 @@ impl DoubaoWorkAdapter {
                 None
             }
         }
-    }
-
-    /// 从订阅列表响应中取「活动赠送套餐」的最大天数。
-    ///
-    /// 只统计 `campaign_infos[].display_duration_days` 且
-    /// `is_gift == true` 的生效中记录（`status == 3`）：
-    /// 用户自购的正式会员不计入活动试用上限。
-    fn max_campaign_trial_days(data: &Value) -> i64 {
-        let mut max_days = 0i64;
-        let Some(groups) = data.get("groups").and_then(|v| v.as_array()) else {
-            return 0;
-        };
-        for group in groups {
-            let Some(records) = group.get("records").and_then(|v| v.as_array()) else {
-                continue;
-            };
-            for rec in records {
-                if rec.get("is_gift").and_then(|v| v.as_bool()) != Some(true) {
-                    continue;
-                }
-                // status 3 = 生效中；其它状态（已过期/未生效）不计入当前占用
-                if rec.get("status").and_then(int_field) != Some(3) {
-                    continue;
-                }
-                let Some(infos) = rec.get("campaign_infos").and_then(|v| v.as_array()) else {
-                    continue;
-                };
-                for info in infos {
-                    if let Some(days) = info.get("display_duration_days").and_then(int_field) {
-                        max_days = max_days.max(days);
-                    }
-                }
-            }
-        }
-        max_days
-    }
-
-    /// 是否已触达活动试用天数上限（超限账号无法领取，服务端会报 710010702）。
-    fn campaign_trial_capped(trial_days: i64) -> bool {
-        trial_days > CAMPAIGN_TRIAL_CAP_DAYS
     }
 
     fn parse_quota_summary(data: &Value) -> (String, Vec<QuotaBucket>) {
@@ -2059,11 +1982,11 @@ impl ToolAdapter for DoubaoWorkAdapter {
         Some(Self::read_last_user(&profile_root).is_none())
     }
 
-    /// 设备维度每日额度 key：签到活动按「设备」限制每日一次（真机实证 2026-11-28，
-    /// 见 claim_daily 的 710010702 归因注释）。标记存于本机 DB，固定 key 即表达
-    /// 「这台机器的豆包客户端」，冷切批量领取靠它跳过当日剩余账号。
+    /// 不再返回设备维度标记：官方活动规则为「每日签到每天可领取 1 次、次日刷新」
+    /// （按账号），没有设备配额。早期按设备限制的结论已被真机数据推翻，
+    /// 返回 None 即让调度器/摘要层彻底跳过设备级封锁。
     fn daily_claim_device_key(&self) -> Option<String> {
-        Some(DOUBAOWORK_DEVICE_CLAIM_KEY.to_string())
+        None
     }
 
     fn detect_local_active_uid(&self, host: &dyn PlatformHost) -> Option<String> {
@@ -2228,15 +2151,9 @@ impl ToolAdapter for DoubaoWorkAdapter {
             };
         }
 
-        // 活动试用天数上限：超限账号的发放校验必然失败（服务端报 710010702），
-        // 直接判为不可领，避免 UI 一直显示可领按钮、调度器反复打写接口。
-        if claim_status == ClaimStatus::Available {
-            if let Some(days) = self.fetch_campaign_trial_days(&cookie, cred).await {
-                if Self::campaign_trial_capped(days) {
-                    claim_status = ClaimStatus::Unsupported;
-                }
-            }
-        }
+        // 曾经按「活动试用天数 > 20 天」把账号直接判为不可领。真机数据证伪：
+        // 持有 30 天活动赠送套餐的账号（主-01）每天都能在客户端里正常签到，
+        // 试用天数与签到资格没有因果关系，故不再据此拦截。
 
         Ok(QuotaSnapshot {
             plan_name: Some(plan_name),
@@ -2291,17 +2208,9 @@ impl ToolAdapter for DoubaoWorkAdapter {
                     });
                 }
                 ClaimStatus::Unsupported => {
-                    // 先判断是不是「活动试用天数超限」这种可解释的原因，
-                    // 避免只回一句含糊的「暂不支持」。
-                    let summary = match self.fetch_campaign_trial_days(&cookie, cred).await {
-                        Some(days) if Self::campaign_trial_capped(days) => format!(
-                            "活动试用天数已达上限（当前 {days} 天 / 上限 {CAMPAIGN_TRIAL_CAP_DAYS} 天），套餐到期后可再签"
-                        ),
-                        _ => "当前账号暂不支持每日签到".to_string(),
-                    };
                     return Ok(ClaimResult {
                         claimed: false,
-                        reward_summary: summary,
+                        reward_summary: "当前账号暂不支持每日签到".to_string(),
                         updated_quota: None,
                     });
                 }
@@ -2358,23 +2267,8 @@ impl ToolAdapter for DoubaoWorkAdapter {
             }
         }
 
-        // 活动试用天数上限：超限账号的发放校验必然失败（服务端报 710010702），
-        // 这里直接返回「不可领」并说明原因，不再无意义地打写接口。
-        if let Some(days) = self.fetch_campaign_trial_days(&cookie, cred).await {
-            if Self::campaign_trial_capped(days) {
-                return Ok(ClaimResult {
-                    claimed: false,
-                    reward_summary: format!(
-                        "活动试用天数已达上限（当前 {days} 天 / 上限 {CAMPAIGN_TRIAL_CAP_DAYS} 天），套餐到期后可再签"
-                    ),
-                    updated_quota: None,
-                });
-            }
-        }
-
         // 写接口：`landing/checkin`。
-        // 官方客户端 2.37.19 的侧边栏签到按钮（`s2-ug-sidebar-popup-host`）就是调它；
-        // 之前以为它已废弃是误判——它在超限账号上恒报 710010702，在正常账号上可用。
+        // 官方客户端 2.37.19 的侧边栏签到按钮（`s2-ug-sidebar-popup-host`）就是调它。
         match self
             .post_landing_checkin_claim(&cookie, cred, precheck, current_days)
             .await
@@ -2384,35 +2278,14 @@ impl ToolAdapter for DoubaoWorkAdapter {
                 code: UnifiedErrorCode::UnsupportedCapability,
                 ..
             }) => {
-                // 710010702 有两种成因（真机文档 §五.2）：活动试用天数超限 vs
-                // 设备/账号资格问题。前置 trial 检查若瞬时失败会静默跳过，这里
-                // 失败后再归因一次：超限 → 转为「试用上限」说明；未超限/未知 →
-                // 真机实证（2026-11-28）为确定性拒绝（客户端内手动签到同样被拒，
-                // 重试/换 Cookie/冷切均无效），一律转为「不可领」跳过并写当日
-                // 拒绝标记（storage 组装摘要时生成 claimBlockReason），不再作为
-                // 可重试错误。
-                let trial = self.fetch_campaign_trial_days(&cookie, cred).await;
-                eprintln!(
-                    "[doubaowork][claim] 710010702 归因：trial_days={trial:?}（Some(>上限)=超限，None=订阅接口判定失败）"
-                );
-                if let Some(days) = trial {
-                    if Self::campaign_trial_capped(days) {
-                        return Ok(ClaimResult {
-                            claimed: false,
-                            reward_summary: format!(
-                                "活动试用天数已达上限（当前 {days} 天 / 上限 {CAMPAIGN_TRIAL_CAP_DAYS} 天），套餐到期后可再签"
-                            ),
-                            updated_quota: None,
-                        });
-                    }
-                }
-                // 真机实证（2026-11-28）：该活动按「设备」限制每日一次——本设备任一
-                // 账号签到成功后，其他账号当天无论走 Qwitch 还是在客户端内手动签到
-                // 都会被拒 710010702，属确定性拒绝：重试/换 Cookie/冷切均无效。
-                // 转为明确的「不可领」跳过（调度器的设备标记会让剩余账号直接跳过）。
+                // 710010702 是 AGW 通用兜底码：账号今天已签过、账号未获活动资格、
+                // 被风控、或写请求时机不对，都会返回它。过去把它一律归因为
+                // 「设备每日一次」并把账号锁一整天，实测站不住（官方规则是
+                // 按账号每天一次；同机多账号也存在同日都签到的记录）。
+                // 这里只如实回报，不写任何当日阻断标记。
                 Ok(ClaimResult {
                     claimed: false,
-                    reward_summary: "今日签到不可领（服务端 710010702）：该活动按设备限制每日一次——本设备今天已有账号签到成功，或该账号未获活动资格；在豆包客户端内手动签到同样会被拒绝，明日资格刷新后可再试".into(),
+                    reward_summary: "服务端未接受本次签到（710010702）。可能是今天已经签过、该账号暂未获得活动资格，或需要在客户端内完成签到；可稍后重试，或在豆包客户端里确认今日状态".into(),
                     updated_quota: None,
                 })
             }
@@ -3578,215 +3451,6 @@ mod tests {
     }
 
     #[test]
-    fn max_campaign_trial_days_counts_only_active_gift_records() {
-        // 生效中的赠送套餐，取 campaign_infos 里的天数
-        let active_gift = serde_json::json!({
-            "groups": [{
-                "group_type": 1,
-                "records": [{
-                    "is_gift": true,
-                    "status": 3,
-                    "campaign_infos": [
-                        { "campaign_scene": 1, "display_duration_days": 30,
-                          "subscription_campaign_tag": "pc_gift" }
-                    ]
-                }]
-            }]
-        });
-        assert_eq!(DoubaoWorkAdapter::max_campaign_trial_days(&active_gift), 30);
-
-        // 自购（is_gift=false）不计入活动试用上限
-        let paid = serde_json::json!({
-            "groups": [{
-                "records": [{
-                    "is_gift": false,
-                    "status": 3,
-                    "campaign_infos": [{ "display_duration_days": 30 }]
-                }]
-            }]
-        });
-        assert_eq!(DoubaoWorkAdapter::max_campaign_trial_days(&paid), 0);
-
-        // 非生效状态（status != 3）不计入
-        let expired = serde_json::json!({
-            "groups": [{
-                "records": [{
-                    "is_gift": true,
-                    "status": 1,
-                    "campaign_infos": [{ "display_duration_days": 30 }]
-                }]
-            }]
-        });
-        assert_eq!(DoubaoWorkAdapter::max_campaign_trial_days(&expired), 0);
-
-        // 多条记录取最大值
-        let multi = serde_json::json!({
-            "groups": [{
-                "records": [
-                    { "is_gift": true, "status": 3,
-                      "campaign_infos": [{ "display_duration_days": 7 }] },
-                    { "is_gift": true, "status": 3,
-                      "campaign_infos": [{ "display_duration_days": 20 }] }
-                ]
-            }]
-        });
-        assert_eq!(DoubaoWorkAdapter::max_campaign_trial_days(&multi), 20);
-
-        // 结构缺失返回 0
-        assert_eq!(
-            DoubaoWorkAdapter::max_campaign_trial_days(&serde_json::json!({})),
-            0
-        );
-    }
-
-    #[test]
-    fn campaign_trial_cap_boundary_is_strictly_greater_than_20() {
-        assert!(!DoubaoWorkAdapter::campaign_trial_capped(0));
-        assert!(!DoubaoWorkAdapter::campaign_trial_capped(20));
-        // 超过 20 天才判超限（规则：上限 20 天）
-        assert!(DoubaoWorkAdapter::campaign_trial_capped(21));
-        assert!(DoubaoWorkAdapter::campaign_trial_capped(30));
-    }
-
-    #[tokio::test]
-    async fn claim_daily_skips_write_when_campaign_trial_capped() {
-        let server = MockServer::start().await;
-        let adapter = DoubaoWorkAdapter::with_base_urls(server.uri(), server.uri());
-        let cred = CredentialEnvelope {
-            tool_id: "doubaowork".to_string(),
-            uid: "778899".to_string(),
-            display_name: None,
-            display_email: None,
-            payload: CredentialPayload::Token {
-                access_token: "sessionid=valid-cookie; odin_tt=xyz".to_string(),
-                refresh_token: None,
-                expires_at: None,
-                extra: HashMap::new(),
-            },
-        };
-
-        Mock::given(method("POST"))
-            .and(path("/alice/ug/campaign/v3/detail/"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "code": 0,
-                "data": {
-                    "tasks": [{
-                        "campaign_code": "daily_signin",
-                        "task_status": 1,
-                        "daily_checkin": { "checked_in_today": false, "continuous_days": 0 }
-                    }]
-                }
-            })))
-            .mount(&server)
-            .await;
-
-        // 账号持有 30 天活动赠送套餐（超过 20 天上限）
-        Mock::given(method("POST"))
-            .and(path("/alice/commerce/sale/subscription/list/"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "code": 0,
-                "data": {
-                    "groups": [{
-                        "records": [{
-                            "is_gift": true,
-                            "status": 3,
-                            "campaign_infos": [{
-                                "campaign_scene": 1,
-                                "display_duration_days": 30,
-                                "subscription_campaign_tag": "pc_gift"
-                            }]
-                        }]
-                    }]
-                }
-            })))
-            .mount(&server)
-            .await;
-
-        // 关键断言：超限时绝不发起写请求
-        Mock::given(method("POST"))
-            .and(path("/alice/ug/campaign/landing/checkin"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "code": 0,
-                "data": { "checked_in": true, "continuous_days": 1 }
-            })))
-            .expect(0)
-            .mount(&server)
-            .await;
-
-        let res = adapter
-            .claim_daily(&cred, None)
-            .await
-            .expect("capped claim");
-        assert!(!res.claimed);
-        assert!(
-            res.reward_summary.contains("上限"),
-            "summary={}",
-            res.reward_summary
-        );
-        assert!(res.reward_summary.contains("30"), "{}", res.reward_summary);
-    }
-
-    #[tokio::test]
-    async fn inspect_quota_marks_unsupported_when_trial_capped() {
-        let server = MockServer::start().await;
-        let adapter = DoubaoWorkAdapter::with_base_urls(server.uri(), server.uri());
-        let cred = CredentialEnvelope {
-            tool_id: "doubaowork".to_string(),
-            uid: "778899".to_string(),
-            display_name: None,
-            display_email: None,
-            payload: CredentialPayload::Token {
-                access_token: "sessionid=valid-cookie; odin_tt=xyz".to_string(),
-                refresh_token: None,
-                expires_at: None,
-                extra: HashMap::new(),
-            },
-        };
-
-        Mock::given(method("POST"))
-            .and(path("/alice/commerce/sale/subscription/quota/summary/"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "code": 0,
-                "data": { "member_info": { "status": 3, "member_type": 0 } }
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/alice/ug/campaign/v3/detail/"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "code": 0,
-                "data": {
-                    "tasks": [{
-                        "campaign_code": "daily_signin",
-                        "daily_checkin": { "checked_in_today": false, "continuous_days": 0 }
-                    }]
-                }
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/alice/commerce/sale/subscription/list/"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "code": 0,
-                "data": {
-                    "groups": [{
-                        "records": [{
-                            "is_gift": true,
-                            "status": 3,
-                            "campaign_infos": [{ "display_duration_days": 30 }]
-                        }]
-                    }]
-                }
-            })))
-            .mount(&server)
-            .await;
-
-        let q = adapter.inspect_quota(&cred).await.expect("inspect");
-        // v3 说未签（Available），但超限覆盖为 Unsupported，UI 不再显示可领
-        assert_eq!(q.claim_status, ClaimStatus::Unsupported);
-    }
-
-    #[test]
     fn daily_checkin_state_reads_authoritative_v3_field() {
         let v3 = serde_json::json!({
             "tasks": [
@@ -3960,7 +3624,8 @@ mod tests {
             server.uri(),
             Arc::clone(&host),
         );
-        assert!(adapter.manifest().capabilities.claim_requires_client_switch);
+        // 领取不再要求冷切：非桌面在登账号走快照 Cookie 的纯 HTTP 领取。
+        assert!(!adapter.manifest().capabilities.claim_requires_client_switch);
 
         let cred = CredentialEnvelope {
             tool_id: "doubaowork".to_string(),

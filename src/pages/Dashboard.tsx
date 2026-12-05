@@ -1722,11 +1722,11 @@ export function Dashboard({
                         type="button"
                         onClick={() => void claimDailyBatch(undefined, activeToolFilter)}
                         disabled={isBatchBusy}
-                        title={t("dashboard.claimAll", { count: scopedStats.claimableCount })}
+                        title={t("dashboard.claimAll", { count: scopedStats.batchClaimableCount })}
                         className="btn btn-sm btn-primary gap-1.5 whitespace-nowrap"
                       >
                         <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        {t("dashboard.claimAll", { count: scopedStats.claimableCount })}
+                        {t("dashboard.claimAll", { count: scopedStats.batchClaimableCount })}
                       </button>
                     ) : scopedStats.claimActionState === "verify_and_claim" ? (
                       <button
@@ -1758,6 +1758,18 @@ export function Dashboard({
                         {t("dashboard.claimBlockedCount", { count: scopedStats.claimBlockedCount })}
                       </span>
                     ) : null}
+                    {scopedStats.manualClaimCount > 0 &&
+                      scopedStats.claimActionState !== "all_claimed" && (
+                        // 手动领取型工具（豆包）不进「一键领取」：批量会串行杀/启客户端，
+                        // 打断用户正在做的事。提示到卡片上单独点领取。
+                        <span
+                          title={t("dashboard.claimManualHint")}
+                          className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-zinc-300/70 bg-zinc-100/80 px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:border-zinc-600/40 dark:bg-zinc-800/60 dark:text-zinc-300"
+                        >
+                          <CircleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          {t("dashboard.claimManualCount", { count: scopedStats.manualClaimCount })}
+                        </span>
+                      )}
                   </>
                 )}
 

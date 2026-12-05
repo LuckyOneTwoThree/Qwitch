@@ -849,9 +849,9 @@ impl AntiRiskScheduler {
                 continue;
             }
 
-            // 设备级每日额度：豆包签到活动按「设备」限制每日一次（真机实证：本设备
-            // 任一账号签到成功后，其他账号当天在客户端内手动签到也会被拒 710010702）。
-            // 已有账号领过就直接跳过剩余账号，避免无意义的反复冷切撞墙。
+            // 设备级每日额度：仅对「确实按设备限领」的工具生效（如 Trae CN）。
+            // 豆包的 `daily_claim_device_key` 已返回 None（官方规则按账号每天一次），
+            // 因此这里对豆包不产生任何设备级跳过。
             let device_marker_key = adapter
                 .daily_claim_device_key_for(&cred)
                 .as_deref()
@@ -869,34 +869,7 @@ impl AntiRiskScheduler {
                     "skipped",
                     None,
                     &format!(
-                        "{} 所属设备今天已有豆包账号完成签到（该活动按设备每日一次），已跳过",
-                        summary.label
-                    ),
-                );
-                sink.emit_account_updated(&summary.id);
-                continue;
-            }
-
-            // 单账号当日拒绝标记（710010702）：确定性拒绝，不再冷切撞墙。
-            // 设备标记只拦「Qwitch 成功领过」的场景；名额被客户端内手动签到
-            // 消耗时没有标记，靠这里兜底（自动领取路径也可能直接调用进来）。
-            let account_rejected_today = db
-                .get_setting(&crate::storage::doubaowork_claim_reject_key(&summary.id))
-                .ok()
-                .flatten()
-                .and_then(|json| serde_json::from_str::<String>(&json).ok())
-                .is_some_and(|at| crate::storage::is_today_cst(&at));
-            if account_rejected_today {
-                skipped_count += 1;
-                device_limit_skipped_count += 1;
-                let _ = db.append_action_log(
-                    Some(&summary.id),
-                    &summary.tool_id,
-                    "claim",
-                    "skipped",
-                    None,
-                    &format!(
-                        "{} 今日签到已被服务端拒绝过（710010702，按设备每日一次），已跳过冷切领取",
+                        "{} 所属设备今天已完成签到（该活动按设备每日限领），已跳过",
                         summary.label
                     ),
                 );
@@ -956,11 +929,10 @@ impl AntiRiskScheduler {
                 Err((code, message)) => (Err(AdapterError::Unified { code, message }), false),
             };
             // 刚冷切拉起的客户端，登录会话与活动数据就绪有滞后：
-            // - Err(UnsupportedCapability)（写接口 710010702）：客户端尚未完成
-            //   「设备-账号」绑定切换就收到领取请求，带退避重试。旧实现仅重试
-            //   1 次且 sleep 被 jitter 配置 gate（时序补偿不该依赖风控抖动设置）。
-            // - Ok(claimed=false) 且提示「暂不支持每日签到」：可能是切号后 v3
-            //   活动数据未就绪的瞬时态，同样重查；「已签过」「试用上限」不重查。
+            // - Err(UnsupportedCapability)：写接口在客户端尚未完成「设备-账号」
+            //   绑定切换就收到领取请求，带退避重试。
+            // - Ok(claimed=false) 且提示「暂不支持每日签到」/「710010702」：可能是
+            //   切号后活动数据未就绪的瞬时态，同样重查；「已签过」不重查。
             if claim_authorized && !already_active {
                 // 冷切拉起后客户端要完成启动 + 登录同步（Cookie 可能轮换），
                 // 每次重试都会经 claim_daily 重新读取实时 Cookie，窗口给足。
@@ -972,6 +944,7 @@ impl AntiRiskScheduler {
                         }) => true,
                         Ok(result) if !result.claimed => {
                             result.reward_summary.contains("暂不支持每日签到")
+                                || result.reward_summary.contains("710010702")
                         }
                         _ => false,
                     };
@@ -1017,16 +990,9 @@ impl AntiRiskScheduler {
                         {
                             let _ = db.mark_account_claimed(&summary.id, &Utc::now().to_rfc3339());
                         }
-                        // 710010702 是确定性拒绝（按设备每日一次/账号资格）：记当日
-                        // 拒绝标记，storage 组装摘要时据此生成 claimBlockReason，
-                        // 前端卡片提示并禁用领取按钮，避免用户反复点领取。
-                        if result.reward_summary.contains("710010702") {
-                            let _ = db.set_setting(
-                                &crate::storage::doubaowork_claim_reject_key(&summary.id),
-                                &serde_json::to_string(&Utc::now().to_rfc3339())
-                                    .unwrap_or_default(),
-                            );
-                        }
+                        // 710010702 不再写任何「当日拒绝」标记：它是 AGW 通用兜底码，
+                        // 既可能是今天已签，也可能是账号资格/风控/请求时机问题。
+                        // 用一次模糊失败把账号锁一整天，会把可重试的瞬时问题变成硬阻断。
                     }
                     let _ = db.append_action_log(
                         Some(&summary.id),

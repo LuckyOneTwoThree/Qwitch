@@ -68,6 +68,16 @@ export interface QuotaSnapshot {
   fetchedAt: string;
 }
 
+/** 纯 HTTP 单账号领取结果（不切号、不启动客户端）。 */
+export interface HttpClaimResult {
+  claimed: boolean;
+  message: string;
+  /** 纯 HTTP 未完成，建议引导用户打开客户端手动签到 */
+  needsClient: boolean;
+  /** 凭据失效/缺少在线授权，需要重新授权 */
+  needsAuth: boolean;
+}
+
 export interface AccountSummary {
   id: string;
   toolId: ToolId;

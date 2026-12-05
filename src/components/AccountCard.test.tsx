@@ -37,6 +37,14 @@ beforeEach(() => {
   ctx = {
     refreshAccountQuota: vi.fn(),
     claimDailyBatch: vi.fn().mockResolvedValue(undefined),
+    claimDoubaoworkHttp: vi.fn().mockResolvedValue({
+      claimed: false,
+      message: "服务端未接受本次签到（710010702）",
+      needsClient: true,
+      needsAuth: false,
+    }),
+    switchAccountForClaim: vi.fn(),
+    verifyClaimStatus: vi.fn(),
     requestColdSwitch: vi.fn(),
     recoverAccount: vi.fn(),
     deleteAccount: vi.fn(),
@@ -260,7 +268,7 @@ describe("AccountCard", () => {
     expect(queryBtn.title).toContain("已停用");
   });
 
-  it("非桌面在登的豆包账号只要具备本机快照即可直接点击「领取」触发自动冷切", () => {
+  it("豆包「领取」走纯 HTTP 手动流程，不再触发批量冷切", () => {
     const dwAcc: AccountSummary = {
       ...account,
       id: "acc-dw-snap",
@@ -272,12 +280,13 @@ describe("AccountCard", () => {
     render(<AccountCard account={dwAcc} />);
     const claimBtn = screen.getByRole("button", { name: /领取/ }) as HTMLButtonElement;
     expect(claimBtn.disabled).toBe(false);
-    expect(claimBtn.title).toContain("自动切换桌面端");
+    expect(claimBtn.title).toContain("后台领取");
     fireEvent.click(claimBtn);
-    expect(ctx.claimDailyBatch).toHaveBeenCalledWith(["acc-dw-snap"]);
+    expect(ctx.claimDoubaoworkHttp).toHaveBeenCalledWith("acc-dw-snap");
+    expect(ctx.claimDailyBatch).not.toHaveBeenCalled();
   });
 
-  it("非桌面在登的豆包账号若缺少本机快照则禁用「领取」并提示补快照", () => {
+  it("豆包缺快照也允许先试后台领取（纯 HTTP 不需要快照）", () => {
     const dwNoSnap: AccountSummary = {
       ...account,
       id: "acc-dw-nosnap",
@@ -288,7 +297,8 @@ describe("AccountCard", () => {
     };
     render(<AccountCard account={dwNoSnap} />);
     const claimBtn = screen.getByRole("button", { name: /领取/ }) as HTMLButtonElement;
-    expect(claimBtn.disabled).toBe(true);
-    expect(claimBtn.title).toContain("补快照");
+    expect(claimBtn.disabled).toBe(false);
+    fireEvent.click(claimBtn);
+    expect(ctx.claimDoubaoworkHttp).toHaveBeenCalledWith("acc-dw-nosnap");
   });
 });

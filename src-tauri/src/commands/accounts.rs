@@ -613,6 +613,129 @@ pub async fn refresh_account_quota(
     }
 }
 
+/// 纯 HTTP 单账号领取的结果。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpClaimResult {
+    claimed: bool,
+    message: String,
+    /// 纯 HTTP 没能完成，建议引导用户打开客户端手动签到。
+    needs_client: bool,
+    /// 凭据失效/缺少在线授权，需要用户重新授权（而不是打开客户端）。
+    needs_auth: bool,
+}
+
+/// 纯 HTTP 单账号领取：不切号、不启动/结束客户端。
+///
+/// 豆包的签到写接口是普通 HTTP 请求（Cookie + 本机 device 参数），协议上不需要
+/// 客户端进程。先用账号自己的凭据快照试一次：服务端接受就直接完成，省掉
+/// 「杀客户端 → 切 profile → 重启 → 等待就绪」的代价；不接受再由前端引导
+/// 「打开客户端手动签到」。
+///
+/// 这里刻意不写任何「当日不可领」标记：710010702 是 AGW 通用兜底码
+/// （今天已签 / 账号未获资格 / 风控 / 时机不对都会返回），不能据此把账号锁一整天。
+#[tauri::command]
+pub async fn claim_daily_http(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<HttpClaimResult, String> {
+    // 与批量任务、额度刷新共用串行队列，避免与凭据轮换/切号并发。
+    let _queue_guard = state.scheduler.queue_lock().lock_owned().await;
+
+    let (summary, cred) = state
+        .db
+        .get_account_credential(&state.master_key, &account_id)
+        .map_err(|e| e.to_string())?;
+    let adapter = super::tool_adapter(&state, &summary.tool_id)
+        .ok_or_else(|| format!("适配器 {} 尚未注册", summary.tool_id))?;
+    if !adapter.manifest().capabilities.supports_daily_claim {
+        return Err(format!("{} 不支持每日签到", summary.tool_id));
+    }
+    if !matches!(summary.status, AccountStatus::Active) {
+        return Err(format!(
+            "{} 当前状态不是「正常」，请先恢复账号",
+            summary.label
+        ));
+    }
+
+    let emit = |id: &str| {
+        let _ = app.emit("qwitch://account-updated", id);
+        let _ = app.emit("qwitch://logs-updated", ());
+    };
+
+    match adapter.claim_daily(&cred, None).await {
+        Ok(result) => {
+            // 上游幂等确认「今日已签」时同样把账号状态收敛为已领，
+            // 否则卡片会一直显示可领。
+            let confirmed = result.claimed
+                || result
+                    .updated_quota
+                    .as_ref()
+                    .is_some_and(|q| q.claim_status == crate::domain::ClaimStatus::Claimed);
+            if confirmed {
+                let _ = state
+                    .db
+                    .mark_account_claimed(&summary.id, &chrono::Utc::now().to_rfc3339());
+            }
+            if let Some(quota) = result.updated_quota.clone() {
+                let _ = state.db.save_quota_snapshot(&summary.id, &quota);
+            }
+            let _ = state.db.append_action_log(
+                Some(&summary.id),
+                &summary.tool_id,
+                "claim",
+                if result.claimed { "success" } else { "skipped" },
+                None,
+                &format!("{} {}", summary.label, result.reward_summary),
+            );
+            emit(&summary.id);
+            // 「该账号没有签到任务」是确定性结论，打开客户端也没用，只做信息提示；
+            // 其余未完成（710010702 / 接口异常）才引导到客户端手动签到。
+            let needs_client = !confirmed && !result.reward_summary.contains("暂不支持每日签到");
+            Ok(HttpClaimResult {
+                claimed: result.claimed,
+                needs_client,
+                needs_auth: false,
+                message: result.reward_summary,
+            })
+        }
+        Err(AdapterError::Unified { code, message }) => {
+            if matches!(code, UnifiedErrorCode::AuthExpired) {
+                let _ = state
+                    .db
+                    .update_account_status(&summary.id, AccountStatus::Expired);
+            } else if matches!(
+                code,
+                UnifiedErrorCode::RiskTriggered | UnifiedErrorCode::RateLimited
+            ) {
+                let _ = state
+                    .db
+                    .update_account_status(&summary.id, AccountStatus::RiskPaused);
+            }
+            let _ = state.db.append_action_log(
+                Some(&summary.id),
+                &summary.tool_id,
+                "claim",
+                "failed",
+                Some(&code),
+                &format!("{} 领取失败：{message}", summary.label),
+            );
+            emit(&summary.id);
+            let needs_auth = matches!(
+                code,
+                UnifiedErrorCode::AuthExpired | UnifiedErrorCode::InvalidCredential
+            );
+            Ok(HttpClaimResult {
+                claimed: false,
+                needs_client: !needs_auth,
+                needs_auth,
+                message,
+            })
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn delete_account(
     app: AppHandle,

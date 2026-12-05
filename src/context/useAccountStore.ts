@@ -19,6 +19,7 @@ import { t } from "../i18n";
 import {
   getEffectiveClaimStatus,
   isAccountClaimBlockedByMissingSnapshot,
+  isManualClaimOnlyTool,
   selectClaimCandidates,
   toCstDayKey,
 } from "../domain/selectors";
@@ -32,6 +33,7 @@ import type {
   AuthMethod,
   BatchProgressState,
   ClientHostStatus,
+  HttpClaimResult,
   LocalAccountPreview,
   ProfileInspectResult,
   SwitchDialogState,
@@ -855,6 +857,18 @@ export function useAccountStore({
             isAccountClaimBlockedByMissingSnapshot(acc, adapters)
           );
         }).length;
+        const manualOnlyCount = accounts.filter((acc) => {
+          if (targetIds && !targetIds.includes(acc.id)) return false;
+          if (!targetIds && toolId && acc.toolId !== toolId) return false;
+          const adapter = adapters.find((ad) => ad.id === acc.toolId);
+          return (
+            acc.status === "active" &&
+            acc.hasApiToken !== false &&
+            Boolean(adapter?.capabilities.supportsDailyClaim) &&
+            isManualClaimOnlyTool(acc.toolId) &&
+            getEffectiveClaimStatus(acc) === "available"
+          );
+        }).length;
         if (alreadyClaimedCount > 0 && missingTokenCount === 0 && unknownCount === 0 && missingSnapshotCount === 0) {
           showToast(t("toast.accountAllClaimed", { count: alreadyClaimedCount }), "success");
           return;
@@ -864,9 +878,11 @@ export function useAccountStore({
             ? t("toast.accountClaimNeedAuth")
             : missingSnapshotCount > 0
               ? t("toast.accountClaimNeedSnapshot", { count: missingSnapshotCount })
-              : unknownCount > 0
-                ? t("toast.accountClaimNeedVerify", { count: unknownCount })
-                : t("toast.accountClaimNoEligible"),
+              : manualOnlyCount > 0
+                ? t("toast.accountClaimManualOnly", { count: manualOnlyCount })
+                : unknownCount > 0
+                  ? t("toast.accountClaimNeedVerify", { count: unknownCount })
+                  : t("toast.accountClaimNoEligible"),
           missingTokenCount > 0 || missingSnapshotCount > 0 ? "warning" : "info"
         );
         return;
@@ -1790,6 +1806,70 @@ export function useAccountStore({
   }, [appSettings.autoRefreshIntervalMinutes, isInitializing, isTrayWindow]);
 
 
+  /**
+   * 豆包手动领取第一步：纯 HTTP 领取（不切号、不启动/结束客户端）。
+   *
+   * 服务端接受就直接完成；不接受时返回 `needsClient`，由卡片弹出
+   * 「打开客户端签到」引导。这里不写任何「今日不可领」状态——
+   * 710010702 是通用兜底码，不能据此把账号锁一整天。
+   */
+  const claimDoubaoworkHttp = useCallback(
+    async (accountId: string): Promise<HttpClaimResult> => {
+      const target = accountsRef.current.find((a) => a.id === accountId);
+      if (!isTauriRuntime) {
+        await sleep(500);
+        showToast(t("toast.claimSuccess", { message: target?.label ?? "" }), "success");
+        return { claimed: true, message: "", needsClient: false, needsAuth: false };
+      }
+      try {
+        const result = await invoke<HttpClaimResult>("claim_daily_http", { accountId });
+        await syncFromBackend();
+        return result;
+      } catch (err) {
+        // 命令层硬错误（适配器缺失/状态非激活等）：按失败提示，不弹客户端引导
+        return {
+          claimed: false,
+          message: String(err),
+          needsClient: false,
+          needsAuth: true,
+        };
+      }
+    },
+    [isTauriRuntime, showToast, syncFromBackend]
+  );
+
+  /** 手动领取第二步：切到目标账号并拉起客户端（复用既有冷切内核）。 */
+  const switchAccountForClaim = useCallback(
+    async (accountId: string) => {
+      if (!isTauriRuntime) {
+        await sleep(800);
+        return { switched: true, livenessConfirmed: true, note: null };
+      }
+      const result = await invoke<SwitchDesktopAccountResult>("switch_desktop_account", {
+        accountId,
+        forceKill: true,
+      });
+      await syncFromBackend();
+      const target = accountsRef.current.find((a) => a.id === accountId);
+      if (target) void refreshClientStatuses([target.toolId]);
+      return result;
+    },
+    [isTauriRuntime, syncFromBackend, refreshClientStatuses]
+  );
+
+  /** 手动领取核验：静默刷新额度快照，返回最新签到状态（不弹 toast）。 */
+  const verifyClaimStatus = useCallback(
+    async (accountId: string) => {
+      if (!isTauriRuntime) return "claimed" as const;
+      const snapshot = await invoke<{ claimStatus: string }>("refresh_account_quota", {
+        accountId,
+      });
+      await syncFromBackend();
+      return snapshot.claimStatus;
+    },
+    [isTauriRuntime, syncFromBackend]
+  );
+
   return {
     isInitializing,
     adapters,
@@ -1802,6 +1882,9 @@ export function useAccountStore({
     refreshAccountQuotas,
     refreshAllQuotas,
     claimDailyBatch,
+    claimDoubaoworkHttp,
+    switchAccountForClaim,
+    verifyClaimStatus,
     requestColdSwitch,
     cancelColdSwitch,
     confirmColdSwitch,

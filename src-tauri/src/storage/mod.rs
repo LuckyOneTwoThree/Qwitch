@@ -916,7 +916,7 @@ impl QwitchDatabase {
 
     pub fn get_account_summary(&self, account_id: &str) -> Result<AccountSummary, StorageError> {
         // 查询收敛在独立作用域（同 list_accounts，避免与 apply 阶段的自锁死）。
-        let mut summary = {
+        let summary = {
             let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
             let mut stmt = conn.prepare(
                 "SELECT a.id, a.tool_id, a.label, a.uid_masked, a.email_masked, a.status,
@@ -938,7 +938,6 @@ impl QwitchDatabase {
                 .optional()?
                 .ok_or_else(|| StorageError::NotFound(account_id.to_string()))?
         };
-        apply_doubaowork_claim_block(self, std::slice::from_mut(&mut summary));
         Ok(summary)
     }
 
@@ -946,9 +945,7 @@ impl QwitchDatabase {
         &self,
         tool_id: Option<&str>,
     ) -> Result<Vec<AccountSummary>, StorageError> {
-        // 查询收敛在独立作用域：后续 apply_doubaowork_claim_block 需要再次加锁读
-        // 设置项，不能与这里的 conn 锁重叠（否则自锁死）。
-        let mut results = {
+        let results = {
             let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
             let mut results: Vec<AccountSummary> = Vec::new();
 
@@ -998,7 +995,6 @@ impl QwitchDatabase {
             results
         };
 
-        apply_doubaowork_claim_block(self, &mut results);
         Ok(results)
     }
 
@@ -1820,71 +1816,6 @@ fn map_account_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountSummary> 
 /// 拒绝过（值为拒绝时刻，按 CST 日判定）。scheduler 领取跳过时写入。
 pub fn doubaowork_claim_reject_key(account_id: &str) -> String {
     format!("doubaowork_claim_reject:{account_id}")
-}
-
-/// 组装账号摘要后计算豆包领取阻断原因：
-/// - 设备标记显示今天已有账号成功领取（Qwitch 侧）；
-/// - 或该账号今天已被服务端 710010702 拒绝过。
-///
-/// 命中即填充 `claim_block_reason`，前端据此提示并禁用领取按钮。
-fn apply_doubaowork_claim_block(db: &QwitchDatabase, accounts: &mut [AccountSummary]) {
-    if !accounts.iter().any(|a| a.tool_id == "doubaowork") {
-        return;
-    }
-    let device_marker = crate::scheduler::device_claim_marker_key(
-        "doubaowork",
-        crate::adapter::doubaowork::DOUBAOWORK_DEVICE_CLAIM_KEY,
-    );
-    let device_used_today = crate::scheduler::device_claim_limit_used_today(db, &device_marker);
-    let reject_map: std::collections::HashMap<String, String> = if device_used_today {
-        std::collections::HashMap::new()
-    } else if let Ok(conn) = db.conn.lock() {
-        let mut map = std::collections::HashMap::new();
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT key, value_json FROM app_settings WHERE key LIKE 'doubaowork_claim_reject:%'",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            }) {
-                for row in rows.flatten() {
-                    map.insert(row.0, row.1);
-                }
-            }
-        }
-        map
-    } else {
-        std::collections::HashMap::new()
-    };
-    for acc in accounts.iter_mut() {
-        if acc.tool_id != "doubaowork" {
-            continue;
-        }
-        // 今天刚领取成功的账号不标注阻断：否则 claimedCount 恒为 0，
-        // 前端「今日已全签」横幅与统计口径全部失效
-        if acc.last_claimed_at.as_deref().is_some_and(is_today_cst) {
-            continue;
-        }
-        if device_used_today {
-            acc.claim_block_reason = Some(
-                "本设备今天已有豆包账号完成签到（该活动按设备每日一次），明日资格刷新后可再试"
-                    .into(),
-            );
-            continue;
-        }
-        // 注意：设置值是 JSON 字符串（serde_json::to_string 写入，带引号），
-        // 必须反序列化后再解析日期——直接把原始 JSON 喂给 is_today_cst 会
-        // 因引号解析失败，阻断提示永远不会生效。
-        let rejected_today = reject_map
-            .get(&doubaowork_claim_reject_key(&acc.id))
-            .and_then(|json| serde_json::from_str::<String>(json).ok())
-            .is_some_and(|rejected_at| is_today_cst(&rejected_at));
-        if rejected_today {
-            acc.claim_block_reason = Some(
-                "今日签到被服务端拒绝（710010702）：设备名额可能已被其他账号占用，或该账号未获活动资格；明日资格刷新后可再试"
-                    .into(),
-            );
-        }
-    }
 }
 
 fn cst_offset() -> FixedOffset {

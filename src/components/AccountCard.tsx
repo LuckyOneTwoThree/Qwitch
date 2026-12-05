@@ -29,6 +29,7 @@ import { formatRelativeSyncTime, isSnapshotStale } from "../domain/time";
 import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { formatDateTime, formatNumber, useI18n } from "../i18n";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
+import { DoubaoManualClaimModal } from "./DoubaoManualClaimModal";
 import { OverflowMenu } from "./ui/OverflowMenu";
 
 function formatQuotaNumber(value: number): string {
@@ -48,6 +49,7 @@ export const AccountCard = React.memo(function AccountCard({
   const {
     refreshAccountQuota,
     claimDailyBatch,
+    claimDoubaoworkHttp,
     requestColdSwitch,
     recoverAccount,
     launchToolClient,
@@ -64,6 +66,9 @@ export const AccountCard = React.memo(function AccountCard({
   const { t } = useI18n();
 
   const [refreshing, setRefreshing] = useState(false);
+  const [claiming, setClaiming] = useState(false);
+  const [manualClaimOpen, setManualClaimOpen] = useState(false);
+  const [manualClaimMessage, setManualClaimMessage] = useState<string | undefined>(undefined);
   const [recovering, setRecovering] = useState(false);
   const [launchingClient, setLaunchingClient] = useState(false);
   const [associating, setAssociating] = useState(false);
@@ -94,13 +99,11 @@ export const AccountCard = React.memo(function AccountCard({
     account.toolId === "codearts" && account.renewalMode !== "auto_refresh";
   const missingApiToken = account.hasApiToken === false;
   const missingLocalSnapshot = canSwitch && account.hasLocalSnapshot === false;
-  // 豆包工作后端已支持「自动冷切 → 领取 → 切回」；仅缺少本机快照且非当前在登时禁用领取。
+  // 豆包改为「手动两级领取」：先纯 HTTP（不启动客户端），失败再引导打开客户端签到。
+  // 不再因为缺快照/当日被拒而禁用按钮——那些阻断已被证伪。
+  const isManualClaimTool = account.toolId === "doubaowork";
   const claimNeedsDesktopSession =
-    account.toolId === "doubaowork" && !account.isActiveOnClient && missingLocalSnapshot;
-  const claimWillAutoSwitch =
-    account.toolId === "doubaowork" && !account.isActiveOnClient && !missingLocalSnapshot;
-  // 豆包「按设备每日一次」今日不可领（后端 claimBlockReason）：按钮禁用并显示提示徽章
-  const claimBlocked = Boolean(account.claimBlockReason);
+    isManualClaimTool && missingLocalSnapshot && !account.isActiveOnClient;
   const isBatchRunning = Boolean(batchProgress?.running);
   const effectiveClaimStatus = getEffectiveClaimStatus(account);
 
@@ -134,6 +137,34 @@ export const AccountCard = React.memo(function AccountCard({
       await refreshAccountQuota(account.id);
     } finally {
       setRefreshing(false);
+    }
+  };
+
+  /**
+   * 豆包手动领取：先纯 HTTP（不启动/结束客户端），失败再引导打开客户端签到。
+   * 「今日已签过」等幂等结果只做信息提示，不再把账号锁一整天。
+   */
+  const handleDoubaoClaim = async () => {
+    if (claiming) return;
+    setClaiming(true);
+    try {
+      const result = await claimDoubaoworkHttp(account.id);
+      if (result.claimed) {
+        showToast(t("toast.claimSuccess", { message: result.message }), "success");
+        return;
+      }
+      if (result.needsAuth) {
+        showToast(result.message, "error");
+        return;
+      }
+      if (result.needsClient) {
+        setManualClaimMessage(result.message);
+        setManualClaimOpen(true);
+        return;
+      }
+      showToast(result.message, "info");
+    } finally {
+      setClaiming(false);
     }
   };
 
@@ -754,33 +785,33 @@ export const AccountCard = React.memo(function AccountCard({
                       <button
                         type="button"
                         disabled={
-                          isBatchRunning || claimNeedsDesktopSession || claimBlocked
+                          isBatchRunning ||
+                          claiming ||
+                          (!isManualClaimTool && claimNeedsDesktopSession)
                         }
                         title={
-                          claimBlocked
-                            ? (account.claimBlockReason ?? "")
+                          isManualClaimTool
+                            ? t("card.claimHttpFirstTitle")
                             : claimNeedsDesktopSession
                               ? t("card.claimNeedsSnapshotTitle")
-                              : claimWillAutoSwitch
-                                ? t("card.claimAutoSwitchTitle")
-                                : effectiveClaimStatus === "unknown"
-                                  ? t("card.claimVerifyTitle")
-                                  : t("card.claimTitle")
+                              : effectiveClaimStatus === "unknown"
+                                ? t("card.claimVerifyTitle")
+                                : t("card.claimTitle")
                         }
-                        onClick={() => void claimDailyBatch([account.id])}
+                        onClick={() =>
+                          isManualClaimTool
+                            ? void handleDoubaoClaim()
+                            : void claimDailyBatch([account.id])
+                        }
                         className="btn btn-sm btn-sky-soft gap-1 whitespace-nowrap disabled:opacity-45"
                       >
-                        <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        {claiming ? (
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        )}
                         {t("card.claim")}
                       </button>
-                      {claimBlocked && (
-                        <span
-                          title={account.claimBlockReason ?? ""}
-                          className="badge shrink-0 whitespace-nowrap border-amber-500/30 bg-amber-500/10 text-amber-800 dark:border-amber-400/25 dark:bg-amber-500/12 dark:text-amber-300"
-                        >
-                          {t("card.claimBlocked")}
-                        </span>
-                      )}
                     </>
                   )}
               </>
@@ -877,6 +908,15 @@ export const AccountCard = React.memo(function AccountCard({
           )}
         </div>
       </div>
+
+      <DoubaoManualClaimModal
+        account={manualClaimOpen ? account : null}
+        initialMessage={manualClaimMessage}
+        onClose={() => {
+          setManualClaimOpen(false);
+          setManualClaimMessage(undefined);
+        }}
+      />
 
       <ConfirmDialog
         open={confirmDeleteOpen}

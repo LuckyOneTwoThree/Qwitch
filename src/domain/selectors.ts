@@ -138,6 +138,17 @@ export interface ClaimCandidateOptions {
   includeUnknown?: boolean;
 }
 
+/**
+ * 只支持「手动两级领取」的工具：卡片点领取时先走纯 HTTP（不启动客户端），
+ * 失败再引导用户打开客户端手动签到。它们不进批量/自动领取队列——
+ * 批量会串行杀/启客户端，打断用户正在做的事，收益远低于干扰。
+ */
+const MANUAL_CLAIM_ONLY_TOOLS = new Set<ToolId>(["doubaowork"]);
+
+export function isManualClaimOnlyTool(toolId: ToolId): boolean {
+  return MANUAL_CLAIM_ONLY_TOOLS.has(toolId);
+}
+
 export function selectClaimCandidates(
   accounts: AccountSummary[],
   adapters: AdapterManifest[],
@@ -146,6 +157,8 @@ export function selectClaimCandidates(
   return accounts.filter((acc) => {
     if (opts.targetIds && !opts.targetIds.includes(acc.id)) return false;
     if (!opts.targetIds && opts.toolId && acc.toolId !== opts.toolId) return false;
+    // 手动领取型工具不参与批量/自动领取（见 MANUAL_CLAIM_ONLY_TOOLS 注释）
+    if (isManualClaimOnlyTool(acc.toolId)) return false;
     const adapter = adapters.find((a) => a.id === acc.toolId);
     if (
       acc.status !== "active" ||
@@ -185,8 +198,12 @@ export interface ScopedStats {
   unclaimedAuthMissingCount: number;
   /** 需先补本机快照才能冷切领取的账号数（豆包等多账号冷切场景）。 */
   unclaimedSnapshotMissingCount: number;
-  /** 豆包「按设备每日一次」今日不可领的账号数（claimBlockReason 命中）。 */
+  /** 历史字段：豆包「今日不可领」阻断数（现已不再产生，恒为 0）。 */
   claimBlockedCount: number;
+  /** 只能手动领取（卡片上点领取）的账号数。 */
+  manualClaimCount: number;
+  /** 「一键领取」真正能覆盖的账号数（= claimableCount - manualClaimCount）。 */
+  batchClaimableCount: number;
   unknownClaimCount: number;
   allClaimed: boolean;
   claimActionState: ClaimActionState;
@@ -218,6 +235,7 @@ export function selectScopedStats(
   let unclaimedAuthMissingCount = 0;
   let unclaimedSnapshotMissingCount = 0;
   let claimBlockedCount = 0;
+  let manualClaimCount = 0;
   let unknownClaimCount = 0;
   let activeClientsCount = 0;
 
@@ -256,6 +274,8 @@ export function selectScopedStats(
           eligibleClaimTotal += 1;
           if (effectiveClaim === "available") {
             claimableCount += 1;
+            // 手动领取型工具（豆包）计入「待领」，但不进「一键领取」队列
+            if (isManualClaimOnlyTool(acc.toolId)) manualClaimCount += 1;
           } else if (effectiveClaim === "claimed") {
             claimedCount += 1;
           } else {
@@ -266,11 +286,12 @@ export function selectScopedStats(
     }
   }
 
+  const batchClaimableCount = Math.max(0, claimableCount - manualClaimCount);
   const allClaimed =
     claimedCount > 0 && claimableCount === 0 && unknownClaimCount === 0;
 
   let claimActionState: ClaimActionState = "no_eligible";
-  if (claimableCount > 0) {
+  if (batchClaimableCount > 0) {
     claimActionState = "claimable";
   } else if (unknownClaimCount > 0) {
     claimActionState = "verify_and_claim";
@@ -285,6 +306,8 @@ export function selectScopedStats(
     claimBadgeText = t("claim.badge.authMissing", { count: unclaimedAuthMissingCount });
   } else if (unclaimedSnapshotMissingCount > 0) {
     claimBadgeText = t("claim.badge.snapshotMissing", { count: unclaimedSnapshotMissingCount });
+  } else if (manualClaimCount > 0) {
+    claimBadgeText = t("claim.badge.manual", { count: manualClaimCount });
   } else if (claimBlockedCount > 0) {
     claimBadgeText = t("claim.badge.blocked", { count: claimBlockedCount });
   } else if (unknownClaimCount > 0) {
@@ -309,6 +332,8 @@ export function selectScopedStats(
     unclaimedAuthMissingCount,
     unclaimedSnapshotMissingCount,
     claimBlockedCount,
+    manualClaimCount,
+    batchClaimableCount,
     unknownClaimCount,
     allClaimed,
     claimActionState,

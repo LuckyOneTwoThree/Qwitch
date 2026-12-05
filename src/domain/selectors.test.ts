@@ -224,30 +224,35 @@ describe("selectClaimCandidates", () => {
       makeAcc({ id: "a", toolId: "custom_switch_tool", latestQuota: available }),
       makeAcc({ id: "b", toolId: "custom_switch_tool", hasLocalSnapshot: false, latestQuota: available }),
       makeAcc({ id: "c", toolId: "trae_cn", hasLocalSnapshot: false, latestQuota: available }),
-      makeAcc({ id: "d", toolId: "doubaowork", hasLocalSnapshot: false, latestQuota: available }),
     ];
-    const testAdapters = [
-      ...adapters,
-      // 豆包与后端一致：调度器仍按 has_local_snapshot 门控冷切领取，
-      // 因此前端也必须把缺快照账号排除出候选，否则会出现「前端计入待领、后端每次跳过」
-      makeAdapter("doubaowork", true, true),
-      makeAdapter("custom_switch_tool", true, true),
-    ];
+    const testAdapters = [...adapters, makeAdapter("custom_switch_tool", true, true)];
     const candidates = selectClaimCandidates(accounts, testAdapters);
     expect(candidates.map((c) => c.id)).toEqual(["a", "c"]);
     // 定向点击也不应把缺快照的冷切账号放进批量队列
     const targeted = selectClaimCandidates(accounts, testAdapters, { targetIds: ["b"] });
     expect(targeted.map((c) => c.id)).toEqual([]);
   });
+
+  it("豆包改为手动领取后，即使显式定向也不进批量队列", () => {
+    const accounts = [
+      makeAcc({ id: "dw", toolId: "doubaowork", latestQuota: available }),
+      makeAcc({ id: "trae", toolId: "trae_cn", latestQuota: available }),
+    ];
+    const testAdapters = [...adapters, makeAdapter("doubaowork", true, false)];
+    const candidates = selectClaimCandidates(accounts, testAdapters);
+    expect(candidates.map((c) => c.id)).toEqual(["trae"]);
+    const targeted = selectClaimCandidates(accounts, testAdapters, { targetIds: ["dw"] });
+    expect(targeted).toEqual([]);
+  });
 });
 
 describe("selectScopedStats 缺快照统计", () => {
-  const adapters = [makeAdapter("doubaowork", true, true), makeAdapter("trae_cn")];
+  const adapters = [makeAdapter("custom_switch_tool", true, true), makeAdapter("trae_cn")];
   it("缺快照冷切账号归入 unclaimedSnapshotMissingCount 而非待领", () => {
     const accounts = [
       makeAcc({
         id: "a",
-        toolId: "doubaowork",
+        toolId: "custom_switch_tool",
         hasLocalSnapshot: false,
         latestQuota: { claimStatus: "available", buckets: [], fetchedAt: NOW_ISO },
       }),
@@ -256,6 +261,25 @@ describe("selectScopedStats 缺快照统计", () => {
     expect(stats.unclaimedSnapshotMissingCount).toBe(1);
     expect(stats.claimableCount).toBe(0);
     expect(stats.claimBadgeText).toBe("1 待补快照");
+  });
+
+  it("豆包计入待领但不计入一键领取，缺快照也不再判为待补快照", () => {
+    const dwAdapters = [makeAdapter("doubaowork", true, false)];
+    const accounts = [
+      makeAcc({
+        id: "dw",
+        toolId: "doubaowork",
+        hasLocalSnapshot: false,
+        latestQuota: { claimStatus: "available", buckets: [], fetchedAt: NOW_ISO },
+      }),
+    ];
+    const stats = selectScopedStats(accounts, dwAdapters, {});
+    expect(stats.claimableCount).toBe(1);
+    expect(stats.manualClaimCount).toBe(1);
+    expect(stats.batchClaimableCount).toBe(0);
+    expect(stats.unclaimedSnapshotMissingCount).toBe(0);
+    // 只有手动账号时，一键领取不可用
+    expect(stats.claimActionState).toBe("no_eligible");
   });
 });
 describe("sortAccountsForFlatView", () => {

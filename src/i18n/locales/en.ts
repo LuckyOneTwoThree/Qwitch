@@ -523,6 +523,7 @@ export const en: MessageDictionary = {
   "plugins.confirmUninstallTitle": "Uninstall plugin?",
   "plugins.confirmUninstallDesc": "This deletes the plugin files for {name}. Account data is not deleted automatically.",
   "plugins.dragAria": "Drag to reorder (arrow keys also work)",
+  "plugins.reorderHintFiltered": "Reordering is disabled while searching; clear the search first",
   "plugins.disabledBadge": "Disabled",
   "plugins.emptyInstalled": "No plugins added yet",
   "plugins.emptyInstalledDesc": "Add a built-in plugin or import an external one.",

@@ -32,9 +32,6 @@ export function buildToolRailIds(input: ToolRailInput): string[] {
   for (const id of input.enabledApiProviderIds ?? []) {
     if (id) ids.add(id);
   }
-  for (const id of input.configuredToolIds ?? []) {
-    if (id) ids.add(id);
-  }
 
   // 插件被移除或停用后，账号数据仍保留，但切换栏不再展示。
   for (const id of Array.from(ids)) {
@@ -42,6 +39,12 @@ export function buildToolRailIds(input: ToolRailInput): string[] {
     if (plugin && (plugin.added === false || plugin.enabled === false)) {
       ids.delete(id);
     }
+  }
+
+  // 已配置模型的工具必须保留：即使账号被删、插件被停用/移除，也要让用户能在
+  // 切换栏里清理 Agent 中残留的模型配置。因此这一来源不参与上面的过滤。
+  for (const id of input.configuredToolIds ?? []) {
+    if (id) ids.add(id);
   }
 
   const order = input.toolOrder ?? getEgressPluginOrder();

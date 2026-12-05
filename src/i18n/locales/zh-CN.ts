@@ -521,6 +521,7 @@ export const zhCN = {
   "plugins.confirmUninstallTitle": "卸载插件？",
   "plugins.confirmUninstallDesc": "将删除 {name} 的插件文件；账号数据不会自动删除。",
   "plugins.dragAria": "拖动排序（可用上下方向键）",
+  "plugins.reorderHintFiltered": "搜索时暂不支持拖动排序，请先清空搜索",
   "plugins.disabledBadge": "已停用",
   "plugins.emptyInstalled": "还没有添加插件",
   "plugins.emptyInstalledDesc": "从内置插件库添加，或导入外部插件。",

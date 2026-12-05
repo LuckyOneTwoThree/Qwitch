@@ -523,6 +523,7 @@ export const zhTW: MessageDictionary = {
   "plugins.confirmUninstallTitle": "解除安裝外掛？",
   "plugins.confirmUninstallDesc": "將刪除 {name} 的外掛檔案；帳號資料不會自動刪除。",
   "plugins.dragAria": "拖曳排序（可用上下方向鍵）",
+  "plugins.reorderHintFiltered": "搜尋時暫不支援拖曳排序，請先清空搜尋",
   "plugins.disabledBadge": "已停用",
   "plugins.emptyInstalled": "還沒有加入外掛",
   "plugins.emptyInstalledDesc": "從內建外掛庫加入，或匯入外部外掛。",

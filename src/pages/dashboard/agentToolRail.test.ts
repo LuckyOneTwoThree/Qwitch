@@ -1,5 +1,30 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { setPluginCatalog } from "../../domain/pluginCatalog";
+import type { PluginItemDto } from "../../types/plugin";
 import { buildToolRailIds } from "./agentToolRail";
+
+function makePlugin(id: string, overrides: Partial<PluginItemDto> = {}): PluginItemDto {
+  return {
+    id,
+    name: id,
+    version: "1.0.0",
+    order: 0,
+    kind: "egress",
+    transport: "builtin",
+    source: "builtin",
+    enabled: true,
+    added: true,
+    overridesBuiltin: false,
+    shortTagline: "",
+    brand: { shortTagline: "" },
+    reasoningEfforts: [],
+    wireProtocols: [],
+    permissions: [],
+    ...overrides,
+  };
+}
+
+afterEach(() => setPluginCatalog([]));
 
 /** 生产环境由插件目录下发；测试显式传入，避免依赖后端。 */
 const TOOL_ORDER = [
@@ -28,6 +53,31 @@ describe("buildToolRailIds", () => {
       buildToolRailIds({
         candidateToolIds: ["workbuddy"],
         configuredToolIds: ["codearts"],
+      })
+    ).toEqual(["workbuddy", "codearts"]);
+  });
+
+  it("插件停用后，仅凭账号不再展示，但已配置模型的工具仍保留用于清理", () => {
+    setPluginCatalog([
+      makePlugin("codearts", { enabled: false }),
+      makePlugin("lobsterai", { enabled: false }),
+    ]);
+    expect(
+      buildToolRailIds({
+        candidateToolIds: ["lobsterai", "workbuddy"],
+        configuredToolIds: ["codearts"],
+        toolOrder: TOOL_ORDER,
+      })
+    ).toEqual(["workbuddy", "codearts"]);
+  });
+
+  it("插件移除后，仅凭账号不再展示，但已配置模型的工具仍保留用于清理", () => {
+    setPluginCatalog([makePlugin("codearts", { added: false })]);
+    expect(
+      buildToolRailIds({
+        candidateToolIds: ["codearts", "workbuddy"],
+        configuredToolIds: ["codearts"],
+        toolOrder: TOOL_ORDER,
       })
     ).toEqual(["workbuddy", "codearts"]);
   });

@@ -91,6 +91,7 @@ function SortablePluginRow({
   plugin,
   direction,
   busy,
+  dragDisabled,
   onToggle,
   onRemove,
   onPermission,
@@ -98,6 +99,7 @@ function SortablePluginRow({
   plugin: PluginItemDto;
   direction: PluginDirection;
   busy: boolean;
+  dragDisabled: boolean;
   onToggle: (plugin: PluginItemDto) => void;
   onRemove: (plugin: PluginItemDto) => void;
   onPermission: (
@@ -115,7 +117,7 @@ function SortablePluginRow({
     transform,
     transition,
     isDragging,
-  } = useSortable({ id: plugin.id });
+  } = useSortable({ id: plugin.id, disabled: dragDisabled });
   const transportLabel: Record<PluginItemDto["transport"], string> = {
     builtin: t("plugins.transport.builtin"),
     declarative: t("plugins.transport.declarative"),
@@ -143,10 +145,13 @@ function SortablePluginRow({
           ref={setActivatorNodeRef}
           type="button"
           {...attributes}
-          {...listeners}
+          {...(dragDisabled ? {} : listeners)}
+          disabled={dragDisabled}
           aria-label={t("plugins.dragAria")}
-          title={t("plugins.dragAria")}
-          className="inline-flex h-8 w-6 shrink-0 touch-none cursor-grab items-center justify-center rounded text-zinc-400 opacity-70 hover:bg-zinc-100 hover:text-zinc-600 hover:opacity-100 focus-visible:opacity-100 active:cursor-grabbing dark:hover:bg-white/[0.08] dark:hover:text-zinc-200"
+          title={
+            dragDisabled ? t("plugins.reorderHintFiltered") : t("plugins.dragAria")
+          }
+          className="inline-flex h-8 w-6 shrink-0 touch-none cursor-grab items-center justify-center rounded text-zinc-400 opacity-70 hover:bg-zinc-100 hover:text-zinc-600 hover:opacity-100 focus-visible:opacity-100 active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200"
         >
           <GripVertical className="h-4 w-4" aria-hidden="true" />
         </button>
@@ -154,8 +159,10 @@ function SortablePluginRow({
         <PluginMark plugin={plugin} direction={direction} />
 
         <div
-          {...listeners}
-          className="min-w-0 flex-1 cursor-grab select-none active:cursor-grabbing"
+          {...(dragDisabled ? {} : listeners)}
+          className={`min-w-0 flex-1 select-none ${
+            dragDisabled ? "" : "cursor-grab active:cursor-grabbing"
+          }`}
         >
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
@@ -461,6 +468,9 @@ export function PluginCenterCard({
   const handleDragEnd =
     (direction: PluginDirection) => (event: DragEndEvent) => {
       setActiveDrag(null);
+      // 搜索会过滤展示列表，此时拖动排序语义含糊（全量索引 vs 可见索引），
+      // 直接禁用；清空搜索后再排序。
+      if (search.trim()) return;
       const { active, over } = event;
       if (!over || active.id === over.id) return;
       const fullIds = sortDirection(
@@ -639,6 +649,7 @@ export function PluginCenterCard({
                     plugin={plugin}
                     direction={direction}
                     busy={busyId === plugin.id}
+                    dragDisabled={search.trim().length > 0}
                     onToggle={(item) => void handleToggle(item)}
                     onRemove={setPendingRemove}
                     onPermission={(item, capability, granted) =>

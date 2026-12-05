@@ -495,7 +495,7 @@ pub async fn remove_plugin_cmd(
     let gateway = Arc::clone(&state.gateway);
     let master_key = state.master_key;
     let dtos = tokio::task::spawn_blocking(move || {
-        let (kind_str, src_str, is_builtin, was_enabled) = {
+        let (kind_str, src_str, is_builtin) = {
             let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
             let rec = reg
                 .get(&plugin_id)
@@ -504,15 +504,16 @@ pub async fn remove_plugin_cmd(
                 kind_to_str(rec.manifest.kind),
                 source_to_str(rec.source),
                 matches!(rec.source, PluginSource::Builtin),
-                rec.enabled,
             )
         };
         if !is_builtin {
             return Err("外部插件请使用卸载".to_string());
         }
 
-        // 移除入口插件等同于停用：先还原它写过的客户端配置。
-        if was_enabled {
+        // 移除入口插件等同于停用：只要仍处于 bound/drifted 状态就先还原客户端配置。
+        // 这里按实际绑定状态判断，而不是按 enabled——否则曾漂移回挂载状态的插件
+        // 在移除后会残留 Qwitch 配置。
+        {
             let ingress = {
                 let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
                 reg.get_registered_ingress_plugin(&plugin_id)
@@ -861,6 +862,7 @@ pub async fn remove_external_plugin_cmd(
     let plugins = Arc::clone(&state.plugins);
     let db = Arc::clone(&state.db);
     let gateway = Arc::clone(&state.gateway);
+    let builtin_adapters = Arc::clone(&state.builtin_adapters);
     let master_key = state.master_key;
     tokio::task::spawn_blocking(move || {
         let data_dir = host.qwitch_data_dir().map_err(|e| e.to_string())?;
@@ -887,6 +889,15 @@ pub async fn remove_external_plugin_cmd(
             let restored = reg
                 .get(&plugin_id)
                 .is_some_and(|r| r.source == PluginSource::Builtin);
+            if restored {
+                // 外部实现已从磁盘删除，必须重新挂回内置账号适配器，
+                // 否则本会话内该工具的导入/额度/签到/切号都会打到已删除目录。
+                if let Some(adapter) = builtin_adapters.get(&plugin_id) {
+                    if adapter.manifest().is_builtin {
+                        reg.register_tool_adapter(&plugin_id, Arc::clone(adapter));
+                    }
+                }
+            }
             sync_global_registry_snapshot(&reg);
             restored
         };

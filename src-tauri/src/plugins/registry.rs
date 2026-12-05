@@ -636,7 +636,7 @@ impl PluginRegistry {
                     .insert(plugin_id.to_string(), builtin_ingress);
             }
         }
-        let previous = self.registered_egress.remove(plugin_id);
+        self.registered_egress.remove(plugin_id);
         if let Some(builtin) = self.builtins.get(plugin_id) {
             self.records.insert(
                 plugin_id.to_string(),
@@ -659,9 +659,11 @@ impl PluginRegistry {
                             plugin_id.to_string(),
                             RegisteredEgress {
                                 manifest: Some(record.manifest.clone()),
-                                adapter: previous.as_ref().and_then(|e| e.adapter.clone()),
+                                // 外部实现已被卸载，绝不能继续复用它的账号适配器/探测句柄，
+                                // 否则会跨到已删除的插件目录。内置实现由命令层重新挂回。
+                                adapter: None,
                                 transport: Some(transport),
-                                discoverer: previous.as_ref().and_then(|e| e.discoverer.clone()),
+                                discoverer: None,
                             },
                         );
                     }
@@ -1203,6 +1205,7 @@ mod tests {
     #[test]
     fn external_override_and_restore_builtin_works_cleanly() {
         let mut reg = PluginRegistry::new_with_builtins();
+        reg.register_tool_adapter("trae_cn", Arc::new(StubAdapter::new("trae_cn")));
         assert!(reg.get("trae_cn").is_some());
         assert_eq!(reg.get("trae_cn").unwrap().source, PluginSource::Builtin);
 
@@ -1225,6 +1228,16 @@ mod tests {
         let restored = reg.get("trae_cn").unwrap();
         assert_eq!(restored.source, PluginSource::Builtin);
         assert!(!restored.overrides_builtin);
+        // 外部目录已删除，恢复后的句柄不得继续持有外部 adapter/discoverer，
+        // 由命令层从内置适配器表重新挂回安全的实现。
+        let handle = reg
+            .get_registered_egress("trae_cn")
+            .expect("restored handle");
+        assert!(handle.adapter.is_none(), "不得复用已卸载的外部 adapter");
+        assert!(
+            handle.discoverer.is_none(),
+            "不得复用已卸载的外部 discoverer"
+        );
     }
 
     #[test]

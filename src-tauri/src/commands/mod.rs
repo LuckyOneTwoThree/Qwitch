@@ -121,6 +121,11 @@ pub struct AppState {
     pub db: Arc<QwitchDatabase>,
     pub master_key: [u8; 32],
     pub host: Arc<dyn PlatformHost>,
+    /// 启动期构建的内置账号适配器（含 v1 迁移 shim）。
+    ///
+    /// 外部插件覆盖同 ID 内置实现后，内置 adapter 会被替换；卸载覆盖插件时
+    /// 需要用它把内置实现重新挂回，避免指向已删除的外部插件目录。
+    pub builtin_adapters: Arc<HashMap<String, Arc<dyn ToolAdapter>>>,
     pub plugins: Arc<std::sync::RwLock<crate::plugins::PluginRegistry>>,
     pub scheduler: Arc<AntiRiskScheduler>,
     pub gateway: Arc<GatewayRuntime>,

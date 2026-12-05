@@ -415,6 +415,7 @@ pub fn run() {
                 db,
                 master_key,
                 host,
+                builtin_adapters: Arc::clone(&adapters),
                 plugins,
                 scheduler,
                 gateway,

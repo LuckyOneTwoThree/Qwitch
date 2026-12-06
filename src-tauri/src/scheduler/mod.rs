@@ -91,10 +91,14 @@ impl SchedulerEventSink for AppHandle {
 
 /// 桌面端冷切号能力抽象。
 ///
-/// 豆包等工具的签到写接口把「设备 + 桌面端当前登录账号」绑死，多账号一键领取
-/// 唯一可行路径是「切到账号 → 领取 → 下一个」。批处理引擎通过本 trait 调用宿主
-/// 提供的真实切号实现（`commands::switch::perform_switch_core`），从而自身不依赖
-/// Tauri `AppHandle`，可用测试替身完整回放编排逻辑。
+/// 供「签到写接口绑定桌面端当前登录账号」的工具做多账号串行冷切领取（切到账号 →
+/// 领取 → 下一个）。批处理引擎通过本 trait 调用宿主提供的真实切号实现
+/// （`commands::switch::perform_switch_core`），从而自身不依赖 Tauri `AppHandle`，
+/// 可用测试替身完整回放编排逻辑。
+///
+/// 注意：豆包已改为卡片手动两级领取（`claim_requires_client_switch = false`），
+/// 内置工具当前都不会再进入这条冷切批量路径，本引擎只对声明需要冷切的
+/// 外部插件生效。
 #[async_trait::async_trait]
 pub trait ClientSwitcher: Send + Sync {
     /// 把本机桌面客户端切到目标账号（关→备份→写会话→拉起→存活确认→落盘活跃）。
@@ -698,11 +702,15 @@ impl AntiRiskScheduler {
         Ok(())
     }
 
-    /// 串行冷切批量领取（豆包等「签到绑定桌面在登账号」的工具）。
+    /// 串行冷切批量领取（签到绑定桌面在登账号的工具）。
     ///
     /// 与 `run_daily_claim_batch_with_sink` 的纯网络循环不同：本引擎在领取前会先通过
     /// `switcher` 把本机桌面客户端切到目标账号，再调用 `claim_daily`（此时 `active_uid`
     /// 校验才会通过），逐账号串行执行、失败隔离，结束切回原始在登账号。
+    ///
+    /// 只有 `claim_requires_client_switch = true` 的工具会走这里；豆包已改为手动两级
+    /// 领取（该标志为 false），因此内置工具当前都不进入本引擎，它只服务声明需要
+    /// 冷切的外部插件。下方针对豆包写的 3s/6s 重试与设备级跳过也随之只对外部插件生效。
     ///
     /// 调用方必须已持有 queue_lock（见 queue_lock()），本函数内部**不再**获取队列锁，
     /// 但每个账号切换时会短暂持有切号哨兵（由 `switcher` 实现负责）。

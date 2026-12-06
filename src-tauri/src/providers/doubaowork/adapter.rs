@@ -65,6 +65,7 @@ const DEFAULT_PROFILE_NAME: &str = "Default";
 /// 历史设备级每日签到标记的 key。现已不再使用：官方活动规则只规定
 /// 「每日签到每天可领取 1 次、次日刷新」（按账号），没有设备配额；
 /// 早期把 710010702 归因为「按设备每日一次」属误判，故不再写/读该标记。
+/// 老库里的残留行由 storage::init_schema 启动时清理。
 pub const DOUBAOWORK_DEVICE_CLAIM_KEY: &str = "doubaowork_desktop_client";
 
 const MAX_SNAPSHOT_ZIP_BYTES: usize = 80 * 1024 * 1024;
@@ -1098,8 +1099,9 @@ impl DoubaoWorkAdapter {
     ///
     /// 官方客户端 2.37.19 的侧边栏签到按钮（`s2-ug-sidebar-popup-host` /
     /// `s2-ug-sidebar-landing-popup`）就是调它，`interactionType` 为 `CheckIn`。
-    /// 早期误以为它已废弃（因为实测恒返回 AGW 兜底码 `710010702`），实际原因是
-    /// **该账号的活动试用天数超过 20 天上限**，服务端发放校验抛异常；正常账号可用。
+    /// 早期误以为它已废弃（因为实测恒返回 AGW 兜底码 `710010702`）；现在已知
+    /// 710010702 是通用兜底码（今天已签 / 未获资格 / 风控 / 时机不对都会返回），
+    /// 正常账号可用。
     async fn post_landing_checkin_claim(
         &self,
         cookie: &str,
@@ -1198,9 +1200,9 @@ impl DoubaoWorkAdapter {
                         format!("豆包工作每日签到未完成：{msg}")
                     },
                 },
-                // 710010702 是服务端发放校验抛异常后的 AGW 兜底码。已知最常见的
-                // 触发原因是活动试用天数超上限，此处给出可执行的原因提示，
-                // 而不是含糊的「系统错误」。
+                // 710010702 是服务端发放校验抛异常后的 AGW 兜底码：今天已签过、
+                // 账号未获活动资格、被风控、请求时机不对都会返回它。这里给出可执行
+                // 的原因提示，而不是含糊的「系统错误」。
                 Err(AdapterError::Unified {
                     code: UnifiedErrorCode::UnsupportedCapability,
                     message,

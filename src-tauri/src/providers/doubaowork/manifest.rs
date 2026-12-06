@@ -22,7 +22,10 @@ pub fn manifest() -> PluginManifest {
                 supports_quota_query: true,
                 supports_daily_claim: true,
                 supports_client_switch: true,
-                claim_requires_client_switch: true,
+                // 与 adapter.rs 的 AdapterCapabilities 保持一致：领取不再强制冷切，
+                // 批量/自动领取不会为豆包串行杀启客户端（改为卡片手动两级领取）。
+                // 两处若不一致，插件中心声明的能力会与实际行为对不上。
+                claim_requires_client_switch: false,
                 supports_multi_instance: false,
                 concurrent_with_desktop_client: true,
                 token_switch: TokenSwitchPolicy::Never,

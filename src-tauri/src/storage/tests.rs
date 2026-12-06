@@ -1818,3 +1818,58 @@ fn different_credentials_are_not_merged_into_fallback_row() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn reopen_purges_legacy_doubaowork_claim_markers_only() {
+    let db_path = temp_db_path("legacy_markers");
+    {
+        let db = QwitchDatabase::open(&db_path).expect("open db");
+        db.set_setting(
+            "doubaowork_claim_reject:acc-1",
+            "\"2026-12-04T10:00:00+08:00\"",
+        )
+        .expect("set reject");
+        db.set_setting(
+            "daily_claim_device_limit:doubaowork:doubaowork_desktop_client",
+            "\"2026-12-04T10:00:00+08:00\"",
+        )
+        .expect("set device marker");
+        // 其它工具的设备级标记仍在使用（Trae CN 按设备每日一次），不能被误删
+        db.set_setting(
+            "daily_claim_device_limit:trae_cn:trae_device",
+            "\"2026-12-04T10:00:00+08:00\"",
+        )
+        .expect("set trae marker");
+        db.set_setting("app.settings", r#"{"jitterMinMs":2000}"#)
+            .expect("set app settings");
+    }
+
+    // 重开库：init_schema 会清掉已废弃的豆包标记
+    let db = QwitchDatabase::open(&db_path).expect("reopen db");
+    assert!(
+        db.get_setting("doubaowork_claim_reject:acc-1")
+            .expect("get reject")
+            .is_none(),
+        "废弃的豆包当日拒绝标记应在启动时清理"
+    );
+    assert!(
+        db.get_setting("daily_claim_device_limit:doubaowork:doubaowork_desktop_client")
+            .expect("get device marker")
+            .is_none(),
+        "废弃的豆包设备级标记应在启动时清理"
+    );
+    assert!(
+        db.get_setting("daily_claim_device_limit:trae_cn:trae_device")
+            .expect("get trae marker")
+            .is_some(),
+        "其它工具仍在使用的设备级标记不能被误删"
+    );
+    assert!(
+        db.get_setting("app.settings")
+            .expect("get app settings")
+            .is_some(),
+        "无关设置不能被误删"
+    );
+
+    let _ = std::fs::remove_file(&db_path);
+}

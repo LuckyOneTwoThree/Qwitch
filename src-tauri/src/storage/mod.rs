@@ -423,6 +423,16 @@ impl QwitchDatabase {
             &conn,
             "ALTER TABLE plugin_states ADD COLUMN added INTEGER NOT NULL DEFAULT 1",
         )?;
+        // 豆包「设备每日一次 / 当日被拒」标记已废弃：官方规则是按账号每天一次，
+        // 这两类 key（`doubaowork_claim_reject:<id>` 与
+        // `daily_claim_device_limit:doubaowork:*`）不再有任何读取点。
+        // 启动时清一次，避免老版本留下的行永久占着 KV 表。
+        let _ = conn.execute(
+            "DELETE FROM app_settings
+             WHERE key LIKE 'doubaowork_claim_reject:%'
+                OR key LIKE 'daily_claim_device_limit:doubaowork:%'",
+            [],
+        );
         Ok(())
     }
 
@@ -1812,8 +1822,10 @@ fn map_account_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountSummary> 
     })
 }
 
-/// 豆包「按设备每日一次」领取阻断的设置 key：当日该账号被服务端 710010702
-/// 拒绝过（值为拒绝时刻，按 CST 日判定）。scheduler 领取跳过时写入。
+/// 历史遗留：豆包「按设备每日一次」领取阻断的设置 key。
+///
+/// 已废弃——710010702 是 AGW 通用兜底码，不再据此写/读任何当日阻断标记。
+/// 保留本函数只为删号时回收老版本可能留下的行（`init_schema` 启动时也会整体清一次）。
 pub fn doubaowork_claim_reject_key(account_id: &str) -> String {
     format!("doubaowork_claim_reject:{account_id}")
 }

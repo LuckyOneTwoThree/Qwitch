@@ -217,8 +217,8 @@ export function selectClaimCandidates(
     if (isAccountClaimBlockedByMissingSnapshot(acc, adapters)) {
       return false;
     }
-    // 豆包「按设备每日一次」今日不可领（含用户显式指定的 targetIds）：
-    // 确定性拒绝，纳入候选只会白白冷切一次。
+    // 历史遗留：claimBlockReason（豆包「按设备每日一次」阻断）后端已恒为 null，
+    // 保留判断只为兼容旧库/旧快照；命中时纳入候选只会白白打一次接口。
     if (acc.claimBlockReason) {
       return false;
     }
@@ -313,8 +313,8 @@ export function selectScopedStats(
         // 避免徽标显示「N 待领」却批量领取时全部失败。
         unclaimedSnapshotMissingCount += 1;
       } else if (acc.claimBlockReason) {
-        // 豆包「按设备每日一次」今日不可领：服务端状态仍是 available，但确定性
-        // 拒绝领取，归入独立提示而非「待领」，避免用户反复点领取。
+        // 历史遗留：claimBlockReason 后端已恒为 null（710010702 是通用兜底码，
+        // 不能据此把账号锁一天），本分支当前不可达，保留只为口径完整。
         claimBlockedCount += 1;
       } else {
         const effectiveClaim = getEffectiveClaimStatus(acc);
@@ -350,14 +350,17 @@ export function selectScopedStats(
   }
 
   let claimBadgeText = t("claim.badge.none");
-  if (claimableCount > 0) {
-    claimBadgeText = t("claim.badge.claimable", { count: claimableCount });
+  // 顺序按「一键领取能不能覆盖」排：手动领取型工具虽计入 claimableCount，
+  // 但批量队列覆盖不到，若先判 claimableCount 会让 claim.badge.manual 永远不可达
+  // （manual ⊆ claimable），只剩手动账号时徽标仍写「N 待领」，与按钮消失矛盾。
+  if (batchClaimableCount > 0) {
+    claimBadgeText = t("claim.badge.claimable", { count: batchClaimableCount });
+  } else if (manualClaimCount > 0) {
+    claimBadgeText = t("claim.badge.manual", { count: manualClaimCount });
   } else if (unclaimedAuthMissingCount > 0) {
     claimBadgeText = t("claim.badge.authMissing", { count: unclaimedAuthMissingCount });
   } else if (unclaimedSnapshotMissingCount > 0) {
     claimBadgeText = t("claim.badge.snapshotMissing", { count: unclaimedSnapshotMissingCount });
-  } else if (manualClaimCount > 0) {
-    claimBadgeText = t("claim.badge.manual", { count: manualClaimCount });
   } else if (claimBlockedCount > 0) {
     claimBadgeText = t("claim.badge.blocked", { count: claimBlockedCount });
   } else if (unknownClaimCount > 0) {

@@ -64,6 +64,7 @@ import { getToolBrandMeta, getVisibleTools } from "../domain/toolRegistry";
 import {
   isAccountClaimable,
   isAccountNeedingAttention,
+  isManualClaimOnlyTool,
   selectScopeAccounts,
   selectScopedStats,
   sortAccountsForFlatView,
@@ -349,6 +350,7 @@ export function Dashboard({
   // 「需手动领取」跳转定位：短暂高亮目标卡片/行
   const [focusAccountId, setFocusAccountId] = useState<string | null>(null);
   const focusAccountTimerRef = useRef<number | null>(null);
+  const focusScrollTimerRef = useRef<number | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const detailReturnFocusRef = useRef<HTMLElement | null>(null);
   const [logActionFilter, setLogActionFilter] = useState<LogActionFilter>("all");
@@ -1092,8 +1094,10 @@ export function Dashboard({
    * 并短暂高亮，省得用户自己在长列表里找。
    */
   const handleFocusManualClaim = useCallback(() => {
-    const target = accounts.find(
-      (acc) => acc.toolId === "doubaowork" && isAccountClaimable(acc, adapters)
+    // 在当前作用域里找（而非全量 accounts）：按钮只在作用域含手动领取账号时出现，
+    // 目标必须与统计口径一致，否则会跳到一个当前视图里根本不存在的账号。
+    const target = scopeAccounts.find(
+      (acc) => isManualClaimOnlyTool(acc.toolId) && isAccountClaimable(acc, adapters)
     );
     if (searchQuery.trim()) setSearchQuery("");
     setStatusFilter("claimable");
@@ -1101,9 +1105,13 @@ export function Dashboard({
     if (focusAccountTimerRef.current !== null) {
       window.clearTimeout(focusAccountTimerRef.current);
     }
+    if (focusScrollTimerRef.current !== null) {
+      window.clearTimeout(focusScrollTimerRef.current);
+    }
     setFocusAccountId(target.id);
     // 等筛选后的列表渲染完再滚动
-    window.setTimeout(() => {
+    focusScrollTimerRef.current = window.setTimeout(() => {
+      focusScrollTimerRef.current = null;
       // jsdom / 老 WebView 可能没有 scrollIntoView，缺失时静默跳过（高亮仍生效）
       document
         .getElementById(`account-${target.id}`)
@@ -1113,12 +1121,15 @@ export function Dashboard({
       focusAccountTimerRef.current = null;
       setFocusAccountId(null);
     }, 2600);
-  }, [accounts, adapters, searchQuery]);
+  }, [scopeAccounts, adapters, searchQuery]);
 
   useEffect(
     () => () => {
       if (focusAccountTimerRef.current !== null) {
         window.clearTimeout(focusAccountTimerRef.current);
+      }
+      if (focusScrollTimerRef.current !== null) {
+        window.clearTimeout(focusScrollTimerRef.current);
       }
     },
     []
@@ -1790,8 +1801,8 @@ export function Dashboard({
                         {t("dashboard.missingSnapshotCount", { count: scopedStats.unclaimedSnapshotMissingCount })}
                       </button>
                     ) : scopedStats.claimBlockedCount > 0 ? (
-                      // 非交互徽章：今日不可领是正常业务状态（按设备每日一次），
-                      // 不是待完善，点击过滤没有意义
+                      // 非交互徽章：历史遗留分支（claimBlockReason 后端已恒为 null，
+                      // 当前不可达），今日不可领属正常业务状态，点击过滤没有意义
                       <span
                         className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-zinc-300/70 bg-zinc-100/80 px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:border-zinc-600/40 dark:bg-zinc-800/60 dark:text-zinc-300"
                       >

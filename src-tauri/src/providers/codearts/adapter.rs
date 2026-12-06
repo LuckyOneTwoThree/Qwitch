@@ -1992,6 +1992,7 @@ impl ToolAdapter for CodeArtsAdapter {
             };
             return Ok(ClaimResult {
                 claimed: false,
+                follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: msg.into(),
                 updated_quota,
             });
@@ -2001,6 +2002,7 @@ impl ToolAdapter for CodeArtsAdapter {
         if campaign_id.is_empty() {
             return Ok(ClaimResult {
                 claimed: false,
+                follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "码道每日签到活动缺少 campaignId，已跳过".into(),
                 updated_quota: None,
             });
@@ -2065,6 +2067,7 @@ impl ToolAdapter for CodeArtsAdapter {
         };
         Ok(ClaimResult {
             claimed: true,
+            follow_up: crate::adapter::ClaimFollowUp::None,
             reward_summary: summary,
             updated_quota: None,
         })

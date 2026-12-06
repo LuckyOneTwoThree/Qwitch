@@ -58,12 +58,32 @@ pub struct AdapterManifest {
     pub capabilities: AdapterCapabilities,
 }
 
+/// 领取结果对「用户 / 桌面客户端」的后续要求。
+///
+/// 放在结果里，而不是让命令层与调度器靠 `reward_summary` 文案反推：
+/// 此前 `contains("暂不支持每日签到")` / `contains("710010702")` 决定是否引导用户、
+/// 是否重试，改一句提示文案就会静默失效。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimFollowUp {
+    /// 已完成，或失败原因不需要用户介入
+    #[default]
+    None,
+    /// 需要用户在桌面客户端内完成签到（如豆包 710010702）
+    NeedsClientSignIn,
+    /// 账号未投放签到任务：确定性结论，打开客户端也没用
+    NotDelivered,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaimResult {
     pub claimed: bool,
     pub reward_summary: String,
     pub updated_quota: Option<QuotaSnapshot>,
+    /// 后续动作语义（见 [`ClaimFollowUp`]）；旧插件响应缺该字段时按 `None` 处理。
+    #[serde(default)]
+    pub follow_up: ClaimFollowUp,
 }
 
 const INLINE_BACKUP_THRESHOLD_BYTES: u64 = 256 * 1024;

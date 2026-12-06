@@ -2281,6 +2281,7 @@ impl ToolAdapter for TraeAdapter {
         if current_status == ClaimStatus::Claimed {
             return Ok(ClaimResult {
                 claimed: false,
+                follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "今日已签过".into(),
                 updated_quota: match precheck {
                     Some(q) => Some(q.clone()),
@@ -2291,6 +2292,7 @@ impl ToolAdapter for TraeAdapter {
         if current_status == ClaimStatus::Unsupported {
             return Ok(ClaimResult {
                 claimed: false,
+                follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "当前账号暂不支持每日签到".into(),
                 updated_quota: None,
             });
@@ -2346,6 +2348,7 @@ impl ToolAdapter for TraeAdapter {
                     refreshed.claim_status = ClaimStatus::Claimed;
                     return Ok(ClaimResult {
                         claimed: false,
+                        follow_up: crate::adapter::ClaimFollowUp::None,
                         reward_summary: "今日已签过".into(),
                         updated_quota: Some(refreshed),
                     });
@@ -2393,6 +2396,7 @@ impl ToolAdapter for TraeAdapter {
                 refreshed.claim_status = ClaimStatus::Claimed;
                 return Ok(ClaimResult {
                     claimed: false,
+                    follow_up: crate::adapter::ClaimFollowUp::None,
                     reward_summary: "今日已签过".into(),
                     updated_quota: Some(refreshed),
                 });
@@ -2417,6 +2421,7 @@ impl ToolAdapter for TraeAdapter {
 
         Ok(ClaimResult {
             claimed: true,
+            follow_up: crate::adapter::ClaimFollowUp::None,
             reward_summary,
             updated_quota: refreshed,
         })

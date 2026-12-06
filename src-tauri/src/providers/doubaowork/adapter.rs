@@ -1156,6 +1156,7 @@ impl DoubaoWorkAdapter {
                 };
                 return Ok(ClaimResult {
                     claimed: true,
+                    follow_up: crate::adapter::ClaimFollowUp::None,
                     reward_summary,
                     updated_quota: finalize_claimed_quota(
                         self.inspect_quota(cred).await.ok(),
@@ -1172,6 +1173,7 @@ impl DoubaoWorkAdapter {
             if is_idempotent_claimed_phrase(msg) || is_idempotent_claimed_phrase(nested_msg) {
                 return Ok(ClaimResult {
                     claimed: false,
+                    follow_up: crate::adapter::ClaimFollowUp::None,
                     reward_summary: "今日已签过".into(),
                     updated_quota: finalize_claimed_quota(
                         self.inspect_quota(cred).await.ok(),
@@ -2275,6 +2277,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
                 ClaimStatus::Claimed => {
                     return Ok(ClaimResult {
                         claimed: false,
+                        follow_up: crate::adapter::ClaimFollowUp::None,
                         reward_summary: "今日已签过".into(),
                         updated_quota: Some(q.clone()),
                     });
@@ -2282,6 +2285,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
                 ClaimStatus::Unsupported => {
                     return Ok(ClaimResult {
                         claimed: false,
+                        follow_up: crate::adapter::ClaimFollowUp::NotDelivered,
                         reward_summary: "当前账号暂不支持每日签到".to_string(),
                         updated_quota: None,
                     });
@@ -2297,6 +2301,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
                 DailyCheckinShape::State(true, _days) => {
                     return Ok(ClaimResult {
                         claimed: false,
+                        follow_up: crate::adapter::ClaimFollowUp::None,
                         reward_summary: "今日已签过".into(),
                         updated_quota: finalize_claimed_quota(
                             self.inspect_quota(cred).await.ok(),
@@ -2310,6 +2315,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
                     // 打开客户端也没用，直接如实回报。
                     return Ok(ClaimResult {
                         claimed: false,
+                        follow_up: crate::adapter::ClaimFollowUp::NotDelivered,
                         reward_summary: "当前账号暂不支持每日签到".into(),
                         updated_quota: None,
                     });
@@ -2339,6 +2345,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
                 if Self::claim_status_from_landing(&landing) == ClaimStatus::Claimed {
                     return Ok(ClaimResult {
                         claimed: false,
+                        follow_up: crate::adapter::ClaimFollowUp::None,
                         reward_summary: "今日已签过".into(),
                         updated_quota: finalize_claimed_quota(
                             self.inspect_quota(cred).await.ok(),
@@ -2367,6 +2374,7 @@ impl ToolAdapter for DoubaoWorkAdapter {
                 // 这里只如实回报，不写任何当日阻断标记。
                 Ok(ClaimResult {
                     claimed: false,
+                    follow_up: crate::adapter::ClaimFollowUp::NeedsClientSignIn,
                     reward_summary: "服务端未接受本次签到（710010702）。可能是今天已经签过、该账号暂未获得活动资格，或需要在客户端内完成签到；可稍后重试，或在豆包客户端里确认今日状态".into(),
                     updated_quota: None,
                 })
@@ -3611,6 +3619,94 @@ mod tests {
     /// 回归：v3 含 daily_signin 但缺 daily_checkin 时，`inspect_quota` 不能判成
     /// `Unsupported`（终态会隐藏领取入口），`claim_daily` 也不能直接回「暂不支持」
     /// 而跳过写接口。
+    /// 回归：领取结果的「后续动作」必须结构化（`follow_up`），
+    /// 不能靠 command / scheduler 去匹配 `reward_summary` 文案——
+    /// 改一句提示就会静默失效。
+    #[tokio::test]
+    async fn claim_reports_follow_up_instead_of_relying_on_text() {
+        use crate::adapter::ClaimFollowUp;
+
+        let cred = CredentialEnvelope {
+            tool_id: "doubaowork".to_string(),
+            uid: "778899".to_string(),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::Token {
+                access_token: "sessionid=valid-cookie; odin_tt=xyz".to_string(),
+                refresh_token: None,
+                expires_at: None,
+                extra: HashMap::new(),
+            },
+        };
+
+        // 1) 任务列表非空但没有 daily_signin → NotDelivered（且不应打写接口）
+        let server = MockServer::start().await;
+        let adapter = DoubaoWorkAdapter::with_base_urls(server.uri(), server.uri());
+        Mock::given(method("POST"))
+            .and(path("/alice/ug/campaign/v3/detail/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "data": { "tasks": [{ "campaign_code": "points_milestone_500" }] }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/alice/ug/campaign/landing/checkin"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"code": 0})))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let not_delivered = adapter.claim_daily(&cred, None).await.expect("claim");
+        assert!(!not_delivered.claimed);
+        assert_eq!(not_delivered.follow_up, ClaimFollowUp::NotDelivered);
+
+        // 2) 写接口返回 710010702 → NeedsClientSignIn
+        let server2 = MockServer::start().await;
+        let adapter2 = DoubaoWorkAdapter::with_base_urls(server2.uri(), server2.uri());
+        Mock::given(method("POST"))
+            .and(path("/alice/ug/campaign/v3/detail/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "data": {
+                    "tasks": [{
+                        "campaign_code": "daily_signin",
+                        "daily_checkin": { "checked_in_today": false, "continuous_days": 0 }
+                    }]
+                }
+            })))
+            .mount(&server2)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/alice/ug/campaign/landing/get"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "data": {
+                    "chosen_type": 3,
+                    "landing_cards": [{
+                        "card_code": "daily_signin",
+                        "buttons": [{ "interaction_type": 2, "button_id": "checkin" }]
+                    }]
+                }
+            })))
+            .mount(&server2)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/alice/ug/campaign/landing/checkin"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "code": 710010702, "msg": "system error" })),
+            )
+            .mount(&server2)
+            .await;
+
+        let needs_client = adapter2.claim_daily(&cred, None).await.expect("claim");
+        assert!(!needs_client.claimed);
+        assert_eq!(needs_client.follow_up, ClaimFollowUp::NeedsClientSignIn);
+        // 文案仍可读，但语义不再依赖它
+        assert!(needs_client.reward_summary.contains("710010702"));
+    }
+
     #[tokio::test]
     async fn incomplete_daily_checkin_keeps_claim_reachable() {
         let server = MockServer::start().await;

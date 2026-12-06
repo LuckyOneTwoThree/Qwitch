@@ -691,8 +691,10 @@ pub async fn claim_daily_http(
             );
             emit(&summary.id);
             // 「该账号没有签到任务」是确定性结论，打开客户端也没用，只做信息提示；
-            // 其余未完成（710010702 / 接口异常）才引导到客户端手动签到。
-            let needs_client = !confirmed && !result.reward_summary.contains("暂不支持每日签到");
+            // 只有适配器显式声明「需要用户在客户端内完成」时才引导，
+            // 不再靠 reward_summary 文案反推（改文案就静默失效）。
+            let needs_client =
+                !confirmed && result.follow_up == crate::adapter::ClaimFollowUp::NeedsClientSignIn;
             Ok(HttpClaimResult {
                 claimed: result.claimed,
                 needs_client,

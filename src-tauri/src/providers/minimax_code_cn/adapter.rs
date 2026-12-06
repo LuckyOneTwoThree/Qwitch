@@ -1307,6 +1307,7 @@ impl ToolAdapter for MiniMaxAdapter {
             ClaimStatus::Claimed => {
                 return Ok(ClaimResult {
                     claimed: false,
+                    follow_up: crate::adapter::ClaimFollowUp::None,
                     reward_summary: "今日已领取签到积分".into(),
                     updated_quota: match precheck {
                         Some(q) => Some(q.clone()),
@@ -1317,6 +1318,7 @@ impl ToolAdapter for MiniMaxAdapter {
             ClaimStatus::Unsupported => {
                 return Ok(ClaimResult {
                     claimed: false,
+                    follow_up: crate::adapter::ClaimFollowUp::None,
                     reward_summary: "当前账号暂不支持每日签到".into(),
                     updated_quota: None,
                 });
@@ -1356,6 +1358,7 @@ impl ToolAdapter for MiniMaxAdapter {
 
         Ok(ClaimResult {
             claimed: confirmed_claimed,
+            follow_up: crate::adapter::ClaimFollowUp::None,
             reward_summary: if confirmed_claimed && points > 0 {
                 format!("成功领取 {points} 积分")
             } else if confirmed_claimed {

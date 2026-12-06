@@ -950,10 +950,11 @@ impl AntiRiskScheduler {
                             code: UnifiedErrorCode::UnsupportedCapability,
                             ..
                         }) => true,
-                        Ok(result) if !result.claimed => {
-                            result.reward_summary.contains("暂不支持每日签到")
-                                || result.reward_summary.contains("710010702")
-                        }
+                        Ok(result) if !result.claimed => matches!(
+                            result.follow_up,
+                            crate::adapter::ClaimFollowUp::NeedsClientSignIn
+                                | crate::adapter::ClaimFollowUp::NotDelivered
+                        ),
                         _ => false,
                     };
                     if !needs_retry {
@@ -1598,6 +1599,7 @@ mod tests {
                 claim_fn: StdMutex::new(Box::new(|_, _| {
                     Ok(ClaimResult {
                         claimed: true,
+                        follow_up: crate::adapter::ClaimFollowUp::None,
                         reward_summary: "+100 Credits".into(),
                         updated_quota: Some(snapshot(ClaimStatus::Claimed)),
                     })
@@ -1780,6 +1782,7 @@ mod tests {
             claim_calls_inner.lock().unwrap().push(cred.uid.clone());
             Ok(ClaimResult {
                 claimed: true,
+                follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "成功领取 +100".into(),
                 updated_quota: Some(snapshot(ClaimStatus::Claimed)),
             })
@@ -2255,6 +2258,7 @@ mod tests {
             claim_calls_inner.lock().unwrap().push(cred.uid.clone());
             Ok(ClaimResult {
                 claimed: true,
+                follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "成功领取 +100".into(),
                 updated_quota: Some(snapshot(ClaimStatus::Claimed)),
             })

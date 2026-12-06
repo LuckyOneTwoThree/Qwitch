@@ -1293,6 +1293,7 @@ impl ToolAdapter for LobsterAiAdapter {
                 ClaimStatus::Claimed => {
                     return Ok(ClaimResult {
                         claimed: false,
+                        follow_up: crate::adapter::ClaimFollowUp::None,
                         reward_summary: "今日已签过".into(),
                         updated_quota: Some(q.clone()),
                     });
@@ -1300,6 +1301,7 @@ impl ToolAdapter for LobsterAiAdapter {
                 ClaimStatus::Unsupported => {
                     return Ok(ClaimResult {
                         claimed: false,
+                        follow_up: crate::adapter::ClaimFollowUp::None,
                         reward_summary: "当前账号暂无可用的每日签到活动".into(),
                         updated_quota: None,
                     });
@@ -1313,6 +1315,7 @@ impl ToolAdapter for LobsterAiAdapter {
         else {
             return Ok(ClaimResult {
                 claimed: false,
+                follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "当前账号暂无可用的每日签到活动".into(),
                 updated_quota: self.inspect_quota(cred).await.ok(),
             });
@@ -1329,6 +1332,7 @@ impl ToolAdapter for LobsterAiAdapter {
         {
             return Ok(ClaimResult {
                 claimed: false,
+                follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "今日已签过".into(),
                 updated_quota: finalize_claimed_quota(
                     self.inspect_quota(cred).await.ok(),
@@ -1344,6 +1348,7 @@ impl ToolAdapter for LobsterAiAdapter {
         {
             return Ok(ClaimResult {
                 claimed: false,
+                follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "本期签到天数已全部领完或活动未开启".into(),
                 updated_quota: self.inspect_quota(cred).await.ok(),
             });
@@ -1374,6 +1379,7 @@ impl ToolAdapter for LobsterAiAdapter {
             let refreshed = finalize_claimed_quota(self.inspect_quota(cred).await.ok(), precheck);
             return Ok(ClaimResult {
                 claimed: true,
+                follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary,
                 updated_quota: refreshed,
             });
@@ -1386,6 +1392,7 @@ impl ToolAdapter for LobsterAiAdapter {
         if code == Some(51104) || is_idempotent_claimed_phrase(msg) {
             return Ok(ClaimResult {
                 claimed: false,
+                follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "今日已签过".into(),
                 updated_quota: finalize_claimed_quota(
                     self.inspect_quota(cred).await.ok(),
@@ -1397,6 +1404,7 @@ impl ToolAdapter for LobsterAiAdapter {
         if matches!(code, Some(51100 | 51101)) {
             return Ok(ClaimResult {
                 claimed: false,
+                follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "当前账号暂无可用的每日签到活动".into(),
                 updated_quota: self.inspect_quota(cred).await.ok(),
             });

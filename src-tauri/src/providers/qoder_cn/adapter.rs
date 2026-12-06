@@ -1195,6 +1195,7 @@ impl ToolAdapter for QoderAdapter {
             let refreshed = Some(Self::build_quota_snapshot(&payload));
             return Ok(ClaimResult {
                 claimed: false,
+                follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: msg,
                 updated_quota: refreshed,
             });
@@ -1346,6 +1347,7 @@ impl ToolAdapter for QoderAdapter {
         };
         Ok(ClaimResult {
             claimed: claimed_any,
+            follow_up: crate::adapter::ClaimFollowUp::None,
             reward_summary,
             updated_quota: refreshed,
         })

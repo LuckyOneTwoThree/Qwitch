@@ -1799,6 +1799,7 @@ impl ToolAdapter for WorkBuddyAdapter {
         if current.claim_status == ClaimStatus::Claimed {
             return Ok(ClaimResult {
                 claimed: false,
+                follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "今日已签过".into(),
                 updated_quota: Some(current),
             });
@@ -1860,6 +1861,7 @@ impl ToolAdapter for WorkBuddyAdapter {
             refreshed.claim_status = ClaimStatus::Claimed;
             return Ok(ClaimResult {
                 claimed: false,
+                follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "今日已签过".into(),
                 updated_quota: Some(refreshed),
             });
@@ -1911,6 +1913,7 @@ impl ToolAdapter for WorkBuddyAdapter {
 
         Ok(ClaimResult {
             claimed: true,
+            follow_up: crate::adapter::ClaimFollowUp::None,
             reward_summary,
             updated_quota: Some(refreshed),
         })

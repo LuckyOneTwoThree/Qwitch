@@ -118,6 +118,22 @@ fn sanitize_device_param(raw: &str) -> Option<String> {
     Some(s.to_string())
 }
 
+/// v3 detail 里签到任务的形态分类。
+///
+/// `daily_checkin_state` 返回 `None` 有三种成因，含义完全不同；判定「未投放」这个
+/// **终态**（UI 会隐藏领取入口）之前必须用 [`DoubaoWorkAdapter::daily_checkin_shape`]
+/// 区分，否则会把「数据没就绪」误判成「账号没有签到任务」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DailyCheckinShape {
+    /// 读到了权威的 `daily_signin.daily_checkin`：`(已签, 连续天数)`
+    State(bool, i64),
+    /// 任务列表非空且**确实不含** `daily_signin`：账号未投放签到任务（终态）
+    NotDelivered,
+    /// 任务列表缺失/为空，或含 `daily_signin` 但缺 `daily_checkin`：
+    /// 活动数据未下发 / 服务端降级 / 结构不完整，不能下结论
+    Indeterminate,
+}
+
 impl DoubaoWorkAdapter {
     pub fn new() -> Self {
         Self::with_bases(DEFAULT_WEB_BASE, DEFAULT_ACCOUNTS_BASE, None)
@@ -1023,8 +1039,9 @@ impl DoubaoWorkAdapter {
 
     /// 从 v3 detail 中读 `daily_signin.daily_checkin`。
     ///
-    /// 返回 `(checked_in_today, continuous_days)`；结构缺失时返回 `None`
-    /// （表示该账号没有投放签到任务，而不是「没签」）。
+    /// 返回 `(checked_in_today, continuous_days)`；结构缺失时返回 `None`。
+    /// 注意 `None` 有**三种**成因，含义完全不同，判定终态前必须用
+    /// [`Self::daily_checkin_shape`] 区分，不能只看「任务列表是否为空」。
     fn daily_checkin_state(v3: &Value) -> Option<(bool, i64)> {
         let tasks = v3.get("tasks").and_then(|v| v.as_array())?;
         let task = tasks.iter().find(|t| {
@@ -1041,6 +1058,40 @@ impl DoubaoWorkAdapter {
             .and_then(int_field)
             .unwrap_or(0);
         Some((checked, days))
+    }
+
+    fn daily_checkin_shape(v3: &Value) -> DailyCheckinShape {
+        if let Some((checked, days)) = Self::daily_checkin_state(v3) {
+            return DailyCheckinShape::State(checked, days);
+        }
+        let tasks = v3.get("tasks").and_then(|v| v.as_array());
+        let has_tasks = tasks.is_some_and(|list| !list.is_empty());
+        // 关键：有 daily_signin 任务却读不到 daily_checkin，属于结构不完整，
+        // 绝不能判成「未投放」——账号大概率是投放了签到任务的。
+        let has_signin_task = tasks.is_some_and(|list| {
+            list.iter().any(|t| {
+                t.get("campaign_code")
+                    .and_then(non_empty_str)
+                    .is_some_and(|c| c == DAILY_SIGNIN_ITEM_CODE)
+            })
+        });
+        if has_tasks && !has_signin_task {
+            DailyCheckinShape::NotDelivered
+        } else {
+            DailyCheckinShape::Indeterminate
+        }
+    }
+
+    /// 任务列表里出现过的 `campaign_code`，用于诊断日志。
+    fn v3_task_codes(v3: &Value) -> Vec<String> {
+        v3.get("tasks")
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|t| t.get("campaign_code").and_then(non_empty_str))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// 每日签到的写接口：`POST /alice/ug/campaign/landing/checkin`。
@@ -2141,37 +2192,29 @@ impl ToolAdapter for DoubaoWorkAdapter {
         // 认证/风控/限流错误向上熔断，其余异常降级为 Unknown。
         //
         // 注意 `Unsupported` 是「账号确实没有投放签到任务」的终态，UI 会隐藏领取
-        // 入口。只有「任务列表非空、但里面没有 daily_signin」才配得上这个结论；
-        // 任务列表缺失/为空（活动数据尚未下发、新一天刷新窗口、服务端降级）必须
-        // 判为 Unknown，否则卡片会像「已领/无活动」一样静默，用户无从重试。
+        // 入口。只有「任务列表非空、且确实不含 daily_signin」才配得上这个结论；
+        // 任务列表缺失/为空，或含 daily_signin 却缺 daily_checkin（活动数据尚未下发、
+        // 新一天刷新窗口、服务端降级）必须判为 Unknown，否则卡片会像「已领/无活动」
+        // 一样静默，用户无从重试。
         let mut claim_status = match self.fetch_campaign_v3_detail(&cookie, cred).await {
-            Ok(v3) => {
-                let tasks = v3.get("tasks").and_then(|v| v.as_array());
-                let has_tasks = tasks.is_some_and(|list| !list.is_empty());
-                match Self::daily_checkin_state(&v3) {
-                    Some((true, _)) => ClaimStatus::Claimed,
-                    Some((false, _)) => ClaimStatus::Available,
-                    None if has_tasks => {
-                        let codes: Vec<String> = tasks
-                            .map(|list| {
-                                list.iter()
-                                    .filter_map(|t| t.get("campaign_code").and_then(non_empty_str))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        eprintln!(
-                            "[doubaowork][quota] v3 有任务但没有 daily_signin：codes={codes:?}，判为未投放"
-                        );
-                        ClaimStatus::Unsupported
-                    }
-                    None => {
-                        eprintln!(
-                            "[doubaowork][quota] v3 未返回任务列表（活动数据可能未就绪），判为待核实"
-                        );
-                        ClaimStatus::Unknown
-                    }
+            Ok(v3) => match Self::daily_checkin_shape(&v3) {
+                DailyCheckinShape::State(true, _) => ClaimStatus::Claimed,
+                DailyCheckinShape::State(false, _) => ClaimStatus::Available,
+                DailyCheckinShape::NotDelivered => {
+                    eprintln!(
+                        "[doubaowork][quota] v3 有任务但没有 daily_signin：codes={:?}，判为未投放",
+                        Self::v3_task_codes(&v3)
+                    );
+                    ClaimStatus::Unsupported
                 }
-            }
+                DailyCheckinShape::Indeterminate => {
+                    eprintln!(
+                        "[doubaowork][quota] v3 签到数据未就绪（任务列表缺失/为空，或 daily_signin 缺 daily_checkin）：codes={:?}，判为待核实",
+                        Self::v3_task_codes(&v3)
+                    );
+                    ClaimStatus::Unknown
+                }
+            },
             Err(
                 e @ AdapterError::Unified {
                     code:
@@ -2248,8 +2291,8 @@ impl ToolAdapter for DoubaoWorkAdapter {
         // 先看权威源：v3 detail 里已签就直接幂等返回，避免多打一次写接口。
         let mut current_days: i64 = 0;
         match self.fetch_campaign_v3_detail(&cookie, cred).await {
-            Ok(v3) => match Self::daily_checkin_state(&v3) {
-                Some((true, _days)) => {
+            Ok(v3) => match Self::daily_checkin_shape(&v3) {
+                DailyCheckinShape::State(true, _days) => {
                     return Ok(ClaimResult {
                         claimed: false,
                         reward_summary: "今日已签过".into(),
@@ -2259,24 +2302,23 @@ impl ToolAdapter for DoubaoWorkAdapter {
                         ),
                     });
                 }
-                Some((false, days)) => current_days = days,
-                None => {
-                    // 只有「任务列表非空但没有 daily_signin」才是真的未投放；
-                    // 任务列表缺失（活动数据未下发/服务端降级）不能据此下结论，
-                    // 继续走写接口——写接口才是发放与否的权威。
-                    let has_tasks = v3
-                        .get("tasks")
-                        .and_then(|v| v.as_array())
-                        .is_some_and(|list| !list.is_empty());
-                    if has_tasks {
-                        return Ok(ClaimResult {
-                            claimed: false,
-                            reward_summary: "当前账号暂不支持每日签到".into(),
-                            updated_quota: None,
-                        });
-                    }
+                DailyCheckinShape::State(false, days) => current_days = days,
+                DailyCheckinShape::NotDelivered => {
+                    // 只有「任务列表非空且确实不含 daily_signin」才是真的未投放；
+                    // 打开客户端也没用，直接如实回报。
+                    return Ok(ClaimResult {
+                        claimed: false,
+                        reward_summary: "当前账号暂不支持每日签到".into(),
+                        updated_quota: None,
+                    });
+                }
+                DailyCheckinShape::Indeterminate => {
+                    // 任务列表缺失/为空，或 daily_signin 缺 daily_checkin：活动数据
+                    // 未下发/服务端降级，不能据此下结论，继续走写接口——写接口才是
+                    // 发放与否的权威。
                     eprintln!(
-                        "[doubaowork][claim] v3 未返回任务列表，跳过状态预判，继续尝试写接口"
+                        "[doubaowork][claim] v3 签到数据未就绪（codes={:?}），跳过状态预判，继续尝试写接口",
+                        Self::v3_task_codes(&v3)
                     );
                 }
             },
@@ -3516,6 +3558,129 @@ mod tests {
         // 无签到任务投放 -> None（区别于「没签」）
         let no_task = serde_json::json!({ "tasks": [{ "campaign_code": "points_milestone_500" }] });
         assert_eq!(DoubaoWorkAdapter::daily_checkin_state(&no_task), None);
+    }
+
+    #[test]
+    fn daily_checkin_shape_separates_not_delivered_from_indeterminate() {
+        use DailyCheckinShape::*;
+
+        // 权威字段齐全
+        let full = serde_json::json!({
+            "tasks": [{
+                "campaign_code": "daily_signin",
+                "daily_checkin": { "checked_in_today": false, "continuous_days": 3 }
+            }]
+        });
+        assert_eq!(
+            DoubaoWorkAdapter::daily_checkin_shape(&full),
+            State(false, 3)
+        );
+
+        // 任务列表非空且确实没有 daily_signin -> 未投放（终态）
+        let other_tasks = serde_json::json!({
+            "tasks": [{ "campaign_code": "points_milestone_500" }]
+        });
+        assert_eq!(
+            DoubaoWorkAdapter::daily_checkin_shape(&other_tasks),
+            NotDelivered
+        );
+
+        // 回归：任务列表非空且**含** daily_signin，但缺 daily_checkin —— 属结构不完整，
+        // 过去只看 has_tasks 会误判成未投放（终态，UI 隐藏领取入口）。
+        let signin_without_state = serde_json::json!({
+            "tasks": [{ "campaign_code": "daily_signin", "task_status": 1 }]
+        });
+        assert_eq!(
+            DoubaoWorkAdapter::daily_checkin_shape(&signin_without_state),
+            Indeterminate
+        );
+
+        // 任务列表缺失 / 为空 -> 数据未就绪
+        assert_eq!(
+            DoubaoWorkAdapter::daily_checkin_shape(&serde_json::json!({})),
+            Indeterminate
+        );
+        assert_eq!(
+            DoubaoWorkAdapter::daily_checkin_shape(&serde_json::json!({ "tasks": [] })),
+            Indeterminate
+        );
+    }
+
+    /// 回归：v3 含 daily_signin 但缺 daily_checkin 时，`inspect_quota` 不能判成
+    /// `Unsupported`（终态会隐藏领取入口），`claim_daily` 也不能直接回「暂不支持」
+    /// 而跳过写接口。
+    #[tokio::test]
+    async fn incomplete_daily_checkin_keeps_claim_reachable() {
+        let server = MockServer::start().await;
+        let adapter = DoubaoWorkAdapter::with_base_urls(server.uri(), server.uri());
+        let cred = CredentialEnvelope {
+            tool_id: "doubaowork".to_string(),
+            uid: "778899".to_string(),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::Token {
+                access_token: "sessionid=valid-cookie; odin_tt=xyz".to_string(),
+                refresh_token: None,
+                expires_at: None,
+                extra: HashMap::new(),
+            },
+        };
+
+        Mock::given(method("POST"))
+            .and(path("/alice/commerce/sale/subscription/quota/summary/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "data": { "member_info": { "status": 3, "member_type": 0 } }
+            })))
+            .mount(&server)
+            .await;
+
+        // daily_signin 任务在，但 daily_checkin 字段缺失（服务端降级/结构不完整）
+        Mock::given(method("POST"))
+            .and(path("/alice/ug/campaign/v3/detail/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "data": { "tasks": [{ "campaign_code": "daily_signin", "task_status": 1 }] }
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/alice/ug/campaign/landing/get"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "data": {
+                    "chosen_type": 3,
+                    "landing_cards": [{
+                        "card_code": "daily_signin",
+                        "buttons": [{ "interaction_type": 2, "button_id": "checkin" }]
+                    }]
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        // 关键断言 1：状态必须是「待核实」而不是「未投放」
+        let quota = adapter.inspect_quota(&cred).await.expect("inspect");
+        assert_eq!(
+            quota.claim_status,
+            ClaimStatus::Unknown,
+            "daily_signin 存在但缺 daily_checkin 时不能判为未投放"
+        );
+
+        // 关键断言 2：claim_daily 仍要打写接口（写接口才是发放与否的权威）
+        Mock::given(method("POST"))
+            .and(path("/alice/ug/campaign/landing/checkin"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "data": { "checked_in": true, "continuous_days": 1 }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let claimed = adapter.claim_daily(&cred, None).await.expect("claim");
+        assert!(claimed.claimed, "summary={}", claimed.reward_summary);
     }
 
     #[tokio::test]

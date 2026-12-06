@@ -61,6 +61,7 @@ import { WindowsWindowControls } from "../components/WindowsWindowControls";
 import { useUpdateActions } from "../context/useUpdateActions";
 import { getPluginById, usePluginCatalog } from "../domain/pluginCatalog";
 import { getToolBrandMeta, getVisibleTools } from "../domain/toolRegistry";
+import { resolveRunningState } from "../domain/clientStatus";
 import {
   isAccountClaimable,
   isAccountNeedingAttention,
@@ -558,6 +559,7 @@ export function Dashboard({
           accounts: toolAccounts,
           activeAccount,
           isRunning: Boolean(clientStatuses[tool.id]?.isRunning),
+          runningState: resolveRunningState(clientStatuses[tool.id]),
         };
       })
       .filter((group) =>
@@ -2341,15 +2343,17 @@ export function Dashboard({
                             : "text-zinc-500 dark:text-zinc-400"
                         }`}
                       >
-                        {clientStatuses[activeToolFilter]?.isRunning && (
+                        {resolveRunningState(clientStatuses[activeToolFilter]) === "running" && (
                           <span
                             className="h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_0_2px_rgba(16,185,129,0.2)]"
                             aria-hidden="true"
                           />
                         )}
-                        {clientStatuses[activeToolFilter]?.isRunning
+                        {resolveRunningState(clientStatuses[activeToolFilter]) === "running"
                           ? t("dashboard.clientRunning")
-                          : t("dashboard.clientNotRunning")}
+                          : resolveRunningState(clientStatuses[activeToolFilter]) === "unknown"
+                            ? t("dashboard.clientUnknown")
+                            : t("dashboard.clientNotRunning")}
                       </span>
                       {scopeAccounts.find((a) => a.isActiveOnClient) && (
                         <span className="hidden text-[11px] text-zinc-500 sm:inline dark:text-zinc-400">

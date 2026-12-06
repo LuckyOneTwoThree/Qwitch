@@ -429,12 +429,82 @@ pub fn client_spec(tool_id: &str) -> Option<ClientSpec> {
     crate::providers::find(tool_id).and_then(|provider| (provider.paths.client_spec)(tool_id))
 }
 
+/// 客户端进程探测结果。
+///
+/// 三态而不是 `bool`：`ps`/`pgrep` 都读不到时（沙箱、TCC 拒绝、探测超时）既不能
+/// 断言「在运行」，也不能断言「未运行」。过去这里一律落成 `true`，表现就是
+/// 客户端明明退出了、界面却永远显示「桌面端运行中」，用户无从判断。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunningState {
+    Running,
+    Stopped,
+    /// 探测手段不可用，结论未知
+    Unknown,
+}
+
+impl RunningState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RunningState::Running => "running",
+            RunningState::Stopped => "stopped",
+            RunningState::Unknown => "unknown",
+        }
+    }
+
+    /// 保守解读：`Unknown` 按「在运行」处理。
+    ///
+    /// 仅用于切号/终止这类「宁可多试一次优雅关闭，也不要让旧进程继续持有会话文件」
+    /// 的场景。UI 与统计应直接使用三态，不要退化成 bool。
+    pub fn is_running_conservative(self) -> bool {
+        !matches!(self, RunningState::Stopped)
+    }
+}
+
+/// 客户端进程探测结果的聚合（多工具批量探测用）。
+fn aggregate_running_states(states: impl IntoIterator<Item = RunningState>) -> RunningState {
+    let mut unknown = false;
+    for state in states {
+        match state {
+            RunningState::Running => return RunningState::Running,
+            RunningState::Unknown => unknown = true,
+            RunningState::Stopped => {}
+        }
+    }
+    if unknown {
+        RunningState::Unknown
+    } else {
+        RunningState::Stopped
+    }
+}
+
 #[async_trait]
 pub trait PlatformHost: Send + Sync {
     fn qwitch_data_dir(&self) -> Result<PathBuf, HostError>;
     fn client_config_dir(&self, tool_id: &str) -> Result<PathBuf, HostError>;
     fn detect_client_executable(&self, tool_id: &str) -> Option<PathBuf>;
     fn is_client_running(&self, tool_id: &str) -> Result<bool, HostError>;
+    /// 三态版本：`Unknown` 表示探测手段不可用，调用方应如实告知用户。
+    ///
+    /// 默认实现退化为两态（探测失败即错误），只有本机宿主会区分 `Unknown`。
+    fn client_running_state(&self, tool_id: &str) -> Result<RunningState, HostError> {
+        Ok(if self.is_client_running(tool_id)? {
+            RunningState::Running
+        } else {
+            RunningState::Stopped
+        })
+    }
+    /// 批量探测（三态）。默认逐个调用 `client_running_state`。
+    fn running_client_states(
+        &self,
+        tool_ids: &[String],
+    ) -> Result<HashMap<String, RunningState>, HostError> {
+        let mut out = HashMap::new();
+        for tool_id in tool_ids {
+            out.insert(tool_id.clone(), self.client_running_state(tool_id)?);
+        }
+        Ok(out)
+    }
     /// 批量探测客户端运行状态。
     ///
     /// 默认实现逐个调用 `is_client_running`；本机宿主会覆盖为「一次进程快照
@@ -680,14 +750,15 @@ impl NativePlatformHost {
         }
     }
 
-    /// 按进程名判断是否运行。
+    /// 按进程名探测运行状态。
     ///
     /// **注意**：`pgrep -x` 对 Electron 应用的 Native Messaging Host 同样会命中
     /// —— 该进程的 `comm` 字段就是主二进制路径（如
     /// `/Applications/Qoder CN.app/Contents/MacOS/Qoder CN`），只是 argv 多了
-    /// 一个 `.cjs` 脚本参数。因此这里在命中后必须复核 argv，排除辅助进程。
+    /// 一个 `.cjs` 脚本参数。因此命中后必须逐个 PID 取完整命令行，交给
+    /// [`Self::line_matches_main_process`] 复核。
     #[cfg(target_os = "macos")]
-    fn is_macos_proc_running(proc_name: &str) -> Result<bool, HostError> {
+    fn is_macos_proc_running(proc_name: &str) -> Result<RunningState, HostError> {
         if proc_name.len() <= 15 {
             let mut cmd = Command::new("pgrep");
             cmd.args(["-x", proc_name])
@@ -695,10 +766,9 @@ impl NativePlatformHost {
                 .stderr(Stdio::null());
             let output = run_command_with_timeout(cmd, Duration::from_secs(5))?;
             if !output.status.success() {
-                return Ok(false);
+                return Ok(RunningState::Stopped);
             }
-            // 命中后复核：仅当存在非辅助进程的实例时才判定为运行中
-            return Ok(Self::has_non_helper_pids(
+            return Ok(Self::pids_running_state(
                 &String::from_utf8_lossy(&output.stdout),
                 proc_name,
             ));
@@ -709,10 +779,12 @@ impl NativePlatformHost {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let output = run_command_with_timeout(cmd, Duration::from_secs(5))?;
-        if output.status.success()
-            && Self::has_non_helper_pids(&String::from_utf8_lossy(&output.stdout), proc_name)
-        {
-            return Ok(true);
+        if output.status.success() {
+            let state =
+                Self::pids_running_state(&String::from_utf8_lossy(&output.stdout), proc_name);
+            if state != RunningState::Stopped {
+                return Ok(state);
+            }
         }
         let prefix: String = proc_name.chars().take(15).collect();
         let mut fallback = Command::new("pgrep");
@@ -722,70 +794,54 @@ impl NativePlatformHost {
             .stderr(Stdio::null());
         let fallback_output = run_command_with_timeout(fallback, Duration::from_secs(5))?;
         if !fallback_output.status.success() {
-            return Ok(false);
+            return Ok(RunningState::Stopped);
         }
-        Ok(Self::has_non_helper_pids(
+        Ok(Self::pids_running_state(
             &String::from_utf8_lossy(&fallback_output.stdout),
             proc_name,
         ))
     }
 
-    /// 从 `ps` 输出的完整命令行中剥离 `argv[0]`（兼容含空格的 macOS `.app` 路径）。
+    /// 判定 `pgrep` 命中的这批 PID 里是否存在**主进程**。
+    ///
+    /// 只有「全部命中项都不是主进程」才返回 `Stopped`；只要有一个 PID 的命令行
+    /// 读不到（`ps` 与 `pgrep -fl` 同时不可用）就返回 `Unknown` —— 探测失败不等于
+    /// 客户端未运行。
     #[cfg(target_os = "macos")]
-    fn strip_macos_argv0<'a>(command: &'a str, proc_name: &str) -> &'a str {
-        let trimmed = command.trim();
-        let needle = format!("/Contents/MacOS/{proc_name}");
-        if let Some(idx) = trimmed.find(&needle) {
-            let after = &trimmed[idx + needle.len()..];
-            if after.is_empty() || after.starts_with(char::is_whitespace) {
-                return after.trim();
+    fn pids_running_state(pids_stdout: &str, proc_name: &str) -> RunningState {
+        let mut unknown = false;
+        for pid in pids_stdout.split_whitespace() {
+            match Self::command_line_of_pid(pid, proc_name) {
+                Some(command) => {
+                    if Self::line_matches_main_process(&command, &[], &[proc_name.to_string()]) {
+                        return RunningState::Running;
+                    }
+                }
+                None => unknown = true,
             }
         }
-        match trimmed.find(' ') {
-            Some(idx) => trimmed[idx + 1..].trim(),
-            None => "",
+        if unknown {
+            RunningState::Unknown
+        } else {
+            RunningState::Stopped
         }
     }
 
-    /// 在 `pgrep` 命中的 PID 列表中，筛选是否存在**非辅助**实例。
-    ///
-    /// 用于排除 Native Messaging Host / Renderer / GPU 等共享同名或截断名 `comm` 的辅助进程。
+    /// 取指定 PID 的完整命令行：优先 `ps -p`，不可用时退回 `pgrep -fl`。
     #[cfg(target_os = "macos")]
-    fn has_non_helper_pids(pids_stdout: &str, proc_name: &str) -> bool {
-        for pid in pids_stdout.split_whitespace() {
-            let mut ps_cmd = Command::new("ps");
-            ps_cmd
-                .args(["-p", pid, "-o", "command="])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
-            let ps_out = match run_command_with_timeout(ps_cmd, Duration::from_secs(5)) {
-                Ok(out) => out,
-                // `ps` 不可用（沙箱 / TCC 拒绝执行）时，旧实现直接按「运行中」处理，
-                // 客户端退出后残留的 native-messaging-host 会让界面永远显示运行中。
-                // 先退回 `pgrep -fl` 读该 pid 的完整命令行再判定，
-                // 只有连命令行都读不到时才保守按运行中处理。
-                Err(_) => match Self::command_line_for_pid(pid, proc_name) {
-                    Some(command) => {
-                        let rest = Self::strip_macos_argv0(&command, proc_name);
-                        if rest.is_empty() || !Self::is_macos_helper_argv(rest) {
-                            return true;
-                        }
-                        continue;
-                    }
-                    None => return true,
-                },
-            };
-            let command = String::from_utf8_lossy(&ps_out.stdout);
-            let command = command.trim();
-            if command.is_empty() {
-                continue;
-            }
-            let rest = Self::strip_macos_argv0(command, proc_name);
-            if rest.is_empty() || !Self::is_macos_helper_argv(rest) {
-                return true;
+    fn command_line_of_pid(pid: &str, pattern: &str) -> Option<String> {
+        let mut ps_cmd = Command::new("ps");
+        ps_cmd
+            .args(["-p", pid, "-o", "command="])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if let Ok(out) = run_command_with_timeout(ps_cmd, Duration::from_secs(5)) {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !text.is_empty() {
+                return Some(text);
             }
         }
-        false
+        Self::command_line_for_pid(pid, pattern)
     }
 
     /// 用 `pgrep -fl` 取指定 pid 的完整命令行。
@@ -812,47 +868,82 @@ impl NativePlatformHost {
         None
     }
 
-    /// 在一次性 `ps -axo pid=,command=` 快照里判断指定进程名是否在运行。
+    /// 一行 `ps`/`pgrep -fl` 输出是否属于客户端**主进程**。
     ///
-    /// 与 `is_macos_proc_running` 的判定等价（排除 Native Messaging Host /
-    /// Renderer 等辅助 argv），但不额外 spawn `pgrep`/`ps`。
+    /// 这是全仓唯一的判定实现：单账号探测（`is_client_running`）与批量快照
+    /// （`running_clients`）都走它。此前两条路径各写一套解析，结果是同型误判
+    /// 反复出现——单账号路径修好了、批量路径还在误报（Qoder 扩展宿主）。
+    ///
+    /// 依次匹配：
+    /// 1. `/<app>.app/Contents/MacOS/<exe>`，紧跟 bundle 目录的必须是可执行文件名；
+    /// 2. `/Contents/MacOS/<proc_name>`，且 argv0 到此结束（结尾或后接空白）；
+    /// 3. argv[0] 的 basename 等于 `<proc_name>`（Electron 可能改主二进制名）。
+    ///
+    /// 三条都要求 argv[0] 之后**没有**辅助进程标记（Native Messaging Host /
+    /// renderer / GPU / Frameworks 下的 Helper）。
     #[cfg(target_os = "macos")]
-    fn parse_macos_ps_has_proc(ps_stdout: &str, proc_name: &str) -> bool {
-        let bundle_needle = format!("/Contents/MacOS/{proc_name}");
-        for line in ps_stdout.lines() {
-            let mut parts = line.trim_start().splitn(2, char::is_whitespace);
-            let Some(_pid) = parts.next() else { continue };
-            let Some(command) = parts.next() else {
-                continue;
-            };
-            let command = command.trim();
-            if let Some(idx) = command.find(&bundle_needle) {
-                let after = &command[idx + bundle_needle.len()..];
-                if after.is_empty() || after.starts_with(char::is_whitespace) {
-                    let rest = after.trim();
-                    if rest.is_empty() || !Self::is_macos_helper_argv(rest) {
-                        return true;
-                    }
-                }
-            }
-            // argv[0] 的 basename 命中短别名（如 qoder_cn 同时声明 "Qoder CN" 与 "Qoder"）。
-            //
-            // 这里**同样**必须复核 argv 的辅助进程标记：Electron 的 Native Messaging
-            // Host 的 argv[0] 就是主二进制，只有后面的参数能区分。此前直接 return true，
-            // 导致「客户端已退出、只剩 Chrome 扩展宿主」被判为运行中。
-            // 注意应用路径可能含空格（`Qoder CN.app`），所以 rest 要从 argv[0] 的截断位置
-            // 起算——按空格切出来的 argv[0] 并不完整，正好会把扩展宿主参数留在 rest 里。
-            let argv0_end = command.find(char::is_whitespace).unwrap_or(command.len());
-            let argv0 = &command[..argv0_end];
-            let base = argv0.rsplit('/').next().unwrap_or(argv0);
-            if base == proc_name {
-                let rest = command[argv0_end..].trim();
-                if rest.is_empty() || !Self::is_macos_helper_argv(rest) {
+    fn line_matches_main_process(
+        command: &str,
+        app_names: &[String],
+        proc_names: &[String],
+    ) -> bool {
+        let command = command.trim();
+        if command.is_empty() {
+            return false;
+        }
+
+        // 应用路径可能含空格（`Qoder CN.app`），按首个空白切出来的 argv[0] 会被截断；
+        // 但截断后残余的 "CN.app/Contents/MacOS/Qoder CN <args>" 里依然带着辅助进程
+        // 标记，正好可以用来排除 Chrome 扩展宿主这类伪装成主二进制的进程。
+        let argv0_end = command.find(char::is_whitespace).unwrap_or(command.len());
+        let argv0 = &command[..argv0_end];
+        let rest = command[argv0_end..].trim();
+        if !rest.is_empty() && Self::is_macos_helper_argv(rest) {
+            return false;
+        }
+
+        for app in app_names {
+            let bundle_dir = format!("/{app}/Contents/MacOS/");
+            if let Some(idx) = command.find(&bundle_dir) {
+                let after = &command[idx + bundle_dir.len()..];
+                let end = after.find(char::is_whitespace).unwrap_or(after.len());
+                let exe = &after[..end];
+                if !exe.is_empty() && !exe.contains('/') {
                     return true;
                 }
             }
         }
-        false
+
+        for proc_name in proc_names {
+            let needle = format!("/Contents/MacOS/{proc_name}");
+            if let Some(idx) = command.find(&needle) {
+                let after = &command[idx + needle.len()..];
+                if after.is_empty() || after.starts_with(char::is_whitespace) {
+                    return true;
+                }
+            }
+        }
+
+        let base = argv0.rsplit('/').next().unwrap_or(argv0);
+        !base.is_empty() && proc_names.iter().any(|p| p == base)
+    }
+
+    /// 把 `ps -axo pid=,command=` / `pgrep -fl` 的输出逐行拆成完整命令行。
+    #[cfg(target_os = "macos")]
+    fn ps_commands(ps_stdout: &str) -> impl Iterator<Item = String> + '_ {
+        ps_stdout.lines().filter_map(|line| {
+            let mut parts = line.trim_start().splitn(2, char::is_whitespace);
+            parts.next()?; // pid
+            parts.next().map(|cmd| cmd.trim().to_string())
+        })
+    }
+
+    /// 在一次性快照里判断指定进程名是否在运行（批量路径用）。
+    #[cfg(target_os = "macos")]
+    fn parse_macos_ps_has_proc(ps_stdout: &str, proc_name: &str) -> bool {
+        let proc_names = [proc_name.to_string()];
+        Self::ps_commands(ps_stdout)
+            .any(|cmd| Self::line_matches_main_process(&cmd, &[], &proc_names))
     }
 
     /// 解析 `ps -axo pid=,command=` 的输出，判断指定 `.app` bundle 是否存在非辅助主进程。
@@ -871,32 +962,9 @@ impl NativePlatformHost {
     /// 再沿用既有的 argv 辅助进程过滤排除 Native Messaging Host / Renderer / GPU。
     #[cfg(target_os = "macos")]
     fn parse_macos_ps_has_main_process(ps_stdout: &str, app_name: &str) -> bool {
-        let bundle_dir = format!("/{app_name}/Contents/MacOS/");
-
-        for line in ps_stdout.lines() {
-            let mut parts = line.trim_start().splitn(2, char::is_whitespace);
-            let Some(_pid) = parts.next() else { continue };
-            let Some(command) = parts.next() else {
-                continue;
-            };
-            let command = command.trim();
-            let Some(idx) = command.find(&bundle_dir) else {
-                continue;
-            };
-            let after = &command[idx + bundle_dir.len()..];
-            // 紧跟路径的必须是可执行文件名（argv[0] 的 basename），不能是路径中段
-            let argv0_end = after.find(char::is_whitespace).unwrap_or(after.len());
-            let argv0 = &after[..argv0_end];
-            if argv0.is_empty() || argv0.contains('/') {
-                continue;
-            }
-
-            let rest = after[argv0_end..].trim();
-            if rest.is_empty() || !Self::is_macos_helper_argv(rest) {
-                return true;
-            }
-        }
-        false
+        let app_names = [app_name.to_string()];
+        Self::ps_commands(ps_stdout)
+            .any(|cmd| Self::line_matches_main_process(&cmd, &app_names, &[]))
     }
 
     /// 判断指定 `.app` bundle 下是否存在**任意**进程（不区分主/辅助）。
@@ -913,7 +981,7 @@ impl NativePlatformHost {
         run_command_with_timeout(cmd, Duration::from_secs(5)).is_ok_and(|out| out.status.success())
     }
 
-    /// 判断 Electron 系 macOS 应用的**主进程**是否在运行。
+    /// 判断 Electron 系 macOS 应用的**主进程**是否在运行（三态）。
     ///
     /// 不能用 `pgrep -f "/X.app/Contents/MacOS/"` 直接判定：该模式会同时匹配到
     /// 大量辅助进程，最典型的是 Chrome Native Messaging Host —— 官方客户端注册
@@ -925,13 +993,12 @@ impl NativePlatformHost {
     /// ```
     ///
     /// 只要 Chrome 在运行且装了对应扩展，该进程就常驻，导致 Qwitch 把「浏览器扩展
-    /// 通道存活」误判为「客户端正在运行」，进而：UI 显示运行中、切号前触发不必要的
-    /// 终止流程、`force_kill` 提示误导用户。
+    /// 通道存活」误判为「客户端正在运行」。因此这里解析 `ps` 的完整 argv，
+    /// 交给 [`Self::line_matches_main_process`] 排除辅助形态。
     ///
-    /// 因此这里改为解析 `ps` 的完整 argv，排除已知辅助进程形态后，仅当存在
-    /// 「argv[0] 即主二进制且无辅助标识」的进程时才判定为运行中。
+    /// 探测手段全部不可用时返回 `Unknown`，而不是默认「运行中」。
     #[cfg(target_os = "macos")]
-    fn is_macos_app_bundle_running(app_name: &str) -> bool {
+    fn is_macos_app_bundle_running(app_name: &str) -> RunningState {
         // 快速前置过滤：先用 pgrep 判断「是否存在任何同名进程」。
         // 绝大多数情况下（客户端未启动）在此直接返回，避免为一次探测付出
         // `ps -axo` 的全进程遍历开销（实测 ps ≈25ms vs pgrep ≈13ms，
@@ -942,10 +1009,12 @@ impl NativePlatformHost {
             .args(["-f", &bundle_needle])
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        if !run_command_with_timeout(prefilter, Duration::from_secs(5))
-            .is_ok_and(|out| out.status.success())
-        {
-            return false;
+        match run_command_with_timeout(prefilter, Duration::from_secs(5)) {
+            // 明确没有同名进程 → 未运行（这是唯一能下定论的「否」）
+            Ok(out) if !out.status.success() => return RunningState::Stopped,
+            Ok(_) => {}
+            // pgrep 都跑不起来：探测手段不可用，不能猜
+            Err(_) => return RunningState::Unknown,
         }
 
         let mut ps_cmd = Command::new("ps");
@@ -956,27 +1025,33 @@ impl NativePlatformHost {
         let output = match run_command_with_timeout(ps_cmd, Duration::from_secs(5)) {
             Ok(out) => out,
             // 受限环境（沙箱 / TCC 拒绝执行 ps）下 `ps` 会直接失败。
-            // 旧实现在这里假定「运行中」，于是客户端退出后残留的
-            // native-messaging-host 会让界面永远显示「桌面端运行中」。
             // `pgrep -fl` 输出的「pid + 完整命令行」与 `ps -axo pid=,command=`
-            // 同构，可直接复用同一套主/辅助进程判定，无需降级为猜测。
+            // 同构，可直接复用同一套主/辅助进程判定。
             Err(_) => {
                 let mut fallback = Command::new("pgrep");
                 fallback.args(["-fl", &bundle_needle]);
                 return match run_command_with_timeout(fallback, Duration::from_secs(5)) {
-                    Ok(pg) if !pg.stdout.is_empty() => Self::parse_macos_ps_has_main_process(
-                        &String::from_utf8_lossy(&pg.stdout),
-                        app_name,
-                    ),
-                    // 连命令行都读不到时才保守按运行中处理：
-                    // 误报「未运行」会让切号跳过优雅关闭、并在重启后空等超时回滚。
-                    _ => true,
+                    Ok(pg) if pg.status.success() => {
+                        let stdout = String::from_utf8_lossy(&pg.stdout);
+                        if Self::parse_macos_ps_has_main_process(&stdout, app_name) {
+                            RunningState::Running
+                        } else {
+                            RunningState::Stopped
+                        }
+                    }
+                    // 连命令行都读不到：结论未知（旧实现这里默认「运行中」，
+                    // 于是客户端退出后界面会永远显示运行中）
+                    _ => RunningState::Unknown,
                 };
             }
         };
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        Self::parse_macos_ps_has_main_process(&stdout, app_name)
+        if Self::parse_macos_ps_has_main_process(&stdout, app_name) {
+            RunningState::Running
+        } else {
+            RunningState::Stopped
+        }
     }
 
     /// 判断 Electron 应用主二进制之后的 argv 是否属于**辅助进程**。
@@ -998,27 +1073,24 @@ impl NativePlatformHost {
         HELPER_MARKERS.iter().any(|marker| rest.contains(marker))
     }
 
-    fn is_client_running_names(
+    fn client_running_state_names(
         primary_names: &[String],
         proc_names: &[String],
-    ) -> Result<bool, HostError> {
+    ) -> Result<RunningState, HostError> {
         if primary_names.is_empty() && proc_names.is_empty() {
-            return Ok(false);
+            return Ok(RunningState::Stopped);
         }
 
         #[cfg(target_os = "macos")]
         {
+            let mut states = Vec::with_capacity(primary_names.len() + proc_names.len());
             for app_name in primary_names {
-                if Self::is_macos_app_bundle_running(app_name) {
-                    return Ok(true);
-                }
+                states.push(Self::is_macos_app_bundle_running(app_name));
             }
             for proc_name in proc_names {
-                if Self::is_macos_proc_running(proc_name)? {
-                    return Ok(true);
-                }
+                states.push(Self::is_macos_proc_running(proc_name)?);
             }
-            Ok(false)
+            Ok(aggregate_running_states(states))
         }
 
         #[cfg(target_os = "windows")]
@@ -1035,17 +1107,26 @@ impl NativePlatformHost {
                 let stdout = String::from_utf8_lossy(&output.stdout).to_lowercase();
                 let target_quoted = format!("\"{}\"", exe.to_lowercase());
                 if stdout.contains(&target_quoted) {
-                    return Ok(true);
+                    return Ok(RunningState::Running);
                 }
             }
-            Ok(false)
+            Ok(RunningState::Stopped)
         }
 
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let _ = (primary_names, proc_names);
-            Ok(false)
+            Ok(RunningState::Stopped)
         }
+    }
+
+    /// 兼容包装：切号 / 终止路径仍需要 bool，`Unknown` 按「在运行」处理
+    /// （宁可多尝试一次优雅关闭，也不要让旧进程继续持有会话文件）。
+    fn is_client_running_names(
+        primary_names: &[String],
+        proc_names: &[String],
+    ) -> Result<bool, HostError> {
+        Ok(Self::client_running_state_names(primary_names, proc_names)?.is_running_conservative())
     }
 
     fn resolve_data_dirs() -> Result<(PathBuf, PathBuf), HostError> {
@@ -1561,33 +1642,51 @@ impl PlatformHost for NativePlatformHost {
         Self::is_client_running_names(&primary_names, &proc_names)
     }
 
-    fn running_clients(&self, tool_ids: &[String]) -> Result<HashMap<String, bool>, HostError> {
+    fn client_running_state(&self, tool_id: &str) -> Result<RunningState, HostError> {
+        let (primary_names, proc_names) = self.resolve_target_process_names(tool_id);
+        Self::client_running_state_names(&primary_names, &proc_names)
+    }
+
+    fn running_client_states(
+        &self,
+        tool_ids: &[String],
+    ) -> Result<HashMap<String, RunningState>, HostError> {
         #[cfg(target_os = "macos")]
         {
             let mut cmd = Command::new("ps");
             cmd.args(["-axo", "pid=,command="])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
-            let output = run_command_with_timeout(cmd, Duration::from_secs(5));
-            let Ok(output) = output else {
-                // ps 不可用（沙箱 / TCC）或探测超时：退回逐工具探测，保证语义不变
+            // ps 可用：一次快照判定全部工具（快照里没有命中即「未运行」，
+            // 这是确定结论，不需要退化成 Unknown）
+            if let Ok(output) = run_command_with_timeout(cmd, Duration::from_secs(5)) {
+                let stdout = String::from_utf8_lossy(&output.stdout);
                 let mut out = HashMap::new();
                 for tool_id in tool_ids {
-                    out.insert(tool_id.clone(), self.is_client_running(tool_id)?);
+                    let (primary_names, proc_names) = self.resolve_target_process_names(tool_id);
+                    let mut states = Vec::with_capacity(primary_names.len() + proc_names.len());
+                    for app in &primary_names {
+                        states.push(if Self::parse_macos_ps_has_main_process(&stdout, app) {
+                            RunningState::Running
+                        } else {
+                            RunningState::Stopped
+                        });
+                    }
+                    for proc_name in &proc_names {
+                        states.push(if Self::parse_macos_ps_has_proc(&stdout, proc_name) {
+                            RunningState::Running
+                        } else {
+                            RunningState::Stopped
+                        });
+                    }
+                    out.insert(tool_id.clone(), aggregate_running_states(states));
                 }
                 return Ok(out);
-            };
-            let stdout = String::from_utf8_lossy(&output.stdout);
+            }
+            // ps 不可用（沙箱 / TCC）：退回逐工具探测，语义与单账号一致（含 Unknown）
             let mut out = HashMap::new();
             for tool_id in tool_ids {
-                let (primary_names, proc_names) = self.resolve_target_process_names(tool_id);
-                let running = primary_names
-                    .iter()
-                    .any(|app| Self::parse_macos_ps_has_main_process(&stdout, app))
-                    || proc_names
-                        .iter()
-                        .any(|proc_name| Self::parse_macos_ps_has_proc(&stdout, proc_name));
-                out.insert(tool_id.clone(), running);
+                out.insert(tool_id.clone(), self.client_running_state(tool_id)?);
             }
             Ok(out)
         }
@@ -1606,7 +1705,14 @@ impl PlatformHost for NativePlatformHost {
                     let needle = format!("\"{}\"", exe.to_lowercase());
                     stdout.contains(&needle)
                 });
-                out.insert(tool_id.clone(), running);
+                out.insert(
+                    tool_id.clone(),
+                    if running {
+                        RunningState::Running
+                    } else {
+                        RunningState::Stopped
+                    },
+                );
             }
             Ok(out)
         }
@@ -1615,10 +1721,19 @@ impl PlatformHost for NativePlatformHost {
         {
             let mut out = HashMap::new();
             for tool_id in tool_ids {
-                out.insert(tool_id.clone(), false);
+                out.insert(tool_id.clone(), RunningState::Stopped);
             }
             Ok(out)
         }
+    }
+
+    /// 兼容旧调用方（网关/调度器）的 bool 视图，`Unknown` 按运行中处理。
+    fn running_clients(&self, tool_ids: &[String]) -> Result<HashMap<String, bool>, HostError> {
+        Ok(self
+            .running_client_states(tool_ids)?
+            .into_iter()
+            .map(|(tool_id, state)| (tool_id, state.is_running_conservative()))
+            .collect())
     }
 
     /// 只要客户端 bundle 下存在任意进程即视为「进程存在」。
@@ -1694,12 +1809,14 @@ impl PlatformHost for NativePlatformHost {
         {
             for app_name in &primary_names {
                 let app_for_check = app_name.clone();
-                let app_running = tokio::task::spawn_blocking(move || {
+                let app_state = tokio::task::spawn_blocking(move || {
                     NativePlatformHost::is_macos_app_bundle_running(&app_for_check)
                 })
                 .await
-                .unwrap_or(false);
-                if !app_running {
+                .unwrap_or(RunningState::Unknown);
+                // 未知也继续尝试：osascript 对未运行的应用是 no-op，
+                // 但漏发会让旧进程继续持有会话文件。
+                if !app_state.is_running_conservative() {
                     continue;
                 }
                 let clean = app_name
@@ -3024,7 +3141,7 @@ mod client_executable_validation_tests {
 
 #[cfg(all(test, target_os = "macos"))]
 mod macos_process_detection_tests {
-    use super::{NativePlatformHost, PlatformHost};
+    use super::{NativePlatformHost, PlatformHost, RunningState};
 
     /// 复刻线上误判场景：Qoder 官方客户端注册的 Chrome Native Messaging Host
     /// 命令行形如 `<主二进制> <Resources>/native-messaging-host/qoder-app-host.cjs`。
@@ -3120,21 +3237,19 @@ mod macos_process_detection_tests {
             "Qoder CN.app"
         ));
 
-        // 含空格可执行文件路径的参数剥离不得在空格处误截断
-        assert_eq!(
-            NativePlatformHost::strip_macos_argv0(
-                "/Applications/Qoder CN.app/Contents/MacOS/Qoder CN",
-                "Qoder CN"
-            ),
-            ""
-        );
-        assert_eq!(
-            NativePlatformHost::strip_macos_argv0(
-                "/Applications/Qoder CN.app/Contents/MacOS/Qoder CN /Applications/Qoder CN.app/Contents/Resources/native-messaging-host/qoder-app-host.cjs",
-                "Qoder CN"
-            ),
-            "/Applications/Qoder CN.app/Contents/Resources/native-messaging-host/qoder-app-host.cjs"
-        );
+        // 含空格可执行文件路径不得在空格处误判：主进程仍命中，扩展宿主仍排除
+        // （原先这里断言 strip_macos_argv0 的剥离结果，现统一由
+        //   line_matches_main_process 承担，断言其最终结论）
+        assert!(NativePlatformHost::line_matches_main_process(
+            "/Applications/Qoder CN.app/Contents/MacOS/Qoder CN",
+            &["Qoder CN.app".to_string()],
+            &["Qoder CN".to_string()],
+        ));
+        assert!(!NativePlatformHost::line_matches_main_process(
+            "/Applications/Qoder CN.app/Contents/MacOS/Qoder CN /Applications/Qoder CN.app/Contents/Resources/native-messaging-host/qoder-app-host.cjs",
+            &["Qoder CN.app".to_string()],
+            &["Qoder CN".to_string()],
+        ));
     }
 
     /// 回归：Electron 打包客户端的主二进制名为 `Electron`，与 `.app` 同名假设不成立。
@@ -3182,6 +3297,61 @@ mod macos_process_detection_tests {
             ps_helpers,
             "Qoder CN.app"
         ));
+    }
+
+    /// 防复发：单账号探测（`is_macos_proc_running`）与批量快照（`parse_*`）必须
+    /// 对同一行命令行给出同一结论。此前两条路径各写一套解析，Qoder 的扩展宿主
+    /// 在批量路径被判为运行中、单账号路径判为未运行。
+    #[test]
+    fn both_detection_paths_agree_on_the_same_command_line() {
+        let proc = "Qoder CN".to_string();
+        let app = "Qoder CN.app".to_string();
+        let cases = [
+            // 主进程：两条路径都应命中
+            ("718 /Applications/Qoder CN.app/Contents/MacOS/Qoder CN", true),
+            (
+                "719 /Applications/Qoder CN.app/Contents/MacOS/Qoder CN --no-sandbox",
+                true,
+            ),
+            // 扩展宿主 / 渲染进程：两条路径都应排除
+            (
+                "720 /Applications/Qoder CN.app/Contents/MacOS/Qoder CN /Applications/Qoder CN.app/Contents/Resources/native-messaging-host/qoder-app-host.cjs",
+                false,
+            ),
+            (
+                "721 /Applications/Qoder CN.app/Contents/Frameworks/Qoder CN Helper.app/Contents/MacOS/Qoder CN Helper --type=renderer",
+                false,
+            ),
+            // 无关进程
+            ("722 /usr/bin/login", false),
+        ];
+        for (line, expect) in cases {
+            let by_proc = NativePlatformHost::parse_macos_ps_has_proc(line, &proc);
+            let by_app = NativePlatformHost::parse_macos_ps_has_main_process(line, &app);
+            let unified = NativePlatformHost::line_matches_main_process(
+                line.split_once(' ').map(|(_, c)| c).unwrap_or(line),
+                std::slice::from_ref(&app),
+                std::slice::from_ref(&proc),
+            );
+            assert_eq!(by_proc, expect, "批量(proc)路径判定不一致: {line}");
+            assert_eq!(unified, expect, "统一匹配器判定不一致: {line}");
+            // app 规则只认 bundle 路径，辅助进程同样必须排除
+            if expect {
+                assert!(by_app, "批量(app)路径漏判: {line}");
+            } else {
+                assert!(!by_app, "批量(app)路径误判: {line}");
+            }
+        }
+    }
+
+    #[test]
+    fn aggregate_running_states_prefers_running_then_unknown() {
+        use super::{aggregate_running_states as agg, RunningState::*};
+        assert_eq!(agg([Stopped, Stopped]), Stopped);
+        assert_eq!(agg([Stopped, Running]), Running);
+        assert_eq!(agg([Unknown, Stopped]), Unknown);
+        assert_eq!(agg([Unknown, Running]), Running);
+        assert_eq!(agg(Vec::new()), Stopped);
     }
 
     /// 现场复现（本机 2026-12-06）：Qoder 客户端已退出，只剩 Chrome 扩展的
@@ -3280,43 +3450,70 @@ mod macos_process_detection_tests {
     ///
     /// 该断言只验证「不 panic 且结果稳定」，因为 CI 环境未必安装 Qoder；
     /// 关键在于当仅有 Native Messaging Host 存活时必须返回 false。
-    #[test]
-    fn detection_does_not_report_running_for_helper_only_state() {
-        // 仅当本机确实存在该 host 进程时验证；否则跳过（CI 环境无客户端）
-        let has_helper_only = std::process::Command::new("ps")
+    /// 取本机全部命令行：`ps` 不可用（沙箱 / TCC 拒绝）时退回 `pgrep -fl`，
+    /// 让这条实机回归在受限环境里也真正执行，而不是静默跳过。
+    fn local_command_lines() -> Option<String> {
+        if let Ok(out) = std::process::Command::new("ps")
             .args(["-axo", "command="])
             .output()
-            .map(|o| {
-                let s = String::from_utf8_lossy(&o.stdout);
-                s.contains("native-messaging-host")
-            })
-            .unwrap_or(false);
-
-        let host = NativePlatformHost;
-        // 只要不 panic 即视为通过；结果取决于本机是否真的开着 Qoder 主进程。
-        // 核心断言在上面的 `is_macos_helper_argv` 单元测试中已精确覆盖。
-        let _running = host
-            .is_client_running("qoder_cn")
-            .expect("detection should not fail");
-
-        // 仅当本机存在 host 且**不存在**真实主进程时，才要求判定为未运行
-        if has_helper_only {
-            let has_real_main = std::process::Command::new("ps")
-                .args(["-axo", "command="])
-                .output()
-                .map(|o| {
-                    let s = String::from_utf8_lossy(&o.stdout);
-                    s.lines().any(|l| {
-                        let t = l.trim();
-                        t.starts_with("/Applications/Qoder CN.app/Contents/MacOS/Qoder CN")
-                            && !t.contains("native-messaging-host")
-                            && !t.contains("--type=")
-                    })
-                })
-                .unwrap_or(false);
-            if !has_real_main {
-                assert!(!_running, "仅有 Native Messaging Host 时不得判定为运行中");
+        {
+            let text = String::from_utf8_lossy(&out.stdout).to_string();
+            if !text.trim().is_empty() {
+                return Some(text);
             }
         }
+        let out = std::process::Command::new("pgrep")
+            .args(["-fl", "."])
+            .output()
+            .ok()?;
+        if out.status.success() {
+            Some(String::from_utf8_lossy(&out.stdout).to_string())
+        } else {
+            None
+        }
+    }
+
+    /// 去掉 `ps`/`pgrep` 输出的 pid 前缀，得到纯命令行。
+    fn strip_pid(line: &str) -> &str {
+        let line = line.trim();
+        match line.split_once(char::is_whitespace) {
+            Some((head, rest)) if head.chars().all(|c| c.is_ascii_digit()) => rest.trim(),
+            _ => line,
+        }
+    }
+
+    /// 实机回归：本机只剩 Chrome 扩展的 Native Messaging Host、没有 Qoder 主进程时，
+    /// **单账号与批量两条探测路径**都必须判为未运行（批量路径曾误报「运行中」）。
+    #[test]
+    fn detection_does_not_report_running_for_helper_only_state() {
+        let Some(lines) = local_command_lines() else {
+            return; // 连 pgrep 都不可用，跳过
+        };
+        if !lines.contains("native-messaging-host") {
+            return; // 本机没有该扩展宿主，无法构造场景
+        }
+        let has_real_main = lines.lines().map(strip_pid).any(|cmd| {
+            cmd.starts_with("/Applications/Qoder CN.app/Contents/MacOS/Qoder CN")
+                && !cmd.contains("native-messaging-host")
+                && !cmd.contains("--type=")
+        });
+        if has_real_main {
+            return; // 客户端确实在运行，不适用
+        }
+
+        let host = NativePlatformHost;
+        let single = host
+            .is_client_running("qoder_cn")
+            .expect("单账号探测不应报错");
+        assert!(!single, "仅剩 Native Messaging Host 时不得判定为运行中");
+
+        let batch = host
+            .running_client_states(&["qoder_cn".to_string()])
+            .expect("批量探测不应报错");
+        assert_eq!(
+            batch.get("qoder_cn"),
+            Some(&RunningState::Stopped),
+            "批量快照与单账号探测结论必须一致"
+        );
     }
 }

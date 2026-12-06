@@ -24,7 +24,11 @@ pub struct ClientHostStatus {
     pub tool_id: String,
     pub executable_path: Option<String>,
     pub config_dir: Option<String>,
+    /// 兼容字段：`Unknown` 按「在运行」处理（切号/终止需要保守口径）。
+    /// UI 判断展示文案请用 `running_state`。
     pub is_running: bool,
+    /// 三态探测结果：`running` / `stopped` / `unknown`（探测手段不可用）。
+    pub running_state: crate::platform::RunningState,
 }
 
 #[tauri::command]
@@ -424,15 +428,16 @@ pub async fn detect_client_status(
             .client_config_dir(&tool_id)
             .ok()
             .map(|p| p.to_string_lossy().to_string());
-        let is_running = host
-            .is_client_running(&tool_id)
+        let running_state = host
+            .client_running_state(&tool_id)
             .map_err(|e| e.to_string())?;
 
         Ok(ClientHostStatus {
             tool_id,
             executable_path,
             config_dir,
-            is_running,
+            is_running: running_state.is_running_conservative(),
+            running_state,
         })
     })
     .await
@@ -451,7 +456,9 @@ pub async fn detect_client_status_batch(
     let settings = load_app_settings(&state.db);
     let host = Arc::clone(&state.host);
     tokio::task::spawn_blocking(move || {
-        let running = host.running_clients(&tool_ids).map_err(|e| e.to_string())?;
+        let states = host
+            .running_client_states(&tool_ids)
+            .map_err(|e| e.to_string())?;
         Ok(tool_ids
             .into_iter()
             .map(|tool_id| {
@@ -461,12 +468,16 @@ pub async fn detect_client_status_batch(
                     .client_config_dir(&tool_id)
                     .ok()
                     .map(|p| p.to_string_lossy().to_string());
-                let is_running = running.get(&tool_id).copied().unwrap_or(false);
+                let running_state = states
+                    .get(&tool_id)
+                    .copied()
+                    .unwrap_or(crate::platform::RunningState::Stopped);
                 ClientHostStatus {
                     tool_id,
                     executable_path,
                     config_dir,
-                    is_running,
+                    is_running: running_state.is_running_conservative(),
+                    running_state,
                 }
             })
             .collect())

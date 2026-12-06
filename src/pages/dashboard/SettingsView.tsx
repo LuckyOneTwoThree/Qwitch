@@ -42,6 +42,7 @@ import { UpdateCard } from "../../components/UpdateCard";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
 import { ToolBrandIcon } from "../../components/ToolBrandIcon";
+import { resolveRunningState } from "../../domain/clientStatus";
 import { usePluginCatalog } from "../../domain/pluginCatalog";
 import { getToolBrandMeta, getVisibleTools } from "../../domain/toolRegistry";
 import type { Dispatch, SetStateAction } from "react";
@@ -912,16 +913,25 @@ export function SettingsView({
                         </span>
                       </div>
                       <span
+                        title={
+                          resolveRunningState(status) === "unknown"
+                            ? t("clientStatus.probeFailedHint")
+                            : undefined
+                        }
                         className={`badge gap-1.5 ${
-                          status?.isRunning
+                          resolveRunningState(status) === "running"
                             ? "bg-emerald-500/12 text-emerald-800 dark:text-emerald-300"
                             : "badge-neutral"
                         }`}
                       >
-                        {status?.isRunning && (
+                        {resolveRunningState(status) === "running" && (
                           <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                         )}
-                        {status?.isRunning ? t("settings.clients.running") : t("settings.clients.notRunning")}
+                        {resolveRunningState(status) === "running"
+                          ? t("settings.clients.running")
+                          : resolveRunningState(status) === "unknown"
+                            ? t("settings.clients.runningUnknown")
+                            : t("settings.clients.notRunning")}
                       </span>
                     </div>
 

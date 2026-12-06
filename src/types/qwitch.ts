@@ -106,6 +106,9 @@ export interface ClientHostStatus {
   executablePath?: string;
   configDir?: string;
   isRunning: boolean;
+  /** 三态探测结果：探测手段不可用（ps/pgrep 均被拦截）时为 unknown。
+   *  `isRunning` 是它的保守视图（unknown 按运行中处理），判断展示文案请用本字段 */
+  runningState?: "running" | "stopped" | "unknown";
 }
 
 export interface LocalAccountPreview {

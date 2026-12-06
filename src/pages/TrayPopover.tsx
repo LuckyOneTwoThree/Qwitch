@@ -31,6 +31,7 @@ import {
   selectScopedStats,
 } from "../domain/selectors";
 import { isSnapshotStale } from "../domain/time";
+import { resolveRunningState } from "../domain/clientStatus";
 import { computeAgentExposedModels } from "../data/mockPoolData";
 import { BatchClaimBanner } from "../components/BatchClaimBanner";
 import { ColdSwitchModal } from "../components/ColdSwitchModal";
@@ -199,6 +200,7 @@ export function TrayPopover({
       ...tool,
       accounts: accounts.filter((a) => a.toolId === tool.id),
       isRunning: Boolean(clientStatuses[tool.id]?.isRunning),
+      runningState: resolveRunningState(clientStatuses[tool.id]),
     }));
   }, [accounts, visibleTools, adapters, clientStatuses]);
 
@@ -943,16 +945,25 @@ export function TrayPopover({
                       </span>
                     </div>
                     <span
+                      title={
+                        group.runningState === "unknown"
+                          ? t("clientStatus.probeFailedHint")
+                          : undefined
+                      }
                       className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] font-medium ${
-                        group.isRunning
+                        group.runningState === "running"
                           ? "bg-emerald-500/12 text-emerald-800 dark:text-emerald-300"
                           : "text-zinc-600 dark:text-zinc-400"
                       }`}
                     >
-                      {group.isRunning && (
+                      {group.runningState === "running" && (
                         <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                       )}
-                      {group.isRunning ? t("tray.running") : t("tray.notRunning")}
+                      {group.runningState === "running"
+                        ? t("tray.running")
+                        : group.runningState === "unknown"
+                          ? t("tray.unknown")
+                          : t("tray.notRunning")}
                     </span>
                   </div>
 

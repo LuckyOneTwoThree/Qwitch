@@ -395,6 +395,8 @@ export const zhTW: MessageDictionary = {
   "dashboard.kpiAllHealthy": "全部正常",
   "dashboard.clientRunning": "桌面端執行中",
   "dashboard.clientNotRunning": "桌面端未執行",
+  "dashboard.clientUnknown": "桌面端狀態未知",
+
   "dashboard.currentMounted": " · 目前掛載：{label}",
   "dashboard.openClientBtn": "打開用戶端",
   "dashboard.openClientAria": "喚起 {name} 用戶端",
@@ -442,6 +444,8 @@ export const zhTW: MessageDictionary = {
   "tray.notInstalled": "未安裝",
   "tray.running": "執行中",
   "tray.notRunning": "未執行",
+  "tray.unknown": "無法確認",
+
   "tray.unbound": "未接入",
   "tray.bind": "去接入",
   "tray.modelCount": "{count} 模",
@@ -1039,6 +1043,8 @@ export const zhTW: MessageDictionary = {
   "settings.clients.portAria": "閘道器監聽連接埠",
   "settings.clients.running": "桌面用戶端執行中",
   "settings.clients.notRunning": "未執行",
+  "settings.clients.runningUnknown": "無法確認",
+  "clientStatus.probeFailedHint": "讀不到進程列表（可能被系統隱私/沙箱設定攔截），無法確認用戶端是否在執行",
   "settings.clients.notDetected": "未偵測到安裝路徑",
   "settings.clients.detectedApp": "探測應用：",
   "settings.clients.sessionDir": "工作階段目錄：",

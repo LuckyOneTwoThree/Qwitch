@@ -393,6 +393,8 @@ export const zhCN = {
   "dashboard.kpiAllHealthy": "全部正常",
   "dashboard.clientRunning": "桌面端运行中",
   "dashboard.clientNotRunning": "桌面端未运行",
+  "dashboard.clientUnknown": "桌面端状态未知",
+
   "dashboard.currentMounted": " · 当前挂载：{label}",
   "dashboard.openClientBtn": "打开客户端",
   "dashboard.openClientAria": "唤起 {name} 客户端",
@@ -440,6 +442,8 @@ export const zhCN = {
   "tray.notInstalled": "未安装",
   "tray.running": "运行中",
   "tray.notRunning": "未运行",
+  "tray.unknown": "无法确认",
+
   "tray.unbound": "未接入",
   "tray.bind": "去接入",
   "tray.modelCount": "{count} 模",
@@ -1037,6 +1041,8 @@ export const zhCN = {
   "settings.clients.portAria": "网关监听端口",
   "settings.clients.running": "桌面客户端运行中",
   "settings.clients.notRunning": "未运行",
+  "settings.clients.runningUnknown": "无法确认",
+  "clientStatus.probeFailedHint": "读不到进程列表（可能被系统隐私/沙箱设置拦截），无法确认客户端是否在运行",
   "settings.clients.notDetected": "未检测到安装路径",
   "settings.clients.detectedApp": "探测应用：",
   "settings.clients.sessionDir": "会话目录：",

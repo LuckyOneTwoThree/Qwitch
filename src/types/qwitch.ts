@@ -95,9 +95,6 @@ export interface AccountSummary {
   lastClaimedAt?: string;
   credentialExpiresAt?: string;
   renewalMode?: "auto_refresh" | "cookie_keepalive" | "client_sync" | "manual";
-  /** 历史遗留字段：豆包「按设备每日一次」的今日领取阻断原因。后端已恒为 null，
-   * 相关分支全部不可达；保留只为不破坏反序列化契约 */
-  claimBlockReason?: string | null;
   updatedAt: string;
 }
 

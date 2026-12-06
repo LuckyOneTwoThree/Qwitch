@@ -2335,7 +2335,6 @@ mod tests {
             credential_expires_at: None,
             renewal_mode: None,
             updated_at: Utc::now().to_rfc3339(),
-            claim_block_reason: None,
         };
 
         // 正常账号不跳过

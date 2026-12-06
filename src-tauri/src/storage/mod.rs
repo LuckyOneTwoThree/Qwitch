@@ -1818,7 +1818,6 @@ fn map_account_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountSummary> 
         credential_expires_at: row.get(17)?,
         renewal_mode: row.get(18)?,
         updated_at,
-        claim_block_reason: None,
     })
 }
 

@@ -1802,15 +1802,6 @@ export function Dashboard({
                         <CircleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         {t("dashboard.missingSnapshotCount", { count: scopedStats.unclaimedSnapshotMissingCount })}
                       </button>
-                    ) : scopedStats.claimBlockedCount > 0 ? (
-                      // 非交互徽章：历史遗留分支（claimBlockReason 后端已恒为 null，
-                      // 当前不可达），今日不可领属正常业务状态，点击过滤没有意义
-                      <span
-                        className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-zinc-300/70 bg-zinc-100/80 px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:border-zinc-600/40 dark:bg-zinc-800/60 dark:text-zinc-300"
-                      >
-                        <CircleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        {t("dashboard.claimBlockedCount", { count: scopedStats.claimBlockedCount })}
-                      </span>
                     ) : null}
                     {scopedStats.manualClaimCount > 0 &&
                       scopedStats.claimActionState !== "all_claimed" && (

@@ -104,12 +104,6 @@ pub struct AccountSummary {
     pub credential_expires_at: Option<String>,
     pub renewal_mode: Option<String>,
     pub updated_at: String,
-    /// 历史遗留字段：豆包「按设备每日一次」导致的今日领取阻断原因。
-    ///
-    /// 已废弃（恒为 `None`）：710010702 是通用兜底码，不能据此把账号锁一天。
-    /// 保留在 DTO 里只为不破坏前端反序列化契约；前端相关分支已全部不可达。
-    #[serde(default)]
-    pub claim_block_reason: Option<String>,
 }
 
 fn default_true() -> bool {

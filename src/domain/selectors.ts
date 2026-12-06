@@ -90,8 +90,8 @@ export function isAccountNeedingAttention(
     acc.status === "expired" ||
     acc.status === "risk_paused" ||
     acc.hasApiToken === false ||
-    // 注意：claimBlockReason（豆包「今日不可领」）不是「待完善」——那是正常
-    // 业务状态，归入这里会让健康账号出现在待完善 KPI 里
+    // 注意：领取相关的正常业务状态（今日已领 / 未投放 / 待核实）都不算「待完善」，
+    // 归入这里会让健康账号出现在待完善 KPI 里
     isAccountMissingLocalSnapshot(acc, adapters)
   );
 }
@@ -123,8 +123,6 @@ export type ClaimReadinessState =
   | "need_auth"
   /** 缺本机切号快照，无法切换领取 */
   | "need_snapshot"
-  /** 历史遗留的当日阻断标记 */
-  | "blocked"
   /** 不满足前置条件（停用 / 适配器不支持 / 未加载） */
   | "ineligible";
 
@@ -162,9 +160,6 @@ export function getClaimReadiness(
     isManualClaimBlockedByMissingSnapshot(acc);
   if (snapshotMissing) {
     return { state: "need_snapshot", batchEligible: false };
-  }
-  if (acc.claimBlockReason) {
-    return { state: "blocked", batchEligible: false };
   }
 
   // 结构性可入列：与今日是否已领无关（显式 targetIds 会把已领账号一起交给后端幂等跳过）
@@ -290,8 +285,6 @@ export interface ScopedStats {
   unclaimedAuthMissingCount: number;
   /** 需先补本机快照才能冷切领取的账号数（豆包等多账号冷切场景）。 */
   unclaimedSnapshotMissingCount: number;
-  /** 历史字段：豆包「今日不可领」阻断数（现已不再产生，恒为 0）。 */
-  claimBlockedCount: number;
   /** 只能手动领取（卡片上点领取）的账号数。 */
   manualClaimCount: number;
   /** 「一键领取」真正能覆盖的账号数（= claimableCount - manualClaimCount）。 */
@@ -326,7 +319,6 @@ export function selectScopedStats(
   let unsupportedClaimCount = 0;
   let unclaimedAuthMissingCount = 0;
   let unclaimedSnapshotMissingCount = 0;
-  let claimBlockedCount = 0;
   let manualClaimCount = 0;
   let unknownClaimCount = 0;
   let activeClientsCount = 0;
@@ -354,9 +346,6 @@ export function selectScopedStats(
         break;
       case "need_snapshot":
         unclaimedSnapshotMissingCount += 1;
-        break;
-      case "blocked":
-        claimBlockedCount += 1;
         break;
       case "unsupported":
         unsupportedClaimCount += 1;
@@ -407,8 +396,6 @@ export function selectScopedStats(
     claimBadgeText = t("claim.badge.authMissing", { count: unclaimedAuthMissingCount });
   } else if (unclaimedSnapshotMissingCount > 0) {
     claimBadgeText = t("claim.badge.snapshotMissing", { count: unclaimedSnapshotMissingCount });
-  } else if (claimBlockedCount > 0) {
-    claimBadgeText = t("claim.badge.blocked", { count: claimBlockedCount });
   } else if (unknownClaimCount > 0) {
     claimBadgeText = t("claim.badge.unknown", { count: unknownClaimCount });
   } else if (claimedCount > 0) {
@@ -430,7 +417,6 @@ export function selectScopedStats(
     unsupportedClaimCount,
     unclaimedAuthMissingCount,
     unclaimedSnapshotMissingCount,
-    claimBlockedCount,
     manualClaimCount,
     batchClaimableCount,
     unknownClaimCount,
@@ -503,7 +489,6 @@ function isAccountClaimableWithAdapter(
     acc.hasApiToken !== false &&
     !(claimRequiresSwitch && acc.hasLocalSnapshot === false) &&
     !isManualClaimBlockedByMissingSnapshot(acc) &&
-    !acc.claimBlockReason &&
     getEffectiveClaimStatus(acc) === "available"
   );
 }

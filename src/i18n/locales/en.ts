@@ -218,6 +218,8 @@ export const en: MessageDictionary = {
   "claim.manual.open": "Open client",
   "claim.manual.switching": "Switching and launching the client…",
   "claim.manual.waitingTitle": "Client opened, waiting for check-in",
+  "claim.manual.waitingTitleNoOpen": "Please check in inside the Doubao client",
+  "claim.manual.reopen": "Reopen client",
   "claim.manual.waitingHint": "Click \"Check in\" in the Doubao Work popup at the bottom-left. We will detect it automatically ({seconds}s left).",
   "claim.manual.timeoutHint": "No check-in detected yet. If you already checked in, click \"Verify now\", or refresh the card later.",
   "claim.manual.verifyNow": "I checked in, verify now",

@@ -218,6 +218,8 @@ export const zhTW: MessageDictionary = {
   "claim.manual.open": "開啟用戶端",
   "claim.manual.switching": "正在切換並啟動用戶端…",
   "claim.manual.waitingTitle": "已開啟用戶端，等待簽到",
+  "claim.manual.waitingTitleNoOpen": "請在豆包用戶端完成簽到",
+  "claim.manual.reopen": "重新開啟用戶端",
   "claim.manual.waitingHint": "請在豆包工作左下角的簽到彈窗點「簽到」。完成後會自動偵測（剩餘 {seconds} 秒）。",
   "claim.manual.timeoutHint": "暫時沒偵測到簽到。如果已在用戶端完成簽到，可以點「立即核驗」，或稍後在卡片上點「查詢」重新整理。",
   "claim.manual.verifyNow": "我已簽到，立即核驗",

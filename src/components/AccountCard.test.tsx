@@ -302,4 +302,34 @@ describe("AccountCard", () => {
     expect(ctx.claimDoubaoworkHttp).not.toHaveBeenCalled();
     expect(screen.getByText("在豆包客户端完成签到")).toBeTruthy();
   });
+
+  it("在登账号纯 HTTP 被拒后，弹窗保留服务端原因并给出拉起客户端入口", async () => {
+    const dwAcc: AccountSummary = {
+      ...account,
+      id: "acc-dw-active-2",
+      toolId: "doubaowork",
+      label: "豆包在登",
+      isActiveOnClient: true,
+      hasLocalSnapshot: true,
+    };
+    (ctx.claimDoubaoworkHttp as ReturnType<typeof vi.fn>).mockResolvedValue({
+      claimed: false,
+      message: "服务端未接受本次签到（710010702）",
+      needsClient: true,
+      needsAuth: false,
+    });
+    render(<AccountCard account={dwAcc} />);
+    fireEvent.click(screen.getByRole("button", { name: /领取/ }));
+    // 等 promise 落定后弹窗才出现
+    await screen.findByText("在豆包客户端完成签到");
+
+    // 关键：在登账号直接进 waiting，失败原因不能被丢掉
+    expect(screen.getByText(/710010702/)).toBeTruthy();
+    // 也不能谎称「已打开客户端」
+    expect(screen.queryByText("已打开客户端，等待签到")).toBeNull();
+    expect(screen.getByText("请在豆包客户端完成签到")).toBeTruthy();
+    // 客户端可能压根没运行：必须能拉起
+    fireEvent.click(screen.getByRole("button", { name: "打开客户端" }));
+    expect(ctx.switchAccountForClaim).toHaveBeenCalledWith("acc-dw-active-2");
+  });
 });

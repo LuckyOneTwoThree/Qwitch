@@ -42,6 +42,9 @@ export function DoubaoManualClaimModal({
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(POLL_WINDOW_MS / 1000);
+  // 本次流程是否已经由我们拉起过客户端。账号本来就在登时直接进 waiting，
+  // 此时客户端可能压根没运行——不能显示「已打开客户端」，也要给出拉起入口。
+  const [clientOpened, setClientOpened] = useState(false);
   const aliveRef = useRef(true);
   const checkingRef = useRef(false);
   const accountId = account?.id ?? null;
@@ -52,6 +55,7 @@ export function DoubaoManualClaimModal({
     setPhase(account?.isActiveOnClient ? "waiting" : "intro");
     setError("");
     setChecking(false);
+    setClientOpened(false);
     setSecondsLeft(POLL_WINDOW_MS / 1000);
     // 只在换账号时重置；isActiveOnClient 变化不重开流程
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -113,6 +117,7 @@ export function DoubaoManualClaimModal({
       await switchAccountForClaim(account.id);
       if (!aliveRef.current) return;
       setPhase("waiting");
+      setClientOpened(true);
       setSecondsLeft(POLL_WINDOW_MS / 1000);
       // 给客户端留出启动时间再开始核验，避免一上来就报「未签到」
       window.setTimeout(() => {
@@ -215,13 +220,22 @@ export function DoubaoManualClaimModal({
 
       {isWaiting && (
         <div className="mt-5 space-y-3 rounded-xl bg-zinc-50 p-4 dark:bg-zinc-800/70">
+          {/* 纯 HTTP 失败的服务端原因必须在这里也显示：在登账号是直接进 waiting 的，
+              只在 intro 里渲染会把「为什么没领成功」整个丢掉。 */}
+          {initialMessage && (
+            <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
+              {initialMessage}
+            </div>
+          )}
           <div
             role="status"
             aria-live="polite"
             className="flex items-center gap-2 text-xs font-medium text-zinc-800 dark:text-zinc-100"
           >
             <Loader2 className="h-4 w-4 shrink-0 animate-spin text-zinc-500" aria-hidden="true" />
-            <span>{t("claim.manual.waitingTitle")}</span>
+            <span>
+              {clientOpened ? t("claim.manual.waitingTitle") : t("claim.manual.waitingTitleNoOpen")}
+            </span>
           </div>
           <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
             {secondsLeft > 0
@@ -231,13 +245,24 @@ export function DoubaoManualClaimModal({
           <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
             {t("claim.manual.whereHint")}
           </p>
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <button
               type="button"
               onClick={onClose}
               className="btn btn-sm btn-secondary shrink-0 whitespace-nowrap"
             >
               {t("claim.manual.close")}
+            </button>
+            {/* 客户端可能没运行 / 已被切到别的账号：waiting 阶段也要能拉起，
+                否则用户被困在「等待签到」里什么都做不了。 */}
+            <button
+              type="button"
+              disabled={checking}
+              onClick={() => void handleOpenClient()}
+              className="btn btn-sm btn-secondary shrink-0 gap-1.5 whitespace-nowrap disabled:opacity-45"
+            >
+              <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {clientOpened ? t("claim.manual.reopen") : t("claim.manual.open")}
             </button>
             <button
               type="button"

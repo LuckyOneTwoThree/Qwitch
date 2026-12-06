@@ -216,6 +216,8 @@ export const zhCN = {
   "claim.manual.open": "打开客户端",
   "claim.manual.switching": "正在切换并启动客户端…",
   "claim.manual.waitingTitle": "已打开客户端，等待签到",
+  "claim.manual.waitingTitleNoOpen": "请在豆包客户端完成签到",
+  "claim.manual.reopen": "重新打开客户端",
   "claim.manual.waitingHint": "请在豆包工作左下角的签到弹窗点「签到」。完成后会自动检测（剩余 {seconds} 秒）。",
   "claim.manual.timeoutHint": "暂时没检测到签到。如果已在客户端完成签到，可以点「立即核验」，或稍后在卡片上点「查询」刷新。",
   "claim.manual.verifyNow": "我已签到，立即核验",

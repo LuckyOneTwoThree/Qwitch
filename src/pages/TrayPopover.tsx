@@ -27,6 +27,7 @@ import { getPluginById, usePluginCatalog } from "../domain/pluginCatalog";
 import {
   getEffectiveClaimStatus,
   isAccountClaimBlockedByMissingSnapshot,
+  isManualClaimOnlyTool,
   selectScopedStats,
 } from "../domain/selectors";
 import { isSnapshotStale } from "../domain/time";
@@ -326,7 +327,9 @@ export function TrayPopover({
           className="btn btn-md btn-primary min-w-0 flex-1 shrink-0 gap-1.5 whitespace-nowrap"
         >
           <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          {t("tray.claimAllBtn", { count: globalStats.claimableCount })}
+          {/* 用 batchClaimableCount：claimableCount 含手动领取型工具（豆包），
+              它们不会进这个批量队列，标高了会让用户点了没反应 */}
+          {t("tray.claimAllBtn", { count: globalStats.batchClaimableCount })}
         </button>
       );
     }
@@ -340,6 +343,22 @@ export function TrayPopover({
         >
           <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           {t("tray.verifyClaimBtn", { count: globalStats.unknownClaimCount })}
+        </button>
+      );
+    }
+
+    // 只剩手动领取型工具（豆包）待领：一键领取覆盖不到它们，如实告知并引导回主面板，
+    // 否则会落到下面的「无可领取」兜底，与卡片上明明可领的事实矛盾。
+    if (globalStats.manualClaimCount > 0) {
+      return (
+        <button
+          type="button"
+          onClick={() => onOpenMain?.()}
+          title={t("tray.goClaimManualTitle")}
+          className="btn btn-md btn-secondary min-w-0 flex-1 shrink-0 gap-1.5 whitespace-nowrap"
+        >
+          <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          {t("tray.manualClaimBtn", { count: globalStats.manualClaimCount })}
         </button>
       );
     }
@@ -961,7 +980,20 @@ export function TrayPopover({
                         acc.status === "active" &&
                         !missingApiToken &&
                         !isAccountClaimBlockedByMissingSnapshot(acc, adapters) &&
+                        // 手动领取型工具（豆包）必须排除：托盘里既没有卡片也没有
+                        // 「打开客户端签到」引导弹窗，走 claimDailyBatch 只会被
+                        // selectClaimCandidates 过滤成空候选、弹一句「需在卡片上领取」
+                        // 的 toast —— 死路。改为给一个跳主面板的入口。
+                        !isManualClaimOnlyTool(acc.toolId) &&
                         !acc.claimBlockReason &&
+                        effectiveClaim === "available";
+
+                      // 手动领取型工具且今日待领：托盘只做「快速判断」，引导回主面板卡片
+                      const manualClaimPending =
+                        supportsClaim &&
+                        isManualClaimOnlyTool(acc.toolId) &&
+                        acc.status === "active" &&
+                        !missingApiToken &&
                         effectiveClaim === "available";
 
                       // 托盘是「快速判断」入口：额度数字必须自带新鲜度信号，
@@ -1104,16 +1136,23 @@ export function TrayPopover({
                                 <button
                                   type="button"
                                   disabled={isBusy}
-                                  title={
-                                    acc.toolId === "doubaowork" && !acc.isActiveOnClient
-                                      ? t("card.claimAutoSwitchTitle")
-                                      : undefined
-                                  }
                                   onClick={() => void claimDailyBatch([acc.id])}
                                   className="btn btn-xs btn-sky-soft shrink-0 gap-1 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45"
                                 >
                                   <Sparkles className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                                   {t("card.claim")}
+                                </button>
+                              )}
+
+                              {manualClaimPending && onOpenMain && (
+                                <button
+                                  type="button"
+                                  title={t("tray.goClaimManualTitle")}
+                                  onClick={() => onOpenMain({ nav: acc.toolId })}
+                                  className="btn btn-xs btn-sky-soft shrink-0 gap-1 whitespace-nowrap"
+                                >
+                                  {t("tray.goClaimManual")}
+                                  <ExternalLink className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                                 </button>
                               )}
 

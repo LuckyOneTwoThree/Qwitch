@@ -201,6 +201,91 @@ describe("TrayPopover", () => {
     expect(onOpenMain).toHaveBeenCalled();
   });
 
+  it("豆包待领账号在托盘里不给「领取」死路，改为引导回主面板卡片", () => {
+    const onOpenMain = vi.fn();
+    const now = new Date().toISOString();
+    ctx.accounts = [
+      {
+        id: "tray-dw-available",
+        toolId: "doubaowork",
+        label: "豆包待领",
+        uidMasked: "4311****11",
+        status: "active",
+        isActiveOnClient: false,
+        hasApiToken: true,
+        hasLocalSnapshot: true,
+        updatedAt: now,
+        latestQuota: { claimStatus: "available", buckets: [], fetchedAt: now },
+      },
+      {
+        id: "tray-trae-available",
+        toolId: "trae_cn",
+        label: "Trae 待领",
+        uidMasked: "4311****22",
+        status: "active",
+        isActiveOnClient: false,
+        hasApiToken: true,
+        hasLocalSnapshot: true,
+        updatedAt: now,
+        latestQuota: { claimStatus: "available", buckets: [], fetchedAt: now },
+      },
+    ];
+    render(<TrayPopover onOpenMain={onOpenMain} />);
+
+    // 豆包：不能出现会走 claimDailyBatch 的行内「领取」（那只会弹一句 toast）
+    const dwCard = screen.getByText("豆包待领").closest(".surface-card") as HTMLElement;
+    expect(within(dwCard).queryByRole("button", { name: "领取" })).toBeNull();
+    const goClaim = within(dwCard).getByRole("button", { name: /去卡片领取/ });
+    fireEvent.click(goClaim);
+    expect(onOpenMain).toHaveBeenCalledWith({ nav: "doubaowork" });
+
+    // 非手动领取型工具仍可 inline 领取
+    const traeCard = screen.getByText("Trae 待领").closest(".surface-card") as HTMLElement;
+    const inline = within(traeCard).getByRole("button", { name: "领取" });
+    fireEvent.click(inline);
+    expect(ctx.claimDailyBatch).toHaveBeenCalledWith(["tray-trae-available"]);
+  });
+
+  it("只剩豆包待领时底部不再显示「暂无可签到账号」，且一键领取计数不含豆包", () => {
+    const now = new Date().toISOString();
+    const dwOnly = {
+      id: "tray-dw-only",
+      toolId: "doubaowork",
+      label: "豆包待领",
+      uidMasked: "4311****33",
+      status: "active",
+      isActiveOnClient: false,
+      hasApiToken: true,
+      hasLocalSnapshot: true,
+      updatedAt: now,
+      latestQuota: { claimStatus: "available", buckets: [], fetchedAt: now },
+    };
+    ctx.accounts = [dwOnly];
+    const { unmount } = render(<TrayPopover onOpenMain={vi.fn()} />);
+    expect(screen.queryByText("暂无可签到账号")).toBeNull();
+    expect(screen.getByRole("button", { name: /1 需在卡片手动领取/ })).toBeTruthy();
+    unmount();
+
+    // 混入一个可批量领取的账号：底部「一键领取」计数只算它
+    ctx.accounts = [
+      dwOnly,
+      {
+        id: "tray-trae-only",
+        toolId: "trae_cn",
+        label: "Trae 待领",
+        uidMasked: "4311****44",
+        status: "active",
+        isActiveOnClient: false,
+        hasApiToken: true,
+        hasLocalSnapshot: true,
+        updatedAt: now,
+        latestQuota: { claimStatus: "available", buckets: [], fetchedAt: now },
+      },
+    ];
+    render(<TrayPopover onOpenMain={vi.fn()} />);
+    expect(screen.getByRole("button", { name: /一键领取全部待领 \(1\)/ })).toBeTruthy();
+  });
+
   it("Agent 接入页签支持网关启停、环境重探、漂移一键修复与路由观测直达", () => {
     const pools: AccountPool[] = [
       {

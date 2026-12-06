@@ -1096,6 +1096,7 @@ impl NativePlatformHost {
         #[cfg(target_os = "windows")]
         {
             let _ = proc_names;
+            let mut states = Vec::with_capacity(primary_names.len());
             for exe in primary_names {
                 let mut cmd = Command::new("tasklist");
                 hide_console_std(&mut cmd);
@@ -1106,11 +1107,13 @@ impl NativePlatformHost {
                     })?;
                 let stdout = String::from_utf8_lossy(&output.stdout).to_lowercase();
                 let target_quoted = format!("\"{}\"", exe.to_lowercase());
-                if stdout.contains(&target_quoted) {
-                    return Ok(RunningState::Running);
-                }
+                states.push(if stdout.contains(&target_quoted) {
+                    RunningState::Running
+                } else {
+                    RunningState::Stopped
+                });
             }
-            Ok(RunningState::Stopped)
+            Ok(aggregate_running_states(states))
         }
 
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]

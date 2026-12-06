@@ -835,10 +835,21 @@ impl NativePlatformHost {
                     }
                 }
             }
-            let argv0 = command.split_whitespace().next().unwrap_or("");
+            // argv[0] 的 basename 命中短别名（如 qoder_cn 同时声明 "Qoder CN" 与 "Qoder"）。
+            //
+            // 这里**同样**必须复核 argv 的辅助进程标记：Electron 的 Native Messaging
+            // Host 的 argv[0] 就是主二进制，只有后面的参数能区分。此前直接 return true，
+            // 导致「客户端已退出、只剩 Chrome 扩展宿主」被判为运行中。
+            // 注意应用路径可能含空格（`Qoder CN.app`），所以 rest 要从 argv[0] 的截断位置
+            // 起算——按空格切出来的 argv[0] 并不完整，正好会把扩展宿主参数留在 rest 里。
+            let argv0_end = command.find(char::is_whitespace).unwrap_or(command.len());
+            let argv0 = &command[..argv0_end];
             let base = argv0.rsplit('/').next().unwrap_or(argv0);
             if base == proc_name {
-                return true;
+                let rest = command[argv0_end..].trim();
+                if rest.is_empty() || !Self::is_macos_helper_argv(rest) {
+                    return true;
+                }
             }
         }
         false
@@ -3171,6 +3182,52 @@ mod macos_process_detection_tests {
             ps_helpers,
             "Qoder CN.app"
         ));
+    }
+
+    /// 现场复现（本机 2026-12-06）：Qoder 客户端已退出，只剩 Chrome 扩展的
+    /// Native Messaging Host 常驻，命令行形如
+    /// `<主二进制> <Resources>/native-messaging-host/qoder-app-host.cjs`。
+    ///
+    /// `qoder_cn` 的 `mac_process_names` 同时包含 `Qoder CN` 与短别名 `Qoder`，
+    /// 而批量探测的第二段判定只看 argv[0] 的 basename（且没复核 argv 辅助标记），
+    /// 于是这个扩展宿主被当成主进程 → 界面永远显示「桌面端运行中」。
+    #[test]
+    fn native_messaging_host_with_short_alias_is_not_running() {
+        // 带空格的应用名：split_whitespace 会把 argv[0] 截成 "/Applications/Qoder"
+        let spaced =
+            "718 /Applications/Qoder CN.app/Contents/MacOS/Qoder CN /Applications/Qoder CN.app/Contents/Resources/native-messaging-host/qoder-app-host.cjs";
+        for proc in ["Qoder CN", "Qoder"] {
+            assert!(
+                !NativePlatformHost::parse_macos_ps_has_proc(spaced, proc),
+                "proc={proc}"
+            );
+        }
+
+        // 不带空格的 Qoder.app：argv[0] basename 恰好等于短别名
+        let plain =
+            "719 /Applications/Qoder.app/Contents/MacOS/Qoder /Applications/Qoder.app/Contents/Resources/native-messaging-host/qoder-app-host.cjs";
+        assert!(!NativePlatformHost::parse_macos_ps_has_proc(plain, "Qoder"));
+
+        // 真主进程必须仍然判为运行中（含带空格路径与附加启动参数两种形态）
+        for (line, proc) in [
+            (
+                "718 /Applications/Qoder CN.app/Contents/MacOS/Qoder CN",
+                "Qoder CN",
+            ),
+            (
+                "718 /Applications/Qoder CN.app/Contents/MacOS/Qoder CN --no-sandbox /Users/me/proj",
+                "Qoder",
+            ),
+            (
+                "719 /Applications/Qoder.app/Contents/MacOS/Qoder --no-sandbox",
+                "Qoder",
+            ),
+        ] {
+            assert!(
+                NativePlatformHost::parse_macos_ps_has_proc(line, proc),
+                "proc={proc} line={line}"
+            );
+        }
     }
 
     #[test]

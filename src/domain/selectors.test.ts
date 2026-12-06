@@ -5,6 +5,7 @@ import {
   isAccountClaimable,
   isAccountHealthyReady,
   isAccountNeedingAttention,
+  isManualClaimBlockedByMissingSnapshot,
   isSameCstDay,
   selectAutoClaimCandidateIds,
   selectClaimCandidates,
@@ -288,6 +289,54 @@ describe("selectAutoClaimCandidateIds", () => {
   });
 });
 
+describe("手动领取型工具缺快照", () => {
+  const available = { claimStatus: "available" as const, buckets: [], fetchedAt: NOW_ISO };
+  const adapters = [makeAdapter("doubaowork", true, false), makeAdapter("trae_cn")];
+
+  it("非在登且缺快照：不可领、归入「需补快照」而非「需手动领取」", () => {
+    const blocked = makeAcc({
+      id: "dw-no-snap",
+      toolId: "doubaowork",
+      hasLocalSnapshot: false,
+      isActiveOnClient: false,
+      latestQuota: available,
+    });
+    expect(isManualClaimBlockedByMissingSnapshot(blocked)).toBe(true);
+    expect(isAccountClaimable(blocked, adapters)).toBe(false);
+
+    const stats = selectScopedStats([blocked], adapters, {});
+    expect(stats.unclaimedSnapshotMissingCount).toBe(1);
+    expect(stats.manualClaimCount).toBe(0);
+    expect(stats.claimableCount).toBe(0);
+  });
+
+  it("在登账号缺快照不受影响：本来就在客户端里，直接走纯 HTTP", () => {
+    const activeNoSnap = makeAcc({
+      id: "dw-active-no-snap",
+      toolId: "doubaowork",
+      hasLocalSnapshot: false,
+      isActiveOnClient: true,
+      latestQuota: available,
+    });
+    expect(isManualClaimBlockedByMissingSnapshot(activeNoSnap)).toBe(false);
+    expect(isAccountClaimable(activeNoSnap, adapters)).toBe(true);
+
+    const stats = selectScopedStats([activeNoSnap], adapters, {});
+    expect(stats.manualClaimCount).toBe(1);
+    expect(stats.unclaimedSnapshotMissingCount).toBe(0);
+  });
+
+  it("其他工具缺快照不套用手动领取的判定", () => {
+    const other = makeAcc({
+      id: "trae-no-snap",
+      toolId: "trae_cn",
+      hasLocalSnapshot: false,
+      latestQuota: available,
+    });
+    expect(isManualClaimBlockedByMissingSnapshot(other)).toBe(false);
+  });
+});
+
 describe("selectScopedStats 缺快照统计", () => {
   const adapters = [makeAdapter("custom_switch_tool", true, true), makeAdapter("trae_cn")];
   it("缺快照冷切账号归入 unclaimedSnapshotMissingCount 而非待领", () => {
@@ -305,13 +354,12 @@ describe("selectScopedStats 缺快照统计", () => {
     expect(stats.claimBadgeText).toBe("1 待补快照");
   });
 
-  it("豆包计入待领但不计入一键领取，缺快照也不再判为待补快照", () => {
+  it("豆包计入待领但不计入一键领取", () => {
     const dwAdapters = [makeAdapter("doubaowork", true, false)];
     const accounts = [
       makeAcc({
         id: "dw",
         toolId: "doubaowork",
-        hasLocalSnapshot: false,
         latestQuota: { claimStatus: "available", buckets: [], fetchedAt: NOW_ISO },
       }),
     ];

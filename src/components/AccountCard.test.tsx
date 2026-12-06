@@ -332,4 +332,39 @@ describe("AccountCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "打开客户端" }));
     expect(ctx.switchAccountForClaim).toHaveBeenCalledWith("acc-dw-active-2");
   });
+
+  it("豆包缺本机快照且非在登时禁用领取并提示先补快照", () => {
+    const dwNoSnap: AccountSummary = {
+      ...account,
+      id: "acc-dw-no-snap",
+      toolId: "doubaowork",
+      label: "豆包缺快照",
+      isActiveOnClient: false,
+      hasLocalSnapshot: false,
+    };
+    render(<AccountCard account={dwNoSnap} />);
+    const claimBtn = screen.getByRole("button", { name: /领取/ }) as HTMLButtonElement;
+    expect(claimBtn.disabled).toBe(true);
+    expect(claimBtn.title).toContain("补快照");
+    fireEvent.click(claimBtn);
+    // 不应弹「打开客户端签到」引导——那条路必然失败
+    expect(screen.queryByText("在豆包客户端完成签到")).toBeNull();
+    expect(ctx.claimDoubaoworkHttp).not.toHaveBeenCalled();
+  });
+
+  it("豆包缺快照但已在桌面在登时仍可领取（无需切号，直接走纯 HTTP）", () => {
+    const dwActiveNoSnap: AccountSummary = {
+      ...account,
+      id: "acc-dw-active-no-snap",
+      toolId: "doubaowork",
+      label: "豆包在登缺快照",
+      isActiveOnClient: true,
+      hasLocalSnapshot: false,
+    };
+    render(<AccountCard account={dwActiveNoSnap} />);
+    const claimBtn = screen.getByRole("button", { name: /领取/ }) as HTMLButtonElement;
+    expect(claimBtn.disabled).toBe(false);
+    fireEvent.click(claimBtn);
+    expect(ctx.claimDoubaoworkHttp).toHaveBeenCalledWith("acc-dw-active-no-snap");
+  });
 });

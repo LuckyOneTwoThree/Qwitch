@@ -207,7 +207,7 @@ export const en: MessageDictionary = {
   "card.claimAutoSwitchTitle": "Will auto-switch desktop client to claim, then restore",
   "card.claimHttpFirstTitle": "Claims in the background first (no client launch); falls back to opening the client",
   "card.claimBlocked": "Daily Limit",
-  "card.claimNeedsSnapshotTitle": "Local snapshot missing; capture snapshot before auto-switching to claim",
+  "card.claimNeedsSnapshotTitle": "Local snapshot missing; cannot switch to this account to claim — capture a snapshot first",
   "claim.manual.title": "Finish check-in in the Doubao client",
   "claim.manual.desc": "The server did not accept the background check-in. Open the client on this account and click \"Check in\" in the bottom-left popup.",
   "claim.manual.needsDesktop": "{label} can only be claimed while the desktop client is signed in as this account. \"Open client\" switches and launches it, then click \"Check in\" in the popup.",

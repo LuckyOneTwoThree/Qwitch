@@ -115,6 +115,7 @@ export function isAccountClaimable(
     acc.status === "active" &&
     acc.hasApiToken !== false &&
     !isAccountClaimBlockedByMissingSnapshot(acc, adapters) &&
+    !isManualClaimBlockedByMissingSnapshot(acc) &&
     !acc.claimBlockReason &&
     getEffectiveClaimStatus(acc) === "available"
   );
@@ -147,6 +148,21 @@ const MANUAL_CLAIM_ONLY_TOOLS = new Set<ToolId>(["doubaowork"]);
 
 export function isManualClaimOnlyTool(toolId: ToolId): boolean {
   return MANUAL_CLAIM_ONLY_TOOLS.has(toolId);
+}
+
+/**
+ * 手动领取型工具（豆包）缺本机快照且不在桌面在登：切号拉起客户端必失败，
+ * 只能先「补快照」或重新导入本机。
+ *
+ * 与后端批量冷切的守卫同口径（`scheduler`：!already_active && !has_local_snapshot），
+ * 在登账号不需要快照——它本来就在客户端里，直接走纯 HTTP 领取即可。
+ */
+export function isManualClaimBlockedByMissingSnapshot(acc: AccountSummary): boolean {
+  return (
+    isManualClaimOnlyTool(acc.toolId) &&
+    acc.hasLocalSnapshot === false &&
+    !acc.isActiveOnClient
+  );
 }
 
 /**
@@ -287,7 +303,12 @@ export function selectScopedStats(
     if (supportsClaim && acc.status === "active") {
       if (acc.hasApiToken === false) {
         unclaimedAuthMissingCount += 1;
-      } else if (isAccountClaimBlockedByMissingSnapshot(acc, adapters)) {
+      } else if (
+        isAccountClaimBlockedByMissingSnapshot(acc, adapters) ||
+        // 手动领取型工具缺快照（且非在登）：切号必失败，同样归入「需补快照」，
+        // 否则会被算进「待领 / 需手动领取」，点过去按钮却是禁用的。
+        isManualClaimBlockedByMissingSnapshot(acc)
+      ) {
         // 冷切型工具缺快照：虽已授权，但无法冷切领取，归入「需补快照」而非「待领」，
         // 避免徽标显示「N 待领」却批量领取时全部失败。
         unclaimedSnapshotMissingCount += 1;
@@ -432,6 +453,7 @@ function isAccountClaimableWithAdapter(
     acc.status === "active" &&
     acc.hasApiToken !== false &&
     !(claimRequiresSwitch && acc.hasLocalSnapshot === false) &&
+    !isManualClaimBlockedByMissingSnapshot(acc) &&
     !acc.claimBlockReason &&
     getEffectiveClaimStatus(acc) === "available"
   );

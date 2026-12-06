@@ -205,7 +205,7 @@ export const zhCN = {
   "card.claimAutoSwitchTitle": "将自动切换桌面端到该账号领取，完成后切回原账号",
   "card.claimHttpFirstTitle": "先在后台领取（不启动客户端）；不行会引导你打开客户端签到",
   "card.claimBlocked": "今日不可领",
-  "card.claimNeedsSnapshotTitle": "该账号缺少本机切号快照，无法自动冷切领取，请先补快照",
+  "card.claimNeedsSnapshotTitle": "该账号缺少本机切号快照，无法切换到该账号领取，请先补快照",
   "claim.manual.title": "在豆包客户端完成签到",
   "claim.manual.desc": "服务端没有接受这次后台签到。打开客户端并切到该账号后，在左下角的签到弹窗里点「签到」即可。",
   "claim.manual.needsDesktop": "「{label}」需要桌面端当前登录的正是该账号才能签到。点「打开客户端」会自动切换并启动，然后在签到弹窗里点「签到」。",

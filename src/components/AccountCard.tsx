@@ -24,7 +24,7 @@ import type { AccountSummary, AuthMethod } from "../types/qwitch";
 import { AccountStatusBadge, ClaimStatusBadge } from "./StatusBadge";
 import { ToolBrandIcon } from "./ToolBrandIcon";
 import { getToolBrandMeta } from "../domain/toolRegistry";
-import { getEffectiveClaimStatus } from "../domain/selectors";
+import { getEffectiveClaimStatus, isManualClaimBlockedByMissingSnapshot, isManualClaimOnlyTool } from "../domain/selectors";
 import { formatRelativeSyncTime, isSnapshotStale } from "../domain/time";
 import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { formatDateTime, formatNumber, useI18n } from "../i18n";
@@ -103,10 +103,10 @@ export const AccountCard = React.memo(function AccountCard({
   const missingApiToken = account.hasApiToken === false;
   const missingLocalSnapshot = canSwitch && account.hasLocalSnapshot === false;
   // 豆包改为「手动两级领取」：先纯 HTTP（不启动客户端），失败再引导打开客户端签到。
-  // 不再因为缺快照/当日被拒而禁用按钮——那些阻断已被证伪。
-  const isManualClaimTool = account.toolId === "doubaowork";
-  const claimNeedsDesktopSession =
-    isManualClaimTool && missingLocalSnapshot && !account.isActiveOnClient;
+  // 「当日被拒」阻断已被证伪，但**缺本机快照**仍是硬约束：非在登账号只能靠切号拉起
+  // 客户端，而单账号切号没有缺快照守卫，撞上去只会失败——所以继续禁用并引导补快照。
+  const isManualClaimTool = isManualClaimOnlyTool(account.toolId);
+  const claimNeedsSnapshot = isManualClaimBlockedByMissingSnapshot(account);
   const isBatchRunning = Boolean(batchProgress?.running);
   const effectiveClaimStatus = getEffectiveClaimStatus(account);
 
@@ -796,16 +796,12 @@ export const AccountCard = React.memo(function AccountCard({
                     <>
                       <button
                         type="button"
-                        disabled={
-                          isBatchRunning ||
-                          claiming ||
-                          (!isManualClaimTool && claimNeedsDesktopSession)
-                        }
+                        disabled={isBatchRunning || claiming || claimNeedsSnapshot}
                         title={
-                          isManualClaimTool
-                            ? t("card.claimHttpFirstTitle")
-                            : claimNeedsDesktopSession
-                              ? t("card.claimNeedsSnapshotTitle")
+                          claimNeedsSnapshot
+                            ? t("card.claimNeedsSnapshotTitle")
+                            : isManualClaimTool
+                              ? t("card.claimHttpFirstTitle")
                               : effectiveClaimStatus === "unknown"
                                 ? t("card.claimVerifyTitle")
                                 : t("card.claimTitle")

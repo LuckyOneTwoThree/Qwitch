@@ -207,7 +207,7 @@ export const zhTW: MessageDictionary = {
   "card.claimAutoSwitchTitle": "將自動切換桌面端到該帳號領取，完成後切回原帳號",
   "card.claimHttpFirstTitle": "先在背景領取（不啟動用戶端）；不行會引導你開啟用戶端簽到",
   "card.claimBlocked": "今日不可領",
-  "card.claimNeedsSnapshotTitle": "該帳號缺少本機切號快照，無法自動冷切領取，請先補快照",
+  "card.claimNeedsSnapshotTitle": "該帳號缺少本機切號快照，無法切換到該帳號領取，請先補快照",
   "claim.manual.title": "在豆包用戶端完成簽到",
   "claim.manual.desc": "伺服器沒有接受這次背景簽到。開啟用戶端並切到該帳號後，在左下角的簽到彈窗點「簽到」即可。",
   "claim.manual.needsDesktop": "「{label}」需要桌面端目前登入的正是該帳號才能簽到。點「開啟用戶端」會自動切換並啟動，然後在簽到彈窗點「簽到」。",

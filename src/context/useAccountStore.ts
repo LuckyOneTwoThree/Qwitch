@@ -20,6 +20,7 @@ import {
   getEffectiveClaimStatus,
   isAccountClaimBlockedByMissingSnapshot,
   isManualClaimOnlyTool,
+  selectAutoClaimCandidateIds,
   selectClaimCandidates,
   toCstDayKey,
 } from "../domain/selectors";
@@ -1666,23 +1667,9 @@ export function useAccountStore({
 
   const triggerAutoClaimAvailable = useCallback(async () => {
     if (isTrayWindow || batchRunningRef.current || batchLaunchLockRef.current) return;
+    // 候选口径统一走 domain/selectors（与「一键领取」同源），避免两处各写一遍后分叉。
     const pickAvailableIds = (list: AccountSummary[]) =>
-      list
-        .filter((acc) => {
-          const adapter = adaptersRef.current.find((ad) => ad.id === acc.toolId);
-          return (
-            acc.status === "active" &&
-            acc.hasApiToken !== false &&
-            // 与 selectClaimCandidates 同口径：冷切型工具缺本机快照的账号会被
-            // 后端静默跳过（如豆包写接口绑定桌面在登账号），自动领取不应选它们。
-            !isAccountClaimBlockedByMissingSnapshot(acc, adaptersRef.current) &&
-            // 豆包「按设备每日一次」今日不可领：确定性拒绝，选进来只会白白冷切
-            !acc.claimBlockReason &&
-            Boolean(adapter?.capabilities.supportsDailyClaim) &&
-            getEffectiveClaimStatus(acc) === "available"
-          );
-        })
-        .map((acc) => acc.id);
+      selectAutoClaimCandidateIds(list, adaptersRef.current);
 
     if (isTauriRuntime) {
       batchLaunchLockRef.current = true;

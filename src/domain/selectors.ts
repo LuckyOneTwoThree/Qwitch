@@ -149,6 +149,35 @@ export function isManualClaimOnlyTool(toolId: ToolId): boolean {
   return MANUAL_CLAIM_ONLY_TOOLS.has(toolId);
 }
 
+/**
+ * 自动领取（后台巡检）候选 id。
+ *
+ * 口径与 [`selectClaimCandidates`] 的「自动巡检」分支一致，但必须**独立**实现：
+ * 自动领取是直接 `invoke("claim_daily_batch")`，不经过 `selectClaimCandidates`，
+ * 所以手动领取型工具的排除要在这里再写一次——两处口径靠本函数共用同一份判定，
+ * 避免「一键领取排除了、自动领取没排除」的分裂。
+ */
+export function selectAutoClaimCandidateIds(
+  accounts: AccountSummary[],
+  adapters: AdapterManifest[]
+): string[] {
+  return accounts
+    .filter((acc) => {
+      const adapter = adapters.find((a) => a.id === acc.toolId);
+      return (
+        acc.status === "active" &&
+        acc.hasApiToken !== false &&
+        !isAccountClaimBlockedByMissingSnapshot(acc, adapters) &&
+        // 手动领取型工具（豆包）只能从卡片点「领取」走两级流程，不进自动队列
+        !isManualClaimOnlyTool(acc.toolId) &&
+        !acc.claimBlockReason &&
+        Boolean(adapter?.capabilities.supportsDailyClaim) &&
+        getEffectiveClaimStatus(acc) === "available"
+      );
+    })
+    .map((acc) => acc.id);
+}
+
 export function selectClaimCandidates(
   accounts: AccountSummary[],
   adapters: AdapterManifest[],

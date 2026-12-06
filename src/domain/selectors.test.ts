@@ -6,6 +6,7 @@ import {
   isAccountHealthyReady,
   isAccountNeedingAttention,
   isSameCstDay,
+  selectAutoClaimCandidateIds,
   selectClaimCandidates,
   selectScopedStats,
   sortAccountsForFlatView,
@@ -243,6 +244,47 @@ describe("selectClaimCandidates", () => {
     expect(candidates.map((c) => c.id)).toEqual(["trae"]);
     const targeted = selectClaimCandidates(accounts, testAdapters, { targetIds: ["dw"] });
     expect(targeted).toEqual([]);
+  });
+});
+
+describe("selectAutoClaimCandidateIds", () => {
+  const available = { claimStatus: "available" as const, buckets: [], fetchedAt: NOW_ISO };
+  const adapters = [
+    makeAdapter("trae_cn"),
+    makeAdapter("doubaowork", true, false),
+    makeAdapter("custom_switch_tool", true, true),
+  ];
+
+  it("排除手动领取型工具（豆包）——自动领取不经 selectClaimCandidates，必须独立排除", () => {
+    const accounts = [
+      makeAcc({ id: "dw", toolId: "doubaowork", latestQuota: available }),
+      makeAcc({ id: "trae", toolId: "trae_cn", latestQuota: available }),
+    ];
+    expect(selectAutoClaimCandidateIds(accounts, adapters)).toEqual(["trae"]);
+  });
+
+  it("仅纳入 available，且要求 active + 已授权 + 适配器支持签到", () => {
+    const accounts = [
+      makeAcc({ id: "ok", toolId: "trae_cn", latestQuota: available }),
+      makeAcc({ id: "unknown", toolId: "trae_cn" }),
+      makeAcc({ id: "disabled", toolId: "trae_cn", status: "disabled", latestQuota: available }),
+      makeAcc({ id: "no-token", toolId: "trae_cn", hasApiToken: false, latestQuota: available }),
+      makeAcc({ id: "no-cap", toolId: "qoder_cn", latestQuota: available }),
+    ];
+    expect(selectAutoClaimCandidateIds(accounts, adapters)).toEqual(["ok"]);
+  });
+
+  it("缺本机快照的冷切账号不计入自动领取", () => {
+    const accounts = [
+      makeAcc({
+        id: "no-snap",
+        toolId: "custom_switch_tool",
+        hasLocalSnapshot: false,
+        latestQuota: available,
+      }),
+      makeAcc({ id: "with-snap", toolId: "custom_switch_tool", latestQuota: available }),
+    ];
+    expect(selectAutoClaimCandidateIds(accounts, adapters)).toEqual(["with-snap"]);
   });
 });
 

@@ -24,7 +24,11 @@ import type { AccountSummary, AuthMethod } from "../types/qwitch";
 import { AccountStatusBadge, ClaimStatusBadge } from "./StatusBadge";
 import { ToolBrandIcon } from "./ToolBrandIcon";
 import { getToolBrandMeta } from "../domain/toolRegistry";
-import { getEffectiveClaimStatus, isManualClaimBlockedByMissingSnapshot, isManualClaimOnlyTool } from "../domain/selectors";
+import {
+  getClaimReadiness,
+  getEffectiveClaimStatus,
+  isManualClaimOnlyTool,
+} from "../domain/selectors";
 import { formatRelativeSyncTime, isSnapshotStale } from "../domain/time";
 import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { formatDateTime, formatNumber, useI18n } from "../i18n";
@@ -106,7 +110,9 @@ export const AccountCard = React.memo(function AccountCard({
   // 「当日被拒」阻断已被证伪，但**缺本机快照**仍是硬约束：非在登账号只能靠切号拉起
   // 客户端，而单账号切号没有缺快照守卫，撞上去只会失败——所以继续禁用并引导补快照。
   const isManualClaimTool = isManualClaimOnlyTool(account.toolId);
-  const claimNeedsSnapshot = isManualClaimBlockedByMissingSnapshot(account);
+  // 领取就绪状态统一由 selectors 判定（与托盘/批量/统计同源）
+  const claimReadiness = getClaimReadiness(account, adapters);
+  const claimNeedsSnapshot = claimReadiness.state === "need_snapshot";
   const isBatchRunning = Boolean(batchProgress?.running);
   const effectiveClaimStatus = getEffectiveClaimStatus(account);
 

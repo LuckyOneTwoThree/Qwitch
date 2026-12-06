@@ -25,9 +25,8 @@ import { useUpdateActions } from "../context/useUpdateActions";
 import { getToolBrandMeta, getVisibleTools } from "../domain/toolRegistry";
 import { getPluginById, usePluginCatalog } from "../domain/pluginCatalog";
 import {
+  getClaimReadiness,
   getEffectiveClaimStatus,
-  isAccountClaimBlockedByMissingSnapshot,
-  isManualClaimOnlyTool,
   selectScopedStats,
 } from "../domain/selectors";
 import { isSnapshotStale } from "../domain/time";
@@ -986,26 +985,14 @@ export function TrayPopover({
                         effectiveClaim !== "available";
                       const pct = isQoderClaimed ? 100 : isQoderPendingVerify ? 0 : quotaView.pct;
 
+                      // 领取就绪口径统一走 selectors：手动领取型工具在这里天然
+                      // batchEligible=false，不会再出现「点了只弹一句 toast」的死路。
+                      const readiness = getClaimReadiness(acc, adapters);
                       const canInlineClaim =
-                        supportsClaim &&
-                        acc.status === "active" &&
-                        !missingApiToken &&
-                        !isAccountClaimBlockedByMissingSnapshot(acc, adapters) &&
-                        // 手动领取型工具（豆包）必须排除：托盘里既没有卡片也没有
-                        // 「打开客户端签到」引导弹窗，走 claimDailyBatch 只会被
-                        // selectClaimCandidates 过滤成空候选、弹一句「需在卡片上领取」
-                        // 的 toast —— 死路。改为给一个跳主面板的入口。
-                        !isManualClaimOnlyTool(acc.toolId) &&
-                        !acc.claimBlockReason &&
-                        effectiveClaim === "available";
+                        readiness.batchEligible && readiness.state === "claimable";
 
                       // 手动领取型工具且今日待领：托盘只做「快速判断」，引导回主面板卡片
-                      const manualClaimPending =
-                        supportsClaim &&
-                        isManualClaimOnlyTool(acc.toolId) &&
-                        acc.status === "active" &&
-                        !missingApiToken &&
-                        effectiveClaim === "available";
+                      const manualClaimPending = readiness.state === "manual";
 
                       // 托盘是「快速判断」入口：额度数字必须自带新鲜度信号，
                       // 否则用户会把昨天的水位当成今天的水位。

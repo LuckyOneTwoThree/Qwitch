@@ -70,6 +70,10 @@ export function isAccountClaimBlockedByMissingSnapshot(
   adapters?: AdapterManifest[]
 ): boolean {
   if (acc.hasLocalSnapshot !== false) return false;
+  // 已经在桌面端登录的账号不需要切号：快照缺失不影响本次领取。
+  // 与后端 scheduler 的守卫（!already_active && !has_local_snapshot）同口径，
+  // 否则会把「当前就在登、本来能直接领」的账号误判为「需先补快照」。
+  if (acc.isActiveOnClient) return false;
   const adapter = adapters?.find((a) => a.id === acc.toolId);
   if (adapter?.capabilities.claimRequiresClientSwitch !== undefined) {
     return adapter.capabilities.claimRequiresClientSwitch;
@@ -103,22 +107,91 @@ export function isAccountHealthyReady(
   );
 }
 
+/** 领取就绪状态的单一判定口径（卡片 / 托盘 / 批量 / 统计共用）。 */
+export type ClaimReadinessState =
+  /** 可直接领取（进入批量或卡片点击都会真的发请求） */
+  | "claimable"
+  /** 今日已领 */
+  | "claimed"
+  /** 账号无签到活动投放（终态） */
+  | "unsupported"
+  /** 服务端状态待核实（先查后领） */
+  | "unknown"
+  /** 只能从卡片手动领取（豆包两级流程） */
+  | "manual"
+  /** 缺在线授权 */
+  | "need_auth"
+  /** 缺本机切号快照，无法切换领取 */
+  | "need_snapshot"
+  /** 历史遗留的当日阻断标记 */
+  | "blocked"
+  /** 不满足前置条件（停用 / 适配器不支持 / 未加载） */
+  | "ineligible";
+
+export interface ClaimReadiness {
+  state: ClaimReadinessState;
+  /** 结构性可进入批量队列（与「今天是否已领」无关：显式 targetIds 允许已领账号入列） */
+  batchEligible: boolean;
+}
+
+/**
+ * 判定一个账号的领取就绪状态。
+ *
+ * **这是全仓唯一的口径**：卡片按钮禁用、托盘 inline 领取、批量候选、仪表盘统计
+ * 都必须走这里。此前四处各算一遍，「缺快照」「手动领取」「待核实」三种状态
+ * 反复出现口径分叉（改了一处、另一处还在按旧规则）。
+ */
+export function getClaimReadiness(
+  acc: AccountSummary,
+  adapters?: AdapterManifest[]
+): ClaimReadiness {
+  const adapter = adapters?.find((a) => a.id === acc.toolId);
+  const supportsClaim = adapter ? adapter.capabilities.supportsDailyClaim : false;
+  const manualOnly = isManualClaimOnlyTool(acc.toolId);
+  const ineligible: ClaimReadiness = { state: "ineligible", batchEligible: false };
+
+  if (!supportsClaim) return ineligible;
+  if (acc.status !== "active") return ineligible;
+  if (acc.hasApiToken === false) {
+    return { state: "need_auth", batchEligible: false };
+  }
+
+  // 复用既有判定，避免"冷切型缺快照"与"手动型缺快照"两套规则再次各写一遍
+  const snapshotMissing =
+    isAccountClaimBlockedByMissingSnapshot(acc, adapters) ||
+    isManualClaimBlockedByMissingSnapshot(acc);
+  if (snapshotMissing) {
+    return { state: "need_snapshot", batchEligible: false };
+  }
+  if (acc.claimBlockReason) {
+    return { state: "blocked", batchEligible: false };
+  }
+
+  // 结构性可入列：与今日是否已领无关（显式 targetIds 会把已领账号一起交给后端幂等跳过）
+  const batchEligible = !manualOnly;
+
+  switch (getEffectiveClaimStatus(acc)) {
+    case "unsupported":
+      return { state: "unsupported", batchEligible: false };
+    case "claimed":
+      // 结构性可入列：显式 targetIds 时后端会按幂等自行跳过
+      return { state: "claimed", batchEligible };
+    case "available":
+      return manualOnly
+        ? { state: "manual", batchEligible: false }
+        : { state: "claimable", batchEligible };
+    default:
+      return { state: "unknown", batchEligible };
+  }
+}
+
 export function isAccountClaimable(
   acc: AccountSummary,
   adapters: AdapterManifest[]
 ): boolean {
-  const adapter = adapters.find((a) => a.id === acc.toolId);
-  // 与 AccountCard 同口径：适配器未加载时不计入可领
-  const supportsClaim = adapter ? adapter.capabilities.supportsDailyClaim : false;
-  return (
-    supportsClaim &&
-    acc.status === "active" &&
-    acc.hasApiToken !== false &&
-    !isAccountClaimBlockedByMissingSnapshot(acc, adapters) &&
-    !isManualClaimBlockedByMissingSnapshot(acc) &&
-    !acc.claimBlockReason &&
-    getEffectiveClaimStatus(acc) === "available"
-  );
+  const { state } = getClaimReadiness(acc, adapters);
+  // 「手动领取」也算可领：它只是不走批量，卡片上仍然能领
+  return state === "claimable" || state === "manual";
 }
 
 export function selectScopeAccounts(
@@ -179,17 +252,8 @@ export function selectAutoClaimCandidateIds(
 ): string[] {
   return accounts
     .filter((acc) => {
-      const adapter = adapters.find((a) => a.id === acc.toolId);
-      return (
-        acc.status === "active" &&
-        acc.hasApiToken !== false &&
-        !isAccountClaimBlockedByMissingSnapshot(acc, adapters) &&
-        // 手动领取型工具（豆包）只能从卡片点「领取」走两级流程，不进自动队列
-        !isManualClaimOnlyTool(acc.toolId) &&
-        !acc.claimBlockReason &&
-        Boolean(adapter?.capabilities.supportsDailyClaim) &&
-        getEffectiveClaimStatus(acc) === "available"
-      );
+      const readiness = getClaimReadiness(acc, adapters);
+      return readiness.batchEligible && readiness.state === "claimable";
     })
     .map((acc) => acc.id);
 }
@@ -202,31 +266,14 @@ export function selectClaimCandidates(
   return accounts.filter((acc) => {
     if (opts.targetIds && !opts.targetIds.includes(acc.id)) return false;
     if (!opts.targetIds && opts.toolId && acc.toolId !== opts.toolId) return false;
-    // 手动领取型工具不参与批量/自动领取（见 MANUAL_CLAIM_ONLY_TOOLS 注释）
-    if (isManualClaimOnlyTool(acc.toolId)) return false;
-    const adapter = adapters.find((a) => a.id === acc.toolId);
-    if (
-      acc.status !== "active" ||
-      acc.hasApiToken === false ||
-      !adapter?.capabilities.supportsDailyClaim
-    ) {
-      return false;
-    }
-    // 冷切型工具（如豆包工作）如果没有本机快照，冷切必失败——不应纳入批量候选，
-    // 否则只会被隔离成「切换失败」。这类账号由 UI 汇总成「需先补快照」引导。
-    if (isAccountClaimBlockedByMissingSnapshot(acc, adapters)) {
-      return false;
-    }
-    // 历史遗留：claimBlockReason（豆包「按设备每日一次」阻断）后端已恒为 null，
-    // 保留判断只为兼容旧库/旧快照；命中时纳入候选只会白白打一次接口。
-    if (acc.claimBlockReason) {
-      return false;
-    }
+    // 口径统一走 getClaimReadiness：手动领取型工具、缺快照、缺授权、停用、
+    // 历史阻断标记都在那里判定，不在这里再写一遍。
+    const readiness = getClaimReadiness(acc, adapters);
+    if (!readiness.batchEligible) return false;
     if (opts.targetIds) return true;
-    const effectiveClaim = getEffectiveClaimStatus(acc);
     return (
-      effectiveClaim === "available" ||
-      (opts.includeUnknown === true && effectiveClaim === "unknown")
+      readiness.state === "claimable" ||
+      (opts.includeUnknown === true && readiness.state === "unknown")
     );
   });
 }
@@ -297,42 +344,41 @@ export function selectScopedStats(
       healthyCount += 1;
     }
 
-    const adapter = adapters.find((a) => a.id === acc.toolId);
-    const supportsClaim = adapter ? adapter.capabilities.supportsDailyClaim : false;
-
-    if (supportsClaim && acc.status === "active") {
-      if (acc.hasApiToken === false) {
+    // 分桶口径与卡片/托盘/批量完全一致（都走 getClaimReadiness），
+    // 避免「统计说待领、按钮却是禁用的」这类分叉。
+    switch (getClaimReadiness(acc, adapters).state) {
+      case "ineligible":
+        break;
+      case "need_auth":
         unclaimedAuthMissingCount += 1;
-      } else if (
-        isAccountClaimBlockedByMissingSnapshot(acc, adapters) ||
-        // 手动领取型工具缺快照（且非在登）：切号必失败，同样归入「需补快照」，
-        // 否则会被算进「待领 / 需手动领取」，点过去按钮却是禁用的。
-        isManualClaimBlockedByMissingSnapshot(acc)
-      ) {
-        // 冷切型工具缺快照：虽已授权，但无法冷切领取，归入「需补快照」而非「待领」，
-        // 避免徽标显示「N 待领」却批量领取时全部失败。
+        break;
+      case "need_snapshot":
         unclaimedSnapshotMissingCount += 1;
-      } else if (acc.claimBlockReason) {
-        // 历史遗留：claimBlockReason 后端已恒为 null（710010702 是通用兜底码，
-        // 不能据此把账号锁一天），本分支当前不可达，保留只为口径完整。
+        break;
+      case "blocked":
         claimBlockedCount += 1;
-      } else {
-        const effectiveClaim = getEffectiveClaimStatus(acc);
-        if (effectiveClaim === "unsupported") {
-          unsupportedClaimCount += 1;
-        } else {
-          eligibleClaimTotal += 1;
-          if (effectiveClaim === "available") {
-            claimableCount += 1;
-            // 手动领取型工具（豆包）计入「待领」，但不进「一键领取」队列
-            if (isManualClaimOnlyTool(acc.toolId)) manualClaimCount += 1;
-          } else if (effectiveClaim === "claimed") {
-            claimedCount += 1;
-          } else {
-            unknownClaimCount += 1;
-          }
-        }
-      }
+        break;
+      case "unsupported":
+        unsupportedClaimCount += 1;
+        break;
+      case "claimed":
+        eligibleClaimTotal += 1;
+        claimedCount += 1;
+        break;
+      case "claimable":
+        eligibleClaimTotal += 1;
+        claimableCount += 1;
+        break;
+      case "manual":
+        // 手动领取型工具（豆包）计入「待领」，但不进「一键领取」队列
+        eligibleClaimTotal += 1;
+        claimableCount += 1;
+        manualClaimCount += 1;
+        break;
+      case "unknown":
+        eligibleClaimTotal += 1;
+        unknownClaimCount += 1;
+        break;
     }
   }
 

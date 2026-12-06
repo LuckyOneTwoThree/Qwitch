@@ -102,7 +102,8 @@ export const MOCK_ADAPTERS: AdapterManifest[] = import.meta.env.DEV
       supportsQuotaQuery: true,
       supportsDailyClaim: true,
       supportsClientSwitch: true,
-      claimRequiresClientSwitch: true,
+      // 与后端 adapter.rs 保持一致：领取不再强制冷切（手动两级领取）
+      claimRequiresClientSwitch: false,
       supportsMultiInstance: false,
     },
   },

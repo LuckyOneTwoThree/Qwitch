@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountSummary, AdapterManifest } from "../types/qwitch";
 import {
+  getClaimReadiness,
   getEffectiveClaimStatus,
   isAccountClaimable,
   isAccountHealthyReady,
@@ -286,6 +287,83 @@ describe("selectAutoClaimCandidateIds", () => {
       makeAcc({ id: "with-snap", toolId: "custom_switch_tool", latestQuota: available }),
     ];
     expect(selectAutoClaimCandidateIds(accounts, adapters)).toEqual(["with-snap"]);
+  });
+});
+
+describe("getClaimReadiness（领取就绪唯一口径）", () => {
+  const available = { claimStatus: "available" as const, buckets: [], fetchedAt: NOW_ISO };
+  const adapters = [
+    makeAdapter("trae_cn"),
+    makeAdapter("doubaowork", true, false),
+    makeAdapter("custom_switch_tool", true, true),
+  ];
+
+  it("覆盖全部状态，且与 isAccountClaimable 一致", () => {
+    const cases: Array<[string, AccountSummary, string]> = [
+      ["可领", makeAcc({ latestQuota: available }), "claimable"],
+      ["已领", makeAcc({ lastClaimedAt: NOW_ISO, latestQuota: available }), "claimed"],
+      [
+        "未投放",
+        makeAcc({ latestQuota: { claimStatus: "unsupported", buckets: [], fetchedAt: NOW_ISO } }),
+        "unsupported",
+      ],
+      ["待核实", makeAcc({}), "unknown"],
+      [
+        "手动领取",
+        makeAcc({ toolId: "doubaowork", latestQuota: available }),
+        "manual",
+      ],
+      ["缺授权", makeAcc({ hasApiToken: false, latestQuota: available }), "need_auth"],
+      [
+        "缺快照",
+        makeAcc({ toolId: "custom_switch_tool", hasLocalSnapshot: false, latestQuota: available }),
+        "need_snapshot",
+      ],
+      ["停用", makeAcc({ status: "disabled", latestQuota: available }), "ineligible"],
+      ["无能力", makeAcc({ toolId: "unknown_tool", latestQuota: available }), "ineligible"],
+    ];
+    for (const [label, acc, expected] of cases) {
+      expect(getClaimReadiness(acc, adapters).state, label).toBe(expected);
+    }
+    // 可领/手动都算「可领」，其余都不算
+    for (const [label, acc] of cases) {
+      const claimable = isAccountClaimable(acc, adapters);
+      const state = getClaimReadiness(acc, adapters).state;
+      expect(claimable, label).toBe(state === "claimable" || state === "manual");
+    }
+  });
+
+  it("批量可入列与「今日是否已领」无关，但排除手动领取型与缺快照账号", () => {
+    expect(
+      getClaimReadiness(makeAcc({ latestQuota: available }), adapters).batchEligible
+    ).toBe(true);
+    // 已领账号在显式 targetIds 场景仍会入列（后端幂等跳过）
+    expect(
+      getClaimReadiness(makeAcc({ lastClaimedAt: NOW_ISO, latestQuota: available }), adapters)
+        .batchEligible
+    ).toBe(true);
+    expect(
+      getClaimReadiness(makeAcc({ toolId: "doubaowork", latestQuota: available }), adapters)
+        .batchEligible
+    ).toBe(false);
+    expect(
+      getClaimReadiness(
+        makeAcc({ toolId: "custom_switch_tool", hasLocalSnapshot: false, latestQuota: available }),
+        adapters
+      ).batchEligible
+    ).toBe(false);
+  });
+
+  it("已在桌面端登录的账号即使缺快照也可领（无需切号）", () => {
+    const active = makeAcc({
+      toolId: "custom_switch_tool",
+      hasLocalSnapshot: false,
+      isActiveOnClient: true,
+      latestQuota: available,
+    });
+    const readiness = getClaimReadiness(active, adapters);
+    expect(readiness.state).toBe("claimable");
+    expect(readiness.batchEligible).toBe(true);
   });
 });
 

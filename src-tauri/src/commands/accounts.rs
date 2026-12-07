@@ -874,6 +874,7 @@ pub async fn refresh_quota_batch(
         crate::scheduler::BatchProgressEvent {
             action: "refresh".into(),
             running: true,
+            summary: None,
             total: account_ids.len(),
             completed: 0,
             current_label: None,
@@ -942,6 +943,7 @@ fn emit_batch_terminal(app: &AppHandle, action: &str, total: usize, reason: &str
             phase: "done".into(),
             jitter_seconds: None,
             summary_text: Some(reason.to_string()),
+            summary: None,
             // 走到这里说明调度器没给出终态（panic / 提前 Err），一律按失败呈现
             outcome: Some(crate::scheduler::BatchOutcome::Failure),
         },
@@ -993,6 +995,7 @@ pub async fn claim_daily_batch(
         crate::scheduler::BatchProgressEvent {
             action: "claim".into(),
             running: true,
+            summary: None,
             total,
             completed: 0,
             current_label: None,

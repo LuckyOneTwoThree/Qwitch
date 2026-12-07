@@ -26,6 +26,53 @@ impl Default for JitterConfig {
     }
 }
 
+/// 批次进度摘要的结构化载荷（与 `summary_text` 并行下发）。
+///
+/// `kind` 是语言无关的阶段/终态标识，前端按词典渲染摘要行；
+/// `summary_text` 保留中文成品串（旧前端 / tray / 历史兼容），新前端只在
+/// 结构化 `summary` 缺失时才回退到它。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchSummary {
+    /// initializing / switch_cooldown / cold_switch_prep / switching /
+    /// restoring / claim_done / cold_switch_claim_done / refresh_done
+    pub kind: String,
+    /// switching 阶段的目标账号名（用户数据，非界面文案）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub succeeded: u32,
+    #[serde(default)]
+    pub skipped: u32,
+    #[serde(default)]
+    pub failed: u32,
+    /// 因风控熔断中止的工具数（claim_done / refresh_done）。
+    #[serde(default)]
+    pub breaker_tools: u32,
+    /// 因设备日额度限制跳过的账号数（claim 类终态）。
+    #[serde(default)]
+    pub device_limit_skipped: u32,
+    /// 冷切失败的账号数（cold_switch_claim_done）。
+    #[serde(default)]
+    pub switch_failed: u32,
+}
+
+impl BatchSummary {
+    /// 中间态（无计数）摘要。
+    fn stage(kind: &str) -> Option<Self> {
+        Some(Self {
+            kind: kind.to_string(),
+            label: None,
+            succeeded: 0,
+            skipped: 0,
+            failed: 0,
+            breaker_tools: 0,
+            device_limit_skipped: 0,
+            switch_failed: 0,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchProgressEvent {
@@ -37,6 +84,9 @@ pub struct BatchProgressEvent {
     pub phase: String, // "checking" | "claiming" | "jitter_wait" | "done"
     pub jitter_seconds: Option<f64>,
     pub summary_text: Option<String>,
+    /// 结构化摘要（见 [`BatchSummary`]）；缺省时前端回退 `summary_text`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<BatchSummary>,
     /// 终态归类，由后端权威给出（前端不再靠正则解析摘要文案）。
     /// 非终态事件为 None，序列化时省略该字段。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -245,6 +295,7 @@ impl AntiRiskScheduler {
             phase: "checking".into(),
             jitter_seconds: None,
             summary_text: Some("正在初始化批量队列…".into()),
+            summary: BatchSummary::stage("initializing"),
             outcome: None,
         });
 
@@ -444,6 +495,7 @@ impl AntiRiskScheduler {
                         phase: "jitter_wait".into(),
                         jitter_seconds: Some((extra_ms as f64) / 1000.0),
                         summary_text: Some("切换设备身份，冷却中…".into()),
+                        summary: BatchSummary::stage("switch_cooldown"),
                         outcome: None,
                     });
                     if extra_ms > 0 {
@@ -464,6 +516,7 @@ impl AntiRiskScheduler {
                 phase: "checking".into(),
                 jitter_seconds: None,
                 summary_text: None,
+                summary: None,
                 outcome: None,
             });
 
@@ -546,6 +599,7 @@ impl AntiRiskScheduler {
                         phase: "claiming".into(),
                         jitter_seconds: None,
                         summary_text: None,
+                        summary: None,
                         outcome: None,
                     });
 
@@ -700,6 +754,7 @@ impl AntiRiskScheduler {
                         phase: "jitter_wait".into(),
                         jitter_seconds: Some((wait_ms as f64) / 1000.0),
                         summary_text: None,
+                        summary: None,
                         outcome: None,
                     });
                     tokio::time::sleep(Duration::from_millis(wait_ms)).await;
@@ -729,6 +784,16 @@ impl AntiRiskScheduler {
             phase: "done".into(),
             jitter_seconds: None,
             summary_text: Some(summary_text),
+            summary: Some(BatchSummary {
+                kind: "claim_done".to_string(),
+                label: None,
+                succeeded: claimed_count as u32,
+                skipped: skipped_count as u32,
+                failed: failed_count as u32,
+                breaker_tools: risk_broken_tools.len() as u32,
+                device_limit_skipped: device_limit_skipped_count as u32,
+                switch_failed: 0,
+            }),
             outcome: Some(BatchOutcome::classify(
                 claimed_count,
                 skipped_count,
@@ -795,6 +860,7 @@ impl AntiRiskScheduler {
             phase: "checking".into(),
             jitter_seconds: None,
             summary_text: Some("正在准备串行冷切领取…".into()),
+            summary: BatchSummary::stage("cold_switch_prep"),
             outcome: None,
         });
 
@@ -951,6 +1017,16 @@ impl AntiRiskScheduler {
                     phase: "switching".into(),
                     jitter_seconds: None,
                     summary_text: Some(format!("正在切换桌面端到 {}…", summary.label)),
+                    summary: Some(BatchSummary {
+                        kind: "switching".to_string(),
+                        label: Some(summary.label.clone()),
+                        succeeded: 0,
+                        skipped: 0,
+                        failed: 0,
+                        breaker_tools: 0,
+                        device_limit_skipped: 0,
+                        switch_failed: 0,
+                    }),
                     outcome: None,
                 });
                 if let Err(e) = switcher.switch_to(&summary.id).await {
@@ -983,6 +1059,7 @@ impl AntiRiskScheduler {
                 phase: "claiming".into(),
                 jitter_seconds: None,
                 summary_text: None,
+                summary: None,
                 outcome: None,
             });
 
@@ -1120,6 +1197,7 @@ impl AntiRiskScheduler {
                         phase: "jitter_wait".into(),
                         jitter_seconds: Some((wait_ms as f64) / 1000.0),
                         summary_text: None,
+                        summary: None,
                         outcome: None,
                     });
                     tokio::time::sleep(Duration::from_millis(wait_ms)).await;
@@ -1145,6 +1223,7 @@ impl AntiRiskScheduler {
                         phase: "restoring".into(),
                         jitter_seconds: None,
                         summary_text: Some("正在切回原桌面端账号…".into()),
+                        summary: BatchSummary::stage("restoring"),
                         outcome: None,
                     });
                 }
@@ -1174,6 +1253,16 @@ impl AntiRiskScheduler {
             phase: "done".into(),
             jitter_seconds: None,
             summary_text: Some(summary_text),
+            summary: Some(BatchSummary {
+                kind: "cold_switch_claim_done".to_string(),
+                label: None,
+                succeeded: claimed_count as u32,
+                skipped: skipped_count as u32,
+                failed: failed_count as u32,
+                breaker_tools: 0,
+                device_limit_skipped: device_limit_skipped_count as u32,
+                switch_failed: switch_failed.len() as u32,
+            }),
             // 冷切失败（切不过去 / 切不回）与异常一样，都意味着有账号没跑成
             outcome: Some(BatchOutcome::classify(
                 claimed_count,
@@ -1224,6 +1313,7 @@ impl AntiRiskScheduler {
             phase: "checking".into(),
             jitter_seconds: None,
             summary_text: Some("正在初始化批量队列…".into()),
+            summary: BatchSummary::stage("initializing"),
             outcome: None,
         });
 
@@ -1364,6 +1454,7 @@ impl AntiRiskScheduler {
                 phase: "checking".into(),
                 jitter_seconds: None,
                 summary_text: None,
+                summary: None,
                 outcome: None,
             });
 
@@ -1436,6 +1527,7 @@ impl AntiRiskScheduler {
                         phase: "jitter_wait".into(),
                         jitter_seconds: Some((wait_ms as f64) / 1000.0),
                         summary_text: None,
+                        summary: None,
                         outcome: None,
                     });
                     tokio::time::sleep(Duration::from_millis(wait_ms)).await;
@@ -1460,6 +1552,16 @@ impl AntiRiskScheduler {
             phase: "done".into(),
             jitter_seconds: None,
             summary_text: Some(summary_text),
+            summary: Some(BatchSummary {
+                kind: "refresh_done".to_string(),
+                label: None,
+                succeeded: refreshed_count as u32,
+                skipped: skipped_count as u32,
+                failed: failed_count as u32,
+                breaker_tools: risk_broken_tools.len() as u32,
+                device_limit_skipped: 0,
+                switch_failed: 0,
+            }),
             outcome: Some(BatchOutcome::classify(
                 refreshed_count,
                 skipped_count,
@@ -1648,6 +1750,7 @@ mod tests {
             phase: "checking".into(),
             jitter_seconds: None,
             summary_text: None,
+            summary: None,
             outcome: None,
         };
         let json = serde_json::to_string(&ev).unwrap();

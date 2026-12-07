@@ -74,6 +74,9 @@ export const zhTW: MessageDictionary = {
   "batch.switching": "正在切換桌面端：{label}…",
   "batch.switchingInline": "切換 {label}",
   "batch.restoring": "正在切回原桌面端帳號…",
+  "batch.initQueue": "正在初始化批量佇列…",
+  "batch.switchCooldown": "切換裝置身分，冷卻中…",
+  "batch.preparingColdSwitch": "正在準備序列冷切領取…",
   "batch.restoringInline": "切回原帳號",
   "batch.doneRefresh": "批次查額已完成",
   "batch.doneClaim": "領取佇列已完成",
@@ -1226,6 +1229,9 @@ export const zhTW: MessageDictionary = {
   "toast.accountNewLabel": "{tool} 新帳號",
   "batch.summaryRefresh": "額度重新整理完成：成功 {success} 個，跳過 {skipped} 個，異常 {failed} 個",
   "batch.summaryClaim": "序列領取完成：成功 {claimed} 個，冪等跳過 {skipped} 個，異常 {failed} 個",
+  "batch.summaryTailSwitchFailed": "（{count} 個帳號冷切失敗）",
+  "batch.summaryTailBreakerTools": "，{count} 個工具因風控熔斷中止",
+  "batch.summaryTailDeviceLimit": "，裝置日額度限制跳過 {count} 個帳號",
 
   // ---- Phase 5: Account Views / Dashboard / Logs / Routing ----
   "card.readLocalSessionFailed": "讀取本機工作階段失敗：{err}",

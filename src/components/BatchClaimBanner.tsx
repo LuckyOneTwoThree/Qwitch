@@ -2,6 +2,7 @@ import { AlertTriangle, CheckCircle2, Info, Loader2, X } from "lucide-react";
 import { useFeedback } from "../context/QwitchContext";
 import { useI18n } from "../i18n";
 import { batchOutcome } from "../domain/batchOutcome";
+import { batchSummaryOutcome, renderBatchProgressSummary } from "../domain/batchSummary";
 
 export function BatchClaimBanner({
   compact = false,
@@ -19,6 +20,11 @@ export function BatchClaimBanner({
       ? Math.round((batchProgress.completed / batchProgress.total) * 100)
       : 0;
   const isRefresh = batchProgress.action === "refresh";
+  // 结构化 summary 优先（按当前语种渲染），缺省回退后端中文成品串 summaryText
+  const structuredSummary = renderBatchProgressSummary(batchProgress);
+  const outcome = batchProgress.summary
+    ? batchSummaryOutcome(batchProgress.summary)
+    : batchOutcome(batchProgress.summaryText ?? "", batchProgress.outcome);
 
   let statusLine = "";
   let inlineLabel = "";
@@ -39,24 +45,25 @@ export function BatchClaimBanner({
       typeof batchProgress.jitterSeconds === "number"
         ? batchProgress.jitterSeconds.toFixed(1)
         : "2.0";
-    statusLine = batchProgress.summaryText?.trim() || t("batch.jitterWait", { secs });
+    statusLine = structuredSummary ?? batchProgress.summaryText?.trim() ?? t("batch.jitterWait", { secs });
     inlineLabel = t("batch.jitterWaitInline", { secs });
   } else if (batchProgress.phase === "switching") {
     const label = batchProgress.currentLabel ?? "";
     statusLine = t("batch.switching", { label });
     inlineLabel = t("batch.switchingInline", { label });
   } else if (batchProgress.phase === "restoring") {
-    statusLine = batchProgress.summaryText?.trim() || t("batch.restoring");
+    statusLine = structuredSummary ?? batchProgress.summaryText?.trim() ?? t("batch.restoring");
     inlineLabel = t("batch.restoringInline");
   } else {
     statusLine =
-      batchProgress.summaryText ?? (isRefresh ? t("batch.doneRefresh") : t("batch.doneClaim"));
+      structuredSummary ??
+      batchProgress.summaryText ??
+      (isRefresh ? t("batch.doneRefresh") : t("batch.doneClaim"));
     inlineLabel = statusLine;
   }
 
   if (inline) {
     if (!batchProgress.running) {
-      const outcome = batchOutcome(statusLine, batchProgress.outcome);
       const hasFailure = outcome === "failure";
       const allSkipped = outcome === "all-skipped";
       return (
@@ -134,7 +141,6 @@ export function BatchClaimBanner({
   }
 
   if (!batchProgress.running) {
-    const outcome = batchOutcome(statusLine, batchProgress.outcome);
     const hasFailure = outcome === "failure";
     const allSkipped = outcome === "all-skipped";
 

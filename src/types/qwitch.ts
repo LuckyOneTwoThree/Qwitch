@@ -217,6 +217,23 @@ export interface ToastState {
 
 export type BatchActionType = "claim" | "refresh";
 
+/** 批次进度摘要的结构化载荷（与 summaryText 并行下发，见 scheduler::BatchSummary）。 */
+export interface BatchSummary {
+  /** initializing / switch_cooldown / cold_switch_prep / switching / restoring / claim_done / cold_switch_claim_done / refresh_done */
+  kind: string;
+  /** switching 阶段的目标账号名（用户数据）。 */
+  label?: string;
+  succeeded?: number;
+  skipped?: number;
+  failed?: number;
+  /** 因风控熔断中止的工具数。 */
+  breakerTools?: number;
+  /** 因设备日额度限制跳过的账号数。 */
+  deviceLimitSkipped?: number;
+  /** 冷切失败的账号数。 */
+  switchFailed?: number;
+}
+
 export interface BatchProgressState {
   action?: BatchActionType;
   running: boolean;
@@ -226,6 +243,8 @@ export interface BatchProgressState {
   phase: "checking" | "claiming" | "jitter_wait" | "switching" | "restoring" | "done";
   jitterSeconds?: number;
   summaryText?: string;
+  /** 结构化摘要；缺省（旧后端 / mock）时回退 summaryText。 */
+  summary?: BatchSummary;
   outcome?: "success" | "failure" | "all-skipped";
 }
 

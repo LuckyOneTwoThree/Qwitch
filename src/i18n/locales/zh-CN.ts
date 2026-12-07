@@ -72,6 +72,9 @@ export const zhCN = {
   "batch.switching": "正在切换桌面端：{label}…",
   "batch.switchingInline": "切换 {label}",
   "batch.restoring": "正在切回原桌面端账号…",
+  "batch.initQueue": "正在初始化批量队列…",
+  "batch.switchCooldown": "切换设备身份，冷却中…",
+  "batch.preparingColdSwitch": "正在准备串行冷切领取…",
   "batch.restoringInline": "切回原账号",
   "batch.doneRefresh": "批量查额已完成",
   "batch.doneClaim": "领取队列已完成",
@@ -1224,6 +1227,9 @@ export const zhCN = {
   "toast.accountNewLabel": "{tool} 新账号",
   "batch.summaryRefresh": "额度刷新完成：成功 {success} 个，跳过 {skipped} 个，异常 {failed} 个",
   "batch.summaryClaim": "串行领取完成：成功 {claimed} 个，幂等跳过 {skipped} 个，异常 {failed} 个",
+  "batch.summaryTailSwitchFailed": "（{count} 个账号冷切失败）",
+  "batch.summaryTailBreakerTools": "，{count} 个工具因风控熔断中止",
+  "batch.summaryTailDeviceLimit": "，设备日额度限制跳过 {count} 个账号",
 
   // ---- Phase 5: Account Views / Dashboard / Logs / Routing ----
   "card.readLocalSessionFailed": "读取本机会话失败：{err}",

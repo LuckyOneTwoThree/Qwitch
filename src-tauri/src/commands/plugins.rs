@@ -222,16 +222,13 @@ pub(crate) fn build_external_ingress_plugin(
         return Ok(None);
     }
     if manifest.kind == PluginKind::Hybrid {
-        return Err(format!(
-            "暂不支持 Hybrid 入口插件 {}（Phase 2 仅支持 declarative Ingress）",
-            manifest.id
-        ));
+        return Err(format!("ERR_PLUGIN_HYBRID_UNSUPPORTED|{}", manifest.id));
     }
     match manifest.transport {
         PluginTransport::Declarative => DeclarativeIngressPlugin::from_manifest(manifest)
             .map(|p| Some(Arc::new(p) as Arc<dyn IngressPlugin>)),
         PluginTransport::Subprocess | PluginTransport::Builtin => Err(format!(
-            "暂不支持入口插件 {} 的 {:?} transport（仅支持 declarative）",
+            "ERR_PLUGIN_TRANSPORT_UNSUPPORTED|{}（{:?}）",
             manifest.id, manifest.transport
         )),
     }
@@ -319,7 +316,7 @@ fn normalize_plugin_direction(direction: &str) -> Result<&'static str, String> {
     match direction {
         "egress" => Ok("egress"),
         "ingress" => Ok("ingress"),
-        _ => Err(format!("未知插件方向: {direction}")),
+        _ => Err(format!("ERR_PLUGIN_DIRECTION_UNKNOWN|{direction}")),
     }
 }
 
@@ -397,7 +394,7 @@ pub async fn toggle_plugin_cmd(
     let dtos = tokio::task::spawn_blocking(move || {
         // API 供应商是账号配置的投影，不是可安装插件；插件中心不得启停它们。
         if crate::domain::is_api_provider_tool_id(&plugin_id) {
-            return Err("API 供应商由账号配置管理，不能在插件中心启停".to_string());
+            return Err("ERR_PLUGIN_API_PROVIDER_MANAGED_ELSEWHERE".to_string());
         }
         let (kind_str, src_str, added) = {
             let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
@@ -413,7 +410,7 @@ pub async fn toggle_plugin_cmd(
             )
         };
         if !added {
-            return Err("插件尚未添加，请先添加".to_string());
+            return Err("ERR_PLUGIN_NOT_ADDED".to_string());
         }
 
         // 停用入口插件前先还原它写过的客户端配置，避免留下半挂载状态。
@@ -477,10 +474,10 @@ pub async fn add_plugin_cmd(
             )
         };
         if !is_builtin {
-            return Err("外部插件请通过导入添加".to_string());
+            return Err("ERR_PLUGIN_EXTERNAL_USE_IMPORT".to_string());
         }
         if crate::domain::is_api_provider_tool_id(&plugin_id) {
-            return Err("API 厂商插件请在「API 厂商」页面管理".to_string());
+            return Err("ERR_PLUGIN_API_PROVIDER_PAGE".to_string());
         }
         db.set_plugin_added(&plugin_id, kind_str, src_str, true)
             .map_err(|e| e.to_string())?;
@@ -529,10 +526,10 @@ pub async fn remove_plugin_cmd(
             )
         };
         if !is_builtin {
-            return Err("外部插件请使用卸载".to_string());
+            return Err("ERR_PLUGIN_EXTERNAL_USE_UNINSTALL".to_string());
         }
         if crate::domain::is_api_provider_tool_id(&plugin_id) {
-            return Err("API 厂商插件请在「API 厂商」页面管理".to_string());
+            return Err("ERR_PLUGIN_API_PROVIDER_PAGE".to_string());
         }
 
         // 移除入口插件等同于停用：只要仍处于 bound/drifted 状态就先还原客户端配置。
@@ -593,10 +590,10 @@ pub async fn purge_removed_plugin_data_cmd(
                 .get(&plugin_id)
                 .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
             if rec.source != PluginSource::Builtin {
-                return Err("外部插件请直接卸载".to_string());
+                return Err("ERR_PLUGIN_EXTERNAL_UNINSTALL_DIRECTLY".to_string());
             }
             if rec.added {
-                return Err("只能清理已移除插件的残留数据".to_string());
+                return Err("ERR_PLUGIN_PURGE_ONLY_REMOVED".to_string());
             }
         }
 
@@ -667,10 +664,10 @@ pub async fn set_plugin_order_cmd(
         };
         let provided: HashSet<String> = ordered_ids.iter().cloned().collect();
         if provided.len() != ordered_ids.len() {
-            return Err("排序列表包含重复插件".to_string());
+            return Err("ERR_PLUGIN_ORDER_DUPLICATE".to_string());
         }
         if provided != known {
-            return Err("排序列表与当前插件集合不一致，请刷新后重试".to_string());
+            return Err("ERR_PLUGIN_ORDER_STALE".to_string());
         }
         db.set_plugin_orders(direction, &ordered_ids)
             .map_err(|e| e.to_string())?;
@@ -730,7 +727,7 @@ pub async fn set_plugin_permissions_cmd(
                 .get(&plugin_id)
                 .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
             if rec.source != PluginSource::External {
-                return Err("内置插件无需授权".to_string());
+                return Err("ERR_PLUGIN_BUILTIN_NO_TRUST".to_string());
             }
         }
         db.set_plugin_permissions(&plugin_id, &permissions)
@@ -756,7 +753,7 @@ pub async fn install_external_plugin_cmd(
 ) -> Result<PluginItemDto, String> {
     let src = Path::new(source_path.trim());
     if !src.exists() {
-        return Err(format!("插件路径不存在: {}", src.display()));
+        return Err(format!("ERR_PLUGIN_PATH_MISSING|{}", src.display()));
     }
     let data_dir = state.host.qwitch_data_dir().map_err(|e| e.to_string())?;
 
@@ -791,7 +788,7 @@ pub async fn install_external_plugin_cmd(
         {
             stage_json_plugin(&src_owned, &data_dir_stage, &builtin_ids_stage)
         } else {
-            Err("仅支持导入插件目录、.zip 压缩包或声明式 .json 文件".into())
+            Err("ERR_PLUGIN_IMPORT_TYPE_UNSUPPORTED".into())
         }
     })
     .await
@@ -820,7 +817,7 @@ pub async fn install_external_plugin_cmd(
     {
         discard_staged_plugin(&staged);
         return Err(format!(
-            "插件 {} 声明为出口插件，但无法构建出口 transport（请检查 egressProfile / declarativeHttp 或 entry）",
+            "ERR_PLUGIN_EGRESS_TRANSPORT_UNBUILDABLE|{}",
             staged.manifest.id
         ));
     }
@@ -987,7 +984,7 @@ pub async fn remove_external_plugin_cmd(
                 .get(&plugin_id)
                 .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
             if rec.source != PluginSource::External {
-                return Err("默认内置插件不可物理删除，请改用「停用」开关".into());
+                return Err("ERR_PLUGIN_BUILTIN_CANNOT_DELETE".into());
             }
             reg.get_registered_ingress_plugin(&plugin_id)
         };
@@ -1515,14 +1512,21 @@ mod tests {
         let err = build_external_ingress_plugin(&manifest)
             .err()
             .expect("must reject subprocess ingress");
-        assert!(err.contains("暂不支持"), "unexpected error: {err}");
+        // 错误码化后文案在词典里，这里断言码本身点名了「不支持」这种契约
+        assert!(
+            err.contains("ERR_PLUGIN_TRANSPORT_UNSUPPORTED"),
+            "unexpected error: {err}"
+        );
 
         manifest.kind = PluginKind::Hybrid;
         manifest.transport = PluginTransport::Declarative;
         let err = build_external_ingress_plugin(&manifest)
             .err()
             .expect("must reject hybrid ingress");
-        assert!(err.contains("Hybrid"), "unexpected error: {err}");
+        assert!(
+            err.contains("ERR_PLUGIN_HYBRID_UNSUPPORTED"),
+            "unexpected error: {err}"
+        );
     }
 
     struct FakeProbeTransport {

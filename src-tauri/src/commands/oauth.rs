@@ -351,14 +351,12 @@ pub(crate) fn parse_lobster_callback_url(
     };
 
     if find_param("state").as_deref() != Some(expected_nonce) {
-        return Some(Err(
-            "LobsterAI 内置授权回调校验失败（状态参数不匹配），已拒绝该请求",
-        ));
+        return Some(Err("ERR_OAUTH_STATE_MISMATCH"));
     }
 
     match find_param("code") {
         Some(code) => Some(Ok(code)),
-        None => Some(Err("LobsterAI 授权回调缺少 authCode，请重试")),
+        None => Some(Err("ERR_OAUTH_AUTHCODE_MISSING")),
     }
 }
 
@@ -460,7 +458,7 @@ pub async fn start_webview_oauth(
             let auth_url = flow.auth_url.clone();
             (auth_url, OAuthMode::CodeArtsCallback { flow })
         }
-        _ => return Err(format!("工具 {tool_id} 暂不支持内置 WebView 授权")),
+        _ => return Err(format!("ERR_OAUTH_WEBVIEW_UNSUPPORTED|{tool_id}")),
     };
 
     let allowed_hosts = allowed_oauth_hosts(&tool_id);
@@ -468,7 +466,7 @@ pub async fn start_webview_oauth(
         .parse()
         .map_err(|e| format!("URL 解析失败: {e}"))?;
     if !is_allowed_oauth_url(&parsed_url, allowed_hosts) {
-        return Err(format!("授权入口地址不在官方 HTTPS 白名单内: {parsed_url}"));
+        return Err(format!("ERR_OAUTH_URL_NOT_ALLOWED|{parsed_url}"));
     }
 
     let adapter = super::tool_adapter(&state, &tool_id)
@@ -767,7 +765,7 @@ pub async fn start_webview_oauth(
     let _ = oauth_win.clear_all_browsing_data();
     if let Err(e) = oauth_win.navigate(parsed_url) {
         let _ = oauth_win.close();
-        return Err(format!("导航至授权页失败: {e}"));
+        return Err(format!("ERR_OAUTH_NAVIGATION_FAILED|{e}"));
     }
 
     match mode {

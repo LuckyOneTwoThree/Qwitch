@@ -78,7 +78,7 @@ pub async fn request_plugin_trust(
     if !crate::adapter::is_valid_adapter_id(&id)
         || crate::adapter::RESERVED_ADAPTER_IDS.contains(&id.as_str())
     {
-        return Err(format!("非法或保留的外部插件 ID：{id}"));
+        return Err(format!("ERR_PLUGIN_ID_INVALID|{id}"));
     }
     let data_dir = state.host.qwitch_data_dir().map_err(|e| e.to_string())?;
     let plugins = crate::adapter::external::scan_external_manifests(&data_dir);
@@ -228,7 +228,7 @@ fn resolve_trusted_adapters_and_hashes(
         if crate::adapter::RESERVED_ADAPTER_IDS.contains(&id)
             || !crate::adapter::is_valid_adapter_id(id)
         {
-            return Err(format!("非法或保留的外部插件 ID，无法加入信任列表：{id}"));
+            return Err(format!("ERR_PLUGIN_ID_INVALID_FOR_TRUST|{id}"));
         }
         if seen_trusted.insert(id.to_string()) {
             normalized_trusted.push(id.to_string());
@@ -272,9 +272,7 @@ fn resolve_trusted_adapters_and_hashes(
             .clone();
         if let Some(req) = requested_hash {
             if !req.eq_ignore_ascii_case(&disk_hash) {
-                return Err(format!(
-                    "外部插件 {id} 的内容校验哈希与磁盘不一致，可能已被修改，请刷新后重试"
-                ));
+                return Err(format!("ERR_PLUGIN_HASH_MISMATCH|{id}"));
             }
         }
 
@@ -299,9 +297,7 @@ fn resolve_trusted_adapters_and_hashes(
         })?;
         for id in &plugins_needing_ticket {
             if !tickets_map.contains_key(id) {
-                return Err(format!(
-                    "插件 {id} 缺少原生信任确认：请在设置页重新点击启用并在系统弹窗中确认"
-                ));
+                return Err(format!("ERR_PLUGIN_TRUST_REQUIRED|{id}"));
             }
         }
         for id in &plugins_needing_ticket {
@@ -347,9 +343,7 @@ pub async fn save_app_settings(
             }
             let p = std::path::Path::new(trimmed);
             if !p.is_absolute() || !p.exists() {
-                return Err(format!(
-                    "工具 {tool} 的自定义客户端路径不存在或不是绝对路径：{trimmed}"
-                ));
+                return Err(format!("ERR_CLIENT_PATH_INVALID|{tool}：{trimmed}"));
             }
             // 与启动前的复核保持一致：此处提前拒绝「指向系统二进制」等危险路径，
             // 让用户在设置保存阶段就得到明确反馈，而不是等到切号/启动时才失败。

@@ -448,7 +448,7 @@ pub async fn check_gateway_port_available_cmd(
         return Ok(GatewayPortCheck {
             available: false,
             in_use_by_self: false,
-            message: "端口必须 >= 1024".into(),
+            message: "ERR_PORT_TOO_LOW".into(),
         });
     }
     let gateway = Arc::clone(&state.gateway);
@@ -515,7 +515,7 @@ pub async fn update_gateway_port_cmd(
     port: u16,
 ) -> Result<PoolWorkspaceState, String> {
     if port < 1024 {
-        return Err("端口必须 >= 1024".into());
+        return Err("ERR_PORT_TOO_LOW".into());
     }
     let was_running = state.gateway.is_running();
     let old_port = state.gateway.port();
@@ -529,9 +529,9 @@ pub async fn update_gateway_port_cmd(
         match run_pool_blocking(move || Ok::<PortProbe, String>(probe_port(port))).await? {
             PortProbe::Free => {}
             PortProbe::InUse => {
-                return Err(format!("端口 {port} 已被其它进程占用，请更换后再试"));
+                return Err(format!("ERR_PORT_IN_USE|{port}"));
             }
-            PortProbe::Unavailable(e) => return Err(format!("端口 {port} 不可用：{e}")),
+            PortProbe::Unavailable(e) => return Err(format!("ERR_PORT_UNAVAILABLE|{port}：{e}")),
         }
     }
     if was_running {
@@ -640,7 +640,7 @@ pub async fn update_gateway_port_cmd(
     emit_workspace_updated(&app);
     if !sync_errors.is_empty() {
         return Err(format!(
-            "网关端口已切换为 {port}，但部分 Agent 配置同步失败（请前往「Agent 接入与调度」修复）：{}",
+            "ERR_GATEWAY_PORT_SYNC_PARTIAL|{port}（{}）",
             sync_errors.join("；")
         ));
     }
@@ -1618,7 +1618,7 @@ pub async fn set_agent_tool_models_batch_cmd(
     }
     // 上限仅用于防御异常调用（正常最多 7 个订阅）
     if entries.len() > 16 {
-        return Err("批量模型方案条目过多（上限 16）".to_string());
+        return Err("ERR_POOL_MODEL_PLAN_TOO_MANY".to_string());
     }
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;

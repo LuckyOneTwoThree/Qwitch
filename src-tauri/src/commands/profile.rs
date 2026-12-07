@@ -76,7 +76,7 @@ fn extract_zip_to(zip_path: &Path, dest: &Path) -> Result<(), String> {
 
     let meta = std::fs::metadata(zip_path).map_err(|e| format!("读取压缩包信息失败: {e}"))?;
     if meta.len() > MAX_ZIP_FILE_BYTES {
-        return Err("导出包体积超过 200 MiB 上限，已拒绝解压".into());
+        return Err("ERR_PROFILE_ZIP_TOO_LARGE".into());
     }
 
     std::fs::create_dir_all(dest).map_err(|e| format!("创建解压目录失败: {e}"))?;
@@ -86,7 +86,7 @@ fn extract_zip_to(zip_path: &Path, dest: &Path) -> Result<(), String> {
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("无效的 zip 导出包: {e}"))?;
 
     if archive.len() > MAX_ARCHIVE_ENTRIES {
-        return Err("导出包内条目数超过 4096 上限，已拒绝解压".into());
+        return Err("ERR_PROFILE_ZIP_TOO_MANY_ENTRIES".into());
     }
 
     let mut total_extracted: u64 = 0;
@@ -97,7 +97,7 @@ fn extract_zip_to(zip_path: &Path, dest: &Path) -> Result<(), String> {
             .map_err(|e| format!("读取导出包条目失败: {e}"))?;
 
         if entry.enclosed_name().is_none() {
-            return Err("导出包包含非法路径（疑含路径穿越）".into());
+            return Err("ERR_PROFILE_ZIP_UNSAFE_PATH".into());
         }
 
         let entry_name = entry
@@ -111,7 +111,7 @@ fn extract_zip_to(zip_path: &Path, dest: &Path) -> Result<(), String> {
         if parts.iter().any(|&p| p == ".." || p.contains('\0'))
             || parts.first().is_some_and(|p| p.ends_with(':'))
         {
-            return Err("导出包包含非法路径（疑含路径穿越）".into());
+            return Err("ERR_PROFILE_ZIP_UNSAFE_PATH".into());
         }
 
         if entry.is_dir()
@@ -136,7 +136,7 @@ fn extract_zip_to(zip_path: &Path, dest: &Path) -> Result<(), String> {
 
         if entry.size() > file_cap {
             return Err(format!(
-                "导出包内文件 {} 超过大小限制",
+                "ERR_PROFILE_ZIP_ENTRY_TOO_LARGE|{}",
                 target_rel.join("/")
             ));
         }
@@ -165,15 +165,12 @@ fn extract_zip_to(zip_path: &Path, dest: &Path) -> Result<(), String> {
             .read_to_end(&mut buf)
             .map_err(|e| format!("解压条目内容失败: {e}"))? as u64;
         if written > file_cap {
-            return Err(format!(
-                "导出包内文件 {} 实际解压体积超限（疑似 zip 炸弹）",
-                target_rel.join("/")
-            ));
+            return Err(format!("ERR_PROFILE_ZIP_BOMB|{}", target_rel.join("/")));
         }
 
         total_extracted = total_extracted.saturating_add(written);
         if total_extracted > MAX_TOTAL_EXTRACTED_BYTES {
-            return Err("导出包总解压体积超过 160 MiB 上限，已拒绝解压".into());
+            return Err("ERR_PROFILE_ZIP_TOTAL_TOO_LARGE".into());
         }
 
         std::fs::write(&target_path, &buf).map_err(|e| format!("写入解压文件失败: {e}"))?;
@@ -193,7 +190,7 @@ fn extract_zip_to(zip_path: &Path, dest: &Path) -> Result<(), String> {
 fn resolve_profile_root_input(input: &str) -> Result<(PathBuf, Option<TempDirGuard>), String> {
     let p = PathBuf::from(input.trim());
     if !p.exists() {
-        return Err(format!("路径不存在：{}", p.display()));
+        return Err(format!("ERR_PATH_NOT_FOUND|{}", p.display()));
     }
     if p.is_file() {
         let name = p
@@ -208,7 +205,7 @@ fn resolve_profile_root_input(input: &str) -> Result<(PathBuf, Option<TempDirGua
             extract_zip_to(&p, &dest)?;
             return match find_storage_root(&dest, 0) {
                 Some(root) => Ok((root, Some(guard))),
-                None => Err("导出包内未找到 Trae CN 的 User/globalStorage/storage.json".into()),
+                None => Err("ERR_PROFILE_STORAGE_JSON_MISSING".into()),
             };
         }
         if name == "storage.json" {
@@ -216,7 +213,7 @@ fn resolve_profile_root_input(input: &str) -> Result<(PathBuf, Option<TempDirGua
                 return Ok((root.to_path_buf(), None));
             }
         }
-        return Err("请选择 .zip 导出包，或包含 Trae CN 数据的文件夹".into());
+        return Err("ERR_PROFILE_PICK_ZIP_OR_FOLDER".into());
     }
     let root = find_storage_root(&p, 0).ok_or_else(|| {
         "未在该文件夹（及其子目录）中找到 Trae CN 的 User/globalStorage/storage.json".to_string()
@@ -278,7 +275,7 @@ pub async fn inspect_profile_dir(
 ) -> Result<ProfileInspectResult, String> {
     let input = profile_dir.trim().to_string();
     if input.is_empty() {
-        return Err("设备导出包/目录为空".into());
+        return Err("ERR_PROFILE_EMPTY".into());
     }
     let host = Arc::clone(&state.host);
     tokio::task::spawn_blocking(move || {
@@ -441,14 +438,14 @@ pub async fn launch_tool_profile(
 ) -> Result<String, String> {
     let dir = profile_dir.trim().to_string();
     if dir.is_empty() {
-        return Err("profile_dir 不能为空".into());
+        return Err("ERR_PROFILE_DIR_EMPTY".into());
     }
     let Some(adapter) = super::tool_adapter(&state, &tool_id) else {
-        return Err(format!("未知工具适配器: {tool_id}"));
+        return Err(format!("ERR_TOOL_UNKNOWN|{tool_id}"));
     };
     if !adapter.manifest().capabilities.supports_multi_instance {
         return Err(format!(
-            "工具 {} 不支持多开隔离启动",
+            "ERR_TOOL_ISOLATED_LAUNCH_UNSUPPORTED|{}",
             adapter.manifest().name
         ));
     }
@@ -570,8 +567,9 @@ mod profile_resolve_tests {
         writer.finish().unwrap();
 
         let err = extract_zip_to(&zip_path, &dest).unwrap_err();
+        // 错误码化后「非法路径」描述在词典里，断言码即可
         assert!(
-            err.contains("路径穿越") || err.contains("非法路径"),
+            err.contains("ERR_PROFILE_ZIP_UNSAFE_PATH"),
             "unexpected err: {err}"
         );
         assert!(!base.join("escape.txt").exists());

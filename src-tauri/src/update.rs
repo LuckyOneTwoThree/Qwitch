@@ -94,14 +94,14 @@ fn build_download_client() -> Result<reqwest::Client, String> {
 fn validate_official_repo_url(raw: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(raw).map_err(|e| format!("更新地址无效：{e}"))?;
     if url.scheme() != "https" {
-        return Err("更新地址必须使用 HTTPS".into());
+        return Err("ERR_UPDATE_URL_NOT_HTTPS".into());
     }
     let host = url
         .host_str()
         .ok_or_else(|| "更新地址缺少主机名".to_string())?
         .to_ascii_lowercase();
     if host != "github.com" {
-        return Err("更新地址必须是官方 github.com 仓库地址".into());
+        return Err("ERR_UPDATE_REPO_NOT_GITHUB".into());
     }
     let expected_prefix = format!("/{}/", REPO.to_ascii_lowercase());
     if !url
@@ -109,7 +109,7 @@ fn validate_official_repo_url(raw: &str) -> Result<reqwest::Url, String> {
         .to_ascii_lowercase()
         .starts_with(&expected_prefix)
     {
-        return Err("更新地址不属于官方 Qwitch 仓库".into());
+        return Err("ERR_UPDATE_REPO_NOT_OFFICIAL".into());
     }
     Ok(url)
 }
@@ -117,7 +117,7 @@ fn validate_official_repo_url(raw: &str) -> Result<reqwest::Url, String> {
 fn validate_github_url(raw: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(raw).map_err(|e| format!("更新地址无效：{e}"))?;
     if url.scheme() != "https" {
-        return Err("更新地址必须使用 HTTPS".into());
+        return Err("ERR_UPDATE_URL_NOT_HTTPS".into());
     }
     let host = url
         .host_str()
@@ -133,7 +133,7 @@ fn validate_github_url(raw: &str) -> Result<reqwest::Url, String> {
             | "github-releases.githubusercontent.com"
     );
     if !allowed {
-        return Err("更新地址不在 GitHub Release CDN 白名单内".into());
+        return Err("ERR_UPDATE_URL_NOT_ALLOWED".into());
     }
     Ok(url)
 }
@@ -147,7 +147,7 @@ fn sanitize_asset_name(raw: &str) -> Result<String, String> {
         || name.contains("..")
         || name.chars().any(|c| c.is_control())
     {
-        return Err("更新资产名称非法".into());
+        return Err("ERR_UPDATE_ASSET_NAME_INVALID".into());
     }
     Ok(name.to_string())
 }
@@ -320,7 +320,7 @@ async fn fetch_release_via_api(client: &reqwest::Client) -> Result<AppUpdateInfo
 
     if !response.status().is_success() {
         return Err(format!(
-            "检查更新失败：GitHub 返回 HTTP {}",
+            "ERR_UPDATE_CHECK_HTTP|{}",
             response.status().as_u16()
         ));
     }
@@ -362,7 +362,7 @@ fn validate_update_target(
 
     if latest_ver <= current {
         return Err(format!(
-            "已中止：目标版本 {} 不高于当前版本 {}（禁止降级或同版本重装）",
+            "ERR_UPDATE_DOWNGRADE_BLOCKED|{} → {}",
             latest.latest_version, current_version
         ));
     }
@@ -375,7 +375,7 @@ fn validate_update_target(
     })?;
     if expected_name != asset_name {
         return Err(format!(
-            "已中止：目标安装包 {asset_name} 与最新版本资产 {expected_name} 不一致"
+            "ERR_UPDATE_ASSET_MISMATCH|{asset_name} ≠ {expected_name}"
         ));
     }
 
@@ -384,18 +384,18 @@ fn validate_update_target(
         .as_deref()
         .ok_or_else(|| "最新版本缺少安装包下载地址".to_string())?;
     if expected_url != asset_url {
-        return Err("已中止：目标下载地址与最新版本资产地址不一致".into());
+        return Err("ERR_UPDATE_ASSET_URL_MISMATCH".into());
     }
 
     match (latest.checksums_url.as_deref(), checksums_url) {
         (Some(expected), Some(given)) if expected != given => {
-            return Err("已中止：校验和文件地址与最新版本不一致".into());
+            return Err("ERR_UPDATE_CHECKSUM_URL_MISMATCH".into());
         }
         (Some(_), None) => {
-            return Err("已中止：最新版本提供校验和文件，但请求未提供".into());
+            return Err("ERR_UPDATE_CHECKSUM_MISSING".into());
         }
         (None, Some(_)) => {
-            return Err("已中止：最新版本未提供校验和文件，但请求声明了该文件".into());
+            return Err("ERR_UPDATE_CHECKSUM_UNEXPECTED".into());
         }
         _ => {}
     }
@@ -426,7 +426,7 @@ async fn fetch_release_via_redirect(client: &reqwest::Client) -> Result<AppUpdat
 
     let release_url = validate_official_repo_url(location)?;
     if !release_url.path().contains("/releases/tag/") {
-        return Err("备用检查失败：版本跳转地址不在 GitHub Release 白名单内".into());
+        return Err("ERR_UPDATE_FALLBACK_REDIRECT_BLOCKED".into());
     }
     let tag = release_url
         .path()
@@ -436,7 +436,7 @@ async fn fetch_release_via_redirect(client: &reqwest::Client) -> Result<AppUpdat
         .unwrap_or("")
         .to_string();
     if tag.is_empty() {
-        return Err("备用检查失败：无法从跳转地址解析版本标签".into());
+        return Err("ERR_UPDATE_FALLBACK_TAG_UNPARSED".into());
     }
 
     let (latest_version, latest) = parse_release_tag_version(&tag)?;
@@ -499,7 +499,7 @@ async fn verify_checksum(
         .map_err(|e| format!("下载校验文件失败：{e}"))?;
     if !response.status().is_success() {
         return Err(format!(
-            "下载校验文件失败：HTTP {}",
+            "ERR_UPDATE_CHECKSUM_DOWNLOAD_HTTP|{}",
             response.status().as_u16()
         ));
     }
@@ -510,7 +510,7 @@ async fn verify_checksum(
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| format!("读取校验文件失败：{e}"))?;
         if raw_checksums.len() + chunk.len() > MAX_CHECKSUMS_BYTES {
-            return Err("校验文件超过 256 KiB 大小限制，已中止自动安装".into());
+            return Err("ERR_UPDATE_CHECKSUM_TOO_LARGE".into());
         }
         raw_checksums.extend_from_slice(&chunk);
     }
@@ -520,7 +520,7 @@ async fn verify_checksum(
         .ok_or_else(|| "校验文件中缺少该安装包记录，已中止自动安装".to_string())?;
     let actual = hex::encode(Sha256::digest(bytes));
     if !actual.eq_ignore_ascii_case(&expected) {
-        return Err("安装包 SHA256 校验失败，已中止自动安装".into());
+        return Err("ERR_UPDATE_SHA256_MISMATCH".into());
     }
     Ok(())
 }
@@ -564,14 +564,14 @@ pub async fn download_and_install_update(
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (&app, &asset_url, &asset_name, &checksums_url);
-        Err("当前平台不支持应用内自动安装，请使用手动下载安装包".into())
+        Err("ERR_UPDATE_AUTO_INSTALL_UNSUPPORTED".into())
     }
 
     #[cfg(target_os = "windows")]
     {
         let file_name = sanitize_asset_name(&asset_name)?;
         if !file_name.to_ascii_lowercase().ends_with(".exe") {
-            return Err("更新资产不是 Windows 安装程序".into());
+            return Err("ERR_UPDATE_ASSET_NOT_INSTALLER".into());
         }
         let checksums_url = checksums_url
             .ok_or_else(|| "发布资产缺少 SHA256SUMS.txt，已中止自动安装".to_string())?;
@@ -607,13 +607,13 @@ pub async fn download_and_install_update(
             .map_err(|e| format!("下载安装包失败：{e}"))?;
         if !response.status().is_success() {
             return Err(format!(
-                "下载安装包失败：HTTP {}",
+                "ERR_UPDATE_DOWNLOAD_HTTP|{}",
                 response.status().as_u16()
             ));
         }
         if let Some(len) = response.content_length() {
             if len > MAX_DOWNLOAD_BYTES {
-                return Err("安装包体积异常，已中止下载".into());
+                return Err("ERR_UPDATE_SIZE_ABNORMAL".into());
             }
         }
         validate_github_url(response.url().as_str())?;
@@ -629,7 +629,7 @@ pub async fn download_and_install_update(
             .map_err(|e| format!("读取安装包失败：{e}"))?
         {
             if (bytes.len() as u64).saturating_add(chunk.len() as u64) > MAX_DOWNLOAD_BYTES {
-                return Err("安装包体积异常，已中止下载".into());
+                return Err("ERR_UPDATE_SIZE_ABNORMAL".into());
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -676,16 +676,16 @@ pub async fn download_and_install_update(
                 crate::platform::hide_console_tokio(&mut shell_cmd);
                 if let Err(e2) = shell_cmd.spawn() {
                     let _ = std::fs::remove_file(&path);
-                    return Err(format!("启动提权安装程序失败：{e2}"));
+                    return Err(format!("ERR_UPDATE_ELEVATED_LAUNCH_FAILED|{e2}"));
                 }
             } else {
                 let _ = std::fs::remove_file(&path);
-                return Err(format!("启动安装程序失败：{e}"));
+                return Err(format!("ERR_UPDATE_INSTALLER_LAUNCH_FAILED|{e}"));
             }
             #[cfg(not(target_os = "windows"))]
             {
                 let _ = std::fs::remove_file(&path);
-                return Err(format!("启动安装程序失败：{e}"));
+                return Err(format!("ERR_UPDATE_INSTALLER_LAUNCH_FAILED|{e}"));
             }
         }
 
@@ -726,7 +726,7 @@ pub async fn open_update_url(url: String) -> Result<(), String> {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
-        return Err("当前平台不支持打开下载页".into());
+        return Err("ERR_UPDATE_DOWNLOAD_PAGE_UNSUPPORTED".into());
     }
     Ok(())
 }

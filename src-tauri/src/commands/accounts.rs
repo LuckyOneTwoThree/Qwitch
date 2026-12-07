@@ -59,7 +59,7 @@ pub async fn import_local_account(
         .auth_methods
         .contains(&AuthMethod::LocalImport)
     {
-        return Err(format!("适配器 {tool_id} 不支持本机导入"));
+        return Err(format!("ERR_TOOL_LOCAL_IMPORT_UNSUPPORTED|{tool_id}"));
     }
 
     let is_external_profile = profile_dir
@@ -87,7 +87,7 @@ pub async fn import_local_account(
     drop(_temp_guard);
     if envelope.tool_id != tool_id {
         return Err(format!(
-            "适配器返回工具标识不匹配：期望 {tool_id}，实际 {}",
+            "ERR_TOOL_ID_MISMATCH|{tool_id} ≠ {}",
             envelope.tool_id
         ));
     }
@@ -237,7 +237,7 @@ pub async fn preview_local_account(
         .auth_methods
         .contains(&AuthMethod::LocalImport)
     {
-        return Err(format!("适配器 {tool_id} 不支持本机导入"));
+        return Err(format!("ERR_TOOL_LOCAL_IMPORT_UNSUPPORTED|{tool_id}"));
     }
 
     let base_host = Arc::clone(&state.host);
@@ -298,7 +298,7 @@ pub async fn add_account_by_token(
         .auth_methods
         .contains(&AuthMethod::TokenPaste)
     {
-        return Err(format!("适配器 {tool_id} 不支持凭据粘贴导入"));
+        return Err(format!("ERR_TOOL_TOKEN_IMPORT_UNSUPPORTED|{tool_id}"));
     }
 
     let envelope = adapter
@@ -307,7 +307,7 @@ pub async fn add_account_by_token(
         .map_err(|e| e.to_string())?;
     if envelope.tool_id != tool_id {
         return Err(format!(
-            "适配器返回工具标识不匹配：期望 {tool_id}，实际 {}",
+            "ERR_TOOL_ID_MISMATCH|{tool_id} ≠ {}",
             envelope.tool_id
         ));
     }
@@ -388,7 +388,10 @@ pub async fn capture_local_session(
         .map_err(|e| e.to_string())?;
 
     if crate::providers::canonical_id(&summary.tool_id) != "qoder_cn" {
-        return Err(format!("{} 暂不支持采集本机会话快照", summary.tool_id));
+        return Err(format!(
+            "ERR_TOOL_SESSION_SNAPSHOT_UNSUPPORTED|{}",
+            summary.tool_id
+        ));
     }
 
     // 采集需要读取客户端文件，放到阻塞线程池
@@ -442,7 +445,10 @@ pub async fn refresh_account_quota(
     let adapter = super::tool_adapter(&state, &summary.tool_id)
         .ok_or_else(|| format!("适配器 {} 尚未注册", summary.tool_id))?;
     if !adapter.manifest().capabilities.supports_quota_query {
-        return Err(format!("适配器 {} 不支持额度查询", summary.tool_id));
+        return Err(format!(
+            "ERR_TOOL_QUOTA_QUERY_UNSUPPORTED|{}",
+            summary.tool_id
+        ));
     }
 
     // 请求前按需刷新 OAuth 凭据（如 MiniMax accessToken），刷新结果立即加密落盘。
@@ -771,7 +777,7 @@ pub async fn refresh_quota_batch(
         return Ok(());
     }
     if account_ids.len() > 200 {
-        return Err("单次批量最多 200 个账号".into());
+        return Err("ERR_BATCH_TOO_MANY_ACCOUNTS|200".into());
     }
     let settings = load_app_settings(&state.db);
     let jitter = JitterConfig {
@@ -879,7 +885,7 @@ pub async fn claim_daily_batch(
         return Ok(());
     }
     if account_ids.len() > 200 {
-        return Err("单次批量最多 200 个账号".into());
+        return Err("ERR_BATCH_TOO_MANY_ACCOUNTS|200".into());
     }
     // Trae CN 设备级每日签到仅一次：当前客户端活跃账号优先领取。
     let account_ids = prioritize_active_trae_account_on_client(state.db.as_ref(), account_ids);

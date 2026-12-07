@@ -497,7 +497,7 @@ export const zhTW: MessageDictionary = {
   "settings.general.languageTitle": "介面語言 / Language",
   "settings.general.languageDesc": "支援跟隨系統、簡體中文、繁體中文與 English，主視窗與系統匣同步切換。",
   "settings.general.languageSystem": "跟隨系統",
-  "settings.general.languageZhCN": "简体中文",
+  "settings.general.languageZhCN": "簡體中文",
   "settings.general.languageZhTW": "繁體中文",
   "settings.general.languageEn": "English",
 

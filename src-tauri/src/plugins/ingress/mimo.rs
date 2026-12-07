@@ -176,7 +176,7 @@ impl BuiltinAgentLogic for MimoPlugin {
         }
         let content = std::fs::read_to_string(&paths.files[0]).unwrap_or_default();
         if !content.contains("\"qwitch\"") || !has_port_ref(&content, port) {
-            return Some("检测到 MiMo Code 配置未同步 Qwitch provider 或端口".into());
+            return Some("ERR_MIMO_CONFIG_DRIFT".into());
         }
         None
     }
@@ -198,7 +198,7 @@ impl BuiltinAgentLogic for MimoPlugin {
         paths: &AgentPaths,
         options: &AgentBindingOptions,
     ) -> Result<(), String> {
-        let path = paths.files.first().ok_or("MiMo 配置路径缺失")?;
+        let path = paths.files.first().ok_or("ERR_MIMO_CONFIG_PATH_MISSING")?;
         let doc = super::common::read_jsonc_for_check(path)?;
         let legacy = options.opencode_schema_version.as_deref() != Some("v2");
         verify_opencode_like_provider(&doc, legacy, "MiMo", path)

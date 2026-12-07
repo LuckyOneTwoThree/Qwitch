@@ -7,6 +7,7 @@ import {
   sanitizeAppSettingsPatch,
 } from "./settingsUtils";
 import { LOCALE_STORAGE_KEY, normalizeLocalePreference, setGlobalLocale, t } from "../i18n";
+import { localizeBackendError } from "../i18n/backendErrors";
 import type { AppSettings } from "../types/qwitch";
 
 const getInitialTheme = (): "light" | "dark" => {
@@ -188,7 +189,7 @@ export function useSettingsStore({
                   { adapterId: id }
                 );
               } catch (err) {
-                showToast(t("toast.pluginTrustDenied", { id, err: String(err) }), "warning");
+                showToast(t("toast.pluginTrustDenied", { id, err: localizeBackendError(String(err)) }), "warning");
                 return false;
               }
             }
@@ -227,7 +228,7 @@ export function useSettingsStore({
               syncThemeStorage(previous.theme);
               setGlobalLocale(normalizeLocalePreference(previous.locale));
               setCustomClientPaths(previous.customClientPaths);
-              showToast(t("toast.settingsSaveFailed", { err: String(err) }), "error");
+              showToast(t("toast.settingsSaveFailed", { err: localizeBackendError(String(err)) }), "error");
               return false;
             }
           } else {

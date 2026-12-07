@@ -4,6 +4,7 @@ import { useQwitch } from "../context/QwitchContext";
 import { ToolBrandIcon } from "./ToolBrandIcon";
 import { Modal } from "./ui/Modal";
 import { useI18n } from "../i18n";
+import { localizeBackendError } from "../i18n/backendErrors";
 import type { AccountSummary } from "../types/qwitch";
 
 type Phase = "intro" | "switching" | "waiting" | "done" | "error";
@@ -125,7 +126,7 @@ export function DoubaoManualClaimModal({
       }, 8000);
     } catch (err) {
       if (!aliveRef.current) return;
-      setError(String(err));
+      setError(localizeBackendError(String(err)));
       setPhase("error");
     }
   };

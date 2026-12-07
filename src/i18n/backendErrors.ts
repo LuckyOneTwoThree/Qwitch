@@ -1,0 +1,40 @@
+import { t, type MessageKey } from "./index";
+
+/**
+ * 后端错误码协议（Rust → 前端单向透传，无需改动 IPC 签名）。
+ *
+ * 约定：
+ *   `ERR_<CODE>`            —— 无附加上下文
+ *   `ERR_<CODE>|<detail>`   —— `|` 之后是技术细节（路径、IO 错误、字段实际值）
+ *
+ * 渲染规则：
+ *   1. 已登记 `err.<code>` → 用当前语种词典渲染，`{detail}` 交给模板；
+ *   2. 未登记（旧后端 / 第三方插件自造文案）→ 原样返回，绝不显示裸码；
+ *   3. 不带 `ERR_` 前缀 → 原样返回（兼容改造前的中文串）。
+ *
+ * 之所以用 `|` 而不是改造 `Err(String)`：Rust 侧 100+ 调用点共用该签名，
+ * 改签名会牵连全仓；而错误码只是「字符串内容」的约定，可灰度、可回滚。
+ */
+const CODE_PREFIX = "ERR_";
+const DETAIL_TOKEN = "{detail}";
+
+export function localizeBackendError(raw: string): string {
+  if (!raw) return raw;
+
+  const sep = raw.indexOf("|");
+  const code = sep < 0 ? raw : raw.slice(0, sep);
+  if (!code.startsWith(CODE_PREFIX)) return raw;
+
+  const detail = sep < 0 ? "" : raw.slice(sep + 1).trim();
+  const key = `err.${code.slice(CODE_PREFIX.length).toLowerCase()}` as MessageKey;
+
+  const template = t(key);
+  // t() 对未登记的键会回显键名，用它当「未命中」哨兵
+  if (template === key) return raw;
+
+  if (template.includes(DETAIL_TOKEN)) {
+    return t(key, { detail });
+  }
+  // 模板没留占位符但后端给了细节时，附在末尾而不是丢掉，方便排障
+  return detail ? `${template}: ${detail}` : template;
+}

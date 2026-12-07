@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getMockLogs } from "../data/mockStoreLoader";
 import { computeMockLogStats, matchesLogCleanup, mergeUniqueLogs } from "./logStateUtils";
 import { t } from "../i18n";
+import { localizeBackendError } from "../i18n/backendErrors";
 import type {
   ActionLogCleanupRequest,
   ActionLogItem,
@@ -67,7 +68,7 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
         setLogsState(logList);
         setBackendLogStats(stats);
       } catch (err) {
-        showToast(t("toast.logsRefreshFailed", { err: String(err) }), "error");
+        showToast(t("toast.logsRefreshFailed", { err: localizeBackendError(String(err)) }), "error");
       }
     },
     [isTauriRuntime, showToast]
@@ -100,7 +101,7 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
       logLimitRef.current = Math.min(LOG_MAX_LIMIT, logsRef.current.length + more.length);
       setLogsState((prev) => mergeUniqueLogs(prev, more));
     } catch (err) {
-      showToast(t("toast.logsLoadMoreFailed", { err: String(err) }), "error");
+      showToast(t("toast.logsLoadMoreFailed", { err: localizeBackendError(String(err)) }), "error");
     } finally {
       loadingMoreLogsRef.current = false;
     }
@@ -155,7 +156,7 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
           }
           return count;
         } catch (err) {
-          showToast(t("toast.logsArchiveFailed", { err: String(err) }), "error");
+          showToast(t("toast.logsArchiveFailed", { err: localizeBackendError(String(err)) }), "error");
           return null;
         }
       }
@@ -198,7 +199,7 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
           );
           return count;
         } catch (err) {
-          showToast(t("toast.logsRestoreFailed", { err: String(err) }), "error");
+          showToast(t("toast.logsRestoreFailed", { err: localizeBackendError(String(err)) }), "error");
           return null;
         }
       }
@@ -239,7 +240,7 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
           );
           return count;
         } catch (err) {
-          showToast(t("toast.logsDeleteFailed", { err: String(err) }), "error");
+          showToast(t("toast.logsDeleteFailed", { err: localizeBackendError(String(err)) }), "error");
           return null;
         }
       }
@@ -274,7 +275,7 @@ export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
             "success"
           );
         } catch (err) {
-          showToast(t("toast.logsExportFailed", { err: String(err) }), "error");
+          showToast(t("toast.logsExportFailed", { err: localizeBackendError(String(err)) }), "error");
         }
         return;
       }

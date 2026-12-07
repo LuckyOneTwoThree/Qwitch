@@ -18,6 +18,7 @@ import { usePluginCatalog } from "../domain/pluginCatalog";
 import { ToolBrandIcon } from "./ToolBrandIcon";
 import { Modal } from "./ui/Modal";
 import { useI18n } from "../i18n";
+import { localizeBackendError } from "../i18n/backendErrors";
 import type { AccountSummary, AuthMethod, ProfileInspectResult, ToolId } from "../types/qwitch";
 
 type DevicePlatform = "mac" | "win";
@@ -226,7 +227,7 @@ export function ImportAccountModal({
       } catch (err) {
         if (!cancelled) {
           setInspectResult(null);
-          setInspectError(err instanceof Error ? err.message : String(err));
+          setInspectError(localizeBackendError(err instanceof Error ? err.message : String(err)));
         }
       } finally {
         if (!cancelled) setInspecting(false);
@@ -243,7 +244,7 @@ export function ImportAccountModal({
       const picked = await pickFolder(profileDir.trim() || undefined);
       if (picked) setProfileDir(picked);
     } catch (err) {
-      showToast(t("import.pickFolderFailed", { err: String(err) }), "error");
+      showToast(t("import.pickFolderFailed", { err: localizeBackendError(String(err)) }), "error");
     }
   };
 
@@ -252,7 +253,7 @@ export function ImportAccountModal({
       const picked = await pickFile(profileDir.trim() || undefined);
       if (picked) setProfileDir(picked);
     } catch (err) {
-      showToast(t("import.pickFileFailed", { err: String(err) }), "error");
+      showToast(t("import.pickFileFailed", { err: localizeBackendError(String(err)) }), "error");
     }
   };
 

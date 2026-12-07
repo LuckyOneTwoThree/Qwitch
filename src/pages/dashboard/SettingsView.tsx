@@ -49,6 +49,7 @@ import { getToolBrandMeta, getVisibleTools } from "../../domain/toolRegistry";
 import type { Dispatch, SetStateAction } from "react";
 import type { ExternalAdapterInfo } from "../../types/qwitch";
 import type { ConfirmLogAction } from "./types";
+import { localizeBackendError } from "../../i18n/backendErrors";
 
 /**
  * 用平台语种规则拼接名称列表：中文得到「A、B和C」，英文得到「A, B, & C」。
@@ -207,7 +208,7 @@ export function SettingsView({
       setPortCheck({
         available: false,
         inUseBySelf: false,
-        message: err instanceof Error ? err.message : String(err),
+        message: localizeBackendError(err instanceof Error ? err.message : String(err)),
       });
     } finally {
       setPortChecking(false);
@@ -247,7 +248,7 @@ export function SettingsView({
       setPortCheck({
         available: false,
         inUseBySelf: false,
-        message: err instanceof Error ? err.message : String(err),
+        message: localizeBackendError(err instanceof Error ? err.message : String(err)),
       });
     } finally {
       setPortApplying(false);

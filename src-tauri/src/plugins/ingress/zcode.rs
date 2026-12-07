@@ -25,7 +25,7 @@ fn write_zcode_provider(
     // ZCode config.json：OpenCode 形状的 provider，kind=anthropic，baseURL 根地址
     let mut doc: Value = match std::fs::read_to_string(config_path) {
         Ok(s) if !s.trim().is_empty() => {
-            serde_json::from_str(&s).map_err(|e| format!("ZCode config.json 解析失败：{e}"))?
+            serde_json::from_str(&s).map_err(|e| format!("ERR_ZCODE_CONFIG_PARSE_FAILED|{e}"))?
         }
         _ => json!({}),
     };
@@ -59,8 +59,9 @@ fn write_zcode_provider(
 
     // ZCode 3.14+ provider_config.json：rules 形式
     let mut rules: Value = match std::fs::read_to_string(rules_path) {
-        Ok(s) if !s.trim().is_empty() => serde_json::from_str(&s)
-            .map_err(|e| format!("ZCode provider_config.json 解析失败：{e}"))?,
+        Ok(s) if !s.trim().is_empty() => {
+            serde_json::from_str(&s).map_err(|e| format!("ERR_ZCODE_RULES_PARSE_FAILED|{e}"))?
+        }
         _ => json!({"schemaVersion": 1, "config": {}}),
     };
     let ids: Vec<Value> = exposed
@@ -282,7 +283,7 @@ impl BuiltinAgentLogic for ZcodePlugin {
         let cfg_ok = cfg.contains("qwitch") && has_port_ref(&cfg, port);
         let rules_ok = rules.contains("qwitch") && has_port_ref(&rules, port);
         if !cfg_ok || (!rules.trim().is_empty() && !rules_ok) {
-            return Some("检测到 ZCode 配置未同步 Qwitch provider 或端口".into());
+            return Some("ERR_ZCODE_CONFIG_DRIFT".into());
         }
         None
     }
@@ -307,27 +308,23 @@ impl BuiltinAgentLogic for ZcodePlugin {
         paths: &AgentPaths,
         _options: &AgentBindingOptions,
     ) -> Result<(), String> {
-        let cfg = paths.files.first().ok_or("ZCode 配置路径缺失")?;
+        let cfg = paths.files.first().ok_or("ERR_ZCODE_CONFIG_PATH_MISSING")?;
         if cfg.exists() {
             let doc = super::common::read_json_for_check(cfg)?;
             let entry = doc
                 .get("provider")
                 .and_then(|v| v.get("qwitch"))
-                .ok_or("ZCode config.json 缺少 provider.qwitch")?;
+                .ok_or("ERR_ZCODE_PROVIDER_MISSING")?;
             match entry.get("kind").and_then(Value::as_str) {
                 Some("anthropic") | Some("openai") | Some("openai-compatible") => {}
-                other => {
-                    return Err(format!(
-                        "ZCode provider.qwitch.kind 只能是 anthropic/openai/openai-compatible，实际 {other:?}"
-                    ))
-                }
+                other => return Err(format!("ERR_ZCODE_KIND_INVALID|{other:?}")),
             }
         }
         if let Some(rules) = paths.files.get(1) {
             if rules.exists() {
                 let doc = super::common::read_json_for_check(rules)?;
                 if doc.get("schemaVersion").and_then(Value::as_u64) != Some(1) {
-                    return Err("ZCode provider_config.json 的 schemaVersion 必须为 1".into());
+                    return Err("ERR_ZCODE_SCHEMA_VERSION_INVALID".into());
                 }
             }
         }

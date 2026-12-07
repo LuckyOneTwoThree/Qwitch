@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { setPluginCatalog } from "../../domain/pluginCatalog";
 import { useI18n } from "../../i18n";
+import { localizeBackendError } from "../../i18n/backendErrors";
 import { getBuiltinCopy } from "../../domain/toolRegistry";
 import type { PluginCapability, PluginItemDto } from "../../types/plugin";
 import { AgentBrandIcon, type AgentIconKind } from "../AgentBrandIcon";
@@ -317,7 +318,7 @@ export function PluginCenterCard({
       setPlugins(list);
       setPluginCatalog(list);
     } catch (e) {
-      onToast(String(e), "error");
+      onToast(localizeBackendError(String(e)), "error");
     } finally {
       setLoading(false);
     }
@@ -344,7 +345,7 @@ export function PluginCenterCard({
       onPluginsChanged?.();
       onToast(t("plugins.installedToast", { name: installed.name, id: installed.id }), "success");
     } catch (e) {
-      const msg = String(e);
+      const msg = localizeBackendError(String(e));
       const cancelled =
         msg.includes(t("plugins.cancelledText")) ||
         /cancel+ed/i.test(msg) ||
@@ -363,7 +364,7 @@ export function PluginCenterCard({
       );
       await handleInstallPath(picked);
     } catch (e) {
-      onToast(String(e), "error");
+      onToast(localizeBackendError(String(e)), "error");
     }
   };
 
@@ -383,7 +384,7 @@ export function PluginCenterCard({
         "success"
       );
     } catch (e) {
-      onToast(String(e), "error");
+      onToast(localizeBackendError(String(e)), "error");
     } finally {
       setBusyId(null);
     }
@@ -434,7 +435,7 @@ export function PluginCenterCard({
       });
       applyList(next);
     } catch (e) {
-      onToast(String(e), "error");
+      onToast(localizeBackendError(String(e)), "error");
       await loadPlugins();
     } finally {
       setBusyId(null);
@@ -450,7 +451,7 @@ export function PluginCenterCard({
       applyList(next);
       onToast(t("plugins.resetOrderToast"), "success");
     } catch (e) {
-      onToast(String(e), "error");
+      onToast(localizeBackendError(String(e)), "error");
     } finally {
       setBusyId(null);
     }
@@ -497,7 +498,7 @@ export function PluginCenterCard({
       if (last) applyList(last);
       onToast(t("plugins.addedManyToast", { count: ids.length }), "success");
     } catch (e) {
-      onToast(String(e), "error");
+      onToast(localizeBackendError(String(e)), "error");
       await loadPlugins();
       // 部分 ID 可能已添加成功，必须通知父级刷新账号模拟器等派生数据。
       onPluginsChanged?.();
@@ -515,7 +516,7 @@ export function PluginCenterCard({
       applyList(next);
       onToast(t("plugins.removedBuiltinToast", { name: pluginCopy(plugin).name }), "success");
     } catch (e) {
-      onToast(String(e), "error");
+      onToast(localizeBackendError(String(e)), "error");
     } finally {
       setBusyId(null);
     }
@@ -536,7 +537,7 @@ export function PluginCenterCard({
       await loadPlugins();
       onPluginsChanged?.();
     } catch (e) {
-      onToast(String(e), "error");
+      onToast(localizeBackendError(String(e)), "error");
     } finally {
       setBusyId(null);
     }
@@ -556,7 +557,7 @@ export function PluginCenterCard({
         "success"
       );
     } catch (e) {
-      onToast(String(e), "error");
+      onToast(localizeBackendError(String(e)), "error");
     } finally {
       setBusyId(null);
     }
@@ -578,7 +579,7 @@ export function PluginCenterCard({
       });
       applyList(next);
     } catch (e) {
-      onToast(String(e), "error");
+      onToast(localizeBackendError(String(e)), "error");
     } finally {
       setBusyId(null);
     }

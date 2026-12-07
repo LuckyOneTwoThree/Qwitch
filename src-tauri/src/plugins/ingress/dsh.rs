@@ -378,13 +378,10 @@ impl BuiltinAgentLogic for DshPlugin {
             && !creds_text.contains("refs: {}\n  QWITCH_GATEWAY_KEY")
             && !creds_text.contains("refs:{}\n  QWITCH_GATEWAY_KEY");
         if !creds_ok {
-            return Some(
-                "检测到 ~/.dsh/.credentials.yaml 缺失 QWITCH_GATEWAY_KEY 或 YAML 缩进异常（将导致 dsh 桌面端启动失败）"
-                    .into(),
-            );
+            return Some("ERR_DSH_CREDENTIALS_DRIFT".into());
         }
         if !patch_ok {
-            return Some("检测到 ~/.dsh/profiles/desktop/cordis.patch.yml 未同步最新 Qwitch 网关地址或 Schema".into());
+            return Some("ERR_DSH_PATCH_NOT_SYNCED".into());
         }
         None
     }
@@ -419,21 +416,21 @@ impl BuiltinAgentLogic for DshPlugin {
         paths: &AgentPaths,
         _options: &AgentBindingOptions,
     ) -> Result<(), String> {
-        let patch = paths.files.first().ok_or("DSH patch 路径缺失")?;
+        let patch = paths.files.first().ok_or("ERR_DSH_PATCH_PATH_MISSING")?;
         let raw = std::fs::read_to_string(patch).unwrap_or_default();
         if !raw.contains("qwitch:") || !raw.contains("apiKeyEnv: QWITCH_GATEWAY_KEY") {
-            return Err("DSH cordis.patch.yml 缺少 qwitch provider 或 apiKeyEnv".into());
+            return Err("ERR_DSH_PATCH_PROVIDER_MISSING".into());
         }
         if let Some(env) = paths.files.get(1) {
             let env_raw = std::fs::read_to_string(env).unwrap_or_default();
             if !env_raw.contains("QWITCH_GATEWAY_KEY=") {
-                return Err("DSH .env 缺少 QWITCH_GATEWAY_KEY".into());
+                return Err("ERR_DSH_ENV_KEY_MISSING".into());
             }
         }
         if let Some(creds) = paths.files.get(2) {
             let creds_raw = std::fs::read_to_string(creds).unwrap_or_default();
             if !creds_raw.is_empty() && !creds_raw.contains("QWITCH_GATEWAY_KEY") {
-                return Err("DSH .credentials.yaml 缺少 QWITCH_GATEWAY_KEY".into());
+                return Err("ERR_DSH_CREDENTIALS_KEY_MISSING".into());
             }
         }
         Ok(())

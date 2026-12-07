@@ -236,7 +236,7 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
             .unwrap_or(false);
         let catalog_ok = paths.files[1].is_file();
         if !toml_ok || !catalog_ok {
-            return Some("检测到 ~/.codex/config.toml 或 qwitch_models.json 目录配置已漂移".into());
+            return Some("ERR_CODEX_CONFIG_DRIFT".into());
         }
         None
     }
@@ -339,21 +339,19 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
         paths: &AgentPaths,
         _options: &AgentBindingOptions,
     ) -> Result<(), String> {
-        let cfg = paths.files.first().ok_or("Codex 配置路径缺失")?;
+        let cfg = paths.files.first().ok_or("ERR_CODEX_CONFIG_PATH_MISSING")?;
         let raw = std::fs::read_to_string(cfg).unwrap_or_default();
         if !raw.contains("[model_providers.qwitch]") {
-            return Err("Codex config.toml 缺少 [model_providers.qwitch]".into());
+            return Err("ERR_CODEX_PROVIDER_BLOCK_MISSING".into());
         }
         if !raw.lines().any(|l| {
             let t = l.trim();
             t == "wire_api = \"responses\"" || t == "wire_api = \"chat\""
         }) {
-            return Err(
-                "Codex model_providers.qwitch.wire_api 只能为 \"responses\" 或 \"chat\"".into(),
-            );
+            return Err("ERR_CODEX_WIRE_API_INVALID".into());
         }
         if !raw.contains("model_provider = \"qwitch\"") {
-            return Err("Codex 顶层 model_provider 未指向 qwitch".into());
+            return Err("ERR_CODEX_MODEL_PROVIDER_NOT_QWITCH".into());
         }
         if let Some(catalog) = paths.files.get(1) {
             if catalog.exists() {
@@ -363,7 +361,7 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
                     None => true,
                 };
                 if empty {
-                    return Err("Codex 模型清单 qwitch_models.json 的 models 为空".into());
+                    return Err("ERR_CODEX_MODELS_EMPTY".into());
                 }
             }
         }
@@ -436,12 +434,12 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
     }
 
     fn restart_hint(&self) -> &'static str {
-        "已写入 ~/.codex/config.toml，请重启 app-server（无需关闭桌面窗口）"
+        "ERR_CODEX_RESTART_REQUIRED"
     }
 
     fn proxy_warning(&self, global_proxy: bool) -> Option<String> {
         if global_proxy {
-            Some("检测到系统开启 HTTP 全局代理，Codex 内置 reqwest 默认不读系统忽略列表，直连 127.0.0.1 可能返回 502（建议设置 NO_PROXY=127.0.0.1,localhost）".into())
+            Some("ERR_CODEX_PROXY_HINT".into())
         } else {
             None
         }

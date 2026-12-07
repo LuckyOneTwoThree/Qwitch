@@ -60,8 +60,10 @@ export function UpdateCard() {
   const assetSize = formatSize(info?.assetSize);
   const notes = info?.releaseNotes?.trim();
 
-  const platformLabel =
-    info?.platformLabel === "当前平台" ? t("update.currentPlatform") : (info?.platformLabel ?? "");
+  // 用后端给的结构化标记判断，不再拿中文字面量做哨兵（后端一旦本地化该字段就会静默失效）
+  const platformLabel = info?.platformLabelIsCurrent
+    ? t("update.currentPlatform")
+    : (info?.platformLabel ?? "");
   const strategyHint =
     info?.strategy === "windows_installer"
       ? t("update.hint.windowsInstaller")

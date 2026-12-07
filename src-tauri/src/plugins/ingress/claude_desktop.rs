@@ -16,12 +16,8 @@ pub struct ClaudeDesktopPlugin;
 
 pub(crate) fn write_json_deployment_mode_3p(path: &Path) -> Result<(), String> {
     let mut doc: Value = match std::fs::read_to_string(path) {
-        Ok(s) if !s.trim().is_empty() => serde_json::from_str(&s).map_err(|e| {
-            format!(
-                "拒绝覆盖无法解析的 JSON 配置 {}：{e}（请先修复该文件语法，Qwitch 不会清空你的原有配置）",
-                path.display()
-            )
-        })?,
+        Ok(s) if !s.trim().is_empty() => serde_json::from_str(&s)
+            .map_err(|e| format!("ERR_CLAUDE_JSON_UNPARSEABLE|{}：{e}", path.display()))?,
         _ => json!({}),
     };
     if let Some(obj) = doc.as_object_mut() {
@@ -340,9 +336,7 @@ impl BuiltinAgentLogic for ClaudeDesktopPlugin {
                 .unwrap_or(false)
         });
         if !main_ok || !lib_ok || !official_3p_cfg_ok || !official_3p_lib_ok {
-            return Some(
-                "检测到 Claude Desktop 3p 网关配置被修改、缺少 Claude-3p 镜像或端口未同步".into(),
-            );
+            return Some("ERR_CLAUDE_3P_DRIFT".into());
         }
         None
     }
@@ -390,31 +384,28 @@ impl BuiltinAgentLogic for ClaudeDesktopPlugin {
         paths: &AgentPaths,
         _options: &AgentBindingOptions,
     ) -> Result<(), String> {
-        let main = paths.files.first().ok_or("Claude Desktop 主配置路径缺失")?;
+        let main = paths
+            .files
+            .first()
+            .ok_or("ERR_CLAUDE_MAIN_CONFIG_MISSING")?;
         let doc = super::common::read_json_for_check(main)?;
         if let Some(mode) = doc.get("deploymentMode").and_then(Value::as_str) {
             if mode != "1p" && mode != "3p" {
-                return Err(format!(
-                    "deploymentMode 只能是 \"1p\"/\"3p\"，实际写入 \"{mode}\"；Claude 会拒载整份 claude_desktop_config.json"
-                ));
+                return Err(format!("ERR_CLAUDE_DEPLOYMENT_MODE_INVALID|{mode}"));
             }
         }
         if let Some(lib) = paths.files.get(1) {
             if lib.exists() {
                 let lib_doc = super::common::read_json_for_check(lib)?;
                 if lib_doc.get("inferenceProvider").and_then(Value::as_str) != Some("gateway") {
-                    return Err("configLibrary.inferenceProvider 必须为 \"gateway\"".into());
+                    return Err("ERR_CLAUDE_INFERENCE_PROVIDER_INVALID".into());
                 }
                 match lib_doc
                     .get("inferenceGatewayAuthScheme")
                     .and_then(Value::as_str)
                 {
                     Some("bearer") | Some("x-api-key") | None => {}
-                    Some(other) => {
-                        return Err(format!(
-                            "inferenceGatewayAuthScheme 只能是 bearer/x-api-key，实际 \"{other}\""
-                        ))
-                    }
+                    Some(other) => return Err(format!("ERR_CLAUDE_AUTH_SCHEME_INVALID|{other}")),
                 }
                 if lib_doc
                     .get("inferenceGatewayBaseUrl")
@@ -422,7 +413,7 @@ impl BuiltinAgentLogic for ClaudeDesktopPlugin {
                     .unwrap_or("")
                     .is_empty()
                 {
-                    return Err("configLibrary.inferenceGatewayBaseUrl 缺失".into());
+                    return Err("ERR_CLAUDE_GATEWAY_BASE_URL_MISSING".into());
                 }
             }
         }
@@ -452,7 +443,7 @@ impl BuiltinAgentLogic for ClaudeDesktopPlugin {
     }
 
     fn restart_hint(&self) -> &'static str {
-        "Claude 桌面版仅在启动时读取 3p 配置，请重启以拉取最新多号池 /v1/models"
+        "ERR_CLAUDE_RESTART_REQUIRED"
     }
 
     fn restart_process(&self, options: &AgentBindingOptions) -> Result<(), String> {

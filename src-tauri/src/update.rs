@@ -48,6 +48,7 @@ pub struct AppUpdateInfo {
     /// windows_installer：下载安装包并拉起安装程序；macos_dmg：引导手动替换应用
     pub strategy: String,
     pub platform_label: String,
+    pub platform_label_is_current: bool,
     pub can_auto_install: bool,
     pub hint: String,
 }
@@ -149,6 +150,15 @@ fn sanitize_asset_name(raw: &str) -> Result<String, String> {
         return Err("更新资产名称非法".into());
     }
     Ok(name.to_string())
+}
+
+/// 平台标签是否只是「当前平台」占位。
+///
+/// 前端据此决定是否把标签替换成「当前平台」的本地化文案。早期前端是拿
+/// `platform_label === "当前平台"` 做字符串比较的——一旦后端本地化该字段，
+/// 这个隐式契约就会静默失效，所以改成显式布尔位。
+fn platform_label_is_current() -> bool {
+    !(cfg!(target_os = "macos") || cfg!(target_os = "windows"))
 }
 
 fn platform_label() -> &'static str {
@@ -294,6 +304,7 @@ fn build_update_info_from_release(
         checksums_url: checksums.map(|a| a.browser_download_url.clone()),
         strategy,
         platform_label: platform_label().to_string(),
+        platform_label_is_current: platform_label_is_current(),
         can_auto_install,
         hint,
     })
@@ -453,6 +464,7 @@ async fn fetch_release_via_redirect(client: &reqwest::Client) -> Result<AppUpdat
         checksums_url,
         strategy,
         platform_label: platform_label().to_string(),
+        platform_label_is_current: platform_label_is_current(),
         can_auto_install,
         hint,
     })
@@ -812,6 +824,7 @@ zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz  Qwitch_0.2.1_b
             ),
             strategy: "auto_install".to_string(),
             platform_label: "Windows".to_string(),
+            platform_label_is_current: false,
             can_auto_install: true,
             hint: String::new(),
         }

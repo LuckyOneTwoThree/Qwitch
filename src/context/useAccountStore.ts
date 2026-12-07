@@ -16,6 +16,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getMockAccounts, getMockAdapters } from "../data/mockStoreLoader";
 import { reloadPluginCatalog } from "../domain/pluginCatalog";
 import { t } from "../i18n";
+import { localizeBackendError } from "../i18n/backendErrors";
 import {
   getEffectiveClaimStatus,
   isAccountClaimBlockedByMissingSnapshot,
@@ -301,7 +302,7 @@ export function useAccountStore({
       }
       return true;
     } catch (err) {
-      showToast(t("toast.accountSyncFailed", { err: String(err) }), "error");
+      showToast(t("toast.accountSyncFailed", { err: localizeBackendError(String(err)) }), "error");
       return false;
     } finally {
       setIsInitializing(false);
@@ -353,7 +354,7 @@ export function useAccountStore({
         });
         return true;
       } catch (err) {
-        showToast(t("toast.accountTargetedRefreshFailed", { err: String(err) }), "error");
+        showToast(t("toast.accountTargetedRefreshFailed", { err: localizeBackendError(String(err)) }), "error");
         return syncFromBackend();
       }
     },
@@ -601,7 +602,7 @@ export function useAccountStore({
           showToast(t("toast.accountQuotaRefreshed", { label: target.label }), "success");
         } catch (err) {
           await syncFromBackend();
-          showToast(t("toast.accountRefreshFailed", { err: String(err) }), "error");
+          showToast(t("toast.accountRefreshFailed", { err: localizeBackendError(String(err)) }), "error");
         }
         return;
       }
@@ -713,7 +714,7 @@ export function useAccountStore({
           return true;
         } catch (err) {
           setBatchProgress(null);
-          showToast(t("toast.accountBatchRefreshStartFailed", { err: String(err) }), "error");
+          showToast(t("toast.accountBatchRefreshStartFailed", { err: localizeBackendError(String(err)) }), "error");
           return false;
         } finally {
           batchLaunchLockRef.current = false;
@@ -904,7 +905,7 @@ export function useAccountStore({
           });
         } catch (err) {
           setBatchProgress(null);
-          showToast(t("toast.accountClaimStartFailed", { err: String(err) }), "error");
+          showToast(t("toast.accountClaimStartFailed", { err: localizeBackendError(String(err)) }), "error");
         } finally {
           batchLaunchLockRef.current = false;
         }
@@ -1054,7 +1055,7 @@ export function useAccountStore({
           .catch((err) => {
             if (coldSwitchDetectSeqRef.current !== seq) return;
             // 探测失败不能静默：保留「假设客户端在运行」的安全默认值，同时告知用户。
-            showToast(t("toast.clientStatusDetectFailed", { err: String(err) }), "warning");
+            showToast(t("toast.clientStatusDetectFailed", { err: localizeBackendError(String(err)) }), "warning");
           });
       }
     },
@@ -1115,7 +1116,7 @@ export function useAccountStore({
         coldSwitchSubmittingRef.current = false;
         void refreshClientStatuses([target.toolId]);
         setSwitchDialog({ account: null, phase: "confirm" });
-        showToast(t("toast.accountSwitchFailed", { err: String(err) }), "error");
+        showToast(t("toast.accountSwitchFailed", { err: localizeBackendError(String(err)) }), "error");
       }
       return;
     }
@@ -1155,7 +1156,7 @@ export function useAccountStore({
     } catch (err) {
       coldSwitchSubmittingRef.current = false;
       setSwitchDialog({ account: null, phase: "confirm" });
-      showToast(t("toast.accountSwitchFailed", { err: String(err) }), "error");
+      showToast(t("toast.accountSwitchFailed", { err: localizeBackendError(String(err)) }), "error");
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 省略的均为 useRef/useState setter，引用恒定（见文件头说明）
   }, [
@@ -1254,8 +1255,8 @@ export function useAccountStore({
         } catch (err) {
           showToast(
             targetAccountId
-              ? t("toast.accountLinkFailed", { err: String(err) })
-              : t("toast.accountImportFailed", { err: String(err) }),
+              ? t("toast.accountLinkFailed", { err: localizeBackendError(String(err)) })
+              : t("toast.accountImportFailed", { err: localizeBackendError(String(err)) }),
             "error"
           );
           throw err;
@@ -1407,7 +1408,7 @@ export function useAccountStore({
             "success"
           );
         } catch (err) {
-          showToast(t("toast.accountRenameFailed", { err: String(err) }), "error");
+          showToast(t("toast.accountRenameFailed", { err: localizeBackendError(String(err)) }), "error");
         }
         return;
       }
@@ -1446,7 +1447,7 @@ export function useAccountStore({
             "info"
           );
         } catch (err) {
-          showToast(t("toast.accountStatusUpdateFailed", { err: String(err) }), "error");
+          showToast(t("toast.accountStatusUpdateFailed", { err: localizeBackendError(String(err)) }), "error");
         }
         return;
       }
@@ -1551,7 +1552,7 @@ export function useAccountStore({
           void refreshClientStatuses();
         }, 1200);
       } catch (err) {
-        showToast(t("toast.accountClientLaunchFailed", { tool: toolName, err: String(err) }), "error");
+        showToast(t("toast.accountClientLaunchFailed", { tool: toolName, err: localizeBackendError(String(err)) }), "error");
       }
     },
     [isTauriRuntime, refreshClientStatuses, showToast]
@@ -1573,7 +1574,7 @@ export function useAccountStore({
         showToast(t("toast.accountSessionCaptured", { label: target.label }), "success");
         return true;
       } catch (err) {
-        showToast(t("toast.accountCaptureFailed", { err: String(err) }), "error");
+        showToast(t("toast.accountCaptureFailed", { err: localizeBackendError(String(err)) }), "error");
         return false;
       }
     },
@@ -1600,7 +1601,7 @@ export function useAccountStore({
           showToast(t("toast.accountRecovered", { label: target.label }), "success");
         } catch (err) {
           await syncFromBackend();
-          showToast(t("toast.accountRecoverFailed", { err: String(err) }), "error");
+          showToast(t("toast.accountRecoverFailed", { err: localizeBackendError(String(err)) }), "error");
         }
         return;
       }
@@ -1632,7 +1633,7 @@ export function useAccountStore({
           void refreshClientStatuses([target.toolId]);
           showToast(t("toast.accountDeleted", { label: target.label }), "success");
         } catch (err) {
-          showToast(t("toast.accountDeleteFailed", { err: String(err) }), "error");
+          showToast(t("toast.accountDeleteFailed", { err: localizeBackendError(String(err)) }), "error");
         }
         return;
       }
@@ -1657,7 +1658,7 @@ export function useAccountStore({
       try {
         await invoke("quit_app");
       } catch (err) {
-        showToast(String(err), "error");
+        showToast(localizeBackendError(String(err)), "error");
       }
       return;
     }

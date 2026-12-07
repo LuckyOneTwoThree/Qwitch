@@ -226,7 +226,7 @@ impl BuiltinAgentLogic for OpencodePlugin {
             content.contains("\"providers\"")
         };
         if !has_key || !content.contains("\"qwitch\"") || !has_port_ref(&content, port) {
-            return Some("检测到 opencode 配置与当前 Schema / 端口不一致，建议重新同步写入".into());
+            return Some("ERR_OPENCODE_CONFIG_DRIFT".into());
         }
         None
     }
@@ -336,7 +336,10 @@ impl BuiltinAgentLogic for OpencodePlugin {
         paths: &AgentPaths,
         options: &AgentBindingOptions,
     ) -> Result<(), String> {
-        let path = paths.files.first().ok_or("OpenCode 配置路径缺失")?;
+        let path = paths
+            .files
+            .first()
+            .ok_or("ERR_OPENCODE_CONFIG_PATH_MISSING")?;
         let doc = super::common::read_jsonc_for_check(path)?;
         let legacy = opencode_uses_legacy_provider_section(
             options.opencode_schema_version.as_deref(),

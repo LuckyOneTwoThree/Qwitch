@@ -32,6 +32,7 @@ import {
 import { formatRelativeSyncTime, isSnapshotStale } from "../domain/time";
 import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { formatDateTime, formatNumber, useI18n } from "../i18n";
+import { localizeBackendError } from "../i18n/backendErrors";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { DoubaoManualClaimModal } from "./DoubaoManualClaimModal";
 import { OverflowMenu } from "./ui/OverflowMenu";
@@ -235,7 +236,7 @@ export const AccountCard = React.memo(function AccountCard({
       try {
         preview = await previewLocalAccount(account.toolId, account.id);
       } catch (err) {
-        showToast(t("card.readLocalSessionFailed", { err: String(err) }), "error");
+        showToast(t("card.readLocalSessionFailed", { err: localizeBackendError(String(err)) }), "error");
         return;
       }
 

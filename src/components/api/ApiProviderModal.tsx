@@ -13,6 +13,7 @@ import { SelectMenu } from "../ui/SelectMenu";
 import { ApiProviderIcon } from "../ApiProviderIcon";
 import { useFeedback, useQwitch } from "../../context/QwitchContext";
 import { t, useI18n } from "../../i18n";
+import { localizeBackendError } from "../../i18n/backendErrors";
 import {
   API_PROVIDER_PRESETS,
   API_PROVIDER_PRESET_CATEGORIES,
@@ -208,7 +209,7 @@ export function ApiProviderModal({
         discoveredModels: [],
         modelCount: 0,
         endpointPreview,
-        error: String(err),
+        error: localizeBackendError(String(err)),
       });
     } finally {
       if (seq === testSeqRef.current) {

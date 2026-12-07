@@ -12,6 +12,7 @@ import type {
 } from "../types/apiProvider";
 import { buildUpstreamEndpointPreview, maskApiKeyPreview } from "../types/apiProvider";
 import { t } from "../i18n";
+import { localizeBackendError } from "../i18n/backendErrors";
 import type { AccountSummary, ToastTone } from "../types/qwitch";
 
 const MOCK_INITIAL_PROVIDERS: ApiProviderRecord[] = import.meta.env.DEV
@@ -128,7 +129,7 @@ export function useApiProviderStore({
         showToast(t("toast.apiProviderSaved", { name: saved.name }), "success");
         return saved;
       } catch (err) {
-        showToast(t("toast.apiProviderSaveFailed", { err: String(err) }), "error");
+        showToast(t("toast.apiProviderSaveFailed", { err: localizeBackendError(String(err)) }), "error");
         return null;
       }
     },
@@ -148,7 +149,7 @@ export function useApiProviderStore({
         showToast(t("toast.apiProviderDeletedWithKeys"), "success");
         return true;
       } catch (err) {
-        showToast(t("toast.apiDeleteFailed", { err: String(err) }), "error");
+        showToast(t("toast.apiDeleteFailed", { err: localizeBackendError(String(err)) }), "error");
         return false;
       }
     },
@@ -173,7 +174,7 @@ export function useApiProviderStore({
           setApiProviders(list);
         }
       } catch (err) {
-        showToast(t("toast.apiToggleFailed", { err: String(err) }), "error");
+        showToast(t("toast.apiToggleFailed", { err: localizeBackendError(String(err)) }), "error");
       }
     },
     [isTauriRuntime, showToast]
@@ -223,7 +224,7 @@ export function useApiProviderStore({
         showToast(t("toast.apiKeyAddedLabel", { label: acc.label }), "success");
         return acc;
       } catch (err) {
-        showToast(t("toast.apiKeyAddFailed", { err: String(err) }), "error");
+        showToast(t("toast.apiKeyAddFailed", { err: localizeBackendError(String(err)) }), "error");
         return null;
       }
     },
@@ -242,7 +243,7 @@ export function useApiProviderStore({
         showToast(t("toast.apiKeyUpdatedLabel", { label: acc.label }), "success");
         return acc;
       } catch (err) {
-        showToast(t("toast.apiKeyUpdateFailed", { err: String(err) }), "error");
+        showToast(t("toast.apiKeyUpdateFailed", { err: localizeBackendError(String(err)) }), "error");
         return null;
       }
     },
@@ -267,7 +268,7 @@ export function useApiProviderStore({
         showToast(t("toast.apiCustomModelsSaved", { count: models.length }), "success");
         return true;
       } catch (err) {
-        showToast(t("toast.apiModelsSaveFailed", { err: String(err) }), "error");
+        showToast(t("toast.apiModelsSaveFailed", { err: localizeBackendError(String(err)) }), "error");
         return false;
       }
     },

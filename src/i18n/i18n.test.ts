@@ -13,6 +13,7 @@ import {
   setGlobalLocale,
   t,
 } from "./index";
+import { localizeBackendError } from "./backendErrors";
 
 function extractPlaceholders(text: string): string[] {
   const matches = text.match(/\{([a-zA-Z0-9_]+)\}/g) ?? [];
@@ -186,5 +187,54 @@ describe("i18n dictionaries & engine", () => {
         }
       }
     }
+  });
+
+  describe("backend error codes (ERR_CODE|detail)", () => {
+    it("renders registered codes in the active locale", () => {
+      setGlobalLocale("en", false);
+      expect(localizeBackendError("ERR_APP_STATE_NOT_READY")).toBe(
+        "App state is not ready, please try again shortly"
+      );
+      expect(localizeBackendError("ERR_LOGS_READ_TASK_FAILED|permission denied")).toBe(
+        "Failed to read logs: permission denied"
+      );
+
+      setGlobalLocale("zh-CN", false);
+      expect(localizeBackendError("ERR_LOGS_READ_TASK_FAILED|permission denied")).toBe(
+        "读取日志任务失败：permission denied"
+      );
+
+      setGlobalLocale("zh-TW", false);
+      expect(localizeBackendError("ERR_APP_STATE_NOT_READY")).toContain("應用程式狀態");
+    });
+
+    it("passes through legacy Chinese text, unknown codes, and empty input", () => {
+      setGlobalLocale("en", false);
+      // 改造前的旧后端（或第三方插件自造文案）：必须原样透出，不能露出裸码
+      expect(localizeBackendError("某个旧的中文错误")).toBe("某个旧的中文错误");
+      // 未登记的错误码：同样原样返回，方便排障
+      expect(localizeBackendError("ERR_NOT_REGISTERED_YET|ctx")).toBe("ERR_NOT_REGISTERED_YET|ctx");
+      // 空值 / 纯细节
+      expect(localizeBackendError("")).toBe("");
+      expect(localizeBackendError("no prefix at all")).toBe("no prefix at all");
+    });
+
+    it("keeps detail when the template has no {detail} slot", () => {
+      setGlobalLocale("en", false);
+      expect(localizeBackendError("ERR_LOGS_EXPORT_EMPTY|stale")).toBe(
+        "Nothing to export in the current view: stale"
+      );
+    });
+
+    it("has an err.* entry in all three dictionaries", () => {
+      for (const [locale, dict] of [
+        ["zh-CN", zhCN],
+        ["zh-TW", zhTW],
+        ["en", en],
+      ] as const) {
+        const keys = Object.keys(dict).filter((k) => k.startsWith("err."));
+        expect(keys.length, `${locale} has no err.* keys`).toBeGreaterThan(0);
+      }
+    });
   });
 });

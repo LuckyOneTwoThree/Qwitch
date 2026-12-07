@@ -928,11 +928,16 @@ fn post_write_check_rejects_enum_values_the_target_would_refuse() {
     )
     .unwrap();
 
-    // 非法枚举值必须被拦下（就是这次 "cloud" 的同类问题）
+    // 非法枚举值必须被拦下（就是这次 "cloud" 的同类问题）。
+    // 后端现在返回错误码协议 `ERR_<CODE>|<detail>`，字段名不再写进错误串（由前端词典渲染），
+    // 因此这里断言「码里点名了失败字段」，语义与原先一致。
     std::fs::write(&main, json!({ "deploymentMode": "cloud" }).to_string()).unwrap();
     let err = verify_agent_written_config(TargetAgentId::ClaudeDesktop, &paths, &opts)
         .expect_err("cloud 必须被自检拒掉");
-    assert!(err.contains("deploymentMode"), "错误信息应指明字段：{err}");
+    assert!(
+        err.contains("ERR_CLAUDE_DEPLOYMENT_MODE_INVALID") && err.contains("cloud"),
+        "错误码应指明字段并带上实际值：{err}"
+    );
 
     // 合法值放行
     std::fs::write(&main, json!({ "deploymentMode": "3p" }).to_string()).unwrap();

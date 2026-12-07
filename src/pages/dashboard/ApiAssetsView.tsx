@@ -33,6 +33,7 @@ import { ApiProviderIcon } from "../../components/ApiProviderIcon";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { Modal } from "../../components/ui/Modal";
 import { useI18n } from "../../i18n";
+import { localizeBackendError } from "../../i18n/backendErrors";
 
 export function ApiAssetsView({
   selectedProviderId,
@@ -193,9 +194,9 @@ export function ApiAssetsView({
     } catch (err) {
       setKeyTestResults((prev) => ({
         ...prev,
-        [acc.id]: { ok: false, latencyMs: 0, error: String(err) },
+        [acc.id]: { ok: false, latencyMs: 0, error: localizeBackendError(String(err)) },
       }));
-      showToast(t("api.toastTestFailed", { err: String(err) }), "error");
+      showToast(t("api.toastTestFailed", { err: localizeBackendError(String(err)) }), "error");
     } finally {
       setTestingKeyId(null);
     }
@@ -271,7 +272,7 @@ export function ApiAssetsView({
         } catch (err) {
           setKeyTestResults((prev) => ({
             ...prev,
-            [acc.id]: { ok: false, latencyMs: 0, error: String(err) },
+            [acc.id]: { ok: false, latencyMs: 0, error: localizeBackendError(String(err)) },
           }));
           failCount += 1;
         }
@@ -289,7 +290,7 @@ export function ApiAssetsView({
         );
       }
     } catch (err) {
-      showToast(t("api.toastTestFailed", { err: String(err) }), "error");
+      showToast(t("api.toastTestFailed", { err: localizeBackendError(String(err)) }), "error");
     } finally {
       setTestingKeyId(null);
       setTestingId(null);

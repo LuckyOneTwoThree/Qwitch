@@ -193,26 +193,20 @@ pub fn consume_plugin_trust_ticket(
 ) -> Result<(), String> {
     let mut map = store
         .lock()
-        .map_err(|_| "信任票据存储不可用，请重试".to_string())?;
+        .map_err(|_| "ERR_PLUGIN_TRUST_STORE_UNAVAILABLE".to_string())?;
     let Some((expected, approved_hash, issued_at)) = map.get(adapter_id).cloned() else {
-        return Err(format!(
-            "插件 {adapter_id} 缺少信任确认记录，请重新点击启用并在系统弹窗中确认"
-        ));
+        return Err(format!("ERR_PLUGIN_TRUST_TICKET_MISSING|{adapter_id}"));
     };
     if expected != ticket.trim() {
-        return Err(format!("插件 {adapter_id} 的信任确认票据无效，请重新确认"));
+        return Err(format!("ERR_PLUGIN_TRUST_TICKET_INVALID|{adapter_id}"));
     }
     if !approved_hash.eq_ignore_ascii_case(expected_hash.trim()) {
         map.remove(adapter_id);
-        return Err(format!(
-            "插件 {adapter_id} 内容在确认后发生变化，请重新确认信任"
-        ));
+        return Err(format!("ERR_PLUGIN_TRUST_CONTENT_CHANGED|{adapter_id}"));
     }
     if now_ms().saturating_sub(issued_at) > PLUGIN_TRUST_TICKET_TTL_MS {
         map.remove(adapter_id);
-        return Err(format!(
-            "插件 {adapter_id} 的信任确认已超时，请重新点击启用并在系统弹窗中确认"
-        ));
+        return Err(format!("ERR_PLUGIN_TRUST_TIMEOUT|{adapter_id}"));
     }
     // 一次性消费
     map.remove(adapter_id);

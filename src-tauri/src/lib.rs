@@ -137,7 +137,9 @@ fn install_panic_hook() {
 
 pub fn run() {
     install_panic_hook();
-    let pending_migration_warning = Arc::new(std::sync::Mutex::new(Option::<String>::None));
+    let pending_migration_warning = Arc::new(std::sync::Mutex::new(
+        Option::<Vec<i18n::MigrationWarning>>::None,
+    ));
     let pending_warning_setup = Arc::clone(&pending_migration_warning);
 
     let app_result = tauri::Builder::default()
@@ -193,14 +195,14 @@ pub fn run() {
             // 安全升级。此前失败仅 eprintln 后照常启动，用户完全无感知，安全升级
             // 静默未生效。现在收集失败项，启动完成后以原生弹窗明确告知（不阻断
             // 启动，避免把可用性问题放大为不可用），并在日志中留下可追溯记录。
-            let mut migration_warnings: Vec<String> = Vec::new();
+            let mut migration_warnings: Vec<i18n::MigrationWarning> = Vec::new();
             if let Err(e) = db.migrate_uid_hash(&master_key) {
                 eprintln!("Qwitch uid_hash 加密指纹迁移失败: {e}");
-                migration_warnings.push(format!("凭据指纹加盐升级未完成：{e}"));
+                migration_warnings.push(i18n::MigrationWarning::CredentialSaltUpgrade(e.to_string()));
             }
             if let Err(e) = db.migrate_credential_aad(&master_key) {
                 eprintln!("Qwitch 凭据 AAD 绑定迁移失败: {e}");
-                migration_warnings.push(format!("凭据 AAD 绑定升级未完成：{e}"));
+                migration_warnings.push(i18n::MigrationWarning::CredentialAadUpgrade(e.to_string()));
             }
             // 已升级但仍有行停留在旧格式（AAD 可被绕过）时同样告警
             let legacy_aad_ids = db.legacy_aad_account_ids();
@@ -209,15 +211,13 @@ pub fn run() {
                     "Qwitch 有 {} 个账号的凭据仍为无 AAD 的旧格式（跨账号密文替换防护未生效）",
                     legacy_aad_ids.len()
                 );
-                migration_warnings.push(format!(
-                    "有 {} 个账号的凭据仍为旧格式（未绑定 AAD），跨账号密文替换防护未生效；\
-                     建议重新导入这些账号以完成升级",
-                    legacy_aad_ids.len()
+                migration_warnings.push(i18n::MigrationWarning::LegacyAadRows(
+                    legacy_aad_ids.len(),
                 ));
             }
             if let Err(e) = db.migrate_legacy_pii(&master_key) {
                 eprintln!("Qwitch 历史 PII 迁移失败: {e}");
-                migration_warnings.push(format!("历史数据脱敏未完成：{e}"));
+                migration_warnings.push(i18n::MigrationWarning::LegacyPiiRedaction(e.to_string()));
             }
             let _ = db.backfill_account_names(&master_key);
             if let Ok(migrated) = db.migrate_legacy_custom_api_key(&master_key) {
@@ -248,9 +248,9 @@ pub fn run() {
             // 安全迁移未完成时，先暂存告警文案，等 RunEvent::Ready 事件循环就绪后在主线程弹窗，
             // 避免 macOS 下 NSApplication::isRunning() 尚为 false 时调用 rfd 触发 panic。
             if !migration_warnings.is_empty() {
-                let detail = migration_warnings.join("\n\n");
+                // 只暂存结构化事实；正文等拿到 locale 之后再渲染，避免把中文写死进弹窗。
                 if let Ok(mut guard) = pending_warning_setup.lock() {
-                    *guard = Some(detail);
+                    *guard = Some(migration_warnings);
                 }
             }
 
@@ -441,7 +441,7 @@ pub fn run() {
                 // db 已在 AppState 构造时被移动，这里从已管理的 state 取回
                 let db_bg = match app.try_state::<AppState>() {
                     Some(st) => Arc::clone(&st.db),
-                    None => return Err("AppState 未就绪".into()),
+                    None => return Err("ERR_APP_STATE_NOT_READY".into()),
                 };
                 tauri::async_runtime::spawn(async move {
                     loop {
@@ -462,7 +462,7 @@ pub fn run() {
             {
                 let st = match app.try_state::<AppState>() {
                     Some(st) => st,
-                    None => return Err("AppState 未就绪".into()),
+                    None => return Err("ERR_APP_STATE_NOT_READY".into()),
                 };
                 let db_ka = Arc::clone(&st.db);
                 let master_key_ka = st.master_key;
@@ -1015,7 +1015,7 @@ pub fn run() {
     match app_result {
         Ok(app) => app.run(move |app_handle, event| {
             if let tauri::RunEvent::Ready = &event {
-                if let Some(detail) = pending_migration_warning
+                if let Some(warnings) = pending_migration_warning
                     .lock()
                     .ok()
                     .and_then(|mut guard| guard.take())
@@ -1024,6 +1024,7 @@ pub fn run() {
                         .try_state::<commands::AppState>()
                         .map(|s| i18n::resolve_locale(&commands::load_app_settings(&s.db).locale))
                         .unwrap_or_else(|| i18n::resolve_locale("system"));
+                    let detail = i18n::migration_warning_detail(locale, &warnings);
                     let (title, desc) = i18n::startup_security_warning_dialog(locale, &detail);
                     let app_warn = app_handle.clone();
                     // 延后到异步任务中再弹窗，避免在 RunEvent::Ready 首帧阻塞 WebView2 引导。

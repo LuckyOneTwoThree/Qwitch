@@ -27,7 +27,7 @@ pub async fn get_action_logs(
         .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("读取日志任务失败: {e}"))?
+    .map_err(|e| format!("ERR_LOGS_READ_TASK_FAILED|{e}"))?
 }
 
 /// 日志统计：对 `action_logs` 做无 WHERE 的 `SUM(CASE...)` 全表扫描，
@@ -37,7 +37,7 @@ pub async fn get_action_log_stats(state: State<'_, AppState>) -> Result<ActionLo
     let db = Arc::clone(&state.db);
     tokio::task::spawn_blocking(move || db.get_action_log_stats())
         .await
-        .map_err(|e| format!("日志统计任务失败: {e}"))?
+        .map_err(|e| format!("ERR_LOGS_STATS_TASK_FAILED|{e}"))?
         .map_err(|e| e.to_string())
 }
 
@@ -52,7 +52,7 @@ pub async fn archive_action_logs(
         db.archive_action_logs(&request).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("归档日志任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_LOGS_ARCHIVE_TASK_FAILED|{e}"))??;
     let _ = app.emit("qwitch://logs-updated", ());
     Ok(count)
 }
@@ -69,7 +69,7 @@ pub async fn unarchive_action_logs(
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("取消归档日志任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_LOGS_ARCHIVE_CANCEL_FAILED|{e}"))??;
     let _ = app.emit("qwitch://logs-updated", ());
     Ok(count)
 }
@@ -85,7 +85,7 @@ pub async fn delete_action_logs(
         db.delete_action_logs(&request).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("删除日志任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_LOGS_DELETE_TASK_FAILED|{e}"))??;
     let _ = app.emit("qwitch://logs-updated", ());
     Ok(count)
 }
@@ -110,7 +110,7 @@ pub async fn export_action_logs(
             .list_action_logs(target_scope, 10_000, 0, None)
             .map_err(|e| e.to_string())?;
         if logs.is_empty() {
-            return Err("当前视图没有可导出的操作日志".into());
+            return Err("ERR_LOGS_EXPORT_EMPTY".into());
         }
 
         let archive_dir = data_dir.join("archives");
@@ -158,7 +158,7 @@ pub async fn export_action_logs(
         })
     })
     .await
-    .map_err(|e| format!("导出日志任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_LOGS_EXPORT_TASK_FAILED|{e}"))??;
 
     if result.archived_count > 0 {
         let _ = app.emit("qwitch://logs-updated", ());

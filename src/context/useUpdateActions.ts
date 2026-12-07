@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useFeedback } from "../context/QwitchContext";
 import { t, useI18n } from "../i18n";
+import { localizeBackendError } from "../i18n/backendErrors";
 
 /**
  * 更新动作的统一实现（安装 / 打开下载页）。
@@ -29,7 +30,7 @@ export function useUpdateActions() {
       try {
         await invoke("open_update_url", { url: target });
       } catch (err) {
-        showToast(t("toast.updateOpenUrlFailed", { err: String(err) }), "error");
+        showToast(t("toast.updateOpenUrlFailed", { err: localizeBackendError(String(err)) }), "error");
       }
     },
     [showToast, updateInfo]
@@ -68,7 +69,7 @@ export function useUpdateActions() {
       showToast(message, "success");
     } catch (err) {
       setInstalling(false);
-      showToast(t("toast.updateFailed", { err: String(err) }), "error");
+      showToast(t("toast.updateFailed", { err: localizeBackendError(String(err)) }), "error");
     }
   }, [installing, openDownloadPage, showToast, updateInfo]);
 

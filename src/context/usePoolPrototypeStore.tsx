@@ -8,6 +8,7 @@ import React, {
   useState,
 } from "react";
 import { t } from "../i18n";
+import { localizeBackendError } from "../i18n/backendErrors";
 import { splitModelTierId } from "../domain/modelMeta";
 import { getToolBrandMeta } from "../domain/toolRegistry";
 import type { ToastTone } from "../types/qwitch";
@@ -938,7 +939,7 @@ export function PoolPrototypeProvider({
       setIsWorkspaceReady(true);
       notify(
         t("pool.toast.loadFailed", {
-          err: err instanceof Error ? err.message : String(err),
+          err: localizeBackendError(err instanceof Error ? err.message : String(err)),
         }),
         "error"
       );
@@ -974,7 +975,7 @@ export function PoolPrototypeProvider({
       } catch (err) {
         notify(
           t("pool.toast.refreshModelsFailed", {
-            err: err instanceof Error ? err.message : String(err),
+            err: localizeBackendError(err instanceof Error ? err.message : String(err)),
           }),
           "error"
         );
@@ -1040,7 +1041,7 @@ export function PoolPrototypeProvider({
       } catch (err) {
         notify(
           t("pool.toast.syncFailed", {
-            err: err instanceof Error ? err.message : String(err),
+            err: localizeBackendError(err instanceof Error ? err.message : String(err)),
           }),
           "error"
         );
@@ -1319,7 +1320,7 @@ export function PoolPrototypeProvider({
       }
     } catch (err) {
       // 启动失败（如端口被占用）必须如实反馈，并回读真实运行态
-      const message = err instanceof Error ? err.message : String(err);
+      const message = localizeBackendError(err instanceof Error ? err.message : String(err));
       notify(t("pool.toast.gatewayToggleFailed", { action: wasRunning ? t("pool.toast.previewGatewayActionStop") : t("pool.toast.previewGatewayActionStart"), err: message }), "error");
       void refreshWorkspace();
     } finally {
@@ -1357,7 +1358,7 @@ export function PoolPrototypeProvider({
         );
         return { ok: true, runningDesktopAgentNames };
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+        const message = localizeBackendError(err instanceof Error ? err.message : String(err));
         notify(t("pool.toast.portUpdateFailed", { err: message }), "error");
         return { ok: false, message };
       }
@@ -1381,7 +1382,7 @@ export function PoolPrototypeProvider({
         return {
           available: false,
           inUseBySelf: false,
-          message: err instanceof Error ? err.message : String(err),
+          message: localizeBackendError(err instanceof Error ? err.message : String(err)),
         };
       }
     },
@@ -1422,7 +1423,7 @@ export function PoolPrototypeProvider({
           await invoke("restart_agent_client_cmd", { agentId: b.agentId });
           restarted.push(b.name);
         } catch (err) {
-          failed.push(`${b.name}: ${err instanceof Error ? err.message : String(err)}`);
+          failed.push(`${b.name}: ${localizeBackendError(err instanceof Error ? err.message : String(err))}`);
         }
       }
       if (failed.length > 0) {
@@ -1435,7 +1436,7 @@ export function PoolPrototypeProvider({
       }
       return { restarted, failed, count: targets.length };
     } catch (err) {
-      notify(t("pool.toast.restartFailed", { err: err instanceof Error ? err.message : String(err) }), "error");
+      notify(t("pool.toast.restartFailed", { err: localizeBackendError(err instanceof Error ? err.message : String(err)) }), "error");
       return { restarted, failed, count: 0 };
     }
   }, [applyWorkspaceState, isTauriRuntime, notify]);
@@ -1563,7 +1564,7 @@ export function PoolPrototypeProvider({
             setPools((prev) => prev.map((p) => (p.id === created.id ? created : p)));
             void refreshWorkspace();
           } catch (err) {
-            notify(t("pool.toast.savePoolFailed", { err: err instanceof Error ? err.message : String(err) }), "error");
+            notify(t("pool.toast.savePoolFailed", { err: localizeBackendError(err instanceof Error ? err.message : String(err)) }), "error");
             void refreshWorkspace();
           }
         })();
@@ -2035,7 +2036,7 @@ export function PoolPrototypeProvider({
           notify(t("pool.toast.presetApplied", { count }), "success");
         } catch (err) {
           notify(
-            t("pool.toast.presetFailed", { err: err instanceof Error ? err.message : String(err) }),
+            t("pool.toast.presetFailed", { err: localizeBackendError(err instanceof Error ? err.message : String(err)) }),
             "error"
           );
         }
@@ -2275,7 +2276,7 @@ export function PoolPrototypeProvider({
             "success"
           );
         } catch (err) {
-          notify(t("pool.toast.clearFailed", { err: err instanceof Error ? err.message : String(err) }), "error");
+          notify(t("pool.toast.clearFailed", { err: localizeBackendError(err instanceof Error ? err.message : String(err)) }), "error");
         }
       })();
     },
@@ -2309,7 +2310,7 @@ export function PoolPrototypeProvider({
             notify(t("pool.toast.clearAllDone", { count: res.cleared.length }), "success");
           }
         } catch (err) {
-          notify(t("pool.toast.clearAllFailed", { err: err instanceof Error ? err.message : String(err) }), "error");
+          notify(t("pool.toast.clearAllFailed", { err: localizeBackendError(err instanceof Error ? err.message : String(err)) }), "error");
         }
       })();
     },
@@ -2399,7 +2400,7 @@ export function PoolPrototypeProvider({
         }
       } catch (err) {
         notify(
-          t("pool.toast.restartAgentFailed", { name: agentName, err: err instanceof Error ? err.message : String(err) }),
+          t("pool.toast.restartAgentFailed", { name: agentName, err: localizeBackendError(err instanceof Error ? err.message : String(err)) }),
           "error"
         );
         void refreshWorkspace();
@@ -2464,7 +2465,7 @@ export function PoolPrototypeProvider({
       );
     } catch (err) {
       notify(
-        t("pool.toast.reDetectFailed", { err: err instanceof Error ? err.message : String(err) }),
+        t("pool.toast.reDetectFailed", { err: localizeBackendError(err instanceof Error ? err.message : String(err)) }),
         "error"
       );
     } finally {
@@ -2887,7 +2888,7 @@ export function PoolPrototypeProvider({
       } catch (err) {
         notify(
           t("pool.toast.simulationPersistFailed", {
-            err: err instanceof Error ? err.message : String(err),
+            err: localizeBackendError(err instanceof Error ? err.message : String(err)),
           }),
           "error"
         );

@@ -552,6 +552,80 @@ pub fn localize_launch_at_login_warning(
     Some(translated.to_string())
 }
 
+/// 启动安全迁移告警的结构化形态。
+///
+/// 这四条告警最终由 `rfd` 原生弹窗呈现（不在 WebView 内），前端词典渲染不到，
+/// 因此必须在原生层按 locale 出文案——与托盘菜单、插件信任弹窗同一套机制。
+/// 早期版本把中文正文直接拼进 `detail` 透传，导致英文界面里夹着中文安全告警；
+/// 安全提示读不懂就等于没提示，这里改为「结构化事实 + 按语种渲染」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MigrationWarning {
+    /// 凭据指纹加盐升级未完成，负载为底层错误原因
+    CredentialSaltUpgrade(String),
+    /// 凭据 AAD 绑定升级未完成，负载为底层错误原因
+    CredentialAadUpgrade(String),
+    /// 仍有账号停留在无 AAD 的旧格式，负载为账号数
+    LegacyAadRows(usize),
+    /// 历史 PII 脱敏未完成，负载为底层错误原因
+    LegacyPiiRedaction(String),
+}
+
+/// 把结构化告警渲染成弹窗正文（多条之间空行分隔）。
+pub fn migration_warning_detail(locale: ResolvedLocale, warnings: &[MigrationWarning]) -> String {
+    warnings
+        .iter()
+        .map(|warning| migration_warning_line(locale, warning))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn migration_warning_line(locale: ResolvedLocale, warning: &MigrationWarning) -> String {
+    match (locale, warning) {
+        (ResolvedLocale::ZhCn, MigrationWarning::CredentialSaltUpgrade(e)) => {
+            format!("凭据指纹加盐升级未完成：{e}")
+        }
+        (ResolvedLocale::ZhCn, MigrationWarning::CredentialAadUpgrade(e)) => {
+            format!("凭据 AAD 绑定升级未完成：{e}")
+        }
+        (ResolvedLocale::ZhCn, MigrationWarning::LegacyAadRows(count)) => format!(
+            "有 {count} 个账号的凭据仍为旧格式（未绑定 AAD），跨账号密文替换防护未生效；\
+             建议重新导入这些账号以完成升级"
+        ),
+        (ResolvedLocale::ZhCn, MigrationWarning::LegacyPiiRedaction(e)) => {
+            format!("历史数据脱敏未完成：{e}")
+        }
+
+        (ResolvedLocale::ZhTw, MigrationWarning::CredentialSaltUpgrade(e)) => {
+            format!("憑證指紋加鹽升級未完成：{e}")
+        }
+        (ResolvedLocale::ZhTw, MigrationWarning::CredentialAadUpgrade(e)) => {
+            format!("憑證 AAD 綁定升級未完成：{e}")
+        }
+        (ResolvedLocale::ZhTw, MigrationWarning::LegacyAadRows(count)) => format!(
+            "有 {count} 個帳號的憑證仍為舊格式（未綁定 AAD），跨帳號密文替換防護未生效；\
+             建議重新匯入這些帳號以完成升級"
+        ),
+        (ResolvedLocale::ZhTw, MigrationWarning::LegacyPiiRedaction(e)) => {
+            format!("歷史資料脫敏未完成：{e}")
+        }
+
+        (ResolvedLocale::En, MigrationWarning::CredentialSaltUpgrade(e)) => {
+            format!("Credential fingerprint salt upgrade did not finish: {e}")
+        }
+        (ResolvedLocale::En, MigrationWarning::CredentialAadUpgrade(e)) => {
+            format!("Credential AAD binding upgrade did not finish: {e}")
+        }
+        (ResolvedLocale::En, MigrationWarning::LegacyAadRows(count)) => format!(
+            "{count} account(s) still store credentials in the legacy format (AAD not bound); \
+             cross-account ciphertext replacement protection is inactive. \
+             Re-import these accounts to complete the upgrade"
+        ),
+        (ResolvedLocale::En, MigrationWarning::LegacyPiiRedaction(e)) => {
+            format!("Historical data redaction did not finish: {e}")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -614,6 +688,35 @@ mod tests {
             }
             assert!(!plugin_trust_cancelled(locale).trim().is_empty());
         }
+    }
+
+    #[test]
+    fn migration_warnings_render_in_the_requested_locale() {
+        let warnings = vec![
+            MigrationWarning::CredentialSaltUpgrade("disk full".to_string()),
+            MigrationWarning::LegacyAadRows(3),
+        ];
+        let detail = migration_warning_detail(ResolvedLocale::En, &warnings);
+        assert!(detail.contains("disk full"));
+        assert!(detail.contains("3 account(s)"));
+        // 英文正文里不允许残留中文安全告警字样
+        assert!(!detail.contains("未完成"));
+        assert!(!detail.contains("账号"));
+
+        let zh = migration_warning_detail(ResolvedLocale::ZhCn, &warnings);
+        assert!(zh.contains("凭据指纹加盐升级未完成：disk full"));
+        assert!(zh.contains("有 3 个账号"));
+
+        let tw = migration_warning_detail(ResolvedLocale::ZhTw, &warnings);
+        assert!(tw.contains("憑證指紋加鹽升級未完成"));
+        assert!(tw.contains("個帳號"));
+
+        // 多条之间空行分隔，且顺序保持
+        assert!(zh.contains("\n\n"));
+        assert!(zh.find("加盐").unwrap() < zh.find("个账号").unwrap());
+
+        // 空列表渲染为空串（调用方据此跳过弹窗）
+        assert!(migration_warning_detail(ResolvedLocale::En, &[]).is_empty());
     }
 
     #[test]

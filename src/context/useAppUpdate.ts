@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { AppUpdateInfo } from "../types/qwitch";
+import { localizeBackendError } from "../i18n/backendErrors";
 
 const UPDATE_CHECK_CACHE_MS = 10 * 60_000;
 
@@ -45,7 +46,7 @@ export function useAppUpdate(isTauriRuntime: boolean) {
         })
         .catch((err) => {
           if (!silent) {
-            setUpdateError(String(err));
+            setUpdateError(localizeBackendError(String(err)));
           }
           return null;
         })

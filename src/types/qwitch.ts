@@ -122,6 +122,8 @@ export interface AppUpdateInfo {
   checksumsUrl?: string;
   strategy: "windows_installer" | "macos_dmg" | "manual";
   platformLabel: string;
+  /** 后端判定「标签只是当前平台占位」；为 true 时前端应展示本地化的「当前平台」。 */
+  platformLabelIsCurrent?: boolean;
   canAutoInstall: boolean;
   hint: string;
 }

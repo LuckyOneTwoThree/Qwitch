@@ -272,7 +272,7 @@ pub(crate) async fn record_import_quota_check(
                     "Qwitch 账号 {} 导入后刷新凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
                     summary.id
                 );
-                let _ = db.append_action_log(
+                let _ = db.append_action_log_keyed(
                     Some(&summary.id),
                     &summary.tool_id,
                     "query",
@@ -282,6 +282,11 @@ pub(crate) async fn record_import_quota_check(
                         "{} 导入后刷新凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）：{e}",
                         summary.label
                     ),
+                    Some("log.msg.import.rebindFailed"),
+                    Some(&crate::storage::log_params(&[
+                        ("label", &summary.label),
+                        ("detail", &e.to_string()),
+                    ])),
                 );
             }
             updated
@@ -298,13 +303,16 @@ pub(crate) async fn record_import_quota_check(
             if let Some(status) = status {
                 let _ = db.update_account_status(&summary.id, status);
             }
-            let _ = db.append_action_log(
+            let _ = db.append_action_log_keyed(
                 Some(&summary.id),
                 &summary.tool_id,
                 "query",
                 "failed",
                 Some(&code),
-                &format!("导入后查额前刷新凭据失败：{message}"),
+                &format!("{} 导入后查额前刷新凭据失败：{message}", summary.label),
+                // 失败行接键：zh/tw 原文（含 adapter 详情），en 按「动作 + 码摘要」
+                Some("log.msg.operationFailed"),
+                Some(&crate::storage::log_params(&[("label", &summary.label)])),
             );
             return;
         }
@@ -330,13 +338,16 @@ pub(crate) async fn record_import_quota_check(
             if let Some(status) = status {
                 let _ = db.update_account_status(&summary.id, status);
             }
-            let _ = db.append_action_log(
+            let _ = db.append_action_log_keyed(
                 Some(&summary.id),
                 &summary.tool_id,
                 "query",
                 "failed",
                 Some(&code),
-                &format!("导入后查额失败：{message}"),
+                &format!("{} 导入后查额失败：{message}", summary.label),
+                // 失败行接键：zh/tw 原文（含 adapter 详情），en 按「动作 + 码摘要」
+                Some("log.msg.operationFailed"),
+                Some(&crate::storage::log_params(&[("label", &summary.label)])),
             );
         }
     }

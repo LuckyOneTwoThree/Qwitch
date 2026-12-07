@@ -30,24 +30,34 @@ export function formatLogMessage(log: ActionLogItem, locale: ResolvedLocale): st
   if (!key) return log.messageSanitized;
 
   const vars = parseParams(log.messageParams);
-  if (vars && !resolveUnitSlug(vars, locale)) return log.messageSanitized;
+  if (vars && !resolveSlugs(vars, locale)) return log.messageSanitized;
   const rendered = t(key as MessageKey, vars, locale);
   // t() 对未登记的键会回显键名，用它当「未命中」哨兵
   return rendered === key ? log.messageSanitized : rendered;
 }
 
 /**
- * 领取行的 `{unit}` 是后端传来的语言无关单位 slug（points/credits/days…），
- * 渲染前查 `log.unit.<slug>` 词典换成当前语种的单位词。
- * 返回 false 表示 slug 未登记——整行回落原文，绝不把裸 slug 或裸键拼进句子。
+ * 后端参数里有三类语言无关 slug，渲染前查词典换成当前语种词汇：
+ * - `unit`（领取数量单位）→ `log.unit.<slug>`
+ * - `status`（账号状态）→ `log.status.<slug>`
+ * - `capability`（插件能力）→ `log.cap.<slug>`
+ * 返回 false 表示存在未登记的 slug——整行回落原文，绝不把裸 slug 或裸键拼进句子。
  */
-function resolveUnitSlug(vars: Record<string, string>, locale: ResolvedLocale): boolean {
-  const slug = vars.unit;
-  if (!slug) return true;
-  const key = `log.unit.${slug}` as MessageKey;
-  const rendered = t(key, {}, locale);
-  if (rendered === key) return false;
-  vars.unit = rendered;
+const SLUG_VARS: Array<[keyof Record<string, string>, string]> = [
+  ["unit", "log.unit."],
+  ["status", "log.status."],
+  ["capability", "log.cap."],
+];
+
+function resolveSlugs(vars: Record<string, string>, locale: ResolvedLocale): boolean {
+  for (const [name, prefix] of SLUG_VARS) {
+    const slug = vars[name];
+    if (!slug) continue;
+    const key = `${prefix}${slug}` as MessageKey;
+    const rendered = t(key, {}, locale);
+    if (rendered === key) return false;
+    vars[name] = rendered;
+  }
   return true;
 }
 

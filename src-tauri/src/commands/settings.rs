@@ -596,13 +596,18 @@ pub async fn reconcile_active_accounts(
         }
         if let Ok(cleared) = state.db.clear_active_on_client(&tool_id) {
             if cleared > 0 {
-                let _ = state.db.append_action_log(
+                let _ = state.db.append_action_log_keyed(
                     None,
                     &tool_id,
                     "reconcile",
                     "success",
                     None,
                     &format!("{tool_id} 客户端已登出，已清除 {cleared} 个账号的「本机使用中」标记"),
+                    Some("log.msg.settings.clientLoggedOut"),
+                    Some(&crate::storage::log_params(&[
+                        ("toolId", &tool_id),
+                        ("count", &cleared.to_string()),
+                    ])),
                 );
                 let _ = app.emit("qwitch://account-updated", &tool_id);
             }

@@ -278,13 +278,22 @@ async fn persist_oauth_envelope(
                     summary.label, summary.uid_masked
                 )
             };
-            let _ = db.append_action_log(
+            let _ = db.append_action_log_keyed(
                 Some(&summary.id),
                 tool_id,
                 "import",
                 "success",
                 None,
                 &log_msg,
+                Some(if target_account_id.is_some() {
+                    "log.msg.import.oauthCredentialUpdated"
+                } else {
+                    "log.msg.import.oauthImported"
+                }),
+                Some(&crate::storage::log_params(&[
+                    ("label", &summary.label),
+                    ("uid", &summary.uid_masked),
+                ])),
             );
             let _ = app.emit("qwitch://account-updated", &summary.id);
             let _ = app.emit("qwitch://logs-updated", ());

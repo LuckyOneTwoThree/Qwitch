@@ -179,26 +179,40 @@ pub async fn import_local_account(
         let _ = state.db.set_active_on_client(&tool_id, &summary.id);
     }
 
-    let log_msg = if target_id.is_some() {
-        format!(
-            "补充/更新账号快照 {} ({})",
-            summary.label, summary.uid_masked
+    let (log_msg, log_key) = if target_id.is_some() {
+        (
+            format!(
+                "补充/更新账号快照 {} ({})",
+                summary.label, summary.uid_masked
+            ),
+            "log.msg.import.snapshotUpdated",
         )
     } else if is_external_profile {
-        format!(
-            "从外部设备 profile 导入 {} ({})",
-            summary.label, summary.uid_masked
+        (
+            format!(
+                "从外部设备 profile 导入 {} ({})",
+                summary.label, summary.uid_masked
+            ),
+            "log.msg.import.fromExternalProfile",
         )
     } else {
-        format!("从本机导入 {} ({})", summary.label, summary.uid_masked)
+        (
+            format!("从本机导入 {} ({})", summary.label, summary.uid_masked),
+            "log.msg.import.fromLocal",
+        )
     };
-    let _ = state.db.append_action_log(
+    let _ = state.db.append_action_log_keyed(
         Some(&summary.id),
         &tool_id,
         "import",
         "success",
         None,
         &log_msg,
+        Some(log_key),
+        Some(&crate::storage::log_params(&[
+            ("label", &summary.label),
+            ("uid", &summary.uid_masked),
+        ])),
     );
     let _ = app.emit("qwitch://account-updated", &summary.id);
     let _ = app.emit("qwitch://logs-updated", ());
@@ -344,21 +358,32 @@ pub async fn add_account_by_token(
     )
     .await;
 
-    let log_msg = if target_id.is_some() {
-        format!("补充/更新凭据 {} ({})", summary.label, summary.uid_masked)
+    let (log_msg, log_key) = if target_id.is_some() {
+        (
+            format!("补充/更新凭据 {} ({})", summary.label, summary.uid_masked),
+            "log.msg.import.credentialUpdated",
+        )
     } else {
-        format!(
-            "通过手动凭据添加 {} ({})",
-            summary.label, summary.uid_masked
+        (
+            format!(
+                "通过手动凭据添加 {} ({})",
+                summary.label, summary.uid_masked
+            ),
+            "log.msg.import.manualCredential",
         )
     };
-    let _ = state.db.append_action_log(
+    let _ = state.db.append_action_log_keyed(
         Some(&summary.id),
         &tool_id,
         "import",
         "success",
         None,
         &log_msg,
+        Some(log_key),
+        Some(&crate::storage::log_params(&[
+            ("label", &summary.label),
+            ("uid", &summary.uid_masked),
+        ])),
     );
     let _ = app.emit("qwitch://account-updated", &summary.id);
     let _ = app.emit("qwitch://logs-updated", ());
@@ -478,13 +503,18 @@ pub async fn refresh_account_quota(
                         .db
                         .bind_account_credential(&state.master_key, &summary.id, None, &updated)
                 {
-                    let _ = state.db.append_action_log(
+                    let _ = state.db.append_action_log_keyed(
                         Some(&summary.id),
                         &summary.tool_id,
                         "query",
                         "failed",
                         Some(&UnifiedErrorCode::InternalError),
                         &format!("{} 刷新后的凭据落盘失败：{e}", summary.label),
+                        Some("log.msg.refreshRebindFailed"),
+                        Some(&crate::storage::log_params(&[
+                            ("label", &summary.label),
+                            ("detail", &e.to_string()),
+                        ])),
                     );
                 }
                 updated
@@ -503,13 +533,16 @@ pub async fn refresh_account_quota(
                         .db
                         .update_account_status(&summary.id, AccountStatus::RiskPaused);
                 }
-                let _ = state.db.append_action_log(
+                let _ = state.db.append_action_log_keyed(
                     Some(&summary.id),
                     &summary.tool_id,
                     "query",
                     "failed",
                     Some(&code),
                     &format!("{} 刷新凭据失败：{message}", summary.label),
+                    // 失败行接键：zh/tw 原文（含 adapter 详情），en 按「动作 + 码摘要」
+                    Some("log.msg.operationFailed"),
+                    Some(&crate::storage::log_params(&[("label", &summary.label)])),
                 );
                 let _ = app.emit("qwitch://account-updated", &summary.id);
                 let _ = app.emit("qwitch://logs-updated", ());
@@ -614,13 +647,16 @@ pub async fn refresh_account_quota(
                     .db
                     .update_account_status(&summary.id, AccountStatus::RiskPaused);
             }
-            let _ = state.db.append_action_log(
+            let _ = state.db.append_action_log_keyed(
                 Some(&summary.id),
                 &summary.tool_id,
                 "query",
                 "failed",
                 Some(&code),
                 &format!("{} 查询失败：{message}", summary.label),
+                // 失败行接键：zh/tw 原文（含 adapter 详情），en 按「动作 + 码摘要」
+                Some("log.msg.operationFailed"),
+                Some(&crate::storage::log_params(&[("label", &summary.label)])),
             );
             let _ = app.emit("qwitch://account-updated", &summary.id);
             let _ = app.emit("qwitch://logs-updated", ());
@@ -683,7 +719,13 @@ pub async fn update_account_status(
                 AccountStatus::RiskPaused => "风控暂停",
                 AccountStatus::Disabled => "已停用",
             };
-            let _ = db.append_action_log(
+            let status_slug = match status {
+                AccountStatus::Active => "active",
+                AccountStatus::Expired => "expired",
+                AccountStatus::RiskPaused => "risk_paused",
+                AccountStatus::Disabled => "disabled",
+            };
+            let _ = db.append_action_log_keyed(
                 Some(&summary.id),
                 &summary.tool_id,
                 "import",
@@ -693,6 +735,12 @@ pub async fn update_account_status(
                     "已将账号 {} ({}) 状态切换为{status_label}",
                     summary.label, summary.uid_masked
                 ),
+                Some("log.msg.import.statusChanged"),
+                Some(&crate::storage::log_params(&[
+                    ("label", &summary.label),
+                    ("uid", &summary.uid_masked),
+                    ("status", status_slug),
+                ])),
             );
         }
         Ok::<(), String>(())
@@ -718,24 +766,35 @@ pub async fn rename_account(
         let summary = db
             .update_account_alias(&master_key, &account_id, &label)
             .map_err(|e| e.to_string())?;
-        let log_msg = if restoring {
-            format!(
-                "已恢复账号 ({}) 为原用户名 {}",
-                summary.uid_masked, summary.label
+        let (log_msg, log_key) = if restoring {
+            (
+                format!(
+                    "已恢复账号 ({}) 为原用户名 {}",
+                    summary.uid_masked, summary.label
+                ),
+                "log.msg.import.aliasRestored",
             )
         } else {
-            format!(
-                "已将账号 ({}) 别名设置为 {}",
-                summary.uid_masked, summary.label
+            (
+                format!(
+                    "已将账号 ({}) 别名设置为 {}",
+                    summary.uid_masked, summary.label
+                ),
+                "log.msg.import.aliasSet",
             )
         };
-        let _ = db.append_action_log(
+        let _ = db.append_action_log_keyed(
             Some(&summary.id),
             &summary.tool_id,
             "import",
             "success",
             None,
             &log_msg,
+            Some(log_key),
+            Some(&crate::storage::log_params(&[
+                ("label", &summary.label),
+                ("uid", &summary.uid_masked),
+            ])),
         );
         Ok::<AccountSummary, String>(summary)
     })

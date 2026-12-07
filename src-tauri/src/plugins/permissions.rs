@@ -91,13 +91,18 @@ pub fn authorize_external_write(
             "外部插件 {tool_id} 未获授权执行{}，请在插件中心授权后重试",
             capability.label()
         );
-        let _ = db.append_action_log(
+        let _ = db.append_action_log_keyed(
             account_id,
             tool_id,
             "plugin_permission",
             "denied",
             Some(&UnifiedErrorCode::UnsupportedCapability),
             &message,
+            Some("log.msg.plugin.denied"),
+            Some(&crate::storage::log_params(&[
+                ("toolId", tool_id),
+                ("capability", capability.as_str()),
+            ])),
         );
         return Err((UnifiedErrorCode::UnsupportedCapability, message));
     }
@@ -107,24 +112,35 @@ pub fn authorize_external_write(
             "外部插件 {tool_id} 的{}操作过于频繁，请 {retry_after} 秒后重试",
             capability.label()
         );
-        let _ = db.append_action_log(
+        let _ = db.append_action_log_keyed(
             account_id,
             tool_id,
             "plugin_permission",
             "rate_limited",
             Some(&UnifiedErrorCode::RateLimited),
             &message,
+            Some("log.msg.plugin.rateLimited"),
+            Some(&crate::storage::log_params(&[
+                ("toolId", tool_id),
+                ("capability", capability.as_str()),
+                ("retryAfter", &retry_after.to_string()),
+            ])),
         );
         return Err((UnifiedErrorCode::RateLimited, message));
     }
 
-    let _ = db.append_action_log(
+    let _ = db.append_action_log_keyed(
         account_id,
         tool_id,
         "plugin_permission",
         "allowed",
         None,
         &format!("外部插件 {tool_id} 获准执行{}", capability.label()),
+        Some("log.msg.plugin.allowed"),
+        Some(&crate::storage::log_params(&[
+            ("toolId", tool_id),
+            ("capability", capability.as_str()),
+        ])),
     );
     Ok(())
 }

@@ -144,14 +144,28 @@ fn remember_device_claim_limit(db: &QwitchDatabase, marker_key: &str) {
 
 /// 冷切批量领取的「不可领取」前置判定：返回 Some(原因) 表示该账号应跳过。
 ///
+/// `text` 是中文成品（落 `message_sanitized`，保留检索与回落来源）；
+/// `key` 是结构化渲染键（前端按语种渲染，见 src/domain/logText.ts）。
+///
 /// 缺本机快照的拦截不在此处：它只对「需要冷切」的账号有意义，而是否需要冷切
 /// 由调用方结合 already_active 判断（在登账号无需快照即可领取）。
-fn claim_switch_skip_reason(summary: &crate::domain::AccountSummary) -> Option<String> {
+struct ClaimSkipReason {
+    text: String,
+    key: &'static str,
+}
+
+fn claim_switch_skip_reason(summary: &crate::domain::AccountSummary) -> Option<ClaimSkipReason> {
     if summary.status != AccountStatus::Active {
-        return Some("状态非激活，已跳过签到".to_string());
+        return Some(ClaimSkipReason {
+            text: "状态非激活，已跳过签到".to_string(),
+            key: "log.msg.claim.skippedInactive",
+        });
     }
     if !summary.has_api_token {
-        return Some("尚未完成在线授权，已自动跳过签到".to_string());
+        return Some(ClaimSkipReason {
+            text: "尚未完成在线授权，已自动跳过签到".to_string(),
+            key: "log.msg.claim.skippedNotAuthorized",
+        });
     }
     None
 }
@@ -260,13 +274,15 @@ impl AntiRiskScheduler {
                         Some(lbl) => format!("{lbl} 读取账号凭据失败: {e}"),
                         None => format!("读取账号凭据失败: {e}"),
                     };
-                    let _ = db.append_action_log(
+                    let _ = db.append_action_log_keyed(
                         Some(account_id),
                         &tid,
                         "claim",
                         "failed",
                         Some(&UnifiedErrorCode::InternalError),
                         &msg,
+                        Some("log.msg.credentialReadFailed"),
+                        Some(&crate::storage::log_params(&[("detail", &e.to_string())])),
                     );
                     sink.emit_account_updated(account_id);
                     continue;
@@ -341,7 +357,7 @@ impl AntiRiskScheduler {
                         if let Err(e) =
                             db.bind_account_credential(master_key, &summary.id, None, &updated)
                         {
-                            let _ = db.append_action_log(
+                            let _ = db.append_action_log_keyed(
                                 Some(&summary.id),
                                 &summary.tool_id,
                                 "claim",
@@ -351,6 +367,11 @@ impl AntiRiskScheduler {
                                     "{} 刷新后的凭据落盘失败（后续操作仍将继续）：{e}",
                                     summary.label
                                 ),
+                                Some("log.msg.refreshRebindFailed"),
+                                Some(&crate::storage::log_params(&[
+                                    ("label", &summary.label),
+                                    ("detail", &e.to_string()),
+                                ])),
                             );
                         }
                         updated
@@ -626,13 +647,15 @@ impl AntiRiskScheduler {
                                 device_limit_reached.insert(scope.clone(), ());
                                 remember_device_claim_limit(db, marker_key);
                             }
-                            let _ = db.append_action_log(
+                            let _ = db.append_action_log_keyed(
                                 Some(&summary.id),
                                 &summary.tool_id,
                                 "claim",
                                 "skipped",
                                 Some(&UnifiedErrorCode::DeviceDailyLimitReached),
                                 &format!("{}：{message}", summary.label),
+                                Some("log.msg.claim.skippedDeviceDaily"),
+                                Some(&crate::storage::log_params(&[("label", &summary.label)])),
                             );
                         }
                         Err(err) => {
@@ -788,13 +811,15 @@ impl AntiRiskScheduler {
                 Ok(pair) => pair,
                 Err(e) => {
                     failed_count += 1;
-                    let _ = db.append_action_log(
+                    let _ = db.append_action_log_keyed(
                         Some(account_id),
                         "unknown",
                         "claim",
                         "failed",
                         Some(&UnifiedErrorCode::InternalError),
                         &format!("读取账号凭据失败: {e}"),
+                        Some("log.msg.credentialReadFailed"),
+                        Some(&crate::storage::log_params(&[("detail", &e.to_string())])),
                     );
                     sink.emit_account_updated(account_id);
                     continue;
@@ -803,13 +828,15 @@ impl AntiRiskScheduler {
 
             if risk_broken_tools.contains_key(&summary.tool_id) {
                 skipped_count += 1;
-                let _ = db.append_action_log(
+                let _ = db.append_action_log_keyed(
                     Some(&summary.id),
                     &summary.tool_id,
                     "claim",
                     "skipped",
                     None,
                     "同工具本批次已触发熔断，已自动跳过冷切领取",
+                    Some("log.msg.claim.skippedRiskBreaker"),
+                    Some(&crate::storage::log_params(&[("label", &summary.label)])),
                 );
                 sink.emit_account_updated(&summary.id);
                 continue;
@@ -825,10 +852,11 @@ impl AntiRiskScheduler {
 
             let skip = claim_switch_skip_reason(&summary).or_else(|| {
                 if !already_active && !summary.has_local_snapshot {
-                    Some(
-                        "缺少本机快照，无法冷切领取，请先在账号卡片「补快照」或重新导入本机"
+                    Some(ClaimSkipReason {
+                        text: "缺少本机快照，无法冷切领取，请先在账号卡片「补快照」或重新导入本机"
                             .to_string(),
-                    )
+                        key: "log.msg.claim.skippedNoSnapshot",
+                    })
                 } else {
                     None
                 }
@@ -836,19 +864,27 @@ impl AntiRiskScheduler {
             let adapter = adapters.get(&summary.tool_id);
             let (skip, adapter) = match (skip, adapter) {
                 (Some(r), _) => (Some(r), adapter),
-                (None, None) => (Some("适配器尚未注册".to_string()), None),
+                (None, None) => (
+                    Some(ClaimSkipReason {
+                        text: "适配器尚未注册".to_string(),
+                        key: "log.msg.claim.skippedNoAdapter",
+                    }),
+                    None,
+                ),
                 (None, Some(a)) => (None, Some(a)),
             };
             let Some(adapter) = adapter else {
                 skipped_count += 1;
                 if let Some(r) = skip {
-                    let _ = db.append_action_log(
+                    let _ = db.append_action_log_keyed(
                         Some(&summary.id),
                         &summary.tool_id,
                         "claim",
                         "skipped",
                         None,
-                        &format!("{} {r}", summary.label),
+                        &format!("{} {}", summary.label, r.text),
+                        Some(r.key),
+                        Some(&crate::storage::log_params(&[("label", &summary.label)])),
                     );
                 }
                 sink.emit_account_updated(&summary.id);
@@ -856,13 +892,15 @@ impl AntiRiskScheduler {
             };
             if let Some(r) = skip {
                 skipped_count += 1;
-                let _ = db.append_action_log(
+                let _ = db.append_action_log_keyed(
                     Some(&summary.id),
                     &summary.tool_id,
                     "claim",
                     "skipped",
                     None,
-                    &format!("{} {r}", summary.label),
+                    &format!("{} {}", summary.label, r.text),
+                    Some(r.key),
+                    Some(&crate::storage::log_params(&[("label", &summary.label)])),
                 );
                 sink.emit_account_updated(&summary.id);
                 continue;
@@ -918,13 +956,18 @@ impl AntiRiskScheduler {
                 if let Err(e) = switcher.switch_to(&summary.id).await {
                     failed_count += 1;
                     switch_failed.push(summary.label.clone());
-                    let _ = db.append_action_log(
+                    let _ = db.append_action_log_keyed(
                         Some(&summary.id),
                         &summary.tool_id,
                         "claim",
                         "failed",
                         Some(&UnifiedErrorCode::InternalError),
                         &format!("{} 冷切号失败，已跳过领取：{e}", summary.label),
+                        Some("log.msg.claim.coldSwitchFailed"),
+                        Some(&crate::storage::log_params(&[
+                            ("label", &summary.label),
+                            ("detail", &e.to_string()),
+                        ])),
                     );
                     sink.emit_account_updated(&summary.id);
                     continue;
@@ -1203,13 +1246,15 @@ impl AntiRiskScheduler {
                         Some(lbl) => format!("{lbl} 读取账号凭据失败: {e}"),
                         None => format!("读取账号凭据失败: {e}"),
                     };
-                    let _ = db.append_action_log(
+                    let _ = db.append_action_log_keyed(
                         Some(account_id),
                         &tid,
                         "query",
                         "failed",
                         Some(&UnifiedErrorCode::InternalError),
                         &msg,
+                        Some("log.msg.credentialReadFailed"),
+                        Some(&crate::storage::log_params(&[("detail", &e.to_string())])),
                     );
                     sink.emit_account_updated(account_id);
                     continue;
@@ -1268,7 +1313,7 @@ impl AntiRiskScheduler {
                         if let Err(e) =
                             db.bind_account_credential(master_key, &summary.id, None, &updated)
                         {
-                            let _ = db.append_action_log(
+                            let _ = db.append_action_log_keyed(
                                 Some(&summary.id),
                                 &summary.tool_id,
                                 "query",
@@ -1278,6 +1323,11 @@ impl AntiRiskScheduler {
                                     "{} 刷新后的凭据落盘失败（后续操作仍将继续）：{e}",
                                     summary.label
                                 ),
+                                Some("log.msg.refreshRebindFailed"),
+                                Some(&crate::storage::log_params(&[
+                                    ("label", &summary.label),
+                                    ("detail", &e.to_string()),
+                                ])),
                             );
                         }
                         updated
@@ -2423,6 +2473,7 @@ mod tests {
         unauth.has_local_snapshot = false;
         assert!(claim_switch_skip_reason(&unauth)
             .expect("未授权应跳过")
+            .text
             .contains("在线授权"));
     }
 }

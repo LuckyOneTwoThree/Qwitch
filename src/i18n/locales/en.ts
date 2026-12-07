@@ -2001,6 +2001,7 @@ export const en: MessageDictionary = {
   "log.msg.claim.skippedDeviceDaily": "{label}: this device already checked in today (the campaign is per-device daily); skipped",
   "log.msg.import.snapshotCaptured": "Captured a local session snapshot for {label} ({uid})",
   "log.msg.import.accountDeleted": "Deleted account {label} ({uid})",
+  "log.msg.account.revalidated": "Re-verified and restored {label} to the normal state",
   "log.msg.keepalive.syncedFromClient": "Synced the latest credential for {label} from the active local client",
   "log.msg.switch.done": "Switched the local client to {label} ({uid})",
   "log.msg.switch.rollbackRtSaved": "Disk write failed and the local session was rolled back; the pre-refreshed new RT was saved to the account store so the account is not permanently lost",

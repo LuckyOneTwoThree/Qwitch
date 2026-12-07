@@ -328,6 +328,34 @@
     overflow: hidden;
   }
 
+  /* ---------------- 托盘浮层面板 ----------------
+     托盘窗口是 transparent 的无边框窗口，窗口边界会硬切一切超出它的绘制。
+     因此面板的视觉规则与普通卡片不同，必须遵守两条硬约束：
+
+     1. 阴影扩散半径必须 <= 窗口留白（本项目为左右 8px / 上 4px / 下 10px），
+        否则阴影会被窗口边界切断，退化成一圈「方形暗边」——这是托盘此前
+        使用 shadow-float（扩散 ~32px）时出现的视觉缺陷。
+     2. 不能使用 backdrop-filter：WKWebView 在透明窗口下采样不到桌面，
+        反而会采样到背后文字的颜色，渲染出忽明忽暗的色块
+        （Tauri issue #12804）。这是「某些时候透出背景」的根因。
+
+     所以这里用「紧贴圆角的小扩散阴影 + 1px 描边 + 完全不透明底色」：
+     圆角处干净、窗口外无残留暗影、面板内容不会透出桌面。 */
+  .tray-panel {
+    border-radius: 18px;
+    background-color: var(--surface-canvas);
+    /* 扩散 = offset + blur/2 - spread = 1 + 1.5 - 1 = 1.5px，安全落在窗口留白内 */
+    box-shadow:
+      0 0 0 1px rgb(15 23 42 / 0.07),
+      0 1px 3px -1px rgb(15 23 42 / 0.16);
+  }
+  .dark .tray-panel {
+    background-color: var(--surface-canvas);
+    box-shadow:
+      0 0 0 1px rgb(255 255 255 / 0.1),
+      0 1px 3px -1px rgb(0 0 0 / 0.5);
+  }
+
   /* 焦点环统一为品牌色，比默认 outline 更精致且与主题一致。
      现代浏览器会自动让 outline 贴合元素自身的 border-radius，
      因此不再覆写 border-radius（避免把圆形药丸或开关按钮在聚焦时变方）。 */
@@ -837,6 +865,32 @@
     color: var(--color-zinc-950);
   }
 
+  /* 带边框的筛选芯片：用于托盘这类「一排并列筛选器」的场景。
+     纯 .chip 没有边界，落在白底上会显得漂浮、缺少可点击感；
+     而 .chip-active 是品牌色实心药丸，权重很重——
+     没有边框时两者放在一起视觉严重失衡。 */
+  .chip-outline {
+    border: 1px solid rgb(15 23 42 / 0.09);
+    background-color: #fff;
+  }
+  .chip-outline:hover {
+    border-color: rgb(15 23 42 / 0.18);
+    background-color: var(--color-zinc-50);
+  }
+  .dark .chip-outline {
+    border-color: rgb(255 255 255 / 0.1);
+    background-color: rgb(255 255 255 / 0.04);
+  }
+  .dark .chip-outline:hover {
+    border-color: rgb(255 255 255 / 0.18);
+    background-color: rgb(255 255 255 / 0.08);
+  }
+  /* 选中态改为品牌实心，边框让位给填充色 */
+  .chip-outline.chip-active,
+  .dark .chip-outline.chip-active {
+    border-color: transparent;
+  }
+
   /* ---------------- 徽标 / 计数气泡 ---------------- */
   .badge {
     display: inline-flex;
@@ -1012,6 +1066,13 @@
   .mask-fade-b {
     -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.5rem), transparent 100%);
     mask-image: linear-gradient(to bottom, #000 calc(100% - 1.5rem), transparent 100%);
+  }
+
+  /* 托盘滚动区专用：渐隐高度对齐底部操作栏（约 3rem），
+     让最后一张卡片自然隐入底栏，而不是被硬切一半。 */
+  .mask-fade-b-lg {
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 3rem), transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 3rem), transparent 100%);
   }
 
   .scrollbar-none {

@@ -42,7 +42,7 @@ import { SelectMenu } from "../components/ui/SelectMenu";
 import { useSlidingIndicator } from "../components/ui/useSlidingIndicator";
 import { formatNumber, useI18n } from "../i18n";
 import type { ToolId } from "../types/qwitch";
-import type { TrayNavigateTarget } from "../types/pool";
+import type { AgentBinding, TrayNavigateTarget } from "../types/pool";
 
 function formatCompactQuota(value: number): string {
   const rounded = Math.round(value * 100) / 100;
@@ -239,6 +239,43 @@ export function TrayPopover({
     [agentBindings]
   );
 
+  /**
+   * Agent 接入列表的展示顺序。
+   *
+   * 托盘是「一瞥就要拿到」的场景：用户点开菜单栏图标时，最想看到的是
+   * **此刻正在桌面上跑着的那个程序**——那是能立刻操作的对象。
+   * 此前这里直接遍历后端返回顺序，运行中的 Agent 会被未接入的隔开
+   * （实测顺序：运行中 → 运行中 → 未接入 → 运行中 → 未接入 → 未接入），
+   * 用户得自己扫一遍才能找到正在用的那个。
+   *
+   * 分档优先级：
+   *   0 运行中      —— 桌面端此刻活着，最高优先
+   *   1 配置漂移    —— 已接入但配置与网关不一致，需要用户修复
+   *   2 已接入未运行 —— 可一键启动
+   *   3 未接入      —— 需要先去配置，优先级最低
+   *
+   * 同一档内的次级顺序：**已接入网关的排前面**。
+   * 同为「桌面端正在跑」，已接入的那个在托盘里能直接切模型 / 重启 / 修复，
+   * 未接入的只能看到「去接入」——后者属于配置动作，不是「此刻在用」。
+   *
+   * 注意：不要用 `lastHitAt` 做排序键。该字段是**展示型相对时间字符串**
+   * （如「3 分钟前」「刚刚」，见 usePoolPrototypeStore 写入处），
+   * 不是时间戳，`Date.parse` 恒为 NaN，据此排序会静默失效。
+   */
+  const sortedAgentBindings = useMemo(() => {
+    const tier = (b: AgentBinding): number => {
+      if (b.running) return 0;
+      if (b.status === "drifted") return 1;
+      if (b.mountedPoolIds.length > 0) return 2;
+      return 3;
+    };
+    const mountedFirst = (b: AgentBinding): number =>
+      b.mountedPoolIds.length > 0 ? 0 : 1;
+    return [...agentBindings].sort(
+      (a, b) => tier(a) - tier(b) || mountedFirst(a) - mountedFirst(b)
+    );
+  }, [agentBindings]);
+
   const headerSubtitle = useMemo(() => {
     if (trayTab === "pools") {
       const gw = gateway.running
@@ -378,7 +415,10 @@ export function TrayPopover({
   };
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden rounded-[18px] bg-[#f6f7f9]/95 text-zinc-900 shadow-float ring-1 ring-black/[0.07] backdrop-blur-xl dark:bg-[#0c0d10]/95 dark:text-zinc-100 dark:ring-white/[0.1]">
+    // tray-panel：托盘窗口是 transparent 的，阴影必须紧贴圆角且落在窗口
+    // 留白内，否则会被窗口边界硬切成方形暗边；底色保持不透明以杜绝透出。
+    // 详见 src/index.css 中 .tray-panel 的约束说明。
+    <div className="tray-panel flex h-full w-full flex-col overflow-hidden text-zinc-900 dark:text-zinc-100">
       {/* 顶部栏 */}
       {/* 更新条带：仅在确实有新版本时出现。
           设计要点：
@@ -578,7 +618,7 @@ export function TrayPopover({
               role="tab"
               aria-selected={resolvedToolFilter === "all"}
               onClick={() => setToolFilter("all")}
-              className={`chip ${resolvedToolFilter === "all" ? "chip-active" : ""}`}
+              className={`chip chip-outline ${resolvedToolFilter === "all" ? "chip-active" : ""}`}
             >
               {t("common.all")}
               <span className="tabular-nums opacity-80">{accounts.length}</span>
@@ -592,7 +632,7 @@ export function TrayPopover({
                   role="tab"
                   aria-selected={selected}
                   onClick={() => setToolFilter(g.id)}
-                  className={`chip ${selected ? "chip-active" : ""}`}
+                  className={`chip chip-outline ${selected ? "chip-active" : ""}`}
                 >
                   <ToolBrandIcon toolId={g.id} size="xs" decorative />
                   <span>{g.name}</span>
@@ -604,8 +644,10 @@ export function TrayPopover({
         )}
       </header>
 
-      {/* 账号 / Agent 接入滚动画布 */}
-      <div className="mask-fade-b min-h-0 flex-1 space-y-2.5 overflow-y-auto scroll-smooth p-3 pb-5">
+      {/* 账号 / Agent 接入滚动画布
+          mask-fade-b-lg：渐隐高度对齐底部操作栏，让最后一张卡片自然隐入，
+          而非被底栏硬切一半。 */}
+      <div className="mask-fade-b-lg min-h-0 flex-1 space-y-2.5 overflow-y-auto scroll-smooth p-3 pb-8">
         {trayTab === "pools" ? (
           <div className="space-y-2.5">
             {/* 本地网关控制条 + 环境重探 */}
@@ -717,7 +759,7 @@ export function TrayPopover({
                 <span>{t("tray.sectionAgents")}</span>
                 <span>{t("tray.sectionAgentsHint")}</span>
               </div>
-              {agentBindings.map((b) => {
+              {sortedAgentBindings.map((b) => {
                 const isMounted = b.mountedPoolIds.length > 0;
                 const exposed = isMounted ? computeAgentExposedModels(b, pools) : [];
                 const selectedVal = exposed.some((m) => m.key === b.defaultModelKey)
@@ -735,7 +777,15 @@ export function TrayPopover({
                         <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                           {b.name}
                         </span>
-                        <span className="badge badge-neutral shrink-0">
+                        <span
+                          className={`badge shrink-0 ${
+                            !b.installed && b.agentId !== "opencode"
+                              ? "badge-neutral"
+                              : b.running
+                                ? "badge-success"
+                                : "badge-neutral"
+                          }`}
+                        >
                           {!b.installed && b.agentId !== "opencode"
                             ? t("tray.notInstalled")
                             : b.running
@@ -772,13 +822,13 @@ export function TrayPopover({
                           {t("tray.modelCount", { count: exposed.length })}
                         </span>
                         {b.status === "drifted" && (
-                          <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-300">
+                          <span className="badge badge-warn shrink-0">
                             <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
                             {t("tray.drifted")}
                           </span>
                         )}
                         {b.status === "needs_restart" && (
-                          <span className="shrink-0 text-[11px] font-medium text-sky-600 dark:text-sky-300">
+                          <span className="badge badge-info shrink-0">
                             {t("tray.needsRestart")}
                           </span>
                         )}
@@ -1210,8 +1260,10 @@ export function TrayPopover({
         )}
       </div>
 
-      {/* 底部智能操作栏 */}
-      <footer className="flex shrink-0 items-center gap-2 border-t border-zinc-200/60 bg-white/85 px-3.5 py-2.5 backdrop-blur-md dark:border-white/[0.06] dark:bg-[var(--surface-sidebar)]/85">
+      {/* 底部智能操作栏
+          底色保持完全不透明、不使用 backdrop-filter：托盘窗口是 transparent 的，
+          半透明 + backdrop 会渲染出不可控的色块（详见 index.css 的 .tray-panel 注释）。 */}
+      <footer className="flex shrink-0 items-center gap-2 border-t border-zinc-200/60 bg-white px-3.5 py-2.5 dark:border-white/[0.06] dark:bg-[var(--surface-sidebar)]">
         {trayTab === "pools" ? (
           <button
             type="button"

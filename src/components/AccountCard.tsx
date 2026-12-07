@@ -305,11 +305,35 @@ export const AccountCard = React.memo(function AccountCard({
     }
   };
 
+  /**
+   * 双击卡片打开详情抽屉。
+   *
+   * 与台账列表视图（AccountLedger）保持同一手势：列表行双击开详情，
+   * 卡片视图此前只能走「更多」菜单，导致用户切换视图后同一个操作凭空消失。
+   *
+   * 必须过滤掉落在内部交互元素上的双击：双击「查额」按钮会连发两次请求，
+   * 双击「更多」菜单会误开抽屉。只有落在卡片内容区（图标/名称/额度区）
+   * 的双击才应触发。
+   */
+  const handleCardDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!onOpenDetail) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'button, a, input, select, textarea, [role="button"], [role="tab"], [role="menuitem"]'
+      )
+    ) {
+      return;
+    }
+    onOpenDetail(account);
+  };
+
   return (
     <>
       <div
         id={`account-${account.id}`}
         data-account-card
+        onDoubleClick={handleCardDoubleClick}
         className={`group surface-card surface-interactive flex h-full flex-col p-3.5 ${
           account.isActiveOnClient
             ? "border-emerald-500/35 ring-1 ring-emerald-500/20 shadow-[0_2px_12px_-2px_rgba(16,185,129,0.12)] dark:border-emerald-400/30 dark:ring-emerald-400/20"
@@ -412,6 +436,20 @@ export const AccountCard = React.memo(function AccountCard({
                     >
                       <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
+                    {/* 详情入口：与「双击卡片开详情」互为补充。
+                        双击是快捷手势但不可发现，hover 显形的按钮让功能本身可见——
+                        与右侧「更多」菜单里的「详情」是同一条路径。 */}
+                    {onOpenDetail && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenDetail(account)}
+                        title={t("card.menuDetail")}
+                        aria-label={t("card.menuDetail")}
+                        className="shrink-0 rounded p-1 text-zinc-400 opacity-0 transition hover:bg-zinc-100 hover:text-zinc-800 group-hover:opacity-100 focus-visible:opacity-100 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 max-[1023px]:opacity-100"
+                      >
+                        <PanelRightOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 )}
 

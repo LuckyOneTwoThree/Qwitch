@@ -601,4 +601,124 @@ describe("TrayPopover", () => {
     render(<TrayPopover onOpenMain={vi.fn()} />);
     expect(screen.queryByText(/Trae CN · 主力工作号/)).toBeNull();
   });
+
+  it("Agent 接入列表按「桌面端正在运行 > 配置漂移 > 已接入未运行 > 未接入」分档排序", () => {
+    const pools: AccountPool[] = [
+      {
+        id: "pool-dsh",
+        slug: "dsh",
+        name: "DSH 专属号池",
+        description: "dsh",
+        sceneTag: "dsh",
+        enabled: true,
+        strategy: "quota_first",
+        affinityMode: "auto_cache",
+        skipActiveClientAccount: false,
+        cooldownSeconds: 60,
+        autoRefreshOn401: true,
+        fallbackApiKeyEnabled: false,
+        modelPolicies: [
+          { modelId: "workbuddy/deepseek-v4-pro", enabled: true, fallbackModelId: null },
+        ],
+        members: [
+          {
+            id: "m1",
+            accountId: "a1",
+            toolId: "workbuddy",
+            label: "WB 主号",
+            uidMasked: "u1",
+            supportedModels: ["workbuddy/deepseek-v4-pro"],
+            tier: "t1_primary",
+            channel: "rust_native",
+            enabled: true,
+            priority: 1,
+            quotaPercent: 90,
+            quotaText: "90%",
+          },
+        ],
+        todayRequests: 0,
+        todayFailovers: 0,
+        cacheHitRate: 0,
+        createdAt: "2026-11-24T00:00:00Z",
+      },
+    ];
+    const base = createInitialAgentBindings(pools, INITIAL_GATEWAY_STATE)[0];
+    const mountedKey = makeDefaultModelKey("pool-dsh", "workbuddy/deepseek-v4-pro");
+    const mk = (over: Partial<AgentBinding>): AgentBinding => ({
+      ...base,
+      mountedPoolIds: [],
+      defaultModelKey: null,
+      status: "unbound",
+      installed: true,
+      running: false,
+      requiresRestartOnGatewayChange: false,
+      ...over,
+    });
+
+    // 刻意打乱输入顺序：运行中的两个 Agent 被放在最后，验证排序确实生效。
+    const bindings: AgentBinding[] = [
+      mk({
+        agentId: "claude_desktop",
+        name: "Claude 桌面版",
+        status: "unbound",
+        running: false,
+      }),
+      mk({
+        agentId: "codex_desktop",
+        name: "Codex 桌面版",
+        status: "bound",
+        running: false,
+        mountedPoolIds: ["pool-dsh"],
+        defaultModelKey: mountedKey,
+      }),
+      mk({
+        agentId: "opencode",
+        name: "OpenCode",
+        status: "drifted",
+        running: false,
+        mountedPoolIds: ["pool-dsh"],
+        defaultModelKey: mountedKey,
+      }),
+      mk({
+        agentId: "dsh",
+        name: "DeepSeek Harness",
+        status: "unbound",
+        running: true,
+      }),
+      mk({
+        agentId: "zcode",
+        name: "ZCode",
+        status: "bound",
+        running: true,
+        mountedPoolIds: ["pool-dsh"],
+        defaultModelKey: mountedKey,
+      }),
+    ];
+
+    h.poolOverride = {
+      gateway: { ...INITIAL_GATEWAY_STATE, running: true },
+      pools,
+      agentBindings: bindings,
+      traces: [],
+    };
+
+    render(<TrayPopover onOpenMain={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: /Agent 接入/ }));
+
+    const region = screen.getByRole("region", { name: "Agent 状态与默认模型热切" });
+    const names = [
+      "ZCode",
+      "DeepSeek Harness",
+      "OpenCode",
+      "Codex 桌面版",
+      "Claude 桌面版",
+    ];
+    const seen: string[] = [];
+    Array.from(region.querySelectorAll("span")).forEach((node) => {
+      const text = (node.textContent ?? "").trim();
+      if (names.includes(text) && !seen.includes(text)) seen.push(text);
+    });
+
+    expect(seen).toEqual(names);
+  });
 });

@@ -622,6 +622,8 @@ export function useAccountStore({
         actionType: "query",
         resultStatus: "success",
         messageSanitized: `已刷新 ${target.label} (${target.uidMasked}) 的最新额度水位`,
+        messageKey: "log.msg.query.refreshed",
+        messageParams: JSON.stringify({ label: target.label, uid: target.uidMasked }),
       });
       showToast(t("toast.accountQuotaRefreshed", { label: target.label }), "success");
     },
@@ -757,6 +759,8 @@ export function useAccountStore({
             actionType: "query",
             resultStatus: "success",
             messageSanitized: `已刷新 ${acc.label} (${acc.uidMasked}) 的最新额度`,
+            messageKey: "log.msg.query.refreshed",
+            messageParams: JSON.stringify({ label: acc.label, uid: acc.uidMasked }),
           });
 
           if (i < candidates.length - 1) {
@@ -946,6 +950,8 @@ export function useAccountStore({
             actionType: "claim",
             resultStatus: "skipped",
             messageSanitized: `${acc.label} 今日已领取，幂等校验自动跳过`,
+            messageKey: "log.msg.claim.skippedAlreadyClaimed",
+            messageParams: JSON.stringify({ label: acc.label }),
           });
         } else {
           setBatchProgress({
@@ -990,6 +996,13 @@ export function useAccountStore({
             actionType: "claim",
             resultStatus: "success",
             messageSanitized: `${acc.label} (${acc.uidMasked}) 成功领取 +${bonus} 额度`,
+            messageKey: "log.msg.claim.rewardGranted",
+            messageParams: JSON.stringify({
+              label: acc.label,
+              uid: acc.uidMasked,
+              amount: String(bonus),
+              unit: "credits",
+            }),
           });
         }
 
@@ -1142,6 +1155,8 @@ export function useAccountStore({
         actionType: "switch",
         resultStatus: "success",
         messageSanitized: `已将本机客户端切换至 ${target.label} (${target.uidMasked}) 并重新拉起`,
+        messageKey: "log.msg.switch.done",
+        messageParams: JSON.stringify({ label: target.label, uid: target.uidMasked }),
       });
       setSwitchDialog((prev) => ({ ...prev, account: target, phase: "done" }));
       if (coldSwitchDoneTimerRef.current !== null) {
@@ -1287,6 +1302,15 @@ export function useAccountStore({
           actionType: "import",
           resultStatus: "success",
           messageSanitized: `通过 ${method} 补充/更新账号 ${trimmedLabel || target?.label || targetAccountId} 凭据`,
+          messageKey:
+            method === "local_import"
+              ? "log.msg.import.credentialUpdated"
+              : method === "token_paste"
+                ? "log.msg.import.manualCredential"
+                : "log.msg.import.oauthCredentialUpdated",
+          messageParams: JSON.stringify({
+            label: trimmedLabel || target?.label || targetAccountId,
+          }),
         });
         showToast(t("toast.accountCredentialsPatched"), "success");
         return;
@@ -1337,6 +1361,13 @@ export function useAccountStore({
         actionType: "import",
         resultStatus: "success",
         messageSanitized: `通过 ${method} 导入账号 ${newAcc.label} (${newAcc.uidMasked})`,
+        messageKey:
+          method === "local_import"
+            ? "log.msg.import.fromLocal"
+            : method === "token_paste"
+              ? "log.msg.import.manualCredential"
+              : "log.msg.import.oauthImported",
+        messageParams: JSON.stringify({ label: newAcc.label, uid: newAcc.uidMasked }),
       });
       showToast(t("toast.accountImported", { label: newAcc.label, device: "" }), "success");
     },
@@ -1615,6 +1646,8 @@ export function useAccountStore({
         actionType: "import",
         resultStatus: "success",
         messageSanitized: `已重新验证并恢复 ${target.label} 的正常状态`,
+        messageKey: "log.msg.account.revalidated",
+        messageParams: JSON.stringify({ label: target.label }),
       });
       showToast(t("toast.accountRecovered", { label: target.label }), "success");
     },
@@ -1646,6 +1679,8 @@ export function useAccountStore({
         actionType: "import",
         resultStatus: "success",
         messageSanitized: `已删除账号 ${target.label} (${target.uidMasked})`,
+        messageKey: "log.msg.import.accountDeleted",
+        messageParams: JSON.stringify({ label: target.label, uid: target.uidMasked }),
       });
       showToast(t("toast.accountDeleted", { label: target.label }), "success");
     },

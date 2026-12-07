@@ -2003,6 +2003,7 @@ export const zhTW: MessageDictionary = {
   "log.msg.claim.skippedDeviceDaily": "{label} 所屬裝置今天已完成簽到（該活動按裝置每日限領），已跳過",
   "log.msg.import.snapshotCaptured": "已擷取 {label} ({uid}) 的本機工作階段快照",
   "log.msg.import.accountDeleted": "已刪除帳號 {label} ({uid})",
+  "log.msg.account.revalidated": "已重新驗證並恢復 {label} 的正常狀態",
   "log.msg.keepalive.syncedFromClient": "已從本機使用中的用戶端同步 {label} 的最新憑證",
   "log.msg.switch.done": "已將本機用戶端切換至 {label} ({uid})",
   "log.msg.switch.rollbackRtSaved": "寫入磁碟失敗已復原磁碟會話；預先重新整理的新 RT 已寫入資料庫，避免帳號因舊 RT 失效而永久不可用",

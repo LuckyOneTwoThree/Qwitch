@@ -2001,6 +2001,7 @@ export const zhCN = {
   "log.msg.claim.skippedDeviceDaily": "{label} 所属设备今天已完成签到（该活动按设备每日限领），已跳过",
   "log.msg.import.snapshotCaptured": "已采集 {label} ({uid}) 的本机会话快照",
   "log.msg.import.accountDeleted": "已删除账号 {label} ({uid})",
+  "log.msg.account.revalidated": "已重新验证并恢复 {label} 的正常状态",
   "log.msg.keepalive.syncedFromClient": "已从本机活跃客户端同步 {label} 的最新凭据",
   "log.msg.switch.done": "已将本机客户端切换至 {label} ({uid})",
   "log.msg.switch.rollbackRtSaved": "写盘失败已回滚磁盘会话；预刷新的新 RT 已落库，避免账号因旧 RT 失效而永久不可用",

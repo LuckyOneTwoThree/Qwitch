@@ -62,7 +62,9 @@ fn log_switch_failure(
     code: UnifiedErrorCode,
     message: &str,
 ) {
-    let _ = db.append_action_log(
+    // 失败行接键：zh/tw 渲染原文（含 adapter 详情），en 按「动作 + 错误码摘要」，
+    // 与 scheduler::handle_adapter_failure 同款（见 src/domain/logText.ts 的失败行特例）。
+    let _ = db.append_action_log_keyed(
         Some(&summary.id),
         &summary.tool_id,
         "switch",
@@ -72,6 +74,8 @@ fn log_switch_failure(
             "{} ({}) 切号失败：{message}",
             summary.label, summary.uid_masked
         ),
+        Some("log.msg.operationFailed"),
+        Some(&crate::storage::log_params(&[("label", &summary.label)])),
     );
     let _ = app.emit("qwitch://logs-updated", ());
 }
@@ -257,13 +261,15 @@ pub(crate) async fn perform_switch_core(
         // 回吸任何一步失败都必须留痕：码道 refreshToken 每小时轮换，回吸失败意味着
         // 库里只剩已被客户端消费的旧令牌，下次切回该账号会跳「重新登录」且无从排查。
         let reclaim_failure = |msg: String| {
-            let _ = db.append_action_log(
+            let _ = db.append_action_log_keyed(
                 Some(&summary.id),
                 &summary.tool_id,
                 "switch",
                 "failed",
                 Some(&UnifiedErrorCode::InternalError),
                 &msg,
+                Some("log.msg.operationFailed"),
+                Some(&crate::storage::log_params(&[("label", &summary.label)])),
             );
         };
         match crate::adapter::codearts::CodeArtsAdapter::snapshot_local_envelope(host.as_ref()) {
@@ -356,13 +362,15 @@ pub(crate) async fn perform_switch_core(
         // 回吸失败意味着库里只剩已被消费的旧令牌，下次切回该账号会跳「重新登录」，
         // 若日志里没有任何线索就无从排查。
         let reclaim_failure = |msg: String| {
-            let _ = db.append_action_log(
+            let _ = db.append_action_log_keyed(
                 Some(&summary.id),
                 &summary.tool_id,
                 "switch",
                 "failed",
                 Some(&UnifiedErrorCode::InternalError),
                 &msg,
+                Some("log.msg.operationFailed"),
+                Some(&crate::storage::log_params(&[("label", &summary.label)])),
             );
         };
         match adapter.import_from_local(host.as_ref()).await {
@@ -482,17 +490,19 @@ pub(crate) async fn perform_switch_core(
         if let Some(updated) = pending_rotate.take() {
             match db.bind_account_credential(master_key, &summary.id, None, &updated) {
                 Ok(_) => {
-                    let _ = db.append_action_log(
+                    let _ = db.append_action_log_keyed(
                         Some(&summary.id),
                         &summary.tool_id,
                         "switch",
                         "failed",
                         Some(&UnifiedErrorCode::InternalError),
                         "写盘失败已回滚磁盘会话；预刷新得到的新 RT 已落库，避免账号因旧 RT 失效而永久不可用",
+                        Some("log.msg.switch.rollbackRtSaved"),
+                        None,
                     );
                 }
                 Err(bind_err) => {
-                    let _ = db.append_action_log(
+                    let _ = db.append_action_log_keyed(
                         Some(&summary.id),
                         &summary.tool_id,
                         "switch",
@@ -501,6 +511,8 @@ pub(crate) async fn perform_switch_core(
                         &format!(
                             "写盘失败已回滚磁盘会话，且预刷新得到的新 RT 落库失败（账号可能需要重新登录）：{bind_err}"
                         ),
+                        Some("log.msg.switch.rollbackRtBindFailed"),
+                        Some(&crate::storage::log_params(&[("detail", &bind_err.to_string())])),
                     );
                 }
             }
@@ -524,7 +536,7 @@ pub(crate) async fn perform_switch_core(
             bound = db.bind_account_credential(master_key, &summary.id, None, &updated);
         }
         if let Err(e) = bound {
-            let _ = db.append_action_log(
+            let _ = db.append_action_log_keyed(
                 Some(&summary.id),
                 &summary.tool_id,
                 "switch",
@@ -533,6 +545,8 @@ pub(crate) async fn perform_switch_core(
                 &format!(
                     "预刷新 token 已写入磁盘但写回账号库失败：{e}；库内凭据将滞后于磁盘，下次保活会重新回吸"
                 ),
+                Some("log.msg.switch.rtPersistFailed"),
+                Some(&crate::storage::log_params(&[("detail", &e.to_string())])),
             );
         }
     }
@@ -617,13 +631,15 @@ pub(crate) async fn perform_switch_core(
         set_active_err = db.set_active_on_client(&summary.tool_id, &summary.id).err();
     }
     let active_flag_note = if let Some(e) = set_active_err {
-        let _ = db.append_action_log(
+        let _ = db.append_action_log_keyed(
             Some(&summary.id),
             &summary.tool_id,
             "switch",
             "success",
             None,
             &format!("切号已生效但本地活跃状态落盘失败：{e}"),
+            Some("log.msg.switch.activeFlagSaveFailed"),
+            Some(&crate::storage::log_params(&[("detail", &e.to_string())])),
         );
         Some(format!(
             "切号已生效，但本地活跃状态记录失败（{e}）；不影响使用，可刷新界面重试"

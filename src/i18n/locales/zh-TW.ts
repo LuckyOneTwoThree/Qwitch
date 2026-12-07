@@ -2003,5 +2003,10 @@ export const zhTW: MessageDictionary = {
   "log.msg.import.accountDeleted": "已刪除帳號 {label} ({uid})",
   "log.msg.keepalive.syncedFromClient": "已從本機使用中的用戶端同步 {label} 的最新憑證",
   "log.msg.switch.done": "已將本機用戶端切換至 {label} ({uid})",
+  "log.msg.switch.rollbackRtSaved": "寫入磁碟失敗已復原磁碟會話；預先重新整理的新 RT 已寫入資料庫，避免帳號因舊 RT 失效而永久不可用",
+  "log.msg.switch.rollbackRtBindFailed": "寫入磁碟失敗已復原磁碟會話，且預先重新整理的新 RT 寫入資料庫失敗（帳號可能需要重新登入）：{detail}",
+  "log.msg.switch.rtPersistFailed": "預先重新整理的 token 已寫入磁碟但寫回帳號庫失敗：{detail}；庫內憑證將落後於磁碟，下次保活會重新回吸",
+  "log.msg.switch.activeFlagSaveFailed": "切號已生效但本機活躍狀態寫入資料庫失敗：{detail}",
+  "log.msg.keepalive.rebindFailed": "{label} 後台續期後的憑證寫入資料庫失敗（重啟後會回退舊權杖）：{detail}",
   "log.msg.operationFailed": "{label} 操作中止",
 };

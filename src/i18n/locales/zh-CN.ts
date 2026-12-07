@@ -2001,6 +2001,11 @@ export const zhCN = {
   "log.msg.import.accountDeleted": "已删除账号 {label} ({uid})",
   "log.msg.keepalive.syncedFromClient": "已从本机活跃客户端同步 {label} 的最新凭据",
   "log.msg.switch.done": "已将本机客户端切换至 {label} ({uid})",
+  "log.msg.switch.rollbackRtSaved": "写盘失败已回滚磁盘会话；预刷新的新 RT 已落库，避免账号因旧 RT 失效而永久不可用",
+  "log.msg.switch.rollbackRtBindFailed": "写盘失败已回滚磁盘会话，且预刷新的新 RT 落库失败（账号可能需要重新登录）：{detail}",
+  "log.msg.switch.rtPersistFailed": "预刷新 token 已写入磁盘但写回账号库失败：{detail}；库内凭据将滞后于磁盘，下次保活会重新回吸",
+  "log.msg.switch.activeFlagSaveFailed": "切号已生效但本地活跃状态落盘失败：{detail}",
+  "log.msg.keepalive.rebindFailed": "{label} 后台续期后的凭据落库失败（重启后会回退旧令牌）：{detail}",
   "log.msg.operationFailed": "{label} 操作中止",
 } as const;
 

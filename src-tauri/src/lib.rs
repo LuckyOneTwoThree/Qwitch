@@ -598,7 +598,7 @@ pub fn run() {
                                                     "Qwitch 账号 {} 后台续期后的凭据落库失败（重启后会回退旧令牌）: {e}",
                                                     acc.id
                                                 );
-                                                let _ = db_ka.append_action_log(
+                                                let _ = db_ka.append_action_log_keyed(
                                                     Some(&acc.id),
                                                     &summary.tool_id,
                                                     "keepalive",
@@ -610,6 +610,11 @@ pub fn run() {
                                                         "{} 后台续期后的凭据落库失败（重启后会回退旧令牌）：{e}",
                                                         summary.label
                                                     ),
+                                                    Some("log.msg.keepalive.rebindFailed"),
+                                                    Some(&crate::storage::log_params(&[
+                                                        ("label", &summary.label),
+                                                        ("detail", &e.to_string()),
+                                                    ])),
                                                 );
                                             }
                                         }
@@ -628,7 +633,7 @@ pub fn run() {
                                                 &acc.id,
                                                 domain::AccountStatus::Expired,
                                             );
-                                            let _ = db_ka.append_action_log(
+                                            let _ = db_ka.append_action_log_keyed(
                                                 Some(&acc.id),
                                                 &summary.tool_id,
                                                 "keepalive",
@@ -638,13 +643,19 @@ pub fn run() {
                                                     "{} 后台保活检测到凭据已失效：{message}",
                                                     summary.label
                                                 ),
+                                                // 失败行接键：zh/tw 原文（含 adapter 详情），
+                                                // en 按「动作 + 错误码摘要」。
+                                                Some("log.msg.operationFailed"),
+                                                Some(&crate::storage::log_params(&[
+                                                    ("label", &summary.label),
+                                                ])),
                                             );
                                             let _ =
                                                 app_ka.emit("qwitch://account-updated", &acc.id);
                                             let _ = app_ka.emit("qwitch://logs-updated", ());
                                         }
                                     }
-                                    Err(err) => {
+                                    Err(adapter::AdapterError::Unified { code, message }) => {
                                         // 非鉴权类失败（网络/服务端异常）此前完全静默退避，
                                         // 用户看不到任何痕迹。仅在「新进入退避」时写一条日志，
                                         // 退避期内不重复刷屏。
@@ -656,16 +667,23 @@ pub fn run() {
                                             now_inst + retry_backoff_transient,
                                         );
                                         if newly_backoff {
-                                            let _ = db_ka.append_action_log(
+                                            // 失败行接键：messageSanitized 落 adapter 中文
+                                            // 原文（不再混入 ERR_ 协议串），errorCode 落码，
+                                            // en 按「动作 + 错误码摘要」渲染。
+                                            let _ = db_ka.append_action_log_keyed(
                                                 Some(&acc.id),
                                                 &summary.tool_id,
                                                 "keepalive",
                                                 "failed",
-                                                None,
+                                                Some(&code),
                                                 &format!(
-                                                    "{} 后台保活续期失败（{}），已安排稍后重试",
-                                                    summary.label, err
+                                                    "{} 后台保活续期失败（{message}），已安排稍后重试",
+                                                    summary.label
                                                 ),
+                                                Some("log.msg.operationFailed"),
+                                                Some(&crate::storage::log_params(&[
+                                                    ("label", &summary.label),
+                                                ])),
                                             );
                                             let _ = app_ka.emit("qwitch://logs-updated", ());
                                         }

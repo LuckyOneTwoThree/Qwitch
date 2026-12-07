@@ -2001,5 +2001,10 @@ export const en: MessageDictionary = {
   "log.msg.import.accountDeleted": "Deleted account {label} ({uid})",
   "log.msg.keepalive.syncedFromClient": "Synced the latest credential for {label} from the active local client",
   "log.msg.switch.done": "Switched the local client to {label} ({uid})",
+  "log.msg.switch.rollbackRtSaved": "Disk write failed and the local session was rolled back; the pre-refreshed new RT was saved to the account store so the account is not permanently lost",
+  "log.msg.switch.rollbackRtBindFailed": "Disk write failed and the session was rolled back, and saving the pre-refreshed new RT to the account store failed (the account may need re-login): {detail}",
+  "log.msg.switch.rtPersistFailed": "Pre-refreshed token was written to disk but saving it back to the account store failed: {detail}; the stored credential will lag behind disk and the next keepalive will re-sync it",
+  "log.msg.switch.activeFlagSaveFailed": "Switch took effect but persisting the local active-account flag failed: {detail}",
+  "log.msg.keepalive.rebindFailed": "Failed to persist the credential renewed in background for {label} (an app restart would fall back to the old token): {detail}",
   "log.msg.operationFailed": "{label}: operation aborted",
 };

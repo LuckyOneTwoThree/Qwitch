@@ -560,7 +560,7 @@ pub fn run() {
                                             &updated,
                                         ) {
                                             Ok(_) => {
-                                                let _ = db_ka.append_action_log(
+                                                let _ = db_ka.append_action_log_keyed(
                                                     Some(&acc.id),
                                                     &summary.tool_id,
                                                     "keepalive",
@@ -570,6 +570,10 @@ pub fn run() {
                                                         "后台已自动续期 {} 的登录态",
                                                         summary.label
                                                     ),
+                                                    Some("log.msg.keepalive.renewed"),
+                                                    Some(&crate::storage::log_params(&[
+                                                        ("label", &summary.label),
+                                                    ])),
                                                 );
                                                 let _ = app_ka
                                                     .emit("qwitch://account-updated", &acc.id);

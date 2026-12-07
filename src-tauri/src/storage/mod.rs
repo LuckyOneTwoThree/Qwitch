@@ -1,6 +1,7 @@
 pub mod api_providers;
 pub mod crypto;
 mod logs;
+pub use logs::log_params;
 pub mod model_discovery;
 pub mod plugins;
 pub mod pools;
@@ -236,6 +237,12 @@ impl QwitchDatabase {
         exec_add_column(&conn, "ALTER TABLE accounts ADD COLUMN renewal_mode TEXT")?;
         exec_add_column(&conn, "ALTER TABLE accounts ADD COLUMN account_name TEXT")?;
         exec_add_column(&conn, "ALTER TABLE action_logs ADD COLUMN archived_at TEXT")?;
+        // 多语日志：结构化渲染所需的键与参数。历史行留空，前端回落 message_sanitized。
+        exec_add_column(&conn, "ALTER TABLE action_logs ADD COLUMN message_key TEXT")?;
+        exec_add_column(
+            &conn,
+            "ALTER TABLE action_logs ADD COLUMN message_params TEXT",
+        )?;
         let _ = conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_logs_archived_id ON action_logs(archived_at, id DESC)",
             [],

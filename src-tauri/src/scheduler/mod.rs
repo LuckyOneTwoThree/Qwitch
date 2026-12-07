@@ -280,13 +280,15 @@ impl AntiRiskScheduler {
 
             if !summary.has_api_token {
                 skipped_count += 1;
-                let _ = db.append_action_log(
+                let _ = db.append_action_log_keyed(
                     Some(&summary.id),
                     &summary.tool_id,
                     "claim",
                     "skipped",
                     None,
                     &format!("{} 尚未完成在线授权，已自动跳过签到", summary.label),
+                    Some("log.msg.claim.skippedNotAuthorized"),
+                    Some(&crate::storage::log_params(&[("label", &summary.label)])),
                 );
                 sink.emit_account_updated(&summary.id);
                 continue;
@@ -304,13 +306,15 @@ impl AntiRiskScheduler {
 
             if risk_broken_tools.contains_key(&summary.tool_id) {
                 skipped_count += 1;
-                let _ = db.append_action_log(
+                let _ = db.append_action_log_keyed(
                     Some(&summary.id),
                     &summary.tool_id,
                     "claim",
                     "skipped",
                     None,
                     &format!("{} 所属工具已触发风控熔断，本批次自动跳过", summary.label),
+                    Some("log.msg.claim.skippedRiskBreaker"),
+                    Some(&crate::storage::log_params(&[("label", &summary.label)])),
                 );
                 continue;
             }
@@ -474,35 +478,41 @@ impl AntiRiskScheduler {
             match quota.claim_status {
                 ClaimStatus::Claimed => {
                     skipped_count += 1;
-                    let _ = db.append_action_log(
+                    let _ = db.append_action_log_keyed(
                         Some(&summary.id),
                         &summary.tool_id,
                         "claim",
                         "skipped",
                         None,
                         &format!("{} 今日已领取，幂等校验自动跳过", summary.label),
+                        Some("log.msg.claim.skippedAlreadyClaimed"),
+                        Some(&crate::storage::log_params(&[("label", &summary.label)])),
                     );
                 }
                 ClaimStatus::Unsupported => {
                     skipped_count += 1;
-                    let _ = db.append_action_log(
+                    let _ = db.append_action_log_keyed(
                         Some(&summary.id),
                         &summary.tool_id,
                         "claim",
                         "skipped",
                         None,
                         &format!("{} 当前无可用签到活动，已自动跳过", summary.label),
+                        Some("log.msg.claim.skippedNoCampaign"),
+                        Some(&crate::storage::log_params(&[("label", &summary.label)])),
                     );
                 }
                 ClaimStatus::Unknown => {
                     skipped_count += 1;
-                    let _ = db.append_action_log(
+                    let _ = db.append_action_log_keyed(
                         Some(&summary.id),
                         &summary.tool_id,
                         "claim",
                         "skipped",
                         None,
                         &format!("{} 签到状态未知，为防重复请求已跳过", summary.label),
+                        Some("log.msg.claim.skippedUnknownStatus"),
+                        Some(&crate::storage::log_params(&[("label", &summary.label)])),
                     );
                 }
                 ClaimStatus::Available => {
@@ -1212,13 +1222,15 @@ impl AntiRiskScheduler {
 
             if risk_broken_tools.contains_key(&summary.tool_id) {
                 skipped_count += 1;
-                let _ = db.append_action_log(
+                let _ = db.append_action_log_keyed(
                     Some(&summary.id),
                     &summary.tool_id,
                     "query",
                     "skipped",
                     None,
                     &format!("{} 所属工具已触发风控熔断，本批次自动跳过", summary.label),
+                    Some("log.msg.claim.skippedRiskBreaker"),
+                    Some(&crate::storage::log_params(&[("label", &summary.label)])),
                 );
                 continue;
             }
@@ -1307,7 +1319,7 @@ impl AntiRiskScheduler {
                             email.as_deref(),
                         );
                     }
-                    let _ = db.append_action_log(
+                    let _ = db.append_action_log_keyed(
                         Some(&summary.id),
                         &summary.tool_id,
                         "query",
@@ -1317,6 +1329,11 @@ impl AntiRiskScheduler {
                             "已刷新 {} ({}) 的最新额度",
                             summary.label, summary.uid_masked
                         ),
+                        Some("log.msg.query.refreshed"),
+                        Some(&crate::storage::log_params(&[
+                            ("label", &summary.label),
+                            ("uid", &summary.uid_masked),
+                        ])),
                     );
                 }
                 Err(err) => {

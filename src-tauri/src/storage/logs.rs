@@ -4,6 +4,20 @@
 use super::*;
 use rusqlite::{params, params_from_iter};
 
+/// 把日志渲染参数序列化成 JSON 串（与前端 `messageKey` 配套）。
+///
+/// 参数统一按字符串存：审计渲染只做插值，不需要类型，字符串能让前端零解析负担。
+pub fn log_params(pairs: &[(&str, &str)]) -> String {
+    let mut map = serde_json::Map::new();
+    for (key, value) in pairs {
+        map.insert(
+            (*key).to_string(),
+            serde_json::Value::String((*value).to_string()),
+        );
+    }
+    serde_json::Value::Object(map).to_string()
+}
+
 impl QwitchDatabase {
     pub fn append_action_log(
         &self,
@@ -14,14 +28,40 @@ impl QwitchDatabase {
         error_code: Option<&UnifiedErrorCode>,
         message_sanitized: &str,
     ) -> Result<(), StorageError> {
+        self.append_action_log_keyed(
+            account_id,
+            tool_id,
+            action_type,
+            result_status,
+            error_code,
+            message_sanitized,
+            None,
+            None,
+        )
+    }
+
+    /// 带多语键的写入：`message_sanitized` 仍照常落库（保留跨语言检索与审计原文），
+    /// 同时记录渲染键与参数，前端按当前语种渲染；历史行没有键，回落原文。
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_action_log_keyed(
+        &self,
+        account_id: Option<&str>,
+        tool_id: &str,
+        action_type: &str,
+        result_status: &str,
+        error_code: Option<&UnifiedErrorCode>,
+        message_sanitized: &str,
+        message_key: Option<&str>,
+        message_params: Option<&str>,
+    ) -> Result<(), StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let now = Utc::now().to_rfc3339();
         let err_str = error_code.map(serialize_error_code);
         let message_sanitized = crypto::sanitize_log_message(message_sanitized);
 
         conn.execute(
-            "INSERT INTO action_logs (account_id, tool_id, action_type, result_status, error_code, message_sanitized, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO action_logs (account_id, tool_id, action_type, result_status, error_code, message_sanitized, message_key, message_params, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 account_id,
                 tool_id,
@@ -29,6 +69,8 @@ impl QwitchDatabase {
                 result_status,
                 err_str,
                 message_sanitized,
+                message_key,
+                message_params,
                 now
             ],
         )?;
@@ -60,12 +102,12 @@ impl QwitchDatabase {
         let clamped_limit = limit.clamp(1, 10_000) as i64;
         let sql = if before_id.is_some() {
             format!(
-                "SELECT id, account_id, tool_id, action_type, result_status, error_code, message_sanitized, created_at, archived_at
+                "SELECT id, account_id, tool_id, action_type, result_status, error_code, message_sanitized, created_at, archived_at, message_key, message_params
                  FROM action_logs {where_sql} ORDER BY id DESC LIMIT ?"
             )
         } else {
             format!(
-                "SELECT id, account_id, tool_id, action_type, result_status, error_code, message_sanitized, created_at, archived_at
+                "SELECT id, account_id, tool_id, action_type, result_status, error_code, message_sanitized, created_at, archived_at, message_key, message_params
                  FROM action_logs {where_sql} ORDER BY id DESC LIMIT ? OFFSET ?"
             )
         };
@@ -91,6 +133,8 @@ impl QwitchDatabase {
                 message_sanitized: row.get(6)?,
                 created_at: row.get(7)?,
                 archived_at: row.get(8)?,
+                message_key: row.get(9)?,
+                message_params: row.get(10)?,
             })
         })?;
 

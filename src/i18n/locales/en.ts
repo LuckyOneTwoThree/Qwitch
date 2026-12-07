@@ -1816,4 +1816,12 @@ export const en: MessageDictionary = {
   "err.zcode_schema_version_invalid": "ZCode provider_config.json schemaVersion must be 1",
   "err.codex_wire_api_invalid": "Codex model_providers.qwitch.wire_api must be \"responses\" or \"chat\"",
   "err.zcode_provider_missing": "ZCode config.json is missing provider.qwitch",
+  // ---- Audit log messages（messageKey 渲染，缺键时回落 messageSanitized） ----
+  "log.msg.claim.skippedNotAuthorized": "{label} has not finished online authorization yet; check-in skipped",
+  "log.msg.claim.skippedRiskBreaker": "{label}'s tool tripped the risk-control breaker; skipped in this run",
+  "log.msg.claim.skippedAlreadyClaimed": "{label} was already claimed today; the idempotent check skipped it",
+  "log.msg.claim.skippedNoCampaign": "{label} has no check-in campaign available; skipped",
+  "log.msg.claim.skippedUnknownStatus": "{label} check-in status is unknown; skipped to avoid duplicate requests",
+  "log.msg.query.refreshed": "Refreshed the latest quota for {label} ({uid})",
+  "log.msg.keepalive.renewed": "Renewed {label}'s session in the background",
 };

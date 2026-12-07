@@ -1816,6 +1816,14 @@ export const zhCN = {
   "err.zcode_schema_version_invalid": "ZCode provider_config.json 的 schemaVersion 必须为 1",
   "err.codex_wire_api_invalid": "Codex model_providers.qwitch.wire_api 只能为 \"responses\" 或 \"chat\"",
   "err.zcode_provider_missing": "ZCode config.json 缺少 provider.qwitch",
+  // ---- Audit log messages（messageKey 渲染，缺键时回落 messageSanitized） ----
+  "log.msg.claim.skippedNotAuthorized": "{label} 尚未完成在线授权，已自动跳过签到",
+  "log.msg.claim.skippedRiskBreaker": "{label} 所属工具已触发风控熔断，本批次自动跳过",
+  "log.msg.claim.skippedAlreadyClaimed": "{label} 今日已领取，幂等校验自动跳过",
+  "log.msg.claim.skippedNoCampaign": "{label} 当前无可用签到活动，已自动跳过",
+  "log.msg.claim.skippedUnknownStatus": "{label} 签到状态未知，为防重复请求已跳过",
+  "log.msg.query.refreshed": "已刷新 {label} ({uid}) 的最新额度",
+  "log.msg.keepalive.renewed": "后台已自动续期 {label} 的登录态",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

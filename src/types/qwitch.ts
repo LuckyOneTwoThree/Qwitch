@@ -176,6 +176,10 @@ export interface ActionLogItem {
   resultStatus: "success" | "skipped" | "failed";
   errorCode?: UnifiedErrorCode;
   messageSanitized: string;
+  /** 结构化渲染键；历史行没有，前端回落 messageSanitized。 */
+  messageKey?: string;
+  /** 与 messageKey 配套的 JSON 参数串。 */
+  messageParams?: string;
   createdAt: string;
   archivedAt?: string;
 }

@@ -1818,4 +1818,12 @@ export const zhTW: MessageDictionary = {
   "err.zcode_schema_version_invalid": "ZCode provider_config.json 的 schemaVersion 必須為 1",
   "err.codex_wire_api_invalid": "Codex model_providers.qwitch.wire_api 只能為 \"responses\" 或 \"chat\"",
   "err.zcode_provider_missing": "ZCode config.json 缺少 provider.qwitch",
+  // ---- Audit log messages（messageKey 渲染，缺键时回落 messageSanitized） ----
+  "log.msg.claim.skippedNotAuthorized": "{label} 尚未完成線上授權，已自動跳過簽到",
+  "log.msg.claim.skippedRiskBreaker": "{label} 所屬工具已觸發風控熔斷，本批次自動跳過",
+  "log.msg.claim.skippedAlreadyClaimed": "{label} 今日已領取，冪等校驗自動跳過",
+  "log.msg.claim.skippedNoCampaign": "{label} 目前無可用簽到活動，已自動跳過",
+  "log.msg.claim.skippedUnknownStatus": "{label} 簽到狀態未知，為防重複請求已跳過",
+  "log.msg.query.refreshed": "已重新整理 {label}（{uid}）的最新額度",
+  "log.msg.keepalive.renewed": "背景已自動續期 {label} 的登入狀態",
 };

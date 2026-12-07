@@ -213,6 +213,10 @@ pub struct ActionLogItem {
     pub result_status: String,
     pub error_code: Option<UnifiedErrorCode>,
     pub message_sanitized: String,
+    /// 多语渲染键（如 `log.msg.query_refreshed`）。历史行为 None，前端回落 message_sanitized。
+    pub message_key: Option<String>,
+    /// 与 message_key 配套的 JSON 参数串。
+    pub message_params: Option<String>,
     pub created_at: String,
     pub archived_at: Option<String>,
 }

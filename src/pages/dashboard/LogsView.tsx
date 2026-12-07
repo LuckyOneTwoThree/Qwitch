@@ -5,6 +5,7 @@ import { ToolBrandIcon } from "../../components/ToolBrandIcon";
 import { OverflowMenu } from "../../components/ui/OverflowMenu";
 import { SelectMenu } from "../../components/ui/SelectMenu";
 import { getToolBrandMeta, getVisibleTools } from "../../domain/toolRegistry";
+import { formatLogMessage } from "../../domain/logText";
 import type { Dispatch, SetStateAction } from "react";
 import type { ActionLogItem } from "../../types/qwitch";
 import {
@@ -446,7 +447,7 @@ export function LogsPanel({
   setConfirmLogAction,
   toggleSelectLog,
 }: LogsPanelProps) {
-  const { t, formatDateTime, formatTime } = useI18n();
+  const { t, formatDateTime, formatTime, resolvedLocale } = useI18n();
   const { adapters, logs, logScope, hasMoreLogs, loadMoreLogs, archiveLogs, unarchiveLogs, deleteLogs } = useQwitch();
   const [loadingMoreLogs, setLoadingMoreLogs] = useState(false);
   const selectedLogIdSet = useMemo(() => new Set(selectedLogIds), [selectedLogIds]);
@@ -571,7 +572,7 @@ export function LogsPanel({
                               title={log.messageSanitized}
                               className="w-full break-words text-zinc-800 @2xl:w-auto @2xl:min-w-0 @2xl:flex-1 @2xl:truncate dark:text-zinc-200"
                             >
-                              {log.messageSanitized}
+                              {formatLogMessage(log, resolvedLocale)}
                             </span>
                           </div>
 

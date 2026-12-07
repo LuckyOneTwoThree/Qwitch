@@ -38,7 +38,17 @@ export default defineConfig(async () => ({
       output: {
         manualChunks(id) {
           if (id.includes("node_modules")) {
-            if (id.includes("react") || id.includes("scheduler")) {
+            // GSAP 单独成块：它体积不小且只被动效模块使用，
+            // 与 React 运行时分开便于浏览器缓存复用。
+            if (id.includes("/gsap/") || id.includes("@gsap/")) {
+              return "gsap-vendor";
+            }
+            // 注意：必须精确匹配包路径，否则 "@gsap/react" 会因为含
+            // "react" 子串被误分到 react-vendor，形成 vendor ↔ react-vendor
+            // 的循环 chunk（Rollup 会告警且影响缓存命中率）。
+            if (
+              /node_modules\/(react|react-dom|scheduler)\//.test(id)
+            ) {
               return "react-vendor";
             }
             if (id.includes("lucide")) {

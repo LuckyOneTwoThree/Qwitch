@@ -30,7 +30,7 @@ export function ConfigDiffModal({
   onClose: () => void;
   onConfirm?: () => void | boolean | Promise<void | boolean>;
 }) {
-  const { t } = useI18n();
+  const { t, resolvedLocale } = useI18n();
   const titleId = useId();
   const [confirming, setConfirming] = useState(false);
 
@@ -39,6 +39,12 @@ export function ConfigDiffModal({
   const agentDisplayName = getAgentDisplayName(binding.agentId, binding.name);
   const isUnbind = actionKind === "unbind";
   const poolTitle = targetSummary?.mountedPoolNames.join(" + ") ?? "";
+  // 括号随语种切换：英文用半角，中文用全角，避免把全角「（）」拼进英文标题。
+  const poolsWithParens = poolTitle
+    ? resolvedLocale === "en"
+      ? ` (${poolTitle})`
+      : `（${poolTitle}）`
+    : "";
   const title =
     actionKind === "repair"
       ? t("configDiff.titleRepair", { name: agentDisplayName })
@@ -47,7 +53,7 @@ export function ConfigDiffModal({
         : actionKind === "bind" || actionKind === "update_mounts"
           ? t("configDiff.titleBind", {
               name: agentDisplayName,
-              pools: poolTitle ? `（${poolTitle}）` : "",
+              pools: poolsWithParens,
             })
           : t("configDiff.titlePreview", { name: agentDisplayName });
 

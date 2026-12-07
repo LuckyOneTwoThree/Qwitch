@@ -55,6 +55,7 @@ import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { OverflowMenu } from "../../components/ui/OverflowMenu";
 import { Tooltip } from "../../components/ui/Tooltip";
 import { useSlidingIndicator } from "../../components/ui/useSlidingIndicator";
+import { useRovingTablist } from "../../components/ui/useRovingTablist";
 import { GatewayPortModal } from "../../components/gateway/GatewayPortModal";
 import { ConfigDiffModal, type DiffActionKind } from "../../components/pool/ConfigDiffModal";
 import {
@@ -102,6 +103,9 @@ function shortModelLabel(name: string): string {
 
 type ModelQuickFilter = "all" | "checked" | "low_rate" | "flagship";
 type AgentSubTab = "models" | "scheduling" | "connection";
+
+/** 二级 Tab 的固定顺序，供 roving tabindex 的方向键导航使用。 */
+const AGENT_SUB_TAB_IDS = ["models", "scheduling", "connection"] as const;
 
 const AGENT_STRATEGY_OPTIONS: ReadonlyArray<{
   id: PoolStrategy;
@@ -188,27 +192,21 @@ function renderStatusBadge(status: AgentBinding["status"], compact = false) {
   switch (status) {
     case "bound":
       return (
-        <span
-          className={`badge border-emerald-500/30 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300 ${padClass}`}
-        >
+        <span className={`badge badge-success ${padClass}`}>
           <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
           {translate("agents.status.bound")}
         </span>
       );
     case "drifted":
       return (
-        <span
-          className={`badge border-amber-500/35 bg-amber-500/15 text-amber-800 dark:text-amber-300 ${padClass}`}
-        >
+        <span className={`badge badge-warn ${padClass}`}>
           <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
           {translate("agents.status.drifted")}
         </span>
       );
     case "needs_restart":
       return (
-        <span
-          className={`badge border-sky-500/30 bg-sky-500/12 text-sky-800 dark:text-sky-300 ${padClass}`}
-        >
+        <span className={`badge badge-info ${padClass}`}>
           <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
           {translate("agents.status.needsRestart")}
         </span>
@@ -224,13 +222,13 @@ function agentStatusMeta(status: AgentBinding["status"]): {
 } {
   switch (status) {
     case "bound":
-      return { dotClass: "bg-emerald-500", label: translate("agents.status.bound") };
+      return { dotClass: "dot-success", label: translate("agents.status.bound") };
     case "drifted":
-      return { dotClass: "bg-amber-500", label: translate("agents.status.drifted") };
+      return { dotClass: "dot-warn", label: translate("agents.status.drifted") };
     case "needs_restart":
-      return { dotClass: "bg-sky-500", label: translate("agents.status.needsRestart") };
+      return { dotClass: "dot-info", label: translate("agents.status.needsRestart") };
     case "unbound":
-      return { dotClass: "bg-zinc-400", label: translate("agents.status.unbound") };
+      return { dotClass: "dot-muted", label: translate("agents.status.unbound") };
   }
 }
 
@@ -359,6 +357,21 @@ export function AgentBindingsView({
   const [agentRailCollapsed, setAgentRailCollapsed] = useState<boolean>(readAgentRailCollapsed);
   const subTabListRef = useRef<HTMLDivElement | null>(null);
   const subTabIndicator = useSlidingIndicator(subTabListRef, subTab);
+  // 模型快筛分段控件的高亮滑块：此前是「选中项换背景色」的硬切，
+  // 改为滑动指示器后切换有连续感，且与设置页/视图切换器共用一套视觉。
+  const modelFilterTrackRef = useRef<HTMLDivElement | null>(null);
+  const modelFilterIndicator = useSlidingIndicator(
+    modelFilterTrackRef,
+    modelQuickFilter
+  );
+  // 二级 Tab 的 roving tabindex：键盘用户按一次 Tab 进入后用方向键在
+  // 「模型 / 调度 / 连接」之间移动，而不是需要按三次 Tab 逐个穿过。
+  const subTabRoving = useRovingTablist(
+    AGENT_SUB_TAB_IDS,
+    subTab,
+    setSubTab as (id: string) => void,
+    subTabListRef
+  );
   const isMacPlatform =
     typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
   const toggleAgentRail = () => {
@@ -399,6 +412,8 @@ export function AgentBindingsView({
   const [agentStatusFilter, setAgentStatusFilter] = useState<
     "all" | "bound" | "drifted" | "unbound"
   >("all");
+  // 窄窗下筛选面板的展开态
+  const [railFilterOpen, setRailFilterOpen] = useState(false);
 
   useEffect(() => {
     if (highlightAgentId) {
@@ -459,6 +474,20 @@ export function AgentBindingsView({
   );
 
   const orderedToolIdsKey = useMemo(() => orderedToolIds.join(","), [orderedToolIds]);
+
+  // 工具栏 Tab 的 roving tabindex：工具数量随用户导入的资产动态变化，
+  // 方向键在当前可见的工具之间循环移动。
+  const toolRailListRef = useRef<HTMLDivElement | null>(null);
+  const toolRailRoving = useRovingTablist(
+    orderedToolIds,
+    activeToolId,
+    (id) => {
+      setSelectedToolId(id);
+      setModelSearch("");
+      setModelQuickFilter("all");
+    },
+    toolRailListRef
+  );
 
   useEffect(() => {
     const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -815,8 +844,10 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
     return (
       <section className="shrink-0 border-b border-zinc-200/70 bg-zinc-50/45 px-3.5 py-1.5 dark:border-zinc-800/80 dark:bg-zinc-950/30">
         <div
+          ref={toolRailListRef}
           role="tablist"
           aria-label={t("agents.toolRailAria")}
+          onKeyDown={toolRailRoving.onKeyDown}
           className="flex flex-wrap items-center gap-1"
         >
           {orderedToolIds.map((toolId) => {
@@ -859,7 +890,9 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 key={toolId}
                 type="button"
                 role="tab"
+                data-tab-key={toolId}
                 aria-selected={isActive}
+                tabIndex={toolRailRoving.tabIndexFor(toolId)}
                 title={tip}
                 onClick={() => {
                   setSelectedToolId(toolId);
@@ -907,8 +940,78 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
     );
   };
 
+  /**
+   * Agent 侧栏的搜索 + 状态筛选。
+   *
+   * 宽窗（≥@3xl）在侧栏展开态常驻显示；窄窗则折叠为一个「筛选」按钮，
+   * 点击后展开同一套控件。此前窄窗把整块筛选区 `hidden` 掉了，
+   * 导致窄窗口下既不能搜索也不能筛选，用户会以为搜索失效。
+   */
+  const renderAgentRailFilters = () => (
+    <>
+      <div className="relative">
+        <Search
+          className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-zinc-400"
+          aria-hidden="true"
+        />
+        <input
+          type="text"
+          value={agentSearch}
+          tabIndex={agentRailCollapsed ? -1 : undefined}
+          onChange={(e) => setAgentSearch(e.target.value)}
+          aria-label={t("agents.ui.filterAgentClient")}
+          placeholder={t("agents.ui.searchAgentPlaceholder")}
+          className="field-input w-full py-1 pr-6 pl-6 text-xs"
+        />
+        {agentSearch && (
+          <button
+            type="button"
+            tabIndex={agentRailCollapsed ? -1 : undefined}
+            aria-label={t("agents.ui.clearAgentSearch")}
+            onClick={() => setAgentSearch("")}
+            className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-zinc-400 transition hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
+          >
+            <X className="h-3 w-3" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1">
+        {(
+          [
+            { id: "all", label: t("agents.railFilterAll") },
+            { id: "bound", label: t("agents.railFilterBound") },
+            { id: "drifted", label: t("agents.railFilterDrifted") },
+            { id: "unbound", label: t("agents.railFilterUnbound") },
+          ] as const
+        ).map((item) => {
+          const driftedCount =
+            item.id === "drifted"
+              ? agentBindings.filter((b) => b.status === "drifted").length
+              : 0;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              tabIndex={agentRailCollapsed ? -1 : undefined}
+              aria-pressed={agentStatusFilter === item.id}
+              onClick={() => setAgentStatusFilter(item.id)}
+              className={`chip ${agentStatusFilter === item.id ? "chip-active" : ""}`}
+            >
+              {item.label}
+              {driftedCount > 0 ? ` (${driftedCount})` : ""}
+            </button>
+          );
+        })}
+      </div>
+    </>
+  );
+
   return (
-    <div className="flex flex-col overflow-hidden bg-white dark:bg-[#14151a] @3xl:h-full @3xl:min-h-0">
+    <div
+      data-view-root
+      className="flex flex-col overflow-hidden bg-white dark:bg-[var(--surface-card)] @3xl:h-full @3xl:min-h-0"
+    >
       {/* 顶部固定网关状态栏（整页工作台顶栏，不随左右面板滚动） */}
       <section className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-200/75 bg-zinc-50/75 px-3.5 py-1.5 dark:border-zinc-800 dark:bg-zinc-950/60">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px]">
@@ -1068,7 +1171,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
               <span className="truncate text-xs font-semibold text-zinc-800 dark:text-zinc-200">
                 {t("agents.ui.ingressAgent")}
               </span>
-              <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+              <span className="badge badge-neutral shrink-0 tabular-nums">
                 {agentBindings.length}
               </span>
             </div>
@@ -1112,66 +1215,37 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             }`}
           >
             <div className="min-h-0 space-y-1.5 overflow-hidden">
-              <div className="relative">
-                <Search
-                  className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-zinc-400"
-                  aria-hidden="true"
-                />
-                <input
-                  type="text"
-                  value={agentSearch}
-                  tabIndex={agentRailCollapsed ? -1 : undefined}
-                  onChange={(e) => setAgentSearch(e.target.value)}
-                  aria-label={t("agents.ui.filterAgentClient")}
-                  placeholder={t("agents.ui.searchAgentPlaceholder")}
-                  className="field-input w-full py-1 pl-6 pr-6 text-xs"
-                />
-                {agentSearch && (
-                  <button
-                    type="button"
-                    tabIndex={agentRailCollapsed ? -1 : undefined}
-                    aria-label={t("agents.ui.clearAgentSearch")}
-                    onClick={() => setAgentSearch("")}
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
-                  >
-                    <X className="h-3 w-3" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1">
-                {(
-                  [
-                    { id: "all", label: t("agents.railFilterAll") },
-                    { id: "bound", label: t("agents.railFilterBound") },
-                    { id: "drifted", label: t("agents.railFilterDrifted") },
-                    { id: "unbound", label: t("agents.railFilterUnbound") },
-                  ] as const
-                ).map((item) => {
-                  const driftedCount =
-                    item.id === "drifted"
-                      ? agentBindings.filter((b) => b.status === "drifted").length
-                      : 0;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      tabIndex={agentRailCollapsed ? -1 : undefined}
-                      aria-pressed={agentStatusFilter === item.id}
-                      onClick={() => setAgentStatusFilter(item.id)}
-                      className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium transition ${
-                        agentStatusFilter === item.id
-                          ? "bg-brand-500/12 text-brand-900 ring-1 ring-brand-500/30 dark:bg-brand-400/15 dark:text-brand-100"
-                          : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
-                      }`}
-                    >
-                      {item.label}
-                      {driftedCount > 0 ? ` (${driftedCount})` : ""}
-                    </button>
-                  );
-                })}
-              </div>
+              {renderAgentRailFilters()}
             </div>
+          </div>
+
+          {/* 窄窗（<@3xl）：搜索与筛选折叠为一个「筛选」按钮，点击展开同一套控件。
+              没有这个入口时窄窗口下无法搜索 Agent，也无法按状态筛选。 */}
+          <div className="@3xl:hidden">
+            <button
+              type="button"
+              onClick={() => setRailFilterOpen((v) => !v)}
+              aria-expanded={railFilterOpen}
+              aria-controls="agents-rail-filter-panel"
+              className="btn btn-xs btn-secondary w-full gap-1.5"
+            >
+              <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+              {t("agents.ui.filterAgentClient")}
+              {(agentSearch || agentStatusFilter !== "all") && (
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 rounded-full bg-brand-500"
+                />
+              )}
+            </button>
+            {railFilterOpen && (
+              <div
+                id="agents-rail-filter-panel"
+                className="mt-1.5 space-y-1.5 animate-fade-up"
+              >
+                {renderAgentRailFilters()}
+              </div>
+            )}
           </div>
 
           {/* 列表主体：窄窗单行横向滚动 + 固定插件入口；宽窗纵向列表 */}
@@ -1205,8 +1279,18 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
 
                 if (agentBindings.length > 0 && visibleBindings.length === 0) {
                   return (
-                    <div className="hidden px-2 py-4 text-center text-xs text-zinc-400 @3xl:block">
-                      {t("agents.ui.noMatchingAgent")}
+                    <div className="px-2 py-4 text-center text-xs text-zinc-400">
+                      <p>{t("agents.ui.noMatchingAgent")}</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAgentSearch("");
+                          setAgentStatusFilter("all");
+                        }}
+                        className="btn btn-xs btn-secondary mt-2"
+                      >
+                        {t("agents.ui.clearAgentFilters")}
+                      </button>
                     </div>
                   );
                 }
@@ -1244,12 +1328,12 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                           : ""
                       } ${
                         isSelected
-                          ? "border-brand-500 bg-brand-500/10 text-brand-950 ring-1 ring-brand-500/25 dark:border-brand-400 dark:bg-brand-500/15 dark:text-brand-100"
+                          ? "border-brand-500/60 bg-brand-500/10 font-semibold text-brand-950 dark:border-brand-400/50 dark:bg-brand-400/15 dark:text-brand-100"
                           : binding.status === "drifted"
                             ? "border-amber-500/50 bg-amber-500/[0.06] text-zinc-900 hover:border-amber-500 dark:text-zinc-100"
                             : agentRailCollapsed
-                              ? "border-zinc-200/90 bg-zinc-50/70 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100/80 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-300 dark:hover:border-zinc-700 @3xl:border-transparent @3xl:bg-transparent @3xl:hover:border-zinc-200/70 @3xl:hover:bg-zinc-100/80 dark:@3xl:border-transparent dark:@3xl:bg-transparent dark:@3xl:hover:border-white/[0.08] dark:@3xl:hover:bg-white/[0.06]"
-                              : "border-zinc-200/90 bg-zinc-50/70 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100/80 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-300 dark:hover:border-zinc-700"
+                              ? "border-zinc-200/90 bg-zinc-50/70 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100/80 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-300 dark:hover:border-zinc-700 dark:hover:bg-white/[0.06] @3xl:border-transparent @3xl:bg-transparent @3xl:hover:border-zinc-200/70 @3xl:hover:bg-zinc-100/80 dark:@3xl:border-transparent dark:@3xl:bg-transparent dark:@3xl:hover:border-white/[0.08] dark:@3xl:hover:bg-white/[0.06]"
+                              : "border-zinc-200/90 bg-zinc-50/70 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100/80 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-300 dark:hover:border-zinc-700 dark:hover:bg-white/[0.06]"
                       }`}
                     >
                       <Tooltip
@@ -1601,6 +1685,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 ref={subTabListRef}
                 role="tablist"
                 aria-label={t("agents.subTabsAria")}
+                onKeyDown={subTabRoving.onKeyDown}
                 className="relative -mb-px flex flex-wrap items-center gap-1"
               >
                 {subTabIndicator.ready && (
@@ -1616,8 +1701,10 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 <button
                   type="button"
                   role="tab"
+                  id="agents-tab-models"
                   data-tab-key="models"
                   aria-selected={subTab === "models"}
+                  tabIndex={subTabRoving.tabIndexFor("models")}
                   onClick={() => setSubTab("models")}
                   className={`inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-1.5 text-xs font-medium transition-colors ${
                     subTab === "models"
@@ -1635,8 +1722,10 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 <button
                   type="button"
                   role="tab"
+                  id="agents-tab-scheduling"
                   data-tab-key="scheduling"
                   aria-selected={subTab === "scheduling"}
+                  tabIndex={subTabRoving.tabIndexFor("scheduling")}
                   onClick={() => setSubTab("scheduling")}
                   className={`inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-1.5 text-xs font-medium transition-colors ${
                     subTab === "scheduling"
@@ -1654,8 +1743,10 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 <button
                   type="button"
                   role="tab"
+                  id="agents-tab-connection"
                   data-tab-key="connection"
                   aria-selected={subTab === "connection"}
+                  tabIndex={subTabRoving.tabIndexFor("connection")}
                   onClick={() => setSubTab("connection")}
                   className={`inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-1.5 text-xs font-medium transition-colors ${
                     subTab === "connection"
@@ -1730,7 +1821,12 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
           {/* 分区 1：模型配置（全宽订阅模型列表 + 底部实时预览） */}
           {subTab === "models" &&
             (activeToolId ? (
-            <div className="space-y-2.5">
+            <div
+              role="tabpanel"
+              id="agents-panel-models"
+              aria-labelledby="agents-tab-models"
+              className="space-y-2.5"
+            >
               {isApiProviderToolId(activeToolId) && toolAccounts.length === 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.08] p-3 text-xs text-amber-800 dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200">
                   <span>
@@ -1904,14 +2000,29 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                           type="button"
                           aria-label={t("common.clearSearch")}
                           onClick={() => setModelSearch("")}
-                          className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                          className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
                         >
                           <X className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                       )}
                     </div>
 
-                    <div role="group" aria-label={t("agents.modelSectionAria", { name: activeToolName })} className="inline-flex flex-wrap items-center gap-0.5 rounded-lg bg-zinc-200/60 p-0.5 dark:bg-white/[0.06]">
+                    <div
+                      ref={modelFilterTrackRef}
+                      role="group"
+                      aria-label={t("agents.modelSectionAria", { name: activeToolName })}
+                      className="segmented-track"
+                    >
+                      {modelFilterIndicator.ready && (
+                        <span
+                          aria-hidden="true"
+                          className="segmented-thumb"
+                          style={{
+                            transform: `translateX(${modelFilterIndicator.left}px)`,
+                            width: modelFilterIndicator.width,
+                          }}
+                        />
+                      )}
                       {(
                         [
                           { id: "all", label: t("plugins.filterAll", { count: filterCounts.all }) },
@@ -1923,11 +2034,12 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                         <button
                           key={tab.id}
                           type="button"
+                          data-tab-key={tab.id}
                           aria-pressed={modelQuickFilter === tab.id}
                           onClick={() => setModelQuickFilter(tab.id)}
-                          className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                          className={`relative z-[1] rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                             modelQuickFilter === tab.id
-                              ? "bg-white text-zinc-900 shadow-2xs dark:bg-zinc-700 dark:text-zinc-50"
+                              ? "font-semibold text-zinc-900 dark:text-zinc-50"
                               : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
                           }`}
                         >
@@ -2240,7 +2352,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                   <span className="truncate font-mono font-semibold text-zinc-900 dark:text-zinc-100">
                                     {primaryOpt.displayName}
                                   </span>
-                                  <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                                  <span className="badge badge-neutral">
                                     {primaryOpt.family}
                                   </span>
                                   {primaryOpt.isFree ? (
@@ -2319,7 +2431,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                             ? isMax
                                               ? "border-violet-500/50 bg-violet-500/12 text-violet-900 dark:border-violet-400/50 dark:bg-violet-500/20 dark:text-violet-100"
                                               : "border-brand-500/50 bg-brand-500/12 text-brand-900 dark:border-brand-400/50 dark:bg-brand-500/20 dark:text-brand-100"
-                                            : "border-zinc-200/90 bg-zinc-50/70 text-zinc-600 hover:border-zinc-300 hover:bg-zinc-100 dark:border-zinc-700/80 dark:bg-zinc-800/60 dark:text-zinc-300 dark:hover:border-zinc-600"
+                                            : "border-zinc-200/90 bg-zinc-50/70 text-zinc-600 hover:border-zinc-300 hover:bg-zinc-100 dark:border-zinc-700/80 dark:bg-zinc-800/60 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:bg-zinc-700/70"
                                         }`}
                                       >
                                         <span
@@ -2356,7 +2468,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                               tierOpt.id
                                             )
                                           }
-                                          className="rounded p-0.5 text-zinc-400 transition hover:bg-amber-500/15 hover:text-amber-600 dark:hover:text-amber-300"
+                                          className="rounded p-1 text-zinc-400 transition hover:bg-amber-500/15 hover:text-amber-600 dark:hover:text-amber-300"
                                         >
                                           <Star className="h-3 w-3" aria-hidden="true" />
                                         </button>
@@ -2385,7 +2497,12 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
           {/* 分区 2：账号调度（紧凑策略分段 + 主备顺位队列） */}
           {subTab === "scheduling" &&
             (activeToolId ? (
-            <div className="space-y-3">
+            <div
+              role="tabpanel"
+              id="agents-panel-scheduling"
+              aria-labelledby="agents-tab-scheduling"
+              className="space-y-3"
+            >
               {isApiProviderToolId(activeToolId) && toolAccounts.length === 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.08] p-3 text-xs text-amber-800 dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200">
                   <span>{t("agents.ui.apiKeyMissingScheduling")}</span>
@@ -2455,7 +2572,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                           className={`rounded-xl border px-3 py-2 text-xs font-medium transition ${
                             active
                               ? "border-brand-500 bg-brand-500/10 font-semibold text-brand-900 dark:border-brand-400 dark:text-brand-100"
-                              : "border-zinc-200/80 bg-zinc-50/70 text-zinc-700 hover:bg-white dark:border-zinc-800 dark:bg-zinc-950/40 dark:text-zinc-300"
+                              : "border-zinc-200/80 bg-zinc-50/70 text-zinc-700 hover:bg-white dark:border-zinc-800 dark:bg-zinc-950/40 dark:text-zinc-300 dark:hover:bg-zinc-900/80"
                           }`}
                         >
                           {t(mode.shortLabelKey)}
@@ -2668,15 +2785,22 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
 
                           <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px]">
                             <div className="flex min-w-0 flex-1 items-center gap-2">
-                              <div className="h-1.5 w-20 shrink-0 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
-                                <div
-                                  className={`h-full rounded-full ${
-                                    acc.quotaPercent >= 50
-                                      ? "bg-emerald-500"
-                                      : acc.quotaPercent >= 20
-                                        ? "bg-amber-500"
-                                        : "bg-rose-500"
-                                  }`}
+                              <div
+                                className="ledger-meter w-20 shrink-0"
+                                role="progressbar"
+                                aria-valuenow={Math.round(acc.quotaPercent)}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-label={t("ledger.colWater")}
+                              >
+                                <i
+                                  data-tone={
+                                    acc.quotaPercent <= 15
+                                      ? "critical"
+                                      : acc.quotaPercent <= 35
+                                        ? "low"
+                                        : undefined
+                                  }
                                   style={{ width: `${Math.min(100, Math.max(0, acc.quotaPercent))}%` }}
                                 />
                               </div>
@@ -2732,7 +2856,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                                     className={`rounded-lg px-2 py-0.5 text-[11px] font-medium transition ${
                                       acc.enabled
                                         ? "bg-emerald-500/15 text-emerald-800 hover:bg-emerald-500/25 dark:text-emerald-300"
-                                        : "bg-zinc-200 text-zinc-600 hover:bg-zinc-300 dark:bg-zinc-800 dark:text-zinc-400"
+                                        : "bg-zinc-200 text-zinc-600 hover:bg-zinc-300 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700"
                                     }`}
                                   >
                                     {acc.enabled
@@ -2758,7 +2882,12 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
 
           {/* 分区 3：接入设置与通用端点 */}
           {subTab === "connection" && (
-            <div className="space-y-3.5">
+            <div
+              role="tabpanel"
+              id="agents-panel-connection"
+              aria-labelledby="agents-tab-connection"
+              className="space-y-3.5"
+            >
               <section className="surface-card space-y-3 p-4">
                 <div>
                   <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
@@ -2773,8 +2902,9 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   {activeBinding.agentId === "claude_desktop" && (
                     <label className="flex w-full cursor-pointer items-center justify-between gap-2">
                       <span>
-                        {t("agents.ui.claudeIsolatedCopy")}{" "}
-                        <code>mythos-qwitch-*</code>）
+                        {t("agents.ui.claudeIsolatedCopyPrefix")}{" "}
+                        <code>mythos-qwitch-*</code>
+                        {t("agents.ui.claudeIsolatedCopySuffix")}
                       </span>
                       <input
                         type="checkbox"
@@ -2816,7 +2946,8 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   {activeBinding.agentId === "opencode" && (
                     <div className="flex w-full items-center justify-between gap-2">
                       <span>
-                        {t("agents.ui.opencodeConfigFormat")} <code>opencode.jsonc</code>）
+                        {t("agents.ui.opencodeConfigFormatPrefix")} <code>opencode.jsonc</code>
+                        {t("agents.ui.opencodeConfigFormatSuffix")}
                       </span>
                       <button
                         type="button"

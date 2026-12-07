@@ -14,6 +14,7 @@ import {
   Sparkles,
   Trash2,
   X,
+  Minus,
 } from "lucide-react";
 import { useFeedback, useQwitch } from "../../context/QwitchContext";
 import {
@@ -380,6 +381,7 @@ export function ApiAssetsView({
 
   return (
     <div
+      data-view-root
       className={
         !isInitializing && apiProviders.length > 0
           ? "flex min-h-0 flex-1 flex-col"
@@ -397,7 +399,7 @@ export function ApiAssetsView({
           <div className="skeleton h-9 w-full rounded-lg" />
           <div className="skeleton h-9 w-4/5 rounded-lg" />
         </div>
-      ) : apiProviders.length === 0 && !selectedProviderId ? (
+      ) : apiProviders.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-zinc-300/90 bg-white/70 p-6 dark:border-white/12 dark:bg-zinc-900/40">
           <div className="mb-4 flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-600/12 text-brand-700 dark:bg-brand-400/15 dark:text-brand-300">
@@ -466,10 +468,10 @@ export function ApiAssetsView({
           </div>
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col bg-white dark:bg-[#14151a] @xl:flex-row @xl:overflow-hidden">
+        <div className="flex min-h-0 flex-1 flex-col bg-white dark:bg-[var(--surface-card)] @xl:flex-row @xl:overflow-hidden">
           <aside
             aria-label={t("api.providerDirectoryAria")}
-            className="flex w-full shrink-0 flex-col overflow-hidden border-b border-zinc-200/70 bg-zinc-50/55 dark:border-white/[0.06] dark:bg-[#111216]/60 @xl:w-[228px] @xl:border-r @xl:border-b-0 @3xl:w-[248px]"
+            className="flex w-full shrink-0 flex-col overflow-hidden border-b border-zinc-200/70 bg-zinc-50/55 dark:border-white/[0.06] dark:bg-[var(--surface-sidebar)]/60 @xl:w-[228px] @xl:border-r @xl:border-b-0 @3xl:w-[248px]"
           >
             <div className="border-b border-zinc-200/60 p-2.5 dark:border-white/[0.06]">
               <div className="relative">
@@ -490,7 +492,7 @@ export function ApiAssetsView({
                     type="button"
                     onClick={() => setProviderSearch("")}
                     aria-label={t("common.clearSearch")}
-                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
                   >
                     <X className="h-3 w-3" aria-hidden="true" />
                   </button>
@@ -843,9 +845,14 @@ export function ApiAssetsView({
                             return next;
                           })
                         }
+                        aria-expanded={expandedModelInputIds.has(provider.id)}
                         className="btn btn-xs btn-ghost gap-1"
                       >
-                        <Plus className="h-3 w-3" aria-hidden="true" />
+                        {expandedModelInputIds.has(provider.id) ? (
+                          <Minus className="h-3 w-3" aria-hidden="true" />
+                        ) : (
+                          <Plus className="h-3 w-3" aria-hidden="true" />
+                        )}
                         {expandedModelInputIds.has(provider.id) ? t("api.collapse") : t("api.addModel")}
                       </button>
                     )}
@@ -951,7 +958,7 @@ export function ApiAssetsView({
                       rows={3}
                       value={keySecret}
                       onChange={(e) => setKeySecret(e.target.value)}
-                      placeholder={"sk-...\nbackup: sk-..."}
+                      placeholder={t("api.multiKeyPlaceholder")}
                       autoComplete="off"
                       className="field-input w-full font-mono text-xs"
                     />
@@ -965,15 +972,17 @@ export function ApiAssetsView({
                       type={showKeySecret ? "text" : "password"}
                       value={keySecret}
                       onChange={(e) => setKeySecret(e.target.value)}
-                      placeholder="sk-..."
+                      placeholder={t("api.keySecretPlaceholder")}
                       autoComplete="off"
                       className="field-input w-full pr-8 font-mono text-xs"
                     />
                     <button
                       type="button"
                       onClick={() => setShowKeySecret((v) => !v)}
-                      aria-label="API Key"
-                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                      aria-label={
+                        showKeySecret ? t("api.hideKeyAria") : t("api.showKeyAria")
+                      }
+                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-zinc-400 transition hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
                     >
                       {showKeySecret ? (
                         <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />

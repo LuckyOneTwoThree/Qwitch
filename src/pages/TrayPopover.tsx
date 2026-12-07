@@ -1211,7 +1211,7 @@ export function TrayPopover({
       </div>
 
       {/* 底部智能操作栏 */}
-      <footer className="flex shrink-0 items-center gap-2 border-t border-zinc-200/60 bg-white/85 px-3.5 py-2.5 backdrop-blur-md dark:border-white/[0.06] dark:bg-[#111216]/85">
+      <footer className="flex shrink-0 items-center gap-2 border-t border-zinc-200/60 bg-white/85 px-3.5 py-2.5 backdrop-blur-md dark:border-white/[0.06] dark:bg-[var(--surface-sidebar)]/85">
         {trayTab === "pools" ? (
           <button
             type="button"

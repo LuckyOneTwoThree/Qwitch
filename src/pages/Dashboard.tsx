@@ -97,6 +97,7 @@ import { isApiProviderToolId } from "../types/apiProvider";
 import { PoolSimulationModal } from "../components/pool/PoolSimulationModal";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { ToolScopeDropdown } from "../components/ui/ToolScopeDropdown";
+import { useStaggerEntrance, useViewScene } from "../components/ui/gsap";
 import { usePoolPrototype } from "../context/usePoolPrototypeStore";
 import type { TargetAgentId, TrayNavigateTarget } from "../types/pool";
 
@@ -1144,6 +1145,21 @@ export function Dashboard({
   const currentLogTotal =
     logScope === "archived" ? logStats.archivedCount : logStats.activeCount;
 
+  // 主视图切换编排：视图标识变化时由 GSAP 接管淡入淡出。
+  // 标识与 ErrorBoundary 的 key 保持同一口径——两者不同步会导致
+  // 「边界已重置但动画没播」或反之的割裂感。
+  const viewKey = isAccountSection
+    ? "accounts"
+    : isApiAssetsSection
+      ? "api_assets"
+      : nav;
+  useViewScene(mainScrollRef, viewKey);
+
+  // 账号卡片按序入场：分组视图切换工具或筛选后，卡片依次淡入，
+  // 让「内容被替换」变成「内容在生长」，而不是整块硬切。
+  // 刻意只对前 12 张做 stagger——长列表整体 stagger 会拖慢首屏。
+  useStaggerEntrance(mainScrollRef, "[data-account-card]", viewKey, { limit: 12 });
+
   const handleCloseDetailDrawer = useCallback(() => {
     setDetailAccountId(null);
   }, []);
@@ -1151,7 +1167,7 @@ export function Dashboard({
   return (
     <div className="relative flex h-full overflow-hidden bg-[#f6f7f9] text-zinc-900 dark:bg-[#0c0d10] dark:text-zinc-100">
       <aside
-        className={`relative flex h-full shrink-0 flex-col overflow-x-hidden bg-white/95 pb-3 pt-0 transition-[width,padding] duration-[240ms] ease-[var(--ease-out-fast)] dark:bg-[#111216] ${
+        className={`relative flex h-full shrink-0 flex-col overflow-x-hidden bg-white/95 pb-3 pt-0 transition-[width,padding] duration-[240ms] ease-[var(--ease-out-fast)] dark:bg-[var(--surface-sidebar)] ${
           sidebarCollapsed ? "w-[56px] px-2" : "w-52 px-2.5"
         }`}
       >
@@ -1607,6 +1623,21 @@ export function Dashboard({
                   </button>
                 </Tooltip>
               )}
+
+              <Tooltip side="right" content={t("common.toggleTheme")}>
+                <button
+                  type="button"
+                  onClick={toggleTheme}
+                  aria-label={t("common.toggleThemeAria")}
+                  className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl text-zinc-500 transition hover:bg-zinc-900/[0.05] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
+                >
+                  {theme === "dark" ? (
+                    <Sun className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Moon className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
+              </Tooltip>
             </div>
           ) : (
             <>
@@ -1687,7 +1718,7 @@ export function Dashboard({
 
               <div className="flex items-center justify-between gap-2 px-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
                 <span
-                  className="flex items-center gap-1"
+                  className="flex shrink-0 items-center gap-1 whitespace-nowrap"
                   title={t("dashboard.encryptionLocalFirst", {
                     closeAction:
                       appSettings.closeToTray !== false
@@ -1698,20 +1729,41 @@ export function Dashboard({
                   <Lock className="h-3 w-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                   <span className="font-mono">v{__APP_VERSION__}</span>
                 </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (gateway.running || batchProgress?.running) {
-                      setConfirmQuitOpen(true);
-                    } else {
-                      void quitApp();
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                >
-                  <LogOut className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  {t("dashboard.quit")}
-                </button>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={toggleTheme}
+                    title={t("common.toggleTheme")}
+                    aria-label={t("common.toggleThemeAria")}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                  >
+                    {theme === "dark" ? (
+                      <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                  <span
+                    aria-hidden="true"
+                    className="mx-0.5 h-3 w-px bg-zinc-200/80 dark:bg-white/10"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (gateway.running || batchProgress?.running) {
+                        setConfirmQuitOpen(true);
+                      } else {
+                        void quitApp();
+                      }
+                    }}
+                    title={t("dashboard.quit")}
+                    aria-label={t("dashboard.quit")}
+                    className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[11px] font-medium text-zinc-500 transition hover:bg-rose-500/10 hover:text-rose-600 dark:text-zinc-400 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
+                  >
+                    <LogOut className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    {t("dashboard.quitShort")}
+                  </button>
+                </div>
               </div>
             </>
           )}
@@ -1722,7 +1774,7 @@ export function Dashboard({
         <header
           onMouseDown={usesCustomTitleBar ? onTitleBarMouseDown : undefined}
           onDoubleClick={usesCustomTitleBar ? onTitleBarDoubleClick : undefined}
-          className={`z-20 flex shrink-0 items-start justify-between gap-x-2 border-b border-zinc-200/60 bg-white/95 pb-2.5 pt-2 backdrop-blur-xl transition-[padding] duration-[240ms] ease-[var(--ease-out-fast)] dark:border-white/[0.06] dark:bg-[#111216] ${
+          className={`relative z-20 flex shrink-0 items-start justify-between gap-x-2 border-b border-zinc-200/60 bg-white/95 pb-2.5 pt-2 backdrop-blur-xl transition-[padding] duration-[240ms] ease-[var(--ease-out-fast)] dark:border-white/[0.06] dark:bg-[var(--surface-sidebar)] ${
             reservesTrafficLightSpace && sidebarCollapsed ? "pl-10 pr-4" : "px-4"
           }`}
         >
@@ -1738,97 +1790,169 @@ export function Dashboard({
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-1.5">
-            <BatchClaimBanner inline />
+            {!isAccountSection && <BatchClaimBanner inline />}
             {isAccountSection && (
               <>
-                {scopeAccounts.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => void refreshAllQuotas(activeToolFilter)}
-                    disabled={isBatchBusy}
-                    title={activeToolMeta ? t("dashboard.refreshQuotas") : t("dashboard.refreshAll")}
-                    className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap"
-                  >
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 shrink-0 ${
-                        isBatchBusy && batchProgress?.action === "refresh" ? "animate-spin" : ""
-                      }`}
-                      aria-hidden="true"
-                    />
-                    {activeToolMeta ? t("dashboard.refreshQuotas") : t("dashboard.refreshAll")}
-                  </button>
-                )}
-
-                {scopeAccounts.length > 0 && activeToolSupportsClaim && (
+                {batchProgress ? (
+                  <BatchClaimBanner inline />
+                ) : (
                   <>
-                    {scopedStats.claimActionState === "all_claimed" ? (
-                      <span
-                        role="status"
-                        className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/12 px-2.5 py-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-300"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        {scopedStats.unclaimedAuthMissingCount > 0
-                          ? t("dashboard.allClaimedWithAuth", { count: scopedStats.claimedCount })
-                          : t("dashboard.allClaimed", { count: scopedStats.claimedCount })}
-                      </span>
-                    ) : scopedStats.claimActionState === "claimable" ? (
+                    {scopeAccounts.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => void claimDailyBatch(undefined, activeToolFilter)}
+                        onClick={() => void refreshAllQuotas(activeToolFilter)}
                         disabled={isBatchBusy}
-                        title={t("dashboard.claimAll", { count: scopedStats.batchClaimableCount })}
-                        className="btn btn-sm btn-primary gap-1.5 whitespace-nowrap"
+                        title={activeToolMeta ? t("dashboard.refreshQuotas") : t("dashboard.refreshAll")}
+                        aria-label={activeToolMeta ? t("dashboard.refreshQuotas") : t("dashboard.refreshAll")}
+                        className="btn btn-icon btn-ghost h-[30px] w-[30px] shrink-0"
                       >
-                        <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        {t("dashboard.claimAll", { count: scopedStats.batchClaimableCount })}
+                        <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       </button>
-                    ) : scopedStats.claimActionState === "verify_and_claim" ? (
-                      <button
-                        type="button"
-                        onClick={() => void claimDailyBatch(undefined, activeToolFilter, true)}
-                        disabled={isBatchBusy}
-                        title={t("dashboard.verifyAndClaim", { count: scopedStats.unknownClaimCount })}
-                        className="btn btn-sm btn-primary gap-1.5 whitespace-nowrap"
-                      >
-                        <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        {t("dashboard.verifyAndClaim", { count: scopedStats.unknownClaimCount })}
-                      </button>
-                    ) : scopedStats.unclaimedSnapshotMissingCount > 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => setStatusFilter("attention")}
-                        className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap"
-                      >
-                        <CircleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        {t("dashboard.missingSnapshotCount", { count: scopedStats.unclaimedSnapshotMissingCount })}
-                      </button>
-                    ) : null}
-                    {scopedStats.manualClaimCount > 0 &&
-                      scopedStats.claimActionState !== "all_claimed" && (
-                        // 手动领取型工具（豆包）不进「一键领取」：批量会串行杀/启客户端，
-                        // 打断用户正在做的事。点击可切到「今日待领」并滚动定位到该账号。
-                        <button
-                          type="button"
-                          onClick={handleFocusManualClaim}
-                          title={t("dashboard.claimManualHint")}
-                          className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-sky-500/30 bg-sky-500/8 px-2.5 py-1.5 text-xs font-medium text-sky-800 transition-colors hover:border-sky-500/50 hover:bg-sky-500/15 dark:border-sky-400/25 dark:bg-sky-500/10 dark:text-sky-300 dark:hover:bg-sky-500/20"
-                        >
-                          <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                          {t("dashboard.claimManualCount", { count: scopedStats.manualClaimCount })}
-                        </button>
-                      )}
+                    )}
+
+                    {scopeAccounts.length > 0 && activeToolSupportsClaim && (() => {
+                      const hasPrimaryBatchCta =
+                        scopedStats.claimActionState === "claimable" ||
+                        scopedStats.claimActionState === "verify_and_claim";
+                      const hasManualClaim =
+                        scopedStats.manualClaimCount > 0 &&
+                        scopedStats.claimActionState !== "all_claimed";
+
+                      if (scopedStats.claimActionState === "all_claimed") {
+                        return (
+                          <span
+                            role="status"
+                            className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 px-2 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-400"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            {scopedStats.unclaimedAuthMissingCount > 0
+                              ? t("dashboard.allClaimedWithAuth", { count: scopedStats.claimedCount })
+                              : t("dashboard.allClaimed", { count: scopedStats.claimedCount })}
+                          </span>
+                        );
+                      }
+
+                      if (hasPrimaryBatchCta && hasManualClaim) {
+                        const isVerify = scopedStats.claimActionState === "verify_and_claim";
+                        return (
+                          <div className="inline-flex shrink-0 items-stretch rounded-[var(--radius-control)] shadow-[var(--shadow-brand-soft)]">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void claimDailyBatch(undefined, activeToolFilter, isVerify)
+                              }
+                              disabled={isBatchBusy}
+                              title={
+                                isVerify
+                                  ? t("dashboard.verifyAndClaim", { count: scopedStats.unknownClaimCount })
+                                  : t("dashboard.claimAll", { count: scopedStats.batchClaimableCount })
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-l-[var(--radius-control)] bg-brand-700 px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.18)] transition hover:bg-brand-800 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-brand-400 dark:text-zinc-950 dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.28)] dark:hover:bg-brand-300"
+                            >
+                              {isVerify ? (
+                                <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                              ) : (
+                                <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                              )}
+                              {isVerify
+                                ? t("dashboard.verifyAndClaim", { count: scopedStats.unknownClaimCount })
+                                : t("dashboard.claimAll", { count: scopedStats.batchClaimableCount })}
+                            </button>
+                            {/* 手动领取型工具（豆包）不进「一键领取」：点击切到「今日待领」并定位该账号 */}
+                            <button
+                              type="button"
+                              onClick={handleFocusManualClaim}
+                              title={t("dashboard.claimManualHint")}
+                              className="inline-flex items-center gap-1 rounded-r-[var(--radius-control)] border-y border-r border-brand-700/20 bg-brand-50/85 px-2 py-1.5 text-xs font-medium whitespace-nowrap text-brand-800 transition hover:bg-brand-100/90 hover:text-brand-900 dark:border-brand-400/25 dark:bg-brand-400/12 dark:text-brand-300 dark:hover:bg-brand-400/20 dark:hover:text-brand-200"
+                            >
+                              {t("dashboard.claimManualSplit", { count: scopedStats.manualClaimCount })}
+                              <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            </button>
+                          </div>
+                        );
+                      }
+
+                      if (scopedStats.claimActionState === "claimable") {
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => void claimDailyBatch(undefined, activeToolFilter)}
+                            disabled={isBatchBusy}
+                            title={t("dashboard.claimAll", { count: scopedStats.batchClaimableCount })}
+                            className="btn btn-sm btn-primary gap-1.5 whitespace-nowrap"
+                          >
+                            <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            {t("dashboard.claimAll", { count: scopedStats.batchClaimableCount })}
+                          </button>
+                        );
+                      }
+
+                      if (scopedStats.claimActionState === "verify_and_claim") {
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => void claimDailyBatch(undefined, activeToolFilter, true)}
+                            disabled={isBatchBusy}
+                            title={t("dashboard.verifyAndClaim", { count: scopedStats.unknownClaimCount })}
+                            className="btn btn-sm btn-primary gap-1.5 whitespace-nowrap"
+                          >
+                            <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            {t("dashboard.verifyAndClaim", { count: scopedStats.unknownClaimCount })}
+                          </button>
+                        );
+                      }
+
+                      if (hasManualClaim) {
+                        return (
+                          <button
+                            type="button"
+                            onClick={handleFocusManualClaim}
+                            title={t("dashboard.claimManualHint")}
+                            className="btn btn-sm btn-sky-soft gap-1.5 whitespace-nowrap"
+                          >
+                            <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            {t("dashboard.claimManualSolo", { count: scopedStats.manualClaimCount })}
+                          </button>
+                        );
+                      }
+
+                      if (scopedStats.unclaimedSnapshotMissingCount > 0) {
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => setStatusFilter("attention")}
+                            className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap"
+                          >
+                            <CircleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            {t("dashboard.missingSnapshotCount", { count: scopedStats.unclaimedSnapshotMissingCount })}
+                          </button>
+                        );
+                      }
+
+                      return null;
+                    })()}
                   </>
                 )}
 
                 {!activeToolFilter && (
-                  <button
-                    type="button"
-                    onClick={() => openImportModal()}
-                    className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap"
-                  >
-                    <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    {t("dashboard.importAccount")}
-                  </button>
+                  <>
+                    {(scopeAccounts.length > 0 || Boolean(batchProgress)) && (
+                      <span
+                        aria-hidden="true"
+                        className="mx-0.5 h-4 w-px shrink-0 bg-zinc-200/80 dark:bg-white/10"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openImportModal()}
+                      title={t("dashboard.importAccount")}
+                      aria-label={t("dashboard.importAccount")}
+                      className="btn btn-sm btn-secondary gap-1 whitespace-nowrap"
+                    >
+                      <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      {t("dashboard.importShort")}
+                    </button>
+                  </>
                 )}
               </>
             )}
@@ -1919,25 +2043,31 @@ export function Dashboard({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={toggleTheme}
-              title={t("common.toggleTheme")}
-              aria-label={t("common.toggleThemeAria")}
-              className="btn btn-icon btn-secondary shrink-0"
-            >
-              {theme === "dark" ? (
-                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </button>
             </div>
           </div>
 
           {isWindows && (
             <div className="flex shrink-0 items-center self-start pt-0.5">
               <WindowsWindowControls />
+            </div>
+          )}
+
+          {batchProgress?.running && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden bg-brand-500/10 dark:bg-brand-400/15"
+            >
+              <div
+                className="h-full bg-brand-600/80 transition-[width] duration-300 ease-out dark:bg-brand-400/85"
+                style={{
+                  width: `${Math.max(
+                    4,
+                    batchProgress.total > 0
+                      ? Math.round((batchProgress.completed / batchProgress.total) * 100)
+                      : 0,
+                  )}%`,
+                }}
+              />
             </div>
           )}
         </header>
@@ -2024,7 +2154,7 @@ export function Dashboard({
                               type="button"
                               onClick={() => setSearchQuery("")}
                               aria-label={t("common.clearSearch")}
-                              className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-500 transition hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
+                              className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-zinc-500 transition hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
                             >
                               <X className="h-3 w-3" aria-hidden="true" />
                             </button>
@@ -2293,7 +2423,7 @@ export function Dashboard({
               </div>
 
 
-              <div className="space-y-3 px-4 py-3">
+              <div data-view-root className="space-y-3 px-4 py-3">
                 <UpdateBanner
                   onOpenSettings={() => setNav("settings")}
                   dismissed={updateBannerDismissed}

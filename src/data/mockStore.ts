@@ -80,7 +80,7 @@ export const MOCK_ADAPTERS: AdapterManifest[] = import.meta.env.DEV
   },
   {
     id: "lobsterai",
-    name: "LobsterAI",
+    name: "有道龙虾",
     version: "0.1.0",
     isBuiltin: true,
     capabilities: {

@@ -27,6 +27,19 @@ function builtinCopy(id: string): { name?: string; short?: string; tagline?: str
   return { name: pick("name"), short: pick("short"), tagline: pick("tagline") };
 }
 
+/**
+ * 给「手上已经拿着 plugin/manifest 对象」的调用方用：
+ * 词典优先，词典没这个 id 时返回 undefined，由调用方回落到对象自身的文案。
+ * 与 `getToolBrandMeta` 的区别是不依赖全局插件目录，因此单测夹具、目录尚未加载时也成立。
+ */
+export function getBuiltinCopy(id: string): {
+  name?: string;
+  short?: string;
+  tagline?: string;
+} {
+  return builtinCopy(id);
+}
+
 function isBuiltinTool(
   adapter: AdapterManifest | undefined,
   plugin: PluginCatalogEntry | undefined

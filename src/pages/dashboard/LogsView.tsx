@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Sparkles, ScrollText, Search, X, Archive, ArchiveRestore, Trash2, Download, Clock, CheckSquare, Square } from "lucide-react";
 import { useQwitch } from "../../context/QwitchContext";
 import { ToolBrandIcon } from "../../components/ToolBrandIcon";
@@ -16,6 +16,7 @@ import {
   type LogResultFilter,
 } from "./types";
 import { useI18n } from "../../i18n";
+import { useStaggerEntrance } from "../../components/ui/gsap";
 
 export interface LogsToolbarProps {
   allVisibleLogsSelected: boolean;
@@ -449,8 +450,12 @@ export function LogsPanel({
   const { adapters, logs, logScope, hasMoreLogs, loadMoreLogs, archiveLogs, unarchiveLogs, deleteLogs } = useQwitch();
   const [loadingMoreLogs, setLoadingMoreLogs] = useState(false);
   const selectedLogIdSet = useMemo(() => new Set(selectedLogIds), [selectedLogIds]);
+  const logListRef = useRef<HTMLDivElement | null>(null);
+  // 日志行按序入场：切换筛选后新结果依次淡入，
+  // 让「换了一批日志」有连续感而不是整块闪一下。
+  useStaggerEntrance(logListRef, "[data-log-row]", filteredLogs.length, { limit: 10 });
   return (
-      <div className="space-y-3">
+      <div data-view-root className="space-y-3">
         <div className="surface-card overflow-hidden">
           {filteredLogs.length === 0 ? (
             <div className="px-6 py-12 text-center">
@@ -466,7 +471,7 @@ export function LogsPanel({
               </p>
             </div>
           ) : (
-            <div>
+            <div ref={logListRef}>
               {groupedLogs.map((group, idx) => (
                 <div key={group.day}>
                   <div
@@ -497,6 +502,7 @@ export function LogsPanel({
                       return (
                         <div
                           key={log.id}
+                          data-log-row
                           className={`group flex flex-col gap-1.5 px-4 py-2.5 text-xs transition @2xl:flex-row @2xl:items-center @2xl:justify-between @2xl:gap-3 ${
                             checked
                               ? "bg-brand-500/[0.06] dark:bg-brand-400/[0.08]"

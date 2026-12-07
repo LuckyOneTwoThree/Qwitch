@@ -352,4 +352,33 @@ describe("Dashboard 指标口径自洽", () => {
     expect(screen.queryByText("返回全部厂商")).toBeNull();
     expect(screen.getAllByRole("button", { name: /添加 API 厂商/ })).toHaveLength(1);
   });
+
+  it("全部账号顶栏副标题省略静态「本地加密库」前缀，仅展示工具数与最近同步时间", () => {
+    render(<Dashboard />);
+    const header = document.querySelector("header");
+    expect(header).toBeTruthy();
+    expect(header?.textContent).not.toContain("本地加密库");
+    expect(header?.textContent).toMatch(/\d+ 个工具 · 最近同步/);
+  });
+
+  it("主题切换按钮移至侧边栏底栏，不再占用顶栏动作区", () => {
+    render(<Dashboard />);
+    const aside = document.querySelector("aside");
+    const header = document.querySelector("header");
+    expect(aside).toBeTruthy();
+    expect(header).toBeTruthy();
+    const toggleBtn = within(aside!).getByRole("button", { name: "切换深色或浅色主题" });
+    expect(toggleBtn).toBeTruthy();
+    expect(within(header!).queryByRole("button", { name: "切换深色或浅色主题" })).toBeNull();
+    fireEvent.click(toggleBtn);
+    expect(baseCtx.toggleTheme).toHaveBeenCalledTimes(1);
+  });
+
+  it("顶栏刷新按钮以无障碍纯图标按钮呈现", () => {
+    render(<Dashboard />);
+    const header = document.querySelector("header");
+    expect(header).toBeTruthy();
+    const refreshBtn = within(header!).getByRole("button", { name: "刷新全部" });
+    expect(refreshBtn.textContent?.trim()).toBe("");
+  });
 });

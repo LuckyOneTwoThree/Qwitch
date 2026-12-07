@@ -19,6 +19,8 @@ import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { formatRelativeSyncTime, isSnapshotStale } from "../../domain/time";
 import { useI18n } from "../../i18n";
 import {
+  LEDGER_TONE_DOT,
+  LEDGER_TONE_TEXT,
   claimAvailability,
   formatQuotaNumber,
   getLedgerSortLabel,
@@ -30,18 +32,8 @@ import {
   type LedgerSortKey,
 } from "./ledgerModel";
 
-const TONE_TEXT: Record<string, string> = {
-  ok: "text-zinc-500 dark:text-zinc-400",
-  warn: "text-amber-700 dark:text-amber-300",
-  danger: "text-rose-700 dark:text-rose-300",
-  muted: "text-zinc-400 dark:text-zinc-500",
-};
-const TONE_DOT: Record<string, string> = {
-  ok: "bg-zinc-300 dark:bg-zinc-600",
-  warn: "bg-amber-500",
-  danger: "bg-rose-500",
-  muted: "bg-zinc-300 dark:bg-zinc-600",
-};
+const TONE_TEXT = LEDGER_TONE_TEXT;
+const TONE_DOT = LEDGER_TONE_DOT;
 
 export interface AccountLedgerProps {
   /** 已做作用域与搜索/状态过滤，未排序 */
@@ -246,7 +238,7 @@ export function AccountLedger({
         role="grid"
         aria-label={t("ledger.ariaLabel")}
         aria-rowcount={rows.length}
-        aria-colcount={8}
+        aria-colcount={9}
         className="max-h-full"
       >
         <div role="row" className="ledger-grid ledger-head font-medium">
@@ -540,11 +532,13 @@ export function AccountLedger({
         <button
           type="button"
           onClick={toggleSelectAll}
-          aria-pressed={allVisibleSelected}
+          role="checkbox"
+          aria-checked={allVisibleSelected}
+          aria-label={t("ledger.selectAll", { count: rows.length })}
           className="inline-flex items-center gap-2 rounded px-1 py-0.5 transition hover:text-zinc-800 dark:hover:text-zinc-200"
         >
-          <span data-checked={allVisibleSelected} className="ledger-check">
-            <Check className="h-2.5 w-2.5" aria-hidden="true" strokeWidth={3} />
+          <span data-checked={allVisibleSelected} className="ledger-check" aria-hidden="true">
+            <Check className="h-2.5 w-2.5" strokeWidth={3} />
           </span>
           {t("ledger.selectAll", { count: rows.length })}
         </button>
@@ -566,7 +560,11 @@ export function AccountLedger({
 
         return (
         <div className="pointer-events-none fixed inset-x-0 bottom-5 z-[45] flex justify-center pl-[208px]">
-          <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 py-1.5 shadow-float dark:border-white/[0.1] dark:bg-zinc-900">
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-auto flex animate-fade-up items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 py-1.5 shadow-float dark:border-white/[0.1] dark:bg-zinc-900"
+          >
             <span className="mr-1 text-xs text-zinc-600 dark:text-zinc-300">
               {t("ledger.selectedCount")}{" "}
               <b className="font-semibold text-zinc-900 dark:text-zinc-50">{selectedIds.size}</b>

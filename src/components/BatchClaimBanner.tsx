@@ -64,7 +64,7 @@ export function BatchClaimBanner({
           role="status"
           aria-live="polite"
           title={statusLine}
-          className={`inline-flex h-[34px] max-w-[240px] items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs leading-5 ${
+          className={`inline-flex h-[30px] max-w-[260px] items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs leading-5 ${
             hasFailure
               ? "border-amber-500/30 bg-amber-50/80 text-amber-900 dark:border-amber-400/25 dark:bg-amber-500/12 dark:text-amber-200"
               : allSkipped
@@ -106,7 +106,7 @@ export function BatchClaimBanner({
         role="status"
         aria-live="polite"
         title={statusLine}
-        className="relative inline-flex h-[34px] max-w-[240px] items-center overflow-hidden rounded-[var(--radius-control)] border border-zinc-200/90 bg-white px-2.5 text-xs leading-5 shadow-2xs dark:border-zinc-700/80 dark:bg-zinc-900"
+        className="relative inline-flex h-[30px] max-w-[260px] items-center overflow-hidden rounded-[var(--radius-control)] border border-zinc-200/90 bg-white px-2.5 text-xs leading-5 shadow-2xs dark:border-zinc-700/80 dark:bg-zinc-900"
       >
         <div
           role="progressbar"

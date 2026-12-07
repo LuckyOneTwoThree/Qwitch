@@ -24,7 +24,11 @@
   --color-brand-950: #022c22;
 
   /* ---- 圆角刻度 ---- */
-  --radius-card: 1rem;
+  /* 说明：卡片半径此前为 1rem(16px)，但实际代码里绝大多数容器用的是
+     rounded-xl(12px)，导致「刻度定义」与「实际用法」长期脱节。
+     这里把刻度对齐到实际主流用法，并把 16px 留给真正的大面板。 */
+  --radius-card: 0.75rem;
+  --radius-panel: 1rem;
   --radius-control: 0.625rem;
   --radius-inner: 0.5rem;
   --radius-pill: 9999px;
@@ -36,6 +40,14 @@
   --text-meta: 0.75rem;
   --text-label-xs: 0.6875rem;
   --text-label-sm: 0.75rem;
+
+  /* ---- 动效时长刻度 ----
+     GSAP 动效与 CSS 过渡共用同一组时长，避免同一次交互里
+     「按钮 0.12s 过去了、内容还在淡入」的割裂感。 */
+  --duration-fast: 0.12s;
+  --duration-base: 0.2s;
+  --duration-slow: 0.32s;
+  --duration-scene: 0.42s;
 
   /* ---- 阴影：把「描边盒子」升级为「有厚度的表面」---- */
   --shadow-card:
@@ -77,6 +89,15 @@
   --animate-toast-out: qw-toast-out 0.15s var(--ease-out-fast) both;
   --animate-tooltip-in: qw-tooltip-in 0.14s var(--ease-soft) both;
   --animate-check-pop: qw-check-pop 0.24s var(--ease-spring) both;
+
+  /* ---- 视图容器：页面级切换的承载容器 ----
+     主视图切换时由 GSAP 编排淡入/淡出；此处的 CSS 版本作为
+     「JS 尚未接管」与「用户偏好减少动态效果」时的兜底。 */
+  --animate-view-in: qw-view-in var(--duration-scene) var(--ease-soft) both;
+  --animate-view-out: qw-view-out var(--duration-fast) var(--ease-out-fast) both;
+
+  /* ---- 列表项入场：供 stagger 编排的 CSS 兜底 ---- */
+  --animate-item-in: qw-item-in 0.26s var(--ease-soft) both;
 }
 
 @keyframes qw-shimmer {
@@ -214,6 +235,43 @@
   }
   100% {
     transform: scale(1);
+  }
+}
+
+/* 主视图入场：轻微上移 + 淡入。位移刻意保持很小（6px），
+   桌面应用窗口高度有限，过大的位移会让内容「飘」。 */
+@keyframes qw-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes qw-view-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+/* 列表项入场：GSAP stagger 之前先用 CSS 建立初始状态，
+   避免 JS 接管前的第一帧闪烁。 */
+@keyframes qw-item-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
@@ -546,6 +604,56 @@
     color: var(--color-sky-100);
   }
 
+  /* 警示按钮（琥珀实心）：用于「需手动领取」「修复」这类
+     既不是主操作、也不该用危险红的中间态动作。
+     此前散落各处手写 bg-amber-700 text-white。 */
+  .btn-warn {
+    background-color: var(--color-amber-600);
+    color: #fff;
+    box-shadow:
+      0 2px 8px -3px rgb(217 119 6 / 0.4),
+      inset 0 1px 0 rgb(255 255 255 / 0.18);
+  }
+  .btn-warn:hover:not(:disabled) {
+    background-color: var(--color-amber-700);
+    box-shadow:
+      0 6px 14px -6px rgb(217 119 6 / 0.5),
+      inset 0 1px 0 rgb(255 255 255 / 0.18);
+  }
+  .dark .btn-warn {
+    background-color: var(--color-amber-400);
+    color: var(--color-zinc-950);
+    box-shadow:
+      0 4px 12px -4px rgb(245 158 11 / 0.4),
+      inset 0 1px 0 rgb(255 255 255 / 0.28);
+  }
+  .dark .btn-warn:hover:not(:disabled) {
+    background-color: var(--color-amber-300);
+    box-shadow:
+      0 8px 18px -6px rgb(245 158 11 / 0.5),
+      inset 0 1px 0 rgb(255 255 255 / 0.3);
+  }
+
+  /* 警示浅底按钮：卡片级次要警示动作 */
+  .btn-warn-soft {
+    background-color: color-mix(in oklab, var(--color-amber-500) 13%, transparent);
+    border: 1px solid transparent;
+    color: var(--color-amber-800);
+  }
+  .btn-warn-soft:hover:not(:disabled) {
+    background-color: color-mix(in oklab, var(--color-amber-500) 21%, transparent);
+    color: var(--color-amber-900);
+  }
+  .dark .btn-warn-soft {
+    background-color: color-mix(in oklab, var(--color-amber-400) 15%, transparent);
+    border-color: transparent;
+    color: var(--color-amber-200);
+  }
+  .dark .btn-warn-soft:hover:not(:disabled) {
+    background-color: color-mix(in oklab, var(--color-amber-400) 23%, transparent);
+    color: var(--color-amber-100);
+  }
+
   /* ---------------- 卡片表面 ---------------- */
   .surface-card {
     border-radius: var(--radius-card);
@@ -760,6 +868,116 @@
   .dark .badge-brand {
     background-color: color-mix(in oklab, var(--color-brand-400) 15%, transparent);
     color: var(--color-brand-300);
+  }
+
+  /* 语义徽标：成功 / 警示 / 危险 / 信息。
+     此前这些色值散落在各视图手写（emerald/sky/amber 各自为政），
+     导致「同一个状态在不同页面颜色不同」。此处收敛为四个语义槽位。 */
+  .badge-success {
+    background-color: color-mix(in oklab, var(--color-emerald-500) 13%, transparent);
+    border-color: transparent;
+    color: var(--color-emerald-800);
+  }
+  .dark .badge-success {
+    background-color: color-mix(in oklab, var(--color-emerald-400) 16%, transparent);
+    color: var(--color-emerald-300);
+  }
+
+  .badge-warn {
+    background-color: color-mix(in oklab, var(--color-amber-500) 15%, transparent);
+    border-color: transparent;
+    color: var(--color-amber-800);
+  }
+  .dark .badge-warn {
+    background-color: color-mix(in oklab, var(--color-amber-400) 16%, transparent);
+    color: var(--color-amber-300);
+  }
+
+  .badge-danger {
+    background-color: color-mix(in oklab, var(--color-rose-500) 13%, transparent);
+    border-color: transparent;
+    color: var(--color-rose-800);
+  }
+  .dark .badge-danger {
+    background-color: color-mix(in oklab, var(--color-rose-400) 16%, transparent);
+    color: var(--color-rose-300);
+  }
+
+  .badge-info {
+    background-color: color-mix(in oklab, var(--color-sky-500) 13%, transparent);
+    border-color: transparent;
+    color: var(--color-sky-800);
+  }
+  .dark .badge-info {
+    background-color: color-mix(in oklab, var(--color-sky-400) 16%, transparent);
+    color: var(--color-sky-300);
+  }
+
+  /* 语义点色：状态指示灯（运行中 / 漂移 / 待重启 / 未绑定）。
+     与 .badge-* 配套，供纯色圆点使用。 */
+  .dot-success {
+    background-color: var(--color-emerald-500);
+  }
+  .dot-warn {
+    background-color: var(--color-amber-500);
+  }
+  .dot-danger {
+    background-color: var(--color-rose-500);
+  }
+  .dot-info {
+    background-color: var(--color-sky-500);
+  }
+  .dot-muted {
+    background-color: var(--color-zinc-400);
+  }
+  .dark .dot-muted {
+    background-color: var(--color-zinc-500);
+  }
+
+  /* ---------------- 标题层级 ----------------
+     统一「区块标题」与「卡片标题」的字号/字重/间距，
+     消除同一层级出现 text-base / 15px / 14px / text-sm 四种字号的情况。 */
+  .section-title {
+    font-size: var(--text-section);
+    font-weight: 600;
+    line-height: 1.35;
+    letter-spacing: -0.01em;
+    color: var(--color-zinc-900);
+  }
+  .dark .section-title {
+    color: var(--color-zinc-50);
+  }
+
+  .card-title {
+    font-size: var(--text-body);
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--color-zinc-900);
+  }
+  .dark .card-title {
+    color: var(--color-zinc-100);
+  }
+
+  /* 区块眉题：分组小标题（全部大写 + 字距），用于侧栏分组与表单分区 */
+  .eyebrow {
+    font-size: var(--text-label-xs);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--color-zinc-500);
+  }
+  .dark .eyebrow {
+    color: var(--color-zinc-400);
+  }
+
+  /* 辅助说明文字：控件下方的一行提示 */
+  .hint-text {
+    font-size: var(--text-meta);
+    line-height: 1.45;
+    color: var(--color-zinc-500);
+  }
+  .dark .hint-text {
+    color: var(--color-zinc-400);
   }
 
   /* ---------------- 骨架屏 ---------------- */

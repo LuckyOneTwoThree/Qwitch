@@ -118,4 +118,73 @@ describe("i18n dictionaries & engine", () => {
       expect(value, `en.${key} unexpectedly contains CJK characters`).not.toMatch(/[\u4e00-\u9fff]/);
     }
   });
+
+  it("keeps en.ts free of full-width punctuation and CJK punctuation", () => {
+    // 全角括号/顿号拼进英文界面会直接显形（如 "Confirm X Pool Mount（My Pool）"），
+    // 这类字符必须在词典层挡住，而不是靠组件里逐处分支。
+    for (const [key, value] of Object.entries(en)) {
+      expect(value, `en.${key} contains full-width punctuation`).not.toMatch(
+        /[\u3000-\u303f\uff01-\uff5e]/
+      );
+    }
+  });
+
+  it("uses a single ellipsis glyph across all three dictionaries", () => {
+    // 进行中文案统一用 …（U+2026），不要混用三个句点，否则同一批状态文案视觉不齐。
+    for (const [locale, dict] of [
+      ["zh-CN", zhCN],
+      ["zh-TW", zhTW],
+      ["en", en],
+    ] as const) {
+      for (const [key, value] of Object.entries(dict)) {
+        expect(value, `${locale}.${key} still uses "..." instead of "…"`).not.toContain("...");
+      }
+    }
+  });
+
+  it("localizes brand name and tagline for every built-in plugin", () => {
+    // 回归护栏：2026-12-05 插件架构重构新增 6 个 ingress Agent 时漏补词典键，
+    // 导致英文界面直接显示 manifest 里的中文名与中文标语。
+    // ID 列表需与 src-tauri/src/providers/mod.rs::ALL 及 plugins/ingress 注册表保持一致。
+    const BUILTIN_PLUGIN_IDS = [
+      "trae_cn",
+      "workbuddy",
+      "qoder_cn",
+      "minimax_code_cn",
+      "lobsterai",
+      "doubaowork",
+      "codearts",
+      "dsh",
+      "opencode",
+      "codex_desktop",
+      "claude_desktop",
+      "mimo",
+      "zcode",
+    ];
+    // 这些插件的 manifest 名本身是中文，缺 name 键会让英文界面直接显示中文品牌名；
+    // 其余插件 manifest 名已是英文（Trae CN / WorkBuddy …），可不补 name。
+    const CJK_MANIFEST_NAME = new Set(["lobsterai", "codex_desktop", "claude_desktop"]);
+    const suffixOf = (id: string) =>
+      id.replace(/_([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
+
+    for (const id of BUILTIN_PLUGIN_IDS) {
+      const suffix = suffixOf(id);
+      const fields = CJK_MANIFEST_NAME.has(id)
+        ? (["name", "short", "tagline"] as const)
+        : (["short", "tagline"] as const);
+      for (const field of fields) {
+        const key = `tools.${suffix}.${field}` as keyof typeof zhCN;
+        for (const [locale, dict] of [
+          ["zh-CN", zhCN],
+          ["zh-TW", zhTW],
+          ["en", en],
+        ] as const) {
+          expect(
+            dict[key]?.trim().length ?? 0,
+            `${locale} missing tools.${suffix}.${field} for builtin plugin ${id}`
+          ).toBeGreaterThan(0);
+        }
+      }
+    }
+  });
 });

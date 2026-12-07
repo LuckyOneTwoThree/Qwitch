@@ -395,7 +395,11 @@ export function RoutingTraceView({
     statusFilter !== "all";
 
   return (
-    <div ref={rootRef} className="flex flex-col overflow-hidden bg-white dark:bg-[#14151a] @3xl:h-full @3xl:min-h-0">
+    <div
+      ref={rootRef}
+      data-view-root
+      className="flex flex-col overflow-hidden bg-white dark:bg-[var(--surface-card)] @3xl:h-full @3xl:min-h-0"
+    >
       {/* 1. 顶部固定遥测指标栏 */}
       <section className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-200/80 bg-zinc-50/80 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
         <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs">
@@ -474,7 +478,7 @@ export function RoutingTraceView({
               type="button"
               onClick={() => setSearch("")}
               aria-label={t("common.clearSearch")}
-              className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-zinc-400 transition hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
+              className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-zinc-400 transition hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
             >
               <X className="h-3 w-3" aria-hidden="true" />
             </button>

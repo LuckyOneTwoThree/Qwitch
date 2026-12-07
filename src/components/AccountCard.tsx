@@ -308,6 +308,7 @@ export const AccountCard = React.memo(function AccountCard({
     <>
       <div
         id={`account-${account.id}`}
+        data-account-card
         className={`group surface-card surface-interactive flex h-full flex-col p-3.5 ${
           account.isActiveOnClient
             ? "border-emerald-500/35 ring-1 ring-emerald-500/20 shadow-[0_2px_12px_-2px_rgba(16,185,129,0.12)] dark:border-emerald-400/30 dark:ring-emerald-400/20"
@@ -406,7 +407,7 @@ export const AccountCard = React.memo(function AccountCard({
                       }}
                       title={t("card.editAlias")}
                       aria-label={t("card.editAliasAria", { label: account.label })}
-                      className="shrink-0 rounded p-0.5 text-zinc-400 opacity-0 transition hover:bg-zinc-100 hover:text-zinc-800 group-hover:opacity-100 focus-visible:opacity-100 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                      className="shrink-0 rounded p-1 text-zinc-400 opacity-0 transition hover:bg-zinc-100 hover:text-zinc-800 group-hover:opacity-100 focus-visible:opacity-100 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 max-[1023px]:opacity-100"
                     >
                       <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>

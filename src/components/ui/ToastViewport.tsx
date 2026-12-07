@@ -126,7 +126,7 @@ export function ToastViewport({
             type="button"
             onClick={dismissToast}
             aria-label={t("common.close")}
-            className={`shrink-0 rounded p-0.5 opacity-75 transition hover:opacity-100 ${toneStyle.closeHover}`}
+            className={`shrink-0 rounded p-1 opacity-75 transition hover:opacity-100 ${toneStyle.closeHover}`}
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>

@@ -29,6 +29,8 @@ import { getToolBrandMeta } from "../../domain/toolRegistry";
 import { formatDateTime, formatTime, t, useI18n } from "../../i18n";
 import type { MessageKey } from "../../i18n";
 import {
+  LEDGER_TONE_DOT,
+  LEDGER_TONE_TEXT,
   claimAvailability,
   formatQuotaNumber,
   toQuotaView,
@@ -59,18 +61,8 @@ function humanizeMinutes(min: number): string {
   return t("drawer.days", { count: Math.round(min / (60 * 24)) });
 }
 
-const TONE_TEXT: Record<string, string> = {
-  ok: "text-emerald-700 dark:text-emerald-300",
-  warn: "text-amber-700 dark:text-amber-300",
-  danger: "text-rose-700 dark:text-rose-300",
-  muted: "text-zinc-500 dark:text-zinc-400",
-};
-const TONE_DOT: Record<string, string> = {
-  ok: "bg-emerald-500",
-  warn: "bg-amber-500",
-  danger: "bg-rose-500",
-  muted: "bg-zinc-400",
-};
+const TONE_TEXT = LEDGER_TONE_TEXT;
+const TONE_DOT = LEDGER_TONE_DOT;
 
 /** 单个额度桶一行：有可信总量才画条，纯余额只报数 */
 function BucketRow({ quota }: { quota: LedgerQuotaView }) {
@@ -307,7 +299,7 @@ export function AccountDrawer({
         aria-modal="false"
         aria-label={t("drawer.detailAria", { label: account.label })}
         tabIndex={-1}
-        className={`fixed top-0 right-0 z-[50] flex h-full w-[380px] max-w-[92vw] flex-col border-l border-zinc-200/80 bg-white shadow-[-16px_0_40px_-24px_rgba(15,23,42,0.28)] outline-none dark:border-white/[0.08] dark:bg-[#111216] ${
+        className={`fixed top-0 right-0 z-[50] flex h-full w-[380px] max-w-[92vw] flex-col border-l border-zinc-200/80 bg-white shadow-[-16px_0_40px_-24px_rgba(15,23,42,0.28)] outline-none dark:border-white/[0.08] dark:bg-[var(--surface-sidebar)] ${
           isClosing ? "pointer-events-none animate-slide-out-r" : "animate-slide-in-r"
         }`}
       >
@@ -379,7 +371,7 @@ export function AccountDrawer({
                   }}
                   title={t("drawer.renameTitle")}
                   aria-label={t("drawer.renameAria", { label: account.label })}
-                  className="shrink-0 rounded p-0.5 text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                  className="shrink-0 rounded p-1 text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                 >
                   <Pencil className="h-3 w-3" aria-hidden="true" />
                 </button>

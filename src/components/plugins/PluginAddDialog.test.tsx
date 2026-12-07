@@ -78,4 +78,61 @@ describe("PluginAddDialog", () => {
     expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("");
     expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
   });
+
+  it("全部视图下按出口与入口自动分组，切换分类筛选可保留已勾选状态", () => {
+    const egressPlugin: PluginItemDto = {
+      ...plugin,
+      id: "qoder_cn",
+      name: "Qoder CN",
+      kind: "egress",
+    };
+    const ingressPlugin: PluginItemDto = {
+      ...plugin,
+      id: "zcode",
+      name: "ZCode",
+      kind: "ingress",
+    };
+    const hybridPlugin: PluginItemDto = {
+      ...plugin,
+      id: "hybrid_tool",
+      name: "Hybrid Tool",
+      kind: "hybrid",
+    };
+
+    render(
+      <PluginAddDialog
+        open
+        plugins={[egressPlugin, ingressPlugin, hybridPlugin]}
+        busy={false}
+        installing={false}
+        onClose={vi.fn()}
+        onAdd={vi.fn()}
+        onImportFile={vi.fn()}
+        onImportFolder={vi.fn()}
+        onRequestPurge={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("出口插件")).toBeTruthy();
+    expect(screen.getByText("入口插件")).toBeTruthy();
+    expect(screen.getByText("混合插件")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /出口 · 上游通道/ }));
+    expect(screen.getByText("Qoder CN")).toBeTruthy();
+    expect(screen.getByText("Hybrid Tool")).toBeTruthy();
+    expect(screen.queryByText("ZCode")).toBeNull();
+
+    const egressCheckboxes = screen.getAllByRole("checkbox");
+    fireEvent.click(egressCheckboxes[0]);
+    expect(screen.getByRole("button", { name: "添加选中（1）" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /入口 · Agent 接入/ }));
+    expect(screen.getByText("ZCode")).toBeTruthy();
+    expect(screen.getByText("Hybrid Tool")).toBeTruthy();
+    expect(screen.queryByText("Qoder CN")).toBeNull();
+
+    const ingressCheckboxes = screen.getAllByRole("checkbox");
+    fireEvent.click(ingressCheckboxes[0]);
+    expect(screen.getByRole("button", { name: "添加选中（2）" })).toBeTruthy();
+  });
 });

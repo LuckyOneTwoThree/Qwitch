@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { PluginCenterCard } from "../../components/plugins/PluginCenterCard";
 import { useSlidingIndicator } from "../../components/ui/useSlidingIndicator";
+import { useRovingTablist } from "../../components/ui/useRovingTablist";
 import { useI18n, type LocalePreference } from "../../i18n";
 
 export type SettingsTabId = "general" | "automation" | "clients" | "plugins" | "about";
@@ -48,6 +49,18 @@ import { getToolBrandMeta, getVisibleTools } from "../../domain/toolRegistry";
 import type { Dispatch, SetStateAction } from "react";
 import type { ExternalAdapterInfo } from "../../types/qwitch";
 import type { ConfirmLogAction } from "./types";
+
+/**
+ * 用平台语种规则拼接名称列表：中文得到「A、B和C」，英文得到「A, B, & C」。
+ * 硬编码 `join("、")` 会把中文顿号带进英文句子；ListFormat 不可用时退化为逗号。
+ */
+function formatNameList(names: string[], locale: string): string {
+  try {
+    return new Intl.ListFormat(locale, { style: "short", type: "conjunction" }).format(names);
+  } catch {
+    return names.join(", ");
+  }
+}
 
 function SettingToggleRow({
   id,
@@ -270,10 +283,18 @@ export function SettingsView({
     [t]
   );
 
+  // 与 Agent 页共用同一套 roving tabindex 行为，避免两处实现分叉。
+  const settingsRoving = useRovingTablist(
+    SETTINGS_TAB_IDS,
+    activeTab,
+    setActiveTab as (id: string) => void,
+    tabListRef
+  );
+
   return (
     // 限宽居中：宽屏下标签与右侧控件原本相距 1100px+，视线要横跨整个窗口才能配对。
     // 880px 是「标签 + 说明 + 控件」三者在一次注视内可读的上限。
-    <div className="mx-auto w-full max-w-[880px] space-y-4">
+    <div data-view-root className="mx-auto w-full max-w-[880px] space-y-4">
       <nav
         aria-label={t("settings.navAria")}
         className="surface-card flex flex-wrap items-center justify-between gap-2 p-1.5"
@@ -282,27 +303,7 @@ export function SettingsView({
           ref={tabListRef}
           role="tablist"
           aria-label={t("settings.tablistAria")}
-          onKeyDown={(e) => {
-            const idx = settingsTabs.findIndex((tab) => tab.id === activeTab);
-            if (idx === -1) return;
-            let nextId: SettingsTabId | null = null;
-            if (e.key === "ArrowRight") {
-              nextId = settingsTabs[(idx + 1) % settingsTabs.length].id;
-            } else if (e.key === "ArrowLeft") {
-              nextId = settingsTabs[(idx - 1 + settingsTabs.length) % settingsTabs.length].id;
-            } else if (e.key === "Home") {
-              nextId = settingsTabs[0].id;
-            } else if (e.key === "End") {
-              nextId = settingsTabs[settingsTabs.length - 1].id;
-            }
-            if (nextId) {
-              e.preventDefault();
-              setActiveTab(nextId);
-              tabListRef.current
-                ?.querySelector<HTMLButtonElement>(`[data-tab-key="${nextId}"]`)
-                ?.focus();
-            }
-          }}
+          onKeyDown={settingsRoving.onKeyDown}
           className="relative flex flex-wrap items-center gap-1"
         >
           {tabIndicator.ready && (
@@ -322,8 +323,10 @@ export function SettingsView({
                 key={tab.id}
                 type="button"
                 role="tab"
+                id={`settings-tab-${tab.id}`}
                 data-tab-key={tab.id}
                 aria-selected={selected}
+                tabIndex={settingsRoving.tabIndexFor(tab.id)}
                 onClick={() => setActiveTab(tab.id)}
                 className={`relative z-[1] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                   selected
@@ -345,6 +348,11 @@ export function SettingsView({
       </nav>
 
       {activeTab === "general" && (
+        <div
+          role="tabpanel"
+          id="settings-panel-general"
+          aria-labelledby="settings-tab-general"
+        >
         <div className="surface-card p-5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold">
@@ -465,9 +473,15 @@ export function SettingsView({
             />
           </div>
         </div>
+        </div>
       )}
 
       {activeTab === "automation" && (
+        <div
+          role="tabpanel"
+          id="settings-panel-automation"
+          aria-labelledby="settings-tab-automation"
+        >
         <div className="grid grid-cols-1 gap-4 @lg:grid-cols-2">
           <div className="surface-card p-5 @lg:col-span-2">
             <div className="flex items-center justify-between gap-2">
@@ -749,9 +763,15 @@ export function SettingsView({
             </div>
           </div>
         </div>
+        </div>
       )}
 
       {activeTab === "clients" && (
+        <div
+          role="tabpanel"
+          id="settings-panel-clients"
+          aria-labelledby="settings-tab-clients"
+        >
         <div className="surface-card p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -906,7 +926,7 @@ export function SettingsView({
                       <div className="flex items-center gap-2.5">
                         <ToolBrandIcon toolId={ad.id} size="sm" decorative />
                         <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                          {ad.name}
+                          {getToolBrandMeta(ad.id, adapters).name}
                         </span>
                         <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
                           {ad.id}
@@ -968,9 +988,15 @@ export function SettingsView({
               })}
           </div>
         </div>
+        </div>
       )}
 
       {activeTab === "plugins" && (
+        <div
+          role="tabpanel"
+          id="settings-panel-plugins"
+          aria-labelledby="settings-tab-plugins"
+        >
         <div className="grid grid-cols-1 gap-4 @lg:grid-cols-2">
           <PluginCenterCard
             isTauriRuntime={isTauriRuntime}
@@ -994,7 +1020,7 @@ export function SettingsView({
                     <ToolBrandIcon toolId={ad.id} size="sm" decorative />
                     <div className="min-w-0">
                       <div className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
-                        {ad.name}
+                        {getToolBrandMeta(ad.id, adapters).name}
                       </div>
                       <div className="truncate text-xs text-zinc-500 dark:text-zinc-400">
                         {getToolBrandMeta(ad.id, adapters).tagline}
@@ -1130,9 +1156,15 @@ export function SettingsView({
             </div>
           )}
         </div>
+        </div>
       )}
 
       {activeTab === "about" && (
+        <div
+          role="tabpanel"
+          id="settings-panel-about"
+          aria-labelledby="settings-tab-about"
+        >
         <div className="grid grid-cols-1 gap-4 @lg:grid-cols-2">
           <UpdateCard />
           <div className="surface-card p-5 @lg:col-span-2">
@@ -1171,6 +1203,7 @@ export function SettingsView({
             </div>
           </div>
         </div>
+        </div>
       )}
 
       <ConfirmDialog
@@ -1178,7 +1211,7 @@ export function SettingsView({
         title={t("settings.restartConfirmTitle")}
         description={t("settings.restartConfirmDesc", {
           count: pendingRestartAgents.length,
-          names: pendingRestartAgents.join("、"),
+          names: formatNameList(pendingRestartAgents, resolvedLocale),
         })}
         confirmLabel={t("settings.restartConfirmBtn")}
         onCancel={() => setRestartConfirmOpen(false)}

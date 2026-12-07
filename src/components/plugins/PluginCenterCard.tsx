@@ -31,14 +31,29 @@ import {
 } from "lucide-react";
 import { setPluginCatalog } from "../../domain/pluginCatalog";
 import { useI18n } from "../../i18n";
+import { getBuiltinCopy } from "../../domain/toolRegistry";
 import type { PluginCapability, PluginItemDto } from "../../types/plugin";
 import { AgentBrandIcon, type AgentIconKind } from "../AgentBrandIcon";
 import { ToolBrandIcon } from "../ToolBrandIcon";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { PluginAddDialog } from "./PluginAddDialog";
+import { PluginKindBadge } from "./PluginKindBadge";
 
 type PluginModuleFilter = "all" | "egress" | "ingress";
 type PluginDirection = "egress" | "ingress";
+
+/**
+ * 插件名与标语以 i18n 词典为单一真相源，词典没登记该 id 时回落到 manifest 自带文案。
+ * 直接在渲染期调用（不要塞进 useMemo 依赖 —— 见交接文档对 React Compiler 的约束）。
+ */
+function pluginCopy(plugin: PluginItemDto): { name: string; shortTagline: string } {
+  const copy = getBuiltinCopy(plugin.id);
+  return {
+    name: copy.name ?? plugin.name,
+    // 空串交给调用处的 `|| id · v版本` 兜底，避免吞掉外部插件的版本信息。
+    shortTagline: copy.short ?? plugin.brand?.shortTagline ?? "",
+  };
+}
 
 function PluginMark({
   plugin,
@@ -61,25 +76,18 @@ function DragPreviewRow({
   plugin: PluginItemDto;
   direction: PluginDirection;
 }) {
-  const { t } = useI18n();
   return (
     <div className="flex select-none items-center gap-2.5 rounded-xl border border-zinc-200 bg-white px-2.5 py-2.5 shadow-2xl ring-1 ring-black/5 dark:border-white/15 dark:bg-zinc-900">
       <PluginMark plugin={plugin} direction={direction} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
           <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-            {plugin.name}
+            {pluginCopy(plugin).name}
           </span>
-          <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-            {plugin.kind === "hybrid"
-              ? t("plugins.hybridBadge")
-              : plugin.kind === "ingress"
-                ? t("plugins.kindIngress")
-                : t("plugins.kindEgress")}
-          </span>
+          <PluginKindBadge kind={plugin.kind} />
         </div>
         <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-          {plugin.brand.shortTagline || `${plugin.id} · v${plugin.version}`}
+          {pluginCopy(plugin).shortTagline || `${plugin.id} · v${plugin.version}`}
         </p>
       </div>
       <GripVertical className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
@@ -134,9 +142,9 @@ function SortablePluginRow({
         zIndex: isDragging ? 1 : undefined,
         willChange: "transform",
       }}
-      className={`group transition-colors ${
+      className={`group transition-[background-color,opacity,box-shadow] ${
         isDragging
-          ? "opacity-30"
+          ? "scale-[0.98] opacity-40 shadow-float"
           : "hover:bg-zinc-50/80 dark:hover:bg-white/[0.03]"
       }`}
     >
@@ -147,6 +155,7 @@ function SortablePluginRow({
           {...attributes}
           {...(dragDisabled ? {} : listeners)}
           disabled={dragDisabled}
+          aria-disabled={dragDisabled || undefined}
           aria-label={t("plugins.dragAria")}
           title={
             dragDisabled ? t("plugins.reorderHintFiltered") : t("plugins.dragAria")
@@ -158,37 +167,28 @@ function SortablePluginRow({
 
         <PluginMark plugin={plugin} direction={direction} />
 
-        <div
-          {...(dragDisabled ? {} : listeners)}
-          className={`min-w-0 flex-1 select-none ${
-            dragDisabled ? "" : "cursor-grab active:cursor-grabbing"
-          }`}
-        >
+        <div className="min-w-0 flex-1 select-text">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-              {plugin.name}
+              {pluginCopy(plugin).name}
             </span>
             {!plugin.enabled && (
-              <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+              <span className="badge badge-neutral">
                 {t("plugins.disabledBadge")}
               </span>
             )}
             {plugin.kind === "hybrid" && (
-              <span className="rounded bg-teal-500/12 px-1.5 py-0.5 text-[10px] text-teal-700 dark:bg-teal-400/15 dark:text-teal-300">
-                {t("plugins.hybridBadge")}
-              </span>
+              <span className="badge badge-brand">{t("plugins.hybridBadge")}</span>
             )}
-            <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+            <span className="badge badge-neutral">
               {transportLabel[plugin.transport]}
             </span>
             {plugin.source === "external" && (
-              <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-700 dark:bg-sky-400/15 dark:text-sky-300">
-                {t("plugins.externalBadge")}
-              </span>
+              <span className="badge badge-info">{t("plugins.externalBadge")}</span>
             )}
           </div>
           <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-            {plugin.brand.shortTagline || `${plugin.id} · v${plugin.version}`}
+            {pluginCopy(plugin).shortTagline || `${plugin.id} · v${plugin.version}`}
           </p>
         </div>
 
@@ -233,7 +233,7 @@ function SortablePluginRow({
               action: plugin.enabled
                 ? t("plugins.actionDisable")
                 : t("plugins.actionEnable"),
-              name: plugin.name,
+              name: pluginCopy(plugin).name,
             })}
             disabled={busy}
             onClick={() => onToggle(plugin)}
@@ -377,7 +377,7 @@ export function PluginCenterCard({
       applyList(next);
       onToast(
         t("plugins.toggledToast", {
-          name: plugin.name,
+          name: pluginCopy(plugin).name,
           state: !plugin.enabled ? t("common.enabled") : t("common.disabled"),
         }),
         "success"
@@ -513,7 +513,7 @@ export function PluginCenterCard({
         pluginId: plugin.id,
       });
       applyList(next);
-      onToast(t("plugins.removedBuiltinToast", { name: plugin.name }), "success");
+      onToast(t("plugins.removedBuiltinToast", { name: pluginCopy(plugin).name }), "success");
     } catch (e) {
       onToast(String(e), "error");
     } finally {
@@ -551,8 +551,8 @@ export function PluginCenterCard({
       applyList(next);
       onToast(
         plugin.overridesBuiltin
-          ? t("plugins.removedOverrideToast", { name: plugin.name })
-          : t("plugins.removedToast", { name: plugin.name }),
+          ? t("plugins.removedOverrideToast", { name: pluginCopy(plugin).name })
+          : t("plugins.removedToast", { name: pluginCopy(plugin).name }),
         "success"
       );
     } catch (e) {
@@ -587,7 +587,7 @@ export function PluginCenterCard({
   const searchMatch = (plugin: PluginItemDto) => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
-    return [plugin.name, plugin.id, plugin.brand.shortTagline]
+    return [pluginCopy(plugin).name, plugin.id, pluginCopy(plugin).shortTagline]
       .join(" ")
       .toLowerCase()
       .includes(q);
@@ -789,7 +789,8 @@ export function PluginCenterCard({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={t("plugins.searchPlaceholder")}
-                className="w-full rounded-lg border border-zinc-200 bg-white py-1.5 pl-8 pr-3 text-xs text-zinc-800 outline-none transition focus:border-sky-400 focus:ring-2 focus:ring-sky-500/15 dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-100"
+                aria-label={t("plugins.searchAria")}
+                className="field-input w-full py-1.5 pr-8 pl-8 text-xs"
               />
             </div>
           </div>

@@ -226,6 +226,27 @@ export interface LedgerStatusView {
 }
 
 /**
+ * 状态色板 —— 台账与详情抽屉的唯一来源。
+ *
+ * 此前两处各自定义了一份 TONE_TEXT/TONE_DOT，结果「健康」在台账里是灰色、
+ * 在抽屉里是绿色：同一个账号在两个视图呈现相反的信号色。
+ * 现在统一到一处，两边引用同一份定义。
+ */
+export const LEDGER_TONE_TEXT: Record<LedgerStatusView["tone"], string> = {
+  ok: "text-emerald-700 dark:text-emerald-300",
+  warn: "text-amber-700 dark:text-amber-300",
+  danger: "text-rose-700 dark:text-rose-300",
+  muted: "text-zinc-500 dark:text-zinc-400",
+};
+
+export const LEDGER_TONE_DOT: Record<LedgerStatusView["tone"], string> = {
+  ok: "bg-emerald-500",
+  warn: "bg-amber-500",
+  danger: "bg-rose-500",
+  muted: "bg-zinc-400",
+};
+
+/**
  * 状态列只表达「可用性」这一条轴。
  * 本机挂载（isActiveOnClient）与签到状态（claimStatus）是另外两条正交轴，
  * 分别用名称前的圆点、行内领取按钮的启停态表达，不再挤进同一列。

@@ -28,6 +28,54 @@ mod e2e_tests {
     use std::collections::HashSet;
     use std::path::PathBuf;
 
+    /// Codex 桌面版对**全部**内置出口，在网关默认运行时（Responses 增量流式开启）
+    /// 下都必须判为「协议兼容」。
+    ///
+    /// 这条用例直接使用真实的内置注册表（而不是手写画像），因此任何一方改动
+    /// ——入口协议、出口协议、能力声明、兼容判定逻辑——都会被它抓到。
+    /// 它就是 v0.9.0 那道 `tools.is_empty()` 门禁导致 Codex 全线降级的回归守卫。
+    #[test]
+    fn codex_desktop_is_compatible_with_every_builtin_egress_by_default() {
+        let reg = PluginRegistry::new_with_builtins();
+        let ingress = reg
+            .ingress_profile("codex_desktop")
+            .expect("内置 Codex 入口画像");
+        let matrix = BridgeMatrix::default_kernel();
+        let runtime = RuntimeStreamingProfile {
+            responses_incremental: true,
+        };
+
+        let ids: Vec<String> = reg.egress_ids().into_iter().collect();
+        assert!(!ids.is_empty(), "内置出口注册表为空");
+
+        let mut not_compatible = Vec::new();
+        let mut checked = 0usize;
+        for id in &ids {
+            let Some(egress) = reg.egress_profile(id) else {
+                continue;
+            };
+            checked += 1;
+            let report = CompatibilityEngine::evaluate(ingress, egress, None, &matrix, runtime);
+            if report.level != CompatibilityLevel::Compatible {
+                not_compatible.push(format!(
+                    "{id}: level={:?} transport={:?} issues={:?}",
+                    report.level,
+                    report.transport_mode,
+                    report
+                        .issues
+                        .iter()
+                        .map(|i| i.code.clone())
+                        .collect::<Vec<_>>()
+                ));
+            }
+        }
+        assert!(checked > 0, "没有任何内置出口可供校验");
+        assert!(
+            not_compatible.is_empty(),
+            "以下内置出口对 Codex 仍被判为非兼容：{not_compatible:?}"
+        );
+    }
+
     #[test]
     fn reference_qoder_ingress_and_codex_egress_plugins_validate_and_match_compatibly() {
         let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

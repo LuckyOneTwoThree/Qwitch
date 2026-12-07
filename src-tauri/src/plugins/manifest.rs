@@ -157,6 +157,17 @@ pub struct EgressConstraints {
     pub strip_temperature_on_reasoning: bool,
     #[serde(default)]
     pub system_prompt_policy: SystemPromptPolicy,
+    /// 该出口的上游是否「读全量响应再转换」。
+    ///
+    /// Trae CN / Qoder CN 这类私有 SSE 上游无法逐帧透传：网关必须先把整段上游
+    /// 响应读完，再转换成 OpenAI chunk。于是**无论客户端是什么协议**，正文都要等
+    /// 整轮生成结束才成块到达。
+    ///
+    /// 这与「跨协议桥接是否增量」是两个正交的维度：前者是出口自身的能力边界，
+    /// 后者取决于入口/出口协议组合。兼容徽标按后者判定（协议组合是否可用），
+    /// 但必须把前者作为说明透出，否则「协议兼容」会让人误以为正文会逐块流出来。
+    #[serde(default)]
+    pub upstream_buffers_response: bool,
 }
 
 fn default_auth_scheme() -> String {

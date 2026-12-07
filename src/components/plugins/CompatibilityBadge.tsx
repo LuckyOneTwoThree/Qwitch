@@ -41,7 +41,10 @@ export const CompatibilityBadge = React.memo(function CompatibilityBadge({
         i.code === "REASONING_SIGNATURE_STRIPPED" ||
         // 跨协议工具末尾整块是 Codex 等跨协议入口的常态形态，
         // 不展示的话用户只看到「协议兼容」却不知道工具调用是整块到达的。
-        i.code === "CROSS_PROTOCOL_TOOL_BLOCKED"
+        i.code === "CROSS_PROTOCOL_TOOL_BLOCKED" ||
+        // 出口上游自身「读全量再转换」时正文会成块到达，
+        // 同样需要在徽标上如实说明，避免「协议兼容」被误读成「逐块流式」。
+        i.code === "UPSTREAM_BUFFERS_RESPONSE"
     )
     .map((i) => `• ${i.title}: ${i.detail}`);
   if (report.autoShapers.length > 0) {

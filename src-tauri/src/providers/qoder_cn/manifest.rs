@@ -29,7 +29,11 @@ pub fn manifest() -> PluginManifest {
                 local_snapshot_token_files: vec!["decrypted_token.txt".to_string()],
             },
             provides: standard_egress_provides(),
-            constraints: EgressConstraints::default(),
+            constraints: EgressConstraints {
+                // Trae 上游是私有 SSE，必须读全量再转 OpenAI chunk，正文不会逐块到达。
+                upstream_buffers_response: true,
+                ..Default::default()
+            },
             declarative_http: None,
             default_models: Vec::new(),
         },

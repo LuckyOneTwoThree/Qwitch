@@ -399,6 +399,17 @@ impl CompatibilityEngine {
                 suggestion: None,
             });
         }
+        if egress.constraints.upstream_buffers_response {
+            // 出口自身的上游是「读全量再转换」的私有 SSE：正文必然成块到达，
+            // 与协议组合无关，因此只作为事实说明，不改变兼容级别。
+            issues.push(CompatibilityIssue {
+                severity: IssueSeverity::AutoShaped,
+                code: "UPSTREAM_BUFFERS_RESPONSE".into(),
+                title: "该出口上游为读全量再转换".into(),
+                detail: "该出口的上游使用私有 SSE 格式，网关必须先把整段上游响应读完再转换成标准 chunk，因此正文会成块到达，而不是逐块流式。这是出口自身的能力边界，与入口协议无关。".into(),
+                suggestion: None,
+            });
+        }
         if in_proto != out_proto
             && bridge.strips_reasoning_signature
             && (ingress.requires.thinking || ingress.optional.thinking)
@@ -577,6 +588,7 @@ mod tests {
                 disallow_store: true,
                 strip_temperature_on_reasoning: true,
                 system_prompt_policy: SystemPromptPolicy::Standard,
+                upstream_buffers_response: false,
             },
             ..Default::default()
         }
@@ -931,6 +943,24 @@ mod tests {
         assert_eq!(report.level, CompatibilityLevel::Degraded);
         assert_eq!(report.transport_mode, TransportMode::BufferedTranslate);
         assert!(report.issues.iter().any(|i| i.code == "BUFFERED_TEXT_STREAM"));
+    }
+
+    /// 出口上游自身「读全量再转换」时，兼容级别不变（那是出口的能力边界，
+    /// 与入口协议无关），但必须把「正文成块到达」作为事实说明透出。
+    #[test]
+    fn buffering_upstream_egress_stays_compatible_but_is_disclosed() {
+        let mut egress = subscription_chat_egress();
+        egress.constraints.upstream_buffers_response = true;
+        let report = CompatibilityEngine::evaluate(
+            &codex_desktop_ingress(),
+            &egress,
+            None,
+            &BridgeMatrix::default_kernel(),
+            runtime_responses_incremental(),
+        );
+        assert_eq!(report.level, CompatibilityLevel::Compatible);
+        assert!(report.issues.iter().any(|i| i.code == "UPSTREAM_BUFFERS_RESPONSE"
+            && i.severity == IssueSeverity::AutoShaped));
     }
 
     fn standard_egress() -> EgressProvides {

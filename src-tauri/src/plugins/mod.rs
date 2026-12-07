@@ -74,6 +74,33 @@ mod e2e_tests {
             not_compatible.is_empty(),
             "以下内置出口对 Codex 仍被判为非兼容：{not_compatible:?}"
         );
+
+        // 出口自身的「读全量再转换」能力边界必须如实登记：
+        // Trae CN / Qoder CN 是私有 SSE 上游，正文会成块到达；其余内置出口是真流式。
+        let mut buffering = Vec::new();
+        let mut streaming = Vec::new();
+        for id in &ids {
+            let Some(egress) = reg.egress_profile(id) else {
+                continue;
+            };
+            if egress.constraints.upstream_buffers_response {
+                buffering.push(id.clone());
+            } else {
+                streaming.push(id.clone());
+            }
+        }
+        assert!(
+            buffering.contains(&"trae_cn".to_string()) && buffering.contains(&"qoder_cn".to_string()),
+            "Trae CN / Qoder CN 属于读全量再转换的私有 SSE 上游，必须标记上游缓冲：{buffering:?}"
+        );
+        assert!(
+            !streaming.contains(&"trae_cn".to_string()),
+            "Trae CN 不应同时出现在真流式列表里"
+        );
+        assert!(
+            streaming.contains(&"workbuddy".to_string()),
+            "WorkBuddy 成功路径是逐帧透传，不应被标为上游缓冲：{streaming:?}"
+        );
     }
 
     #[test]

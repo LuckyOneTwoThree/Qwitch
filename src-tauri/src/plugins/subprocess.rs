@@ -59,7 +59,7 @@ async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
         }
         if let Some(pos) = available.iter().position(|&b| b == b'\n') {
             if buf.len() + pos > max_bytes {
-                return Err(format!("插件单行输出超过 {} 字节上限", max_bytes));
+                return Err(format!("ERR_PLUGIN_LINE_TOO_LONG|{}", max_bytes));
             }
             buf.extend_from_slice(&available[..pos]);
             reader.consume(pos + 1);
@@ -69,7 +69,7 @@ async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
             return Ok(Some(String::from_utf8_lossy(&buf).into_owned()));
         }
         if buf.len() + available.len() > max_bytes {
-            return Err(format!("插件单行输出超过 {} 字节上限", max_bytes));
+            return Err(format!("ERR_PLUGIN_LINE_TOO_LONG|{}", max_bytes));
         }
         let len = available.len();
         buf.extend_from_slice(available);

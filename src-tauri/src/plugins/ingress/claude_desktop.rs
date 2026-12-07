@@ -17,7 +17,7 @@ pub struct ClaudeDesktopPlugin;
 pub(crate) fn write_json_deployment_mode_3p(path: &Path) -> Result<(), String> {
     let mut doc: Value = match std::fs::read_to_string(path) {
         Ok(s) if !s.trim().is_empty() => serde_json::from_str(&s)
-            .map_err(|e| format!("ERR_CLAUDE_JSON_UNPARSEABLE|{}：{e}", path.display()))?,
+            .map_err(|e| format!("ERR_CLAUDE_JSON_UNPARSEABLE|{}: {e}", path.display()))?,
         _ => json!({}),
     };
     if let Some(obj) = doc.as_object_mut() {

@@ -107,7 +107,7 @@ impl AgentId {
         if Self::is_valid(&raw) {
             Ok(Self(raw))
         } else {
-            Err(format!("无效 Agent ID: {raw}"))
+            Err(format!("ERR_INVALID_AGENT_ID|{raw}"))
         }
     }
 

@@ -309,7 +309,7 @@ pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<()
     let spec = client_spec(tool_id).ok_or_else(|| format!("未知或不支持的工具: {tool_id}"))?;
 
     let Some(file_name) = executable.file_name().and_then(|n| n.to_str()) else {
-        return Err(format!("客户端路径非法: {}", executable.display()));
+        return Err(format!("ERR_CLIENT_PATH_ILLEGAL|{}", executable.display()));
     };
 
     #[cfg(target_os = "macos")]
@@ -317,13 +317,13 @@ pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<()
         let name_ok = spec.mac_app_names.iter().any(|n| n == &file_name);
         if !name_ok {
             return Err(format!(
-                "客户端可执行文件名不受支持：{file_name}（{tool_id} 允许：{}）",
+                "ERR_CLIENT_FILENAME_UNSUPPORTED|{file_name} ({tool_id}: {})",
                 spec.mac_app_names.join(" / ")
             ));
         }
         if executable.extension().and_then(|e| e.to_str()) != Some("app") {
             return Err(format!(
-                "客户端路径必须是 .app bundle：{}",
+                "ERR_CLIENT_PATH_MUST_BE_APP|{}",
                 executable.display()
             ));
         }
@@ -337,7 +337,7 @@ pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<()
             .unwrap_or(false);
         if !has_binary {
             return Err(format!(
-                "客户端 bundle 内缺少可执行文件：{}",
+                "ERR_CLIENT_BUNDLE_MISSING_EXE|{}",
                 macos_dir.display()
             ));
         }
@@ -351,7 +351,7 @@ pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<()
             .any(|n| n.eq_ignore_ascii_case(file_name));
         if !name_ok {
             return Err(format!(
-                "客户端可执行文件名不受支持：{file_name}（{tool_id} 允许：{}）",
+                "ERR_CLIENT_FILENAME_UNSUPPORTED|{file_name} ({tool_id}: {})",
                 spec.win_exe_names.join(" / ")
             ));
         }
@@ -361,14 +361,17 @@ pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<()
             .map(|e| !e.eq_ignore_ascii_case("exe"))
             .unwrap_or(true)
         {
-            return Err(format!("客户端路径必须是 .exe：{}", executable.display()));
+            return Err(format!(
+                "ERR_CLIENT_PATH_MUST_BE_EXE|{}",
+                executable.display()
+            ));
         }
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (spec, file_name);
-        return Err("当前操作系统暂不支持客户端路径覆盖".to_string());
+        return Err("ERR_CLIENT_PATH_OVERRIDE_UNSUPPORTED".to_string());
     }
 
     // 目录白名单：仅允许受信任的安装位置或用户主目录之下
@@ -399,7 +402,7 @@ pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<()
     }
 
     if allowed_roots.is_empty() {
-        return Err("无法确定受信任的安装目录，已拒绝启动客户端".into());
+        return Err("ERR_TRUSTED_INSTALL_DIR_UNKNOWN".into());
     }
     if !allowed_roots.iter().any(|root| {
         std::fs::canonicalize(root)
@@ -410,9 +413,7 @@ pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<()
         // 可操作指引写清楚：Windows 上装到 D:\Software 之类会命中这里，而 macOS
         // 上 /Applications 几乎天然覆盖，所以文案必须显式告诉用户该放哪里。
         return Err(format!(
-            "客户端路径不在受信任的安装目录内：{}\n允许的根目录：{}\n\
-             请把客户端安装在上述目录之一（Windows 默认安装位置通常是 \
-             %LOCALAPPDATA%\\Programs），或将其移动到用户主目录下后重试。",
+            "ERR_CLIENT_PATH_OUTSIDE_TRUSTED|{} ({})",
             canonical.display(),
             allowed_roots
                 .iter()

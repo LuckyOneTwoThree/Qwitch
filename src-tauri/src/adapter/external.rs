@@ -674,31 +674,28 @@ fn collect_adapter_files_for_hash(
         let meta = std::fs::symlink_metadata(&path)
             .map_err(|e| format!("读取插件文件元数据失败 {}: {e}", path.display()))?;
         if meta.file_type().is_symlink() {
-            return Err(format!(
-                "外部插件目录不允许包含符号链接: {}",
-                path.display()
-            ));
+            return Err(format!("ERR_PLUGIN_DIR_SYMLINK|{}", path.display()));
         }
         if meta.is_dir() {
             if depth >= MAX_HASH_DEPTH {
-                return Err("外部插件目录层级过深（超过 4 层）".into());
+                return Err("ERR_PLUGIN_DIR_TOO_DEEP".into());
             }
             collect_adapter_files_for_hash(root, canon_root, &path, depth + 1, total_bytes, out)?;
         } else if meta.is_file() {
             if out.len() >= MAX_HASH_FILES {
-                return Err("外部插件文件数量超过 500 个上限".into());
+                return Err("ERR_EXTERNAL_DIR_TOO_MANY_FILES|500".into());
             }
             let len = meta.len();
             *total_bytes = total_bytes
                 .checked_add(len)
                 .ok_or_else(|| "外部插件总大小溢出".to_string())?;
             if *total_bytes > MAX_HASH_TOTAL_BYTES {
-                return Err("外部插件目录总大小超过 32MB 上限".into());
+                return Err("ERR_PLUGIN_DIR_TOO_LARGE".into());
             }
             let canon_file = std::fs::canonicalize(&path)
                 .map_err(|e| format!("解析插件文件路径失败 {}: {e}", path.display()))?;
             if !canon_file.starts_with(canon_root) {
-                return Err(format!("外部插件文件逃逸根目录: {}", path.display()));
+                return Err(format!("ERR_EXTERNAL_FILE_ESCAPES_ROOT|{}", path.display()));
             }
             let rel = path
                 .strip_prefix(root)
@@ -715,7 +712,7 @@ fn collect_adapter_files_for_hash(
                 .map_err(|e| format!("读取插件文件失败 {}: {e}", path.display()))?;
             out.push((rel_norm, bytes));
         } else {
-            return Err(format!("外部插件目录包含非常规文件: {}", path.display()));
+            return Err(format!("ERR_EXTERNAL_UNUSUAL_FILE|{}", path.display()));
         }
     }
     Ok(())

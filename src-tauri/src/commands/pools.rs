@@ -531,7 +531,7 @@ pub async fn update_gateway_port_cmd(
             PortProbe::InUse => {
                 return Err(format!("ERR_PORT_IN_USE|{port}"));
             }
-            PortProbe::Unavailable(e) => return Err(format!("ERR_PORT_UNAVAILABLE|{port}：{e}")),
+            PortProbe::Unavailable(e) => return Err(format!("ERR_PORT_UNAVAILABLE|{port}: {e}")),
         }
     }
     if was_running {
@@ -640,7 +640,7 @@ pub async fn update_gateway_port_cmd(
     emit_workspace_updated(&app);
     if !sync_errors.is_empty() {
         return Err(format!(
-            "ERR_GATEWAY_PORT_SYNC_PARTIAL|{port}（{}）",
+            "ERR_GATEWAY_PORT_SYNC_PARTIAL|{port} ({})",
             sync_errors.join("；")
         ));
     }

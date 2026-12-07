@@ -327,7 +327,7 @@ impl DeclarativeIngressPlugin {
         let format_lower = self.spec.patch.format.trim().to_ascii_lowercase();
         if !matches!(format_lower.as_str(), "json" | "jsonc") {
             return Err(format!(
-                "ERR_DECLARATIVE_FORMAT_UNSUPPORTED|{}（{}）",
+                "ERR_DECLARATIVE_FORMAT_UNSUPPORTED|{} ({})",
                 self.id, self.spec.patch.format
             ));
         }

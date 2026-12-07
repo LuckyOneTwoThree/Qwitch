@@ -114,7 +114,7 @@ fn apply_egress_auth_patch(env: &mut CredentialEnvelope, patch: &Value) -> Resul
         ..
     } = &mut env.payload
     else {
-        return Err("authPatch 仅支持 Token 凭据".into());
+        return Err("ERR_AUTHPATCH_TOKEN_ONLY".into());
     };
     let string_field = |names: &[&str]| {
         names.iter().find_map(|name| {
@@ -166,7 +166,7 @@ async fn persist_egress_auth_patch(
         .map_err(|e| format!("读取凭据失败: {e}"))?;
     if summary.tool_id != tool_id {
         return Err(format!(
-            "authPatch 账号工具不匹配: 期望 {tool_id}，实际 {}",
+            "ERR_AUTHPATCH_TOOL_MISMATCH|{tool_id} ≠ {}",
             summary.tool_id
         ));
     }
@@ -456,7 +456,7 @@ impl GatewayRuntime {
 
     pub fn set_port(&self, port: u16) -> Result<(), String> {
         if port < 1024 {
-            return Err("端口必须 >= 1024".into());
+            return Err("ERR_PORT_TOO_LOW".into());
         }
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.port = port;
@@ -587,7 +587,7 @@ impl GatewayRuntime {
             .await
             .map_err(|e| format!("无法绑定网关端口 {host}:{port}: {e}"))?;
         if self.lifecycle_gen.load(std::sync::atomic::Ordering::SeqCst) != gen_at_start {
-            return Err("网关在启动过程中被停止".into());
+            return Err("ERR_GATEWAY_STOPPED_DURING_START".into());
         }
         let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
         let (tx, mut rx) = oneshot::channel::<()>();
@@ -647,7 +647,7 @@ impl GatewayRuntime {
             if self.lifecycle_gen.load(std::sync::atomic::Ordering::SeqCst) != gen_at_start {
                 let _ = tx.send(());
                 handle.abort();
-                return Err("网关在启动过程中被停止".into());
+                return Err("ERR_GATEWAY_STOPPED_DURING_START".into());
             }
             g.running = true;
             g.port = bound_port;

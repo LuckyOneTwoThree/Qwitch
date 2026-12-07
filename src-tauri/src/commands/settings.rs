@@ -343,7 +343,7 @@ pub async fn save_app_settings(
             }
             let p = std::path::Path::new(trimmed);
             if !p.is_absolute() || !p.exists() {
-                return Err(format!("ERR_CLIENT_PATH_INVALID|{tool}：{trimmed}"));
+                return Err(format!("ERR_CLIENT_PATH_INVALID|{tool}: {trimmed}"));
             }
             // 与启动前的复核保持一致：此处提前拒绝「指向系统二进制」等危险路径，
             // 让用户在设置保存阶段就得到明确反馈，而不是等到切号/启动时才失败。

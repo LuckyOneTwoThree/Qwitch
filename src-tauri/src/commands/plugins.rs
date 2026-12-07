@@ -228,7 +228,7 @@ pub(crate) fn build_external_ingress_plugin(
         PluginTransport::Declarative => DeclarativeIngressPlugin::from_manifest(manifest)
             .map(|p| Some(Arc::new(p) as Arc<dyn IngressPlugin>)),
         PluginTransport::Subprocess | PluginTransport::Builtin => Err(format!(
-            "ERR_PLUGIN_TRANSPORT_UNSUPPORTED|{}（{:?}）",
+            "ERR_PLUGIN_TRANSPORT_UNSUPPORTED|{} ({:?})",
             manifest.id, manifest.transport
         )),
     }

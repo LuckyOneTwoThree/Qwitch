@@ -54,7 +54,7 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
     }
     if manifest.schema_version != 2 {
         return Err(format!(
-            "ERR_PLUGIN_SCHEMA_UNSUPPORTED|{}（{}）",
+            "ERR_PLUGIN_SCHEMA_UNSUPPORTED|{} ({})",
             manifest.id, manifest.schema_version
         ));
     }
@@ -117,7 +117,7 @@ fn validate_min_qwitch_version(manifest: &PluginManifest) -> Result<(), String> 
         .map_err(|e| format!("读取当前 Qwitch 版本失败：{e}"))?;
     if current < min {
         return Err(format!(
-            "ERR_PLUGIN_MIN_VERSION|{}（{min} → {current}）",
+            "ERR_PLUGIN_MIN_VERSION|{} ({min} → {current})",
             manifest.id
         ));
     }

@@ -1410,7 +1410,10 @@ pub(crate) async fn probe_lobsterai_models(
         .await
         .map_err(|e| format!("请求有道龙虾模型目录失败: {}", e.without_url()))?;
     if !resp.status().is_success() {
-        return Err(format!("有道龙虾模型目录返回 HTTP {}", resp.status()));
+        return Err(format!(
+            "ERR_MODEL_CATALOG_HTTP_LOBSTERAI|{}",
+            resp.status()
+        ));
     }
     let json: Value = resp
         .json()
@@ -1418,7 +1421,7 @@ pub(crate) async fn probe_lobsterai_models(
         .map_err(|e| format!("解析有道龙虾模型目录失败: {e}"))?;
     let models = parse_lobsterai_models(&json);
     if models.is_empty() {
-        Err("有道龙虾模型目录解析结果为空".into())
+        Err("ERR_MODEL_CATALOG_EMPTY_LOBSTERAI".into())
     } else {
         Ok(models)
     }
@@ -1727,7 +1730,10 @@ pub(crate) async fn probe_doubao_work_live_models(
         .await
         .map_err(|e| format!("请求豆包工作模型目录失败: {}", e.without_url()))?;
     if !resp.status().is_success() {
-        return Err(format!("豆包工作模型目录返回 HTTP {}", resp.status()));
+        return Err(format!(
+            "ERR_MODEL_CATALOG_HTTP_DOUBAOWORK|{}",
+            resp.status()
+        ));
     }
     let json: Value = resp
         .json()
@@ -1735,7 +1741,7 @@ pub(crate) async fn probe_doubao_work_live_models(
         .map_err(|e| format!("解析豆包工作模型目录失败: {e}"))?;
     let models = parse_doubao_brief_list(&json);
     if models.is_empty() {
-        Err("豆包工作模型目录解析结果为空".into())
+        Err("ERR_MODEL_CATALOG_EMPTY_DOUBAOWORK".into())
     } else {
         Ok(models)
     }
@@ -1770,7 +1776,7 @@ pub(crate) fn probe_doubao_work_models() -> Result<Vec<UpstreamModelOption>, Str
         }
     }
     if candidates.is_empty() {
-        return Err("未找到豆包工作的模型缓存（需先用 magpie 的 doubao-work 插件登录一次）".into());
+        return Err("ERR_DOUBAOWORK_CACHE_MISSING".into());
     }
     // 新缓存优先（文件名固定，按修改时间排序）
     candidates.sort_by_key(|p| {
@@ -1787,7 +1793,7 @@ pub(crate) fn probe_doubao_work_models() -> Result<Vec<UpstreamModelOption>, Str
             return Ok(models);
         }
     }
-    Err("豆包工作的模型缓存为空或格式已变".into())
+    Err("ERR_DOUBAOWORK_CACHE_INVALID".into())
 }
 
 /// 解析 magpie 的 `models.json`：`{ "models": { "<id>": { "label"|"name" } } }`。
@@ -1848,7 +1854,7 @@ pub(crate) fn probe_codearts_client_models() -> Result<Vec<UpstreamModelOption>,
         }
     }
     if logs.is_empty() {
-        return Err("未找到码道客户端日志：请先启动一次 CodeArts 客户端".into());
+        return Err("ERR_CODEARTS_LOG_MISSING".into());
     }
     // 新日志优先：配置在每次启动时写入
     logs.sort_by_key(|p| {
@@ -1866,7 +1872,7 @@ pub(crate) fn probe_codearts_client_models() -> Result<Vec<UpstreamModelOption>,
             return Ok(models);
         }
     }
-    Err("码道客户端日志中未找到模型清单（请打开一次客户端后再刷新）".into())
+    Err("ERR_CODEARTS_CATALOG_MISSING".into())
 }
 
 fn codearts_log_dirs() -> Vec<PathBuf> {
@@ -1975,7 +1981,10 @@ pub(crate) async fn probe_workbuddy_models(
         .await
         .map_err(|e| format!("请求 WorkBuddy 模型目录失败: {}", e.without_url()))?;
     if !resp.status().is_success() {
-        return Err(format!("WorkBuddy 模型目录返回 HTTP {}", resp.status()));
+        return Err(format!(
+            "ERR_MODEL_CATALOG_HTTP_WORKBUDDY|{}",
+            resp.status()
+        ));
     }
     let json: Value = resp
         .json()
@@ -1983,7 +1992,7 @@ pub(crate) async fn probe_workbuddy_models(
         .map_err(|e| format!("解析 WorkBuddy 模型目录失败: {e}"))?;
     let parsed = parse_workbuddy_v3_config(&json);
     if parsed.is_empty() {
-        Err("WorkBuddy 模型目录解析结果为空".into())
+        Err("ERR_MODEL_CATALOG_EMPTY_WORKBUDDY".into())
     } else {
         Ok(parsed)
     }
@@ -2028,7 +2037,7 @@ pub(crate) async fn probe_qoder_cn_models(
         .await
         .map_err(|e| format!("请求 Qoder 模型目录失败: {}", e.without_url()))?;
     if !resp.status().is_success() {
-        return Err(format!("Qoder 模型目录返回 HTTP {}", resp.status()));
+        return Err(format!("ERR_MODEL_CATALOG_HTTP_QODER|{}", resp.status()));
     }
     let json: Value = resp
         .json()
@@ -2036,7 +2045,7 @@ pub(crate) async fn probe_qoder_cn_models(
         .map_err(|e| format!("解析 Qoder 模型目录失败: {e}"))?;
     let parsed = parse_qoder_model_list(&json);
     if parsed.is_empty() {
-        Err("Qoder 模型目录解析结果为空".into())
+        Err("ERR_MODEL_CATALOG_EMPTY_QODER".into())
     } else {
         Ok(parsed)
     }
@@ -2143,9 +2152,9 @@ pub(crate) async fn probe_trae_cn_models(
 
     if parsed.is_empty() {
         if !batch_status.is_success() {
-            return Err(format!("Trae CN 模型目录返回 HTTP {batch_status}"));
+            return Err(format!("ERR_MODEL_CATALOG_HTTP_TRAE_CN|{batch_status}"));
         }
-        Err("Trae CN 模型目录解析结果为空".into())
+        Err("ERR_MODEL_CATALOG_EMPTY_TRAE_CN".into())
     } else {
         let _ = TRAE_APP_VERSION;
         Ok(parsed)
@@ -2181,7 +2190,7 @@ pub(crate) async fn probe_minimax_code_cn_models(
             .map_err(|e| format!("匿名回退请求 MiniMax 模型目录失败: {}", e.without_url()))?;
     }
     if !resp.status().is_success() {
-        return Err(format!("MiniMax 模型目录返回 HTTP {}", resp.status()));
+        return Err(format!("ERR_MODEL_CATALOG_HTTP_MINIMAX|{}", resp.status()));
     }
     let json: Value = resp
         .json()
@@ -2189,7 +2198,7 @@ pub(crate) async fn probe_minimax_code_cn_models(
         .map_err(|e| format!("解析 MiniMax 模型目录失败: {e}"))?;
     let parsed = parse_minimax_models(&json);
     if parsed.is_empty() {
-        Err("MiniMax 模型目录解析结果为空".into())
+        Err("ERR_MODEL_CATALOG_EMPTY_MINIMAX".into())
     } else {
         Ok(parsed)
     }
@@ -2237,14 +2246,17 @@ async fn try_probe_live_models(
                         if page > 0 && !all.is_empty() {
                             break;
                         }
-                        return Err(format!("请求自定义网关模型目录失败: {}", e.without_url()));
+                        return Err(format!(
+                            "ERR_CUSTOM_GATEWAY_FETCH_FAILED|{}",
+                            e.without_url()
+                        ));
                     }
                 };
                 if !resp.status().is_success() {
                     if page > 0 && !all.is_empty() {
                         break;
                     }
-                    return Err(format!("自定义网关模型目录返回 HTTP {}", resp.status()));
+                    return Err(format!("ERR_CUSTOM_GATEWAY_HTTP|{}", resp.status()));
                 }
                 let json: Value = match resp.json().await {
                     Ok(j) => j,
@@ -2252,7 +2264,7 @@ async fn try_probe_live_models(
                         if page > 0 && !all.is_empty() {
                             break;
                         }
-                        return Err(format!("解析自定义网关模型目录失败: {e}"));
+                        return Err(format!("ERR_CUSTOM_GATEWAY_PARSE_FAILED|{e}"));
                     }
                 };
                 all.extend(parse_openai_models_list("custom_api_key", &json));
@@ -2280,7 +2292,7 @@ async fn try_probe_live_models(
             }
             let deduped = dedup_model_options(all);
             if deduped.is_empty() {
-                Err("自定义网关模型目录解析结果为空".into())
+                Err("ERR_CUSTOM_GATEWAY_EMPTY".into())
             } else {
                 Ok(deduped)
             }
@@ -2321,7 +2333,7 @@ async fn try_probe_live_models(
             )
             .await
         }
-        other => Err(format!("工具 {other} 暂不支持实时模型目录探测")),
+        other => Err(format!("ERR_MODEL_CATALOG_UNSUPPORTED|{other}")),
     }
 }
 

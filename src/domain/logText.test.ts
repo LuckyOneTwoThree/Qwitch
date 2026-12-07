@@ -70,4 +70,34 @@ describe("formatLogMessage", () => {
     });
     expect(formatLogMessage(keepalive, "zh-TW")).toContain("背景已自動續期");
   });
+
+  it("renders failed rows by error code for non-Chinese locales", () => {
+    const failed = makeLog({
+      resultStatus: "failed",
+      errorCode: "RISK_TRIGGERED",
+      messageKey: "log.msg.operationFailed",
+      messageParams: JSON.stringify({ label: "主力号" }),
+      messageSanitized: "主力号 操作中止：触发上游风控",
+    });
+
+    // 英文：动作 + 按码摘要，不含中文原文
+    const en = formatLogMessage(failed, "en");
+    expect(en).toContain("主力号: operation aborted");
+    expect(en).toContain("Blocked by upstream risk control");
+    expect(en).not.toContain("触发上游风控");
+
+    // 中文：保留后端原文（信息最全）
+    expect(formatLogMessage(failed, "zh-CN")).toBe("主力号 操作中止：触发上游风控");
+    expect(formatLogMessage(failed, "zh-TW")).toBe("主力号 操作中止：触发上游风控");
+
+    // 缺 label 时回落原文，绝不输出半截摘要
+    const noLabel = makeLog({
+      resultStatus: "failed",
+      errorCode: "AUTH_EXPIRED",
+      messageKey: "log.msg.operationFailed",
+      messageSanitized: "操作中止：登录态失效",
+    });
+    expect(formatLogMessage(noLabel, "en")).toBe("操作中止：登录态失效");
+  });
+
 });

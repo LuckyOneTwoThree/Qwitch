@@ -29,7 +29,7 @@ use crate::platform::PlatformHost;
 
 #[derive(Debug, Error)]
 pub enum AdapterError {
-    #[error("[{code:?}] {message}")]
+    #[error("ERR_UNIFIED_{code}|{message}")]
     Unified {
         code: UnifiedErrorCode,
         message: String,

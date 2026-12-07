@@ -1,4 +1,6 @@
 import { t, type MessageKey } from "./index";
+import { getResolvedLocale } from "./index";
+import { unifiedErrorText } from "./unifiedErrors";
 
 /**
  * 后端错误码协议（Rust → 前端单向透传，无需改动 IPC 签名）。
@@ -16,6 +18,7 @@ import { t, type MessageKey } from "./index";
  * 改签名会牵连全仓；而错误码只是「字符串内容」的约定，可灰度、可回滚。
  */
 const CODE_PREFIX = "ERR_";
+const UNIFIED_PREFIX = "ERR_UNIFIED_";
 const DETAIL_TOKEN = "{detail}";
 
 export function localizeBackendError(raw: string): string {
@@ -27,6 +30,13 @@ export function localizeBackendError(raw: string): string {
 
   const detail = sep < 0 ? "" : raw.slice(sep + 1).trim();
   const key = `err.${code.slice(CODE_PREFIX.length).toLowerCase()}` as MessageKey;
+
+  // `ERR_UNIFIED_<CODE>` 走独立码表：模板自包含，不拼接后端原文（原文是中文，
+  // 拼进英文句子就是残留）。原文仍保留在自检日志里，供排障使用。
+  if (code.startsWith(UNIFIED_PREFIX)) {
+    const unified = unifiedErrorText(code.slice(UNIFIED_PREFIX.length), getResolvedLocale());
+    return unified ?? raw;
+  }
 
   const template = t(key);
   // t() 对未登记的键会回显键名，用它当「未命中」哨兵

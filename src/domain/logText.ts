@@ -1,4 +1,5 @@
 import { t, type MessageKey, type ResolvedLocale } from "../i18n";
+import { unifiedErrorLabel } from "../i18n/unifiedErrors";
 import type { ActionLogItem } from "../types/qwitch";
 
 /**
@@ -11,7 +12,20 @@ import type { ActionLogItem } from "../types/qwitch";
  * 规则：有键且词典命中 → 按当前语种渲染；否则一律回落原文。
  * 回落是这套方案能渐进落地的关键——未迁移的写入点、历史数据、第三方自造文案都不会变成空白或裸键。
  */
+const FAILED_KEY = "log.msg.operationFailed";
+
 export function formatLogMessage(log: ActionLogItem, locale: ResolvedLocale): string {
+  // 失败行特例：后端原文是 adapter 产出的中文，只有中文读者能完整利用。
+  // 中文界面直接给原文（信息最全，排障友好）；其他语种用「动作 + 错误码摘要」，
+  // 原文仍保留在行的 title 属性里可查。
+  if (log.messageKey === FAILED_KEY) {
+    if (locale === "zh-CN" || locale === "zh-TW") return log.messageSanitized;
+    const label = parseParams(log.messageParams)?.label;
+    if (!label) return log.messageSanitized;
+    const summary = t(FAILED_KEY as MessageKey, { label }, locale);
+    return log.errorCode ? `${summary} · ${unifiedErrorLabel(log.errorCode, locale)}` : summary;
+  }
+
   const key = log.messageKey;
   if (!key) return log.messageSanitized;
 

@@ -2001,4 +2001,5 @@ export const en: MessageDictionary = {
   "log.msg.import.accountDeleted": "Deleted account {label} ({uid})",
   "log.msg.keepalive.syncedFromClient": "Synced the latest credential for {label} from the active local client",
   "log.msg.switch.done": "Switched the local client to {label} ({uid})",
+  "log.msg.operationFailed": "{label}: operation aborted",
 };

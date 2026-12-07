@@ -51,6 +51,29 @@ pub enum UnifiedErrorCode {
     InternalError,
 }
 
+impl std::fmt::Display for UnifiedErrorCode {
+    /// 输出与 serde 的 SCREAMING_SNAKE_CASE 完全一致的码。
+    ///
+    /// 前端拿到的 `errorCode` 字段就是这个形状，因此这里是「前后端共用一套码」的
+    /// 单一出口：`AdapterError` 的 Display 用它拼 `ERR_UNIFIED_<CODE>|<原文>`。
+    /// 一致性由单测守护，改枚举时不会静默漂移。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let code = match self {
+            Self::AuthExpired => "AUTH_EXPIRED",
+            Self::RiskTriggered => "RISK_TRIGGERED",
+            Self::RateLimited => "RATE_LIMITED",
+            Self::DeviceDailyLimitReached => "DEVICE_DAILY_LIMIT_REACHED",
+            Self::NetworkError => "NETWORK_ERROR",
+            Self::ClientRunning => "CLIENT_RUNNING",
+            Self::ClientNotFound => "CLIENT_NOT_FOUND",
+            Self::UnsupportedCapability => "UNSUPPORTED_CAPABILITY",
+            Self::InvalidCredential => "INVALID_CREDENTIAL",
+            Self::InternalError => "INTERNAL_ERROR",
+        };
+        f.write_str(code)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaBucket {
@@ -813,6 +836,29 @@ mod tests {
                 );
             }
             _ => panic!("expected Token payload"),
+        }
+    }
+
+    #[test]
+    fn wire_code_matches_serde_representation() {
+        // 前端靠 errorCode 字段查本地化文案，Display 与 serde 必须完全一致
+        for code in [
+            UnifiedErrorCode::AuthExpired,
+            UnifiedErrorCode::RiskTriggered,
+            UnifiedErrorCode::RateLimited,
+            UnifiedErrorCode::DeviceDailyLimitReached,
+            UnifiedErrorCode::NetworkError,
+            UnifiedErrorCode::ClientRunning,
+            UnifiedErrorCode::ClientNotFound,
+            UnifiedErrorCode::UnsupportedCapability,
+            UnifiedErrorCode::InvalidCredential,
+            UnifiedErrorCode::InternalError,
+        ] {
+            let serde_str = match serde_json::to_value(&code).unwrap() {
+                serde_json::Value::String(s) => s,
+                other => panic!("error code must serialize to a string, got {other:?}"),
+            };
+            assert_eq!(code.to_string(), serde_str, "Display 与 serde 不一致");
         }
     }
 }

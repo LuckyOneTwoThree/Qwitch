@@ -2001,6 +2001,7 @@ export const zhCN = {
   "log.msg.import.accountDeleted": "已删除账号 {label} ({uid})",
   "log.msg.keepalive.syncedFromClient": "已从本机活跃客户端同步 {label} 的最新凭据",
   "log.msg.switch.done": "已将本机客户端切换至 {label} ({uid})",
+  "log.msg.operationFailed": "{label} 操作中止",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

@@ -2003,4 +2003,5 @@ export const zhTW: MessageDictionary = {
   "log.msg.import.accountDeleted": "已刪除帳號 {label} ({uid})",
   "log.msg.keepalive.syncedFromClient": "已從本機使用中的用戶端同步 {label} 的最新憑證",
   "log.msg.switch.done": "已將本機用戶端切換至 {label} ({uid})",
+  "log.msg.operationFailed": "{label} 操作中止",
 };

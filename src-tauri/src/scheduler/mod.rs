@@ -1492,13 +1492,17 @@ fn handle_adapter_failure(
         }
         _ => {}
     }
-    let _ = db.append_action_log(
+    let _ = db.append_action_log_keyed(
         Some(account_id),
         tool_id,
         action_type,
         "failed",
         Some(&code),
         &format!("{label} 操作中止：{message}"),
+        Some("log.msg.operationFailed"),
+        // 失败行的原文是后端中文，只作为中文界面与工具的展示来源；
+        // 其他语种按 errorCode 出摘要（见 src/domain/logText.ts）。
+        Some(&crate::storage::log_params(&[("label", label)])),
     );
     code
 }

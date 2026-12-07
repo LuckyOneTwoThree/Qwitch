@@ -226,6 +226,22 @@ describe("i18n dictionaries & engine", () => {
       );
     });
 
+    it("localizes unified adapter errors by code and drops the Chinese raw text", () => {
+      setGlobalLocale("en", false);
+      const raw = "ERR_UNIFIED_AUTH_EXPIRED|凭据已过期，请重新授权";
+      const rendered = localizeBackendError(raw);
+      expect(rendered).toBe("Your session expired; sign in again");
+      // 英文句子不允许夹后端中文原文
+      expect(rendered).not.toMatch(/[\u4e00-\u9fff]/);
+
+      setGlobalLocale("zh-CN", false);
+      expect(localizeBackendError(raw)).toBe("登录态已失效，需要重新授权");
+
+      // 未登记的 unified 码原样透出，方便排障
+      setGlobalLocale("en", false);
+      expect(localizeBackendError("ERR_UNIFIED_NOT_A_CODE|x")).toBe("ERR_UNIFIED_NOT_A_CODE|x");
+    });
+
     it("has an err.* entry in all three dictionaries", () => {
       for (const [locale, dict] of [
         ["zh-CN", zhCN],

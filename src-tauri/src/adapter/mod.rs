@@ -75,6 +75,36 @@ pub enum ClaimFollowUp {
     NotDelivered,
 }
 
+/// 领取奖励的结构化语义（与 [`ClaimFollowUp`] 同思路：把「文案判定」换成「语义判定」，
+/// 由消费方（调度器/前端）决定措辞）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RewardKind {
+    /// 发放了奖励：`amount` + `unit` 描述数量
+    Granted,
+    /// 今日已领取过（幂等）
+    AlreadyClaimed,
+    /// 账号/活动不支持，确定性结论
+    NotSupported,
+    /// 服务端模糊拒绝，可重试或需用户在客户端内确认
+    NeedsClientConfirm,
+}
+
+/// 领取奖励的结构化载荷。`raw` 永远保留原文（审计、SQL 检索与未登记场景兜底）；
+/// `amount` 用语言无关的数字串（由后端格式化，避免 f64 序列化歧义）；
+/// `unit` 用语言无关 slug（points/credits/days…），前端查 `log.unit.<slug>` 词典，
+/// 未登记 slug 的行整体回落原文。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaimReward {
+    pub kind: RewardKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    pub raw: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaimResult {
@@ -84,6 +114,10 @@ pub struct ClaimResult {
     /// 后续动作语义（见 [`ClaimFollowUp`]）；旧插件响应缺该字段时按 `None` 处理。
     #[serde(default)]
     pub follow_up: ClaimFollowUp,
+    /// 结构化奖励语义（见 [`ClaimReward`]）；内置 adapter 分批接入，
+    /// 缺省（外部插件 / 未迁移 provider）时日志行回落 `reward_summary` 原文。
+    #[serde(default)]
+    pub reward: Option<ClaimReward>,
 }
 
 const INLINE_BACKUP_THRESHOLD_BYTES: u64 = 256 * 1024;

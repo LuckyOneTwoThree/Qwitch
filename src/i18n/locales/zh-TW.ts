@@ -2009,4 +2009,12 @@ export const zhTW: MessageDictionary = {
   "log.msg.switch.activeFlagSaveFailed": "切號已生效但本機活躍狀態寫入資料庫失敗：{detail}",
   "log.msg.keepalive.rebindFailed": "{label} 後台續期後的憑證寫入資料庫失敗（重啟後會回退舊權杖）：{detail}",
   "log.msg.operationFailed": "{label} 操作中止",
+  "log.msg.claim.rewardGranted": "{label} ({uid}) 領取成功：{amount} {unit}",
+  "log.msg.claim.completed": "{label} ({uid}) 領取成功",
+  "log.msg.claim.alreadyClaimed": "{label} ({uid}) 今日已領取過，自動跳過",
+  "log.msg.claim.notSupported": "{label} ({uid}) 當前帳號或活動不支援每日簽到",
+  "log.msg.claim.needsClientConfirm": "{label} ({uid}) 簽到結果待確認，可稍後重試或在用戶端內確認",
+  "log.unit.points": "點數",
+  "log.unit.credits": "額度",
+  "log.unit.days": "天",
 };

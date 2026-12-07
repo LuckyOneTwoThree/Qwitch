@@ -1197,6 +1197,7 @@ impl ToolAdapter for QoderAdapter {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: msg,
+                reward: None,
                 updated_quota: refreshed,
             });
         }
@@ -1349,6 +1350,7 @@ impl ToolAdapter for QoderAdapter {
             claimed: claimed_any,
             follow_up: crate::adapter::ClaimFollowUp::None,
             reward_summary,
+            reward: None,
             updated_quota: refreshed,
         })
     }

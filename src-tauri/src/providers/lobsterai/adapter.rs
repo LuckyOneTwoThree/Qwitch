@@ -1295,6 +1295,7 @@ impl ToolAdapter for LobsterAiAdapter {
                         claimed: false,
                         follow_up: crate::adapter::ClaimFollowUp::None,
                         reward_summary: "今日已签过".into(),
+                        reward: None,
                         updated_quota: Some(q.clone()),
                     });
                 }
@@ -1303,6 +1304,7 @@ impl ToolAdapter for LobsterAiAdapter {
                         claimed: false,
                         follow_up: crate::adapter::ClaimFollowUp::None,
                         reward_summary: "当前账号暂无可用的每日签到活动".into(),
+                        reward: None,
                         updated_quota: None,
                     });
                 }
@@ -1317,6 +1319,7 @@ impl ToolAdapter for LobsterAiAdapter {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "当前账号暂无可用的每日签到活动".into(),
+                reward: None,
                 updated_quota: self.inspect_quota(cred).await.ok(),
             });
         };
@@ -1334,6 +1337,7 @@ impl ToolAdapter for LobsterAiAdapter {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "今日已签过".into(),
+                reward: None,
                 updated_quota: finalize_claimed_quota(
                     self.inspect_quota(cred).await.ok(),
                     precheck,
@@ -1350,6 +1354,7 @@ impl ToolAdapter for LobsterAiAdapter {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "本期签到天数已全部领完或活动未开启".into(),
+                reward: None,
                 updated_quota: self.inspect_quota(cred).await.ok(),
             });
         }
@@ -1381,6 +1386,7 @@ impl ToolAdapter for LobsterAiAdapter {
                 claimed: true,
                 follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary,
+                reward: None,
                 updated_quota: refreshed,
             });
         }
@@ -1394,6 +1400,7 @@ impl ToolAdapter for LobsterAiAdapter {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "今日已签过".into(),
+                reward: None,
                 updated_quota: finalize_claimed_quota(
                     self.inspect_quota(cred).await.ok(),
                     precheck,
@@ -1406,6 +1413,7 @@ impl ToolAdapter for LobsterAiAdapter {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "当前账号暂无可用的每日签到活动".into(),
+                reward: None,
                 updated_quota: self.inspect_quota(cred).await.ok(),
             });
         }

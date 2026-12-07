@@ -551,8 +551,8 @@ impl AntiRiskScheduler {
                                 .as_ref()
                                 .is_some_and(|q| q.claim_status == ClaimStatus::Claimed);
                             let had_updated_quota = res.updated_quota.is_some();
-                            if let Some(updated_q) = res.updated_quota {
-                                let _ = db.save_quota_snapshot(&summary.id, &updated_q);
+                            if let Some(updated_q) = res.updated_quota.as_ref() {
+                                let _ = db.save_quota_snapshot(&summary.id, updated_q);
                             }
                             if res.claimed {
                                 claimed_count += 1;
@@ -574,7 +574,8 @@ impl AntiRiskScheduler {
                                 }
                                 let _ =
                                     db.mark_account_claimed(&summary.id, &Utc::now().to_rfc3339());
-                                let _ = db.append_action_log(
+                                let (key, params) = claim_log_keying(&res, &summary);
+                                let _ = db.append_action_log_keyed(
                                     Some(&summary.id),
                                     &summary.tool_id,
                                     "claim",
@@ -584,6 +585,8 @@ impl AntiRiskScheduler {
                                         "{} ({}) {}",
                                         summary.label, summary.uid_masked, res.reward_summary
                                     ),
+                                    key,
+                                    params.as_deref(),
                                 );
                             } else {
                                 skipped_count += 1;
@@ -598,13 +601,16 @@ impl AntiRiskScheduler {
                                         &Utc::now().to_rfc3339(),
                                     );
                                 }
-                                let _ = db.append_action_log(
+                                let (key, params) = claim_log_keying(&res, &summary);
+                                let _ = db.append_action_log_keyed(
                                     Some(&summary.id),
                                     &summary.tool_id,
                                     "claim",
                                     "skipped",
                                     None,
                                     &format!("{} {}", summary.label, res.reward_summary),
+                                    key,
+                                    params.as_deref(),
                                 );
                             }
                         }
@@ -1015,13 +1021,16 @@ impl AntiRiskScheduler {
                         // 既可能是今天已签，也可能是账号资格/风控/请求时机问题。
                         // 用一次模糊失败把账号锁一整天，会把可重试的瞬时问题变成硬阻断。
                     }
-                    let _ = db.append_action_log(
+                    let (key, params) = claim_log_keying(&result, &summary);
+                    let _ = db.append_action_log_keyed(
                         Some(&summary.id),
                         &summary.tool_id,
                         "claim",
                         if result.claimed { "success" } else { "skipped" },
                         None,
                         &result.reward_summary,
+                        key,
+                        params.as_deref(),
                     );
                     if let Some(q) = result.updated_quota.as_ref() {
                         let _ = db.save_quota_snapshot(&summary.id, q);
@@ -1507,6 +1516,43 @@ fn handle_adapter_failure(
     code
 }
 
+/// 领取行的结构化日志键与参数：adapter 提供 `reward` 时按语义出文案
+/// （`Granted` 需 amount/unit 齐全，缺一个就按「领取成功」无数量渲染）；
+/// 缺省（外部插件 / 未迁移 provider）时返回 `None`，日志行回落 `reward_summary` 原文。
+fn claim_log_keying(
+    res: &crate::adapter::ClaimResult,
+    summary: &crate::domain::AccountSummary,
+) -> (Option<&'static str>, Option<String>) {
+    use crate::adapter::RewardKind;
+    let Some(reward) = &res.reward else {
+        return (None, None);
+    };
+    let mut pairs: Vec<(&str, String)> = vec![
+        ("label", summary.label.clone()),
+        ("uid", summary.uid_masked.clone()),
+    ];
+    if let Some(amount) = &reward.amount {
+        pairs.push(("amount", amount.clone()));
+    }
+    if let Some(unit) = &reward.unit {
+        pairs.push(("unit", unit.clone()));
+    }
+    let refs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let key = match reward.kind {
+        RewardKind::Granted => {
+            if reward.amount.is_some() && reward.unit.is_some() {
+                "log.msg.claim.rewardGranted"
+            } else {
+                "log.msg.claim.completed"
+            }
+        }
+        RewardKind::AlreadyClaimed => "log.msg.claim.alreadyClaimed",
+        RewardKind::NotSupported => "log.msg.claim.notSupported",
+        RewardKind::NeedsClientConfirm => "log.msg.claim.needsClientConfirm",
+    };
+    (Some(key), Some(crate::storage::log_params(&refs)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1624,6 +1670,7 @@ mod tests {
                         claimed: true,
                         follow_up: crate::adapter::ClaimFollowUp::None,
                         reward_summary: "+100 Credits".into(),
+                        reward: None,
                         updated_quota: Some(snapshot(ClaimStatus::Claimed)),
                     })
                 })),
@@ -1807,6 +1854,7 @@ mod tests {
                 claimed: true,
                 follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "成功领取 +100".into(),
+                reward: None,
                 updated_quota: Some(snapshot(ClaimStatus::Claimed)),
             })
         }));
@@ -2283,6 +2331,7 @@ mod tests {
                 claimed: true,
                 follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "成功领取 +100".into(),
+                reward: None,
                 updated_quota: Some(snapshot(ClaimStatus::Claimed)),
             })
         }));

@@ -2007,6 +2007,14 @@ export const zhCN = {
   "log.msg.switch.activeFlagSaveFailed": "切号已生效但本地活跃状态落盘失败：{detail}",
   "log.msg.keepalive.rebindFailed": "{label} 后台续期后的凭据落库失败（重启后会回退旧令牌）：{detail}",
   "log.msg.operationFailed": "{label} 操作中止",
+  "log.msg.claim.rewardGranted": "{label} ({uid}) 领取成功：{amount} {unit}",
+  "log.msg.claim.completed": "{label} ({uid}) 领取成功",
+  "log.msg.claim.alreadyClaimed": "{label} ({uid}) 今日已领取过，自动跳过",
+  "log.msg.claim.notSupported": "{label} ({uid}) 当前账号或活动不支持每日签到",
+  "log.msg.claim.needsClientConfirm": "{label} ({uid}) 签到结果待确认，可稍后重试或在客户端内确认",
+  "log.unit.points": "积分",
+  "log.unit.credits": "额度",
+  "log.unit.days": "天",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

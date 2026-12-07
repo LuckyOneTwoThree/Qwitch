@@ -1157,7 +1157,13 @@ impl DoubaoWorkAdapter {
                 return Ok(ClaimResult {
                     claimed: true,
                     follow_up: crate::adapter::ClaimFollowUp::None,
-                    reward_summary,
+                    reward_summary: reward_summary.clone(),
+                    reward: Some(crate::adapter::ClaimReward {
+                        kind: crate::adapter::RewardKind::Granted,
+                        amount: (days > 0).then(|| days.to_string()),
+                        unit: (days > 0).then(|| "days".to_string()),
+                        raw: reward_summary,
+                    }),
                     updated_quota: finalize_claimed_quota(
                         self.inspect_quota(cred).await.ok(),
                         precheck,
@@ -1175,6 +1181,12 @@ impl DoubaoWorkAdapter {
                     claimed: false,
                     follow_up: crate::adapter::ClaimFollowUp::None,
                     reward_summary: "今日已签过".into(),
+                    reward: Some(crate::adapter::ClaimReward {
+                        kind: crate::adapter::RewardKind::AlreadyClaimed,
+                        amount: None,
+                        unit: None,
+                        raw: "今日已签过".to_string(),
+                    }),
                     updated_quota: finalize_claimed_quota(
                         self.inspect_quota(cred).await.ok(),
                         precheck,
@@ -2279,6 +2291,12 @@ impl ToolAdapter for DoubaoWorkAdapter {
                         claimed: false,
                         follow_up: crate::adapter::ClaimFollowUp::None,
                         reward_summary: "今日已签过".into(),
+                        reward: Some(crate::adapter::ClaimReward {
+                            kind: crate::adapter::RewardKind::AlreadyClaimed,
+                            amount: None,
+                            unit: None,
+                            raw: "今日已签过".to_string(),
+                        }),
                         updated_quota: Some(q.clone()),
                     });
                 }
@@ -2286,7 +2304,13 @@ impl ToolAdapter for DoubaoWorkAdapter {
                     return Ok(ClaimResult {
                         claimed: false,
                         follow_up: crate::adapter::ClaimFollowUp::NotDelivered,
-                        reward_summary: "当前账号暂不支持每日签到".to_string(),
+                        reward_summary: "当前账号暂不支持每日签到".into(),
+                        reward: Some(crate::adapter::ClaimReward {
+                            kind: crate::adapter::RewardKind::NotSupported,
+                            amount: None,
+                            unit: None,
+                            raw: "当前账号暂不支持每日签到".to_string(),
+                        }),
                         updated_quota: None,
                     });
                 }
@@ -2303,6 +2327,12 @@ impl ToolAdapter for DoubaoWorkAdapter {
                         claimed: false,
                         follow_up: crate::adapter::ClaimFollowUp::None,
                         reward_summary: "今日已签过".into(),
+                        reward: Some(crate::adapter::ClaimReward {
+                            kind: crate::adapter::RewardKind::AlreadyClaimed,
+                            amount: None,
+                            unit: None,
+                            raw: "今日已签过".to_string(),
+                        }),
                         updated_quota: finalize_claimed_quota(
                             self.inspect_quota(cred).await.ok(),
                             precheck,
@@ -2317,6 +2347,12 @@ impl ToolAdapter for DoubaoWorkAdapter {
                         claimed: false,
                         follow_up: crate::adapter::ClaimFollowUp::NotDelivered,
                         reward_summary: "当前账号暂不支持每日签到".into(),
+                        reward: Some(crate::adapter::ClaimReward {
+                            kind: crate::adapter::RewardKind::NotSupported,
+                            amount: None,
+                            unit: None,
+                            raw: "当前账号暂不支持每日签到".to_string(),
+                        }),
                         updated_quota: None,
                     });
                 }
@@ -2347,6 +2383,12 @@ impl ToolAdapter for DoubaoWorkAdapter {
                         claimed: false,
                         follow_up: crate::adapter::ClaimFollowUp::None,
                         reward_summary: "今日已签过".into(),
+                        reward: Some(crate::adapter::ClaimReward {
+                            kind: crate::adapter::RewardKind::AlreadyClaimed,
+                            amount: None,
+                            unit: None,
+                            raw: "今日已签过".to_string(),
+                        }),
                         updated_quota: finalize_claimed_quota(
                             self.inspect_quota(cred).await.ok(),
                             precheck,
@@ -2376,6 +2418,12 @@ impl ToolAdapter for DoubaoWorkAdapter {
                     claimed: false,
                     follow_up: crate::adapter::ClaimFollowUp::NeedsClientSignIn,
                     reward_summary: "服务端未接受本次签到（710010702）。可能是今天已经签过、该账号暂未获得活动资格，或需要在客户端内完成签到；可稍后重试，或在豆包客户端里确认今日状态".into(),
+                    reward: Some(crate::adapter::ClaimReward {
+                        kind: crate::adapter::RewardKind::NeedsClientConfirm,
+                        amount: None,
+                        unit: None,
+                        raw: "服务端未接受本次签到（710010702）。可能是今天已经签过、该账号暂未获得活动资格，或需要在客户端内完成签到；可稍后重试，或在豆包客户端里确认今日状态".to_string(),
+                    }),
                     updated_quota: None,
                 })
             }

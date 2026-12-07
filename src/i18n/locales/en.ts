@@ -2007,4 +2007,12 @@ export const en: MessageDictionary = {
   "log.msg.switch.activeFlagSaveFailed": "Switch took effect but persisting the local active-account flag failed: {detail}",
   "log.msg.keepalive.rebindFailed": "Failed to persist the credential renewed in background for {label} (an app restart would fall back to the old token): {detail}",
   "log.msg.operationFailed": "{label}: operation aborted",
+  "log.msg.claim.rewardGranted": "{label} ({uid}) claimed successfully: {amount} {unit}",
+  "log.msg.claim.completed": "{label} ({uid}) claimed successfully",
+  "log.msg.claim.alreadyClaimed": "{label} ({uid}) was already claimed today, skipped",
+  "log.msg.claim.notSupported": "{label} ({uid}) does not support daily sign-in on this account or activity",
+  "log.msg.claim.needsClientConfirm": "{label} ({uid}) claim result pending confirmation; retry later or check in the desktop client",
+  "log.unit.points": "points",
+  "log.unit.credits": "credits",
+  "log.unit.days": "days",
 };

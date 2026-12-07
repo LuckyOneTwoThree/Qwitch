@@ -1309,6 +1309,7 @@ impl ToolAdapter for MiniMaxAdapter {
                     claimed: false,
                     follow_up: crate::adapter::ClaimFollowUp::None,
                     reward_summary: "今日已领取签到积分".into(),
+                    reward: None,
                     updated_quota: match precheck {
                         Some(q) => Some(q.clone()),
                         None => self.inspect_quota(cred).await.ok(),
@@ -1320,6 +1321,7 @@ impl ToolAdapter for MiniMaxAdapter {
                     claimed: false,
                     follow_up: crate::adapter::ClaimFollowUp::None,
                     reward_summary: "当前账号暂不支持每日签到".into(),
+                    reward: None,
                     updated_quota: None,
                 });
             }
@@ -1356,16 +1358,34 @@ impl ToolAdapter for MiniMaxAdapter {
             confirmed_claimed || already_claimed,
         );
 
+        let reward_summary = if confirmed_claimed && points > 0 {
+            format!("成功领取 {points} 积分")
+        } else if confirmed_claimed {
+            "每日签到已完成".into()
+        } else {
+            "今日已领取签到积分".into()
+        };
+        let reward = if confirmed_claimed && points > 0 {
+            Some(crate::adapter::ClaimReward {
+                kind: crate::adapter::RewardKind::Granted,
+                amount: Some(points.to_string()),
+                unit: Some("points".to_string()),
+                raw: reward_summary.clone(),
+            })
+        } else {
+            Some(crate::adapter::ClaimReward {
+                kind: crate::adapter::RewardKind::AlreadyClaimed,
+                amount: None,
+                unit: None,
+                raw: reward_summary.clone(),
+            })
+        };
+
         Ok(ClaimResult {
             claimed: confirmed_claimed,
             follow_up: crate::adapter::ClaimFollowUp::None,
-            reward_summary: if confirmed_claimed && points > 0 {
-                format!("成功领取 {points} 积分")
-            } else if confirmed_claimed {
-                "每日签到已完成".into()
-            } else {
-                "今日已领取签到积分".into()
-            },
+            reward_summary,
+            reward,
             updated_quota: refreshed,
         })
     }

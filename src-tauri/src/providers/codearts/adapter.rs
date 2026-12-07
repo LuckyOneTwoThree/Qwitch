@@ -1993,7 +1993,13 @@ impl ToolAdapter for CodeArtsAdapter {
             return Ok(ClaimResult {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
-                reward_summary: msg.into(),
+                reward_summary: msg.to_string(),
+                reward: Some(crate::adapter::ClaimReward {
+                    kind: crate::adapter::RewardKind::NeedsClientConfirm,
+                    amount: None,
+                    unit: None,
+                    raw: msg.to_string(),
+                }),
                 updated_quota,
             });
         };
@@ -2004,6 +2010,12 @@ impl ToolAdapter for CodeArtsAdapter {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "码道每日签到活动缺少 campaignId，已跳过".into(),
+                reward: Some(crate::adapter::ClaimReward {
+                    kind: crate::adapter::RewardKind::NotSupported,
+                    amount: None,
+                    unit: None,
+                    raw: "码道每日签到活动缺少 campaignId，已跳过".to_string(),
+                }),
                 updated_quota: None,
             });
         }
@@ -2068,7 +2080,13 @@ impl ToolAdapter for CodeArtsAdapter {
         Ok(ClaimResult {
             claimed: true,
             follow_up: crate::adapter::ClaimFollowUp::None,
-            reward_summary: summary,
+            reward_summary: summary.clone(),
+            reward: Some(crate::adapter::ClaimReward {
+                kind: crate::adapter::RewardKind::Granted,
+                amount: (reward > 0).then(|| reward.to_string()),
+                unit: (reward > 0).then(|| "points".to_string()),
+                raw: summary,
+            }),
             updated_quota: None,
         })
     }

@@ -1801,6 +1801,7 @@ impl ToolAdapter for WorkBuddyAdapter {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "今日已签过".into(),
+                reward: None,
                 updated_quota: Some(current),
             });
         }
@@ -1863,6 +1864,7 @@ impl ToolAdapter for WorkBuddyAdapter {
                 claimed: false,
                 follow_up: crate::adapter::ClaimFollowUp::None,
                 reward_summary: "今日已签过".into(),
+                reward: None,
                 updated_quota: Some(refreshed),
             });
         }
@@ -1915,6 +1917,7 @@ impl ToolAdapter for WorkBuddyAdapter {
             claimed: true,
             follow_up: crate::adapter::ClaimFollowUp::None,
             reward_summary,
+            reward: None,
             updated_quota: Some(refreshed),
         })
     }

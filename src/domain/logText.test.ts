@@ -100,4 +100,40 @@ describe("formatLogMessage", () => {
     expect(formatLogMessage(noLabel, "en")).toBe("操作中止：登录态失效");
   });
 
+  it("renders claim rows by reward kind with a localized unit slug", () => {
+    const granted = makeLog({
+      resultStatus: "success",
+      messageKey: "log.msg.claim.rewardGranted",
+      messageParams: JSON.stringify({
+        label: "主力号",
+        uid: "u***1",
+        amount: "5",
+        unit: "days",
+      }),
+    });
+
+    setGlobalLocale("en", false);
+    expect(formatLogMessage(granted, "en")).toBe("主力号 (u***1) claimed successfully: 5 days");
+
+    setGlobalLocale("zh-CN", false);
+    expect(formatLogMessage(granted, "zh-CN")).toBe("主力号 (u***1) 领取成功：5 天");
+  });
+
+  it("falls back to the raw claim text when the unit slug is not registered", () => {
+    const log = makeLog({
+      resultStatus: "success",
+      messageKey: "log.msg.claim.rewardGranted",
+      messageParams: JSON.stringify({
+        label: "主力号",
+        uid: "u***1",
+        amount: "10",
+        unit: "mystery_unit",
+      }),
+    });
+
+    // 未登记 slug：{unit} 缺翻译，整行回落原文（后端 raw/summary），绝不输出裸键
+    setGlobalLocale("en", false);
+    expect(formatLogMessage(log, "en")).toBe("主力号 今日已领取，幂等校验自动跳过");
+  });
+
 });

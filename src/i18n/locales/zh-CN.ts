@@ -1996,6 +1996,8 @@ export const zhCN = {
   "err.authpatch_token_only": "authPatch 仅支持 Token 凭据",
   "err.authpatch_tool_mismatch": "authPatch 账号工具不匹配（{detail}）",
   "err.gateway_stopped_during_start": "网关在启动过程中被停止",
+  "err.gateway_port_bind_failed": "无法绑定网关端口 {detail}",
+  "err.pool_not_found": "找不到号池 {detail}",
   "log.msg.claim.skippedDeviceDaily": "{label} 所属设备今天已完成签到（该活动按设备每日限领），已跳过",
   "log.msg.import.snapshotCaptured": "已采集 {label} ({uid}) 的本机会话快照",
   "log.msg.import.accountDeleted": "已删除账号 {label} ({uid})",

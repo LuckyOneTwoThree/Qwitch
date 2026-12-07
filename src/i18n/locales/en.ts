@@ -1996,6 +1996,8 @@ export const en: MessageDictionary = {
   "err.authpatch_token_only": "authPatch only accepts token credentials",
   "err.authpatch_tool_mismatch": "authPatch account tool mismatch ({detail})",
   "err.gateway_stopped_during_start": "The gateway was stopped while starting",
+  "err.gateway_port_bind_failed": "Failed to bind the gateway port {detail}",
+  "err.pool_not_found": "Pool not found: {detail}",
   "log.msg.claim.skippedDeviceDaily": "{label}: this device already checked in today (the campaign is per-device daily); skipped",
   "log.msg.import.snapshotCaptured": "Captured a local session snapshot for {label} ({uid})",
   "log.msg.import.accountDeleted": "Deleted account {label} ({uid})",

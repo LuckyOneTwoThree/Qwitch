@@ -163,7 +163,7 @@ async fn persist_egress_auth_patch(
     let _guard = lock.lock().await;
     let (summary, mut env) = db
         .get_account_credential(master_key, account_id)
-        .map_err(|e| format!("读取凭据失败: {e}"))?;
+        .map_err(|e| format!("Failed to read credential: {e}"))?;
     if summary.tool_id != tool_id {
         return Err(format!(
             "ERR_AUTHPATCH_TOOL_MISMATCH|{tool_id} ≠ {}",
@@ -174,7 +174,7 @@ async fn persist_egress_auth_patch(
         return Ok(false);
     }
     db.bind_account_credential(master_key, account_id, None, &env)
-        .map_err(|e| format!("写回刷新后的凭据失败: {e}"))?;
+        .map_err(|e| format!("Failed to persist refreshed credential: {e}"))?;
     Ok(true)
 }
 
@@ -585,7 +585,7 @@ impl GatewayRuntime {
 
         let listener = TcpListener::bind(format!("{host}:{port}"))
             .await
-            .map_err(|e| format!("无法绑定网关端口 {host}:{port}: {e}"))?;
+            .map_err(|e| format!("ERR_GATEWAY_PORT_BIND_FAILED|{host}:{port}: {e}"))?;
         if self.lifecycle_gen.load(std::sync::atomic::Ordering::SeqCst) != gen_at_start {
             return Err("ERR_GATEWAY_STOPPED_DURING_START".into());
         }
@@ -700,7 +700,7 @@ impl GatewayRuntime {
         let pool = pools
             .iter()
             .find(|p| p.id == input.pool_id)
-            .ok_or_else(|| format!("找不到号池 {}", input.pool_id))?;
+            .ok_or_else(|| format!("ERR_POOL_NOT_FOUND|{}", input.pool_id))?;
 
         let requested_model = if input.model_id.trim().is_empty() {
             pool.model_policies
@@ -744,7 +744,7 @@ impl GatewayRuntime {
                 latency_ms: 12,
                 detail: plan
                     .diagnostic_reason
-                    .unwrap_or_else(|| "号池暂无可用成员".into()),
+                    .unwrap_or_else(|| "No available pool members".into()),
             });
         } else {
             match input.failure_mode {
@@ -1571,7 +1571,7 @@ async fn forward_codex_own_signin_request(
                 Ok(Err(e)) => {
                     let frame = json!({
                         "type": "error",
-                        "error": { "type": "api_error", "message": format!("上游流式中断：{}", e.without_url()) }
+                        "error": { "type": "api_error", "message": format!("Upstream stream interrupted: {}", e.without_url()) }
                     });
                     let _ = write_client_frame(
                         stream,
@@ -2142,7 +2142,7 @@ async fn write_client_frame(stream: &mut TcpStream, bytes: &[u8]) -> std::io::Re
         Ok(r) => r,
         Err(_) => Err(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
-            "向客户端写入超时（疑似慢读/挂起连接），已断开",
+            "Write to client timed out (likely a slow or stalled connection); connection closed",
         )),
     }
 }
@@ -2155,7 +2155,7 @@ async fn read_bounded_response_bytes(
 ) -> Result<Vec<u8>, String> {
     if resp.content_length().is_some_and(|len| len > max_bytes) {
         return Err(format!(
-            "{label} 上游响应体过大（>{} MB）已拒绝",
+            "Upstream response body from {label} exceeded {} MB and was rejected",
             max_bytes / (1024 * 1024)
         ));
     }
@@ -2165,15 +2165,20 @@ async fn read_bounded_response_bytes(
             Ok(Ok(Some(chunk))) => {
                 if (bytes.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
                     return Err(format!(
-                        "{label} 上游响应体过大（>{} MB）已拒绝",
+                        "Upstream response body from {label} exceeded {} MB and was rejected",
                         max_bytes / (1024 * 1024)
                     ));
                 }
                 bytes.extend_from_slice(&chunk);
             }
             Ok(Ok(None)) => break,
-            Ok(Err(e)) => return Err(format!("读取 {label} 响应失败: {}", e.without_url())),
-            Err(_) => return Err(format!("读取 {label} 响应超时")),
+            Ok(Err(e)) => {
+                return Err(format!(
+                    "Failed to read response from {label}: {}",
+                    e.without_url()
+                ))
+            }
+            Err(_) => return Err(format!("Timed out reading response from {label}")),
         }
     }
     Ok(bytes)
@@ -2241,15 +2246,14 @@ fn validate_custom_base_url_with_lan(
     let candidate = custom_base.unwrap_or(default_base);
     let trimmed = candidate.trim();
     let Ok(parsed) = reqwest::Url::parse(trimmed) else {
-        return Err(format!("账号 {} 的 base_url 格式非法", label));
+        return Err(format!("Invalid base_url format for account {label}"));
     };
     let is_https = parsed.scheme() == "https" && parsed.host_str().is_some();
     let is_loopback_http = parsed.scheme() == "http" && is_loopback_http_url(trimmed);
     let is_allowed_lan = parsed.scheme() == "http" && allow_lan_http && is_lan_http_url(trimmed);
     if !(is_https || is_loopback_http || is_allowed_lan) {
         return Err(format!(
-            "账号 {} 的 base_url 非法（仅支持 https 或本机 http；如需局域网 http 请在该厂商开启「允许局域网 HTTP」）",
-            label
+            "Invalid base_url for account {label} (only https or localhost http is supported; for LAN http, enable \"Allow LAN HTTP\" in the vendor app)"
         ));
     }
     Ok(trimmed.to_string())
@@ -2404,7 +2408,7 @@ pub(super) async fn read_bounded_response_text(
         .is_some_and(|len| len > MAX_UPSTREAM_BODY)
     {
         return Err(format!(
-            "{label} 上游响应体过大（>{} MB）已拒绝",
+            "Upstream response body from {label} exceeded {} MB and was rejected",
             MAX_UPSTREAM_BODY / (1024 * 1024)
         ));
     }
@@ -2412,11 +2416,11 @@ pub(super) async fn read_bounded_response_text(
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| format!("读取 {label} 响应失败: {}", e.without_url()))?
+        .map_err(|e| format!("Failed to read response from {label}: {}", e.without_url()))?
     {
         if bytes.len() as u64 + chunk.len() as u64 > MAX_UPSTREAM_BODY {
             return Err(format!(
-                "{label} 上游响应体过大（>{} MB）已拒绝",
+                "Upstream response body from {label} exceeded {} MB and was rejected",
                 MAX_UPSTREAM_BODY / (1024 * 1024)
             ));
         }
@@ -2587,7 +2591,7 @@ async fn send_upstream_stream(
 ) -> Result<reqwest::Response, String> {
     if !crate::plugins::registry::global_is_plugin_enabled(&member.tool_id) {
         return Err(format!(
-            "出口通道 {} 已被停用，拒绝转发请求",
+            "Egress channel {} is disabled; request rejected",
             member.tool_id
         ));
     }
@@ -2598,7 +2602,7 @@ async fn send_upstream_stream(
     }
     if !standard_http_fallback_allowed(&member.tool_id) {
         return Err(format!(
-            "出口插件 {} 未提供可用的传输层，已拒绝转发请求（请重新安装或启用该插件）",
+            "Egress plugin {} provides no usable transport; request rejected (reinstall or enable the plugin)",
             member.tool_id
         ));
     }
@@ -2888,7 +2892,7 @@ fn build_trae_body_with_route(ir_req: &IrRequest, route: &TraeRouteMeta) -> Resu
         }
     }
     if messages.is_empty() {
-        return Err("Trae 请求体为空（无有效对话消息）".to_string());
+        return Err("Trae request body is empty (no valid conversation messages)".to_string());
     }
     // Trae 不接受两条同角色消息相邻（agent 常产生「我先看一下」+ 紧接着的调用、或多段
     // assistant 轮）。按 Trae 自己的做法折叠：连续 assistant 合并正文并拼接 tool_calls，
@@ -5860,7 +5864,7 @@ async fn call_upstream_member(
 ) -> Result<(u16, String), String> {
     if !crate::plugins::registry::global_is_plugin_enabled(&member.tool_id) {
         return Err(format!(
-            "出口通道 {} 已被停用，拒绝转发请求",
+            "Egress channel {} is disabled; request rejected",
             member.tool_id
         ));
     }
@@ -5871,7 +5875,7 @@ async fn call_upstream_member(
     }
     if !standard_http_fallback_allowed(&member.tool_id) {
         return Err(format!(
-            "出口插件 {} 未提供可用的传输层，已拒绝转发请求（请重新安装或启用该插件）",
+            "Egress plugin {} provides no usable transport; request rejected (reinstall or enable the plugin)",
             member.tool_id
         ));
     }
@@ -6063,7 +6067,7 @@ pub(crate) async fn send_workbuddy_stream(
         {
             continue;
         }
-        return Err(format!("WorkBuddy 上游返回 HTTP {code}: {text}"));
+        return Err(format!("WorkBuddy upstream returned HTTP {code}: {text}"));
     }
     unreachable!()
 }

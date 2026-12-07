@@ -412,7 +412,7 @@ pub async fn capture_local_session(
         .bind_account_credential(&state.master_key, &summary.id, None, &merged)
         .map_err(|e| e.to_string())?;
 
-    let _ = state.db.append_action_log(
+    let _ = state.db.append_action_log_keyed(
         Some(&summary.id),
         &summary.tool_id,
         "import",
@@ -422,6 +422,11 @@ pub async fn capture_local_session(
             "已采集 {} ({}) 的本机会话快照",
             summary.label, summary.uid_masked
         ),
+        Some("log.msg.import.snapshotCaptured"),
+        Some(&crate::storage::log_params(&[
+            ("label", &summary.label),
+            ("uid", &summary.uid_masked),
+        ])),
     );
     let _ = app.emit("qwitch://account-updated", &summary.id);
     let _ = app.emit("qwitch://logs-updated", ());
@@ -576,7 +581,7 @@ pub async fn refresh_account_quota(
                     .db
                     .update_account_status(&summary.id, AccountStatus::Active);
             }
-            let _ = state.db.append_action_log(
+            let _ = state.db.append_action_log_keyed(
                 Some(&summary.id),
                 &summary.tool_id,
                 "query",
@@ -586,6 +591,11 @@ pub async fn refresh_account_quota(
                     "已刷新 {} ({}) 的最新额度",
                     summary.label, summary.uid_masked
                 ),
+                Some("log.msg.query.refreshed"),
+                Some(&crate::storage::log_params(&[
+                    ("label", &summary.label),
+                    ("uid", &summary.uid_masked),
+                ])),
             );
             let _ = app.emit("qwitch://account-updated", &summary.id);
             let _ = app.emit("qwitch://logs-updated", ());
@@ -632,13 +642,18 @@ pub async fn delete_account(
         let summary = db.get_account_summary(&aid).map_err(|e| e.to_string())?;
         db.delete_account(&aid).map_err(|e| e.to_string())?;
         gateway.forget_account(&aid);
-        let _ = db.append_action_log(
+        let _ = db.append_action_log_keyed(
             None,
             &summary.tool_id,
             "import",
             "success",
             None,
             &format!("已删除账号 {} ({})", summary.label, summary.uid_masked),
+            Some("log.msg.import.accountDeleted"),
+            Some(&crate::storage::log_params(&[
+                ("label", &summary.label),
+                ("uid", &summary.uid_masked),
+            ])),
         );
         Ok::<(), String>(())
     })

@@ -803,13 +803,15 @@ pub(crate) async fn sync_active_local_credential_if_fresher(
         .bind_account_credential(master_key, account_id, None, &incoming)
         .is_ok()
     {
-        let _ = db.append_action_log(
+        let _ = db.append_action_log_keyed(
             Some(account_id),
             &summary.tool_id,
             "keepalive",
             "success",
             None,
             &format!("已从本机活跃客户端同步 {} 的最新凭据", summary.label),
+            Some("log.msg.keepalive.syncedFromClient"),
+            Some(&crate::storage::log_params(&[("label", &summary.label)])),
         );
         return true;
     }

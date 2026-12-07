@@ -1998,4 +1998,9 @@ export const zhTW: MessageDictionary = {
   "err.authpatch_token_only": "authPatch 僅支援 Token 憑證",
   "err.authpatch_tool_mismatch": "authPatch 帳號工具不符（{detail}）",
   "err.gateway_stopped_during_start": "閘道在啟動過程中被停止",
+  "log.msg.claim.skippedDeviceDaily": "{label} 所屬裝置今天已完成簽到（該活動按裝置每日限領），已跳過",
+  "log.msg.import.snapshotCaptured": "已擷取 {label} ({uid}) 的本機工作階段快照",
+  "log.msg.import.accountDeleted": "已刪除帳號 {label} ({uid})",
+  "log.msg.keepalive.syncedFromClient": "已從本機使用中的用戶端同步 {label} 的最新憑證",
+  "log.msg.switch.done": "已將本機用戶端切換至 {label} ({uid})",
 };

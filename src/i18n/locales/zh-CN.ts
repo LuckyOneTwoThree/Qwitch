@@ -1996,6 +1996,11 @@ export const zhCN = {
   "err.authpatch_token_only": "authPatch 仅支持 Token 凭据",
   "err.authpatch_tool_mismatch": "authPatch 账号工具不匹配（{detail}）",
   "err.gateway_stopped_during_start": "网关在启动过程中被停止",
+  "log.msg.claim.skippedDeviceDaily": "{label} 所属设备今天已完成签到（该活动按设备每日限领），已跳过",
+  "log.msg.import.snapshotCaptured": "已采集 {label} ({uid}) 的本机会话快照",
+  "log.msg.import.accountDeleted": "已删除账号 {label} ({uid})",
+  "log.msg.keepalive.syncedFromClient": "已从本机活跃客户端同步 {label} 的最新凭据",
+  "log.msg.switch.done": "已将本机客户端切换至 {label} ({uid})",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

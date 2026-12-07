@@ -880,7 +880,7 @@ impl AntiRiskScheduler {
             {
                 skipped_count += 1;
                 device_limit_skipped_count += 1;
-                let _ = db.append_action_log(
+                let _ = db.append_action_log_keyed(
                     Some(&summary.id),
                     &summary.tool_id,
                     "claim",
@@ -890,6 +890,8 @@ impl AntiRiskScheduler {
                         "{} 所属设备今天已完成签到（该活动按设备每日限领），已跳过",
                         summary.label
                     ),
+                    Some("log.msg.claim.skippedDeviceDaily"),
+                    Some(&crate::storage::log_params(&[("label", &summary.label)])),
                 );
                 sink.emit_account_updated(&summary.id);
                 continue;

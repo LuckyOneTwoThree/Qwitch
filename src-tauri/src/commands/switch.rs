@@ -647,7 +647,7 @@ pub(crate) async fn perform_switch_core(
         });
     }
 
-    let _ = db.append_action_log(
+    let _ = db.append_action_log_keyed(
         Some(&summary.id),
         &summary.tool_id,
         "switch",
@@ -657,6 +657,11 @@ pub(crate) async fn perform_switch_core(
             "已将本机客户端切换至 {} ({})",
             summary.label, summary.uid_masked
         ),
+        Some("log.msg.switch.done"),
+        Some(&crate::storage::log_params(&[
+            ("label", &summary.label),
+            ("uid", &summary.uid_masked),
+        ])),
     );
     let _ = app.emit(
         "qwitch://switch-progress",

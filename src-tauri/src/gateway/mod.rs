@@ -7445,6 +7445,14 @@ async fn handle_http_connection(
                             StreamKind::AnthropicClientOpenAiUpstream => {
                                 "跨协议增量流式（OpenAI 上游 → Anthropic 客户端）"
                             }
+                            // 同上：Trae / Qoder 的上游必须读全量再转换，跨协议桥接虽是
+                            // 增量的，但正文在到达客户端前已经被上游合成成一整块。
+                            // 明细里必须点破，否则排障会把首字节延迟归错因。
+                            StreamKind::ResponsesFromOpenAi
+                                if matches!(cand.tool_id.as_str(), "trae_cn" | "qoder_cn") =>
+                            {
+                                "跨协议增量流式（OpenAI 上游 → Responses 客户端）｜上游为读全量再转换，正文成块到达"
+                            }
                             StreamKind::ResponsesFromOpenAi => {
                                 "跨协议增量流式（OpenAI 上游 → Responses 客户端）"
                             }

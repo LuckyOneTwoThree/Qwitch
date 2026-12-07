@@ -615,7 +615,7 @@ impl PluginRegistry {
         enabled: bool,
     ) -> Result<(), String> {
         if !crate::plugins::manifest::is_valid_plugin_id(&manifest.id) {
-            return Err(format!("无效插件 ID: {}", manifest.id));
+            return Err(format!("ERR_PLUGIN_ID_INVALID_REGISTRY|{}", manifest.id));
         }
         let overrides_builtin = self.builtins.contains_key(&manifest.id);
         let id = manifest.id.clone();
@@ -706,10 +706,10 @@ impl PluginRegistry {
 
     pub fn set_enabled(&mut self, plugin_id: &str, enabled: bool) -> Result<(), String> {
         let Some(rec) = self.records.get_mut(plugin_id) else {
-            return Err(format!("找不到插件: {plugin_id}"));
+            return Err(format!("ERR_PLUGIN_NOT_FOUND|{plugin_id}"));
         };
         if !rec.added {
-            return Err(format!("插件未添加: {plugin_id}"));
+            return Err(format!("ERR_PLUGIN_NOT_ADDED_ID|{plugin_id}"));
         }
         rec.enabled = enabled;
         Ok(())
@@ -718,7 +718,7 @@ impl PluginRegistry {
     /// 添加/移除内置插件：添加即启用；移除后保留 manifest 供“可添加”区展示。
     pub fn set_added(&mut self, plugin_id: &str, added: bool) -> Result<(), String> {
         let Some(rec) = self.records.get_mut(plugin_id) else {
-            return Err(format!("找不到插件: {plugin_id}"));
+            return Err(format!("ERR_PLUGIN_NOT_FOUND|{plugin_id}"));
         };
         rec.added = added;
         rec.enabled = added;

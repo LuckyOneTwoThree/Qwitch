@@ -29,7 +29,7 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
     let meta = std::fs::symlink_metadata(&manifest_path)
         .map_err(|_| "插件目录缺少 manifest.json".to_string())?;
     if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_MANIFEST_BYTES {
-        return Err("manifest.json 无效、为符号链接或体积超过 256KB".into());
+        return Err("ERR_MANIFEST_INVALID".into());
     }
     let bytes =
         std::fs::read(&manifest_path).map_err(|e| format!("读取 manifest.json 失败: {e}"))?;
@@ -37,7 +37,7 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
         serde_json::from_slice(&bytes).map_err(|e| format!("解析 manifest.json 失败: {e}"))?;
 
     if !is_valid_plugin_id(&manifest.id) {
-        return Err(format!("非法插件 ID: {}", manifest.id));
+        return Err(format!("ERR_PLUGIN_ID_ILLEGAL|{}", manifest.id));
     }
     // 外部插件 ID 归一化（`_` → `-`）后不得与内置 Agent 的绑定令牌 slug 相同：
     // 令牌按 slug 生成，`claude-desktop` 与内置 `claude_desktop` 会得到同一令牌，
@@ -49,29 +49,23 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
             .iter()
             .any(|agent| agent.as_str().replace('_', "-") == normalized)
         {
-            return Err(format!(
-                "插件 ID {} 与内置 Agent 的网关绑定令牌冲突，请更换 ID",
-                manifest.id
-            ));
+            return Err(format!("ERR_PLUGIN_ID_TOKEN_CONFLICT|{}", manifest.id));
         }
     }
     if manifest.schema_version != 2 {
         return Err(format!(
-            "插件 {} 的 schemaVersion={} 不受支持，当前仅支持 2",
+            "ERR_PLUGIN_SCHEMA_UNSUPPORTED|{}（{}）",
             manifest.id, manifest.schema_version
         ));
     }
     if manifest.transport == PluginTransport::Builtin {
         return Err(format!(
-            "插件 {} 不得声明 transport=builtin：内置传输只能由 Qwitch 自身提供",
+            "ERR_PLUGIN_BUILTIN_TRANSPORT_FORBIDDEN|{}",
             manifest.id
         ));
     }
     if crate::domain::is_api_provider_tool_id(&manifest.id) {
-        return Err(format!(
-            "插件 ID {} 保留给 API 供应商，不能作为外部插件安装",
-            manifest.id
-        ));
+        return Err(format!("ERR_PLUGIN_ID_RESERVED|{}", manifest.id));
     }
 
     validate_min_qwitch_version(&manifest)?;
@@ -84,10 +78,7 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
         if !is_valid_entry_command(dir, &entry.command)
             || !is_valid_entry_args(dir, &entry.command, &entry.args)
         {
-            return Err(format!(
-                "插件 {} 的入口命令或参数未通过安全校验",
-                manifest.id
-            ));
+            return Err(format!("ERR_PLUGIN_ENTRY_UNSAFE|{}", manifest.id));
         }
     }
 
@@ -126,7 +117,7 @@ fn validate_min_qwitch_version(manifest: &PluginManifest) -> Result<(), String> 
         .map_err(|e| format!("读取当前 Qwitch 版本失败：{e}"))?;
     if current < min {
         return Err(format!(
-            "插件 {} 要求 Qwitch >= {min}，当前版本为 {current}，请先升级 Qwitch 再安装",
+            "ERR_PLUGIN_MIN_VERSION|{}（{min} → {current}）",
             manifest.id
         ));
     }
@@ -148,21 +139,21 @@ fn validate_relative_entry_path(rel: &Path) -> Result<usize, String> {
             Component::Normal(seg) => {
                 let s = seg.to_string_lossy();
                 if s.chars().any(|c| c.is_control()) {
-                    return Err("压缩包路径包含控制字符".into());
+                    return Err("ERR_ARCHIVE_PATH_CONTROL_CHARS".into());
                 }
                 depth += 1;
             }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(format!("检测到非法路径穿越: {}", rel.display()));
+                return Err(format!("ERR_ARCHIVE_PATH_TRAVERSAL|{}", rel.display()));
             }
         }
     }
     if depth == 0 {
-        return Err("空路径条目".into());
+        return Err("ERR_ARCHIVE_EMPTY_ENTRY".into());
     }
     if depth > MAX_PLUGIN_DEPTH + 1 {
-        return Err("插件目录层级过深（超过 4 层）".into());
+        return Err("ERR_PLUGIN_DIR_TOO_DEEP".into());
     }
     Ok(depth)
 }
@@ -212,7 +203,7 @@ pub fn stage_zip_plugin(
         const MAX_PLUGIN_ARCHIVE_ENTRIES: usize = MAX_PLUGIN_FILES * 4;
         if archive.len() > MAX_PLUGIN_ARCHIVE_ENTRIES {
             return Err(format!(
-                "ZIP 条目总数超过 {MAX_PLUGIN_ARCHIVE_ENTRIES} 上限"
+                "ERR_ZIP_TOO_MANY_ENTRIES|{MAX_PLUGIN_ARCHIVE_ENTRIES}"
             ));
         }
 
@@ -228,7 +219,7 @@ pub fn stage_zip_plugin(
             // 防线 1：Zip Slip 路径穿越防护
             let Some(rel_path) = entry.enclosed_name() else {
                 return Err(format!(
-                    "ZIP 包含非法穿越路径: {}",
+                    "ERR_ZIP_TRAVERSAL|{}",
                     entry
                         .name()
                         .unwrap_or(std::borrow::Cow::Borrowed("<invalid>"))
@@ -249,14 +240,14 @@ pub fn stage_zip_plugin(
                 .unix_mode()
                 .is_some_and(|mode| (mode & 0o170000) == 0o120000)
             {
-                return Err(format!("ZIP 不允许包含符号链接: {}", rel_path.display()));
+                return Err(format!("ERR_ZIP_SYMLINK|{}", rel_path.display()));
             }
 
             let dest = staging_dir.join(&rel_path);
             if entry.is_dir() {
                 dir_count += 1;
                 if dir_count > MAX_PLUGIN_FILES {
-                    return Err(format!("ZIP 目录数超过 {MAX_PLUGIN_FILES} 上限"));
+                    return Err(format!("ERR_ZIP_TOO_MANY_DIRS|{MAX_PLUGIN_FILES}"));
                 }
                 std::fs::create_dir_all(&dest)
                     .map_err(|e| format!("创建目录失败 {}: {e}", dest.display()))?;
@@ -266,7 +257,7 @@ pub fn stage_zip_plugin(
             // 防线 3：文件数与解压配额限制（流式限流读取，不轻信头部声明大小）
             file_count += 1;
             if file_count > MAX_PLUGIN_FILES {
-                return Err(format!("ZIP 文件数超过 {MAX_PLUGIN_FILES} 上限"));
+                return Err(format!("ERR_ZIP_TOO_MANY_FILES|{MAX_PLUGIN_FILES}"));
             }
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)
@@ -279,13 +270,13 @@ pub fn stage_zip_plugin(
             let copied = std::io::copy(&mut limited, &mut out_file)
                 .map_err(|e| format!("解压文件内容失败 {}: {e}", rel_path.display()))?;
             if copied > MAX_PLUGIN_SINGLE_FILE_BYTES {
-                return Err(format!("单文件体积超过 16MB 上限: {}", rel_path.display()));
+                return Err(format!("ERR_ZIP_FILE_TOO_LARGE|{}", rel_path.display()));
             }
             total_bytes = total_bytes
                 .checked_add(copied)
                 .ok_or_else(|| "ZIP 解压体积溢出".to_string())?;
             if total_bytes > MAX_PLUGIN_TOTAL_BYTES {
-                return Err("ZIP 解压总大小超过 32MB 上限".into());
+                return Err("ERR_ZIP_TOTAL_TOO_LARGE".into());
             }
         }
 
@@ -317,16 +308,13 @@ pub fn stage_json_plugin(
     let meta =
         std::fs::symlink_metadata(json_path).map_err(|e| format!("读取插件文件失败: {e}"))?;
     if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_MANIFEST_BYTES {
-        return Err("单文件插件无效、为符号链接或体积超过 256KB".into());
+        return Err("ERR_SINGLE_FILE_PLUGIN_INVALID".into());
     }
     let bytes = std::fs::read(json_path).map_err(|e| format!("读取 JSON 失败: {e}"))?;
     let manifest: PluginManifest =
         serde_json::from_slice(&bytes).map_err(|e| format!("解析插件 JSON 失败: {e}"))?;
     if manifest.transport != PluginTransport::Declarative {
-        return Err(
-            "单文件 JSON 仅支持 declarative 纯声明式插件；可执行插件请打包为 .zip 或目录导入"
-                .into(),
-        );
+        return Err("ERR_SINGLE_JSON_DECLARATIVE_ONLY".into());
     }
 
     let staging_dir = create_staging_dir(data_dir)?;
@@ -357,7 +345,7 @@ fn copy_dir_bounded(
     total_bytes: &mut u64,
 ) -> Result<(), String> {
     if depth > MAX_PLUGIN_DEPTH {
-        return Err("插件目录层级过深（超过 4 层）".into());
+        return Err("ERR_PLUGIN_DIR_TOO_DEEP".into());
     }
     std::fs::create_dir_all(dst).map_err(|e| format!("创建目标目录失败: {e}"))?;
     for entry in std::fs::read_dir(src).map_err(|e| format!("读取插件目录失败: {e}"))? {
@@ -366,10 +354,7 @@ fn copy_dir_bounded(
         let meta = std::fs::symlink_metadata(&path)
             .map_err(|e| format!("读取元数据失败 {}: {e}", path.display()))?;
         if meta.file_type().is_symlink() {
-            return Err(format!(
-                "外部插件目录不允许包含符号链接: {}",
-                path.display()
-            ));
+            return Err(format!("ERR_PLUGIN_DIR_SYMLINK|{}", path.display()));
         }
         let target = dst.join(entry.file_name());
         if meta.is_dir() {
@@ -377,17 +362,17 @@ fn copy_dir_bounded(
         } else if meta.is_file() {
             *file_count += 1;
             if *file_count > MAX_PLUGIN_FILES {
-                return Err(format!("插件文件数量超过 {MAX_PLUGIN_FILES} 上限"));
+                return Err(format!("ERR_PLUGIN_TOO_MANY_FILES|{MAX_PLUGIN_FILES}"));
             }
             let len = meta.len();
             if len > MAX_PLUGIN_SINGLE_FILE_BYTES {
-                return Err(format!("单文件超过 16MB 上限: {}", path.display()));
+                return Err(format!("ERR_PLUGIN_FILE_TOO_LARGE|{}", path.display()));
             }
             *total_bytes = total_bytes
                 .checked_add(len)
                 .ok_or_else(|| "插件总大小溢出".to_string())?;
             if *total_bytes > MAX_PLUGIN_TOTAL_BYTES {
-                return Err("插件目录总大小超过 32MB 上限".into());
+                return Err("ERR_PLUGIN_DIR_TOO_LARGE".into());
             }
             std::fs::copy(&path, &target)
                 .map_err(|e| format!("复制文件失败 {}: {e}", path.display()))?;
@@ -426,7 +411,7 @@ pub fn commit_staged_plugin(staged: StagedPlugin, data_dir: &Path) -> Result<Pat
     let actual = adapter_content_hash(&staged.staging_dir)?;
     if !actual.eq_ignore_ascii_case(&staged.content_hash) {
         let _ = std::fs::remove_dir_all(&staged.staging_dir);
-        return Err("暂存插件内容哈希在确认期间发生变更，已中止安装".into());
+        return Err("ERR_PLUGIN_HASH_CHANGED".into());
     }
     let final_dir = plugins_root_dir(data_dir).join(&staged.manifest.id);
     let backup_dir = if final_dir.exists() {
@@ -446,7 +431,7 @@ pub fn commit_staged_plugin(staged: StagedPlugin, data_dir: &Path) -> Result<Pat
             let _ = std::fs::rename(bak, &final_dir);
         }
         let _ = std::fs::remove_dir_all(&staged.staging_dir);
-        return Err(format!("落盘插件目录失败: {e}"));
+        return Err(format!("ERR_PLUGIN_STAGE_FAILED|{e}"));
     }
 
     if let Some(bak) = backup_dir {
@@ -461,7 +446,7 @@ pub fn discard_staged_plugin(staged: &StagedPlugin) {
 
 pub fn remove_external_plugin_dir(data_dir: &Path, plugin_id: &str) -> Result<bool, String> {
     if !is_valid_plugin_id(plugin_id) {
-        return Err(format!("非法插件 ID: {plugin_id}"));
+        return Err(format!("ERR_PLUGIN_ID_ILLEGAL|{plugin_id}"));
     }
     let dir = plugins_root_dir(data_dir).join(plugin_id);
     if !dir.exists() {
@@ -543,7 +528,10 @@ mod tests {
         let slip_zip = root.join("slip.zip");
         make_zip(&slip_zip, vec![("../escape.txt", b"evil", None)]);
         let err = stage_zip_plugin(&slip_zip, &root, &builtins).unwrap_err();
-        assert!(err.contains("非法") || err.contains("穿越"));
+        assert!(
+            err.contains("ERR_ZIP_TRAVERSAL") || err.contains("ERR_ARCHIVE_PATH_TRAVERSAL"),
+            "unexpected err: {err}"
+        );
 
         let sym_zip = root.join("sym.zip");
         {
@@ -554,7 +542,7 @@ mod tests {
             zw.finish().unwrap();
         }
         let err2 = stage_zip_plugin(&sym_zip, &root, &builtins).unwrap_err();
-        assert!(err2.contains("符号链接"), "actual err2: {err2}");
+        assert!(err2.contains("ERR_ZIP_SYMLINK"), "actual err2: {err2}");
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -619,7 +607,10 @@ mod tests {
 
         std::fs::write(root.join("manifest.json"), manifest("999.0.0")).unwrap();
         let err = validate_plugin_dir(&root).expect_err("未来版本插件必须被拦截");
-        assert!(err.contains("minQwitchVersion") || err.contains("Qwitch"));
+        assert!(
+            err.contains("ERR_PLUGIN_MIN_VERSION"),
+            "unexpected err: {err}"
+        );
         assert!(err.contains("999.0.0"), "错误信息应包含要求版本：{err}");
 
         std::fs::write(root.join("manifest.json"), manifest("0.0.1")).unwrap();
@@ -649,21 +640,30 @@ mod tests {
 
         write(serde_json::json!({ "schemaVersion": 1 }));
         let err = validate_plugin_dir(&root).unwrap_err();
-        assert!(err.contains("schemaVersion"), "实际错误：{err}");
+        assert!(
+            err.contains("ERR_PLUGIN_SCHEMA_UNSUPPORTED"),
+            "实际错误：{err}"
+        );
 
         write(serde_json::json!({ "transport": "builtin" }));
         let err = validate_plugin_dir(&root).unwrap_err();
-        assert!(err.contains("transport"), "实际错误：{err}");
+        assert!(
+            err.contains("ERR_PLUGIN_BUILTIN_TRANSPORT_FORBIDDEN"),
+            "实际错误：{err}"
+        );
 
         write(serde_json::json!({ "id": "api_my_provider" }));
         let err = validate_plugin_dir(&root).unwrap_err();
-        assert!(err.contains("API 供应商"), "实际错误：{err}");
+        assert!(err.contains("ERR_PLUGIN_ID_RESERVED"), "实际错误：{err}");
 
         // 归一化后与内置入口令牌 slug 冲突的外部 ID 必须拒绝，否则网关会把它误认成
         // 内置 Agent，绕过外部入口的挂载隔离。
         write(serde_json::json!({ "id": "claude-desktop" }));
         let err = validate_plugin_dir(&root).unwrap_err();
-        assert!(err.contains("令牌冲突"), "实际错误：{err}");
+        assert!(
+            err.contains("ERR_PLUGIN_ID_TOKEN_CONFLICT"),
+            "实际错误：{err}"
+        );
 
         // 精确覆盖内置 ID（下划线形式）属于合法覆盖，仍应放行。
         write(serde_json::json!({ "id": "claude_desktop" }));

@@ -22,7 +22,10 @@ pub struct DeclarativeEgressPlugin {
 impl DeclarativeEgressPlugin {
     pub fn from_manifest(manifest: &PluginManifest) -> Result<Self, String> {
         if manifest.transport != PluginTransport::Declarative {
-            return Err(format!("插件 {} transport 不是 declarative", manifest.id));
+            return Err(format!(
+                "ERR_DECLARATIVE_TRANSPORT_REQUIRED|{}",
+                manifest.id
+            ));
         }
         let profile = manifest
             .egress_profile
@@ -93,10 +96,10 @@ pub struct TemplateContext {
 pub fn validate_declarative_config_path(raw: &str) -> Result<(), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("声明式入口配置路径不能为空".into());
+        return Err("ERR_DECLARATIVE_CONFIG_PATH_EMPTY".into());
     }
     if trimmed.chars().any(|c| c.is_control()) {
-        return Err(format!("声明式入口配置路径包含控制字符: {raw}"));
+        return Err(format!("ERR_DECLARATIVE_PATH_CONTROL_CHARS|{raw}"));
     }
     let normalized = trimmed.replace('\\', "/");
     let (prefix, rest) = if let Some(rest) = normalized.strip_prefix("~/") {
@@ -108,9 +111,7 @@ pub fn validate_declarative_config_path(raw: &str) -> Result<(), String> {
     } else if let Some(rest) = normalized.strip_prefix("%LOCALAPPDATA%/") {
         ("%LOCALAPPDATA%/", rest)
     } else {
-        return Err(format!(
-            "声明式入口配置路径必须以 ~/、%USERPROFILE%/、%APPDATA%/ 或 %LOCALAPPDATA%/ 开头: {raw}"
-        ));
+        return Err(format!("ERR_DECLARATIVE_PATH_PREFIX_REQUIRED|{raw}"));
     };
     let mut segments: Vec<String> = Vec::new();
     for comp in Path::new(rest).components() {
@@ -118,12 +119,12 @@ pub fn validate_declarative_config_path(raw: &str) -> Result<(), String> {
             Component::Normal(seg) => segments.push(seg.to_string_lossy().into_owned()),
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(format!("声明式入口配置路径包含非法遍历或绝对段: {raw}"));
+                return Err(format!("ERR_DECLARATIVE_PATH_TRAVERSAL|{raw}"));
             }
         }
     }
     if segments.is_empty() {
-        return Err(format!("声明式入口配置路径缺少有效文件名: {raw}"));
+        return Err(format!("ERR_DECLARATIVE_PATH_NO_FILENAME|{raw}"));
     }
     // 必须先用归一化后的路径做数据目录黑名单检查：
     // `Application Support/./qwitch` 这类冗余段会在 OS 解析后落回 Qwitch 数据目录，
@@ -134,9 +135,7 @@ pub fn validate_declarative_config_path(raw: &str) -> Result<(), String> {
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase());
     if !matches!(ext.as_deref(), Some("json") | Some("jsonc")) {
-        return Err(format!(
-            "声明式入口配置路径仅允许 .json 或 .jsonc 文件: {raw}"
-        ));
+        return Err(format!("ERR_DECLARATIVE_PATH_EXTENSION|{raw}"));
     }
     let rest_lower = rest_normalized.to_ascii_lowercase();
     let norm_lower = format!("{}{}", prefix.to_ascii_lowercase(), rest_lower);
@@ -149,9 +148,7 @@ pub fn validate_declarative_config_path(raw: &str) -> Result<(), String> {
         || ((norm_lower.starts_with("%appdata%/") || norm_lower.starts_with("%localappdata%/"))
             && (rest_lower == "qwitch" || rest_lower.starts_with("qwitch/")))
     {
-        return Err(format!(
-            "声明式入口配置路径禁止指向 Qwitch 自身数据目录: {raw}"
-        ));
+        return Err(format!("ERR_DECLARATIVE_PATH_IN_APP_DATA|{raw}"));
     }
     Ok(())
 }
@@ -171,7 +168,7 @@ fn resolve_anchor_and_rel(
     } else if let Some(rest) = normalized.strip_prefix("%LOCALAPPDATA%/") {
         ("localappdata", rest)
     } else {
-        return Err(format!("声明式入口配置路径缺少受控前缀: {raw}"));
+        return Err(format!("ERR_DECLARATIVE_PATH_UNCONTROLLED|{raw}"));
     };
 
     if let Some(base) = base_dir_override {
@@ -205,7 +202,10 @@ pub struct DeclarativeIngressPlugin {
 impl DeclarativeIngressPlugin {
     pub fn from_manifest(manifest: &PluginManifest) -> Result<Self, String> {
         if manifest.transport != PluginTransport::Declarative {
-            return Err(format!("插件 {} transport 不是 declarative", manifest.id));
+            return Err(format!(
+                "ERR_DECLARATIVE_TRANSPORT_REQUIRED|{}",
+                manifest.id
+            ));
         }
         let profile = manifest
             .ingress_profile
@@ -261,7 +261,7 @@ impl DeclarativeIngressPlugin {
             probe.push(comp);
             if let Ok(meta) = std::fs::symlink_metadata(&probe) {
                 if meta.file_type().is_symlink() {
-                    return Err(format!("配置路径包含符号链接: {}", probe.display()));
+                    return Err(format!("ERR_CONFIG_PATH_SYMLINK|{}", probe.display()));
                 }
             }
         }
@@ -281,7 +281,7 @@ impl DeclarativeIngressPlugin {
                 let canonical_existing = std::fs::canonicalize(ancestor)
                     .map_err(|e| format!("规范化目标路径失败: {e}"))?;
                 if !canonical_existing.starts_with(&canonical_anchor) {
-                    return Err(format!("目标路径越界: {}", target.display()));
+                    return Err(format!("ERR_TARGET_PATH_ESCAPE|{}", target.display()));
                 }
             }
         }
@@ -327,7 +327,7 @@ impl DeclarativeIngressPlugin {
         let format_lower = self.spec.patch.format.trim().to_ascii_lowercase();
         if !matches!(format_lower.as_str(), "json" | "jsonc") {
             return Err(format!(
-                "声明式入口 {} 暂不支持格式 {}（目前支持 json / jsonc）",
+                "ERR_DECLARATIVE_FORMAT_UNSUPPORTED|{}（{}）",
                 self.id, self.spec.patch.format
             ));
         }
@@ -818,10 +818,7 @@ impl IngressPlugin for DeclarativeIngressPlugin {
     }
 
     fn restart_client(&self, _options: &AgentBindingOptions) -> Result<String, String> {
-        Err(format!(
-            "声明式入口 {} 不支持自动重启客户端，请手动重启后生效",
-            self.name
-        ))
+        Err(format!("ERR_DECLARATIVE_NO_AUTO_RESTART|{}", self.name))
     }
 }
 
@@ -972,7 +969,7 @@ impl<'a> JsoncParser<'a> {
                     self.pos += 1;
                 }
                 if self.pos + 1 >= self.src.len() {
-                    return Err("JSONC 块注释未闭合".into());
+                    return Err("ERR_JSONC_COMMENT_UNCLOSED".into());
                 }
                 self.pos += 2;
                 continue;
@@ -983,7 +980,7 @@ impl<'a> JsoncParser<'a> {
 
     fn scan_string(&mut self) -> Result<usize, String> {
         if self.peek() != Some(b'"') {
-            return Err("JSONC 期望字符串".into());
+            return Err("ERR_JSONC_EXPECTED_STRING".into());
         }
         self.pos += 1;
         while let Some(c) = self.peek() {
@@ -991,7 +988,7 @@ impl<'a> JsoncParser<'a> {
                 b'\\' => {
                     self.pos += 1;
                     if self.pos >= self.src.len() {
-                        return Err("JSONC 字符串转义不完整".into());
+                        return Err("ERR_JSONC_ESCAPE_INCOMPLETE".into());
                     }
                     self.pos += 1;
                 }
@@ -999,11 +996,11 @@ impl<'a> JsoncParser<'a> {
                     self.pos += 1;
                     return Ok(self.pos);
                 }
-                b'\n' | b'\r' => return Err("JSONC 字符串未闭合".into()),
+                b'\n' | b'\r' => return Err("ERR_JSONC_STRING_UNCLOSED".into()),
                 _ => self.pos += 1,
             }
         }
-        Err("JSONC 字符串未闭合".into())
+        Err("ERR_JSONC_STRING_UNCLOSED".into())
     }
 
     fn parse_value(&mut self) -> Result<JsoncNode, String> {
@@ -1028,7 +1025,7 @@ impl<'a> JsoncParser<'a> {
                     self.pos += 1;
                 }
                 if self.pos == start {
-                    return Err("JSONC 值不合法".into());
+                    return Err("ERR_JSONC_VALUE_INVALID".into());
                 }
                 let token = std::str::from_utf8(&self.src[start..self.pos])
                     .map_err(|_| "JSONC 值不是合法 UTF-8".to_string())?;
@@ -1040,7 +1037,7 @@ impl<'a> JsoncParser<'a> {
                     kind: JsoncKind::Scalar,
                 })
             }
-            None => Err("JSONC 意外结束".into()),
+            None => Err("ERR_JSONC_UNEXPECTED_EOF".into()),
         }
     }
 
@@ -1068,12 +1065,12 @@ impl<'a> JsoncParser<'a> {
                         .map_err(|e| format!("JSONC 键 {key_raw} 不合法: {e}"))?;
                     self.skip_trivia()?;
                     if self.peek() != Some(b':') {
-                        return Err(format!("JSONC 键 {key} 后缺少冒号"));
+                        return Err(format!("ERR_JSONC_MISSING_COLON|{key}"));
                     }
                     self.pos += 1;
                     let value = self.parse_value()?;
                     if members.iter().any(|m| m.key == key) {
-                        return Err(format!("JSONC 存在重复键 {key}，无法安全补丁"));
+                        return Err(format!("ERR_JSONC_DUPLICATE_KEY|{key}"));
                     }
                     self.skip_trivia()?;
                     let mut comma_after = None;
@@ -1089,11 +1086,11 @@ impl<'a> JsoncParser<'a> {
                     });
                     // 尾随逗号允许，但成员之间必须用逗号分隔；去掉 serde 兜底后需自行校验。
                     if comma_after.is_none() && self.peek() != Some(b'}') {
-                        return Err("JSONC 对象成员之间缺少逗号".into());
+                        return Err("ERR_JSONC_MISSING_COMMA".into());
                     }
                 }
-                Some(_) => return Err("JSONC 对象成员必须以字符串键开始".into()),
-                None => return Err("JSONC 对象未闭合".into()),
+                Some(_) => return Err("ERR_JSONC_KEY_NOT_STRING".into()),
+                None => return Err("ERR_JSONC_OBJECT_UNCLOSED".into()),
             }
         }
     }
@@ -1124,7 +1121,7 @@ impl<'a> JsoncParser<'a> {
                         kind: JsoncKind::Array,
                     });
                 }
-                _ => return Err("JSONC 数组缺少逗号或 ]".into()),
+                _ => return Err("ERR_JSONC_ARRAY_MISSING_SEPARATOR".into()),
             }
         }
     }
@@ -1132,7 +1129,7 @@ impl<'a> JsoncParser<'a> {
 
 fn parse_jsonc_spans(raw: &str) -> Result<JsoncNode, String> {
     if strip_jsonc_comments(raw).trim().is_empty() {
-        return Err("JSONC 配置为空".into());
+        return Err("ERR_JSONC_EMPTY".into());
     }
     // 不再用 serde 二次校验：标准 JSON 解析器会拒绝 JSONC 的尾随逗号，
     // 而下面的解析器本身已逐值校验标量/键并拒绝重复键，严格度足够。
@@ -1140,7 +1137,7 @@ fn parse_jsonc_spans(raw: &str) -> Result<JsoncNode, String> {
     let node = parser.parse_value()?;
     parser.skip_trivia()?;
     if parser.pos != raw.len() {
-        return Err("JSONC 根值之后存在多余内容".into());
+        return Err("ERR_JSONC_TRAILING_CONTENT".into());
     }
     Ok(node)
 }
@@ -1162,7 +1159,7 @@ fn insert_jsonc_member(
     value: &Value,
 ) -> Result<String, String> {
     let JsoncKind::Object(members) = &node.kind else {
-        return Err("JSONC 路径穿过非对象节点，无法新增键".into());
+        return Err("ERR_JSONC_PATH_NOT_OBJECT".into());
     };
     let close = node.end - 1;
     let close_line_start = raw[..close].rfind('\n').map(|i| i + 1).unwrap_or(0);
@@ -1210,7 +1207,7 @@ fn patch_one_jsonc(raw: &str, parts: &[&str], value: &Value) -> Result<String, S
     for (idx, part) in parts[..parts.len() - 1].iter().enumerate() {
         let JsoncKind::Object(members) = &node.kind else {
             return Err(format!(
-                "JSONC 路径 {} 穿过非对象节点",
+                "ERR_JSONC_PATH_ACROSS_NON_OBJECT|{}",
                 parts[..=idx].join(".")
             ));
         };
@@ -1224,7 +1221,7 @@ fn patch_one_jsonc(raw: &str, parts: &[&str], value: &Value) -> Result<String, S
     }
 
     let JsoncKind::Object(members) = &node.kind else {
-        return Err(format!("JSONC 路径 {} 的父节点不是对象", parts.join(".")));
+        return Err(format!("ERR_JSONC_PARENT_NOT_OBJECT|{}", parts.join(".")));
     };
     let leaf = parts[parts.len() - 1];
     match members.iter().find(|m| m.key == leaf) {
@@ -1508,7 +1505,11 @@ mod tests {
   "b": 3}"#;
         let err = patch_jsonc_preserving_comments(raw, &patch_map(vec![("b", json!(4))]))
             .expect_err("duplicate keys must abort");
-        assert!(err.contains("重复键"), "unexpected error: {err}");
+        // 错误码化后文案进词典，断言码即可
+        assert!(
+            err.contains("ERR_JSONC_DUPLICATE_KEY"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
@@ -1527,7 +1528,11 @@ mod tests {
         let err = plugin
             .apply_patch_to_disk(&ctx, Some(&root))
             .expect_err("ambiguous config must abort");
-        assert!(err.contains("重复键"), "unexpected error: {err}");
+        // 错误码化后文案进词典，断言码即可
+        assert!(
+            err.contains("ERR_JSONC_DUPLICATE_KEY"),
+            "unexpected error: {err}"
+        );
         assert_eq!(
             std::fs::read_to_string(&config_path).unwrap(),
             original,

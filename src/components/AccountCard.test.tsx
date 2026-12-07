@@ -37,12 +37,6 @@ beforeEach(() => {
   ctx = {
     refreshAccountQuota: vi.fn(),
     claimDailyBatch: vi.fn().mockResolvedValue(undefined),
-    claimDoubaoworkHttp: vi.fn().mockResolvedValue({
-      claimed: false,
-      message: "服务端未接受本次签到（710010702）",
-      needsClient: true,
-      needsAuth: false,
-    }),
     switchAccountForClaim: vi.fn(),
     verifyClaimStatus: vi.fn(),
     requestColdSwitch: vi.fn(),
@@ -268,7 +262,7 @@ describe("AccountCard", () => {
     expect(queryBtn.title).toContain("已停用");
   });
 
-  it("豆包已在桌面端在登时，领取先走纯 HTTP，不触发批量冷切", () => {
+  it("豆包一律手动：在登账号点领取直接进等待态，后台不发任何请求", () => {
     const dwAcc: AccountSummary = {
       ...account,
       id: "acc-dw-active",
@@ -280,13 +274,16 @@ describe("AccountCard", () => {
     render(<AccountCard account={dwAcc} />);
     const claimBtn = screen.getByRole("button", { name: /领取/ }) as HTMLButtonElement;
     expect(claimBtn.disabled).toBe(false);
-    expect(claimBtn.title).toContain("后台领取");
+    expect(claimBtn.title).toContain("手动领取");
     fireEvent.click(claimBtn);
-    expect(ctx.claimDoubaoworkHttp).toHaveBeenCalledWith("acc-dw-active");
+    // 关键：不再尝试 landing/checkin，也不进批量队列
     expect(ctx.claimDailyBatch).not.toHaveBeenCalled();
+    // 在登账号直接进等待态，并给出拉起客户端的入口
+    expect(screen.getByText("请在豆包客户端完成签到")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "打开客户端" })).toBeTruthy();
   });
 
-  it("豆包不在桌面端在登时，直接弹「打开客户端签到」引导（实测纯 HTTP 必被拒）", () => {
+  it("豆包不在桌面端在登时，直接弹「打开客户端签到」引导", () => {
     const dwOff: AccountSummary = {
       ...account,
       id: "acc-dw-off",
@@ -299,38 +296,8 @@ describe("AccountCard", () => {
     const claimBtn = screen.getByRole("button", { name: /领取/ }) as HTMLButtonElement;
     expect(claimBtn.disabled).toBe(false);
     fireEvent.click(claimBtn);
-    expect(ctx.claimDoubaoworkHttp).not.toHaveBeenCalled();
+    expect(ctx.claimDailyBatch).not.toHaveBeenCalled();
     expect(screen.getByText("在豆包客户端完成签到")).toBeTruthy();
-  });
-
-  it("在登账号纯 HTTP 被拒后，弹窗保留服务端原因并给出拉起客户端入口", async () => {
-    const dwAcc: AccountSummary = {
-      ...account,
-      id: "acc-dw-active-2",
-      toolId: "doubaowork",
-      label: "豆包在登",
-      isActiveOnClient: true,
-      hasLocalSnapshot: true,
-    };
-    (ctx.claimDoubaoworkHttp as ReturnType<typeof vi.fn>).mockResolvedValue({
-      claimed: false,
-      message: "服务端未接受本次签到（710010702）",
-      needsClient: true,
-      needsAuth: false,
-    });
-    render(<AccountCard account={dwAcc} />);
-    fireEvent.click(screen.getByRole("button", { name: /领取/ }));
-    // 等 promise 落定后弹窗才出现
-    await screen.findByText("在豆包客户端完成签到");
-
-    // 关键：在登账号直接进 waiting，失败原因不能被丢掉
-    expect(screen.getByText(/710010702/)).toBeTruthy();
-    // 也不能谎称「已打开客户端」
-    expect(screen.queryByText("已打开客户端，等待签到")).toBeNull();
-    expect(screen.getByText("请在豆包客户端完成签到")).toBeTruthy();
-    // 客户端可能压根没运行：必须能拉起
-    fireEvent.click(screen.getByRole("button", { name: "打开客户端" }));
-    expect(ctx.switchAccountForClaim).toHaveBeenCalledWith("acc-dw-active-2");
   });
 
   it("豆包缺本机快照且非在登时禁用领取并提示先补快照", () => {
@@ -349,10 +316,9 @@ describe("AccountCard", () => {
     fireEvent.click(claimBtn);
     // 不应弹「打开客户端签到」引导——那条路必然失败
     expect(screen.queryByText("在豆包客户端完成签到")).toBeNull();
-    expect(ctx.claimDoubaoworkHttp).not.toHaveBeenCalled();
   });
 
-  it("豆包缺快照但已在桌面在登时仍可领取（无需切号，直接走纯 HTTP）", () => {
+  it("豆包缺快照但已在桌面在登时仍可领取（无需切号）", () => {
     const dwActiveNoSnap: AccountSummary = {
       ...account,
       id: "acc-dw-active-no-snap",
@@ -365,6 +331,6 @@ describe("AccountCard", () => {
     const claimBtn = screen.getByRole("button", { name: /领取/ }) as HTMLButtonElement;
     expect(claimBtn.disabled).toBe(false);
     fireEvent.click(claimBtn);
-    expect(ctx.claimDoubaoworkHttp).toHaveBeenCalledWith("acc-dw-active-no-snap");
+    expect(screen.getByText("请在豆包客户端完成签到")).toBeTruthy();
   });
 });

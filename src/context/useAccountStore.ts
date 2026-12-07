@@ -34,7 +34,6 @@ import type {
   AuthMethod,
   BatchProgressState,
   ClientHostStatus,
-  HttpClaimResult,
   LocalAccountPreview,
   ProfileInspectResult,
   SwitchDialogState,
@@ -1793,38 +1792,6 @@ export function useAccountStore({
   }, [appSettings.autoRefreshIntervalMinutes, isInitializing, isTrayWindow]);
 
 
-  /**
-   * 豆包手动领取第一步：纯 HTTP 领取（不切号、不启动/结束客户端）。
-   *
-   * 服务端接受就直接完成；不接受时返回 `needsClient`，由卡片弹出
-   * 「打开客户端签到」引导。这里不写任何「今日不可领」状态——
-   * 710010702 是通用兜底码，不能据此把账号锁一整天。
-   */
-  const claimDoubaoworkHttp = useCallback(
-    async (accountId: string): Promise<HttpClaimResult> => {
-      const target = accountsRef.current.find((a) => a.id === accountId);
-      if (!isTauriRuntime) {
-        await sleep(500);
-        showToast(t("toast.claimSuccess", { message: target?.label ?? "" }), "success");
-        return { claimed: true, message: "", needsClient: false, needsAuth: false };
-      }
-      try {
-        const result = await invoke<HttpClaimResult>("claim_daily_http", { accountId });
-        await syncFromBackend();
-        return result;
-      } catch (err) {
-        // 命令层硬错误（适配器缺失/状态非激活等）：按失败提示，不弹客户端引导
-        return {
-          claimed: false,
-          message: String(err),
-          needsClient: false,
-          needsAuth: true,
-        };
-      }
-    },
-    [isTauriRuntime, showToast, syncFromBackend]
-  );
-
   /** 手动领取第二步：切到目标账号并拉起客户端（复用既有冷切内核）。 */
   const switchAccountForClaim = useCallback(
     async (accountId: string) => {
@@ -1869,7 +1836,6 @@ export function useAccountStore({
     refreshAccountQuotas,
     refreshAllQuotas,
     claimDailyBatch,
-    claimDoubaoworkHttp,
     switchAccountForClaim,
     verifyClaimStatus,
     requestColdSwitch,

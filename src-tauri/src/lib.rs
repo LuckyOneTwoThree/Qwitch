@@ -951,7 +951,6 @@ pub fn run() {
             commands::update_account_status,
             commands::rename_account,
             commands::claim_daily_batch,
-            commands::claim_daily_http,
             commands::get_action_logs,
             commands::get_action_log_stats,
             commands::archive_action_logs,

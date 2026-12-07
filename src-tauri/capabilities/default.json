@@ -55,7 +55,6 @@
     "allow-update-account-status",
     "allow-rename-account",
     "allow-claim-daily-batch",
-    "allow-claim-daily-http",
     "allow-get-action-logs",
     "allow-get-action-log-stats",
     "allow-archive-action-logs",

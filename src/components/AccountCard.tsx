@@ -56,7 +56,6 @@ export const AccountCard = React.memo(function AccountCard({
   const {
     refreshAccountQuota,
     claimDailyBatch,
-    claimDoubaoworkHttp,
     requestColdSwitch,
     recoverAccount,
     launchToolClient,
@@ -73,7 +72,6 @@ export const AccountCard = React.memo(function AccountCard({
   const { t } = useI18n();
 
   const [refreshing, setRefreshing] = useState(false);
-  const [claiming, setClaiming] = useState(false);
   const [manualClaimOpen, setManualClaimOpen] = useState(false);
   const [manualClaimMessage, setManualClaimMessage] = useState<string | undefined>(undefined);
   const [recovering, setRecovering] = useState(false);
@@ -153,36 +151,28 @@ export const AccountCard = React.memo(function AccountCard({
    * 豆包手动领取：先纯 HTTP（不启动/结束客户端），失败再引导打开客户端签到。
    * 「今日已签过」等幂等结果只做信息提示，不再把账号锁一整天。
    */
-  const handleDoubaoClaim = async () => {
-    if (claiming) return;
-    // 实测（2026-12-06）：桌面端不在该账号时，纯 HTTP 写接口会被服务端以
-    // 710010702 拒绝。直接进「打开客户端签到」引导，省掉一次必然失败的请求
-    // 和几秒钟的「领取中」等待。
-    if (!account.isActiveOnClient) {
-      setManualClaimMessage(t("claim.manual.needsDesktop", { label: account.label }));
-      setManualClaimOpen(true);
-      return;
-    }
-    setClaiming(true);
-    try {
-      const result = await claimDoubaoworkHttp(account.id);
-      if (result.claimed) {
-        showToast(t("toast.claimSuccess", { message: result.message }), "success");
-        return;
-      }
-      if (result.needsAuth) {
-        showToast(result.message, "error");
-        return;
-      }
-      if (result.needsClient) {
-        setManualClaimMessage(result.message);
-        setManualClaimOpen(true);
-        return;
-      }
-      showToast(result.message, "info");
-    } finally {
-      setClaiming(false);
-    }
+  /**
+   * 豆包领取：**一律手动**，后台不发任何写请求。
+   *
+   * 此前在登账号会先试一次 `landing/checkin`，失败再引导；实测下来这条"先试
+   * 后兜底"的链路有三个自伤风险：
+   * 1. 服务端可能已落账但响应被 AGW 兜底成 710010702 → 当天名额被这次"失败"
+   *    的请求消耗掉，用户再去客户端点签到就变成"今日已领"；
+   * 2. 写接口的 `Set-Cookie` 轮换没有任何回写（`claim_daily` 不像
+   *    `refresh_credential` 那样 `merge_set_cookies`），客户端与库里的会话
+   *    会和服务端漂移；
+   * 3. 失败若映射成 RateLimited / AuthExpired，账号会被写成 risk_paused /
+   *    expired，卡片领取入口直接消失 —— 用户看到的就是"无法领取"。
+   *
+   * 现在只负责把弹窗打开：在登账号直接进等待态，其余走「打开客户端」引导。
+   */
+  const handleDoubaoClaim = () => {
+    setManualClaimMessage(
+      account.isActiveOnClient
+        ? undefined
+        : t("claim.manual.needsDesktop", { label: account.label })
+    );
+    setManualClaimOpen(true);
   };
 
   const handleRecover = async () => {
@@ -802,7 +792,7 @@ export const AccountCard = React.memo(function AccountCard({
                     <>
                       <button
                         type="button"
-                        disabled={isBatchRunning || claiming || claimNeedsSnapshot}
+                        disabled={isBatchRunning || claimNeedsSnapshot}
                         title={
                           claimNeedsSnapshot
                             ? t("card.claimNeedsSnapshotTitle")
@@ -814,16 +804,12 @@ export const AccountCard = React.memo(function AccountCard({
                         }
                         onClick={() =>
                           isManualClaimTool
-                            ? void handleDoubaoClaim()
+                            ? handleDoubaoClaim()
                             : void claimDailyBatch([account.id])
                         }
                         className="btn btn-sm btn-sky-soft gap-1 whitespace-nowrap disabled:opacity-45"
                       >
-                        {claiming ? (
-                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
-                        ) : (
-                          <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        )}
+                        <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         {t("card.claim")}
                       </button>
                     </>

@@ -313,7 +313,7 @@ describe("Dashboard 指标口径自洽", () => {
 
   it("点击「需在卡片手动领取」切到今日待领筛选，方便定位手动领取账号", () => {
     render(<Dashboard />);
-    const badge = screen.getByTitle(/豆包改为手动领取/);
+    const badge = screen.getByTitle(/豆包只能手动领取/);
     fireEvent.click(badge);
     const claimableCard = screen.getByTitle("仅显示今日待领取额度的账号");
     expect(claimableCard.getAttribute("aria-pressed")).toBe("true");

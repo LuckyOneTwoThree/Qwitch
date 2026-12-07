@@ -24,7 +24,6 @@ import type {
   AuthMethod,
   BatchProgressState,
   ClientHostStatus,
-  HttpClaimResult,
   LocalAccountPreview,
   LogScope,
   ProfileInspectResult,
@@ -61,8 +60,6 @@ interface QwitchContextValue {
   refreshAccountQuotas: (accountIds: string[]) => Promise<{ success: number; failed: number }>;
   refreshAllQuotas: (toolId?: ToolId) => Promise<boolean>;
   claimDailyBatch: (targetIds?: string[], toolId?: ToolId, includeUnknown?: boolean) => Promise<void>;
-  /** 豆包手动领取第一步：纯 HTTP 领取（不启动客户端）。 */
-  claimDoubaoworkHttp: (accountId: string) => Promise<HttpClaimResult>;
   /** 豆包手动领取第二步：切到该账号并拉起客户端。 */
   switchAccountForClaim: (accountId: string) => Promise<{
     switched: boolean;
@@ -256,7 +253,6 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
     refreshAccountQuotas,
     refreshAllQuotas,
     claimDailyBatch,
-    claimDoubaoworkHttp,
     switchAccountForClaim,
     verifyClaimStatus,
     requestColdSwitch,
@@ -323,7 +319,6 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       refreshAccountQuotas,
       refreshAllQuotas,
       claimDailyBatch,
-      claimDoubaoworkHttp,
       switchAccountForClaim,
       verifyClaimStatus,
       requestColdSwitch,
@@ -385,7 +380,6 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       refreshAccountQuotas,
       refreshAllQuotas,
       claimDailyBatch,
-      claimDoubaoworkHttp,
       switchAccountForClaim,
       verifyClaimStatus,
       requestColdSwitch,

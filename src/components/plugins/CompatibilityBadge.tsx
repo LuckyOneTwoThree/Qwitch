@@ -38,7 +38,10 @@ export const CompatibilityBadge = React.memo(function CompatibilityBadge({
       (i) =>
         i.severity !== "auto_shaped" ||
         i.code.startsWith("OPTIONAL_") ||
-        i.code === "REASONING_SIGNATURE_STRIPPED"
+        i.code === "REASONING_SIGNATURE_STRIPPED" ||
+        // 跨协议工具末尾整块是 Codex 等跨协议入口的常态形态，
+        // 不展示的话用户只看到「协议兼容」却不知道工具调用是整块到达的。
+        i.code === "CROSS_PROTOCOL_TOOL_BLOCKED"
     )
     .map((i) => `• ${i.title}: ${i.detail}`);
   if (report.autoShapers.length > 0) {

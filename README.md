@@ -417,7 +417,7 @@ Qwitch/
 
 - 文中界面截图取自浏览器 Mock 预览，账号与额度均为示例数据。
 - macOS / Windows 安装包均未签名，首次打开需手动放行。
-- OpenAI Responses 的跨协议增量流式默认关闭；需要时设置 `QWITCH_GATEWAY_RESPONSES_STREAMING=1`。
+- OpenAI Responses 的跨协议增量流式**默认开启**（Codex 桌面版因此能逐块收到正文，而不是等整轮生成完再一次性下发）；需要临时退回整段缓冲时设置 `QWITCH_GATEWAY_RESPONSES_STREAMING=0`。
 - 插件系统仍是实验性能力：能力探针基于清单声明，声明式写入仅 JSON / JSONC，脚本插件仅出口方向。
 - 后台凭据保活没有界面开关；自定义 API 厂商只跟随同主机重定向。
 - 不支持云端同步、团队共享、远程访问网关或无人值守批量注册。

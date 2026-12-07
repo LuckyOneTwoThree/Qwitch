@@ -53,6 +53,9 @@ mod e2e_tests {
             egress_prof,
             None,
             &BridgeMatrix::default_kernel(),
+            RuntimeStreamingProfile {
+                responses_incremental: true,
+            },
         );
         assert_eq!(report.level, CompatibilityLevel::Degraded);
         assert!(!report

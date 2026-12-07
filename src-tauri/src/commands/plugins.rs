@@ -19,7 +19,8 @@ use crate::plugins::{
     BridgeMatrix, CompatibilityEngine, CompatibilityReport, DeclarativeEgressPlugin,
     DeclarativeIngressPlugin, EgressAccountCapabilities, EgressProfile, EgressTransport,
     IngressPlugin, IngressProfile, PluginBrand, PluginCapability, PluginKind, PluginManifest,
-    PluginRecord, PluginSource, PluginTransport, ProbeCapabilities, SubprocessPluginHost,
+    PluginRecord, PluginSource, PluginTransport, ProbeCapabilities, RuntimeStreamingProfile,
+    SubprocessPluginHost,
 };
 use crate::storage::plugins::{StoredCapabilityProbe, StoredPluginState};
 use crate::storage::QwitchDatabase;
@@ -1076,6 +1077,11 @@ pub async fn check_agent_egress_compatibility_cmd(
 ) -> Result<HashMap<String, CompatibilityReport>, String> {
     let plugins = Arc::clone(&state.plugins);
     let db = Arc::clone(&state.db);
+    // 兼容判定必须反映网关**当前**的运行时能力：Responses 增量流式开关一旦关闭，
+    // Codex 的跨协议文本就会退回整段缓冲，徽标必须跟着变，不能与运行时脱钩。
+    let runtime_profile = RuntimeStreamingProfile {
+        responses_incremental: state.gateway.responses_streaming(),
+    };
     tokio::task::spawn_blocking(move || {
         let (ingress, egress_profiles) = {
             let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
@@ -1101,8 +1107,13 @@ pub async fn check_agent_egress_compatibility_cmd(
                 .iter()
                 .find(|p| p.egress_plugin_id == egress_id && is_probe_fresh(&p.verified_at))
                 .and_then(|p| serde_json::from_str::<ProbeCapabilities>(&p.probe_json).ok());
-            let report =
-                CompatibilityEngine::evaluate(&ingress, &egress, probe_caps.as_ref(), &matrix);
+            let report = CompatibilityEngine::evaluate(
+                &ingress,
+                &egress,
+                probe_caps.as_ref(),
+                &matrix,
+                runtime_profile,
+            );
             out.insert(egress_id, report);
         }
 

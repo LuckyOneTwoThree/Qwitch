@@ -410,7 +410,7 @@ The backend registers 91 IPC commands, all explicitly allowlisted in `build.rs` 
 
 - UI screenshots are taken from the browser mock preview using sample accounts and quotas.
 - macOS and Windows installers are unsigned; first launch requires manual approval.
-- Cross-protocol incremental streaming for OpenAI Responses is off by default; set `QWITCH_GATEWAY_RESPONSES_STREAMING=1` to enable.
+- Cross-protocol incremental streaming for OpenAI Responses is **on by default** (so Codex Desktop receives the body chunk by chunk instead of one buffered dump at the end); set `QWITCH_GATEWAY_RESPONSES_STREAMING=0` to temporarily fall back to buffered mode.
 - The plugin system is experimental: capability probing is manifest-based, declarative config patching supports JSON / JSONC only, and subprocess plugins are Egress-only.
 - Background credential keepalive has no UI toggle; custom API providers follow same-host redirects only.
 - No cloud sync, team sharing, remote gateway access, or unattended bulk registration.

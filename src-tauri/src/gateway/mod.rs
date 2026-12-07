@@ -216,9 +216,18 @@ impl GatewayRuntime {
                 server_task: None,
                 rr_counters: HashMap::new(),
                 client_running_cache: HashMap::new(),
+                // OpenAI Responses 跨协议增量流式：**默认开启**。
+                //
+                // 历史背景：该能力自 v0.8 起以环境变量 `QWITCH_GATEWAY_RESPONSES_STREAMING=1`
+                // 灰度开启，默认关闭是为了「等真机 Codex 冒烟」。现在 Codex 桌面版的
+                // 协议级行为已由集成测试覆盖（带 tools 的 Responses 请求逐帧下发），
+                // 继续默认关闭只让 Codex 用户永远拿到整段缓冲的响应。
+                //
+                // 急停开关：设置 `QWITCH_GATEWAY_RESPONSES_STREAMING=0` 即可退回整段缓冲，
+                // 兼容判定（compat 引擎）会同步降级徽标，不会出现「标签与行为脱钩」。
                 responses_streaming: std::env::var("QWITCH_GATEWAY_RESPONSES_STREAMING")
-                    .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes" | "on"))
-                    .unwrap_or(false),
+                    .map(|v| !matches!(v.as_str(), "0" | "false" | "FALSE" | "no" | "off"))
+                    .unwrap_or(true),
             }),
             lifecycle_lock: tokio::sync::Mutex::new(()),
             lifecycle_gen: std::sync::atomic::AtomicU64::new(0),
@@ -7363,10 +7372,20 @@ async fn handle_http_connection(
                 && upstream_proto == WireProtocolKind::OpenaiChat
             {
                 Some(StreamKind::AnthropicClientOpenAiUpstream)
-            } else if ir_req.tools.is_empty()
-                && runtime.responses_streaming()
+            } else if runtime.responses_streaming()
                 && ir_req.incoming_protocol == WireProtocolKind::OpenaiResponses
             {
+                // Responses 客户端 → Chat/Anthropic 上游：走逐帧中继，正文增量下发。
+                //
+                // 这里**不能**再按 `ir_req.tools.is_empty()` 过滤：Responses 的
+                // function_call 事件序列（output_item.added →
+                // function_call_arguments.delta → … → output_item.done）已经完整实现，
+                // 工具调用以整块形式在正文之后给出，与 Chat↔Anthropic 的行为一致。
+                //
+                // v0.9.0 之前的门禁把所有带 tools 的请求（即 Codex 的全部真实请求）
+                // 挡在增量流式之外，导致 Codex 永远只能拿到整段缓冲的响应，
+                // 而当时的集成测试因为缓冲路径同样会发 response.output_text.delta
+                // 而没能发现这个回退。
                 match upstream_proto {
                     WireProtocolKind::OpenaiChat => Some(StreamKind::ResponsesFromOpenAi),
                     WireProtocolKind::AnthropicMessages => Some(StreamKind::ResponsesFromAnthropic),
@@ -10068,6 +10087,167 @@ mod tests {
         assert!(body.contains("function_call"), "body: {body}");
         assert!(body.contains("read_file"), "body: {body}");
         assert!(body.contains("response.completed"), "body: {body}");
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 起一个「分两段落」的 OpenAI Chat 上游：先发一段正文增量，停顿 `gap_ms`
+    /// 之后才发工具调用与收尾帧。
+    ///
+    /// 用它把「增量下发」与「整段缓冲」区分开：
+    /// - 增量路径：客户端在停顿结束前就能收到第一帧；
+    /// - 缓冲路径：客户端要等上游完全结束才一次性收到。
+    ///
+    /// wiremock 做不到这一点（`set_body_raw` 一次发完，`set_delay` 延迟的是整个响应），
+    /// 所以这里用裸 TCP 模拟 SSE 上游。
+    async fn spawn_trickling_chat_upstream(gap_ms: u64) -> String {
+        use tokio::io::AsyncWriteExt;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            // 读完请求头即可（不校验内容，也不等待请求体）。
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            loop {
+                match sock.read(&mut tmp).await {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&tmp[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            // 第一段：正文增量
+            let _ = sock
+                .write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n")
+                .await;
+            let _ = sock.flush().await;
+            // 停顿：客户端此时是否已经收到东西，正是「增量 vs 缓冲」的判据。
+            tokio::time::sleep(std::time::Duration::from_millis(gap_ms)).await;
+            // 第二段：工具调用 + 收尾
+            let _ = sock
+                .write_all(
+                    b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}\n\n",
+                )
+                .await;
+            let _ = sock.write_all(b"data: [DONE]\n\n").await;
+            let _ = sock.flush().await;
+        });
+        format!("http://{addr}")
+    }
+
+    /// 记录本次请求「响应头到达耗时」，供增量/缓冲两条用例断言。
+    thread_local! {
+        static HEAD_AT: std::cell::RefCell<std::time::Duration> =
+            std::cell::RefCell::new(std::time::Duration::from_millis(0));
+    }
+
+    async fn codex_responses_request(
+        client: &reqwest::Client,
+        port: u16,
+        model_id: &str,
+    ) -> reqwest::Response {
+        let started = std::time::Instant::now();
+        let resp = client
+            .post(format!("http://127.0.0.1:{port}/v1/responses"))
+            .bearer_auth("qwitch-bind-codex-desktop")
+            .json(&json!({
+                "model": model_id,
+                "stream": true,
+                "input": "read a.txt",
+                "tools": [{"type": "function", "name": "read_file", "parameters": {"type": "object", "properties": {}}}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        HEAD_AT.with(|h| *h.borrow_mut() = started.elapsed());
+        resp
+    }
+
+    /// Codex（Responses 客户端）带 tools 的请求必须逐帧下发。
+    ///
+    /// 这条用例专门盯住 v0.9.0 的回退：门禁 `tools.is_empty()` 会把所有带 tools 的
+    /// 请求（即 Codex 的全部真实请求）挡在增量流式之外，退化成整段缓冲；而当时的
+    /// 集成测试因为缓冲路径同样会发 `response.output_text.delta`，没能发现。
+    #[tokio::test]
+    async fn codex_responses_with_tools_streams_before_upstream_finishes() {
+        let gap_ms = 2500u64;
+        let base_url = spawn_trickling_chat_upstream(gap_ms).await;
+        let (_db, rt, port, root, model_id) =
+            spawn_gateway_with_custom_account("custom_api_key", "deepseek-v4-pro", base_url, "trickle")
+                .await;
+        let client = reqwest::Client::new();
+        let mut resp = codex_responses_request(&client, port, &model_id).await;
+        assert_eq!(resp.status().as_u16(), 200);
+
+        // 上游要停顿 gap_ms；增量路径下客户端必须在此之前就拿到第一帧。
+        // 判据是**响应头到达时间**，不是首帧到达时间：
+        // 增量路径下网关先写 SSE 响应头再逐帧补正文，客户端因此能提前拿到响应；
+        // 缓冲路径下网关一次性写「头 + 整段正文」，响应头必然等到上游全部结束才到。
+        let head_at = HEAD_AT.with(|h| *h.borrow());
+        assert!(
+            head_at < std::time::Duration::from_millis(1200),
+            "响应头在上游停顿结束前就下发了，但首个 SSE 帧不是增量形态：{head_at:?}"
+        );
+
+        // 首帧应当只是一小段（response.created / 首个 delta），不能是整段正文。
+        let first = resp.chunk().await.unwrap().expect("首个 SSE 帧");
+        assert!(
+            first.len() < 2048,
+            "首个 SSE 帧就是完整响应（{} 字节），说明退化成了整段缓冲",
+            first.len()
+        );
+        let mut body = String::from_utf8_lossy(&first).to_string();
+        while let Some(chunk) = resp.chunk().await.unwrap() {
+            body.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        assert!(body.contains("response.output_text.delta"), "body: {body}");
+        assert!(body.contains("function_call"), "body: {body}");
+        assert!(body.contains("read_file"), "body: {body}");
+        assert!(body.contains("response.completed"), "body: {body}");
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 急停开关必须真的把 Codex 退回整段缓冲（而不是悄悄继续增量）。
+    /// 这条同时锁住兼容判定所依赖的事实：徽标降级必须与真实行为一致。
+    #[tokio::test]
+    async fn codex_responses_with_tools_falls_back_to_buffered_when_streaming_disabled() {
+        let gap_ms = 2500u64;
+        let base_url = spawn_trickling_chat_upstream(gap_ms).await;
+        let (_db, rt, port, root, model_id) =
+            spawn_gateway_with_custom_account("custom_api_key", "deepseek-v4-pro", base_url, "trickle-off")
+                .await;
+        rt.set_responses_streaming(false);
+        let client = reqwest::Client::new();
+        let mut resp = codex_responses_request(&client, port, &model_id).await;
+        assert_eq!(resp.status().as_u16(), 200);
+
+        // 急停开关生效时，响应头必须等到上游整段结束才下发。
+        let head_at = HEAD_AT.with(|h| *h.borrow());
+        assert!(
+            head_at >= std::time::Duration::from_millis(2000),
+            "关闭增量流式后响应头仍提前下发，急停开关失效：{head_at:?}"
+        );
+
+        let mut body = String::new();
+        while let Some(chunk) = resp.chunk().await.unwrap() {
+            body.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        // 缓冲路径仍必须给出完整响应（只是到达得晚）。
+        assert!(body.contains("response.completed"), "body: {body}");
+        assert!(body.contains("read_file"), "body: {body}");
         rt.stop_server();
         let _ = std::fs::remove_dir_all(root);
     }

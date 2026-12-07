@@ -136,14 +136,14 @@ impl BridgeMatrix {
                         },
                     );
                 } else {
-                    let tools_buffered = matches!(from, WireProtocolKind::OpenaiResponses)
-                        || matches!(to, WireProtocolKind::OpenaiResponses);
+                    // 跨协议：工具调用一律末尾整块给出（所有协议族一致），
+                    // 文本能否逐块下发由网关运行时能力决定，不在此处判定。
                     m.insert(
                         from,
                         to,
                         BridgeSupport {
                             mode: TransportMode::IncrementalTranslate,
-                            cross_protocol_tools_buffered: tools_buffered,
+                            cross_protocol_tools_buffered: true,
                             strips_reasoning_signature: true,
                         },
                     );
@@ -154,6 +154,28 @@ impl BridgeMatrix {
     }
 }
 
+/// 网关运行时流式能力快照。
+///
+/// 兼容判定必须区分「内核语义」与「运行时开关」两件不同的事：
+///
+/// 1. **文本能否逐块下发** —— 决定客户端体感（是不是要干等一整轮）。
+///    - 同协议：原生透传，始终增量；
+///    - Chat ↔ Anthropic：内核自带逐帧中继，始终增量；
+///    - Responses 客户端：取决于网关的 Responses 跨协议增量流式开关；
+///    - Responses 上游 + 非 Responses 客户端：内核暂无逐帧中继，恒为整段缓冲。
+/// 2. **工具调用以什么形态给出** —— 跨协议一律「末尾整块」，所有协议族一致。
+///
+/// 早期实现把两者混为一谈：只要一侧是 Responses 且入口带 tools，就记一条
+/// Warning（判为「降级可用」）。而同样「工具末尾整块」的 Chat ↔ Anthropic 组合
+/// 却判「兼容」。结果是 Codex 对**所有**订阅出口都显示「降级可用」，其它 Agent
+/// 全部正常——徽标反映的是协议族的偶然差异，不是真实的体验差距。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeStreamingProfile {
+    /// 网关是否启用了 OpenAI Responses 跨协议增量流式（文本逐块下发）。
+    pub responses_incremental: bool,
+}
+
 pub struct CompatibilityEngine;
 
 impl CompatibilityEngine {
@@ -162,6 +184,7 @@ impl CompatibilityEngine {
         egress: &EgressProfile,
         probe: Option<&ProbeCapabilities>,
         matrix: &BridgeMatrix,
+        runtime: RuntimeStreamingProfile,
     ) -> CompatibilityReport {
         let mut issues = Vec::new();
         let mut auto_shapers = Vec::new();
@@ -328,13 +351,51 @@ impl CompatibilityEngine {
         }
 
         // Step 3: 软降级与自动整形
-        if in_proto != out_proto && ingress.requires.tools && bridge.cross_protocol_tools_buffered {
+        //
+        // 这里把「文本是否逐块下发」与「工具调用形态」拆成两件事：
+        //
+        // - 文本缓冲与否由**运行时事实**决定（网关是否开了 Responses 增量流式、
+        //   以及该方向的桥接是否真的存在逐帧中继），这才是客户端体感的来源；
+        // - 工具调用形态是**内核语义**：跨协议一律末尾整块，所有协议族一致，
+        //   因此只记为自动整形，不改变兼容级别。
+        //
+        // 早先把「一侧是 Responses 且带 tools」直接判成 Warning（降级），
+        // 等于让 Codex 单独吃一个协议族的偏袒惩罚：同一台机器上的 Claude 桌面版
+        // 走同样的「工具末尾整块」却是「协议兼容」。
+        let cross_protocol = in_proto != out_proto;
+        let text_incremental = if !cross_protocol {
+            // 同协议：原生透传。
+            true
+        } else if matches!(in_proto, WireProtocolKind::OpenaiResponses) {
+            // Responses 客户端 → Chat/Anthropic 上游：内核有逐帧中继，
+            // 是否真的启用取决于网关开关。
+            runtime.responses_incremental
+        } else if matches!(out_proto, WireProtocolKind::OpenaiResponses) {
+            // Chat/Anthropic 客户端 → Responses 上游：内核暂无逐帧中继，恒为整段缓冲。
+            false
+        } else {
+            // Chat ↔ Anthropic：内核自带逐帧中继。
+            true
+        };
+
+        if cross_protocol && !text_incremental {
             transport_mode = TransportMode::BufferedTranslate;
             issues.push(CompatibilityIssue {
                 severity: IssueSeverity::Warning,
-                code: "BUFFERED_TOOL_STREAM".into(),
-                title: "跨协议工具调用采用缓冲模式".into(),
-                detail: "由于入口与出口协议不同且携带 tools，网关将缓冲上游完整响应后再转换输出，首字延迟（TTFT）会略有增加。".into(),
+                code: "BUFFERED_TEXT_STREAM".into(),
+                title: "跨协议文本未增量下发".into(),
+                detail: "该组合当前走整段缓冲：网关会等上游完整响应返回后再一次性转换下发，客户端拿不到逐块输出，首字延迟等于整轮生成耗时。".into(),
+                suggestion: Some(
+                    "开启网关的 OpenAI Responses 跨协议增量流式即可恢复逐块下发（默认已开启，可用 QWITCH_GATEWAY_RESPONSES_STREAMING=0 临时关闭）。".into(),
+                ),
+            });
+        }
+        if bridge.cross_protocol_tools_buffered && ingress.requires.tools {
+            issues.push(CompatibilityIssue {
+                severity: IssueSeverity::AutoShaped,
+                code: "CROSS_PROTOCOL_TOOL_BLOCKED".into(),
+                title: "跨协议工具调用末尾整块给出".into(),
+                detail: "入口与出口协议不同，工具调用无法逐帧映射，将在正文之后以整块 function_call 下发。正文仍逐块流出，不影响正常使用。".into(),
                 suggestion: None,
             });
         }
@@ -528,6 +589,7 @@ mod tests {
             &codex_sub_egress(),
             None,
             &BridgeMatrix::default_kernel(),
+            runtime_responses_incremental(),
         );
         assert_eq!(report.level, CompatibilityLevel::Degraded);
         assert_eq!(report.transport_mode, TransportMode::BufferedTranslate);
@@ -558,7 +620,13 @@ mod tests {
             WireProtocolKind::OpenaiResponses,
         );
         let report =
-            CompatibilityEngine::evaluate(&qoder_ingress(), &codex_sub_egress(), None, &matrix);
+            CompatibilityEngine::evaluate(
+                &qoder_ingress(),
+                &codex_sub_egress(),
+                None,
+                &matrix,
+                runtime_responses_incremental(),
+            );
         assert_eq!(report.level, CompatibilityLevel::Incompatible);
         assert!(report.issues.iter().any(|i| i.code == "NO_PROTOCOL_BRIDGE"));
     }
@@ -572,6 +640,7 @@ mod tests {
             &web_egress,
             None,
             &BridgeMatrix::default_kernel(),
+            runtime_responses_incremental(),
         );
         assert_eq!(report.level, CompatibilityLevel::Incompatible);
         assert!(report.issues.iter().any(|i| i.code == "MISSING_TOOLS"));
@@ -586,6 +655,7 @@ mod tests {
             &codex_sub_egress(),
             None,
             &BridgeMatrix::default_kernel(),
+            runtime_responses_incremental(),
         );
         assert_eq!(report.level, CompatibilityLevel::Incompatible);
         assert!(report
@@ -607,6 +677,7 @@ mod tests {
             &codex_sub_egress(),
             Some(&probe),
             &BridgeMatrix::default_kernel(),
+            runtime_responses_incremental(),
         );
         assert_eq!(report.level, CompatibilityLevel::Incompatible);
         assert_eq!(report.probe_status, ProbeStatus::ProbeFailed);
@@ -621,6 +692,7 @@ mod tests {
             &codex_sub_egress(),
             Some(&ProbeCapabilities::default()),
             &BridgeMatrix::default_kernel(),
+            runtime_responses_incremental(),
         );
         assert_eq!(report.probe_status, ProbeStatus::Unverified);
         assert!(!report.issues.iter().any(|i| i.code == "MISSING_TOOLS"));
@@ -654,6 +726,7 @@ mod tests {
             &anthropic_egress,
             None,
             &BridgeMatrix::default_kernel(),
+            runtime_responses_incremental(),
         );
         assert_eq!(report.level, CompatibilityLevel::Compatible);
         assert_eq!(report.transport_mode, TransportMode::Passthrough);
@@ -674,6 +747,7 @@ mod tests {
             &egress,
             None,
             &BridgeMatrix::default_kernel(),
+            runtime_responses_incremental(),
         );
         assert_eq!(report.level, CompatibilityLevel::Compatible);
         assert_eq!(report.transport_mode, TransportMode::Passthrough);
@@ -696,6 +770,7 @@ mod tests {
             &minimax,
             None,
             &BridgeMatrix::default_kernel(),
+            runtime_responses_incremental(),
         );
         assert_eq!(report.level, CompatibilityLevel::Compatible);
         assert_eq!(report.transport_mode, TransportMode::IncrementalTranslate);
@@ -704,6 +779,158 @@ mod tests {
             .iter()
             .any(|i| i.code == "REASONING_SIGNATURE_STRIPPED"
                 && i.severity == IssueSeverity::AutoShaped));
+    }
+
+    /// 网关默认开启 Responses 跨协议增量流式时的运行时快照。
+    fn runtime_responses_incremental() -> RuntimeStreamingProfile {
+        RuntimeStreamingProfile {
+            responses_incremental: true,
+        }
+    }
+
+    /// Codex 桌面版的入口画像（与 registry 内置注册表保持一致）。
+    fn codex_desktop_ingress() -> IngressProfile {
+        IngressProfile {
+            wire_protocols: vec![WireProtocolKind::OpenaiResponses],
+            requires: IngressRequires {
+                streaming: true,
+                tools: true,
+                vision: false,
+                thinking: false,
+            },
+            optional: IngressOptional {
+                vision: true,
+                thinking: true,
+                tool_choice: true,
+                count_tokens: false,
+                compact: true,
+            },
+            quirks: IngressQuirks {
+                supports_custom_base_url: true,
+                model_id_policy: ModelIdPolicy::Scoped,
+                requires_ws_426_fallback: true,
+                supports_own_auth_passthrough: true,
+            },
+            declarative_wiring: None,
+        }
+    }
+
+    /// 订阅账号出口画像（与内置 provider 的 standard_egress_provides 对齐）。
+    fn subscription_chat_egress() -> EgressProfile {
+        EgressProfile {
+            wire_protocols: vec![WireProtocolKind::OpenaiChat],
+            provides: EgressProvides {
+                streaming: true,
+                tools: true,
+                tool_choice: true,
+                vision: false,
+                thinking: true,
+                encrypted_reasoning: false,
+                json_schema: true,
+                count_tokens: false,
+                compact: false,
+            },
+            constraints: EgressConstraints::default(),
+            declarative_http: None,
+            default_models: Vec::new(),
+            ..Default::default()
+        }
+    }
+
+    /// 网关开启 Responses 增量流式后，Codex 对订阅出口应当判为「协议兼容」：
+    /// 正文逐块下发，工具末尾整块只是形态差异，不该再吃协议族的偏袒惩罚。
+    #[test]
+    fn codex_ingress_to_subscription_egress_is_compatible_when_responses_streaming_on() {
+        let report = CompatibilityEngine::evaluate(
+            &codex_desktop_ingress(),
+            &subscription_chat_egress(),
+            None,
+            &BridgeMatrix::default_kernel(),
+            runtime_responses_incremental(),
+        );
+        assert_eq!(report.level, CompatibilityLevel::Compatible);
+        assert_eq!(report.transport_mode, TransportMode::IncrementalTranslate);
+        assert!(!report
+            .issues
+            .iter()
+            .any(|i| i.code == "BUFFERED_TEXT_STREAM"));
+        assert!(report.issues.iter().any(|i| i.code == "CROSS_PROTOCOL_TOOL_BLOCKED"
+            && i.severity == IssueSeverity::AutoShaped));
+    }
+
+    /// 关掉增量流式时必须如实降级——整段缓冲是真实的体验差距，不能粉饰。
+    #[test]
+    fn codex_ingress_degrades_when_responses_streaming_is_off() {
+        let report = CompatibilityEngine::evaluate(
+            &codex_desktop_ingress(),
+            &subscription_chat_egress(),
+            None,
+            &BridgeMatrix::default_kernel(),
+            RuntimeStreamingProfile::default(),
+        );
+        assert_eq!(report.level, CompatibilityLevel::Degraded);
+        assert_eq!(report.transport_mode, TransportMode::BufferedTranslate);
+        assert!(report.issues.iter().any(|i| i.code == "BUFFERED_TEXT_STREAM"
+            && i.severity == IssueSeverity::Warning));
+    }
+
+    /// Claude 桌面版跨到订阅出口同样是「工具末尾整块」，级别必须与 Codex 一致：
+    /// 不能一个判兼容、另一个判降级。
+    #[test]
+    fn claude_ingress_to_subscription_egress_matches_codex_bridge_semantics() {
+        let claude = IngressProfile {
+            wire_protocols: vec![WireProtocolKind::AnthropicMessages],
+            requires: IngressRequires {
+                streaming: true,
+                tools: true,
+                vision: false,
+                thinking: false,
+            },
+            optional: IngressOptional {
+                vision: true,
+                thinking: true,
+                tool_choice: true,
+                count_tokens: true,
+                compact: false,
+            },
+            quirks: IngressQuirks {
+                supports_custom_base_url: true,
+                model_id_policy: ModelIdPolicy::AnthropicWhitelistAlias,
+                requires_ws_426_fallback: false,
+                supports_own_auth_passthrough: false,
+            },
+            declarative_wiring: None,
+        };
+        let report = CompatibilityEngine::evaluate(
+            &claude,
+            &subscription_chat_egress(),
+            None,
+            &BridgeMatrix::default_kernel(),
+            runtime_responses_incremental(),
+        );
+        assert_eq!(report.level, CompatibilityLevel::Compatible);
+        assert_eq!(report.transport_mode, TransportMode::IncrementalTranslate);
+        assert!(report.issues.iter().any(|i| i.code == "CROSS_PROTOCOL_TOOL_BLOCKED"
+            && i.severity == IssueSeverity::AutoShaped));
+        assert!(!report
+            .issues
+            .iter()
+            .any(|i| i.code == "BUFFERED_TEXT_STREAM"));
+    }
+
+    /// Responses 上游 + 非 Responses 客户端：内核暂无逐帧中继，必须如实判为降级。
+    #[test]
+    fn chat_ingress_to_responses_egress_stays_degraded_without_frame_relay() {
+        let report = CompatibilityEngine::evaluate(
+            &qoder_ingress(),
+            &codex_sub_egress(),
+            None,
+            &BridgeMatrix::default_kernel(),
+            runtime_responses_incremental(),
+        );
+        assert_eq!(report.level, CompatibilityLevel::Degraded);
+        assert_eq!(report.transport_mode, TransportMode::BufferedTranslate);
+        assert!(report.issues.iter().any(|i| i.code == "BUFFERED_TEXT_STREAM"));
     }
 
     fn standard_egress() -> EgressProvides {

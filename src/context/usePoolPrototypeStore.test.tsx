@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   PoolPrototypeProvider,
   reapplyPendingModelWrites,
+  resolveBindingStatusAfterModelChange,
   usePoolPrototype,
 } from "./usePoolPrototypeStore";
 import { makeDefaultModelKey } from "../data/mockPoolData";
@@ -578,5 +579,51 @@ describe("未落库模型勾选的重放", () => {
     const pool = makePool();
     const out = reapplyPendingModelWrites([pool], [makeBinding()], new Map());
     expect(out).toEqual([pool]);
+  });
+});
+
+describe("改了模型方案之后的 Agent 绑定状态", () => {
+  it("客户端在跑且改动需要重启才生效时，必须标成「待重启生效」", () => {
+    // 回归：旧实现把「原状态是 drifted」当成「一定不用重启」，
+    // 直接判成 bound —— 用户以为改动已经落地，运行中的客户端却还在用旧配置，
+    // 表现就是「勾了没反应」。
+    expect(
+      resolveBindingStatusAfterModelChange({
+        status: "drifted",
+        running: true,
+        requiresRestartOnGatewayChange: true,
+      })
+    ).toBe("needs_restart");
+    expect(
+      resolveBindingStatusAfterModelChange({
+        status: "bound",
+        running: true,
+        requiresRestartOnGatewayChange: true,
+      })
+    ).toBe("needs_restart");
+  });
+
+  it("客户端没在跑、或改动不需要重启时，才是 bound", () => {
+    expect(
+      resolveBindingStatusAfterModelChange({
+        status: "drifted",
+        running: false,
+        requiresRestartOnGatewayChange: true,
+      })
+    ).toBe("bound");
+    expect(
+      resolveBindingStatusAfterModelChange({
+        status: "bound",
+        running: true,
+        requiresRestartOnGatewayChange: false,
+      })
+    ).toBe("bound");
+    expect(
+      resolveBindingStatusAfterModelChange({
+        status: "bound",
+        running: true,
+        requiresRestartOnGatewayChange: undefined,
+      })
+    ).toBe("bound");
   });
 });

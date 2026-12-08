@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::agent_wiring::{
@@ -160,6 +160,33 @@ where
         .map_err(|e| format!("后台任务执行失败: {e}"))?
 }
 
+/// 「改号池 / 改 Agent 绑定 → 重写客户端配置文件」这条链路的**全局写闸门**。
+///
+/// `run_pool_blocking` 把闭包丢进 `spawn_blocking`，两条命令会真的**并行**跑：
+/// 比如「设默认模型」与「勾选工具模型」几乎同时下发时，各自读一份号池快照，
+/// 再各自重写**同一个** Agent 的客户端配置文件。后写的那份用的是**更旧**的快照
+/// → 先写的那次改动被静默覆盖，用户表现为「刚勾的模型没生效 / 又变回去了」。
+///
+/// 这里用一把全局闸门把「读快照 → 落库 → 重写配置」整段串行化。号池/Agent 配置
+/// 都是用户手动操作触发的（一次几十毫秒），串行化代价可以忽略；而配置文件的
+/// 最后写入者不再随机。
+static WIRING_WRITE_GATE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+fn wiring_write_gate() -> &'static tokio::sync::Mutex<()> {
+    WIRING_WRITE_GATE.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// 需要重写客户端配置的命令统一走这里：闸门覆盖整个「读快照 → 落库 → 重写配置」
+/// 临界区，避免并发命令用旧快照覆盖彼此的写入。
+async fn run_gated_pool_blocking<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    let _gate = wiring_write_gate().lock().await;
+    run_pool_blocking(f).await
+}
+
 #[tauri::command]
 pub async fn get_pool_workspace_state(
     state: State<'_, AppState>,
@@ -215,7 +242,7 @@ pub async fn apply_account_preset_models_cmd(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         let summary = db
             .get_account_summary(&account_id)
             .map_err(|e| e.to_string())?;
@@ -599,7 +626,7 @@ pub async fn update_gateway_port_cmd(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let (sync_errors, ws) = run_pool_blocking(move || {
+    let (sync_errors, ws) = run_gated_pool_blocking(move || {
         // 先持久化已生效的端口，避免后续单个 Agent 写入失败导致运行时端口与持久化配置失步
         {
             let mut settings = load_app_settings(&db);
@@ -689,7 +716,7 @@ pub async fn create_account_pool(
 ) -> Result<AccountPool, String> {
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
-    let created = run_pool_blocking(move || {
+    let created = run_gated_pool_blocking(move || {
         db.create_pool(&master_key, &input)
             .map_err(|e| e.to_string())
     })
@@ -708,7 +735,7 @@ pub async fn update_account_pool(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         db.update_pool(&pool_id, &patch)
             .map_err(|e| e.to_string())?;
         build_workspace_state(&db, &master_key, &gateway)
@@ -727,7 +754,7 @@ pub async fn delete_account_pool(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         let gw = gateway.runtime_state();
         let stored = db.get_stored_agent_bindings().map_err(|e| e.to_string())?;
         db.delete_pool(&pool_id).map_err(|e| e.to_string())?;
@@ -774,7 +801,7 @@ pub async fn toggle_account_pool_enabled(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         db.toggle_pool_enabled(&pool_id)
             .map_err(|e| e.to_string())?;
         build_workspace_state(&db, &master_key, &gateway)
@@ -795,7 +822,7 @@ pub async fn reorder_account_pool_member(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         db.reorder_pool_member(&pool_id, &member_id, &direction)
             .map_err(|e| e.to_string())?;
         build_workspace_state(&db, &master_key, &gateway)
@@ -815,7 +842,7 @@ pub async fn toggle_account_pool_member(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         db.toggle_pool_member(&pool_id, &member_id)
             .map_err(|e| e.to_string())?;
         build_workspace_state(&db, &master_key, &gateway)
@@ -836,7 +863,7 @@ pub async fn toggle_account_pool_member_model(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         db.toggle_pool_member_model(&pool_id, &member_id, &model_id)
             .map_err(|e| e.to_string())?;
         build_workspace_state(&db, &master_key, &gateway)
@@ -857,7 +884,7 @@ pub async fn update_account_pool_member_tier(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         db.update_pool_member_tier(&pool_id, &member_id, tier)
             .map_err(|e| e.to_string())?;
         build_workspace_state(&db, &master_key, &gateway)
@@ -877,7 +904,7 @@ pub async fn toggle_account_pool_model_enabled(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         db.toggle_pool_model_enabled(&pool_id, &model_id)
             .map_err(|e| e.to_string())?;
         build_workspace_state(&db, &master_key, &gateway)
@@ -909,7 +936,7 @@ pub async fn set_account_pool_model_thinking(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         db.set_pool_model_thinking(&pool_id, &model_id, normalized.as_deref())
             .map_err(|e| e.to_string())?;
         build_workspace_state(&db, &master_key, &gateway)
@@ -930,7 +957,7 @@ pub async fn set_account_pool_model_fallback(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         db.set_pool_model_fallback(&pool_id, &model_id, fallback_model_id.as_deref())
             .map_err(|e| e.to_string())?;
         build_workspace_state(&db, &master_key, &gateway)
@@ -950,7 +977,7 @@ pub async fn add_account_pool_members(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         db.add_members_to_pool(&master_key, &pool_id, &members)
             .map_err(|e| e.to_string())?;
         build_workspace_state(&db, &master_key, &gateway)
@@ -970,7 +997,7 @@ pub async fn remove_account_pool_member(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         db.remove_pool_member(&pool_id, &member_id)
             .map_err(|e| e.to_string())?;
         build_workspace_state(&db, &master_key, &gateway)
@@ -1052,7 +1079,7 @@ pub async fn authorize_codearts_isolated_cmd(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         db.authorize_codearts_isolated(&master_key, &account_id)
             .map_err(|e| e.to_string())?;
         build_workspace_state(&db, &master_key, &gateway)
@@ -1113,7 +1140,7 @@ pub async fn update_agent_mounted_pools_cmd(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         update_agent_mounted_pools_sync(
             &db,
             &master_key,
@@ -1138,7 +1165,7 @@ pub async fn set_agent_default_model_cmd(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         let gw = gateway.runtime_state();
         let pools = db
             .list_pools(&master_key, &gateway.cooldown_snapshot())
@@ -1188,7 +1215,7 @@ pub async fn mount_pool_to_agents_cmd(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         let gw = gateway.runtime_state();
         let pools = db
             .list_pools(&master_key, &gateway.cooldown_snapshot())
@@ -1236,7 +1263,7 @@ pub async fn unmount_pool_from_agent_cmd(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let (ws, changed) = run_pool_blocking(move || {
+    let (ws, changed) = run_gated_pool_blocking(move || {
         let stored_list = db.get_stored_agent_bindings().map_err(|e| e.to_string())?;
         let Some(existing) = stored_list.into_iter().find(|b| b.agent_id == agent_id) else {
             return Ok((build_workspace_state(&db, &master_key, &gateway)?, false));
@@ -1272,7 +1299,7 @@ pub async fn unbind_agent_cmd(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         let gw = gateway.runtime_state();
         let pools = db
             .list_pools(&master_key, &gateway.cooldown_snapshot())
@@ -1304,7 +1331,7 @@ pub async fn clear_agent_wiring_cmd(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         let gw = gateway.runtime_state();
         let pools = db
             .list_pools(&master_key, &gateway.cooldown_snapshot())
@@ -1337,7 +1364,7 @@ pub async fn clear_all_agent_wiring_cmd(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let res = run_pool_blocking(move || {
+    let res = run_gated_pool_blocking(move || {
         let gw = gateway.runtime_state();
         let pools = db
             .list_pools(&master_key, &gateway.cooldown_snapshot())
@@ -1384,7 +1411,7 @@ pub async fn repair_agent_drift_cmd(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         let gw = gateway.runtime_state();
         let pools = db
             .list_pools(&master_key, &gateway.cooldown_snapshot())
@@ -1456,7 +1483,7 @@ pub async fn toggle_agent_option_cmd(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         let gw = gateway.runtime_state();
         let pools = db
             .list_pools(&master_key, &gateway.cooldown_snapshot())
@@ -1559,7 +1586,7 @@ pub async fn set_agent_tool_models_cmd(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         let gw = gateway.runtime_state();
         let (pool_id, binding) = ensure_agent_dedicated_pool_dispatch(&db, &master_key, &agent_id)?;
         db.set_pool_tool_models(&master_key, &pool_id, &tool_id, &model_ids)
@@ -1623,7 +1650,7 @@ pub async fn set_agent_tool_models_batch_cmd(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         let gw = gateway.runtime_state();
         let (pool_id, binding) = ensure_agent_dedicated_pool_dispatch(&db, &master_key, &agent_id)?;
         for entry in &entries {
@@ -1673,7 +1700,7 @@ pub async fn update_agent_tool_schedule_cmd(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let ws = run_pool_blocking(move || {
+    let ws = run_gated_pool_blocking(move || {
         let gw = gateway.runtime_state();
         let (pool_id, binding) = ensure_agent_dedicated_pool_dispatch(&db, &master_key, &agent_id)?;
         db.update_pool_tool_account_schedule(
@@ -1748,5 +1775,45 @@ mod port_probe_tests {
             matches!(probe, PortProbe::Free),
             "端口 {port} 释放后探测必须返回 Free（持续 InUse 多半是并行用例抢占了该临时端口）"
         );
+    }
+}
+
+#[cfg(test)]
+mod wiring_write_gate_tests {
+    use super::run_gated_pool_blocking;
+
+    /// 两条「改同一个 Agent 配置」的命令并发下发时，写入必须串行化。
+    ///
+    /// 旧实现把闭包丢进 `spawn_blocking`，两条命令真的并行跑：各自读一份旧快照、
+    /// 各自重写同一份配置文件 → 后写的那份用旧快照把先写的那次改动整个覆盖掉
+    /// （用户表现为「刚勾的模型没生效 / 又变回去了」）。
+    #[tokio::test]
+    async fn concurrent_agent_config_writes_are_serialized() {
+        let dir = std::env::temp_dir().join(format!("qwitch-gate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("agent.json");
+
+        let write = |tag: &'static str| {
+            let path = path.clone();
+            run_gated_pool_blocking(move || {
+                // 「读快照 → 改 → 写回」：写回用的必须是最新快照
+                let snapshot = std::fs::read_to_string(&path).unwrap_or_default();
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::fs::write(&path, format!("{snapshot}\"{tag}\":1,")).map_err(|e| e.to_string())?;
+                Ok(())
+            })
+        };
+
+        let (ra, rb) = tokio::join!(write("a"), write("b"));
+        ra.expect("a ok");
+        rb.expect("b ok");
+
+        let content = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            content.contains("\"a\":1") && content.contains("\"b\":1"),
+            "并发写同一份配置时有一次写入被旧快照覆盖了：{content}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

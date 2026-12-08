@@ -536,6 +536,30 @@ export function applyToolModelPlanToPool(
 }
 
 /**
+ * 「改了某个 Agent 的模型方案」之后，这个 Agent 的绑定状态应该是什么。
+ *
+ * 只有一种情况不是 `bound`：客户端**正在运行**、且这类改动必须重启客户端才生效
+ * （模型目录 / 网关地址写死在配置文件里，运行中的客户端不会重新读）。
+ * 这种情况下必须如实标成「待重启生效」，否则用户会以为改动已经落地，
+ * 而运行中的客户端还在用旧配置 —— 表现就是「勾了没反应」。
+ *
+ * 注意：**不能**因为原状态是 `drifted` 就一律判成 `bound`：
+ * 「漂移已修复」和「需要重启才生效」是两件事。
+ */
+export function resolveBindingStatusAfterModelChange(
+  binding: Pick<
+    AgentBinding,
+    "status" | "running" | "requiresRestartOnGatewayChange"
+  >
+): AgentBinding["status"] {
+  const needsRestart =
+    binding.running && binding.requiresRestartOnGatewayChange === true;
+  // 旧实现里有一层「原状态是 drifted → 直接判 bound」的特判，
+  // 那一层正是「改了模型却没提示要重启」的来源，已经去掉。
+  return needsRestart ? "needs_restart" : "bound";
+}
+
+/**
  * 把「尚未落库」的模型勾选重放到后端快照上。
  *
  * 背景：模型勾选走 250ms 防抖，勾选后界面先做乐观更新，再延迟下发。
@@ -3126,12 +3150,7 @@ export function PoolPrototypeProvider({
         computedDefaultKey = validDefault;
         const needsRestart =
           b.running && b.requiresRestartOnGatewayChange === true;
-        const nextStatus: AgentBinding["status"] =
-          b.status === "drifted"
-            ? "bound"
-            : needsRestart
-              ? "needs_restart"
-              : "bound";
+        const nextStatus = resolveBindingStatusAfterModelChange(b);
         return {
           ...b,
           mountedPoolIds: [dedicatedId],
@@ -3295,11 +3314,7 @@ export function PoolPrototypeProvider({
 
       const updatedBindings: AgentBinding[] = nextBindings.map((b) => {
         if (b.agentId !== agentId) return b;
-        const needsRestart =
-          b.running && b.requiresRestartOnGatewayChange === true;
-        const nextStatus: AgentBinding["status"] = needsRestart
-          ? "needs_restart"
-          : "bound";
+        const nextStatus = resolveBindingStatusAfterModelChange(b);
         return {
           ...b,
           mountedPoolIds: [dedicatedId],

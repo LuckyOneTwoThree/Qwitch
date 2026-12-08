@@ -4,9 +4,11 @@ import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
   PoolPrototypeProvider,
+  reapplyPendingModelWrites,
   usePoolPrototype,
 } from "./usePoolPrototypeStore";
 import { makeDefaultModelKey } from "../data/mockPoolData";
+import type { AccountPool, AgentBinding } from "../types/pool";
 
 function createWrapper(onToast = vi.fn()) {
   return function Wrapper({ children }: { children: React.ReactNode }) {
@@ -490,5 +492,91 @@ describe("usePoolPrototypeStore v2", () => {
     expect(result.current.getAgentToolEnabledModelIds("mimo", "qoder_cn")).toEqual([]);
     expect(result.current.getAgentToolEnabledModelIds("mimo", "trae_cn")).toEqual([]);
     expect(result.current.getAgentToolEnabledModelIds("mimo", "minimax_code_cn")).toEqual([]);
+  });
+});
+
+describe("未落库模型勾选的重放", () => {
+  const makePool = (): AccountPool => ({
+    id: "pool-1",
+    slug: "opencode",
+    name: "OpenCode 池",
+    description: "",
+    sceneTag: "测试",
+    enabled: true,
+    strategy: "order",
+    affinityMode: "auto_cache",
+    skipActiveClientAccount: false,
+    cooldownSeconds: 60,
+    autoRefreshOn401: true,
+    fallbackApiKeyEnabled: true,
+    modelPolicies: [],
+    members: [
+      {
+        id: "pm-1",
+        accountId: "acc-wb-1",
+        toolId: "workbuddy",
+        label: "WB",
+        uidMasked: "wb****1",
+        supportedModels: [],
+        tier: "t1_primary",
+        channel: "opencode_bridge",
+        enabled: true,
+        priority: 1,
+        quotaPercent: 100,
+        quotaText: "",
+      },
+    ],
+    todayRequests: 0,
+    todayFailovers: 0,
+    cacheHitRate: 0,
+    createdAt: "",
+  });
+
+  const makeBinding = (): AgentBinding =>
+    ({
+      agentId: "opencode",
+      name: "opencode",
+      subtitle: "",
+      protocol: "openai_chat",
+      configPath: "",
+      installed: true,
+      running: false,
+      version: "",
+      status: "bound",
+      mountedPoolIds: ["pool-1"],
+      defaultModelKey: null,
+      options: {},
+    }) as unknown as AgentBinding;
+
+  it("后端快照回流后，尚未落库的勾选不能被抹掉", () => {
+    // 复现：勾选模型后 250ms 防抖窗口内，一次 workspace 刷新把乐观更新整份覆盖。
+    // 修复前这里会得到空列表（第一次点击被静默丢弃且永不下发）。
+    const pending = new Map([
+      [
+        "opencode:workbuddy",
+        {
+          agentId: "opencode" as const,
+          toolId: "workbuddy",
+          modelIds: ["hy4flash-free", "kimi-k3.1-pro"],
+          defaultModelKey: null,
+          message: "",
+        },
+      ],
+    ]);
+    const out = reapplyPendingModelWrites([makePool()], [makeBinding()], pending);
+    const member = out[0].members.find((m) => m.toolId === "workbuddy");
+    expect(member?.supportedModels).toEqual([
+      "workbuddy/hy4flash-free",
+      "workbuddy/kimi-k3.1-pro",
+    ]);
+    expect(out[0].modelPolicies.map((p) => p.modelId)).toEqual(
+      expect.arrayContaining(["workbuddy/hy4flash-free", "workbuddy/kimi-k3.1-pro"])
+    );
+  });
+
+  it("没有待写入内容时快照原样保留", () => {
+    const pool = makePool();
+    const out = reapplyPendingModelWrites([pool], [makeBinding()], new Map());
+    expect(out).toEqual([pool]);
   });
 });

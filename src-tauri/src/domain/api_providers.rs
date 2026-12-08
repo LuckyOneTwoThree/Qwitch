@@ -9,6 +9,22 @@ pub fn is_api_provider_tool_id(tool_id: &str) -> bool {
     tool_id.starts_with(API_PROVIDER_PREFIX)
 }
 
+/// 「兜底 API Key」成员判定——**必须与网关调度口径完全一致**。
+///
+/// 账号有两套按量 ID，语义不同，不能混为一谈：
+/// - `custom_api_key`：历史迁移出来的「官方按量 API Key · 末位兜底」，永远算兜底，
+///   且被强制锁在 T3 兜底档（防止误抢免费订阅流量）；
+/// - `api_*` 厂商账号：API 资产页新建的**常规上游**，默认 T1 平权
+///   （用户主动添加的另一个上游，不该被「兜底 Key」开关一刀切掉），
+///   只有用户主动把它降到 T3 时才算兜底 Key。
+///
+/// 历史实现里「可用性估算」与「调度」各写一份且已经分叉（前者只认 `custom_api_key`），
+/// 于是 UI 显示的可用账号数与真实调度对不上。
+pub fn is_fallback_api_key_member(tool_id: &str, tier: super::MemberTier) -> bool {
+    tool_id == "custom_api_key"
+        || (is_api_provider_tool_id(tool_id) && tier == super::MemberTier::T3Fallback)
+}
+
 /// 将用户输入的名称或标识规范化为 `api_<slug>`（仅小写字母、数字、下划线，总长 <= 48）。
 pub fn normalize_api_provider_slug(raw: &str) -> String {
     let trimmed = raw.trim().to_ascii_lowercase();

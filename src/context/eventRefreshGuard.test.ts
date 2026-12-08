@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   EMPTY_GUARD,
   SELF_EVENT_WINDOW_MS,
+  consumeAllSelfEvents,
   consumeSelfEvent,
   markSelfEvent,
 } from "./eventRefreshGuard";
@@ -31,5 +32,21 @@ describe("事件刷新守卫", () => {
     const b = consumeSelfEvent(a.next, 1_100);
     const c = consumeSelfEvent(b.next, 1_150);
     expect([a.skip, b.skip, c.skip]).toEqual([true, true, false]);
+  });
+});
+
+describe("批量事件合并后的计数清理", () => {
+  it("一次性消费全部计数，不给后续真实刷新留残留", () => {
+    // 3 条写命令 → 3 个自事件计数；80ms 防抖把它们合并成 1 次刷新。
+    let guard = EMPTY_GUARD;
+    for (let i = 0; i < 3; i += 1) {
+      guard = markSelfEvent(guard, 1_000);
+    }
+    const merged = consumeAllSelfEvents(guard, 1_050);
+    expect(merged.skip).toBe(true);
+    // 计数必须清空：否则窗口期内的真实刷新会被误吞
+    expect(merged.next.count).toBe(0);
+    const real = consumeAllSelfEvents(merged.next, 1_100);
+    expect(real.skip).toBe(false);
   });
 });

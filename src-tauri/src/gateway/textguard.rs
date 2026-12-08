@@ -144,7 +144,14 @@ impl TextCallGuard {
                 if held.is_empty() {
                     return self.passthrough(raw.to_vec(), &finish);
                 }
-                let mut out = self.content_frame(&held);
+                // 放回前必须剥离正文里写出来的调用标记：上游已经用结构化通道给了调用，
+                // 标记再原样回到正文，客户端就会看到一串 DSML 标签
+                // （这正是本模块要消灭的现象）。只保留纯文本部分。
+                let split = split_text_calls(&held, &self.tool_names);
+                let mut out = Vec::new();
+                if !split.text.is_empty() {
+                    out.extend(self.content_frame(&split.text));
+                }
                 out.extend_from_slice(raw);
                 return self.passthrough(out, &finish);
             }
@@ -603,6 +610,30 @@ mod tests {
         assert!(out.contains("我看一下。"), "正文不能丢: {out}");
         assert!(out.contains("\"name\":\"bash\""), "{out}");
         assert!(!out.contains("DSML"), "{out}");
+    }
+
+    #[test]
+    fn held_marker_text_is_stripped_when_upstream_switches_to_native_calls() {
+        // 上游先在正文里写出 DSML 标记（护栏扣住），随后改用结构化 tool_calls：
+        // 扣住的正文放回时必须剥离标记，否则用户会看到一串 DSML 标签
+        // （这正是本模块存在的意义）。
+        let mut guard = TextCallGuard::new(names(&["bash"]), "m");
+        let marked = chunk(
+            json!({ "content": "<｜DSML｜｜invoke name=\"bash\"｜><｜DSML｜｜parameter name=\"command\" string=\"true\">ls</｜DSML｜｜parameter｜></｜DSML｜｜invoke｜>" }),
+            Value::Null,
+        );
+        let first = guard.on_frame(&marked);
+        assert!(guard.holding, "标记开头应触发扣住");
+        let native = chunk(
+            json!({ "tool_calls": [{ "index": 0, "id": "call_1", "type": "function", "function": { "name": "bash", "arguments": "{}" } }] }),
+            Value::Null,
+        );
+        let mut out = first;
+        out.extend(guard.on_frame(&native));
+        out.extend(guard.on_end());
+        let text = String::from_utf8_lossy(&out).to_string();
+        assert!(!text.contains("DSML"), "DSML 标记必须剥净: {text}");
+        assert!(text.contains("\"name\":\"bash\""), "原生调用要下发: {text}");
     }
 
     #[test]

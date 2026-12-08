@@ -88,8 +88,10 @@ fn sort_members_in_tier(
 /// 而路由只排除 `custom_api_key` 与 API 厂商的 T3 —— 用户手动把订阅账号设为 T3 时，
 /// 会出现「路由实际会用它，可用性却报告池子不可用」的分裂。
 fn is_fallback_api_key_member(m: &PoolMember) -> bool {
-    m.tool_id == "custom_api_key"
-        || (crate::domain::is_api_provider_tool_id(&m.tool_id) && m.tier == MemberTier::T3Fallback)
+    // 与 `domain::api_providers::is_fallback_api_key_member` 保持同一口径：
+    // 旧迁移的 custom_api_key 永远算兜底；api_* 厂商账号默认是 T1 平权的常规上游
+    // （用户主动添加的上游），只有用户主动把它降到 T3 时才算兜底 Key。
+    crate::domain::is_fallback_api_key_member(&m.tool_id, m.tier)
 }
 
 fn collect_for_model(

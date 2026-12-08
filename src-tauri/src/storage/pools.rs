@@ -1106,20 +1106,31 @@ impl QwitchDatabase {
             }
         }
 
-        let mut pstmt =
-            conn.prepare("SELECT model_id FROM pool_model_policies WHERE pool_id = ?1")?;
-        let existing: HashSet<String> = pstmt
-            .query_map(params![pool_id], |r| r.get(0))?
-            .collect::<Result<HashSet<_>, _>>()?;
+        // 现有策略行连同 enabled 一起读出来。
+        let mut pstmt = conn.prepare(
+            "SELECT model_id, enabled FROM pool_model_policies WHERE pool_id = ?1",
+        )?;
+        let existing: HashMap<String, bool> = pstmt
+            .query_map(params![pool_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
+            })?
+            .collect::<Result<HashMap<_, _>, _>>()?;
 
-        for old_mid in existing.difference(&seen) {
+        for old_mid in existing.keys().filter(|mid| !seen.contains(*mid)) {
+            // 只清理「自动生成、且处于启用态」的策略行。
+            // **用户显式禁用（enabled=0）的行必须保留**：删掉之后重新勾选该模型时
+            // 会以默认 enabled=1 重建，用户「关掉的模型」就自动复活了；
+            // 同一行上的降级目标与默认思考档也会一并丢失。
+            if !existing.get(old_mid).copied().unwrap_or(true) {
+                continue;
+            }
             conn.execute(
                 "DELETE FROM pool_model_policies WHERE pool_id = ?1 AND model_id = ?2",
                 params![pool_id, old_mid],
             )?;
         }
         for mid in all_models {
-            if !existing.contains(&mid) {
+            if !existing.contains_key(&mid) {
                 let alias = crate::domain::build_claude_model_alias(&slug, &mid);
                 conn.execute(
                     "INSERT INTO pool_model_policies (pool_id, model_id, enabled, fallback_model_id, claude_alias_id)
@@ -1622,12 +1633,10 @@ impl QwitchDatabase {
         }
 
         Self::resync_pool_policies_locked(&tx, pool_id)?;
-        for mid in &scoped_models {
-            tx.execute(
-                "UPDATE pool_model_policies SET enabled = 1 WHERE pool_id = ?1 AND model_id = ?2",
-                params![pool_id, mid],
-            )?;
-        }
+        // 注意：**不能**在这里把本次勾选的模型强制 enabled=1。
+        // 新模型由上面的 resync 以默认 enabled=1 插入；而**已经被用户显式禁用**的模型
+        // （enabled=0）必须保持禁用——否则用户在模型策略里关掉的模型，
+        // 会被任何一次模型写入（哪怕是「同步方案」）静默复活。
         tx.commit()?;
         Ok(())
     }
@@ -2325,6 +2334,202 @@ mod tests {
         db.upsert_account(key, Some(label), &env)
             .expect("seed account")
             .id
+    }
+
+    #[test]
+    fn disabled_model_survives_member_model_resync() {
+        // 用户禁用模型 B → 取消所有成员对 B 的勾选 → 再勾回来：
+        // B 必须仍是「禁用」，不能被 resync 静默恢复成启用
+        // （旧实现把不在成员并集里的 policy 行直接删掉，重新勾选时以 enabled=1 重建）。
+        let (db, key, dir) = temp_db("disabled-resync");
+        let wb_id = seed_account(&db, &key, "workbuddy", "wb_uid_1", "WB主号");
+        db.create_pool(
+            &key,
+            &CreatePoolInput {
+                id: None,
+                name: "禁用保留池".into(),
+                description: "".into(),
+                scene_tag: "测试".into(),
+                strategy: PoolStrategy::Order,
+                affinity_mode: AffinityMode::AutoCache,
+                skip_active_client_account: false,
+                cooldown_seconds: 60,
+                auto_refresh_on_401: true,
+                fallback_api_key_enabled: true,
+                members: vec![CreatePoolMemberInput {
+                    account_id: wb_id,
+                    supported_models: vec!["workbuddy/m1".into(), "workbuddy/m2".into()],
+                    tier: MemberTier::T1Primary,
+                }],
+                enabled_model_ids: None,
+            },
+        )
+        .expect("create pool");
+        let pool_id = db
+            .list_pools(&key, &std::collections::HashMap::new())
+            .expect("list pools")
+            .into_iter()
+            .find(|p| p.name == "禁用保留池")
+            .expect("pool")
+            .id;
+
+        // 用户显式禁用 m2
+        db.toggle_pool_model_enabled(&pool_id, "workbuddy/m2")
+            .expect("disable model");
+
+        // 取消所有成员对 m2 的勾选（此时 m2 不在成员并集里）
+        db.set_pool_tool_models(&key, &pool_id, "workbuddy", &["workbuddy/m1".into()])
+            .expect("shrink models");
+
+        // 重新勾回来
+        db.set_pool_tool_models(
+            &key,
+            &pool_id,
+            "workbuddy",
+            &["workbuddy/m1".into(), "workbuddy/m2".into()],
+        )
+        .expect("re-add models");
+
+        let pools = db
+            .list_pools(&key, &std::collections::HashMap::new())
+            .expect("list pools");
+        let pool = pools.iter().find(|p| p.id == pool_id).expect("pool");
+        let m2 = pool
+            .model_policies
+            .iter()
+            .find(|p| p.model_id == "workbuddy/m2")
+            .expect("m2 策略行应仍在");
+        assert!(
+            !m2.enabled,
+            "用户显式禁用的模型不能被 resync 静默恢复成启用"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn billable_api_accounts_keep_their_distinct_fallback_semantics() {
+        // 两套按量 ID 的语义**不同**，必须守住差异：
+        // - `custom_api_key`：历史迁移的「末位兜底」Key → 强制 T3，且受兜底开关约束；
+        // - `api_*` 厂商账号：API 资产页新建的常规上游 → 默认 T1 平权，
+        //   用户主动添加的上游，不该被「兜底 API Key」开关一刀切掉。
+        // 早期实现把两者混为一谈（把 api_* 也锁 T3），会让用户主动加的按量上游
+        // 变成兜底档；反向混同则会让付费 Key 抢在免费订阅号前面被调度。
+        let (db, key, dir) = temp_db("api-tier");
+        let api_id = seed_account(&db, &key, "api_deepseek", "api_uid_1", "按量厂商");
+        let legacy_id = seed_account(&db, &key, "custom_api_key", "sk_uid_1", "旧按量 Key");
+        let sub_id = seed_account(&db, &key, "workbuddy", "wb_uid_1", "订阅号");
+
+        db.create_pool(
+            &key,
+            &CreatePoolInput {
+                id: None,
+                name: "混合池".into(),
+                description: "".into(),
+                scene_tag: "测试".into(),
+                strategy: PoolStrategy::Order,
+                affinity_mode: AffinityMode::AutoCache,
+                skip_active_client_account: false,
+                cooldown_seconds: 60,
+                auto_refresh_on_401: true,
+                fallback_api_key_enabled: true,
+                members: vec![CreatePoolMemberInput {
+                    account_id: sub_id.clone(),
+                    supported_models: vec!["workbuddy/hy4flash-free".into()],
+                    tier: MemberTier::T1Primary,
+                }],
+                enabled_model_ids: None,
+            },
+        )
+        .expect("create pool");
+
+        let pool_id = db
+            .list_pools(&key, &std::collections::HashMap::new())
+            .expect("list pools")
+            .into_iter()
+            .find(|p| p.name == "混合池")
+            .expect("pool")
+            .id;
+
+        db.set_pool_tool_models(
+            &key,
+            &pool_id,
+            "api_deepseek",
+            &["deepseek-chat".to_string()],
+        )
+        .expect("set api models");
+        db.set_pool_tool_models(
+            &key,
+            &pool_id,
+            "custom_api_key",
+            &["deepseek-chat".to_string()],
+        )
+        .expect("set legacy models");
+
+        let pools = db
+            .list_pools(&key, &std::collections::HashMap::new())
+            .expect("list pools");
+        let pool = pools.iter().find(|p| p.id == pool_id).expect("pool");
+        for m in &pool.members {
+            if m.account_id == legacy_id {
+                assert_eq!(
+                    m.tier,
+                    MemberTier::T3Fallback,
+                    "旧按量 Key 必须锁在 T3 兜底档：{}",
+                    m.label
+                );
+            }
+            if m.account_id == api_id {
+                assert_eq!(
+                    m.tier,
+                    MemberTier::T1Primary,
+                    "API 厂商账号是用户主动添加的常规上游，应保持 T1 平权：{}",
+                    m.label
+                );
+            }
+            if m.account_id == sub_id {
+                assert_eq!(m.tier, MemberTier::T1Primary, "订阅号保持 T1");
+            }
+        }
+
+        // 旧按量 Key 不允许被改成 T1 主力；api_* 厂商账号则可以自由调整档位。
+        let legacy_member = pool
+            .members
+            .iter()
+            .find(|m| m.account_id == legacy_id)
+            .expect("legacy member");
+        let err = db
+            .update_pool_member_tier(&pool_id, &legacy_member.id, MemberTier::T1Primary)
+            .expect_err("旧按量 Key 不应允许设为 T1");
+        assert!(format!("{err:?}").contains("T3"), "{err:?}");
+
+        let api_member = pool
+            .members
+            .iter()
+            .find(|m| m.account_id == api_id)
+            .expect("api member");
+        db.update_pool_member_tier(&pool_id, &api_member.id, MemberTier::T2Backup)
+            .expect("api 厂商账号应可自由调整档位");
+
+        // 兜底判定口径：旧 Key 恒为兜底；api_* 只有落到 T3 才是兜底。
+        assert!(crate::domain::is_fallback_api_key_member(
+            "custom_api_key",
+            MemberTier::T1Primary
+        ));
+        assert!(!crate::domain::is_fallback_api_key_member(
+            "api_deepseek",
+            MemberTier::T1Primary
+        ));
+        assert!(crate::domain::is_fallback_api_key_member(
+            "api_deepseek",
+            MemberTier::T3Fallback
+        ));
+        assert!(!crate::domain::is_fallback_api_key_member(
+            "workbuddy",
+            MemberTier::T3Fallback
+        ));
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

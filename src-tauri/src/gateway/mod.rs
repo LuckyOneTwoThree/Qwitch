@@ -1061,6 +1061,29 @@ fn is_concurrency_limit_response(code: u16, body: &str) -> bool {
     lower.contains("tm.00001041") || body.contains("并发会话数已达上限")
 }
 
+/// 判定一次上游响应是否为「风控 / 人机验证挑战」——需要把账号冷却一段时间，
+/// 而不是当作普通 HTTP 错误。
+///
+/// 豆包工作这类把网页接口当 API 用的出口会返回 403 + 「风控」「人机验证」文案。
+/// 插件自己在内存里记了 5 分钟挑战态（`providers/doubaowork/protocol.rs`），
+/// 但**网关的号池冷却层完全不知情**：403 既不匹配限流判定、也不匹配鉴权失效判定，
+/// 于是落进普通 HttpError 分支——账号仍是第一优先级、仍被计为「可用」，
+/// 每个请求都先打它一次、立刻 403、再切下一个号（白跑一次），
+/// 号池 UI 上也看不到任何冷却态。
+fn is_risk_challenge_response(code: u16, body: &str) -> bool {
+    if code != 403 && code != 429 {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    body.contains("风控")
+        || body.contains("人机验证")
+        || body.contains("验证")
+        && body.contains("captcha")
+        || lower.contains("captcha")
+        || lower.contains("challenge")
+        || lower.contains("risk_control")
+}
+
 /// 429 的冷却时长。
 ///
 /// 网页侧限流（豆包工作 / 码道这类把网页接口当 API 用的出口）恢复很快，
@@ -5597,7 +5620,11 @@ async fn relay_anthropic_to_openai_chat(
     } else {
         "tool_calls".to_string()
     };
-    let final_chunk = json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{},"finish_reason":finish}]});
+    // 收尾帧必须带 usage：Anthropic 上游的用量只在 message_start / message_delta 里，
+    // 不回传的话客户端自己统计的上下文占用恒为 0 → 永不触发压缩，
+    // 直到被上游以「上下文过长」拒掉。（→ Anthropic、→ Responses 两条 relay 都带，
+    // 唯独这条丢。）
+    let final_chunk = json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{},"finish_reason":finish}],"usage":{"prompt_tokens":st.in_tokens,"completion_tokens":st.out_tokens,"total_tokens":st.in_tokens.saturating_add(st.out_tokens)}});
     write_sse_frame(stream, None, &final_chunk.to_string()).await?;
     write_sse_frame(stream, None, "[DONE]").await?;
     Ok(StreamOutcome::ok(StreamUsage {
@@ -6321,13 +6348,30 @@ fn take_sse_frame(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
 /// OpenAI Chat 分支**不再**补 `data: [DONE]`：`[DONE]` 是正常收尾信号，跟在 error 后面
 /// 会让部分客户端忽略错误、把截断内容当完整回合落库。中断语义统一为「只发 error，
 /// 随后由连接关闭终止」。
-fn stream_interrupt_frame(protocol: WireProtocolKind, msg: &str) -> String {
+///
+/// Responses 分支必须给 `response.failed`：Responses 客户端只认自己协议里的失败事件，
+/// 收到 OpenAI Chat 形状的 `data: {"error":{...}}` 会当成未知事件忽略，
+/// 于是流以「没有 response.completed」结束——客户端表现为挂起或一句无信息量的报错。
+fn stream_interrupt_frame(protocol: WireProtocolKind, model: &str, msg: &str) -> String {
     match protocol {
         WireProtocolKind::AnthropicMessages => format!(
             "event: error\ndata: {}\n\n",
             json!({
                 "type": "error",
                 "error": { "type": "api_error", "message": msg }
+            })
+        ),
+        WireProtocolKind::OpenaiResponses => format!(
+            "data: {}\n\n",
+            json!({
+                "type": "response.failed",
+                "response": {
+                    "id": format!("resp_{}", &Uuid::new_v4().simple().to_string()[..12]),
+                    "object": "response",
+                    "status": "failed",
+                    "model": model,
+                    "error": { "code": "upstream_stream_interrupted", "message": msg }
+                }
             })
         ),
         _ => format!(
@@ -6344,13 +6388,26 @@ fn stream_interrupt_frame(protocol: WireProtocolKind, msg: &str) -> String {
 /// 与 [`stream_interrupt_frame`] 的区别：中断是「传输断了」，上游错误是「上游明确说失败」。
 /// 两者的 OpenAI 形状都是 `data: {"error":{...}}`，但错误类型要区分开——
 /// 客户端据此判断「可重试」还是「本轮彻底失败」。
-fn upstream_error_frame(protocol: WireProtocolKind, msg: &str) -> String {
+fn upstream_error_frame(protocol: WireProtocolKind, model: &str, msg: &str) -> String {
     match protocol {
         WireProtocolKind::AnthropicMessages => format!(
             "event: error\ndata: {}\n\n",
             json!({
                 "type": "error",
                 "error": { "type": "api_error", "message": msg }
+            })
+        ),
+        WireProtocolKind::OpenaiResponses => format!(
+            "data: {}\n\n",
+            json!({
+                "type": "response.failed",
+                "response": {
+                    "id": format!("resp_{}", &Uuid::new_v4().simple().to_string()[..12]),
+                    "object": "response",
+                    "status": "failed",
+                    "model": model,
+                    "error": { "code": "upstream_error", "message": msg }
+                }
             })
         ),
         _ => format!(
@@ -6400,6 +6457,7 @@ async fn relay_sse_stream(
     mut resp: reqwest::Response,
     stream: &mut TcpStream,
     protocol: WireProtocolKind,
+    model: &str,
     mut guard: Option<textguard::TextCallGuard>,
 ) -> std::io::Result<StreamOutcome> {
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n";
@@ -6423,9 +6481,18 @@ async fn relay_sse_stream(
                         // 2) StreamOutcome 记为 aborted → 调用方把路由轨迹改记为失败，
                         //    否则观测页会把这一轮统计成成功。
                         if let Some(msg) = upstream_error_frame_message(&frame) {
+                            // 与「流中断」分支保持一致：上游明确报错前，护栏可能已经扣住了
+                            // 正文与待合成的 tool_calls。先补发这些内容，再补错误帧——
+                            // 否则已经生成的这一段会凭空消失（上一版就是直接早退）。
+                            if let Some(g) = guard.as_mut() {
+                                let tail = g.on_abort();
+                                if !tail.is_empty() {
+                                    let _ = write_client_frame(stream, &tail).await;
+                                }
+                            }
                             let _ = write_client_frame(
                                 stream,
-                                upstream_error_frame(protocol, &msg).as_bytes(),
+                                upstream_error_frame(protocol, model, &msg).as_bytes(),
                             )
                             .await;
                             return Ok(StreamOutcome::aborted(usage, msg));
@@ -6477,7 +6544,7 @@ async fn relay_sse_stream(
             // 上游流中途断开时补一帧结构化错误再收尾。旧逻辑直接 break，
             // 客户端只看到连接被截断，于是报「unexpected end of stream」
             // 这类与真实原因无关的协议错误。
-            let frame = stream_interrupt_frame(protocol, &msg);
+            let frame = stream_interrupt_frame(protocol, model, &msg);
             let _ = write_client_frame(stream, frame.as_bytes()).await;
             return Ok(StreamOutcome::aborted(usage, msg));
         }
@@ -8190,8 +8257,14 @@ async fn handle_http_connection(
                                         &ir_req.model,
                                     )
                                 });
-                                relay_sse_stream(resp, stream, ir_req.incoming_protocol, guard)
-                                    .await?
+                                relay_sse_stream(
+                                    resp,
+                                    stream,
+                                    ir_req.incoming_protocol,
+                                    &ir_req.model,
+                                    guard,
+                                )
+                                .await?
                             }
                             StreamKind::OpenAiClientAnthropicUpstream => {
                                 relay_anthropic_to_openai_chat(resp, &ir_req.model, stream).await?
@@ -8262,6 +8335,27 @@ async fn handle_http_connection(
                                         "HTTP 429 限流，置入 {cool_sec}s 冷却并切换下一账号"
                                     )
                                 },
+                            });
+                            break;
+                        } else if is_risk_challenge_response(code, &body_txt) {
+                            // 风控 / 人机验证：账号要冷却一段时间。
+                            // 不冷却的话，这个账号仍是第一优先级、仍被计为「可用」，
+                            // 每个请求都先打它一次、立刻 403、再切下一个号（白跑一次）。
+                            let cool_sec = pool.cooldown_seconds.max(60);
+                            runtime.set_member_cooldown(
+                                &cand.account_id,
+                                chrono::Utc::now().timestamp_millis() + (cool_sec as i64) * 1000,
+                            );
+                            attempts.push(RoutingAttempt {
+                                account_label: cand.label.clone(),
+                                tool_id: cand.tool_id.clone(),
+                                model: plan.effective_model.clone(),
+                                tier: Some(cand.tier),
+                                outcome: RoutingAttemptOutcome::Cooldown429,
+                                latency_ms: t_hop.elapsed().as_millis() as u64,
+                                detail: format!(
+                                    "上游风控/人机验证（HTTP {code}），置入 {cool_sec}s 冷却并切换下一账号"
+                                ),
                             });
                             break;
                         } else if is_auth_expired_response(code, &body_txt) {
@@ -11022,6 +11116,177 @@ mod tests {
         format!("http://{addr}")
     }
 
+    /// 起一个「分两段落」的 **OpenAI 形状** SSE 上游：先发一段正文，
+    /// 停顿 `gap_ms` 之后才发第二段并收尾。
+    ///
+    /// 用途：验证**跨协议**桥接是否真的逐帧增量。普通上游（码道/龙虾/MiniMax/
+    /// 豆包工作等）走的是 `relay_openai_chat_to_anthropic` /
+    /// `relay_openai_chat_to_responses`；这两条路径此前只有「内容存在」断言，
+    /// 没有「增量到达」断言——整段缓冲同样能通过那些断言，
+    /// 于是「正文一次性出现」这类问题在这里没有任何防线。
+    async fn spawn_trickling_openai_upstream(gap_ms: u64) -> String {
+        use tokio::io::AsyncWriteExt;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                let mut content_length = 0usize;
+                let head_end = loop {
+                    match sock.read(&mut tmp).await {
+                        Ok(0) => return,
+                        Ok(n) => {
+                            buf.extend_from_slice(&tmp[..n]);
+                            if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break at + 4;
+                            }
+                        }
+                        Err(_) => return,
+                    }
+                };
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                for line in head.lines() {
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(v) = lower.strip_prefix("content-length:") {
+                        content_length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                while buf.len() < head_end + content_length {
+                    match sock.read(&mut tmp).await {
+                        Ok(0) => break,
+                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                        Err(_) => break,
+                    }
+                }
+                let _ = sock
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                let _ = sock
+                    .write_all(
+                        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\u{7b2c}\u{4e00}\u{6bb5}\"}}]}\n\n"
+                            .as_bytes(),
+                    )
+                    .await;
+                let _ = sock.flush().await;
+                // 停顿：客户端此时是否已经收到正文，正是「增量 vs 缓冲」的判据。
+                tokio::time::sleep(std::time::Duration::from_millis(gap_ms)).await;
+                let _ = sock
+                    .write_all(
+                        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\u{7b2c}\u{4e8c}\u{6bb5}\"}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                            .as_bytes(),
+                    )
+                    .await;
+                let _ = sock.flush().await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    /// Anthropic 客户端（Claude Desktop / Claude Code）接 OpenAI 形状上游时，
+    /// 正文必须**逐帧**到达，而不是等上游整段结束才一次性给出。
+    ///
+    /// 这条用例直接盯住用户反馈的现象（「正文一次性出现」）。
+    #[tokio::test]
+    async fn anthropic_client_receives_openai_upstream_text_incrementally() {
+        let gap_ms = 2500u64;
+        let base_url = spawn_trickling_openai_upstream(gap_ms).await;
+        let (_db, rt, port, root, model_id) = spawn_gateway_with_custom_account(
+            "custom_api_key",
+            "deepseek-v4-pro",
+            base_url,
+            "trickle-anthropic",
+        )
+        .await;
+        let client = reqwest::Client::new();
+        let started = std::time::Instant::now();
+        let mut resp = client
+            .post(format!("http://127.0.0.1:{port}/v1/messages"))
+            .bearer_auth("qwitch-bind-claude-desktop")
+            .json(&json!({
+                "model": model_id,
+                "stream": true,
+                "max_tokens": 64,
+                "messages": [{"role": "user", "content": "hi"}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+
+        let mut body = String::new();
+        let mut first_at = None;
+        while let Some(chunk) = resp.chunk().await.unwrap() {
+            body.push_str(&String::from_utf8_lossy(&chunk));
+            if first_at.is_none() && body.contains("\u{7b2c}\u{4e00}\u{6bb5}") {
+                first_at = Some(started.elapsed());
+            }
+        }
+        let first_at = first_at.expect("应收到第一段正文");
+        assert!(
+            first_at < std::time::Duration::from_millis(1500),
+            "跨协议正文仍是整块到达（第一段直到上游停顿结束才到）：{first_at:?}"
+        );
+        assert!(body.contains("content_block_delta"), "body: {body}");
+        assert!(body.contains("\u{7b2c}\u{4e8c}\u{6bb5}"), "body: {body}");
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Responses 客户端（Codex 桌面端）接 OpenAI 形状上游时，
+    /// 正文同样必须逐帧到达。
+    #[tokio::test]
+    async fn responses_client_receives_openai_upstream_text_incrementally() {
+        let gap_ms = 2500u64;
+        let base_url = spawn_trickling_openai_upstream(gap_ms).await;
+        let (_db, rt, port, root, model_id) = spawn_gateway_with_custom_account(
+            "custom_api_key",
+            "deepseek-v4-pro",
+            base_url,
+            "trickle-responses",
+        )
+        .await;
+        rt.set_responses_streaming(true);
+        let client = reqwest::Client::new();
+        let started = std::time::Instant::now();
+        let mut resp = client
+            .post(format!("http://127.0.0.1:{port}/v1/responses"))
+            .bearer_auth("qwitch-bind-codex-desktop")
+            .json(&json!({
+                "model": model_id,
+                "stream": true,
+                "input": "hi"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+
+        let mut body = String::new();
+        let mut first_at = None;
+        while let Some(chunk) = resp.chunk().await.unwrap() {
+            body.push_str(&String::from_utf8_lossy(&chunk));
+            if first_at.is_none() && body.contains("\u{7b2c}\u{4e00}\u{6bb5}") {
+                first_at = Some(started.elapsed());
+            }
+        }
+        let first_at = first_at.expect("应收到第一段正文");
+        assert!(
+            first_at < std::time::Duration::from_millis(1500),
+            "跨协议正文仍是整块到达（第一段直到上游停顿结束才到）：{first_at:?}"
+        );
+        assert!(body.contains("response.output_text.delta"), "body: {body}");
+        assert!(body.contains("response.completed"), "body: {body}");
+        assert!(body.contains("\u{7b2c}\u{4e8c}\u{6bb5}"), "body: {body}");
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// 起一个「分两段落」的 Qoder 私有上游（外层信封 + 内层 OpenAI chunk）。
     async fn spawn_trickling_qoder_upstream(gap_ms: u64) -> String {
         use tokio::io::AsyncWriteExt;
@@ -12223,10 +12488,309 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// 真机探针（手动执行）：对比「客户端配置里写入的模型目录」与「网关 /v1/models
+    /// 实际暴露的模型」，验证三方一致性。
+    ///
+    /// 客户端配置（opencode.jsonc / qwitch_models.json）里的模型 ID 必须与网关暴露的
+    /// wire_model_id 完全一致：不一致时，客户端要么列出用不了的模型（点了就 404），
+    /// 要么用户选不到真正能用的那个。
+    ///
+    /// 用法：`cargo test --lib probe_real_gateway_model_catalog -- --ignored --nocapture --test-threads=1`
+    #[tokio::test]
+    #[ignore = "需要本机真实账号与外网，手动执行"]
+    async fn probe_real_gateway_model_catalog_consistency() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let data_dir =
+            std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
+        let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
+        let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&key_bytes);
+        let db = Arc::new(
+            crate::storage::QwitchDatabase::open(&data_dir.join("qwitch.db")).expect("开库"),
+        );
+        let rt = Arc::new(GatewayRuntime::new());
+        rt.inner.lock().unwrap().port = 0;
+        let port = rt
+            .start_server(
+                Arc::clone(&db),
+                key,
+                crate::plugins::global_tool_adapters().unwrap_or_default(),
+            )
+            .await
+            .expect("启动网关");
+
+        let client = reqwest::Client::new();
+        async fn fetch(
+            client: &reqwest::Client,
+            port: u16,
+            token: &str,
+        ) -> (u16, Vec<String>) {
+            let resp = client
+                .get(format!("http://127.0.0.1:{port}/v1/models"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .expect("请求 /v1/models");
+            let status = resp.status();
+            let body: Value = resp.json().await.unwrap_or(Value::Null);
+            let ids: Vec<String> = body
+                .get("data")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| m.get("id").and_then(Value::as_str))
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            (status.as_u16(), ids)
+        }
+
+        let (status, oc_ids) = fetch(&client, port, "qwitch-bind-opencode").await;
+        eprintln!("探针：/v1/models（opencode 绑定）status={status}，{} 个模型", oc_ids.len());
+        for id in &oc_ids {
+            eprintln!("  · {id}");
+        }
+
+        // opencode 配置里写入的模型 key
+        let cfg_path = std::path::PathBuf::from(&home).join(".config/opencode/opencode.jsonc");
+        if let Ok(raw) = std::fs::read_to_string(&cfg_path) {
+            if let Ok(doc) = crate::plugins::ingress::common::parse_jsonc_lenient(&raw) {
+                let configured: Vec<String> = doc
+                    .get("providers")
+                    .and_then(|p| p.get("qwitch"))
+                    .and_then(|q| q.get("models"))
+                    .and_then(Value::as_object)
+                    .map(|m| m.keys().cloned().collect())
+                    .unwrap_or_default();
+                eprintln!("探针：opencode 配置里写入 {} 个模型", configured.len());
+                for id in &configured {
+                    if !oc_ids.contains(id) {
+                        eprintln!("  ✗ 配置里有、网关没暴露：{id}");
+                    }
+                }
+                for id in &oc_ids {
+                    if !configured.contains(id) {
+                        eprintln!("  ✗ 网关暴露了、配置里没有：{id}");
+                    }
+                }
+            }
+        }
+
+        // Codex 的模型目录文件
+        let catalog = std::path::PathBuf::from(&home).join(".codex/qwitch_models.json");
+        if let Ok(raw) = std::fs::read_to_string(&catalog) {
+            if let Ok(doc) = serde_json::from_str::<Value>(&raw) {
+                let slugs: Vec<String> = doc
+                    .get("models")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|m| m.get("slug").and_then(Value::as_str))
+                            .filter(|s| s.contains('/'))
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                eprintln!("探针：Codex 模型目录里 {} 个 Qwitch 模型", slugs.len());
+                for id in &slugs {
+                    if !oc_ids.contains(id) {
+                        eprintln!("  ✗ 目录里有、网关没暴露：{id}");
+                    }
+                }
+                for id in &oc_ids {
+                    if !slugs.contains(id) {
+                        eprintln!("  ✗ 网关暴露了、Codex 目录里没有：{id}");
+                    }
+                }
+            }
+        }
+        rt.stop_server();
+    }
+
+    /// Anthropic 上游 → OpenAI Chat 客户端：**收尾帧必须带 usage**。
+    ///
+    /// 缺 usage 会让客户端（opencode / Codex）自己统计的上下文占用恒为 0，
+    /// 于是永远不触发压缩，直到被上游以「上下文过长」直接拒掉。
+    /// （另外两条 relay——→ Anthropic、→ Responses——都带 usage，唯独这条丢。）
+    #[tokio::test]
+    async fn anthropic_upstream_usage_reaches_openai_chat_client() {
+        let mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_raw(
+                        concat!(
+                            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":11}}}\n\n",
+                            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n",
+                            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":7}}\n\n",
+                            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                        ),
+                        "text/event-stream",
+                    ),
+            )
+            .mount(&mock)
+            .await;
+        let (_db, rt, port, root, model_id) = spawn_gateway_with_custom_account(
+            "minimax_code_cn",
+            "MiniMax-M2.5",
+            mock.uri(),
+            "usage",
+        )
+        .await;
+        let resp = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .bearer_auth("qwitch-bind-opencode")
+            .json(&json!({
+                "model": model_id,
+                "stream": true,
+                "messages": [{"role": "user", "content": "hi"}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let body = resp.text().await.unwrap();
+        assert!(body.contains("\"usage\""), "收尾帧必须带 usage：{body}");
+        assert!(body.contains("\"prompt_tokens\":11"), "{body}");
+        assert!(body.contains("\"completion_tokens\":7"), "{body}");
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 回归：号池的**故障转移**是它存在的核心价值，必须有测试守护。
+    ///
+    /// 场景：同工具两个账号，优先级靠前的那个被上游限流（HTTP 429），
+    /// 网关应当给它置入冷却并切到下一个账号把请求做完，
+    /// 而不是把 429 直接甩给用户（那样号池就等于没配）。
+    #[tokio::test]
+    async fn gateway_fails_over_to_next_account_after_upstream_429() {
+        let root = std::env::temp_dir().join(format!("qwitch-fo-{}", Uuid::new_v4()));
+        let db = Arc::new(QwitchDatabase::open(&root.join("qwitch.db")).unwrap());
+        let key = [11u8; 32];
+
+        // 账号 A：上游直接 429（限流）
+        let mock_a = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .insert_header("content-type", "application/json")
+                    .set_body_string(r#"{"error":{"message":"rate limited"}}"#),
+            )
+            .mount(&mock_a)
+            .await;
+        // 账号 B：上游正常返回内容
+        let mock_b = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(concat!(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"b-ok\"}}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    )),
+            )
+            .mount(&mock_b)
+            .await;
+
+        let mk_acc = |label: &str, uid: &str, base: String| {
+            let mut extra = HashMap::new();
+            extra.insert("base_url".into(), base);
+            extra.insert("allow_lan_http".into(), "true".into());
+            db.upsert_account(
+                &key,
+                Some(label),
+                &CredentialEnvelope {
+                    tool_id: "lobsterai".into(),
+                    uid: uid.into(),
+                    display_name: Some(label.into()),
+                    display_email: None,
+                    payload: CredentialPayload::Token {
+                        access_token: format!("tok-{uid}"),
+                        refresh_token: None,
+                        expires_at: None,
+                        extra,
+                    },
+                },
+            )
+            .unwrap()
+        };
+        let acc_a = mk_acc("A 号", "uid-a", mock_a.uri());
+        let acc_b = mk_acc("B 号", "uid-b", mock_b.uri());
+
+        db.create_pool(
+            &key,
+            &CreatePoolInput {
+                id: None,
+                name: "龙虾 Pool".into(),
+                description: "".into(),
+                scene_tag: "Coding".into(),
+                strategy: PoolStrategy::Order,
+                affinity_mode: AffinityMode::AutoCache,
+                skip_active_client_account: false,
+                cooldown_seconds: 60,
+                auto_refresh_on_401: false,
+                fallback_api_key_enabled: false,
+                members: vec![
+                    CreatePoolMemberInput {
+                        account_id: acc_a.id,
+                        supported_models: vec!["lobsterai/deepseek-v4.1-flash".into()],
+                        tier: MemberTier::T1Primary,
+                    },
+                    CreatePoolMemberInput {
+                        account_id: acc_b.id,
+                        supported_models: vec!["lobsterai/deepseek-v4.1-flash".into()],
+                        tier: MemberTier::T1Primary,
+                    },
+                ],
+                enabled_model_ids: None,
+            },
+        )
+        .unwrap();
+
+        let rt = Arc::new(GatewayRuntime::new());
+        rt.inner.lock().unwrap().port = 0;
+        let port = rt
+            .start_server(Arc::clone(&db), key, Arc::new(HashMap::new()))
+            .await
+            .expect("start gateway");
+
+        let resp = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .bearer_auth("qwitch-bind-dsh")
+            .json(&json!({
+                "model": "lobsterai/deepseek-v4.1-flash",
+                "stream": true,
+                "messages": [{ "role": "user", "content": "hi" }]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let body = resp.text().await.unwrap();
+        // 关键断言：用户拿到的是 B 号的内容，而不是 A 号的 429
+        assert!(body.contains("b-ok"), "{body}");
+
+        // 轨迹里必须留下「A 被限流 → 切到 B」的证据
+        let traces = db.list_routing_traces(5).unwrap();
+        let last = traces.first().expect("应有路由轨迹");
+        let detail = last.attempts[0].detail.clone();
+        assert!(detail.contains("429"), "{detail}");
+        assert!(last.attempts.len() >= 2, "{:?}", last.attempts);
+        assert_eq!(last.attempts[1].account_label, "B 号", "{:?}", last.attempts);
+        assert_eq!(last.status, RoutingTraceStatus::FailoverSuccess, "{last:?}");
+
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// 回归：正常内容帧不能被误判成错误帧。
     #[test]
-    fn upstream_error_frame_detection_ignores_normal_chunks() {
-        let ok = b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n";
+    fn upstream_error_frame_detection_ignores_normal_chunks() {        let ok = b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n";
         assert!(upstream_error_frame_message(ok).is_none());
         let usage = b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2}}\n\n";
         assert!(upstream_error_frame_message(usage).is_none());
@@ -12653,11 +13217,12 @@ mod tests {
     #[test]
     fn stream_interrupt_frame_never_appends_done_for_openai() {
         // 中断是失败语义：不能再补正常收尾的 [DONE]，否则客户端会把截断当完整回合。
-        let openai = stream_interrupt_frame(WireProtocolKind::OpenaiChat, "上游断开");
+        let openai = stream_interrupt_frame(WireProtocolKind::OpenaiChat, "m", "上游断开");
         assert!(openai.contains("stream_interrupted"), "{openai}");
         assert!(!openai.contains("[DONE]"), "{openai}");
 
-        let anthropic = stream_interrupt_frame(WireProtocolKind::AnthropicMessages, "上游断开");
+        let anthropic =
+            stream_interrupt_frame(WireProtocolKind::AnthropicMessages, "m", "上游断开");
         assert!(anthropic.starts_with("event: error"), "{anthropic}");
         assert!(anthropic.contains("\"type\":\"error\""), "{anthropic}");
     }

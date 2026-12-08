@@ -1512,15 +1512,18 @@ pub fn compute_pool_serving_accounts(
         }
         let cooled = m.cooldown_until_ms.is_some_and(|until| until > now_ms);
         // 码道不参与切号流程，桌面端活跃不构成跳过理由
+        // 与网关调度口径一致：声明了「可与桌面端并发」的出口不因桌面端活跃而跳过。
         let skipped = pool.skip_active_client_account
             && m.is_active_on_client.unwrap_or(false)
-            && m.tool_id != "codearts";
+            && !crate::plugins::registry::global_egress_concurrent_with_desktop_client(&m.tool_id);
         let paused = matches!(
             m.account_status.as_deref(),
             Some("risk_paused") | Some("expired") | Some("disabled")
         );
         // API Key 兜底关闭时，custom_api_key 成员不计入可用（与 gateway 调度口径一致）
-        let api_key_disabled = m.tool_id == "custom_api_key" && !pool.fallback_api_key_enabled;
+        // API Key 兜底关闭时，兜底档的按量账号不计入可用（与 gateway 调度口径一致）
+        let api_key_disabled = crate::domain::is_fallback_api_key_member(&m.tool_id, m.tier)
+            && !pool.fallback_api_key_enabled;
         if m.enabled && !paused && !cooled && !skipped && !api_key_disabled {
             healthy += 1;
         }

@@ -14,7 +14,7 @@ import { getToolBrandMeta } from "../domain/toolRegistry";
 import type { ToastTone } from "../types/qwitch";
 import {
   EMPTY_GUARD,
-  consumeSelfEvent,
+  consumeAllSelfEvents,
   markSelfEvent,
   type SelfEventGuard,
 } from "./eventRefreshGuard";
@@ -495,6 +495,74 @@ type PendingModelWrite = {
   silent?: boolean;
 };
 
+/**
+ * 把「某工具的模型方案」写进号池快照：成员开放模型 + 池级模型策略。
+ *
+ * 乐观更新（勾选即时生效）与「后端快照回流后重放未落库改动」必须用同一套逻辑，
+ * 否则两处会算出不同的 supportedModels / modelPolicies。
+ */
+export function applyToolModelPlanToPool(
+  pool: AccountPool,
+  toolId: string,
+  scopedModelIds: string[]
+): AccountPool {
+  const nextMembers = pool.members.map((m) =>
+    m.toolId === toolId ? { ...m, supportedModels: scopedModelIds } : m
+  );
+  const existingPolicies = pool.modelPolicies.filter(
+    (mp) => splitScopedModelId(mp.modelId).toolId !== toolId
+  );
+  const toolPolicies = scopedModelIds.map((scopedId) => {
+    const prev = pool.modelPolicies.find((mp) => mp.modelId === scopedId);
+    // 已存在的策略保留用户设置的 enabled：用户在模型策略里显式禁用的模型，
+    // 不能被一次「勾选/同步方案」静默复活（与 Rust 侧 set_pool_tool_models 同口径）。
+    return prev
+      ? prev
+      : {
+          modelId: scopedId,
+          enabled: true,
+          fallbackModelId: null,
+          claudeAliasId: buildClaudeModelAlias(pool.slug, scopedId),
+        };
+  });
+  return {
+    ...pool,
+    members: nextMembers,
+    modelPolicies: syncPoolModelPolicies(pool.slug, nextMembers, [
+      ...existingPolicies,
+      ...toolPolicies,
+    ]),
+  };
+}
+
+/**
+ * 把「尚未落库」的模型勾选重放到后端快照上。
+ *
+ * 背景：模型勾选走 250ms 防抖，勾选后界面先做乐观更新，再延迟下发。
+ * 这期间若发生一次 workspace 刷新（事件回流、模型探测回流、启动首刷…），
+ * 后端快照会**整份**覆盖 pools/agentBindings，把还没落库的勾选抹掉。
+ * 用户于是看到「勾了两个模型，实际只生效一个」——而且被抹掉的那次点击
+ * 之后再也不会下发（后写覆盖先写，同 (agent,tool) 只留最后一次）。
+ */
+export function reapplyPendingModelWrites(
+  pools: AccountPool[],
+  bindings: AgentBinding[],
+  pending: Map<string, PendingModelWrite>
+): AccountPool[] {
+  if (pending.size === 0) return pools;
+  let out = pools;
+  for (const write of pending.values()) {
+    const binding = bindings.find((b) => b.agentId === write.agentId);
+    const poolId = binding?.mountedPoolIds?.[0];
+    if (!poolId) continue;
+    const scoped = write.modelIds.map((bare) => formatScopedModelId(write.toolId, bare));
+    out = out.map((p) =>
+      p.id === poolId ? applyToolModelPlanToPool(p, write.toolId, scoped) : p
+    );
+  }
+  return out;
+}
+
 function slugifyPoolName(name: string): string {
   const ascii = name
     .toLowerCase()
@@ -913,7 +981,11 @@ export function PoolPrototypeProvider({
 
   const applyWorkspaceState = useCallback((ws: PoolWorkspaceState) => {
     setGateway(ws.gateway);
-    setPools(ws.pools);
+    // 未落库的模型勾选必须重放到新快照上：模型勾选有 250ms 防抖窗口，
+    // 窗口内回流的后端快照会把乐观更新整份覆盖掉，导致「勾了两个只生效一个」。
+    setPools(
+      reapplyPendingModelWrites(ws.pools, ws.agentBindings, pendingModelWritesRef.current)
+    );
     setCandidates(ws.candidates);
     setRawBindings(ws.agentBindings);
     setTraces(ws.traces);
@@ -1144,7 +1216,9 @@ export function PoolPrototypeProvider({
         // 只跳过「自己命令刚回填快照」对应的 pool-workspace-updated 事件；
         // account-updated 不应消费 selfEventGuardRef，避免误吞后续 pool-workspace-updated。
         if (canSkip) {
-          const decision = consumeSelfEvent(selfEventGuardRef.current, Date.now());
+          // 一次性消费全部计数：80ms 防抖把 N 个事件合并成一次刷新，
+          // 只扣 1 个会让剩下的残留到窗口期内，把后续真实变更的刷新也吞掉。
+          const decision = consumeAllSelfEvents(selfEventGuardRef.current, Date.now());
           selfEventGuardRef.current = decision.next;
           if (decision.skip) return;
         }
@@ -3026,37 +3100,9 @@ export function PoolPrototypeProvider({
         agentId
       );
 
-      const updatedPools = nextPools.map((p) => {
-        if (p.id !== dedicatedId) return p;
-        const nextMembers = p.members.map((m) =>
-          m.toolId === toolId ? { ...m, supportedModels: scopedList } : m
-        );
-        const existingPolicies = p.modelPolicies.filter(
-          (mp) => splitScopedModelId(mp.modelId).toolId !== toolId
-        );
-        const toolPolicies = scopedList.map((scopedId) => {
-          const prev = p.modelPolicies.find((mp) => mp.modelId === scopedId);
-          return (
-            prev
-              ? { ...prev, enabled: true }
-              : {
-                  modelId: scopedId,
-                  enabled: true,
-                  fallbackModelId: null,
-                  claudeAliasId: buildClaudeModelAlias(p.slug, scopedId),
-                }
-          );
-        });
-        const nextPolicies = syncPoolModelPolicies(p.slug, nextMembers, [
-          ...existingPolicies,
-          ...toolPolicies,
-        ]);
-        return {
-          ...p,
-          members: nextMembers,
-          modelPolicies: nextPolicies,
-        };
-      });
+      const updatedPools = nextPools.map((p) =>
+        p.id === dedicatedId ? applyToolModelPlanToPool(p, toolId, scopedList) : p
+      );
 
       // 复制方案时希望「默认模型也一起搬过去」：这里直接接受调用方的偏好，
       // 避免再补一次 setAgentDefaultToolModel（那会多下发一次只含单个模型的写命令）
@@ -3476,7 +3522,13 @@ export function PoolPrototypeProvider({
       const sourceOrder = getAgentToolAccounts(sourceAgentId, toolId);
       const orderedIds = sourceOrder.map((m) => m.accountId);
       const enabledSet = new Set(sourceOrder.filter((m) => m.enabled).map((m) => m.accountId));
-      const allAgents = agentBindings.map((b) => b.agentId);
+      // 只同步到**已绑定**的 Agent。
+      // 对未绑定的 Agent 走一遍调度，会顺带把它物化成「已绑定 + 空模型池」，
+      // 客户端配置被改写、默认模型指向一个用户从没配置过的占位模型，
+      // 而用户从头到尾没要求绑定它——「同步调度」不该悄悄变成「绑定」。
+      const allAgents = agentBindings
+        .filter((b) => b.status !== "unbound")
+        .map((b) => b.agentId);
       for (const targetAgentId of allAgents) {
         if (targetAgentId === sourceAgentId) continue;
         commitAgentToolAccountSchedule(

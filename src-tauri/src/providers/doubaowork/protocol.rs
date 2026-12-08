@@ -1773,9 +1773,13 @@ async fn peek_doubao_stream(
                     }
                     return Err((status, msg));
                 }
-                if state.finished {
-                    break;
-                }
+                // 注意：**不能**在这里因为 finished 就 break。
+                // `push_bytes` 一次会把整个网络分块里的事件都取出来，break 掉的那部分
+                // 已经从缓冲区 drain 走、再也不会被处理——排在结束事件之后的事件
+                // （尤其是尾包里的错误事件与全文事件）会被静默吞掉，
+                // 表现为「网关把这一轮记成成功，客户端拿到缺尾的内容」。
+                // 正确做法是把这个分块里的事件全部处理完，
+                // finished 的判断放到循环之外统一做。
             }
         }
 
@@ -1888,6 +1892,10 @@ async fn relay_doubao_stream_from_peeked(
                     }
                 }
             };
+            // 同上：这个网络分块里的事件必须全部处理完再退出。
+            // `Stop` 只表示「上游已收尾」，不代表同一分块里排在它后面的事件可以丢
+            // （尾包里的错误事件、全文事件都可能被一并吞掉）。
+            let mut finished_here = false;
             for (name, data_str) in buffer.push_bytes(&chunk) {
                 match apply_stream_event(
                     &emitter,
@@ -1901,12 +1909,15 @@ async fn relay_doubao_stream_from_peeked(
                 .await
                 {
                     EventOutcome::Continue => {}
-                    EventOutcome::Stop => break 'outer,
+                    EventOutcome::Stop => finished_here = true,
                     EventOutcome::Failed => {
                         ping_task.abort();
                         return;
                     }
                 }
+            }
+            if finished_here {
+                break 'outer;
             }
         }
         ping_task.abort();
@@ -2261,6 +2272,23 @@ mod tests {
             }
         }
         out
+    }
+
+    #[tokio::test]
+    async fn relay_keeps_events_after_reply_end_in_the_same_chunk() {
+        // 同一个网络分块里排着：正文 → SSE_REPLY_END（结束）→ 错误事件。
+        // 旧实现遇到 finished 就 break，而 push_bytes 已经把该分块里的事件全部 drain 走，
+        // 于是排在结束事件之后的错误事件被静默吞掉——网关把这一轮记成成功，
+        // 客户端拿到的是「正常结束但内容缺尾」的回复。
+        let raw = concat!(
+            "event: SSE_ACK\ndata: {\"ack_client_meta\":{\"conversation_id\":\"123\"}}\n\n",
+            "event: STREAM_CHUNK\ndata: {\"message_id\":\"m1\",\"patch_op\":[{\"patch_object\":1,\"patch_type\":2,\"patch_value\":{\"content_block\":[{\"block_id\":\"b1\",\"block_type\":10000,\"content\":{\"text_block\":{\"text\":\"你好\"}}}]}}]}\n\n",
+            "event: SSE_REPLY_END\ndata: {\"end_type\":3}\n\n",
+            "event: gateway-error\ndata: {\"error_code\":\"5001\",\"error_msg\":\"尾部错误\"}\n\n",
+        );
+        let out = drain_frames(sse_response_from(raw), false).await;
+        assert!(out.contains("尾部错误"), "结束事件之后的错误不能被吞: {out}");
+        assert!(!out.contains("data: [DONE]"), "出错的一轮不能补正常收尾: {out}");
     }
 
     #[tokio::test]

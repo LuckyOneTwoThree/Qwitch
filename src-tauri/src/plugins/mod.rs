@@ -91,7 +91,8 @@ mod e2e_tests {
             }
         }
         assert!(
-            buffering.contains(&"trae_cn".to_string()) && buffering.contains(&"qoder_cn".to_string()),
+            buffering.contains(&"trae_cn".to_string())
+                && buffering.contains(&"qoder_cn".to_string()),
             "Trae CN / Qoder CN 属于读全量再转换的私有 SSE 上游，必须标记上游缓冲：{buffering:?}"
         );
         assert!(

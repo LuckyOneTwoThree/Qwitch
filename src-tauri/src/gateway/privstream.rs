@@ -164,12 +164,25 @@ where
         }
         let now = tokio::time::Instant::now();
         if now >= deadline {
-            return Err(format!("上游等待首帧超时（{}s）", PEEK_TIMEOUT.as_secs()));
+            return Err(format!(
+                "Timed out waiting for the first upstream frame ({}s)",
+                PEEK_TIMEOUT.as_secs()
+            ));
         }
         let remain = deadline - now;
         match tokio::time::timeout(remain, resp.chunk()).await {
-            Err(_) => return Err(format!("上游等待首帧超时（{}s）", PEEK_TIMEOUT.as_secs())),
-            Ok(Err(e)) => return Err(format!("上游流式读取失败：{}", e.without_url())),
+            Err(_) => {
+                return Err(format!(
+                    "Timed out waiting for the first upstream frame ({}s)",
+                    PEEK_TIMEOUT.as_secs()
+                ))
+            }
+            Ok(Err(e)) => {
+                return Err(format!(
+                    "Failed to read the upstream stream: {}",
+                    e.without_url()
+                ))
+            }
             Ok(Ok(None)) => {
                 reader.finish();
                 for block in reader.pending() {
@@ -188,7 +201,7 @@ where
             Ok(Ok(Some(bytes))) => {
                 reader.push(&bytes);
                 if reader.overflowed() {
-                    return Err("上游 SSE 单帧超过大小上限".to_string());
+                    return Err("Upstream SSE frame exceeded the size limit".to_string());
                 }
             }
         }
@@ -388,8 +401,10 @@ impl SseSink {
 }
 
 /// 建一条 SSE 响应体通道：返回「写入端」与最终的响应。
-pub(crate) fn sse_channel(
-) -> (SseSink, tokio::sync::mpsc::Receiver<Result<Vec<u8>, std::io::Error>>) {
+pub(crate) fn sse_channel() -> (
+    SseSink,
+    tokio::sync::mpsc::Receiver<Result<Vec<u8>, std::io::Error>>,
+) {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(64);
     (SseSink { tx }, rx)
 }
@@ -443,8 +458,11 @@ impl TraeStreamWriter {
 
     /// 首帧：声明 assistant 角色。
     pub(crate) fn role_frame(&self) -> Vec<u8> {
-        self.chunks
-            .frame(json!({ "role": "assistant", "content": "" }), Value::Null, None)
+        self.chunks.frame(
+            json!({ "role": "assistant", "content": "" }),
+            Value::Null,
+            None,
+        )
     }
 
     /// 吃一个上游事件块，返回要下发的字节。
@@ -570,7 +588,11 @@ impl TraeStreamWriter {
             out.extend(self.text_tool_call_frames(&calls));
             finish_reason = "tool_calls".to_string();
         }
-        out.extend(finish_bytes(&self.chunks, &finish_reason, self.usage.as_ref()));
+        out.extend(finish_bytes(
+            &self.chunks,
+            &finish_reason,
+            self.usage.as_ref(),
+        ));
         out.extend(done_bytes());
         out
     }
@@ -783,7 +805,9 @@ pub(crate) async fn run_trae_stream(
 }
 
 /// 追问一次：重发同一对话（换 `request_id`），并预读新流的首帧。
-async fn retry_trae_turn(ctx: &super::TraeRetryCtx) -> Result<(reqwest::Response, SseBlockReader), String> {
+async fn retry_trae_turn(
+    ctx: &super::TraeRetryCtx,
+) -> Result<(reqwest::Response, SseBlockReader), String> {
     let mut retry_body = ctx.body.clone();
     // request_id 每请求唯一，重发必须换新的（session_id 保持不变，仍是同一对话）
     retry_body["request_id"] = json!(Uuid::new_v4().to_string());
@@ -799,9 +823,12 @@ async fn retry_trae_turn(ctx: &super::TraeRetryCtx) -> Result<(reqwest::Response
     let mut resp = super::trae_request_builder(ctx, &retry_body)
         .send()
         .await
-        .map_err(|e| format!("Trae 追问请求失败: {}", e.without_url()))?;
+        .map_err(|e| format!("Trae follow-up request failed: {}", e.without_url()))?;
     if !resp.status().is_success() {
-        return Err(format!("Trae 追问返回 HTTP {}", resp.status().as_u16()));
+        return Err(format!(
+            "Trae follow-up returned HTTP {}",
+            resp.status().as_u16()
+        ));
     }
     let mut reader = SseBlockReader::default();
     let peek = peek_upstream_stream(
@@ -812,7 +839,11 @@ async fn retry_trae_turn(ctx: &super::TraeRetryCtx) -> Result<(reqwest::Response
     )
     .await?;
     if let Some((code, msg)) = peek.error {
-        return Err(format!("Trae 追问失败: {} ({})", msg, code.unwrap_or_default()));
+        return Err(format!(
+            "Trae follow-up failed: {} ({})",
+            msg,
+            code.unwrap_or_default()
+        ));
     }
     Ok((resp, reader))
 }
@@ -852,8 +883,11 @@ impl QoderStreamWriter {
 
     /// 首帧：声明 assistant 角色。
     pub(crate) fn role_frame(&self) -> Vec<u8> {
-        self.chunks
-            .frame(json!({ "role": "assistant", "content": "" }), Value::Null, None)
+        self.chunks.frame(
+            json!({ "role": "assistant", "content": "" }),
+            Value::Null,
+            None,
+        )
     }
 
     /// 吃一个上游事件块，返回要下发的字节。
@@ -1110,7 +1144,10 @@ mod tests {
             let Ok(v) = serde_json::from_str::<Value>(data) else {
                 continue;
             };
-            if let Some(c) = v.pointer("/choices/0/delta/content").and_then(Value::as_str) {
+            if let Some(c) = v
+                .pointer("/choices/0/delta/content")
+                .and_then(Value::as_str)
+            {
                 s.content.push_str(c);
             }
             if let Some(r) = v
@@ -1121,8 +1158,11 @@ mod tests {
             }
             for (_idx, id, name, args) in super::super::openai_frame_tool_calls(&v) {
                 // 调用 id 是每次新生成的随机值，比较时只保留「有没有 id」
-                s.calls
-                    .push((if id.is_empty() { "" } else { "<id>" }.to_string(), name, args));
+                s.calls.push((
+                    if id.is_empty() { "" } else { "<id>" }.to_string(),
+                    name,
+                    args,
+                ));
             }
             if let Some(f) = v
                 .pointer("/choices/0/finish_reason")
@@ -1175,11 +1215,8 @@ mod tests {
     /// 逐帧路径与整段路径必须给出**同样的语义结果**。
     #[test]
     fn trae_stream_matches_buffered_conversion() {
-        let buffered = super::super::render_trae_turn(
-            super::super::parse_trae_sse(TRAE_SAMPLE),
-            "m",
-            &[],
-        );
+        let buffered =
+            super::super::render_trae_turn(super::super::parse_trae_sse(TRAE_SAMPLE), "m", &[]);
         let streamed = feed_trae(TRAE_SAMPLE, &[]);
         assert_eq!(
             summarize(&streamed),
@@ -1231,7 +1268,10 @@ mod tests {
         assert!(!streamed.contains("DSML"), "标记不能漏给客户端：{streamed}");
         assert!(streamed.contains("\"tool_calls\""), "{streamed}");
         assert!(streamed.contains("\"name\":\"bash\""), "{streamed}");
-        assert!(streamed.contains("\"finish_reason\":\"tool_calls\""), "{streamed}");
+        assert!(
+            streamed.contains("\"finish_reason\":\"tool_calls\""),
+            "{streamed}"
+        );
         // 与整段路径一致
         let buffered = super::super::render_trae_turn(
             super::super::parse_trae_sse(&raw),
@@ -1255,7 +1295,10 @@ mod tests {
             streamed.contains("{\\\"command\\\":\\\"pwd\\\"}"),
             "参数分片必须合并成完整 JSON：{streamed}"
         );
-        assert!(streamed.contains("\"finish_reason\":\"tool_calls\""), "{streamed}");
+        assert!(
+            streamed.contains("\"finish_reason\":\"tool_calls\""),
+            "{streamed}"
+        );
         let buffered = super::super::render_trae_turn(
             super::super::parse_trae_sse(raw),
             "m",
@@ -1299,10 +1342,7 @@ mod tests {
                     .is_some_and(|c| !c.is_empty())
             })
             .count();
-        assert_eq!(
-            content_chunks, 2,
-            "正文应按上游增量分块下发：{streamed}"
-        );
+        assert_eq!(content_chunks, 2, "正文应按上游增量分块下发：{streamed}");
     }
 
     /// 普通正文不能被扣住：没有标记就必须立刻下发。

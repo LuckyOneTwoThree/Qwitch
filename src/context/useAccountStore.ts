@@ -502,7 +502,9 @@ export function useAccountStore({
     });
 
     register<string>("qwitch://oauth-error", (msg) => {
-      showToast(msg, "error");
+      // 后端发来的是 ERR_* 协议码（可能带 |detail），按当前语种渲染；
+      // 旧版中文串不带 ERR_ 前缀，会原样透传（兼容）。
+      showToast(localizeBackendError(msg), "error");
     });
 
     // 插件集合变更（安装/卸载/启停/排序）会改变可用适配器与账号归属；

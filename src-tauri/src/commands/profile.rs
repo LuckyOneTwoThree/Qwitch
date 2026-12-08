@@ -190,7 +190,7 @@ fn extract_zip_to(zip_path: &Path, dest: &Path) -> Result<(), String> {
 fn resolve_profile_root_input(input: &str) -> Result<(PathBuf, Option<TempDirGuard>), String> {
     let p = PathBuf::from(input.trim());
     if !p.exists() {
-        return Err(format!("ERR_PATH_NOT_FOUND|{}", p.display()));
+        return Err(format!("ERR_PATH_NOT_FOUND_DETAIL|{}", p.display()));
     }
     if p.is_file() {
         let name = p

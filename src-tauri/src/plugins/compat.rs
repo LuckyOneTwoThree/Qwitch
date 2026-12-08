@@ -640,14 +640,13 @@ mod tests {
             WireProtocolKind::OpenaiChat,
             WireProtocolKind::OpenaiResponses,
         );
-        let report =
-            CompatibilityEngine::evaluate(
-                &qoder_ingress(),
-                &codex_sub_egress(),
-                None,
-                &matrix,
-                runtime_responses_incremental(),
-            );
+        let report = CompatibilityEngine::evaluate(
+            &qoder_ingress(),
+            &codex_sub_egress(),
+            None,
+            &matrix,
+            runtime_responses_incremental(),
+        );
         assert_eq!(report.level, CompatibilityLevel::Incompatible);
         assert!(report.issues.iter().any(|i| i.code == "NO_PROTOCOL_BRIDGE"));
     }
@@ -876,8 +875,11 @@ mod tests {
             .issues
             .iter()
             .any(|i| i.code == "BUFFERED_TEXT_STREAM"));
-        assert!(report.issues.iter().any(|i| i.code == "CROSS_PROTOCOL_TOOL_BLOCKED"
-            && i.severity == IssueSeverity::AutoShaped));
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.code == "CROSS_PROTOCOL_TOOL_BLOCKED"
+                && i.severity == IssueSeverity::AutoShaped));
     }
 
     /// 关掉增量流式时必须如实降级——整段缓冲是真实的体验差距，不能粉饰。
@@ -892,8 +894,10 @@ mod tests {
         );
         assert_eq!(report.level, CompatibilityLevel::Degraded);
         assert_eq!(report.transport_mode, TransportMode::BufferedTranslate);
-        assert!(report.issues.iter().any(|i| i.code == "BUFFERED_TEXT_STREAM"
-            && i.severity == IssueSeverity::Warning));
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.code == "BUFFERED_TEXT_STREAM" && i.severity == IssueSeverity::Warning));
     }
 
     /// Claude 桌面版跨到订阅出口同样是「工具末尾整块」，级别必须与 Codex 一致：
@@ -932,8 +936,11 @@ mod tests {
         );
         assert_eq!(report.level, CompatibilityLevel::Compatible);
         assert_eq!(report.transport_mode, TransportMode::IncrementalTranslate);
-        assert!(report.issues.iter().any(|i| i.code == "CROSS_PROTOCOL_TOOL_BLOCKED"
-            && i.severity == IssueSeverity::AutoShaped));
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.code == "CROSS_PROTOCOL_TOOL_BLOCKED"
+                && i.severity == IssueSeverity::AutoShaped));
         assert!(!report
             .issues
             .iter()
@@ -952,7 +959,10 @@ mod tests {
         );
         assert_eq!(report.level, CompatibilityLevel::Degraded);
         assert_eq!(report.transport_mode, TransportMode::BufferedTranslate);
-        assert!(report.issues.iter().any(|i| i.code == "BUFFERED_TEXT_STREAM"));
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.code == "BUFFERED_TEXT_STREAM"));
     }
 
     /// 出口上游自身是私有 SSE 时，兼容级别不变（那是出口的能力边界，与入口协议
@@ -990,8 +1000,11 @@ mod tests {
             },
         );
         assert_eq!(report.level, CompatibilityLevel::Compatible);
-        assert!(report.issues.iter().any(|i| i.code == "UPSTREAM_BUFFERS_RESPONSE"
-            && i.severity == IssueSeverity::AutoShaped));
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.code == "UPSTREAM_BUFFERS_RESPONSE"
+                && i.severity == IssueSeverity::AutoShaped));
     }
 
     fn standard_egress() -> EgressProvides {

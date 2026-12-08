@@ -2138,7 +2138,7 @@ fn is_workbuddy_channel_blocked(status: u16, body: &str) -> bool {
 const MAX_UPSTREAM_BODY: u64 = 64 * 1024 * 1024;
 const SSE_RELAY_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 /// 空闲超时提示文案：与 [`SSE_RELAY_IDLE_TIMEOUT`] 绑定，避免改超时常量时文案仍是旧值。
-const SSE_IDLE_TIMEOUT_MESSAGE: &str = "上游超过 180 秒无数据，已中断";
+const SSE_IDLE_TIMEOUT_MESSAGE: &str = "Upstream sent no data for 180 seconds; stream interrupted";
 const MAX_SSE_LINE_BUF_BYTES: usize = 8 * 1024 * 1024;
 /// 向客户端写一帧的写超时：慢读/挂起客户端（TCP 窗口为 0）会让 write_all 永久阻塞，
 /// 从而一直持有连接信号量 permit；128 个这类连接即可耗尽并发额度导致新连接 503。
@@ -3394,7 +3394,6 @@ async fn send_trae_stream_buffered(
     ))
 }
 
-
 /// Trae CN 对话上游：IDE agent 私有协议 `POST {host}/api/agent/v3/llm_utils_chat`。
 ///
 /// 协议依据 magpie 的 `opencode-trae-auth`：
@@ -3527,10 +3526,7 @@ pub(crate) struct TraeRetryCtx {
 }
 
 /// 构造一次 Trae 对话请求（首轮与「空回合追问」共用，保证头一致）。
-pub(crate) fn trae_request_builder(
-    ctx: &TraeRetryCtx,
-    body: &Value,
-) -> reqwest::RequestBuilder {
+pub(crate) fn trae_request_builder(ctx: &TraeRetryCtx, body: &Value) -> reqwest::RequestBuilder {
     let mut req = ctx
         .client
         .post(&ctx.url)
@@ -3571,8 +3567,7 @@ fn trae_error_response(status: u16, code: Option<String>, msg: &str) -> reqwest:
             if (200..300).contains(&status) {
                 reqwest::StatusCode::BAD_REQUEST
             } else {
-                reqwest::StatusCode::from_u16(status)
-                    .unwrap_or(reqwest::StatusCode::BAD_GATEWAY)
+                reqwest::StatusCode::from_u16(status).unwrap_or(reqwest::StatusCode::BAD_GATEWAY)
             }
         }
     };
@@ -3727,7 +3722,6 @@ async fn send_qoder_stream_buffered(
     ))
 }
 
-
 pub(crate) async fn send_qoder_stream(
     client: &reqwest::Client,
     member: &PoolMember,
@@ -3846,8 +3840,7 @@ fn qoder_error_response(status: u16, code: Option<String>, msg: &str) -> reqwest
             if (200..300).contains(&status) {
                 reqwest::StatusCode::BAD_REQUEST
             } else {
-                reqwest::StatusCode::from_u16(status)
-                    .unwrap_or(reqwest::StatusCode::BAD_GATEWAY)
+                reqwest::StatusCode::from_u16(status).unwrap_or(reqwest::StatusCode::BAD_GATEWAY)
             }
         }
     };
@@ -3869,8 +3862,7 @@ fn qoder_plain_json_error(raw: &str) -> Option<(Option<String>, String)> {
     };
     let has_choices = v.get("choices").is_some_and(Value::is_array);
     if has_choices
-        || !(v.get("error").is_some()
-            || (v.get("code").is_some() && v.get("message").is_some()))
+        || !(v.get("error").is_some() || (v.get("code").is_some() && v.get("message").is_some()))
     {
         return None;
     }
@@ -4516,9 +4508,7 @@ fn trae_block_error(block: &str) -> Option<(Option<String>, String)> {
         return None;
     };
     let is_error = event == "error"
-        || (v.get("code").is_some()
-            && v.get("message").is_some()
-            && v.get("content").is_none());
+        || (v.get("code").is_some() && v.get("message").is_some() && v.get("content").is_none());
     if !is_error {
         return None;
     }
@@ -5194,7 +5184,9 @@ async fn relay_openai_chat_to_anthropic(
             Ok(Ok(Some(bytes))) => {
                 total_bytes = total_bytes.saturating_add(bytes.len() as u64);
                 if total_bytes > MAX_UPSTREAM_BODY {
-                    upstream_interrupted = Some("上游流响应超过大小上限，已中断".to_string());
+                    upstream_interrupted = Some(
+                        "Upstream stream response exceeded the size limit; interrupted".to_string(),
+                    );
                     break;
                 }
                 decoder.push_chunk(&bytes, &mut buf);
@@ -5205,7 +5197,10 @@ async fn relay_openai_chat_to_anthropic(
                     break;
                 }
                 if buf.len() > MAX_SSE_LINE_BUF_BYTES {
-                    upstream_interrupted = Some("上游流单帧缓冲超过上限，已中断".to_string());
+                    upstream_interrupted = Some(
+                        "A single upstream stream frame exceeded the buffer limit; interrupted"
+                            .to_string(),
+                    );
                     break;
                 }
             }
@@ -5276,7 +5271,7 @@ async fn relay_openai_chat_to_anthropic(
         write_sse_frame(
             stream,
             Some("error"),
-            &json!({"type":"error","error":{"type":"api_error","message":format!("上游流中断，本次回复不完整: {err}")}}).to_string(),
+            &json!({"type":"error","error":{"type":"api_error","message":format!("Upstream stream interrupted; this reply is incomplete: {err}")}}).to_string(),
         )
         .await?;
         return Ok(StreamOutcome::aborted(
@@ -5470,7 +5465,9 @@ async fn relay_anthropic_to_openai_chat(
             Ok(Ok(Some(bytes))) => {
                 total_bytes = total_bytes.saturating_add(bytes.len() as u64);
                 if total_bytes > MAX_UPSTREAM_BODY {
-                    upstream_interrupted = Some("上游流响应超过大小上限，已中断".to_string());
+                    upstream_interrupted = Some(
+                        "Upstream stream response exceeded the size limit; interrupted".to_string(),
+                    );
                     break;
                 }
                 decoder.push_chunk(&bytes, &mut buf);
@@ -5481,7 +5478,10 @@ async fn relay_anthropic_to_openai_chat(
                     break;
                 }
                 if buf.len() > MAX_SSE_LINE_BUF_BYTES {
-                    upstream_interrupted = Some("上游流单帧缓冲超过上限，已中断".to_string());
+                    upstream_interrupted = Some(
+                        "A single upstream stream frame exceeded the buffer limit; interrupted"
+                            .to_string(),
+                    );
                     break;
                 }
             }
@@ -5521,7 +5521,7 @@ async fn relay_anthropic_to_openai_chat(
         write_sse_frame(
             stream,
             None,
-            &json!({"error":{"message":format!("上游流中断，本次回复不完整: {err}"),"type":"api_error"}}).to_string(),
+            &json!({"error":{"message":format!("Upstream stream interrupted; this reply is incomplete: {err}"),"type":"api_error"}}).to_string(),
         )
         .await?;
         // 中断只发 error，不补 `[DONE]`（0.9.14 契约）：[DONE] 是「本轮正常结束」的
@@ -6023,7 +6023,9 @@ async fn relay_openai_chat_to_responses(
             Ok(Ok(Some(bytes))) => {
                 total_bytes = total_bytes.saturating_add(bytes.len() as u64);
                 if total_bytes > MAX_UPSTREAM_BODY {
-                    upstream_interrupted = Some("上游流响应超过大小上限，已中断".to_string());
+                    upstream_interrupted = Some(
+                        "Upstream stream response exceeded the size limit; interrupted".to_string(),
+                    );
                     break;
                 }
                 decoder.push_chunk(&bytes, &mut buf);
@@ -6034,7 +6036,10 @@ async fn relay_openai_chat_to_responses(
                     break;
                 }
                 if buf.len() > MAX_SSE_LINE_BUF_BYTES {
-                    upstream_interrupted = Some("上游流单帧缓冲超过上限，已中断".to_string());
+                    upstream_interrupted = Some(
+                        "A single upstream stream frame exceeded the buffer limit; interrupted"
+                            .to_string(),
+                    );
                     break;
                 }
             }
@@ -6065,7 +6070,7 @@ async fn relay_openai_chat_to_responses(
         write_sse_frame(
             stream,
             Some("response.failed"),
-            &json!({"type":"response.failed","response":{"id":format!("resp_{}",st.resp_id),"object":"response","status":"failed","model":model,"error":{"code":"upstream_stream_interrupted","message":format!("上游流中断，本次回复不完整: {err}")}}}).to_string(),
+            &json!({"type":"response.failed","response":{"id":format!("resp_{}",st.resp_id),"object":"response","status":"failed","model":model,"error":{"code":"upstream_stream_interrupted","message":format!("Upstream stream interrupted; this reply is incomplete: {err}")}}}).to_string(),
         )
         .await?;
         return Ok(StreamOutcome::aborted(
@@ -6102,7 +6107,9 @@ async fn relay_anthropic_to_responses(
             Ok(Ok(Some(bytes))) => {
                 total_bytes = total_bytes.saturating_add(bytes.len() as u64);
                 if total_bytes > MAX_UPSTREAM_BODY {
-                    upstream_interrupted = Some("上游流响应超过大小上限，已中断".to_string());
+                    upstream_interrupted = Some(
+                        "Upstream stream response exceeded the size limit; interrupted".to_string(),
+                    );
                     break;
                 }
                 decoder.push_chunk(&bytes, &mut buf);
@@ -6113,7 +6120,10 @@ async fn relay_anthropic_to_responses(
                     break;
                 }
                 if buf.len() > MAX_SSE_LINE_BUF_BYTES {
-                    upstream_interrupted = Some("上游流单帧缓冲超过上限，已中断".to_string());
+                    upstream_interrupted = Some(
+                        "A single upstream stream frame exceeded the buffer limit; interrupted"
+                            .to_string(),
+                    );
                     break;
                 }
             }
@@ -6145,7 +6155,7 @@ async fn relay_anthropic_to_responses(
         write_sse_frame(
             stream,
             Some("response.failed"),
-            &json!({"type":"response.failed","response":{"id":format!("resp_{}",st.resp_id),"object":"response","status":"failed","model":model,"error":{"code":"upstream_stream_interrupted","message":format!("上游流中断，本次回复不完整: {err}")}}}).to_string(),
+            &json!({"type":"response.failed","response":{"id":format!("resp_{}",st.resp_id),"object":"response","status":"failed","model":model,"error":{"code":"upstream_stream_interrupted","message":format!("Upstream stream interrupted; this reply is incomplete: {err}")}}}).to_string(),
         )
         .await?;
         return Ok(StreamOutcome::aborted(
@@ -10715,9 +10725,13 @@ mod tests {
     async fn codex_responses_with_tools_streams_before_upstream_finishes() {
         let gap_ms = 2500u64;
         let base_url = spawn_trickling_chat_upstream(gap_ms).await;
-        let (_db, rt, port, root, model_id) =
-            spawn_gateway_with_custom_account("custom_api_key", "deepseek-v4-pro", base_url, "trickle")
-                .await;
+        let (_db, rt, port, root, model_id) = spawn_gateway_with_custom_account(
+            "custom_api_key",
+            "deepseek-v4-pro",
+            base_url,
+            "trickle",
+        )
+        .await;
         let client = reqwest::Client::new();
         let mut resp = codex_responses_request(&client, port, &model_id).await;
         assert_eq!(resp.status().as_u16(), 200);
@@ -10757,9 +10771,13 @@ mod tests {
     async fn codex_responses_with_tools_falls_back_to_buffered_when_streaming_disabled() {
         let gap_ms = 2500u64;
         let base_url = spawn_trickling_chat_upstream(gap_ms).await;
-        let (_db, rt, port, root, model_id) =
-            spawn_gateway_with_custom_account("custom_api_key", "deepseek-v4-pro", base_url, "trickle-off")
-                .await;
+        let (_db, rt, port, root, model_id) = spawn_gateway_with_custom_account(
+            "custom_api_key",
+            "deepseek-v4-pro",
+            base_url,
+            "trickle-off",
+        )
+        .await;
         rt.set_responses_streaming(false);
         let client = reqwest::Client::new();
         let mut resp = codex_responses_request(&client, port, &model_id).await;
@@ -10796,10 +10814,7 @@ mod tests {
         }
     }
 
-    async fn lock_priv_streaming() -> (
-        tokio::sync::MutexGuard<'static, ()>,
-        PrivStreamingReset,
-    ) {
+    async fn lock_priv_streaming() -> (tokio::sync::MutexGuard<'static, ()>, PrivStreamingReset) {
         let guard = PRIV_STREAMING_TEST_LOCK.lock().await;
         (guard, PrivStreamingReset)
     }
@@ -10860,7 +10875,9 @@ mod tests {
             // 控制事件，正文（event:output）在后面。若预读只认「队首块」，
             // 就会一路读到流尾把整段吞掉，退化成整段缓冲——这条用例专门守它。
             let _ = sock
-                .write_all(b"id:1\nevent:metadata\ndata:{\"model\":\"\",\"session_id\":\"probe\"}\n\n")
+                .write_all(
+                    b"id:1\nevent:metadata\ndata:{\"model\":\"\",\"session_id\":\"probe\"}\n\n",
+                )
                 .await;
             let _ = sock
                 .write_all(b"id:2\nevent:timing_cost\ndata:{\"name\":\"llm_raw_chat_v2\",\"queue_timing\":19}\n\n")
@@ -10868,14 +10885,20 @@ mod tests {
             let _ = sock.flush().await;
             // 第一段：正文增量
             let _ = sock
-                .write_all("event: output\ndata: {\"response\":\"\u{7b2c}\u{4e00}\u{6bb5}\"}\n\n".as_bytes())
+                .write_all(
+                    "event: output\ndata: {\"response\":\"\u{7b2c}\u{4e00}\u{6bb5}\"}\n\n"
+                        .as_bytes(),
+                )
                 .await;
             let _ = sock.flush().await;
             // 停顿：客户端此时是否已经收到正文，正是「增量 vs 缓冲」的判据。
             tokio::time::sleep(std::time::Duration::from_millis(gap_ms)).await;
             // 第二段：正文 + 收尾
             let _ = sock
-                .write_all("event: output\ndata: {\"response\":\"\u{7b2c}\u{4e8c}\u{6bb5}\"}\n\n".as_bytes())
+                .write_all(
+                    "event: output\ndata: {\"response\":\"\u{7b2c}\u{4e8c}\u{6bb5}\"}\n\n"
+                        .as_bytes(),
+                )
                 .await;
             let _ = sock
                 .write_all(b"event: done\ndata: {\"finish_reason\":\"stop\"}\n\n")
@@ -10965,7 +10988,8 @@ mod tests {
         let gap_ms = 2500u64;
         let base_url = spawn_trickling_qoder_upstream(gap_ms).await;
         let (_db, rt, port, root, model_id) =
-            spawn_gateway_with_custom_account("qoder_cn", "dfmodel", base_url, "qoder-trickle").await;
+            spawn_gateway_with_custom_account("qoder_cn", "dfmodel", base_url, "qoder-trickle")
+                .await;
         let client = reqwest::Client::new();
         let started = std::time::Instant::now();
         let mut resp = client
@@ -11115,7 +11139,8 @@ mod tests {
     #[ignore = "需要本机真实账号与外网，手动执行"]
     async fn probe_real_trae_upstream_frame_timing() {
         let home = std::env::var("HOME").unwrap_or_default();
-        let data_dir = std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
+        let data_dir =
+            std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
         let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
         let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
         let mut key = [0u8; 32];
@@ -11197,7 +11222,8 @@ mod tests {
     #[ignore = "需要本机真实账号与外网，手动执行"]
     async fn probe_real_qoder_upstream_frame_timing() {
         let home = std::env::var("HOME").unwrap_or_default();
-        let data_dir = std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
+        let data_dir =
+            std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
         let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
         let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
         let mut key = [0u8; 32];
@@ -11256,7 +11282,8 @@ mod tests {
         };
         let client = long_running_http_client();
         let started = std::time::Instant::now();
-        let wire_model = std::env::var("QWITCH_PROBE_WIRE_MODEL").unwrap_or_else(|_| "dfmodel".to_string());
+        let wire_model =
+            std::env::var("QWITCH_PROBE_WIRE_MODEL").unwrap_or_else(|_| "dfmodel".to_string());
         let mut resp = send_qoder_stream(client, &member, &cred, &ir, &wire_model)
             .await
             .expect("上游请求失败");
@@ -11288,7 +11315,8 @@ mod tests {
     async fn probe_real_trae_raw_upstream_chunk_timing() {
         use futures_util::StreamExt;
         let home = std::env::var("HOME").unwrap_or_default();
-        let data_dir = std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
+        let data_dir =
+            std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
         let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
         let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
         let mut key = [0u8; 32];
@@ -11388,8 +11416,192 @@ mod tests {
             dump.extend_from_slice(&bytes);
         }
         let _ = std::fs::write("/tmp/trae_raw_sse.txt", &dump);
-        eprintln!("探针：前 12 个分块的到达时刻：\n{}", chunk_log.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
-        eprintln!("探针：上游共 {chunks} 个网络分块 / {total} 字节，总耗时 {:?}", started.elapsed());
+        eprintln!(
+            "探针：前 12 个分块的到达时刻：\n{}",
+            chunk_log
+                .iter()
+                .take(12)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        eprintln!(
+            "探针：上游共 {chunks} 个网络分块 / {total} 字节，总耗时 {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// 真机探针（手动执行）：起一个**真实网关**（真实库 + 真实账号 + 真实上游），
+    /// 按出口逐个测量「客户端收到每一帧的时刻」。
+    ///
+    /// 用途：一次性回答「除 Trae 外，其他出口还有没有『正文一次性出现』的问题」。
+    /// 判据：首个正文帧的时刻 ≪ 总耗时 ⇒ 逐帧；两者接近 ⇒ 整段缓冲。
+    #[tokio::test]
+    #[ignore = "需要本机真实账号与外网，手动执行"]
+    async fn probe_real_gateway_egress_stream_timing() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let data_dir =
+            std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
+        let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
+        let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&key_bytes);
+        let db = Arc::new(
+            crate::storage::QwitchDatabase::open(&data_dir.join("qwitch.db")).expect("开库"),
+        );
+        let rt = Arc::new(GatewayRuntime::new());
+        rt.inner.lock().unwrap().port = 0;
+        let port = rt
+            .start_server(
+                Arc::clone(&db),
+                key,
+                crate::plugins::global_tool_adapters().unwrap_or_default(),
+            )
+            .await
+            .expect("启动网关");
+        eprintln!("探针：真实网关已启动，端口 {port}");
+
+        let targets: [(&str, &str); 7] = [
+            ("lobsterai", "deepseek-v4.1-flash"),
+            ("minimax_code_cn", "minimax-m3.1-flash"),
+            ("codearts", "deepseek-v4.1-flash-1017"),
+            ("doubaowork", "deepseek-v4.1-flash"),
+            ("trae_cn", "deepseek-v4.1-flash"),
+            ("workbuddy", "deepseek-v4.1-flash"),
+            ("qoder_cn", "dfmodel"),
+        ];
+        let client = reqwest::Client::new();
+        for (tool, model) in targets {
+            let model_key = format!("{tool}/{model}");
+            let started = std::time::Instant::now();
+            let sent = client
+                .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+                .bearer_auth("qwitch-bind-opencode")
+                .json(&json!({
+                    "model": model_key,
+                    "stream": true,
+                    "messages": [{"role": "user", "content": "请写一段 300 字左右的中文短文，介绍编译器历史，不要调用任何工具。"}]
+                }))
+                .send()
+                .await;
+            let mut resp = match sent {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("{tool}: 请求失败 {e}");
+                    continue;
+                }
+            };
+            let ok = resp.status().is_success();
+            if !ok {
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                eprintln!(
+                    "{tool}: HTTP {status} {}",
+                    body.chars().take(160).collect::<String>()
+                );
+                continue;
+            }
+            let mut head_at = None;
+            let mut first_content_at = None;
+            let mut frames = 0usize;
+            while let Some(chunk) = resp.chunk().await.unwrap() {
+                frames += 1;
+                let text = String::from_utf8_lossy(&chunk);
+                if head_at.is_none() {
+                    head_at = Some(started.elapsed());
+                }
+                if first_content_at.is_none()
+                    && (text.contains("\"content\"") || text.contains("content_block_delta"))
+                {
+                    first_content_at = Some(started.elapsed());
+                }
+            }
+            let total = started.elapsed();
+            let detail = db
+                .list_routing_traces(1)
+                .unwrap()
+                .first()
+                .and_then(|t| t.attempts.first().map(|a| a.detail.clone()))
+                .unwrap_or_default();
+            eprintln!(
+                "{tool}: 头 {:?} / 首个正文 {:?} / {frames} 帧 / 总 {:?}｜{}",
+                head_at.unwrap_or_default(),
+                first_content_at.unwrap_or_default(),
+                total,
+                detail.chars().take(90).collect::<String>()
+            );
+        }
+        rt.stop_server();
+    }
+
+    /// 真机探针（手动执行）：把某个出口的**每一帧**连同到达时刻打印出来。
+    ///
+    /// 用途：正文「一次性到达」时，要看上游到底发了什么帧、是什么形状。
+    /// 用法：QWITCH_PROBE_MODEL=minimax_code_cn/minimax-m3.1-flash cargo test --lib probe_real_gateway_frames -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "需要本机真实账号与外网，手动执行"]
+    async fn probe_real_gateway_frames() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let data_dir =
+            std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
+        let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
+        let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&key_bytes);
+        let db = Arc::new(
+            crate::storage::QwitchDatabase::open(&data_dir.join("qwitch.db")).expect("开库"),
+        );
+        let rt = Arc::new(GatewayRuntime::new());
+        rt.inner.lock().unwrap().port = 0;
+        let port = rt
+            .start_server(
+                Arc::clone(&db),
+                key,
+                crate::plugins::global_tool_adapters().unwrap_or_default(),
+            )
+            .await
+            .expect("启动网关");
+        let model_key = std::env::var("QWITCH_PROBE_MODEL")
+            .unwrap_or_else(|_| "minimax_code_cn/minimax-m3.1-flash".to_string());
+        let client = reqwest::Client::new();
+        let started = std::time::Instant::now();
+        let mut resp = client
+            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .bearer_auth("qwitch-bind-opencode")
+            .json(&json!({
+                "model": model_key,
+                "stream": true,
+                "messages": [{"role": "user", "content": "请写一段 200 字左右的中文短文，介绍编译器历史，不要调用任何工具。"}]
+            }))
+            .send()
+            .await
+            .expect("请求失败");
+        let mut frames = 0usize;
+        let mut tail: Vec<String> = Vec::new();
+        while let Some(chunk) = resp.chunk().await.unwrap() {
+            frames += 1;
+            let text = String::from_utf8_lossy(&chunk);
+            let preview = text
+                .chars()
+                .take(150)
+                .collect::<String>()
+                .replace('\n', " ");
+            let line = format!("[{:?}] #{frames} {preview}", started.elapsed());
+            if frames <= 25 {
+                eprintln!("{line}");
+            } else {
+                tail.push(line);
+                if tail.len() > 12 {
+                    tail.remove(0);
+                }
+            }
+        }
+        eprintln!("---- 最后 12 帧 ----");
+        for l in tail {
+            eprintln!("{l}");
+        }
+        eprintln!("探针：共 {frames} 帧，总耗时 {:?}", started.elapsed());
+        rt.stop_server();
     }
 
     #[tokio::test]

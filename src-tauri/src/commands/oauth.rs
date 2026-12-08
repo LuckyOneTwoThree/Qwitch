@@ -214,7 +214,7 @@ async fn persist_oauth_envelope(
         let _ = app.emit(
             "qwitch://oauth-error",
             format!(
-                "授权返回的工具类型不匹配：期望 {tool_id}，实际 {}",
+                "ERR_OAUTH_TOOL_MISMATCH|expected={tool_id};actual={}",
                 envelope.tool_id
             ),
         );
@@ -223,10 +223,7 @@ async fn persist_oauth_envelope(
     }
 
     if !is_valid_oauth_uid(&envelope.uid) {
-        let _ = app.emit(
-            "qwitch://oauth-error",
-            "授权返回的账号 UID 无效（疑似非字符串身份字段），已拒绝导入",
-        );
+        let _ = app.emit("qwitch://oauth-error", "ERR_OAUTH_INVALID_UID");
         close_window();
         return;
     }
@@ -323,7 +320,7 @@ async fn persist_oauth_envelope(
             }
         }
         Err(e) => {
-            let _ = app.emit("qwitch://oauth-error", format!("保存账号失败: {e}"));
+            let _ = app.emit("qwitch://oauth-error", format!("ERR_OAUTH_SAVE_FAILED|{e}"));
             close_window();
         }
     }

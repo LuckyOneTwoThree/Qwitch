@@ -208,6 +208,20 @@ describe("i18n dictionaries & engine", () => {
       expect(localizeBackendError("ERR_APP_STATE_NOT_READY")).toContain("應用程式狀態");
     });
 
+    it("localizes the OAuth IPC event codes (previously raw Chinese toasts)", () => {
+      setGlobalLocale("en", false);
+      expect(localizeBackendError("ERR_OAUTH_TOOL_MISMATCH|expected=workbuddy;actual=qoder")).toBe(
+        "Authorization returned a mismatched tool type: expected=workbuddy;actual=qoder"
+      );
+      expect(localizeBackendError("ERR_OAUTH_INVALID_UID")).toContain("invalid account UID");
+      expect(localizeBackendError("ERR_OAUTH_SAVE_FAILED|disk full")).toBe(
+        "Failed to save the account: disk full"
+      );
+
+      setGlobalLocale("zh-CN", false);
+      expect(localizeBackendError("ERR_OAUTH_INVALID_UID")).toContain("UID 无效");
+    });
+
     it("passes through legacy Chinese text, unknown codes, and empty input", () => {
       setGlobalLocale("en", false);
       // 改造前的旧后端（或第三方插件自造文案）：必须原样透出，不能露出裸码

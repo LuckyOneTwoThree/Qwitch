@@ -17,14 +17,33 @@
 - **安全**：凭据、权限、依赖漏洞相关
 - **升级注意**：升级到该版本时必须知道的事
 
-## [Unreleased]
+## [0.10.2] - 2026-12-08
 
-豆包签到改为**一律手动领取**：后台不再发任何写请求。
+完成全链路多语化收口、Trae/Qoder 私有上游逐帧流式转换、豆包工作彻底改为手动签到，以及多轮网关协议/安全/前端交互深度审计修复。
+
+### 新增
+
+- **私有上游逐帧流式转换**：Trae CN / Qoder CN 出口接入逐帧 SSE 转换与急停开关，正文按增量实时下发；兼容徽标与路由轨迹明细同步如实披露上游流式能力边界。
+- **全链路三语国际化**：完成后端错误码协议化、结构化审计日志渲染键、结构化批量进度汇总、网关协议错误文案及端口检测结果在简体中文、繁体中文、英文下的全面闭环。
+- **界面动效与键盘导航**：接入 GSAP 动效与键盘无障碍导航增强。
 
 ### 变更
 
 - **豆包领取不再尝试接口**：此前「桌面端正在登录该账号」时，点「领取」会先打一次 `landing/checkin`。实测这条"先试后兜底"的链路有三个自伤风险：① 服务端可能已经落账、响应却被 AGW 兜底成 710010702，当天名额被这次"失败"的请求消耗掉，用户再去客户端点签到就变成"今日已领"；② 写接口的 `Set-Cookie` 轮换没有回写（`claim_daily` 不像保活那样合并 `Set-Cookie`），客户端会话可能与服务端漂移；③ 失败若映射成限流/凭据失效，账号会被标成 `risk_paused` / `expired`，卡片领取入口直接消失——用户看到的就是「无法领取」。现在点「领取」只打开引导：在登账号直接进等待态，其余走「打开客户端」切号拉起。
 - **移除 `claim_daily_http` 命令**：单账号纯 HTTP 领取入口、`HttpClaimResult` 与对应权限声明一并删除。豆包签到只保留调度器路径下的适配器实现（当前不再被 UI 调用）。
+
+### 修复
+
+- **网关协议与调度**：修复 `merge_tool_arguments` 吞掉 `{` token 与嵌套对象被全量覆盖的缺陷；补齐主模型运行时失败后的 `fallback_model_id` 二次调度、禁用策略 scoped/bare 一致匹配与 `next_available_at` 禁用排除；修复同协议 SSE 透传尾部错误处理、OpenAI Responses `event: response.failed` / 用量提取 / `response.incomplete` 状态与 `output_item.done` 空参数保护；修复 DSML 省略 `string` 属性解析反转、`<tool_calls>` 误匹配与大写 `<TOOL_CALL>` 跨分片漏拦；修复上游账号封禁精确冷却到恢复时间与失败轮次 attempt 状态校准；修复 Codex 跨协议恢复 Responses 增量流式、豆包 `patch_type=2` 非延长文本保留及压缩保留 `input_schema`；修复 Trae/Qoder 流中途错误捕获与 Qoder 首帧旧版 `function_call.arguments` 丢失。
+- **后端与 Provider**：恢复 Qoder `LocalSnapshot` 凭据主动保活刷新；修复号池/Agent 配置写入串行化与模型勾选取消竞态；补齐冷切回滚路径上 `breaker_tools` 统计与 CodeArts 调试日志脱敏。
+- **前端交互与体验**：台账与详情抽屉接入豆包手动签到弹窗、补齐切号状态守卫并修复 Qoder 次级额度桶展示；解锁同机配置导入提交按钮；修复 `DoubaoManualClaimModal` 8 秒定时器清理与 `CommandPalette` 焦点抢夺；托盘弹窗同步过滤已停用/移除 Agent 插件；桌面端收起 Agent 侧栏自动重置筛选，修复窄屏筛选与 `PoolSimulationModal` 防御性样式及并发锁。
+
+### 安全
+
+- **审计日志脱敏**：`action_logs.message_params` 写入全面执行 PII/密钥脱敏，并新增一次性存量历史记录清洗迁移（`migration.pii_params_v1`）。
+- **切号锁与设置事务**：冷切账号在 `refresh_lock_for` 锁内重读最新凭据，并在回滚落库完成后才释放锁，避免并发保活/401 刷新轮换 RT 竞争；`SETTINGS_KEY` 改为 SQLite 事务内原子读改写。
+- **OAuth 与插件隔离**：收紧 Trae OAuth 回调 Origin 白名单，拒绝任意本地端口跨站提交；v2 子进程插件强制校验返回凭据的 `tool_id`，修复 `open_daemon_call` TOCTOU 竞态与预 `head` 分片丢弃；外部覆盖插件时清理旧 `adapter`/`discoverer`。
+- **跨平台提权加固**：Windows 自动更新提权改用阻塞线程池调用 Win32 `ShellExecuteW("runas")`，避免 `cmd /C start` 路径元字符拆分；Windows 关闭开机自启补齐 10s 命令超时保护。
 
 ## [0.10.1] - 2026-12-07
 

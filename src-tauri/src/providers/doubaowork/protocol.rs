@@ -731,12 +731,32 @@ impl DoubaoStreamState {
                         delta_to_emit = Some(t.to_string());
                     }
                 } else {
-                    let cur_text = self.blocks.get(&key).map(|p| p.text.as_str()).unwrap_or("");
-                    if let Some(d) = t.strip_prefix(cur_text) {
+                    // patch_type=2 = 上游给这一块的**全量文本**。
+                    //
+                    // 正常形态是「已下发文本的延长」（`t` 以 `cur_text` 开头）→ 只下发增量。
+                    // 旧实现只认这一种形态：一旦 `t` 不是延长（上游改写或重置了这段文本），
+                    // 就把整段**丢弃** → 客户端永远拿不到新文本，正文直接丢失。
+                    // 这里补齐另外两种形态：
+                    // - 上游截断（`cur_text` 以 `t` 开头）：不下发（追加协议没法撤回旧文本），
+                    //   已下发的文本保持不变；
+                    // - 上游改写（两者互不为前缀）：把新文本完整下发。客户端会看到
+                    //   「旧文本 + 新文本」——协议只支持追加，撤回不了，但至少不丢内容。
+                    let cur_text = self
+                        .blocks
+                        .get(&key)
+                        .map(|p| p.text.clone())
+                        .unwrap_or_default();
+                    if let Some(d) = t.strip_prefix(cur_text.as_str()) {
                         if !d.is_empty() {
                             delta_to_emit = Some(d.to_string());
                         }
                         replace_full_text = Some(t.to_string());
+                    } else if cur_text.starts_with(t) {
+                        // 上游截断：不下发，也不缩短已下发文本
+                        replace_full_text = Some(cur_text);
+                    } else {
+                        delta_to_emit = Some(t.to_string());
+                        replace_full_text = Some(format!("{cur_text}{t}"));
                     }
                 }
             }
@@ -2289,6 +2309,60 @@ mod tests {
         let out = drain_frames(sse_response_from(raw), false).await;
         assert!(out.contains("尾部错误"), "结束事件之后的错误不能被吞: {out}");
         assert!(!out.contains("data: [DONE]"), "出错的一轮不能补正常收尾: {out}");
+    }
+
+    #[tokio::test]
+    async fn full_text_patch_extending_the_block_emits_only_the_suffix() {
+        // 正常形态：patch_type=2 的全量文本是已下发文本的延长 → 只下发增量。
+        let raw = concat!(
+            "event: STREAM_CHUNK\ndata: {\"message_id\":\"m1\",\"patch_op\":[{\"patch_object\":1,\"patch_type\":1,\"patch_value\":{\"content_block\":[{\"block_id\":\"b1\",\"block_type\":10000,\"content\":{\"text_block\":{\"text\":\"前半\"}}}]}}]}\n\n",
+            "event: STREAM_CHUNK\ndata: {\"message_id\":\"m1\",\"patch_op\":[{\"patch_object\":1,\"patch_type\":2,\"patch_value\":{\"content_block\":[{\"block_id\":\"b1\",\"block_type\":10000,\"content\":{\"text_block\":{\"text\":\"前半后半\"}}}]}}]}\n\n",
+            "event: SSE_REPLY_END\ndata: {\"end_type\":3}\n\n",
+        );
+        let out = drain_frames(sse_response_from(raw), true).await;
+        assert!(out.contains("\"content\":\"前半\""), "{out}");
+        assert!(out.contains("\"content\":\"后半\""), "全量延长只应下发增量: {out}");
+        assert!(
+            !out.contains("前半前半"),
+            "全量文本不能整段再下发一遍: {out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn full_text_patch_that_rewrites_the_block_is_not_dropped() {
+        // 回归：patch_type=2 的全量文本若**不是**已下发文本的延长（旧实现只认这一种形态），
+        // 旧实现把整段丢弃 → 客户端永远拿不到新文本，正文直接丢失。
+        let raw = concat!(
+            "event: STREAM_CHUNK\ndata: {\"message_id\":\"m1\",\"patch_op\":[{\"patch_object\":1,\"patch_type\":1,\"patch_value\":{\"content_block\":[{\"block_id\":\"b1\",\"block_type\":10000,\"content\":{\"text_block\":{\"text\":\"旧正文\"}}}]}}]}\n\n",
+            "event: STREAM_CHUNK\ndata: {\"message_id\":\"m1\",\"patch_op\":[{\"patch_object\":1,\"patch_type\":2,\"patch_value\":{\"content_block\":[{\"block_id\":\"b1\",\"block_type\":10000,\"content\":{\"text_block\":{\"text\":\"全新正文\"}}}]}}]}\n\n",
+            "event: SSE_REPLY_END\ndata: {\"end_type\":3}\n\n",
+        );
+        let out = drain_frames(sse_response_from(raw), true).await;
+        assert!(out.contains("旧正文"), "{out}");
+        assert!(
+            out.contains("全新正文"),
+            "上游改写后的全量文本不能被丢弃（正文丢失）: {out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn truncated_full_text_patch_does_not_duplicate_the_old_text() {
+        // 上游截断（全量文本是已下发文本的前缀）：不下发，否则客户端会看到两遍。
+        let raw = concat!(
+            "event: STREAM_CHUNK\ndata: {\"message_id\":\"m1\",\"patch_op\":[{\"patch_object\":1,\"patch_type\":1,\"patch_value\":{\"content_block\":[{\"block_id\":\"b1\",\"block_type\":10000,\"content\":{\"text_block\":{\"text\":\"AAAA\"}}}]}}]}\n\n",
+            "event: STREAM_CHUNK\ndata: {\"message_id\":\"m1\",\"patch_op\":[{\"patch_object\":1,\"patch_type\":2,\"patch_value\":{\"content_block\":[{\"block_id\":\"b1\",\"block_type\":10000,\"content\":{\"text_block\":{\"text\":\"AA\"}}}]}}]}\n\n",
+            "event: SSE_REPLY_END\ndata: {\"end_type\":3}\n\n",
+        );
+        let out = drain_frames(sse_response_from(raw), true).await;
+        assert!(
+            !out.contains("\"content\":\"AA\""),
+            "上游截断不应把截断文本再下发一遍: {out}"
+        );
+        assert_eq!(
+            out.matches("\"content\":\"A").count(),
+            1,
+            "同一块只应下发一次正文: {out}"
+        );
     }
 
     #[tokio::test]

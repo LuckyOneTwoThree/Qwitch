@@ -1426,7 +1426,8 @@ mod tests {
     }
 
     #[test]
-    fn qoder_stream_emits_text_incrementally() {        let streamed = feed_qoder(QODER_SAMPLE, &[]);
+    fn qoder_stream_emits_text_incrementally() {
+        let streamed = feed_qoder(QODER_SAMPLE, &[]);
         let content_chunks = streamed
             .lines()
             .filter_map(|l| l.strip_prefix("data: "))

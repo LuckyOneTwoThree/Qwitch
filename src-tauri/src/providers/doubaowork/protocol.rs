@@ -2311,8 +2311,14 @@ mod tests {
             "event: gateway-error\ndata: {\"error_code\":\"5001\",\"error_msg\":\"尾部错误\"}\n\n",
         );
         let out = drain_frames(sse_response_from(raw), false).await;
-        assert!(out.contains("尾部错误"), "结束事件之后的错误不能被吞: {out}");
-        assert!(!out.contains("data: [DONE]"), "出错的一轮不能补正常收尾: {out}");
+        assert!(
+            out.contains("尾部错误"),
+            "结束事件之后的错误不能被吞: {out}"
+        );
+        assert!(
+            !out.contains("data: [DONE]"),
+            "出错的一轮不能补正常收尾: {out}"
+        );
     }
 
     #[tokio::test]
@@ -2325,7 +2331,10 @@ mod tests {
         );
         let out = drain_frames(sse_response_from(raw), true).await;
         assert!(out.contains("\"content\":\"前半\""), "{out}");
-        assert!(out.contains("\"content\":\"后半\""), "全量延长只应下发增量: {out}");
+        assert!(
+            out.contains("\"content\":\"后半\""),
+            "全量延长只应下发增量: {out}"
+        );
         assert!(
             !out.contains("前半前半"),
             "全量文本不能整段再下发一遍: {out}"
@@ -2658,11 +2667,7 @@ mod tests {
         let _ = std::fs::write("/tmp/doubaowork_raw_sse.txt", &dump);
         eprintln!(
             "探针：前 24 个分块的到达时刻：\n{}",
-            logs.iter()
-                .take(24)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n")
+            logs.iter().take(24).cloned().collect::<Vec<_>>().join("\n")
         );
         eprintln!(
             "探针：上游共 {chunks} 个网络分块 / {total} 字节，总耗时 {:?}",
@@ -2762,7 +2767,11 @@ mod tests {
                     "[{:?}] #{frames} {} {}",
                     started.elapsed(),
                     if has_text { "正文" } else { "控制" },
-                    block.replace('\n', " ").chars().take(110).collect::<String>()
+                    block
+                        .replace('\n', " ")
+                        .chars()
+                        .take(110)
+                        .collect::<String>()
                 ));
             }
         }
@@ -2772,12 +2781,17 @@ mod tests {
         );
         eprintln!(
             "探针：前 20 帧：\n{}",
+            logs.iter().take(20).cloned().collect::<Vec<_>>().join("\n")
+        );
+        eprintln!(
+            "探针：最后 6 帧：\n{}",
             logs.iter()
-                .take(20)
+                .rev()
+                .take(6)
+                .rev()
                 .cloned()
                 .collect::<Vec<_>>()
                 .join("\n")
         );
-        eprintln!("探针：最后 6 帧：\n{}", logs.iter().rev().take(6).rev().cloned().collect::<Vec<_>>().join("\n"));
     }
 }

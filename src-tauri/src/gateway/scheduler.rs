@@ -296,9 +296,8 @@ pub fn select_candidates_for_request_with_context(
     // 旧实现直接 `collect_for_model(fb)`，完全不看 fb 自己有没有被禁用 →
     // 用户明明在「模型策略」里关掉了这个模型，请求还是照样落到它身上
     // （与「已禁用模型被静默复活」是同一类缺陷）。
-    let fallback_model_disabled = |fb: &str| {
-        find_model_policy(pool, fb).is_some_and(|p| !p.enabled)
-    };
+    let fallback_model_disabled =
+        |fb: &str| find_model_policy(pool, fb).is_some_and(|p| !p.enabled);
 
     if candidates.is_empty() {
         if let Some(fb) = policy.and_then(|p| p.fallback_model_id.as_deref()) {

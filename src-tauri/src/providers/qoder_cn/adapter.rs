@@ -2001,7 +2001,9 @@ mod capture_snapshot_tests {
         match refreshed.payload {
             CredentialPayload::LocalSnapshot { files } => {
                 assert_eq!(
-                    BASE64.decode(files.get("decrypted_token.txt").unwrap()).unwrap(),
+                    BASE64
+                        .decode(files.get("decrypted_token.txt").unwrap())
+                        .unwrap(),
                     b"rotated_tok"
                 );
             }

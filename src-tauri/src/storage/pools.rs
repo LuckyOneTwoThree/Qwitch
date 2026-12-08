@@ -1107,9 +1107,8 @@ impl QwitchDatabase {
         }
 
         // 现有策略行连同 enabled 一起读出来。
-        let mut pstmt = conn.prepare(
-            "SELECT model_id, enabled FROM pool_model_policies WHERE pool_id = ?1",
-        )?;
+        let mut pstmt =
+            conn.prepare("SELECT model_id, enabled FROM pool_model_policies WHERE pool_id = ?1")?;
         let existing: HashMap<String, bool> = pstmt
             .query_map(params![pool_id], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))

@@ -1799,7 +1799,8 @@ mod wiring_write_gate_tests {
                 // 「读快照 → 改 → 写回」：写回用的必须是最新快照
                 let snapshot = std::fs::read_to_string(&path).unwrap_or_default();
                 std::thread::sleep(std::time::Duration::from_millis(50));
-                std::fs::write(&path, format!("{snapshot}\"{tag}\":1,")).map_err(|e| e.to_string())?;
+                std::fs::write(&path, format!("{snapshot}\"{tag}\":1,"))
+                    .map_err(|e| e.to_string())?;
                 Ok(())
             })
         };

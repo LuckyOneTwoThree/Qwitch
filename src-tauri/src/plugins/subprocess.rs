@@ -171,10 +171,11 @@ fn credential_from_value(
     value: Value,
     expected_tool_id: &str,
 ) -> Result<CredentialEnvelope, AdapterError> {
-    let cred: CredentialEnvelope = serde_json::from_value(value).map_err(|e| AdapterError::Unified {
-        code: UnifiedErrorCode::InternalError,
-        message: format!("解析插件返回的凭据失败: {e}"),
-    })?;
+    let cred: CredentialEnvelope =
+        serde_json::from_value(value).map_err(|e| AdapterError::Unified {
+            code: UnifiedErrorCode::InternalError,
+            message: format!("解析插件返回的凭据失败: {e}"),
+        })?;
     if cred.tool_id != expected_tool_id {
         return Err(AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
@@ -1506,79 +1507,84 @@ impl SubprocessPluginHost {
                             Some((call, sent_bytes, pre_head_chunks)),
                         ));
                     }
-                loop {
-                    let frame = match call.next_frame(Duration::from_secs(120)).await {
-                        Ok(frame) => frame,
-                        Err(err) => {
-                            call.finish();
-                            return Some((Err(std::io::Error::other(err)), None));
-                        }
-                    };
-                    if let Some(err) = frame.get("error") {
-                        call.finish();
-                        let msg = err
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("插件 daemon 返回错误")
-                            .to_string();
-                        return Some((Err(std::io::Error::other(msg)), None));
-                    }
-                    match frame.get("event").and_then(Value::as_str) {
-                        Some("auth_refreshed") => {
-                            if let (Some(patch), Some(tx)) =
-                                (frame.get("authPatch").cloned(), patch_tx.as_ref())
-                            {
-                                let _ = tx.send(patch);
+                    loop {
+                        let frame = match call.next_frame(Duration::from_secs(120)).await {
+                            Ok(frame) => frame,
+                            Err(err) => {
+                                call.finish();
+                                return Some((Err(std::io::Error::other(err)), None));
                             }
+                        };
+                        if let Some(err) = frame.get("error") {
+                            call.finish();
+                            let msg = err
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("插件 daemon 返回错误")
+                                .to_string();
+                            return Some((Err(std::io::Error::other(msg)), None));
                         }
-                        Some("chunk") => {
-                            let Some(b64) = frame.get("dataBase64").and_then(Value::as_str) else {
-                                continue;
-                            };
-                            match BASE64.decode(b64) {
-                                Ok(bytes) => {
-                                    sent_bytes = sent_bytes.saturating_add(bytes.len());
-                                    if sent_bytes > MAX_SUBPROCESS_STREAM_BODY {
+                        match frame.get("event").and_then(Value::as_str) {
+                            Some("auth_refreshed") => {
+                                if let (Some(patch), Some(tx)) =
+                                    (frame.get("authPatch").cloned(), patch_tx.as_ref())
+                                {
+                                    let _ = tx.send(patch);
+                                }
+                            }
+                            Some("chunk") => {
+                                let Some(b64) = frame.get("dataBase64").and_then(Value::as_str)
+                                else {
+                                    continue;
+                                };
+                                match BASE64.decode(b64) {
+                                    Ok(bytes) => {
+                                        sent_bytes = sent_bytes.saturating_add(bytes.len());
+                                        if sent_bytes > MAX_SUBPROCESS_STREAM_BODY {
+                                            call.finish();
+                                            return Some((
+                                                Err(std::io::Error::other(
+                                                    "外部插件流式输出超过 64MB 上限",
+                                                )),
+                                                None,
+                                            ));
+                                        }
+                                        return Some((
+                                            Ok(bytes),
+                                            Some((call, sent_bytes, pre_head_chunks)),
+                                        ));
+                                    }
+                                    Err(e) => {
                                         call.finish();
                                         return Some((
-                                            Err(std::io::Error::other(
-                                                "外部插件流式输出超过 64MB 上限",
+                                            Err(std::io::Error::new(
+                                                std::io::ErrorKind::InvalidData,
+                                                format!("解码插件 chunk 失败: {e}"),
                                             )),
                                             None,
                                         ));
                                     }
-                                    return Some((Ok(bytes), Some((call, sent_bytes, pre_head_chunks))));
-                                }
-                                Err(e) => {
-                                    call.finish();
-                                    return Some((
-                                        Err(std::io::Error::new(
-                                            std::io::ErrorKind::InvalidData,
-                                            format!("解码插件 chunk 失败: {e}"),
-                                        )),
-                                        None,
-                                    ));
                                 }
                             }
+                            Some("error") => {
+                                call.finish();
+                                let msg = frame
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("外部插件推理失败")
+                                    .to_string();
+                                return Some((Err(std::io::Error::other(msg)), None));
+                            }
+                            Some("done") => {
+                                call.finish();
+                                return None;
+                            }
+                            _ => {}
                         }
-                        Some("error") => {
-                            call.finish();
-                            let msg = frame
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or("外部插件推理失败")
-                                .to_string();
-                            return Some((Err(std::io::Error::other(msg)), None));
-                        }
-                        Some("done") => {
-                            call.finish();
-                            return None;
-                        }
-                        _ => {}
                     }
                 }
-            }
-        });
+            },
+        );
 
         let content_type = headers.get("content-type").cloned().unwrap_or_else(|| {
             if stream {

@@ -1839,7 +1839,11 @@ pub fn to_openai_responses_response(resp: &IrResponse) -> Value {
     obj.insert("object".into(), json!("response"));
     obj.insert(
         "status".into(),
-        json!(if is_incomplete { "incomplete" } else { "completed" }),
+        json!(if is_incomplete {
+            "incomplete"
+        } else {
+            "completed"
+        }),
     );
     if is_incomplete {
         obj.insert(

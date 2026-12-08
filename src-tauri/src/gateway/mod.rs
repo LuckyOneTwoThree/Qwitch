@@ -807,8 +807,9 @@ impl GatewayRuntime {
                             &only.account_id,
                             now + (pool.cooldown_seconds as i64) * 1000,
                         );
-                        let fallback_id = crate::gateway::scheduler::find_model_policy(pool, &requested_model)
-                            .and_then(|p| p.fallback_model_id.as_deref());
+                        let fallback_id =
+                            crate::gateway::scheduler::find_model_policy(pool, &requested_model)
+                                .and_then(|p| p.fallback_model_id.as_deref());
                         if !plan.used_explicit_fallback {
                             if let Some(fb) = fallback_id {
                                 let fb_plan = select_candidates_for_request_with_context(
@@ -1074,8 +1075,7 @@ fn is_risk_challenge_response(code: u16, body: &str) -> bool {
     let lower = body.to_ascii_lowercase();
     body.contains("风控")
         || body.contains("人机验证")
-        || body.contains("验证")
-        && body.contains("captcha")
+        || body.contains("验证") && body.contains("captcha")
         || lower.contains("captcha")
         || lower.contains("challenge")
         || lower.contains("risk_control")
@@ -1133,7 +1133,7 @@ fn is_account_unusable_message(msg: &str) -> bool {
 /// 文案里的时区偏移从 `(UTC+08:00)` 里读；读不到就按 +08:00（实测文案如此）。
 fn account_unusable_recovery_ms(msg: &str) -> Option<i64> {
     const DT_LEN: usize = 19; // "2026-12-09 09:47:47"
-    // 逐字符边界推进：中文文案里多字节字符很常见，按字节盲切会 panic。
+                              // 逐字符边界推进：中文文案里多字节字符很常见，按字节盲切会 panic。
     for (i, _) in msg.char_indices() {
         if i + DT_LEN > msg.len() {
             break;
@@ -5027,7 +5027,9 @@ fn is_empty_json_object(text: &str) -> bool {
 /// 从 Anthropic 的 `content_block_start` 里取出工具参数的完整对象
 /// （`content_block.input`）。空对象占位（`{}`）不算——那只是「参数走增量帧」的信号。
 fn anthropic_tool_input_seed(v: &Value) -> Option<String> {
-    let obj = v.pointer("/content_block/input").and_then(Value::as_object)?;
+    let obj = v
+        .pointer("/content_block/input")
+        .and_then(Value::as_object)?;
     if obj.is_empty() {
         return None;
     }
@@ -6377,7 +6379,9 @@ async fn relay_openai_chat_to_responses(
         if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
             buf.push_str("\n\n");
         }
-        if let Some(msg) = drain_openai_events_to_responses(&mut buf, model, stream, &mut st).await? {
+        if let Some(msg) =
+            drain_openai_events_to_responses(&mut buf, model, stream, &mut st).await?
+        {
             upstream_interrupted.get_or_insert(msg);
         }
     }
@@ -6463,7 +6467,8 @@ async fn relay_anthropic_to_responses(
         if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
             buf.push_str("\n\n");
         }
-        if let Some(msg) = drain_anthropic_events_to_responses(&mut buf, model, stream, &mut st).await?
+        if let Some(msg) =
+            drain_anthropic_events_to_responses(&mut buf, model, stream, &mut st).await?
         {
             upstream_interrupted.get_or_insert(msg);
         }
@@ -8336,285 +8341,294 @@ async fn handle_http_connection(
     let mut attempted_fallback = plan.used_explicit_fallback;
     'attempt_rounds: loop {
         for cand in &plan.candidates {
-        let Ok((_, mut cred)) = db.get_account_credential(&master_key, &cand.account_id) else {
-            continue;
-        };
-        let t_hop = std::time::Instant::now();
-        let upstream_proto = upstream_model_protocol(&cand.tool_id, &plan.effective_model);
-        // 流式策略：同协议直接透传；OpenAI Chat <-> Anthropic Messages 支持带 tools 增量翻译
-        // （文本/思考实时下发，tool_calls 在流尾整块发出）；Responses 跨协议携带 tools 仍走缓冲。
-        enum StreamKind {
-            Passthrough,
-            OpenAiClientAnthropicUpstream,
-            AnthropicClientOpenAiUpstream,
-            ResponsesFromOpenAi,
-            ResponsesFromAnthropic,
-        }
-        let stream_kind = if ir_req.stream {
-            if ir_req.incoming_protocol == upstream_proto {
-                Some(StreamKind::Passthrough)
-            } else if ir_req.incoming_protocol == WireProtocolKind::OpenaiChat
-                && upstream_proto == WireProtocolKind::AnthropicMessages
-            {
-                Some(StreamKind::OpenAiClientAnthropicUpstream)
-            } else if ir_req.incoming_protocol == WireProtocolKind::AnthropicMessages
-                && upstream_proto == WireProtocolKind::OpenaiChat
-            {
-                Some(StreamKind::AnthropicClientOpenAiUpstream)
-            } else if runtime.responses_streaming()
-                && ir_req.incoming_protocol == WireProtocolKind::OpenaiResponses
-            {
-                // Responses 客户端 → Chat/Anthropic 上游：走逐帧中继，正文增量下发。
-                //
-                // 这里**不能**再按 `ir_req.tools.is_empty()` 过滤：Responses 的
-                // function_call 事件序列（output_item.added →
-                // function_call_arguments.delta → … → output_item.done）已经完整实现，
-                // 工具调用以整块形式在正文之后给出，与 Chat↔Anthropic 的行为一致。
-                //
-                // v0.9.0 之前的门禁把所有带 tools 的请求（即 Codex 的全部真实请求）
-                // 挡在增量流式之外，导致 Codex 永远只能拿到整段缓冲的响应，
-                // 而当时的集成测试因为缓冲路径同样会发 response.output_text.delta
-                // 而没能发现这个回退。
-                match upstream_proto {
-                    WireProtocolKind::OpenaiChat => Some(StreamKind::ResponsesFromOpenAi),
-                    WireProtocolKind::AnthropicMessages => Some(StreamKind::ResponsesFromAnthropic),
-                    _ => None,
+            let Ok((_, mut cred)) = db.get_account_credential(&master_key, &cand.account_id) else {
+                continue;
+            };
+            let t_hop = std::time::Instant::now();
+            let upstream_proto = upstream_model_protocol(&cand.tool_id, &plan.effective_model);
+            // 流式策略：同协议直接透传；OpenAI Chat <-> Anthropic Messages 支持带 tools 增量翻译
+            // （文本/思考实时下发，tool_calls 在流尾整块发出）；Responses 跨协议携带 tools 仍走缓冲。
+            enum StreamKind {
+                Passthrough,
+                OpenAiClientAnthropicUpstream,
+                AnthropicClientOpenAiUpstream,
+                ResponsesFromOpenAi,
+                ResponsesFromAnthropic,
+            }
+            let stream_kind = if ir_req.stream {
+                if ir_req.incoming_protocol == upstream_proto {
+                    Some(StreamKind::Passthrough)
+                } else if ir_req.incoming_protocol == WireProtocolKind::OpenaiChat
+                    && upstream_proto == WireProtocolKind::AnthropicMessages
+                {
+                    Some(StreamKind::OpenAiClientAnthropicUpstream)
+                } else if ir_req.incoming_protocol == WireProtocolKind::AnthropicMessages
+                    && upstream_proto == WireProtocolKind::OpenaiChat
+                {
+                    Some(StreamKind::AnthropicClientOpenAiUpstream)
+                } else if runtime.responses_streaming()
+                    && ir_req.incoming_protocol == WireProtocolKind::OpenaiResponses
+                {
+                    // Responses 客户端 → Chat/Anthropic 上游：走逐帧中继，正文增量下发。
+                    //
+                    // 这里**不能**再按 `ir_req.tools.is_empty()` 过滤：Responses 的
+                    // function_call 事件序列（output_item.added →
+                    // function_call_arguments.delta → … → output_item.done）已经完整实现，
+                    // 工具调用以整块形式在正文之后给出，与 Chat↔Anthropic 的行为一致。
+                    //
+                    // v0.9.0 之前的门禁把所有带 tools 的请求（即 Codex 的全部真实请求）
+                    // 挡在增量流式之外，导致 Codex 永远只能拿到整段缓冲的响应，
+                    // 而当时的集成测试因为缓冲路径同样会发 response.output_text.delta
+                    // 而没能发现这个回退。
+                    match upstream_proto {
+                        WireProtocolKind::OpenaiChat => Some(StreamKind::ResponsesFromOpenAi),
+                        WireProtocolKind::AnthropicMessages => {
+                            Some(StreamKind::ResponsesFromAnthropic)
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
                 }
             } else {
                 None
-            }
-        } else {
-            None
-        };
-        if let Some(kind) = stream_kind {
-            let mut did_auth_refresh = false;
-            let mut transient_retried = false;
-            let auth_patch_tx = spawn_auth_patch_sink(
-                Arc::clone(&runtime),
-                Arc::clone(&db),
-                master_key,
-                cand.account_id.clone(),
-                cand.tool_id.clone(),
-            );
-            let mut stream_res = send_upstream_stream(
-                cand,
-                &cred,
-                &ir_req,
-                &plan.effective_model,
-                Some(&auth_patch_tx),
-            )
-            .await;
-            loop {
-                match stream_res {
-                    Ok(resp) if resp.status().is_success() => {
-                        record_session_affinity(
-                            &runtime,
-                            &pool,
-                            &plan.effective_model,
-                            session_key.as_deref(),
-                            &cand.account_id,
-                        );
-                        let actual_affinity_hit = plan.cache_affinity_hit
-                            && plan
-                                .candidates
-                                .first()
-                                .is_some_and(|c| c.account_id == cand.account_id);
-                        let detail = match kind {
-                            // Trae / Qoder 的上游是私有 SSE，网关要逐帧转成 OpenAI
-                            // chunk（不是字节透传）：排障时按透传理解会误判首字节
-                            // 延迟的来源。逐帧转换关闭时才是「读全量再转换」。
-                            StreamKind::Passthrough
-                                if matches!(cand.tool_id.as_str(), "trae_cn" | "qoder_cn") =>
-                            {
-                                if priv_streaming_enabled() {
-                                    "私有上游逐帧转换后转发（Trae/Qoder 原生 SSE → OpenAI chunk，正文增量下发）"
-                                } else {
-                                    "网关缓冲转换后转发（上游私有 SSE → OpenAI chunk，非逐帧透传）"
-                                }
-                            }
-                            StreamKind::Passthrough => "网关实时流式透传成功（首字节后锁定上游）",
-                            StreamKind::OpenAiClientAnthropicUpstream => {
-                                "跨协议增量流式（Anthropic 上游 → OpenAI 客户端）"
-                            }
-                            StreamKind::AnthropicClientOpenAiUpstream => {
-                                "跨协议增量流式（OpenAI 上游 → Anthropic 客户端）"
-                            }
-                            // 同上：跨协议桥接本身是增量的，但 Trae / Qoder 的上游
-                            // 要先被网关转成 OpenAI chunk。逐帧转换开启时正文也是增量
-                            // 到达的；关掉时才会成块到达。明细里必须写清楚，否则排障
-                            // 会把首字节延迟归错因。
-                            StreamKind::ResponsesFromOpenAi
-                                if matches!(cand.tool_id.as_str(), "trae_cn" | "qoder_cn") =>
-                            {
-                                if priv_streaming_enabled() {
-                                    "跨协议增量流式（OpenAI 上游 → Responses 客户端）｜私有上游已逐帧转换，正文增量到达"
-                                } else {
-                                    "跨协议增量流式（OpenAI 上游 → Responses 客户端）｜上游为读全量再转换，正文成块到达"
-                                }
-                            }
-                            StreamKind::ResponsesFromOpenAi => {
-                                "跨协议增量流式（OpenAI 上游 → Responses 客户端）"
-                            }
-                            StreamKind::ResponsesFromAnthropic => {
-                                "跨协议增量流式（Anthropic 上游 → Responses 客户端）"
-                            }
-                        };
-                        attempts.push(RoutingAttempt {
-                            account_label: cand.label.clone(),
-                            tool_id: cand.tool_id.clone(),
-                            model: plan.effective_model.clone(),
-                            tier: Some(cand.tier),
-                            outcome: RoutingAttemptOutcome::Ok,
-                            latency_ms: t_hop.elapsed().as_millis() as u64,
-                            detail: detail.into(),
-                        });
-                        if let Some(note) = reasoning::trace_note(
-                            ir_req.thinking,
-                            &cand.tool_id,
-                            upstream_proto,
-                            &plan.effective_model,
-                        ) {
-                            if let Some(last) = attempts.last_mut() {
-                                if !last.detail.is_empty() {
-                                    last.detail.push_str(" | ");
-                                }
-                                last.detail.push_str(&note);
-                            }
-                        }
-                        let trace = RoutingTraceItem {
-                            id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
-                            timestamp: now_beijing_hms(),
-                            agent_id: caller_agent.unwrap_or(TargetAgentId::Opencode),
-                            pool_id: pool.id.clone(),
-                            pool_name: pool.name.clone(),
-                            incoming_protocol: ir_req.incoming_protocol,
-                            upstream_protocol: upstream_proto,
-                            requested_model: ir_req.model.clone(),
-                            final_account_label: cand.label.clone(),
-                            final_tool_id: cand.tool_id.clone(),
-                            final_model: plan.effective_model.clone(),
-                            // FailoverSuccess 只统计真实的上游尝试：护栏跳过
-                            // （SkippedActive/SkippedIncompatible）不应把「一次直连成功」
-                            // 记成「切换后成功」，否则观测页的 Failover 统计虚高
-                            status: if attempts
-                                .iter()
-                                .filter(|a| {
-                                    !matches!(
-                                        a.outcome,
-                                        RoutingAttemptOutcome::SkippedActive
-                                            | RoutingAttemptOutcome::SkippedIncompatible
-                                    )
-                                })
-                                .count()
-                                > 1
-                            {
-                                RoutingTraceStatus::FailoverSuccess
-                            } else {
-                                RoutingTraceStatus::Success
-                            },
-                            cache_affinity_hit: actual_affinity_hit,
-                            ttft_ms: t_hop.elapsed().as_millis() as u64,
-                            total_tokens: 0,
-                            // 留一份给流结束后的中断回填用（中断时要把原因追加到最后一次尝试上）
-                            attempts: attempts.clone(),
-                        };
-                        log_db_result("append_routing_trace", db.append_routing_trace(&trace));
-                        log_db_result(
-                            "increment_pool_stats",
-                            db.increment_pool_stats(
-                                &pool.id,
-                                trace.status == RoutingTraceStatus::FailoverSuccess,
-                                actual_affinity_hit,
-                            ),
-                        );
-                        let outcome = match kind {
-                            StreamKind::Passthrough => {
-                                // 带 tools 的 OpenAI Chat 同协议透传要过一遍文本工具调用护栏：
-                                // 上游若把调用写进正文（DSML），客户端只会看到一堆标签。
-                                // `tool_choice:"none"` 时挂上反而是错的（会把标记变成真调用）。
-                                let guard = (ir_req.incoming_protocol
-                                    == WireProtocolKind::OpenaiChat
-                                    && !ir_req.tools.is_empty()
-                                    && !tool_calls_disabled(&ir_req.tool_choice))
-                                .then(|| {
-                                    textguard::TextCallGuard::new(
-                                        declared_tool_names(&ir_req.tools),
-                                        &ir_req.model,
-                                    )
-                                });
-                                relay_sse_stream(
-                                    resp,
-                                    stream,
-                                    ir_req.incoming_protocol,
-                                    &ir_req.model,
-                                    guard,
-                                )
-                                .await?
-                            }
-                            StreamKind::OpenAiClientAnthropicUpstream => {
-                                relay_anthropic_to_openai_chat(resp, &ir_req.model, stream).await?
-                            }
-                            StreamKind::AnthropicClientOpenAiUpstream => {
-                                relay_openai_chat_to_anthropic(resp, &ir_req.model, stream).await?
-                            }
-                            StreamKind::ResponsesFromOpenAi => {
-                                relay_openai_chat_to_responses(resp, &ir_req.model, stream).await?
-                            }
-                            StreamKind::ResponsesFromAnthropic => {
-                                relay_anthropic_to_responses(resp, &ir_req.model, stream).await?
-                            }
-                        };
-                        if outcome.usage.total() > 0 {
-                            log_db_result(
-                                "update_trace_tokens",
-                                db.update_trace_tokens(&trace.id, outcome.usage.total()),
+            };
+            if let Some(kind) = stream_kind {
+                let mut did_auth_refresh = false;
+                let mut transient_retried = false;
+                let auth_patch_tx = spawn_auth_patch_sink(
+                    Arc::clone(&runtime),
+                    Arc::clone(&db),
+                    master_key,
+                    cand.account_id.clone(),
+                    cand.tool_id.clone(),
+                );
+                let mut stream_res = send_upstream_stream(
+                    cand,
+                    &cred,
+                    &ir_req,
+                    &plan.effective_model,
+                    Some(&auth_patch_tx),
+                )
+                .await;
+                loop {
+                    match stream_res {
+                        Ok(resp) if resp.status().is_success() => {
+                            record_session_affinity(
+                                &runtime,
+                                &pool,
+                                &plan.effective_model,
+                                session_key.as_deref(),
+                                &cand.account_id,
                             );
-                        }
-                        if let Some(reason) = &outcome.interrupted {
-                            // 上游中途断开/超时/超限：客户端拿到的是「部分内容 + error 帧」，
-                            // 本轮并未正常完成。trace 是在流开始前按「成功」落的，这里必须改记失败，
-                            // 否则观测页会把被截断的请求统计成成功。
-                            if let Some(last) = attempts.last_mut() {
-                                last.detail.push_str(&format!(" | 流中断：{reason}"));
-                                // attempt 之前是按「上游已响应」乐观记成 ok 的；这一轮既没完成、
-                                // 也没正常收尾，就不能留在 ok —— 否则 attempts 里躺着一个
-                                // 「成功」，和 failed 的 trace 自相矛盾。
-                                last.outcome = RoutingAttemptOutcome::HttpError;
+                            let actual_affinity_hit = plan.cache_affinity_hit
+                                && plan
+                                    .candidates
+                                    .first()
+                                    .is_some_and(|c| c.account_id == cand.account_id);
+                            let detail = match kind {
+                                // Trae / Qoder 的上游是私有 SSE，网关要逐帧转成 OpenAI
+                                // chunk（不是字节透传）：排障时按透传理解会误判首字节
+                                // 延迟的来源。逐帧转换关闭时才是「读全量再转换」。
+                                StreamKind::Passthrough
+                                    if matches!(cand.tool_id.as_str(), "trae_cn" | "qoder_cn") =>
+                                {
+                                    if priv_streaming_enabled() {
+                                        "私有上游逐帧转换后转发（Trae/Qoder 原生 SSE → OpenAI chunk，正文增量下发）"
+                                    } else {
+                                        "网关缓冲转换后转发（上游私有 SSE → OpenAI chunk，非逐帧透传）"
+                                    }
+                                }
+                                StreamKind::Passthrough => {
+                                    "网关实时流式透传成功（首字节后锁定上游）"
+                                }
+                                StreamKind::OpenAiClientAnthropicUpstream => {
+                                    "跨协议增量流式（Anthropic 上游 → OpenAI 客户端）"
+                                }
+                                StreamKind::AnthropicClientOpenAiUpstream => {
+                                    "跨协议增量流式（OpenAI 上游 → Anthropic 客户端）"
+                                }
+                                // 同上：跨协议桥接本身是增量的，但 Trae / Qoder 的上游
+                                // 要先被网关转成 OpenAI chunk。逐帧转换开启时正文也是增量
+                                // 到达的；关掉时才会成块到达。明细里必须写清楚，否则排障
+                                // 会把首字节延迟归错因。
+                                StreamKind::ResponsesFromOpenAi
+                                    if matches!(cand.tool_id.as_str(), "trae_cn" | "qoder_cn") =>
+                                {
+                                    if priv_streaming_enabled() {
+                                        "跨协议增量流式（OpenAI 上游 → Responses 客户端）｜私有上游已逐帧转换，正文增量到达"
+                                    } else {
+                                        "跨协议增量流式（OpenAI 上游 → Responses 客户端）｜上游为读全量再转换，正文成块到达"
+                                    }
+                                }
+                                StreamKind::ResponsesFromOpenAi => {
+                                    "跨协议增量流式（OpenAI 上游 → Responses 客户端）"
+                                }
+                                StreamKind::ResponsesFromAnthropic => {
+                                    "跨协议增量流式（Anthropic 上游 → Responses 客户端）"
+                                }
+                            };
+                            attempts.push(RoutingAttempt {
+                                account_label: cand.label.clone(),
+                                tool_id: cand.tool_id.clone(),
+                                model: plan.effective_model.clone(),
+                                tier: Some(cand.tier),
+                                outcome: RoutingAttemptOutcome::Ok,
+                                latency_ms: t_hop.elapsed().as_millis() as u64,
+                                detail: detail.into(),
+                            });
+                            if let Some(note) = reasoning::trace_note(
+                                ir_req.thinking,
+                                &cand.tool_id,
+                                upstream_proto,
+                                &plan.effective_model,
+                            ) {
+                                if let Some(last) = attempts.last_mut() {
+                                    if !last.detail.is_empty() {
+                                        last.detail.push_str(" | ");
+                                    }
+                                    last.detail.push_str(&note);
+                                }
                             }
-                            // 账号级不可用（封禁 / 停用）→ 把这个账号冷却到上游给出的恢复时间。
-                            if is_account_unusable_message(reason) {
-                                cool_unusable_account(&runtime, &db, cand, reason);
-                            }
+                            let trace = RoutingTraceItem {
+                                id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
+                                timestamp: now_beijing_hms(),
+                                agent_id: caller_agent.unwrap_or(TargetAgentId::Opencode),
+                                pool_id: pool.id.clone(),
+                                pool_name: pool.name.clone(),
+                                incoming_protocol: ir_req.incoming_protocol,
+                                upstream_protocol: upstream_proto,
+                                requested_model: ir_req.model.clone(),
+                                final_account_label: cand.label.clone(),
+                                final_tool_id: cand.tool_id.clone(),
+                                final_model: plan.effective_model.clone(),
+                                // FailoverSuccess 只统计真实的上游尝试：护栏跳过
+                                // （SkippedActive/SkippedIncompatible）不应把「一次直连成功」
+                                // 记成「切换后成功」，否则观测页的 Failover 统计虚高
+                                status: if attempts
+                                    .iter()
+                                    .filter(|a| {
+                                        !matches!(
+                                            a.outcome,
+                                            RoutingAttemptOutcome::SkippedActive
+                                                | RoutingAttemptOutcome::SkippedIncompatible
+                                        )
+                                    })
+                                    .count()
+                                    > 1
+                                {
+                                    RoutingTraceStatus::FailoverSuccess
+                                } else {
+                                    RoutingTraceStatus::Success
+                                },
+                                cache_affinity_hit: actual_affinity_hit,
+                                ttft_ms: t_hop.elapsed().as_millis() as u64,
+                                total_tokens: 0,
+                                // 留一份给流结束后的中断回填用（中断时要把原因追加到最后一次尝试上）
+                                attempts: attempts.clone(),
+                            };
+                            log_db_result("append_routing_trace", db.append_routing_trace(&trace));
                             log_db_result(
-                                "update_trace_status",
-                                db.update_trace_status(
-                                    &trace.id,
-                                    RoutingTraceStatus::Failed,
-                                    &attempts,
+                                "increment_pool_stats",
+                                db.increment_pool_stats(
+                                    &pool.id,
+                                    trace.status == RoutingTraceStatus::FailoverSuccess,
+                                    actual_affinity_hit,
                                 ),
                             );
+                            let outcome = match kind {
+                                StreamKind::Passthrough => {
+                                    // 带 tools 的 OpenAI Chat 同协议透传要过一遍文本工具调用护栏：
+                                    // 上游若把调用写进正文（DSML），客户端只会看到一堆标签。
+                                    // `tool_choice:"none"` 时挂上反而是错的（会把标记变成真调用）。
+                                    let guard = (ir_req.incoming_protocol
+                                        == WireProtocolKind::OpenaiChat
+                                        && !ir_req.tools.is_empty()
+                                        && !tool_calls_disabled(&ir_req.tool_choice))
+                                    .then(|| {
+                                        textguard::TextCallGuard::new(
+                                            declared_tool_names(&ir_req.tools),
+                                            &ir_req.model,
+                                        )
+                                    });
+                                    relay_sse_stream(
+                                        resp,
+                                        stream,
+                                        ir_req.incoming_protocol,
+                                        &ir_req.model,
+                                        guard,
+                                    )
+                                    .await?
+                                }
+                                StreamKind::OpenAiClientAnthropicUpstream => {
+                                    relay_anthropic_to_openai_chat(resp, &ir_req.model, stream)
+                                        .await?
+                                }
+                                StreamKind::AnthropicClientOpenAiUpstream => {
+                                    relay_openai_chat_to_anthropic(resp, &ir_req.model, stream)
+                                        .await?
+                                }
+                                StreamKind::ResponsesFromOpenAi => {
+                                    relay_openai_chat_to_responses(resp, &ir_req.model, stream)
+                                        .await?
+                                }
+                                StreamKind::ResponsesFromAnthropic => {
+                                    relay_anthropic_to_responses(resp, &ir_req.model, stream)
+                                        .await?
+                                }
+                            };
+                            if outcome.usage.total() > 0 {
+                                log_db_result(
+                                    "update_trace_tokens",
+                                    db.update_trace_tokens(&trace.id, outcome.usage.total()),
+                                );
+                            }
+                            if let Some(reason) = &outcome.interrupted {
+                                // 上游中途断开/超时/超限：客户端拿到的是「部分内容 + error 帧」，
+                                // 本轮并未正常完成。trace 是在流开始前按「成功」落的，这里必须改记失败，
+                                // 否则观测页会把被截断的请求统计成成功。
+                                if let Some(last) = attempts.last_mut() {
+                                    last.detail.push_str(&format!(" | 流中断：{reason}"));
+                                    // attempt 之前是按「上游已响应」乐观记成 ok 的；这一轮既没完成、
+                                    // 也没正常收尾，就不能留在 ok —— 否则 attempts 里躺着一个
+                                    // 「成功」，和 failed 的 trace 自相矛盾。
+                                    last.outcome = RoutingAttemptOutcome::HttpError;
+                                }
+                                // 账号级不可用（封禁 / 停用）→ 把这个账号冷却到上游给出的恢复时间。
+                                if is_account_unusable_message(reason) {
+                                    cool_unusable_account(&runtime, &db, cand, reason);
+                                }
+                                log_db_result(
+                                    "update_trace_status",
+                                    db.update_trace_status(
+                                        &trace.id,
+                                        RoutingTraceStatus::Failed,
+                                        &attempts,
+                                    ),
+                                );
+                            }
+                            return Ok(());
                         }
-                        return Ok(());
-                    }
-                    Ok(resp) => {
-                        let code = resp.status().as_u16();
-                        let body_txt = tokio::time::timeout(
-                            std::time::Duration::from_secs(30),
-                            read_bounded_response_text(resp, &cand.tool_id),
-                        )
-                        .await
-                        .ok()
-                        .and_then(Result::ok)
-                        .unwrap_or_default();
-                        if is_concurrency_limit_response(code, &body_txt) {
-                            let is_session_cap = is_session_cap_body(&body_txt);
-                            let cool_sec =
-                                rate_limit_cooldown_secs(&pool, &cand.tool_id, is_session_cap);
-                            runtime.set_member_cooldown(
-                                &cand.account_id,
-                                chrono::Utc::now().timestamp_millis() + (cool_sec as i64) * 1000,
-                            );
-                            attempts.push(RoutingAttempt {
+                        Ok(resp) => {
+                            let code = resp.status().as_u16();
+                            let body_txt = tokio::time::timeout(
+                                std::time::Duration::from_secs(30),
+                                read_bounded_response_text(resp, &cand.tool_id),
+                            )
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .unwrap_or_default();
+                            if is_concurrency_limit_response(code, &body_txt) {
+                                let is_session_cap = is_session_cap_body(&body_txt);
+                                let cool_sec =
+                                    rate_limit_cooldown_secs(&pool, &cand.tool_id, is_session_cap);
+                                runtime.set_member_cooldown(
+                                    &cand.account_id,
+                                    chrono::Utc::now().timestamp_millis()
+                                        + (cool_sec as i64) * 1000,
+                                );
+                                attempts.push(RoutingAttempt {
                                 account_label: cand.label.clone(),
                                 tool_id: cand.tool_id.clone(),
                                 model: plan.effective_model.clone(),
@@ -8629,17 +8643,18 @@ async fn handle_http_connection(
                                     )
                                 },
                             });
-                            break;
-                        } else if is_risk_challenge_response(code, &body_txt) {
-                            // 风控 / 人机验证：账号要冷却一段时间。
-                            // 不冷却的话，这个账号仍是第一优先级、仍被计为「可用」，
-                            // 每个请求都先打它一次、立刻 403、再切下一个号（白跑一次）。
-                            let cool_sec = pool.cooldown_seconds.max(60);
-                            runtime.set_member_cooldown(
-                                &cand.account_id,
-                                chrono::Utc::now().timestamp_millis() + (cool_sec as i64) * 1000,
-                            );
-                            attempts.push(RoutingAttempt {
+                                break;
+                            } else if is_risk_challenge_response(code, &body_txt) {
+                                // 风控 / 人机验证：账号要冷却一段时间。
+                                // 不冷却的话，这个账号仍是第一优先级、仍被计为「可用」，
+                                // 每个请求都先打它一次、立刻 403、再切下一个号（白跑一次）。
+                                let cool_sec = pool.cooldown_seconds.max(60);
+                                runtime.set_member_cooldown(
+                                    &cand.account_id,
+                                    chrono::Utc::now().timestamp_millis()
+                                        + (cool_sec as i64) * 1000,
+                                );
+                                attempts.push(RoutingAttempt {
                                 account_label: cand.label.clone(),
                                 tool_id: cand.tool_id.clone(),
                                 model: plan.effective_model.clone(),
@@ -8650,10 +8665,10 @@ async fn handle_http_connection(
                                     "上游风控/人机验证（HTTP {code}），置入 {cool_sec}s 冷却并切换下一账号"
                                 ),
                             });
-                            break;
-                        } else if is_account_unusable_message(&body_txt) {
-                            cool_unusable_account(&runtime, &db, cand, &body_txt);
-                            attempts.push(RoutingAttempt {
+                                break;
+                            } else if is_account_unusable_message(&body_txt) {
+                                cool_unusable_account(&runtime, &db, cand, &body_txt);
+                                attempts.push(RoutingAttempt {
                                 account_label: cand.label.clone(),
                                 tool_id: cand.tool_id.clone(),
                                 model: plan.effective_model.clone(),
@@ -8664,74 +8679,74 @@ async fn handle_http_connection(
                                     "上游报告账号暂时不可用（HTTP {code}），已置入冷却并切换下一账号"
                                 ),
                             });
-                            break;
-                        } else if is_auth_expired_response(code, &body_txt) {
-                            // 部分上游（如华为云 APIG.0602）用 HTTP 400 返回 token 过期；
-                            // 首次命中时尝试单飞刷新/本机回吸并重试一次，仍失效再标过期。
-                            if !did_auth_refresh
-                                && pool.auto_refresh_on_401
-                                && !crate::domain::is_api_provider_tool_id(&cand.tool_id)
-                                && cand.tool_id != "custom_api_key"
-                            {
-                                did_auth_refresh = true;
-                                if let Some(adapter) =
-                                    crate::plugins::global_tool_adapter(&cand.tool_id)
+                                break;
+                            } else if is_auth_expired_response(code, &body_txt) {
+                                // 部分上游（如华为云 APIG.0602）用 HTTP 400 返回 token 过期；
+                                // 首次命中时尝试单飞刷新/本机回吸并重试一次，仍失效再标过期。
+                                if !did_auth_refresh
+                                    && pool.auto_refresh_on_401
+                                    && !crate::domain::is_api_provider_tool_id(&cand.tool_id)
+                                    && cand.tool_id != "custom_api_key"
                                 {
-                                    let lock = runtime.refresh_lock_for(&cand.account_id);
-                                    let guard = lock.lock().await;
-                                    let prev_json = serde_json::to_value(&cred).ok();
-                                    let mut already_refreshed = false;
-                                    if let Ok((_, fresh)) =
-                                        db.get_account_credential(&master_key, &cand.account_id)
+                                    did_auth_refresh = true;
+                                    if let Some(adapter) =
+                                        crate::plugins::global_tool_adapter(&cand.tool_id)
                                     {
-                                        if serde_json::to_value(&fresh).ok() != prev_json {
-                                            cred = fresh;
-                                            already_refreshed = true;
+                                        let lock = runtime.refresh_lock_for(&cand.account_id);
+                                        let guard = lock.lock().await;
+                                        let prev_json = serde_json::to_value(&cred).ok();
+                                        let mut already_refreshed = false;
+                                        if let Ok((_, fresh)) =
+                                            db.get_account_credential(&master_key, &cand.account_id)
+                                        {
+                                            if serde_json::to_value(&fresh).ok() != prev_json {
+                                                cred = fresh;
+                                                already_refreshed = true;
+                                            }
                                         }
-                                    }
-                                    if already_refreshed {
-                                        drop(guard);
-                                        attempts.push(RoutingAttempt {
-                                            account_label: cand.label.clone(),
-                                            tool_id: cand.tool_id.clone(),
-                                            model: plan.effective_model.clone(),
-                                            tier: Some(cand.tier),
-                                            outcome: RoutingAttemptOutcome::Refreshed401,
-                                            latency_ms: t_hop.elapsed().as_millis() as u64,
-                                            detail: format!(
-                                                "HTTP {code} 复用并发单飞已刷新的最新凭据重试"
-                                            ),
-                                        });
-                                        stream_res = send_upstream_stream(
-                                            cand,
-                                            &cred,
-                                            &ir_req,
-                                            &plan.effective_model,
-                                            Some(&auth_patch_tx),
-                                        )
-                                        .await;
-                                        continue;
-                                    }
-                                    let refreshed_res =
-                                        adapter.force_refresh_credential(&cred).await;
-                                    if let Ok(Some(refreshed)) = refreshed_res {
-                                        // 刷新成功但落库失败时，内存用的是新令牌、库里还是旧的。
-                                        // 若上游已轮换 refreshToken，重启后下次刷新会直接失败（账号永久失效），
-                                        // 所以必须留痕，不能静默丢弃。
-                                        let bind_err = db
-                                            .bind_account_credential(
-                                                &master_key,
-                                                &cand.account_id,
-                                                None,
-                                                &refreshed,
+                                        if already_refreshed {
+                                            drop(guard);
+                                            attempts.push(RoutingAttempt {
+                                                account_label: cand.label.clone(),
+                                                tool_id: cand.tool_id.clone(),
+                                                model: plan.effective_model.clone(),
+                                                tier: Some(cand.tier),
+                                                outcome: RoutingAttemptOutcome::Refreshed401,
+                                                latency_ms: t_hop.elapsed().as_millis() as u64,
+                                                detail: format!(
+                                                    "HTTP {code} 复用并发单飞已刷新的最新凭据重试"
+                                                ),
+                                            });
+                                            stream_res = send_upstream_stream(
+                                                cand,
+                                                &cred,
+                                                &ir_req,
+                                                &plan.effective_model,
+                                                Some(&auth_patch_tx),
                                             )
-                                            .err();
-                                        if let Some(e) = &bind_err {
-                                            eprintln!(
+                                            .await;
+                                            continue;
+                                        }
+                                        let refreshed_res =
+                                            adapter.force_refresh_credential(&cred).await;
+                                        if let Ok(Some(refreshed)) = refreshed_res {
+                                            // 刷新成功但落库失败时，内存用的是新令牌、库里还是旧的。
+                                            // 若上游已轮换 refreshToken，重启后下次刷新会直接失败（账号永久失效），
+                                            // 所以必须留痕，不能静默丢弃。
+                                            let bind_err = db
+                                                .bind_account_credential(
+                                                    &master_key,
+                                                    &cand.account_id,
+                                                    None,
+                                                    &refreshed,
+                                                )
+                                                .err();
+                                            if let Some(e) = &bind_err {
+                                                eprintln!(
                                                 "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
                                                 cand.account_id
                                             );
-                                            let _ = db.append_action_log(
+                                                let _ = db.append_action_log(
                                                 Some(&cand.account_id),
                                                 &cand.tool_id,
                                                 "gateway_refresh",
@@ -8744,10 +8759,10 @@ async fn handle_http_connection(
                                                     cand.label
                                                 ),
                                             );
-                                        }
-                                        cred = refreshed;
-                                        drop(guard);
-                                        attempts.push(RoutingAttempt {
+                                            }
+                                            cred = refreshed;
+                                            drop(guard);
+                                            attempts.push(RoutingAttempt {
                                             account_label: cand.label.clone(),
                                             tool_id: cand.tool_id.clone(),
                                             model: plan.effective_model.clone(),
@@ -8764,36 +8779,67 @@ async fn handle_http_connection(
                                                 )
                                             },
                                         });
-                                        stream_res = send_upstream_stream(
-                                            cand,
-                                            &cred,
-                                            &ir_req,
-                                            &plan.effective_model,
-                                            Some(&auth_patch_tx),
-                                        )
-                                        .await;
-                                        continue;
+                                            stream_res = send_upstream_stream(
+                                                cand,
+                                                &cred,
+                                                &ir_req,
+                                                &plan.effective_model,
+                                                Some(&auth_patch_tx),
+                                            )
+                                            .await;
+                                            continue;
+                                        }
                                     }
                                 }
+                                let _ = db.update_account_status(
+                                    &cand.account_id,
+                                    crate::domain::AccountStatus::Expired,
+                                );
+                                runtime.invalidate_routing_snapshot();
+                                let reason = auth_expired_reason(&cand.tool_id, &body_txt);
+                                auth_expired_hits.push((cand.label.clone(), reason.clone()));
+                                attempts.push(RoutingAttempt {
+                                    account_label: cand.label.clone(),
+                                    tool_id: cand.tool_id.clone(),
+                                    model: plan.effective_model.clone(),
+                                    tier: Some(cand.tier),
+                                    outcome: RoutingAttemptOutcome::AuthExpired,
+                                    latency_ms: t_hop.elapsed().as_millis() as u64,
+                                    detail: format!("凭据失效(HTTP {code})：{reason}"),
+                                });
+                                break;
+                            } else {
+                                attempts.push(RoutingAttempt {
+                                    account_label: cand.label.clone(),
+                                    tool_id: cand.tool_id.clone(),
+                                    model: plan.effective_model.clone(),
+                                    tier: Some(cand.tier),
+                                    outcome: RoutingAttemptOutcome::HttpError,
+                                    latency_ms: t_hop.elapsed().as_millis() as u64,
+                                    detail: format!(
+                                        "上游 HTTP {code}（非限流）: {}",
+                                        redact_upstream_body(&body_txt, 120)
+                                    ),
+                                });
+                                break;
                             }
-                            let _ = db.update_account_status(
-                                &cand.account_id,
-                                crate::domain::AccountStatus::Expired,
-                            );
-                            runtime.invalidate_routing_snapshot();
-                            let reason = auth_expired_reason(&cand.tool_id, &body_txt);
-                            auth_expired_hits.push((cand.label.clone(), reason.clone()));
-                            attempts.push(RoutingAttempt {
-                                account_label: cand.label.clone(),
-                                tool_id: cand.tool_id.clone(),
-                                model: plan.effective_model.clone(),
-                                tier: Some(cand.tier),
-                                outcome: RoutingAttemptOutcome::AuthExpired,
-                                latency_ms: t_hop.elapsed().as_millis() as u64,
-                                detail: format!("凭据失效(HTTP {code})：{reason}"),
-                            });
-                            break;
-                        } else {
+                        }
+                        Err(e) if !transient_retried && is_transient_transport_error(&e) => {
+                            // 连接层抖动（握手失败 / 连接被重置 / 瞬时超时）在同一账号上
+                            // 重试一次通常就恢复；不重试会让单账号号池的每次抖动都变成报错。
+                            transient_retried = true;
+                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                            stream_res = send_upstream_stream(
+                                cand,
+                                &cred,
+                                &ir_req,
+                                &plan.effective_model,
+                                Some(&auth_patch_tx),
+                            )
+                            .await;
+                            continue;
+                        }
+                        Err(e) => {
                             attempts.push(RoutingAttempt {
                                 account_label: cand.label.clone(),
                                 tool_id: cand.tool_id.clone(),
@@ -8801,120 +8847,90 @@ async fn handle_http_connection(
                                 tier: Some(cand.tier),
                                 outcome: RoutingAttemptOutcome::HttpError,
                                 latency_ms: t_hop.elapsed().as_millis() as u64,
-                                detail: format!(
-                                    "上游 HTTP {code}（非限流）: {}",
-                                    redact_upstream_body(&body_txt, 120)
-                                ),
+                                detail: format!("上游请求未到达/传输失败: {e}"),
                             });
                             break;
                         }
                     }
-                    Err(e) if !transient_retried && is_transient_transport_error(&e) => {
-                        // 连接层抖动（握手失败 / 连接被重置 / 瞬时超时）在同一账号上
-                        // 重试一次通常就恢复；不重试会让单账号号池的每次抖动都变成报错。
-                        transient_retried = true;
-                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                        stream_res = send_upstream_stream(
-                            cand,
-                            &cred,
-                            &ir_req,
-                            &plan.effective_model,
-                            Some(&auth_patch_tx),
-                        )
-                        .await;
-                        continue;
-                    }
-                    Err(e) => {
-                        attempts.push(RoutingAttempt {
-                            account_label: cand.label.clone(),
-                            tool_id: cand.tool_id.clone(),
-                            model: plan.effective_model.clone(),
-                            tier: Some(cand.tier),
-                            outcome: RoutingAttemptOutcome::HttpError,
-                            latency_ms: t_hop.elapsed().as_millis() as u64,
-                            detail: format!("上游请求未到达/传输失败: {e}"),
-                        });
-                        break;
-                    }
                 }
+                continue;
             }
-            continue;
-        }
-        let auth_patch_tx = spawn_auth_patch_sink(
-            Arc::clone(&runtime),
-            Arc::clone(&db),
-            master_key,
-            cand.account_id.clone(),
-            cand.tool_id.clone(),
-        );
-        let mut res = call_upstream_member(
-            cand,
-            &cred,
-            &ir_req,
-            &plan.effective_model,
-            Some(&auth_patch_tx),
-        )
-        .await;
-        // 先还原 2xx 错误体，再判「是否需要单飞刷新」——顺序反了就会漏掉
-        // 「HTTP 200 + 鉴权错误体」这种上游（见 normalize_success_body_error 注释）。
-        normalize_success_body_error(&mut res);
+            let auth_patch_tx = spawn_auth_patch_sink(
+                Arc::clone(&runtime),
+                Arc::clone(&db),
+                master_key,
+                cand.account_id.clone(),
+                cand.tool_id.clone(),
+            );
+            let mut res = call_upstream_member(
+                cand,
+                &cred,
+                &ir_req,
+                &plan.effective_model,
+                Some(&auth_patch_tx),
+            )
+            .await;
+            // 先还原 2xx 错误体，再判「是否需要单飞刷新」——顺序反了就会漏掉
+            // 「HTTP 200 + 鉴权错误体」这种上游（见 normalize_success_body_error 注释）。
+            normalize_success_body_error(&mut res);
 
-        if let Ok((code, ref body_txt)) = res {
-            if is_auth_expired_response(code, body_txt)
-                && pool.auto_refresh_on_401
-                && !crate::domain::is_api_provider_tool_id(&cand.tool_id)
-                && cand.tool_id != "custom_api_key"
-            {
-                if let Some(adapter) = crate::plugins::global_tool_adapter(&cand.tool_id) {
-                    let lock = runtime.refresh_lock_for(&cand.account_id);
-                    let guard = lock.lock().await;
-                    let prev_json = serde_json::to_value(&cred).ok();
-                    let mut already_refreshed = false;
-                    if let Ok((_, fresh)) = db.get_account_credential(&master_key, &cand.account_id)
-                    {
-                        if serde_json::to_value(&fresh).ok() != prev_json {
-                            cred = fresh;
-                            already_refreshed = true;
+            if let Ok((code, ref body_txt)) = res {
+                if is_auth_expired_response(code, body_txt)
+                    && pool.auto_refresh_on_401
+                    && !crate::domain::is_api_provider_tool_id(&cand.tool_id)
+                    && cand.tool_id != "custom_api_key"
+                {
+                    if let Some(adapter) = crate::plugins::global_tool_adapter(&cand.tool_id) {
+                        let lock = runtime.refresh_lock_for(&cand.account_id);
+                        let guard = lock.lock().await;
+                        let prev_json = serde_json::to_value(&cred).ok();
+                        let mut already_refreshed = false;
+                        if let Ok((_, fresh)) =
+                            db.get_account_credential(&master_key, &cand.account_id)
+                        {
+                            if serde_json::to_value(&fresh).ok() != prev_json {
+                                cred = fresh;
+                                already_refreshed = true;
+                            }
                         }
-                    }
-                    if already_refreshed {
-                        drop(guard);
-                        attempts.push(RoutingAttempt {
-                            account_label: cand.label.clone(),
-                            tool_id: cand.tool_id.clone(),
-                            model: plan.effective_model.clone(),
-                            tier: Some(cand.tier),
-                            outcome: RoutingAttemptOutcome::Refreshed401,
-                            latency_ms: t_hop.elapsed().as_millis() as u64,
-                            detail: "401 复用并发单飞已刷新的最新凭据重试".into(),
-                        });
-                        res = call_upstream_member(
-                            cand,
-                            &cred,
-                            &ir_req,
-                            &plan.effective_model,
-                            Some(&auth_patch_tx),
-                        )
-                        .await;
-                        normalize_success_body_error(&mut res);
-                    } else if let Ok(Some(refreshed)) =
-                        adapter.force_refresh_credential(&cred).await
-                    {
-                        // 同上：落库失败必须留痕，否则上游轮换 refreshToken 后账号会永久失效。
-                        let bind_err = db
-                            .bind_account_credential(
-                                &master_key,
-                                &cand.account_id,
-                                None,
-                                &refreshed,
+                        if already_refreshed {
+                            drop(guard);
+                            attempts.push(RoutingAttempt {
+                                account_label: cand.label.clone(),
+                                tool_id: cand.tool_id.clone(),
+                                model: plan.effective_model.clone(),
+                                tier: Some(cand.tier),
+                                outcome: RoutingAttemptOutcome::Refreshed401,
+                                latency_ms: t_hop.elapsed().as_millis() as u64,
+                                detail: "401 复用并发单飞已刷新的最新凭据重试".into(),
+                            });
+                            res = call_upstream_member(
+                                cand,
+                                &cred,
+                                &ir_req,
+                                &plan.effective_model,
+                                Some(&auth_patch_tx),
                             )
-                            .err();
-                        if let Some(e) = &bind_err {
-                            eprintln!(
+                            .await;
+                            normalize_success_body_error(&mut res);
+                        } else if let Ok(Some(refreshed)) =
+                            adapter.force_refresh_credential(&cred).await
+                        {
+                            // 同上：落库失败必须留痕，否则上游轮换 refreshToken 后账号会永久失效。
+                            let bind_err = db
+                                .bind_account_credential(
+                                    &master_key,
+                                    &cand.account_id,
+                                    None,
+                                    &refreshed,
+                                )
+                                .err();
+                            if let Some(e) = &bind_err {
+                                eprintln!(
                                 "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
                                 cand.account_id
                             );
-                            let _ = db.append_action_log(
+                                let _ = db.append_action_log(
                                 Some(&cand.account_id),
                                 &cand.tool_id,
                                 "gateway_refresh",
@@ -8925,80 +8941,80 @@ async fn handle_http_connection(
                                     cand.label
                                 ),
                             );
+                            }
+                            cred = refreshed;
+                            drop(guard);
+                            attempts.push(RoutingAttempt {
+                                account_label: cand.label.clone(),
+                                tool_id: cand.tool_id.clone(),
+                                model: plan.effective_model.clone(),
+                                tier: Some(cand.tier),
+                                outcome: RoutingAttemptOutcome::Refreshed401,
+                                latency_ms: t_hop.elapsed().as_millis() as u64,
+                                detail: if bind_err.is_some() {
+                                    "401 单飞强制刷新凭据成功，但回写加密库失败（已留痕）".into()
+                                } else {
+                                    "401 单飞强制刷新凭据并回写加密库".into()
+                                },
+                            });
+                            res = call_upstream_member(
+                                cand,
+                                &cred,
+                                &ir_req,
+                                &plan.effective_model,
+                                Some(&auth_patch_tx),
+                            )
+                            .await;
+                            normalize_success_body_error(&mut res);
                         }
-                        cred = refreshed;
-                        drop(guard);
-                        attempts.push(RoutingAttempt {
-                            account_label: cand.label.clone(),
-                            tool_id: cand.tool_id.clone(),
-                            model: plan.effective_model.clone(),
-                            tier: Some(cand.tier),
-                            outcome: RoutingAttemptOutcome::Refreshed401,
-                            latency_ms: t_hop.elapsed().as_millis() as u64,
-                            detail: if bind_err.is_some() {
-                                "401 单飞强制刷新凭据成功，但回写加密库失败（已留痕）".into()
-                            } else {
-                                "401 单飞强制刷新凭据并回写加密库".into()
-                            },
-                        });
-                        res = call_upstream_member(
-                            cand,
-                            &cred,
-                            &ir_req,
-                            &plan.effective_model,
-                            Some(&auth_patch_tx),
-                        )
-                        .await;
-                        normalize_success_body_error(&mut res);
                     }
                 }
             }
-        }
 
-        if let Err(e) = &res {
-            if is_transient_transport_error(e) {
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                res = call_upstream_member(
-                    cand,
-                    &cred,
-                    &ir_req,
-                    &plan.effective_model,
-                    Some(&auth_patch_tx),
-                )
-                .await;
-                normalize_success_body_error(&mut res);
+            if let Err(e) = &res {
+                if is_transient_transport_error(e) {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    res = call_upstream_member(
+                        cand,
+                        &cred,
+                        &ir_req,
+                        &plan.effective_model,
+                        Some(&auth_patch_tx),
+                    )
+                    .await;
+                    normalize_success_body_error(&mut res);
+                }
             }
-        }
 
-        match res {
-            Ok((code, body_txt)) if (200..300).contains(&code) => {
-                let buffered_names = if tool_calls_disabled(&ir_req.tool_choice) {
-                    Vec::new()
-                } else {
-                    declared_tool_names(&ir_req.tools)
-                };
-                let ir_resp =
-                    parse_upstream_response_body(&body_txt, &ir_req.model, &buffered_names);
-                attempts.push(RoutingAttempt {
-                    account_label: cand.label.clone(),
-                    tool_id: cand.tool_id.clone(),
-                    model: plan.effective_model.clone(),
-                    tier: Some(cand.tier),
-                    outcome: RoutingAttemptOutcome::Ok,
-                    latency_ms: t_hop.elapsed().as_millis() as u64,
-                    detail: format!("真实网关路由成功返回 ({code})"),
-                });
-                final_ir_resp = Some((ir_resp, cand.clone()));
-                break;
-            }
-            Ok((code, err_body)) if is_concurrency_limit_response(code, &err_body) => {
-                let is_session_cap = is_session_cap_body(&err_body);
-                let cool_sec = rate_limit_cooldown_secs(&pool, &cand.tool_id, is_session_cap);
-                runtime.set_member_cooldown(
-                    &cand.account_id,
-                    chrono::Utc::now().timestamp_millis() + (cool_sec as i64) * 1000,
-                );
-                attempts.push(RoutingAttempt {
+            match res {
+                Ok((code, body_txt)) if (200..300).contains(&code) => {
+                    let buffered_names = if tool_calls_disabled(&ir_req.tool_choice) {
+                        Vec::new()
+                    } else {
+                        declared_tool_names(&ir_req.tools)
+                    };
+                    let ir_resp =
+                        parse_upstream_response_body(&body_txt, &ir_req.model, &buffered_names);
+                    attempts.push(RoutingAttempt {
+                        account_label: cand.label.clone(),
+                        tool_id: cand.tool_id.clone(),
+                        model: plan.effective_model.clone(),
+                        tier: Some(cand.tier),
+                        outcome: RoutingAttemptOutcome::Ok,
+                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        detail: format!("真实网关路由成功返回 ({code})"),
+                    });
+                    final_ir_resp = Some((ir_resp, cand.clone()));
+                    break;
+                }
+                Ok((code, err_body)) if is_concurrency_limit_response(code, &err_body) => {
+                    let is_session_cap = is_session_cap_body(&err_body);
+                    let cool_sec = rate_limit_cooldown_secs(&pool, &cand.tool_id, is_session_cap);
+                    runtime.set_member_cooldown(
+                        &cand.account_id,
+                        chrono::Utc::now().timestamp_millis() + (cool_sec as i64) * 1000,
+                    );
+                    attempts.push(RoutingAttempt {
                     account_label: cand.label.clone(),
                     tool_id: cand.tool_id.clone(),
                     model: plan.effective_model.clone(),
@@ -9013,80 +9029,82 @@ async fn handle_http_connection(
                         )
                     },
                 });
+                }
+                Ok((code, err_body)) if is_risk_challenge_response(code, &err_body) => {
+                    let cool_sec = pool.cooldown_seconds.max(60);
+                    runtime.set_member_cooldown(
+                        &cand.account_id,
+                        chrono::Utc::now().timestamp_millis() + (cool_sec as i64) * 1000,
+                    );
+                    attempts.push(RoutingAttempt {
+                        account_label: cand.label.clone(),
+                        tool_id: cand.tool_id.clone(),
+                        model: plan.effective_model.clone(),
+                        tier: Some(cand.tier),
+                        outcome: RoutingAttemptOutcome::Cooldown429,
+                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        detail: format!(
+                            "上游风控/人机验证（HTTP {code}），置入 {cool_sec}s 冷却并切换下一账号"
+                        ),
+                    });
+                }
+                Ok((code, err_body)) if is_account_unusable_message(&err_body) => {
+                    cool_unusable_account(&runtime, &db, cand, &err_body);
+                    attempts.push(RoutingAttempt {
+                        account_label: cand.label.clone(),
+                        tool_id: cand.tool_id.clone(),
+                        model: plan.effective_model.clone(),
+                        tier: Some(cand.tier),
+                        outcome: RoutingAttemptOutcome::Cooldown429,
+                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        detail: format!(
+                            "上游报告账号暂时不可用（HTTP {code}），已置入冷却并切换下一账号"
+                        ),
+                    });
+                }
+                Ok((code, err_body)) if is_auth_expired_response(code, &err_body) => {
+                    // 永久性鉴权失败（401 / 华为云 APIG.0301）：标记当前账号过期后继续 Failover 下一健康备号。
+                    let _ = db.update_account_status(
+                        &cand.account_id,
+                        crate::domain::AccountStatus::Expired,
+                    );
+                    runtime.invalidate_routing_snapshot();
+                    let reason = auth_expired_reason(&cand.tool_id, &err_body);
+                    auth_expired_hits.push((cand.label.clone(), reason.clone()));
+                    attempts.push(RoutingAttempt {
+                        account_label: cand.label.clone(),
+                        tool_id: cand.tool_id.clone(),
+                        model: plan.effective_model.clone(),
+                        tier: Some(cand.tier),
+                        outcome: RoutingAttemptOutcome::AuthExpired,
+                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        detail: format!("凭据失效(HTTP {code})：{reason}"),
+                    });
+                    continue;
+                }
+                Ok((code, err_body)) => {
+                    attempts.push(RoutingAttempt {
+                        account_label: cand.label.clone(),
+                        tool_id: cand.tool_id.clone(),
+                        model: plan.effective_model.clone(),
+                        tier: Some(cand.tier),
+                        outcome: RoutingAttemptOutcome::HttpError,
+                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        detail: format!("HTTP {code}: {}", redact_upstream_body(&err_body, 80)),
+                    });
+                }
+                Err(e) => {
+                    attempts.push(RoutingAttempt {
+                        account_label: cand.label.clone(),
+                        tool_id: cand.tool_id.clone(),
+                        model: plan.effective_model.clone(),
+                        tier: Some(cand.tier),
+                        outcome: RoutingAttemptOutcome::HttpError,
+                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        detail: e,
+                    });
+                }
             }
-            Ok((code, err_body)) if is_risk_challenge_response(code, &err_body) => {
-                let cool_sec = pool.cooldown_seconds.max(60);
-                runtime.set_member_cooldown(
-                    &cand.account_id,
-                    chrono::Utc::now().timestamp_millis() + (cool_sec as i64) * 1000,
-                );
-                attempts.push(RoutingAttempt {
-                    account_label: cand.label.clone(),
-                    tool_id: cand.tool_id.clone(),
-                    model: plan.effective_model.clone(),
-                    tier: Some(cand.tier),
-                    outcome: RoutingAttemptOutcome::Cooldown429,
-                    latency_ms: t_hop.elapsed().as_millis() as u64,
-                    detail: format!(
-                        "上游风控/人机验证（HTTP {code}），置入 {cool_sec}s 冷却并切换下一账号"
-                    ),
-                });
-            }
-            Ok((code, err_body)) if is_account_unusable_message(&err_body) => {
-                cool_unusable_account(&runtime, &db, cand, &err_body);
-                attempts.push(RoutingAttempt {
-                    account_label: cand.label.clone(),
-                    tool_id: cand.tool_id.clone(),
-                    model: plan.effective_model.clone(),
-                    tier: Some(cand.tier),
-                    outcome: RoutingAttemptOutcome::Cooldown429,
-                    latency_ms: t_hop.elapsed().as_millis() as u64,
-                    detail: format!(
-                        "上游报告账号暂时不可用（HTTP {code}），已置入冷却并切换下一账号"
-                    ),
-                });
-            }
-            Ok((code, err_body)) if is_auth_expired_response(code, &err_body) => {
-                // 永久性鉴权失败（401 / 华为云 APIG.0301）：标记当前账号过期后继续 Failover 下一健康备号。
-                let _ = db
-                    .update_account_status(&cand.account_id, crate::domain::AccountStatus::Expired);
-                runtime.invalidate_routing_snapshot();
-                let reason = auth_expired_reason(&cand.tool_id, &err_body);
-                auth_expired_hits.push((cand.label.clone(), reason.clone()));
-                attempts.push(RoutingAttempt {
-                    account_label: cand.label.clone(),
-                    tool_id: cand.tool_id.clone(),
-                    model: plan.effective_model.clone(),
-                    tier: Some(cand.tier),
-                    outcome: RoutingAttemptOutcome::AuthExpired,
-                    latency_ms: t_hop.elapsed().as_millis() as u64,
-                    detail: format!("凭据失效(HTTP {code})：{reason}"),
-                });
-                continue;
-            }
-            Ok((code, err_body)) => {
-                attempts.push(RoutingAttempt {
-                    account_label: cand.label.clone(),
-                    tool_id: cand.tool_id.clone(),
-                    model: plan.effective_model.clone(),
-                    tier: Some(cand.tier),
-                    outcome: RoutingAttemptOutcome::HttpError,
-                    latency_ms: t_hop.elapsed().as_millis() as u64,
-                    detail: format!("HTTP {code}: {}", redact_upstream_body(&err_body, 80)),
-                });
-            }
-            Err(e) => {
-                attempts.push(RoutingAttempt {
-                    account_label: cand.label.clone(),
-                    tool_id: cand.tool_id.clone(),
-                    model: plan.effective_model.clone(),
-                    tier: Some(cand.tier),
-                    outcome: RoutingAttemptOutcome::HttpError,
-                    latency_ms: t_hop.elapsed().as_millis() as u64,
-                    detail: e,
-                });
-            }
-        }
         }
         if final_ir_resp.is_some() || attempted_fallback {
             break 'attempt_rounds;
@@ -13112,11 +13130,7 @@ mod tests {
             .and_utc()
             .timestamp()
             - 8 * 3600;
-        assert_eq!(
-            until,
-            expected * 1000,
-            "冷却应精确到上游给出的恢复时间"
-        );
+        assert_eq!(until, expected * 1000, "冷却应精确到上游给出的恢复时间");
 
         rt.stop_server();
         let _ = std::fs::remove_dir_all(root);
@@ -13155,11 +13169,7 @@ mod tests {
             .expect("启动网关");
 
         let client = reqwest::Client::new();
-        async fn fetch(
-            client: &reqwest::Client,
-            port: u16,
-            token: &str,
-        ) -> (u16, Vec<String>) {
+        async fn fetch(client: &reqwest::Client, port: u16, token: &str) -> (u16, Vec<String>) {
             let resp = client
                 .get(format!("http://127.0.0.1:{port}/v1/models"))
                 .bearer_auth(token)
@@ -13182,7 +13192,10 @@ mod tests {
         }
 
         let (status, oc_ids) = fetch(&client, port, "qwitch-bind-opencode").await;
-        eprintln!("探针：/v1/models（opencode 绑定）status={status}，{} 个模型", oc_ids.len());
+        eprintln!(
+            "探针：/v1/models（opencode 绑定）status={status}，{} 个模型",
+            oc_ids.len()
+        );
         for id in &oc_ids {
             eprintln!("  · {id}");
         }
@@ -13415,7 +13428,11 @@ mod tests {
         let detail = last.attempts[0].detail.clone();
         assert!(detail.contains("429"), "{detail}");
         assert!(last.attempts.len() >= 2, "{:?}", last.attempts);
-        assert_eq!(last.attempts[1].account_label, "B 号", "{:?}", last.attempts);
+        assert_eq!(
+            last.attempts[1].account_label, "B 号",
+            "{:?}",
+            last.attempts
+        );
         assert_eq!(last.status, RoutingTraceStatus::FailoverSuccess, "{last:?}");
 
         rt.stop_server();
@@ -13482,13 +13499,16 @@ mod tests {
             .timestamp()
             + 5 * 3600; // UTC-05:00 → 真实时刻比 UTC 晚 5 小时
         assert_eq!(
-            account_unusable_recovery_ms("账号已被封禁，预计于 2026-12-09 09:47:47 (UTC-05:00) 恢复"),
+            account_unusable_recovery_ms(
+                "账号已被封禁，预计于 2026-12-09 09:47:47 (UTC-05:00) 恢复"
+            ),
             Some(expected * 1000)
         );
     }
 
     #[test]
-    fn upstream_error_frame_detection_ignores_normal_chunks() {        let ok = b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n";
+    fn upstream_error_frame_detection_ignores_normal_chunks() {
+        let ok = b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n";
         assert!(upstream_error_frame_message(ok).is_none());
         let usage = b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2}}\n\n";
         assert!(upstream_error_frame_message(usage).is_none());
@@ -13496,10 +13516,7 @@ mod tests {
         assert!(upstream_error_frame_message(done).is_none());
         // 上游错误帧要能识别出来（Anthropic 形状）
         let err = b"event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"boom\"}}\n\n";
-        assert_eq!(
-            upstream_error_frame_message(err).as_deref(),
-            Some("boom")
-        );
+        assert_eq!(upstream_error_frame_message(err).as_deref(), Some("boom"));
         // OpenAI 形状的错误帧同样要能识别
         let err2 = b"data: {\"error\":{\"message\":\"rate limited\"}}\n\n";
         assert_eq!(

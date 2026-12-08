@@ -1020,8 +1020,14 @@ fn log_params_and_migration_sanitize_pii_in_message_params() {
     db.migrate_legacy_pii(&key).expect("migrate");
     let logs = db.list_action_logs(LogScope::Active, 10, 0, None).unwrap();
     let stored = logs[0].message_params.as_deref().unwrap();
-    assert!(!stored.contains("bob@example.com"), "email leaked: {stored}");
-    assert!(!stored.contains("eyJhbGciOiJIUzI1NiJ9"), "jwt leaked: {stored}");
+    assert!(
+        !stored.contains("bob@example.com"),
+        "email leaked: {stored}"
+    );
+    assert!(
+        !stored.contains("eyJhbGciOiJIUzI1NiJ9"),
+        "jwt leaked: {stored}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1427,6 +1427,8 @@ export const zhCN = {
   "agents.ui.thisApp": "该应用",
   "agents.ui.apiKeyMissingScheduling": "当前 API 厂商尚未添加 API Key：请先到「API 资产」添加 Key 后，即可在此编排多 Key 主备与轮询。",
   "agents.ui.schedulingTitle": "{tool} 同工具账号调度方案",
+  "agents.ui.agentSchedulingRulesTitle": "{name} 通用调度规则",
+  "agents.ui.agentSchedulingRulesHint": "作用于当前 Agent 下全部订阅工具与 API 厂商",
   "agents.ui.accountScheduling": "主备账号调度",
   "agents.ui.enabledCount": "{enabled}/{total} 启用",
   "agents.ui.enable": "启用",

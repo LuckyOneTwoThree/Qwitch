@@ -62,6 +62,9 @@ describe("AgentBindingsView (Agent-centric tool/model & same-tool account schedu
     // 切换到「账号调度」子分区测试同工具多账号调度：将 #2 备用账号一键「设为主号」及批量启停
     const subTabs = screen.getByRole("tablist", { name: "Agent 配置分区" });
     fireEvent.click(within(subTabs).getByRole("tab", { name: /账号调度/ }));
+    expect(
+      screen.getByRole("region", { name: "Claude 桌面版 通用调度规则" })
+    ).toBeTruthy();
     fireEvent.click(within(screen.getByRole("tablist", { name: "订阅工具切换栏" })).getByRole("tab", { name: /WorkBuddy/ }));
     const schedSection = screen.getByRole("region", { name: "WorkBuddy 同工具账号调度方案" });
     const promoteBtns = within(schedSection).getAllByRole("button", { name: "设为主号" });

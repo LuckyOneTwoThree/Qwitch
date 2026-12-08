@@ -1429,6 +1429,8 @@ export const zhTW: MessageDictionary = {
   "agents.ui.thisApp": "該應用程式",
   "agents.ui.apiKeyMissingScheduling": "目前 API 廠商尚未新增 API Key：請先到「API 資產」新增 Key 後，即可在此編排多 Key 主備與輪詢。",
   "agents.ui.schedulingTitle": "{tool} 同工具帳號排程方案",
+  "agents.ui.agentSchedulingRulesTitle": "{name} 通用排程規則",
+  "agents.ui.agentSchedulingRulesHint": "套用於目前 Agent 下全部訂閱工具與 API 廠商",
   "agents.ui.accountScheduling": "主備帳號排程",
   "agents.ui.enabledCount": "{enabled}/{total} 啟用",
   "agents.ui.enable": "啟用",

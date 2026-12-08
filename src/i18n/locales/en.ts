@@ -1427,6 +1427,8 @@ export const en: MessageDictionary = {
   "agents.ui.thisApp": "This app",
   "agents.ui.apiKeyMissingScheduling": "This API provider has no API Key yet. Add a Key in \"API Assets\" to arrange multi-Key primary/backup and rotation here.",
   "agents.ui.schedulingTitle": "{tool} account scheduling",
+  "agents.ui.agentSchedulingRulesTitle": "{name} Shared Routing Rules",
+  "agents.ui.agentSchedulingRulesHint": "Applies to all subscription tools and API providers under this Agent",
   "agents.ui.accountScheduling": "Primary/backup scheduling",
   "agents.ui.enabledCount": "{enabled}/{total} enabled",
   "agents.ui.enable": "Enable",

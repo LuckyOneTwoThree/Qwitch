@@ -1813,6 +1813,102 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             </div>
           </section>
 
+          {/* B0. Agent 级通用调度规则（作用于当前 Agent 下全部订阅工具与 API 厂商，位于工具切换栏上方） */}
+          {subTab === "scheduling" &&
+            (() => {
+              const targetToolId = activeToolId ?? orderedToolIds[0] ?? "";
+              return (
+                <section
+                  aria-label={t("agents.ui.agentSchedulingRulesTitle", {
+                    name: activeBinding.name,
+                  })}
+                  className="shrink-0 border-b border-zinc-200/75 bg-zinc-50/55 px-3.5 py-2.5 dark:border-zinc-800/75 dark:bg-zinc-950/35"
+                >
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        {t("agents.ui.agentSchedulingRulesTitle", { name: activeBinding.name })}
+                      </span>
+                      <span className="rounded-md border border-zinc-200/80 bg-white/80 px-2 py-0.5 text-[10.5px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-400">
+                        {t("agents.ui.agentSchedulingRulesHint")}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-600 dark:text-zinc-400">
+                      <label className="flex cursor-pointer items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={currentSkipActive}
+                          disabled={!targetToolId}
+                          onChange={(e) => {
+                            if (!targetToolId) return;
+                            updateAgentToolRoutingOptions(activeBinding.agentId, targetToolId, {
+                              skipActiveClientAccount: e.target.checked,
+                            });
+                          }}
+                          className="rounded border-zinc-300 text-brand-600 focus:ring-brand-500"
+                        />
+                        <span>{t("agents.ui.skipActiveClient")}</span>
+                      </label>
+
+                      <label className="flex items-center gap-1">
+                        <span>{t("agents.ui.cooldown")}</span>
+                        <select
+                          aria-label={t("agents.ui.cooldownDuration")}
+                          value={currentCooldownSec}
+                          disabled={!targetToolId}
+                          onChange={(e) => {
+                            if (!targetToolId) return;
+                            updateAgentToolRoutingOptions(activeBinding.agentId, targetToolId, {
+                              cooldownSeconds: Number(e.target.value),
+                            });
+                          }}
+                          className="field-input h-7 py-0 pl-2 font-mono text-[11px]"
+                        >
+                          <option value={30}>30s</option>
+                          <option value={60}>60s</option>
+                          <option value={90}>90s</option>
+                          <option value={120}>120s</option>
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="grid grid-cols-1 gap-1.5 @lg:grid-cols-3">
+                      {AGENT_STRATEGY_OPTIONS.map((mode) => {
+                        const active = currentStrategy === mode.id;
+                        return (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            aria-pressed={active}
+                            disabled={!targetToolId}
+                            onClick={() => {
+                              if (!targetToolId) return;
+                              updateAgentToolRoutingOptions(activeBinding.agentId, targetToolId, {
+                                strategy: mode.id,
+                              });
+                            }}
+                            className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition disabled:opacity-45 ${
+                              active
+                                ? "border-brand-500 bg-brand-500/10 font-semibold text-brand-900 dark:border-brand-400 dark:text-brand-100"
+                                : "border-zinc-200/80 bg-white/80 text-zinc-700 hover:bg-white dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-300 dark:hover:bg-zinc-900/80"
+                            }`}
+                          >
+                            {t(mode.shortLabelKey)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="px-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {t(activeStrategyDescKey)}
+                    </p>
+                  </div>
+                </section>
+              );
+            })()}
+
           {/* B. 固定订阅工具切换栏（紧凑自动换行，零横向滚动、不随下方列表滚动） */}
           {(subTab === "models" || subTab === "scheduling") && renderToolSwitcher()}
 
@@ -2554,38 +2650,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   </button>
                 </div>
 
-                {/* 紧凑横向分段策略选择器 + 1 行当前策略说明 */}
-                <div className="space-y-1.5">
-                  <div className="grid grid-cols-1 gap-1.5 @lg:grid-cols-3">
-                    {AGENT_STRATEGY_OPTIONS.map((mode) => {
-                      const active = currentStrategy === mode.id;
-                      return (
-                        <button
-                          key={mode.id}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() =>
-                            updateAgentToolRoutingOptions(activeBinding.agentId, activeToolId, {
-                              strategy: mode.id,
-                            })
-                          }
-                          className={`rounded-xl border px-3 py-2 text-xs font-medium transition ${
-                            active
-                              ? "border-brand-500 bg-brand-500/10 font-semibold text-brand-900 dark:border-brand-400 dark:text-brand-100"
-                              : "border-zinc-200/80 bg-zinc-50/70 text-zinc-700 hover:bg-white dark:border-zinc-800 dark:bg-zinc-950/40 dark:text-zinc-300 dark:hover:bg-zinc-900/80"
-                          }`}
-                        >
-                          {t(mode.shortLabelKey)}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <p className="px-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-                    {t(activeStrategyDescKey)}
-                  </p>
-                </div>
-
-                {/* 账号批量操作与防互踢护栏 */}
+                {/* 账号批量操作 */}
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200/80 bg-zinc-50/75 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950/45">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
@@ -2621,41 +2686,6 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                       <ArrowDownWideNarrow className="h-3 w-3 text-sky-500" aria-hidden="true" />
                       {t("agents.ui.sortByQuota")}
                     </button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-600 dark:text-zinc-400">
-                    <label className="flex cursor-pointer items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={currentSkipActive}
-                        onChange={(e) =>
-                          updateAgentToolRoutingOptions(activeBinding.agentId, activeToolId, {
-                            skipActiveClientAccount: e.target.checked,
-                          })
-                        }
-                        className="rounded border-zinc-300 text-brand-600 focus:ring-brand-500"
-                      />
-                      <span>{t("agents.ui.skipActiveClient")}</span>
-                    </label>
-
-                    <label className="flex items-center gap-1">
-                      <span>{t("agents.ui.cooldown")}</span>
-                      <select
-                        aria-label={t("agents.ui.cooldownDuration")}
-                        value={currentCooldownSec}
-                        onChange={(e) =>
-                          updateAgentToolRoutingOptions(activeBinding.agentId, activeToolId, {
-                            cooldownSeconds: Number(e.target.value),
-                          })
-                        }
-                        className="field-input h-7 py-0 pl-2 font-mono text-[11px]"
-                      >
-                        <option value={30}>30s</option>
-                        <option value={60}>60s</option>
-                        <option value={90}>90s</option>
-                        <option value={120}>120s</option>
-                      </select>
-                    </label>
                   </div>
                 </div>
 

@@ -43,6 +43,7 @@ import {
   buildAgentConfigSnippets,
   buildLiveModelLabels,
   computeAgentExposedModels,
+  computeExposedModelsByAgent,
   formatScopedModelId,
   splitScopedModelId,
 } from "../../data/mockPoolData";
@@ -797,13 +798,10 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
   const currentSkipActive = activeAgentPool?.skipActiveClientAccount ?? true;
   const currentCooldownSec = activeAgentPool?.cooldownSeconds ?? 60;
 
-  const exposedByAgent = useMemo(() => {
-    const map = new Map<string, ReturnType<typeof computeAgentExposedModels>>();
-    for (const b of agentBindings) {
-      map.set(b.agentId, computeAgentExposedModels(b, pools, nowMs));
-    }
-    return map;
-  }, [agentBindings, pools, nowMs]);
+  const exposedByAgent = useMemo(
+    () => computeExposedModelsByAgent(agentBindings, pools, nowMs, liveModelLabels),
+    [agentBindings, pools, nowMs, liveModelLabels]
+  );
 
   // 账号库（账号 store）与号池工作区是两次独立装载：任一没到位都算「还在读」，
   // 否则会先按空集合渲染一版「没有资产 / 未绑定」，再跳成真实内容

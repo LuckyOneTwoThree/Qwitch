@@ -836,6 +836,32 @@ export function buildLiveModelLabels(
   return map;
 }
 
+/**
+ * 汇总「各 Agent 暴露给客户端的模型」。
+ *
+ * 左侧 Agent 列表、托盘面板都要按 Agent 展开这张表。**实时探测到的展示名必须一起传**
+ * （参数是必填的，不给就编译不过）：静态目录里的展示名是人工维护的兜底值，可能与上游
+ * 当前下发的名称不一致（例如上游把 `kimi-k3` 改名为 `Kimi K3.1`）。
+ * 漏传时列表里显示的是旧名字，与右侧详情页显示的实时名字对不上。
+ */
+export function computeExposedModelsByAgent(
+  bindings: Array<
+    Pick<AgentBinding, "agentId" | "mountedPoolIds" | "defaultModelKey">
+  >,
+  allPools: AccountPool[],
+  nowMs: number,
+  liveModelLabels: Map<string, string>
+): Map<string, AgentExposedModel[]> {
+  const map = new Map<string, AgentExposedModel[]>();
+  for (const b of bindings) {
+    map.set(
+      b.agentId,
+      computeAgentExposedModels(b, allPools, nowMs, liveModelLabels)
+    );
+  }
+  return map;
+}
+
 export function computeAgentExposedModels(
   binding: Pick<AgentBinding, "agentId" | "mountedPoolIds" | "defaultModelKey">,
   allPools: AccountPool[],

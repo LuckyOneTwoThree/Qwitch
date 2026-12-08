@@ -542,9 +542,12 @@ pub enum RoutingAttemptOutcome {
     SkippedActive,
     #[serde(rename = "skipped_incompatible")]
     SkippedIncompatible,
-    /// 上游返回了既非 429、也非鉴权失效的真实错误（HTTP 4xx/5xx）或请求未到达。
+    /// 上游返回了既非 429、也非鉴权失效的真实错误（HTTP 4xx/5xx）、请求未到达，
+    /// 或这一轮被上游中断（HTTP 200 + 错误帧 / 传输层中断）而没能正常完成。
+    ///
     /// 此前这类失败被错误地贴上 `Cooldown429` 标签，掩盖了诸如「端点 404 / 协议不匹配」
-    /// 的真实原因，排查时被误导为限流。现单独成类，detail 里保留真实状态码与响应片段。
+    /// 的真实原因，排查时被误导为限流；流式中断则一度被乐观记成 `ok`，与 failed 的
+    /// 轨迹自相矛盾。现单独成类，detail 里保留真实状态码与响应片段。
     #[serde(rename = "http_error")]
     HttpError,
 }

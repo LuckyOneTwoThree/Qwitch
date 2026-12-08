@@ -1084,6 +1084,113 @@ fn is_risk_challenge_response(code: u16, body: &str) -> bool {
         || lower.contains("risk_control")
 }
 
+/// 账号级不可用（封禁 / 停用）的默认冷却时长。
+///
+/// 上游通常会在文案里给出确切的恢复时间（见 [`account_unusable_recovery_ms`]），
+/// 只有拿不到时间戳时才用这个兜底值：半小时。
+const ACCOUNT_UNUSABLE_COOLDOWN_MS: i64 = 30 * 60 * 1000;
+
+/// 账号级不可用时，冷却时长的上限（30 天）。
+///
+/// 上游给的时间戳不一定可信（写错年份、写成本地时间当 UTC……）。超过这个上限就
+/// 按上限算，避免一个手滑的日期把账号永久踢出调度。
+const ACCOUNT_UNUSABLE_COOLDOWN_MAX_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// 判定一条上游错误文案是不是「**这个账号**用不了了」。
+///
+/// 真机证据（`gateway_request_logs` id=1918，lobsterai 账号被厂商封禁）：
+/// 「账号暂时无法使用相关服务，预计于 2026-12-09 09:47:47 (UTC+08:00) 恢复。
+///   请通过有道龙虾官方客户端或官网使用服务，勿通过第三方反向代理或插件转接、
+///   共享本账号的服务额度。再次出现异常使用可能导致永久停用。」
+///
+/// 这类失败与「请求本身有问题」不同：换账号重试没有意义（封禁的是账号），
+/// 重试同一个账号也没有意义（要等恢复时间）。不识别它的话，被封的账号会一直
+/// 排在第一优先级，每次请求都先白打它一次再失败。
+///
+/// 注意只匹配「账号…无法使用 / 封禁 / 停用」这类**账号状态**表述；
+/// 「勿通过第三方反向代理」只是厂商的合规提示，可能是任何错误都带的一句套话，
+/// 不能单独作为判据（否则一次普通错误就会把好账号冷却掉）。
+fn is_account_unusable_message(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    msg.contains("账号暂时无法使用")
+        || msg.contains("账号无法使用")
+        || msg.contains("账号不可用")
+        || msg.contains("账号已被封禁")
+        || msg.contains("账号被封禁")
+        || msg.contains("账号已封禁")
+        || msg.contains("账号已被停用")
+        || msg.contains("账号已停用")
+        || msg.contains("账号已被限制")
+        || msg.contains("账号异常")
+        || lower.contains("account has been banned")
+        || lower.contains("account is banned")
+        || lower.contains("account is unavailable")
+        || lower.contains("account temporarily unavailable")
+        || lower.contains("account has been suspended")
+        || lower.contains("account suspended")
+}
+
+/// 从上游文案里解析「账号恢复时间」，用于把冷却精确到那一刻。
+///
+/// 形如「预计于 2026-12-09 09:47:47 (UTC+08:00) 恢复」。
+/// 文案里的时区偏移从 `(UTC+08:00)` 里读；读不到就按 +08:00（实测文案如此）。
+fn account_unusable_recovery_ms(msg: &str) -> Option<i64> {
+    const DT_LEN: usize = 19; // "2026-12-09 09:47:47"
+    // 逐字符边界推进：中文文案里多字节字符很常见，按字节盲切会 panic。
+    for (i, _) in msg.char_indices() {
+        if i + DT_LEN > msg.len() {
+            break;
+        }
+        if !msg.is_char_boundary(i + DT_LEN) {
+            continue;
+        }
+        let window = &msg[i..i + DT_LEN];
+        let shape_ok = window
+            .as_bytes()
+            .iter()
+            .enumerate()
+            .all(|(idx, b)| match idx {
+                4 | 7 => *b == b'-',
+                10 => *b == b' ',
+                13 | 16 => *b == b':',
+                _ => b.is_ascii_digit(),
+            });
+        if shape_ok {
+            let tail = &msg[i + DT_LEN..];
+            // 「恢复」二字必须紧邻时间戳（最多 24 个字符内），避免误抓别处的时间
+            if let Some(rel) = tail.find("恢复") {
+                if rel <= 24 {
+                    let naive =
+                        chrono::NaiveDateTime::parse_from_str(window, "%Y-%m-%d %H:%M:%S").ok()?;
+                    // 时区提示写在时间戳与「恢复」之间：形如 " (UTC+08:00) "
+                    let offset = parse_utc_offset_hint(&tail[..rel]).unwrap_or(8 * 3600);
+                    let utc_secs = naive.and_utc().timestamp() - offset;
+                    return Some(utc_secs * 1000);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 从 `(UTC+08:00)` / `(UTC-05:00)` 里解析时区偏移秒数。
+fn parse_utc_offset_hint(text: &str) -> Option<i64> {
+    let start = text.find("(UTC")?;
+    let rest = &text[start..];
+    let end = rest.find(')')?;
+    let inner = &rest[4..end]; // "+08:00" / "-05:00"
+    let sign = match inner.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let body = &inner[1..];
+    let (hh, mm) = body.split_once(':')?;
+    let hh: i64 = hh.parse().ok()?;
+    let mm: i64 = mm.parse().ok()?;
+    Some(sign * (hh * 3600 + mm * 60))
+}
+
 /// 429 的冷却时长。
 ///
 /// 网页侧限流（豆包工作 / 码道这类把网页接口当 API 用的出口）恢复很快，
@@ -8371,6 +8478,37 @@ async fn handle_http_connection(
                             // 否则观测页会把被截断的请求统计成成功。
                             if let Some(last) = attempts.last_mut() {
                                 last.detail.push_str(&format!(" | 流中断：{reason}"));
+                                // attempt 之前是按「上游已响应」乐观记成 ok 的；这一轮既没完成、
+                                // 也没正常收尾，就不能留在 ok —— 否则 attempts 里躺着一个
+                                // 「成功」，和 failed 的 trace 自相矛盾。
+                                last.outcome = RoutingAttemptOutcome::HttpError;
+                            }
+                            // 账号级不可用（封禁 / 停用）→ 把这个账号冷却到上游给出的恢复时间。
+                            //
+                            // 不冷却的话，被封的账号仍是第一优先级、仍被计为「可用」，
+                            // 之后每个请求都先白打它一次、再把同样的错误抛给用户。
+                            if is_account_unusable_message(reason) {
+                                let now_ms = chrono::Utc::now().timestamp_millis();
+                                let until = account_unusable_recovery_ms(reason)
+                                    .filter(|t| *t > now_ms && *t - now_ms <= ACCOUNT_UNUSABLE_COOLDOWN_MAX_MS)
+                                    .unwrap_or(now_ms + ACCOUNT_UNUSABLE_COOLDOWN_MS);
+                                runtime.set_member_cooldown(&cand.account_id, until);
+                                let _ = db.append_action_log_keyed(
+                                    Some(&cand.account_id),
+                                    &cand.tool_id,
+                                    "upstream_account_ban",
+                                    "failed",
+                                    None,
+                                    &format!(
+                                        "上游报告该账号暂时无法使用相关服务，已置入冷却（{}）：{}",
+                                        chrono::DateTime::from_timestamp_millis(until)
+                                            .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+                                            .unwrap_or_else(|| "未知".into()),
+                                        reason
+                                    ),
+                                    None,
+                                    None,
+                                );
                             }
                             log_db_result(
                                 "update_trace_status",
@@ -12699,7 +12837,7 @@ mod tests {
                     .insert_header("content-type", "text/event-stream")
                     .set_body_string(concat!(
                         "event: error\n",
-                        "data: {\"type\":\"error\",\"error\":{\"message\":\"账号暂时无法使用相关服务\"}}\n\n"
+                        "data: {\"type\":\"error\",\"error\":{\"message\":\"账号暂时无法使用相关服务，预计于 2026-12-09 09:47:47 (UTC+08:00) 恢复。请通过有道龙虾官方客户端或官网使用服务，勿通过第三方反向代理或插件转接、共享本账号的服务额度。再次出现异常使用可能导致永久停用。\"}}\n\n"
                     )),
             )
             .mount(&mock)
@@ -12741,7 +12879,7 @@ mod tests {
                 auto_refresh_on_401: false,
                 fallback_api_key_enabled: false,
                 members: vec![CreatePoolMemberInput {
-                    account_id: acc.id,
+                    account_id: acc.id.clone(),
                     supported_models: vec!["lobsterai/deepseek-v4.1-flash".into()],
                     tier: MemberTier::T1Primary,
                 }],
@@ -12779,6 +12917,32 @@ mod tests {
         let traces = db.list_routing_traces(5).unwrap();
         let last = traces.first().expect("应有路由轨迹");
         assert_eq!(last.status, RoutingTraceStatus::Failed, "{last:?}");
+        // attempt 也不能留在「ok」：这一轮既没完成也没正常收尾
+        assert!(
+            last.attempts
+                .iter()
+                .all(|a| a.outcome != RoutingAttemptOutcome::Ok),
+            "失败的一轮里不该有 ok 的 attempt: {last:?}"
+        );
+        // 账号级封禁 → 该账号必须被冷却，且冷却到上游给出的恢复时间为止。
+        // 不冷却的话，被封的账号仍是第一优先级，之后每个请求都先白打它一次。
+        let cooldowns = rt.cooldown_snapshot();
+        let until = cooldowns
+            .get(&acc.id)
+            .copied()
+            .unwrap_or_else(|| panic!("被封禁的账号必须进入冷却: {cooldowns:?}"));
+        let expected = chrono::NaiveDate::from_ymd_opt(2026, 12, 9)
+            .expect("date")
+            .and_hms_opt(9, 47, 47)
+            .expect("time")
+            .and_utc()
+            .timestamp()
+            - 8 * 3600;
+        assert_eq!(
+            until,
+            expected * 1000,
+            "冷却应精确到上游给出的恢复时间"
+        );
 
         rt.stop_server();
         let _ = std::fs::remove_dir_all(root);
@@ -13085,6 +13249,70 @@ mod tests {
     }
 
     /// 回归：正常内容帧不能被误判成错误帧。
+    #[test]
+    fn account_unusable_message_recognizes_real_upstream_ban_text() {
+        // 真机原文（gateway_request_logs id=1918，lobsterai）
+        let real = "账号暂时无法使用相关服务，预计于 2026-12-09 09:47:47 (UTC+08:00) 恢复。请通过有道龙虾官方客户端或官网使用服务，勿通过第三方反向代理或插件转接、共享本账号的服务额度。再次出现异常使用可能导致永久停用。";
+        assert!(is_account_unusable_message(real), "{real}");
+
+        // 请求级 / 模型级错误**不是**账号级问题，不能据此冷却账号
+        for msg in [
+            "上下文过长，请压缩上下文后重试",
+            "model_not_found: 模型不存在",
+            "invalid_api_key",
+            "勿通过第三方反向代理使用本服务", // 只是合规提示，不能单独判据
+            "上游流式传输中断：connection reset by peer",
+        ] {
+            assert!(
+                !is_account_unusable_message(msg),
+                "不该判成账号不可用: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn account_unusable_recovery_time_is_parsed_from_upstream_text() {
+        let real = "账号暂时无法使用相关服务，预计于 2026-12-09 09:47:47 (UTC+08:00) 恢复。请通过有道龙虾官方客户端或官网使用服务。";
+        let expected = chrono::NaiveDate::from_ymd_opt(2026, 12, 9)
+            .expect("date")
+            .and_hms_opt(9, 47, 47)
+            .expect("time")
+            .and_utc()
+            .timestamp()
+            - 8 * 3600;
+        assert_eq!(
+            account_unusable_recovery_ms(real),
+            Some(expected * 1000),
+            "应按文案里的 (UTC+08:00) 解析"
+        );
+
+        // 没有时间戳 → 交给调用方用兜底冷却
+        assert_eq!(
+            account_unusable_recovery_ms("账号暂时无法使用相关服务"),
+            None
+        );
+        // 时间戳离「恢复」太远 → 不认（避免误抓别处的日期）
+        assert_eq!(
+            account_unusable_recovery_ms("2026-12-09 09:47:47 是别处的日期，与本条错误无关"),
+            None
+        );
+    }
+
+    #[test]
+    fn account_unusable_recovery_time_handles_other_utc_offsets() {
+        let expected = chrono::NaiveDate::from_ymd_opt(2026, 12, 9)
+            .expect("date")
+            .and_hms_opt(9, 47, 47)
+            .expect("time")
+            .and_utc()
+            .timestamp()
+            + 5 * 3600; // UTC-05:00 → 真实时刻比 UTC 晚 5 小时
+        assert_eq!(
+            account_unusable_recovery_ms("账号已被封禁，预计于 2026-12-09 09:47:47 (UTC-05:00) 恢复"),
+            Some(expected * 1000)
+        );
+    }
+
     #[test]
     fn upstream_error_frame_detection_ignores_normal_chunks() {        let ok = b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n";
         assert!(upstream_error_frame_message(ok).is_none());

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildLiveModelLabels,
   computeAgentExposedModels,
+  computeExposedModelsByAgent,
   formatScopedModelId,
   getCatalogModelsForTool,
   splitScopedModelId,
@@ -103,6 +104,32 @@ describe("模型目录：实时探测结果优先", () => {
       Date.now()
     );
     expect(withoutLive[0]?.displayName).not.toContain("（实时）");
+  });
+
+  it("computeExposedModelsByAgent 汇总各 Agent 时也用实时探测名", () => {
+    // 回归：左侧 Agent 列表之前直接调 computeAgentExposedModels 且**漏传**
+    // liveModelLabels，列表里显示的是静态兜底目录里的旧名字，与右侧详情页
+    // 显示的实时名字对不上。
+    const pool = makePool();
+    const labels = buildLiveModelLabels([candidate]);
+    const bindings = [
+      { agentId: "opencode", mountedPoolIds: ["pool-1"], defaultModelKey: null },
+    ];
+    const withLive = computeExposedModelsByAgent(bindings, [pool], Date.now(), labels);
+    expect(withLive.get("opencode")?.[0]?.displayName).toContain(
+      "Kimi K3（实时）"
+    );
+
+    // 无实时数据时回落到静态目录展示名
+    const withoutLive = computeExposedModelsByAgent(
+      bindings,
+      [pool],
+      Date.now(),
+      new Map()
+    );
+    expect(withoutLive.get("opencode")?.[0]?.displayName).not.toContain(
+      "（实时）"
+    );
   });
 
   it("getCatalogModelsForTool 同工具多账号时保留更完整的多档位实时上下文", () => {

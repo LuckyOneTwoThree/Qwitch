@@ -278,23 +278,37 @@ pub fn select_candidates_for_request_with_context(
     );
     let mut used_explicit_fallback = false;
 
+    // 降级模型本身被用户在模型策略里禁用时，不能再拿它兜底。
+    //
+    // 主模型的 `enabled=0` 是在上面判掉的，但降级模型走的是另一条路径：
+    // 旧实现直接 `collect_for_model(fb)`，完全不看 fb 自己有没有被禁用 →
+    // 用户明明在「模型策略」里关掉了这个模型，请求还是照样落到它身上
+    // （与「已禁用模型被静默复活」是同一类缺陷）。
+    let fallback_model_disabled = |fb: &str| {
+        pool.model_policies
+            .iter()
+            .any(|p| p.model_id == fb && !p.enabled)
+    };
+
     if candidates.is_empty() {
         if let Some(fb) = policy.and_then(|p| p.fallback_model_id.as_deref()) {
-            let mut fb_skipped = Vec::new();
-            let fb_candidates = collect_for_model(
-                pool,
-                fb,
-                cooldowns,
-                now_ms,
-                features,
-                running_clients,
-                &mut fb_skipped,
-            );
-            if !fb_candidates.is_empty() {
-                used_explicit_fallback = true;
-                effective_model = fb.to_string();
-                candidates = fb_candidates;
-                skipped_attempts.extend(fb_skipped);
+            if !fallback_model_disabled(fb) {
+                let mut fb_skipped = Vec::new();
+                let fb_candidates = collect_for_model(
+                    pool,
+                    fb,
+                    cooldowns,
+                    now_ms,
+                    features,
+                    running_clients,
+                    &mut fb_skipped,
+                );
+                if !fb_candidates.is_empty() {
+                    used_explicit_fallback = true;
+                    effective_model = fb.to_string();
+                    candidates = fb_candidates;
+                    skipped_attempts.extend(fb_skipped);
+                }
             }
         }
     }
@@ -320,6 +334,11 @@ pub fn select_candidates_for_request_with_context(
 
     let diagnostic_reason = if candidates.is_empty() {
         Some(match policy.and_then(|p| p.fallback_model_id.as_deref()) {
+            Some(fb) if fallback_model_disabled(fb) => {
+                format!(
+                    "主模型「{requested_model}」当前无可用账号，其显式降级模型「{fb}」已被用户在模型策略中禁用"
+                )
+            }
             Some(fb) => {
                 format!("主模型「{requested_model}」与显式降级模型「{fb}」当前均无可用账号")
             }
@@ -622,6 +641,112 @@ mod tests {
         assert!(fb_plan.used_explicit_fallback);
         assert_eq!(fb_plan.effective_model, "claude-sonnet-4.6");
         assert_eq!(fb_plan.candidates[0].account_id, "sonnet-acc");
+    }
+
+    /// 降级模型本身被用户在「模型策略」里禁用时，不能再拿它兜底。
+    ///
+    /// 回归：主模型的 `enabled=0` 一直是判掉的，但降级模型走的是另一条路径，
+    /// 旧实现直接 `collect_for_model(fb)`、完全不看 fb 自己有没有被禁用 →
+    /// 用户明明关掉了这个模型，请求还是照样落到它身上。
+    #[test]
+    fn disabled_fallback_model_is_not_used_as_fallback() {
+        let mut pool = AccountPool {
+            id: "p1".into(),
+            slug: "p1".into(),
+            name: "降级禁用测试".into(),
+            description: "".into(),
+            scene_tag: "Coding".into(),
+            enabled: true,
+            strategy: PoolStrategy::Order,
+            affinity_mode: AffinityMode::Off,
+            skip_active_client_account: false,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: true,
+            fallback_api_key_enabled: false,
+            model_policies: vec![
+                PoolModelPolicy {
+                    model_id: "claude-opus-4.6".into(),
+                    enabled: true,
+                    fallback_model_id: None,
+                    claude_alias_id: None,
+                    default_thinking: None,
+                },
+                PoolModelPolicy {
+                    model_id: "claude-sonnet-4.6".into(),
+                    enabled: true,
+                    fallback_model_id: None,
+                    claude_alias_id: None,
+                    default_thinking: None,
+                },
+            ],
+            members: vec![
+                make_member(
+                    "opus-acc",
+                    "workbuddy",
+                    MemberTier::T1Primary,
+                    1,
+                    50,
+                    &["claude-opus-4.6"],
+                ),
+                make_member(
+                    "sonnet-acc",
+                    "workbuddy",
+                    MemberTier::T1Primary,
+                    2,
+                    90,
+                    &["claude-sonnet-4.6"],
+                ),
+            ],
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: "".into(),
+        };
+
+        let mut cooldowns = HashMap::new();
+        cooldowns.insert("opus-acc".into(), 999_999);
+
+        // 配置显式降级
+        pool.model_policies[0].fallback_model_id = Some("claude-sonnet-4.6".into());
+        // 但降级模型本身已被用户禁用
+        pool.model_policies[1].enabled = false;
+
+        let plan = select_candidates_for_request(
+            &pool,
+            "claude-opus-4.6",
+            None,
+            &cooldowns,
+            &HashMap::new(),
+            1000,
+        );
+        assert!(
+            plan.candidates.is_empty(),
+            "被禁用的降级模型不能被拿来兜底: {:?}",
+            plan.candidates
+                .iter()
+                .map(|c| c.account_id.clone())
+                .collect::<Vec<_>>()
+        );
+        assert!(!plan.used_explicit_fallback);
+        assert!(
+            plan.diagnostic_reason
+                .unwrap()
+                .contains("已被用户在模型策略中禁用"),
+            "诊断要指出降级模型被禁用"
+        );
+
+        // 把降级模型重新启用 → 兜底恢复可用
+        pool.model_policies[1].enabled = true;
+        let ok_plan = select_candidates_for_request(
+            &pool,
+            "claude-opus-4.6",
+            None,
+            &cooldowns,
+            &HashMap::new(),
+            1000,
+        );
+        assert!(ok_plan.used_explicit_fallback);
+        assert_eq!(ok_plan.candidates[0].account_id, "sonnet-acc");
     }
 
     #[test]

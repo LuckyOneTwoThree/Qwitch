@@ -624,6 +624,10 @@ export const zhCN = {
   "gatewayPort.unchangedTitle": "端口与当前运行端口相同",
   "gatewayPort.applying": "应用中…",
   "gatewayPort.applyBtn": "应用端口",
+  "gatewayPort.selfInUse": "当前网关正在使用该端口",
+  "gatewayPort.available": "端口可用",
+  "gatewayPort.portInUse": "端口 {port} 已被其它进程占用",
+  "gatewayPort.probeFailed": "端口检测失败：{err}",
 
   // ---- 配置对比弹窗 ----
   "configDiff.titleRepair": "修复 {name} 配置漂移",

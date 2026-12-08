@@ -501,12 +501,12 @@ pub async fn check_gateway_port_available_cmd(
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => Ok(GatewayPortCheck {
                 available: false,
                 in_use_by_self: false,
-                message: format!("端口 {port} 已被其它进程占用"),
+                message: format!("ERR_PORT_IN_USE|{port}"),
             }),
             Err(e) => Ok(GatewayPortCheck {
                 available: false,
                 in_use_by_self: false,
-                message: format!("端口检测失败：{e}"),
+                message: format!("ERR_PORT_CHECK_FAILED|{e}"),
             }),
         }
     })

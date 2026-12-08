@@ -626,6 +626,10 @@ export const zhTW: MessageDictionary = {
   "gatewayPort.unchangedTitle": "連接埠與目前執行連接埠相同",
   "gatewayPort.applying": "套用中…",
   "gatewayPort.applyBtn": "套用連接埠",
+  "gatewayPort.selfInUse": "目前閘道器正在使用該連接埠",
+  "gatewayPort.available": "連接埠可用",
+  "gatewayPort.portInUse": "連接埠 {port} 已被其他程序佔用",
+  "gatewayPort.probeFailed": "連接埠偵測失敗：{err}",
 
   // ---- 設定對比彈窗 ----
   "configDiff.titleRepair": "修復 {name} 設定漂移",

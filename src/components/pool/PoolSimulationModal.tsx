@@ -51,7 +51,9 @@ export function PoolSimulationModal({
   const nowMs = useCooldownNowMs();
   const { pools, agentBindings, gateway, runPoolSimulation } = usePoolPrototype();
 
-  const [agentId, setAgentId] = useState<TargetAgentId>("dsh");
+  const [agentId, setAgentId] = useState<TargetAgentId>(
+    () => agentBindings[0]?.agentId ?? "dsh"
+  );
   const [poolId, setPoolId] = useState<string>(defaultPoolId || pools[0]?.id || "");
   const [modelId, setModelId] = useState<string>(defaultModelId || "");
   const [prompt, setPrompt] = useState<string>(t(PRESET_PROMPT_KEYS[0]));
@@ -60,10 +62,19 @@ export function PoolSimulationModal({
   const [sessionSeq, setSessionSeq] = useState<number>(1);
   const [turnCount, setTurnCount] = useState<number>(0);
   const [runningStep, setRunningStep] = useState<number>(0);
+  const [simulating, setSimulating] = useState<boolean>(false);
   const [resultTrace, setResultTrace] = useState<RoutingTraceItem | null>(null);
 
   const poolsRef = useRef(pools);
   poolsRef.current = pools;
+  const simSeqRef = useRef(0);
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -81,6 +92,13 @@ export function PoolSimulationModal({
     setTurnCount(0);
     setSessionSeq((s) => s + 1);
   }, [open, defaultPoolId, defaultModelId]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (!agentBindings.some((b) => b.agentId === agentId) && agentBindings[0]) {
+      setAgentId(agentBindings[0].agentId);
+    }
+  }, [open, agentBindings, agentId]);
 
   useEffect(() => {
     if (runningStep <= 0 || runningStep >= 5) return;
@@ -126,20 +144,29 @@ export function PoolSimulationModal({
   };
 
   const executeSimulation = async (overrideFailureMode?: RunPoolSimulationInput["failureMode"]) => {
-    if (!activePool || !effectiveModelId) return;
+    if (simulating || !activePool || !effectiveModelId) return;
+    const seq = ++simSeqRef.current;
     const modeToRun = overrideFailureMode ?? failureMode;
     // 先启动进度动画，再等后端权威结果（真机路径会走一次 IPC）
+    setSimulating(true);
     setRunningStep(1);
-    const res = await runPoolSimulation({
-      agentId,
-      poolId: activePool.id,
-      modelId: effectiveModelId,
-      prompt,
-      failureMode: modeToRun,
-      sessionKey: `sim-session-${sessionSeq}`,
-    });
-    setResultTrace(res.trace);
-    setTurnCount((c) => c + 1);
+    try {
+      const res = await runPoolSimulation({
+        agentId,
+        poolId: activePool.id,
+        modelId: effectiveModelId,
+        prompt,
+        failureMode: modeToRun,
+        sessionKey: `sim-session-${sessionSeq}`,
+      });
+      if (!aliveRef.current || simSeqRef.current !== seq) return;
+      setResultTrace(res.trace);
+      setTurnCount((c) => c + 1);
+    } finally {
+      if (aliveRef.current && simSeqRef.current === seq) {
+        setSimulating(false);
+      }
+    }
   };
 
   const pipelineSteps = [
@@ -236,8 +263,8 @@ export function PoolSimulationModal({
             {selectedAgent && (
               <div className="flex items-center justify-between rounded-lg bg-zinc-100/80 px-2.5 py-1.5 text-[11px] dark:bg-zinc-800/70">
                 <span className="text-zinc-500 dark:text-zinc-400">{t("sim.ingressProtocol")}</span>
-                <span className={`badge ${WIRE_PROTOCOL_META[selectedAgent.protocol].badgeClass}`}>
-                  {WIRE_PROTOCOL_META[selectedAgent.protocol].label}
+                <span className={`badge ${WIRE_PROTOCOL_META[selectedAgent.protocol]?.badgeClass ?? "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"}`}>
+                  {WIRE_PROTOCOL_META[selectedAgent.protocol]?.label ?? selectedAgent.protocol}
                 </span>
               </div>
             )}
@@ -457,8 +484,8 @@ export function PoolSimulationModal({
                           {att.accountLabel}
                         </span>
                         {att.tier && (
-                          <span className={`badge ${MEMBER_TIER_META[att.tier].badgeClass}`}>
-                            {MEMBER_TIER_META[att.tier].shortLabel}
+                          <span className={`badge ${MEMBER_TIER_META[att.tier]?.badgeClass ?? "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"}`}>
+                            {MEMBER_TIER_META[att.tier]?.shortLabel ?? att.tier}
                           </span>
                         )}
                         <span className="font-mono text-[11px] text-zinc-500">{att.model}</span>

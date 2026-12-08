@@ -125,7 +125,7 @@ export function TrayPopover({
   const {
     gateway,
     pools,
-    agentBindings,
+    agentBindings: rawAgentBindings,
     traces,
     toggleGateway,
     gatewayBusy,
@@ -139,6 +139,13 @@ export function TrayPopover({
     restartRunningDesktopAgents,
     refreshAgentRunning,
   } = usePoolPrototype();
+  const agentBindings = useMemo(() => {
+    void pluginCatalog;
+    return rawAgentBindings.filter((binding) => {
+      const plugin = getPluginById(binding.agentId);
+      return !plugin || (plugin.added !== false && plugin.enabled !== false);
+    });
+  }, [rawAgentBindings, pluginCatalog]);
   const {
     installing: updateInstalling,
     runPrimaryAction: runUpdatePrimaryAction,

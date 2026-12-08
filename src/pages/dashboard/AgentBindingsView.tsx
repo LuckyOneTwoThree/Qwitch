@@ -945,7 +945,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
    * 点击后展开同一套控件。此前窄窗把整块筛选区 `hidden` 掉了，
    * 导致窄窗口下既不能搜索也不能筛选，用户会以为搜索失效。
    */
-  const renderAgentRailFilters = () => (
+  const renderAgentRailFilters = (isHidden = false) => (
     <>
       <div className="relative">
         <Search
@@ -955,7 +955,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
         <input
           type="text"
           value={agentSearch}
-          tabIndex={agentRailCollapsed ? -1 : undefined}
+          tabIndex={isHidden ? -1 : undefined}
           onChange={(e) => setAgentSearch(e.target.value)}
           aria-label={t("agents.ui.filterAgentClient")}
           placeholder={t("agents.ui.searchAgentPlaceholder")}
@@ -964,7 +964,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
         {agentSearch && (
           <button
             type="button"
-            tabIndex={agentRailCollapsed ? -1 : undefined}
+            tabIndex={isHidden ? -1 : undefined}
             aria-label={t("agents.ui.clearAgentSearch")}
             onClick={() => setAgentSearch("")}
             className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-zinc-400 transition hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
@@ -991,7 +991,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             <button
               key={item.id}
               type="button"
-              tabIndex={agentRailCollapsed ? -1 : undefined}
+              tabIndex={isHidden ? -1 : undefined}
               aria-pressed={agentStatusFilter === item.id}
               onClick={() => setAgentStatusFilter(item.id)}
               className={`chip ${agentStatusFilter === item.id ? "chip-active" : ""}`}
@@ -1213,7 +1213,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
             }`}
           >
             <div className="min-h-0 space-y-1.5 overflow-hidden">
-              {renderAgentRailFilters()}
+              {renderAgentRailFilters(agentRailCollapsed)}
             </div>
           </div>
 
@@ -1259,9 +1259,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                 </div>
               )}
               {(() => {
-                const visibleBindings = agentRailCollapsed
-                  ? agentBindings
-                  : agentBindings.filter((b) => {
+                const visibleBindings = agentBindings.filter((b) => {
                       if (agentStatusFilter !== "all" && b.status !== agentStatusFilter) {
                         return false;
                       }

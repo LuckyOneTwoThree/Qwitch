@@ -70,17 +70,24 @@ export function CommandPalette({
     return [...map.entries()];
   }, [filtered]);
 
+  const ranActionRef = useRef(false);
+
   useEffect(() => {
     if (!open) {
       setQuery("");
       setActive(0);
       const prev = previousFocusRef.current;
       previousFocusRef.current = null;
+      if (ranActionRef.current) {
+        ranActionRef.current = false;
+        return;
+      }
       if (prev && prev.isConnected) {
         prev.focus();
       }
       return;
     }
+    ranActionRef.current = false;
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     inputRef.current?.focus();
@@ -106,6 +113,7 @@ export function CommandPalette({
   const runAt = (index: number) => {
     const target = filtered[index];
     if (!target) return;
+    ranActionRef.current = true;
     onClose();
     // 先关闭再执行：动作可能触发路由跳转或打开抽屉，先关面板避免遮罩残留
     target.run();

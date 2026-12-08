@@ -942,6 +942,8 @@ export function PoolPrototypeProvider({
   const opSeqRef = useRef(0);
   // 模型勾选的合并写入队列（key = agentId:toolId）
   const pendingModelWritesRef = useRef<Map<string, PendingModelWrite>>(new Map());
+  const modelWriteGenRef = useRef<Map<string, number>>(new Map());
+  const modelFlushPromiseRef = useRef<Promise<void>>(Promise.resolve());
   const modelWriteTimerRef = useRef<number | null>(null);
   // 抑制「本次命令自己触发的重复刷新」，只吞自己那一次事件（见 eventRefreshGuard）
   const selfEventGuardRef = useRef<SelfEventGuard>(EMPTY_GUARD);
@@ -1154,27 +1156,39 @@ export function PoolPrototypeProvider({
    * 单次写库 + 写 Agent 配置 + 回读快照约 200ms；连点 5 个模型会串成秒级。
    * 这里以 250ms 为窗口只下发最终列表一次，乐观更新已在前端即时生效。
    */
-  const flushModelWrites = useCallback(() => {
+  const flushModelWrites = useCallback((): Promise<void> => {
     if (modelWriteTimerRef.current !== null) {
       window.clearTimeout(modelWriteTimerRef.current);
       modelWriteTimerRef.current = null;
     }
-    if (pendingModelWritesRef.current.size === 0) return;
-    const pending = Array.from(pendingModelWritesRef.current.values());
-    pendingModelWritesRef.current.clear();
-    void (async () => {
-      for (const write of pending) {
+    if (pendingModelWritesRef.current.size === 0) {
+      return modelFlushPromiseRef.current;
+    }
+    const entries = Array.from(pendingModelWritesRef.current.entries()).map(([key, write]) => ({
+      key,
+      write,
+      gen: modelWriteGenRef.current.get(key) ?? 0,
+    }));
+    const nextRun = modelFlushPromiseRef.current.then(async () => {
+      for (const { key, write, gen } of entries) {
+        if ((modelWriteGenRef.current.get(key) ?? 0) !== gen) continue;
+        if (pendingModelWritesRef.current.get(key) !== write) continue;
+        // 仅在真正下发本条前移除自己，保留后续未落盘工具的乐观状态不被回写覆盖
+        pendingModelWritesRef.current.delete(key);
         const ok = await syncWorkspaceCommand("set_agent_tool_models_cmd", {
           agentId: write.agentId,
           toolId: write.toolId,
           modelIds: write.modelIds,
           defaultModelKey: write.defaultModelKey,
         });
+        if ((modelWriteGenRef.current.get(key) ?? 0) !== gen) continue;
         if (ok && !write.silent) {
           notify(write.message, "success");
         }
       }
-    })();
+    });
+    modelFlushPromiseRef.current = nextRun.catch(() => {});
+    return nextRun;
   }, [notify, syncWorkspaceCommand]);
 
   const queueModelWrite = useCallback(
@@ -1185,7 +1199,7 @@ export function PoolPrototypeProvider({
       }
       modelWriteTimerRef.current = window.setTimeout(() => {
         modelWriteTimerRef.current = null;
-        flushModelWrites();
+        void flushModelWrites();
       }, MODEL_WRITE_DEBOUNCE_MS);
     },
     [flushModelWrites]
@@ -1197,6 +1211,16 @@ export function PoolPrototypeProvider({
       for (const key of Array.from(pendingModelWritesRef.current.keys())) {
         if (toolId ? key === prefix : key.startsWith(prefix)) {
           pendingModelWritesRef.current.delete(key);
+          modelWriteGenRef.current.set(key, (modelWriteGenRef.current.get(key) ?? 0) + 1);
+        }
+      }
+      if (toolId) {
+        modelWriteGenRef.current.set(prefix, (modelWriteGenRef.current.get(prefix) ?? 0) + 1);
+      } else {
+        for (const key of Array.from(modelWriteGenRef.current.keys())) {
+          if (key.startsWith(prefix)) {
+            modelWriteGenRef.current.set(key, (modelWriteGenRef.current.get(key) ?? 0) + 1);
+          }
         }
       }
       if (pendingModelWritesRef.current.size === 0 && modelWriteTimerRef.current !== null) {
@@ -1204,6 +1228,12 @@ export function PoolPrototypeProvider({
         modelWriteTimerRef.current = null;
       }
       return;
+    }
+    for (const key of Array.from(pendingModelWritesRef.current.keys())) {
+      modelWriteGenRef.current.set(key, (modelWriteGenRef.current.get(key) ?? 0) + 1);
+    }
+    for (const key of Array.from(modelWriteGenRef.current.keys())) {
+      modelWriteGenRef.current.set(key, (modelWriteGenRef.current.get(key) ?? 0) + 1);
     }
     pendingModelWritesRef.current.clear();
     if (modelWriteTimerRef.current !== null) {
@@ -1213,7 +1243,9 @@ export function PoolPrototypeProvider({
   }, []);
 
   // 卸载前把未下发的勾选写回，避免「点了但没保存」
-  useEffect(() => () => flushModelWrites(), [flushModelWrites]);
+  useEffect(() => () => {
+    void flushModelWrites();
+  }, [flushModelWrites]);
 
   useEffect(() => {
     if (!isTauriRuntime) return;
@@ -1471,11 +1503,26 @@ export function PoolPrototypeProvider({
       }
       try {
         const { invoke } = await import("@tauri-apps/api/core");
-        return await invoke<{
+        const res = await invoke<{
           available: boolean;
           inUseBySelf: boolean;
           message: string;
         }>("check_gateway_port_available_cmd", { port });
+        let localizedMessage = res.message;
+        if (res.inUseBySelf) {
+          localizedMessage = t("gatewayPort.selfInUse");
+        } else if (res.available) {
+          localizedMessage = t("gatewayPort.available");
+        } else if (res.message.startsWith("ERR_PORT_IN_USE|")) {
+          const usedPort = res.message.slice("ERR_PORT_IN_USE|".length) || String(port);
+          localizedMessage = t("gatewayPort.portInUse", { port: usedPort });
+        } else if (res.message.startsWith("ERR_PORT_CHECK_FAILED|")) {
+          const detail = res.message.slice("ERR_PORT_CHECK_FAILED|".length);
+          localizedMessage = t("gatewayPort.probeFailed", { err: detail });
+        } else {
+          localizedMessage = localizeBackendError(res.message);
+        }
+        return { ...res, message: localizedMessage };
       } catch (err) {
         return {
           available: false,
@@ -2356,6 +2403,7 @@ export function PoolPrototypeProvider({
   const clearAgentWiring = useCallback(
     (agentId: TargetAgentId, mode: "restore" | "force") => {
       if (!isTauriRuntime) return;
+      cancelPendingModelWrites(agentId);
       void (async () => {
         const seq = ++opSeqRef.current;
         try {
@@ -2378,7 +2426,7 @@ export function PoolPrototypeProvider({
         }
       })();
     },
-    [applyWorkspaceState, isTauriRuntime, notify]
+    [applyWorkspaceState, cancelPendingModelWrites, isTauriRuntime, notify]
   );
 
   const clearAllAgentWiring = useCallback(
@@ -3332,13 +3380,15 @@ export function PoolPrototypeProvider({
       notify(t("pool.toast.defaultModelSet", { tool: toolLabel, model: bare }), "success");
 
       cancelPendingModelWrites(agentId, toolId);
-      flushModelWrites();
-      void syncWorkspaceCommand("set_agent_tool_models_cmd", {
-        agentId,
-        toolId,
-        modelIds: nextModels,
-        defaultModelKey: nextDefaultKey,
-      });
+      void (async () => {
+        await flushModelWrites();
+        await syncWorkspaceCommand("set_agent_tool_models_cmd", {
+          agentId,
+          toolId,
+          modelIds: nextModels,
+          defaultModelKey: nextDefaultKey,
+        });
+      })();
     },
     [cancelPendingModelWrites, candidates, flushModelWrites, getAgentToolEnabledModelIds, notify, syncWorkspaceCommand]
   );
@@ -3413,16 +3463,18 @@ export function PoolPrototypeProvider({
         notify(toastMsg, "success");
       }
 
-      flushModelWrites();
-      void syncWorkspaceCommand("update_agent_tool_schedule_cmd", {
-        agentId,
-        toolId,
-        orderedAccountIds: orderedAccIds,
-        enabledAccountIds: enabledAccIds,
-        strategy: patch?.strategy ?? null,
-        skipActiveClientAccount: patch?.skipActiveClientAccount ?? null,
-        cooldownSeconds: patch?.cooldownSeconds ?? null,
-      });
+      void (async () => {
+        await flushModelWrites();
+        await syncWorkspaceCommand("update_agent_tool_schedule_cmd", {
+          agentId,
+          toolId,
+          orderedAccountIds: orderedAccIds,
+          enabledAccountIds: enabledAccIds,
+          strategy: patch?.strategy ?? null,
+          skipActiveClientAccount: patch?.skipActiveClientAccount ?? null,
+          cooldownSeconds: patch?.cooldownSeconds ?? null,
+        });
+      })();
     },
     [candidates, flushModelWrites, notify, syncWorkspaceCommand]
   );
@@ -3630,7 +3682,7 @@ export function PoolPrototypeProvider({
         ? sourceModels.filter((id) => catalog.has(id))
         : sourceModels;
       if (models.length === 0) return null;
-      const sourceDefaultKey = rawBindings.find((b) => b.agentId === fromAgentId)
+      const sourceDefaultKey = rawBindingsRef.current.find((b) => b.agentId === fromAgentId)
         ?.defaultModelKey;
       let defaultModelId: string | null = null;
       if (sourceDefaultKey) {
@@ -3644,7 +3696,7 @@ export function PoolPrototypeProvider({
       }
       return { models, defaultModelId };
     },
-    [candidates, getAgentToolEnabledModelIds, rawBindings]
+    [candidates, getAgentToolEnabledModelIds]
   );
 
   const copyAgentToolModelPlan = useCallback(
@@ -3673,7 +3725,7 @@ export function PoolPrototypeProvider({
 
       setAgentToolModels(toAgentId, toolId, plan.models, {
         preferredDefaultModelId: plan.defaultModelId,
-        silent,
+        silent: true,
         skipWrite: opts?.skipWrite,
       });
 

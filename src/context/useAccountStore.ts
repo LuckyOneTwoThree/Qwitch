@@ -1757,13 +1757,13 @@ export function useAccountStore({
       if (startupAutoRunDoneRef.current) return;
       startupAutoRunDoneRef.current = true;
       const currentSettings = appSettingsRef.current;
+      if (batchRunningRef.current) return;
       const hasRefreshable = accountsRef.current.some((a) => {
         if (a.status !== "active" || a.hasApiToken === false) return false;
         const ad = adaptersRef.current.find((item) => item.id === a.toolId);
         return ad?.capabilities.supportsQuotaQuery === true;
       });
-      if (!hasRefreshable || batchRunningRef.current) return;
-      if (currentSettings.autoRefreshOnStartup) {
+      if (currentSettings.autoRefreshOnStartup && hasRefreshable) {
         pendingAutoClaimRef.current = Boolean(currentSettings.autoClaimDaily);
         void refreshAllQuotasRef.current().then((started) => {
           if (!started) {

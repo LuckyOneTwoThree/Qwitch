@@ -23,6 +23,8 @@ import { useFeedback, useQwitch } from "../../context/QwitchContext";
 import { ToolBrandIcon } from "../ToolBrandIcon";
 import { OverflowMenu } from "../ui/OverflowMenu";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { DoubaoManualClaimModal } from "../DoubaoManualClaimModal";
+import { isManualClaimOnlyTool } from "../../domain/selectors";
 import { usePresence } from "../ui/usePresence";
 import { formatRelativeSyncTime, isSnapshotStale } from "../../domain/time";
 import { getToolBrandMeta } from "../../domain/toolRegistry";
@@ -33,7 +35,6 @@ import {
   LEDGER_TONE_TEXT,
   claimAvailability,
   formatQuotaNumber,
-  toQuotaView,
   toStatusView,
   waterTone,
   type LedgerQuotaView,
@@ -193,6 +194,7 @@ export function AccountDrawer({
   // 渲染期不能调 Date.now()（不纯，会在每次重渲染时产生不同结果）
   const [nowMs, setNowMs] = React.useState<number | null>(null);
   const [confirmDelete, setConfirmDelete] = React.useState(false);
+  const [manualClaimOpen, setManualClaimOpen] = React.useState(false);
   const panelRef = useRef<HTMLElement | null>(null);
   const [cachedAccount, setCachedAccount] = React.useState<AccountSummary | null>(accountProp);
   const open = Boolean(accountProp);
@@ -266,7 +268,6 @@ export function AccountDrawer({
 
   const isClosing = state === "closed";
 
-  const quota = toQuotaView(account);
   const status = toStatusView(account, adapters);
   const claim = claimAvailability(account, adapters);
   const toolMeta = getToolBrandMeta(account.toolId, adapters);
@@ -481,12 +482,14 @@ export function AccountDrawer({
 
             {buckets.length > 0 ? (
               <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]">
-                {buckets.map((b) => (
-                  <BucketRow
-                    key={b.key}
-                    quota={{
-                      kind:
-                        quota.kind === "claim"
+                {buckets.map((b) => {
+                  const isClaimBucket =
+                    account.toolId === "qoder_cn" && b.key === "daily_credits";
+                  return (
+                    <BucketRow
+                      key={b.key}
+                      quota={{
+                        kind: isClaimBucket
                           ? "claim"
                           : b.unit === "%"
                             ? "percent"
@@ -495,22 +498,22 @@ export function AccountDrawer({
                               : b.total > 0
                                 ? "ratio"
                                 : "balance",
-                      pct:
-                        quota.kind === "claim"
+                        pct: isClaimBucket
                           ? null
                           : b.unit === "%"
                             ? Math.max(0, Math.min(100, Math.round(b.remaining)))
                             : b.hasTotal === false || b.total <= 0
                               ? null
                               : Math.max(0, Math.min(100, Math.round((b.remaining / b.total) * 100))),
-                      remaining: b.remaining,
-                      total: b.total,
-                      unit: b.unit,
-                      extraBuckets: 0,
-                      bucketLabel: b.label,
-                    }}
-                  />
-                ))}
+                        remaining: b.remaining,
+                        total: b.total,
+                        unit: b.unit,
+                        extraBuckets: 0,
+                        bucketLabel: b.label,
+                      }}
+                    />
+                  );
+                })}
               </div>
             ) : (
               <p className="text-[11.5px] text-zinc-500 dark:text-zinc-400">
@@ -667,14 +670,23 @@ export function AccountDrawer({
           {claim === "ready" || claim === "verify" ? (
             <button
               type="button"
-              onClick={() => void claimDailyBatch([account.id])}
+              onClick={() => {
+                if (isManualClaimOnlyTool(account.toolId)) {
+                  setManualClaimOpen(true);
+                } else {
+                  void claimDailyBatch([account.id]);
+                }
+              }}
               disabled={busy}
               className="btn btn-sm btn-primary gap-1"
             >
               <Sparkles className="h-3 w-3" aria-hidden="true" />
               {t("card.claim")}
             </button>
-          ) : caps?.supportsClientSwitch ? (
+          ) : caps?.supportsClientSwitch &&
+            !account.isActiveOnClient &&
+            account.status !== "disabled" &&
+            account.hasLocalSnapshot !== false ? (
             <button
               type="button"
               onClick={() => requestColdSwitch(account)}
@@ -727,6 +739,11 @@ export function AccountDrawer({
           onClose();
           void deleteAccount(account.id);
         }}
+      />
+
+      <DoubaoManualClaimModal
+        account={manualClaimOpen ? account : null}
+        onClose={() => setManualClaimOpen(false)}
       />
     </>
   );

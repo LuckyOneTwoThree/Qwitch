@@ -16,6 +16,8 @@ import { useFeedback, useQwitch } from "../../context/QwitchContext";
 import { ToolBrandIcon } from "../ToolBrandIcon";
 import { OverflowMenu } from "../ui/OverflowMenu";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { DoubaoManualClaimModal } from "../DoubaoManualClaimModal";
+import { isManualClaimOnlyTool } from "../../domain/selectors";
 import { formatRelativeSyncTime, isSnapshotStale } from "../../domain/time";
 import { useI18n } from "../../i18n";
 import {
@@ -79,6 +81,7 @@ export function AccountLedger({
   const [batchRefreshing, setBatchRefreshing] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [deleteTarget, setDeleteTarget] = useState<AccountSummary | null>(null);
+  const [manualClaimTarget, setManualClaimTarget] = useState<AccountSummary | null>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const lastClickedIndex = useRef<number | null>(null);
 
@@ -266,7 +269,11 @@ export function AccountLedger({
           const busy = busyIds.has(account.id);
           const adapter = adapters.find((a) => a.id === account.toolId);
           const canQuery = adapter?.capabilities.supportsQuotaQuery === true;
-          const canSwitch = adapter?.capabilities.supportsClientSwitch === true;
+          const canSwitch =
+            adapter?.capabilities.supportsClientSwitch === true &&
+            !account.isActiveOnClient &&
+            account.status !== "disabled" &&
+            account.hasLocalSnapshot !== false;
           const stale = isSnapshotStale(account.latestQuota?.fetchedAt);
           const syncLabel = account.latestQuota?.fetchedAt
             ? formatRelativeSyncTime(account.latestQuota.fetchedAt)
@@ -462,7 +469,13 @@ export function AccountLedger({
                 {(claim === "ready" || claim === "verify") && (
                   <button
                     type="button"
-                    onClick={() => void runForAccount(account, () => claimDailyBatch([account.id]))}
+                    onClick={() => {
+                      if (isManualClaimOnlyTool(account.toolId)) {
+                        setManualClaimTarget(account);
+                      } else {
+                        void runForAccount(account, () => claimDailyBatch([account.id]));
+                      }
+                    }}
                     disabled={busy || batchRunning}
                     aria-label={t("ledger.claimAria", { label: account.label })}
                     title={
@@ -672,6 +685,11 @@ export function AccountLedger({
           setDeleteTarget(null);
           if (target) void deleteAccount(target.id);
         }}
+      />
+
+      <DoubaoManualClaimModal
+        account={manualClaimTarget}
+        onClose={() => setManualClaimTarget(null)}
       />
     </>
   );

@@ -48,10 +48,21 @@ export function DoubaoManualClaimModal({
   const [clientOpened, setClientOpened] = useState(false);
   const aliveRef = useRef(true);
   const checkingRef = useRef(false);
+  const verifyTimerRef = useRef<number | null>(null);
+  const activeAccountIdRef = useRef<string | null>(null);
   const accountId = account?.id ?? null;
+
+  const clearVerifyTimer = useCallback(() => {
+    if (verifyTimerRef.current !== null) {
+      window.clearTimeout(verifyTimerRef.current);
+      verifyTimerRef.current = null;
+    }
+  }, []);
 
   // 每次换账号重新开始，避免上一个账号的 done/error 状态串台
   useEffect(() => {
+    activeAccountIdRef.current = accountId;
+    clearVerifyTimer();
     if (!accountId) return;
     setPhase(account?.isActiveOnClient ? "waiting" : "intro");
     setError("");
@@ -60,14 +71,15 @@ export function DoubaoManualClaimModal({
     setSecondsLeft(POLL_WINDOW_MS / 1000);
     // 只在换账号时重置；isActiveOnClient 变化不重开流程
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountId]);
+  }, [accountId, clearVerifyTimer]);
 
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      clearVerifyTimer();
     };
-  }, []);
+  }, [clearVerifyTimer]);
 
   const runVerify = useCallback(async (): Promise<boolean> => {
     if (!accountId || checkingRef.current) return false;
@@ -121,8 +133,13 @@ export function DoubaoManualClaimModal({
       setClientOpened(true);
       setSecondsLeft(POLL_WINDOW_MS / 1000);
       // 给客户端留出启动时间再开始核验，避免一上来就报「未签到」
-      window.setTimeout(() => {
-        if (aliveRef.current) void runVerify();
+      const startedAccountId = account.id;
+      clearVerifyTimer();
+      verifyTimerRef.current = window.setTimeout(() => {
+        verifyTimerRef.current = null;
+        if (aliveRef.current && activeAccountIdRef.current === startedAccountId) {
+          void runVerify();
+        }
       }, 8000);
     } catch (err) {
       if (!aliveRef.current) return;

@@ -259,8 +259,8 @@ export function ImportAccountModal({
 
   const exportCommand = (os: DevicePlatform): string =>
     os === "win"
-      ? `$d="$env:APPDATA\\Trae CN"; if(-not (Test-Path "$d\\User\\globalStorage\\storage.json")){Write-Error "未找到 storage.json"; return}; $w="$env:TEMP\\TraeCN-profile"; $t="$w\\Trae CN"; Remove-Item -Recurse -Force $w -ErrorAction SilentlyContinue; try { New-Item -ItemType Directory -Force "$t\\User\\globalStorage","$t\\aha" | Out-Null; Copy-Item "$d\\User\\globalStorage\\storage.json" "$t\\User\\globalStorage\\" -Force; if(Test-Path "$d\\User\\globalStorage\\state.vscdb"){Copy-Item "$d\\User\\globalStorage\\state.vscdb" "$t\\User\\globalStorage\\" -Force}; if(Test-Path "$d\\aha"){Copy-Item "$d\\aha\\*" "$t\\aha\\" -Recurse -Force}; $o="$env:USERPROFILE\\Desktop\\TraeCN-profile.zip"; if(Test-Path $o){Remove-Item $o}; Compress-Archive -Path "$t\\*" -DestinationPath $o -Force; Write-Host "已导出 -> $o" } finally { Remove-Item -Recurse -Force $w -ErrorAction SilentlyContinue }`
-      : `D="$HOME/Library/Application Support/Trae CN"; W="$(mktemp -d)"; T="$W/Trae CN"; trap 'rm -rf "$W"' EXIT; [ -f "$D/User/globalStorage/storage.json" ] || { echo "未找到 storage.json"; exit 1; }; mkdir -p "$T/User/globalStorage" "$T/aha"; cp "$D/User/globalStorage/storage.json" "$T/User/globalStorage/" && ([ -f "$D/User/globalStorage/state.vscdb" ] && cp "$D/User/globalStorage/state.vscdb" "$T/User/globalStorage/" || true) && ([ -d "$D/aha" ] && cp -R "$D/aha/." "$T/aha/" || true) && O="$HOME/Desktop/TraeCN-profile.zip" && rm -f "$O" && ditto -c -k --sequesterRsrc "$T" "$O" && echo "已导出 -> $O"`;
+      ? `$d="$env:APPDATA\\Trae CN"; if(-not (Test-Path "$d\\User\\globalStorage\\storage.json")){Write-Error "storage.json not found"; return}; $w="$env:TEMP\\TraeCN-profile"; $t="$w\\Trae CN"; Remove-Item -Recurse -Force $w -ErrorAction SilentlyContinue; try { New-Item -ItemType Directory -Force "$t\\User\\globalStorage","$t\\aha" | Out-Null; Copy-Item "$d\\User\\globalStorage\\storage.json" "$t\\User\\globalStorage\\" -Force; if(Test-Path "$d\\User\\globalStorage\\state.vscdb"){Copy-Item "$d\\User\\globalStorage\\state.vscdb" "$t\\User\\globalStorage\\" -Force}; if(Test-Path "$d\\aha"){Copy-Item "$d\\aha\\*" "$t\\aha\\" -Recurse -Force}; $o="$env:USERPROFILE\\Desktop\\TraeCN-profile.zip"; if(Test-Path $o){Remove-Item $o}; Compress-Archive -Path "$t\\*" -DestinationPath $o -Force; Write-Host "Exported -> $o" } finally { Remove-Item -Recurse -Force $w -ErrorAction SilentlyContinue }`
+      : `D="$HOME/Library/Application Support/Trae CN"; W="$(mktemp -d)"; T="$W/Trae CN"; trap 'rm -rf "$W"' EXIT; [ -f "$D/User/globalStorage/storage.json" ] || { echo "storage.json not found"; exit 1; }; mkdir -p "$T/User/globalStorage" "$T/aha"; cp "$D/User/globalStorage/storage.json" "$T/User/globalStorage/" && ([ -f "$D/User/globalStorage/state.vscdb" ] && cp "$D/User/globalStorage/state.vscdb" "$T/User/globalStorage/" || true) && ([ -d "$D/aha" ] && cp -R "$D/aha/." "$T/aha/" || true) && O="$HOME/Desktop/TraeCN-profile.zip" && rm -f "$O" && ditto -c -k --sequesterRsrc "$T" "$O" && echo "Exported -> $O"`;
 
   const handleCopyExport = async () => {
     try {
@@ -708,7 +708,7 @@ export function ImportAccountModal({
               (isDeviceProfile &&
                 (inspecting ||
                   Boolean(inspectError) ||
-                  Boolean(inspectResult && (!inspectResult.hasStorage || inspectResult.sameAsLocal))))
+                  Boolean(inspectResult && !inspectResult.hasStorage)))
             }
             className="btn btn-md btn-primary shrink-0 gap-1.5 whitespace-nowrap"
           >

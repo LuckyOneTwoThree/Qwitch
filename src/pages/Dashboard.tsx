@@ -829,12 +829,17 @@ export function Dashboard({
       {
         id: "act:claim",
         group: t("palette.group.actions"),
-        label: scopedStats.claimableCount > 0
-          ? `${t("dashboard.claimAll", { count: scopedStats.claimableCount })}`
+        label: scopedStats.batchClaimableCount > 0
+          ? `${t("dashboard.claimAll", { count: scopedStats.batchClaimableCount })}`
           : t("status.claimAvailable"),
         icon: Sparkles,
         keywords: "claim 签到 领取 簽到 領取 daily",
-        run: () => void claimDailyBatch(undefined, activeToolFilter),
+        run: () =>
+          void claimDailyBatch(
+            undefined,
+            activeToolFilter,
+            scopedStats.claimActionState === "verify_and_claim"
+          ),
       },
       {
         id: "act:refresh",
@@ -896,7 +901,8 @@ export function Dashboard({
     apiProviders,
     accountCountByTool,
     adapters,
-    scopedStats.claimableCount,
+    scopedStats.batchClaimableCount,
+    scopedStats.claimActionState,
     activeToolFilter,
     gateway.running,
     theme,
@@ -2655,20 +2661,22 @@ export function Dashboard({
                           </span>
                           <span
                             className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${
-                              group.isRunning
+                              group.runningState === "running"
                                 ? "text-emerald-700 dark:text-emerald-400"
                                 : "text-zinc-500 dark:text-zinc-400"
                             }`}
                           >
-                            {group.isRunning && (
+                            {group.runningState === "running" && (
                               <span
                                 className="h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_0_2px_rgba(16,185,129,0.2)]"
                                 aria-hidden="true"
                               />
                             )}
-                            {group.isRunning
+                            {group.runningState === "running"
                               ? t("dashboard.clientRunning")
-                              : t("dashboard.clientNotRunning")}
+                              : group.runningState === "unknown"
+                                ? t("dashboard.clientUnknown")
+                                : t("dashboard.clientNotRunning")}
                           </span>
                           {group.activeAccount && (
                             <span className="hidden text-[11px] text-zinc-500 sm:inline dark:text-zinc-400">

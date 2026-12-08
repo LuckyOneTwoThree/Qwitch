@@ -624,6 +624,10 @@ export const en: MessageDictionary = {
   "gatewayPort.unchangedTitle": "Port is identical to current running port",
   "gatewayPort.applying": "Applying…",
   "gatewayPort.applyBtn": "Apply Port",
+  "gatewayPort.selfInUse": "Current gateway is using this port",
+  "gatewayPort.available": "Port is available",
+  "gatewayPort.portInUse": "Port {port} is already in use by another process",
+  "gatewayPort.probeFailed": "Port check failed: {err}",
 
   // ---- Config Diff Modal ----
   "configDiff.titleRepair": "Repair {name} Config Drift",

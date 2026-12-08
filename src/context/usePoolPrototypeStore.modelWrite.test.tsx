@@ -132,4 +132,29 @@ describe("Agent 页高频操作的往返开销", () => {
     );
     expect(call?.[1]).toMatchObject({ accountId: "acc-codearts-1" });
   });
+
+  it("clearAgentWiring 会取消待下发的模型防抖写入", async () => {
+    const { result } = renderHook(() => usePoolPrototype(), {
+      wrapper: createWrapper(),
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    invokeMock.mockClear();
+
+    await act(async () => {
+      result.current.setAgentToolModels("codex_desktop", "workbuddy", ["glm-5.3"]);
+      result.current.clearAgentWiring("codex_desktop", "restore");
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+
+    const modelCalls = invokeMock.mock.calls.filter(
+      ([cmd]) => cmd === "set_agent_tool_models_cmd"
+    );
+    expect(modelCalls).toHaveLength(0);
+    const clearCalls = invokeMock.mock.calls.filter(
+      ([cmd]) => cmd === "clear_agent_wiring_cmd"
+    );
+    expect(clearCalls).toHaveLength(1);
+  });
 });

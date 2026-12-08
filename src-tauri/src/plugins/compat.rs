@@ -174,6 +174,10 @@ impl BridgeMatrix {
 pub struct RuntimeStreamingProfile {
     /// 网关是否启用了 OpenAI Responses 跨协议增量流式（文本逐块下发）。
     pub responses_incremental: bool,
+    /// 网关是否启用了私有上游逐帧转换（Trae / Qoder 的原生 SSE 边收边转成标准 chunk）。
+    ///
+    /// 关闭时这些出口只能读全量再转换，正文成块到达；徽标必须如实反映。
+    pub private_upstream_incremental: bool,
 }
 
 pub struct CompatibilityEngine;
@@ -399,15 +403,20 @@ impl CompatibilityEngine {
                 suggestion: None,
             });
         }
-        if egress.constraints.upstream_buffers_response {
+        if egress.constraints.upstream_buffers_response && !runtime.private_upstream_incremental {
             // 出口自身的上游是「读全量再转换」的私有 SSE：正文必然成块到达，
             // 与协议组合无关，因此只作为事实说明，不改变兼容级别。
+            //
+            // 逐帧转换开启时（默认）不再出这条：网关已经能把原生 SSE 边收边转成
+            // 标准 chunk，正文是增量下发的，徽标不能继续沿用旧结论。
             issues.push(CompatibilityIssue {
                 severity: IssueSeverity::AutoShaped,
                 code: "UPSTREAM_BUFFERS_RESPONSE".into(),
                 title: "该出口上游为读全量再转换".into(),
                 detail: "该出口的上游使用私有 SSE 格式，网关必须先把整段上游响应读完再转换成标准 chunk，因此正文会成块到达，而不是逐块流式。这是出口自身的能力边界，与入口协议无关。".into(),
-                suggestion: None,
+                suggestion: Some(
+                    "开启网关的私有上游逐帧转换即可恢复逐块下发（默认已开启，可用 QWITCH_GATEWAY_PRIV_STREAMING=0 临时关闭）。".into(),
+                ),
             });
         }
         if in_proto != out_proto
@@ -797,6 +806,7 @@ mod tests {
     fn runtime_responses_incremental() -> RuntimeStreamingProfile {
         RuntimeStreamingProfile {
             responses_incremental: true,
+            private_upstream_incremental: true,
         }
     }
 
@@ -945,10 +955,12 @@ mod tests {
         assert!(report.issues.iter().any(|i| i.code == "BUFFERED_TEXT_STREAM"));
     }
 
-    /// 出口上游自身「读全量再转换」时，兼容级别不变（那是出口的能力边界，
-    /// 与入口协议无关），但必须把「正文成块到达」作为事实说明透出。
+    /// 出口上游自身是私有 SSE 时，兼容级别不变（那是出口的能力边界，与入口协议
+    /// 无关），但「正文是否成块到达」必须跟着**运行时**如实披露：
+    /// - 逐帧转换开启（默认）：网关边收边转，正文增量下发，不能再沿用旧结论；
+    /// - 逐帧转换被关掉（急停回滚）：必须披露「正文成块到达」。
     #[test]
-    fn buffering_upstream_egress_stays_compatible_but_is_disclosed() {
+    fn buffering_upstream_egress_is_disclosed_only_when_private_streaming_is_off() {
         let mut egress = subscription_chat_egress();
         egress.constraints.upstream_buffers_response = true;
         let report = CompatibilityEngine::evaluate(
@@ -957,6 +969,25 @@ mod tests {
             None,
             &BridgeMatrix::default_kernel(),
             runtime_responses_incremental(),
+        );
+        assert_eq!(report.level, CompatibilityLevel::Compatible);
+        assert!(
+            !report
+                .issues
+                .iter()
+                .any(|i| i.code == "UPSTREAM_BUFFERS_RESPONSE"),
+            "逐帧转换开启时不该再宣称「读全量再转换」"
+        );
+
+        let report = CompatibilityEngine::evaluate(
+            &codex_desktop_ingress(),
+            &egress,
+            None,
+            &BridgeMatrix::default_kernel(),
+            RuntimeStreamingProfile {
+                responses_incremental: true,
+                private_upstream_incremental: false,
+            },
         );
         assert_eq!(report.level, CompatibilityLevel::Compatible);
         assert!(report.issues.iter().any(|i| i.code == "UPSTREAM_BUFFERS_RESPONSE"

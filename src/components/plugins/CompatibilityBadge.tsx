@@ -44,6 +44,7 @@ export const CompatibilityBadge = React.memo(function CompatibilityBadge({
         i.code === "CROSS_PROTOCOL_TOOL_BLOCKED" ||
         // 出口上游自身「读全量再转换」时正文会成块到达，
         // 同样需要在徽标上如实说明，避免「协议兼容」被误读成「逐块流式」。
+        // （逐帧转换开启时后端不再出这条，这里只是放行应急回滚后的披露。）
         i.code === "UPSTREAM_BUFFERS_RESPONSE"
     )
     .map((i) => `• ${i.title}: ${i.detail}`);

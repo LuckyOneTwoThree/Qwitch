@@ -43,6 +43,7 @@ mod e2e_tests {
         let matrix = BridgeMatrix::default_kernel();
         let runtime = RuntimeStreamingProfile {
             responses_incremental: true,
+            private_upstream_incremental: true,
         };
 
         let ids: Vec<String> = reg.egress_ids().into_iter().collect();
@@ -130,6 +131,7 @@ mod e2e_tests {
             &BridgeMatrix::default_kernel(),
             RuntimeStreamingProfile {
                 responses_incremental: true,
+                private_upstream_incremental: true,
             },
         );
         assert_eq!(report.level, CompatibilityLevel::Degraded);

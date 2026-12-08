@@ -1081,6 +1081,9 @@ pub async fn check_agent_egress_compatibility_cmd(
     // Codex 的跨协议文本就会退回整段缓冲，徽标必须跟着变，不能与运行时脱钩。
     let runtime_profile = RuntimeStreamingProfile {
         responses_incremental: state.gateway.responses_streaming(),
+        // 私有上游（Trae / Qoder）逐帧转换开关也要反映在徽标上：关掉时它们退回
+        // 读全量再转换，正文成块到达，徽标不能继续显示「增量」。
+        private_upstream_incremental: crate::gateway::priv_streaming_enabled(),
     };
     tokio::task::spawn_blocking(move || {
         let (ingress, egress_profiles) = {

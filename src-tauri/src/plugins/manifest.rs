@@ -157,11 +157,12 @@ pub struct EgressConstraints {
     pub strip_temperature_on_reasoning: bool,
     #[serde(default)]
     pub system_prompt_policy: SystemPromptPolicy,
-    /// 该出口的上游是否「读全量响应再转换」。
+    /// 该出口的上游是否使用「私有 SSE，需要网关做协议转换」。
     ///
-    /// Trae CN / Qoder CN 这类私有 SSE 上游无法逐帧透传：网关必须先把整段上游
-    /// 响应读完，再转换成 OpenAI chunk。于是**无论客户端是什么协议**，正文都要等
-    /// 整轮生成结束才成块到达。
+    /// Trae CN / Qoder CN 这类私有 SSE 上游无法字节透传：网关要把上游事件逐帧转成
+    /// OpenAI chunk。**逐帧转换开启时（默认）正文是增量下发的**；关闭逐帧转换
+    /// （急停开关 `QWITCH_GATEWAY_PRIV_STREAMING=0`）时只能读全量再转换，正文会
+    /// 等整轮生成结束才成块到达。
     ///
     /// 这与「跨协议桥接是否增量」是两个正交的维度：前者是出口自身的能力边界，
     /// 后者取决于入口/出口协议组合。兼容徽标按后者判定（协议组合是否可用），

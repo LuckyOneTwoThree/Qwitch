@@ -55,8 +55,9 @@ fn sort_members_in_tier(
             }
             tier_members.sort_by(|a, b| {
                 if a.tool_id == b.tool_id {
-                    b.quota_percent
-                        .cmp(&a.quota_percent)
+                    b.quota_sort_value
+                        .total_cmp(&a.quota_sort_value)
+                        .then_with(|| b.quota_percent.cmp(&a.quota_percent))
                         .then_with(|| a.priority.cmp(&b.priority))
                 } else {
                     let pa = first_prio_by_tool
@@ -1432,5 +1433,32 @@ mod tests {
             None,
         );
         assert!(plan.candidates.is_empty());
+    }
+
+    #[test]
+    fn quota_first_prefers_quota_sort_value_over_equal_percent() {
+        let mut m_low = make_member(
+            "m_low",
+            "lobsterai",
+            MemberTier::T1Primary,
+            1,
+            100,
+            &["gpt-5.4"],
+        );
+        m_low.quota_sort_value = 5.0;
+
+        let mut m_high = make_member(
+            "m_high",
+            "lobsterai",
+            MemberTier::T1Primary,
+            2,
+            100,
+            &["gpt-5.4"],
+        );
+        m_high.quota_sort_value = 42.5;
+
+        let sorted = sort_members_in_tier(vec![m_low, m_high], PoolStrategy::QuotaFirst, 0);
+        assert_eq!(sorted[0].account_id, "m_high");
+        assert_eq!(sorted[1].account_id, "m_low");
     }
 }

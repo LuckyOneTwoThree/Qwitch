@@ -1237,3 +1237,56 @@ fn upsert_toml_key_line_handles_extra_spaces_and_multiline_arrays() {
     assert!(updated.contains("model = \"new-model\""));
     assert!(!updated.contains("old-model"));
 }
+
+#[test]
+fn unbind_and_restore_agent_with_empty_stashes_removes_qwitch_config() {
+    let dir = std::env::temp_dir().join(format!(
+        "qwitch-unbind-empty-stash-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let db = crate::storage::QwitchDatabase::open(&dir.join("test.db")).expect("db");
+    let key = [7u8; 32];
+
+    let opencode_path = dir.join("opencode/opencode.json");
+    std::fs::create_dir_all(opencode_path.parent().unwrap()).expect("mkdir opencode");
+    std::fs::write(
+        &opencode_path,
+        r#"{
+  "provider": {
+    "qwitch": {
+      "name": "Qwitch",
+      "models": { "workbuddy/m1": { "name": "m1" } }
+    },
+    "other": { "name": "Other" }
+  },
+  "model": "qwitch/workbuddy/m1"
+}"#,
+    )
+    .expect("seed opencode config");
+
+    let binding = unbind_and_restore_agent(
+        &db,
+        &key,
+        TargetAgentId::Opencode,
+        &[],
+        "127.0.0.1",
+        18425,
+        false,
+        Some(&dir),
+    )
+    .expect("unbind with empty stashes");
+    assert_eq!(binding.status, AgentBindingStatus::Unbound);
+
+    let after = std::fs::read_to_string(&opencode_path).expect("read after");
+    assert!(
+        !after.contains("\"qwitch\""),
+        "qwitch block should be removed: {after}"
+    );
+    assert!(
+        after.contains("\"other\""),
+        "other provider should remain: {after}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

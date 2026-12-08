@@ -9,9 +9,9 @@ use crate::agent_wiring::{
 };
 use crate::commands::{AppState, SETTINGS_KEY};
 use crate::domain::{
-    AccountPool, AgentBinding, AgentId, CreatePoolInput, MemberTier, PoolStrategy,
-    PoolWorkspaceState, RunPoolSimulationInput, RunPoolSimulationResult, TargetAgentId,
-    UpdatePoolPatch,
+    compute_ingress_exposed_models, AccountPool, AgentBinding, AgentId, CreatePoolInput,
+    MemberTier, PoolStrategy, PoolWorkspaceState, RunPoolSimulationInput, RunPoolSimulationResult,
+    TargetAgentId, UpdatePoolPatch,
 };
 use crate::gateway::GatewayRuntime;
 use crate::storage::model_discovery::ProbeOutcome;
@@ -138,6 +138,7 @@ fn emit_workspace_updated(app: &AppHandle) {
 ///
 /// 命令层的 `AgentId` 允许外部声明式 Agent 通过；内置 Agent 沿用原有名称与
 /// 初始策略，外部 Agent 直接以 ID 作为展示名复用同一套专属号池能力。
+#[allow(dead_code)]
 fn ensure_agent_dedicated_pool_dispatch(
     db: &QwitchDatabase,
     master_key: &[u8; 32],
@@ -148,6 +149,73 @@ fn ensure_agent_dedicated_pool_dispatch(
         None => db.ensure_agent_dedicated_pool_for(master_key, agent_id, agent_id.as_str()),
     };
     result.map_err(|e| e.to_string())
+}
+
+/// 仅确保 Agent 专属号池存在，不把未绑定的 Agent 静默标记为已绑定。
+fn ensure_agent_dedicated_pool_without_binding_dispatch(
+    db: &QwitchDatabase,
+    master_key: &[u8; 32],
+    agent_id: &AgentId,
+) -> Result<(String, crate::storage::pools::StoredAgentBinding), String> {
+    let result = match TargetAgentId::from_id(agent_id.as_str()) {
+        Some(builtin) => db.ensure_agent_dedicated_pool_without_binding(master_key, builtin),
+        None => db.ensure_agent_dedicated_pool_without_binding_for(
+            master_key,
+            agent_id,
+            agent_id.as_str(),
+        ),
+    };
+    result.map_err(|e| e.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_or_unbind_agent_models(
+    db: &QwitchDatabase,
+    master_key: &[u8; 32],
+    agent_id: &AgentId,
+    pool_id: &str,
+    binding: &crate::storage::pools::StoredAgentBinding,
+    default_model_key: Option<&str>,
+    pools: &[AccountPool],
+    gw: &crate::domain::GatewayRuntimeState,
+) -> Result<(), String> {
+    let mounted = vec![pool_id.to_string()];
+    let exposed = compute_ingress_exposed_models(
+        TargetAgentId::from_id(agent_id.as_str()),
+        &mounted,
+        default_model_key,
+        pools,
+        chrono::Utc::now().timestamp_millis(),
+    );
+    if exposed.is_empty() {
+        if !binding.mounted_pool_ids.is_empty() {
+            let _ = unbind_and_restore_agent_for(
+                db,
+                master_key,
+                agent_id,
+                pools,
+                &gw.host,
+                gw.port,
+                gw.global_proxy_detected,
+                None,
+            )?;
+        }
+        return Ok(());
+    }
+    let _ = apply_agent_wiring_for(
+        db,
+        master_key,
+        agent_id,
+        &mounted,
+        default_model_key,
+        &binding.options,
+        pools,
+        &gw.host,
+        gw.port,
+        gw.global_proxy_detected,
+        None,
+    )?;
+    Ok(())
 }
 
 async fn run_pool_blocking<T, F>(f: F) -> Result<T, String>
@@ -1582,31 +1650,36 @@ pub async fn set_agent_tool_models_cmd(
     tool_id: String,
     model_ids: Vec<String>,
     default_model_key: Option<String>,
+    enable_listed: Option<bool>,
 ) -> Result<PoolWorkspaceState, String> {
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
     let ws = run_gated_pool_blocking(move || {
         let gw = gateway.runtime_state();
-        let (pool_id, binding) = ensure_agent_dedicated_pool_dispatch(&db, &master_key, &agent_id)?;
-        db.set_pool_tool_models(&master_key, &pool_id, &tool_id, &model_ids)
-            .map_err(|e| e.to_string())?;
+        let (pool_id, binding) =
+            ensure_agent_dedicated_pool_without_binding_dispatch(&db, &master_key, &agent_id)?;
+        db.set_pool_tool_models_with_reenable(
+            &master_key,
+            &pool_id,
+            &tool_id,
+            &model_ids,
+            enable_listed.unwrap_or(false),
+        )
+        .map_err(|e| e.to_string())?;
         let pools = db
             .list_pools(&master_key, &gateway.cooldown_snapshot())
             .map_err(|e| e.to_string())?;
-        let effective_default = default_model_key.or(binding.default_model_key);
-        let _ = apply_agent_wiring_for(
+        let effective_default = default_model_key.or_else(|| binding.default_model_key.clone());
+        apply_or_unbind_agent_models(
             &db,
             &master_key,
             &agent_id,
-            &[pool_id],
+            &pool_id,
+            &binding,
             effective_default.as_deref(),
-            &binding.options,
             &pools,
-            &gw.host,
-            gw.port,
-            gw.global_proxy_detected,
-            None,
+            &gw,
         )?;
         build_workspace_state(&db, &master_key, &gateway)
     })
@@ -1643,8 +1716,8 @@ pub async fn set_agent_tool_models_batch_cmd(
         let gateway = Arc::clone(&state.gateway);
         return run_pool_blocking(move || build_workspace_state(&db, &master_key, &gateway)).await;
     }
-    // 上限仅用于防御异常调用（正常最多 7 个订阅）
-    if entries.len() > 16 {
+    // 上限仅用于防御异常调用（支持多工具批量同步与未来扩展）
+    if entries.len() > 64 {
         return Err("ERR_POOL_MODEL_PLAN_TOO_MANY".to_string());
     }
     let db = Arc::clone(&state.db);
@@ -1652,7 +1725,8 @@ pub async fn set_agent_tool_models_batch_cmd(
     let gateway = Arc::clone(&state.gateway);
     let ws = run_gated_pool_blocking(move || {
         let gw = gateway.runtime_state();
-        let (pool_id, binding) = ensure_agent_dedicated_pool_dispatch(&db, &master_key, &agent_id)?;
+        let (pool_id, binding) =
+            ensure_agent_dedicated_pool_without_binding_dispatch(&db, &master_key, &agent_id)?;
         for entry in &entries {
             db.set_pool_tool_models(&master_key, &pool_id, &entry.tool_id, &entry.model_ids)
                 .map_err(|e| format!("写入 {} 的模型方案失败: {e}", entry.tool_id))?;
@@ -1663,19 +1737,16 @@ pub async fn set_agent_tool_models_batch_cmd(
         let effective_default = entries
             .iter()
             .find_map(|e| e.default_model_key.clone())
-            .or(binding.default_model_key);
-        let _ = apply_agent_wiring_for(
+            .or_else(|| binding.default_model_key.clone());
+        apply_or_unbind_agent_models(
             &db,
             &master_key,
             &agent_id,
-            &[pool_id],
+            &pool_id,
+            &binding,
             effective_default.as_deref(),
-            &binding.options,
             &pools,
-            &gw.host,
-            gw.port,
-            gw.global_proxy_detected,
-            None,
+            &gw,
         )?;
         build_workspace_state(&db, &master_key, &gateway)
     })
@@ -1701,8 +1772,8 @@ pub async fn update_agent_tool_schedule_cmd(
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
     let ws = run_gated_pool_blocking(move || {
-        let gw = gateway.runtime_state();
-        let (pool_id, binding) = ensure_agent_dedicated_pool_dispatch(&db, &master_key, &agent_id)?;
+        let (pool_id, _binding) =
+            ensure_agent_dedicated_pool_without_binding_dispatch(&db, &master_key, &agent_id)?;
         db.update_pool_tool_account_schedule(
             &master_key,
             &pool_id,
@@ -1714,24 +1785,6 @@ pub async fn update_agent_tool_schedule_cmd(
             cooldown_seconds,
         )
         .map_err(|e| e.to_string())?;
-        let pools = db
-            .list_pools(&master_key, &gateway.cooldown_snapshot())
-            .map_err(|e| e.to_string())?;
-        if !binding.mounted_pool_ids.is_empty() {
-            let _ = apply_agent_wiring_for(
-                &db,
-                &master_key,
-                &agent_id,
-                &[pool_id],
-                binding.default_model_key.as_deref(),
-                &binding.options,
-                &pools,
-                &gw.host,
-                gw.port,
-                gw.global_proxy_detected,
-                None,
-            )?;
-        }
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;

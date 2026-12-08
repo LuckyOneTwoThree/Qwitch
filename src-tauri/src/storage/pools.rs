@@ -79,8 +79,7 @@ fn slugify_pool_name(name: &str) -> String {
 
 fn parse_strategy(raw: &str) -> PoolStrategy {
     match raw {
-        "drain" => PoolStrategy::Drain,
-        "order" => PoolStrategy::Order,
+        "drain" | "order" => PoolStrategy::Order,
         "round_robin" => PoolStrategy::RoundRobin,
         _ => PoolStrategy::QuotaFirst,
     }
@@ -1106,22 +1105,28 @@ impl QwitchDatabase {
             }
         }
 
-        // 现有策略行连同 enabled 一起读出来。
-        let mut pstmt =
-            conn.prepare("SELECT model_id, enabled FROM pool_model_policies WHERE pool_id = ?1")?;
-        let existing: HashMap<String, bool> = pstmt
+        // 现有策略行连同 enabled、降级目标、默认思考档一起读出来。
+        let mut pstmt = conn.prepare(
+            "SELECT model_id, enabled, fallback_model_id, default_thinking FROM pool_model_policies WHERE pool_id = ?1",
+        )?;
+        let existing: HashMap<String, (bool, bool)> = pstmt
             .query_map(params![pool_id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
+                let mid: String = r.get(0)?;
+                let enabled = r.get::<_, i64>(1)? != 0;
+                let has_custom = r.get::<_, Option<String>>(2)?.is_some()
+                    || r.get::<_, Option<String>>(3)?.is_some();
+                Ok((mid, (enabled, has_custom)))
             })?
             .collect::<Result<HashMap<_, _>, _>>()?;
 
         for old_mid in existing.keys().filter(|mid| !seen.contains(*mid)) {
-            // 只清理「自动生成、且处于启用态」的策略行。
-            // **用户显式禁用（enabled=0）的行必须保留**：删掉之后重新勾选该模型时
-            // 会以默认 enabled=1 重建，用户「关掉的模型」就自动复活了；
-            // 同一行上的降级目标与默认思考档也会一并丢失。
-            if !existing.get(old_mid).copied().unwrap_or(true) {
-                continue;
+            // 只清理「自动生成、处于启用态、且未配置降级/思考档」的策略行。
+            // **用户显式禁用（enabled=0）或配置了降级目标/默认思考档的行必须保留**：
+            // 删掉之后重新勾选该模型时，enabled=0 会静默复活，降级目标与思考档也会丢失。
+            if let Some(&(enabled, has_custom)) = existing.get(old_mid) {
+                if !enabled || has_custom {
+                    continue;
+                }
             }
             conn.execute(
                 "DELETE FROM pool_model_policies WHERE pool_id = ?1 AND model_id = ?2",
@@ -1328,15 +1333,33 @@ impl QwitchDatabase {
         master_key: &[u8; 32],
         agent_id: TargetAgentId,
     ) -> Result<(String, StoredAgentBinding), StorageError> {
-        let agent_name = match agent_id {
+        let agent_name = Self::builtin_agent_display_name(agent_id);
+        self.ensure_agent_dedicated_pool_for(master_key, &AgentId::from(agent_id), agent_name)
+    }
+
+    /// 仅确保 Agent 专属号池存在，不把未绑定的 Agent 静默标记为已绑定。
+    pub fn ensure_agent_dedicated_pool_without_binding(
+        &self,
+        master_key: &[u8; 32],
+        agent_id: TargetAgentId,
+    ) -> Result<(String, StoredAgentBinding), StorageError> {
+        let agent_name = Self::builtin_agent_display_name(agent_id);
+        self.ensure_agent_dedicated_pool_without_binding_for(
+            master_key,
+            &AgentId::from(agent_id),
+            agent_name,
+        )
+    }
+
+    fn builtin_agent_display_name(agent_id: TargetAgentId) -> &'static str {
+        match agent_id {
             TargetAgentId::ClaudeDesktop => "Claude 桌面版",
             TargetAgentId::Opencode => "OpenCode",
             TargetAgentId::Dsh => "DeepSeek Harness",
             TargetAgentId::CodexDesktop => "Codex 桌面版",
             TargetAgentId::Mimo => "MiMo Code",
             TargetAgentId::Zcode => "ZCode",
-        };
-        self.ensure_agent_dedicated_pool_for(master_key, &AgentId::from(agent_id), agent_name)
+        }
     }
 
     /// 与 [`ensure_agent_dedicated_pool`] 相同，但接受开放 AgentId，
@@ -1347,6 +1370,26 @@ impl QwitchDatabase {
         agent_id: &AgentId,
         agent_name: &str,
     ) -> Result<(String, StoredAgentBinding), StorageError> {
+        self.ensure_agent_dedicated_pool_for_inner(master_key, agent_id, agent_name, true)
+    }
+
+    /// 与 [`ensure_agent_dedicated_pool_for`] 相同，但当 Agent 尚未绑定时不自动挂载/写入绑定记录。
+    pub fn ensure_agent_dedicated_pool_without_binding_for(
+        &self,
+        master_key: &[u8; 32],
+        agent_id: &AgentId,
+        agent_name: &str,
+    ) -> Result<(String, StoredAgentBinding), StorageError> {
+        self.ensure_agent_dedicated_pool_for_inner(master_key, agent_id, agent_name, false)
+    }
+
+    fn ensure_agent_dedicated_pool_for_inner(
+        &self,
+        master_key: &[u8; 32],
+        agent_id: &AgentId,
+        agent_name: &str,
+        bind_if_unbound: bool,
+    ) -> Result<(String, StoredAgentBinding), StorageError> {
         let dedicated_id = format!("pool-agent-{}", agent_id.as_str());
         let pools = self.list_pools(master_key, &HashMap::new())?;
         let stored_opt = self
@@ -1355,6 +1398,17 @@ impl QwitchDatabase {
             .find(|b| b.agent_id == *agent_id);
 
         if pools.iter().any(|p| p.id == dedicated_id) {
+            if !bind_if_unbound {
+                let binding = stored_opt.unwrap_or(StoredAgentBinding {
+                    agent_id: agent_id.clone(),
+                    mounted_pool_ids: Vec::new(),
+                    default_model_key: None,
+                    options: Default::default(),
+                    status: AgentBindingStatus::Unbound,
+                    last_hit_at: None,
+                });
+                return Ok((dedicated_id, binding));
+            }
             let was_unbound = stored_opt
                 .as_ref()
                 .is_none_or(|b| b.mounted_pool_ids.is_empty());
@@ -1561,6 +1615,18 @@ impl QwitchDatabase {
             }
         }
 
+        if !bind_if_unbound {
+            let binding = stored_opt.unwrap_or(StoredAgentBinding {
+                agent_id: agent_id.clone(),
+                mounted_pool_ids: Vec::new(),
+                default_model_key: None,
+                options: Default::default(),
+                status: AgentBindingStatus::Unbound,
+                last_hit_at: None,
+            });
+            return Ok((dedicated_id, binding));
+        }
+
         let binding = StoredAgentBinding {
             agent_id: agent_id.clone(),
             mounted_pool_ids: vec![dedicated_id.clone()],
@@ -1579,6 +1645,17 @@ impl QwitchDatabase {
         pool_id: &str,
         tool_id: &str,
         model_ids: &[String],
+    ) -> Result<(), StorageError> {
+        self.set_pool_tool_models_with_reenable(master_key, pool_id, tool_id, model_ids, false)
+    }
+
+    pub fn set_pool_tool_models_with_reenable(
+        &self,
+        master_key: &[u8; 32],
+        pool_id: &str,
+        tool_id: &str,
+        model_ids: &[String],
+        reenable_listed: bool,
     ) -> Result<(), StorageError> {
         let candidates = self.list_upstream_candidates(master_key)?;
         let mut seen = HashSet::new();
@@ -1632,7 +1709,15 @@ impl QwitchDatabase {
         }
 
         Self::resync_pool_policies_locked(&tx, pool_id)?;
-        // 注意：**不能**在这里把本次勾选的模型强制 enabled=1。
+        if reenable_listed {
+            for mid in &scoped_models {
+                tx.execute(
+                    "UPDATE pool_model_policies SET enabled = 1 WHERE pool_id = ?1 AND model_id = ?2 AND enabled = 0",
+                    params![pool_id, mid],
+                )?;
+            }
+        }
+        // 注意：批量/同步写入时 `reenable_listed == false`，**不能**把本次勾选的模型强制 enabled=1。
         // 新模型由上面的 resync 以默认 enabled=1 插入；而**已经被用户显式禁用**的模型
         // （enabled=0）必须保持禁用——否则用户在模型策略里关掉的模型，
         // 会被任何一次模型写入（哪怕是「同步方案」）静默复活。
@@ -3081,6 +3166,147 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_agent_dedicated_pool_without_binding_keeps_unbound_status() {
+        let (db, key, dir) = temp_db("unbound_pool");
+        let _acc = seed_account(&db, &key, "workbuddy", "wb_unbound_1", "WB1");
+
+        let (pool_id, binding) = db
+            .ensure_agent_dedicated_pool_without_binding(&key, TargetAgentId::CodexDesktop)
+            .expect("ensure pool without binding");
+        assert_eq!(pool_id, "pool-agent-codex_desktop");
+        assert!(binding.mounted_pool_ids.is_empty());
+        assert_eq!(binding.status, AgentBindingStatus::Unbound);
+        assert!(db
+            .get_stored_agent_bindings()
+            .expect("bindings")
+            .into_iter()
+            .all(|b| b.agent_id != AgentId::from(TargetAgentId::CodexDesktop)));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn parse_strategy_normalizes_legacy_drain_to_order() {
+        assert_eq!(parse_strategy("drain"), PoolStrategy::Order);
+        assert_eq!(parse_strategy("order"), PoolStrategy::Order);
+        assert_eq!(parse_strategy("quota_first"), PoolStrategy::QuotaFirst);
+    }
+
+    #[test]
+    fn resync_preserves_fallback_and_thinking_and_reenable_restores_disabled_model() {
+        let (db, key, dir) = temp_db("policy_preserve");
+        let _acc = seed_account(&db, &key, "workbuddy", "wb_pol_1", "WB");
+        let (pool_id, _) = db
+            .ensure_agent_dedicated_pool(&key, TargetAgentId::Opencode)
+            .expect("ensure pool");
+
+        db.set_pool_tool_models(&key, &pool_id, "workbuddy", &["workbuddy/m1".into()])
+            .expect("init m1");
+        db.set_pool_model_fallback(&pool_id, "workbuddy/m1", Some("workbuddy/m2"))
+            .expect("set fallback");
+        db.set_pool_model_thinking(&pool_id, "workbuddy/m1", Some("high"))
+            .expect("set thinking");
+
+        // 临时取消勾选 m1，再重新勾选回来，策略行应保留降级目标和默认思考档
+        db.set_pool_tool_models(&key, &pool_id, "workbuddy", &[])
+            .expect("uncheck m1");
+        db.set_pool_tool_models(&key, &pool_id, "workbuddy", &["workbuddy/m1".into()])
+            .expect("recheck m1");
+        let pools_mid = db.list_pools(&key, &HashMap::new()).expect("list mid");
+        let pool_mid = pools_mid.iter().find(|p| p.id == pool_id).unwrap();
+        let m1_mid = pool_mid
+            .model_policies
+            .iter()
+            .find(|p| p.model_id == "workbuddy/m1")
+            .expect("m1 policy preserved");
+        assert_eq!(m1_mid.fallback_model_id.as_deref(), Some("workbuddy/m2"));
+        assert_eq!(m1_mid.default_thinking.as_deref(), Some("high"));
+
+        // 显式禁用后，批量写（reenable=false）不复活；显式勾选（reenable=true）可恢复启用
+        db.toggle_pool_model_enabled(&pool_id, "workbuddy/m1")
+            .expect("disable m1");
+        db.set_pool_tool_models_with_reenable(
+            &key,
+            &pool_id,
+            "workbuddy",
+            &["workbuddy/m1".into()],
+            false,
+        )
+        .expect("batch write preserves disabled");
+        let pools_batch = db.list_pools(&key, &HashMap::new()).expect("list batch");
+        assert!(
+            !pools_batch
+                .iter()
+                .find(|p| p.id == pool_id)
+                .unwrap()
+                .model_policies
+                .iter()
+                .find(|p| p.model_id == "workbuddy/m1")
+                .unwrap()
+                .enabled
+        );
+
+        db.set_pool_tool_models_with_reenable(
+            &key,
+            &pool_id,
+            "workbuddy",
+            &["workbuddy/m1".into()],
+            true,
+        )
+        .expect("explicit check reenables");
+        let pools_reenabled = db
+            .list_pools(&key, &HashMap::new())
+            .expect("list reenabled");
+        assert!(
+            pools_reenabled
+                .iter()
+                .find(|p| p.id == pool_id)
+                .unwrap()
+                .model_policies
+                .iter()
+                .find(|p| p.model_id == "workbuddy/m1")
+                .unwrap()
+                .enabled
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn upsert_account_auto_joins_existing_pools_for_same_tool() {
+        let (db, key, dir) = temp_db("auto_join_pool");
+        let _acc1 = seed_account(&db, &key, "workbuddy", "wb_join_1", "WB1");
+        let (pool_id, _) = db
+            .ensure_agent_dedicated_pool(&key, TargetAgentId::CodexDesktop)
+            .expect("ensure pool");
+        db.set_pool_tool_models(
+            &key,
+            &pool_id,
+            "workbuddy",
+            &["deepseek-v4-pro".into(), "glm-5.3".into()],
+        )
+        .expect("set models");
+
+        let acc2 = seed_account(&db, &key, "workbuddy", "wb_join_2", "WB2");
+        let pools = db.list_pools(&key, &HashMap::new()).expect("list pools");
+        let pool = pools.iter().find(|p| p.id == pool_id).unwrap();
+        let member2 = pool
+            .members
+            .iter()
+            .find(|m| m.account_id == acc2)
+            .expect("新授权的同工具账号应自动加入已配置的号池");
+        assert!(member2.enabled);
+        assert!(member2
+            .supported_models
+            .contains(&"workbuddy/deepseek-v4-pro".to_string()));
+        assert!(member2
+            .supported_models
+            .contains(&"workbuddy/glm-5.3".to_string()));
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

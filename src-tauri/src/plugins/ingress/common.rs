@@ -1621,23 +1621,6 @@ pub fn unbind_and_restore_agent(
         .get_agent_stashes(master_key, agent_id.as_str())
         .map_err(|e| e.to_string())?;
 
-    for item in &stashes {
-        let p = PathBuf::from(&item.file_path);
-        if plugin.restore_stashed(&p, item.original_existed, item.original_content.as_deref())? {
-            continue;
-        }
-
-        if item.original_existed {
-            if let Some(bytes) = &item.original_content {
-                write_private_file_atomic(&p, bytes).map_err(|e| e.to_string())?;
-            }
-        } else {
-            let _ = std::fs::remove_file(&p);
-        }
-    }
-
-    let _ = db.delete_agent_stashes(agent_id.as_str());
-
     let existing_opts = db
         .get_stored_agent_bindings()
         .ok()
@@ -1647,6 +1630,32 @@ pub fn unbind_and_restore_agent(
         })
         .map(|b| b.options)
         .unwrap_or_else(|| default_options_for_agent(agent_id));
+
+    if stashes.is_empty() {
+        let paths = plugin.resolve_paths(&existing_opts, base_dir_override);
+        plugin.remove_qwitch(&paths)?;
+    } else {
+        for item in &stashes {
+            let p = PathBuf::from(&item.file_path);
+            if plugin.restore_stashed(
+                &p,
+                item.original_existed,
+                item.original_content.as_deref(),
+            )? {
+                continue;
+            }
+
+            if item.original_existed {
+                if let Some(bytes) = &item.original_content {
+                    write_private_file_atomic(&p, bytes).map_err(|e| e.to_string())?;
+                }
+            } else {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+
+    let _ = db.delete_agent_stashes(agent_id.as_str());
 
     let mut existing_opts = existing_opts;
     existing_opts.pending_restart_pids = None;

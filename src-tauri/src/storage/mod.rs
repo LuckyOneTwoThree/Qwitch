@@ -613,6 +613,59 @@ impl QwitchDatabase {
                         now
                     ],
                 )?;
+
+                // 自动将新授权/导入的订阅账号同步加入已配置了同工具的号池，继承该工具的模型集合，
+                // 避免新号添加后在 Agent 方案中不参与调度。
+                let mut pool_stmt = conn.prepare(
+                    "SELECT pm.pool_id, pm.supported_models_json, pm.tier
+                     FROM pool_members pm
+                     JOIN accounts a ON a.id = pm.account_id
+                     WHERE a.tool_id = ?1
+                     ORDER BY pm.pool_id, pm.priority",
+                )?;
+                let pool_rows: Vec<(String, String, String)> = pool_stmt
+                    .query_map(params![envelope.tool_id], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                drop(pool_stmt);
+
+                let mut grouped: Vec<(String, Vec<String>, String)> = Vec::new();
+                for (pool_id, models_json, tier) in pool_rows {
+                    let models: Vec<String> =
+                        serde_json::from_str(&models_json).unwrap_or_default();
+                    match grouped.last_mut() {
+                        Some(last) if last.0 == pool_id => {
+                            for model in models {
+                                if !last.1.contains(&model) {
+                                    last.1.push(model);
+                                }
+                            }
+                        }
+                        _ => grouped.push((pool_id, models, tier)),
+                    }
+                }
+                for (pool_id, models, tier) in grouped {
+                    let max_prio: i64 = conn.query_row(
+                        "SELECT COALESCE(MAX(priority), 0) FROM pool_members WHERE pool_id = ?1",
+                        params![pool_id],
+                        |r| r.get(0),
+                    )?;
+                    let pm_id = format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]);
+                    let supported_models_json = serde_json::to_string(&models)?;
+                    conn.execute(
+                        "INSERT OR IGNORE INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
+                        params![
+                            pm_id,
+                            pool_id,
+                            id,
+                            supported_models_json,
+                            tier,
+                            max_prio + 1
+                        ],
+                    )?;
+                }
                 id
             }
         };

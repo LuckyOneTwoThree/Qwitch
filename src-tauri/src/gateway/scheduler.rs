@@ -241,6 +241,20 @@ pub fn select_candidates_for_request_with_features(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// 按精确模型 ID 或裸模型名查找模型策略（兼容 `tool_id/model` 与 `model` 两种写法）。
+pub fn find_model_policy<'a>(
+    pool: &'a AccountPool,
+    model_id: &str,
+) -> Option<&'a crate::domain::PoolModelPolicy> {
+    if let Some(exact) = pool.model_policies.iter().find(|p| p.model_id == model_id) {
+        return Some(exact);
+    }
+    let (_, bare) = crate::domain::split_scoped_model_id(model_id);
+    pool.model_policies
+        .iter()
+        .find(|p| crate::domain::split_scoped_model_id(&p.model_id).1 == bare)
+}
+
 pub fn select_candidates_for_request_with_context(
     pool: &AccountPool,
     requested_model: &str,
@@ -252,10 +266,7 @@ pub fn select_candidates_for_request_with_context(
     running_clients: Option<&HashSet<String>>,
 ) -> SchedulePlan {
     let mut skipped_attempts = Vec::new();
-    let policy = pool
-        .model_policies
-        .iter()
-        .find(|p| p.model_id == requested_model);
+    let policy = find_model_policy(pool, requested_model);
     if policy.is_some_and(|p| !p.enabled) {
         return SchedulePlan {
             effective_model: requested_model.to_string(),
@@ -285,9 +296,7 @@ pub fn select_candidates_for_request_with_context(
     // 用户明明在「模型策略」里关掉了这个模型，请求还是照样落到它身上
     // （与「已禁用模型被静默复活」是同一类缺陷）。
     let fallback_model_disabled = |fb: &str| {
-        pool.model_policies
-            .iter()
-            .any(|p| p.model_id == fb && !p.enabled)
+        find_model_policy(pool, fb).is_some_and(|p| !p.enabled)
     };
 
     if candidates.is_empty() {
@@ -392,14 +401,15 @@ pub fn next_available_at(
     cooldowns: &HashMap<String, i64>,
     now_ms: i64,
 ) -> Option<i64> {
+    let policy = find_model_policy(pool, requested_model);
+    if policy.is_some_and(|p| !p.enabled) {
+        return None;
+    }
     let mut targets: Vec<String> = vec![requested_model.to_string()];
-    if let Some(fb) = pool
-        .model_policies
-        .iter()
-        .find(|p| p.model_id == requested_model)
-        .and_then(|p| p.fallback_model_id.as_deref())
-    {
-        targets.push(fb.to_string());
+    if let Some(fb) = policy.and_then(|p| p.fallback_model_id.as_deref()) {
+        if !find_model_policy(pool, fb).is_some_and(|p| !p.enabled) {
+            targets.push(fb.to_string());
+        }
     }
 
     let mut earliest: Option<i64> = None;
@@ -1345,5 +1355,82 @@ mod tests {
                 "{tool_id} 在兜底开关关闭时必须被排除"
             );
         }
+    }
+
+    #[test]
+    fn next_available_at_ignores_disabled_fallback_model() {
+        let now = 1_700_000_000_000i64;
+        let mut primary = make_member(
+            "p1",
+            "workbuddy",
+            MemberTier::T1Primary,
+            1,
+            50,
+            &["claude-opus-4.6"],
+        );
+        primary.cooldown_until_ms = Some(now + 5_000);
+        let fallback_member = make_member(
+            "f1",
+            "workbuddy",
+            MemberTier::T2Backup,
+            2,
+            50,
+            &["claude-sonnet-4.6"],
+        );
+        let mut pool = pool_with_members(vec![primary, fallback_member]);
+        pool.model_policies = vec![
+            PoolModelPolicy {
+                model_id: "claude-opus-4.6".into(),
+                enabled: true,
+                fallback_model_id: Some("claude-sonnet-4.6".into()),
+                claude_alias_id: None,
+                default_thinking: None,
+            },
+            PoolModelPolicy {
+                model_id: "claude-sonnet-4.6".into(),
+                enabled: false,
+                fallback_model_id: None,
+                claude_alias_id: None,
+                default_thinking: None,
+            },
+        ];
+        let mut cooldowns = HashMap::new();
+        cooldowns.insert("p1".to_string(), now + 5_000);
+        assert_eq!(
+            next_available_at(&pool, "claude-opus-4.6", &cooldowns, now),
+            Some(now + 5_000)
+        );
+    }
+
+    #[test]
+    fn model_policy_disable_matches_scoped_and_bare_ids() {
+        let now = 1_700_000_000_000i64;
+        let member = make_member(
+            "m1",
+            "workbuddy",
+            MemberTier::T1Primary,
+            1,
+            50,
+            &["claude-sonnet-4.6"],
+        );
+        let mut pool = pool_with_members(vec![member]);
+        pool.model_policies = vec![PoolModelPolicy {
+            model_id: "claude-sonnet-4.6".into(),
+            enabled: false,
+            fallback_model_id: None,
+            claude_alias_id: None,
+            default_thinking: None,
+        }];
+        let plan = select_candidates_for_request_with_context(
+            &pool,
+            "workbuddy/claude-sonnet-4.6",
+            None,
+            &HashMap::new(),
+            &HashMap::new(),
+            now,
+            None,
+            None,
+        );
+        assert!(plan.candidates.is_empty());
     }
 }

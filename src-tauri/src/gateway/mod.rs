@@ -807,10 +807,7 @@ impl GatewayRuntime {
                             &only.account_id,
                             now + (pool.cooldown_seconds as i64) * 1000,
                         );
-                        let fallback_id = pool
-                            .model_policies
-                            .iter()
-                            .find(|p| p.model_id == requested_model)
+                        let fallback_id = crate::gateway::scheduler::find_model_policy(pool, &requested_model)
                             .and_then(|p| p.fallback_model_id.as_deref());
                         if !plan.used_explicit_fallback {
                             if let Some(fb) = fallback_id {
@@ -1189,6 +1186,36 @@ fn parse_utc_offset_hint(text: &str) -> Option<i64> {
     let hh: i64 = hh.parse().ok()?;
     let mm: i64 = mm.parse().ok()?;
     Some(sign * (hh * 3600 + mm * 60))
+}
+
+/// 将上游报告「暂时不可用/封禁」的账号精确冷却到恢复时间并写入操作日志。
+fn cool_unusable_account(
+    runtime: &GatewayRuntime,
+    db: &QwitchDatabase,
+    cand: &PoolMember,
+    reason: &str,
+) {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let until = account_unusable_recovery_ms(reason)
+        .filter(|t| *t > now_ms && *t - now_ms <= ACCOUNT_UNUSABLE_COOLDOWN_MAX_MS)
+        .unwrap_or(now_ms + ACCOUNT_UNUSABLE_COOLDOWN_MS);
+    runtime.set_member_cooldown(&cand.account_id, until);
+    let _ = db.append_action_log_keyed(
+        Some(&cand.account_id),
+        &cand.tool_id,
+        "upstream_account_ban",
+        "failed",
+        None,
+        &format!(
+            "上游报告该账号暂时无法使用相关服务，已置入冷却（{}）：{}",
+            chrono::DateTime::from_timestamp_millis(until)
+                .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+                .unwrap_or_else(|| "未知".into()),
+            reason
+        ),
+        None,
+        None,
+    );
 }
 
 /// 429 的冷却时长。
@@ -2477,8 +2504,14 @@ pub(crate) fn first_sse_error_frame(raw: &str) -> Option<(u16, String)> {
         let Ok(v) = serde_json::from_str::<Value>(data) else {
             continue;
         };
-        // `"error": null` 在部分兼容实现里是正常帧的字段，不能当错误
-        let Some(err) = v.get("error").filter(|e| !e.is_null()) else {
+        // `"error": null` / `{}` / `""` / `[]` 在部分兼容实现里是正常帧的字段，不能当错误
+        let Some(err) = v.get("error").filter(|e| match e {
+            Value::Null => false,
+            Value::Object(o) => !o.is_empty(),
+            Value::String(s) => !s.is_empty(),
+            Value::Array(a) => !a.is_empty(),
+            _ => true,
+        }) else {
             continue;
         };
         let msg = err
@@ -4965,15 +4998,17 @@ fn merge_tool_arguments(accumulated: &mut String, next: &str) {
         accumulated.push_str(next);
         return;
     }
-    if accumulated.starts_with(next) {
-        return; // 同一段被重复下发
-    }
-    if is_complete_json_object(next) {
-        *accumulated = next.to_string(); // 全量快照
-        return;
+    if accumulated == next {
+        return; // 完全相同的一段被重复下发
     }
     if is_empty_json_object(accumulated) {
         *accumulated = next.to_string(); // 占位空对象 → 用真实参数替换
+        return;
+    }
+    if is_complete_json_object(next)
+        && (is_complete_json_object(accumulated) || next.starts_with(accumulated.as_str()))
+    {
+        *accumulated = next.to_string(); // 全量快照
         return;
     }
     accumulated.push_str(next); // 增量片段
@@ -5298,6 +5333,14 @@ async fn drain_openai_events_to_anthropic(
                 .and_then(Value::as_str)
             {
                 if !r.is_empty() {
+                    if let Some(ti) = st.text_idx.take() {
+                        write_sse_frame(
+                            stream,
+                            Some("content_block_stop"),
+                            &json!({"type":"content_block_stop","index":ti}).to_string(),
+                        )
+                        .await?;
+                    }
                     if st.thinking_idx.is_none() {
                         let bi = st.next_block;
                         st.next_block += 1;
@@ -5453,12 +5496,14 @@ async fn relay_openai_chat_to_anthropic(
             }
         }
     }
-    decoder.finish(&mut buf);
-    if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
-        buf.push_str("\n\n");
-    }
-    if let Some(msg) = drain_openai_events_to_anthropic(&mut buf, stream, &mut st).await? {
-        upstream_interrupted.get_or_insert(msg);
+    if upstream_interrupted.is_none() {
+        decoder.finish(&mut buf);
+        if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
+            buf.push_str("\n\n");
+        }
+        if let Some(msg) = drain_openai_events_to_anthropic(&mut buf, stream, &mut st).await? {
+            upstream_interrupted.get_or_insert(msg);
+        }
     }
     if let Some(thi) = st.thinking_idx.take() {
         write_sse_frame(
@@ -5743,14 +5788,16 @@ async fn relay_anthropic_to_openai_chat(
             }
         }
     }
-    decoder.finish(&mut buf);
-    if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
-        buf.push_str("\n\n");
-    }
-    if let Some(msg) =
-        drain_anthropic_events_to_openai(&mut buf, stream, &id, model, &mut st).await?
-    {
-        upstream_interrupted.get_or_insert(msg);
+    if upstream_interrupted.is_none() {
+        decoder.finish(&mut buf);
+        if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
+            buf.push_str("\n\n");
+        }
+        if let Some(msg) =
+            drain_anthropic_events_to_openai(&mut buf, stream, &id, model, &mut st).await?
+        {
+            upstream_interrupted.get_or_insert(msg);
+        }
     }
     if let Some(err) = upstream_interrupted {
         // OpenAI Chat 客户端：以兼容的 error 块终止，不伪造 finish_reason 正常收尾。
@@ -5825,6 +5872,7 @@ struct ResponsesAccum {
     next_output_index: usize,
     in_tokens: u64,
     out_tokens: u64,
+    finish_reason: Option<String>,
 }
 
 fn new_responses_accum() -> ResponsesAccum {
@@ -6080,10 +6128,10 @@ async fn responses_finish(
             .enumerate()
             .map(|(i, (_oi, c, n, a))| (tool_call_id_or_index(c, i), n.clone(), a.clone()))
             .collect(),
-        finish_reason: if st.tools.is_empty() {
-            "stop".into()
-        } else {
+        finish_reason: if !st.tools.is_empty() {
             "tool_calls".into()
+        } else {
+            st.finish_reason.clone().unwrap_or_else(|| "stop".into())
         },
         usage: IrUsage {
             input_tokens: st.in_tokens,
@@ -6091,10 +6139,15 @@ async fn responses_finish(
         },
     };
     let full = to_openai_responses_response(&ir);
+    let end_event = if full.get("status").and_then(Value::as_str) == Some("incomplete") {
+        "response.incomplete"
+    } else {
+        "response.completed"
+    };
     write_sse_frame(
         stream,
-        Some("response.completed"),
-        &json!({"type":"response.completed","response":full}).to_string(),
+        Some(end_event),
+        &json!({"type":end_event,"response":full}).to_string(),
     )
     .await
 }
@@ -6151,6 +6204,12 @@ async fn drain_openai_events_to_responses(
                     slot.2 = name;
                 }
                 merge_tool_arguments(&mut slot.3, &args);
+            }
+            if let Some(fr) = v
+                .pointer("/choices/0/finish_reason")
+                .and_then(Value::as_str)
+            {
+                st.finish_reason = Some(fr.to_string());
             }
             if let Some(o) = v
                 .pointer("/usage/completion_tokens")
@@ -6246,6 +6305,9 @@ async fn drain_anthropic_events_to_responses(
                     }
                 }
                 "message_delta" => {
+                    if let Some(sr) = v.pointer("/delta/stop_reason").and_then(Value::as_str) {
+                        st.finish_reason = Some(sr.to_string());
+                    }
                     if let Some(o) = v.pointer("/usage/output_tokens").and_then(Value::as_u64) {
                         st.out_tokens = o;
                     }
@@ -6310,12 +6372,14 @@ async fn relay_openai_chat_to_responses(
             }
         }
     }
-    decoder.finish(&mut buf);
-    if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
-        buf.push_str("\n\n");
-    }
-    if let Some(msg) = drain_openai_events_to_responses(&mut buf, model, stream, &mut st).await? {
-        upstream_interrupted.get_or_insert(msg);
+    if upstream_interrupted.is_none() {
+        decoder.finish(&mut buf);
+        if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
+            buf.push_str("\n\n");
+        }
+        if let Some(msg) = drain_openai_events_to_responses(&mut buf, model, stream, &mut st).await? {
+            upstream_interrupted.get_or_insert(msg);
+        }
     }
     if let Some(err) = upstream_interrupted {
         // Responses 客户端：response.failed 显式终止，不伪造 response.completed。
@@ -6394,13 +6458,15 @@ async fn relay_anthropic_to_responses(
             }
         }
     }
-    decoder.finish(&mut buf);
-    if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
-        buf.push_str("\n\n");
-    }
-    if let Some(msg) = drain_anthropic_events_to_responses(&mut buf, model, stream, &mut st).await?
-    {
-        upstream_interrupted.get_or_insert(msg);
+    if upstream_interrupted.is_none() {
+        decoder.finish(&mut buf);
+        if !buf.trim().is_empty() && !buf.ends_with("\n\n") {
+            buf.push_str("\n\n");
+        }
+        if let Some(msg) = drain_anthropic_events_to_responses(&mut buf, model, stream, &mut st).await?
+        {
+            upstream_interrupted.get_or_insert(msg);
+        }
     }
     if let Some(err) = upstream_interrupted {
         // Responses 客户端：response.failed 显式终止，不伪造 response.completed。
@@ -6496,6 +6562,12 @@ fn usage_of_frame(frame: &[u8], protocol: WireProtocolKind) -> Option<StreamUsag
                 .max(num(v.pointer("/usage/input_tokens"))),
             num(v.pointer("/usage/output_tokens")),
         ),
+        WireProtocolKind::OpenaiResponses => (
+            num(v.pointer("/response/usage/input_tokens"))
+                .max(num(v.pointer("/usage/input_tokens"))),
+            num(v.pointer("/response/usage/output_tokens"))
+                .max(num(v.pointer("/usage/output_tokens"))),
+        ),
         _ => (
             num(v.pointer("/usage/prompt_tokens")).max(num(v.pointer("/usage/input_tokens"))),
             num(v.pointer("/usage/completion_tokens")).max(num(v.pointer("/usage/output_tokens"))),
@@ -6543,7 +6615,7 @@ fn stream_interrupt_frame(protocol: WireProtocolKind, model: &str, msg: &str) ->
             })
         ),
         WireProtocolKind::OpenaiResponses => format!(
-            "data: {}\n\n",
+            "event: response.failed\ndata: {}\n\n",
             json!({
                 "type": "response.failed",
                 "response": {
@@ -6579,7 +6651,7 @@ fn upstream_error_frame(protocol: WireProtocolKind, model: &str, msg: &str) -> S
             })
         ),
         WireProtocolKind::OpenaiResponses => format!(
-            "data: {}\n\n",
+            "event: response.failed\ndata: {}\n\n",
             json!({
                 "type": "response.failed",
                 "response": {
@@ -6704,12 +6776,16 @@ async fn relay_sse_stream(
             // 上游中断前护栏可能已扣住正文与待合成的 tool_calls：必须先补发，
             // 否则已生成的内容和工具调用会随中断一起丢失，客户端只拿到一个 error 帧，
             // 整轮请求（含已经解析出的工具调用）直接作废。
-            if !pending.is_empty() {
-                let out = match guard.as_mut() {
+            // 若未超单帧缓冲上限且能形成独立边界，则先补发；超限的残缺原始缓冲不再裸写。
+            if !pending.is_empty() && pending.len() <= MAX_SSE_LINE_BUF_BYTES {
+                let mut out = match guard.as_mut() {
                     Some(g) => g.on_frame(&pending),
                     None => pending,
                 };
                 if !out.is_empty() {
+                    if guard.is_none() && !out.ends_with(b"\n\n") && !out.ends_with(b"\n\r\n") {
+                        out.extend_from_slice(b"\n\n");
+                    }
                     let _ = write_client_frame(stream, &out).await;
                 }
             }
@@ -6730,13 +6806,33 @@ async fn relay_sse_stream(
             return Ok(StreamOutcome::aborted(usage, msg));
         }
     }
-    // 残余（上游没给结尾空行）也走一遍护栏，别让扣住的正文丢掉
+    // 残余（上游没给结尾空行）也走一遍错误检测、用量提取与护栏
     if !pending.is_empty() {
-        let out = match guard.as_mut() {
+        if let Some(msg) = upstream_error_frame_message(&pending) {
+            if let Some(g) = guard.as_mut() {
+                let tail = g.on_abort();
+                if !tail.is_empty() {
+                    let _ = write_client_frame(stream, &tail).await;
+                }
+            }
+            let _ = write_client_frame(
+                stream,
+                upstream_error_frame(protocol, model, &msg).as_bytes(),
+            )
+            .await;
+            return Ok(StreamOutcome::aborted(usage, msg));
+        }
+        if let Some(u) = usage_of_frame(&pending, protocol) {
+            usage.merge(u);
+        }
+        let mut out = match guard.as_mut() {
             Some(g) => g.on_frame(&pending),
             None => pending,
         };
         if !out.is_empty() {
+            if guard.is_none() && !out.ends_with(b"\n\n") && !out.ends_with(b"\n\r\n") {
+                out.extend_from_slice(b"\n\n");
+            }
             write_client_frame(stream, &out).await?;
         }
     }
@@ -8237,7 +8333,9 @@ async fn handle_http_connection(
     // 最终返回 503 + 精确指引，而不是误导性的 502 first byte。
     let mut auth_expired_hits: Vec<(String, String)> = Vec::new();
 
-    for cand in &plan.candidates {
+    let mut attempted_fallback = plan.used_explicit_fallback;
+    'attempt_rounds: loop {
+        for cand in &plan.candidates {
         let Ok((_, mut cred)) = db.get_account_credential(&master_key, &cand.account_id) else {
             continue;
         };
@@ -8484,31 +8582,8 @@ async fn handle_http_connection(
                                 last.outcome = RoutingAttemptOutcome::HttpError;
                             }
                             // 账号级不可用（封禁 / 停用）→ 把这个账号冷却到上游给出的恢复时间。
-                            //
-                            // 不冷却的话，被封的账号仍是第一优先级、仍被计为「可用」，
-                            // 之后每个请求都先白打它一次、再把同样的错误抛给用户。
                             if is_account_unusable_message(reason) {
-                                let now_ms = chrono::Utc::now().timestamp_millis();
-                                let until = account_unusable_recovery_ms(reason)
-                                    .filter(|t| *t > now_ms && *t - now_ms <= ACCOUNT_UNUSABLE_COOLDOWN_MAX_MS)
-                                    .unwrap_or(now_ms + ACCOUNT_UNUSABLE_COOLDOWN_MS);
-                                runtime.set_member_cooldown(&cand.account_id, until);
-                                let _ = db.append_action_log_keyed(
-                                    Some(&cand.account_id),
-                                    &cand.tool_id,
-                                    "upstream_account_ban",
-                                    "failed",
-                                    None,
-                                    &format!(
-                                        "上游报告该账号暂时无法使用相关服务，已置入冷却（{}）：{}",
-                                        chrono::DateTime::from_timestamp_millis(until)
-                                            .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
-                                            .unwrap_or_else(|| "未知".into()),
-                                        reason
-                                    ),
-                                    None,
-                                    None,
-                                );
+                                cool_unusable_account(&runtime, &db, cand, reason);
                             }
                             log_db_result(
                                 "update_trace_status",
@@ -8573,6 +8648,20 @@ async fn handle_http_connection(
                                 latency_ms: t_hop.elapsed().as_millis() as u64,
                                 detail: format!(
                                     "上游风控/人机验证（HTTP {code}），置入 {cool_sec}s 冷却并切换下一账号"
+                                ),
+                            });
+                            break;
+                        } else if is_account_unusable_message(&body_txt) {
+                            cool_unusable_account(&runtime, &db, cand, &body_txt);
+                            attempts.push(RoutingAttempt {
+                                account_label: cand.label.clone(),
+                                tool_id: cand.tool_id.clone(),
+                                model: plan.effective_model.clone(),
+                                tier: Some(cand.tier),
+                                outcome: RoutingAttemptOutcome::Cooldown429,
+                                latency_ms: t_hop.elapsed().as_millis() as u64,
+                                detail: format!(
+                                    "上游报告账号暂时不可用（HTTP {code}），已置入冷却并切换下一账号"
                                 ),
                             });
                             break;
@@ -8691,6 +8780,7 @@ async fn handle_http_connection(
                                 &cand.account_id,
                                 crate::domain::AccountStatus::Expired,
                             );
+                            runtime.invalidate_routing_snapshot();
                             let reason = auth_expired_reason(&cand.tool_id, &body_txt);
                             auth_expired_hits.push((cand.label.clone(), reason.clone()));
                             attempts.push(RoutingAttempt {
@@ -8806,6 +8896,7 @@ async fn handle_http_connection(
                             Some(&auth_patch_tx),
                         )
                         .await;
+                        normalize_success_body_error(&mut res);
                     } else if let Ok(Some(refreshed)) =
                         adapter.force_refresh_credential(&cred).await
                     {
@@ -8858,6 +8949,7 @@ async fn handle_http_connection(
                             Some(&auth_patch_tx),
                         )
                         .await;
+                        normalize_success_body_error(&mut res);
                         normalize_success_body_error(&mut res);
                     }
                 }
@@ -8923,10 +9015,43 @@ async fn handle_http_connection(
                     },
                 });
             }
+            Ok((code, err_body)) if is_risk_challenge_response(code, &err_body) => {
+                let cool_sec = pool.cooldown_seconds.max(60);
+                runtime.set_member_cooldown(
+                    &cand.account_id,
+                    chrono::Utc::now().timestamp_millis() + (cool_sec as i64) * 1000,
+                );
+                attempts.push(RoutingAttempt {
+                    account_label: cand.label.clone(),
+                    tool_id: cand.tool_id.clone(),
+                    model: plan.effective_model.clone(),
+                    tier: Some(cand.tier),
+                    outcome: RoutingAttemptOutcome::Cooldown429,
+                    latency_ms: t_hop.elapsed().as_millis() as u64,
+                    detail: format!(
+                        "上游风控/人机验证（HTTP {code}），置入 {cool_sec}s 冷却并切换下一账号"
+                    ),
+                });
+            }
+            Ok((code, err_body)) if is_account_unusable_message(&err_body) => {
+                cool_unusable_account(&runtime, &db, cand, &err_body);
+                attempts.push(RoutingAttempt {
+                    account_label: cand.label.clone(),
+                    tool_id: cand.tool_id.clone(),
+                    model: plan.effective_model.clone(),
+                    tier: Some(cand.tier),
+                    outcome: RoutingAttemptOutcome::Cooldown429,
+                    latency_ms: t_hop.elapsed().as_millis() as u64,
+                    detail: format!(
+                        "上游报告账号暂时不可用（HTTP {code}），已置入冷却并切换下一账号"
+                    ),
+                });
+            }
             Ok((code, err_body)) if is_auth_expired_response(code, &err_body) => {
                 // 永久性鉴权失败（401 / 华为云 APIG.0301）：标记当前账号过期后继续 Failover 下一健康备号。
                 let _ = db
                     .update_account_status(&cand.account_id, crate::domain::AccountStatus::Expired);
+                runtime.invalidate_routing_snapshot();
                 let reason = auth_expired_reason(&cand.tool_id, &err_body);
                 auth_expired_hits.push((cand.label.clone(), reason.clone()));
                 attempts.push(RoutingAttempt {
@@ -8963,10 +9088,43 @@ async fn handle_http_connection(
                 });
             }
         }
+        }
+        if final_ir_resp.is_some() || attempted_fallback {
+            break 'attempt_rounds;
+        }
+        attempted_fallback = true;
+        let Some(fb) = crate::gateway::scheduler::find_model_policy(&pool, &requested_model)
+            .and_then(|p| p.fallback_model_id.as_deref())
+            .filter(|fb| {
+                crate::gateway::scheduler::find_model_policy(&pool, fb).is_none_or(|p| p.enabled)
+            })
+        else {
+            break 'attempt_rounds;
+        };
+        let cooldowns_fb = runtime.cooldown_snapshot();
+        let running_fb = runtime.running_clients_for_pool(&pool).await;
+        let fb_plan = select_candidates_for_request_with_context(
+            &pool,
+            fb,
+            session_key.as_deref(),
+            &cooldowns_fb,
+            &affinity_snap,
+            chrono::Utc::now().timestamp_millis(),
+            Some(&req_features),
+            Some(&running_fb),
+        );
+        if fb_plan.candidates.is_empty() {
+            attempts.extend(fb_plan.skipped_attempts);
+            break 'attempt_rounds;
+        }
+        plan = crate::gateway::scheduler::SchedulePlan {
+            used_explicit_fallback: true,
+            ..fb_plan
+        };
+        attempts.extend(std::mem::take(&mut plan.skipped_attempts));
     }
 
     let Some((ir_resp, winner)) = final_ir_resp else {
-        // 抽一条最具体的失败明细，让客户端直接看到「上游 404 / 协议不匹配」等真实原因，
         // 而不是永远只有一句误导性的 "All pool candidates failed before first byte"。
         let first_detail = attempts
             .iter()
@@ -12619,6 +12777,23 @@ mod tests {
             acc.contains("\"path\":\"a.txt\""),
             "Trae 路径下完整 JSON 被尾片段覆盖了: {acc}"
         );
+    }
+
+    #[test]
+    fn tool_argument_merge_preserves_braces_and_nested_objects() {
+        // 后续增量 token 是 `{` 或 `{"` 时，不能被 `accumulated.starts_with(next)` 静默吞掉
+        let mut acc = String::new();
+        merge_tool_arguments(&mut acc, "{\"code\":\"fn f() ");
+        merge_tool_arguments(&mut acc, "{");
+        merge_tool_arguments(&mut acc, " return 1; }\"}");
+        assert_eq!(acc, "{\"code\":\"fn f() { return 1; }\"}");
+
+        // 嵌套对象内层分片本身是合法 JSON 对象时，外层尚未闭合，不能把外层覆盖掉
+        let mut acc = String::new();
+        merge_tool_arguments(&mut acc, "{\"config\":");
+        merge_tool_arguments(&mut acc, "{\"debug\":true}");
+        merge_tool_arguments(&mut acc, "}");
+        assert_eq!(acc, "{\"config\":{\"debug\":true}}");
     }
 
     #[test]

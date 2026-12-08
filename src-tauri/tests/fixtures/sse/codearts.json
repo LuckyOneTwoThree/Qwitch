@@ -10,6 +10,7 @@
         "index": 0
       }
     ],
+    "created": 0,
     "id": "chatcmpl-FIXED",
     "model": "codearts/codearts-x",
     "object": "chat.completion.chunk"
@@ -24,6 +25,7 @@
         "index": 0
       }
     ],
+    "created": 0,
     "id": "chatcmpl-FIXED",
     "model": "codearts/codearts-x",
     "object": "chat.completion.chunk"
@@ -36,6 +38,7 @@
         "index": 0
       }
     ],
+    "created": 0,
     "id": "chatcmpl-FIXED",
     "model": "codearts/codearts-x",
     "object": "chat.completion.chunk",

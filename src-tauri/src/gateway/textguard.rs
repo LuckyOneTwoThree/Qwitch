@@ -110,10 +110,14 @@ impl TextCallGuard {
         if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
             self.usage = Some(u.clone());
         }
-        // 多选（n>1）不碰：护栏只处理单路增量
+        // 多选（n>1）不碰：护栏只处理单路增量；若正在扣留且遇到 usage-only 的 choices:[] 帧，
+        // 先扣住不发，避免提前输出 usage 并在 on_end() 重复发送。
         let Some(choices) = v.get("choices").and_then(Value::as_array) else {
             return raw.to_vec();
         };
+        if self.holding && choices.is_empty() {
+            return Vec::new();
+        }
         if choices.len() != 1 {
             return raw.to_vec();
         }

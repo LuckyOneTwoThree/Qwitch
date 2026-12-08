@@ -102,8 +102,7 @@ fn split_dsml(raw: &str, tool_names: &[String]) -> TextCallSplit {
                         param = Some(PendingParam {
                             name: tag.attr("name").unwrap_or_default(),
                             // 没写 string 属性时先按 JSON 读，读不出来再当字符串
-                            plain_text: declared.is_empty()
-                                || declared.eq_ignore_ascii_case("true"),
+                            plain_text: declared.eq_ignore_ascii_case("true"),
                             buf: String::new(),
                         });
                     }
@@ -180,6 +179,14 @@ fn split_json_blocks(raw: &str, tool_names: &[String]) -> TextCallSplit {
     let mut i = 0usize;
     while let Some(rel) = lower[i..].find("<tool_call") {
         let open = i + rel;
+        let next_b = lower.as_bytes().get(open + "<tool_call".len()).copied();
+        if !matches!(next_b, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')) {
+            // 跳过 `<tool_calls>` 等包装标签，只匹配真正的 `<tool_call>` / `<tool_call ...>`
+            let advance = open + "<tool_call".len();
+            out.push_str(&raw[i..advance]);
+            i = advance;
+            continue;
+        }
         let Some(gt_rel) = lower[open..].find('>') else {
             return TextCallSplit::untouched(raw);
         };
@@ -365,7 +372,7 @@ fn tail_has_partial_marker(text: &str) -> bool {
     tail.chars().count() <= 16
         && tail.chars().all(|c| {
             matches!(c, '/' | ' ' | '\t' | '\n' | '\r' | '|' | '｜')
-                || "DSMLdsmltool_calk".contains(c)
+                || "dsmltool_call".contains(c.to_ascii_lowercase())
         })
 }
 
@@ -798,5 +805,30 @@ mod tests {
         let split = split_text_calls(raw, &names(&["bash"]));
         assert_eq!(split.calls.len(), 1);
         assert_eq!(split.calls[0].name, "bash");
+    }
+
+    #[test]
+    fn omitted_string_attribute_parses_json_number_and_bool() {
+        let raw = "<|DSML|invoke name=\"read\"><|DSML|parameter name=\"limit\">40</|DSML|parameter><|DSML|parameter name=\"recursive\">true</|DSML|parameter><|DSML|parameter name=\"path\">src/main.rs</|DSML|parameter></|DSML|invoke>";
+        let split = split_text_calls(raw, &names(&["read"]));
+        assert_eq!(split.calls.len(), 1);
+        let args: Value = serde_json::from_str(&split.calls[0].arguments).unwrap();
+        assert_eq!(args["limit"], serde_json::json!(40));
+        assert_eq!(args["recursive"], serde_json::json!(true));
+        assert_eq!(args["path"], serde_json::json!("src/main.rs"));
+    }
+
+    #[test]
+    fn split_json_blocks_ignores_outer_tool_calls_wrapper() {
+        let raw = "<tool_calls><tool_call>{\"name\":\"bash\",\"arguments\":{\"cmd\":\"ls\"}}</tool_call></tool_calls>";
+        let split = split_text_calls(raw, &names(&["bash"]));
+        assert_eq!(split.calls.len(), 1);
+        assert_eq!(split.calls[0].name, "bash");
+        assert!(split.calls[0].arguments.contains("\"cmd\":\"ls\""));
+    }
+
+    #[test]
+    fn tail_has_partial_marker_catches_uppercase_tool_call() {
+        assert!(tail_has_partial_marker("prefix <TOOL_"));
     }
 }

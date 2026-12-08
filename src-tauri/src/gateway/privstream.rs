@@ -140,6 +140,7 @@ where
     G: Fn(&str) -> bool,
 {
     let deadline = tokio::time::Instant::now() + PEEK_TIMEOUT;
+    let mut total_bytes: u64 = 0;
     loop {
         // 已收到的块里只要有一个是错误，就必须立刻报出来（否则错误会被当成正文）。
         for block in reader.pending() {
@@ -199,6 +200,10 @@ where
                 });
             }
             Ok(Ok(Some(bytes))) => {
+                total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+                if total_bytes > super::MAX_UPSTREAM_BODY {
+                    return Err("Upstream stream response exceeded the size limit".to_string());
+                }
                 reader.push(&bytes);
                 if reader.overflowed() {
                     return Err("Upstream SSE frame exceeded the size limit".to_string());
@@ -247,6 +252,10 @@ impl TextHold {
         if text.is_empty() {
             return String::new();
         }
+        if self.tool_names.is_empty() {
+            self.note_text(text);
+            return text.to_string();
+        }
         if !self.holding {
             if !has_marker_start(text) {
                 self.note_text(text);
@@ -260,8 +269,8 @@ impl TextHold {
         }
         self.held.push_str(text);
         // 扣留期间每帧都要判一次「整份缓冲是否还像标记」：攒出来的内容证明它不是
-        // 标记（比如正好在一行 `a <` 处断帧）时立刻放回。
-        if self.scan.check(&self.held) {
+        // 标记（比如正好在一行 `a <` 处断帧）时立刻放回；超过 8 MiB 上限也放回以防内存膨胀。
+        if self.held.len() <= 8 * 1024 * 1024 && self.scan.check(&self.held) {
             return String::new();
         }
         let held = std::mem::take(&mut self.held);
@@ -717,56 +726,72 @@ pub(crate) async fn run_trae_stream(
     };
 
     loop {
+        let mut interrupted: Option<String> = None;
         // 预读阶段切出的事件块在这里按序消费
         while let Some(block) = reader.pop_block() {
             dump(&block);
+            if let Some((_, msg)) = super::trae_block_error(&block) {
+                interrupted = Some(msg);
+                break;
+            }
             let out = writer.on_block(&block);
             if !sink.send(out).await {
                 return;
             }
         }
         // 继续读上游直到流尾
-        let mut interrupted: Option<String> = None;
         let mut total_bytes: u64 = 0;
-        if let Some(r) = resp.as_mut() {
-            loop {
-                match tokio::time::timeout(super::SSE_RELAY_IDLE_TIMEOUT, r.chunk()).await {
-                    Ok(Ok(Some(bytes))) => {
-                        total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-                        if total_bytes > super::MAX_UPSTREAM_BODY {
-                            interrupted = Some("上游流式响应超过大小上限，已中断".to_string());
-                            break;
-                        }
-                        reader.push(&bytes);
-                        while let Some(block) = reader.pop_block() {
-                            dump(&block);
-                            let out = writer.on_block(&block);
-                            if !sink.send(out).await {
-                                return;
+        if interrupted.is_none() {
+            if let Some(r) = resp.as_mut() {
+                'read_trae: loop {
+                    match tokio::time::timeout(super::SSE_RELAY_IDLE_TIMEOUT, r.chunk()).await {
+                        Ok(Ok(Some(bytes))) => {
+                            total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+                            if total_bytes > super::MAX_UPSTREAM_BODY {
+                                interrupted = Some("上游流式响应超过大小上限，已中断".to_string());
+                                break 'read_trae;
+                            }
+                            reader.push(&bytes);
+                            while let Some(block) = reader.pop_block() {
+                                dump(&block);
+                                if let Some((_, msg)) = super::trae_block_error(&block) {
+                                    interrupted = Some(msg);
+                                    break 'read_trae;
+                                }
+                                let out = writer.on_block(&block);
+                                if !sink.send(out).await {
+                                    return;
+                                }
+                            }
+                            if reader.overflowed() {
+                                interrupted = Some("上游 SSE 单帧超过大小上限，已中断".to_string());
+                                break 'read_trae;
                             }
                         }
-                        if reader.overflowed() {
-                            interrupted = Some("上游 SSE 单帧超过大小上限，已中断".to_string());
-                            break;
+                        Ok(Ok(None)) => break 'read_trae,
+                        Ok(Err(e)) => {
+                            interrupted = Some(format!("上游流式传输中断：{}", e.without_url()));
+                            break 'read_trae;
+                        }
+                        Err(_) => {
+                            interrupted = Some(super::SSE_IDLE_TIMEOUT_MESSAGE.to_string());
+                            break 'read_trae;
                         }
                     }
-                    Ok(Ok(None)) => break,
-                    Ok(Err(e)) => {
-                        interrupted = Some(format!("上游流式传输中断：{}", e.without_url()));
-                        break;
-                    }
-                    Err(_) => {
-                        interrupted = Some(super::SSE_IDLE_TIMEOUT_MESSAGE.to_string());
-                        break;
-                    }
                 }
-            }
-            reader.finish();
-            while let Some(block) = reader.pop_block() {
-                dump(&block);
-                let out = writer.on_block(&block);
-                if !sink.send(out).await {
-                    return;
+                if interrupted.is_none() {
+                    reader.finish();
+                    while let Some(block) = reader.pop_block() {
+                        dump(&block);
+                        if let Some((_, msg)) = super::trae_block_error(&block) {
+                            interrupted = Some(msg);
+                            break;
+                        }
+                        let out = writer.on_block(&block);
+                        if !sink.send(out).await {
+                            return;
+                        }
+                    }
                 }
             }
         }
@@ -966,6 +991,13 @@ impl QoderStreamWriter {
                     Value::Null,
                     None,
                 ));
+                if !args.is_empty() {
+                    out.extend(self.chunks.frame(
+                        json!({ "tool_calls": [{ "index": 0, "function": { "arguments": args } }] }),
+                        Value::Null,
+                        None,
+                    ));
+                }
             }
         }
         if let Some(c) = delta.get("content").and_then(Value::as_str) {
@@ -1062,48 +1094,64 @@ pub(crate) async fn run_qoder_stream(
     let mut total_bytes: u64 = 0;
     let mut interrupted: Option<String> = None;
     while let Some(block) = reader.pop_block() {
+        if let Some((_, msg)) = super::qoder_block_error(&block) {
+            interrupted = Some(msg);
+            break;
+        }
         let out = writer.on_block(&block);
         if !sink.send(out).await {
             return;
         }
     }
-    if let Some(r) = resp.as_mut() {
-        loop {
-            match tokio::time::timeout(super::SSE_RELAY_IDLE_TIMEOUT, r.chunk()).await {
-                Ok(Ok(Some(bytes))) => {
-                    total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-                    if total_bytes > super::MAX_UPSTREAM_BODY {
-                        interrupted = Some("上游流式响应超过大小上限，已中断".to_string());
-                        break;
-                    }
-                    reader.push(&bytes);
-                    while let Some(block) = reader.pop_block() {
-                        let out = writer.on_block(&block);
-                        if !sink.send(out).await {
-                            return;
+    if interrupted.is_none() {
+        if let Some(r) = resp.as_mut() {
+            'read_qoder: loop {
+                match tokio::time::timeout(super::SSE_RELAY_IDLE_TIMEOUT, r.chunk()).await {
+                    Ok(Ok(Some(bytes))) => {
+                        total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+                        if total_bytes > super::MAX_UPSTREAM_BODY {
+                            interrupted = Some("上游流式响应超过大小上限，已中断".to_string());
+                            break 'read_qoder;
+                        }
+                        reader.push(&bytes);
+                        while let Some(block) = reader.pop_block() {
+                            if let Some((_, msg)) = super::qoder_block_error(&block) {
+                                interrupted = Some(msg);
+                                break 'read_qoder;
+                            }
+                            let out = writer.on_block(&block);
+                            if !sink.send(out).await {
+                                return;
+                            }
+                        }
+                        if reader.overflowed() {
+                            interrupted = Some("上游 SSE 单帧超过大小上限，已中断".to_string());
+                            break 'read_qoder;
                         }
                     }
-                    if reader.overflowed() {
-                        interrupted = Some("上游 SSE 单帧超过大小上限，已中断".to_string());
-                        break;
+                    Ok(Ok(None)) => break 'read_qoder,
+                    Ok(Err(e)) => {
+                        interrupted = Some(format!("上游流式传输中断：{}", e.without_url()));
+                        break 'read_qoder;
+                    }
+                    Err(_) => {
+                        interrupted = Some(super::SSE_IDLE_TIMEOUT_MESSAGE.to_string());
+                        break 'read_qoder;
                     }
                 }
-                Ok(Ok(None)) => break,
-                Ok(Err(e)) => {
-                    interrupted = Some(format!("上游流式传输中断：{}", e.without_url()));
-                    break;
-                }
-                Err(_) => {
-                    interrupted = Some(super::SSE_IDLE_TIMEOUT_MESSAGE.to_string());
-                    break;
-                }
             }
-        }
-        reader.finish();
-        while let Some(block) = reader.pop_block() {
-            let out = writer.on_block(&block);
-            if !sink.send(out).await {
-                return;
+            if interrupted.is_none() {
+                reader.finish();
+                while let Some(block) = reader.pop_block() {
+                    if let Some((_, msg)) = super::qoder_block_error(&block) {
+                        interrupted = Some(msg);
+                        break;
+                    }
+                    let out = writer.on_block(&block);
+                    if !sink.send(out).await {
+                        return;
+                    }
+                }
             }
         }
     }

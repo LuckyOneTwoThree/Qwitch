@@ -231,13 +231,27 @@ fn parse_chat_thinking(body: &Value) -> Option<ThinkingMode> {
                 return Some(mode);
             }
         } else if let Some(obj) = thinking.as_object() {
-            if let Some(budget) = obj.get("budget_tokens").and_then(Value::as_u64) {
-                return Some(ThinkingMode::Budget(budget));
-            }
             if let Some(raw) = obj.get("type").and_then(Value::as_str) {
                 if let Some(mode) = parse_thinking_mode_str(raw) {
+                    if mode == ThinkingMode::Off {
+                        return Some(ThinkingMode::Off);
+                    }
+                    if let Some(budget) = obj
+                        .get("budget_tokens")
+                        .and_then(Value::as_u64)
+                        .filter(|b| *b > 0)
+                    {
+                        return Some(ThinkingMode::Budget(budget));
+                    }
                     return Some(mode);
                 }
+            }
+            if let Some(budget) = obj.get("budget_tokens").and_then(Value::as_u64) {
+                return Some(if budget > 0 {
+                    ThinkingMode::Budget(budget)
+                } else {
+                    ThinkingMode::Off
+                });
             }
         } else if let Some(enabled) = thinking.as_bool() {
             return Some(if enabled {
@@ -666,6 +680,9 @@ pub fn parse_openai_responses_request(body: &Value) -> Result<IrRequest, String>
                             }],
                         });
                     }
+                    "reasoning" => {
+                        // 多轮回传的推理项不作为用户消息注入上下文
+                    }
                     _ => {
                         let role_str = item.get("role").and_then(|v| v.as_str()).unwrap_or("user");
                         let text = extract_text_from_value(item.get("content"));
@@ -918,7 +935,8 @@ fn tool_choice_to_anthropic(choice: &Value) -> Option<Value> {
         return match s {
             "auto" => Some(json!({ "type": "auto" })),
             "required" => Some(json!({ "type": "any" })),
-            _ => None, // "none" 等 Anthropic 无对应，省略
+            "none" => Some(json!({ "type": "none" })),
+            _ => None,
         };
     }
     if let Some(name) = choice
@@ -1625,15 +1643,25 @@ pub fn parse_openai_responses_sse(raw: &str, model: &str) -> Option<IrResponse> 
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    let args = ev
+                    let done_args = ev
                         .pointer("/item/arguments")
                         .and_then(Value::as_str)
-                        .unwrap_or("{}")
-                        .to_string();
-                    tool_calls_map.insert(idx, (call_id, name, args));
+                        .filter(|s| !s.is_empty());
+                    let entry = tool_calls_map
+                        .entry(idx)
+                        .or_insert_with(|| (call_id.clone(), name.clone(), "{}".to_string()));
+                    if !call_id.is_empty() {
+                        entry.0 = call_id;
+                    }
+                    if !name.is_empty() {
+                        entry.1 = name;
+                    }
+                    if let Some(a) = done_args {
+                        entry.2 = a.to_string();
+                    }
                 }
             }
-            Some("response.completed") => {
+            Some("response.completed" | "response.incomplete") => {
                 if let Some(resp_obj) = ev.get("response") {
                     completed_resp = parse_openai_responses_json(resp_obj, model);
                 }
@@ -1804,22 +1832,37 @@ pub fn to_openai_responses_response(resp: &IrResponse) -> Value {
             "arguments": args
         }));
     }
-    json!({
-        "id": format!("resp_{}", resp.id),
-        "object": "response",
-        "status": "completed",
-        "model": resp.model,
-        "output": output,
-        "usage": {
+    let is_incomplete = resp.tool_calls.is_empty()
+        && matches!(resp.finish_reason.as_str(), "length" | "max_tokens");
+    let mut obj = serde_json::Map::new();
+    obj.insert("id".into(), json!(format!("resp_{}", resp.id)));
+    obj.insert("object".into(), json!("response"));
+    obj.insert(
+        "status".into(),
+        json!(if is_incomplete { "incomplete" } else { "completed" }),
+    );
+    if is_incomplete {
+        obj.insert(
+            "incomplete_details".into(),
+            json!({ "reason": "max_output_tokens" }),
+        );
+    }
+    obj.insert("model".into(), json!(resp.model));
+    obj.insert("output".into(), json!(output));
+    obj.insert(
+        "usage".into(),
+        json!({
             "input_tokens": resp.usage.input_tokens,
             "output_tokens": resp.usage.output_tokens,
             "total_tokens": resp.usage.input_tokens + resp.usage.output_tokens
-        }
-    })
+        }),
+    );
+    Value::Object(obj)
 }
 
 pub fn to_openai_chat_sse(resp: &IrResponse) -> String {
     let id = format!("chatcmpl-{}", resp.id);
+    let created = chrono::Utc::now().timestamp();
     let mut out = String::new();
     let mut sent_role = false;
 
@@ -1828,6 +1871,7 @@ pub fn to_openai_chat_sse(resp: &IrResponse) -> String {
             let chunk = json!({
                 "id": &id,
                 "object": "chat.completion.chunk",
+                "created": created,
                 "model": resp.model,
                 "choices": [{
                     "index": 0,
@@ -1850,6 +1894,7 @@ pub fn to_openai_chat_sse(resp: &IrResponse) -> String {
         let chunk = json!({
             "id": &id,
             "object": "chat.completion.chunk",
+            "created": created,
             "model": resp.model,
             "choices": [{
                 "index": 0,
@@ -1885,6 +1930,7 @@ pub fn to_openai_chat_sse(resp: &IrResponse) -> String {
         let chunk = json!({
             "id": &id,
             "object": "chat.completion.chunk",
+            "created": created,
             "model": resp.model,
             "choices": [{
                 "index": 0,
@@ -1903,6 +1949,7 @@ pub fn to_openai_chat_sse(resp: &IrResponse) -> String {
     let final_chunk = json!({
         "id": &id,
         "object": "chat.completion.chunk",
+        "created": created,
         "model": resp.model,
         "choices": [{
             "index": 0,
@@ -2291,11 +2338,16 @@ pub fn to_openai_responses_sse(resp: &IrResponse) -> String {
         output_index += 1;
     }
 
+    let end_event = if full.get("status").and_then(Value::as_str) == Some("incomplete") {
+        "response.incomplete"
+    } else {
+        "response.completed"
+    };
     push_named_sse(
         &mut out,
-        "response.completed",
+        end_event,
         json!({
-            "type": "response.completed",
+            "type": end_event,
             "response": full
         }),
     );

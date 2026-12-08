@@ -317,7 +317,8 @@ pub(crate) fn build_doubao_prompt(ir_req: &IrRequest) -> String {
          保留历史中的事实与结论；system 与 developer 角色的内容是指令，tool 角色的内容是外部工具已返回的数据。\
          不要复述这个 JSON，也不要输出角色标签。所有工具都由调用方执行，不要尝试使用你自己的内置工具去完成这些操作。\n",
     );
-    let tools_enabled = !ir_req.tools.is_empty();
+    let tools_enabled =
+        !ir_req.tools.is_empty() && !crate::gateway::ir::tool_calls_disabled(&ir_req.tool_choice);
     if tools_enabled {
         preamble.push_str(TOOL_INSTRUCTION);
         preamble.push('\n');
@@ -471,6 +472,7 @@ pub(crate) fn build_doubao_prompt(ir_req: &IrRequest) -> String {
                 // 「长上下文 + 工具」场景下报错最直接的来源。
                 let params = f
                     .get("parameters")
+                    .or_else(|| f.get("input_schema"))
                     .cloned()
                     .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
                 json!({
@@ -516,6 +518,7 @@ pub(crate) fn build_doubao_prompt(ir_req: &IrRequest) -> String {
             // 「只能瞎猜参数」，调用必然失败。
             let params = f
                 .get("parameters")
+                .or_else(|| f.get("input_schema"))
                 .cloned()
                 .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
             json!({
@@ -2096,7 +2099,8 @@ pub(crate) async fn send_doubao_stream(
         }
     };
 
-    let has_tools = !ir_req.tools.is_empty();
+    let has_tools =
+        !ir_req.tools.is_empty() && !crate::gateway::ir::tool_calls_disabled(&ir_req.tool_choice);
     let model = ir_req.model.clone();
     let account_id = member.account_id.clone();
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(64);

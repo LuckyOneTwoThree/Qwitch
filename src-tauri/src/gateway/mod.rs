@@ -1331,6 +1331,54 @@ async fn write_http_response(
     write_client_frame(stream, body).await
 }
 
+/// 解释「请求的模型没有任何号池能接」的原因，产出可操作提示。
+///
+/// 默认文案 "No active pool matches requested model" 对用户毫无指导意义。真实场景里
+/// 最常见的一种是：账号**已经进了号池**，但成员一个模型都没开放——号池成员的初始
+/// `supported_models` 就是空的，等用户在「Agent 绑定 → 工具 → 勾选模型」里按工具
+/// 勾选。此时若只说「没有匹配的号池」，用户会误以为是账号没加进池子，反复折腾账号。
+fn diagnose_unmatched_model(pools: &[AccountPool], raw_model: &str) -> String {
+    let trimmed = raw_model.trim();
+    let (tool_id, bare) = crate::domain::split_scoped_model_id(trimmed);
+    let Some(tool_id) = tool_id else {
+        return format!(
+            "号池里没有可用的模型 {trimmed}；请在「Agent 绑定」里为对应工具勾选并开放该模型"
+        );
+    };
+    let mut has_member = false;
+    let mut has_member_with_models = false;
+    for p in pools.iter().filter(|p| p.enabled) {
+        for m in p.members.iter().filter(|m| m.tool_id == tool_id) {
+            has_member = true;
+            if m.enabled && !m.supported_models.is_empty() {
+                has_member_with_models = true;
+            }
+        }
+    }
+    if has_member && !has_member_with_models {
+        return format!(
+            "「{tool_id}」的账号已在号池里，但尚未开放任何模型，因此没有出口能处理 {bare}；请在「Agent 绑定 → {tool_id} → 勾选模型」中开放该模型后再请求"
+        );
+    }
+    if has_member {
+        return format!(
+            "号池里的「{tool_id}」账号没有开放模型 {bare}；请在「Agent 绑定 → {tool_id} → 勾选模型」中开放该模型"
+        );
+    }
+    format!("号池里没有「{tool_id}」的账号，无法处理模型 {trimmed}")
+}
+
+/// 构造「请求的模型没有可用出口」的 404 响应体。
+fn unmatched_model_body(pools: &[AccountPool], raw_model: &str) -> String {
+    let msg = diagnose_unmatched_model(pools, raw_model);
+    json!({
+        "error": { "message": msg, "type": "model_not_available" },
+        "message": msg,
+        "hint": msg,
+    })
+    .to_string()
+}
+
 fn resolve_target_pool_and_model(
     pools: &[AccountPool],
     agent_id: Option<TargetAgentId>,
@@ -6291,6 +6339,59 @@ fn stream_interrupt_frame(protocol: WireProtocolKind, msg: &str) -> String {
     }
 }
 
+/// 构造「上游以错误帧回报失败」时的终止帧。
+///
+/// 与 [`stream_interrupt_frame`] 的区别：中断是「传输断了」，上游错误是「上游明确说失败」。
+/// 两者的 OpenAI 形状都是 `data: {"error":{...}}`，但错误类型要区分开——
+/// 客户端据此判断「可重试」还是「本轮彻底失败」。
+fn upstream_error_frame(protocol: WireProtocolKind, msg: &str) -> String {
+    match protocol {
+        WireProtocolKind::AnthropicMessages => format!(
+            "event: error\ndata: {}\n\n",
+            json!({
+                "type": "error",
+                "error": { "type": "api_error", "message": msg }
+            })
+        ),
+        _ => format!(
+            "data: {}\n\n",
+            json!({
+                "error": { "message": msg, "type": "api_error" }
+            })
+        ),
+    }
+}
+
+/// 识别「上游以 HTTP 200 + SSE 错误帧回报失败」。
+///
+/// 同协议透传路径此前把错误帧原样丢给客户端：OpenAI 形状的客户端收到的是
+/// Anthropic 形状的 `event: error`（`{"type":"error","error":{...}}`），
+/// 多数客户端只认 `data:` 里的 `choices`/`error`，于是表现为「成功但内容为空」——
+/// 客户端不重试、网关还把这一轮记成 success，观测页完全看不到错误。
+/// 真机实证：LobsterAI 账号被上游限流时返回的正是这种帧，网关轨迹记的是「成功」。
+///
+/// 跨协议的四个 relay 已经用 [`sse_error_frame_message`] 处理过同一类帧，
+/// 这里把同协议透传补齐，口径保持一致。
+fn upstream_error_frame_message(frame: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(frame).ok()?;
+    for line in text.lines() {
+        let Some(data) = line.trim().strip_prefix("data:") else {
+            continue;
+        };
+        let data = data.trim();
+        if data.is_empty() || data == "[DONE]" {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        if let Some(msg) = sse_error_frame_message(&v) {
+            return Some(msg);
+        }
+    }
+    None
+}
+
 /// 将上游 SSE 响应逐帧转发给客户端（无 Content-Length，Connection: close）。
 ///
 /// `guard` 存在时逐帧过一遍文本工具调用护栏（只对带 `tools` 的 OpenAI Chat 请求生效）；
@@ -6316,6 +6417,19 @@ async fn relay_sse_stream(
                 } else {
                     pending.extend_from_slice(&chunk);
                     while let Some(frame) = take_sse_frame(&mut pending) {
+                        // 上游以 200 + 错误帧回报失败：必须显式终止，不能当正常内容透传。
+                        // 1) 客户端拿到目标协议的 error 帧（原始帧可能是另一种协议的形状，
+                        //    OpenAI 客户端多半解析不出来，只剩「成功但内容为空」）；
+                        // 2) StreamOutcome 记为 aborted → 调用方把路由轨迹改记为失败，
+                        //    否则观测页会把这一轮统计成成功。
+                        if let Some(msg) = upstream_error_frame_message(&frame) {
+                            let _ = write_client_frame(
+                                stream,
+                                upstream_error_frame(protocol, &msg).as_bytes(),
+                            )
+                            .await;
+                            return Ok(StreamOutcome::aborted(usage, msg));
+                        }
                         if let Some(u) = usage_of_frame(&frame, protocol) {
                             usage.merge(u);
                         }
@@ -7673,7 +7787,7 @@ async fn handle_http_connection(
                         stream,
                         "404 Not Found",
                         "application/json",
-                        br#"{"error":"No active pool matches requested model"}"#,
+                        unmatched_model_body(&routed_pools, &ir_req.model).as_bytes(),
                         &[],
                     )
                     .await;
@@ -12000,6 +12114,190 @@ mod tests {
 
         rt.stop_server();
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 回归：同协议透传必须拦截「上游 HTTP 200 + SSE 错误帧」。
+    ///
+    /// 真机形态（LobsterAI 账号被上游限流）：上游回 HTTP 200，正文是一个
+    /// `event: error` 帧（Anthropic 形状 `{"type":"error","error":{...}}`）。
+    /// 旧实现把它原样透传给 OpenAI 客户端——客户端只认 `data:` 里的 choices，
+    /// 于是表现为「成功但内容为空」，不重试；网关还把这一轮记成 success，
+    /// 观测页完全看不到错误。
+    ///
+    /// 期望：客户端拿到 OpenAI 形状的 error 帧 + 原始错误文案，轨迹记为 failed。
+    #[tokio::test]
+    async fn passthrough_converts_upstream_error_frame_into_client_error() {
+        let root = std::env::temp_dir().join(format!("qwitch-lob-{}", Uuid::new_v4()));
+        let db = Arc::new(QwitchDatabase::open(&root.join("qwitch.db")).unwrap());
+        let key = [9u8; 32];
+
+        let mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(concat!(
+                        "event: error\n",
+                        "data: {\"type\":\"error\",\"error\":{\"message\":\"账号暂时无法使用相关服务\"}}\n\n"
+                    )),
+            )
+            .mount(&mock)
+            .await;
+
+        let mut extra = HashMap::new();
+        extra.insert("base_url".into(), mock.uri());
+        extra.insert("allow_lan_http".into(), "true".into());
+        let acc = db
+            .upsert_account(
+                &key,
+                Some("龙虾账号"),
+                &CredentialEnvelope {
+                    tool_id: "lobsterai".into(),
+                    uid: "lob-uid-1".into(),
+                    display_name: Some("龙虾账号".into()),
+                    display_email: None,
+                    payload: CredentialPayload::Token {
+                        access_token: "lob-token".into(),
+                        refresh_token: None,
+                        expires_at: None,
+                        extra,
+                    },
+                },
+            )
+            .unwrap();
+
+        db.create_pool(
+            &key,
+            &CreatePoolInput {
+                id: None,
+                name: "龙虾 Pool".into(),
+                description: "".into(),
+                scene_tag: "Coding".into(),
+                strategy: PoolStrategy::Order,
+                affinity_mode: AffinityMode::AutoCache,
+                skip_active_client_account: false,
+                cooldown_seconds: 60,
+                auto_refresh_on_401: false,
+                fallback_api_key_enabled: false,
+                members: vec![CreatePoolMemberInput {
+                    account_id: acc.id,
+                    supported_models: vec!["lobsterai/deepseek-v4.1-flash".into()],
+                    tier: MemberTier::T1Primary,
+                }],
+                enabled_model_ids: None,
+            },
+        )
+        .unwrap();
+
+        let rt = Arc::new(GatewayRuntime::new());
+        rt.inner.lock().unwrap().port = 0;
+        let port = rt
+            .start_server(Arc::clone(&db), key, Arc::new(HashMap::new()))
+            .await
+            .expect("start gateway");
+
+        let resp = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .bearer_auth("qwitch-bind-dsh")
+            .json(&json!({
+                "model": "lobsterai/deepseek-v4.1-flash",
+                "stream": true,
+                "messages": [{ "role": "user", "content": "hi" }]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let body = resp.text().await.unwrap();
+        // 客户端要拿到 OpenAI 形状的 error，并保留上游原始文案
+        assert!(body.contains("\"error\""), "{body}");
+        assert!(body.contains("账号暂时无法使用相关服务"), "{body}");
+        // 不能把另一种协议形状的原始错误帧原样透传
+        assert!(!body.contains("event: error"), "{body}");
+        // 失败的一轮不能记成成功
+        let traces = db.list_routing_traces(5).unwrap();
+        let last = traces.first().expect("应有路由轨迹");
+        assert_eq!(last.status, RoutingTraceStatus::Failed, "{last:?}");
+
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 回归：正常内容帧不能被误判成错误帧。
+    #[test]
+    fn upstream_error_frame_detection_ignores_normal_chunks() {
+        let ok = b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n";
+        assert!(upstream_error_frame_message(ok).is_none());
+        let usage = b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2}}\n\n";
+        assert!(upstream_error_frame_message(usage).is_none());
+        let done = b"data: [DONE]\n\n";
+        assert!(upstream_error_frame_message(done).is_none());
+        // 上游错误帧要能识别出来（Anthropic 形状）
+        let err = b"event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"boom\"}}\n\n";
+        assert_eq!(
+            upstream_error_frame_message(err).as_deref(),
+            Some("boom")
+        );
+        // OpenAI 形状的错误帧同样要能识别
+        let err2 = b"data: {\"error\":{\"message\":\"rate limited\"}}\n\n";
+        assert_eq!(
+            upstream_error_frame_message(err2).as_deref(),
+            Some("rate limited")
+        );
+    }
+
+    /// 回归：404 必须指出「账号在池里但没开放模型」这个真实原因，
+    /// 否则用户会去反复折腾账号，而问题其实在「勾选模型」这一步。
+    #[test]
+    fn unmatched_model_diagnosis_points_at_model_selection() {
+        let member = PoolMember {
+            id: "pm-1".into(),
+            account_id: "acc-1".into(),
+            tool_id: "workbuddy".into(),
+            label: "WB".into(),
+            uid_masked: String::new(),
+            supported_models: vec![],
+            tier: MemberTier::T1Primary,
+            channel: crate::domain::UpstreamChannel::OpencodeBridge,
+            enabled: true,
+            priority: 1,
+            quota_percent: 100,
+            quota_text: String::new(),
+            quota_sort_value: 0.0,
+            cooldown_until_ms: None,
+            is_active_on_client: None,
+            account_status: None,
+            code_arts_mode: None,
+            last_latency_ms: None,
+        };
+        let pool = AccountPool {
+            id: "pool-1".into(),
+            slug: "opencode".into(),
+            name: "OpenCode Pool".into(),
+            description: String::new(),
+            scene_tag: String::new(),
+            strategy: PoolStrategy::Order,
+            affinity_mode: AffinityMode::AutoCache,
+            skip_active_client_account: false,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: false,
+            fallback_api_key_enabled: false,
+            enabled: true,
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            members: vec![member],
+            model_policies: vec![],
+            created_at: String::new(),
+        };
+        let pools = vec![pool];
+        let msg = diagnose_unmatched_model(&pools, "workbuddy/deepseek-v4.1-flash");
+        assert!(msg.contains("workbuddy"), "{msg}");
+        assert!(msg.contains("勾选模型"), "{msg}");
+
+        // 该工具压根没有账号时，提示也要指向号池
+        let msg2 = diagnose_unmatched_model(&pools, "qoder_cn/dfmodel");
+        assert!(msg2.contains("没有"), "{msg2}");
     }
 
     #[test]

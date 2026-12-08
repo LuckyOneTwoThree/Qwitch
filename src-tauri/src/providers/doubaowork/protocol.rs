@@ -2451,4 +2451,227 @@ mod tests {
             assert_eq!(spec.item_id, 10001, "input={input}");
         }
     }
+
+    /// 真机探针（手动执行）：**绕开网关的 SSE 转换器**，直连豆包工作上游，
+    /// 打印每个网络分块的到达时刻与其中携带的事件名。
+    ///
+    /// 用途：把「上游本来就不流式」与「网关把它压成整块」彻底分开。
+    /// - 若原始分块也全部集中在末尾 → 上游整块投递，网关侧再怎么做也救不了；
+    /// - 若原始分块是分散的 → 是网关侧的问题。
+    ///
+    /// 用法：`cargo test --lib probe_real_doubaowork_raw_upstream -- --ignored --nocapture --test-threads=1`
+    #[tokio::test]
+    #[ignore = "需要本机真实账号与外网，手动执行"]
+    async fn probe_real_doubaowork_raw_upstream_chunk_timing() {
+        use futures_util::StreamExt;
+        let home = std::env::var("HOME").unwrap_or_default();
+        let data_dir =
+            std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
+        let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
+        let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&key_bytes);
+        let db = crate::storage::QwitchDatabase::open(&data_dir.join("qwitch.db")).expect("开库");
+        let account_id = std::env::var("QWITCH_PROBE_ACCOUNT")
+            .unwrap_or_else(|_| "90071627-c300-4805-97db-8bdb37a88d13".to_string());
+        let cred = db
+            .get_account_credential(&key, &account_id)
+            .expect("取豆包工作凭据")
+            .1;
+        let cookie_header = DoubaoWorkAdapter::extract_cookie_header(&cred).expect("取 cookie");
+        let client = crate::adapter::common::long_running_http_client();
+        let state = ensure_session_state(client, &account_id, &cookie_header).await;
+        let spec = resolve_doubao_model_spec("deepseek-v4.1-flash");
+        let prompt_text = std::env::var("QWITCH_PROBE_PROMPT").unwrap_or_else(|_| {
+            "请详细写一篇 1500 字左右的中文短文，介绍编译器的历史，不要调用任何工具。".to_string()
+        });
+        let ir = IrRequest {
+            incoming_protocol: crate::domain::WireProtocolKind::OpenaiChat,
+            model: "doubaowork/deepseek-v4.1-flash".into(),
+            stream: true,
+            system_prompt: None,
+            messages: vec![crate::gateway::ir::IrMessage {
+                role: IrRole::User,
+                parts: vec![IrPart::Text(prompt_text)],
+            }],
+            tools: Vec::new(),
+            tool_choice: None,
+            max_tokens: None,
+            temperature: None,
+            thinking: None,
+            session: Some(format!("probe-raw-{}", Uuid::new_v4())),
+        };
+        let prompt = build_doubao_prompt(&ir);
+        let local_conv_id = format!("local_{}", Uuid::new_v4().simple());
+        let body = build_doubao_chat_body(&state.bot_id, &local_conv_id, &prompt, &spec);
+        let url = build_doubao_url("/chat/completion", &state, &cookie_header);
+        let started = std::time::Instant::now();
+        let resp = client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
+            .header("Agw-Js-Conv", "str")
+            .header("Origin", DOUBAO_BASE)
+            .header("Referer", format!("{DOUBAO_BASE}/chat/"))
+            .header("User-Agent", DOUBAO_USER_AGENT)
+            .header("Cookie", &cookie_header)
+            .json(&body)
+            .send()
+            .await
+            .expect("上游请求失败");
+        eprintln!(
+            "探针：响应头到达 {:?}，status={}，content-length={:?}",
+            started.elapsed(),
+            resp.status(),
+            resp.content_length()
+        );
+        let mut stream = resp.bytes_stream();
+        let mut chunks = 0usize;
+        let mut total = 0usize;
+        let mut dump: Vec<u8> = Vec::new();
+        let mut logs: Vec<String> = Vec::new();
+        while let Some(item) = stream.next().await {
+            let bytes = item.expect("读上游字节");
+            chunks += 1;
+            total += bytes.len();
+            let text = String::from_utf8_lossy(&bytes);
+            let events: Vec<String> = text
+                .lines()
+                .filter(|l| l.starts_with("event:"))
+                .map(|l| l.trim_start_matches("event:").trim().to_string())
+                .collect();
+            logs.push(format!(
+                "[{:?}] #{} {} 字节 事件 {:?}",
+                started.elapsed(),
+                chunks,
+                bytes.len(),
+                events
+            ));
+            dump.extend_from_slice(&bytes);
+        }
+        let _ = std::fs::write("/tmp/doubaowork_raw_sse.txt", &dump);
+        eprintln!(
+            "探针：前 24 个分块的到达时刻：\n{}",
+            logs.iter()
+                .take(24)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        eprintln!(
+            "探针：上游共 {chunks} 个网络分块 / {total} 字节，总耗时 {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// 真机探针（手动执行）：直接走**豆包工作出口**（`send_doubao_stream`，
+    /// 即网关内部同一条链路：预读首字 → 边收边转 → SSE 下发），
+    /// 逐 **SSE 帧**（而不是 TCP 分块）打印到达时刻。
+    ///
+    /// 用途：判断「正文一次性出现」到底出在网关转换层还是上游。
+    /// - 帧时刻分散 → 网关侧正常；
+    /// - 帧时刻全挤在末尾 → 要么上游整块投递，要么网关把增量压成了整块。
+    ///
+    /// 用法：`cargo test --lib probe_real_doubaowork_egress_frame_timing -- --ignored --nocapture --test-threads=1`
+    #[tokio::test]
+    #[ignore = "需要本机真实账号与外网，手动执行"]
+    async fn probe_real_doubaowork_egress_frame_timing() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let data_dir =
+            std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
+        let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
+        let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&key_bytes);
+        let db = crate::storage::QwitchDatabase::open(&data_dir.join("qwitch.db")).expect("开库");
+        let account_id = std::env::var("QWITCH_PROBE_ACCOUNT")
+            .unwrap_or_else(|_| "90071627-c300-4805-97db-8bdb37a88d13".to_string());
+        let cred = db
+            .get_account_credential(&key, &account_id)
+            .expect("取豆包工作凭据")
+            .1;
+        let member = PoolMember {
+            id: format!("pm-probe-{}", &Uuid::new_v4().simple().to_string()[..10]),
+            account_id: account_id.clone(),
+            tool_id: "doubaowork".into(),
+            label: "probe".into(),
+            uid_masked: String::new(),
+            supported_models: vec!["doubaowork/deepseek-v4.1-flash".into()],
+            tier: crate::domain::MemberTier::T1Primary,
+            channel: crate::domain::UpstreamChannel::OpencodeBridge,
+            enabled: true,
+            priority: 1,
+            quota_percent: 100,
+            quota_text: String::new(),
+            quota_sort_value: 0.0,
+            cooldown_until_ms: None,
+            is_active_on_client: None,
+            account_status: Some("active".into()),
+            code_arts_mode: None,
+            last_latency_ms: None,
+        };
+        let client = crate::adapter::common::long_running_http_client();
+        let prompt_text = std::env::var("QWITCH_PROBE_PROMPT").unwrap_or_else(|_| {
+            "请详细写一篇 1500 字左右的中文短文，介绍编译器的历史，不要调用任何工具。".to_string()
+        });
+        let ir = IrRequest {
+            incoming_protocol: crate::domain::WireProtocolKind::OpenaiChat,
+            model: "doubaowork/deepseek-v4.1-flash".into(),
+            stream: true,
+            system_prompt: None,
+            messages: vec![crate::gateway::ir::IrMessage {
+                role: IrRole::User,
+                parts: vec![IrPart::Text(prompt_text)],
+            }],
+            tools: Vec::new(),
+            tool_choice: None,
+            max_tokens: None,
+            temperature: None,
+            thinking: None,
+            session: Some(format!("probe-egress-{}", Uuid::new_v4())),
+        };
+        let started = std::time::Instant::now();
+        let mut resp = send_doubao_stream(client, &member, &cred, &ir, "deepseek-v4.1-flash")
+            .await
+            .expect("豆包工作出口请求失败");
+        eprintln!(
+            "探针：响应头到达 {:?}，status={}",
+            started.elapsed(),
+            resp.status()
+        );
+        let mut buf = String::new();
+        let mut frames = 0usize;
+        let mut text_frames = 0usize;
+        let mut logs: Vec<String> = Vec::new();
+        while let Some(chunk) = resp.chunk().await.expect("读出口响应") {
+            buf.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(pos) = buf.find("\n\n") {
+                let block: String = buf.drain(..pos + 2).collect();
+                frames += 1;
+                let has_text = block.contains("\"content\"") || block.contains("reasoning_content");
+                if has_text {
+                    text_frames += 1;
+                }
+                logs.push(format!(
+                    "[{:?}] #{frames} {} {}",
+                    started.elapsed(),
+                    if has_text { "正文" } else { "控制" },
+                    block.replace('\n', " ").chars().take(110).collect::<String>()
+                ));
+            }
+        }
+        eprintln!(
+            "探针：出口共 {frames} 个 SSE 帧（其中正文/思考 {text_frames} 个），总耗时 {:?}",
+            started.elapsed()
+        );
+        eprintln!(
+            "探针：前 20 帧：\n{}",
+            logs.iter()
+                .take(20)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        eprintln!("探针：最后 6 帧：\n{}", logs.iter().rev().take(6).rev().cloned().collect::<Vec<_>>().join("\n"));
+    }
 }

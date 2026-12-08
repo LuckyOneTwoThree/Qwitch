@@ -1561,6 +1561,7 @@ export const zhCN = {
   "pool.toast.lowRateKept": "该工具暂无明显低倍率或 Flash 模型，已保留前 2 个模型",
   "pool.toast.defaultModelSet": "已将 {tool} · {model} 设为默认首选模型",
   "pool.toast.scheduleSyncedAll": "已将「{tool}」的主备顺位同步至全部 Agent",
+  "pool.toast.scheduleSyncNoTargets": "暂无其他已绑定 Agent 可同步主备顺位",
   "pool.toast.noModelsForTool": "{name} 没有为「{tool}」勾选模型，无需复制",
   "pool.toast.sourceModelsGone": "来源方案的模型在当前目录中已不存在，已跳过复制",
   "pool.toast.planCopied": "已把 {from} 的「{tool}」方案复制给 {to}（{models} 个模型）",

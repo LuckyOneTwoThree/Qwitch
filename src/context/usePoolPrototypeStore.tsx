@@ -493,6 +493,8 @@ type PendingModelWrite = {
   message: string;
   /** 批量操作（全部订阅）时不逐条弹 Toast，由调用方汇总成一条 */
   silent?: boolean;
+  /** 显式单工具勾选时同步重新启用被禁用过的模型 */
+  enableListed?: boolean;
 };
 
 /**
@@ -504,7 +506,8 @@ type PendingModelWrite = {
 export function applyToolModelPlanToPool(
   pool: AccountPool,
   toolId: string,
-  scopedModelIds: string[]
+  scopedModelIds: string[],
+  enableListed = false
 ): AccountPool {
   const nextMembers = pool.members.map((m) =>
     m.toolId === toolId ? { ...m, supportedModels: scopedModelIds } : m
@@ -514,10 +517,11 @@ export function applyToolModelPlanToPool(
   );
   const toolPolicies = scopedModelIds.map((scopedId) => {
     const prev = pool.modelPolicies.find((mp) => mp.modelId === scopedId);
-    // 已存在的策略保留用户设置的 enabled：用户在模型策略里显式禁用的模型，
-    // 不能被一次「勾选/同步方案」静默复活（与 Rust 侧 set_pool_tool_models 同口径）。
+    // 批量/同步写入时保留用户设置的 enabled；显式单工具勾选时允许重新启用。
     return prev
-      ? prev
+      ? enableListed
+        ? { ...prev, enabled: true }
+        : prev
       : {
           modelId: scopedId,
           enabled: true,
@@ -581,7 +585,9 @@ export function reapplyPendingModelWrites(
     if (!poolId) continue;
     const scoped = write.modelIds.map((bare) => formatScopedModelId(write.toolId, bare));
     out = out.map((p) =>
-      p.id === poolId ? applyToolModelPlanToPool(p, write.toolId, scoped) : p
+      p.id === poolId
+        ? applyToolModelPlanToPool(p, write.toolId, scoped, write.enableListed ?? false)
+        : p
     );
   }
   return out;
@@ -667,6 +673,9 @@ function sortMembersInTier(
     }
     return [...byPriority].sort((a, b) => {
       if (a.toolId === b.toolId) {
+        const sortDiff =
+          (b.quotaSortValue ?? b.quotaPercent) - (a.quotaSortValue ?? a.quotaPercent);
+        if (sortDiff !== 0) return sortDiff;
         return b.quotaPercent - a.quotaPercent || a.priority - b.priority;
       }
       return (
@@ -1180,6 +1189,7 @@ export function PoolPrototypeProvider({
           toolId: write.toolId,
           modelIds: write.modelIds,
           defaultModelKey: write.defaultModelKey,
+          enableListed: write.enableListed ?? false,
         });
         if ((modelWriteGenRef.current.get(key) ?? 0) !== gen) continue;
         if (ok && !write.silent) {
@@ -3133,7 +3143,7 @@ export function PoolPrototypeProvider({
           supportedModels: candidateScopedModels(cand),
           tier: cand.toolId === "custom_api_key" ? "t3_fallback" : "t1_primary",
           channel: cand.channel,
-          enabled: result.length === 0,
+          enabled: true,
           priority: nextPrio++,
           quotaPercent: cand.quotaPercent,
           quotaText: cand.quotaText,
@@ -3158,8 +3168,10 @@ export function PoolPrototypeProvider({
         silent?: boolean;
         /** 由调用方统一提交（批量命令），本次只更新前端状态 */
         skipWrite?: boolean;
+        enableListed?: boolean;
       }
     ) => {
+      const enableListed = opts?.enableListed ?? !opts?.skipWrite;
       const uniqueBare = Array.from(
         new Set(modelIds.map((m) => splitScopedModelId(m).modelId).filter(Boolean))
       );
@@ -3173,7 +3185,7 @@ export function PoolPrototypeProvider({
       );
 
       const updatedPools = nextPools.map((p) =>
-        p.id === dedicatedId ? applyToolModelPlanToPool(p, toolId, scopedList) : p
+        p.id === dedicatedId ? applyToolModelPlanToPool(p, toolId, scopedList, enableListed) : p
       );
 
       // 复制方案时希望「默认模型也一起搬过去」：这里直接接受调用方的偏好，
@@ -3237,6 +3249,7 @@ export function PoolPrototypeProvider({
             ? t("pool.toast.modelsCleared", { tool: toolLabel })
             : t("pool.toast.modelsOpened", { tool: toolLabel, count: scopedList.length }),
         silent: opts?.silent,
+        enableListed,
       });
     },
     [candidates, queueModelWrite]
@@ -3387,6 +3400,7 @@ export function PoolPrototypeProvider({
           toolId,
           modelIds: nextModels,
           defaultModelKey: nextDefaultKey,
+          enableListed: true,
         });
       })();
     },
@@ -3405,6 +3419,8 @@ export function PoolPrototypeProvider({
       },
       toastMsg?: string
     ) => {
+      const wasUnbound =
+        (rawBindingsRef.current.find((b) => b.agentId === agentId)?.mountedPoolIds.length ?? 0) === 0;
       const { dedicatedId, nextPools, nextBindings } = materializeDedicatedPoolForAgent(
         poolsRef.current,
         rawBindingsRef.current,
@@ -3455,9 +3471,11 @@ export function PoolPrototypeProvider({
       });
 
       poolsRef.current = updatedPools;
-      rawBindingsRef.current = nextBindings;
       setPools(updatedPools);
-      setRawBindings(nextBindings);
+      if (!wasUnbound) {
+        rawBindingsRef.current = nextBindings;
+        setRawBindings(nextBindings);
+      }
 
       if (toastMsg) {
         notify(toastMsg, "success");
@@ -3585,45 +3603,36 @@ export function PoolPrototypeProvider({
 
   const syncToolScheduleToAllAgents = useCallback(
     (sourceAgentId: TargetAgentId, toolId: string) => {
-      const sourcePool = getAgentPrimaryPool(sourceAgentId);
       const sourceOrder = getAgentToolAccounts(sourceAgentId, toolId);
       const orderedIds = sourceOrder.map((m) => m.accountId);
       const enabledSet = new Set(sourceOrder.filter((m) => m.enabled).map((m) => m.accountId));
-      // 只同步到**已绑定**的 Agent。
-      // 对未绑定的 Agent 走一遍调度，会顺带把它物化成「已绑定 + 空模型池」，
-      // 客户端配置被改写、默认模型指向一个用户从没配置过的占位模型，
-      // 而用户从头到尾没要求绑定它——「同步调度」不该悄悄变成「绑定」。
+      // 只同步到**已绑定**的 Agent，且只同步该工具的账号队列顺位与启用状态，
+      // 不覆盖目标 Agent 各自的整池调度策略 / 跳过客户端活跃号 / 冷却时间。
       const allAgents = agentBindings
-        .filter((b) => b.status !== "unbound")
+        .filter((b) => b.status !== "unbound" && b.agentId !== sourceAgentId)
         .map((b) => b.agentId);
+      let syncedCount = 0;
       for (const targetAgentId of allAgents) {
-        if (targetAgentId === sourceAgentId) continue;
-        commitAgentToolAccountSchedule(
-          targetAgentId,
-          toolId,
-          (list) => {
-            const byId = new Map(list.map((m) => [m.accountId, m]));
-            const sorted: PoolMember[] = [];
-            for (const aid of orderedIds) {
-              const found = byId.get(aid);
-              if (found) {
-                sorted.push({ ...found, enabled: enabledSet.has(aid) });
-                byId.delete(aid);
-              }
+        commitAgentToolAccountSchedule(targetAgentId, toolId, (list) => {
+          const byId = new Map(list.map((m) => [m.accountId, m]));
+          const sorted: PoolMember[] = [];
+          for (const aid of orderedIds) {
+            const found = byId.get(aid);
+            if (found) {
+              sorted.push({ ...found, enabled: enabledSet.has(aid) });
+              byId.delete(aid);
             }
-            for (const rem of byId.values()) {
-              sorted.push(rem);
-            }
-            return sorted;
-          },
-          sourcePool
-            ? {
-                strategy: sourcePool.strategy,
-                skipActiveClientAccount: sourcePool.skipActiveClientAccount,
-                cooldownSeconds: sourcePool.cooldownSeconds,
-              }
-            : undefined
-        );
+          }
+          for (const rem of byId.values()) {
+            sorted.push(rem);
+          }
+          return sorted;
+        });
+        syncedCount += 1;
+      }
+      if (syncedCount === 0) {
+        notify(t("pool.toast.scheduleSyncNoTargets"), "info");
+        return;
       }
       notify(
         t("pool.toast.scheduleSyncedAll", { tool: getToolBrandMeta(toolId).name }),
@@ -3633,7 +3642,6 @@ export function PoolPrototypeProvider({
     [
       agentBindings,
       commitAgentToolAccountSchedule,
-      getAgentPrimaryPool,
       getAgentToolAccounts,
       notify,
     ]
@@ -3777,37 +3785,48 @@ export function PoolPrototypeProvider({
 
   /** 用一个批量命令提交某 Agent 的多组订阅方案（避免 N 条命令各重建一次 workspace）。 */
   const commitModelPlanBatch = useCallback(
-    (
+    async (
       toAgentId: TargetAgentId,
       entries: Array<{ toolId: string; modelIds: string[]; defaultModelKey?: string }>
     ) => {
       if (entries.length === 0) return;
-      void syncWorkspaceCommand("set_agent_tool_models_batch_cmd", {
+      cancelPendingModelWrites(toAgentId);
+      await syncWorkspaceCommand("set_agent_tool_models_batch_cmd", {
         agentId: toAgentId,
         entries,
       });
     },
-    [syncWorkspaceCommand]
+    [cancelPendingModelWrites, syncWorkspaceCommand]
   );
 
-  /** 把当前 Agent 的模型方案同步到其余全部 Agent（仅当前订阅工具）。 */
+  /** 把当前 Agent 的模型方案同步到其余已安装 Agent（仅当前订阅工具）。 */
   const syncAgentToolModelPlanToAllAgents = useCallback(
     (sourceAgentId: TargetAgentId, toolId: string): number => {
       const toolLabel = getToolBrandMeta(toolId).name;
-      let synced = 0;
-      for (const targetAgentId of agentBindings.map((b) => b.agentId)) {
-        if (targetAgentId === sourceAgentId) continue;
-        const entry = buildBatchEntry(sourceAgentId, targetAgentId, toolId);
+      const pendingBatches: Array<{
+        targetAgentId: TargetAgentId;
+        entries: Array<{ toolId: string; modelIds: string[]; defaultModelKey?: string }>;
+      }> = [];
+      for (const binding of agentBindings) {
+        if (!binding.installed || binding.agentId === sourceAgentId) continue;
+        const entry = buildBatchEntry(sourceAgentId, binding.agentId, toolId);
         if (!entry) continue;
-        commitModelPlanBatch(targetAgentId, [entry]);
-        synced += 1;
+        pendingBatches.push({ targetAgentId: binding.agentId, entries: [entry] });
       }
-      if (synced > 0) {
-        notify(t("pool.toast.modelPlanSynced", { tool: toolLabel, count: synced }), "success");
+      if (pendingBatches.length > 0) {
+        void (async () => {
+          for (const batch of pendingBatches) {
+            await commitModelPlanBatch(batch.targetAgentId, batch.entries);
+          }
+        })();
+        notify(
+          t("pool.toast.modelPlanSynced", { tool: toolLabel, count: pendingBatches.length }),
+          "success"
+        );
       } else {
         notify(t("pool.toast.noModelPlan", { tool: toolLabel }), "info");
       }
-      return synced;
+      return pendingBatches.length;
     },
     [agentBindings, buildBatchEntry, commitModelPlanBatch, notify]
   );
@@ -3834,7 +3853,7 @@ export function PoolPrototypeProvider({
         notify(t("pool.toast.sourceNoPlans"), "info");
         return 0;
       }
-      commitModelPlanBatch(toAgentId, entries);
+      void commitModelPlanBatch(toAgentId, entries);
       const fromName =
         rawBindings.find((b) => b.agentId === fromAgentId)?.name ?? fromAgentId;
       const toName = rawBindings.find((b) => b.agentId === toAgentId)?.name ?? toAgentId;
@@ -3847,7 +3866,7 @@ export function PoolPrototypeProvider({
     [buildBatchEntry, commitModelPlanBatch, getAgentConfiguredToolIds, notify, rawBindings]
   );
 
-  /** 把当前 Agent 在**所有订阅工具**上的模型方案同步到其余全部 Agent。 */
+  /** 把当前 Agent 在**所有订阅工具**上的模型方案同步到其余已安装 Agent。 */
   const syncAllToolModelPlansToAllAgents = useCallback(
     (sourceAgentId: TargetAgentId): number => {
       const toolIds = getAgentConfiguredToolIds(sourceAgentId);
@@ -3855,32 +3874,42 @@ export function PoolPrototypeProvider({
         notify(t("pool.toast.noPlansCurrent"), "info");
         return 0;
       }
-      let syncedAgents = 0;
+      const pendingBatches: Array<{
+        targetAgentId: TargetAgentId;
+        entries: Array<{ toolId: string; modelIds: string[]; defaultModelKey?: string }>;
+      }> = [];
       let syncedGroups = 0;
-      for (const targetAgentId of agentBindings.map((b) => b.agentId)) {
-        if (targetAgentId === sourceAgentId) continue;
+      for (const binding of agentBindings) {
+        if (!binding.installed || binding.agentId === sourceAgentId) continue;
         const entries: Array<{
           toolId: string;
           modelIds: string[];
           defaultModelKey?: string;
         }> = [];
         for (const toolId of toolIds) {
-          const entry = buildBatchEntry(sourceAgentId, targetAgentId, toolId);
+          const entry = buildBatchEntry(sourceAgentId, binding.agentId, toolId);
           if (entry) entries.push(entry);
         }
         if (entries.length === 0) continue;
-        // 每个目标 Agent 只发一条命令
-        commitModelPlanBatch(targetAgentId, entries);
-        syncedAgents += 1;
+        pendingBatches.push({ targetAgentId: binding.agentId, entries });
         syncedGroups += entries.length;
       }
-      if (syncedAgents > 0) {
+      if (pendingBatches.length > 0) {
+        void (async () => {
+          for (const batch of pendingBatches) {
+            await commitModelPlanBatch(batch.targetAgentId, batch.entries);
+          }
+        })();
         notify(
-          t("pool.toast.plansSynced", { tools: toolIds.length, agents: syncedAgents, groups: syncedGroups }),
+          t("pool.toast.plansSynced", {
+            tools: toolIds.length,
+            agents: pendingBatches.length,
+            groups: syncedGroups,
+          }),
           "success"
         );
       }
-      return syncedAgents;
+      return pendingBatches.length;
     },
     [
       agentBindings,

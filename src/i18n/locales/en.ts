@@ -1561,6 +1561,7 @@ export const en: MessageDictionary = {
   "pool.toast.lowRateKept": "This tool has no obvious low-rate or Flash models; kept the first 2 models",
   "pool.toast.defaultModelSet": "Set {tool} · {model} as the default preferred model",
   "pool.toast.scheduleSyncedAll": "Synced \"{tool}\" primary/backup order to all Agents",
+  "pool.toast.scheduleSyncNoTargets": "No other bound Agents to sync primary/backup order to",
   "pool.toast.noModelsForTool": "{name} has no models selected for \"{tool}\"; nothing to copy",
   "pool.toast.sourceModelsGone": "The source plan's models no longer exist in the current catalog; copy skipped",
   "pool.toast.planCopied": "Copied {from}'s \"{tool}\" plan to {to} ({models} models)",

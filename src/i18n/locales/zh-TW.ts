@@ -1563,6 +1563,7 @@ export const zhTW: MessageDictionary = {
   "pool.toast.lowRateKept": "該工具暫無明顯低倍率或 Flash 模型，已保留前 2 個模型",
   "pool.toast.defaultModelSet": "已將 {tool} · {model} 設為預設首選模型",
   "pool.toast.scheduleSyncedAll": "已將「{tool}」的主備順位同步至全部 Agent",
+  "pool.toast.scheduleSyncNoTargets": "暫無其他已綁定 Agent 可同步主備順位",
   "pool.toast.noModelsForTool": "{name} 沒有為「{tool}」勾選模型，無需複製",
   "pool.toast.sourceModelsGone": "來源方案的模型在目前目錄中已不存在，已跳過複製",
   "pool.toast.planCopied": "已把 {from} 的「{tool}」方案複製給 {to}（{models} 個模型）",

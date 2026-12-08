@@ -123,11 +123,6 @@ const AGENT_STRATEGY_OPTIONS: ReadonlyArray<{
     shortLabelKey: "agents.strategy.quota.short",
     descKey: "agents.strategy.quota.desc",
   },
-  {
-    id: "drain",
-    shortLabelKey: "agents.strategy.drain.short",
-    descKey: "agents.strategy.drain.desc",
-  },
 ];
 
 /** 没有任何可用订阅资产时的模型配置空态：不铺一屏「未探测 / 0 个模型」。 */
@@ -798,7 +793,10 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
         o.source !== "manual" &&
         o.source !== "preset"
     );
-  const currentStrategy: PoolStrategy = activeAgentPool?.strategy ?? "order";
+  const currentStrategy: PoolStrategy =
+    activeAgentPool?.strategy === "drain"
+      ? "order"
+      : (activeAgentPool?.strategy ?? "order");
   const currentSkipActive = activeAgentPool?.skipActiveClientAccount ?? true;
   const currentCooldownSec = activeAgentPool?.cooldownSeconds ?? 60;
 
@@ -1875,7 +1873,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   </div>
 
                   <div className="space-y-1">
-                    <div className="grid grid-cols-1 gap-1.5 @lg:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-1.5 @lg:grid-cols-2">
                       {AGENT_STRATEGY_OPTIONS.map((mode) => {
                         const active = currentStrategy === mode.id;
                         return (
@@ -3088,7 +3086,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
               ? undefined
               : () => {
                   if (diffModal.actionKind === "repair") {
-                    repairAgentDrift(diffModal.binding.agentId);
+                    return repairAgentDrift(diffModal.binding.agentId);
                   } else if (diffModal.actionKind === "unbind") {
                     unbindAgent(diffModal.binding.agentId);
                   } else if (

@@ -91,6 +91,7 @@ describe("Agent 页高频操作的往返开销", () => {
       agentId: "codex_desktop",
       toolId: "workbuddy",
       modelIds: ["deepseek-v4-pro", "glm-5.3", "kimi-k3.1-pro"],
+      enableListed: true,
     });
   });
 

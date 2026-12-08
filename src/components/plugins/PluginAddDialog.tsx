@@ -185,7 +185,7 @@ export function PluginAddDialog({
               </span>
               <PluginKindBadge kind={plugin.kind} />
             </div>
-            <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+            <p className="mt-0.5 truncate text-label-xs text-zinc-500 dark:text-zinc-400">
               {pluginCopy(plugin).shortTagline || plugin.id} · v{plugin.version}
             </p>
           </div>
@@ -257,14 +257,14 @@ export function PluginAddDialog({
             type="button"
             aria-pressed={kindFilter === "all"}
             onClick={() => setKindFilter("all")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-label-xs font-medium transition ${
               kindFilter === "all"
                 ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950"
                 : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-900 dark:bg-white/[0.06] dark:text-zinc-300 dark:hover:bg-white/[0.1] dark:hover:text-zinc-100"
             }`}
           >
             <span>{t("plugins.addFilterAll")}</span>
-            <span className="font-mono text-[10px] tabular-nums opacity-75">
+            <span className="font-mono text-label-xs tabular-nums opacity-75">
               {filterCounts.all}
             </span>
           </button>
@@ -273,15 +273,15 @@ export function PluginAddDialog({
             type="button"
             aria-pressed={kindFilter === "egress"}
             onClick={() => setKindFilter("egress")}
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-label-xs font-medium transition ${
               kindFilter === "egress"
                 ? "bg-emerald-600 text-white shadow-2xs dark:bg-emerald-500 dark:text-zinc-950"
-                : "bg-emerald-500/[0.08] text-emerald-800 hover:bg-emerald-500/15 dark:bg-emerald-400/10 dark:text-emerald-300 dark:hover:bg-emerald-400/20"
+                : "tone-success tone-interactive"
             }`}
           >
             <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>{t("plugins.addFilterEgress")}</span>
-            <span className="font-mono text-[10px] tabular-nums opacity-80">
+            <span className="font-mono text-label-xs tabular-nums opacity-80">
               {filterCounts.egress}
             </span>
           </button>
@@ -290,15 +290,15 @@ export function PluginAddDialog({
             type="button"
             aria-pressed={kindFilter === "ingress"}
             onClick={() => setKindFilter("ingress")}
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-label-xs font-medium transition ${
               kindFilter === "ingress"
                 ? "bg-sky-600 text-white shadow-2xs dark:bg-sky-400 dark:text-zinc-950"
-                : "bg-sky-500/[0.08] text-sky-800 hover:bg-sky-500/15 dark:bg-sky-400/10 dark:text-sky-300 dark:hover:bg-sky-400/20"
+                : "tone-info tone-interactive"
             }`}
           >
             <ArrowDownLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>{t("plugins.addFilterIngress")}</span>
-            <span className="font-mono text-[10px] tabular-nums opacity-80">
+            <span className="font-mono text-label-xs tabular-nums opacity-80">
               {filterCounts.ingress}
             </span>
           </button>
@@ -330,14 +330,14 @@ export function PluginAddDialog({
                         aria-hidden="true"
                       />
                     )}
-                    <span className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-200">
+                    <span className="text-label-xs font-semibold text-zinc-700 dark:text-zinc-200">
                       {section.title}
                     </span>
-                    <span className="font-mono text-[10px] tabular-nums text-zinc-400 dark:text-zinc-500">
+                    <span className="font-mono text-label-xs tabular-nums text-zinc-400 dark:text-zinc-500">
                       {section.items.length}
                     </span>
                   </div>
-                  <span className="truncate text-[11px] text-zinc-400 dark:text-zinc-500">
+                  <span className="truncate text-label-xs text-zinc-400 dark:text-zinc-500">
                     {section.desc}
                   </span>
                 </div>

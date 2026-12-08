@@ -412,14 +412,14 @@ export const AccountCard = React.memo(function AccountCard({
                   </div>
                 ) : (
                   <div className="flex min-w-0 items-center gap-1">
-                    <h3 className="truncate text-[15px] font-semibold text-zinc-900 dark:text-zinc-100">
+                    <h3 className="truncate text-section font-semibold text-zinc-900 dark:text-zinc-100">
                       {account.label}
                     </h3>
 
                     {hasCustomAlias && (
                       <span
                         title={t("card.aliasBadgeTitle", { name: account.accountName ?? "" })}
-                        className="shrink-0 rounded bg-zinc-100 px-1 py-0.5 text-[11px] leading-none font-medium text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
+                        className="shrink-0 rounded bg-zinc-100 px-1 py-0.5 text-label-xs leading-none font-medium text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
                       >
                         {t("card.aliasBadge")}
                       </span>
@@ -456,7 +456,7 @@ export const AccountCard = React.memo(function AccountCard({
                 <div className="flex min-w-0 items-center gap-1.5">
                 <p
                   title={[account.uidMasked, account.emailMasked].filter(Boolean).join(" · ")}
-                  className="truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400"
+                  className="truncate font-mono text-label-xs text-zinc-500 dark:text-zinc-400"
                 >
                   {hasCustomAlias ? `${account.accountName} · ` : ""}
                   {account.uidMasked}
@@ -480,7 +480,7 @@ export const AccountCard = React.memo(function AccountCard({
                 {account.latestQuota?.planName && (
                   <span
                     title={t("card.planTitle", { plan: account.latestQuota.planName })}
-                    className="shrink-0 text-[11px] font-medium whitespace-nowrap text-zinc-500 dark:text-zinc-400"
+                    className="shrink-0 text-label-xs font-medium whitespace-nowrap text-zinc-500 dark:text-zinc-400"
                   >
                     · {account.latestQuota.planName}
                   </span>
@@ -556,23 +556,14 @@ export const AccountCard = React.memo(function AccountCard({
                               Math.round((primaryBucket.remaining / primaryBucket.total) * 100)
                             )
                           : 0;
-                    const barColor = isQoderClaimed
-                      ? "bg-emerald-500"
-                      : isQoderPendingVerify
-                        ? "bg-zinc-400 dark:bg-zinc-500"
-                        : pct <= 15
-                          ? "bg-rose-500"
-                          : pct <= 35
-                            ? "bg-amber-500"
-                            : "meter-fill";
                     const pctBadge = isQoderClaimed
-                      ? "bg-emerald-500/12 text-emerald-800 dark:text-emerald-300"
+                      ? "tone-success"
                       : isQoderPendingVerify
                         ? "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
                         : pct <= 15
-                          ? "bg-rose-500/12 text-rose-700 dark:text-rose-300"
+                          ? "tone-danger"
                           : pct <= 35
-                            ? "bg-amber-500/12 text-amber-800 dark:text-amber-300"
+                            ? "tone-warn"
                             : "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300";
                     const pctTextClass = isQoderClaimed
                       ? "text-emerald-700 dark:text-emerald-300"
@@ -606,7 +597,7 @@ export const AccountCard = React.memo(function AccountCard({
                             </span>
                             {isQoderClaimBucket && (
                               <span
-                                className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-semibold ${pctBadge}`}
+                                className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-label-xs font-semibold ${pctBadge}`}
                               >
                                 {badgeText}
                               </span>
@@ -653,7 +644,18 @@ export const AccountCard = React.memo(function AccountCard({
                             className="meter"
                           >
                             <div
-                              className={`h-full rounded-full transition-[width] duration-300 ease-[var(--ease-soft)] ${barColor}`}
+                              className="meter-fill"
+                              data-tone={
+                                isQoderClaimed
+                                  ? "success"
+                                  : isQoderPendingVerify
+                                    ? "muted"
+                                    : pct <= 15
+                                      ? "critical"
+                                      : pct <= 35
+                                        ? "low"
+                                        : undefined
+                              }
                               style={{ width: `${pct}%` }}
                             />
                           </div>
@@ -703,7 +705,7 @@ export const AccountCard = React.memo(function AccountCard({
                 </span>
               ) : (
                 <span
-                  className="inline-flex shrink-0 items-center gap-1 text-[11px] text-zinc-400 dark:text-zinc-500"
+                  className="inline-flex shrink-0 items-center gap-1 text-label-xs text-zinc-400 dark:text-zinc-500"
                   title={t("card.capTitle")}
                 >
                   <Check className="h-3 w-3 text-emerald-600/75 dark:text-emerald-400/75" aria-hidden="true" />
@@ -734,7 +736,7 @@ export const AccountCard = React.memo(function AccountCard({
                   return (
                     <span
                       title={expTitle}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+                      className="inline-flex items-center gap-1 text-label-xs font-medium text-zinc-500 dark:text-zinc-400"
                     >
                       <span aria-hidden="true">·</span>
                       <span>{modeLabel}</span>
@@ -770,7 +772,7 @@ export const AccountCard = React.memo(function AccountCard({
                     disabled={launchingClient}
                     onClick={() => void handleLaunchClient()}
                     title={t("card.clientManagedHint")}
-                    className="btn btn-sm gap-1 whitespace-nowrap bg-amber-500/12 text-amber-800 transition hover:bg-amber-500/20 disabled:opacity-50 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25"
+                    className="btn btn-sm gap-1 whitespace-nowrap tone-warn tone-interactive transition disabled:opacity-50"
                   >
                     <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     {launchingClient ? t("card.launching") : t("card.openClient")}
@@ -780,7 +782,7 @@ export const AccountCard = React.memo(function AccountCard({
                   type="button"
                   disabled={oauthLaunching}
                   onClick={() => void handleDirectOAuth()}
-                  className="btn btn-sm gap-1 whitespace-nowrap bg-amber-500/12 text-amber-800 transition hover:bg-amber-500/20 disabled:opacity-50 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25"
+                  className="btn btn-sm gap-1 whitespace-nowrap tone-warn tone-interactive transition disabled:opacity-50"
                 >
                   <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   {oauthLaunching ? t("card.authorizing") : t("card.reauth")}

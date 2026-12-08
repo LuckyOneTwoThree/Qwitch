@@ -28,9 +28,9 @@ export function AccountStatusBadge({
               ? t("status.missingApiToken")
               : t("status.missingLocalSnapshot")
         }
-        className="badge bg-amber-500/12 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
+        className="badge badge-warn"
       >
-        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" aria-hidden="true" />
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full dot-warn" aria-hidden="true" />
         {missingApiToken ? t("status.authPending") : t("status.linkPending")}
       </span>
     );
@@ -38,17 +38,17 @@ export function AccountStatusBadge({
 
   if (status === "active" && hideHealthy) {
     return (
-      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700/85 dark:text-emerald-300/85">
-        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+      <span className="inline-flex items-center gap-1 text-label-xs font-medium text-emerald-700/85 dark:text-emerald-300/85">
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full dot-success" aria-hidden="true" />
         {t("status.active")}
       </span>
     );
   }
 
   const styles: Record<AccountStatus, string> = {
-    active: "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
+    active: "tone-success",
     expired: "bg-amber-500/12 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300",
-    risk_paused: "bg-rose-500/12 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300",
+    risk_paused: "tone-danger",
     disabled: "bg-zinc-900/[0.06] text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-300",
   };
 
@@ -83,7 +83,7 @@ export function ClaimStatusBadge({ status }: { status: ClaimStatus }) {
   if (status === "unsupported") {
     // 不能返回 null：账号没有签到任务时界面一片空白，会被误读成「已领」。
     return (
-      <span className="text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+      <span className="text-label-xs font-medium text-zinc-400 dark:text-zinc-500">
         {t("status.claimUnsupported")}
       </span>
     );
@@ -91,7 +91,7 @@ export function ClaimStatusBadge({ status }: { status: ClaimStatus }) {
 
   if (status === "unknown") {
     return (
-      <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+      <span className="text-label-xs font-medium text-zinc-500 dark:text-zinc-400">
         {t("status.claimUnknown")}
       </span>
     );
@@ -99,14 +99,14 @@ export function ClaimStatusBadge({ status }: { status: ClaimStatus }) {
 
   if (status === "available") {
     return (
-      <span className="badge bg-sky-500/12 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300">
+      <span className="badge badge-info">
         {t("status.claimAvailable")}
       </span>
     );
   }
 
   return (
-    <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+    <span className="text-label-xs font-medium text-zinc-500 dark:text-zinc-400">
       {t("status.claimDone")}
     </span>
   );

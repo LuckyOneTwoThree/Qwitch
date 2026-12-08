@@ -326,11 +326,11 @@ export function AccountLedger({
                         className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand-500 shadow-[0_0_0_2.5px_rgba(16,185,129,0.16)]"
                       />
                     )}
-                    <span className="truncate text-[13px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+                    <span className="truncate text-body font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
                       {account.label}
                     </span>
                   </span>
-                  <span className="mt-px block truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                  <span className="mt-px block truncate font-mono text-label-xs text-zinc-500 dark:text-zinc-400">
                     {account.uidMasked}
                     {account.emailMasked ? ` · ${account.emailMasked}` : ""}
                   </span>
@@ -343,7 +343,7 @@ export function AccountLedger({
                 </span>
                 {clientStatuses[account.toolId]?.isRunning && (
                   <span
-                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full dot-success"
                     title={t("ledger.clientRunning")}
                     aria-hidden="true"
                   />
@@ -363,20 +363,20 @@ export function AccountLedger({
               <span role="gridcell" className="truncate text-right">
                 {quota.kind === "ratio" || quota.kind === "percent" ? (
                   <>
-                    <span className="text-[13px] font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                    <span className="text-body font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
                       {quota.kind === "percent"
                         ? `${quota.pct}%`
                         : formatQuotaNumber(quota.remaining ?? 0)}
                     </span>
                     {quota.kind === "ratio" && (
-                      <span className="ml-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                      <span className="ml-1 text-label-xs text-zinc-500 dark:text-zinc-400">
                         / {formatQuotaNumber(quota.total ?? 0)} {quota.unit}
                       </span>
                     )}
                     {quota.extraBuckets > 0 && (
                       <span
                         title={t("ledger.extraBuckets", { count: quota.extraBuckets })}
-                        className="ml-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+                        className="ml-1 text-label-xs font-medium text-zinc-500 dark:text-zinc-400"
                       >
                         +{quota.extraBuckets}
                       </span>
@@ -384,10 +384,10 @@ export function AccountLedger({
                   </>
                 ) : quota.kind === "balance" ? (
                   <>
-                    <span className="text-[13px] font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                    <span className="text-body font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
                       {formatQuotaNumber(quota.remaining ?? 0)}
                     </span>
-                    <span className="ml-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    <span className="ml-1 text-label-xs text-zinc-500 dark:text-zinc-400">
                       {quota.unit}
                     </span>
                   </>
@@ -421,7 +421,7 @@ export function AccountLedger({
                       <i data-tone={tone} style={{ width: `${quota.pct}%` }} />
                     </span>
                     <span
-                      className={`w-8 shrink-0 text-right text-[11px] tabular-nums ${
+                      className={`w-8 shrink-0 text-right text-label-xs tabular-nums ${
                         tone === "critical"
                           ? "text-rose-600 dark:text-rose-400"
                           : tone === "low"
@@ -442,7 +442,7 @@ export function AccountLedger({
 
               <span
                 role="gridcell"
-                className={`ledger-col-sync items-center text-[11px] tabular-nums ${
+                className={`ledger-col-sync items-center text-label-xs tabular-nums ${
                   stale ? "text-amber-700 dark:text-amber-300" : "text-zinc-500 dark:text-zinc-400"
                 }`}
                 title={
@@ -541,7 +541,7 @@ export function AccountLedger({
       </div>
 
       {/* 全选行：放在表尾，避免表头左侧出现一个「全选」把列宽挤歪 */}
-      <div className="flex items-center justify-between gap-3 border-t border-zinc-200/70 px-3.5 py-2 text-[11px] text-zinc-500 dark:border-white/[0.07] dark:text-zinc-400">
+      <div className="flex items-center justify-between gap-3 border-t border-zinc-200/70 px-3.5 py-2 text-label-xs text-zinc-500 dark:border-white/[0.07] dark:text-zinc-400">
         <button
           type="button"
           onClick={toggleSelectAll}
@@ -572,7 +572,11 @@ export function AccountLedger({
           .map((a) => a.id);
 
         return (
-        <div className="pointer-events-none fixed inset-x-0 bottom-5 z-[45] flex justify-center pl-[208px]">
+        // 批量操作栏是 fixed 定位，会横跨整个窗口，因此必须手动让开左侧栏宽度。
+        // 此前硬编码 pl-[208px]（展开态侧栏宽度），侧栏折叠成 56px 后这条栏
+        // 会整体偏右约 150px，视觉上不再居中。改为读 Dashboard 注入的
+        // --sidebar-w 变量，随折叠状态自动跟随。
+        <div className="pointer-events-none fixed inset-x-0 bottom-5 z-[45] flex justify-center pl-[var(--sidebar-w,208px)] transition-[padding] duration-[240ms] ease-[var(--ease-out-fast)]">
           <div
             role="status"
             aria-live="polite"

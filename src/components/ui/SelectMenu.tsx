@@ -18,6 +18,7 @@ export function SelectMenu({
   className = "",
   minMenuWidth = 180,
   disabled = false,
+  height = "h-8",
 }: {
   value: string;
   options: SelectMenuOption[];
@@ -26,6 +27,16 @@ export function SelectMenu({
   className?: string;
   minMenuWidth?: number;
   disabled?: boolean;
+  /**
+   * 触发器高度。
+   *
+   * 此前触发器在基类里硬编码 `h-8`，调用方只能靠 className 传 `h-7` 覆盖。
+   * 但 Tailwind 的同优先级工具类按「样式表内顺序」决胜，而不是类名字符串顺序，
+   * 因此调用方传的 `h-7` 实际是失效的（样式表里 h-8 排在 h-7 之后）。
+   * 托盘面板想要更紧凑的 28px 控件时这个覆盖不会生效。
+   * 改为显式 prop，让高度成为组件契约的一部分。
+   */
+  height?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<{
@@ -178,7 +189,7 @@ export function SelectMenu({
         aria-label={ariaLabel}
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
-        className={`field-input inline-flex h-8 items-center justify-between gap-2 whitespace-nowrap py-0 pl-2.5 pr-2 text-xs disabled:cursor-not-allowed disabled:opacity-60 ${
+        className={`field-input inline-flex ${height} items-center justify-between gap-2 whitespace-nowrap py-0 pl-2.5 pr-2 text-xs disabled:cursor-not-allowed disabled:opacity-60 ${
           open ? "border-brand-500 ring-2 ring-brand-500/15 dark:border-brand-400" : ""
         } ${className}`}
       >
@@ -226,7 +237,7 @@ export function SelectMenu({
                   }}
                   className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition outline-none ${
                     isSelected
-                      ? "bg-brand-500/12 font-semibold text-brand-900 dark:bg-brand-400/15 dark:text-brand-100"
+                      ? "tone-brand font-semibold"
                       : "text-zinc-700 hover:bg-zinc-100 focus:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800 dark:focus:bg-zinc-800"
                   } disabled:cursor-not-allowed disabled:opacity-45`}
                 >
@@ -236,7 +247,7 @@ export function SelectMenu({
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5">
                     {opt.badge !== undefined && (
-                      <span className="rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-zinc-500 dark:bg-white/[0.08] dark:text-zinc-400">
+                      <span className="rounded bg-black/[0.05] px-1.5 py-0.5 text-label-xs font-medium tabular-nums text-zinc-500 dark:bg-white/[0.08] dark:text-zinc-400">
                         {opt.badge}
                       </span>
                     )}

@@ -197,7 +197,7 @@ export function DoubaoManualClaimModal({
             {(["claim.manual.step1", "claim.manual.step2", "claim.manual.step3"] as const).map(
               (key, idx) => (
                 <li key={key} className="flex items-start gap-2">
-                  <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-[10px] font-semibold text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
+                  <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-label-xs font-semibold text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
                     {idx + 1}
                   </span>
                   <span>{t(key)}</span>

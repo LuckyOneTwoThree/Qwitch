@@ -429,6 +429,7 @@ export const zhTW: MessageDictionary = {
   // ---- 系統匣 Popover ----
   "tray.mainPanel": "主面板",
   "tray.tabAccounts": "帳號與簽到",
+  "tray.toolFilterAria": "依工具篩選帳號",
   "tray.tabAgents": "Agent 接入",
   "tray.subtitlePools": "{gw} · 已接入 {bound}/{total} 個 Agent{drift}",
   "tray.subtitlePoolsDrift": " · {count} 漂移",
@@ -860,6 +861,7 @@ export const zhTW: MessageDictionary = {
   "routing.kpiFailover": "Failover",
   "routing.kpiAffinity": "親和命中",
   "routing.filterAll": "全部",
+  "routing.filterAria": "依結果狀態篩選路由採樣",
   "routing.filterDirect": "直連成功",
   "routing.filterFailover": "無感 Failover",
   "routing.filterFailed": "嚴格鎖模失敗",

@@ -394,23 +394,23 @@ export function ApiAssetsView({
           role="status"
           aria-busy="true"
           aria-label={t("api.loadingAria")}
-          className="space-y-2.5 rounded-2xl border border-zinc-200/70 bg-white/70 p-4 dark:border-white/12 dark:bg-zinc-900/40"
+          className="space-y-2.5 rounded-panel border border-zinc-200/70 bg-white/70 p-4 dark:border-white/12 dark:bg-zinc-900/40"
         >
           <div className="skeleton h-4 w-44 rounded" />
-          <div className="skeleton h-9 w-full rounded-lg" />
-          <div className="skeleton h-9 w-4/5 rounded-lg" />
+          <div className="skeleton h-9 w-full rounded-inner" />
+          <div className="skeleton h-9 w-4/5 rounded-inner" />
         </div>
       ) : apiProviders.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-zinc-300/90 bg-white/70 p-6 dark:border-white/12 dark:bg-zinc-900/40">
+        <div className="rounded-panel border border-dashed border-zinc-300/90 bg-white/70 p-6 dark:border-white/12 dark:bg-zinc-900/40">
           <div className="mb-4 flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-600/12 text-brand-700 dark:bg-brand-400/15 dark:text-brand-300">
+            <div className="flex h-10 w-10 items-center justify-center rounded-card tone-brand">
               <KeyRound className="h-5 w-5" aria-hidden="true" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
+              <h2 className="section-title">
                 {t("api.emptyTitle")}
               </h2>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              <p className="hint-text">
                 {t("api.emptySubtitle")}
               </p>
             </div>
@@ -443,7 +443,7 @@ export function ApiAssetsView({
                 key={preset.id}
                 type="button"
                 onClick={() => openCreateModal(preset.id)}
-                className="flex flex-col items-start gap-1 rounded-xl border border-zinc-200/80 bg-white p-3 text-left transition hover:border-brand-500/40 hover:shadow-xs dark:border-white/[0.08] dark:bg-zinc-900 dark:hover:border-brand-400/40"
+                className="flex flex-col items-start gap-1 rounded-card border border-zinc-200/80 bg-white p-3 text-left transition hover:border-brand-500/40 hover:shadow-xs dark:border-white/[0.08] dark:bg-zinc-900 dark:hover:border-brand-400/40"
               >
                 <div className="flex w-full items-center justify-between gap-1.5">
                   <div className="flex min-w-0 items-center gap-2">
@@ -457,11 +457,11 @@ export function ApiAssetsView({
                       {preset.name}
                     </span>
                   </div>
-                  <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 dark:bg-white/[0.06] dark:text-zinc-400">
+                  <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-label-xs text-zinc-500 dark:bg-white/[0.06] dark:text-zinc-400">
                     {protocolShortLabel(preset.wireProtocol)}
                   </span>
                 </div>
-                <span className="line-clamp-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                <span className="line-clamp-1 text-label-xs text-zinc-500 dark:text-zinc-400">
                   {preset.tagline}
                 </span>
               </button>
@@ -518,7 +518,7 @@ export function ApiAssetsView({
                       type="button"
                       onClick={() => onSelectProvider(item.id)}
                       aria-current={isSelected ? "true" : undefined}
-                      className={`relative w-full rounded-xl px-2.5 py-2 text-left transition-colors ${
+                      className={`relative w-full rounded-card px-2.5 py-2 text-left transition-colors ${
                         isSelected
                           ? "bg-brand-500/[0.08] before:absolute before:top-1/2 before:left-0 before:h-5 before:w-[3px] before:-translate-y-1/2 before:rounded-full before:bg-brand-500 dark:bg-brand-400/[0.11] dark:before:bg-brand-400"
                           : "hover:bg-zinc-900/[0.035] dark:hover:bg-white/[0.045]"
@@ -532,7 +532,7 @@ export function ApiAssetsView({
                           size="xs"
                         />
                         <span
-                          className={`min-w-0 flex-1 truncate text-[13px] ${
+                          className={`min-w-0 flex-1 truncate text-body ${
                             isSelected
                               ? "font-semibold text-zinc-900 dark:text-zinc-50"
                               : "font-medium text-zinc-700 dark:text-zinc-200"
@@ -545,10 +545,10 @@ export function ApiAssetsView({
                             aria-hidden="true"
                             className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                               hasExpired
-                                ? "bg-rose-500"
+                                ? "dot-danger"
                                 : hasRisk
-                                  ? "bg-amber-500"
-                                  : "bg-emerald-500"
+                                  ? "dot-warn"
+                                  : "dot-success"
                             }`}
                           />
                         )}
@@ -562,7 +562,7 @@ export function ApiAssetsView({
                           {itemKeys.length}
                         </span>
                       </div>
-                      <div className="mt-1 flex items-center gap-1.5 pl-6 text-[11px] text-zinc-500 dark:text-zinc-400">
+                      <div className="mt-1 flex items-center gap-1.5 pl-6 text-label-xs text-zinc-500 dark:text-zinc-400">
                         <span>{protocolShortLabel(item.wireProtocol)}</span>
                         {!item.enabled && (
                           <span className="text-zinc-400 dark:text-zinc-500">
@@ -629,14 +629,14 @@ export function ApiAssetsView({
                         {provider.lastTestStatus === "failed" && (
                           <span
                             title={provider.lastTestError}
-                            className="badge border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                            className="badge badge-warn"
                           >
                             <ShieldAlert className="h-3 w-3" aria-hidden="true" />
                             {t("api.probeAnomaly")}
                           </span>
                         )}
                       </div>
-                    <div className="truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                    <div className="truncate font-mono text-label-xs text-zinc-500 dark:text-zinc-400">
                       {endpointPreview}
                     </div>
                   </div>
@@ -693,6 +693,7 @@ export function ApiAssetsView({
                       type="button"
                       onClick={() => setDeleteTarget(provider)}
                       title={t("api.deleteProvider")}
+                      aria-label={t("api.deleteProvider")}
                       className="btn btn-xs btn-ghost text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -703,11 +704,11 @@ export function ApiAssetsView({
                 {/* 多 Key 列表 */}
                 <div className="mt-3 space-y-1.5 border-t border-zinc-100 pt-3 dark:border-white/[0.06]">
                   {keys.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-200/90 bg-zinc-50/60 px-4 py-7 text-center dark:border-white/[0.08] dark:bg-white/[0.02]">
-                      <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-200/70 text-zinc-500 dark:bg-white/[0.06] dark:text-zinc-400">
+                    <div className="flex flex-col items-center justify-center gap-2 rounded-card border border-dashed border-zinc-200/90 bg-zinc-50/60 px-4 py-7 text-center dark:border-white/[0.08] dark:bg-white/[0.02]">
+                      <span className="flex h-8 w-8 items-center justify-center rounded-inner bg-zinc-200/70 text-zinc-500 dark:bg-white/[0.06] dark:text-zinc-400">
                         <KeyRound className="h-4 w-4" aria-hidden="true" />
                       </span>
-                      <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                      <p className="hint-text">
                         {t("api.noKeysInline")}
                       </p>
                       <button
@@ -731,14 +732,14 @@ export function ApiAssetsView({
                       return (
                       <div
                         key={acc.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-zinc-50/90 px-3 py-2 text-xs dark:bg-white/[0.03]"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-card bg-zinc-50/90 px-3 py-2 text-xs dark:bg-white/[0.03]"
                       >
                         <div className="flex min-w-0 items-center gap-2.5">
                           <KeyRound className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
                           <span className="truncate font-medium text-zinc-800 dark:text-zinc-100">
                             {acc.label}
                           </span>
-                          <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                          <span className="font-mono text-label-xs text-zinc-500 dark:text-zinc-400">
                             {acc.uidMasked}
                           </span>
                           {acc.status === "disabled" ? (
@@ -746,19 +747,19 @@ export function ApiAssetsView({
                           ) : acc.status === "expired" ? (
                             <span
                               title={keyTest?.error}
-                              className="badge border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                              className="badge badge-danger"
                             >
                               {t("api.keyExpired")}
                             </span>
                           ) : acc.status === "risk_paused" ? (
                             <span
                               title={keyTest?.error}
-                              className="badge border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                              className="badge badge-warn"
                             >
                               {t("api.keyRouteError")}
                             </span>
                           ) : keyTest?.ok ? (
-                            <span className="badge border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+                            <span className="badge badge-success">
                               {t("api.keyAvailable")} · {keyTest.latencyMs} ms
                             </span>
                           ) : keyTest && !keyTest.ok ? (
@@ -771,7 +772,7 @@ export function ApiAssetsView({
                               ]
                                 .filter(Boolean)
                                 .join("\n")}
-                              className="badge border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                              className="badge badge-warn"
                             >
                               {keyTest.credentialRejected === false
                                 ? t("api.keyTestFailedTransient")
@@ -829,7 +830,7 @@ export function ApiAssetsView({
                 </div>
 
                 {/* 自定义/维护的模型清单 */}
-                <div className="mt-3 rounded-xl border border-zinc-200/70 bg-zinc-50/55 p-3 dark:border-white/[0.06] dark:bg-white/[0.02]">
+                <div className="mt-3 rounded-card border border-zinc-200/70 bg-zinc-50/55 p-3 dark:border-white/[0.06] dark:bg-white/[0.02]">
                   <div className="mb-2 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200">
                       <Sparkles className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" aria-hidden="true" />
@@ -863,7 +864,7 @@ export function ApiAssetsView({
                       {provider.manualModels.map((m) => (
                         <span
                           key={m.id}
-                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-200/80 bg-zinc-50 px-2 py-0.5 font-mono text-[11px] text-zinc-700 dark:border-white/[0.08] dark:bg-zinc-900 dark:text-zinc-200"
+                          className="inline-flex items-center gap-1 rounded-inner border border-zinc-200/80 bg-zinc-50 px-2 py-0.5 font-mono text-label-xs text-zinc-700 dark:border-white/[0.08] dark:bg-zinc-900 dark:text-zinc-200"
                         >
                           {m.id}
                           <button
@@ -930,7 +931,7 @@ export function ApiAssetsView({
         {keyModal && (
           <form onSubmit={handleSubmitKeyModal}>
             <div className="border-b border-zinc-200/70 px-5 py-3.5 dark:border-white/[0.08]">
-              <h3 id="api-key-modal-title" className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
+              <h3 id="api-key-modal-title" className="section-title">
                 {keyModal.mode === "add"
                   ? `${t("api.addKeyBtn")} · ${keyModal.provider.name}`
                   : `${t("common.edit")} · ${keyModal.account?.label}`}
@@ -938,10 +939,14 @@ export function ApiAssetsView({
             </div>
             <div className="space-y-3 px-5 py-4">
               <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-200">
+                <label
+                  htmlFor="qwitch-api-key-alias"
+                  className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-200"
+                >
                   {t("card.aliasBadge")}
                 </label>
                 <input
+                  id="qwitch-api-key-alias"
                   type="text"
                   value={keyLabel}
                   onChange={(e) => setKeyLabel(e.target.value)}
@@ -950,12 +955,16 @@ export function ApiAssetsView({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-200">
+                <label
+                  htmlFor="qwitch-api-key-secret"
+                  className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-200"
+                >
                   API Key
                 </label>
                 {keyModal.mode === "add" ? (
                   <>
                     <textarea
+                      id="qwitch-api-key-secret"
                       rows={3}
                       value={keySecret}
                       onChange={(e) => setKeySecret(e.target.value)}
@@ -963,13 +972,14 @@ export function ApiAssetsView({
                       autoComplete="off"
                       className="field-input w-full font-mono text-xs"
                     />
-                    <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    <p className="mt-1 text-label-xs text-zinc-500 dark:text-zinc-400">
                       {t("api.multiKeyHint")}
                     </p>
                   </>
                 ) : (
                   <div className="relative">
                     <input
+                      id="qwitch-api-key-secret"
                       type={showKeySecret ? "text" : "password"}
                       value={keySecret}
                       onChange={(e) => setKeySecret(e.target.value)}

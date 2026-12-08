@@ -57,7 +57,7 @@ export function ConfirmDialog({
           <div
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
               danger
-                ? "bg-rose-500/12 text-rose-600 dark:text-rose-400"
+                ? "tone-danger"
                 : "bg-amber-500/12 text-amber-600 dark:text-amber-400"
             }`}
           >

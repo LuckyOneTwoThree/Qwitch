@@ -71,10 +71,10 @@ function BucketRow({ quota }: { quota: LedgerQuotaView }) {
   return (
     <div className="py-2 first:pt-0 last:pb-0">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="truncate text-[11.5px] text-zinc-600 dark:text-zinc-300">
+        <span className="truncate text-label-xs text-zinc-600 dark:text-zinc-300">
           {quota.bucketLabel}
         </span>
-        <span className="shrink-0 whitespace-nowrap text-[12px] font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+        <span className="shrink-0 whitespace-nowrap text-label-sm font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
           {formatQuotaNumber(quota.remaining ?? 0)}
           {quota.total !== null && quota.kind === "ratio" && (
             <span className="font-normal text-zinc-500 dark:text-zinc-400">
@@ -96,7 +96,7 @@ function BucketRow({ quota }: { quota: LedgerQuotaView }) {
             <i data-tone={tone} style={{ width: `${quota.pct}%` }} />
           </span>
           <span
-            className={`w-8 shrink-0 text-right text-[10.5px] tabular-nums ${
+            className={`w-8 shrink-0 text-right text-label-xs tabular-nums ${
               tone === "critical"
                 ? "text-rose-600 dark:text-rose-400"
                 : tone === "low"
@@ -108,7 +108,7 @@ function BucketRow({ quota }: { quota: LedgerQuotaView }) {
           </span>
         </div>
       ) : (
-        <p className="mt-1 text-[10.5px] text-zinc-400 dark:text-zinc-500">
+        <p className="mt-1 text-label-xs text-zinc-400 dark:text-zinc-500">
           {quota.kind === "balance"
             ? t("drawer.noPercentBalance")
             : quota.kind === "claim"
@@ -361,7 +361,7 @@ export function AccountDrawer({
               </div>
             ) : (
               <div className="flex items-center gap-1">
-                <h2 className="truncate text-[14px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
+                <h2 className="truncate text-section font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
                   {account.label}
                 </h2>
                 <button
@@ -378,7 +378,7 @@ export function AccountDrawer({
                 </button>
               </div>
             )}
-            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+            <div className="mt-0.5 flex items-center gap-1.5 text-label-xs text-zinc-500 dark:text-zinc-400">
               <span className="truncate">{toolMeta.name}</span>
               {account.latestQuota?.planName && (
                 <>
@@ -469,7 +469,7 @@ export function AccountDrawer({
                   void refreshAccountQuota(account.id).finally(() => setRefreshing(false));
                 }}
                 disabled={refreshing || busy || caps?.supportsQuotaQuery === false}
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-label-xs font-medium text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
               >
                 {refreshing ? (
                   <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
@@ -516,13 +516,13 @@ export function AccountDrawer({
                 })}
               </div>
             ) : (
-              <p className="text-[11.5px] text-zinc-500 dark:text-zinc-400">
+              <p className="text-label-xs text-zinc-500 dark:text-zinc-400">
                 {t("drawer.noQuota")}
               </p>
             )}
 
             <p
-              className={`mt-2 text-[10.5px] ${
+              className={`mt-2 text-label-xs ${
                 stale ? "text-amber-700 dark:text-amber-300" : "text-zinc-400 dark:text-zinc-500"
               }`}
             >
@@ -537,7 +537,7 @@ export function AccountDrawer({
             <h3 className="mb-2 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
               {t("drawer.sectionIdentity")}
             </h3>
-            <dl className="space-y-1.5 text-[11.5px]">
+            <dl className="space-y-1.5 text-label-xs">
               <div className="flex items-baseline justify-between gap-3">
                 <dt className="shrink-0 text-zinc-500 dark:text-zinc-400">UID</dt>
                 <dd className="truncate font-mono text-zinc-800 dark:text-zinc-200">
@@ -637,7 +637,7 @@ export function AccountDrawer({
               <ul className="space-y-1.5">
                 {recentLogs.map((log) => (
                   <li key={log.id} className="flex items-baseline gap-2 text-xs">
-                    <span className="w-10 shrink-0 font-mono text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
+                    <span className="w-10 shrink-0 font-mono text-label-xs tabular-nums text-zinc-400 dark:text-zinc-500">
                       {formatTime(log.createdAt)}
                     </span>
                     <span className="shrink-0 text-zinc-600 dark:text-zinc-300">
@@ -661,7 +661,7 @@ export function AccountDrawer({
                 ))}
               </ul>
             ) : (
-              <p className="text-[11.5px] text-zinc-500 dark:text-zinc-400">{t("drawer.noLogs")}</p>
+              <p className="text-label-xs text-zinc-500 dark:text-zinc-400">{t("drawer.noLogs")}</p>
             )}
           </section>
         </div>

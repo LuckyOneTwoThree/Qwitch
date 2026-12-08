@@ -16,6 +16,7 @@ import {
   Info,
 } from "lucide-react";
 import { PluginCenterCard } from "../../components/plugins/PluginCenterCard";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useSlidingIndicator } from "../../components/ui/useSlidingIndicator";
 import { useRovingTablist } from "../../components/ui/useRovingTablist";
 import { useI18n, type LocalePreference } from "../../i18n";
@@ -79,8 +80,8 @@ function SettingToggleRow({
   return (
     <div className="flex items-start justify-between gap-4 py-3 first:pt-1 last:pb-1">
       <label htmlFor={id} className="min-w-0 flex-1 cursor-pointer">
-        <div className="text-[13px] font-medium text-zinc-900 dark:text-zinc-100">{label}</div>
-        <p className="mt-0.5 text-xs leading-snug text-zinc-500 dark:text-zinc-400">
+        <div className="card-title">{label}</div>
+        <p className="mt-0.5 hint-text leading-snug">
           {description}
         </p>
       </label>
@@ -314,7 +315,7 @@ export function SettingsView({
                 transform: `translateX(${tabIndicator.left}px)`,
                 width: tabIndicator.width,
               }}
-              className="pointer-events-none absolute top-0 bottom-0 left-0 rounded-lg bg-zinc-900/[0.065] shadow-2xs transition-[transform,width] duration-200 ease-[var(--ease-soft)] dark:bg-white/[0.11]"
+              className="pointer-events-none absolute top-0 bottom-0 left-0 rounded-inner bg-zinc-900/[0.065] shadow-2xs transition-[transform,width] duration-200 ease-[var(--ease-soft)] dark:bg-white/[0.11]"
             />
           )}
           {settingsTabs.map((tab) => {
@@ -329,7 +330,7 @@ export function SettingsView({
                 aria-selected={selected}
                 tabIndex={settingsRoving.tabIndexFor(tab.id)}
                 onClick={() => setActiveTab(tab.id)}
-                className={`relative z-[1] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`relative z-[1] inline-flex items-center gap-1.5 rounded-control px-3 py-1.5 text-xs font-medium transition-colors ${
                   selected
                     ? "font-semibold text-zinc-950 dark:text-zinc-50"
                     : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
@@ -337,13 +338,13 @@ export function SettingsView({
               >
                 <span>{tab.label}</span>
                 {tab.id === "clients" && runningClientsCount > 0 && (
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                  <span className="dot-success h-1.5 w-1.5 rounded-full" aria-hidden="true" />
                 )}
               </button>
             );
           })}
         </div>
-        <span className="hidden px-2 text-[11px] text-zinc-500 @xl:inline dark:text-zinc-400">
+        <span className="hidden px-2 text-label-xs text-zinc-500 @xl:inline dark:text-zinc-400">
           {settingsTabs.find((tab) => tab.id === activeTab)?.desc}
         </span>
       </nav>
@@ -356,13 +357,13 @@ export function SettingsView({
         >
         <div className="surface-card p-5">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-semibold">
+            <div className="flex items-center gap-2 section-title">
               <AppWindow className="h-4 w-4 text-sky-500" aria-hidden="true" />
               {t("settings.general.title")}
             </div>
-            <span className="text-[11px] text-zinc-400 dark:text-zinc-500">{t("common.instantEffect")}</span>
+            <span className="text-label-xs text-zinc-400 dark:text-zinc-500">{t("common.instantEffect")}</span>
           </div>
-          <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+          <p className="mt-1 hint-text">
             {t("settings.general.desc")}
           </p>
 
@@ -370,76 +371,53 @@ export function SettingsView({
             <div className="py-3 first:pt-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="text-[13px] font-medium text-zinc-900 dark:text-zinc-100">
+                  <div className="card-title">
                     {t("settings.general.themeTitle")}
                   </div>
-                  <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                  <p className="mt-0.5 hint-text">
                     {t("settings.general.themeDesc")}
                   </p>
                 </div>
-                <div className="segmented-track flex-wrap gap-0.5">
-                  {[
-                    { label: t("settings.general.themeSystem"), value: "system" as const },
-                    { label: t("settings.general.themeLight"), value: "light" as const },
-                    { label: t("settings.general.themeDark"), value: "dark" as const },
-                  ].map((opt) => {
-                    const selected = appSettings.theme === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        aria-pressed={selected}
-                        onClick={() => void saveAppSettings({ theme: opt.value }, true)}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                          selected
-                            ? "bg-white text-zinc-950 shadow-2xs dark:bg-white/[0.14] dark:text-zinc-50"
-                            : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
+                <SegmentedControl
+                  options={[
+                    { value: "system", label: t("settings.general.themeSystem") },
+                    { value: "light", label: t("settings.general.themeLight") },
+                    { value: "dark", label: t("settings.general.themeDark") },
+                  ]}
+                  value={appSettings.theme}
+                  onChange={(value) =>
+                    void saveAppSettings(
+                      { theme: value as "system" | "light" | "dark" },
+                      true
+                    )
+                  }
+                  ariaLabel={t("settings.general.themeTitle")}
+                />
               </div>
             </div>
             <div className="py-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="text-[13px] font-medium text-zinc-900 dark:text-zinc-100">
+                  <div className="card-title">
                     {t("settings.general.languageTitle")}
                   </div>
-                  <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                  <p className="mt-0.5 hint-text">
                     {t("settings.general.languageDesc")}
                   </p>
                 </div>
-                <div className="segmented-track flex-wrap gap-0.5" role="group" aria-label={t("settings.general.languageTitle")}>
-                  {(
-                    [
-                      { label: t("settings.general.languageSystem"), value: "system" },
-                      { label: t("settings.general.languageZhCN"), value: "zh-CN" },
-                      { label: t("settings.general.languageZhTW"), value: "zh-TW" },
-                      { label: t("settings.general.languageEn"), value: "en" },
-                    ] as ReadonlyArray<{ label: string; value: LocalePreference }>
-                  ).map((opt) => {
-                    const selected = (appSettings.locale ?? "system") === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        aria-pressed={selected}
-                        onClick={() => void saveAppSettings({ locale: opt.value }, true)}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                          selected
-                            ? "bg-white text-zinc-950 shadow-2xs dark:bg-white/[0.14] dark:text-zinc-50"
-                            : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
+                <SegmentedControl
+                  options={[
+                    { value: "system", label: t("settings.general.languageSystem") },
+                    { value: "zh-CN", label: t("settings.general.languageZhCN") },
+                    { value: "zh-TW", label: t("settings.general.languageZhTW") },
+                    { value: "en", label: t("settings.general.languageEn") },
+                  ]}
+                  value={appSettings.locale ?? "system"}
+                  onChange={(value) =>
+                    void saveAppSettings({ locale: value as LocalePreference }, true)
+                  }
+                  ariaLabel={t("settings.general.languageTitle")}
+                />
               </div>
             </div>
             <SettingToggleRow
@@ -459,7 +437,7 @@ export function SettingsView({
             {appSettings.launchAtLogin && appSettings.launchAtLoginWarning && (
               <div
                 role="status"
-                className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300"
+                className="flex items-start gap-2 rounded-card border border-amber-500/30 tone-warn px-3.5 py-2.5 text-xs"
               >
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{appSettings.launchAtLoginWarning}</span>
@@ -486,13 +464,13 @@ export function SettingsView({
         <div className="grid grid-cols-1 gap-4 @lg:grid-cols-2">
           <div className="surface-card p-5 @lg:col-span-2">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold">
+              <div className="flex items-center gap-2 section-title">
                 <Timer className="h-4 w-4 text-indigo-500" aria-hidden="true" />
                 {t("settings.auto.title")}
               </div>
-              <span className="text-[11px] text-zinc-400 dark:text-zinc-500">{t("common.instantEffect")}</span>
+              <span className="text-label-xs text-zinc-400 dark:text-zinc-500">{t("common.instantEffect")}</span>
             </div>
-            <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+            <p className="mt-1 hint-text">
               {t("settings.auto.desc")}
             </p>
 
@@ -525,10 +503,10 @@ export function SettingsView({
                 }}
               />
 
-              <div className="rounded-xl border border-zinc-100 bg-zinc-50/70 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-800/40">
+              <div className="rounded-card border border-zinc-100 bg-zinc-50/70 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-800/40">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                    <div className="card-title">
                       {t("settings.auto.intervalTitle")}
                     </div>
                     <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
@@ -571,11 +549,11 @@ export function SettingsView({
 
           <div className="surface-card p-5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold">
+              <div className="flex items-center gap-2 section-title">
                 <ShieldCheck className="h-4 w-4 text-emerald-500" aria-hidden="true" />
                 {t("settings.auto.jitterTitle")}
                 {jitterDirty && (
-                  <span className="badge border-amber-500/30 bg-amber-500/12 text-amber-800 dark:text-amber-300">
+                  <span className="badge badge-warn">
                     {t("common.unsaved")}
                   </span>
                 )}
@@ -657,7 +635,7 @@ export function SettingsView({
               </div>
             </div>
             {(jitterRangeMs[0] < 500 || jitterRangeMs[0] > jitterRangeMs[1]) && (
-              <p className="mt-2 text-[11px] text-amber-700 dark:text-amber-300">
+              <p className="mt-2 text-label-xs text-amber-700 dark:text-amber-300">
                 {t("settings.auto.jitterClampWarn")}
               </p>
             )}
@@ -665,11 +643,11 @@ export function SettingsView({
 
           <div className="surface-card p-5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold">
+              <div className="flex items-center gap-2 section-title">
                 <Archive className="h-4 w-4 text-amber-500" aria-hidden="true" />
                 {t("settings.auto.logsTitle")}
                 {logsDirty && (
-                  <span className="badge border-amber-500/30 bg-amber-500/12 text-amber-800 dark:text-amber-300">
+                  <span className="badge badge-warn">
                     {t("common.unsaved")}
                   </span>
                 )}
@@ -776,7 +754,7 @@ export function SettingsView({
         <div className="surface-card p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <div className="flex items-center gap-2 text-sm font-semibold">
+              <div className="flex items-center gap-2 section-title">
                 <FolderSearch className="h-4 w-4 text-indigo-500" aria-hidden="true" />
                 {t("settings.clients.title")}
               </div>
@@ -832,13 +810,13 @@ export function SettingsView({
             </div>
           </div>
 
-          <div className="mt-4 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-800/40">
+          <div className="mt-4 rounded-card border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-800/40">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold">
+              <div className="flex items-center gap-2 section-title">
                 <Network className="h-4 w-4 text-emerald-500" aria-hidden="true" />
                 {t("gatewayPort.title")}
               </div>
-              <code className="rounded bg-white px-2 py-1 font-mono text-[11px] tabular-nums text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
+              <code className="rounded bg-white px-2 py-1 font-mono text-label-xs tabular-nums text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
                 {gateway.host}:{gateway.port}
               </code>
             </div>
@@ -894,10 +872,10 @@ export function SettingsView({
             {portCheck && (
               <div
                 role={portCheck.available ? "status" : "alert"}
-                className={`mt-2.5 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+                className={`mt-2.5 flex items-start gap-2 rounded-inner border px-3 py-2 text-xs ${
                   portCheck.available
-                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300"
-                    : "border-rose-500/30 bg-rose-500/10 text-rose-800 dark:text-rose-300"
+                    ? "border-emerald-500/30 tone-success"
+                    : "border-rose-500/30 tone-danger"
                 }`}
               >
                 {portCheck.available ? (
@@ -921,7 +899,7 @@ export function SettingsView({
                 return (
                   <div
                     key={ad.id}
-                    className="rounded-xl border border-zinc-100 bg-zinc-50/70 p-3.5 text-xs dark:border-zinc-800 dark:bg-zinc-800/40"
+                    className="rounded-card border border-zinc-100 bg-zinc-50/70 p-3.5 text-xs dark:border-zinc-800 dark:bg-zinc-800/40"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5">
@@ -929,7 +907,7 @@ export function SettingsView({
                         <span className="font-semibold text-zinc-900 dark:text-zinc-100">
                           {getToolBrandMeta(ad.id, adapters).name}
                         </span>
-                        <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                        <span className="font-mono text-label-xs text-zinc-500 dark:text-zinc-400">
                           {ad.id}
                         </span>
                       </div>
@@ -941,12 +919,12 @@ export function SettingsView({
                         }
                         className={`badge gap-1.5 ${
                           resolveRunningState(status) === "running"
-                            ? "bg-emerald-500/12 text-emerald-800 dark:text-emerald-300"
+                            ? "badge-success"
                             : "badge-neutral"
                         }`}
                       >
                         {resolveRunningState(status) === "running" && (
-                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                          <span className="dot-success h-1.5 w-1.5 rounded-full" />
                         )}
                         {resolveRunningState(status) === "running"
                           ? t("settings.clients.running")
@@ -981,7 +959,7 @@ export function SettingsView({
                           setPathDraftsDirty(true);
                         }}
                         placeholder={t("settings.clients.customPathPlaceholder")}
-                        className="field-input w-full font-mono text-[11px]"
+                        className="field-input w-full font-mono text-label-xs"
                       />
                     </div>
                   </div>
@@ -1007,7 +985,7 @@ export function SettingsView({
             }}
           />
           <div className="surface-card p-5 @lg:col-span-2">
-            <div className="flex items-center gap-2 text-sm font-semibold">
+            <div className="flex items-center gap-2 section-title">
               <Puzzle className="h-4 w-4 text-sky-500" aria-hidden="true" />
               {t("settings.plugins.adaptersTitle")}
             </div>
@@ -1015,7 +993,7 @@ export function SettingsView({
               {orderedAdapters.map((ad) => (
                 <div
                   key={ad.id}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-zinc-100 px-3 py-2.5 text-xs dark:border-zinc-800"
+                  className="flex items-center justify-between gap-3 rounded-card border border-zinc-100 px-3 py-2.5 text-xs dark:border-zinc-800"
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
                     <ToolBrandIcon toolId={ad.id} size="sm" decorative />
@@ -1023,7 +1001,7 @@ export function SettingsView({
                       <div className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
                         {getToolBrandMeta(ad.id, adapters).name}
                       </div>
-                      <div className="truncate text-xs text-zinc-500 dark:text-zinc-400">
+                      <div className="truncate hint-text">
                         {getToolBrandMeta(ad.id, adapters).tagline}
                       </div>
                     </div>
@@ -1047,7 +1025,7 @@ export function SettingsView({
             <div className="surface-card p-5 @lg:col-span-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="flex items-center gap-2 text-sm font-semibold">
+                  <div className="flex items-center gap-2 section-title">
                     <ShieldCheck className="h-4 w-4 text-emerald-500" aria-hidden="true" />
                     {t("settings.plugins.trustTitle")}
                   </div>
@@ -1095,7 +1073,7 @@ export function SettingsView({
                 </button>
               </div>
               {externalPlugins.length === 0 ? (
-                <p className="mt-3 text-xs text-zinc-500 dark:text-zinc-400">
+                <p className="mt-3 hint-text">
                   {t("settings.plugins.none")}
                 </p>
               ) : (
@@ -1105,7 +1083,7 @@ export function SettingsView({
                     return (
                       <div
                         key={plugin.id}
-                        className="flex items-center justify-between gap-3 rounded-xl border border-zinc-100 px-3 py-2.5 text-xs dark:border-zinc-800"
+                        className="flex items-center justify-between gap-3 rounded-card border border-zinc-100 px-3 py-2.5 text-xs dark:border-zinc-800"
                       >
                         <div className="min-w-0">
                           <div className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
@@ -1169,7 +1147,7 @@ export function SettingsView({
         <div className="grid grid-cols-1 gap-4 @lg:grid-cols-2">
           <UpdateCard />
           <div className="surface-card p-5 @lg:col-span-2">
-            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+            <div className="flex items-center gap-2 section-title">
               <Info className="h-4 w-4 text-brand-500" aria-hidden="true" />
               {t("settings.about.title")}
             </div>
@@ -1177,27 +1155,27 @@ export function SettingsView({
               {t("settings.about.desc")}
             </p>
             <div className="mt-3 grid grid-cols-1 gap-2 text-xs sm:grid-cols-3">
-              <div className="rounded-xl border border-zinc-100 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
-                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+              <div className="rounded-card border border-zinc-100 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
+                <div className="text-label-xs text-zinc-500 dark:text-zinc-400">
                   {t("settings.about.protocolLabel")}
                 </div>
                 <div className="mt-0.5 font-medium text-zinc-800 dark:text-zinc-200">
                   OpenAI / Responses / Anthropic
                 </div>
               </div>
-              <div className="rounded-xl border border-zinc-100 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
-                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+              <div className="rounded-card border border-zinc-100 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
+                <div className="text-label-xs text-zinc-500 dark:text-zinc-400">
                   {t("settings.about.securityLabel")}
                 </div>
                 <div className="mt-0.5 font-medium text-zinc-800 dark:text-zinc-200">
                   {t("settings.about.securityValue")}
                 </div>
               </div>
-              <div className="rounded-xl border border-zinc-100 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
-                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+              <div className="rounded-card border border-zinc-100 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
+                <div className="text-label-xs text-zinc-500 dark:text-zinc-400">
                   {t("settings.about.repoLabel")}
                 </div>
-                <div className="mt-0.5 truncate font-mono text-[11px] text-zinc-800 dark:text-zinc-200">
+                <div className="mt-0.5 truncate font-mono text-label-xs text-zinc-800 dark:text-zinc-200">
                   LuckyOneTwoThree/Qwitch
                 </div>
               </div>

@@ -261,7 +261,7 @@ export function PoolSimulationModal({
             </div>
 
             {selectedAgent && (
-              <div className="flex items-center justify-between rounded-lg bg-zinc-100/80 px-2.5 py-1.5 text-[11px] dark:bg-zinc-800/70">
+              <div className="flex items-center justify-between rounded-lg bg-zinc-100/80 px-2.5 py-1.5 text-label-xs dark:bg-zinc-800/70">
                 <span className="text-zinc-500 dark:text-zinc-400">{t("sim.ingressProtocol")}</span>
                 <span className={`badge ${WIRE_PROTOCOL_META[selectedAgent.protocol]?.badgeClass ?? "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"}`}>
                   {WIRE_PROTOCOL_META[selectedAgent.protocol]?.label ?? selectedAgent.protocol}
@@ -279,7 +279,7 @@ export function PoolSimulationModal({
               {t("sim.targetModel")}
             </span>
             <div className="flex items-center gap-2">
-              <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+              <span className="font-mono text-label-xs text-zinc-500 dark:text-zinc-400">
                 {t("sim.sessionTurns", { seq: sessionSeq, turns: turnCount })}
               </span>
               {resultTrace && (
@@ -309,14 +309,14 @@ export function PoolSimulationModal({
                       type="button"
                       onClick={() => setModelId(item.modelId)}
                       aria-pressed={active}
-                      className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-left font-mono text-[11px] transition ${
+                      className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-left font-mono text-label-xs transition ${
                         active
-                          ? "border-brand-500 bg-brand-500/12 font-semibold text-brand-900 dark:border-brand-400/60 dark:text-brand-100"
+                          ? "border-brand-500 tone-brand font-semibold dark:border-brand-400/60"
                           : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300"
                       }`}
                     >
                       <span>{item.modelId}</span>
-                      <span className="rounded bg-zinc-100 px-1 py-0.5 font-sans text-[11px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                      <span className="rounded bg-zinc-100 px-1 py-0.5 font-sans text-label-xs text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
                         {t("sim.servingCount", {
                           healthy: item.serving.healthy,
                           total: item.serving.total,
@@ -367,14 +367,14 @@ export function PoolSimulationModal({
                 onClick={() => setFailureMode("none")}
                 className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs transition ${
                   failureMode === "none"
-                    ? "border-brand-500 bg-brand-500/10 text-brand-800 dark:text-brand-200"
+                    ? "border-brand-500 tone-brand"
                     : "border-zinc-200 bg-white text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300"
                 }`}
               >
                 <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <div>
                   <div className="font-semibold">{t("sim.modeNoneTitle")}</div>
-                  <div className="text-[11px] opacity-80">{t("sim.modeNoneDesc")}</div>
+                  <div className="text-label-xs opacity-80">{t("sim.modeNoneDesc")}</div>
                 </div>
               </button>
 
@@ -384,14 +384,14 @@ export function PoolSimulationModal({
                 onClick={() => setFailureMode("429_first")}
                 className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs transition ${
                   failureMode === "429_first"
-                    ? "border-amber-500 bg-amber-500/10 text-amber-900 dark:text-amber-200"
+                    ? "border-amber-500 tone-warn"
                     : "border-zinc-200 bg-white text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300"
                 }`}
               >
                 <Flame className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <div>
                   <div className="font-semibold">{t("sim.mode429Title")}</div>
-                  <div className="text-[11px] opacity-80">{t("sim.mode429Desc")}</div>
+                  <div className="text-label-xs opacity-80">{t("sim.mode429Desc")}</div>
                 </div>
               </button>
 
@@ -401,14 +401,14 @@ export function PoolSimulationModal({
                 onClick={() => setFailureMode("401_refresh")}
                 className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs transition ${
                   failureMode === "401_refresh"
-                    ? "border-sky-500 bg-sky-500/10 text-sky-900 dark:text-sky-200"
+                    ? "border-sky-500 tone-info"
                     : "border-zinc-200 bg-white text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300"
                 }`}
               >
                 <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <div>
                   <div className="font-semibold">{t("sim.mode401Title")}</div>
-                  <div className="text-[11px] opacity-80">{t("sim.mode401Desc")}</div>
+                  <div className="text-label-xs opacity-80">{t("sim.mode401Desc")}</div>
                 </div>
               </button>
             </div>
@@ -426,7 +426,7 @@ export function PoolSimulationModal({
                 </span>
                 <div className="flex items-center gap-1.5">
                   {runningStep >= 5 && resultTrace.cacheAffinityHit && (
-                    <span className="badge border-sky-500/25 bg-sky-500/10 text-sky-700 dark:text-sky-300">
+                    <span className="badge badge-info">
                       {t("sim.cacheAffinityHit")}
                     </span>
                   )}
@@ -435,10 +435,10 @@ export function PoolSimulationModal({
                       runningStep < 5
                         ? "badge-neutral"
                         : resultTrace.status === "success"
-                          ? "border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                          ? "border-emerald-500/30 tone-success"
                           : resultTrace.status === "failover_success"
-                            ? "border-amber-500/30 bg-amber-500/12 text-amber-700 dark:text-amber-300"
-                            : "border-rose-500/30 bg-rose-500/12 text-rose-700 dark:text-rose-300"
+                            ? "border-amber-500/30 tone-warn"
+                            : "border-rose-500/30 tone-danger"
                     }`}
                   >
                     {runningStep < 5
@@ -458,13 +458,13 @@ export function PoolSimulationModal({
                   return (
                     <div
                       key={label}
-                      className={`rounded-lg border px-2 py-1.5 text-[11px] transition ${
+                      className={`rounded-lg border px-2 py-1.5 text-label-xs transition ${
                         done
-                          ? "border-brand-500/40 bg-brand-500/10 text-brand-900 dark:text-brand-200"
+                          ? "border-brand-500/40 tone-brand"
                           : "border-zinc-200 bg-white text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400"
                       }`}
                     >
-                      <div className="font-mono text-[11px] opacity-75">STEP {idx + 1}</div>
+                      <div className="font-mono text-label-xs opacity-75">STEP {idx + 1}</div>
                       <div className="mt-0.5 leading-snug font-medium">{label}</div>
                     </div>
                   );
@@ -488,8 +488,8 @@ export function PoolSimulationModal({
                             {MEMBER_TIER_META[att.tier]?.shortLabel ?? att.tier}
                           </span>
                         )}
-                        <span className="font-mono text-[11px] text-zinc-500">{att.model}</span>
-                        <span className="font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
+                        <span className="font-mono text-label-xs text-zinc-500">{att.model}</span>
+                        <span className="font-mono text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400">
                           {att.latencyMs}ms
                         </span>
                         {att.outcome === "ok" ? (
@@ -498,7 +498,7 @@ export function PoolSimulationModal({
                           <ShieldAlert className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
                         )}
                       </div>
-                      <p className="mt-0.5 text-[11px] text-zinc-600 dark:text-zinc-400">
+                      <p className="mt-0.5 text-label-xs text-zinc-600 dark:text-zinc-400">
                         {att.detail}
                       </p>
                     </div>

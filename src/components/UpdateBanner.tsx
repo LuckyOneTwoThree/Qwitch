@@ -46,7 +46,7 @@ export function UpdateBanner({
   return (
     <div
       role="status"
-      className="flex flex-wrap items-center gap-2 rounded-xl border border-brand-500/25 bg-brand-500/[0.07] px-3 py-2 text-xs text-brand-900 dark:border-brand-400/25 dark:bg-brand-400/10 dark:text-brand-100"
+      className="flex flex-wrap items-center gap-2 rounded-xl border border-brand-500/25 tone-brand px-3 py-2 text-xs dark:border-brand-400/25"
     >
       <Sparkles className="h-3.5 w-3.5 shrink-0 text-brand-600 dark:text-brand-300" aria-hidden="true" />
       <span className="min-w-0 flex-1 leading-snug">

@@ -33,7 +33,14 @@ export function useRovingTablist(
         onSelect(id);
         return;
       }
-      const el = list.querySelector<HTMLElement>(`[data-tab-key="${CSS.escape(id)}"]`);
+      // CSS.escape 并非所有环境都存在（jsdom 没有，个别旧 WebView 也可能缺）。
+      // useSlidingIndicator 里已有同样的兜底，这里保持一致，避免在测试环境
+      // 或受限运行时里抛 "Cannot read properties of undefined (reading 'escape')"。
+      const escaped =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(id)
+          : id.replace(/["\\]/g, "\\$&");
+      const el = list.querySelector<HTMLElement>(`[data-tab-key="${escaped}"]`);
       if (el) {
         el.focus();
       }

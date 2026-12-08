@@ -427,6 +427,7 @@ export const zhCN = {
   // ---- 托盘 Popover ----
   "tray.mainPanel": "主面板",
   "tray.tabAccounts": "账号与签到",
+  "tray.toolFilterAria": "按工具筛选账号",
   "tray.tabAgents": "Agent 接入",
   "tray.subtitlePools": "{gw} · 已接入 {bound}/{total} 个 Agent{drift}",
   "tray.subtitlePoolsDrift": " · {count} 漂移",
@@ -858,6 +859,7 @@ export const zhCN = {
   "routing.kpiFailover": "Failover",
   "routing.kpiAffinity": "亲和命中",
   "routing.filterAll": "全部",
+  "routing.filterAria": "按结果状态筛选路由采样",
   "routing.filterDirect": "直连成功",
   "routing.filterFailover": "无感 Failover",
   "routing.filterFailed": "严格锁模失败",

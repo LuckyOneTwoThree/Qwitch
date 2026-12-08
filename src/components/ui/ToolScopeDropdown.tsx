@@ -83,10 +83,10 @@ export const ToolScopeDropdown = React.memo(function ToolScopeDropdown({
             {Boolean(clientStatuses[activeToolId]?.isRunning) && (
               <span
                 aria-hidden="true"
-                className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
+                className="h-1.5 w-1.5 shrink-0 rounded-full dot-success"
               />
             )}
-            <span className="rounded-full bg-brand-500/12 px-1.5 py-0.2 text-[10.5px] tabular-nums text-brand-700 dark:bg-brand-400/15 dark:text-brand-300">
+            <span className="rounded-full tone-brand px-1.5 py-0.2 text-label-xs tabular-nums">
               {activeToolCount}
             </span>
           </>
@@ -94,7 +94,7 @@ export const ToolScopeDropdown = React.memo(function ToolScopeDropdown({
           <>
             <Layers className="h-3.5 w-3.5 shrink-0 text-brand-600 dark:text-brand-400" aria-hidden="true" />
             <span>{t("dashboard.allTools")}</span>
-            <span className="rounded-full bg-zinc-100 px-1.5 py-0.2 text-[10.5px] tabular-nums text-zinc-500 dark:bg-white/[0.08] dark:text-zinc-300">
+            <span className="rounded-full bg-zinc-100 px-1.5 py-0.2 text-label-xs tabular-nums text-zinc-500 dark:bg-white/[0.08] dark:text-zinc-300">
               {totalCount}
             </span>
           </>
@@ -122,13 +122,13 @@ export const ToolScopeDropdown = React.memo(function ToolScopeDropdown({
             }}
             className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
               !activeToolId
-                ? "bg-brand-500/10 font-semibold text-brand-800 dark:bg-brand-400/15 dark:text-brand-200"
+                ? "tone-brand font-semibold"
                 : "text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.06]"
             }`}
           >
             <Layers className="h-3.5 w-3.5 shrink-0 text-brand-600 dark:text-brand-400" aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate">{t("dashboard.allTools")}</span>
-            <span className="shrink-0 text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
+            <span className="shrink-0 text-label-xs tabular-nums text-zinc-400 dark:text-zinc-500">
               {totalCount}
             </span>
             {!activeToolId && (
@@ -154,7 +154,7 @@ export const ToolScopeDropdown = React.memo(function ToolScopeDropdown({
                   }}
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
                     active
-                      ? "bg-brand-500/10 font-semibold text-brand-800 dark:bg-brand-400/15 dark:text-brand-200"
+                      ? "tone-brand font-semibold"
                       : "text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.06]"
                   }`}
                 >
@@ -164,10 +164,10 @@ export const ToolScopeDropdown = React.memo(function ToolScopeDropdown({
                     <span
                       aria-hidden="true"
                       title={t("dashboard.clientRunning")}
-                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full dot-success"
                     />
                   )}
-                  <span className="shrink-0 text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
+                  <span className="shrink-0 text-label-xs tabular-nums text-zinc-400 dark:text-zinc-500">
                     {count}
                   </span>
                   {active && (

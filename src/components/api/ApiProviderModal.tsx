@@ -288,7 +288,7 @@ export function ApiProviderModal({
       <div className="flex max-h-[85vh] flex-col">
         <div className="flex shrink-0 items-center justify-between border-b border-zinc-200/70 px-5 py-3.5 dark:border-white/[0.08]">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-brand-600/12 text-brand-700 dark:bg-brand-400/15 dark:text-brand-300">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl tone-brand">
               <KeyRound className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
@@ -297,7 +297,7 @@ export function ApiProviderModal({
                   ? t("api.modalTitleEdit", { name: editingProvider.name })
                   : t("api.modalTitleNew")}
               </h2>
-              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+              <p className="text-label-xs text-zinc-500 dark:text-zinc-400">
                 {t("api.modalSubtitle")}
               </p>
             </div>
@@ -318,7 +318,7 @@ export function ApiProviderModal({
             {!editingProvider && (
               <div>
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  <span className="text-label-xs font-medium text-zinc-500 dark:text-zinc-400">
                     {t("api.presetsHint")}
                   </span>
                   <div className="flex flex-wrap gap-1">
@@ -352,7 +352,7 @@ export function ApiProviderModal({
                         onClick={() => applyPreset(preset)}
                         className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
                           active
-                            ? "border-brand-500/40 bg-brand-600/10 text-brand-700 dark:border-brand-400/40 dark:bg-brand-400/15 dark:text-brand-200"
+                            ? "border-brand-500/40 tone-brand dark:border-brand-400/40"
                             : "border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:text-zinc-900 dark:border-white/[0.08] dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-white/20"
                         }`}
                       >
@@ -368,7 +368,7 @@ export function ApiProviderModal({
                   })}
                 </div>
                 {selectedPreset && (
-                  <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  <p className="mt-1.5 text-label-xs text-zinc-500 dark:text-zinc-400">
                     {t("api.presetDefaultProtocol", { tagline: selectedPreset.tagline })}
                     <span className="font-mono text-zinc-700 dark:text-zinc-300">
                       {selectedPreset.wireProtocol}
@@ -421,7 +421,7 @@ export function ApiProviderModal({
                 className="field-input w-full font-mono text-xs"
               />
               {endpointPreview && (
-                <div className="mt-1 flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                <div className="mt-1 flex items-center gap-1.5 text-label-xs text-zinc-500 dark:text-zinc-400">
                   <Globe className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span className="truncate font-mono">{t("api.fieldEndpointPreview")} {endpointPreview}</span>
                 </div>
@@ -520,7 +520,7 @@ export function ApiProviderModal({
                     />
                   </div>
                 </div>
-                <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                <p className="mt-1.5 text-label-xs text-zinc-500 dark:text-zinc-400">
                   {t("api.multiKeyHint")}
                 </p>
               </div>

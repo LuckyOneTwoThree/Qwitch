@@ -96,6 +96,7 @@ import { ApiAssetsView } from "./dashboard/ApiAssetsView";
 import { isApiProviderToolId } from "../types/apiProvider";
 import { PoolSimulationModal } from "../components/pool/PoolSimulationModal";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
+import { MetricValue } from "../components/ui/MetricValue";
 import { ToolScopeDropdown } from "../components/ui/ToolScopeDropdown";
 import { useStaggerEntrance, useViewScene } from "../components/ui/gsap";
 import { usePoolPrototype } from "../context/usePoolPrototypeStore";
@@ -166,7 +167,7 @@ function SecondAccountGhostCard({
       <span className="mt-2.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">
         {t("dashboard.addSecondAccount", { toolName })}
       </span>
-      <span className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+      <span className="mt-0.5 text-label-xs text-zinc-500 dark:text-zinc-400">
         {scopeHint}
       </span>
     </button>
@@ -1171,7 +1172,18 @@ export function Dashboard({
   }, []);
 
   return (
-    <div className="relative flex h-full overflow-hidden bg-[#f6f7f9] text-zinc-900 dark:bg-[#0c0d10] dark:text-zinc-100">
+    // 画布色统一走 --surface-canvas token。此前这里硬编码 #f6f7f9 / #0c0d10，
+    // 而吸顶工具栏用的是 #f4f6f8 / #0b0c0f——两者差 2~3 个 RGB 值，
+    // 在吸顶条与画布交界处形成一条肉眼可见的色差缝。
+    // 同时把侧栏宽度暴露成 --sidebar-w，供台账批量操作栏跟随折叠状态。
+    <div
+      className="relative flex h-full overflow-hidden bg-[var(--surface-canvas)] text-zinc-900 dark:text-zinc-100"
+      style={
+        {
+          "--sidebar-w": sidebarCollapsed ? "56px" : "208px",
+        } as React.CSSProperties
+      }
+    >
       <aside
         className={`relative flex h-full shrink-0 flex-col overflow-x-hidden bg-white/95 pb-3 pt-0 transition-[width,padding] duration-[240ms] ease-[var(--ease-out-fast)] dark:bg-[var(--surface-sidebar)] ${
           sidebarCollapsed ? "w-[56px] px-2" : "w-52 px-2.5"
@@ -1231,8 +1243,8 @@ export function Dashboard({
                 <div className="flex min-w-0 items-center gap-2.5">
                   <QwitchLogo size="md" />
                   <div className="min-w-0">
-                    <div className="text-[15px] leading-tight font-bold tracking-tight text-zinc-950 dark:text-zinc-50">Qwitch</div>
-                    <div className="truncate text-[11.5px] text-zinc-500 dark:text-zinc-400">
+                    <div className="text-section leading-tight font-bold tracking-tight text-zinc-950 dark:text-zinc-50">Qwitch</div>
+                    <div className="truncate text-label-xs text-zinc-500 dark:text-zinc-400">
                       {t("dashboard.tagline")}
                     </div>
                   </div>
@@ -1275,7 +1287,7 @@ export function Dashboard({
                   <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span className="truncate">{t("dashboard.quickSearch")}</span>
                 </span>
-                <kbd className="shrink-0 rounded bg-white/80 px-1.5 py-0.5 font-mono text-[11px] leading-none text-zinc-400 shadow-2xs dark:bg-white/[0.08] dark:text-zinc-400">
+                <kbd className="shrink-0 rounded bg-white/80 px-1.5 py-0.5 font-mono text-label-xs leading-none text-zinc-400 shadow-2xs dark:bg-white/[0.08] dark:text-zinc-400">
                   {reservesTrafficLightSpace ? "⌘K" : "Ctrl K"}
                 </kbd>
               </button>
@@ -1283,7 +1295,7 @@ export function Dashboard({
 
             <div>
               {!sidebarCollapsed && (
-                <div className="mb-1.5 px-1.5 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
+                <div className="mb-1.5 px-1.5 text-label-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
                   {t("dashboard.groupWorkspace")}
                 </div>
               )}
@@ -1473,7 +1485,7 @@ export function Dashboard({
           {sidebarCollapsed ? (
             <div className="mx-2 mb-2 h-px bg-zinc-200/70 dark:bg-white/[0.06]" />
           ) : (
-            <div className="mb-1.5 px-1.5 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
+            <div className="mb-1.5 px-1.5 text-label-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
               {t("dashboard.groupSystem")}
             </div>
           )}
@@ -1612,7 +1624,7 @@ export function Dashboard({
                     onClick={() => void runUpdatePrimaryAction()}
                     disabled={updateInstalling}
                     aria-label={updatePrimaryLabel}
-                    className="relative mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-brand-500/10 text-brand-700 ring-1 ring-brand-500/25 transition hover:bg-brand-500/15 disabled:opacity-60 dark:bg-brand-400/15 dark:text-brand-300 dark:ring-brand-400/30 dark:hover:bg-brand-400/20"
+                    className="relative mx-auto flex h-9 w-9 items-center justify-center rounded-xl tone-brand tone-interactive ring-1 ring-brand-500/25 transition disabled:opacity-60 dark:ring-brand-400/30"
                   >
                     {updateInstalling ? (
                       <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -1694,7 +1706,7 @@ export function Dashboard({
 
               {/* 精简版本与加密库底栏 */}
               {hasUpdate ? (
-                <div className="rounded-xl border border-brand-500/30 bg-brand-500/[0.06] p-2 text-[11px] dark:border-brand-400/25 dark:bg-brand-400/[0.08]">
+                <div className="rounded-xl border border-brand-500/30 bg-brand-500/[0.06] p-2 text-label-xs dark:border-brand-400/25 dark:bg-brand-400/[0.08]">
                   <div className="flex items-center justify-between gap-1.5">
                     <button
                       type="button"
@@ -1709,7 +1721,7 @@ export function Dashboard({
                       disabled={updateInstalling}
                       title={updatePrimaryLabel}
                       aria-label={updatePrimaryLabel}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md bg-brand-700 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white transition hover:bg-brand-800 disabled:opacity-60 dark:bg-brand-400 dark:text-zinc-950"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md bg-brand-700 px-1.5 py-0.5 font-mono text-label-xs font-semibold text-white transition hover:bg-brand-800 disabled:opacity-60 dark:bg-brand-400 dark:text-zinc-950"
                     >
                       {updateInstalling ? (
                         <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
@@ -1722,7 +1734,7 @@ export function Dashboard({
                 </div>
               ) : null}
 
-              <div className="flex items-center justify-between gap-2 px-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+              <div className="flex items-center justify-between gap-2 px-1.5 text-label-xs text-zinc-500 dark:text-zinc-400">
                 <span
                   className="flex shrink-0 items-center gap-1 whitespace-nowrap"
                   title={t("dashboard.encryptionLocalFirst", {
@@ -1764,7 +1776,7 @@ export function Dashboard({
                     }}
                     title={t("dashboard.quit")}
                     aria-label={t("dashboard.quit")}
-                    className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[11px] font-medium text-zinc-500 transition hover:bg-rose-500/10 hover:text-rose-600 dark:text-zinc-400 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
+                    className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-label-xs font-medium text-zinc-500 transition hover:bg-rose-500/10 hover:text-rose-600 dark:text-zinc-400 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
                   >
                     <LogOut className="h-3 w-3 shrink-0" aria-hidden="true" />
                     {t("dashboard.quitShort")}
@@ -2121,7 +2133,7 @@ export function Dashboard({
           {isAccountSection && (
             <>
               {/* 统一吸顶控制区（紧贴顶栏无缝衔接，内部包含工具切换 / 核心指标 / 搜索筛选，且全区支持滚轮滚动） */}
-              <div className="sticky top-0 z-10 space-y-2 border-b border-zinc-200/60 bg-[#f4f6f8]/90 px-4 py-2 backdrop-blur-md dark:border-white/[0.06] dark:bg-[#0b0c0f]/90">
+              <div className="sticky top-0 z-10 space-y-2 border-b border-zinc-200/60 bg-[var(--surface-canvas)]/90 px-4 py-2 backdrop-blur-md dark:border-white/[0.06]">
                 {(isInitializing || showFilterToolbar || Boolean(activeToolFilter) || sidebarTools.length > 0) && (
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                     <ToolScopeDropdown
@@ -2167,7 +2179,7 @@ export function Dashboard({
                           ) : (
                             <kbd
                               aria-hidden="true"
-                              className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 font-mono text-[10px] leading-none text-zinc-400 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500"
+                              className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 font-mono text-label-xs leading-none text-zinc-400 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-500"
                             >
                               /
                             </kbd>
@@ -2184,7 +2196,7 @@ export function Dashboard({
                               })
                             }
                             title={t("dashboard.sortTitle")}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-zinc-600 transition hover:bg-zinc-900/[0.05] hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.06] dark:hover:text-zinc-50"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-label-xs font-medium text-zinc-600 transition hover:bg-zinc-900/[0.05] hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.06] dark:hover:text-zinc-50"
                           >
                             <ArrowUpDown className="h-3 w-3 shrink-0" aria-hidden="true" />
                             {getLedgerSortLabel(ledgerSort)}
@@ -2230,7 +2242,7 @@ export function Dashboard({
                                 data-tab-key={v.id}
                                 aria-pressed={active}
                                 onClick={() => setViewMode(v.id)}
-                                className={`relative z-[1] inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                                className={`relative z-[1] inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-label-xs font-medium transition-colors ${
                                   active
                                     ? "text-zinc-900 dark:text-zinc-100"
                                     : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
@@ -2274,11 +2286,12 @@ export function Dashboard({
                     </span>
                   </div>
                   <div className="flex shrink-0 items-baseline gap-0.5">
-                    <span className="text-sm leading-none font-semibold tracking-tight tabular-nums text-zinc-900 dark:text-zinc-50">
-                      {scopedStats.total}
-                    </span>
+                    <MetricValue
+                      value={scopedStats.total}
+                      className="text-sm leading-none font-semibold tracking-tight tabular-nums text-zinc-900 dark:text-zinc-50"
+                    />
                     {t("dashboard.kpiUnitCount") && (
-                      <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      <span className="text-label-xs text-zinc-500 dark:text-zinc-400">
                         {t("dashboard.kpiUnitCount")}
                       </span>
                     )}
@@ -2309,13 +2322,13 @@ export function Dashboard({
                   </div>
                   <div className="flex shrink-0 items-baseline gap-1.5">
                     <span className="text-sm leading-none font-semibold tabular-nums text-zinc-900 dark:text-zinc-50">
-                      {scopedStats.activeClientsCount}
-                      <span className="text-[11px] font-normal text-zinc-400 dark:text-zinc-500">
+                      <MetricValue value={scopedStats.activeClientsCount} />
+                      <span className="text-label-xs font-normal text-zinc-400 dark:text-zinc-500">
                         /{scopedStats.scopeToolCapacity}
                       </span>
                     </span>
                     <span
-                      className={`shrink-0 whitespace-nowrap text-[11px] font-medium ${
+                      className={`shrink-0 whitespace-nowrap text-label-xs font-medium ${
                         scopedStats.total > 0 && scopedStats.runningClientsCount > 0
                           ? "text-emerald-700 dark:text-emerald-300"
                           : "text-zinc-500 dark:text-zinc-400"
@@ -2353,11 +2366,12 @@ export function Dashboard({
                     </span>
                   </div>
                   <div className="flex shrink-0 items-baseline gap-1.5">
-                    <span className="text-sm leading-none font-semibold tabular-nums text-zinc-900 dark:text-zinc-50">
-                      {scopedStats.claimableCount}
-                    </span>
+                    <MetricValue
+                      value={scopedStats.claimableCount}
+                      className="text-sm leading-none font-semibold tabular-nums text-zinc-900 dark:text-zinc-50"
+                    />
                     <span
-                      className={`shrink-0 whitespace-nowrap text-[11px] font-medium ${
+                      className={`shrink-0 whitespace-nowrap text-label-xs font-medium ${
                         scopedStats.claimableCount > 0
                           ? "text-sky-700 dark:text-sky-300"
                           : scopedStats.unclaimedAuthMissingCount > 0
@@ -2407,11 +2421,12 @@ export function Dashboard({
                     </span>
                   </div>
                   <div className="flex shrink-0 items-baseline gap-1.5">
-                    <span className="text-sm leading-none font-semibold tabular-nums text-zinc-900 dark:text-zinc-50">
-                      {scopedStats.attentionCount}
-                    </span>
+                    <MetricValue
+                      value={scopedStats.attentionCount}
+                      className="text-sm leading-none font-semibold tabular-nums text-zinc-900 dark:text-zinc-50"
+                    />
                     <span
-                      className={`shrink-0 whitespace-nowrap text-[11px] font-medium ${
+                      className={`shrink-0 whitespace-nowrap text-label-xs font-medium ${
                         scopedStats.attentionCount > 0
                           ? "text-amber-700 dark:text-amber-300"
                           : "text-emerald-700 dark:text-emerald-300"
@@ -2454,17 +2469,17 @@ export function Dashboard({
                         }`}
                       />
                       <ToolBrandIcon toolId={activeToolFilter} size="sm" decorative />
-                      <h2 className="text-[13px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+                      <h2 className="text-body font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
                         {activeToolMeta.name}
                       </h2>
-                      <span className="text-[11px] font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
+                      <span className="text-label-xs font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
                         {t("dashboard.accountCount", { count: scopeAccounts.length })}
                       </span>
                       <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">
                         ·
                       </span>
                       <span
-                        className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${
+                        className={`inline-flex items-center gap-1.5 text-label-xs font-medium ${
                           clientStatuses[activeToolFilter]?.isRunning
                             ? "text-emerald-700 dark:text-emerald-400"
                             : "text-zinc-500 dark:text-zinc-400"
@@ -2483,7 +2498,7 @@ export function Dashboard({
                             : t("dashboard.clientNotRunning")}
                       </span>
                       {scopeAccounts.find((a) => a.isActiveOnClient) && (
-                        <span className="hidden text-[11px] text-zinc-500 sm:inline dark:text-zinc-400">
+                        <span className="hidden text-label-xs text-zinc-500 sm:inline dark:text-zinc-400">
                           {t("dashboard.currentMounted", {
                             label: scopeAccounts.find((a) => a.isActiveOnClient)!.label,
                           })}
@@ -2650,17 +2665,17 @@ export function Dashboard({
                             }`}
                           />
                           <ToolBrandIcon toolId={group.id} size="sm" decorative />
-                          <h2 className="text-[13px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+                          <h2 className="text-body font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
                             {group.name}
                           </h2>
-                          <span className="text-[11px] font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
+                          <span className="text-label-xs font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
                             {t("dashboard.accountCount", { count: group.accounts.length })}
                           </span>
                           <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">
                             ·
                           </span>
                           <span
-                            className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${
+                            className={`inline-flex items-center gap-1.5 text-label-xs font-medium ${
                               group.runningState === "running"
                                 ? "text-emerald-700 dark:text-emerald-400"
                                 : "text-zinc-500 dark:text-zinc-400"
@@ -2679,7 +2694,7 @@ export function Dashboard({
                                 : t("dashboard.clientNotRunning")}
                           </span>
                           {group.activeAccount && (
-                            <span className="hidden text-[11px] text-zinc-500 sm:inline dark:text-zinc-400">
+                            <span className="hidden text-label-xs text-zinc-500 sm:inline dark:text-zinc-400">
                               {t("dashboard.currentMounted", {
                                 label: group.activeAccount.label,
                               })}

@@ -14,10 +14,10 @@ export const CompatibilityBadge = React.memo(function CompatibilityBadge({
 
   const badgeStyle =
     report.level === "compatible"
-      ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+      ? "border-emerald-500/25 tone-success"
       : report.level === "degraded"
-        ? "border-amber-500/30 bg-amber-500/12 text-amber-800 dark:text-amber-300"
-        : "border-rose-500/30 bg-rose-500/12 text-rose-700 dark:text-rose-300";
+        ? "border-amber-500/30 tone-warn"
+        : "border-rose-500/30 tone-danger";
 
   const dotStyle =
     report.level === "compatible"
@@ -57,7 +57,7 @@ export const CompatibilityBadge = React.memo(function CompatibilityBadge({
     <span
       title={tooltip}
       className={`inline-flex items-center gap-1 rounded-full border font-medium whitespace-nowrap ${
-        compact ? "px-1.5 py-0.5 text-[10px]" : "px-2 py-0.5 text-[11px]"
+        compact ? "px-1.5 py-0.5 text-label-xs" : "px-2 py-0.5 text-label-xs"
       } ${badgeStyle}`}
     >
       <span className={`h-1.5 w-1.5 rounded-full ${dotStyle}`} aria-hidden="true" />

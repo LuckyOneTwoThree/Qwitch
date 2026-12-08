@@ -518,7 +518,7 @@ export function ImportAccountModal({
                   }`}
                 >
                   {t("import.profileDefault")}
-                  <span className="mt-0.5 block text-[11px] text-zinc-500 dark:text-zinc-400">
+                  <span className="mt-0.5 block text-label-xs text-zinc-500 dark:text-zinc-400">
                     {t("import.profileDefaultDesc")}
                   </span>
                 </button>
@@ -543,7 +543,7 @@ export function ImportAccountModal({
                   }`}
                 >
                   {t("import.profileDevice")}
-                  <span className="mt-0.5 block text-[11px] text-zinc-500 dark:text-zinc-400">
+                  <span className="mt-0.5 block text-label-xs text-zinc-500 dark:text-zinc-400">
                     {t("import.profileDeviceDesc")}
                   </span>
                 </button>
@@ -559,7 +559,7 @@ export function ImportAccountModal({
                       <div className="inline-flex rounded-lg bg-zinc-200/70 p-0.5 dark:bg-zinc-700/70">
                         {(["mac", "win"] as DevicePlatform[]).map((p) => (
                           <button key={p} type="button" aria-pressed={devicePlatform === p} onClick={() => setDevicePlatform(p)}
-                            className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${devicePlatform === p ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100" : "text-zinc-600 dark:text-zinc-300"}`}>
+                            className={`rounded-md px-2 py-0.5 text-label-xs font-medium transition ${devicePlatform === p ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100" : "text-zinc-600 dark:text-zinc-300"}`}>
                             {p === "mac" ? "macOS" : "Windows"}
                           </button>
                         ))}
@@ -569,7 +569,7 @@ export function ImportAccountModal({
                         <Copy className="h-3 w-3" aria-hidden="true" /> {t("import.copyExportCmd")}
                       </button>
                     </div>
-                    <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-md border border-zinc-200 bg-white p-2 text-[11px] leading-snug text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">{exportCommand(devicePlatform)}</pre>
+                    <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-md border border-zinc-200 bg-white p-2 text-label-xs leading-snug text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">{exportCommand(devicePlatform)}</pre>
                     <p className="mt-1 text-xs leading-snug text-zinc-500 dark:text-zinc-400">
                       {t("import.step1Hint", { shell: devicePlatform === "win" ? "PowerShell" : "Terminal" })}
                     </p>
@@ -585,7 +585,7 @@ export function ImportAccountModal({
                       value={profileDir}
                       onChange={(e) => setProfileDir(e.target.value)}
                       aria-label={t("import.profilePathAria")}
-                      className="field-input w-full py-2 font-mono text-[11px]"
+                      className="field-input w-full py-2 font-mono text-label-xs"
                     />
                     <div className="mt-1.5 flex flex-wrap gap-2">
                       <button type="button" onClick={() => void handlePickFile()}

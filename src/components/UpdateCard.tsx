@@ -119,7 +119,7 @@ export function UpdateCard() {
       {error && (
         <div
           role="alert"
-          className="mt-3 flex items-start gap-2 rounded-xl border border-rose-500/20 bg-rose-500/5 p-3 text-xs text-rose-700 dark:text-rose-300"
+          className="mt-3 flex items-start gap-2 rounded-xl border border-rose-500/20 tone-danger p-3 text-xs"
         >
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <div className="min-w-0">
@@ -131,7 +131,7 @@ export function UpdateCard() {
 
       {info?.updateAvailable && (
         <div className="mt-4 space-y-3">
-          <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+          <div className="flex flex-wrap items-center gap-2 text-label-xs text-zinc-500 dark:text-zinc-400">
             <span className="badge badge-neutral">{platformLabel}</span>
             {info.assetName && (
               <span className="truncate font-mono" title={info.assetName}>
@@ -214,7 +214,7 @@ export function UpdateCard() {
       )}
 
       {info && !info.updateAvailable && !error && (
-        <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3 text-xs text-emerald-700 dark:text-emerald-300">
+        <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-500/20 tone-success p-3 text-xs">
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           {t("update.upToDateBox")}
         </div>

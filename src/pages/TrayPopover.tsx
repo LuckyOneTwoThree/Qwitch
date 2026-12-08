@@ -356,7 +356,7 @@ export function TrayPopover({
         <div
           role="status"
           title={text}
-          className="badge min-w-0 flex-1 justify-center gap-1.5 border-emerald-500/30 bg-emerald-500/12 px-3 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-300"
+          className="badge badge-success min-w-0 flex-1 justify-center gap-1.5 px-3 py-2 text-xs font-medium"
         >
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate">{text}</span>
@@ -441,7 +441,7 @@ export function TrayPopover({
             className="h-3.5 w-3.5 shrink-0 text-brand-600 dark:text-brand-300"
             aria-hidden="true"
           />
-          <span className="min-w-0 flex-1 truncate text-[11px] leading-snug text-brand-900 dark:text-brand-100">
+          <span className="min-w-0 flex-1 truncate text-label-xs leading-snug text-brand-900 dark:text-brand-100">
             {t("update.found")}{" "}
             <span className="font-mono font-semibold">v{updateInfo.latestVersion}</span>
           </span>
@@ -483,7 +483,7 @@ export function TrayPopover({
               <div className="text-xs leading-tight font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
                 Qwitch
               </div>
-              <div className="truncate text-[11px] leading-tight text-zinc-600 dark:text-zinc-400">
+              <div className="truncate text-label-xs leading-tight text-zinc-600 dark:text-zinc-400">
                 {headerSubtitle}
               </div>
             </div>
@@ -570,7 +570,7 @@ export function TrayPopover({
             data-tab-key="accounts"
             aria-selected={trayTab === "accounts"}
             onClick={() => setTrayTab("accounts")}
-            className={`relative z-[1] rounded-lg px-2 py-1 text-[11px] font-medium transition-colors ${
+            className={`relative z-[1] rounded-lg px-2 py-1 text-label-xs font-medium transition-colors ${
               trayTab === "accounts"
                 ? "text-zinc-900 dark:text-zinc-100"
                 : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
@@ -584,7 +584,7 @@ export function TrayPopover({
             data-tab-key="pools"
             aria-selected={trayTab === "pools"}
             onClick={() => setTrayTab("pools")}
-            className={`relative z-[1] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors ${
+            className={`relative z-[1] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1 text-label-xs font-medium transition-colors ${
               trayTab === "pools"
                 ? "text-zinc-900 dark:text-zinc-100"
                 : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
@@ -606,11 +606,15 @@ export function TrayPopover({
           </button>
         </div>
 
-        {/* 快捷工具筛选条 */}
+        {/* 快捷工具筛选条
+            语义上这是「筛选器」而不是「标签页」：它过滤下方列表，不会切换出
+            另一个面板。此前误用 role="tablist" + role="tab"，读屏会把它当成
+            标签页念（而内容区并没有对应的 tabpanel），语义是错的。
+            改用 group + aria-pressed：一个筛选组，组内按钮是独立开关。 */}
         {trayTab === "accounts" && populatedGroups.length > 1 && (
           <div
-            role="tablist"
-            aria-label={t("tray.tabAccounts")}
+            role="group"
+            aria-label={t("tray.toolFilterAria")}
             onWheel={(e) => {
               const el = e.currentTarget;
               if (el.scrollWidth <= el.clientWidth) return;
@@ -622,8 +626,7 @@ export function TrayPopover({
           >
             <button
               type="button"
-              role="tab"
-              aria-selected={resolvedToolFilter === "all"}
+              aria-pressed={resolvedToolFilter === "all"}
               onClick={() => setToolFilter("all")}
               className={`chip chip-outline ${resolvedToolFilter === "all" ? "chip-active" : ""}`}
             >
@@ -636,8 +639,7 @@ export function TrayPopover({
                 <button
                   key={g.id}
                   type="button"
-                  role="tab"
-                  aria-selected={selected}
+                  aria-pressed={selected}
                   onClick={() => setToolFilter(g.id)}
                   className={`chip chip-outline ${selected ? "chip-active" : ""}`}
                 >
@@ -653,8 +655,16 @@ export function TrayPopover({
 
       {/* 账号 / Agent 接入滚动画布
           mask-fade-b-lg：渐隐高度对齐底部操作栏，让最后一张卡片自然隐入，
-          而非被底栏硬切一半。 */}
-      <div className="mask-fade-b-lg min-h-0 flex-1 space-y-2.5 overflow-y-auto scroll-smooth p-3 pb-8">
+          而非被底栏硬切一半。
+
+          role="tabpanel"：上方是真正的 tablist（账号与签到 | Agent 接入），
+          此处是它唯一的内容区域。补上 tabpanel 角色后，tab ↔ panel 的
+          关联才完整，读屏在切换后会正确播报新面板的名称。 */}
+      <div
+        role="tabpanel"
+        aria-label={trayTab === "pools" ? t("tray.tabAgents") : t("tray.tabAccounts")}
+        className="mask-fade-b-lg min-h-0 flex-1 space-y-2.5 overflow-y-auto scroll-smooth p-3 pb-8"
+      >
         {trayTab === "pools" ? (
           <div className="space-y-2.5">
             {/* 本地网关控制条 + 环境重探 */}
@@ -668,7 +678,7 @@ export function TrayPopover({
               >
                 <span
                   className={`h-2 w-2 shrink-0 rounded-full ${
-                    gateway.running ? "bg-emerald-500" : "bg-zinc-400"
+                    gateway.running ? "dot-success" : "dot-muted"
                   }`}
                 />
                 <span className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
@@ -734,7 +744,7 @@ export function TrayPopover({
                 </button>
               </div>
             ) : runningDesktopAgents.length > 0 ? (
-              <div className="surface-card flex items-center justify-between gap-2 px-3 py-1.5 text-[11px]">
+              <div className="surface-card flex items-center justify-between gap-2 px-3 py-1.5 text-label-xs">
                 <span className="truncate text-zinc-600 dark:text-zinc-300">
                   {t("tray.runningAgents", { count: runningDesktopAgents.length })}
                 </span>
@@ -762,7 +772,7 @@ export function TrayPopover({
 
             {/* 各目标 Agent 快捷面板（按单 Agent 独立目录隔离，支持热切默认模型、重启、修复、解绑与直达配置） */}
             <section className="space-y-1.5" aria-label={t("tray.sectionAgents")}>
-              <div className="flex items-center justify-between px-1 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">
+              <div className="flex items-center justify-between px-1 text-label-xs font-semibold text-zinc-500 dark:text-zinc-400">
                 <span>{t("tray.sectionAgents")}</span>
                 <span>{t("tray.sectionAgentsHint")}</span>
               </div>
@@ -822,7 +832,7 @@ export function TrayPopover({
                         {b.running && (
                           <span
                             title={t("tray.running")}
-                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
+                            className="h-1.5 w-1.5 shrink-0 rounded-full dot-success"
                           />
                         )}
                         <span className="badge badge-neutral shrink-0">
@@ -877,7 +887,8 @@ export function TrayPopover({
                         disabled={exposed.length === 0}
                         ariaLabel={t("tray.switchModelAria", { name: b.name })}
                         minMenuWidth={220}
-                        className="h-7 min-w-0 flex-1 bg-zinc-50 text-[11px] dark:bg-zinc-800"
+                        className="min-w-0 flex-1 bg-zinc-50 text-label-xs dark:bg-zinc-800"
+                        height="h-7"
                         options={
                           exposed.length === 0
                             ? [{ value: "", label: t("tray.noModelOption"), disabled: true }]
@@ -932,7 +943,7 @@ export function TrayPopover({
 
             {/* 路由观测快捷跳转 */}
             {traces.length > 0 && (
-              <div className="surface-card flex items-center justify-between gap-2 px-3 py-2 text-[11px]">
+              <div className="surface-card flex items-center justify-between gap-2 px-3 py-2 text-label-xs">
                 <span className="flex min-w-0 items-center gap-1.5 text-zinc-600 dark:text-zinc-300">
                   <Radio className="h-3.5 w-3.5 shrink-0 text-brand-600 dark:text-brand-400" aria-hidden="true" />
                   <span className="truncate">{t("tray.recentTraces", { count: traces.length })}</span>
@@ -967,7 +978,7 @@ export function TrayPopover({
             <div className="mt-3 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
               {t("tray.emptyTitle")}
             </div>
-            <p className="mt-1 text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-400">
+            <p className="mt-1 text-label-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
               {t("tray.emptyDesc")}
             </p>
             <button
@@ -993,7 +1004,7 @@ export function TrayPopover({
                   <div className="flex items-center justify-between px-1">
                     <div className="flex min-w-0 items-center gap-1.5">
                       <ToolBrandIcon toolId={group.id} size="xs" decorative />
-                      <span className="truncate text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                      <span className="truncate text-label-xs font-semibold text-zinc-800 dark:text-zinc-200">
                         {group.name}
                       </span>
                       <span className="badge badge-neutral tabular-nums">
@@ -1006,14 +1017,14 @@ export function TrayPopover({
                           ? t("clientStatus.probeFailedHint")
                           : undefined
                       }
-                      className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] font-medium ${
+                      className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-label-xs font-medium ${
                         group.runningState === "running"
-                          ? "bg-emerald-500/12 text-emerald-800 dark:text-emerald-300"
+                          ? "tone-success"
                           : "text-zinc-600 dark:text-zinc-400"
                       }`}
                     >
                       {group.runningState === "running" && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                        <span className="dot-success h-1.5 w-1.5 rounded-full" />
                       )}
                       {group.runningState === "running"
                         ? t("tray.running")
@@ -1071,7 +1082,7 @@ export function TrayPopover({
                               {acc.isActiveOnClient && (
                                 <span
                                   title={t("tray.localMountedAccount")}
-                                  className="h-2 w-2 shrink-0 rounded-full bg-emerald-500"
+                                  className="h-2 w-2 shrink-0 rounded-full dot-success"
                                 />
                               )}
                               <span
@@ -1081,7 +1092,7 @@ export function TrayPopover({
                                 {acc.label}
                               </span>
                               {acc.latestQuota?.planName && (
-                                <span className="shrink-0 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                                <span className="shrink-0 text-label-xs font-medium text-zinc-500 dark:text-zinc-400">
                                   · {acc.latestQuota.planName}
                                 </span>
                               )}
@@ -1103,7 +1114,7 @@ export function TrayPopover({
                           {/* 额度水位条 */}
                           {!missingApiToken && firstBucket ? (
                             <div className="mt-2">
-                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <div className="flex items-center justify-between gap-2 text-label-xs">
                                 <span className="flex min-w-0 items-center gap-1">
                                   <span className="truncate text-zinc-600 dark:text-zinc-400">
                                     {firstBucket.label}
@@ -1117,7 +1128,7 @@ export function TrayPopover({
                                 <span className="flex shrink-0 items-center gap-1">
                                   {quotaStale && (
                                     <span
-                                      className="rounded bg-amber-500/15 px-1 py-0.5 font-medium text-amber-800 dark:text-amber-300"
+                                      className="badge badge-warn"
                                       title={t("card.staleTitle")}
                                     >
                                       {t("tray.stale")}
@@ -1150,22 +1161,23 @@ export function TrayPopover({
                                   className="meter mt-1"
                                 >
                                   <div
-                                    className={`h-full rounded-full transition-[width] duration-300 ease-[var(--ease-soft)] ${
+                                    className="meter-fill"
+                                    data-tone={
                                       isQoderClaimed
-                                        ? "bg-emerald-500"
+                                        ? "success"
                                         : pct <= 15
-                                          ? "bg-rose-500"
+                                          ? "critical"
                                           : pct <= 35
-                                            ? "bg-amber-500"
-                                            : "meter-fill"
-                                    }`}
+                                            ? "low"
+                                            : undefined
+                                    }
                                     style={{ width: `${pct}%` }}
                                   />
                                 </div>
                               )}
                             </div>
                           ) : missingApiToken ? (
-                            <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-amber-800 dark:text-amber-300">
+                            <div className="mt-1.5 flex items-center justify-between gap-2 text-label-xs text-amber-800 dark:text-amber-300">
                               <span className="truncate">{t("tray.missingTokenHint")}</span>
                               {onOpenMain && (
                                 <button
@@ -1182,7 +1194,7 @@ export function TrayPopover({
 
                           {/* 底部操作行 */}
                           <div className="mt-2 flex items-center justify-between gap-2 border-t border-zinc-200/70 pt-1.5 dark:border-zinc-800/70">
-                            <span className="truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                            <span className="truncate font-mono text-label-xs text-zinc-500 dark:text-zinc-400">
                               {acc.uidMasked}
                             </span>
 
@@ -1216,7 +1228,7 @@ export function TrayPopover({
                                   {t("tray.unlinkedLocal")}
                                 </span>
                               ) : acc.isActiveOnClient ? (
-                                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-label-xs font-medium text-emerald-700 dark:text-emerald-300">
                                   <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                                   {t("tray.inUse")}
                                 </span>
@@ -1251,7 +1263,7 @@ export function TrayPopover({
               <button
                 type="button"
                 onClick={() => onOpenMain?.()}
-                className="flex w-full items-center justify-between gap-2 rounded-xl border border-dashed border-zinc-900/[0.1] bg-white/80 px-3 py-2 text-left text-[11px] text-zinc-600 transition hover:border-zinc-900/[0.18] hover:bg-white hover:text-zinc-900 dark:border-white/[0.1] dark:bg-white/[0.03] dark:text-zinc-400 dark:hover:border-white/[0.18] dark:hover:text-zinc-200"
+                className="flex w-full items-center justify-between gap-2 rounded-xl border border-dashed border-zinc-900/[0.1] bg-white/80 px-3 py-2 text-left text-label-xs text-zinc-600 transition hover:border-zinc-900/[0.18] hover:bg-white hover:text-zinc-900 dark:border-white/[0.1] dark:bg-white/[0.03] dark:text-zinc-400 dark:hover:border-white/[0.18] dark:hover:text-zinc-200"
               >
                 <span className="truncate">
                   {t("tray.unimportedTools", { names: emptyToolNames.join(" · ") })}

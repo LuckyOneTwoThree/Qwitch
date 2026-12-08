@@ -132,7 +132,7 @@ export function BatchClaimBanner({
           <span className="max-w-[116px] truncate font-medium text-zinc-700 dark:text-zinc-200">
             {inlineLabel}
           </span>
-          <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-brand-700 dark:text-brand-300">
+          <span className="shrink-0 font-mono text-label-xs font-medium tabular-nums text-brand-700 dark:text-brand-300">
             {batchProgress.completed}/{batchProgress.total}
           </span>
         </div>
@@ -155,7 +155,7 @@ export function BatchClaimBanner({
             ? "border-amber-500/25 bg-amber-500/[0.08] text-amber-900 dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200"
             : allSkipped
               ? "border-zinc-300/70 bg-zinc-500/[0.05] text-zinc-700 dark:border-zinc-600/40 dark:bg-zinc-700/25 dark:text-zinc-300"
-              : "border-emerald-500/25 bg-emerald-500/[0.08] text-emerald-900 dark:border-emerald-400/25 dark:bg-emerald-500/10 dark:text-emerald-200"
+              : "border-emerald-500/25 tone-success dark:border-emerald-400/25"
         }`}
       >
         <div className="flex min-w-0 items-center gap-1.5 text-xs">
@@ -180,7 +180,7 @@ export function BatchClaimBanner({
 
         <div className="flex shrink-0 items-center gap-1.5">
           {!compact && (
-            <span className="text-[11px] opacity-70">{t("batch.autoCollapse")}</span>
+            <span className="text-label-xs opacity-70">{t("batch.autoCollapse")}</span>
           )}
           <button
             type="button"
@@ -217,7 +217,7 @@ export function BatchClaimBanner({
           </span>
         </div>
 
-        <span className="badge shrink-0 border-brand-500/25 bg-brand-500/12 tabular-nums text-brand-800 dark:text-brand-300">
+        <span className="badge badge-brand shrink-0 tabular-nums">
           {pct}%
         </span>
       </div>

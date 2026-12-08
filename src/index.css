@@ -717,8 +717,16 @@
       inset 0 1px 0 rgb(255 255 255 / 0.06);
   }
 
-  /* ---------------- 品牌进度条 ---------------- */
+  /* ---------------- 品牌进度条 ----------------
+     此前存在三套并行实现：.meter-fill（纯渐变）、.ledger-meter（渐变+data-tone）、
+     以及 TrayPopover 手写的平涂色。结果是「同一个额度水位」在托盘是平涂、
+     在卡片是渐变、在台账又是另一种——用户看到的是三种不同语言。
+
+     现在统一为一套：.meter 是唯一的轨道，.meter-fill 是唯一的填充，
+     告警色通过 data-tone 声明（low / critical），健康态用品牌渐变。
+     .ledger-meter 保留为兼容别名，尺寸差异（4px vs 6px）用修饰类控制。 */
   .meter {
+    position: relative;
     height: 0.375rem;
     width: 100%;
     overflow: hidden;
@@ -729,6 +737,7 @@
     background-color: rgb(255 255 255 / 0.08);
   }
   .meter-fill {
+    display: block;
     height: 100%;
     border-radius: 9999px;
     background-image: linear-gradient(
@@ -737,6 +746,36 @@
       var(--color-brand-600)
     );
     transition: width 0.4s var(--ease-soft);
+  }
+  /* 告警态：低水位转琥珀，危急转玫红。取消渐变是刻意的——
+     告警要的是「一眼分辨」，渐变会削弱这个信号。 */
+  .meter-fill[data-tone="low"] {
+    background-image: none;
+    background-color: var(--color-amber-500);
+  }
+  .meter-fill[data-tone="critical"] {
+    background-image: none;
+    background-color: var(--color-rose-500);
+  }
+  /* 「待核验」等中性态：不用彩色，避免把「还没确认」误读成「有问题」 */
+  .meter-fill[data-tone="muted"] {
+    background-image: none;
+    background-color: var(--color-zinc-400);
+  }
+  .dark .meter-fill[data-tone="muted"] {
+    background-color: var(--color-zinc-500);
+  }
+  /* 已完成/已领取：实心成功色，与「健康水位」的渐变区分开 */
+  .meter-fill[data-tone="success"] {
+    background-image: none;
+    background-color: var(--color-emerald-500);
+  }
+  .dark .meter-fill[data-tone="success"] {
+    background-color: var(--color-emerald-400);
+  }
+  /* 台账用 4px 更细的轨道 */
+  .meter-sm {
+    height: 4px;
   }
 
   /* ---------------- 侧边栏导航项 ---------------- */
@@ -957,7 +996,7 @@
   }
 
   .badge-warn {
-    background-color: color-mix(in oklab, var(--color-amber-500) 15%, transparent);
+    background-color: color-mix(in oklab, var(--color-amber-500) 13%, transparent);
     border-color: transparent;
     color: var(--color-amber-800);
   }
@@ -984,6 +1023,101 @@
   .dark .badge-info {
     background-color: color-mix(in oklab, var(--color-sky-400) 16%, transparent);
     color: var(--color-sky-300);
+  }
+
+  /* ---------------- 语义色调（tone-*）：语义色的唯一真相 ----------------
+     此前「同一个语义状态在不同页面颜色不同」是全站最刺眼的不一致：
+     amber 出现过 /5 /8 /10 /12 /15 /20 /25 七种透明度，brand /8 /10 /12 /15 /20 /50
+     六种，rose /5 /8 /10 /12 /15 /18 /20 七种，emerald /5 /10 /12 /15 /20 /25 六种。
+     根因是这些地方各自手写 Tailwind 颜色类，而不是引用统一槽位。
+
+     .tone-* 把「淡底 + 深字」这一对关系绑定成一个类：
+       - 底色统一用 13%（暗色 16%）透明度，落在 .badge-* 的同一档上
+       - 文字统一用 800/300 这一组色阶
+     这样「警示」在任何页面都是同一个观感，改一处即全站生效。
+
+     与 .badge-* 的分工：
+       .badge-*  → 圆角药丸 + 1px 透明边框，用于独立的状态标记
+       .tone-*   → 无圆角无边框的色调块，用于行内元素、图标底、按钮
+     */
+  .tone-success {
+    background-color: color-mix(in oklab, var(--color-emerald-500) 13%, transparent);
+    color: var(--color-emerald-800);
+  }
+  .dark .tone-success {
+    background-color: color-mix(in oklab, var(--color-emerald-400) 16%, transparent);
+    color: var(--color-emerald-300);
+  }
+
+  .tone-warn {
+    background-color: color-mix(in oklab, var(--color-amber-500) 13%, transparent);
+    color: var(--color-amber-800);
+  }
+  .dark .tone-warn {
+    background-color: color-mix(in oklab, var(--color-amber-400) 16%, transparent);
+    color: var(--color-amber-300);
+  }
+
+  .tone-danger {
+    background-color: color-mix(in oklab, var(--color-rose-500) 13%, transparent);
+    color: var(--color-rose-800);
+  }
+  .dark .tone-danger {
+    background-color: color-mix(in oklab, var(--color-rose-400) 16%, transparent);
+    color: var(--color-rose-300);
+  }
+
+  .tone-info {
+    background-color: color-mix(in oklab, var(--color-sky-500) 13%, transparent);
+    color: var(--color-sky-800);
+  }
+  .dark .tone-info {
+    background-color: color-mix(in oklab, var(--color-sky-400) 16%, transparent);
+    color: var(--color-sky-300);
+  }
+
+  .tone-brand {
+    background-color: color-mix(in oklab, var(--color-brand-500) 12%, transparent);
+    color: var(--color-brand-800);
+  }
+  .dark .tone-brand {
+    background-color: color-mix(in oklab, var(--color-brand-400) 15%, transparent);
+    color: var(--color-brand-300);
+  }
+
+  /* 可交互的色调块：悬停时加深底色。
+     单独用 .tone-interactive 标记，而不是把 :hover 写进每个 tone-*，
+     因为同一个色调既用于静态提示块（不该有悬停反馈），也用于可点击的
+     行内按钮（必须有）。这样 hover 强度只有一个来源。 */
+  .tone-interactive.tone-success:hover {
+    background-color: color-mix(in oklab, var(--color-emerald-500) 21%, transparent);
+  }
+  .dark .tone-interactive.tone-success:hover {
+    background-color: color-mix(in oklab, var(--color-emerald-400) 24%, transparent);
+  }
+  .tone-interactive.tone-warn:hover {
+    background-color: color-mix(in oklab, var(--color-amber-500) 21%, transparent);
+  }
+  .dark .tone-interactive.tone-warn:hover {
+    background-color: color-mix(in oklab, var(--color-amber-400) 24%, transparent);
+  }
+  .tone-interactive.tone-danger:hover {
+    background-color: color-mix(in oklab, var(--color-rose-500) 21%, transparent);
+  }
+  .dark .tone-interactive.tone-danger:hover {
+    background-color: color-mix(in oklab, var(--color-rose-400) 24%, transparent);
+  }
+  .tone-interactive.tone-info:hover {
+    background-color: color-mix(in oklab, var(--color-sky-500) 21%, transparent);
+  }
+  .dark .tone-interactive.tone-info:hover {
+    background-color: color-mix(in oklab, var(--color-sky-400) 24%, transparent);
+  }
+  .tone-interactive.tone-brand:hover {
+    background-color: color-mix(in oklab, var(--color-brand-500) 21%, transparent);
+  }
+  .dark .tone-interactive.tone-brand:hover {
+    background-color: color-mix(in oklab, var(--color-brand-400) 24%, transparent);
   }
 
   /* 语义点色：状态指示灯（运行中 / 漂移 / 待重启 / 未绑定）。
@@ -1242,6 +1376,9 @@
   }
 
   /* 水位条 */
+  /* 台账额度条：复用统一的 .meter 体系，仅使用更细的轨道。
+     保留 .ledger-meter 类名是为了不改动既有 DOM 结构与测试选择器，
+     但它现在只是 .meter + .meter-sm 的别名，不再自带一套颜色。 */
   .ledger-meter {
     position: relative;
     height: 4px;
@@ -1285,7 +1422,10 @@
     position: absolute;
     top: 2px;
     bottom: 2px;
-    left: 2px;
+    /* left 必须是 0：offsetLeft（useSlidingIndicator 的测量值）本身已包含
+       轨道的 2px padding。若这里再写 left: 2px，translateX 会叠加成 4px，
+       指示器比激活项整体右移 2px，与按钮错位。 */
+    left: 0;
     border-radius: 0.5rem;
     background-color: #fff;
     box-shadow: 0 1px 2px rgb(15 23 42 / 0.08);

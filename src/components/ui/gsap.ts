@@ -208,32 +208,4 @@ export function useCountUp(
   return elRef;
 }
 
-/**
- * 悬停微交互：抬升 + 阴影加深。
- *
- * 用 GSAP 而非 CSS :hover 的原因是要与「点击后的状态变化」协调——
- * 用户按住按钮时不能同时触发抬起动画。
- */
-export function useHoverLift(ref: React.RefObject<HTMLElement | null>, enabled = true) {
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || !enabled) return;
-    if (prefersReducedMotion()) return;
-
-    const enter = () => {
-      gsap.to(el, { y: -2, duration: MOTION.fast, ease: EASE.soft, overwrite: "auto" });
-    };
-    const leave = () => {
-      gsap.to(el, { y: 0, duration: MOTION.base, ease: EASE.soft, overwrite: "auto" });
-    };
-
-    el.addEventListener("pointerenter", enter);
-    el.addEventListener("pointerleave", leave);
-    return () => {
-      el.removeEventListener("pointerenter", enter);
-      el.removeEventListener("pointerleave", leave);
-    };
-  }, [ref, enabled]);
-}
-
 export { gsap, useGSAP };

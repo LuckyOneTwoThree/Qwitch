@@ -86,7 +86,7 @@ export function ConfigDiffModal({
             <h2 id={titleId} className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
               {title}
             </h2>
-            <p className="mt-0.5 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+            <p className="mt-0.5 font-mono text-label-xs text-zinc-500 dark:text-zinc-400">
               {t("configDiff.targetPath", { path: binding.configPath })}
             </p>
           </div>
@@ -115,7 +115,7 @@ export function ConfigDiffModal({
               </span>
             ))}
             {targetSummary.defaultModelDisplay && (
-              <span className="ml-auto inline-flex items-center gap-1 rounded-md bg-amber-500/12 px-2 py-0.5 font-mono text-[11px] font-medium text-amber-800 dark:text-amber-300">
+              <span className="ml-auto inline-flex items-center gap-1 rounded-md bg-amber-500/12 px-2 py-0.5 font-mono text-label-xs font-medium text-amber-800 dark:text-amber-300">
                 <Star className="h-3 w-3" aria-hidden="true" />
                 {t("configDiff.defaultModel", { model: targetSummary.defaultModelDisplay })}
               </span>
@@ -133,11 +133,11 @@ export function ConfigDiffModal({
           </div>
         )}
 
-        <div className="flex items-start gap-2 rounded-xl border border-brand-500/25 bg-brand-500/[0.06] p-3 text-xs text-brand-900 dark:text-brand-200">
+        <div className="flex items-start gap-2 rounded-xl border border-brand-500/25 tone-brand p-3 text-xs">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-brand-600 dark:text-brand-400" aria-hidden="true" />
           <div>
             <div className="font-semibold">{t("configDiff.backupTitle")}</div>
-            <p className="mt-0.5 text-[11px] opacity-90">
+            <p className="mt-0.5 text-label-xs opacity-90">
               {isUnbind
                 ? binding.agentId === "codex_desktop"
                   ? t("configDiff.backupCodexUnbind")
@@ -149,24 +149,24 @@ export function ConfigDiffModal({
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="flex flex-col overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-800">
-            <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-100/80 px-3 py-1.5 text-[11px] font-semibold text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
+            <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-100/80 px-3 py-1.5 text-label-xs font-semibold text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
               <span>{isUnbind ? t("configDiff.beforeUnbind") : t("configDiff.beforeMount")}</span>
               <span className="font-mono">BEFORE</span>
             </div>
-            <pre className="flex-1 overflow-x-auto bg-zinc-50 p-3 font-mono text-[11px] leading-relaxed text-zinc-700 dark:bg-zinc-950 dark:text-zinc-300">
+            <pre className="flex-1 overflow-x-auto bg-zinc-50 p-3 font-mono text-label-xs leading-relaxed text-zinc-700 dark:bg-zinc-950 dark:text-zinc-300">
               {isUnbind ? afterText : beforeText}
             </pre>
           </div>
 
           <div className="flex flex-col overflow-hidden rounded-xl border border-brand-500/35 dark:border-brand-400/30">
-            <div className="flex items-center justify-between border-b border-brand-500/25 bg-brand-500/10 px-3 py-1.5 text-[11px] font-semibold text-brand-800 dark:border-brand-400/25 dark:text-brand-200">
+            <div className="flex items-center justify-between border-b border-brand-500/25 tone-brand px-3 py-1.5 text-label-xs font-semibold dark:border-brand-400/25">
               <span className="flex items-center gap-1">
                 <FileDiff className="h-3.5 w-3.5" aria-hidden="true" />
                 {isUnbind ? t("configDiff.afterUnbind") : t("configDiff.afterMount")}
               </span>
               <span className="font-mono">AFTER</span>
             </div>
-            <pre className="flex-1 overflow-x-auto bg-zinc-50 p-3 font-mono text-[11px] leading-relaxed text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+            <pre className="flex-1 overflow-x-auto bg-zinc-50 p-3 font-mono text-label-xs leading-relaxed text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
               {isUnbind ? beforeText : afterText}
             </pre>
           </div>

@@ -192,22 +192,22 @@ export function CommandPalette({
             aria-expanded="true"
             aria-controls="command-list"
             aria-autocomplete="list"
-            className="h-11 w-full bg-transparent text-[13px] text-zinc-900 outline-none placeholder:text-zinc-400 dark:text-zinc-100"
+            className="h-11 w-full bg-transparent text-body text-zinc-900 outline-none placeholder:text-zinc-400 dark:text-zinc-100"
           />
-          <kbd className="shrink-0 rounded border border-zinc-200 px-1 py-0.5 font-mono text-[10px] text-zinc-400 dark:border-zinc-700 dark:text-zinc-500">
+          <kbd className="shrink-0 rounded border border-zinc-200 px-1 py-0.5 font-mono text-label-xs text-zinc-400 dark:border-zinc-700 dark:text-zinc-500">
             ESC
           </kbd>
         </div>
 
         <div ref={listRef} id="command-list" role="listbox" className="min-h-0 flex-1 overflow-y-auto py-1">
           {filtered.length === 0 ? (
-            <p className="px-3.5 py-6 text-center text-[12px] text-zinc-500 dark:text-zinc-400">
+            <p className="px-3.5 py-6 text-center text-label-sm text-zinc-500 dark:text-zinc-400">
               {t("palette.empty")}
             </p>
           ) : (
             grouped.map(([group, list]) => (
               <div key={group} className="py-1">
-                <div className="px-3.5 py-1 text-[10px] font-medium tracking-[0.08em] text-zinc-400 uppercase dark:text-zinc-500">
+                <div className="px-3.5 py-1 text-label-xs font-medium tracking-[0.08em] text-zinc-400 uppercase dark:text-zinc-500">
                   {group}
                 </div>
                 {list.map((item) => {
@@ -224,9 +224,9 @@ export function CommandPalette({
                       data-index={index}
                       onMouseMove={() => setActive(index)}
                       onClick={() => runAt(index)}
-                      className={`flex w-full items-center gap-2.5 px-3.5 py-1.5 text-left text-[12.5px] transition ${
+                      className={`flex w-full items-center gap-2.5 px-3.5 py-1.5 text-left text-body transition ${
                         selected
-                          ? "bg-brand-500/10 text-brand-900 dark:bg-brand-400/[0.14] dark:text-brand-100"
+                          ? "tone-brand"
                           : "text-zinc-700 dark:text-zinc-300"
                       }`}
                     >
@@ -240,7 +240,7 @@ export function CommandPalette({
                       )}
                       <span className="min-w-0 flex-1 truncate">{item.label}</span>
                       {item.meta && (
-                        <span className="shrink-0 font-mono text-[10.5px] text-zinc-400 dark:text-zinc-500">
+                        <span className="shrink-0 font-mono text-label-xs text-zinc-400 dark:text-zinc-500">
                           {item.meta}
                         </span>
                       )}
@@ -255,7 +255,7 @@ export function CommandPalette({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-3 border-t border-zinc-200/80 px-3.5 py-1.5 text-[10.5px] text-zinc-400 dark:border-white/[0.07] dark:text-zinc-500">
+        <div className="flex shrink-0 items-center gap-3 border-t border-zinc-200/80 px-3.5 py-1.5 text-label-xs text-zinc-400 dark:border-white/[0.07] dark:text-zinc-500">
           <span>{t("palette.hintSelect")}</span>
           <span>{t("palette.hintRun")}</span>
           <span className="ml-auto tabular-nums">{t("palette.count", { count: filtered.length })}</span>

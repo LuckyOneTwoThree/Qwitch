@@ -223,15 +223,15 @@ export function Tooltip({
             className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass}`}
           />
         )}
-        <span className="truncate text-[11.5px] font-medium leading-tight">{content}</span>
+        <span className="truncate text-label-xs font-medium leading-tight">{content}</span>
         {shortcut && (
-          <kbd className="ml-1 shrink-0 rounded border border-white/15 bg-white/10 px-1 py-0.5 font-mono text-[10px] leading-none text-zinc-300">
+          <kbd className="ml-1 shrink-0 rounded border border-white/15 bg-white/10 px-1 py-0.5 font-mono text-label-xs leading-none text-zinc-300">
             {shortcut}
           </kbd>
         )}
       </div>
       {subtitle && (
-        <div className="mt-0.5 truncate text-[10.5px] leading-tight text-zinc-400">
+        <div className="mt-0.5 truncate text-label-xs leading-tight text-zinc-400">
           {subtitle}
         </div>
       )}

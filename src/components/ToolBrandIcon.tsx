@@ -13,10 +13,10 @@ export { getToolBrandMeta, type ToolBrandMeta } from "../domain/toolRegistry";
  * 圆角随尺寸递增，避免小尺寸出现过尖的 4px 圆角（这是「廉价感」的常见来源）。
  */
 const SIZE_CLASSES: Record<"xs" | "sm" | "md" | "lg", string> = {
-  xs: "h-4 w-4 rounded-[5px]",
-  sm: "h-6 w-6 rounded-[7px]",
-  md: "h-9 w-9 rounded-[10px]",
-  lg: "h-11 w-11 rounded-[12px]",
+  xs: "h-4 w-4 rounded-inner",
+  sm: "h-6 w-6 rounded-inner",
+  md: "h-9 w-9 rounded-control",
+  lg: "h-11 w-11 rounded-card",
 };
 
 export const ToolBrandIcon = React.memo(function ToolBrandIcon({
@@ -93,7 +93,7 @@ export function QwitchLogo({
   const bgId = `${uid}-qwBg`;
   const inkId = `${uid}-qwInk`;
   const emeraldId = `${uid}-qwEmerald`;
-  const box = size === "sm" ? "h-5 w-5 rounded-[6px]" : "h-8 w-8 rounded-xl";
+  const box = size === "sm" ? "h-5 w-5 rounded-inner" : "h-8 w-8 rounded-xl";
   const bareBox = size === "sm" ? "h-5 w-5" : "h-7 w-7";
   return (
     <div

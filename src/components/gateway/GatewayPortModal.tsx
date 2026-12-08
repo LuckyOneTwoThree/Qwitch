@@ -155,8 +155,8 @@ export function GatewayPortModal({ open, onClose }: { open: boolean; onClose: ()
             role={result.available ? "status" : "alert"}
             className={`mt-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
               result.available
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300"
-                : "border-rose-500/30 bg-rose-500/10 text-rose-800 dark:text-rose-300"
+                ? "border-emerald-500/30 tone-success"
+                : "border-rose-500/30 tone-danger"
             }`}
           >
             {result.available ? (

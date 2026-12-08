@@ -17,6 +17,8 @@ import {
   Zap,
 } from "lucide-react";
 import { SelectMenu } from "../../components/ui/SelectMenu";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { useStaggerEntrance } from "../../components/ui/gsap";
 import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
 import { useOptionalQwitch } from "../../context/QwitchContext";
 import {
@@ -29,6 +31,9 @@ import type { RoutingTraceItem, TargetAgentId } from "../../types/pool";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../../components/AgentBrandIcon";
 import { t as translate, useI18n } from "../../i18n";
 
+/** 路由观测页的状态筛选口径：全部 / 直接命中 / Failover 接管 / 失败。 */
+type RoutingStatusFilter = "all" | "failover_success" | "failed" | "success";
+
 function traceMatchesTool(trace: RoutingTraceItem, toolId: string): boolean {
   if (trace.finalToolId === toolId) return true;
   if (splitScopedModelId(trace.requestedModel).toolId === toolId) return true;
@@ -38,14 +43,14 @@ function traceMatchesTool(trace: RoutingTraceItem, toolId: string): boolean {
 function renderStatusBadge(trace: RoutingTraceItem) {
   if (trace.status === "failover_success") {
     return (
-      <span className="badge whitespace-nowrap border-amber-500/30 bg-amber-500/12 text-amber-800 dark:text-amber-300">
+      <span className="badge whitespace-nowrap badge-warn">
         {translate("routing.badgeFailover")}
       </span>
     );
   }
   if (trace.status === "failed") {
     return (
-      <span className="badge whitespace-nowrap border-rose-500/30 bg-rose-500/12 text-rose-700 dark:text-rose-300">
+      <span className="badge whitespace-nowrap badge-danger">
         {trace.attempts.length > 0
           ? translate("routing.badgeFailed")
           : translate("routing.badgeNoMember")}
@@ -54,7 +59,7 @@ function renderStatusBadge(trace: RoutingTraceItem) {
   }
   return (
     <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-emerald-700 dark:text-emerald-300">
-      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+      <span className="dot-success h-1.5 w-1.5 rounded-full" aria-hidden="true" />
       {translate("routing.badgeDirect")}
     </span>
   );
@@ -68,7 +73,7 @@ function TraceInspectorContent({
   const { t } = useI18n();
   return (
     <div className="space-y-3">
-      <div className="rounded-xl bg-zinc-900/[0.03] px-3 py-2.5 text-xs dark:bg-white/[0.035]">
+      <div className="rounded-card bg-zinc-900/[0.03] px-3 py-2.5 text-xs dark:bg-white/[0.035]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5 text-zinc-500 dark:text-zinc-400">
             <span>{t("routing.protocolBridge")}</span>
@@ -81,12 +86,12 @@ function TraceInspectorContent({
             </span>
           </div>
           {trace.cacheAffinityHit && (
-            <span className="text-[11px] font-medium text-sky-700 dark:text-sky-300">
+            <span className="text-label-xs font-medium text-sky-700 dark:text-sky-300">
               {t("routing.cacheAffinityHit")}
             </span>
           )}
         </div>
-        <div className="mt-1.5 break-all font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+        <div className="mt-1.5 break-all font-mono text-label-xs text-zinc-500 dark:text-zinc-400">
           {t("routing.lockedRequest")}<span className="text-zinc-900 dark:text-zinc-100">{trace.requestedModel}</span>
           <span className="mx-1.5 text-zinc-400">→</span>
           {t("routing.finalModel")}<span className="text-zinc-900 dark:text-zinc-100">{trace.finalModel}</span>
@@ -102,12 +107,12 @@ function TraceInspectorContent({
             const isLast = idx === trace.attempts.length - 1;
             const stepToneClass =
               att.outcome === "ok"
-                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-500/20 dark:text-emerald-300"
+                ? "border-emerald-500/40 tone-success dark:border-emerald-400/40"
                 : att.outcome === "401_refreshed"
-                  ? "border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                  ? "border-sky-500/40 tone-info"
                   : att.outcome === "auth_expired" || att.outcome === "http_error"
-                    ? "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                    : "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300";
+                    ? "border-rose-500/40 tone-danger"
+                    : "border-amber-500/40 tone-warn";
             return (
               <div
                 key={`${att.accountLabel}-${att.model}-${idx}`}
@@ -115,7 +120,7 @@ function TraceInspectorContent({
               >
                 <div className="flex w-5 shrink-0 flex-col items-center">
                   <span
-                    className={`mt-2 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border font-mono text-[11px] font-semibold ${stepToneClass}`}
+                    className={`mt-2 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border font-mono text-label-xs font-semibold ${stepToneClass}`}
                   >
                     {idx + 1}
                   </span>
@@ -127,7 +132,7 @@ function TraceInspectorContent({
                   )}
                 </div>
                 <div
-                  className={`flex min-w-0 flex-1 items-start gap-2 rounded-xl px-2.5 py-2 ${
+                  className={`flex min-w-0 flex-1 items-start gap-2 rounded-card px-2.5 py-2 ${
                     att.outcome === "ok"
                       ? "bg-emerald-500/[0.045] dark:bg-emerald-500/[0.06]"
                       : att.outcome === "429_cooldown" || att.outcome === "auth_expired" || att.outcome === "http_error"
@@ -149,7 +154,7 @@ function TraceInspectorContent({
                             {MEMBER_TIER_META[att.tier]?.shortLabel ?? att.tier}
                           </span>
                         )}
-                        <code className="break-all font-mono text-[11px] text-zinc-500">
+                        <code className="break-all font-mono text-label-xs text-zinc-500">
                           {att.model}
                         </code>
                       </div>
@@ -158,16 +163,16 @@ function TraceInspectorContent({
                         <span
                           className={`badge whitespace-nowrap ${
                             att.outcome === "ok"
-                              ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                              ? "badge-success"
                               : att.outcome === "401_refreshed"
-                                ? "border-sky-500/25 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                                ? "badge-info"
                                 : att.outcome === "auth_expired"
-                                  ? "border-rose-500/30 bg-rose-500/12 text-rose-700 dark:text-rose-300"
+                                  ? "badge-danger"
                                   : att.outcome === "http_error"
-                                    ? "border-rose-500/25 bg-rose-500/8 text-rose-700 dark:text-rose-300"
+                                    ? "badge-danger"
                                     : att.outcome === "skipped_incompatible"
                                       ? "border-orange-500/30 bg-orange-500/12 text-orange-800 dark:text-orange-300"
-                                      : "border-amber-500/30 bg-amber-500/12 text-amber-800 dark:text-amber-300"
+                                      : "badge-warn"
                           }`}
                         >
                           {att.outcome === "ok"
@@ -184,12 +189,12 @@ function TraceInspectorContent({
                                       ? t("routing.outcome.incompatible")
                                       : t("routing.outcome.activeSkip")}
                         </span>
-                        <span className="font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
+                        <span className="font-mono text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400">
                           {att.latencyMs}ms
                         </span>
                       </div>
                     </div>
-                    <p className="mt-0.5 break-words text-[11px] text-zinc-600 dark:text-zinc-400">
+                    <p className="mt-0.5 break-words text-label-xs text-zinc-600 dark:text-zinc-400">
                       {att.detail}
                     </p>
                   </div>
@@ -213,14 +218,13 @@ export function RoutingTraceView({
     usePoolPrototype();
   const [agentFilter, setAgentFilter] = useState<"all" | TargetAgentId>("all");
   const [toolFilter, setToolFilter] = useState<"all" | string>("all");
-  const [statusFilter, setStatusFilter] = useState<
-    "all" | "failover_success" | "failed" | "success"
-  >("all");
+  const [statusFilter, setStatusFilter] = useState<RoutingStatusFilter>("all");
   const [search, setSearch] = useState("");
   const userToggledRef = useRef(false);
   const filterKey = `${agentFilter}|${toolFilter}|${statusFilter}|${search}`;
   const prevFilterKeyRef = useRef(filterKey);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const traceListRef = useRef<HTMLDivElement | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(traces[0]?.id ?? null);
   const [refreshing, setRefreshing] = useState(false);
   const [copiedTraceId, setCopiedTraceId] = useState<string | null>(null);
@@ -353,6 +357,11 @@ export function RoutingTraceView({
     qwitchCtx?.adapters,
   ]);
 
+  // 流水列表入场：筛选变化时新出现的链路淡入上移。
+  // 这个视图是实时刷新的——如果不加动效，新链路是「突然出现」的，
+  // 用户很难注意到「刚才又来了一次请求」。淡入让「新增」这件事被看见。
+  useStaggerEntrance(traceListRef, "[data-trace-row]", filterKey, { limit: 10 });
+
   useEffect(() => {
     // 筛选条件变化后恢复自动跟随：否则一次手动点击会让后续筛选永远不再自动选中，
     // 详情区回退到 filteredTraces[0]，但列表高亮仍停留在已不可见的 selectedId。
@@ -435,7 +444,7 @@ export function RoutingTraceView({
             <strong className="tabular-nums text-zinc-900 dark:text-zinc-100">
               {stats.healthyUpstreams}/{stats.totalUpstreams}
             </strong>
-            <span className="hidden text-[11px] text-zinc-400 @lg:inline">
+            <span className="hidden text-label-xs text-zinc-400 @lg:inline">
               {t("routing.poolCount", { count: pools.length })}
             </span>
           </div>
@@ -525,38 +534,26 @@ export function RoutingTraceView({
           ]}
         />
 
-        <div
-          role="group"
-          aria-label={t("logs.resultAria")}
-          className="inline-flex h-8 flex-wrap items-center gap-0.5 rounded-[var(--radius-control)] bg-zinc-100/80 p-0.5 dark:bg-white/[0.05]"
-        >
-          {(
-            [
-              { id: "all", label: t("routing.filterAll"), count: stats.total },
-              { id: "success", label: t("logs.resultTagSuccess"), count: stats.directSuccessCount },
-              { id: "failover_success", label: t("routing.kpiFailover"), count: stats.failovers },
-              { id: "failed", label: t("logs.resultTagFailed"), count: stats.failedCount },
-            ] as const
-          ).map((item) => {
-            const active = statusFilter === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setStatusFilter(item.id)}
-                aria-pressed={active}
-                className={`inline-flex h-full items-center gap-1 rounded-[8px] px-2 text-[11px] font-medium whitespace-nowrap transition ${
-                  active
-                    ? "bg-white text-zinc-900 shadow-2xs dark:bg-zinc-700 dark:text-zinc-100"
-                    : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-                }`}
-              >
-                <span>{item.label}</span>
-                <span className="text-[11px] tabular-nums opacity-70">{item.count}</span>
-              </button>
-            );
-          })}
-        </div>
+        <SegmentedControl
+          options={[
+            { value: "all", label: t("routing.filterAll"), badge: stats.total },
+            {
+              value: "success",
+              label: t("routing.filterDirect"),
+              badge: stats.directSuccessCount,
+            },
+            {
+              value: "failover_success",
+              label: t("routing.filterFailover"),
+              badge: stats.failovers,
+            },
+            { value: "failed", label: t("routing.filterFailed"), badge: stats.failedCount },
+          ]}
+          value={statusFilter}
+          onChange={(next) => setStatusFilter(next as RoutingStatusFilter)}
+          ariaLabel={t("routing.filterAria")}
+          size="sm"
+        />
 
         {hasActiveFilter && (
           <button
@@ -577,21 +574,25 @@ export function RoutingTraceView({
       {/* 3. 左右主从观测主体：左侧高频流水列表 + 右侧固定决策详情检视器 */}
       <div className="flex min-h-0 flex-1 flex-col @3xl:grid @3xl:grid-cols-[minmax(0,1fr)_360px] @5xl:grid-cols-[minmax(0,1fr)_410px]">
         {/* 左侧流水列表 */}
-        <div className="min-h-0 flex-1 divide-y divide-zinc-100 overflow-y-auto dark:divide-zinc-800/80">
+        <div
+          ref={traceListRef}
+          className="min-h-0 flex-1 divide-y divide-zinc-100 overflow-y-auto dark:divide-zinc-800/80"
+        >
           {filteredTraces.map((trace) => {
             const isSelected = selectedTrace?.id === trace.id;
             const isInlineOpen = selectedId === trace.id;
             const agentMeta = agentById.get(trace.agentId);
             const statusDotClass =
               trace.status === "failed"
-                ? "bg-rose-500"
+                ? "dot-danger"
                 : trace.status === "failover_success"
-                  ? "bg-amber-500"
-                  : "bg-emerald-500";
+                  ? "dot-warn"
+                  : "dot-success";
 
             return (
               <div
                 key={trace.id}
+                data-trace-row
                 className={
                   isSelected
                     ? "border-l-2 border-l-brand-600 bg-brand-500/[0.05] dark:border-l-brand-400 dark:bg-brand-500/[0.08]"
@@ -618,7 +619,7 @@ export function RoutingTraceView({
                         </span>
                       </span>
                       <ArrowRight className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
-                      <code className="max-w-full truncate rounded border border-brand-500/25 bg-brand-500/8 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-brand-800 dark:text-brand-200">
+                      <code className="max-w-full truncate rounded border border-brand-500/25 tone-brand px-1.5 py-0.5 font-mono text-label-xs font-semibold">
                         {trace.requestedModel}
                       </code>
                       <ArrowRight className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
@@ -642,7 +643,7 @@ export function RoutingTraceView({
                     </div>
                   </div>
 
-                  <div className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-3.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  <div className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-3.5 text-label-xs text-zinc-500 dark:text-zinc-400">
                     <span className="font-mono tabular-nums">{trace.timestamp}</span>
                     <span className="badge badge-neutral">{trace.poolName}</span>
                     <span className="font-mono tabular-nums">{trace.ttftMs}ms</span>
@@ -669,7 +670,7 @@ export function RoutingTraceView({
             <div className="flex flex-col items-center justify-center px-4 py-12 text-center">
               <Zap className="h-6 w-6 text-zinc-400" aria-hidden="true" />
               {!isWorkspaceReady ? (
-                <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
+                <p className="mt-2 hint-text">
                   {t("routing.readingTraces")}
                 </p>
               ) : hasActiveFilter ? (
@@ -695,7 +696,7 @@ export function RoutingTraceView({
                   <p className="mt-2 text-xs font-medium text-zinc-700 dark:text-zinc-300">
                     {t("routing.emptyTitle")}
                   </p>
-                  <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  <p className="mt-1 text-label-xs text-zinc-500 dark:text-zinc-400">
                     {t("routing.emptyDescFull")}
                   </p>
                   <button
@@ -746,7 +747,7 @@ export function RoutingTraceView({
                     {renderStatusBadge(selectedTrace)}
                   </div>
                 </div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-label-xs text-zinc-500 dark:text-zinc-400">
                   <span className="truncate font-medium text-zinc-600 dark:text-zinc-300">
                     {selectedTrace.poolName}
                   </span>

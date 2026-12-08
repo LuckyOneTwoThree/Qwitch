@@ -428,6 +428,7 @@ export const en: MessageDictionary = {
   // ---- Tray Popover ----
   "tray.mainPanel": "Open App",
   "tray.tabAccounts": "Accounts",
+  "tray.toolFilterAria": "Filter accounts by tool",
   "tray.tabAgents": "Agents",
   "tray.subtitlePools": "{gw} · {bound}/{total} agents{drift}",
   "tray.subtitlePoolsDrift": " · {count} drifted",
@@ -858,6 +859,7 @@ export const en: MessageDictionary = {
   "routing.kpiFailover": "Failover",
   "routing.kpiAffinity": "Affinity",
   "routing.filterAll": "All",
+  "routing.filterAria": "Filter routing samples by result",
   "routing.filterDirect": "Direct",
   "routing.filterFailover": "Failover",
   "routing.filterFailed": "Failed",

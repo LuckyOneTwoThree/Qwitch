@@ -2,10 +2,10 @@ import React from "react";
 import { useOptionalQwitch } from "../context/QwitchContext";
 
 const SIZE_CLASSES: Record<"xs" | "sm" | "md" | "lg", string> = {
-  xs: "h-4 w-4 rounded-[5px]",
-  sm: "h-6 w-6 rounded-[7px]",
-  md: "h-8 w-8 rounded-[9px]",
-  lg: "h-10 w-10 rounded-[11px]",
+  xs: "h-4 w-4 rounded-inner",
+  sm: "h-6 w-6 rounded-inner",
+  md: "h-8 w-8 rounded-control",
+  lg: "h-10 w-10 rounded-control",
 };
 
 const GLYPH_CLASSES: Record<"xs" | "sm" | "md" | "lg", string> = {
@@ -16,8 +16,8 @@ const GLYPH_CLASSES: Record<"xs" | "sm" | "md" | "lg", string> = {
 };
 
 const MONOGRAM_TEXT_CLASSES: Record<"xs" | "sm" | "md" | "lg", string> = {
-  xs: "text-[8px] leading-none font-bold",
-  sm: "text-[10px] leading-none font-bold",
+  xs: "text-label-xs leading-none font-bold",
+  sm: "text-label-xs leading-none font-bold",
   md: "text-xs leading-none font-bold",
   lg: "text-sm leading-none font-bold",
 };

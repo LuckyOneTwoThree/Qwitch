@@ -71,7 +71,7 @@ export class ErrorBoundary extends React.Component<
       return (
         <div className="flex h-full min-h-[260px] w-full items-center justify-center bg-zinc-50 p-4 dark:bg-zinc-950">
           <div className="surface-card w-full max-w-md p-5 text-center">
-            <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-rose-500/12 text-rose-600 dark:text-rose-400">
+            <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-xl tone-danger">
               <AlertTriangle className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">

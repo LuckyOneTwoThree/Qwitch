@@ -3,6 +3,7 @@ import { Sparkles, ScrollText, Search, X, Archive, ArchiveRestore, Trash2, Downl
 import { useQwitch } from "../../context/QwitchContext";
 import { ToolBrandIcon } from "../../components/ToolBrandIcon";
 import { OverflowMenu } from "../../components/ui/OverflowMenu";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { SelectMenu } from "../../components/ui/SelectMenu";
 import { getToolBrandMeta, getVisibleTools } from "../../domain/toolRegistry";
 import { formatLogMessage } from "../../domain/logText";
@@ -76,54 +77,27 @@ export function LogsToolbar({
   const isBusy = busyAction !== null;
 
   return (
-    <div className="shrink-0 divide-y divide-zinc-900/[0.05] border-b border-zinc-200/60 bg-[#f4f6f8]/90 px-4 py-1.5 backdrop-blur-md dark:divide-white/[0.05] dark:border-white/[0.06] dark:bg-[#0b0c0f]/90">
+    <div className="shrink-0 divide-y divide-zinc-900/[0.05] border-b border-zinc-200/60 bg-[var(--surface-canvas)]/90 px-4 py-1.5 backdrop-blur-md dark:divide-white/[0.05] dark:border-white/[0.06]">
       <div className="flex flex-wrap items-center justify-between gap-2.5 py-1.5">
-          <div
-            role="group"
-            aria-label={t("logs.scopeTabsAria")}
-            className="inline-flex rounded-xl bg-zinc-100/80 p-0.5 dark:bg-white/[0.05]"
-          >
-            <button
-              type="button"
-              aria-pressed={logScope === "active"}
-              onClick={() => setLogScope("active")}
-              className={`chip gap-1.5 text-xs ${
-                logScope === "active" ? "chip-active" : ""
-              }`}
-            >
-              <ScrollText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              {t("logs.scopeActiveShort")}
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
-                  logScope === "active"
-                    ? "bg-white/20 text-white dark:bg-zinc-900/15 dark:text-zinc-900"
-                    : "bg-zinc-200/70 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
-                }`}
-              >
-                {logStats.activeCount}
-              </span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={logScope === "archived"}
-              onClick={() => setLogScope("archived")}
-              className={`chip gap-1.5 text-xs ${
-                logScope === "archived" ? "chip-active" : ""
-              }`}
-            >
-              <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              {t("logs.scopeArchivedShort")}
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
-                  logScope === "archived"
-                    ? "bg-white/20 text-white dark:bg-zinc-900/15 dark:text-zinc-900"
-                    : "bg-zinc-200/70 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
-                }`}
-              >
-                {logStats.archivedCount}
-              </span>
-            </button>
-          </div>
+          <SegmentedControl
+            options={[
+              {
+                value: "active",
+                label: t("logs.scopeActiveShort"),
+                icon: <ScrollText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+                badge: logStats.activeCount,
+              },
+              {
+                value: "archived",
+                label: t("logs.scopeArchivedShort"),
+                icon: <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+                badge: logStats.archivedCount,
+              },
+            ]}
+            value={logScope}
+            onChange={(next) => setLogScope(next as "active" | "archived")}
+            ariaLabel={t("logs.scopeTabsAria")}
+          />
 
           <div className="flex flex-wrap items-center gap-1.5">
             {logScope === "active" ? (
@@ -145,7 +119,7 @@ export function LogsToolbar({
                   <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   {t("logs.cleanupBtnShort")}
                   {logStats.noiseActiveCount > 0 && (
-                    <span className="rounded-full bg-white/20 px-1.5 text-[11px] tabular-nums dark:bg-zinc-900/15">
+                    <span className="rounded-full bg-white/20 px-1.5 text-label-xs tabular-nums dark:bg-zinc-900/15">
                       {logStats.noiseActiveCount}
                     </span>
                   )}
@@ -465,7 +439,7 @@ export function LogsPanel({
                   ? t("logs.emptyArchived")
                   : t("logs.emptyFiltered")}
               </div>
-              <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+              <p className="mt-1 hint-text">
                 {logScope === "archived"
                   ? t("logs.emptyArchivedHint")
                   : t("logs.emptyAllHint")}
@@ -542,10 +516,10 @@ export function LogsPanel({
                             <span
                               className={`badge shrink-0 ${
                                 log.resultStatus === "success"
-                                  ? "bg-emerald-500/12 text-emerald-800 dark:text-emerald-300"
+                                  ? "badge-success"
                                   : log.resultStatus === "skipped"
                                     ? "badge-neutral"
-                                    : "bg-rose-500/12 text-rose-800 dark:text-rose-300"
+                                    : "badge-danger"
                               }`}
                             >
                               {log.resultStatus === "success"
@@ -561,7 +535,7 @@ export function LogsPanel({
                               <span
                                 className={`badge shrink-0 font-mono ${
                                   log.resultStatus === "failed"
-                                    ? "bg-rose-500/12 text-rose-700 dark:text-rose-300"
+                                    ? "badge-danger"
                                     : "badge-neutral"
                                 }`}
                               >
@@ -584,7 +558,7 @@ export function LogsPanel({
                           <div className="flex shrink-0 items-center justify-end gap-2">
                             <span
                               title={createdFull}
-                              className="font-mono text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400"
+                              className="font-mono text-label-xs text-zinc-500 tabular-nums dark:text-zinc-400"
                             >
                               {createdTime}
                             </span>

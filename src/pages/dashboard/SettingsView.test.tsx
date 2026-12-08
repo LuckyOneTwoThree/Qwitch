@@ -57,13 +57,24 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("SettingsView", () => {
-  it("marks the active theme with aria-pressed and saves a new one", () => {
+  it("marks the active theme with aria-checked and saves a new one", () => {
     settings = { ...settings, theme: "light" };
     renderView();
-    expect(screen.getByRole("button", { name: "浅色" }).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("button", { name: "深色" }).getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(screen.getByRole("button", { name: "深色" }));
+    // 主题选择是单选组：语义为 radiogroup/radio + aria-checked，
+    // 而不是若干个独立的 aria-pressed 开关按钮。
+    expect(screen.getByRole("radio", { name: "浅色" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("radio", { name: "深色" }).getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(screen.getByRole("radio", { name: "深色" }));
     expect(saveAppSettings).toHaveBeenCalledWith({ theme: "dark" }, true);
+  });
+
+  it("saves the theme exactly once per click", () => {
+    // 分段控件的点击会同时「移动焦点」和「切换选中」。若两者都触发 onChange，
+    // 一次点击就会写盘两次——对设置项来说意味着重复的持久化调用。
+    renderView();
+    saveAppSettings.mockClear();
+    fireEvent.click(screen.getByRole("radio", { name: "深色" }));
+    expect(saveAppSettings).toHaveBeenCalledTimes(1);
   });
 
   it("toggles close-to-tray (default on) off", () => {

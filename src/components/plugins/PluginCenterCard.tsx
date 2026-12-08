@@ -87,7 +87,7 @@ function DragPreviewRow({
           </span>
           <PluginKindBadge kind={plugin.kind} />
         </div>
-        <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+        <p className="mt-0.5 truncate text-label-xs text-zinc-500 dark:text-zinc-400">
           {pluginCopy(plugin).shortTagline || `${plugin.id} · v${plugin.version}`}
         </p>
       </div>
@@ -188,7 +188,7 @@ function SortablePluginRow({
               <span className="badge badge-info">{t("plugins.externalBadge")}</span>
             )}
           </div>
-          <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+          <p className="mt-0.5 truncate text-label-xs text-zinc-500 dark:text-zinc-400">
             {pluginCopy(plugin).shortTagline || `${plugin.id} · v${plugin.version}`}
           </p>
         </div>
@@ -252,7 +252,7 @@ function SortablePluginRow({
       </div>
 
       {isExternalEgress && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-dashed border-zinc-200/70 px-3 py-1.5 pl-10 text-[11px] text-zinc-500 dark:border-white/[0.06] dark:text-zinc-400">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-dashed border-zinc-200/70 px-3 py-1.5 pl-10 text-label-xs text-zinc-500 dark:border-white/[0.06] dark:text-zinc-400">
           <span>{t("plugins.permissionsLabel")}</span>
           {(
             [
@@ -631,7 +631,7 @@ export function PluginCenterCard({
             <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
               {title}
             </span>
-            <span className="text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
+            <span className="text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400">
               {t("plugins.enabledCount", { enabled: enabledCount, total: items.length })}
             </span>
           </div>
@@ -640,19 +640,19 @@ export function PluginCenterCard({
               type="button"
               disabled={busyId === `order:${direction}`}
               onClick={() => void handleResetOrder(direction)}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-label-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
             >
               <RotateCcw className="h-3 w-3" aria-hidden="true" />
               {t("plugins.resetOrder")}
             </button>
           )}
         </div>
-        <p className="mt-0.5 px-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+        <p className="mt-0.5 px-1 text-label-xs text-zinc-500 dark:text-zinc-400">
           {subtitle}
         </p>
 
         {items.length === 0 ? (
-          <p className="mt-2 rounded-lg border border-dashed border-zinc-200 px-3 py-4 text-center text-[11px] text-zinc-500 dark:border-white/10 dark:text-zinc-400">
+          <p className="mt-2 rounded-lg border border-dashed border-zinc-200 px-3 py-4 text-center text-label-xs text-zinc-500 dark:border-white/10 dark:text-zinc-400">
             {t("plugins.emptySection")}
           </p>
         ) : (
@@ -805,7 +805,7 @@ export function PluginCenterCard({
               <p className="mt-2 text-xs font-medium text-zinc-700 dark:text-zinc-300">
                 {t("plugins.emptyInstalled")}
               </p>
-              <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+              <p className="mt-1 text-label-xs text-zinc-500 dark:text-zinc-400">
                 {t("plugins.emptyInstalledDesc")}
               </p>
               {isTauriRuntime && (

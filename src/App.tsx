@@ -62,7 +62,7 @@ function PrototypeShell() {
                 type="button"
                 aria-pressed={previewMode === "dashboard"}
                 onClick={() => setPreviewMode("dashboard")}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-label-xs font-medium transition ${
                   previewMode === "dashboard"
                     ? "bg-white text-zinc-900 shadow-card dark:bg-zinc-700 dark:text-zinc-100"
                     : "text-zinc-500 transition hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
@@ -75,7 +75,7 @@ function PrototypeShell() {
                 type="button"
                 aria-pressed={previewMode === "tray"}
                 onClick={() => setPreviewMode("tray")}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-label-xs font-medium transition ${
                   previewMode === "tray"
                     ? "bg-white text-zinc-900 shadow-card dark:bg-zinc-700 dark:text-zinc-100"
                     : "text-zinc-500 transition hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"

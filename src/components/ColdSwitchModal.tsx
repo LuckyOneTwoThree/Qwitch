@@ -116,7 +116,7 @@ export function ColdSwitchModal() {
                   key={st.key}
                   className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
                     done
-                      ? "border-brand-500/30 bg-brand-500/10 text-brand-800 dark:text-brand-300"
+                      ? "border-brand-500/30 tone-brand"
                       : active
                         ? "border-zinc-900/20 bg-white text-zinc-900 shadow-2xs dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-100"
                         : "border-zinc-200/70 text-zinc-500 dark:border-zinc-700/70 dark:text-zinc-400"
@@ -127,7 +127,7 @@ export function ColdSwitchModal() {
                   ) : active ? (
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
                   ) : (
-                    <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-[11px] text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
+                    <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-label-xs text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
                       {idx + 1}
                     </span>
                   )}

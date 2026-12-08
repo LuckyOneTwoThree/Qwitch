@@ -1772,6 +1772,8 @@ async fn forward_codex_own_signin_request(
         keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         keepalive.tick().await;
         let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
+        let mut tail_bytes: Vec<u8> = Vec::with_capacity(4);
+        let mut at_frame_boundary = true;
         loop {
             tokio::select! {
                 _ = tokio::time::sleep_until(idle_deadline) => {
@@ -1787,7 +1789,9 @@ async fn forward_codex_own_signin_request(
                     break;
                 }
                 _ = keepalive.tick() => {
-                    if write_client_frame(stream, keepalive_bytes).await.is_err() {
+                    if at_frame_boundary
+                        && write_client_frame(stream, keepalive_bytes).await.is_err()
+                    {
                         break;
                     }
                 }
@@ -1801,6 +1805,7 @@ async fn forward_codex_own_signin_request(
                         if write_client_frame(stream, &chunk).await.is_err() {
                             break;
                         }
+                        at_frame_boundary = update_sse_frame_boundary(&mut tail_bytes, &chunk);
                     }
                     Ok(None) => break,
                     Err(e) => {
@@ -2367,6 +2372,21 @@ fn sse_keepalive_frame(protocol: WireProtocolKind) -> &'static [u8] {
         WireProtocolKind::AnthropicMessages => b"event: ping\ndata: {\"type\":\"ping\"}\n\n",
         _ => b": keep-alive\n\n",
     }
+}
+
+/// 维护裸分片透传流的最后 4 字节，判断是否正处于 SSE 帧边界（空流、`\n\n` 或 `\r\n\r\n`）。
+fn update_sse_frame_boundary(tail: &mut Vec<u8>, chunk: &[u8]) -> bool {
+    if chunk.len() >= 4 {
+        tail.clear();
+        tail.extend_from_slice(&chunk[chunk.len() - 4..]);
+    } else {
+        tail.extend_from_slice(chunk);
+        if tail.len() > 4 {
+            let drop_n = tail.len() - 4;
+            tail.drain(..drop_n);
+        }
+    }
+    tail.is_empty() || tail.ends_with(b"\n\n") || tail.ends_with(b"\r\n\r\n")
 }
 /// 等待上游返回 HTTP 响应头的超时（流式客户端不设总超时，建连后若上游一直不回响应头需兜底）。
 pub(crate) const SSE_RESPONSE_HEAD_TIMEOUT: std::time::Duration =
@@ -14428,5 +14448,19 @@ mod tests {
             sse_keepalive_frame(WireProtocolKind::OpenaiResponses),
             b": keep-alive\n\n"
         );
+    }
+
+    #[test]
+    fn update_sse_frame_boundary_tracks_split_delimiters() {
+        let mut tail = Vec::with_capacity(4);
+        assert!(!update_sse_frame_boundary(&mut tail, b"data: {\"a\":"));
+        assert!(!update_sse_frame_boundary(&mut tail, b"1}\n"));
+        assert!(update_sse_frame_boundary(&mut tail, b"\n"));
+        assert!(!update_sse_frame_boundary(
+            &mut tail,
+            b"data: {\"b\":2}\r\n"
+        ));
+        assert!(update_sse_frame_boundary(&mut tail, b"\r\n"));
+        assert!(!update_sse_frame_boundary(&mut tail, b"data: next"));
     }
 }

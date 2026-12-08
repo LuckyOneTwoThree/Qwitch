@@ -885,10 +885,29 @@
     border-color: rgb(255 255 255 / 0.18);
     background-color: rgb(255 255 255 / 0.08);
   }
-  /* 选中态改为品牌实心，边框让位给填充色 */
-  .chip-outline.chip-active,
+  /* 选中态改为品牌实心，边框让位给填充色。
+     必须在这里显式重声明 background / color：.chip-outline 定义在
+     .chip-active 之后且特异性相同，会覆盖选中态的背景色，而文字色仍为
+     #fff —— 结果是白底白字，整个 chip 看起来是空白药丸（托盘筛选条实测）。
+     用 .chip-outline.chip-active (0,2,0) 压住 .chip-outline (0,1,0)，
+     hover / dark 同理，否则 hover 时又会被 .chip-outline:hover 打回白底。 */
+  .chip-outline.chip-active {
+    border-color: transparent;
+    background-color: var(--color-brand-700);
+    color: #fff;
+  }
+  .chip-outline.chip-active:hover {
+    background-color: var(--color-brand-800);
+    color: #fff;
+  }
   .dark .chip-outline.chip-active {
     border-color: transparent;
+    background-color: var(--color-brand-400);
+    color: var(--color-zinc-950);
+  }
+  .dark .chip-outline.chip-active:hover {
+    background-color: var(--color-brand-300);
+    color: var(--color-zinc-950);
   }
 
   /* ---------------- 徽标 / 计数气泡 ---------------- */

@@ -1739,8 +1739,13 @@ pub(crate) fn restart_macos_app(app_name: &str, bundle_id: &str, app_path: &str)
 /// 仅在用户点「重启客户端」这类低频操作时调用，单次约 300~800ms，可接受。
 #[cfg(target_os = "windows")]
 fn windows_process_exe_path(exe_name: &str) -> Option<PathBuf> {
-    // Get-Process 的 -Name 不带 .exe 后缀
-    let stem = exe_name.strip_suffix(".exe").unwrap_or(exe_name);
+    // Get-Process 的 -Name 不带 .exe 后缀（大小写不敏感剥离）
+    let stem = if exe_name.len() > 4 && exe_name[exe_name.len() - 4..].eq_ignore_ascii_case(".exe")
+    {
+        &exe_name[..exe_name.len() - 4]
+    } else {
+        exe_name
+    };
     // exe 名来自内置常量表（running_exe_name），不含引号，可安全内插；
     // 仍用单引号包裹，避免名称中的空格/括号破坏 PowerShell 语法。
     let script = format!(

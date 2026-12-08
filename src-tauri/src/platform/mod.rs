@@ -2109,12 +2109,9 @@ impl PlatformHost for NativePlatformHost {
                 }
             } else {
                 let mut cmd = Command::new("reg");
+                cmd.args(["delete", RUN_KEY, "/v", "Qwitch", "/f"]);
                 hide_console_std(&mut cmd);
-                let _ = cmd
-                    .args(["delete", RUN_KEY, "/v", "Qwitch", "/f"])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
+                let _ = run_command_with_timeout(cmd, Duration::from_secs(10));
             }
             Ok(())
         }

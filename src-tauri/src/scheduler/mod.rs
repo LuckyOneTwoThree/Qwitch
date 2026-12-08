@@ -1259,7 +1259,7 @@ impl AntiRiskScheduler {
                 succeeded: claimed_count as u32,
                 skipped: skipped_count as u32,
                 failed: failed_count as u32,
-                breaker_tools: 0,
+                breaker_tools: risk_broken_tools.len() as u32,
                 device_limit_skipped: device_limit_skipped_count as u32,
                 switch_failed: switch_failed.len() as u32,
             }),

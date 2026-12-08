@@ -491,7 +491,6 @@ pub(crate) async fn perform_switch_core(
     );
 
     if let Err(e) = adapter.apply_session(host.as_ref(), &cred).await {
-        drop(_refresh_guard);
         let note = restore_session_note(adapter, host.as_ref(), &backup).await;
         // 预刷新得到的新 RT 已被上游轮换，旧 RT 必然失效。若在这里把它丢掉，库与盘两侧
         // 都只剩失效的旧 RT，下次刷新必然失败，账号会永久失效、只能重新登录。因此即使
@@ -528,7 +527,10 @@ pub(crate) async fn perform_switch_core(
             }
         }
         if running {
+            drop(_refresh_guard);
             let _ = host.launch_client(&exe, &[]);
+        } else {
+            drop(_refresh_guard);
         }
         // 写盘失败：磁盘已回滚到预刷新前的旧会话；已被这次刷新消费掉的旧 RT 会失效，
         // 靠上面落库的新 RT 在下次切号/保活时自愈，最坏需一次重新登录，但不会永久失效。

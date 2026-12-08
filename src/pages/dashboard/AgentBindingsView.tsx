@@ -378,6 +378,10 @@ export function AgentBindingsView({
   const toggleAgentRail = () => {
     setAgentRailCollapsed((v) => {
       const next = !v;
+      if (next) {
+        setAgentSearch("");
+        setAgentStatusFilter("all");
+      }
       try {
         localStorage.setItem(AGENT_RAIL_COLLAPSED_KEY, String(next));
       } catch {

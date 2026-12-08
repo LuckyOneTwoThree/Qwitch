@@ -8950,7 +8950,6 @@ async fn handle_http_connection(
                         )
                         .await;
                         normalize_success_body_error(&mut res);
-                        normalize_success_body_error(&mut res);
                     }
                 }
             }

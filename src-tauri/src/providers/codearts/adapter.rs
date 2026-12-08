@@ -819,9 +819,10 @@ impl CodeArtsAdapter {
             .signed_get(&url, creds, &headers, "查询码道活动福利")
             .await?;
         if std::env::var("CODEARTS_PROBE_DUMP_DELIVERY").as_deref() == Ok("1") {
+            let raw = serde_json::to_string_pretty(&delivery).unwrap_or_default();
             eprintln!(
                 "[dump] delivery raw = {}",
-                serde_json::to_string_pretty(&delivery).unwrap_or_default()
+                crate::storage::crypto::sanitize_log_message(&raw)
             );
         }
         let items = delivery

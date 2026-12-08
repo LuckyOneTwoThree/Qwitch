@@ -73,7 +73,7 @@ Built for people juggling multiple AI tools, accounts, or desktop Agents. If you
 
 - **Three views**: Ledger list (aligned columns, sortable), Grouped (default), and Grid (cards); collapsible sidebar (`⌘\`).
 - **Account drawer**: Press `Enter` or double-click to inspect quota buckets, device identity, refresh strategy, and recent actions; press `⌘K` for the command palette to search accounts, claim, refresh, or toggle the gateway.
-- **Batch actions**: Select multiple accounts for batch refresh, claim, or disable with live progress and per-item errors; Doubao Work supports serial cold-switch claiming and automatic return.
+- **Batch actions**: Select multiple accounts for batch refresh, claim, or disable with live progress and per-item errors; Doubao Work uses manual guided check-in from the account card/drawer and is excluded from batch/auto claims to avoid interrupting active work.
 - **Honest status**: Distinguishes "Claimable / Claimed / Unverified / Unsupported" and displays real server numbers without fabricating balances from percentages.
 - **Action logs**: Supports archiving, restoration, filtering, export, and configurable retention.
 
@@ -200,7 +200,7 @@ Upstreams come in two flavors: **7 built-in desktop subscription tools**, plus s
 | **Qoder CN** | Campaign Credits; one-click claim | Local read / Embedded OAuth (PKCE) / PAT | Supported | Supported |
 | **MiniMax Code CN** | Point balance; daily check-in | Local read / Device-code OAuth / Token | Supported | Supported |
 | **LobsterAI (有道龙虾)** | Point balance; daily check-in | Embedded OAuth / Local read / Token | Supported | Supported |
-| **Doubao Work (豆包工作)** | Multi-bucket quotas & packs; daily check-in (pure HTTP, no active desktop login required) | Embedded web login (Cookie) / Local read / Cookie or cURL | Supported (requires local profile snapshot) | Supported |
+| **Doubao Work (豆包工作)** | Multi-bucket quotas & packs; daily check-in (manual guided client check-in) | Embedded web login (Cookie) / Local read / Cookie or cURL | Supported (requires local profile snapshot) | Supported |
 | **CodeArts (码道)** | Point balance; one-click daily check-in | Local read / Standalone OAuth / Token | Supported (macOS only, requires local session snapshot) | Supported (local read-only / standalone OAuth) |
 | **API Assets (Multi-provider)** | Connectivity & latency probe (no fake progress bars) | 34 presets or custom Base URL + batch multi-key import / per-key probe | — | Supported (first-class, priority/round-robin) |
 
@@ -420,7 +420,7 @@ The backend registers 91 IPC commands, all explicitly allowlisted in `build.rs` 
 <summary>Tool-specific limitations</summary>
 
 - **CodeArts switching** requires a local session snapshot: the switch button appears after logging into the desktop client and running a local import once; writes back via `safeStorage` re-encryption (macOS only due to Windows DPAPI limits) and captures the outgoing account's latest `refreshToken` before switching. Standalone OAuth accounts have no snapshot and cannot switch desktop logins, though they still participate in gateway pools.
-- **Doubao Work check-in** runs over pure HTTP: each account claims with the cookie snapshot in its own credentials, so there is no need to switch that account to the desktop client first. The live client cookie is reused only when the locally active desktop account is exactly that account (never mixing another account's session). Campaigns are still once per device per day, so other accounts on the same device are skipped automatically.
+- **Doubao Work check-in** is strictly manual from the account card or drawer: Qwitch guides you to open the desktop client (switching to that account if needed) to complete check-in and polls for completion, without background HTTP or batch/auto claims. Campaigns reset daily per account with no per-device daily block.
 - **Doubao multi-account detection** tracks `Local State.profile.last_used`; associating local follows the active client profile, and switching updates the active profile accordingly.
 
 </details>

@@ -636,9 +636,8 @@ pub async fn download_and_install_update(
 
         verify_checksum(&client, &checksums_url, &file_name, &bytes).await?;
 
-        // 临时安装包名做字符白名单净化：`file_name` 来自更新元数据，而 UAC 提权兜底要走
-        // `cmd /C start`，cmd 会对 `&` `^` `(` `)` 等元字符做自己的解析（Rust 的 arg 转义
-        // 规则对 cmd.exe 无效）。保留扩展名（安装器可能依赖），其余字符一律替换为 `_`。
+        // 临时安装包名做字符白名单净化：`file_name` 来自更新元数据，保留扩展名（安装器可能依赖），
+        // 其余字符一律替换为 `_`；UAC 提权兜底直接走 Win32 ShellExecuteW("runas")。
         let safe_name: String = file_name
             .chars()
             .map(|c| {
@@ -667,20 +666,24 @@ pub async fn download_and_install_update(
 
         let spawn_result = tokio::process::Command::new(&path).spawn();
         if let Err(e) = spawn_result {
-            #[cfg(target_os = "windows")]
             if e.raw_os_error() == Some(740) {
-                // ERROR_ELEVATION_REQUIRED: 直接调用 Win32 ShellExecuteW("runas") 提权，
-                // 避免经过 cmd /C start 时 %TEMP% 路径中的 `&` 等元字符被拆分。
-                if let Err(e2) = launch_windows_elevated(&path) {
-                    let _ = std::fs::remove_file(&path);
-                    return Err(format!("ERR_UPDATE_ELEVATED_LAUNCH_FAILED|{e2}"));
+                // ERROR_ELEVATION_REQUIRED: 在阻塞线程池调用 Win32 ShellExecuteW("runas") 提权，
+                // 避免在 Tokio worker 线程阻塞以及避免 cmd /C start 的路径元字符拆分。
+                let path_elev = path.clone();
+                let elev_res =
+                    tokio::task::spawn_blocking(move || launch_windows_elevated(&path_elev)).await;
+                match elev_res {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e2)) => {
+                        let _ = std::fs::remove_file(&path);
+                        return Err(format!("ERR_UPDATE_ELEVATED_LAUNCH_FAILED|{e2}"));
+                    }
+                    Err(e2) => {
+                        let _ = std::fs::remove_file(&path);
+                        return Err(format!("ERR_UPDATE_ELEVATED_LAUNCH_FAILED|{e2}"));
+                    }
                 }
             } else {
-                let _ = std::fs::remove_file(&path);
-                return Err(format!("ERR_UPDATE_INSTALLER_LAUNCH_FAILED|{e}"));
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
                 let _ = std::fs::remove_file(&path);
                 return Err(format!("ERR_UPDATE_INSTALLER_LAUNCH_FAILED|{e}"));
             }

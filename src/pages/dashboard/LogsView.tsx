@@ -568,12 +568,17 @@ export function LogsPanel({
                                 {log.errorCode}
                               </span>
                             )}
-                            <span
-                              title={log.messageSanitized}
-                              className="w-full break-words text-zinc-800 @2xl:w-auto @2xl:min-w-0 @2xl:flex-1 @2xl:truncate dark:text-zinc-200"
-                            >
-                              {formatLogMessage(log, resolvedLocale)}
-                            </span>
+                            {(() => {
+                              const renderedMessage = formatLogMessage(log, resolvedLocale);
+                              return (
+                                <span
+                                  title={renderedMessage}
+                                  className="w-full break-words text-zinc-800 @2xl:w-auto @2xl:min-w-0 @2xl:flex-1 @2xl:truncate dark:text-zinc-200"
+                                >
+                                  {renderedMessage}
+                                </span>
+                              );
+                            })()}
                           </div>
 
                           <div className="flex shrink-0 items-center justify-end gap-2">

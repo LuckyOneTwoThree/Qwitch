@@ -90,7 +90,6 @@ pub fn refresh_tray_locale(app: &tauri::AppHandle, locale_pref: &str) {
     });
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// 安装全局 panic 钩子：写入数据目录下的 `panic.log` 并保留默认 stderr 输出。
 ///
 /// 后台任务（spawn / 线程）panic 时此前只在开发者控制台可见，打包版用户
@@ -135,6 +134,7 @@ fn install_panic_hook() {
     }));
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     install_panic_hook();
     let pending_migration_warning = Arc::new(std::sync::Mutex::new(

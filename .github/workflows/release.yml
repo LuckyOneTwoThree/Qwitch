@@ -96,7 +96,7 @@ jobs:
             TAG="$REF_NAME"
           fi
           VER="${TAG#v}"
-          if ! grep -qE "^## \[${VER}\]" CHANGELOG.md; then
+          if ! grep -qF "## [${VER}]" CHANGELOG.md; then
             echo "CHANGELOG.md 缺少 ## [${VER}] 段落；请先补写该版本的变更记录再发版。" >&2
             exit 1
           fi
@@ -335,7 +335,7 @@ jobs:
           - **完整性校验**：下载后可对照 `SHA256SUMS.txt` 校验安装包哈希值。
           EOF
 
-          PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+          PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || git describe --tags --abbrev=0 HEAD 2>/dev/null || true)"
           if [ -n "$PREV_TAG" ]; then
             printf '\n**完整差异**：https://github.com/%s/compare/%s...%s\n' \
               "$REPO" "$PREV_TAG" "$TAG" >> release-notes.md

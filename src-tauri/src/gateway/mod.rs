@@ -1,6 +1,7 @@
 #[path = "../providers/doubaowork/protocol.rs"]
 pub(crate) mod doubao;
 pub mod ir;
+mod privstream;
 mod reasoning;
 pub mod scheduler;
 pub(crate) mod textcalls;
@@ -499,6 +500,11 @@ impl GatewayRuntime {
         let v = *c;
         *c = c.wrapping_add(1);
         v
+    }
+
+    /// 运行期切换私有上游（Trae / Qoder）逐帧转换（急停回滚用）。
+    pub fn set_priv_streaming(&self, enabled: bool) {
+        set_priv_streaming(enabled);
     }
 
     pub fn set_responses_streaming(&self, enabled: bool) {
@@ -3198,21 +3204,39 @@ fn trae_tool_choice(choice: &Value) -> Value {
 /// 思考再写一遍，又得到一轮空回答。
 const TRAE_THINK_ON: &str = "Your previous reply ended while you were still reasoning, before any answer was written. Do not start the reasoning over: keep what is left of it short, then write the answer or make the tool call directly.";
 
-/// Trae CN 对话上游：IDE agent 私有协议 `POST {host}/api/agent/v3/llm_utils_chat`。
+/// 私有协议上游是否走逐帧流式转换的**运行期覆盖**。
 ///
-/// 协议依据 magpie 的 `opencode-trae-auth`：
-/// - 鉴权头 `Authorization: Cloud-IDE-JWT {token}`，另需 `x-app-id`、`x-device-id`、
-///   `x-uid`、`x-app-version(-code)`、`x-ide-version(-code)(-type)`、`x-device-*`、
-///   `x-system-type` 等一整套 IDE 头（缺 `x-app-version-code` 会报
-///   `binding: expr_path=app_version_code`）；
-/// - 请求体 `{messages:[{role,content:[{text}],tool_calls?}], function:"chat_v3", config_name,
-///   model, stream:true, request_id, session_id, tools?}`，其中 `tools[].function.parameters`
-///   必须是 JSON **字符串**；
-/// - 响应是 Trae 原生 SSE（`event:output/delta/token_usage/done/error`），且**即便出错也返回
-///   HTTP 200 + `event:error`**，因此这里读全量后：遇错误事件即合成一个非 2xx 响应交给上层
-///   的 429/鉴权/HttpError 分支处理；正常则把原生 SSE 转成 OpenAI `chat.completion.chunk`
-///   SSE 再合成 200 响应交给下游（下游按 OpenAI passthrough 消费）。
-pub(crate) async fn send_trae_stream(
+/// 取值 `-1` 表示「未覆盖」，此时用启动时读到的环境变量取值。
+static PRIV_STREAMING_OVERRIDE: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
+
+/// 私有协议上游是否走逐帧流式转换的**启动时取值**（只读一次）。
+static PRIV_STREAMING_DEFAULT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// 运行期切换逐帧流式转换（急停回滚用）。
+pub(crate) fn set_priv_streaming(enabled: bool) {
+    PRIV_STREAMING_OVERRIDE.store(
+        if enabled { 1 } else { 0 },
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// Trae / Qoder 私有上游是否走逐帧流式转换。
+///
+/// 默认开启：正文按上游增量逐块下发，客户端不再等整段生成完才看到内容。
+/// 急停开关：设 `QWITCH_GATEWAY_PRIV_STREAMING=0` 即退回整段缓冲转换（正文一次性
+/// 到达），用于上游协议变动时快速回滚。
+pub(crate) fn priv_streaming_enabled() -> bool {
+    match PRIV_STREAMING_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        -1 => *PRIV_STREAMING_DEFAULT.get_or_init(|| {
+            std::env::var("QWITCH_GATEWAY_PRIV_STREAMING")
+                .map(|v| !matches!(v.as_str(), "0" | "false" | "FALSE" | "no" | "off"))
+                .unwrap_or(true)
+        }),
+        v => v == 1,
+    }
+}
+
+async fn send_trae_stream_buffered(
     client: &reqwest::Client,
     member: &PoolMember,
     cred: &CredentialEnvelope,
@@ -3370,15 +3394,233 @@ pub(crate) async fn send_trae_stream(
     ))
 }
 
+
+/// Trae CN 对话上游：IDE agent 私有协议 `POST {host}/api/agent/v3/llm_utils_chat`。
+///
+/// 协议依据 magpie 的 `opencode-trae-auth`：
+/// - 鉴权头 `Authorization: Cloud-IDE-JWT {token}`，另需 `x-app-id`、`x-device-id`、
+///   `x-uid`、`x-app-version(-code)`、`x-ide-version(-code)(-type)`、`x-device-*`、
+///   `x-system-type` 等一整套 IDE 头（缺 `x-app-version-code` 会报
+///   `binding: expr_path=app_version_code`）；
+/// - 请求体 `{messages:[{role,content:[{text}],tool_calls?}], function:"chat_v3", config_name,
+///   model, stream:true, request_id, session_id, tools?}`，其中 `tools[].function.parameters`
+///   必须是 JSON **字符串**；
+/// - 响应是 Trae 原生 SSE（`event:output/delta/token_usage/done/error`），且**即便出错也返回
+///   HTTP 200 + `event:error`**。因此这里先预读首帧：遇错误事件即合成一个非 2xx 响应交给
+///   上层的 429/鉴权/HttpError 分支处理；正常则把原生 SSE **逐帧**转成 OpenAI
+///   `chat.completion.chunk` 下发（正文按上游增量逐块到达，客户端不用干等整轮生成完）。
+pub(crate) async fn send_trae_stream(
+    client: &reqwest::Client,
+    member: &PoolMember,
+    cred: &CredentialEnvelope,
+    ir_req: &IrRequest,
+    wire_model: &str,
+) -> Result<reqwest::Response, String> {
+    use crate::adapter::trae::TraeAdapter;
+
+    if !priv_streaming_enabled() {
+        return send_trae_stream_buffered(client, member, cred, ir_req, wire_model).await;
+    }
+
+    let (token_opt, custom_base, _extra) = extract_bearer_and_base_url(cred);
+    let token = token_opt.ok_or_else(|| format!("账号 {} 缺少有效 API Token", member.label))?;
+    let host = validate_custom_base_url(
+        &member.label,
+        custom_base,
+        "https://trae-api-cn.mchost.guru".to_string(),
+    )?;
+    let host = host.trim_end_matches('/').to_string();
+    let identity = TraeAdapter::chat_request_identity(cred, &token);
+
+    // 对话消息：Trae 要求 [{role, content: [{text:string}, ...]}]——content 必须是
+    // 「内容块数组」（LLMRawMessageContent），string 会触发 Go 反序列化错误，而
+    // 用 text 字段则被服务端判为 4001 参数非法。
+    let route = resolve_trae_route_meta(&member.tool_id, wire_model);
+    let body = build_trae_body_with_route(ir_req, &route)?;
+
+    let app_version = if identity.app_version.trim().is_empty() {
+        "0.1.69".to_string()
+    } else {
+        identity.app_version.clone()
+    };
+    let device_id = identity.device_id.clone();
+    let uid = identity.uid.clone();
+    let url = format!("{host}/api/agent/v3/llm_utils_chat");
+
+    // 首轮与「空回合追问」共用同一套请求构造：头必须完全一致（缺一个 IDE 头就被判
+    // 参数非法），request_id 每次新建。
+    let ctx = TraeRetryCtx {
+        client: client.clone(),
+        url,
+        token,
+        app_version,
+        device_id,
+        uid,
+        body: body.clone(),
+    };
+
+    let mut resp = trae_request_builder(&ctx, &body)
+        .send()
+        .await
+        .map_err(|e| format!("Trae 上游请求失败: {}", e.without_url()))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let raw = read_bounded_response_text(resp, "Trae").await?;
+        return Ok(trae_error_response(status.as_u16(), None, raw.trim()));
+    }
+
+    // 预读首帧：Trae 出错也回 HTTP 200 + `event:error`，必须在发出响应头**之前**拦住，
+    // 否则状态码改不了，上层的 429 / 鉴权 / 故障转移分支全都走不到。
+    let mut reader = privstream::SseBlockReader::default();
+    let peek = privstream::peek_upstream_stream(
+        &mut resp,
+        &mut reader,
+        trae_block_error,
+        trae_block_is_decisive,
+    )
+    .await?;
+    if let Some((code, msg)) = peek.error {
+        return Ok(trae_error_response(status.as_u16(), code, &msg));
+    }
+    if peek.eof {
+        // 上游可能回一个非 SSE 的纯 JSON 错误体（HTTP 200）
+        let plain: String = reader.pending().iter().cloned().collect();
+        if let Some((code, msg)) = trae_plain_json_error(&plain) {
+            return Ok(trae_error_response(status.as_u16(), code, &msg));
+        }
+    }
+
+    // `tool_choice:"none"` 时不做任何反解：客户端已明确要求不要调用工具
+    let tool_names = if tool_calls_disabled(&ir_req.tool_choice) {
+        Vec::new()
+    } else {
+        declared_tool_names(&ir_req.tools)
+    };
+    let writer = privstream::TraeStreamWriter::new(&ir_req.model, tool_names);
+    let (sink, rx) = privstream::sse_channel();
+    // 排障开关：Trae 的 token_usage 事件字段名一直没定死（用量恒记 0），
+    // 需要时设 `QWITCH_TRACE_TRAE_RAW=/tmp/trae.sse` 落一份原始 SSE 看清楚。
+    // 注意：该文件含完整对话内容，只在本地排障时开。
+    let trace_path = std::env::var_os("QWITCH_TRACE_TRAE_RAW")
+        .filter(|p| !p.is_empty())
+        .map(std::path::PathBuf::from);
+    tokio::spawn(privstream::run_trae_stream(
+        resp,
+        reader,
+        writer,
+        sink,
+        Some(ctx),
+        trace_path,
+    ));
+    privstream::sse_response(rx)
+}
+
+/// Trae 追问一次所需的上下文（重发请求必须带同一套 IDE 头）。
+pub(crate) struct TraeRetryCtx {
+    pub(crate) client: reqwest::Client,
+    pub(crate) url: String,
+    pub(crate) token: String,
+    pub(crate) app_version: String,
+    pub(crate) device_id: String,
+    pub(crate) uid: String,
+    pub(crate) body: Value,
+}
+
+/// 构造一次 Trae 对话请求（首轮与「空回合追问」共用，保证头一致）。
+pub(crate) fn trae_request_builder(
+    ctx: &TraeRetryCtx,
+    body: &Value,
+) -> reqwest::RequestBuilder {
+    let mut req = ctx
+        .client
+        .post(&ctx.url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "text/event-stream")
+        .header("Authorization", format!("Cloud-IDE-JWT {}", ctx.token))
+        .header("X-Cloudide-Token", &ctx.token)
+        .header("x-ide-token", &ctx.token)
+        .header("x-app-id", "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8")
+        .header("x-app-version", &ctx.app_version)
+        .header("x-app-version-code", "20260917")
+        .header("x-ide-version", &ctx.app_version)
+        .header("x-ide-version-code", "20260917")
+        .header("x-ide-version-type", "stable")
+        .header("x-device-type", "windows")
+        .header("os-version", "Windows 10")
+        .header("x-system-type", "Windows")
+        .header("x-device-cpu", "AMD")
+        .header("x-request-id", Uuid::new_v4().to_string())
+        .json(body);
+    if !ctx.device_id.trim().is_empty() {
+        req = req
+            .header("x-device-id", &ctx.device_id)
+            .header("x-machine-id", &ctx.device_id);
+    }
+    if !ctx.uid.trim().is_empty() {
+        req = req.header("x-uid", &ctx.uid);
+    }
+    req
+}
+
+/// 把 Trae 的错误合成为一个非 2xx 响应，交给上层的 429 / 鉴权 / HttpError 分支处理。
+fn trae_error_response(status: u16, code: Option<String>, msg: &str) -> reqwest::Response {
+    let http_status = match code.as_deref() {
+        Some("429") | Some("4290") => reqwest::StatusCode::TOO_MANY_REQUESTS,
+        Some("401") | Some("403") => reqwest::StatusCode::UNAUTHORIZED,
+        _ => {
+            if (200..300).contains(&status) {
+                reqwest::StatusCode::BAD_REQUEST
+            } else {
+                reqwest::StatusCode::from_u16(status)
+                    .unwrap_or(reqwest::StatusCode::BAD_GATEWAY)
+            }
+        }
+    };
+    let body_bytes = serde_json::to_vec(&json!({
+        "error": { "message": msg, "code": code, "type": "trae_error" }
+    }))
+    .unwrap_or_default();
+    synthetic_response(http_status, "application/json", body_bytes)
+}
+
+/// 非 SSE 的纯 JSON 错误响应（如网关返回 HTTP 200 但 body 是
+/// `{"code":105,"message":"..."}` 或 `{"error":{...}}`）。
+fn trae_plain_json_error(raw: &str) -> Option<(Option<String>, String)> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+        return None;
+    };
+    if !(v.get("error").is_some()
+        || (v.get("code").is_some() && v.get("message").is_some() && v.get("content").is_none()))
+    {
+        return None;
+    }
+    let code = v.get("code").or_else(|| v.pointer("/error/code")).map(|c| {
+        c.as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| c.to_string())
+    });
+    let msg = v
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .or_else(|| v.get("message").and_then(Value::as_str))
+        .unwrap_or("Trae 返回错误")
+        .to_string();
+    Some((code, msg))
+}
+
 /// Qoder CN 对话上游：COSY 签名私有协议 `/algo/api/v2/service/pro/sse/agent_chat_generation`。
 ///
 /// - 请求体是 `encodeBody(JSON)`（打乱 base64 + 首尾三分之一互换）；
 /// - 鉴权 `Authorization: Bearer COSY.{payload}.{sig}`，`Cosy-Key` 包裹 AES 密钥；
 /// - 响应 SSE 每帧 `data: {statusCodeValue, body:"<OpenAI chunk JSON 字符串>"}`。
 ///
-/// 这里读全量后：`statusCodeValue != 200` 或帧内 error 即合成非 2xx 交给上层失败分支；
-/// 正常则把内层 chunk 还原成 OpenAI SSE 再合成 200 响应。
-pub(crate) async fn send_qoder_stream(
+/// 这里先预读首帧：`statusCodeValue != 200` 或帧内 error 即合成非 2xx 交给上层失败分支；
+/// 正常则把内层 chunk **逐帧**还原成 OpenAI SSE 下发（正文按上游增量逐块到达）。
+async fn send_qoder_stream_buffered(
     client: &reqwest::Client,
     member: &PoolMember,
     cred: &CredentialEnvelope,
@@ -3485,6 +3727,167 @@ pub(crate) async fn send_qoder_stream(
     ))
 }
 
+
+pub(crate) async fn send_qoder_stream(
+    client: &reqwest::Client,
+    member: &PoolMember,
+    cred: &CredentialEnvelope,
+    ir_req: &IrRequest,
+    wire_model: &str,
+) -> Result<reqwest::Response, String> {
+    use crate::adapter::qoder_cosy;
+
+    if !priv_streaming_enabled() {
+        return send_qoder_stream_buffered(client, member, cred, ir_req, wire_model).await;
+    }
+
+    let (token_opt, custom_base, _extra) = extract_bearer_and_base_url(cred);
+    let token = token_opt.ok_or_else(|| format!("账号 {} 缺少有效 API Token", member.label))?;
+    let api = validate_custom_base_url(
+        &member.label,
+        custom_base,
+        "https://gateway.qoder.com.cn".to_string(),
+    )?;
+    let api = api.trim_end_matches('/').to_string();
+
+    // machine_id / 身份信息从凭据里取
+    let (machine_id, disp_name, disp_email) = extract_qoder_identity(cred);
+
+    let model_key = wire_model;
+    let model_source = "system";
+    let display_name = model_key;
+
+    let thinking = plan_thinking(
+        ir_req.thinking,
+        "qoder_cn",
+        WireProtocolKind::OpenaiChat,
+        None,
+    );
+    let plaintext = qoder_cosy::build_qoder_body(
+        ir_req,
+        model_key,
+        model_source,
+        display_name,
+        200_000,
+        thinking.qoder_enabled,
+        thinking.qoder_effort,
+    );
+    let wire_body = qoder_cosy::encode_body(&plaintext.to_string());
+
+    let url = format!("{api}{}", qoder_cosy::CHAT_PATH);
+    let headers = qoder_cosy::cosy_headers(
+        &url,
+        &cred.uid,
+        disp_name.as_deref().unwrap_or(""),
+        disp_email.as_deref().unwrap_or(""),
+        &token,
+        &machine_id,
+        &wire_body,
+        true,
+        Some(model_key),
+        Some(model_source),
+    )?;
+
+    let mut req = client.post(&url).body(wire_body);
+    for (k, v) in headers {
+        req = req.header(k, v);
+    }
+
+    let mut resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Qoder 上游请求失败: {}", e.without_url()))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let raw = read_bounded_response_text(resp, "Qoder").await?;
+        return Ok(qoder_error_response(status.as_u16(), None, raw.trim()));
+    }
+
+    // 预读首帧：Qoder 出错也回 HTTP 200（信封里 statusCodeValue != 200，或内层 chunk
+    // 自带 error），必须在发出响应头**之前**拦住，否则状态码改不了。
+    let mut reader = privstream::SseBlockReader::default();
+    let peek = privstream::peek_upstream_stream(
+        &mut resp,
+        &mut reader,
+        qoder_block_error,
+        qoder_block_is_decisive,
+    )
+    .await?;
+    if let Some((code, msg)) = peek.error {
+        return Ok(qoder_error_response(status.as_u16(), code, &msg));
+    }
+    if peek.eof {
+        // 上游可能回一个非 SSE 的纯 JSON 错误体（HTTP 200）
+        let plain: String = reader.pending().iter().cloned().collect();
+        if let Some((code, msg)) = qoder_plain_json_error(&plain) {
+            return Ok(qoder_error_response(status.as_u16(), code, &msg));
+        }
+    }
+
+    let qoder_names = if tool_calls_disabled(&ir_req.tool_choice) {
+        Vec::new()
+    } else {
+        declared_tool_names(&ir_req.tools)
+    };
+    let writer = privstream::QoderStreamWriter::new(&ir_req.model, qoder_names);
+    let (sink, rx) = privstream::sse_channel();
+    tokio::spawn(privstream::run_qoder_stream(resp, reader, writer, sink));
+    privstream::sse_response(rx)
+}
+
+/// 把 Qoder 的错误合成为一个非 2xx 响应，交给上层的 429 / 鉴权 / HttpError 分支处理。
+fn qoder_error_response(status: u16, code: Option<String>, msg: &str) -> reqwest::Response {
+    let http_status = match code.as_deref() {
+        Some("429") => reqwest::StatusCode::TOO_MANY_REQUESTS,
+        Some("401") | Some("403") => reqwest::StatusCode::UNAUTHORIZED,
+        // Qoder 登录过期 / 需要重新登录
+        Some("105") => reqwest::StatusCode::UNAUTHORIZED,
+        _ => {
+            if (200..300).contains(&status) {
+                reqwest::StatusCode::BAD_REQUEST
+            } else {
+                reqwest::StatusCode::from_u16(status)
+                    .unwrap_or(reqwest::StatusCode::BAD_GATEWAY)
+            }
+        }
+    };
+    let body_bytes = serde_json::to_vec(&json!({
+        "error": { "message": msg, "code": code, "type": "qoder_error" }
+    }))
+    .unwrap_or_default();
+    synthetic_response(http_status, "application/json", body_bytes)
+}
+
+/// 非 SSE 的纯 JSON 错误响应（HTTP 200 但 body 是 `{"code":105,"message":"..."}`）。
+fn qoder_plain_json_error(raw: &str) -> Option<(Option<String>, String)> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+        return None;
+    };
+    let has_choices = v.get("choices").is_some_and(Value::is_array);
+    if has_choices
+        || !(v.get("error").is_some()
+            || (v.get("code").is_some() && v.get("message").is_some()))
+    {
+        return None;
+    }
+    let code = v.get("code").or_else(|| v.pointer("/error/code")).map(|c| {
+        c.as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| c.to_string())
+    });
+    let msg = v
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .or_else(|| v.get("message").and_then(Value::as_str))
+        .unwrap_or("Qoder 返回错误")
+        .to_string();
+    Some((code, msg))
+}
+
 /// 从 Qoder 凭据里取 (machine_id, display_name, display_email)。
 fn extract_qoder_identity(cred: &CredentialEnvelope) -> (String, Option<String>, Option<String>) {
     let machine_id = match &cred.payload {
@@ -3522,7 +3925,45 @@ fn qoder_first_error(status: u16, raw: &str) -> Option<(Option<String>, String)>
         };
         return Some((Some(status.to_string()), msg));
     }
-    for line in raw.lines() {
+    for block in raw.replace("\r\n", "\n").split("\n\n") {
+        if let Some(err) = qoder_block_error(block) {
+            return Some(err);
+        }
+    }
+    // 非 SSE 纯 JSON 错误响应（如网关返回 HTTP 200 但 body 为 {"code":105,"message":"..."} 或 {"error":{...}}）
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            let has_choices = v.get("choices").is_some_and(Value::is_array);
+            if !has_choices
+                && (v.get("error").is_some()
+                    || (v.get("code").is_some() && v.get("message").is_some()))
+            {
+                let msg = v
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .or_else(|| v.get("message").and_then(Value::as_str))
+                    .unwrap_or("Qoder 返回错误")
+                    .to_string();
+                let code = v.get("code").or_else(|| v.pointer("/error/code")).map(|c| {
+                    c.as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| c.to_string())
+                });
+                return Some((code, msg));
+            }
+        }
+    }
+    None
+}
+
+/// 从一个 Qoder SSE 事件块里识别错误。
+///
+/// Qoder 的错误有两层：外层信封的 `statusCodeValue != 200`，以及内层 chunk 自己带的
+/// `error` / `code`+`message`（且没有 choices）。逐帧路径要在发出响应头**之前**拦住
+/// 错误，否则状态码改不了，客户端只能看到一个「成功但没内容」的响应。
+fn qoder_block_error(block: &str) -> Option<(Option<String>, String)> {
+    for line in block.lines() {
         let Some(data) = line.trim().strip_prefix("data:") else {
             continue;
         };
@@ -3571,31 +4012,48 @@ fn qoder_first_error(status: u16, raw: &str) -> Option<(Option<String>, String)>
             }
         }
     }
-    // 非 SSE 纯 JSON 错误响应（如网关返回 HTTP 200 但 body 为 {"code":105,"message":"..."} 或 {"error":{...}}）
-    let trimmed = raw.trim();
-    if trimmed.starts_with('{') {
-        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-            let has_choices = v.get("choices").is_some_and(Value::is_array);
-            if !has_choices
-                && (v.get("error").is_some()
-                    || (v.get("code").is_some() && v.get("message").is_some()))
-            {
-                let msg = v
-                    .pointer("/error/message")
-                    .and_then(Value::as_str)
-                    .or_else(|| v.get("message").and_then(Value::as_str))
-                    .unwrap_or("Qoder 返回错误")
-                    .to_string();
-                let code = v.get("code").or_else(|| v.pointer("/error/code")).map(|c| {
-                    c.as_str()
-                        .map(str::to_string)
-                        .unwrap_or_else(|| c.to_string())
-                });
-                return Some((code, msg));
-            }
+    None
+}
+
+/// 这个事件块是否「有内容或出错」：预读时据此判断能否开始下发。
+fn qoder_block_is_decisive(block: &str) -> bool {
+    for line in block.lines() {
+        let Some(data) = line.trim().strip_prefix("data:") else {
+            continue;
+        };
+        let data = data.trim();
+        if data.is_empty() {
+            continue;
+        }
+        if data == "[DONE]" {
+            return true;
+        }
+        let Ok(env) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        if env
+            .get("statusCodeValue")
+            .and_then(Value::as_u64)
+            .is_some_and(|sc| sc != 200)
+        {
+            return true;
+        }
+        let inner = env.get("body").and_then(Value::as_str).unwrap_or("");
+        let Ok(chunk) = serde_json::from_str::<Value>(inner.trim()) else {
+            continue;
+        };
+        let has_choices = chunk.get("choices").map(|c| c.is_array()).unwrap_or(false);
+        let is_error = !has_choices
+            && (chunk.get("error").is_some()
+                || (chunk.get("code").is_some() && chunk.get("message").is_some()));
+        if is_error {
+            return true;
+        }
+        if has_choices || chunk.get("usage").is_some() {
+            return true;
         }
     }
-    None
+    false
 }
 
 /// 把 Qoder SSE（外层信封包内层 OpenAI chunk）还原成标准 OpenAI SSE 文本。
@@ -3829,37 +4287,8 @@ fn trae_first_error(status: u16, raw: &str) -> Option<(Option<String>, String)> 
         return Some((Some(status.to_string()), msg));
     }
     for block in normalized.split("\n\n") {
-        let mut event = "";
-        let mut data_line = "";
-        for line in block.lines() {
-            if let Some(ev) = line.strip_prefix("event:") {
-                event = ev.trim();
-            } else if let Some(d) = line.strip_prefix("data:") {
-                data_line = d.trim();
-            }
-        }
-        if data_line.is_empty() || data_line == "[DONE]" {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(data_line) else {
-            continue;
-        };
-        let is_error = event == "error"
-            || (v.get("code").is_some()
-                && v.get("message").is_some()
-                && v.get("content").is_none());
-        if is_error {
-            let code = v.get("code").map(|c| {
-                c.as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| c.to_string())
-            });
-            let msg = v
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("Trae 返回错误")
-                .to_string();
-            return Some((code, msg));
+        if let Some(err) = trae_block_error(block) {
+            return Some(err);
         }
     }
     // 非 SSE 纯 JSON 错误响应
@@ -3943,15 +4372,7 @@ fn parse_trae_sse(raw: &str) -> TraeTurn {
     };
 
     for block in normalized.split("\n\n") {
-        let mut event = String::new();
-        let mut data_line = String::new();
-        for line in block.lines() {
-            if let Some(ev) = line.strip_prefix("event:") {
-                event = ev.trim().to_string();
-            } else if let Some(d) = line.strip_prefix("data:") {
-                data_line = d.trim().to_string();
-            }
-        }
+        let (event, data_line) = trae_event_of(block);
         if data_line.is_empty() {
             continue;
         }
@@ -3980,62 +4401,154 @@ fn parse_trae_sse(raw: &str) -> TraeTurn {
             }
             if let Some(fr) = v.get("finish_reason").and_then(Value::as_str) {
                 turn.terminated = true;
-                turn.finish_reason = match fr.to_lowercase().as_str() {
-                    "length" | "max_tokens" | "max_output_tokens" | "max_length" => {
-                        "length".to_string()
-                    }
-                    "content_filter" | "sensitive" => "content_filter".to_string(),
-                    _ => "stop".to_string(),
-                };
+                turn.finish_reason = trae_normalize_finish_reason(fr);
             }
             continue;
         }
         // 统一取文本增量：response / content / delta.content / delta(字符串)
-        let delta_obj = v.get("delta").cloned().unwrap_or(Value::Null);
-        let reasoning = [
-            v.get("reasoning_content"),
-            v.get("reasoning"),
-            delta_obj.get("reasoning_content"),
-            delta_obj.get("reasoning"),
-        ]
-        .into_iter()
-        .flatten()
-        .find_map(|x| x.as_str().filter(|s| !s.is_empty()).map(str::to_string));
-        let text = v
-            .get("response")
-            .and_then(Value::as_str)
-            .or_else(|| v.get("content").and_then(Value::as_str))
-            .or_else(|| delta_obj.get("content").and_then(Value::as_str))
-            .or_else(|| v.get("delta").and_then(Value::as_str))
-            .unwrap_or("")
-            .to_string();
-        if let Some(r) = reasoning {
+        let parts = trae_event_parts(&v);
+        if let Some(r) = parts.reasoning {
             turn.reasoning.push(r);
         }
-        if !text.is_empty()
-            && !text.starts_with("Building prompt:")
-            && !text.starts_with("Completed building prompt")
-        {
-            turn.text.push_str(&text);
+        if !parts.text.is_empty() && !trae_is_ide_progress(&parts.text) {
+            turn.text.push_str(&parts.text);
         }
-        if let Some(calls) = v.get("tool_calls").and_then(Value::as_array) {
-            merge_trae_native_calls(&mut turn.native, calls);
+        if !parts.tool_calls.is_empty() {
+            merge_trae_native_calls(&mut turn.native, &parts.tool_calls);
         }
         if let Some(u) = v.get("usage").and_then(tokens_of_trae) {
             turn.usage = Some(u);
         }
         if let Some(fr) = v.get("finish_reason").and_then(Value::as_str) {
             turn.terminated = true;
-            turn.finish_reason = match fr.to_lowercase().as_str() {
-                "length" | "max_tokens" | "max_output_tokens" | "max_length" => {
-                    "length".to_string()
-                }
-                "content_filter" | "sensitive" => "content_filter".to_string(),
-                _ => "stop".to_string(),
-            };
+            turn.finish_reason = trae_normalize_finish_reason(fr);
         }
     }
     turn
+}
+
+/// 从一个 SSE 事件块里取出 `event:` 与 `data:`。
+///
+/// 取值规则与整段解析完全一致：同名出现时以最后一个为准。
+fn trae_event_of(block: &str) -> (String, String) {
+    let mut event = String::new();
+    let mut data_line = String::new();
+    for line in block.lines() {
+        if let Some(ev) = line.strip_prefix("event:") {
+            event = ev.trim().to_string();
+        } else if let Some(d) = line.strip_prefix("data:") {
+            data_line = d.trim().to_string();
+        }
+    }
+    (event, data_line)
+}
+
+/// Trae 一个 `output` 事件里的增量素材。
+struct TraeEventParts {
+    /// 正文增量
+    text: String,
+    /// 思考增量
+    reasoning: Option<String>,
+    /// 原生工具调用分片
+    tool_calls: Vec<Value>,
+}
+
+/// 从一个 Trae 事件体里取出正文 / 思考 / 原生调用分片。
+///
+/// 逐帧路径（`privstream`）与整段路径（`parse_trae_sse`）共用这一套字段语义，
+/// 否则两条路径会读出不同的正文。
+fn trae_event_parts(v: &Value) -> TraeEventParts {
+    // 统一取文本增量：response / content / delta.content / delta(字符串)
+    let delta_obj = v.get("delta").cloned().unwrap_or(Value::Null);
+    let reasoning = [
+        v.get("reasoning_content"),
+        v.get("reasoning"),
+        delta_obj.get("reasoning_content"),
+        delta_obj.get("reasoning"),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|x| x.as_str().filter(|s| !s.is_empty()).map(str::to_string));
+    let text = v
+        .get("response")
+        .and_then(Value::as_str)
+        .or_else(|| v.get("content").and_then(Value::as_str))
+        .or_else(|| delta_obj.get("content").and_then(Value::as_str))
+        .or_else(|| v.get("delta").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string();
+    let tool_calls = v
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    TraeEventParts {
+        text,
+        reasoning,
+        tool_calls,
+    }
+}
+
+/// IDE 自己的进度提示不是模型正文，不能当回复内容下发。
+fn trae_is_ide_progress(text: &str) -> bool {
+    text.starts_with("Building prompt:") || text.starts_with("Completed building prompt")
+}
+
+/// 把上游的结束原因归一成 OpenAI 语义。
+fn trae_normalize_finish_reason(fr: &str) -> String {
+    match fr.to_lowercase().as_str() {
+        "length" | "max_tokens" | "max_output_tokens" | "max_length" => "length".to_string(),
+        "content_filter" | "sensitive" => "content_filter".to_string(),
+        _ => "stop".to_string(),
+    }
+}
+
+/// 从一个 Trae 原生 SSE 事件块里识别错误事件。
+///
+/// 逐帧路径要在发出响应头**之前**拦住错误（Trae 出错也回 HTTP 200 + `event:error`），
+/// 否则状态码改不了，客户端只能看到一个「成功但没内容」的响应。
+fn trae_block_error(block: &str) -> Option<(Option<String>, String)> {
+    let (event, data_line) = trae_event_of(block);
+    if data_line.is_empty() || data_line == "[DONE]" {
+        return None;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(&data_line) else {
+        return None;
+    };
+    let is_error = event == "error"
+        || (v.get("code").is_some()
+            && v.get("message").is_some()
+            && v.get("content").is_none());
+    if !is_error {
+        return None;
+    }
+    let code = v.get("code").map(|c| {
+        c.as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| c.to_string())
+    });
+    let msg = v
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("Trae 返回错误")
+        .to_string();
+    Some((code, msg))
+}
+
+/// 这个事件块是否「有内容或出错」：预读时据此判断能否开始下发。
+fn trae_block_is_decisive(block: &str) -> bool {
+    let (event, data_line) = trae_event_of(block);
+    if data_line.is_empty() {
+        return false;
+    }
+    if data_line == "[DONE]" {
+        return true;
+    }
+    match event.as_str() {
+        // 无事件名的 SSE 按 output 处理
+        "" | "output" | "error" | "done" | "response_done" | "stream_done" => true,
+        _ => false,
+    }
 }
 /// 把解析结果渲染成 OpenAI `chat.completion.chunk` SSE：role → 思考/正文 → 调用 →
 /// 带 usage 的收尾帧 → `[DONE]`。
@@ -7431,12 +7944,17 @@ async fn handle_http_connection(
                                 .first()
                                 .is_some_and(|c| c.account_id == cand.account_id);
                         let detail = match kind {
-                            // Trae / Qoder 是「读全量再转换」的私有上游，不是逐帧透传，
-                            // 排障时按透传理解会误判首字节延迟的来源
+                            // Trae / Qoder 的上游是私有 SSE，网关要逐帧转成 OpenAI
+                            // chunk（不是字节透传）：排障时按透传理解会误判首字节
+                            // 延迟的来源。逐帧转换关闭时才是「读全量再转换」。
                             StreamKind::Passthrough
                                 if matches!(cand.tool_id.as_str(), "trae_cn" | "qoder_cn") =>
                             {
-                                "网关缓冲转换后转发（上游私有 SSE → OpenAI chunk，非逐帧透传）"
+                                if priv_streaming_enabled() {
+                                    "私有上游逐帧转换后转发（Trae/Qoder 原生 SSE → OpenAI chunk，正文增量下发）"
+                                } else {
+                                    "网关缓冲转换后转发（上游私有 SSE → OpenAI chunk，非逐帧透传）"
+                                }
                             }
                             StreamKind::Passthrough => "网关实时流式透传成功（首字节后锁定上游）",
                             StreamKind::OpenAiClientAnthropicUpstream => {
@@ -7445,13 +7963,18 @@ async fn handle_http_connection(
                             StreamKind::AnthropicClientOpenAiUpstream => {
                                 "跨协议增量流式（OpenAI 上游 → Anthropic 客户端）"
                             }
-                            // 同上：Trae / Qoder 的上游必须读全量再转换，跨协议桥接虽是
-                            // 增量的，但正文在到达客户端前已经被上游合成成一整块。
-                            // 明细里必须点破，否则排障会把首字节延迟归错因。
+                            // 同上：跨协议桥接本身是增量的，但 Trae / Qoder 的上游
+                            // 要先被网关转成 OpenAI chunk。逐帧转换开启时正文也是增量
+                            // 到达的；关掉时才会成块到达。明细里必须写清楚，否则排障
+                            // 会把首字节延迟归错因。
                             StreamKind::ResponsesFromOpenAi
                                 if matches!(cand.tool_id.as_str(), "trae_cn" | "qoder_cn") =>
                             {
-                                "跨协议增量流式（OpenAI 上游 → Responses 客户端）｜上游为读全量再转换，正文成块到达"
+                                if priv_streaming_enabled() {
+                                    "跨协议增量流式（OpenAI 上游 → Responses 客户端）｜私有上游已逐帧转换，正文增量到达"
+                                } else {
+                                    "跨协议增量流式（OpenAI 上游 → Responses 客户端）｜上游为读全量再转换，正文成块到达"
+                                }
                             }
                             StreamKind::ResponsesFromOpenAi => {
                                 "跨协议增量流式（OpenAI 上游 → Responses 客户端）"
@@ -10155,10 +10678,10 @@ mod tests {
         format!("http://{addr}")
     }
 
-    /// 记录本次请求「响应头到达耗时」，供增量/缓冲两条用例断言。
+    // 记录本次请求「响应头到达耗时」，供增量/缓冲两条用例断言。
     thread_local! {
         static HEAD_AT: std::cell::RefCell<std::time::Duration> =
-            std::cell::RefCell::new(std::time::Duration::from_millis(0));
+            const { std::cell::RefCell::new(std::time::Duration::from_millis(0)) };
     }
 
     async fn codex_responses_request(
@@ -10258,6 +10781,615 @@ mod tests {
         assert!(body.contains("read_file"), "body: {body}");
         rt.stop_server();
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 私有上游逐帧开关是**全局**状态：并发测试会互相影响，所以用一把测试锁串行化，
+    /// 并在退出时把开关恢复成默认（逐帧），避免失败用例把状态留给别的测试。
+    ///
+    /// 用 tokio 的异步锁：`std::sync::MutexGuard` 不能跨 await 持有（clippy 会拦）。
+    static PRIV_STREAMING_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct PrivStreamingReset;
+    impl Drop for PrivStreamingReset {
+        fn drop(&mut self) {
+            crate::gateway::set_priv_streaming(true);
+        }
+    }
+
+    async fn lock_priv_streaming() -> (
+        tokio::sync::MutexGuard<'static, ()>,
+        PrivStreamingReset,
+    ) {
+        let guard = PRIV_STREAMING_TEST_LOCK.lock().await;
+        (guard, PrivStreamingReset)
+    }
+
+    /// 起一个「分两段落」的 Trae 私有上游：先发一段正文，停顿 `gap_ms` 之后才发第二段。
+    ///
+    /// 用它把「增量下发」与「整段缓冲」区分开：
+    /// - 逐帧路径：客户端在停顿结束前就能收到第一段正文；
+    /// - 缓冲路径：客户端要等上游完全结束才一次性收到。
+    ///
+    /// wiremock 做不到这一点（`set_body_raw` 一次发完，`set_delay` 延迟的是整个响应），
+    /// 所以这里用裸 TCP 模拟 SSE 上游。
+    async fn spawn_trickling_trae_upstream(gap_ms: u64) -> String {
+        use tokio::io::AsyncWriteExt;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            // 读完请求头与请求体（Trae 的请求体带整套 IDE 头，必须读完再回响应，
+            // 否则客户端写请求体时可能收到 RST）。
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            let mut content_length = 0usize;
+            let head_end = loop {
+                match sock.read(&mut tmp).await {
+                    Ok(0) => return,
+                    Ok(n) => {
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break at + 4;
+                        }
+                    }
+                    Err(_) => return,
+                }
+            };
+            let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+            for line in head.lines() {
+                let lower = line.to_ascii_lowercase();
+                if let Some(v) = lower.strip_prefix("content-length:") {
+                    content_length = v.trim().parse().unwrap_or(0);
+                }
+            }
+            while buf.len() < head_end + content_length {
+                match sock.read(&mut tmp).await {
+                    Ok(0) => break,
+                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                    Err(_) => break,
+                }
+            }
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            // 先发控制事件：真实 Trae 上游第一块永远是 metadata/timing_cost 这类
+            // 控制事件，正文（event:output）在后面。若预读只认「队首块」，
+            // 就会一路读到流尾把整段吞掉，退化成整段缓冲——这条用例专门守它。
+            let _ = sock
+                .write_all(b"id:1\nevent:metadata\ndata:{\"model\":\"\",\"session_id\":\"probe\"}\n\n")
+                .await;
+            let _ = sock
+                .write_all(b"id:2\nevent:timing_cost\ndata:{\"name\":\"llm_raw_chat_v2\",\"queue_timing\":19}\n\n")
+                .await;
+            let _ = sock.flush().await;
+            // 第一段：正文增量
+            let _ = sock
+                .write_all("event: output\ndata: {\"response\":\"\u{7b2c}\u{4e00}\u{6bb5}\"}\n\n".as_bytes())
+                .await;
+            let _ = sock.flush().await;
+            // 停顿：客户端此时是否已经收到正文，正是「增量 vs 缓冲」的判据。
+            tokio::time::sleep(std::time::Duration::from_millis(gap_ms)).await;
+            // 第二段：正文 + 收尾
+            let _ = sock
+                .write_all("event: output\ndata: {\"response\":\"\u{7b2c}\u{4e8c}\u{6bb5}\"}\n\n".as_bytes())
+                .await;
+            let _ = sock
+                .write_all(b"event: done\ndata: {\"finish_reason\":\"stop\"}\n\n")
+                .await;
+            let _ = sock.flush().await;
+        });
+        format!("http://{addr}")
+    }
+
+    /// 起一个「分两段落」的 Qoder 私有上游（外层信封 + 内层 OpenAI chunk）。
+    async fn spawn_trickling_qoder_upstream(gap_ms: u64) -> String {
+        use tokio::io::AsyncWriteExt;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            let mut content_length = 0usize;
+            let head_end = loop {
+                match sock.read(&mut tmp).await {
+                    Ok(0) => return,
+                    Ok(n) => {
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break at + 4;
+                        }
+                    }
+                    Err(_) => return,
+                }
+            };
+            let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+            for line in head.lines() {
+                let lower = line.to_ascii_lowercase();
+                if let Some(v) = lower.strip_prefix("content-length:") {
+                    content_length = v.trim().parse().unwrap_or(0);
+                }
+            }
+            while buf.len() < head_end + content_length {
+                match sock.read(&mut tmp).await {
+                    Ok(0) => break,
+                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                    Err(_) => break,
+                }
+            }
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            let frame = |text: &str| {
+                let inner = json!({
+                    "choices": [{"delta": {"content": text}, "index": 0}],
+                    "model": "auto",
+                    "object": "chat.completion.chunk"
+                });
+                format!(
+                    "data:{}\n\n",
+                    json!({
+                        "headers": {"Content-Type": ["application/json"]},
+                        "body": inner.to_string(),
+                        "statusCodeValue": 200,
+                        "statusCode": "OK"
+                    })
+                )
+            };
+            let _ = sock.write_all(frame("第一段").as_bytes()).await;
+            let _ = sock.flush().await;
+            tokio::time::sleep(std::time::Duration::from_millis(gap_ms)).await;
+            let _ = sock.write_all(frame("第二段").as_bytes()).await;
+            let _ = sock
+                .write_all(
+                    b"data:{\"headers\":{\"Content-Type\":[\"application/json\"]},\"body\":\"[DONE]\",\"statusCodeValue\":200,\"statusCode\":\"OK\"}\n\n",
+                )
+                .await;
+            let _ = sock.flush().await;
+        });
+        format!("http://{addr}")
+    }
+
+    /// Qoder 私有上游同样必须逐帧下发（与 Trae 走同一套逐帧转换器）。
+    #[tokio::test]
+    async fn qoder_upstream_streams_text_before_upstream_finishes() {
+        let (_guard, _reset) = lock_priv_streaming().await;
+        let gap_ms = 2500u64;
+        let base_url = spawn_trickling_qoder_upstream(gap_ms).await;
+        let (_db, rt, port, root, model_id) =
+            spawn_gateway_with_custom_account("qoder_cn", "dfmodel", base_url, "qoder-trickle").await;
+        let client = reqwest::Client::new();
+        let started = std::time::Instant::now();
+        let mut resp = client
+            .post(format!("http://127.0.0.1:{port}/v1/responses"))
+            .bearer_auth("qwitch-bind-codex-desktop")
+            .json(&json!({
+                "model": model_id,
+                "stream": true,
+                "input": "hi",
+                "tools": [{"type": "function", "name": "read_file", "parameters": {"type": "object", "properties": {}}}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+
+        let mut body = String::new();
+        let mut first_text_at = None;
+        while let Some(chunk) = resp.chunk().await.unwrap() {
+            body.push_str(&String::from_utf8_lossy(&chunk));
+            if first_text_at.is_none() && body.contains("第一段") {
+                first_text_at = Some(started.elapsed());
+            }
+        }
+        let first_text_at = first_text_at.expect("应收到第一段正文");
+        assert!(
+            first_text_at < std::time::Duration::from_millis(1500),
+            "第一段正文必须在上游停顿结束前到达，否则说明仍是整段缓冲：{first_text_at:?}"
+        );
+        assert!(body.contains("第二段"), "body: {body}");
+        assert!(body.contains("response.output_text.delta"), "body: {body}");
+        assert!(body.contains("response.completed"), "body: {body}");
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Trae 私有上游必须逐帧下发：Codex（Responses 客户端）在上游还在生成时就能拿到
+    /// 第一段正文，而不是等整轮结束后一次性收到。
+    ///
+    /// 这条用例直接盯住用户反馈的现象（「接 Trae CN 时正文是一次性出现的」）。
+    #[tokio::test]
+    async fn trae_upstream_streams_text_before_upstream_finishes() {
+        let (_guard, _reset) = lock_priv_streaming().await;
+        let gap_ms = 2500u64;
+        let base_url = spawn_trickling_trae_upstream(gap_ms).await;
+        let (_db, rt, port, root, model_id) = spawn_gateway_with_custom_account(
+            "trae_cn",
+            "Doubao-Seed-2.1-Turbo",
+            base_url,
+            "trae-trickle",
+        )
+        .await;
+        let client = reqwest::Client::new();
+        let started = std::time::Instant::now();
+        let mut resp = client
+            .post(format!("http://127.0.0.1:{port}/v1/responses"))
+            .bearer_auth("qwitch-bind-codex-desktop")
+            .json(&json!({
+                "model": model_id,
+                "stream": true,
+                "input": "hi",
+                "tools": [{"type": "function", "name": "read_file", "parameters": {"type": "object", "properties": {}}}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+
+        let mut body = String::new();
+        let mut first_text_at = None;
+        while let Some(chunk) = resp.chunk().await.unwrap() {
+            body.push_str(&String::from_utf8_lossy(&chunk));
+            if first_text_at.is_none() && body.contains("第一段") {
+                first_text_at = Some(started.elapsed());
+            }
+        }
+        let first_text_at = first_text_at.expect("应收到第一段正文");
+        assert!(
+            first_text_at < std::time::Duration::from_millis(1500),
+            "第一段正文必须在上游停顿结束前到达，否则说明仍是整段缓冲：{first_text_at:?}"
+        );
+        assert!(body.contains("第二段"), "body: {body}");
+        assert!(body.contains("response.output_text.delta"), "body: {body}");
+        assert!(body.contains("response.completed"), "body: {body}");
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 急停开关必须真的把 Trae/Qoder 退回整段缓冲（而不是悄悄继续增量）。
+    /// 兼容徽标依赖这个事实，两者不能脱钩。
+    #[tokio::test]
+    async fn trae_private_streaming_kill_switch_falls_back_to_buffered() {
+        let (_guard, _reset) = lock_priv_streaming().await;
+        let gap_ms = 2500u64;
+        let base_url = spawn_trickling_trae_upstream(gap_ms).await;
+        let (_db, rt, port, root, model_id) = spawn_gateway_with_custom_account(
+            "trae_cn",
+            "Doubao-Seed-2.1-Turbo",
+            base_url,
+            "trae-trickle-off",
+        )
+        .await;
+        rt.set_priv_streaming(false);
+        let client = reqwest::Client::new();
+        let started = std::time::Instant::now();
+        let mut resp = client
+            .post(format!("http://127.0.0.1:{port}/v1/responses"))
+            .bearer_auth("qwitch-bind-codex-desktop")
+            .json(&json!({
+                "model": model_id,
+                "stream": true,
+                "input": "hi",
+                "tools": [{"type": "function", "name": "read_file", "parameters": {"type": "object", "properties": {}}}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+
+        let mut body = String::new();
+        let mut first_text_at = None;
+        while let Some(chunk) = resp.chunk().await.unwrap() {
+            body.push_str(&String::from_utf8_lossy(&chunk));
+            if first_text_at.is_none() && body.contains("第一段") {
+                first_text_at = Some(started.elapsed());
+            }
+        }
+        let first_text_at = first_text_at.expect("应收到第一段正文");
+        assert!(
+            first_text_at >= std::time::Duration::from_millis(2000),
+            "关闭逐帧转换后正文仍提前到达，急停开关失效：{first_text_at:?}"
+        );
+        assert!(body.contains("第二段"), "body: {body}");
+        assert!(body.contains("response.completed"), "body: {body}");
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 真机探针（手动执行）：用本机真实 Trae 账号发一次短请求，打印上游每一帧的到达时间。
+    ///
+    /// 用途：验证「Trae 上游真的逐帧吐字」。如果上游把整段响应一次写完，网关再怎么
+    /// 逐帧转换也救不了「正文一次性出现」——这决定了本轮改造是否真的解决问题。
+    ///
+    /// 默认跳过（手动跑：`cargo test --lib probe_real_trae -- --ignored --nocapture`）：
+    /// 会访问真实上游并消耗一点账号额度。
+    #[tokio::test]
+    #[ignore = "需要本机真实账号与外网，手动执行"]
+    async fn probe_real_trae_upstream_frame_timing() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let data_dir = std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
+        let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
+        let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&key_bytes);
+        let db = crate::storage::QwitchDatabase::open(&data_dir.join("qwitch.db")).expect("开库");
+        let account_id = std::env::var("QWITCH_PROBE_ACCOUNT")
+            .unwrap_or_else(|_| "56d555ba-4a98-4ec3-a25c-2463cbefd63b".to_string());
+        let cred = db
+            .get_account_credential(&key, &account_id)
+            .expect("取 Trae 凭据")
+            .1;
+        let member = crate::domain::PoolMember {
+            id: "probe".into(),
+            account_id: account_id.clone(),
+            tool_id: "trae_cn".into(),
+            label: "探针账号".into(),
+            uid_masked: String::new(),
+            supported_models: vec!["trae_cn/deepseek-v4.1-flash".into()],
+            tier: crate::domain::MemberTier::T1Primary,
+            channel: crate::domain::UpstreamChannel::RustNative,
+            enabled: true,
+            priority: 1,
+            quota_percent: 100,
+            quota_text: String::new(),
+            quota_sort_value: 0.0,
+            cooldown_until_ms: None,
+            is_active_on_client: None,
+            account_status: None,
+            code_arts_mode: None,
+            last_latency_ms: None,
+        };
+        use crate::gateway::ir::{IrMessage, IrPart, IrRole};
+        let wire_model = std::env::var("QWITCH_PROBE_WIRE_MODEL")
+            .unwrap_or_else(|_| "deepseek-v4.1-flash".to_string());
+        let scoped_model = format!("trae_cn/{wire_model}");
+        let ir = IrRequest {
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            model: scoped_model,
+            stream: true,
+            system_prompt: None,
+            messages: vec![IrMessage {
+                role: IrRole::User,
+                parts: vec![IrPart::Text(
+                    std::env::var("QWITCH_PROBE_PROMPT").unwrap_or_else(|_| {
+                        "用一句话说明什么是编译器，不要调用任何工具。".to_string()
+                    }),
+                )],
+            }],
+            tools: Vec::new(),
+            tool_choice: None,
+            max_tokens: None,
+            temperature: None,
+            thinking: None,
+            session: Some(format!("probe-{}", Uuid::new_v4())),
+        };
+        let client = long_running_http_client();
+        let started = std::time::Instant::now();
+        let mut resp = send_trae_stream(client, &member, &cred, &ir, &wire_model)
+            .await
+            .expect("上游请求失败");
+        eprintln!("探针：响应头到达 {:?}", started.elapsed());
+        let mut frames = 0usize;
+        while let Some(chunk) = resp.chunk().await.unwrap() {
+            frames += 1;
+            eprintln!(
+                "[{:?}] 帧#{frames} {} 字节：{}",
+                started.elapsed(),
+                chunk.len(),
+                String::from_utf8_lossy(&chunk).trim()
+            );
+        }
+        eprintln!("探针：共 {frames} 帧，总耗时 {:?}", started.elapsed());
+    }
+
+    /// 真机探针（手动执行）：Qoder CN 私有上游的逐帧到达时间。
+    ///
+    /// 与 Trae 探针对照：Qoder 的上游是 OpenAI 形状的 chunk，理论上是真流式。
+    #[tokio::test]
+    #[ignore = "需要本机真实账号与外网，手动执行"]
+    async fn probe_real_qoder_upstream_frame_timing() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let data_dir = std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
+        let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
+        let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&key_bytes);
+        let db = crate::storage::QwitchDatabase::open(&data_dir.join("qwitch.db")).expect("开库");
+        let account_id = std::env::var("QWITCH_PROBE_ACCOUNT")
+            .unwrap_or_else(|_| "54d7c8ea-cda8-43c8-9ff9-9f6278a4cfc4".to_string());
+        let cred = db
+            .get_account_credential(&key, &account_id)
+            .expect("取 Qoder 凭据")
+            .1;
+        let member = crate::domain::PoolMember {
+            id: "probe".into(),
+            account_id: account_id.clone(),
+            tool_id: "qoder_cn".into(),
+            label: "探针账号".into(),
+            uid_masked: String::new(),
+            supported_models: vec!["qoder_cn/dfmodel".into()],
+            tier: crate::domain::MemberTier::T1Primary,
+            channel: crate::domain::UpstreamChannel::OpencodeBridge,
+            enabled: true,
+            priority: 1,
+            quota_percent: 100,
+            quota_text: String::new(),
+            quota_sort_value: 0.0,
+            cooldown_until_ms: None,
+            is_active_on_client: None,
+            account_status: None,
+            code_arts_mode: None,
+            last_latency_ms: None,
+        };
+        use crate::gateway::ir::{IrMessage, IrPart, IrRole};
+        let ir = IrRequest {
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            model: format!(
+                "qoder_cn/{}",
+                std::env::var("QWITCH_PROBE_WIRE_MODEL").unwrap_or_else(|_| "dfmodel".to_string())
+            ),
+            stream: true,
+            system_prompt: None,
+            messages: vec![IrMessage {
+                role: IrRole::User,
+                parts: vec![IrPart::Text(
+                    std::env::var("QWITCH_PROBE_PROMPT").unwrap_or_else(|_| {
+                        "请详细写一篇 600 字左右的中文短文，介绍一下编译器的历史，不要调用任何工具。"
+                            .to_string()
+                    }),
+                )],
+            }],
+            tools: Vec::new(),
+            tool_choice: None,
+            max_tokens: None,
+            temperature: None,
+            thinking: None,
+            session: None,
+        };
+        let client = long_running_http_client();
+        let started = std::time::Instant::now();
+        let wire_model = std::env::var("QWITCH_PROBE_WIRE_MODEL").unwrap_or_else(|_| "dfmodel".to_string());
+        let mut resp = send_qoder_stream(client, &member, &cred, &ir, &wire_model)
+            .await
+            .expect("上游请求失败");
+        eprintln!("探针：响应头到达 {:?}", started.elapsed());
+        let mut frames = 0usize;
+        while let Some(chunk) = resp.chunk().await.unwrap() {
+            frames += 1;
+            if frames <= 3 || frames.is_multiple_of(50) {
+                eprintln!(
+                    "[{:?}] 帧#{frames} {} 字节：{}",
+                    started.elapsed(),
+                    chunk.len(),
+                    String::from_utf8_lossy(&chunk).trim()
+                );
+            }
+        }
+        eprintln!("探针：共 {frames} 帧，总耗时 {:?}", started.elapsed());
+    }
+
+    /// 真机探针（手动执行）：**绕开网关的转换器**，直接读 Trae 上游的原始字节流，
+    /// 打印每个网络分块的到达时间与长度。
+    ///
+    /// 用途：把「上游本来就不流式」与「网关把它压成整块」这两件事彻底分开。
+    /// - 若原始分块也全部集中在末尾 → 上游（服务端/中间代理）整块投递，网关侧
+    ///   再怎么做逐帧转换也救不了；
+    /// - 若原始分块是分散的 → 是网关侧的问题。
+    #[tokio::test]
+    #[ignore = "需要本机真实账号与外网，手动执行"]
+    async fn probe_real_trae_raw_upstream_chunk_timing() {
+        use futures_util::StreamExt;
+        let home = std::env::var("HOME").unwrap_or_default();
+        let data_dir = std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
+        let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
+        let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&key_bytes);
+        let db = crate::storage::QwitchDatabase::open(&data_dir.join("qwitch.db")).expect("开库");
+        let account_id = std::env::var("QWITCH_PROBE_ACCOUNT")
+            .unwrap_or_else(|_| "56d555ba-4a98-4ec3-a25c-2463cbefd63b".to_string());
+        let cred = db
+            .get_account_credential(&key, &account_id)
+            .expect("取 Trae 凭据")
+            .1;
+        use crate::adapter::trae::TraeAdapter;
+        let (token_opt, custom_base, _extra) = extract_bearer_and_base_url(&cred);
+        let token = token_opt.expect("token");
+        let host = validate_custom_base_url(
+            "探针",
+            custom_base,
+            "https://trae-api-cn.mchost.guru".to_string(),
+        )
+        .expect("host");
+        let host = host.trim_end_matches('/').to_string();
+        let identity = TraeAdapter::chat_request_identity(&cred, &token);
+        let app_version = if identity.app_version.trim().is_empty() {
+            "0.1.69".to_string()
+        } else {
+            identity.app_version.clone()
+        };
+        let ctx = TraeRetryCtx {
+            client: long_running_http_client().clone(),
+            url: format!("{host}/api/agent/v3/llm_utils_chat"),
+            token,
+            app_version,
+            device_id: identity.device_id.clone(),
+            uid: identity.uid.clone(),
+            body: Value::Null,
+        };
+        use crate::gateway::ir::{IrMessage, IrPart, IrRole};
+        let ir = IrRequest {
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            model: "trae_cn/deepseek-v4.1-flash".into(),
+            stream: true,
+            system_prompt: None,
+            messages: vec![IrMessage {
+                role: IrRole::User,
+                parts: vec![IrPart::Text(
+                    std::env::var("QWITCH_PROBE_PROMPT").unwrap_or_else(|_| {
+                        "请详细写一篇 600 字左右的中文短文，介绍一下编译器的历史，不要调用任何工具。"
+                            .to_string()
+                    }),
+                )],
+            }],
+            tools: Vec::new(),
+            tool_choice: None,
+            max_tokens: None,
+            temperature: None,
+            thinking: None,
+            session: Some(format!("probe-raw-{}", Uuid::new_v4())),
+        };
+        let route = resolve_trae_route_meta("trae_cn", "deepseek-v4.1-flash");
+        let body = build_trae_body_with_route(&ir, &route).expect("构造请求体");
+        let ctx = TraeRetryCtx {
+            body: body.clone(),
+            ..ctx
+        };
+        let started = std::time::Instant::now();
+        let resp = trae_request_builder(&ctx, &body)
+            .send()
+            .await
+            .expect("上游请求失败");
+        eprintln!(
+            "探针：响应头到达 {:?}，status={}，content-length={:?}",
+            started.elapsed(),
+            resp.status(),
+            resp.content_length()
+        );
+        let mut stream = resp.bytes_stream();
+        let mut chunks = 0usize;
+        let mut total = 0usize;
+        let mut dump: Vec<u8> = Vec::new();
+        let mut chunk_log: Vec<String> = Vec::new();
+        while let Some(item) = stream.next().await {
+            let bytes = item.expect("读上游字节");
+            chunks += 1;
+            total += bytes.len();
+            chunk_log.push(format!(
+                "[{:?}] #{chunks} {} 字节",
+                started.elapsed(),
+                bytes.len()
+            ));
+            if chunks <= 3 {
+                eprintln!(
+                    "--- 上游分块#{chunks} 原文（{} 字节）---\n{}\n--- 结束 ---",
+                    bytes.len(),
+                    String::from_utf8_lossy(&bytes)
+                );
+            }
+            dump.extend_from_slice(&bytes);
+        }
+        let _ = std::fs::write("/tmp/trae_raw_sse.txt", &dump);
+        eprintln!("探针：前 12 个分块的到达时刻：\n{}", chunk_log.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+        eprintln!("探针：上游共 {chunks} 个网络分块 / {total} 字节，总耗时 {:?}", started.elapsed());
     }
 
     #[tokio::test]

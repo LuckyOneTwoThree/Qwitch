@@ -411,6 +411,7 @@ The backend registers 91 IPC commands, all explicitly allowlisted in `build.rs` 
 - UI screenshots are taken from the browser mock preview using sample accounts and quotas.
 - macOS and Windows installers are unsigned; first launch requires manual approval.
 - Cross-protocol incremental streaming for OpenAI Responses is **on by default** (so Codex Desktop receives the body chunk by chunk instead of one buffered dump at the end); set `QWITCH_GATEWAY_RESPONSES_STREAMING=0` to temporarily fall back to buffered mode.
+- The private SSE upstreams of Trae CN / Qoder CN are likewise **converted frame by frame by default**: the gateway turns upstream events into standard chunks as they arrive, so the body streams incrementally (it used to read the whole response first, so the body always arrived as one block). Set `QWITCH_GATEWAY_PRIV_STREAMING=0` to temporarily fall back to buffered mode if the upstream protocol changes.
 - The plugin system is experimental: capability probing is manifest-based, declarative config patching supports JSON / JSONC only, and subprocess plugins are Egress-only.
 - Background credential keepalive has no UI toggle; custom API providers follow same-host redirects only.
 - No cloud sync, team sharing, remote gateway access, or unattended bulk registration.

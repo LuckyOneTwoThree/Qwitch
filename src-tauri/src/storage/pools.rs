@@ -3196,6 +3196,33 @@ mod tests {
     }
 
     #[test]
+    fn legacy_drain_strategy_in_db_reads_back_as_order() {
+        let (db, _key, dir) = temp_db("legacy_drain_row");
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO account_pools (
+                    id, slug, name, description, scene_tag, strategy, affinity_mode,
+                    skip_active_client_account, cooldown_seconds, auto_refresh_on_401,
+                    fallback_api_key_enabled, enabled, today_requests, today_failovers,
+                    cache_hit_rate, created_at, updated_at
+                 ) VALUES ('pool-legacy', 'legacy', '旧库升级池', '', '', 'drain', 'auto_cache',
+                           1, 60, 1, 1, 1, 0, 0, 0, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
+                [],
+            )
+            .expect("insert legacy drain row");
+        }
+        let pools = db.list_pools(&_key, &HashMap::new()).expect("list pools");
+        let pool = pools.iter().find(|p| p.id == "pool-legacy").unwrap();
+        assert_eq!(
+            pool.strategy,
+            PoolStrategy::Order,
+            "旧库中的 drain 策略读入必须归一为 order"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn resync_preserves_fallback_and_thinking_and_reenable_restores_disabled_model() {
         let (db, key, dir) = temp_db("policy_preserve");
         let _acc = seed_account(&db, &key, "workbuddy", "wb_pol_1", "WB");

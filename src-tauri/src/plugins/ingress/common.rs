@@ -1082,6 +1082,10 @@ fn read_or(path: &Path, default: &str) -> String {
 }
 
 pub(crate) fn remove_qwitch_from_opencode_like(path: &Path) -> Result<(), String> {
+    // 文件不存在时直接跳过：解绑不应凭空创建一份空的 "{}" 配置。
+    if !path.exists() {
+        return Ok(());
+    }
     let raw = read_or(path, "{}");
     if raw.trim().is_empty() {
         return Ok(());

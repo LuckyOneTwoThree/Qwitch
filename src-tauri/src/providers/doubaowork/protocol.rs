@@ -1405,7 +1405,7 @@ const FIRST_EVENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 
 /// 上游空闲超时：这么久没有任何数据就判定流已死，给客户端一个明确错误，
 /// 而不是让它无限等待。
-const STREAM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+const STREAM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
 /// 保活注释帧间隔。
 const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
@@ -1754,7 +1754,13 @@ async fn peek_doubao_stream(
                 ));
             }
             Ok(Err(e)) => {
-                return Err((502, format!("豆包工作流式读取失败：{}", e.without_url())));
+                return Err((
+                    502,
+                    format!(
+                        "豆包工作流式读取失败：{}",
+                        crate::gateway::format_reqwest_error_chain(e)
+                    ),
+                ));
             }
             Ok(Ok(Some(c))) => c,
             Ok(Ok(None)) => {
@@ -1908,7 +1914,7 @@ async fn relay_doubao_stream_from_peeked(
                     Ok(Ok(None)) => break,
                     Ok(Err(e)) => {
                         emitter
-                            .fail(&format!("豆包工作流式传输中断：{}", e.without_url()))
+                            .fail(&format!("豆包工作流式传输中断：{}", crate::gateway::format_reqwest_error_chain(e)))
                             .await;
                         ping_task.abort();
                         return;
@@ -2035,7 +2041,12 @@ pub(crate) async fn send_doubao_stream(
     )
     .await
     .map_err(|_| "豆包工作上游响应头超时（120s）".to_string())?
-    .map_err(|e| format!("豆包工作上游请求失败: {}", e.without_url()))?;
+    .map_err(|e| {
+        format!(
+            "豆包工作上游请求失败: {}",
+            crate::gateway::format_reqwest_error_chain(e)
+        )
+    })?;
 
     let status = resp.status();
     let ctype = resp

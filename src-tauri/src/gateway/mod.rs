@@ -16,7 +16,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::adapter::common::{limited_redirect_long_running_http_client, long_running_http_client};
+use crate::adapter::common::{
+    limited_redirect_long_running_http_client, limited_redirect_streaming_http_client,
+    long_running_http_client, streaming_http_client,
+};
 use crate::adapter::ToolAdapter;
 use crate::agent_wiring::{
     agent_id_from_token, agent_id_str_from_token, detect_bridge_runtime, detect_global_proxy_active,
@@ -1764,9 +1767,14 @@ async fn forward_codex_own_signin_request(
             .await
             .map_err(|e| format!("回写 Codex 客户端响应失败: {e}"))?;
         let mut total = 0usize;
+        let keepalive_bytes = sse_keepalive_frame(WireProtocolKind::OpenaiResponses);
+        let mut keepalive = tokio::time::interval(SSE_CLIENT_KEEPALIVE_INTERVAL);
+        keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        keepalive.tick().await;
+        let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
         loop {
-            match tokio::time::timeout(std::time::Duration::from_secs(180), resp.chunk()).await {
-                Err(_) => {
+            tokio::select! {
+                _ = tokio::time::sleep_until(idle_deadline) => {
                     let frame = json!({
                         "type": "error",
                         "error": { "type": "api_error", "message": SSE_IDLE_TIMEOUT_MESSAGE }
@@ -1778,27 +1786,35 @@ async fn forward_codex_own_signin_request(
                     .await;
                     break;
                 }
-                Ok(Ok(Some(chunk))) => {
-                    total = total.saturating_add(chunk.len());
-                    if total as u64 > MAX_UPSTREAM_BODY {
-                        break;
-                    }
-                    if write_client_frame(stream, &chunk).await.is_err() {
+                _ = keepalive.tick() => {
+                    if write_client_frame(stream, keepalive_bytes).await.is_err() {
                         break;
                     }
                 }
-                Ok(Ok(None)) => break,
-                Ok(Err(e)) => {
-                    let frame = json!({
-                        "type": "error",
-                        "error": { "type": "api_error", "message": format!("Upstream stream interrupted: {}", e.without_url()) }
-                    });
-                    let _ = write_client_frame(
-                        stream,
-                        format!("event: error\ndata: {frame}\n\n").as_bytes(),
-                    )
-                    .await;
-                    break;
+                res = resp.chunk() => match res {
+                    Ok(Some(chunk)) => {
+                        idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
+                        total = total.saturating_add(chunk.len());
+                        if total as u64 > MAX_UPSTREAM_BODY {
+                            break;
+                        }
+                        if write_client_frame(stream, &chunk).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        let frame = json!({
+                            "type": "error",
+                            "error": { "type": "api_error", "message": format!("Upstream stream interrupted: {}", format_reqwest_error_chain(e)) }
+                        });
+                        let _ = write_client_frame(
+                            stream,
+                            format!("event: error\ndata: {frame}\n\n").as_bytes(),
+                        )
+                        .await;
+                        break;
+                    }
                 }
             }
         }
@@ -2342,9 +2358,64 @@ fn is_workbuddy_channel_blocked(status: u16, body: &str) -> bool {
 #[allow(clippy::type_complexity)]
 const MAX_UPSTREAM_BODY: u64 = 64 * 1024 * 1024;
 const SSE_RELAY_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+/// 下游 SSE 保活帧间隔：防止长思考或工具参数攒块期间，客户端因长时间零字节输出而主动断连。
+const SSE_CLIENT_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// 按目标客户端协议生成 SSE 保活帧（Anthropic 使用标准 `event: ping`，其余使用 SSE 注释帧）。
+fn sse_keepalive_frame(protocol: WireProtocolKind) -> &'static [u8] {
+    match protocol {
+        WireProtocolKind::AnthropicMessages => b"event: ping\ndata: {\"type\":\"ping\"}\n\n",
+        _ => b": keep-alive\n\n",
+    }
+}
+/// 等待上游返回 HTTP 响应头的超时（流式客户端不设总超时，建连后若上游一直不回响应头需兜底）。
+pub(crate) const SSE_RESPONSE_HEAD_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(180);
 /// 空闲超时提示文案：与 [`SSE_RELAY_IDLE_TIMEOUT`] 绑定，避免改超时常量时文案仍是旧值。
 const SSE_IDLE_TIMEOUT_MESSAGE: &str = "Upstream sent no data for 180 seconds; stream interrupted";
 const MAX_SSE_LINE_BUF_BYTES: usize = 8 * 1024 * 1024;
+
+/// 展开 `reqwest::Error` 的 `source()` 链并脱敏截断，避免 `error decoding response body`
+/// 掩盖底层的 `unexpected EOF` / `connection reset` / `timed out` / `RST_STREAM` 原因。
+pub(crate) fn format_reqwest_error_chain(err: reqwest::Error) -> String {
+    use std::error::Error;
+    let err = err.without_url();
+    let mut parts = vec![err.to_string()];
+    let mut cur = err.source();
+    while let Some(src) = cur {
+        let msg = src.to_string();
+        if !msg.trim().is_empty() && parts.last().is_none_or(|prev| prev != &msg) {
+            parts.push(msg);
+        }
+        cur = src.source();
+    }
+    redact_upstream_body(&parts.join(": "), 320)
+}
+
+/// 为不设总超时的流式请求加上响应头等待超时（180s）。
+pub(crate) async fn send_with_head_timeout(
+    req: reqwest::RequestBuilder,
+    label: &str,
+) -> Result<reqwest::Response, String> {
+    match tokio::time::timeout(SSE_RESPONSE_HEAD_TIMEOUT, req.send()).await {
+        Ok(Ok(resp)) => Ok(resp),
+        Ok(Err(e)) => {
+            let detail = format_reqwest_error_chain(e);
+            if label.is_empty() {
+                Err(format!("上游请求失败: {detail}"))
+            } else {
+                Err(format!("{label}上游请求失败: {detail}"))
+            }
+        }
+        Err(_) => {
+            if label.is_empty() {
+                Err("上游响应头超时（180s）".to_string())
+            } else {
+                Err(format!("{label}上游响应头超时（180s）"))
+            }
+        }
+    }
+}
 /// 向客户端写一帧的写超时：慢读/挂起客户端（TCP 窗口为 0）会让 write_all 永久阻塞，
 /// 从而一直持有连接信号量 permit；128 个这类连接即可耗尽并发额度导致新连接 503。
 /// 超时即丢弃该连接（I/O 错误返回，连接任务结束并释放 permit）。
@@ -2395,7 +2466,7 @@ async fn read_bounded_response_bytes(
             Ok(Err(e)) => {
                 return Err(format!(
                     "Failed to read response from {label}: {}",
-                    e.without_url()
+                    format_reqwest_error_chain(e)
                 ))
             }
             Err(_) => return Err(format!("Timed out reading response from {label}")),
@@ -2639,18 +2710,31 @@ pub(super) async fn read_bounded_response_text(
         ));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("Failed to read response from {label}: {}", e.without_url()))?
-    {
-        if bytes.len() as u64 + chunk.len() as u64 > MAX_UPSTREAM_BODY {
-            return Err(format!(
-                "Upstream response body from {label} exceeded {} MB and was rejected",
-                MAX_UPSTREAM_BODY / (1024 * 1024)
-            ));
+    loop {
+        match tokio::time::timeout(SSE_RELAY_IDLE_TIMEOUT, resp.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                if bytes.len() as u64 + chunk.len() as u64 > MAX_UPSTREAM_BODY {
+                    return Err(format!(
+                        "Upstream response body from {label} exceeded {} MB and was rejected",
+                        MAX_UPSTREAM_BODY / (1024 * 1024)
+                    ));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(Ok(None)) => break,
+            Ok(Err(e)) => {
+                return Err(format!(
+                    "Failed to read response from {label}: {}",
+                    format_reqwest_error_chain(e)
+                ))
+            }
+            Err(_) => {
+                return Err(format!(
+                    "Timed out reading response from {label} ({}s)",
+                    SSE_RELAY_IDLE_TIMEOUT.as_secs()
+                ))
+            }
         }
-        bytes.extend_from_slice(&chunk);
     }
     Ok(String::from_utf8_lossy(&bytes).to_string())
 }
@@ -2849,7 +2933,7 @@ pub(crate) async fn send_standard_http_stream(
     upstream_model: &str,
     opts: StandardHttpOptions<'_>,
 ) -> Result<reqwest::Response, String> {
-    let client = limited_redirect_long_running_http_client();
+    let client = limited_redirect_streaming_http_client();
     let (_, bare) = crate::domain::split_scoped_model_id(upstream_model);
     let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare);
     let (base_url, token, extra_headers, cred_extra_headers) =
@@ -2903,9 +2987,7 @@ pub(crate) async fn send_standard_http_stream(
     for (k, v) in &extra_headers {
         req = req.header(*k, v);
     }
-    req.send()
-        .await
-        .map_err(|e| format!("上游请求失败: {}", e.without_url()))
+    send_with_head_timeout(req, "").await
 }
 
 pub(crate) async fn send_minimax_stream(
@@ -2914,7 +2996,7 @@ pub(crate) async fn send_minimax_stream(
     ir_req: &IrRequest,
     upstream_model: &str,
 ) -> Result<reqwest::Response, String> {
-    let client = long_running_http_client();
+    let client = streaming_http_client();
     let (_, bare) = crate::domain::split_scoped_model_id(upstream_model);
     let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare);
     let (base_url, token, extra_headers) = resolve_upstream_auth_with_default(
@@ -2944,9 +3026,7 @@ pub(crate) async fn send_minimax_stream(
     for (k, v) in &extra_headers {
         req = req.header(*k, v);
     }
-    req.send()
-        .await
-        .map_err(|e| format!("上游请求失败: {}", e.without_url()))
+    send_with_head_timeout(req, "").await
 }
 
 /// 码道 CodeArts 的对话上游。
@@ -2998,10 +3078,13 @@ pub(crate) async fn send_codearts_stream(
         for (k, v) in signed {
             req = req.header(k, v);
         }
-        match req.send().await {
-            Ok(resp) => return Ok(resp),
-            Err(e) => {
-                last_err = format!("码道上游请求失败: {}", e.without_url());
+        match tokio::time::timeout(SSE_RESPONSE_HEAD_TIMEOUT, req.send()).await {
+            Ok(Ok(resp)) => return Ok(resp),
+            Ok(Err(e)) => {
+                last_err = format!("码道上游请求失败: {}", format_reqwest_error_chain(e));
+            }
+            Err(_) => {
+                last_err = "码道上游响应头超时（180s）".to_string();
             }
         }
     }
@@ -3513,10 +3596,7 @@ async fn send_trae_stream_buffered(
         req
     };
 
-    let resp = build(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Trae 上游请求失败: {}", e.without_url()))?;
+    let resp = send_with_head_timeout(build(&body), "Trae ").await?;
     let status = resp.status();
     let raw = read_bounded_response_text(resp, "Trae").await?;
     // 排障开关：Trae 的 token_usage 事件字段名一直没定死（用量恒记 0），
@@ -3575,7 +3655,7 @@ async fn send_trae_stream_buffered(
             let merged = merge_trae_consecutive_roles(std::mem::take(msgs));
             *msgs = merged;
         }
-        if let Ok(resp) = build(&retry_body).send().await {
+        if let Ok(resp) = send_with_head_timeout(build(&retry_body), "Trae ").await {
             if resp.status().is_success() {
                 if let Ok(next_raw) = read_bounded_response_text(resp, "Trae").await {
                     if trae_first_error(200, &next_raw).is_none() {
@@ -3669,10 +3749,7 @@ pub(crate) async fn send_trae_stream(
         body: body.clone(),
     };
 
-    let mut resp = trae_request_builder(&ctx, &body)
-        .send()
-        .await
-        .map_err(|e| format!("Trae 上游请求失败: {}", e.without_url()))?;
+    let mut resp = send_with_head_timeout(trae_request_builder(&ctx, &body), "Trae ").await?;
     let status = resp.status();
     if !status.is_success() {
         let raw = read_bounded_response_text(resp, "Trae").await?;
@@ -3887,10 +3964,7 @@ async fn send_qoder_stream_buffered(
         req = req.header(k, v);
     }
 
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("Qoder 上游请求失败: {}", e.without_url()))?;
+    let resp = send_with_head_timeout(req, "Qoder ").await?;
     let status = resp.status();
     let raw = read_bounded_response_text(resp, "Qoder").await?;
 
@@ -3998,10 +4072,7 @@ pub(crate) async fn send_qoder_stream(
         req = req.header(k, v);
     }
 
-    let mut resp = req
-        .send()
-        .await
-        .map_err(|e| format!("Qoder 上游请求失败: {}", e.without_url()))?;
+    let mut resp = send_with_head_timeout(req, "Qoder ").await?;
     let status = resp.status();
     if !status.is_success() {
         let raw = read_bounded_response_text(resp, "Qoder").await?;
@@ -5462,39 +5533,51 @@ async fn relay_openai_chat_to_anthropic(
     // Err 并伪造正常收尾帧，客户端把截断内容当作完整回合写入会话历史。
     let mut upstream_interrupted: Option<String> = None;
     let mut total_bytes: u64 = 0;
+    let keepalive_bytes = sse_keepalive_frame(WireProtocolKind::AnthropicMessages);
+    let mut keepalive = tokio::time::interval(SSE_CLIENT_KEEPALIVE_INTERVAL);
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    keepalive.tick().await;
+    let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
     loop {
-        match tokio::time::timeout(SSE_RELAY_IDLE_TIMEOUT, resp.chunk()).await {
-            Ok(Ok(Some(bytes))) => {
-                total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-                if total_bytes > MAX_UPSTREAM_BODY {
-                    upstream_interrupted = Some(
-                        "Upstream stream response exceeded the size limit; interrupted".to_string(),
-                    );
-                    break;
-                }
-                decoder.push_chunk(&bytes, &mut buf);
-                if let Some(msg) =
-                    drain_openai_events_to_anthropic(&mut buf, stream, &mut st).await?
-                {
-                    upstream_interrupted = Some(msg);
-                    break;
-                }
-                if buf.len() > MAX_SSE_LINE_BUF_BYTES {
-                    upstream_interrupted = Some(
-                        "A single upstream stream frame exceeded the buffer limit; interrupted"
-                            .to_string(),
-                    );
-                    break;
-                }
-            }
-            Ok(Ok(None)) => break,
-            Ok(Err(e)) => {
-                upstream_interrupted = Some(e.to_string());
-                break;
-            }
-            Err(_) => {
+        tokio::select! {
+            _ = tokio::time::sleep_until(idle_deadline) => {
                 upstream_interrupted = Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string());
                 break;
+            }
+            _ = keepalive.tick() => {
+                write_client_frame(stream, keepalive_bytes).await?;
+            }
+            res = resp.chunk() => match res {
+                Ok(Some(bytes)) => {
+                    idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
+                    total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+                    if total_bytes > MAX_UPSTREAM_BODY {
+                        upstream_interrupted = Some(
+                            "Upstream stream response exceeded the size limit; interrupted"
+                                .to_string(),
+                        );
+                        break;
+                    }
+                    decoder.push_chunk(&bytes, &mut buf);
+                    if let Some(msg) =
+                        drain_openai_events_to_anthropic(&mut buf, stream, &mut st).await?
+                    {
+                        upstream_interrupted = Some(msg);
+                        break;
+                    }
+                    if buf.len() > MAX_SSE_LINE_BUF_BYTES {
+                        upstream_interrupted = Some(
+                            "A single upstream stream frame exceeded the buffer limit; interrupted"
+                                .to_string(),
+                        );
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    upstream_interrupted = Some(format_reqwest_error_chain(e));
+                    break;
+                }
             }
         }
     }
@@ -5754,39 +5837,51 @@ async fn relay_anthropic_to_openai_chat(
     // 上游中途断流/传输错误必须显式上报（原因同 relay_openai_chat_to_anthropic）。
     let mut upstream_interrupted: Option<String> = None;
     let mut total_bytes: u64 = 0;
+    let keepalive_bytes = sse_keepalive_frame(WireProtocolKind::OpenaiChat);
+    let mut keepalive = tokio::time::interval(SSE_CLIENT_KEEPALIVE_INTERVAL);
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    keepalive.tick().await;
+    let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
     loop {
-        match tokio::time::timeout(SSE_RELAY_IDLE_TIMEOUT, resp.chunk()).await {
-            Ok(Ok(Some(bytes))) => {
-                total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-                if total_bytes > MAX_UPSTREAM_BODY {
-                    upstream_interrupted = Some(
-                        "Upstream stream response exceeded the size limit; interrupted".to_string(),
-                    );
-                    break;
-                }
-                decoder.push_chunk(&bytes, &mut buf);
-                if let Some(msg) =
-                    drain_anthropic_events_to_openai(&mut buf, stream, &id, model, &mut st).await?
-                {
-                    upstream_interrupted = Some(msg);
-                    break;
-                }
-                if buf.len() > MAX_SSE_LINE_BUF_BYTES {
-                    upstream_interrupted = Some(
-                        "A single upstream stream frame exceeded the buffer limit; interrupted"
-                            .to_string(),
-                    );
-                    break;
-                }
-            }
-            Ok(Ok(None)) => break,
-            Ok(Err(e)) => {
-                upstream_interrupted = Some(e.to_string());
-                break;
-            }
-            Err(_) => {
+        tokio::select! {
+            _ = tokio::time::sleep_until(idle_deadline) => {
                 upstream_interrupted = Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string());
                 break;
+            }
+            _ = keepalive.tick() => {
+                write_client_frame(stream, keepalive_bytes).await?;
+            }
+            res = resp.chunk() => match res {
+                Ok(Some(bytes)) => {
+                    idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
+                    total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+                    if total_bytes > MAX_UPSTREAM_BODY {
+                        upstream_interrupted = Some(
+                            "Upstream stream response exceeded the size limit; interrupted"
+                                .to_string(),
+                        );
+                        break;
+                    }
+                    decoder.push_chunk(&bytes, &mut buf);
+                    if let Some(msg) =
+                        drain_anthropic_events_to_openai(&mut buf, stream, &id, model, &mut st).await?
+                    {
+                        upstream_interrupted = Some(msg);
+                        break;
+                    }
+                    if buf.len() > MAX_SSE_LINE_BUF_BYTES {
+                        upstream_interrupted = Some(
+                            "A single upstream stream frame exceeded the buffer limit; interrupted"
+                                .to_string(),
+                        );
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    upstream_interrupted = Some(format_reqwest_error_chain(e));
+                    break;
+                }
             }
         }
     }
@@ -6338,39 +6433,51 @@ async fn relay_openai_chat_to_responses(
     // 上游中途断流/传输错误必须显式上报（原因同 relay_openai_chat_to_anthropic）。
     let mut upstream_interrupted: Option<String> = None;
     let mut total_bytes: u64 = 0;
+    let keepalive_bytes = sse_keepalive_frame(WireProtocolKind::OpenaiResponses);
+    let mut keepalive = tokio::time::interval(SSE_CLIENT_KEEPALIVE_INTERVAL);
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    keepalive.tick().await;
+    let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
     loop {
-        match tokio::time::timeout(SSE_RELAY_IDLE_TIMEOUT, resp.chunk()).await {
-            Ok(Ok(Some(bytes))) => {
-                total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-                if total_bytes > MAX_UPSTREAM_BODY {
-                    upstream_interrupted = Some(
-                        "Upstream stream response exceeded the size limit; interrupted".to_string(),
-                    );
-                    break;
-                }
-                decoder.push_chunk(&bytes, &mut buf);
-                if let Some(msg) =
-                    drain_openai_events_to_responses(&mut buf, model, stream, &mut st).await?
-                {
-                    upstream_interrupted = Some(msg);
-                    break;
-                }
-                if buf.len() > MAX_SSE_LINE_BUF_BYTES {
-                    upstream_interrupted = Some(
-                        "A single upstream stream frame exceeded the buffer limit; interrupted"
-                            .to_string(),
-                    );
-                    break;
-                }
-            }
-            Ok(Ok(None)) => break,
-            Ok(Err(e)) => {
-                upstream_interrupted = Some(e.to_string());
-                break;
-            }
-            Err(_) => {
+        tokio::select! {
+            _ = tokio::time::sleep_until(idle_deadline) => {
                 upstream_interrupted = Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string());
                 break;
+            }
+            _ = keepalive.tick() => {
+                write_client_frame(stream, keepalive_bytes).await?;
+            }
+            res = resp.chunk() => match res {
+                Ok(Some(bytes)) => {
+                    idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
+                    total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+                    if total_bytes > MAX_UPSTREAM_BODY {
+                        upstream_interrupted = Some(
+                            "Upstream stream response exceeded the size limit; interrupted"
+                                .to_string(),
+                        );
+                        break;
+                    }
+                    decoder.push_chunk(&bytes, &mut buf);
+                    if let Some(msg) =
+                        drain_openai_events_to_responses(&mut buf, model, stream, &mut st).await?
+                    {
+                        upstream_interrupted = Some(msg);
+                        break;
+                    }
+                    if buf.len() > MAX_SSE_LINE_BUF_BYTES {
+                        upstream_interrupted = Some(
+                            "A single upstream stream frame exceeded the buffer limit; interrupted"
+                                .to_string(),
+                        );
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    upstream_interrupted = Some(format_reqwest_error_chain(e));
+                    break;
+                }
             }
         }
     }
@@ -6426,39 +6533,51 @@ async fn relay_anthropic_to_responses(
     // 上游中途断流/传输错误必须显式上报（原因同 relay_openai_chat_to_anthropic）。
     let mut upstream_interrupted: Option<String> = None;
     let mut total_bytes: u64 = 0;
+    let keepalive_bytes = sse_keepalive_frame(WireProtocolKind::OpenaiResponses);
+    let mut keepalive = tokio::time::interval(SSE_CLIENT_KEEPALIVE_INTERVAL);
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    keepalive.tick().await;
+    let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
     loop {
-        match tokio::time::timeout(SSE_RELAY_IDLE_TIMEOUT, resp.chunk()).await {
-            Ok(Ok(Some(bytes))) => {
-                total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-                if total_bytes > MAX_UPSTREAM_BODY {
-                    upstream_interrupted = Some(
-                        "Upstream stream response exceeded the size limit; interrupted".to_string(),
-                    );
-                    break;
-                }
-                decoder.push_chunk(&bytes, &mut buf);
-                if let Some(msg) =
-                    drain_anthropic_events_to_responses(&mut buf, model, stream, &mut st).await?
-                {
-                    upstream_interrupted = Some(msg);
-                    break;
-                }
-                if buf.len() > MAX_SSE_LINE_BUF_BYTES {
-                    upstream_interrupted = Some(
-                        "A single upstream stream frame exceeded the buffer limit; interrupted"
-                            .to_string(),
-                    );
-                    break;
-                }
-            }
-            Ok(Ok(None)) => break,
-            Ok(Err(e)) => {
-                upstream_interrupted = Some(e.to_string());
-                break;
-            }
-            Err(_) => {
+        tokio::select! {
+            _ = tokio::time::sleep_until(idle_deadline) => {
                 upstream_interrupted = Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string());
                 break;
+            }
+            _ = keepalive.tick() => {
+                write_client_frame(stream, keepalive_bytes).await?;
+            }
+            res = resp.chunk() => match res {
+                Ok(Some(bytes)) => {
+                    idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
+                    total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+                    if total_bytes > MAX_UPSTREAM_BODY {
+                        upstream_interrupted = Some(
+                            "Upstream stream response exceeded the size limit; interrupted"
+                                .to_string(),
+                        );
+                        break;
+                    }
+                    decoder.push_chunk(&bytes, &mut buf);
+                    if let Some(msg) =
+                        drain_anthropic_events_to_responses(&mut buf, model, stream, &mut st).await?
+                    {
+                        upstream_interrupted = Some(msg);
+                        break;
+                    }
+                    if buf.len() > MAX_SSE_LINE_BUF_BYTES {
+                        upstream_interrupted = Some(
+                            "A single upstream stream frame exceeded the buffer limit; interrupted"
+                                .to_string(),
+                        );
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    upstream_interrupted = Some(format_reqwest_error_chain(e));
+                    break;
+                }
             }
         }
     }
@@ -6723,59 +6842,72 @@ async fn relay_sse_stream(
     let mut total_bytes: u64 = 0;
     let mut pending: Vec<u8> = Vec::new();
     let mut usage = StreamUsage::default();
+    let keepalive_bytes = sse_keepalive_frame(protocol);
+    let mut keepalive = tokio::time::interval(SSE_CLIENT_KEEPALIVE_INTERVAL);
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    keepalive.tick().await;
+    let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
     loop {
-        let interrupted_msg = match tokio::time::timeout(SSE_RELAY_IDLE_TIMEOUT, resp.chunk()).await
-        {
-            Ok(Ok(Some(chunk))) => {
-                total_bytes = total_bytes.saturating_add(chunk.len() as u64);
-                if total_bytes > MAX_UPSTREAM_BODY {
-                    Some("上游流式响应超过大小上限，已中断".to_string())
-                } else {
-                    pending.extend_from_slice(&chunk);
-                    while let Some(frame) = take_sse_frame(&mut pending) {
-                        // 上游以 200 + 错误帧回报失败：必须显式终止，不能当正常内容透传。
-                        // 1) 客户端拿到目标协议的 error 帧（原始帧可能是另一种协议的形状，
-                        //    OpenAI 客户端多半解析不出来，只剩「成功但内容为空」）；
-                        // 2) StreamOutcome 记为 aborted → 调用方把路由轨迹改记为失败，
-                        //    否则观测页会把这一轮统计成成功。
-                        if let Some(msg) = upstream_error_frame_message(&frame) {
-                            // 与「流中断」分支保持一致：上游明确报错前，护栏可能已经扣住了
-                            // 正文与待合成的 tool_calls。先补发这些内容，再补错误帧——
-                            // 否则已经生成的这一段会凭空消失（上一版就是直接早退）。
-                            if let Some(g) = guard.as_mut() {
-                                let tail = g.on_abort();
-                                if !tail.is_empty() {
-                                    let _ = write_client_frame(stream, &tail).await;
-                                }
-                            }
-                            let _ = write_client_frame(
-                                stream,
-                                upstream_error_frame(protocol, model, &msg).as_bytes(),
-                            )
-                            .await;
-                            return Ok(StreamOutcome::aborted(usage, msg));
-                        }
-                        if let Some(u) = usage_of_frame(&frame, protocol) {
-                            usage.merge(u);
-                        }
-                        let out = match guard.as_mut() {
-                            Some(g) => g.on_frame(&frame),
-                            None => frame,
-                        };
-                        if !out.is_empty() {
-                            write_client_frame(stream, &out).await?;
-                        }
-                    }
-                    if pending.len() > MAX_SSE_LINE_BUF_BYTES {
-                        Some("上游 SSE 单帧超过大小上限，已中断".to_string())
+        let interrupted_msg = tokio::select! {
+            _ = tokio::time::sleep_until(idle_deadline) => {
+                Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string())
+            }
+            _ = keepalive.tick() => {
+                write_client_frame(stream, keepalive_bytes).await?;
+                continue;
+            }
+            res = resp.chunk() => match res {
+                Ok(Some(chunk)) => {
+                    idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
+                    total_bytes = total_bytes.saturating_add(chunk.len() as u64);
+                    if total_bytes > MAX_UPSTREAM_BODY {
+                        Some("上游流式响应超过大小上限，已中断".to_string())
                     } else {
-                        None
+                        pending.extend_from_slice(&chunk);
+                        while let Some(frame) = take_sse_frame(&mut pending) {
+                            // 上游以 200 + 错误帧回报失败：必须显式终止，不能当正常内容透传。
+                            // 1) 客户端拿到目标协议的 error 帧（原始帧可能是另一种协议的形状，
+                            //    OpenAI 客户端多半解析不出来，只剩「成功但内容为空」）；
+                            // 2) StreamOutcome 记为 aborted → 调用方把路由轨迹改记为失败，
+                            //    否则观测页会把这一轮统计成成功。
+                            if let Some(msg) = upstream_error_frame_message(&frame) {
+                                // 与「流中断」分支保持一致：上游明确报错前，护栏可能已经扣住了
+                                // 正文与待合成的 tool_calls。先补发这些内容，再补错误帧——
+                                // 否则已经生成的这一段会凭空消失（上一版就是直接早退）。
+                                if let Some(g) = guard.as_mut() {
+                                    let tail = g.on_abort();
+                                    if !tail.is_empty() {
+                                        let _ = write_client_frame(stream, &tail).await;
+                                    }
+                                }
+                                let _ = write_client_frame(
+                                    stream,
+                                    upstream_error_frame(protocol, model, &msg).as_bytes(),
+                                )
+                                .await;
+                                return Ok(StreamOutcome::aborted(usage, msg));
+                            }
+                            if let Some(u) = usage_of_frame(&frame, protocol) {
+                                usage.merge(u);
+                            }
+                            let out = match guard.as_mut() {
+                                Some(g) => g.on_frame(&frame),
+                                None => frame,
+                            };
+                            if !out.is_empty() {
+                                write_client_frame(stream, &out).await?;
+                            }
+                        }
+                        if pending.len() > MAX_SSE_LINE_BUF_BYTES {
+                            Some("上游 SSE 单帧超过大小上限，已中断".to_string())
+                        } else {
+                            None
+                        }
                     }
                 }
+                Ok(None) => break,
+                Err(e) => Some(format!("上游流式传输中断：{}", format_reqwest_error_chain(e))),
             }
-            Ok(Ok(None)) => break,
-            Ok(Err(e)) => Some(format!("上游流式传输中断：{}", e.without_url())),
-            Err(_) => Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string()),
         };
         if let Some(msg) = interrupted_msg {
             // 上游中断前护栏可能已扣住正文与待合成的 tool_calls：必须先补发，
@@ -7006,7 +7138,7 @@ pub(crate) async fn send_workbuddy_stream(
     ir_req: &IrRequest,
     upstream_model: &str,
 ) -> Result<reqwest::Response, String> {
-    let client = long_running_http_client();
+    let client = streaming_http_client();
     let (base_url, token, extra_headers) =
         resolve_upstream_auth_with_default(member, cred, "https://copilot.tencent.com")?;
     let (_, bare_upstream_model) = crate::domain::split_scoped_model_id(upstream_model);
@@ -7044,10 +7176,7 @@ pub(crate) async fn send_workbuddy_stream(
             req = req.header(*k, v);
         }
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| format!("上游请求失败: {}", e.without_url()))?;
+        let resp = send_with_head_timeout(req, "").await?;
         if resp.status().is_success() || attempt == 1 {
             return Ok(resp);
         }
@@ -7111,10 +7240,7 @@ pub(crate) async fn call_workbuddy_buffered(
             req = req.header(*k, v);
         }
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| format!("上游请求失败: {}", e.without_url()))?;
+        let resp = send_with_head_timeout(req, "").await?;
         let code = resp.status().as_u16();
         let text = read_bounded_response_text(resp, "workbuddy").await?;
         if attempt == 0
@@ -14238,5 +14364,69 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn format_reqwest_error_chain_expands_decode_source_and_strips_url() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n")
+                .await;
+            let _ = sock.flush().await;
+            let _ = sock.shutdown().await;
+            drop(sock);
+        });
+
+        let mut resp = reqwest::Client::new()
+            .get(format!("http://{addr}/v1/chat?api_key=sk-secret-value-123"))
+            .send()
+            .await
+            .unwrap();
+        let first = resp.chunk().await.unwrap();
+        assert_eq!(first.as_deref(), Some(&b"hello"[..]));
+        let err = resp
+            .chunk()
+            .await
+            .expect_err("truncated chunked stream must error");
+        let plain = err.to_string();
+        let chain = format_reqwest_error_chain(err);
+
+        assert!(
+            chain.contains("error decoding response body"),
+            "expected outer decode message, got: {chain}"
+        );
+        assert!(
+            chain.contains(": "),
+            "expected expanded source chain beyond outer message, got: {chain}"
+        );
+        assert!(
+            !chain.contains("sk-secret-value-123"),
+            "must not leak URL query secret, got: {chain} (raw: {plain})"
+        );
+
+        let _ = server.await;
+    }
+
+    #[test]
+    fn sse_keepalive_frame_matches_target_protocol() {
+        assert_eq!(
+            sse_keepalive_frame(WireProtocolKind::AnthropicMessages),
+            b"event: ping\ndata: {\"type\":\"ping\"}\n\n"
+        );
+        assert_eq!(
+            sse_keepalive_frame(WireProtocolKind::OpenaiChat),
+            b": keep-alive\n\n"
+        );
+        assert_eq!(
+            sse_keepalive_frame(WireProtocolKind::OpenaiResponses),
+            b": keep-alive\n\n"
+        );
     }
 }

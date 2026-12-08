@@ -494,6 +494,31 @@ describe("usePoolPrototypeStore v2", () => {
     expect(result.current.getAgentToolEnabledModelIds("mimo", "trae_cn")).toEqual([]);
     expect(result.current.getAgentToolEnabledModelIds("mimo", "minimax_code_cn")).toEqual([]);
   });
+
+  it("候选行（尚未入池账号）的启停切换立即生效：物化与停用发生在同一次 commit", () => {
+    const { result } = renderHook(() => usePoolPrototype(), {
+      wrapper: createWrapper(),
+    });
+
+    // 全新未绑定 Agent：专属号池尚未物化，调度列表里全部是候选行（cand- 前缀）
+    const accsBefore = result.current.getAgentToolAccounts("codex_desktop", "workbuddy");
+    const candidateRow = accsBefore.find((m) => m.id.startsWith("cand-"));
+    expect(candidateRow).toBeTruthy();
+
+    // 首次点击停用：行从 cand- 物化为 pm-，enabled 必须立即翻转（不要求点两次）
+    act(() => {
+      result.current.toggleAgentToolAccountEnabled(
+        "codex_desktop",
+        "workbuddy",
+        candidateRow!.accountId
+      );
+    });
+    const afterClick = result.current
+      .getAgentToolAccounts("codex_desktop", "workbuddy")
+      .find((m) => m.accountId === candidateRow!.accountId);
+    expect(afterClick?.enabled).toBe(false);
+    expect(afterClick?.id.startsWith("pm-")).toBe(true);
+  });
 });
 
 describe("未落库模型勾选的重放", () => {

@@ -15,7 +15,7 @@
     "command": "node",
     "args": ["plugin.mjs"],
     "mode": "oneshot",
-    "timeoutMs": 60000
+    "timeoutMs": 180000
   },
   "egressProfile": {
     "wireProtocols": ["openai_responses"],

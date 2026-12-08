@@ -634,6 +634,7 @@ fn codex_wiring_writes_openai_auth_and_actor_header() {
 
     let toml = std::fs::read_to_string(home_dir.join("codex/config.toml")).unwrap();
     assert!(toml.contains("requires_openai_auth = true"));
+    assert!(toml.contains("stream_idle_timeout_ms = 600000"));
     assert!(toml.contains("http_headers = { \"x-openai-actor-authorization\" = \"qwitch\" }"));
     assert!(toml.contains("wire_api = \"responses\""));
     assert!(toml.contains("base_url = \"http://127.0.0.1:18425/v1\""));

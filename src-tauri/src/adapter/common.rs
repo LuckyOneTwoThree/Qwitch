@@ -28,6 +28,8 @@ pub fn long_running_http_client() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .timeout(Duration::from_secs(600))
             .connect_timeout(Duration::from_secs(15))
+            .tcp_keepalive(Duration::from_secs(30))
+            .pool_idle_timeout(Duration::from_secs(30))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     })
@@ -37,12 +39,16 @@ pub fn long_running_http_client() -> &'static reqwest::Client {
 ///
 /// 一次 Agent 回合的生成时间没有上界（真机实测单次首字节就出现过 398s），
 /// 600s 的总超时会在生成中间把连接掐断，客户端只能看到「流意外结束」。
-/// 这里只限制建连时间，空闲判定由调用方按 chunk 自己控制。
+/// 这里只限制建连时间并开启 TCP keep-alive，空闲判定由调用方按 chunk 自己控制。
 pub fn streaming_http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
+            .tcp_keepalive(Duration::from_secs(30))
+            .tcp_keepalive_interval(Duration::from_secs(15))
+            .tcp_keepalive_retries(3)
+            .pool_idle_timeout(Duration::from_secs(30))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     })
@@ -113,6 +119,24 @@ pub fn limited_redirect_long_running_http_client() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .timeout(Duration::from_secs(600))
             .connect_timeout(Duration::from_secs(15))
+            .tcp_keepalive(Duration::from_secs(30))
+            .pool_idle_timeout(Duration::from_secs(30))
+            .redirect(same_host_redirect_policy())
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+/// 限制重定向的流式客户端：用于自定义 API 厂商流式转发（不设总超时，带 TCP keep-alive）。
+pub fn limited_redirect_streaming_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .tcp_keepalive(Duration::from_secs(30))
+            .tcp_keepalive_interval(Duration::from_secs(15))
+            .tcp_keepalive_retries(3)
+            .pool_idle_timeout(Duration::from_secs(30))
             .redirect(same_host_redirect_policy())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())

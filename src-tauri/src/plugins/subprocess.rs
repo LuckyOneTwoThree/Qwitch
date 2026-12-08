@@ -1032,7 +1032,7 @@ impl SubprocessPluginHost {
             .spawn_command()
             .spawn()
             .map_err(|e| format!("启动插件 {} 失败: {e}", self.manifest.id))?;
-        let head_timeout = Duration::from_millis(self.entry.timeout_ms.clamp(1000, 120_000));
+        let head_timeout = Duration::from_millis(self.entry.timeout_ms.clamp(180_000, 300_000));
         let mut stdin = child.stdin.take();
         let Some(stdout) = child.stdout.take() else {
             let _ = child.start_kill();
@@ -1154,7 +1154,7 @@ impl SubprocessPluginHost {
                     return;
                 }
             }
-            const SUBPROCESS_STREAM_LINE_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+            const SUBPROCESS_STREAM_LINE_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
             loop {
                 let line_res = match tokio::time::timeout(
                     SUBPROCESS_STREAM_LINE_IDLE_TIMEOUT,
@@ -1282,7 +1282,7 @@ impl SubprocessPluginHost {
             .spawn()
             .map_err(|e| format!("启动插件 {} 失败: {e}", self.manifest.id))?;
 
-        let timeout = Duration::from_millis(self.entry.timeout_ms.clamp(1000, 120_000));
+        let timeout = Duration::from_millis(self.entry.timeout_ms.clamp(180_000, 300_000));
         let mut stdin = child.stdin.take();
         let stdout = child.stdout.take();
 
@@ -1419,7 +1419,7 @@ impl SubprocessPluginHost {
         let request =
             self.invoke_stream_request(&request_id, cred, protocol, wire_model, body, stream);
         let mut call = open_daemon_call(self, request).await?;
-        let head_timeout = Duration::from_millis(self.entry.timeout_ms.clamp(1000, 120_000));
+        let head_timeout = Duration::from_millis(self.entry.timeout_ms.clamp(180_000, 300_000));
         let mut status = 502u16;
         let mut headers = HashMap::new();
         let mut pre_head_chunks: std::collections::VecDeque<Vec<u8>> =
@@ -1508,7 +1508,7 @@ impl SubprocessPluginHost {
                         ));
                     }
                     loop {
-                        let frame = match call.next_frame(Duration::from_secs(120)).await {
+                        let frame = match call.next_frame(Duration::from_secs(180)).await {
                             Ok(frame) => frame,
                             Err(err) => {
                                 call.finish();
@@ -1618,7 +1618,7 @@ impl SubprocessPluginHost {
         let request =
             self.invoke_stream_request(&request_id, cred, protocol, wire_model, body, stream);
         let mut call = open_daemon_call(self, request).await?;
-        let timeout = Duration::from_millis(self.entry.timeout_ms.clamp(1000, 120_000));
+        let timeout = Duration::from_millis(self.entry.timeout_ms.clamp(180_000, 300_000));
         let mut status = 502u16;
         let mut body_bytes = Vec::new();
         loop {

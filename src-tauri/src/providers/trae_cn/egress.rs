@@ -24,7 +24,7 @@ impl EgressTransport for TraeEgress {
         ir_req: &IrRequest,
         upstream_model: &str,
     ) -> Result<reqwest::Response, String> {
-        let client = crate::adapter::common::long_running_http_client();
+        let client = crate::adapter::common::streaming_http_client();
         let (_, bare) = crate::domain::split_scoped_model_id(upstream_model);
         crate::gateway::send_trae_stream(client, member, cred, ir_req, bare).await
     }

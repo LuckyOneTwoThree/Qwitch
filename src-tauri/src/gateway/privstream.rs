@@ -181,7 +181,7 @@ where
             Ok(Err(e)) => {
                 return Err(format!(
                     "Failed to read the upstream stream: {}",
-                    e.without_url()
+                    super::format_reqwest_error_chain(e)
                 ))
             }
             Ok(Ok(None)) => {
@@ -770,7 +770,10 @@ pub(crate) async fn run_trae_stream(
                         }
                         Ok(Ok(None)) => break 'read_trae,
                         Ok(Err(e)) => {
-                            interrupted = Some(format!("上游流式传输中断：{}", e.without_url()));
+                            interrupted = Some(format!(
+                                "上游流式传输中断：{}",
+                                super::format_reqwest_error_chain(e)
+                            ));
                             break 'read_trae;
                         }
                         Err(_) => {
@@ -845,10 +848,11 @@ async fn retry_trae_turn(
         let merged = super::merge_trae_consecutive_roles(std::mem::take(msgs));
         *msgs = merged;
     }
-    let mut resp = super::trae_request_builder(ctx, &retry_body)
-        .send()
-        .await
-        .map_err(|e| format!("Trae follow-up request failed: {}", e.without_url()))?;
+    let mut resp = super::send_with_head_timeout(
+        super::trae_request_builder(ctx, &retry_body),
+        "Trae follow-up ",
+    )
+    .await?;
     if !resp.status().is_success() {
         return Err(format!(
             "Trae follow-up returned HTTP {}",
@@ -1131,7 +1135,10 @@ pub(crate) async fn run_qoder_stream(
                     }
                     Ok(Ok(None)) => break 'read_qoder,
                     Ok(Err(e)) => {
-                        interrupted = Some(format!("上游流式传输中断：{}", e.without_url()));
+                        interrupted = Some(format!(
+                            "上游流式传输中断：{}",
+                            super::format_reqwest_error_chain(e)
+                        ));
                         break 'read_qoder;
                     }
                     Err(_) => {

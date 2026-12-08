@@ -453,8 +453,12 @@ impl QwitchDatabase {
         let uid_hash = crypto::compute_uid_hash_hmac(master_key, &envelope.tool_id, &envelope.uid);
 
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        // 账号写入与新号自动入池必须在同一事务里：账号行已 INSERT 而池成员行
+        // 还没写完时崩溃，新号会一直缺席已配置的号池（下次导入同号走 UPDATE 分支
+        // 不会重试入池）。查询/合并可以先于事务进行（只读），事务从首个写入前开启。
+        let tx = conn.unchecked_transaction()?;
 
-        let by_hash: Option<(String, String, Vec<u8>)> = conn
+        let by_hash: Option<(String, String, Vec<u8>)> = tx
             .query_row(
                 "SELECT id, label, encrypted_credential FROM accounts WHERE tool_id = ?1 AND uid_hash = ?2",
                 params![envelope.tool_id, uid_hash],
@@ -468,7 +472,7 @@ impl QwitchDatabase {
         let existing = match by_hash {
             Some(row) => Some(row),
             None if !CredentialEnvelope::is_fallback_uid(&envelope.uid) => {
-                self.find_fallback_row_by_credential_locked(&conn, master_key, envelope)?
+                self.find_fallback_row_by_credential_locked(&tx, master_key, envelope)?
             }
             None => None,
         };
@@ -550,7 +554,7 @@ impl QwitchDatabase {
                 // 会走 INSERT 生成重复账号。这里与 uid_masked 一致地取 merged.uid。
                 let merged_uid_hash =
                     crypto::compute_uid_hash_hmac(master_key, &merged.tool_id, &merged.uid);
-                conn.execute(
+                tx.execute(
                     &update_sql,
                     params![
                         effective_label,
@@ -587,7 +591,7 @@ impl QwitchDatabase {
                     .map(|(m, t)| (Some(m), t))
                     .unwrap_or((None, None));
 
-                conn.execute(
+                tx.execute(
                     "INSERT INTO accounts (
                         id, tool_id, label, account_name, uid_masked, uid_hash, email_masked,
                         status, is_active_on_client, has_local_snapshot, has_api_token,
@@ -616,7 +620,7 @@ impl QwitchDatabase {
 
                 // 自动将新授权/导入的订阅账号同步加入已配置了同工具的号池，继承该工具的模型集合，
                 // 避免新号添加后在 Agent 方案中不参与调度。
-                let mut pool_stmt = conn.prepare(
+                let mut pool_stmt = tx.prepare(
                     "SELECT pm.pool_id, pm.supported_models_json, pm.tier
                      FROM pool_members pm
                      JOIN accounts a ON a.id = pm.account_id
@@ -646,14 +650,14 @@ impl QwitchDatabase {
                     }
                 }
                 for (pool_id, models, tier) in grouped {
-                    let max_prio: i64 = conn.query_row(
+                    let max_prio: i64 = tx.query_row(
                         "SELECT COALESCE(MAX(priority), 0) FROM pool_members WHERE pool_id = ?1",
                         params![pool_id],
                         |r| r.get(0),
                     )?;
                     let pm_id = format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]);
                     let supported_models_json = serde_json::to_string(&models)?;
-                    conn.execute(
+                    tx.execute(
                         "INSERT OR IGNORE INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
                         params![
@@ -670,6 +674,10 @@ impl QwitchDatabase {
             }
         };
 
+        tx.commit()?;
+        // conn guard 必须在此显式释放：tx 借用 conn，guard 到此仍被视作活跃借用，
+        // 不 drop 的话下面的 get_account_summary 再次 lock 同一把 Mutex 会自锁死
+        // （与 apply_doubaowork_claim_block 的「独立作用域再算提示」同一教训）。
         drop(conn);
         self.get_account_summary(&account_id)
     }

@@ -17,5 +17,6 @@ wire_api = "responses"
 experimental_bearer_token = "qwitch-bind-phase0-FIXED"
 http_headers = { "x-openai-actor-authorization" = "qwitch" }
 requires_openai_auth = true
+stream_idle_timeout_ms = 600000
 # Catalog 模型清单:
 #   - pool-phase0/deepseek-v4-pro (deepseek-v4-pro, T1×1)

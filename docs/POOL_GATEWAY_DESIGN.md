@@ -110,8 +110,7 @@ pub enum IrPart {
    - **跨梯队铁律**：严格按 **`T1 主力档 → T2 备选降级档 → T3 付费兜底档（API Key 强制锁定）`** 分层；只要 T1 存在健康成员，绝不降级至 T2 / T3。
    - **梯队内部策略**：
      - `quota_first`（**同工具水位优先**）：不同工具额度量纲不同，跨工具严守用户编排顺位，**仅在同类型工具多账号间按 `quota_snapshots` 剩余水位降序竞争**；
-     - `drain`（**单号优先耗尽**）：在当前最高可用梯队内持续锁定最靠前可用账号直到耗尽/冷却，最大化上游 Prompt Cache 命中率；
-     - `order`（**固定顺位**）：严格按梯队与成员 `priority` 顺序顺延；
+     - `order`（**固定顺位**）：严格按梯队与成员 `priority` 顺序顺延（历史 `drain`「单号优先耗尽」与 `order` 行为一致，已合并，旧值读入时自动归一为 `order`）；
      - `round_robin`（**均衡轮询**）：在当前最高可用梯队内轮转分摊并发压力。
 3. **会话亲和（Session Affinity）覆盖**：
    - 提取会话键：优先 `X-Conversation-ID` / `session_id` / OpenCode session header，缺失时取首条用户消息摘要哈希；
@@ -236,7 +235,7 @@ CREATE TABLE IF NOT EXISTS account_pools (
     slug TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
     description TEXT,
-    strategy TEXT NOT NULL DEFAULT 'quota_first',      -- quota_first(同工具水位) | drain | order | round_robin
+    strategy TEXT NOT NULL DEFAULT 'quota_first',      -- quota_first(同工具水位) | order | round_robin（历史 drain 读入归一为 order）
     affinity_mode TEXT NOT NULL DEFAULT 'auto_cache',  -- auto_cache | session | turn | off
     skip_active_client_account INTEGER NOT NULL DEFAULT 1,
     cooldown_seconds INTEGER NOT NULL DEFAULT 60,

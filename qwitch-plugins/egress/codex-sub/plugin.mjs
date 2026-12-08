@@ -62,6 +62,17 @@ function readLocalAccessToken() {
   }
 }
 
+function formatError(err) {
+  const parts = [];
+  let cur = err;
+  while (cur && parts.length < 6) {
+    const msg = cur instanceof Error ? cur.message || String(cur) : String(cur);
+    if (msg && parts[parts.length - 1] !== msg) parts.push(msg);
+    cur = cur && typeof cur === "object" ? cur.cause : null;
+  }
+  return parts.join(": ") || String(err);
+}
+
 rl.on("line", async (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
@@ -166,7 +177,7 @@ rl.on("line", async (line) => {
       finish(0);
     } catch (err) {
       process.stdout.write(
-        JSON.stringify({ event: "error", code: "network_error", message: String(err) }) + "\n"
+        JSON.stringify({ event: "error", code: "network_error", message: formatError(err) }) + "\n"
       );
       finish(1);
     }

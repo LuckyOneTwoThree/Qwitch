@@ -1013,9 +1013,13 @@ impl QoderStreamWriter {
             }
             finish = Some(json!("tool_calls"));
         }
-        // 原生通道给了调用但上游没报结束原因时，也要如实标成 tool_calls，
-        // 否则客户端会按 stop 收尾、把这一轮当纯文本结束
-        if native_present && finish.is_none() {
+        // 原生通道给了调用 → 结束原因必须**无条件**标成 tool_calls。
+        //
+        // 上游 Qoder 常常在已经给出结构化调用之后仍然报 `finish_reason:"stop"`；
+        // 旧实现只在「上游完全没报结束原因」时才纠正，于是这类回合以 stop 收尾。
+        // 客户端按 OpenAI 语义把 stop 当成「本轮没有工具调用」→ 整条工具调用被丢弃，
+        // Agent 卡住不执行（Trae 路径一直是无条件纠正的，这里对齐）。
+        if native_present {
             finish = Some(json!("tool_calls"));
         }
         let finish = finish.unwrap_or_else(|| json!("stop"));
@@ -1329,9 +1333,52 @@ mod tests {
         assert!(streamed.trim_end().ends_with("data: [DONE]"), "{streamed}");
     }
 
+    /// 上游给了结构化调用、却又报 `finish_reason:"stop"` 时，结束原因必须**纠正**成
+    /// `tool_calls`。
+    ///
+    /// 旧实现只在「上游完全没报结束原因」时才纠正，于是这类回合以 stop 收尾；
+    /// 客户端按 OpenAI 语义把 stop 当成「本轮没有工具调用」→ 整条工具调用被丢弃，
+    /// Agent 卡住不执行。
+    const QODER_NATIVE_CALL_WITH_STOP: &str = concat!(
+        "data: {\"statusCodeValue\":200,\"body\":\"{\\\"choices\\\":[{\\\"delta\\\":{\\\"tool_calls\\\":[{\\\"index\\\":0,\\\"id\\\":\\\"call_x\\\",\\\"type\\\":\\\"function\\\",\\\"function\\\":{\\\"name\\\":\\\"bash\\\",\\\"arguments\\\":\\\"{}\\\"}}]}}]}\"}\n\n",
+        "data: {\"statusCodeValue\":200,\"body\":\"{\\\"choices\\\":[{\\\"delta\\\":{},\\\"finish_reason\\\":\\\"stop\\\"}]}\"}\n\n",
+        "data: {\"statusCodeValue\":200,\"body\":\"[DONE]\",\"statusCode\":\"OK\"}\n\n",
+    );
+
     #[test]
-    fn qoder_stream_emits_text_incrementally() {
-        let streamed = feed_qoder(QODER_SAMPLE, &[]);
+    fn qoder_native_tool_call_overrides_upstream_stop_finish_reason() {
+        let streamed = feed_qoder(QODER_NATIVE_CALL_WITH_STOP, &["bash"]);
+        assert!(
+            streamed.contains("\"tool_calls\""),
+            "原生调用应透传: {streamed}"
+        );
+        assert!(
+            streamed.contains("\"finish_reason\":\"tool_calls\""),
+            "有原生调用却以 stop 收尾，客户端会丢弃工具调用: {streamed}"
+        );
+        assert!(
+            !streamed.contains("\"finish_reason\":\"stop\""),
+            "结束原因未被纠正: {streamed}"
+        );
+        // 整段路径必须给出同样的语义
+        let buffered = super::super::qoder_sse_to_openai(
+            QODER_NATIVE_CALL_WITH_STOP,
+            "m",
+            &["bash".to_string()],
+        );
+        assert!(
+            buffered.contains("\"finish_reason\":\"tool_calls\""),
+            "整段路径同样要纠正: {buffered}"
+        );
+        assert_eq!(
+            summarize(&streamed),
+            summarize(&buffered),
+            "逐帧与整段语义不一致\nstreamed:\n{streamed}\nbuffered:\n{buffered}"
+        );
+    }
+
+    #[test]
+    fn qoder_stream_emits_text_incrementally() {        let streamed = feed_qoder(QODER_SAMPLE, &[]);
         let content_chunks = streamed
             .lines()
             .filter_map(|l| l.strip_prefix("data: "))

@@ -4267,9 +4267,13 @@ fn qoder_sse_to_openai(raw: &str, model: &str, tool_names: &[String]) -> String 
         }
         finish_reason = Some(json!("tool_calls"));
     }
-    // 原生通道给了调用但上游没报结束原因时，也要如实标成 tool_calls，
-    // 否则客户端会按 stop 收尾、把这一轮当纯文本结束
-    if saw_native && finish_reason.is_none() {
+    // 原生通道给了调用 → 结束原因必须**无条件**标成 tool_calls。
+    //
+    // 上游 Qoder 常常在已经给出结构化调用之后仍然报 `finish_reason:"stop"`；
+    // 旧实现只在「上游完全没报结束原因」时才纠正，于是这类回合以 stop 收尾。
+    // 客户端按 OpenAI 语义把 stop 当成「本轮没有工具调用」→ 整条工具调用被丢弃，
+    // Agent 卡住不执行（Trae 路径一直是无条件纠正的，这里对齐）。
+    if saw_native {
         finish_reason = Some(json!("tool_calls"));
     }
     // 结束帧：带上 finish_reason 与累积到的 usage（Qoder 的 usage 常在 finish 之后的
@@ -4822,14 +4826,70 @@ fn merge_trae_native_calls(acc: &mut Vec<TraeNativeCall>, frames: &[Value]) {
 }
 
 fn merge_trae_arguments(accumulated: &mut String, next: &str) {
-    if next.is_empty() || accumulated.starts_with(next) {
-        return; // 空片，或同一段被重复下发
+    merge_tool_arguments(accumulated, next);
+}
+
+/// 工具调用参数的「增量分片 / 全量快照」合并。
+///
+/// 上游对同一段 `arguments` 有两种下发方式：
+/// - **增量分片**：`{"pa` + `th":"a"}`，必须拼接；
+/// - **全量快照**：每帧都重复完整的 `{"path":"a"}`，必须**替换**而不是拼接。
+///
+/// 旧实现一律 `push_str`，于是下面两种常见上游形态都会把参数拼成
+/// `{"path":"a"}{"path":"a"}` 这种非法 JSON，客户端解析失败 → 工具调用整轮崩掉：
+/// 1. 同一帧里 `delta.tool_calls` 与 `choices[0].tool_calls` **双通道各给一份**；
+/// 2. 上游每帧回**全量快照**而不是分片。
+///
+/// 另一类历史缺陷：累计值已经是完整 JSON、后续又来一个尾片段时，旧实现把整个参数
+/// **替换**成那个片段（参数丢失）；这里改成保留并追加。
+///
+/// 判定顺序：
+/// 1. 空片段 → 忽略；
+/// 2. 累计为空 → 直接写入；
+/// 3. 累计以新片段开头 → 同一段被重复下发，忽略；
+/// 4. 新片段本身是完整 JSON 对象 → 全量快照，替换；
+/// 5. 累计是空对象占位（Anthropic `content_block_start.input` 的 `{}`）→ 替换；
+/// 6. 其余 → 增量分片，拼接。
+fn merge_tool_arguments(accumulated: &mut String, next: &str) {
+    if next.is_empty() {
+        return;
     }
-    if next.starts_with(accumulated.as_str()) || is_complete_json(accumulated) {
+    if accumulated.is_empty() {
+        accumulated.push_str(next);
+        return;
+    }
+    if accumulated.starts_with(next) {
+        return; // 同一段被重复下发
+    }
+    if is_complete_json_object(next) {
         *accumulated = next.to_string(); // 全量快照
-    } else {
-        accumulated.push_str(next); // 增量片段
+        return;
     }
+    if is_empty_json_object(accumulated) {
+        *accumulated = next.to_string(); // 占位空对象 → 用真实参数替换
+        return;
+    }
+    accumulated.push_str(next); // 增量片段
+}
+
+/// 参数是否是一个完整的 JSON **对象**（工具参数必然是对象；数组/标量不算全量快照）。
+fn is_complete_json_object(text: &str) -> bool {
+    let trimmed = text.trim();
+    matches!(serde_json::from_str::<Value>(trimmed), Ok(Value::Object(_)))
+}
+
+fn is_empty_json_object(text: &str) -> bool {
+    text.trim() == "{}"
+}
+
+/// 从 Anthropic 的 `content_block_start` 里取出工具参数的完整对象
+/// （`content_block.input`）。空对象占位（`{}`）不算——那只是「参数走增量帧」的信号。
+fn anthropic_tool_input_seed(v: &Value) -> Option<String> {
+    let obj = v.pointer("/content_block/input").and_then(Value::as_object)?;
+    if obj.is_empty() {
+        return None;
+    }
+    Some(Value::Object(obj.clone()).to_string())
 }
 
 fn is_complete_json(text: &str) -> bool {
@@ -5196,7 +5256,7 @@ async fn drain_openai_events_to_anthropic(
                     if !name.is_empty() {
                         slot.2 = name;
                     }
-                    slot.3.push_str(&args);
+                    merge_tool_arguments(&mut slot.3, &args);
                 }
             }
             if let Some(fr) = v
@@ -5465,6 +5525,15 @@ async fn drain_anthropic_events_to_openai(
                         if !st.tools.iter().any(|e| e.0 == bi) {
                             st.tools.push((bi, idv, name, String::new()));
                         }
+                        // Anthropic 允许把工具参数的完整对象直接放在
+                        // `content_block.input` 里。只认 `input_json_delta` 的实现会把这
+                        // 部分参数整个丢掉 —— 不发增量帧的上游于是交出「参数为空」的
+                        // 工具调用，客户端拿到空参数直接失败。
+                        if let Some(seed) = anthropic_tool_input_seed(&v) {
+                            if let Some(e) = st.tools.iter_mut().find(|e| e.0 == bi) {
+                                merge_tool_arguments(&mut e.3, &seed);
+                            }
+                        }
                     }
                 }
                 "content_block_delta" => {
@@ -5483,7 +5552,7 @@ async fn drain_anthropic_events_to_openai(
                     if let Some(pj) = v.pointer("/delta/partial_json").and_then(Value::as_str) {
                         let bi = v.get("index").and_then(Value::as_i64).unwrap_or(0);
                         if let Some(e) = st.tools.iter_mut().find(|e| e.0 == bi) {
-                            e.3.push_str(pj);
+                            merge_tool_arguments(&mut e.3, pj);
                         }
                     }
                 }
@@ -5974,7 +6043,7 @@ async fn drain_openai_events_to_responses(
                 if !name.is_empty() {
                     slot.2 = name;
                 }
-                slot.3.push_str(&args);
+                merge_tool_arguments(&mut slot.3, &args);
             }
             if let Some(o) = v
                 .pointer("/usage/completion_tokens")
@@ -6040,6 +6109,11 @@ async fn drain_anthropic_events_to_responses(
                         let slot = resp_tool_slot(st, bi);
                         slot.1 = idv;
                         slot.2 = name;
+                        // 完整参数可能直接放在 content_block.input 里（见
+                        // anthropic_tool_input_seed 的说明）。
+                        if let Some(seed) = anthropic_tool_input_seed(&v) {
+                            merge_tool_arguments(&mut resp_tool_slot(st, bi).3, &seed);
+                        }
                     }
                 }
                 "content_block_delta" => {
@@ -6053,7 +6127,7 @@ async fn drain_anthropic_events_to_responses(
                     }
                     if let Some(pj) = v.pointer("/delta/partial_json").and_then(Value::as_str) {
                         let bi = v.get("index").and_then(Value::as_i64).unwrap_or(0);
-                        resp_tool_slot(st, bi).3.push_str(pj);
+                        merge_tool_arguments(&mut resp_tool_slot(st, bi).3, pj);
                     }
                 }
                 "message_start" => {
@@ -7094,7 +7168,7 @@ fn parse_upstream_response_body_raw(body_txt: &str, model: &str) -> IrResponse {
                 if !name.is_empty() {
                     entry.1 = name;
                 }
-                entry.2.push_str(&args);
+                merge_tool_arguments(&mut entry.2, &args);
             }
         }
 
@@ -7125,6 +7199,12 @@ fn parse_upstream_response_body_raw(body_txt: &str, model: &str) -> IrResponse {
                         .unwrap_or("")
                         .to_string();
                     tool_calls_map.insert(idx, (id, name, String::new()));
+                    // 非流式上游也可能把完整参数放在 content_block.input 里。
+                    if let Some(seed) = anthropic_tool_input_seed(&chunk) {
+                        if let Some(entry) = tool_calls_map.get_mut(&idx) {
+                            merge_tool_arguments(&mut entry.2, &seed);
+                        }
+                    }
                 }
             }
             Some("content_block_delta") => {
@@ -7146,7 +7226,7 @@ fn parse_upstream_response_body_raw(body_txt: &str, model: &str) -> IrResponse {
                                 let entry = tool_calls_map.entry(idx).or_insert_with(|| {
                                     (format!("call_{idx}"), String::new(), String::new())
                                 });
-                                entry.2.push_str(s);
+                                merge_tool_arguments(&mut entry.2, s);
                             }
                         }
                         _ => {
@@ -10708,6 +10788,150 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn openai_dual_channel_tool_arguments_are_not_duplicated() {
+        // 回归：同一帧里 `delta.tool_calls` 与 `choices[0].tool_calls` 双通道各给一份参数，
+        // 旧实现无差别 push_str → 参数被拼成 `{"path":"a.txt"}{"path":"a.txt"}`，
+        // 客户端解析非法 JSON，工具调用整轮失败。
+        let mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_raw(
+                        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}]},\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}]}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+                        "text/event-stream",
+                    ),
+            )
+            .mount(&mock)
+            .await;
+        let (_db, rt, port, root, model_id) = spawn_gateway_with_custom_account(
+            "custom_api_key",
+            "deepseek-v4-pro",
+            mock.uri(),
+            "dc1",
+        )
+        .await;
+        let resp = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/v1/messages"))
+            .bearer_auth("qwitch-bind-claude-desktop")
+            .json(&json!({
+                "model": model_id,
+                "stream": true,
+                "max_tokens": 64,
+                "messages": [{"role": "user", "content": "read a.txt"}],
+                "tools": [{"name": "read_file", "input_schema": {"type": "object", "properties": {}}}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let body = resp.text().await.unwrap();
+        assert!(body.contains("tool_use"), "body: {body}");
+        assert_eq!(
+            body.matches("a.txt").count(),
+            1,
+            "工具参数被重复下发（双通道拼接）：{body}"
+        );
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn openai_repeated_full_snapshot_tool_arguments_replace_instead_of_concatenating() {
+        // 回归：上游每帧回**全量快照**而不是分片时，旧实现把完整 JSON 一段段拼起来，
+        // 客户端拿到的是非法 JSON。
+        let mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_raw(
+                        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}]}}]}\n\ndata: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\",\\\"mode\\\":\\\"r\\\"}\"}}]}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+                        "text/event-stream",
+                    ),
+            )
+            .mount(&mock)
+            .await;
+        let (_db, rt, port, root, model_id) = spawn_gateway_with_custom_account(
+            "custom_api_key",
+            "deepseek-v4-pro",
+            mock.uri(),
+            "dc2",
+        )
+        .await;
+        let resp = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/v1/messages"))
+            .bearer_auth("qwitch-bind-claude-desktop")
+            .json(&json!({
+                "model": model_id,
+                "stream": true,
+                "max_tokens": 64,
+                "messages": [{"role": "user", "content": "read a.txt"}],
+                "tools": [{"name": "read_file", "input_schema": {"type": "object", "properties": {}}}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let body = resp.text().await.unwrap();
+        assert!(body.contains("tool_use"), "body: {body}");
+        assert_eq!(
+            body.matches("a.txt").count(),
+            1,
+            "全量快照被当成增量拼接了：{body}"
+        );
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn anthropic_tool_input_in_content_block_start_reaches_openai_client() {
+        // 回归：Anthropic 上游把完整参数放在 `content_block.input`、不发
+        // `input_json_delta` 时，旧实现交出「参数为空」的工具调用 → 客户端拿到空参数
+        // 直接失败。
+        let mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_raw(
+                        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read_file\",\"input\":{\"path\":\"a.txt\"}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":3}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+                        "text/event-stream",
+                    ),
+            )
+            .mount(&mock)
+            .await;
+        let (_db, rt, port, root, model_id) =
+            spawn_gateway_with_custom_account("minimax_code_cn", "MiniMax-M2.5", mock.uri(), "cai")
+                .await;
+        let resp = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .bearer_auth("qwitch-bind-opencode")
+            .json(&json!({
+                "model": model_id,
+                "stream": true,
+                "messages": [{"role": "user", "content": "read a.txt"}],
+                "tools": [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object", "properties": {}}}}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let body = resp.text().await.unwrap();
+        assert!(body.contains("tool_calls"), "body: {body}");
+        assert!(body.contains("read_file"), "body: {body}");
+        assert!(
+            body.contains("a.txt"),
+            "content_block.input 里的工具参数被丢掉了：{body}"
+        );
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
     async fn cross_protocol_tool_calls_anthropic_client_from_openai_upstream() {
         let mock = MockServer::start().await;
         Mock::given(method("POST"))
@@ -12195,6 +12419,78 @@ mod tests {
         assert!(
             openai_frame_tool_calls(&json!({"choices":[{"delta":{"content":"hi"}}]})).is_empty()
         );
+    }
+
+    #[test]
+    fn tool_argument_merge_distinguishes_snapshot_from_fragment() {
+        // 增量分片：必须拼接
+        let mut acc = String::new();
+        merge_tool_arguments(&mut acc, "{\"pa");
+        merge_tool_arguments(&mut acc, "th\":\"a.txt\"}");
+        assert_eq!(acc, "{\"path\":\"a.txt\"}");
+
+        // 全量快照重复下发：必须替换而不是拼接（否则拼出非法 JSON）
+        let mut acc = String::new();
+        merge_tool_arguments(&mut acc, "{\"path\":\"a.txt\"}");
+        merge_tool_arguments(&mut acc, "{\"path\":\"a.txt\"}");
+        assert_eq!(acc, "{\"path\":\"a.txt\"}");
+
+        // 全量快照逐帧变长：后一帧是更完整的快照，必须替换而不是拼接
+        let mut acc = String::new();
+        merge_tool_arguments(&mut acc, "{\"path\":\"a.txt\"}");
+        merge_tool_arguments(&mut acc, "{\"path\":\"a.txt\",\"mode\":\"r\"}");
+        assert_eq!(acc, "{\"path\":\"a.txt\",\"mode\":\"r\"}");
+
+        // 同一分片重复下发：忽略
+        let mut acc = String::new();
+        merge_tool_arguments(&mut acc, "{\"pa");
+        merge_tool_arguments(&mut acc, "{\"pa");
+        assert_eq!(acc, "{\"pa");
+
+        // 空对象占位（Anthropic content_block_start.input = {}）→ 用真实参数替换
+        let mut acc = String::new();
+        merge_tool_arguments(&mut acc, "{}");
+        merge_tool_arguments(&mut acc, "{\"path\":\"a.txt\"}");
+        assert_eq!(acc, "{\"path\":\"a.txt\"}");
+
+        // 空分片忽略
+        let mut acc = String::new();
+        merge_tool_arguments(&mut acc, "{\"path\":\"a.txt\"}");
+        merge_tool_arguments(&mut acc, "");
+        assert_eq!(acc, "{\"path\":\"a.txt\"}");
+    }
+
+    #[test]
+    fn tool_argument_merge_keeps_complete_json_when_tail_fragment_arrives() {
+        // 回归：累计已是完整 JSON、再来尾片段时，旧实现把参数**整体替换**成那个片段
+        // （参数丢失）；现在必须两者都保留。
+        let mut acc = String::new();
+        merge_tool_arguments(&mut acc, "{\"path\":\"a.txt\"}");
+        merge_tool_arguments(&mut acc, ",\"mode\":\"r\"}");
+        assert!(
+            acc.contains("\"path\":\"a.txt\""),
+            "完整 JSON 被尾片段覆盖了: {acc}"
+        );
+        assert!(acc.contains("\"mode\":\"r\""), "尾片段被丢弃了: {acc}");
+
+        // Trae 原生调用路径走同一个合并函数，语义必须一致
+        let mut acc = String::new();
+        merge_trae_arguments(&mut acc, "{\"path\":\"a.txt\"}");
+        merge_trae_arguments(&mut acc, ",\"mode\":\"r\"}");
+        assert!(
+            acc.contains("\"path\":\"a.txt\""),
+            "Trae 路径下完整 JSON 被尾片段覆盖了: {acc}"
+        );
+    }
+
+    #[test]
+    fn anthropic_tool_input_seed_ignores_empty_placeholder() {
+        // 空对象只是「参数走增量帧」的信号，不能当成真实参数
+        assert!(anthropic_tool_input_seed(&json!({"content_block":{"input":{}}})).is_none());
+        assert!(anthropic_tool_input_seed(&json!({"content_block":{"type":"tool_use"}})).is_none());
+        let seed = anthropic_tool_input_seed(&json!({"content_block":{"input":{"path":"a.txt"}}}))
+            .expect("seed");
+        assert!(seed.contains("\"path\":\"a.txt\""), "{seed}");
     }
 
     #[test]

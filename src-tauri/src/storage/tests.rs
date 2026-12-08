@@ -994,6 +994,39 @@ fn legacy_pii_migration_masks_labels_and_logs_once() {
 }
 
 #[test]
+fn log_params_and_migration_sanitize_pii_in_message_params() {
+    let dir = temp_data_dir("pii_params");
+    let db = QwitchDatabase::open(&dir.join("qwitch.db")).expect("open");
+    let key = [44u8; 32];
+
+    let raw_params = crate::storage::log_params(&[
+        ("label", "alice@corp.com"),
+        ("detail", "Bearer sk-secret1234567890"),
+    ]);
+    assert!(!raw_params.contains("alice@corp.com"));
+    assert!(!raw_params.contains("sk-secret1234567890"));
+
+    // 模拟历史库直接写入未脱敏的 message_params
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO action_logs (account_id, tool_id, action_type, result_status, error_code, message_sanitized, message_key, message_params, created_at)
+             VALUES (NULL, 'trae_cn', 'switch', 'failed', NULL, 'msg', 'log.key', ?1, '2026-12-01T00:00:00Z')",
+            rusqlite::params![r#"{"label":"bob@example.com","detail":"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig"}"#],
+        )
+        .unwrap();
+    }
+
+    db.migrate_legacy_pii(&key).expect("migrate");
+    let logs = db.list_action_logs(LogScope::Active, 10, 0, None).unwrap();
+    let stored = logs[0].message_params.as_deref().unwrap();
+    assert!(!stored.contains("bob@example.com"), "email leaked: {stored}");
+    assert!(!stored.contains("eyJhbGciOiJIUzI1NiJ9"), "jwt leaked: {stored}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn bind_recovers_paused_and_expired_with_token_clean_db_skips_bak_and_tz_snapshot_sort() {
     // 1. 干净空库执行 PII 迁移不生成冗余 .bak，且不误伤 "Work @ Office"
     let dir = temp_data_dir("clean_pii");

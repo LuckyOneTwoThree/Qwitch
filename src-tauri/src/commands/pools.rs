@@ -7,7 +7,7 @@ use crate::agent_wiring::{
     inspect_all_agent_bindings, list_ingress_agent_ids, reconcile_pending_restarts_with_snapshot,
     restart_agent_process_for, take_process_snapshot, unbind_and_restore_agent_for,
 };
-use crate::commands::{load_app_settings, AppState, SETTINGS_KEY};
+use crate::commands::{AppState, SETTINGS_KEY};
 use crate::domain::{
     AccountPool, AgentBinding, AgentId, CreatePoolInput, MemberTier, PoolStrategy,
     PoolWorkspaceState, RunPoolSimulationInput, RunPoolSimulationResult, TargetAgentId,
@@ -628,13 +628,13 @@ pub async fn update_gateway_port_cmd(
     let gateway = Arc::clone(&state.gateway);
     let (sync_errors, ws) = run_gated_pool_blocking(move || {
         // 先持久化已生效的端口，避免后续单个 Agent 写入失败导致运行时端口与持久化配置失步
-        {
-            let mut settings = load_app_settings(&db);
+        let _ = db.update_json_setting(SETTINGS_KEY, |raw| {
+            let mut settings = raw
+                .and_then(|j| serde_json::from_str::<crate::domain::AppSettingsDto>(j).ok())
+                .unwrap_or_default();
             settings.gateway_port = port;
-            if let Ok(json) = serde_json::to_string(&settings) {
-                let _ = db.set_setting(SETTINGS_KEY, &json);
-            }
-        }
+            Ok(Some(serde_json::to_string(&settings)?))
+        });
         // 重新同步已挂载 Agent 配置端口（单个失败不中断其余 Agent，并汇总回报）
         let ws = build_workspace_state(&db, &master_key, &gateway)?;
         let mut sync_errors: Vec<String> = Vec::new();

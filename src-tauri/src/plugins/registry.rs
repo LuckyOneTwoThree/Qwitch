@@ -625,6 +625,10 @@ impl PluginRegistry {
         // 同 ID 热覆盖时必须同时摘掉旧 transport 句柄与旧注册视图，
         // 否则新插件传输层构建失败时，网关仍会继续使用上一版（甚至内置）transport。
         self.egress_transports.remove(&id);
+        let prev_was_builtin = self
+            .records
+            .get(&id)
+            .is_some_and(|r| r.source == PluginSource::Builtin);
         let previous = self.registered_egress.remove(&id);
         self.records.insert(
             id.clone(),
@@ -641,6 +645,10 @@ impl PluginRegistry {
         if let Some(mut entry) = previous {
             entry.manifest = self.records.get(&id).map(|r| r.manifest.clone());
             entry.transport = None;
+            if !prev_was_builtin {
+                entry.adapter = None;
+                entry.discoverer = None;
+            }
             self.registered_egress.insert(id, entry);
         }
         Ok(())

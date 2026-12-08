@@ -1277,6 +1277,7 @@ impl QwitchDatabase {
     }
 
     pub fn migrate_legacy_pii(&self, master_key: &[u8; 32]) -> Result<(), StorageError> {
+        self.migrate_legacy_pii_params()?;
         const FLAG: &str = "migration.pii_v1";
         if self.get_setting(FLAG)?.is_some() {
             return Ok(());
@@ -1412,6 +1413,59 @@ impl QwitchDatabase {
             let _ = std::fs::remove_file(&backup);
         }
         tx_res
+    }
+
+    /// 一次性存量清理：`action_logs.message_params` 中的邮箱/手机号/令牌脱敏。
+    pub fn migrate_legacy_pii_params(&self) -> Result<(), StorageError> {
+        const FLAG: &str = "migration.pii_params_v1";
+        if self.get_setting(FLAG)?.is_some() {
+            return Ok(());
+        }
+
+        let updates = {
+            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let mut updates = Vec::new();
+            let mut last_id = 0i64;
+            let mut stmt = conn.prepare(
+                "SELECT id, message_params FROM action_logs WHERE message_params IS NOT NULL AND id > ?1 ORDER BY id ASC LIMIT 500",
+            )?;
+            loop {
+                let batch = stmt
+                    .query_map(params![last_id], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                if batch.is_empty() {
+                    break;
+                }
+                for (id, raw) in batch {
+                    last_id = id;
+                    let sanitized = logs::sanitize_message_params_json(&raw);
+                    if sanitized != raw {
+                        updates.push((id, sanitized));
+                    }
+                }
+            }
+            updates
+        };
+
+        let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let tx = conn.transaction()?;
+        for (id, sanitized) in updates {
+            tx.execute(
+                "UPDATE action_logs SET message_params = ?1 WHERE id = ?2",
+                params![sanitized, id],
+            )?;
+        }
+        let now = Utc::now().to_rfc3339();
+        tx.execute(
+            "INSERT INTO app_settings (key, value_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            params![FLAG, "\"done\"", now],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// 取最近若干条账号密文样本，用于主密钥多样本容错校验。

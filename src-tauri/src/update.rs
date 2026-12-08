@@ -669,12 +669,9 @@ pub async fn download_and_install_update(
         if let Err(e) = spawn_result {
             #[cfg(target_os = "windows")]
             if e.raw_os_error() == Some(740) {
-                // ERROR_ELEVATION_REQUIRED: 需要 UAC 提权时改走 cmd /C start 触发 ShellExecute 提权提示
-                let mut shell_cmd = tokio::process::Command::new("cmd");
-                shell_cmd.args(["/C", "start", ""]);
-                shell_cmd.arg(&path);
-                crate::platform::hide_console_tokio(&mut shell_cmd);
-                if let Err(e2) = shell_cmd.spawn() {
+                // ERROR_ELEVATION_REQUIRED: 直接调用 Win32 ShellExecuteW("runas") 提权，
+                // 避免经过 cmd /C start 时 %TEMP% 路径中的 `&` 等元字符被拆分。
+                if let Err(e2) = launch_windows_elevated(&path) {
                     let _ = std::fs::remove_file(&path);
                     return Err(format!("ERR_UPDATE_ELEVATED_LAUNCH_FAILED|{e2}"));
                 }
@@ -697,6 +694,43 @@ pub async fn download_and_install_update(
 
         Ok("安装程序已启动，Qwitch 即将退出以完成更新".to_string())
     }
+}
+
+#[cfg(target_os = "windows")]
+fn launch_windows_elevated(path: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut core::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+    let op: Vec<u16> = "runas\0".encode_utf16().collect();
+    let file: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SW_SHOWNORMAL = 1; 返回值 > 32 表示成功
+    let rc = unsafe {
+        ShellExecuteW(
+            core::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            core::ptr::null(),
+            core::ptr::null(),
+            1,
+        )
+    };
+    if rc <= 32 {
+        return Err(format!("ShellExecuteW failed with code {rc}"));
+    }
+    Ok(())
 }
 
 /// macOS：用系统默认浏览器打开架构对应的 DMG 或 Release 页面。

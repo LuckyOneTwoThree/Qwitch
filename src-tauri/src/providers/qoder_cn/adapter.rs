@@ -811,7 +811,25 @@ impl QoderAdapter {
                 else {
                     return Ok(None);
                 };
-                (rt, None)
+                let snapshot_exp = files
+                    .get("decrypted_expires_at.txt")
+                    .and_then(|b64| BASE64.decode(b64).ok())
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+                    .or_else(|| {
+                        let tok = files
+                            .get("decrypted_token.txt")
+                            .and_then(|b64| BASE64.decode(b64).ok())
+                            .and_then(|bytes| String::from_utf8(bytes).ok())?;
+                        let payload_b64 = tok.trim().split('.').nth(1)?;
+                        let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                            .decode(payload_b64)
+                            .or_else(|_| BASE64.decode(payload_b64))
+                            .ok()?;
+                        let claims: Value = serde_json::from_slice(&decoded).ok()?;
+                        claims.get("exp").and_then(Value::as_i64)
+                    });
+                (rt, snapshot_exp)
             }
             _ => return Ok(None),
         };
@@ -902,6 +920,12 @@ impl QoderAdapter {
                     "decrypted_refresh_token.txt".to_string(),
                     BASE64.encode(new_refresh.as_bytes()),
                 );
+                if let Some(exp) = new_expires_at {
+                    files.insert(
+                        "decrypted_expires_at.txt".to_string(),
+                        BASE64.encode(exp.to_string().as_bytes()),
+                    );
+                }
             }
             _ => {}
         }
@@ -1923,6 +1947,62 @@ mod capture_snapshot_tests {
                         .decode(files.get("decrypted_refresh_token.txt").unwrap())
                         .unwrap(),
                     b"new_snap_rt"
+                );
+                assert!(files.contains_key("decrypted_expires_at.txt"));
+            }
+            _ => panic!("expected LocalSnapshot"),
+        }
+    }
+
+    #[tokio::test]
+    async fn local_snapshot_near_expiry_rotates_via_non_forced_refresh() {
+        use super::*;
+        use crate::adapter::ToolAdapter;
+        use crate::domain::{CredentialEnvelope, CredentialPayload};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/deviceToken/refresh"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "token": "rotated_tok",
+                "refresh_token": "rotated_rt",
+                "expires_in": 7200
+            })))
+            .mount(&server)
+            .await;
+
+        let adapter = QoderAdapter::with_base_url(server.uri());
+        let mut files = std::collections::HashMap::new();
+        files.insert("decrypted_token.txt".to_string(), BASE64.encode(b"old_tok"));
+        files.insert(
+            "decrypted_refresh_token.txt".to_string(),
+            BASE64.encode(b"old_rt"),
+        );
+        let near_exp = Utc::now().timestamp_millis() + 60_000;
+        files.insert(
+            "decrypted_expires_at.txt".to_string(),
+            BASE64.encode(near_exp.to_string().as_bytes()),
+        );
+        let cred = CredentialEnvelope {
+            tool_id: "qoder_cn".into(),
+            uid: "u_snap_exp".into(),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::LocalSnapshot { files },
+        };
+
+        let refreshed = adapter
+            .refresh_credential(&cred)
+            .await
+            .expect("refresh ok")
+            .expect("near-expiry snapshot must proactively refresh");
+        match refreshed.payload {
+            CredentialPayload::LocalSnapshot { files } => {
+                assert_eq!(
+                    BASE64.decode(files.get("decrypted_token.txt").unwrap()).unwrap(),
+                    b"rotated_tok"
                 );
             }
             _ => panic!("expected LocalSnapshot"),

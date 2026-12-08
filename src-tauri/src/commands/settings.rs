@@ -382,9 +382,16 @@ pub async fn save_app_settings(
         // 运行时探测字段不落盘，仅在返回与广播时按真实系统状态填充
         settings.launch_at_login_warning = None;
 
-        let json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
-        db.set_setting(SETTINGS_KEY, &json)
-            .map_err(|e| e.to_string())?;
+        db.update_json_setting(SETTINGS_KEY, |raw| {
+            let latest_prev = raw
+                .and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
+                .unwrap_or_else(|| previous.clone());
+            // 事务内以最新 gateway_port 为准，避免并发修改端口被本次保存覆盖
+            settings.gateway_port = latest_prev.gateway_port.max(1024);
+            let json = serde_json::to_string(&settings)?;
+            Ok(Some(json))
+        })
+        .map_err(|e| e.to_string())?;
         close_to_tray_cached.store(settings.close_to_tray, std::sync::atomic::Ordering::Relaxed);
         let resolved_locale = crate::i18n::resolve_locale(&settings.locale);
         settings.launch_at_login_warning = crate::i18n::localize_launch_at_login_warning(

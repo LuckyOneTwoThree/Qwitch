@@ -25,7 +25,7 @@ use crate::plugins::{
 use crate::storage::plugins::{StoredCapabilityProbe, StoredPluginState};
 use crate::storage::QwitchDatabase;
 
-use super::{load_app_settings, AppState, SETTINGS_KEY};
+use super::{AppState, SETTINGS_KEY};
 
 const PROBE_TTL_DAYS: i64 = 7;
 
@@ -1036,17 +1036,19 @@ pub async fn remove_external_plugin_cmd(
                 let _ = std::fs::remove_dir_all(&legacy_dir);
             }
         }
-        {
-            let mut settings = load_app_settings(&db);
+        let _ = db.update_json_setting(SETTINGS_KEY, |raw| {
+            let mut settings = raw
+                .and_then(|j| serde_json::from_str::<crate::domain::AppSettingsDto>(j).ok())
+                .unwrap_or_default();
             let trusted_before = settings.trusted_adapters.len();
             settings.trusted_adapters.retain(|id| id != &plugin_id);
             let hash_removed = settings.trusted_adapter_hashes.remove(&plugin_id).is_some();
             if settings.trusted_adapters.len() != trusted_before || hash_removed {
-                if let Ok(json) = serde_json::to_string(&settings) {
-                    let _ = db.set_setting(SETTINGS_KEY, &json);
-                }
+                Ok(Some(serde_json::to_string(&settings)?))
+            } else {
+                Ok(None)
             }
-        }
+        });
         gateway.invalidate_routing_snapshot();
         emit_plugins_updated(&app);
         let _ = app.emit("qwitch://pool-workspace-updated", ());

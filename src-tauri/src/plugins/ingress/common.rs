@@ -851,24 +851,57 @@ fn stash_original_files(
 }
 
 pub(crate) fn upsert_toml_key_line(content: &str, key: &str, new_line: &str) -> String {
-    let prefix = format!("{key} =");
-    let prefix_tight = format!("{key}=");
     let mut replaced = false;
     let mut lines: Vec<String> = Vec::new();
     let mut in_section = false;
+    let mut bracket_depth: i32 = 0;
     for line in content.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with('[') {
+        if bracket_depth == 0 && trimmed.starts_with('[') {
             in_section = true;
         }
-        if !in_section
-            && (trimmed.starts_with(&prefix) || trimmed.starts_with(&prefix_tight))
-            && !replaced
-        {
+        let is_top_level_key = !in_section
+            && bracket_depth == 0
+            && trimmed
+                .split_once('=')
+                .is_some_and(|(lhs, _)| lhs.trim() == key);
+        if is_top_level_key && !replaced {
             lines.push(new_line.to_string());
             replaced = true;
         } else {
             lines.push(line.to_string());
+        }
+        // 更新括号嵌套深度（跳过引号内字符），避免多行数组里的 `[` 被误判为 section 头。
+        let mut in_single = false;
+        let mut in_double = false;
+        let mut escaped = false;
+        for ch in line.chars() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if in_double {
+                if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_double = false;
+                }
+                continue;
+            }
+            if in_single {
+                if ch == '\'' {
+                    in_single = false;
+                }
+                continue;
+            }
+            match ch {
+                '#' => break,
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '[' => bracket_depth += 1,
+                ']' => bracket_depth = (bracket_depth - 1).max(0),
+                _ => {}
+            }
         }
     }
     if !replaced {

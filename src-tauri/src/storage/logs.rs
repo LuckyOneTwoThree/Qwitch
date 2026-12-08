@@ -12,10 +12,23 @@ pub fn log_params(pairs: &[(&str, &str)]) -> String {
     for (key, value) in pairs {
         map.insert(
             (*key).to_string(),
-            serde_json::Value::String((*value).to_string()),
+            serde_json::Value::String(crypto::sanitize_log_message(value)),
         );
     }
     serde_json::Value::Object(map).to_string()
+}
+
+/// 对序列化后的 `message_params` JSON 对象中的字符串值执行脱敏；若非 JSON 对象则整串脱敏。
+pub fn sanitize_message_params_json(raw: &str) -> String {
+    if let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str::<serde_json::Value>(raw) {
+        for val in map.values_mut() {
+            if let serde_json::Value::String(s) = val {
+                *s = crypto::sanitize_log_message(s);
+            }
+        }
+        return serde_json::Value::Object(map).to_string();
+    }
+    crypto::sanitize_log_message(raw)
 }
 
 impl QwitchDatabase {
@@ -58,6 +71,7 @@ impl QwitchDatabase {
         let now = Utc::now().to_rfc3339();
         let err_str = error_code.map(serialize_error_code);
         let message_sanitized = crypto::sanitize_log_message(message_sanitized);
+        let message_params = message_params.map(sanitize_message_params_json);
 
         conn.execute(
             "INSERT INTO action_logs (account_id, tool_id, action_type, result_status, error_code, message_sanitized, message_key, message_params, created_at)

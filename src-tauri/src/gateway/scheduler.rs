@@ -255,6 +255,7 @@ pub fn find_model_policy<'a>(
         .find(|p| crate::domain::split_scoped_model_id(&p.model_id).1 == bare)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn select_candidates_for_request_with_context(
     pool: &AccountPool,
     requested_model: &str,

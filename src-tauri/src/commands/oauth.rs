@@ -1365,9 +1365,6 @@ fn is_allowed_trae_callback_source(raw_url: &str) -> bool {
     let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
         return false;
     };
-    if parsed.scheme() == "http" {
-        return matches!(host.as_str(), "127.0.0.1" | "localhost");
-    }
     if parsed.scheme() != "https" {
         return false;
     }
@@ -1699,6 +1696,13 @@ mod tests {
         let bad_referer =
             "GET /authorize?userJwt=evil HTTP/1.1\r\nReferer: https://evil.example/pwn\r\n\r\n";
         assert!(validate_trae_callback_origin(bad_referer).is_err());
+
+        let bad_localhost =
+            "GET /authorize?userJwt=evil HTTP/1.1\r\nOrigin: http://127.0.0.1:3000\r\n\r\n";
+        assert!(validate_trae_callback_origin(bad_localhost).is_err());
+        let bad_localhost_name =
+            "GET /authorize?userJwt=evil HTTP/1.1\r\nOrigin: http://localhost:3000\r\n\r\n";
+        assert!(validate_trae_callback_origin(bad_localhost_name).is_err());
 
         let hdrs = trae_cors_headers(Some("https://www.trae.cn"));
         assert!(hdrs.contains("Access-Control-Allow-Origin: https://www.trae.cn"));

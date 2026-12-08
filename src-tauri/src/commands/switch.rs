@@ -457,21 +457,30 @@ pub(crate) async fn perform_switch_core(
     // 若在写盘前就把新 RT 落库、而 apply_session 又失败回滚到「预刷新前的旧磁盘会话」，
     // 就会造成「库里是新 RT、磁盘是已被消费的旧 RT」的错配，客户端下次启动直接跳重新登录。
     let mut pending_rotate: Option<crate::domain::CredentialEnvelope> = None;
-    if matches!(summary.tool_id.as_str(), "trae" | "trae_cn") && !cred_reclaimed_from_disk {
-        let now_secs = chrono::Utc::now().timestamp();
-        let needs_pre_refresh = crate::adapter::trae::TraeAdapter::token_exp_secs(&cred)
-            .is_none_or(|exp| exp - now_secs <= 24 * 3600 + 300);
-        if needs_pre_refresh {
-            let lock = gateway.refresh_lock_for(&summary.id);
-            let _guard = lock.lock().await;
-            // 刷新失败（离线 / 令牌已被拒）沿用库内凭据继续切号，行为与历史一致。
-            if let Ok(Some(updated)) = adapter.force_refresh_credential(&cred).await {
-                // 新 RT 仅为内存态；写盘成功后再持久化（见下方 apply 之后）。
-                pending_rotate = Some(updated.clone());
-                cred = updated;
+    let _refresh_guard = if !cred_reclaimed_from_disk {
+        let lock = gateway.refresh_lock_for(&summary.id);
+        let guard = lock.lock_owned().await;
+        // 客户端关闭期间后台保活或网关 401 刷新可能已完成一次性 RT 轮换，必须在锁内重读最新凭据。
+        if let Ok((_, latest_cred)) = db.get_account_credential(master_key, &summary.id) {
+            cred = latest_cred;
+        }
+        if matches!(summary.tool_id.as_str(), "trae" | "trae_cn") {
+            let now_secs = chrono::Utc::now().timestamp();
+            let needs_pre_refresh = crate::adapter::trae::TraeAdapter::token_exp_secs(&cred)
+                .is_none_or(|exp| exp - now_secs <= 24 * 3600 + 300);
+            if needs_pre_refresh {
+                // 刷新失败（离线 / 令牌已被拒）沿用库内凭据继续切号，行为与历史一致。
+                if let Ok(Some(updated)) = adapter.force_refresh_credential(&cred).await {
+                    // 新 RT 仅为内存态；写盘成功后再持久化（见下方 apply 之后）。
+                    pending_rotate = Some(updated.clone());
+                    cred = updated;
+                }
             }
         }
-    }
+        Some(guard)
+    } else {
+        None
+    };
 
     let _ = app.emit(
         "qwitch://switch-progress",
@@ -482,6 +491,7 @@ pub(crate) async fn perform_switch_core(
     );
 
     if let Err(e) = adapter.apply_session(host.as_ref(), &cred).await {
+        drop(_refresh_guard);
         let note = restore_session_note(adapter, host.as_ref(), &backup).await;
         // 预刷新得到的新 RT 已被上游轮换，旧 RT 必然失效。若在这里把它丢掉，库与盘两侧
         // 都只剩失效的旧 RT，下次刷新必然失败，账号会永久失效、只能重新登录。因此即使
@@ -550,6 +560,7 @@ pub(crate) async fn perform_switch_core(
             );
         }
     }
+    drop(_refresh_guard);
 
     let _ = app.emit(
         "qwitch://switch-progress",

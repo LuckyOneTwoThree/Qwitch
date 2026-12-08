@@ -1228,3 +1228,12 @@ fn phase0_agent_wiring_snippets_match_golden() {
         );
     }
 }
+
+#[test]
+fn upsert_toml_key_line_handles_extra_spaces_and_multiline_arrays() {
+    let raw = "arr = [\n  \"[not_a_section]\",\n]\nmodel  = \"old-model\"\n\n[mcp_servers.x]\nurl = \"http://127.0.0.1:1234\"\n";
+    let updated = upsert_toml_key_line(raw, "model", "model = \"new-model\"");
+    assert_eq!(updated.matches("model =").count(), 1);
+    assert!(updated.contains("model = \"new-model\""));
+    assert!(!updated.contains("old-model"));
+}

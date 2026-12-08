@@ -167,11 +167,24 @@ fn ensure_ok_result(value: &Value, method: &str) -> Result<(), AdapterError> {
     }
 }
 
-fn credential_from_value(value: Value) -> Result<CredentialEnvelope, AdapterError> {
-    serde_json::from_value(value).map_err(|e| AdapterError::Unified {
+fn credential_from_value(
+    value: Value,
+    expected_tool_id: &str,
+) -> Result<CredentialEnvelope, AdapterError> {
+    let cred: CredentialEnvelope = serde_json::from_value(value).map_err(|e| AdapterError::Unified {
         code: UnifiedErrorCode::InternalError,
         message: format!("解析插件返回的凭据失败: {e}"),
-    })
+    })?;
+    if cred.tool_id != expected_tool_id {
+        return Err(AdapterError::Unified {
+            code: UnifiedErrorCode::InvalidCredential,
+            message: format!(
+                "插件返回的凭据 tool_id ({}) 与当前插件 ({}) 不匹配",
+                cred.tool_id, expected_tool_id
+            ),
+        });
+    }
+    Ok(cred)
 }
 
 // ---------------------------------------------------------------------------
@@ -541,7 +554,15 @@ async fn open_daemon_call(
         .ok_or_else(|| "daemon 请求缺少 id".to_string())?
         .to_string();
     let (tx, rx) = mpsc::unbounded_channel();
-    if let Ok(mut map) = process.pending.lock() {
+    {
+        let mut map = process
+            .pending
+            .lock()
+            .map_err(|_| "插件 daemon 锁异常".to_string())?;
+        // 在锁内二次确认进程仍存活，消除 acquire() 与插入 pending 之间的 TOCTOU 竞态。
+        if !process.is_alive() {
+            return Err("插件 daemon 已退出".to_string());
+        }
         map.insert(id.clone(), tx);
     }
     process.in_flight.fetch_add(1, Ordering::SeqCst);
@@ -1400,6 +1421,9 @@ impl SubprocessPluginHost {
         let head_timeout = Duration::from_millis(self.entry.timeout_ms.clamp(1000, 120_000));
         let mut status = 502u16;
         let mut headers = HashMap::new();
+        let mut pre_head_chunks: std::collections::VecDeque<Vec<u8>> =
+            std::collections::VecDeque::new();
+        let mut pre_head_bytes = 0usize;
         loop {
             let frame = call.next_frame(head_timeout).await?;
             if let Some(err) = frame.get("error") {
@@ -1429,6 +1453,20 @@ impl SubprocessPluginHost {
                     }
                     break;
                 }
+                Some("chunk") => {
+                    if let Some(b64) = frame.get("dataBase64").and_then(Value::as_str) {
+                        let bytes = BASE64.decode(b64).map_err(|e| {
+                            call.finish();
+                            format!("解码插件 chunk 失败: {e}")
+                        })?;
+                        pre_head_bytes = pre_head_bytes.saturating_add(bytes.len());
+                        if pre_head_bytes > MAX_SUBPROCESS_STREAM_BODY {
+                            call.finish();
+                            return Err("插件流式响应超过大小上限".to_string());
+                        }
+                        pre_head_chunks.push_back(bytes);
+                    }
+                }
                 Some("auth_refreshed") => {
                     if let (Some(patch), Some(tx)) =
                         (frame.get("authPatch").cloned(), auth_patch_tx)
@@ -1456,10 +1494,18 @@ impl SubprocessPluginHost {
         let patch_tx = auth_patch_tx.cloned();
         // 状态用 `Option` 包裹：一旦出错/结束就交还 `None`，后续轮询直接结束流，
         // 避免 unfold 在同一个坏调用上无限重复返回 Err。
-        let body_stream = futures_util::stream::unfold(Some((call, 0usize)), move |state| {
-            let patch_tx = patch_tx.clone();
-            async move {
-                let (mut call, mut sent_bytes) = state?;
+        let body_stream = futures_util::stream::unfold(
+            Some((call, pre_head_bytes, pre_head_chunks)),
+            move |state| {
+                let patch_tx = patch_tx.clone();
+                async move {
+                    let (mut call, mut sent_bytes, mut pre_head_chunks) = state?;
+                    if let Some(bytes) = pre_head_chunks.pop_front() {
+                        return Some((
+                            Ok::<Vec<u8>, std::io::Error>(bytes),
+                            Some((call, sent_bytes, pre_head_chunks)),
+                        ));
+                    }
                 loop {
                     let frame = match call.next_frame(Duration::from_secs(120)).await {
                         Ok(frame) => frame,
@@ -1501,7 +1547,7 @@ impl SubprocessPluginHost {
                                             None,
                                         ));
                                     }
-                                    return Some((Ok(bytes), Some((call, sent_bytes))));
+                                    return Some((Ok(bytes), Some((call, sent_bytes, pre_head_chunks))));
                                 }
                                 Err(e) => {
                                     call.finish();
@@ -1807,7 +1853,7 @@ impl ToolAdapter for SubprocessPluginHost {
             )
             .await
             .map_err(PluginRpcError::into_adapter_error)?;
-        credential_from_value(value)
+        credential_from_value(value, &self.manifest.id)
     }
 
     async fn parse_manual_token(
@@ -1818,7 +1864,7 @@ impl ToolAdapter for SubprocessPluginHost {
             .call_account_rpc("account.parseToken", json!({ "rawInput": raw_input }))
             .await
             .map_err(PluginRpcError::into_adapter_error)?;
-        credential_from_value(value)
+        credential_from_value(value, &self.manifest.id)
     }
 
     async fn inspect_quota(
@@ -1968,7 +2014,7 @@ impl SubprocessPluginHost {
         if value.is_null() {
             return Ok(None);
         }
-        credential_from_value(value).map(Some)
+        credential_from_value(value, &self.manifest.id).map(Some)
     }
 }
 

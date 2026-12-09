@@ -3414,6 +3414,7 @@ dependencies = [
  "base64 0.22.1",
  "cbc",
  "chrono",
+ "flate2",
  "futures-util",
  "hex",
  "hmac 0.12.1",
@@ -3442,6 +3443,7 @@ dependencies = [
  "uuid",
  "winreg",
  "wiremock",
+ "zeroize",
  "zip",
 ]
 

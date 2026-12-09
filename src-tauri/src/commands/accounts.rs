@@ -846,6 +846,9 @@ pub async fn refresh_quota_batch(
     state: State<'_, AppState>,
     account_ids: Vec<String>,
 ) -> Result<(), String> {
+    if super::is_migration_frozen(&state.db) {
+        return Err("ERR_MIGRATION_FROZEN".into());
+    }
     let account_ids = dedup_account_ids(account_ids);
     if account_ids.is_empty() {
         return Ok(());
@@ -956,6 +959,9 @@ pub async fn claim_daily_batch(
     state: State<'_, AppState>,
     account_ids: Vec<String>,
 ) -> Result<(), String> {
+    if super::is_migration_frozen(&state.db) {
+        return Err("ERR_MIGRATION_FROZEN".into());
+    }
     let account_ids = dedup_account_ids(account_ids);
     if account_ids.is_empty() {
         return Ok(());

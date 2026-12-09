@@ -108,6 +108,12 @@ fn main() {
         "check_app_update",
         "download_and_install_update",
         "open_update_url",
+        "pick_backup_save_path",
+        "export_encrypted_backup",
+        "preview_encrypted_backup",
+        "apply_encrypted_backup",
+        "get_migration_freeze_status",
+        "resume_after_migration_freeze",
     ];
 
     let attributes = tauri_build::Attributes::new()

@@ -1,0 +1,264 @@
+use chrono::Utc;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager, State};
+use zeroize::Zeroizing;
+
+use crate::storage::backup::{
+    decode_encrypted_backup_bytes, encode_encrypted_backup_bytes, write_backup_file_atomic,
+    ApplyBackupResult, BackupConflictStrategy, BackupError, BackupMode, BackupPreviewReport,
+    ExportBackupResult, STANDARD_MAX_CIPHER_BYTES, LARGE_SNAPSHOT_MAX_CIPHER_BYTES,
+};
+
+use super::{is_migration_frozen, set_migration_frozen, AppState};
+
+fn ensure_backup_extension(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.ends_with(".qwitch-backup") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}.qwitch-backup")
+    }
+}
+
+/// 选择加密备份保存路径（macOS 必须在主线程调用 rfd）。
+#[tauri::command]
+pub async fn pick_backup_save_path(app: AppHandle) -> Option<String> {
+    let default_name = format!("qwitch-backup-{}.qwitch-backup", Utc::now().format("%Y%m%d"));
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let app_c = app.clone();
+        let spawn = app.run_on_main_thread(move || {
+            let mut dialog = rfd::FileDialog::new()
+                .add_filter("Qwitch Backup", &["qwitch-backup"])
+                .set_file_name(&default_name);
+            if let Some(win) = app_c.get_webview_window("main") {
+                dialog = dialog.set_parent(&win);
+            }
+            let picked = dialog
+                .save_file()
+                .map(|p| ensure_backup_extension(&p.to_string_lossy()));
+            let _ = tx.send(picked);
+        });
+        if spawn.is_err() {
+            return None;
+        }
+        rx.await.ok().flatten()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        tokio::task::spawn_blocking(move || {
+            rfd::FileDialog::new()
+                .add_filter("Qwitch Backup", &["qwitch-backup"])
+                .set_file_name(&default_name)
+                .save_file()
+                .map(|p| ensure_backup_extension(&p.to_string_lossy()))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+}
+
+#[tauri::command]
+pub async fn export_encrypted_backup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_path: String,
+    mode: BackupMode,
+    include_large_snapshots: bool,
+    passphrase: String,
+    freeze_after_export: bool,
+) -> Result<ExportBackupResult, String> {
+    let pass = Zeroizing::new(passphrase);
+    if pass.chars().count() < crate::storage::backup::MIN_PASSPHRASE_LEN {
+        return Err(BackupError::PassphraseTooShort.to_string());
+    }
+    if state.switching_in_progress.load(Ordering::SeqCst) {
+        return Err(BackupError::Busy.to_string());
+    }
+
+    let target_path = PathBuf::from(ensure_backup_extension(&file_path));
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+
+    // 1. 持全局写锁 + 调度器队列锁，原子读取 11 表快照后立即释放
+    let payload = {
+        let _backup_write_guard = state.backup_rwlock.write().await;
+        let _queue_guard = state.scheduler.queue_lock().lock_owned().await;
+        if state.switching_in_progress.load(Ordering::SeqCst) {
+            return Err(BackupError::Busy.to_string());
+        }
+        db.build_backup_payload(&master_key, mode, include_large_snapshots)
+            .map_err(|e| e.to_string())?
+    };
+
+    let needs_reauth_labels: Vec<String> = payload
+        .accounts
+        .iter()
+        .filter(|a| a.needs_reauth)
+        .map(|a| a.label.clone())
+        .collect();
+    let accounts_count = payload.accounts.len();
+    let api_providers_count = payload.api_providers.len();
+    let pools_count = payload.account_pools.len();
+
+    // 2. 在 blocking 线程池执行压缩、PBKDF2 派生、AES-GCM 加密与 fsync 原子写盘
+    let write_path = target_path.clone();
+    let file_size_bytes = tokio::task::spawn_blocking(move || -> Result<u64, String> {
+        let (bytes, _header) = encode_encrypted_backup_bytes(
+            &master_key,
+            mode,
+            include_large_snapshots,
+            pass.as_str(),
+            &payload,
+        )
+        .map_err(|e| e.to_string())?;
+        write_backup_file_atomic(&write_path, &bytes).map_err(|e| e.to_string())?;
+        Ok(bytes.len() as u64)
+    })
+    .await
+    .map_err(|e| format!("ERR_BACKUP_TASK_FAILED|{e}"))??;
+
+    // 3. 落盘成功后，按用户选项冻结旧机防双机互踢
+    let frozen = if freeze_after_export {
+        state.gateway.stop_server();
+        set_migration_frozen(&state.db, true).map_err(|e| e.to_string())?;
+        let _ = app.emit("qwitch://migration-freeze-changed", true);
+        let _ = app.emit("qwitch://gateway-updated", ());
+        true
+    } else {
+        is_migration_frozen(&state.db)
+    };
+
+    Ok(ExportBackupResult {
+        file_path: target_path.to_string_lossy().to_string(),
+        mode,
+        file_size_bytes,
+        accounts_count,
+        api_providers_count,
+        pools_count,
+        needs_reauth_labels,
+        frozen,
+    })
+}
+
+fn read_backup_file_bounded(path: &PathBuf) -> Result<Vec<u8>, String> {
+    let meta = std::fs::metadata(path).map_err(|e| BackupError::Io(e.to_string()).to_string())?;
+    let max_file_len = (LARGE_SNAPSHOT_MAX_CIPHER_BYTES + crate::storage::backup::MAX_HEADER_BYTES + 64) as u64;
+    if meta.len() > max_file_len || meta.len() == 0 {
+        if meta.len() > STANDARD_MAX_CIPHER_BYTES as u64 && meta.len() > max_file_len {
+            return Err(BackupError::PayloadTooLarge.to_string());
+        }
+    }
+    std::fs::read(path).map_err(|e| BackupError::Io(e.to_string()).to_string())
+}
+
+#[tauri::command]
+pub async fn preview_encrypted_backup(
+    state: State<'_, AppState>,
+    file_path: String,
+    passphrase: String,
+) -> Result<BackupPreviewReport, String> {
+    let pass = Zeroizing::new(passphrase);
+    let path = PathBuf::from(file_path.trim());
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let current_port = state.gateway.runtime_state().port;
+
+    tokio::task::spawn_blocking(move || -> Result<BackupPreviewReport, String> {
+        let raw = read_backup_file_bounded(&path)?;
+        let (header, payload) =
+            decode_encrypted_backup_bytes(&raw, pass.as_str()).map_err(|e| e.to_string())?;
+        db.preview_backup_payload(&master_key, &header, &payload, current_port)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("ERR_BACKUP_TASK_FAILED|{e}"))?
+}
+
+#[tauri::command]
+pub async fn apply_encrypted_backup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_path: String,
+    passphrase: String,
+    conflict_strategy: BackupConflictStrategy,
+) -> Result<ApplyBackupResult, String> {
+    let pass = Zeroizing::new(passphrase);
+    if state.switching_in_progress.load(Ordering::SeqCst) {
+        return Err(BackupError::Busy.to_string());
+    }
+
+    if state.gateway.is_running() {
+        state.gateway.stop_server();
+        let _ = app.emit("qwitch://gateway-updated", ());
+    }
+
+    let _backup_write_guard = state.backup_rwlock.write().await;
+    let _queue_guard = state.scheduler.queue_lock().lock_owned().await;
+    if state.switching_in_progress.load(Ordering::SeqCst) {
+        return Err(BackupError::Busy.to_string());
+    }
+
+    let path = PathBuf::from(file_path.trim());
+    let db = Arc::clone(&state.db);
+    let data_dir = state.host.qwitch_data_dir().map_err(|e| e.to_string())?;
+    let master_key = state.master_key;
+    let current_port = state.gateway.runtime_state().port;
+
+    let result = tokio::task::spawn_blocking(move || -> Result<ApplyBackupResult, String> {
+        let raw = read_backup_file_bounded(&path)?;
+        let (header, payload) =
+            decode_encrypted_backup_bytes(&raw, pass.as_str()).map_err(|e| e.to_string())?;
+        db.apply_backup_payload(
+            &data_dir,
+            &master_key,
+            &header,
+            &payload,
+            conflict_strategy,
+            current_port,
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("ERR_BACKUP_TASK_FAILED|{e}"))??;
+
+    // 提交后内存态水合与同步
+    if let Ok(providers) = state.db.list_api_providers() {
+        if let Ok(mut reg) = state.plugins.write() {
+            reg.sync_api_providers(&providers);
+            crate::plugins::sync_global_registry_snapshot(&reg);
+        }
+    }
+    let _ = state.db.hydrate_live_model_registries();
+    let _ = state.gateway.set_port(result.effective_gateway_port);
+    state
+        .close_to_tray_cached
+        .store(result.effective_close_to_tray, Ordering::Relaxed);
+
+    let _ = app.emit("qwitch://account-updated", ());
+    let _ = app.emit("qwitch://logs-updated", ());
+    let _ = app.emit("qwitch://plugins-updated", ());
+    let _ = app.emit("qwitch://gateway-updated", ());
+
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn get_migration_freeze_status(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(is_migration_frozen(&state.db))
+}
+
+#[tauri::command]
+pub async fn resume_after_migration_freeze(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    set_migration_frozen(&state.db, false).map_err(|e| e.to_string())?;
+    let _ = app.emit("qwitch://migration-freeze-changed", false);
+    Ok(())
+}

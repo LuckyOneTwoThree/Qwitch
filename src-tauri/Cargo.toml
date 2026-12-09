@@ -25,6 +25,8 @@ thiserror = "2"
 rusqlite = { version = "0.43", features = ["bundled", "backup"] }
 aes = "0.8"
 aes-gcm = "0.10"
+flate2 = "1"
+zeroize = { version = "1", features = ["derive"] }
 # CodeArts 适配器：解密 Electron safeStorage（Chromium v10 = AES-128-CBC + PBKDF2-HMAC-SHA1）
 cbc = { version = "0.1", features = ["alloc"] }
 rand = "0.8"

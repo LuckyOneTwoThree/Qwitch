@@ -135,6 +135,7 @@ export function useAccountStore({
   const coldSwitchSubmittingRef = useRef(false);
   const coldSwitchDoneTimerRef = useRef<number | null>(null);
   const startupAutoRunDoneRef = useRef(false);
+  const migrationFrozenRef = useRef(false);
   const updateCheckDoneRef = useRef(false);
   const settingsLoadedRef = useRef(false);
   const logsDebounceTimerRef = useRef<number | null>(null);
@@ -527,6 +528,18 @@ export function useAccountStore({
 
     register<AppSettings>("qwitch://settings-updated", (payload) => {
       applyIncomingSettings(payload);
+    });
+
+    void invoke<boolean>("get_migration_freeze_status")
+      .then((frozen) => {
+        if (!cancelled) {
+          migrationFrozenRef.current = Boolean(frozen);
+        }
+      })
+      .catch(() => {});
+
+    register<boolean>("qwitch://migration-freeze-changed", (frozen) => {
+      migrationFrozenRef.current = Boolean(frozen);
     });
 
     if (!isTrayWindow) {
@@ -1757,7 +1770,7 @@ export function useAccountStore({
       if (startupAutoRunDoneRef.current) return;
       startupAutoRunDoneRef.current = true;
       const currentSettings = appSettingsRef.current;
-      if (batchRunningRef.current) return;
+      if (batchRunningRef.current || migrationFrozenRef.current) return;
       const hasRefreshable = accountsRef.current.some((a) => {
         if (a.status !== "active" || a.hasApiToken === false) return false;
         const ad = adaptersRef.current.find((item) => item.id === a.toolId);
@@ -1809,7 +1822,7 @@ export function useAccountStore({
     const mins = appSettings.autoRefreshIntervalMinutes ?? 0;
     if (mins <= 0) return;
     const intervalId = window.setInterval(() => {
-      if (batchRunningRef.current) return;
+      if (batchRunningRef.current || migrationFrozenRef.current) return;
       // 主窗口隐藏到托盘后不再静默刷新（Human-in-the-Loop 边界）
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
       const hasRefreshable = accountsRef.current.some((a) => {

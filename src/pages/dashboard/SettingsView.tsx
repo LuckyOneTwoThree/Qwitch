@@ -14,7 +14,11 @@ import {
   XCircle,
   AlertTriangle,
   Info,
+  Download,
+  Upload,
 } from "lucide-react";
+import { ExportBackupModal } from "../../components/backup/ExportBackupModal";
+import { ImportBackupModal } from "../../components/backup/ImportBackupModal";
 import { PluginCenterCard } from "../../components/plugins/PluginCenterCard";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useSlidingIndicator } from "../../components/ui/useSlidingIndicator";
@@ -151,6 +155,8 @@ export function SettingsView({
   const { showToast } = useFeedback();
   const { t, resolvedLocale } = useI18n();
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab ?? "general");
+  const [exportBackupOpen, setExportBackupOpen] = useState(false);
+  const [importBackupOpen, setImportBackupOpen] = useState(false);
   const tabListRef = useRef<HTMLDivElement | null>(null);
   const tabIndicator = useSlidingIndicator(tabListRef, activeTab, resolvedLocale);
 
@@ -452,6 +458,71 @@ export function SettingsView({
             />
           </div>
         </div>
+
+        <div className="surface-card mt-4 p-5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 section-title">
+                <ShieldCheck className="h-4 w-4 text-indigo-500" aria-hidden="true" />
+                {t("backup.cardTitle")}
+              </div>
+              <p className="mt-1 hint-text leading-relaxed">
+                {t("backup.cardDesc")}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={!isTauriRuntime}
+                onClick={() => setExportBackupOpen(true)}
+                className="btn-secondary inline-flex items-center gap-1.5"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                {t("backup.exportBtn")}
+              </button>
+              <button
+                type="button"
+                disabled={!isTauriRuntime}
+                onClick={() => setImportBackupOpen(true)}
+                className="btn-primary inline-flex items-center gap-1.5"
+              >
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                {t("backup.importBtn")}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <ExportBackupModal
+          open={exportBackupOpen}
+          onClose={() => setExportBackupOpen(false)}
+          onSuccess={(res) => {
+            showToast(
+              t("backup.exportSuccess", {
+                path: res.filePath,
+                accounts: res.accountsCount,
+                pools: res.poolsCount,
+              }),
+              "success"
+            );
+          }}
+        />
+        <ImportBackupModal
+          open={importBackupOpen}
+          onClose={() => setImportBackupOpen(false)}
+          onSuccess={(res) => {
+            showToast(
+              t("backup.importDoneSummary", {
+                imported: res.importedAccounts,
+                overwritten: res.overwrittenAccounts,
+                skipped: res.skippedAccounts,
+                api: res.importedApiProviders,
+                pools: res.importedPools,
+              }),
+              "success"
+            );
+          }}
+        />
         </div>
       )}
 

@@ -407,6 +407,8 @@ pub fn run() {
             }
 
             let gateway = Arc::new(gateway_runtime);
+            let backup_rwlock = Arc::new(tokio::sync::RwLock::new(()));
+            gateway.set_backup_rwlock(Arc::clone(&backup_rwlock));
             let scheduler = Arc::new(AntiRiskScheduler::new());
             // 批量签到/查额的凭据刷新与网关 401 刷新、保活循环共用按账号单飞锁，
             // 防止轮换型 refreshToken 被并发双消费（scheduler/mod.rs refresh_gate）。
@@ -425,6 +427,7 @@ pub fn run() {
                     std::collections::HashSet::new(),
                 )),
                 switching_in_progress: Arc::new(AtomicBool::new(false)),
+                backup_rwlock,
                 close_to_tray_cached: Arc::new(AtomicBool::new(initial_close_to_tray)),
                 last_reconcile_ms: Arc::new(AtomicU64::new(0)),
                 tray_blur_suppress_until_ms: Arc::new(AtomicU64::new(0)),
@@ -469,6 +472,7 @@ pub fn run() {
                 let host_ka = Arc::clone(&st.host);
                 let gateway_ka = Arc::clone(&st.gateway);
                 let switching_ka = Arc::clone(&st.switching_in_progress);
+                let backup_rwlock_ka = Arc::clone(&st.backup_rwlock);
                 let app_ka = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_secs(45)).await;
@@ -480,9 +484,13 @@ pub fn run() {
                     let retry_backoff = std::time::Duration::from_secs(6 * 3600);
                     let retry_backoff_transient = std::time::Duration::from_secs(10 * 60);
                     loop {
+                        if !commands::is_migration_frozen(&db_ka) {
                         if let Ok(accounts) = db_ka.list_accounts(None) {
                             let now_inst = std::time::Instant::now();
                             for acc in accounts {
+                                if commands::is_migration_frozen(&db_ka) {
+                                    break;
+                                }
                                 if matches!(
                                     acc.status,
                                     domain::AccountStatus::Disabled
@@ -508,6 +516,7 @@ pub fn run() {
                                 else {
                                     continue;
                                 };
+                                let _backup_read_guard = backup_rwlock_ka.read().await;
                                 let lock = gateway_ka.refresh_lock_for(&acc.id);
                                 let _guard = lock.lock().await;
 
@@ -690,8 +699,10 @@ pub fn run() {
                                     }
                                 }
                                 drop(_guard);
+                                drop(_backup_read_guard);
                                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                             }
+                        }
                         }
                         tokio::time::sleep(std::time::Duration::from_secs(1200)).await;
                     }
@@ -1030,7 +1041,13 @@ pub fn run() {
             commands::save_api_provider_models_cmd,
             update::check_app_update,
             update::download_and_install_update,
-            update::open_update_url
+            update::open_update_url,
+            commands::pick_backup_save_path,
+            commands::export_encrypted_backup,
+            commands::preview_encrypted_backup,
+            commands::apply_encrypted_backup,
+            commands::get_migration_freeze_status,
+            commands::resume_after_migration_freeze
         ])
         .build(tauri::generate_context!());
 

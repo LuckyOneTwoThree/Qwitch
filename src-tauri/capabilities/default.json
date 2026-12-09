@@ -112,6 +112,12 @@
     "allow-save-api-provider-models-cmd",
     "allow-check-app-update",
     "allow-download-and-install-update",
-    "allow-open-update-url"
+    "allow-open-update-url",
+    "allow-pick-backup-save-path",
+    "allow-export-encrypted-backup",
+    "allow-preview-encrypted-backup",
+    "allow-apply-encrypted-backup",
+    "allow-get-migration-freeze-status",
+    "allow-resume-after-migration-freeze"
   ]
 }

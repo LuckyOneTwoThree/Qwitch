@@ -390,6 +390,17 @@ impl AntiRiskScheduler {
             // 必须与网关 401 刷新、20 分钟保活共用同一把按账号单飞锁（refresh_gate）：
             // 轮换型 refreshToken 被并发消费时后到者收 invalid_grant，账号会被误标过期。
             let cred = {
+                if crate::commands::is_migration_frozen(db) {
+                    continue;
+                }
+                let _backup_read_guard = match self
+                    .refresh_gate
+                    .get()
+                    .and_then(|gate| gate.backup_rwlock())
+                {
+                    Some(rw) => Some(rw.read().await),
+                    None => None,
+                };
                 let refresh_gate_lock = self
                     .refresh_gate
                     .get()
@@ -1385,6 +1396,17 @@ impl AntiRiskScheduler {
             // 同 claim 批量：与网关 401 刷新、保活循环共用按账号单飞锁（refresh_gate），
             // 防止轮换型 refreshToken 被并发双消费导致账号误标过期。
             let cred = {
+                if crate::commands::is_migration_frozen(db) {
+                    continue;
+                }
+                let _backup_read_guard = match self
+                    .refresh_gate
+                    .get()
+                    .and_then(|gate| gate.backup_rwlock())
+                {
+                    Some(rw) => Some(rw.read().await),
+                    None => None,
+                };
                 let refresh_gate_lock = self
                     .refresh_gate
                     .get()

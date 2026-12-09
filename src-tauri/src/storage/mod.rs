@@ -1,4 +1,5 @@
 pub mod api_providers;
+pub mod backup;
 pub mod crypto;
 mod logs;
 pub use logs::log_params;

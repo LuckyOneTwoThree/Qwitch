@@ -74,6 +74,8 @@ pub struct GatewayRuntime {
     refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// 路由快照缓存（号池 + Agent 绑定），避免每个请求都查 SQLite 并逐账号解密凭据
     routing_snapshot: Mutex<Option<RoutingSnapshotCache>>,
+    /// P0-A 备份/导入全局读写闸门：所有凭据刷新路径持读锁，导出/导入持写锁。
+    backup_rwlock: std::sync::OnceLock<Arc<tokio::sync::RwLock<()>>>,
 }
 
 /// 路由快照缓存条目；TTL 很短，仅用于吸收同一波并发请求的重复读取。
@@ -237,7 +239,16 @@ impl GatewayRuntime {
             lifecycle_gen: std::sync::atomic::AtomicU64::new(0),
             refresh_locks: Mutex::new(HashMap::new()),
             routing_snapshot: Mutex::new(None),
+            backup_rwlock: std::sync::OnceLock::new(),
         }
+    }
+
+    pub fn set_backup_rwlock(&self, lock: Arc<tokio::sync::RwLock<()>>) {
+        let _ = self.backup_rwlock.set(lock);
+    }
+
+    pub(crate) fn backup_rwlock(&self) -> Option<&Arc<tokio::sync::RwLock<()>>> {
+        self.backup_rwlock.get()
     }
 
     pub fn is_running(&self) -> bool {
@@ -8831,6 +8842,7 @@ async fn handle_http_connection(
                                 // 首次命中时尝试单飞刷新/本机回吸并重试一次，仍失效再标过期。
                                 if !did_auth_refresh
                                     && pool.auto_refresh_on_401
+                                    && !crate::commands::is_migration_frozen(&db)
                                     && !crate::domain::is_api_provider_tool_id(&cand.tool_id)
                                     && cand.tool_id != "custom_api_key"
                                 {
@@ -8838,6 +8850,10 @@ async fn handle_http_connection(
                                     if let Some(adapter) =
                                         crate::plugins::global_tool_adapter(&cand.tool_id)
                                     {
+                                        let _backup_read_guard = match runtime.backup_rwlock() {
+                                            Some(rw) => Some(rw.read().await),
+                                            None => None,
+                                        };
                                         let lock = runtime.refresh_lock_for(&cand.account_id);
                                         let guard = lock.lock().await;
                                         let prev_json = serde_json::to_value(&cred).ok();
@@ -9023,10 +9039,15 @@ async fn handle_http_connection(
             if let Ok((code, ref body_txt)) = res {
                 if is_auth_expired_response(code, body_txt)
                     && pool.auto_refresh_on_401
+                    && !crate::commands::is_migration_frozen(&db)
                     && !crate::domain::is_api_provider_tool_id(&cand.tool_id)
                     && cand.tool_id != "custom_api_key"
                 {
                     if let Some(adapter) = crate::plugins::global_tool_adapter(&cand.tool_id) {
+                        let _backup_read_guard = match runtime.backup_rwlock() {
+                            Some(rw) => Some(rw.read().await),
+                            None => None,
+                        };
                         let lock = runtime.refresh_lock_for(&cand.account_id);
                         let guard = lock.lock().await;
                         let prev_json = serde_json::to_value(&cred).ok();

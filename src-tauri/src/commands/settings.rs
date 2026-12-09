@@ -494,7 +494,7 @@ pub async fn reconcile_active_accounts(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    if state.switching_in_progress.load(Ordering::SeqCst) {
+    if state.switching_in_progress.load(Ordering::SeqCst) || super::is_migration_frozen(&state.db) {
         return Ok(());
     }
     let now_ms = std::time::SystemTime::now()

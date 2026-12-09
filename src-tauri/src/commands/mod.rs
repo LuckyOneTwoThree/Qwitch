@@ -1,5 +1,6 @@
 mod accounts;
 mod api_providers;
+mod backup;
 mod logs;
 mod oauth;
 mod plugins;
@@ -10,6 +11,7 @@ mod switch;
 
 pub use accounts::*;
 pub use api_providers::*;
+pub use backup::*;
 pub use logs::*;
 pub use oauth::*;
 pub use plugins::*;
@@ -33,6 +35,20 @@ use crate::scheduler::AntiRiskScheduler;
 use crate::storage::QwitchDatabase;
 
 pub(crate) const SETTINGS_KEY: &str = "app.settings";
+pub(crate) const MIGRATION_FREEZE_KEY: &str = "migration.keepalive_paused";
+
+pub fn is_migration_frozen(db: &QwitchDatabase) -> bool {
+    db.get_setting(MIGRATION_FREEZE_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<bool>(&raw).ok())
+        .unwrap_or(false)
+}
+
+pub fn set_migration_frozen(db: &QwitchDatabase, frozen: bool) -> Result<(), crate::storage::StorageError> {
+    let val = if frozen { "true" } else { "false" };
+    db.set_setting(MIGRATION_FREEZE_KEY, val)
+}
 
 pub fn load_app_settings(db: &QwitchDatabase) -> AppSettingsDto {
     db.get_setting(SETTINGS_KEY)
@@ -137,6 +153,7 @@ pub struct AppState {
     /// （账号投毒）。此集合记录已消费的 nonce，命中即拒绝，实现一次性语义。
     pub consumed_oauth_nonces: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     pub switching_in_progress: Arc<AtomicBool>,
+    pub backup_rwlock: Arc<tokio::sync::RwLock<()>>,
     pub close_to_tray_cached: Arc<AtomicBool>,
     pub last_reconcile_ms: Arc<AtomicU64>,
     pub tray_blur_suppress_until_ms: Arc<AtomicU64>,

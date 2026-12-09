@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Activity,
+  AlertTriangle,
   ArrowRight,
   ArrowUpDown,
   CheckCircle2,
@@ -202,7 +203,7 @@ export function Dashboard({
     toggleTheme,
     quitApp,
   } = useQwitch();
-  const { batchProgress, updateInfo } = useFeedback();
+  const { batchProgress, updateInfo, showToast } = useFeedback();
 
   // 更新动作统一走 hook（安装 / 打开下载页），避免三处入口各自实现导致分叉
   const {
@@ -229,6 +230,8 @@ export function Dashboard({
   const prevNavRef = useRef<NavSection>(nav);
   const ensuredAgentsRef = useRef(false);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [migrationFrozen, setMigrationFrozen] = useState(false);
+  const [confirmResumeFreezeOpen, setConfirmResumeFreezeOpen] = useState(false);
   const [confirmQuitOpen, setConfirmQuitOpen] = useState(false);
   const [simModalOpen, setSimModalOpen] = useState(false);
   const [apiCreateSeq, setApiCreateSeq] = useState(0);
@@ -277,6 +280,31 @@ export function Dashboard({
     ensuredAgentsRef.current = true;
     void ensureUpstreamModels();
   }, [ensureUpstreamModels, nav]);
+
+  useEffect(() => {
+    if (!isTauriRuntime) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      try {
+        const [{ invoke }, { listen }] = await Promise.all([
+          import("@tauri-apps/api/core"),
+          import("@tauri-apps/api/event"),
+        ]);
+        const frozen = await invoke<boolean>("get_migration_freeze_status");
+        if (active) setMigrationFrozen(Boolean(frozen));
+        unlisten = await listen<boolean>("qwitch://migration-freeze-changed", (ev) => {
+          if (active) setMigrationFrozen(Boolean(ev.payload));
+        });
+      } catch {
+        // ignore in non-tauri test environments
+      }
+    })();
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [isTauriRuntime]);
 
   useEffect(() => {
     if (!isTauriRuntime) return;
@@ -2445,6 +2473,47 @@ export function Dashboard({
 
 
               <div data-view-root className="space-y-3 px-4 py-3">
+                {migrationFrozen && (
+                  <div
+                    role="status"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950 shadow-xs dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-100"
+                  >
+                    <div className="flex items-center gap-2 font-medium">
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                      <span>{t("backup.freezeBannerText")}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResumeFreezeOpen(true)}
+                      className="rounded-lg bg-amber-600 px-3 py-1 text-xs font-medium text-white hover:bg-amber-500 dark:bg-amber-500 dark:text-zinc-950 dark:hover:bg-amber-400"
+                    >
+                      {t("backup.resumeBtn")}
+                    </button>
+                  </div>
+                )}
+
+                <ConfirmDialog
+                  open={confirmResumeFreezeOpen}
+                  title={t("backup.resumeConfirmTitle")}
+                  description={t("backup.resumeConfirmDetail")}
+                  confirmLabel={t("backup.resumeBtn")}
+                  cancelLabel={t("common.cancel")}
+                  onCancel={() => setConfirmResumeFreezeOpen(false)}
+                  onConfirm={() => {
+                    void (async () => {
+                      try {
+                        const { invoke } = await import("@tauri-apps/api/core");
+                        await invoke("resume_after_migration_freeze");
+                        setMigrationFrozen(false);
+                        setConfirmResumeFreezeOpen(false);
+                        showToast(t("backup.resumedToast"), "success");
+                      } catch (err) {
+                        showToast(String(err), "error");
+                      }
+                    })();
+                  }}
+                />
+
                 <UpdateBanner
                   onOpenSettings={() => setNav("settings")}
                   dismissed={updateBannerDismissed}

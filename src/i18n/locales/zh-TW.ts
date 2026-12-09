@@ -2148,6 +2148,7 @@ export const zhTW: MessageDictionary = {
   "usage.kpiTotalTokens": "總 Token 消耗",
   "usage.kpiTokensBreakdown": "淨輸入 {input} · 快取讀 {cacheRead} · 輸出 {output}",
   "usage.kpiReasoningSub": "含推理 {reasoning}",
+  "usage.kpiEstimatedSub": "另有估算 {estimated}",
   "usage.kpiCacheHit": "真實快取命中率",
   "usage.kpiCoverage": "實測覆蓋率 {pct}%（{measured}/{total} 次請求）",
   "usage.kpiLowCacheHint": "提示快取命中率偏低，可檢查號池親和或系統提示詞穩定性",

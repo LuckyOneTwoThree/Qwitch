@@ -197,7 +197,7 @@ export function ExportBackupModal({
             value={passphrase}
             onChange={(e) => setPassphrase(e.target.value)}
             autoComplete="new-password"
-            className="input-field w-full"
+            className="field-input w-full"
             placeholder="••••••••"
           />
           {passphrase.length > 0 && (
@@ -238,7 +238,7 @@ export function ExportBackupModal({
               value={confirmPassphrase}
               onChange={(e) => setConfirmPassphrase(e.target.value)}
               autoComplete="new-password"
-              className="input-field w-full"
+              className="field-input w-full"
               placeholder="••••••••"
             />
             {mismatch && (
@@ -254,10 +254,10 @@ export function ExportBackupModal({
         )}
 
         <div className="flex justify-end gap-2 pt-1">
-          <button type="button" disabled={busy} onClick={onClose} className="btn-secondary">
+          <button type="button" disabled={busy} onClick={onClose} className="btn btn-sm btn-secondary">
             {t("common.cancel")}
           </button>
-          <button type="submit" disabled={!canSubmit} className="btn-primary">
+          <button type="submit" disabled={!canSubmit} className="btn btn-sm btn-primary">
             {busy ? t("backup.exporting") : t("backup.exportSubmit")}
           </button>
         </div>

@@ -391,7 +391,7 @@ impl AntiRiskScheduler {
             // 轮换型 refreshToken 被并发消费时后到者收 invalid_grant，账号会被误标过期。
             let cred = {
                 if crate::commands::is_migration_frozen(db) {
-                    continue;
+                    break;
                 }
                 let _backup_read_guard = match self
                     .refresh_gate
@@ -1397,7 +1397,7 @@ impl AntiRiskScheduler {
             // 防止轮换型 refreshToken 被并发双消费导致账号误标过期。
             let cred = {
                 if crate::commands::is_migration_frozen(db) {
-                    continue;
+                    break;
                 }
                 let _backup_read_guard = match self
                     .refresh_gate

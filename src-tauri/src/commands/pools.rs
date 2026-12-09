@@ -518,6 +518,9 @@ pub async fn toggle_gateway_server(
     if state.gateway.is_running() {
         state.gateway.stop_server_and_wait().await;
     } else {
+        if super::is_migration_frozen(&state.db) {
+            return Err("ERR_MIGRATION_FROZEN".into());
+        }
         state
             .gateway
             .start_server(

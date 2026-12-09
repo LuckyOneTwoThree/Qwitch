@@ -219,7 +219,7 @@ export function GatewayUsagePanel({
             type="button"
             disabled={!isTauriRuntime}
             onClick={() => void handleOpenPricing()}
-            className="btn-secondary inline-flex items-center gap-1.5"
+            className="btn btn-sm btn-secondary inline-flex items-center gap-1.5"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
             {t("usage.pricingBtn")}
@@ -228,7 +228,7 @@ export function GatewayUsagePanel({
             type="button"
             disabled={!isTauriRuntime || !overview || overview.kpi.totalRequests === 0}
             onClick={() => void handleExportCsv()}
-            className="btn-secondary inline-flex items-center gap-1.5"
+            className="btn btn-sm btn-secondary inline-flex items-center gap-1.5"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
             {t("usage.exportCsvBtn")}
@@ -237,7 +237,7 @@ export function GatewayUsagePanel({
             type="button"
             disabled={loading || !isTauriRuntime}
             onClick={() => void fetchOverview()}
-            className="btn-secondary inline-flex items-center gap-1.5"
+            className="btn btn-sm btn-secondary inline-flex items-center gap-1.5"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
             {t("common.refresh")}
@@ -272,6 +272,8 @@ export function GatewayUsagePanel({
             })}
             {(kpi?.reasoningTokens ?? 0) > 0 &&
               ` · ${t("usage.kpiReasoningSub", { reasoning: formatCompact(kpi?.reasoningTokens ?? 0) })}`}
+            {(kpi?.estimatedTokens ?? 0) > 0 &&
+              ` · ${t("usage.kpiEstimatedSub", { estimated: formatCompact(kpi?.estimatedTokens ?? 0) })}`}
           </p>
         </div>
 
@@ -485,6 +487,11 @@ export function GatewayUsagePanel({
                               style={{ width: `${barPct}%` }}
                             />
                           </div>
+                          {row.estimatedTokens > 0 && (
+                            <span className="text-[11px] text-zinc-400">
+                              (+~{formatCompact(row.estimatedTokens)})
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="px-3 py-2.5 tabular-nums text-zinc-700 dark:text-zinc-300">
@@ -574,7 +581,7 @@ export function GatewayUsagePanel({
                             [modelId]: { ...entry, inputPer1m: Number(e.target.value) || 0 },
                           }))
                         }
-                        className="input-field mt-1 w-full"
+                        className="field-input mt-1 w-full"
                       />
                     </label>
                     <label className="block">
@@ -590,7 +597,7 @@ export function GatewayUsagePanel({
                             [modelId]: { ...entry, outputPer1m: Number(e.target.value) || 0 },
                           }))
                         }
-                        className="input-field mt-1 w-full"
+                        className="field-input mt-1 w-full"
                       />
                     </label>
                     <label className="block">
@@ -609,7 +616,7 @@ export function GatewayUsagePanel({
                             },
                           }))
                         }
-                        className="input-field mt-1 w-full"
+                        className="field-input mt-1 w-full"
                       />
                     </label>
                     <label className="block">
@@ -622,7 +629,7 @@ export function GatewayUsagePanel({
                             [modelId]: { ...entry, currency: e.target.value },
                           }))
                         }
-                        className="input-field mt-1 w-full"
+                        className="field-input mt-1 w-full"
                       >
                         <option value="USD">USD</option>
                         <option value="CNY">CNY</option>
@@ -640,7 +647,7 @@ export function GatewayUsagePanel({
             type="button"
             disabled={savingPricing}
             onClick={() => setPricingOpen(false)}
-            className="btn-secondary"
+            className="btn btn-sm btn-secondary"
           >
             {t("common.cancel")}
           </button>
@@ -648,7 +655,7 @@ export function GatewayUsagePanel({
             type="button"
             disabled={savingPricing}
             onClick={() => void handleSavePricing()}
-            className="btn-primary"
+            className="btn btn-sm btn-primary"
           >
             {t("common.save")}
           </button>

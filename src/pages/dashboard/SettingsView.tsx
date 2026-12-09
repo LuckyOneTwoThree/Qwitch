@@ -475,7 +475,7 @@ export function SettingsView({
                 type="button"
                 disabled={!isTauriRuntime}
                 onClick={() => setExportBackupOpen(true)}
-                className="btn-secondary inline-flex items-center gap-1.5"
+                className="btn btn-sm btn-secondary inline-flex items-center gap-1.5"
               >
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 {t("backup.exportBtn")}
@@ -484,7 +484,7 @@ export function SettingsView({
                 type="button"
                 disabled={!isTauriRuntime}
                 onClick={() => setImportBackupOpen(true)}
-                className="btn-primary inline-flex items-center gap-1.5"
+                className="btn btn-sm btn-primary inline-flex items-center gap-1.5"
               >
                 <Upload className="h-3.5 w-3.5" aria-hidden="true" />
                 {t("backup.importBtn")}

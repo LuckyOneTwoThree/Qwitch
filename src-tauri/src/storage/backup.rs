@@ -331,6 +331,8 @@ pub struct BackupUsageDailyRecord {
     pub ttft_hist_json: String,
     pub gen_output_tokens: i64,
     pub gen_duration_ms: i64,
+    #[serde(default)]
+    pub estimated_tokens: i64,
     pub updated_at: String,
 }
 
@@ -862,11 +864,30 @@ pub fn sanitize_credential_for_cross_machine(
                         let rt = decode_snapshot_text(files, "decrypted_refresh_token.txt");
                         let exp = decode_snapshot_text(files, "decrypted_expires_at.txt")
                             .and_then(|s| parse_expires_at(&s));
+                        let mut extra = HashMap::new();
+                        if tool_id == "workbuddy" {
+                            if let Some(info_raw) = decode_snapshot_text(files, "workbuddy-desktop.info") {
+                                if let Ok(info_json) = serde_json::from_str::<serde_json::Value>(&info_raw) {
+                                    for (ptr, key) in [
+                                        ("/auth/endpoint", "endpoint"),
+                                        ("/auth/domain", "domain"),
+                                        ("/account/enterpriseId", "enterprise_id"),
+                                    ] {
+                                        if let Some(val) = info_json.pointer(ptr).and_then(|v| v.as_str()) {
+                                            let trimmed = val.trim();
+                                            if !trimmed.is_empty() {
+                                                extra.insert(key.to_string(), trimmed.to_string());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         next.payload = CredentialPayload::Token {
                             access_token: tok,
                             refresh_token: rt,
                             expires_at: exp,
-                            extra: HashMap::new(),
+                            extra,
                         };
                         has_token = true;
                     } else {
@@ -1381,7 +1402,7 @@ impl QwitchDatabase {
                     measured_count, cache_eligible_count,
                     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
                     ttft_sum_ms, ttft_count, ttft_hist_json,
-                    gen_output_tokens, gen_duration_ms, updated_at
+                    gen_output_tokens, gen_duration_ms, estimated_tokens, updated_at
              FROM gateway_usage_daily
              WHERE date >= ?1
              ORDER BY date DESC",
@@ -1413,7 +1434,8 @@ impl QwitchDatabase {
                     ttft_hist_json: r.get(21)?,
                     gen_output_tokens: r.get(22)?,
                     gen_duration_ms: r.get(23)?,
-                    updated_at: r.get(24)?,
+                    estimated_tokens: r.get(24)?,
+                    updated_at: r.get(25)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1751,6 +1773,7 @@ impl QwitchDatabase {
                 .optional()?;
 
             let caps = sanitized.envelope.account_capabilities();
+            let (credential_expires_at, renewal_mode) = sanitized.envelope.renewal_metadata();
 
             match (existing_id, strategy) {
                 (Some(eid), BackupConflictStrategy::Skip) => {
@@ -1781,8 +1804,8 @@ impl QwitchDatabase {
                             acc.device_type,
                             blob,
                             acc.last_claimed_at,
-                            acc.credential_expires_at,
-                            acc.renewal_mode,
+                            credential_expires_at,
+                            renewal_mode,
                             now,
                         ],
                     )?;
@@ -1845,8 +1868,8 @@ impl QwitchDatabase {
                             acc.last_claimed_at,
                             acc.created_at,
                             acc.updated_at,
-                            acc.credential_expires_at,
-                            acc.renewal_mode,
+                            credential_expires_at,
+                            renewal_mode,
                             acc.account_name,
                         ],
                     )?;
@@ -2118,6 +2141,14 @@ impl QwitchDatabase {
             if exists.is_some() && strategy == BackupConflictStrategy::Skip {
                 continue;
             }
+            let mapped_default_model_key = ab.default_model_key.as_ref().map(|k| {
+                if let Some((old_pid, model_id)) = k.split_once("::") {
+                    if let Some(new_pid) = pool_id_map.get(old_pid) {
+                        return format!("{new_pid}::{model_id}");
+                    }
+                }
+                k.clone()
+            });
             tx.execute(
                 "INSERT OR REPLACE INTO agent_bindings (
                     agent_id, mounted_pool_ids_json, default_model_key, binding_token_hash,
@@ -2126,7 +2157,7 @@ impl QwitchDatabase {
                 params![
                     ab.agent_id,
                     pools_json,
-                    ab.default_model_key,
+                    mapped_default_model_key,
                     ab.options_json,
                     ab.updated_at,
                 ],
@@ -2152,8 +2183,8 @@ impl QwitchDatabase {
                     measured_count, cache_eligible_count,
                     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
                     ttft_sum_ms, ttft_count, ttft_hist_json,
-                    gen_output_tokens, gen_duration_ms, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)"
+                    gen_output_tokens, gen_duration_ms, estimated_tokens, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)"
             } else {
                 "INSERT OR IGNORE INTO gateway_usage_daily (
                     date, tool_id, account_id, pool_id, agent_id, model,
@@ -2162,8 +2193,8 @@ impl QwitchDatabase {
                     measured_count, cache_eligible_count,
                     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
                     ttft_sum_ms, ttft_count, ttft_hist_json,
-                    gen_output_tokens, gen_duration_ms, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)"
+                    gen_output_tokens, gen_duration_ms, estimated_tokens, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)"
             };
             tx.execute(
                 sql,
@@ -2192,6 +2223,7 @@ impl QwitchDatabase {
                     u.ttft_hist_json,
                     u.gen_output_tokens,
                     u.gen_duration_ms,
+                    u.estimated_tokens,
                     u.updated_at,
                 ],
             )?;
@@ -2738,12 +2770,128 @@ mod tests {
             .iter()
             .find(|b| b.agent_id == AgentId::from(TargetAgentId::CodexDesktop))
             .unwrap();
-        assert_eq!(codex_binding.mounted_pool_ids, vec![dst_empty_codex_id]);
+        assert_eq!(codex_binding.mounted_pool_ids, vec![dst_empty_codex_id.clone()]);
 
         // 验证 external 插件未写入目标库
         let dst_plugins = dst_db.list_plugin_states().unwrap();
         assert!(!dst_plugins.iter().any(|p| p.plugin_id == "ext-third-party"));
         assert!(dst_db.get_api_provider(&prov.id).unwrap().is_some());
+
+        let _ = std::fs::remove_dir_all(&src_dir);
+        let _ = std::fs::remove_dir_all(&dst_dir);
+    }
+
+    #[test]
+    fn workbuddy_sanitization_and_default_model_key_remap_and_renewal_metadata_work() {
+        use base64::Engine as _;
+        let mut wb_files = HashMap::new();
+        wb_files.insert(
+            "decrypted_token.txt".to_string(),
+            base64::engine::general_purpose::STANDARD.encode("wb-tok-123"),
+        );
+        wb_files.insert(
+            "workbuddy-desktop.info".to_string(),
+            base64::engine::general_purpose::STANDARD.encode(
+                r#"{"auth":{"endpoint":"https://copilot.tencent.com","domain":"tencent.com"},"account":{"enterpriseId":"ent-42"}}"#,
+            ),
+        );
+        let wb_env = CredentialEnvelope {
+            tool_id: "workbuddy".into(),
+            uid: "wb-1".into(),
+            display_name: Some("wb".into()),
+            display_email: None,
+            payload: CredentialPayload::LocalSnapshot { files: wb_files },
+        };
+        let sanitized = sanitize_credential_for_cross_machine("workbuddy", &wb_env, "active");
+        assert!(!sanitized.needs_reauth);
+        assert_eq!(sanitized.status, "active");
+        match &sanitized.envelope.payload {
+            CredentialPayload::Token {
+                access_token,
+                extra,
+                ..
+            } => {
+                assert_eq!(access_token, "wb-tok-123");
+                assert_eq!(
+                    extra.get("endpoint").map(String::as_str),
+                    Some("https://copilot.tencent.com")
+                );
+                assert_eq!(
+                    extra.get("domain").map(String::as_str),
+                    Some("tencent.com")
+                );
+                assert_eq!(
+                    extra.get("enterprise_id").map(String::as_str),
+                    Some("ent-42")
+                );
+            }
+            other => panic!("expected Token payload for workbuddy, got {other:?}"),
+        }
+        let (_, renewal_mode) = sanitized.envelope.renewal_metadata();
+        assert_ne!(renewal_mode, "local_snapshot");
+
+        // 验证 agent_bindings.default_model_key 在空壳专属池合并时同步重映射
+        let src_dir = temp_dir("remap-src");
+        let dst_dir = temp_dir("remap-dst");
+        let src_db = QwitchDatabase::open(&src_dir.join("qwitch.db")).unwrap();
+        let dst_db = QwitchDatabase::open(&dst_dir.join("qwitch.db")).unwrap();
+        let src_key = [1u8; 32];
+        let dst_key = [2u8; 32];
+        let (src_pool_id, _) = src_db
+            .ensure_agent_dedicated_pool(&src_key, TargetAgentId::CodexDesktop)
+            .unwrap();
+        let (dst_pool_id, _) = dst_db
+            .ensure_agent_dedicated_pool(&dst_key, TargetAgentId::CodexDesktop)
+            .unwrap();
+        let legacy_src_pool_id = "src-legacy-codex-pool".to_string();
+        {
+            let conn = src_db.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE account_pools SET id = ?1 WHERE id = ?2",
+                params![legacy_src_pool_id, src_pool_id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE agent_bindings SET mounted_pool_ids_json = ?1, default_model_key = ?2 WHERE agent_id = 'codex_desktop'",
+                params![
+                    serde_json::to_string(&vec![&legacy_src_pool_id]).unwrap(),
+                    format!("{legacy_src_pool_id}::gpt-5.4"),
+                ],
+            )
+            .unwrap();
+        }
+
+        let payload = src_db
+            .build_backup_payload(&src_key, BackupMode::Migration, false)
+            .unwrap();
+        let (_bytes, header) = encode_encrypted_backup_bytes(
+            &src_key,
+            BackupMode::Migration,
+            false,
+            "SecretPass!99",
+            &payload,
+        )
+        .unwrap();
+        let res = dst_db
+            .apply_backup_payload(
+                &dst_dir,
+                &dst_key,
+                &header,
+                &payload,
+                BackupConflictStrategy::Overwrite,
+                8187,
+            )
+            .unwrap();
+        assert!(!res.merged_empty_pools.is_empty());
+        let dst_bindings = dst_db.get_stored_agent_bindings().unwrap();
+        let codex = dst_bindings
+            .iter()
+            .find(|b| b.agent_id == AgentId::from(TargetAgentId::CodexDesktop))
+            .unwrap();
+        assert_eq!(
+            codex.default_model_key.as_deref(),
+            Some(format!("{dst_pool_id}::gpt-5.4").as_str())
+        );
 
         let _ = std::fs::remove_dir_all(&src_dir);
         let _ = std::fs::remove_dir_all(&dst_dir);

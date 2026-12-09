@@ -2146,6 +2146,7 @@ export const en: MessageDictionary = {
   "usage.kpiTotalTokens": "Total Tokens",
   "usage.kpiTokensBreakdown": "Net In {input} · Cache Read {cacheRead} · Out {output}",
   "usage.kpiReasoningSub": "incl. reasoning {reasoning}",
+  "usage.kpiEstimatedSub": "Est. {estimated}",
   "usage.kpiCacheHit": "True Cache Hit Rate",
   "usage.kpiCoverage": "Measured coverage {pct}% ({measured}/{total} reqs)",
   "usage.kpiLowCacheHint": "Low cache hit rate; check pool affinity or system prompt stability",

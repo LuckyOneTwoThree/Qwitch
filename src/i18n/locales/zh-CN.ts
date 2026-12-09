@@ -2146,6 +2146,7 @@ export const zhCN = {
   "usage.kpiTotalTokens": "总 Token 消耗",
   "usage.kpiTokensBreakdown": "净输入 {input} · 缓存读 {cacheRead} · 输出 {output}",
   "usage.kpiReasoningSub": "含推理 {reasoning}",
+  "usage.kpiEstimatedSub": "另有估算 {estimated}",
   "usage.kpiCacheHit": "真实缓存命中率",
   "usage.kpiCoverage": "实测覆盖率 {pct}%（{measured}/{total} 次请求）",
   "usage.kpiLowCacheHint": "提示缓存命中率偏低，可检查号池亲和或系统提示词稳定性",

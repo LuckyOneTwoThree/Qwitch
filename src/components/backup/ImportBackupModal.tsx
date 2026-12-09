@@ -162,7 +162,7 @@ export function ImportBackupModal({
           )}
 
           <div className="flex justify-end pt-1">
-            <button type="button" onClick={resetAndClose} className="btn-primary">
+            <button type="button" onClick={resetAndClose} className="btn btn-sm btn-primary">
               {t("common.done")}
             </button>
           </div>
@@ -179,9 +179,9 @@ export function ImportBackupModal({
                 readOnly
                 value={filePath}
                 placeholder={t("backup.importFilePlaceholder")}
-                className="input-field flex-1"
+                className="field-input flex-1"
               />
-              <button type="button" onClick={handlePickFile} className="btn-secondary inline-flex items-center gap-1.5">
+              <button type="button" onClick={handlePickFile} className="btn btn-sm btn-secondary inline-flex items-center gap-1.5">
                 <FolderOpen className="h-3.5 w-3.5" />
                 {t("backup.browseBtn")}
               </button>
@@ -198,7 +198,7 @@ export function ImportBackupModal({
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
               autoComplete="current-password"
-              className="input-field w-full"
+              className="field-input w-full"
               placeholder="••••••••"
             />
           </div>
@@ -210,13 +210,13 @@ export function ImportBackupModal({
           )}
 
           <div className="flex justify-end gap-2 pt-1">
-            <button type="button" disabled={busy} onClick={resetAndClose} className="btn-secondary">
+            <button type="button" disabled={busy} onClick={resetAndClose} className="btn btn-sm btn-secondary">
               {t("common.cancel")}
             </button>
             <button
               type="submit"
               disabled={busy || !filePath.trim() || !passphrase}
-              className="btn-primary"
+              className="btn btn-sm btn-primary"
             >
               {busy ? t("backup.previewing") : t("backup.importPreviewBtn")}
             </button>
@@ -233,7 +233,7 @@ export function ImportBackupModal({
                   time: preview.createdAt.slice(0, 19).replace("T", " "),
                 })}
               </span>
-              <span className={`badge ${preview.isSameMachine ? "badge-ok" : "badge-warn"}`}>
+              <span className={`badge ${preview.isSameMachine ? "badge-success" : "badge-warn"}`}>
                 {preview.isSameMachine ? t("backup.sameMachineBadge") : t("backup.crossMachineBadge")}
               </span>
             </div>
@@ -321,10 +321,10 @@ export function ImportBackupModal({
           )}
 
           <div className="flex justify-end gap-2 pt-1">
-            <button type="button" disabled={busy} onClick={() => setPreview(null)} className="btn-secondary">
+            <button type="button" disabled={busy} onClick={() => setPreview(null)} className="btn btn-sm btn-secondary">
               {t("backup.backBtn")}
             </button>
-            <button type="button" disabled={busy} onClick={handleApply} className="btn-primary">
+            <button type="button" disabled={busy} onClick={handleApply} className="btn btn-sm btn-primary">
               {busy ? t("backup.applying") : t("backup.importApplyBtn")}
             </button>
           </div>

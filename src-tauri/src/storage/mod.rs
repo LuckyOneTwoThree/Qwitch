@@ -472,11 +472,16 @@ impl QwitchDatabase {
                 ttft_hist_json       TEXT NOT NULL DEFAULT '[0,0,0,0,0,0,0,0,0,0]',
                 gen_output_tokens    INTEGER NOT NULL DEFAULT 0,
                 gen_duration_ms      INTEGER NOT NULL DEFAULT 0,
+                estimated_tokens     INTEGER NOT NULL DEFAULT 0,
                 updated_at           TEXT NOT NULL,
                 PRIMARY KEY (date, tool_id, account_id, pool_id, agent_id, model)
             );
             CREATE INDEX IF NOT EXISTS idx_usage_daily_date ON gateway_usage_daily(date DESC);
             ",
+        )?;
+        exec_add_column(
+            &conn,
+            "ALTER TABLE gateway_usage_daily ADD COLUMN estimated_tokens INTEGER NOT NULL DEFAULT 0",
         )?;
         usage::backfill_usage_daily_from_logs(&conn)?;
         // 豆包「设备每日一次 / 当日被拒」标记已废弃：官方规则是按账号每天一次，

@@ -98,6 +98,7 @@ pub struct UsageKpiSummary {
     pub cache_write_tokens: u64,
     pub reasoning_tokens: u64,
     pub total_tokens: u64,
+    pub estimated_tokens: u64,
     pub cache_hit_rate_pct: u8,
     pub avg_ttft_ms: u64,
     pub p95_ttft_ms: u64,
@@ -136,6 +137,7 @@ pub struct UsageBreakdownRow {
     pub cache_write_tokens: u64,
     pub reasoning_tokens: u64,
     pub total_tokens: u64,
+    pub estimated_tokens: u64,
     pub cache_hit_rate_pct: u8,
     pub avg_ttft_ms: u64,
     pub p95_ttft_ms: u64,
@@ -314,6 +316,11 @@ pub(crate) fn record_usage_daily_conn(
     } else {
         (0, 0, 0, 0, 0)
     };
+    let est_tokens = if usage_source == UsageSource::Estimated {
+        input_tokens + output_tokens + cache_read_tokens + cache_write_tokens
+    } else {
+        0
+    };
     let ttft_count = if is_success && ttft_ms > 0 { 1i64 } else { 0i64 };
     let ttft_sum = if ttft_count > 0 { ttft_ms as i64 } else { 0i64 };
 
@@ -351,12 +358,12 @@ pub(crate) fn record_usage_daily_conn(
             measured_count, cache_eligible_count,
             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
             ttft_sum_ms, ttft_count, ttft_hist_json,
-            gen_output_tokens, gen_duration_ms, updated_at
+            gen_output_tokens, gen_duration_ms, estimated_tokens, updated_at
          ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
             1, ?9, ?10, ?11, ?12, ?13,
             ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22, ?23, ?24
+            ?19, ?20, ?21, ?22, ?23, ?24, ?25
          )
          ON CONFLICT(date, tool_id, account_id, pool_id, agent_id, model) DO UPDATE SET
             account_label = CASE WHEN excluded.account_label != '' THEN excluded.account_label ELSE gateway_usage_daily.account_label END,
@@ -377,6 +384,7 @@ pub(crate) fn record_usage_daily_conn(
             ttft_hist_json = excluded.ttft_hist_json,
             gen_output_tokens = gateway_usage_daily.gen_output_tokens + excluded.gen_output_tokens,
             gen_duration_ms = gateway_usage_daily.gen_duration_ms + excluded.gen_duration_ms,
+            estimated_tokens = gateway_usage_daily.estimated_tokens + excluded.estimated_tokens,
             updated_at = excluded.updated_at",
         params![
             date,
@@ -402,6 +410,7 @@ pub(crate) fn record_usage_daily_conn(
             hist_json,
             gen_out as i64,
             gen_ms as i64,
+            est_tokens as i64,
             now
         ],
     )?;
@@ -427,6 +436,7 @@ struct AggBucket {
     hist: [u64; 10],
     gen_output_tokens: u64,
     gen_duration_ms: u64,
+    estimated_tokens: u64,
     estimated_cost: f64,
     cost_currency: Option<String>,
 }
@@ -472,6 +482,7 @@ impl AggBucket {
             cache_write_tokens: self.cache_write_tokens,
             reasoning_tokens: self.reasoning_tokens,
             total_tokens,
+            estimated_tokens: self.estimated_tokens,
             cache_hit_rate_pct,
             avg_ttft_ms,
             p95_ttft_ms,
@@ -706,7 +717,7 @@ impl QwitchDatabase {
                     measured_count, input_tokens, output_tokens, cache_read_tokens,
                     cache_write_tokens, reasoning_tokens,
                     ttft_sum_ms, ttft_count, ttft_hist_json,
-                    gen_output_tokens, gen_duration_ms
+                    gen_output_tokens, gen_duration_ms, estimated_tokens
              FROM gateway_usage_daily
              WHERE date >= ?1
                AND (?2 IS NULL OR agent_id = ?2)
@@ -739,6 +750,7 @@ impl QwitchDatabase {
                     r.get::<_, String>(20)?,
                     r.get::<_, i64>(21)?.max(0) as u64,
                     r.get::<_, i64>(22)?.max(0) as u64,
+                    r.get::<_, i64>(23)?.max(0) as u64,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -758,6 +770,7 @@ impl QwitchDatabase {
         let mut total_hist = [0u64; 10];
         let mut gen_out_sum = 0u64;
         let mut gen_dur_sum = 0u64;
+        let mut total_estimated_tokens = 0u64;
         let mut estimated_api_costs: HashMap<String, f64> = HashMap::new();
 
         let mut daily_map: BTreeMap<String, UsageTrendBucket> = BTreeMap::new();
@@ -790,6 +803,7 @@ impl QwitchDatabase {
             hist_raw,
             g_out,
             g_dur,
+            est_tok,
         ) in rows
         {
             let hist = parse_hist(&hist_raw);
@@ -808,6 +822,7 @@ impl QwitchDatabase {
             merge_hist(&mut total_hist, &hist);
             gen_out_sum += g_out;
             gen_dur_sum += g_dur;
+            total_estimated_tokens += est_tok;
 
             let is_api = is_api_provider_tool_id(&tid);
             let mut row_cost: Option<(f64, String)> = None;
@@ -881,6 +896,7 @@ impl QwitchDatabase {
                 merge_hist(&mut b.hist, &hist);
                 b.gen_output_tokens += g_out;
                 b.gen_duration_ms += g_dur;
+                b.estimated_tokens += est_tok;
                 if let Some((c, ref cur)) = row_cost {
                     b.estimated_cost += c;
                     if b.cost_currency.is_none() {
@@ -1060,6 +1076,7 @@ impl QwitchDatabase {
                 cache_write_tokens: total_cw,
                 reasoning_tokens: total_reas,
                 total_tokens,
+                estimated_tokens: total_estimated_tokens,
                 cache_hit_rate_pct,
                 avg_ttft_ms,
                 p95_ttft_ms,
@@ -1344,6 +1361,47 @@ mod tests {
         let csv = db.export_gateway_usage_csv(7, None, None, None).unwrap();
         assert!(csv.contains("'=CMD()"));
         assert!(csv.contains("'+evil"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn estimated_usage_accumulates_separately_without_polluting_measured_metrics() {
+        let (db, _key, dir) = temp_db("estimated");
+        let trace = RoutingTraceItem {
+            id: "tr-est".into(),
+            timestamp: "10:00:00".into(),
+            agent_id: TargetAgentId::Opencode,
+            pool_id: "p1".into(),
+            pool_name: "Pool1".into(),
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            upstream_protocol: WireProtocolKind::OpenaiChat,
+            requested_model: "gpt-5".into(),
+            final_account_label: "Acc1".into(),
+            final_account_id: "a1".into(),
+            final_tool_id: "trae_cn".into(),
+            final_model: "gpt-5".into(),
+            status: RoutingTraceStatus::Success,
+            cache_affinity_hit: false,
+            ttft_ms: 200,
+            total_tokens: 450,
+            input_tokens: 300,
+            output_tokens: 150,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            duration_ms: 1000,
+            usage_source: UsageSource::Estimated,
+            attempts: vec![],
+        };
+        db.append_and_finalize_routing_trace(&trace).unwrap();
+        let ov = db.query_gateway_usage_overview(7, None, None, None).unwrap();
+        assert_eq!(ov.kpi.total_requests, 1);
+        assert_eq!(ov.kpi.measured_count, 0);
+        assert_eq!(ov.kpi.input_tokens, 0);
+        assert_eq!(ov.kpi.total_tokens, 0);
+        assert_eq!(ov.kpi.cache_hit_rate_pct, 0);
+        assert_eq!(ov.kpi.estimated_tokens, 450);
+        assert_eq!(ov.by_account[0].estimated_tokens, 450);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

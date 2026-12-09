@@ -20,6 +20,7 @@ export interface UsageKpiSummary {
   cacheWriteTokens: number;
   reasoningTokens: number;
   totalTokens: number;
+  estimatedTokens: number;
   cacheHitRatePct: number;
   avgTtftMs: number;
   p95TtftMs: number;
@@ -54,6 +55,7 @@ export interface UsageBreakdownRow {
   cacheWriteTokens: number;
   reasoningTokens: number;
   totalTokens: number;
+  estimatedTokens: number;
   cacheHitRatePct: number;
   avgTtftMs: number;
   p95TtftMs: number;

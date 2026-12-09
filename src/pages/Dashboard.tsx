@@ -237,7 +237,56 @@ export function Dashboard({
   const [confirmQuitOpen, setConfirmQuitOpen] = useState(false);
   const [simModalOpen, setSimModalOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingExiting, setOnboardingExiting] = useState(false);
+  const [workspaceRevealing, setWorkspaceRevealing] = useState(false);
   const onboardingCheckedRef = useRef(false);
+  const onboardingExitTimerRef = useRef<number | null>(null);
+  const workspaceRevealTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (onboardingExitTimerRef.current !== null) {
+        window.clearTimeout(onboardingExitTimerRef.current);
+      }
+      if (workspaceRevealTimerRef.current !== null) {
+        window.clearTimeout(workspaceRevealTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleOpenOnboarding = useCallback(() => {
+    if (onboardingExitTimerRef.current !== null) {
+      window.clearTimeout(onboardingExitTimerRef.current);
+      onboardingExitTimerRef.current = null;
+    }
+    if (workspaceRevealTimerRef.current !== null) {
+      window.clearTimeout(workspaceRevealTimerRef.current);
+      workspaceRevealTimerRef.current = null;
+    }
+    setOnboardingExiting(false);
+    setWorkspaceRevealing(false);
+    setOnboardingOpen(true);
+  }, []);
+
+  const handleCloseOnboarding = useCallback(() => {
+    if (onboardingExitTimerRef.current !== null) {
+      window.clearTimeout(onboardingExitTimerRef.current);
+    }
+    if (workspaceRevealTimerRef.current !== null) {
+      window.clearTimeout(workspaceRevealTimerRef.current);
+    }
+    setOnboardingExiting(true);
+    setWorkspaceRevealing(true);
+    onboardingExitTimerRef.current = window.setTimeout(() => {
+      setOnboardingOpen(false);
+      setOnboardingExiting(false);
+      onboardingExitTimerRef.current = null;
+    }, 360);
+    workspaceRevealTimerRef.current = window.setTimeout(() => {
+      setWorkspaceRevealing(false);
+      workspaceRevealTimerRef.current = null;
+    }, 760);
+  }, []);
 
   useEffect(() => {
     if (isInitializing || onboardingCheckedRef.current) return;
@@ -1218,7 +1267,7 @@ export function Dashboard({
     setDetailAccountId(null);
   }, []);
 
-  if (onboardingOpen) {
+  if (onboardingOpen && !onboardingExiting) {
     return (
       <OnboardingWizard
         open
@@ -1226,8 +1275,8 @@ export function Dashboard({
         detectedAgentIds={detectedAgentIds}
         theme={theme}
         onToggleTheme={toggleTheme}
-        onComplete={() => setOnboardingOpen(false)}
-        onSkip={() => setOnboardingOpen(false)}
+        onComplete={handleCloseOnboarding}
+        onSkip={handleCloseOnboarding}
         onToast={showToast}
       />
     );
@@ -1239,13 +1288,35 @@ export function Dashboard({
     // 在吸顶条与画布交界处形成一条肉眼可见的色差缝。
     // 同时把侧栏宽度暴露成 --sidebar-w，供台账批量操作栏跟随折叠状态。
     <div
-      className="relative flex h-full overflow-hidden bg-[var(--surface-canvas)] text-zinc-900 dark:text-zinc-100"
+      className={`relative flex h-full overflow-hidden bg-[var(--surface-canvas)] text-zinc-900 dark:text-zinc-100 ${
+        workspaceRevealing ? "animate-workspace-reveal" : ""
+      }`}
       style={
         {
           "--sidebar-w": sidebarCollapsed ? "56px" : "208px",
         } as React.CSSProperties
       }
     >
+      {workspaceRevealing && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-28 left-1/2 z-40 h-56 w-[680px] rounded-full bg-gradient-to-b from-emerald-500/20 via-teal-400/10 to-transparent blur-3xl animate-horizon-sweep"
+        />
+      )}
+      {onboardingOpen && onboardingExiting && (
+        <div className="pointer-events-none fixed inset-0 z-50 animate-onboarding-exit">
+          <OnboardingWizard
+            open
+            isTauriRuntime={isTauriRuntime}
+            detectedAgentIds={detectedAgentIds}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onComplete={handleCloseOnboarding}
+            onSkip={handleCloseOnboarding}
+            onToast={showToast}
+          />
+        </div>
+      )}
       <aside
         className={`relative flex h-full shrink-0 flex-col overflow-x-hidden bg-white/95 pb-3 pt-0 transition-[width,padding] duration-[240ms] ease-[var(--ease-out-fast)] dark:bg-[var(--surface-sidebar)] ${
           sidebarCollapsed ? "w-[56px] px-2" : "w-52 px-2.5"
@@ -2950,7 +3021,7 @@ export function Dashboard({
               setConfirmLogAction={setConfirmLogAction}
               initialTab={settingsInitialTab}
               onInitialTabConsumed={() => setSettingsInitialTab(undefined)}
-              onOpenOnboarding={() => setOnboardingOpen(true)}
+              onOpenOnboarding={handleOpenOnboarding}
             />
           )}
           </ErrorBoundary>

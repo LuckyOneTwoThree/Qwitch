@@ -112,6 +112,12 @@
 
   /* ---- 列表项入场：供 stagger 编排的 CSS 兜底 ---- */
   --animate-item-in: qw-item-in 0.26s var(--ease-soft) both;
+
+  /* ---- 引导页 → 主工作台转场 ---- */
+  --animate-onboarding-exit: qw-onboarding-exit 0.36s var(--ease-soft) forwards;
+  --animate-workspace-reveal: qw-workspace-reveal 0.46s var(--ease-soft) 0.05s both;
+  --animate-horizon-sweep: qw-horizon-sweep 0.72s var(--ease-soft) both;
+  --animate-step-in: qw-step-in 0.22s var(--ease-soft) both;
 }
 
 @keyframes qw-shimmer {
@@ -295,6 +301,56 @@
   }
   to {
     transform: scaleX(0);
+  }
+}
+
+@keyframes qw-onboarding-exit {
+  from {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0px);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.02);
+    filter: blur(5px);
+  }
+}
+
+@keyframes qw-workspace-reveal {
+  from {
+    opacity: 0;
+    transform: scale(0.985) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes qw-horizon-sweep {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) scale(0.92);
+  }
+  35% {
+    opacity: 0.65;
+    transform: translateX(-50%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(-50%) scale(1.06);
+  }
+}
+
+@keyframes qw-step-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 

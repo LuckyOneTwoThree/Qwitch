@@ -70,6 +70,11 @@ function isMacPlatform(): boolean {
   return /mac/i.test(navigator.platform || navigator.userAgent);
 }
 
+function isWindowsPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /win/i.test(navigator.platform || navigator.userAgent);
+}
+
 function isInteractiveTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   return !!target.closest('button, a, input, select, textarea, [role="button"], [role="tab"]');
@@ -89,6 +94,7 @@ export function OnboardingWizard({
   const locale = getResolvedLocale();
   const catalogEntries = usePluginCatalog();
   const isMac = useMemo(() => isMacPlatform(), []);
+  const isWindows = useMemo(() => isWindowsPlatform(), []);
 
   const [step, setStep] = useState<WizardStep>(0);
   const [plugins, setPlugins] = useState<PluginItemDto[]>([]);
@@ -395,24 +401,24 @@ export function OnboardingWizard({
       {/* Borderless Native Window Header */}
       <header
         onMouseDown={onHeaderMouseDown}
-        className={`relative z-10 flex h-12 shrink-0 items-center justify-between border-b border-zinc-200/70 bg-white/70 px-4 backdrop-blur-xl dark:border-white/[0.07] dark:bg-zinc-950/60 ${
-          isTauriRuntime && isMac ? "pl-20" : "pl-5"
+        className={`relative z-10 flex h-10 shrink-0 items-center justify-between border-b border-zinc-200/70 bg-white/75 pr-3 backdrop-blur-xl dark:border-white/[0.07] dark:bg-zinc-950/65 ${
+          isTauriRuntime && isMac ? "pl-[82px]" : "pl-4"
         }`}
       >
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
+          {isTauriRuntime && isMac && (
+            <span aria-hidden="true" className="mr-0.5 h-3.5 w-px bg-zinc-200/90 dark:bg-white/[0.1]" />
+          )}
           <QwitchLogo size="sm" />
           <span className="text-[13px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
             Qwitch
-          </span>
-          <span className="hidden rounded-full bg-emerald-500/12 px-2 py-0.5 text-label-xs font-medium text-emerald-700 sm:inline-flex dark:bg-emerald-500/18 dark:text-emerald-300">
-            {t("onboarding.badgeLocalFirst")}
           </span>
         </div>
 
         {/* Center 3-Step Segmented Indicator */}
         <nav
           aria-label={t("onboarding.stepperAria")}
-          className="hidden items-center gap-1 rounded-full border border-zinc-200/80 bg-zinc-100/75 p-0.5 md:flex dark:border-white/[0.08] dark:bg-white/[0.04]"
+          className="hidden h-7 items-center gap-0.5 rounded-full border border-zinc-200/80 bg-zinc-100/80 p-0.5 md:absolute md:top-1/2 md:left-1/2 md:inline-flex md:-translate-x-1/2 md:-translate-y-1/2 dark:border-white/[0.08] dark:bg-white/[0.04]"
         >
           {stepLabels.map((label, idx) => {
             const isCurrent = step === idx;
@@ -422,7 +428,7 @@ export function OnboardingWizard({
                 key={label}
                 type="button"
                 onClick={() => setStep(idx as WizardStep)}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-label-xs font-medium transition ${
+                className={`inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-medium transition ${
                   isCurrent
                     ? "bg-white text-zinc-900 shadow-2xs dark:bg-zinc-800 dark:text-zinc-50"
                     : isDone
@@ -431,7 +437,7 @@ export function OnboardingWizard({
                 }`}
               >
                 <span
-                  className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] tabular-nums ${
+                  className={`flex h-3.5 w-3.5 items-center justify-center rounded-full text-[9.5px] tabular-nums ${
                     isCurrent
                       ? "bg-zinc-900 text-white dark:bg-emerald-500 dark:text-zinc-950"
                       : isDone
@@ -448,11 +454,11 @@ export function OnboardingWizard({
         </nav>
 
         {/* Right Controls: Language + Theme + Windows Controls */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <div
             role="group"
             aria-label={t("onboarding.languageAria")}
-            className="inline-flex items-center rounded-lg border border-zinc-200/80 bg-zinc-100/80 p-0.5 dark:border-white/[0.08] dark:bg-zinc-900"
+            className="inline-flex h-7 items-center rounded-lg border border-zinc-200/80 bg-zinc-100/80 p-0.5 dark:border-white/[0.08] dark:bg-zinc-900"
           >
             {(
               [
@@ -466,7 +472,7 @@ export function OnboardingWizard({
                 type="button"
                 aria-pressed={locale === loc}
                 onClick={() => setGlobalLocale(loc)}
-                className={`rounded-md px-2 py-0.5 text-label-xs font-medium transition ${
+                className={`h-6 rounded-md px-2 text-[11px] font-medium transition ${
                   locale === loc
                     ? "bg-white text-zinc-900 shadow-2xs dark:bg-zinc-800 dark:text-zinc-50"
                     : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
@@ -483,7 +489,7 @@ export function OnboardingWizard({
               onClick={onToggleTheme}
               title={t("common.toggleTheme")}
               aria-label={t("common.toggleThemeAria")}
-              className="btn btn-icon btn-secondary h-7 w-7"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-200/80 bg-white/90 text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 dark:border-white/[0.08] dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
             >
               {theme === "dark" ? (
                 <Sun className="h-3.5 w-3.5" aria-hidden="true" />
@@ -492,7 +498,7 @@ export function OnboardingWizard({
               )}
             </button>
           )}
-          <WindowsWindowControls />
+          {isTauriRuntime && isWindows && <WindowsWindowControls />}
         </div>
       </header>
 
@@ -504,27 +510,27 @@ export function OnboardingWizard({
         </main>
       ) : step === 0 ? (
         /* Step 0: Monumental Centered Welcome Stage */
-        <main className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8">
-          <div className="w-full max-w-3xl">
+        <main className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-6">
+          <div key="step-0" className="w-full max-w-3xl animate-step-in">
             <div className="flex flex-col items-center text-center">
               <div className="relative flex items-center justify-center">
                 <div
                   aria-hidden="true"
-                  className="absolute h-20 w-20 rounded-full border border-emerald-500/20 bg-emerald-500/[0.05] dark:border-emerald-400/20"
+                  className="absolute h-18 w-18 rounded-full border border-emerald-500/20 bg-emerald-500/[0.05] dark:border-emerald-400/20"
                 />
                 <QwitchLogo size="md" />
               </div>
 
-              <h1 className="mt-6 text-3xl font-semibold tracking-[-0.035em] text-zinc-900 sm:text-[40px] sm:leading-[1.1] dark:text-zinc-50">
+              <h1 className="mt-4 text-3xl font-semibold tracking-[-0.035em] text-zinc-900 sm:text-[34px] sm:leading-[1.15] dark:text-zinc-50">
                 {t("onboarding.welcomeTitle")}
               </h1>
-              <p className="mt-3 max-w-xl text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
+              <p className="mt-2 max-w-xl text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
                 {t("onboarding.welcomeSubtitle")}
               </p>
             </div>
 
             {/* 4 Tactile Starting Stack Cards */}
-            <div className="mt-8 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
               {presetCards.map((card) => {
                 const selected = activePreset === card.id;
                 return (
@@ -535,7 +541,7 @@ export function OnboardingWizard({
                     onClick={() => applyPreset(card.id, builtinEgress, builtinIngress)}
                     className={`group relative flex flex-col justify-between rounded-panel border p-4 text-left transition duration-150 ${
                       selected
-                        ? "border-emerald-500/75 bg-white shadow-card ring-1 ring-emerald-500/25 dark:border-emerald-400/60 dark:bg-zinc-900/90"
+                        ? "border-emerald-500/65 bg-emerald-500/[0.03] shadow-sm dark:border-emerald-400/55 dark:bg-emerald-500/[0.07]"
                         : "border-zinc-200/85 bg-white/80 hover:border-zinc-300 hover:bg-white dark:border-white/[0.08] dark:bg-zinc-900/50 dark:hover:border-white/[0.16] dark:hover:bg-zinc-900/80"
                     }`}
                   >
@@ -591,14 +597,14 @@ export function OnboardingWizard({
       ) : (
         /* Steps 1 & 2: Full-Window Split Workbench + Living Topology Preview */
         <main className="relative z-10 flex min-h-0 flex-1 overflow-hidden">
-          {/* Left Selection Stage */}
-          <div className="min-w-0 flex-1 overflow-y-auto px-6 py-6 sm:px-8">
-            <div className="mx-auto max-w-3xl space-y-5">
-              {step === 1 ? (
-                <>
-                  <div className="flex flex-wrap items-end justify-between gap-3">
+          {/* Left Selection Stage: Fixed Header + Independent Scrollable Body */}
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+            {step === 1 ? (
+              <>
+                <div className="shrink-0 border-b border-zinc-200/70 bg-[#FAFBFB]/85 px-6 pt-5 pb-4 backdrop-blur-md sm:px-8 dark:border-white/[0.07] dark:bg-[#090A0C]/85">
+                  <div className="mx-auto flex max-w-3xl flex-wrap items-end justify-between gap-3">
                     <div>
-                      <h1 className="text-2xl font-semibold tracking-[-0.025em] text-zinc-900 dark:text-zinc-50">
+                      <h1 className="text-xl font-semibold tracking-[-0.025em] text-zinc-900 dark:text-zinc-50">
                         {t("onboarding.egressTitle")}
                       </h1>
                       <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
@@ -651,82 +657,116 @@ export function OnboardingWizard({
                       </button>
                     </div>
                   </div>
+                </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {filteredEgress.map((plugin) => {
-                      const isSelected = selectedEgress.has(plugin.id);
-                      const brand = getToolBrandMeta(plugin.id);
-                      const caps = plugin.accountCapabilities;
-                      return (
-                        <button
-                          key={plugin.id}
-                          type="button"
-                          aria-pressed={isSelected}
-                          onClick={() => toggleEgress(plugin.id)}
-                          className={`group flex items-start gap-3.5 rounded-card border p-4 text-left transition duration-150 ${
-                            isSelected
-                              ? "border-emerald-500/75 bg-white shadow-card ring-1 ring-emerald-500/25 dark:border-emerald-400/60 dark:bg-zinc-900/90"
-                              : "border-zinc-200/85 bg-white/80 hover:border-zinc-300 hover:bg-white dark:border-white/[0.08] dark:bg-zinc-900/50 dark:hover:border-white/[0.16]"
-                          }`}
-                        >
-                          <ToolBrandIcon toolId={plugin.id} size="md" />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate text-[13px] font-semibold text-zinc-900 dark:text-zinc-50">
-                                {brand.name}
-                              </span>
-                              <span
-                                className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border transition ${
-                                  isSelected
-                                    ? "animate-check-pop border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500"
-                                    : "border-zinc-300 bg-transparent dark:border-zinc-700"
-                                }`}
-                              >
-                                {isSelected && <Check className="h-3 w-3" strokeWidth={2.8} />}
-                              </span>
-                            </div>
-                            <p className="mt-1 line-clamp-1 text-label-xs text-zinc-500 dark:text-zinc-400">
-                              {brand.shortTagline || plugin.shortTagline}
-                            </p>
-                            <div className="mt-2.5 flex flex-wrap gap-1.5">
-                              {caps?.supportsQuotaQuery && (
-                                <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-label-xs text-zinc-600 dark:bg-white/[0.06] dark:text-zinc-300">
-                                  {t("onboarding.cap.quota")}
-                                </span>
-                              )}
-                              {caps?.supportsClientSwitch && (
-                                <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-label-xs text-zinc-600 dark:bg-white/[0.06] dark:text-zinc-300">
-                                  {t("onboarding.cap.switch")}
-                                </span>
-                              )}
-                              {plugin.id === "claude_sub" ? (
-                                <span className="rounded bg-amber-500/12 px-1.5 py-0.5 text-label-xs text-amber-700 dark:bg-amber-500/18 dark:text-amber-300">
-                                  {t("onboarding.cap.compliance")}
-                                </span>
-                              ) : (
-                                plugin.wireProtocols.length > 0 && (
-                                  <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-label-xs text-emerald-700 dark:bg-emerald-500/16 dark:text-emerald-300">
-                                    {t("onboarding.cap.pool")}
-                                  </span>
-                                )
-                              )}
-                            </div>
+                <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4 sm:px-8">
+                  <div key={`step-${step}`} className="mx-auto max-w-3xl space-y-4 animate-step-in">
+                    {(egressFilter === "all"
+                      ? (() => {
+                          const globalItems = filteredEgress.filter((p) =>
+                            isInternationalEgress(p.id)
+                          );
+                          const chinaItems = filteredEgress.filter((p) =>
+                            isChinaEgress(p.id)
+                          );
+                          const groups =
+                            locale === "en"
+                              ? [
+                                  { key: "global", label: t("onboarding.filter.global"), items: globalItems },
+                                  { key: "china", label: t("onboarding.filter.china"), items: chinaItems },
+                                ]
+                              : [
+                                  { key: "china", label: t("onboarding.filter.china"), items: chinaItems },
+                                  { key: "global", label: t("onboarding.filter.global"), items: globalItems },
+                                ];
+                          return groups.filter((g) => g.items.length > 0);
+                        })()
+                      : [{ key: egressFilter, label: null as string | null, items: filteredEgress }]
+                    ).map((group) => (
+                      <div key={group.key} className="space-y-1.5">
+                        {group.label && (
+                          <div className="flex items-center justify-between px-0.5">
+                            <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                              {group.label}
+                            </span>
+                            <span className="text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
+                              {group.items.filter((p) => selectedEgress.has(p.id)).length}/{group.items.length}
+                            </span>
                           </div>
-                        </button>
-                      );
-                    })}
-                  </div>
+                        )}
+                        <div className="overflow-hidden rounded-xl border border-zinc-200/85 bg-white/90 shadow-2xs dark:border-white/[0.08] dark:bg-zinc-900/75">
+                          <div className="grid grid-cols-1 sm:grid-cols-2">
+                            {group.items.map((plugin, idx) => {
+                              const isSelected = selectedEgress.has(plugin.id);
+                              const brand = getToolBrandMeta(plugin.id);
+                              const isLastRow =
+                                group.items.length % 2 === 0
+                                  ? idx >= group.items.length - 2
+                                  : idx === group.items.length - 1;
+                              return (
+                                <button
+                                  key={plugin.id}
+                                  type="button"
+                                  aria-pressed={isSelected}
+                                  onClick={() => toggleEgress(plugin.id)}
+                                  className={`group flex items-center gap-3 px-3.5 py-2.5 text-left transition duration-150 sm:odd:border-r sm:odd:border-zinc-100 sm:dark:odd:border-white/[0.05] ${
+                                    !isLastRow
+                                      ? "border-b border-zinc-100 dark:border-white/[0.05]"
+                                      : idx < group.items.length - 1
+                                        ? "border-b border-zinc-100 sm:border-b-0 dark:border-white/[0.05]"
+                                        : ""
+                                  } ${
+                                    isSelected
+                                      ? "bg-emerald-500/[0.06] hover:bg-emerald-500/[0.09] dark:bg-emerald-500/[0.1] dark:hover:bg-emerald-500/[0.14]"
+                                      : "hover:bg-zinc-50/90 dark:hover:bg-white/[0.03]"
+                                  }`}
+                                >
+                                  <ToolBrandIcon toolId={plugin.id} size="sm" />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="truncate text-[13px] font-medium text-zinc-900 dark:text-zinc-50">
+                                        {brand.name}
+                                      </span>
+                                      {plugin.id === "claude_sub" && (
+                                        <span className="shrink-0 rounded bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-500/18 dark:text-amber-300">
+                                          {t("onboarding.cap.compliance")}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                                      {brand.shortTagline || plugin.shortTagline}
+                                    </p>
+                                  </div>
+                                  <span
+                                    className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border transition ${
+                                      isSelected
+                                        ? "animate-check-pop border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500"
+                                        : "border-zinc-300 bg-transparent dark:border-zinc-700"
+                                    }`}
+                                  >
+                                    {isSelected && <Check className="h-3 w-3" strokeWidth={2.8} />}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
 
-                  <div className="flex items-center gap-2 rounded-control border border-zinc-200/75 bg-white/75 px-3.5 py-2.5 text-label-xs text-zinc-600 dark:border-white/[0.07] dark:bg-white/[0.025] dark:text-zinc-400">
-                    <KeyRound className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                    <span>{t("onboarding.apiAssetsNote")}</span>
+                    <div className="flex items-center gap-2 rounded-control border border-zinc-200/75 bg-white/75 px-3.5 py-2.5 text-label-xs text-zinc-600 dark:border-white/[0.07] dark:bg-white/[0.025] dark:text-zinc-400">
+                      <KeyRound className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span>{t("onboarding.apiAssetsNote")}</span>
+                    </div>
                   </div>
-                </>
-              ) : (
-                <>
-                  <div className="flex flex-wrap items-end justify-between gap-3">
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="shrink-0 border-b border-zinc-200/70 bg-[#FAFBFB]/85 px-6 pt-5 pb-4 backdrop-blur-md sm:px-8 dark:border-white/[0.07] dark:bg-[#090A0C]/85">
+                  <div className="mx-auto flex max-w-3xl flex-wrap items-end justify-between gap-3">
                     <div>
-                      <h1 className="text-2xl font-semibold tracking-[-0.025em] text-zinc-900 dark:text-zinc-50">
+                      <h1 className="text-xl font-semibold tracking-[-0.025em] text-zinc-900 dark:text-zinc-50">
                         {t("onboarding.ingressTitle")}
                       </h1>
                       <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
@@ -750,31 +790,61 @@ export function OnboardingWizard({
                         : t("onboarding.selectVisible")}
                     </button>
                   </div>
+                </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {builtinIngress.map((plugin) => {
-                      const isSelected = selectedIngress.has(plugin.id);
-                      const isDetected = detectedAgentIds.has(plugin.id);
-                      const brand = getToolBrandMeta(plugin.id);
-                      const displayName = getAgentDisplayName(plugin.id, brand.name);
-                      return (
-                        <button
-                          key={plugin.id}
-                          type="button"
-                          aria-pressed={isSelected}
-                          onClick={() => toggleIngress(plugin.id)}
-                          className={`group flex items-start gap-3.5 rounded-card border p-4 text-left transition duration-150 ${
-                            isSelected
-                              ? "border-emerald-500/75 bg-white shadow-card ring-1 ring-emerald-500/25 dark:border-emerald-400/60 dark:bg-zinc-900/90"
-                              : "border-zinc-200/85 bg-white/80 hover:border-zinc-300 hover:bg-white dark:border-white/[0.08] dark:bg-zinc-900/50 dark:hover:border-white/[0.16]"
-                          }`}
-                        >
-                          <AgentBrandIcon agentId={plugin.id as AgentIconKind} size="md" />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate text-[13px] font-semibold text-zinc-900 dark:text-zinc-50">
-                                {displayName}
-                              </span>
+                <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4 sm:px-8">
+                  <div key={`step-${step}`} className="mx-auto max-w-3xl space-y-4 animate-step-in">
+                    <div className="overflow-hidden rounded-xl border border-zinc-200/85 bg-white/90 shadow-2xs dark:border-white/[0.08] dark:bg-zinc-900/75">
+                      <div className="grid grid-cols-1 sm:grid-cols-2">
+                        {builtinIngress.map((plugin, idx) => {
+                          const isSelected = selectedIngress.has(plugin.id);
+                          const isDetected = detectedAgentIds.has(plugin.id);
+                          const brand = getToolBrandMeta(plugin.id);
+                          const displayName = getAgentDisplayName(plugin.id, brand.name);
+                          const isLastRow =
+                            builtinIngress.length % 2 === 0
+                              ? idx >= builtinIngress.length - 2
+                              : idx === builtinIngress.length - 1;
+                          return (
+                            <button
+                              key={plugin.id}
+                              type="button"
+                              aria-pressed={isSelected}
+                              onClick={() => toggleIngress(plugin.id)}
+                              className={`group flex items-center gap-3 px-3.5 py-2.5 text-left transition duration-150 sm:odd:border-r sm:odd:border-zinc-100 sm:dark:odd:border-white/[0.05] ${
+                                !isLastRow
+                                  ? "border-b border-zinc-100 dark:border-white/[0.05]"
+                                  : idx < builtinIngress.length - 1
+                                    ? "border-b border-zinc-100 sm:border-b-0 dark:border-white/[0.05]"
+                                    : ""
+                              } ${
+                                isSelected
+                                  ? "bg-emerald-500/[0.06] hover:bg-emerald-500/[0.09] dark:bg-emerald-500/[0.1] dark:hover:bg-emerald-500/[0.14]"
+                                  : "hover:bg-zinc-50/90 dark:hover:bg-white/[0.03]"
+                              }`}
+                            >
+                              <AgentBrandIcon agentId={plugin.id as AgentIconKind} size="sm" />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="truncate text-[13px] font-medium text-zinc-900 dark:text-zinc-50">
+                                    {displayName}
+                                  </span>
+                                  {isDetected && (
+                                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/18 dark:text-emerald-300">
+                                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                                      {t("onboarding.detectedBadge")}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                                  <span className="font-mono text-[10.5px] text-zinc-400 dark:text-zinc-500">
+                                    {protocolLabel(plugin.wireProtocols[0])}
+                                  </span>
+                                  {(brand.shortTagline || plugin.shortTagline) && (
+                                    <span> · {brand.shortTagline || plugin.shortTagline}</span>
+                                  )}
+                                </p>
+                              </div>
                               <span
                                 className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border transition ${
                                   isSelected
@@ -784,39 +854,25 @@ export function OnboardingWizard({
                               >
                                 {isSelected && <Check className="h-3 w-3" strokeWidth={2.8} />}
                               </span>
-                            </div>
-                            <p className="mt-1 line-clamp-1 text-label-xs text-zinc-500 dark:text-zinc-400">
-                              {brand.shortTagline || plugin.shortTagline}
-                            </p>
-                            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                              <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-label-xs text-zinc-600 dark:bg-white/[0.06] dark:text-zinc-300">
-                                {protocolLabel(plugin.wireProtocols[0])}
-                              </span>
-                              {isDetected && (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-label-xs font-medium text-emerald-700 dark:bg-emerald-500/18 dark:text-emerald-300">
-                                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                                  {t("onboarding.detectedBadge")}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
 
-                  <div className="flex items-center gap-2 rounded-control border border-zinc-200/75 bg-white/75 px-3.5 py-2.5 text-label-xs text-zinc-600 dark:border-white/[0.07] dark:bg-white/[0.025] dark:text-zinc-400">
-                    <Compass className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                    <span>{t("onboarding.pluginCenterNote")}</span>
+                    <div className="flex items-center gap-2 rounded-control border border-zinc-200/75 bg-white/75 px-3.5 py-2.5 text-label-xs text-zinc-600 dark:border-white/[0.07] dark:bg-white/[0.025] dark:text-zinc-400">
+                      <Compass className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span>{t("onboarding.pluginCenterNote")}</span>
+                    </div>
                   </div>
-                </>
-              )}
-            </div>
+                </div>
+              </>
+            )}
           </div>
 
           {/* Right Living Local Topology Preview Rail */}
           <aside className="hidden w-[340px] shrink-0 flex-col justify-between border-l border-zinc-200/75 bg-white/65 p-6 backdrop-blur-md lg:flex xl:w-[380px] dark:border-white/[0.07] dark:bg-zinc-950/55">
-            <div>
+            <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold tracking-tight text-zinc-800 dark:text-zinc-200">
                   {t("onboarding.topologyTitle")}

@@ -239,6 +239,72 @@ export function AccountDrawer({
     return () => document.removeEventListener("keydown", onKey);
   }, [open]);
 
+  /**
+   * 点抽屉外部即关闭。
+   *
+   * 心智模型是「点非详情区 = 用户要去干别的事」，工具栏、空白画布等一律
+   * 立即关闭。上层还有命令面板/确认框/模态弹窗时跳过——它们 portal 到
+   * body，点它们属于操作弹窗本身；这条与上面 Esc 的判断同源，避免
+   * 「确认框还开着、底层抽屉却没了」。
+   *
+   * 账号卡片/台账行是例外：它们是「双击开详情」的入口，双击应原地切换
+   * 内容而非关了再开。浏览器在第一次 mousedown 时无法区分单击/双击，
+   * 所以落在这些元素上时延迟关闭，等 dblclick 到达就取消——单击仍会
+   * 关闭，双击则直接把详情切到新账号（沿用原有 handleOpenAccountDetail）。
+   *
+   * 用 mousedown 而非 click，与 OverflowMenu/ToolScopeDropdown 的
+   * 「点外部关闭」保持一致，也避免拖拽空白处松开时误关。
+   */
+  useEffect(() => {
+    if (!open) return;
+    const OVERLAY_SELECTOR =
+      '[data-command-palette="true"], [role="alertdialog"], [role="dialog"][aria-modal="true"]';
+    // 略大于系统双击阈值，给 dblclick 留出到达窗口
+    const DBLCLICK_GRACE_MS = 260;
+    const DETAIL_ENTRY_SELECTOR = '[data-account-card], [role="row"][data-row-index]';
+    let closeTimer: number | null = null;
+
+    const cancelPendingClose = () => {
+      if (closeTimer !== null) {
+        window.clearTimeout(closeTimer);
+        closeTimer = null;
+      }
+    };
+    const hasOverlay = () => Boolean(document.querySelector(OVERLAY_SELECTOR));
+
+    const onOutsideDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target || panelRef.current?.contains(target) || hasOverlay()) return;
+
+      cancelPendingClose();
+      const element = target instanceof Element ? target : null;
+      if (element?.closest(DETAIL_ENTRY_SELECTOR)) {
+        closeTimer = window.setTimeout(() => {
+          closeTimer = null;
+          if (!hasOverlay()) onCloseRef.current();
+        }, DBLCLICK_GRACE_MS);
+        return;
+      }
+      onCloseRef.current();
+    };
+
+    // 捕获阶段先于卡片自身的 onDoubleClick，确保取消关闭不依赖事件顺序
+    const onDoubleClick = (e: MouseEvent) => {
+      const target = e.target;
+      if (target instanceof Element && target.closest(DETAIL_ENTRY_SELECTOR)) {
+        cancelPendingClose();
+      }
+    };
+
+    document.addEventListener("mousedown", onOutsideDown);
+    document.addEventListener("dblclick", onDoubleClick, true);
+    return () => {
+      cancelPendingClose();
+      document.removeEventListener("mousedown", onOutsideDown);
+      document.removeEventListener("dblclick", onDoubleClick, true);
+    };
+  }, [open]);
+
   useEffect(() => {
     if (open) return;
     returnFocusTo?.focus?.();

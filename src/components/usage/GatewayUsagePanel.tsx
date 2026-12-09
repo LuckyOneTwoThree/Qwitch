@@ -33,6 +33,12 @@ function formatCompact(n: number): string {
   return String(n);
 }
 
+function formatDurationMs(ms: number): string {
+  if (ms <= 0) return "—";
+  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.round(ms)}ms`;
+}
+
 export function GatewayUsagePanel({
   pools,
   isTauriRuntime,
@@ -304,12 +310,22 @@ export function GatewayUsagePanel({
             <Gauge className="h-4 w-4 text-sky-500" aria-hidden="true" />
           </div>
           <div className="mt-1.5 text-2xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
-            P95 {formatNumber(kpi?.p95TtftMs ?? 0)}ms
+            {formatDurationMs(kpi?.avgTtftMs ?? 0)}
           </div>
-          <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+          <p
+            className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400"
+            title={
+              (kpi?.p95TtftMs ?? 0) > 0
+                ? t("usage.kpiSlowTooltip", { slow: formatDurationMs(kpi?.p95TtftMs ?? 0) })
+                : undefined
+            }
+          >
             {t("usage.kpiLatencySub", {
-              avg: formatNumber(kpi?.avgTtftMs ?? 0),
-              tps: formatNumber(kpi?.avgOutputTps ?? 0),
+              tps:
+                (kpi?.avgOutputTps ?? 0) > 0
+                  ? `${formatNumber(kpi?.avgOutputTps ?? 0)} tok/s`
+                  : "—",
+              slow: formatDurationMs(kpi?.p95TtftMs ?? 0),
             })}
           </p>
         </div>
@@ -533,8 +549,15 @@ export function GatewayUsagePanel({
                       <td className="px-3 py-2.5 tabular-nums text-zinc-700 dark:text-zinc-300">
                         {row.measuredCount > 0 ? `${row.cacheHitRatePct}%` : "—"}
                       </td>
-                      <td className="px-3 py-2.5 tabular-nums text-zinc-600 dark:text-zinc-400">
-                        {formatNumber(row.p95TtftMs)}ms /{" "}
+                      <td
+                        className="px-3 py-2.5 tabular-nums text-zinc-600 dark:text-zinc-400"
+                        title={
+                          row.p95TtftMs > 0
+                            ? t("usage.kpiSlowTooltip", { slow: formatDurationMs(row.p95TtftMs) })
+                            : undefined
+                        }
+                      >
+                        {formatDurationMs(row.avgTtftMs)} /{" "}
                         {row.avgOutputTps > 0 ? `${formatNumber(row.avgOutputTps)} tok/s` : "—"}
                       </td>
                       <td className="py-2.5 pl-3 text-right">

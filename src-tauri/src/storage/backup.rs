@@ -1036,9 +1036,7 @@ fn strip_large_snapshot_for_disaster_recovery(
                 let mut next = envelope.clone();
                 next.payload = CredentialPayload::LocalSnapshot { files: stripped };
                 let has_tok = decode_snapshot_text(files, "decrypted_token.txt").is_some();
-                let status = if has_tok {
-                    current_status.to_string()
-                } else if matches!(current_status, "disabled" | "risk_paused") {
+                let status = if has_tok || matches!(current_status, "disabled" | "risk_paused") {
                     current_status.to_string()
                 } else {
                     "expired".to_string()

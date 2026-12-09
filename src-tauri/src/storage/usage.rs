@@ -451,17 +451,13 @@ impl AggBucket {
         } else {
             0
         };
-        let avg_ttft_ms = if self.ttft_count > 0 {
-            self.ttft_sum_ms / self.ttft_count
-        } else {
-            0
-        };
+        let avg_ttft_ms = self.ttft_sum_ms.checked_div(self.ttft_count).unwrap_or(0);
         let p95_ttft_ms = estimate_p95_ms(&self.hist);
-        let avg_output_tps = if self.gen_duration_ms > 0 {
-            (self.gen_output_tokens.saturating_mul(1000)) / self.gen_duration_ms
-        } else {
-            0
-        };
+        let avg_output_tps = self
+            .gen_output_tokens
+            .saturating_mul(1000)
+            .checked_div(self.gen_duration_ms)
+            .unwrap_or(0);
         UsageBreakdownRow {
             key,
             label: if self.label.is_empty() {
@@ -1045,17 +1041,12 @@ impl QwitchDatabase {
         } else {
             0
         };
-        let avg_ttft_ms = if ttft_count > 0 {
-            ttft_sum_ms / ttft_count
-        } else {
-            0
-        };
+        let avg_ttft_ms = ttft_sum_ms.checked_div(ttft_count).unwrap_or(0);
         let p95_ttft_ms = estimate_p95_ms(&total_hist);
-        let avg_output_tps = if gen_dur_sum > 0 {
-            (gen_out_sum.saturating_mul(1000)) / gen_dur_sum
-        } else {
-            0
-        };
+        let avg_output_tps = gen_out_sum
+            .saturating_mul(1000)
+            .checked_div(gen_dur_sum)
+            .unwrap_or(0);
 
         for val in estimated_api_costs.values_mut() {
             *val = (*val * 10000.0).round() / 10000.0;
@@ -1178,13 +1169,9 @@ impl QwitchDatabase {
             } else {
                 0
             };
-            let avg_ttft = if t_cnt > 0 { t_sum / t_cnt } else { 0 };
+            let avg_ttft = t_sum.checked_div(t_cnt).unwrap_or(0);
             let p95_ttft = estimate_p95_ms(&parse_hist(&hist_raw));
-            let tps = if g_dur > 0 {
-                (g_out.saturating_mul(1000)) / g_dur
-            } else {
-                0
-            };
+            let tps = g_out.saturating_mul(1000).checked_div(g_dur).unwrap_or(0);
             csv.push_str(&format!(
                 "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
                 csv_escape(&date),

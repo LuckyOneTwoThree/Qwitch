@@ -17,6 +17,7 @@ import { SelectMenu } from "../ui/SelectMenu";
 import { useFeedback, useOptionalQwitch } from "../../context/QwitchContext";
 import { useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
+import { getToolBrandMeta, getToolDisplayOrder } from "../../domain/toolRegistry";
 import type { AccountPool, TargetAgentId } from "../../types/pool";
 import type {
   ApiModelPriceEntry,
@@ -155,13 +156,10 @@ export function GatewayUsagePanel({
   const toolOptions = useMemo(() => {
     const base = [
       { value: "all", label: t("usage.allTools") },
-      { value: "trae_cn", label: "Trae CN" },
-      { value: "qoder_cn", label: "Qoder CN" },
-      { value: "minimax_code_cn", label: "MiniMax Code CN" },
-      { value: "lobsterai", label: "LobsterAI" },
-      { value: "workbuddy", label: "WorkBuddy" },
-      { value: "codearts", label: "CodeArts" },
-      { value: "doubaowork", label: "DoubaoWork" },
+      ...getToolDisplayOrder().map((toolId) => ({
+        value: toolId,
+        label: getToolBrandMeta(toolId).name,
+      })),
     ];
     for (const p of apiProviders) {
       base.push({ value: p.id, label: p.name });

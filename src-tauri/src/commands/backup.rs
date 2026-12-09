@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 use crate::storage::backup::{
     decode_encrypted_backup_bytes, encode_encrypted_backup_bytes, write_backup_file_atomic,
     ApplyBackupResult, BackupConflictStrategy, BackupError, BackupMode, BackupPreviewReport,
-    ExportBackupResult, STANDARD_MAX_CIPHER_BYTES, LARGE_SNAPSHOT_MAX_CIPHER_BYTES,
+    ExportBackupResult, LARGE_SNAPSHOT_MAX_CIPHER_BYTES,
 };
 
 use super::{is_migration_frozen, set_migration_frozen, AppState};
@@ -149,10 +149,11 @@ pub async fn export_encrypted_backup(
 fn read_backup_file_bounded(path: &PathBuf) -> Result<Vec<u8>, String> {
     let meta = std::fs::metadata(path).map_err(|e| BackupError::Io(e.to_string()).to_string())?;
     let max_file_len = (LARGE_SNAPSHOT_MAX_CIPHER_BYTES + crate::storage::backup::MAX_HEADER_BYTES + 64) as u64;
-    if meta.len() > max_file_len || meta.len() == 0 {
-        if meta.len() > STANDARD_MAX_CIPHER_BYTES as u64 && meta.len() > max_file_len {
-            return Err(BackupError::PayloadTooLarge.to_string());
-        }
+    if meta.len() == 0 {
+        return Err(BackupError::InvalidMagic.to_string());
+    }
+    if meta.len() > max_file_len {
+        return Err(BackupError::PayloadTooLarge.to_string());
     }
     std::fs::read(path).map_err(|e| BackupError::Io(e.to_string()).to_string())
 }

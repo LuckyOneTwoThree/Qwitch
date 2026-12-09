@@ -432,6 +432,7 @@ export function RoutingTraceView({
     >
       {/* 1. 顶部固定遥测指标栏 */}
       <section className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-200/80 bg-zinc-50/80 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
+        {subView === "traces" ? (
         <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs">
           <div className="flex items-center gap-1.5">
             <Activity className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" aria-hidden="true" />
@@ -470,6 +471,9 @@ export function RoutingTraceView({
             </span>
           </div>
         </div>
+        ) : (
+          <div />
+        )}
 
         <div className="flex shrink-0 items-center gap-1.5">
           <SegmentedControl

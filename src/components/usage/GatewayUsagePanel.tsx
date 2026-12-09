@@ -281,7 +281,7 @@ export function GatewayUsagePanel({
             <Activity className="h-4 w-4 text-emerald-500" aria-hidden="true" />
           </div>
           <div className="mt-1.5 text-2xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
-            {kpi?.cacheHitRatePct ?? 0}%
+            {(kpi?.measuredCount ?? 0) > 0 ? `${kpi?.cacheHitRatePct ?? 0}%` : "—"}
           </div>
           <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
             {t("usage.kpiCoverage", {
@@ -531,10 +531,11 @@ export function GatewayUsagePanel({
                         </div>
                       </td>
                       <td className="px-3 py-2.5 tabular-nums text-zinc-700 dark:text-zinc-300">
-                        {row.cacheHitRatePct}%
+                        {row.measuredCount > 0 ? `${row.cacheHitRatePct}%` : "—"}
                       </td>
                       <td className="px-3 py-2.5 tabular-nums text-zinc-600 dark:text-zinc-400">
-                        {formatNumber(row.p95TtftMs)}ms / {formatNumber(row.avgOutputTps)} tok/s
+                        {formatNumber(row.p95TtftMs)}ms /{" "}
+                        {row.avgOutputTps > 0 ? `${formatNumber(row.avgOutputTps)} tok/s` : "—"}
                       </td>
                       <td className="py-2.5 pl-3 text-right">
                         {row.estimatedCost != null && row.costCurrency ? (

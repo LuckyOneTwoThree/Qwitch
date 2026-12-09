@@ -5,8 +5,9 @@ use crate::adapter::write_private_file_atomic;
 use crate::domain::{AgentBindingOptions, AgentExposedModel, TargetAgentId, WireProtocolKind};
 
 use super::common::{
-    effective_agent_limits, escape_toml_basic_string, extract_toml_section_block, has_port_ref,
-    home_dir, strip_toml_section, upsert_toml_key_line, AgentPaths, BuiltinAgentLogic, WriteCtx,
+    effective_agent_limits, escape_toml_basic_string, extract_toml_section_block,
+    has_cli_binary_on_path, has_port_ref, home_dir, strip_toml_section, upsert_toml_key_line,
+    AgentPaths, BuiltinAgentLogic, WriteCtx,
 };
 use super::IngressPlugin;
 
@@ -140,11 +141,11 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
     }
 
     fn display_name(&self) -> &'static str {
-        "Codex 桌面版"
+        "Codex (CLI & 桌面版)"
     }
 
     fn subtitle(&self) -> &'static str {
-        "ChatGPT / Codex App · 独立 [model_providers.qwitch] Responses 端点"
+        "Codex CLI / Desktop · 独立 [model_providers.qwitch] Responses 端点"
     }
 
     fn protocol(&self) -> WireProtocolKind {
@@ -171,7 +172,8 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
         } else {
             home.join(".codex")
         };
-        let installed = base_dir_override.is_some() || codex_home.exists();
+        let installed =
+            base_dir_override.is_some() || codex_home.exists() || has_cli_binary_on_path("codex");
         AgentPaths {
             primary_display: "~/.codex/config.toml".into(),
             files: vec![
@@ -466,7 +468,13 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
         }
         #[cfg(target_os = "windows")]
         {
-            super::common::restart_windows_app(self.agent(), self.running_exe_names(), false)?;
+            if let Err(err) =
+                super::common::restart_windows_app(self.agent(), self.running_exe_names(), false)
+            {
+                if !has_cli_binary_on_path("codex") {
+                    return Err(err);
+                }
+            }
         }
         Ok(())
     }

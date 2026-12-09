@@ -18,7 +18,9 @@ import {
 } from "lucide-react";
 import { SelectMenu } from "../../components/ui/SelectMenu";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
-import { useStaggerEntrance } from "../../components/ui/gsap";
+import { Tooltip } from "../../components/ui/Tooltip";
+import { useStaggerEntrance, prefersReducedMotion } from "../../components/ui/gsap";
+import { useGSAP, gsap } from "../../components/ui/gsap";
 import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
 import { useOptionalQwitch } from "../../context/QwitchContext";
 import {
@@ -256,10 +258,38 @@ export function RoutingTraceView({
   const prevFilterKeyRef = useRef(filterKey);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const traceListRef = useRef<HTMLDivElement | null>(null);
+  const subViewRef = useRef<HTMLDivElement | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(traces[0]?.id ?? null);
   const [refreshing, setRefreshing] = useState(false);
   const [copiedTraceId, setCopiedTraceId] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+
+  /**
+   * 子视图切换的过渡。
+   *
+   * 此前两个子视图是「硬切」：内容瞬间替换，眼睛要重新定位。
+   * 这里给切换后的容器加一次极短的淡入 + 4px 上移，
+   * 让「换了一块内容」这件事被看见，但幅度小到不构成干扰。
+   */
+  useGSAP(
+    () => {
+      const el = subViewRef.current;
+      if (!el || prefersReducedMotion()) return;
+      gsap.fromTo(
+        el,
+        { opacity: 0, y: 4 },
+        {
+          opacity: 1,
+          y: 0,
+          duration: 0.24,
+          ease: "cubic-bezier(0.22, 1, 0.36, 1)",
+          clearProps: "transform,opacity",
+        }
+      );
+    },
+    { dependencies: [subView], scope: rootRef }
+  );
+
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {
@@ -482,7 +512,31 @@ export function RoutingTraceView({
           </div>
         </div>
         ) : (
-          <div />
+          /* 用量子视图的顶部条此前是空的 <div />：
+             右边只剩一枚孤零零的分段控件，视觉重心严重偏右。
+             这里改放「网关侧」的基础遥测——它与用量面板互不重叠
+             （面板讲 Token 消耗，这里讲网关拓扑），两态都有信息。 */
+          <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+            <div className="flex items-center gap-1.5">
+              <ShieldCheck className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" aria-hidden="true" />
+              <span className="text-zinc-600 dark:text-zinc-400">
+                {t("routing.channelsReady")}
+              </span>
+              <strong className="tabular-nums text-zinc-900 dark:text-zinc-100">
+                {stats.healthyUpstreams}/{stats.totalUpstreams}
+              </strong>
+            </div>
+
+            <div className="flex items-center gap-1 text-zinc-600 dark:text-zinc-400">
+              <Layers className="h-3 w-3 text-brand-500" aria-hidden="true" />
+              <span>{t("routing.poolCount", { count: pools.length })}</span>
+            </div>
+
+            <div className="flex items-center gap-1 text-zinc-600 dark:text-zinc-400">
+              <Bot className="h-3 w-3 text-brand-500" aria-hidden="true" />
+              <span>{t("routing.boundAgents", { count: agentBindings.length })}</span>
+            </div>
+          </div>
         )}
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -512,7 +566,10 @@ export function RoutingTraceView({
       </section>
 
       {subView === "usage" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <div
+          ref={subViewRef}
+          className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5"
+        >
           <GatewayUsagePanel
             pools={pools}
             isTauriRuntime={Boolean(qwitchCtx?.isTauriRuntime)}
@@ -625,7 +682,10 @@ export function RoutingTraceView({
       </section>
 
       {/* 3. 左右主从观测主体：左侧高频流水列表 + 右侧固定决策详情检视器 */}
-      <div className="flex min-h-0 flex-1 flex-col @3xl:grid @3xl:grid-cols-[minmax(0,1fr)_360px] @5xl:grid-cols-[minmax(0,1fr)_410px]">
+      <div
+        ref={subViewRef}
+        className="flex min-h-0 flex-1 flex-col @3xl:grid @3xl:grid-cols-[minmax(0,1fr)_360px] @5xl:grid-cols-[minmax(0,1fr)_410px]"
+      >
         {/* 左侧流水列表 */}
         <div
           ref={traceListRef}
@@ -782,21 +842,25 @@ export function RoutingTraceView({
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => copyTraceSummary(selectedTrace)}
-                      title={t("routing.copyDiagTitle")}
-                      className="btn btn-xs btn-ghost gap-1"
-                    >
-                      {copiedTraceId === selectedTrace.id ? (
-                        <Check className="h-3 w-3 text-emerald-500" aria-hidden="true" />
-                      ) : (
-                        <Copy className="h-3 w-3" aria-hidden="true" />
-                      )}
-                      {copiedTraceId === selectedTrace.id
-                        ? t("common.copied")
-                        : t("routing.copyDiagBtn")}
-                    </button>
+                    {/* 用自绘 Tooltip 取代原生 title：
+                        原生 title 有 ~800ms 延迟、样式不可控、且键盘用户
+                        拿不到；自绘版延迟 120ms 且读屏可读。 */}
+                    <Tooltip content={t("routing.copyDiagTitle")} side="top">
+                      <button
+                        type="button"
+                        onClick={() => copyTraceSummary(selectedTrace)}
+                        className="btn btn-xs btn-ghost gap-1"
+                      >
+                        {copiedTraceId === selectedTrace.id ? (
+                          <Check className="h-3 w-3 text-emerald-500" aria-hidden="true" />
+                        ) : (
+                          <Copy className="h-3 w-3" aria-hidden="true" />
+                        )}
+                        {copiedTraceId === selectedTrace.id
+                          ? t("common.copied")
+                          : t("routing.copyDiagBtn")}
+                      </button>
+                    </Tooltip>
                     {renderStatusBadge(selectedTrace)}
                   </div>
                 </div>

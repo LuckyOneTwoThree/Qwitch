@@ -8,6 +8,12 @@
       "path": "ingress/qoder"
     },
     {
+      "id": "zed_ingress",
+      "kind": "ingress",
+      "version": "1.0.0",
+      "path": "ingress/zed"
+    },
+    {
       "id": "codex_sub",
       "kind": "egress",
       "version": "1.0.0",

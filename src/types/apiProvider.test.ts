@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   API_PROVIDER_PRESETS,
   buildUpstreamEndpointPreview,
+  getApiProviderPresetCategories,
   isApiProviderToolId,
   maskApiKeyPreview,
 } from "./apiProvider";
@@ -36,12 +37,29 @@ describe("apiProvider domain helpers", () => {
     ).toBe("https://relay.example.com/custom");
   });
 
-  it("masks API keys safely and ships 36 unique presets", () => {
+  it("masks API keys safely and ships 43 unique presets", () => {
     expect(maskApiKeyPreview("sk-1234567890abcd")).toBe("sk-12•••abcd");
     expect(maskApiKeyPreview("123")).toBe("••••");
-    expect(API_PROVIDER_PRESETS.length).toBe(36);
+    expect(API_PROVIDER_PRESETS.length).toBe(43);
     expect(new Set(API_PROVIDER_PRESETS.map((p) => p.id)).size).toBe(
       API_PROVIDER_PRESETS.length
     );
+  });
+
+  it("orders preset categories by locale", () => {
+    expect(getApiProviderPresetCategories("en").map((c) => c.id)).toEqual([
+      "international",
+      "aggregator",
+      "local_custom",
+      "coding_plan",
+      "china_official",
+    ]);
+    expect(getApiProviderPresetCategories("zh-CN").map((c) => c.id)).toEqual([
+      "china_official",
+      "coding_plan",
+      "international",
+      "aggregator",
+      "local_custom",
+    ]);
   });
 });

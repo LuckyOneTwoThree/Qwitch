@@ -5,11 +5,13 @@ use std::sync::Arc;
 use crate::domain::{AccountPool, AgentBinding, AgentBindingOptions, WireProtocolKind};
 use crate::storage::QwitchDatabase;
 
+pub(crate) mod claude_code;
 pub(crate) mod claude_desktop;
 pub(crate) mod codex_desktop;
 pub(crate) mod common;
 pub(crate) mod dsh;
 pub(crate) mod mimo;
+pub(crate) mod minimax_code;
 pub(crate) mod opencode;
 pub(crate) mod zcode;
 
@@ -98,11 +100,13 @@ pub trait IngressPlugin: Send + Sync {
 
 pub fn create_builtin_ingress_plugins() -> HashMap<String, Arc<dyn IngressPlugin>> {
     let plugins: Vec<Arc<dyn IngressPlugin>> = vec![
+        Arc::new(claude_code::ClaudeCodePlugin),
         Arc::new(claude_desktop::ClaudeDesktopPlugin),
         Arc::new(codex_desktop::CodexDesktopPlugin),
         Arc::new(dsh::DshPlugin),
         Arc::new(opencode::OpencodePlugin),
         Arc::new(mimo::MimoPlugin),
+        Arc::new(minimax_code::MiniMaxCodePlugin),
         Arc::new(zcode::ZcodePlugin),
     ];
     plugins
@@ -117,14 +121,16 @@ mod tests {
     use crate::domain::TargetAgentId;
 
     #[test]
-    fn registers_all_six_builtin_ingress_plugins() {
+    fn registers_all_eight_builtin_ingress_plugins() {
         let map = create_builtin_ingress_plugins();
         for id in [
+            "claude_code",
             "codex_desktop",
             "claude_desktop",
             "dsh",
             "opencode",
             "mimo",
+            "minimax_code",
             "zcode",
         ] {
             assert!(map.contains_key(id), "missing builtin ingress plugin {id}");
@@ -135,9 +141,11 @@ mod tests {
     #[test]
     fn builtin_plugin_ids_match_target_agent_ids() {
         let map = create_builtin_ingress_plugins();
-        assert_eq!(map.len(), TargetAgentId::all().len());
+        assert_eq!(map.len(), TargetAgentId::all().len() + 2);
         for id in TargetAgentId::all() {
             assert!(map.contains_key(id.as_str()));
         }
+        assert!(map.contains_key("claude_code"));
+        assert!(map.contains_key("minimax_code"));
     }
 }

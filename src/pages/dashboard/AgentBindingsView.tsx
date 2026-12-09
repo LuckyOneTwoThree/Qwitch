@@ -641,6 +641,9 @@ export function AgentBindingsView({
   );
 
   const [customModelWire, setCustomModelWire] = useState<string>("");
+  const [customEndpointPreset, setCustomEndpointPreset] = useState<"env" | "cline" | "cursor">(
+    "env"
+  );
 
   const customExportModels = useMemo(() => {
     if (activeExposedModels.length > 0) {
@@ -745,6 +748,28 @@ ${t("agents.ui.customEnvDirect", { model: effectiveCustomWire })}
 ${t("agents.ui.customEnvAnthropic")}
 export ANTHROPIC_BASE_URL=http://${gateway.host}:${gateway.port}
 export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
+
+  const customEndpointCline = JSON.stringify(
+    {
+      apiProvider: "openai",
+      openAiBaseUrl: `http://${gateway.host}:${gateway.port}/v1`,
+      openAiApiKey: resolvedGatewayToken,
+      openAiModelId: effectiveCustomWire,
+    },
+    null,
+    2
+  );
+
+  const customEndpointCursor = `Override OpenAI Base URL: http://${gateway.host}:${gateway.port}/v1
+OpenAI API Key: ${resolvedGatewayToken}
+Custom Model ID: ${effectiveCustomWire}`;
+
+  const customEndpointContent =
+    customEndpointPreset === "cline"
+      ? customEndpointCline
+      : customEndpointPreset === "cursor"
+        ? customEndpointCursor
+        : customEndpointEnv;
 
   const activeToolName = resolveToolName(activeToolId);
   // 该工具的账号是否全部为「本机只读凭据」：这类账号不参与网关，勾选模型不会生效
@@ -3051,7 +3076,7 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                     </select>
                     <button
                       type="button"
-                      onClick={() => copyText("customEnv", customEndpointEnv)}
+                      onClick={() => copyText("customEnv", customEndpointContent)}
                       className="btn btn-sm btn-secondary gap-1.5"
                     >
                       {copiedId === "customEnv" ? (
@@ -3066,8 +3091,27 @@ export ANTHROPIC_AUTH_TOKEN=${resolvedGatewayToken}`;
                   </div>
                 </div>
 
-                <pre className="mt-3 overflow-x-auto rounded-xl border border-zinc-200/80 bg-zinc-50 p-3 font-mono text-label-xs leading-relaxed text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300">
-                  {customEndpointEnv}
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      ["env", t("agents.ui.presetShellEnv")],
+                      ["cline", t("agents.ui.presetClineRoo")],
+                      ["cursor", t("agents.ui.presetCursorWindsurf")],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setCustomEndpointPreset(id)}
+                      className={`chip ${customEndpointPreset === id ? "chip-active" : ""}`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <pre className="mt-2.5 overflow-x-auto rounded-xl border border-zinc-200/80 bg-zinc-50 p-3 font-mono text-label-xs leading-relaxed text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300">
+                  {customEndpointContent}
                 </pre>
               </section>
             </div>

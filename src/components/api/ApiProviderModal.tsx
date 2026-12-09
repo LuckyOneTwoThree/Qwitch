@@ -12,12 +12,12 @@ import { Modal } from "../ui/Modal";
 import { SelectMenu } from "../ui/SelectMenu";
 import { ApiProviderIcon } from "../ApiProviderIcon";
 import { useFeedback, useQwitch } from "../../context/QwitchContext";
-import { t, useI18n } from "../../i18n";
+import { getResolvedLocale, t, useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
 import {
   API_PROVIDER_PRESETS,
-  API_PROVIDER_PRESET_CATEGORIES,
   buildUpstreamEndpointPreview,
+  getApiProviderPresetCategories,
   parseApiKeyLines,
   type ApiAuthScheme,
   type ApiManualModelEntry,
@@ -329,7 +329,7 @@ export function ApiProviderModal({
                     >
                       {t("api.filterAllCount", { count: API_PROVIDER_PRESETS.length })}
                     </button>
-                    {API_PROVIDER_PRESET_CATEGORIES.map((cat) => (
+                    {getApiProviderPresetCategories(getResolvedLocale()).map((cat) => (
                       <button
                         key={cat.id}
                         type="button"

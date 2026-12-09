@@ -118,6 +118,28 @@ export const API_PROVIDER_PRESET_CATEGORIES: ReadonlyArray<{
   { id: "local_custom", get label() { return t("api.category.localCustom"); } },
 ];
 
+const ENGLISH_CATEGORY_ORDER: readonly ApiProviderPresetCategory[] = [
+  "international",
+  "aggregator",
+  "local_custom",
+  "coding_plan",
+  "china_official",
+];
+
+/**
+ * Returns preset categories ordered by locale: English puts international/aggregator/local first,
+ * while Chinese locales keep China official & coding plans at the front.
+ */
+export function getApiProviderPresetCategories(
+  locale: string
+): ReadonlyArray<{ id: ApiProviderPresetCategory; label: string }> {
+  if (!locale.toLowerCase().startsWith("en")) {
+    return API_PROVIDER_PRESET_CATEGORIES;
+  }
+  const byId = new Map(API_PROVIDER_PRESET_CATEGORIES.map((c) => [c.id, c]));
+  return ENGLISH_CATEGORY_ORDER.map((id) => byId.get(id)!).filter(Boolean);
+}
+
 export interface ApiProviderPreset {
   id: string;
   name: string;
@@ -437,6 +459,83 @@ export const API_PROVIDER_PRESETS: readonly ApiProviderPreset[] = [
     authScheme: "bearer",
     accentColor: "#20808d",
     defaultModels: ["sonar-pro", "sonar-reasoning-pro"],
+  },
+  {
+    id: "z_ai",
+    name: "Z.ai (GLM Global)",
+    category: "international",
+    get tagline() { return t("api.preset.zAi.tagline"); },
+    baseUrl: "https://api.z.ai/api/paas/v4",
+    wireProtocol: "openai_chat",
+    authScheme: "bearer",
+    accentColor: "#2563eb",
+    defaultModels: ["glm-5", "glm-4.5", "glm-4.5-air"],
+  },
+  {
+    id: "minimax_global",
+    name: "MiniMax Global",
+    category: "international",
+    get tagline() { return t("api.preset.minimaxGlobal.tagline"); },
+    baseUrl: "https://api.minimax.io/anthropic",
+    wireProtocol: "anthropic_messages",
+    authScheme: "x_api_key",
+    accentColor: "#ec4899",
+    defaultModels: ["MiniMax-M2.5", "MiniMax-M2.5-highspeed"],
+  },
+  {
+    id: "moonshot_global",
+    name: "Moonshot Global",
+    category: "international",
+    get tagline() { return t("api.preset.moonshotGlobal.tagline"); },
+    baseUrl: "https://api.moonshot.ai/v1",
+    wireProtocol: "openai_chat",
+    authScheme: "bearer",
+    accentColor: "#14b8a6",
+    defaultModels: ["kimi-k2.5", "kimi-k2-thinking"],
+  },
+  {
+    id: "dashscope_intl",
+    name: "Alibaba Model Studio Intl",
+    category: "international",
+    get tagline() { return t("api.preset.dashscopeIntl.tagline"); },
+    baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+    wireProtocol: "openai_chat",
+    authScheme: "bearer",
+    accentColor: "#f97316",
+    defaultModels: ["qwen3-coder-plus", "qwen-max"],
+  },
+  {
+    id: "deepinfra",
+    name: "DeepInfra",
+    category: "international",
+    get tagline() { return t("api.preset.deepinfra.tagline"); },
+    baseUrl: "https://api.deepinfra.com/v1/openai",
+    wireProtocol: "openai_chat",
+    authScheme: "bearer",
+    accentColor: "#6366f1",
+    defaultModels: ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen3-Coder-480B-A35B-Instruct"],
+  },
+  {
+    id: "sambanova",
+    name: "SambaNova",
+    category: "international",
+    get tagline() { return t("api.preset.sambanova.tagline"); },
+    baseUrl: "https://api.sambanova.ai/v1",
+    wireProtocol: "openai_chat",
+    authScheme: "bearer",
+    accentColor: "#f97316",
+    defaultModels: ["Meta-Llama-3.3-70B-Instruct", "DeepSeek-R1"],
+  },
+  {
+    id: "huggingface",
+    name: "Hugging Face",
+    category: "international",
+    get tagline() { return t("api.preset.huggingface.tagline"); },
+    baseUrl: "https://router.huggingface.co/v1",
+    wireProtocol: "openai_chat",
+    authScheme: "bearer",
+    accentColor: "#eab308",
+    defaultModels: ["Qwen/Qwen3-Coder-480B-A35B-Instruct", "deepseek-ai/DeepSeek-R1"],
   },
 
   // 聚合与中转

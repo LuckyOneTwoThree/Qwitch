@@ -6,12 +6,35 @@ use std::time::Duration;
 use crate::adapter::AdapterError;
 use crate::domain::{ClaimStatus, QuotaSnapshot, UnifiedErrorCode};
 
+/// 若环境变量指定了自定义 CA 证书包（企业代理、Charles/Proxyman 或受控开发环境常见的
+/// `SSL_CERT_FILE` / `CURL_CA_BUNDLE`），追加到 rustls 信任根中，避免报
+/// `invalid peer certificate: UnknownIssuer`。绝不关闭证书校验。
+fn apply_env_ca_bundle(mut builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    for var in ["SSL_CERT_FILE", "CURL_CA_BUNDLE"] {
+        let Ok(path) = std::env::var(var) else {
+            continue;
+        };
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(pem) = std::fs::read(trimmed) {
+            if let Ok(certs) = reqwest::Certificate::from_pem_bundle(&pem) {
+                for cert in certs {
+                    builder = builder.add_root_certificate(cert);
+                }
+                break;
+            }
+        }
+    }
+    builder
+}
+
 /// 内置适配器共享的 HTTP 客户端（连接池复用 + 20s 请求超时）
 pub fn shared_http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
+        apply_env_ca_bundle(reqwest::Client::builder().timeout(Duration::from_secs(20)))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     })
@@ -25,13 +48,15 @@ pub fn shared_http_client() -> &'static reqwest::Client {
 pub fn long_running_http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(600))
-            .connect_timeout(Duration::from_secs(15))
-            .tcp_keepalive(Duration::from_secs(30))
-            .pool_idle_timeout(Duration::from_secs(30))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
+        apply_env_ca_bundle(
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(600))
+                .connect_timeout(Duration::from_secs(15))
+                .tcp_keepalive(Duration::from_secs(30))
+                .pool_idle_timeout(Duration::from_secs(30)),
+        )
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
     })
 }
 
@@ -43,14 +68,16 @@ pub fn long_running_http_client() -> &'static reqwest::Client {
 pub fn streaming_http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .tcp_keepalive(Duration::from_secs(30))
-            .tcp_keepalive_interval(Duration::from_secs(15))
-            .tcp_keepalive_retries(3)
-            .pool_idle_timeout(Duration::from_secs(30))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
+        apply_env_ca_bundle(
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(15))
+                .tcp_keepalive(Duration::from_secs(30))
+                .tcp_keepalive_interval(Duration::from_secs(15))
+                .tcp_keepalive_retries(3)
+                .pool_idle_timeout(Duration::from_secs(30)),
+        )
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
     })
 }
 
@@ -116,14 +143,16 @@ pub fn same_host_redirect_policy() -> reqwest::redirect::Policy {
 pub fn limited_redirect_long_running_http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(600))
-            .connect_timeout(Duration::from_secs(15))
-            .tcp_keepalive(Duration::from_secs(30))
-            .pool_idle_timeout(Duration::from_secs(30))
-            .redirect(same_host_redirect_policy())
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
+        apply_env_ca_bundle(
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(600))
+                .connect_timeout(Duration::from_secs(15))
+                .tcp_keepalive(Duration::from_secs(30))
+                .pool_idle_timeout(Duration::from_secs(30))
+                .redirect(same_host_redirect_policy()),
+        )
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
     })
 }
 
@@ -131,15 +160,17 @@ pub fn limited_redirect_long_running_http_client() -> &'static reqwest::Client {
 pub fn limited_redirect_streaming_http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .tcp_keepalive(Duration::from_secs(30))
-            .tcp_keepalive_interval(Duration::from_secs(15))
-            .tcp_keepalive_retries(3)
-            .pool_idle_timeout(Duration::from_secs(30))
-            .redirect(same_host_redirect_policy())
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
+        apply_env_ca_bundle(
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(15))
+                .tcp_keepalive(Duration::from_secs(30))
+                .tcp_keepalive_interval(Duration::from_secs(15))
+                .tcp_keepalive_retries(3)
+                .pool_idle_timeout(Duration::from_secs(30))
+                .redirect(same_host_redirect_policy()),
+        )
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
     })
 }
 

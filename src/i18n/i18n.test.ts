@@ -256,6 +256,21 @@ describe("i18n dictionaries & engine", () => {
       expect(localizeBackendError("ERR_UNIFIED_NOT_A_CODE|x")).toBe("ERR_UNIFIED_NOT_A_CODE|x");
     });
 
+    it("prefers specific registered ERR_* codes nested inside ERR_UNIFIED_*", () => {
+      const nested = "ERR_UNIFIED_AUTH_EXPIRED|ERR_CLAUDE_SUB_NOT_SIGNED_IN";
+
+      setGlobalLocale("zh-CN", false);
+      const zhMsg = localizeBackendError(nested);
+      expect(zhMsg).toContain("Claude Code");
+      expect(zhMsg).toContain("claude");
+
+      setGlobalLocale("en", false);
+      const enMsg = localizeBackendError(nested);
+      expect(enMsg).toContain("Claude Code");
+      expect(enMsg).toContain("claude");
+      expect(enMsg).not.toMatch(/[\u4e00-\u9fff]/);
+    });
+
     it("has an err.* entry in all three dictionaries", () => {
       for (const [locale, dict] of [
         ["zh-CN", zhCN],

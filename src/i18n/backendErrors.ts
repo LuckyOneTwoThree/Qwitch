@@ -33,7 +33,13 @@ export function localizeBackendError(raw: string): string {
 
   // `ERR_UNIFIED_<CODE>` 走独立码表：模板自包含，不拼接后端原文（原文是中文，
   // 拼进英文句子就是残留）。原文仍保留在自检日志里，供排障使用。
+  // 但若 detail 本身是一个已登记的 `ERR_*` 业务码（例如 `ERR_CLAUDE_SUB_NOT_SIGNED_IN`），
+  // 优先渲染更具体的业务提示，避免被泛化的统一错误码吞掉指引。
   if (code.startsWith(UNIFIED_PREFIX)) {
+    if (detail.startsWith(CODE_PREFIX) && !detail.startsWith(UNIFIED_PREFIX)) {
+      const specific = localizeBackendError(detail);
+      if (specific !== detail) return specific;
+    }
     const unified = unifiedErrorText(code.slice(UNIFIED_PREFIX.length), getResolvedLocale());
     return unified ?? raw;
   }

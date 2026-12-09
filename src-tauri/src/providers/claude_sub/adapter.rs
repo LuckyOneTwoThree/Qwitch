@@ -1,0 +1,684 @@
+use async_trait::async_trait;
+use chrono::Utc;
+use reqwest::header::{ACCEPT, AUTHORIZATION, USER_AGENT};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use crate::adapter::common::{map_http_status, shared_http_client};
+use crate::adapter::{
+    backup_files, write_private_file_atomic, AdapterCapabilities, AdapterError, AdapterManifest,
+    ClaimFollowUp, ClaimResult, ClaimReward, RewardKind, SessionBackup, ToolAdapter,
+};
+use crate::domain::{
+    AuthMethod, ClaimStatus, CredentialEnvelope, CredentialPayload, QuotaBucket, QuotaSnapshot,
+    UnifiedErrorCode,
+};
+use crate::platform::PlatformHost;
+
+use crate::providers::claude_sub::paths::claude_credentials_path;
+
+const TOOL_ID: &str = "claude_sub";
+const CLAUDE_USER_AGENT: &str = "claude-code/2.1.0";
+const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+
+pub struct ClaudeSubAdapter {
+    manifest: AdapterManifest,
+}
+
+impl ClaudeSubAdapter {
+    pub fn new() -> Self {
+        Self {
+            manifest: AdapterManifest {
+                id: TOOL_ID.to_string(),
+                name: "Claude Pro / Max".to_string(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                is_builtin: true,
+                capabilities: AdapterCapabilities {
+                    auth_methods: vec![
+                        AuthMethod::LocalImport,
+                        AuthMethod::WebviewOauth,
+                        AuthMethod::TokenPaste,
+                    ],
+                    supports_quota_query: true,
+                    supports_daily_claim: false,
+                    supports_client_switch: true,
+                    claim_requires_client_switch: false,
+                    supports_multi_instance: false,
+                },
+            },
+        }
+    }
+}
+
+impl Default for ClaudeSubAdapter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn non_empty_str(v: Option<&Value>) -> Option<String> {
+    v.and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn hash_uid(seed: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(seed.as_bytes());
+    let hex = format!("{:x}", hasher.finalize());
+    format!("claude-{}", &hex[..16])
+}
+
+pub fn parse_claude_credentials_json(raw: &str) -> Result<CredentialEnvelope, AdapterError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AdapterError::Unified {
+            code: UnifiedErrorCode::AuthExpired,
+            message: "ERR_CLAUDE_SUB_EMPTY_INPUT".into(),
+        });
+    }
+
+    let doc: Value = serde_json::from_str(trimmed).map_err(|_| AdapterError::Unified {
+        code: UnifiedErrorCode::AuthExpired,
+        message: "ERR_CLAUDE_SUB_INVALID_JSON".into(),
+    })?;
+
+    let oauth = doc.get("claudeAiOauth").unwrap_or(&doc);
+    let access_token = non_empty_str(oauth.get("accessToken"))
+        .or_else(|| non_empty_str(oauth.get("access_token")))
+        .ok_or_else(|| AdapterError::Unified {
+            code: UnifiedErrorCode::AuthExpired,
+            message: "ERR_CLAUDE_SUB_MISSING_ACCESS_TOKEN".into(),
+        })?;
+    let refresh_token =
+        non_empty_str(oauth.get("refreshToken")).or_else(|| non_empty_str(oauth.get("refresh_token")));
+    let expires_at = oauth.get("expiresAt").and_then(Value::as_i64);
+    let sub_type = non_empty_str(oauth.get("subscriptionType"));
+    let rate_tier = non_empty_str(oauth.get("rateLimitTier"));
+
+    let uid = hash_uid(refresh_token.as_deref().unwrap_or(&access_token));
+    let display_name = sub_type.clone().or_else(|| rate_tier.clone());
+
+    let mut extra = HashMap::new();
+    extra.insert("raw_credentials_json".to_string(), trimmed.to_string());
+    if let Some(sub) = sub_type {
+        extra.insert("subscription_type".to_string(), sub);
+    }
+
+    Ok(CredentialEnvelope {
+        tool_id: TOOL_ID.to_string(),
+        uid,
+        display_name,
+        display_email: None,
+        payload: CredentialPayload::Token {
+            access_token,
+            refresh_token,
+            expires_at,
+            extra,
+        },
+    })
+}
+
+pub fn parse_claude_oauth_usage(val: &Value, plan_hint: Option<&str>) -> QuotaSnapshot {
+    let mut buckets = Vec::new();
+
+    if let Some(five) = val.get("five_hour") {
+        let used = five
+            .get("utilization")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(0.0, 100.0);
+        let remaining = (100.0 - used).clamp(0.0, 100.0);
+        buckets.push(QuotaBucket {
+            key: "window_5h".to_string(),
+            label: "5h Window".to_string(),
+            used,
+            total: 100.0,
+            remaining,
+            unit: "%".to_string(),
+            reset_at: non_empty_str(five.get("resets_at")),
+            has_total: true,
+        });
+    }
+
+    if let Some(seven) = val.get("seven_day") {
+        let used = seven
+            .get("utilization")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(0.0, 100.0);
+        let remaining = (100.0 - used).clamp(0.0, 100.0);
+        buckets.push(QuotaBucket {
+            key: "window_7d".to_string(),
+            label: "7d Window".to_string(),
+            used,
+            total: 100.0,
+            remaining,
+            unit: "%".to_string(),
+            reset_at: non_empty_str(seven.get("resets_at")),
+            has_total: true,
+        });
+    }
+
+    QuotaSnapshot {
+        plan_name: plan_hint.map(str::to_string),
+        claim_status: ClaimStatus::Unsupported,
+        buckets,
+        fetched_at: Utc::now().to_rfc3339(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn claude_dir_keychain_service(dir: &std::path::Path) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(dir.to_string_lossy().as_bytes());
+    let hex = format!("{:x}", hasher.finalize());
+    format!("Claude Code-credentials-{}", &hex[..8])
+}
+
+pub fn find_claude_cli_binary() -> Option<PathBuf> {
+    let bin_name = if cfg!(target_os = "windows") {
+        "claude.exe"
+    } else {
+        "claude"
+    };
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(bin_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let cmd_cand = dir.join("claude.cmd");
+                if cmd_cand.is_file() {
+                    return Some(cmd_cand);
+                }
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let mut candidates = vec![
+            home.join(".local/bin/claude"),
+            home.join(".claude/local/claude"),
+            home.join(".npm-global/bin/claude"),
+            home.join(".bun/bin/claude"),
+            PathBuf::from("/opt/homebrew/bin/claude"),
+            PathBuf::from("/usr/local/bin/claude"),
+        ];
+        if let Ok(entries) = std::fs::read_dir(home.join(".nvm/versions/node")) {
+            for entry in entries.flatten() {
+                candidates.push(entry.path().join("bin/claude"));
+            }
+        }
+        for c in candidates {
+            if c.is_file() {
+                return Some(c);
+            }
+        }
+    }
+    None
+}
+
+pub struct ClaudeCliOAuthSession {
+    pub child: tokio::process::Child,
+    pub config_dir: PathBuf,
+    pub auth_url: String,
+    pub callback_port: Option<u16>,
+}
+
+fn extract_loopback_callback_port(auth_url: &str) -> Option<u16> {
+    let parsed = reqwest::Url::parse(auth_url).ok()?;
+    let redirect = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "redirect_uri")
+        .map(|(_, v)| v.into_owned())?;
+    let r_url = reqwest::Url::parse(&redirect).ok()?;
+    let host = r_url.host_str()?.to_ascii_lowercase();
+    if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1") {
+        r_url.port()
+    } else {
+        None
+    }
+}
+
+impl ClaudeSubAdapter {
+    pub async fn start_cli_oauth_login() -> Result<ClaudeCliOAuthSession, AdapterError> {
+        let cli = find_claude_cli_binary().ok_or_else(|| AdapterError::Unified {
+            code: UnifiedErrorCode::ClientNotFound,
+            message: "ERR_CLAUDE_CLI_REQUIRED_FOR_OAUTH".into(),
+        })?;
+        let config_dir =
+            std::env::temp_dir().join(format!("qwitch-claude-oauth-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&config_dir).map_err(|e| AdapterError::Unified {
+            code: UnifiedErrorCode::InternalError,
+            message: format!("Failed to create temporary Claude config dir: {e}"),
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&config_dir, std::fs::Permissions::from_mode(0o700));
+        }
+
+        let opened_file = config_dir.join(".opened-url");
+        #[cfg(target_os = "windows")]
+        let opener_path = {
+            let p = config_dir.join("open-url.cmd");
+            let body = format!("@echo off\r\necho %~1> \"{}\"\r\n", opened_file.display());
+            std::fs::write(&p, body).map_err(|e| AdapterError::Unified {
+                code: UnifiedErrorCode::InternalError,
+                message: e.to_string(),
+            })?;
+            p
+        };
+        #[cfg(not(target_os = "windows"))]
+        let opener_path = {
+            use std::os::unix::fs::PermissionsExt;
+            let p = config_dir.join("open-url.sh");
+            let escaped_out = opened_file.to_string_lossy().replace('\'', "'\\''");
+            let body = format!("#!/bin/sh\nprintf '%s' \"$1\" > '{escaped_out}'\n");
+            std::fs::write(&p, body).map_err(|e| AdapterError::Unified {
+                code: UnifiedErrorCode::InternalError,
+                message: e.to_string(),
+            })?;
+            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700));
+            p
+        };
+
+        let mut cmd = tokio::process::Command::new(&cli);
+        cmd.args(["auth", "login", "--claudeai"])
+            .current_dir(&config_dir)
+            .env_remove("CLAUDECODE")
+            .env_remove("CLAUDE_CODE_ENTRYPOINT")
+            .env_remove("CLAUDE_SECURESTORAGE_CONFIG_DIR")
+            .env("CLAUDE_CONFIG_DIR", &config_dir)
+            .env("BROWSER", &opener_path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+
+        let mut child = cmd.spawn().map_err(|e| {
+            Self::cleanup_isolated_dir(&config_dir);
+            AdapterError::Unified {
+                code: UnifiedErrorCode::InternalError,
+                message: format!("Failed to start claude auth login: {e}"),
+            }
+        })?;
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(raw) = std::fs::read_to_string(&opened_file) {
+                let url = raw.trim().to_string();
+                if url.starts_with("https://") {
+                    let callback_port = extract_loopback_callback_port(&url);
+                    return Ok(ClaudeCliOAuthSession {
+                        child,
+                        config_dir,
+                        auth_url: url,
+                        callback_port,
+                    });
+                }
+            }
+            if let Ok(Some(status)) = child.try_wait() {
+                Self::cleanup_isolated_dir(&config_dir);
+                return Err(AdapterError::Unified {
+                    code: UnifiedErrorCode::AuthExpired,
+                    message: format!("claude auth login exited early (status: {status})"),
+                });
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+
+        let _ = child.start_kill();
+        Self::cleanup_isolated_dir(&config_dir);
+        Err(AdapterError::Unified {
+            code: UnifiedErrorCode::NetworkError,
+            message: "Timed out waiting for claude auth login URL".into(),
+        })
+    }
+
+    pub fn read_isolated_credentials(
+        config_dir: &std::path::Path,
+    ) -> Result<CredentialEnvelope, AdapterError> {
+        #[cfg(target_os = "macos")]
+        let raw = find_macos_keychain_password(&claude_dir_keychain_service(config_dir))
+            .or_else(|| std::fs::read_to_string(config_dir.join(".credentials.json")).ok());
+        #[cfg(not(target_os = "macos"))]
+        let raw = std::fs::read_to_string(config_dir.join(".credentials.json")).ok();
+
+        let raw = raw.ok_or_else(|| AdapterError::Unified {
+            code: UnifiedErrorCode::AuthExpired,
+            message: "ERR_CLAUDE_SUB_NOT_SIGNED_IN".into(),
+        })?;
+        let mut env = parse_claude_credentials_json(&raw)?;
+        if let Ok(profile_raw) = std::fs::read_to_string(config_dir.join(".claude.json")) {
+            if let Ok(profile) = serde_json::from_str::<Value>(&profile_raw) {
+                if let Some(email) = profile
+                    .get("oauthAccount")
+                    .and_then(|a| non_empty_str(a.get("emailAddress")))
+                {
+                    env.display_email = Some(email.clone());
+                    if env.display_name.is_none() {
+                        env.display_name = Some(email);
+                    }
+                }
+            }
+        }
+        Ok(env)
+    }
+
+    pub fn cleanup_isolated_dir(config_dir: &std::path::Path) {
+        #[cfg(target_os = "macos")]
+        {
+            let svc = claude_dir_keychain_service(config_dir);
+            let mut cmd = std::process::Command::new("security");
+            cmd.args(["delete-generic-password", "-s", &svc]);
+            let _ = crate::platform::run_command_with_timeout(
+                cmd,
+                std::time::Duration::from_secs(3),
+            );
+        }
+        let _ = std::fs::remove_dir_all(config_dir);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn find_macos_keychain_password(service: &str) -> Option<String> {
+    let mut cmd = std::process::Command::new("security");
+    cmd.args(["find-generic-password", "-s", service, "-w"]);
+    let output =
+        crate::platform::run_command_with_timeout(cmd, std::time::Duration::from_secs(5)).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if raw.is_empty() {
+        None
+    } else {
+        Some(raw)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_claude_keychain() -> Option<String> {
+    if let Some(raw) = find_macos_keychain_password("Claude Code-credentials") {
+        return Some(raw);
+    }
+    // Newer Claude Code builds may suffix the Keychain service name with a config-dir hash.
+    let mut dump_cmd = std::process::Command::new("security");
+    dump_cmd.args(["dump-keychain"]);
+    let dump_out =
+        crate::platform::run_command_with_timeout(dump_cmd, std::time::Duration::from_secs(5))
+            .ok()?;
+    if !dump_out.status.success() {
+        return None;
+    }
+    let dump_str = String::from_utf8_lossy(&dump_out.stdout);
+    for line in dump_str.lines() {
+        if let Some(idx) = line.find("\"svce\"<blob>=\"") {
+            let rest = &line[idx + 14..];
+            if let Some(end) = rest.find('"') {
+                let svc = &rest[..end];
+                if svc.starts_with("Claude Code-credentials") {
+                    if let Some(raw) = find_macos_keychain_password(svc) {
+                        return Some(raw);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn build_credentials_json_bytes(cred: &CredentialEnvelope) -> Result<Vec<u8>, AdapterError> {
+    if let CredentialPayload::Token {
+        access_token,
+        refresh_token,
+        expires_at,
+        extra,
+    } = &cred.payload
+    {
+        if let Some(raw) = extra
+            .get("raw_credentials_json")
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Ok(raw.as_bytes().to_vec());
+        }
+        let mut oauth = serde_json::Map::new();
+        oauth.insert("accessToken".into(), Value::String(access_token.clone()));
+        if let Some(rt) = refresh_token {
+            oauth.insert("refreshToken".into(), Value::String(rt.clone()));
+        }
+        if let Some(exp) = expires_at {
+            oauth.insert("expiresAt".into(), json!(exp));
+        }
+        let doc = json!({ "claudeAiOauth": Value::Object(oauth) });
+        serde_json::to_vec_pretty(&doc).map_err(|e| AdapterError::Unified {
+            code: UnifiedErrorCode::InternalError,
+            message: e.to_string(),
+        })
+    } else {
+        Err(AdapterError::Unified {
+            code: UnifiedErrorCode::AuthExpired,
+            message: "ERR_CLAUDE_SUB_INVALID_CREDENTIAL".into(),
+        })
+    }
+}
+
+#[async_trait]
+impl ToolAdapter for ClaudeSubAdapter {
+    fn manifest(&self) -> &AdapterManifest {
+        &self.manifest
+    }
+
+    fn detect_local_active_uid(&self, _host: &dyn PlatformHost) -> Option<String> {
+        let raw = std::fs::read_to_string(claude_credentials_path()).ok();
+#[cfg(target_os = "macos")]
+        let raw = raw.or_else(read_macos_claude_keychain);
+        let raw = raw?;
+        parse_claude_credentials_json(&raw).ok().map(|c| c.uid)
+    }
+
+    async fn import_from_local(
+        &self,
+        _host: &dyn PlatformHost,
+    ) -> Result<CredentialEnvelope, AdapterError> {
+        let path = claude_credentials_path();
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            return parse_claude_credentials_json(&raw);
+        }
+#[cfg(target_os = "macos")]
+        {
+            if let Some(raw) = read_macos_claude_keychain() {
+                return parse_claude_credentials_json(&raw);
+            }
+        }
+        let client_present = crate::providers::claude_sub::paths::claude_config_dir().exists()
+            || crate::plugins::ingress::common::has_cli_binary_on_path("claude");
+        if client_present {
+            return Err(AdapterError::Unified {
+                code: UnifiedErrorCode::AuthExpired,
+                message: "ERR_CLAUDE_SUB_NOT_SIGNED_IN".into(),
+            });
+        }
+        Err(AdapterError::Unified {
+            code: UnifiedErrorCode::ClientNotFound,
+            message: format!("ERR_CLAUDE_SUB_CREDENTIALS_NOT_FOUND|{}", path.display()),
+        })
+    }
+
+    async fn parse_manual_token(
+        &self,
+        raw_input: &str,
+    ) -> Result<CredentialEnvelope, AdapterError> {
+        let trimmed = raw_input.trim();
+        if trimmed.is_empty() {
+            return Err(AdapterError::Unified {
+                code: UnifiedErrorCode::AuthExpired,
+                message: "ERR_CLAUDE_SUB_EMPTY_INPUT".into(),
+            });
+        }
+        if trimmed.starts_with('{') {
+            return parse_claude_credentials_json(trimmed);
+        }
+        Ok(CredentialEnvelope {
+            tool_id: TOOL_ID.to_string(),
+            uid: hash_uid(trimmed),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::Token {
+                access_token: trimmed.to_string(),
+                refresh_token: None,
+                expires_at: None,
+                extra: HashMap::new(),
+            },
+        })
+    }
+
+    async fn inspect_quota(
+        &self,
+        cred: &CredentialEnvelope,
+    ) -> Result<QuotaSnapshot, AdapterError> {
+        let (access_token, plan_hint) = match &cred.payload {
+            CredentialPayload::Token {
+                access_token,
+                extra,
+                ..
+            } => (
+                access_token.as_str(),
+                extra.get("subscription_type").map(String::as_str),
+            ),
+            _ => {
+                return Err(AdapterError::Unified {
+                    code: UnifiedErrorCode::AuthExpired,
+                    message: "ERR_CLAUDE_SUB_INVALID_CREDENTIAL".into(),
+                })
+            }
+        };
+
+        let client = shared_http_client();
+        let resp = client
+            .get(USAGE_URL)
+            .header(AUTHORIZATION, format!("Bearer {access_token}"))
+            .header("anthropic-beta", "oauth-2025-04-20")
+            .header(ACCEPT, "application/json")
+            .header(USER_AGENT, CLAUDE_USER_AGENT)
+            .send()
+            .await
+            .map_err(|e| AdapterError::Unified {
+                code: UnifiedErrorCode::NetworkError,
+                message: format!(
+                    "Claude OAuth usage request failed: {}",
+                    crate::gateway::format_reqwest_error_chain(e)
+                ),
+            })?;
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(map_http_status(status, &body));
+        }
+        let val: Value = serde_json::from_str(&body).map_err(|e| AdapterError::Unified {
+            code: UnifiedErrorCode::NetworkError,
+            message: format!("Invalid Claude OAuth usage JSON: {e}"),
+        })?;
+        Ok(parse_claude_oauth_usage(&val, plan_hint))
+    }
+
+    async fn claim_daily(
+        &self,
+        _cred: &CredentialEnvelope,
+        _precheck: Option<&QuotaSnapshot>,
+    ) -> Result<ClaimResult, AdapterError> {
+        Ok(ClaimResult {
+            claimed: false,
+            reward_summary: "Daily check-in is not supported for Claude subscriptions.".into(),
+            updated_quota: None,
+            follow_up: ClaimFollowUp::None,
+            reward: Some(ClaimReward {
+                kind: RewardKind::NotSupported,
+                amount: None,
+                unit: None,
+                raw: "Daily check-in unsupported".into(),
+            }),
+        })
+    }
+
+    async fn backup_session(&self, _host: &dyn PlatformHost) -> Result<SessionBackup, AdapterError> {
+        let paths: Vec<PathBuf> = vec![claude_credentials_path()];
+        backup_files(&paths)
+    }
+
+    async fn apply_session(
+        &self,
+        _host: &dyn PlatformHost,
+        cred: &CredentialEnvelope,
+    ) -> Result<(), AdapterError> {
+        let bytes = build_credentials_json_bytes(cred)?;
+        write_private_file_atomic(&claude_credentials_path(), &bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapter::restore_files;
+    use uuid::Uuid;
+
+    #[test]
+    fn parses_claude_credentials_json() {
+        let raw = json!({
+            "claudeAiOauth": {
+                "accessToken": "sk-ant-oat01-test",
+                "refreshToken": "sk-ant-ort01-test",
+                "expiresAt": 1893456000000i64,
+                "subscriptionType": "max",
+                "rateLimitTier": "default_claude_max_5x"
+            }
+        })
+        .to_string();
+
+        let env = parse_claude_credentials_json(&raw).expect("parse");
+        assert_eq!(env.tool_id, "claude_sub");
+        assert_eq!(env.display_name.as_deref(), Some("max"));
+        assert!(env.uid.starts_with("claude-"));
+    }
+
+    #[test]
+    fn parses_claude_oauth_usage_5h_and_7d() {
+        let payload = json!({
+            "five_hour": { "utilization": 22.0, "resets_at": "2026-12-09T14:00:00Z" },
+            "seven_day": { "utilization": 40.5, "resets_at": "2026-12-15T00:00:00Z" }
+        });
+        let snap = parse_claude_oauth_usage(&payload, Some("max"));
+        assert_eq!(snap.plan_name.as_deref(), Some("max"));
+        assert_eq!(snap.claim_status, ClaimStatus::Unsupported);
+        assert_eq!(snap.buckets.len(), 2);
+        assert_eq!(snap.buckets[0].key, "window_5h");
+        assert!((snap.buckets[0].remaining - 78.0).abs() < 0.01);
+        assert_eq!(snap.buckets[1].key, "window_7d");
+        assert!((snap.buckets[1].remaining - 59.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn session_backup_and_restore_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("qwitch-claude-sub-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let cred_file = dir.join(".credentials.json");
+        std::fs::write(&cred_file, r#"{"claudeAiOauth":{"accessToken":"orig"}}"#).expect("write");
+
+        let backup = backup_files(std::slice::from_ref(&cred_file)).expect("backup");
+        write_private_file_atomic(
+            &cred_file,
+            br#"{"claudeAiOauth":{"accessToken":"new"}}"#,
+        )
+        .expect("overwrite");
+        restore_files(&backup).expect("restore");
+
+        let content = std::fs::read_to_string(&cred_file).expect("read");
+        assert!(content.contains("orig"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

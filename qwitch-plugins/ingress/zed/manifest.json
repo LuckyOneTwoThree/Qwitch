@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 2,
+  "id": "zed_ingress",
+  "name": "Zed Editor",
+  "version": "1.0.0",
+  "kind": "ingress",
+  "transport": "declarative",
+  "platforms": ["macos", "windows"],
+  "brand": {
+    "shortTagline": "Zed high-performance code editor",
+    "tagline": "Declarative OpenAI-compatible provider wiring for Zed settings.json",
+    "accentColor": "#084ccf"
+  },
+  "ingressProfile": {
+    "wireProtocols": ["openai_chat"],
+    "requires": {
+      "streaming": true,
+      "tools": true,
+      "vision": false,
+      "thinking": false
+    },
+    "optional": {
+      "vision": true,
+      "thinking": true,
+      "toolChoice": true,
+      "countTokens": false,
+      "compact": false
+    },
+    "quirks": {
+      "supportsCustomBaseUrl": true,
+      "modelIdPolicy": "scoped",
+      "requiresWs426Fallback": false,
+      "supportsOwnAuthPassthrough": false
+    },
+    "declarativeWiring": {
+      "detect": {
+        "macosConfigPaths": ["~/.config/zed/settings.json"],
+        "windowsConfigPaths": ["%APPDATA%\\Zed\\settings.json"],
+        "macosProcessPatterns": ["/Applications/Zed.app/"],
+        "windowsExeNames": ["Zed.exe"]
+      },
+      "patch": {
+        "format": "jsonc",
+        "targetFileIndex": 0,
+        "setKeys": {
+          "language_models.openai_compatible.qwitch.api_url": "{{baseUrl}}/v1"
+        },
+        "driftAssertContains": ["qwitch", ":{{port}}"]
+      }
+    }
+  }
+}

@@ -246,7 +246,7 @@ mod tests {
         let snapshot = registry.build_snapshot(1);
 
         assert_eq!(snapshot.generation, 1);
-        assert_eq!(snapshot.records.len(), 13);
+        assert_eq!(snapshot.records.len(), 18);
         for id in [
             "trae_cn",
             "workbuddy",
@@ -255,6 +255,9 @@ mod tests {
             "lobsterai",
             "doubaowork",
             "codearts",
+            "codex_sub",
+            "github_copilot",
+            "claude_sub",
         ] {
             assert!(snapshot.egress_profiles.contains_key(id), "missing {id}");
             assert!(snapshot.egress_transports.contains_key(id), "missing {id}");
@@ -354,8 +357,12 @@ mod tests {
         assert!(qoder.has_local_snapshot && qoder.can_switch);
         assert!(!qoder.has_api_token);
 
-        // 纯令牌：WorkBuddy 可写回，Qoder 不可写回。
+        // 纯令牌：WorkBuddy / Codex Sub / Claude Sub 可写回，Qoder 不可写回。
         assert!(resolve_account_capabilities("workbuddy", &token_payload(&[])).can_switch);
+        let codex_caps = resolve_account_capabilities("codex_sub", &token_payload(&[]));
+        assert!(codex_caps.has_local_snapshot && codex_caps.can_switch);
+        let claude_caps = resolve_account_capabilities("claude_sub", &token_payload(&[]));
+        assert!(claude_caps.has_local_snapshot && claude_caps.can_switch);
         assert!(!resolve_account_capabilities("qoder_cn", &token_payload(&[])).can_switch);
 
         // 码道：只有带完整会话快照的令牌才能切号。

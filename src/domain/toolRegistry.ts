@@ -160,7 +160,9 @@ export function getToolDisplayOrder(): string[] {
 }
 
 export function getAgentDisplayName(agentId: string, fallbackName: string): string {
+  if (agentId === "claude_code") return t("agents.name.claudeCode");
   if (agentId === "claude_desktop") return t("agents.name.claudeDesktop");
   if (agentId === "codex_desktop") return t("agents.name.codexDesktop");
+  if (agentId === "minimax_code") return t("tools.minimaxCode.name");
   return fallbackName;
 }

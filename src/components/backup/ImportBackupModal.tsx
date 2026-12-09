@@ -1,7 +1,16 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AlertTriangle, CheckCircle2, FolderOpen, Upload, X } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FolderOpen,
+  Info,
+  ShieldAlert,
+  Upload,
+  X,
+} from "lucide-react";
 import { Modal } from "../ui/Modal";
+import { SegmentedControl } from "../ui/SegmentedControl";
 import { useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
 import type {
@@ -9,6 +18,108 @@ import type {
   BackupConflictStrategy,
   BackupPreviewReport,
 } from "../../types/backup";
+
+/**
+ * 导入备份（三步流程）
+ * ---------------------------------------------------------------------------
+ * 此前三段 UI 靠「整块替换」切换，用户不知道自己在第几步；
+ * 冲突策略用 .chip（无 role/aria-pressed，读屏念不出单选语义）；
+ * 预览区是六七个叠起来的彩色盒子，主次不清。
+ *
+ * 现在：
+ *   - 顶部固定三步 stepper，当前步高亮，已完成步可回退
+ *   - 冲突策略改 SegmentedControl（radiogroup + 方向键）
+ *   - 预览区重排为「摘要指标 + 提示清单」两层结构
+ */
+
+type Step = "file" | "preview" | "done";
+
+function Stepper({
+  current,
+  onStepClick,
+}: {
+  current: Step;
+  onStepClick: (step: Step) => void;
+}) {
+  const { t } = useI18n();
+  const steps: { id: Step; label: string }[] = [
+    { id: "file", label: t("backup.stepSelectFile") },
+    { id: "preview", label: t("backup.stepPreview") },
+    { id: "done", label: t("backup.stepApply") },
+  ];
+  const currentIndex = steps.findIndex((s) => s.id === current);
+
+  return (
+    <ol className="mt-4 flex items-center gap-1.5" aria-label={t("backup.stepsAria")}>
+      {steps.map((step, idx) => {
+        const isDone = idx < currentIndex;
+        const isCurrent = idx === currentIndex;
+        const reachable = idx <= currentIndex;
+        return (
+          <li key={step.id} className="flex min-w-0 flex-1 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={!reachable}
+              onClick={() => onStepClick(step.id)}
+              aria-current={isCurrent ? "step" : undefined}
+              className={`flex min-w-0 items-center gap-1.5 text-[11px] transition ${
+                isCurrent
+                  ? "font-semibold text-brand-700 dark:text-brand-300"
+                  : isDone
+                    ? "text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-50"
+                    : "cursor-default text-zinc-400 dark:text-zinc-600"
+              }`}
+            >
+              <span
+                className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold tabular-nums ${
+                  isCurrent
+                    ? "border-brand-500 bg-brand-500 text-white dark:border-brand-400 dark:bg-brand-400 dark:text-zinc-950"
+                    : isDone
+                      ? "border-brand-500/40 bg-brand-500/12 text-brand-700 dark:border-brand-400/40 dark:bg-brand-400/12 dark:text-brand-300"
+                      : "border-zinc-300 text-zinc-400 dark:border-zinc-700 dark:text-zinc-600"
+                }`}
+              >
+                {isDone ? <CheckCircle2 className="h-2.5 w-2.5" aria-hidden="true" /> : idx + 1}
+              </span>
+              <span className="truncate">{step.label}</span>
+            </button>
+            {idx < steps.length - 1 && (
+              <span
+                aria-hidden="true"
+                className={`h-px w-3 shrink-0 transition-colors ${
+                  idx < currentIndex ? "bg-brand-500/40" : "bg-zinc-200 dark:bg-zinc-700"
+                }`}
+              />
+            )}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function NoticeCard({
+  tone,
+  icon,
+  children,
+}: {
+  tone: "warn" | "info" | "neutral";
+  icon: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const toneClass =
+    tone === "warn"
+      ? "border-amber-500/30 bg-amber-500/[0.07] text-amber-900 dark:border-amber-400/25 dark:bg-amber-400/[0.08] dark:text-amber-200"
+      : tone === "info"
+        ? "border-brand-500/30 bg-brand-500/[0.06] text-brand-900 dark:border-brand-400/25 dark:bg-brand-400/[0.08] dark:text-brand-200"
+        : "border-zinc-200 bg-zinc-50/70 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/40 dark:text-zinc-300";
+  return (
+    <div className={`flex items-start gap-2 rounded-card border px-3 py-2.5 text-xs ${toneClass}`}>
+      <span className="mt-0.5 shrink-0">{icon}</span>
+      <div className="min-w-0 flex-1">{children}</div>
+    </div>
+  );
+}
 
 export function ImportBackupModal({
   open,
@@ -92,6 +203,8 @@ export function ImportBackupModal({
     }
   };
 
+  const step: Step = doneResult ? "done" : preview ? "preview" : "file";
+
   return (
     <Modal
       open={open}
@@ -102,11 +215,11 @@ export function ImportBackupModal({
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400">
+          <div className="flex h-9 w-9 items-center justify-center rounded-card bg-brand-500/12 text-brand-700 dark:bg-brand-400/15 dark:text-brand-300">
             <Upload className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
-            <h2 id="import-backup-title" className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+            <h2 id="import-backup-title" className="section-title">
               {t("backup.importTitle")}
             </h2>
           </div>
@@ -115,50 +228,59 @@ export function ImportBackupModal({
           type="button"
           disabled={busy}
           onClick={resetAndClose}
-          className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-600 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+          className="btn btn-icon btn-ghost -mr-1 -mt-1"
           aria-label={t("common.close")}
         >
           <X className="h-4 w-4" />
         </button>
       </div>
 
+      <Stepper
+        current={step}
+        onStepClick={(target) => {
+          if (target === "file") {
+            setPreview(null);
+            setDoneResult(null);
+          } else if (target === "preview" && preview) {
+            setDoneResult(null);
+          }
+        }}
+      />
+
       {doneResult ? (
         <div className="mt-4 space-y-3">
-          <div className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
-            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-            <div className="space-y-1">
-              <div className="font-semibold">{t("backup.importDoneTitle")}</div>
-              <p>
-                {t("backup.importDoneSummary", {
-                  imported: doneResult.importedAccounts,
-                  overwritten: doneResult.overwrittenAccounts,
-                  skipped: doneResult.skippedAccounts,
-                  api: doneResult.importedApiProviders,
-                  pools: doneResult.importedPools,
-                })}
+          <NoticeCard tone="info" icon={<CheckCircle2 className="h-4 w-4" aria-hidden="true" />}>
+            <div className="font-semibold">{t("backup.importDoneTitle")}</div>
+            <p className="mt-1">
+              {t("backup.importDoneSummary", {
+                imported: doneResult.importedAccounts,
+                overwritten: doneResult.overwrittenAccounts,
+                skipped: doneResult.skippedAccounts,
+                api: doneResult.importedApiProviders,
+                pools: doneResult.importedPools,
+              })}
+            </p>
+            {doneResult.rollbackBackupPath && (
+              <p className="mt-1 text-[11px] opacity-80">
+                {t("backup.rollbackPathNote", { path: doneResult.rollbackBackupPath })}
               </p>
-              {doneResult.rollbackBackupPath && (
-                <p className="text-[11px] opacity-80">
-                  {t("backup.rollbackPathNote", { path: doneResult.rollbackBackupPath })}
-                </p>
-              )}
-            </div>
-          </div>
+            )}
+          </NoticeCard>
 
           {doneResult.needsReauthAccounts.length > 0 && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+            <NoticeCard tone="warn" icon={<AlertTriangle className="h-4 w-4" aria-hidden="true" />}>
               {t("backup.needsReauthNote", {
                 labels: doneResult.needsReauthAccounts.map((a) => a.label).join(", "),
               })}
-            </div>
+            </NoticeCard>
           )}
 
           {doneResult.externalPluginHints.length > 0 && (
-            <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 text-xs text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/40 dark:text-zinc-300">
+            <NoticeCard tone="neutral" icon={<Info className="h-4 w-4" aria-hidden="true" />}>
               {t("backup.externalPluginsNote", {
                 plugins: doneResult.externalPluginHints.join(", "),
               })}
-            </div>
+            </NoticeCard>
           )}
 
           <div className="flex justify-end pt-1">
@@ -170,26 +292,37 @@ export function ImportBackupModal({
       ) : !preview ? (
         <form onSubmit={handlePreview} className="mt-4 space-y-4">
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+            <label
+              htmlFor="import-backup-file"
+              className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300"
+            >
               {t("backup.importSelectFile")}
             </label>
             <div className="flex gap-2">
               <input
+                id="import-backup-file"
                 type="text"
                 readOnly
                 value={filePath}
                 placeholder={t("backup.importFilePlaceholder")}
-                className="field-input flex-1"
+                className="field-input min-w-0 flex-1 truncate font-mono"
               />
-              <button type="button" onClick={handlePickFile} className="btn btn-sm btn-secondary inline-flex items-center gap-1.5">
-                <FolderOpen className="h-3.5 w-3.5" />
+              <button
+                type="button"
+                onClick={() => void handlePickFile()}
+                className="btn btn-sm btn-secondary inline-flex shrink-0 items-center gap-1.5"
+              >
+                <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
                 {t("backup.browseBtn")}
               </button>
             </div>
           </div>
 
           <div>
-            <label htmlFor="import-backup-pass" className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+            <label
+              htmlFor="import-backup-pass"
+              className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300"
+            >
               {t("backup.importPassphrase")}
             </label>
             <input
@@ -198,13 +331,13 @@ export function ImportBackupModal({
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
               autoComplete="current-password"
-              className="field-input w-full"
+              className="field-input w-full font-mono"
               placeholder="••••••••"
             />
           </div>
 
           {error && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
+            <div className="rounded-card border border-rose-500/30 bg-rose-500/[0.08] px-3 py-2 text-xs text-rose-700 dark:border-rose-400/25 dark:bg-rose-400/[0.08] dark:text-rose-300">
               {error}
             </div>
           )}
@@ -224,9 +357,10 @@ export function ImportBackupModal({
         </form>
       ) : (
         <div className="mt-4 space-y-3">
-          <div className="rounded-xl border border-zinc-200 bg-zinc-50/80 p-3 text-xs dark:border-zinc-700 dark:bg-zinc-800/40">
+          {/* 摘要层：把散落的统计收成一组可扫读的指标 */}
+          <div className="rounded-card border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-700 dark:bg-zinc-800/40">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-medium text-zinc-800 dark:text-zinc-200">
+              <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
                 {t("backup.previewSummary", {
                   os: preview.sourceOs,
                   version: preview.appVersion,
@@ -237,94 +371,121 @@ export function ImportBackupModal({
                 {preview.isSameMachine ? t("backup.sameMachineBadge") : t("backup.crossMachineBadge")}
               </span>
             </div>
-            <p className="mt-1.5 text-zinc-600 dark:text-zinc-400">
-              {t("backup.previewStats", {
-                newAcc: preview.newAccountsCount,
-                conflictAcc: preview.conflictAccountsCount,
-                newApi: preview.newApiProvidersCount,
-                newPool: preview.newPoolsCount,
-              })}
-            </p>
+            <dl className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-4">
+              {[
+                { label: t("backup.previewNewAcc"), value: preview.newAccountsCount, tone: "text-brand-700 dark:text-brand-300" },
+                { label: t("backup.previewConflictAcc"), value: preview.conflictAccountsCount, tone: "text-amber-700 dark:text-amber-300" },
+                { label: t("backup.previewNewApi"), value: preview.newApiProvidersCount, tone: "text-zinc-700 dark:text-zinc-200" },
+                { label: t("backup.previewNewPool"), value: preview.newPoolsCount, tone: "text-zinc-700 dark:text-zinc-200" },
+              ].map((item) => (
+                <div key={item.label} className="min-w-0">
+                  <dt className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                    {item.label}
+                  </dt>
+                  <dd className={`text-sm font-semibold tabular-nums ${item.tone}`}>{item.value}</dd>
+                </div>
+              ))}
+            </dl>
           </div>
 
-          {preview.downgradedToCrossMachine && (
-            <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{t("backup.downgradedWarn")}</span>
-            </div>
-          )}
+          {/* 提示层：把「要用户做决定/需要注意」的事集中列出 */}
+          <div className="space-y-2">
+            {preview.downgradedToCrossMachine && (
+              <NoticeCard tone="warn" icon={<AlertTriangle className="h-4 w-4" aria-hidden="true" />}>
+                {t("backup.downgradedWarn")}
+              </NoticeCard>
+            )}
 
-          {preview.emptyDedicatedPoolsToMerge.length > 0 && (
-            <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-2.5 text-xs text-indigo-900 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-200">
-              {t("backup.emptyPoolsMergeNote", {
-                pools: preview.emptyDedicatedPoolsToMerge.join(", "),
-              })}
-            </div>
-          )}
+            {preview.gatewayPortConflict && preview.backupGatewayPort != null && (
+              <NoticeCard tone="warn" icon={<ShieldAlert className="h-4 w-4" aria-hidden="true" />}>
+                {t("backup.portConflictWarn", { port: preview.backupGatewayPort })}
+              </NoticeCard>
+            )}
 
-          {preview.needsReauthAccounts.length > 0 && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
-              {t("backup.needsReauthNote", {
-                labels: preview.needsReauthAccounts.map((a) => a.label).join(", "),
-              })}
-            </div>
-          )}
+            {preview.emptyDedicatedPoolsToMerge.length > 0 && (
+              <NoticeCard tone="info" icon={<Info className="h-4 w-4" aria-hidden="true" />}>
+                {t("backup.emptyPoolsMergeNote", {
+                  pools: preview.emptyDedicatedPoolsToMerge.join(", "),
+                })}
+              </NoticeCard>
+            )}
 
-          {preview.coldSwitchRebindAccounts.length > 0 && (
-            <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-2.5 text-xs text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/40 dark:text-zinc-300">
-              {t("backup.coldSwitchNote", {
-                labels: preview.coldSwitchRebindAccounts.map((a) => a.label).join(", "),
-              })}
-            </div>
-          )}
+            {preview.needsReauthAccounts.length > 0 && (
+              <NoticeCard tone="warn" icon={<AlertTriangle className="h-4 w-4" aria-hidden="true" />}>
+                {t("backup.needsReauthNote", {
+                  labels: preview.needsReauthAccounts.map((a) => a.label).join(", "),
+                })}
+              </NoticeCard>
+            )}
 
-          {preview.gatewayPortConflict && preview.backupGatewayPort != null && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
-              {t("backup.portConflictWarn", { port: preview.backupGatewayPort })}
-            </div>
-          )}
+            {preview.coldSwitchRebindAccounts.length > 0 && (
+              <NoticeCard tone="neutral" icon={<Info className="h-4 w-4" aria-hidden="true" />}>
+                {t("backup.coldSwitchNote", {
+                  labels: preview.coldSwitchRebindAccounts.map((a) => a.label).join(", "),
+                })}
+              </NoticeCard>
+            )}
 
-          {preview.externalPluginHints.length > 0 && (
-            <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-2.5 text-xs text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/40 dark:text-zinc-300">
-              {t("backup.externalPluginsNote", {
-                plugins: preview.externalPluginHints.join(", "),
-              })}
-            </div>
-          )}
-
-          <div>
-            <div className="mb-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">
-              {t("backup.conflictStrategyLabel")}
-            </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setStrategy("skip")}
-                className={`chip flex-1 justify-center ${strategy === "skip" ? "chip-active" : ""}`}
-              >
-                {t("backup.strategySkip")}
-              </button>
-              <button
-                type="button"
-                onClick={() => setStrategy("overwrite")}
-                className={`chip flex-1 justify-center ${strategy === "overwrite" ? "chip-active" : ""}`}
-              >
-                {t("backup.strategyOverwrite")}
-              </button>
-            </div>
+            {preview.externalPluginHints.length > 0 && (
+              <NoticeCard tone="neutral" icon={<Info className="h-4 w-4" aria-hidden="true" />}>
+                {t("backup.externalPluginsNote", {
+                  plugins: preview.externalPluginHints.join(", "),
+                })}
+              </NoticeCard>
+            )}
           </div>
+
+          {preview.conflictAccountsCount > 0 && (
+            <div>
+              <div className="mb-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                {t("backup.conflictStrategyLabel")}
+              </div>
+              {/* 冲突策略是「二选一」而非「可多选」：
+                  用 radiogroup 语义（SegmentedControl）而不是 chip，
+                  读屏才能正确播报为单选组，方向键也能在组内移动。 */}
+              <SegmentedControl
+                ariaLabel={t("backup.conflictStrategyLabel")}
+                value={strategy}
+                onChange={(v) => setStrategy(v as BackupConflictStrategy)}
+                options={[
+                  { value: "skip", label: t("backup.strategySkip") },
+                  { value: "overwrite", label: t("backup.strategyOverwrite") },
+                ]}
+              />
+              {strategy === "overwrite" && (
+                <p className="mt-1.5 flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{t("backup.strategyOverwriteWarn")}</span>
+                </p>
+              )}
+            </div>
+          )}
 
           {error && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
+            <div className="rounded-card border border-rose-500/30 bg-rose-500/[0.08] px-3 py-2 text-xs text-rose-700 dark:border-rose-400/25 dark:bg-rose-400/[0.08] dark:text-rose-300">
               {error}
             </div>
           )}
 
           <div className="flex justify-end gap-2 pt-1">
-            <button type="button" disabled={busy} onClick={() => setPreview(null)} className="btn btn-sm btn-secondary">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setPreview(null)}
+              className="btn btn-sm btn-secondary"
+            >
               {t("backup.backBtn")}
             </button>
-            <button type="button" disabled={busy} onClick={handleApply} className="btn btn-sm btn-primary">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleApply()}
+              className={
+                strategy === "overwrite" && preview.conflictAccountsCount > 0
+                  ? "btn btn-sm btn-warn"
+                  : "btn btn-sm btn-primary"
+              }
+            >
               {busy ? t("backup.applying") : t("backup.importApplyBtn")}
             </button>
           </div>

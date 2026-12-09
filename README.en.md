@@ -4,10 +4,10 @@
 
 # Qwitch
 
-### Multiple AI accounts, one local entry point.
+### Local-First AI Subscription Vault & Multi-Agent Gateway.
 
-Track quotas, claim daily check-ins, switch desktop logins, and serve your subscription models to Codex, Claude, and OpenCode.<br>
-Accounts, credentials, and logs stay on your machine—never uploaded to the cloud.
+Track 5h/7d & monthly quotas, switch desktop/CLI logins safely, and route subscriptions + API keys with automatic 429 failover to Claude Code CLI, Codex, OpenCode, and Zed.<br>
+Accounts, credentials, and logs stay on your machine—encrypted locally, never uploaded to the cloud.
 
 [![Release](https://img.shields.io/github/v/release/LuckyOneTwoThree/Qwitch?label=release&color=111111)](https://github.com/LuckyOneTwoThree/Qwitch/releases/latest)
 [![CI](https://github.com/LuckyOneTwoThree/Qwitch/actions/workflows/ci.yml/badge.svg)](https://github.com/LuckyOneTwoThree/Qwitch/actions/workflows/ci.yml)
@@ -52,7 +52,7 @@ Qwitch brings multi-tool account assets, a local multi-protocol gateway, and Age
 
 - **Local Vault**: Accounts, AES-256-GCM encrypted credentials, quota snapshots, and action logs live in local SQLite; the master key prefers your OS keychain.
 - **Local Gateway**: Listens only on `127.0.0.1:8187` (off by default), translates bidirectionally between OpenAI Chat, OpenAI Responses, and Anthropic Messages, and routes via per-tool pools with per-agent tokens—never silently substituting tools or swapping models.
-- **Agent Wiring**: Writes config directly for 6 desktop Agents (Codex, Claude, OpenCode, DeepSeek Harness, MiMo Code, ZCode) with encrypted backups, post-write self-checks, and clean restore.
+- **Agent Wiring**: Writes config transactionally for 7 built-in Agents (Claude Code CLI, Codex CLI & Desktop, OpenCode, Claude Desktop, DeepSeek Harness, MiMo Code, ZCode) plus declarative plugins (e.g. Zed Editor) with encrypted backups, post-write self-checks, and clean restore.
 - **Plugin Runtime (Experimental)**: Built-in tools and Agent integrations share the same plugin manifest and compatibility engine; external plugins stay disabled by default.
 
 Built for people juggling multiple AI tools, accounts, or desktop Agents. If you only use one account in one official client, it won't add much. Qwitch intentionally does not do cloud sync, team sharing, remote gateways, or bulk registration, and never bypasses platform billing or limits.
@@ -92,7 +92,7 @@ Switching is transactional: stop client → encrypt & back up current session �
 ### Local Gateway & Account Pools
 
 - **3-protocol translation**: OpenAI Chat, OpenAI Responses, and Anthropic Messages—with streaming and tool calls.
-- **7 built-in subscription tools**: All talk to upstreams via native Rust protocols with no third-party bridge.
+- **10 built-in subscription tools**: All talk to upstreams via native Rust protocols with no third-party bridge (with strict compliance boundaries on Claude Pro/Max).
 - **Account pools**: Select accounts within the same tool by priority, remaining quota, or round-robin; session affinity keeps ongoing conversations on the same account to preserve upstream Prompt Cache.
 - **Failover**: 429 triggers cooldown & account switch; 401 runs single-flight credential refresh and persists back to the encrypted vault; 502/503 surfaces upstream error summaries; optional API Key fallback.
 - **Anti-kick protection**: "Skip active desktop account" is on by default and activates only when the desktop client process is actually running (exempt for LobsterAI and Qoder CN).
@@ -133,7 +133,7 @@ See examples in [`examples/plugins/`](examples/plugins/) and the full architectu
 
 ### Routing Observability
 
-Every request through the gateway (including 503 no-account-available) logs the source Agent, subscription tool, model, final account, protocol translation, hop-by-hop decisions, latency, and token usage (timestamps in UTC+8). Filter by Agent, tool, keyword, failures only, or failovers only, and click any row to inspect the full timeline.
+Every request through the gateway (including 503 no-account-available) logs the source Agent, subscription tool, model, final account, protocol translation, hop-by-hop decisions, latency, and token usage (timestamps in local system time). Filter by Agent, tool, keyword, failures only, or failovers only, and click any row to inspect the full timeline.
 
 Built-in connectivity probes—direct pass, injected 429, injected 401 refresh, and consecutive same-session bursts—let you verify cooldown failover and cache affinity. For deep debugging, set `QWITCH_TRACE_TRAE_RAW` locally to dump raw upstream event streams (contains full conversation payloads; temporary local use only).
 
@@ -191,10 +191,13 @@ Batch operations run strictly serially with randomized jitter: 401 marks expired
 
 ### Subscription Accounts & API Assets
 
-Upstreams come in two flavors: **7 built-in desktop subscription tools**, plus standalone **API Assets**—34 provider presets (domestic direct / Coding Plan / international direct / aggregators / custom local endpoints), supporting any OpenAI / Anthropic / Responses-compatible endpoint and multi-key pools per provider. The API Assets view uses a master-detail layout with search, categories, batch key import, and per-key connectivity probing.
+Upstreams come in two flavors: **10 built-in subscription tools** (3 international + 7 China-edition), plus standalone **API Assets**—43 provider presets (international direct / aggregators / custom local endpoints / coding plans / China direct), supporting any OpenAI / Anthropic / Responses-compatible endpoint and multi-key pools per provider. The API Assets view uses a master-detail layout with search, categories, batch key import, and per-key connectivity probing.
 
-| Tool | Quotas & Check-in | Import Methods | Desktop Switch | Account Pool |
+| Tool | Quotas & Check-in | Import Methods | Account Switch | Account Pool |
 | --- | --- | --- | --- | --- |
+| **Codex Subscription (ChatGPT Plus/Pro)** | 5h / 7d rolling window quotas | Local `~/.codex/auth.json` / Token paste | Supported (`~/.codex/auth.json`) | Supported (Native Responses + OAuth refresh) |
+| **GitHub Copilot** | Monthly Premium Requests quota | Local `apps.json` / `hosts.json` / OAuth token | — | Supported (auto short-lived token exchange) |
+| **Claude Pro / Max (Compliance Mode)** | 5h / 7d rolling window quotas | Local `~/.claude/.credentials.json` / macOS Keychain / Token | Supported (Claude Code credentials) | Restricted (compliance mode: no cross-tool OAuth proxy) |
 | **Trae CN** | Quotas & plan; daily check-in Credits | Embedded web login / Local read / Token | Supported | Supported |
 | **WorkBuddy** | Check-in status; daily check-in & points | Embedded login / Local credentials / Token | Supported | Supported |
 | **Qoder CN** | Campaign Credits; one-click claim | Local read / Embedded OAuth (PKCE) / PAT | Supported | Supported |
@@ -202,15 +205,15 @@ Upstreams come in two flavors: **7 built-in desktop subscription tools**, plus s
 | **LobsterAI (有道龙虾)** | Point balance; daily check-in | Embedded OAuth / Local read / Token | Supported | Supported |
 | **Doubao Work (豆包工作)** | Multi-bucket quotas & packs; daily check-in (manual guided client check-in) | Embedded web login (Cookie) / Local read / Cookie or cURL | Supported (requires local profile snapshot) | Supported |
 | **CodeArts (码道)** | Point balance; one-click daily check-in | Local read / Standalone OAuth / Token | Supported (macOS only, requires local session snapshot) | Supported (local read-only / standalone OAuth) |
-| **API Assets (Multi-provider)** | Connectivity & latency probe (no fake progress bars) | 34 presets or custom Base URL + batch multi-key import / per-key probe | — | Supported (first-class, priority/round-robin) |
+| **API Assets (Multi-provider)** | Connectivity & latency probe (no fake progress bars) | 43 presets (incl. OpenAI, Anthropic, Gemini, Z.ai, MiniMax Global, Moonshot Global, DeepInfra, SambaNova, Hugging Face, OpenRouter, Ollama) + batch multi-key import | — | Supported (first-class, priority/round-robin) |
 
 Notes:
 
-- All 7 built-in subscription tools talk to upstreams via **native Rust protocols**; since v0.9.0, both tools and Agent integrations run through unified plugin manifests toggleable in the Plugin Center.
+- All 10 built-in subscription tools talk to upstreams via **native Rust protocols**; both tools and Agent integrations run through unified plugin manifests toggleable in the Plugin Center.
+- **Claude Pro / Max (Compliance Mode)**: To respect Anthropic Consumer Terms of Service and prevent account bans, `claude_sub` is intentionally restricted to 5h/7d quota monitoring and safe local Claude Code account switching—cross-tool OAuth proxying is disabled by default.
 - **Doubao Work**: Native HTTP/SSE upstream with streaming/non-streaming support and temporary conversation cleanup. Desktop switching requires associating the local profile first (saving a full profile snapshot); writing cookies alone is not enough.
 - **CodeArts**: Huawei Cloud signed upstream supporting `USER_LOGIN` daily check-in. Local read-only credentials participate in pool scheduling without consuming single-use `refreshToken`s; macOS supports two-way switching and captures rotated tokens automatically.
 - **API Assets probing**: Beyond listing models, Qwitch sends a minimal completion request to prevent false positives on zero-balance or unauthorized keys; accounts are degraded only on explicit upstream rejection (401/402/403).
-- Trae / Qoder international editions have no daily check-in and are not built in yet.
 
 <details>
 <summary>API Assets view: Provider directory + details (dark)</summary>
@@ -221,17 +224,19 @@ Notes:
 
 ### Wired Agents
 
-Qwitch writes configuration directly for 6 desktop Agent clients, plus exposes generic OpenAI / Anthropic endpoints.
+Qwitch writes configuration directly for 7 built-in Agents, provides declarative plugins (such as Zed Editor), and exposes quick-copy presets for popular IDE extensions.
 
 | Agent | Protocol | What Qwitch Writes |
 | --- | --- | --- |
-| **Codex Desktop** | OpenAI Responses | Writes an isolated `qwitch` provider and model catalog; unmatched models keep using Codex's native login. |
+| **Claude Code CLI** | Anthropic Messages | Patches `~/.claude/settings.json` `env` (`ANTHROPIC_BASE_URL` without `/v1`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`), preserving existing permissions and env vars. |
+| **Codex (CLI & Desktop)** | OpenAI Responses | Writes an isolated `qwitch` provider and model catalog in `~/.codex/config.toml`; works for CLI-only setups too. |
+| **OpenCode** | OpenAI Chat | Writes the `qwitch` provider into `opencode.jsonc` / `opencode.json`, supporting both v1 and v2 schemas. |
 | **Claude Desktop** | Anthropic Messages | Writes gateway config; non-Anthropic models are aliased as `mythos-qwitch-*` to pass the whitelist; macOS uses an isolated copy (`Claude-3p/`) without touching the stock app. |
 | **DeepSeek Harness (DSH)** | OpenAI Chat | Patches `llm-pi-ai` and credentials inside the selected profile, touching only Qwitch-managed sections. |
-| **OpenCode** | OpenAI Chat | Writes the `qwitch` provider into `opencode.jsonc` / `opencode.json`, supporting both v1 and v2 schemas. |
 | **MiMo Code** | OpenAI Chat | Writes `~/.config/mimocode/mimocode.jsonc`; takes effect after restart. |
 | **ZCode** | Anthropic Messages | Writes `~/.zcode/v2/config.json` and `provider_config.json`; takes effect after restart. |
-| **Generic Endpoint** | OpenAI / Anthropic | Provides `BASE_URL` and API key for any compatible client. |
+| **Zed Editor (Declarative Plugin)** | OpenAI Chat | Available in `qwitch-plugins/ingress/zed/` to configure `language_models.openai_compatible.qwitch` in Zed `settings.json`. |
+| **Generic Endpoint** | OpenAI / Anthropic | One-click copy tabs for **Shell Env**, **Cline / Roo / Kilo**, and **Cursor / Windsurf**. |
 
 Every write creates an encrypted backup and previews the diff first; if parsing the existing file fails, Qwitch aborts instead of overwriting with an empty config. After writing, Qwitch runs a post-write self-check against the target client's real schema constraints (enum values, required fields, provider schema generation) and rolls back with the exact offending field if anything fails.
 
@@ -242,10 +247,11 @@ Need to wire another OpenAI/Anthropic-compatible IDE or CLI? You can add a decla
 
 | Agent | Files |
 | --- | --- |
-| Codex Desktop | `~/.codex/config.toml` + `~/.codex/qwitch_models.json` |
+| Claude Code CLI | `~/.claude/settings.json` |
+| Codex (CLI & Desktop) | `~/.codex/config.toml` + `~/.codex/qwitch_models.json` |
+| OpenCode | `opencode.jsonc` / `opencode.json` |
 | Claude Desktop | `Claude/claude_desktop_config.json` + `Claude-3p/` |
 | DeepSeek Harness | `~/.dsh/profiles/*/cordis.patch.yml` + `.env` + `.credentials.yaml` |
-| OpenCode | `opencode.jsonc` / `opencode.json` |
 | MiMo Code | `~/.config/mimocode/mimocode.jsonc` |
 | ZCode | `~/.zcode/v2/config.json` + `~/.zcode/v2/provider_config.json` |
 

@@ -3,8 +3,11 @@
 //! 每个厂商一个目录，目录内承载该厂商的 Manifest、Adapter、Egress、Discoverer
 //! 与客户端路径 spec；核心模块只通过本模块查表，不再按厂商 ID 做业务分发。
 
+pub mod claude_sub;
 pub mod codearts;
+pub mod codex_sub;
 pub mod doubaowork;
+pub mod github_copilot;
 pub mod lobsterai;
 pub mod minimax_code_cn;
 pub mod qoder_cn;
@@ -57,7 +60,7 @@ pub struct PathSpec {
 }
 
 /// 按稳定的展示/探测顺序排列，注册表 manifest 汇总也依赖此顺序。
-pub const ALL: [Provider; 7] = [
+pub const ALL: [Provider; 10] = [
     trae_cn::PROVIDER,
     workbuddy::PROVIDER,
     qoder_cn::PROVIDER,
@@ -65,6 +68,9 @@ pub const ALL: [Provider; 7] = [
     lobsterai::PROVIDER,
     doubaowork::PROVIDER,
     codearts::PROVIDER,
+    codex_sub::PROVIDER,
+    github_copilot::PROVIDER,
+    claude_sub::PROVIDER,
 ];
 
 pub fn all() -> &'static [Provider] {
@@ -154,8 +160,11 @@ mod tests {
         assert_eq!(
             ids,
             vec![
+                "claude_sub",
                 "codearts",
+                "codex_sub",
                 "doubaowork",
+                "github_copilot",
                 "lobsterai",
                 "minimax_code_cn",
                 "qoder_cn",

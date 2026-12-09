@@ -42,6 +42,29 @@ pub(crate) fn escape_toml_basic_string(raw: &str) -> String {
     escape_yaml_double_quoted(raw)
 }
 
+/// Checks whether a CLI binary exists on `PATH` without spawning a shell.
+pub(crate) fn has_cli_binary_on_path(bin_name: &str) -> bool {
+    let Some(path_os) = std::env::var_os("PATH") else {
+        return false;
+    };
+    #[cfg(target_os = "windows")]
+    let candidates = [
+        bin_name.to_string(),
+        format!("{bin_name}.exe"),
+        format!("{bin_name}.cmd"),
+        format!("{bin_name}.bat"),
+    ];
+    #[cfg(not(target_os = "windows"))]
+    let candidates = [bin_name.to_string()];
+
+    std::env::split_paths(&path_os).any(|dir| {
+        candidates.iter().any(|name| {
+            let full = dir.join(name);
+            full.is_file()
+        })
+    })
+}
+
 /// DSH 客户端可选思考档：声明给 `dsh-llm-pi-ai` 的 `reasoningEfforts`。
 ///
 /// 只在该模型真实支持思考时返回；Trae/豆包按实时声明裁剪，其余工具给统一正向档位。

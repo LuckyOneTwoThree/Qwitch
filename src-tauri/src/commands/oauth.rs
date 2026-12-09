@@ -5,9 +5,10 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::adapter::{
-    codearts::CodeArtsAdapter, doubaowork::DoubaoWorkAdapter, lobsterai::LobsterAiAdapter,
-    minimax::MiniMaxAdapter, qoder::QoderAdapter, trae::TraeAdapter, workbuddy::WorkBuddyAdapter,
-    AdapterError, ToolAdapter,
+    claude_sub::ClaudeSubAdapter, codearts::CodeArtsAdapter, codex_sub::CodexSubAdapter,
+    doubaowork::DoubaoWorkAdapter, github_copilot::GithubCopilotAdapter,
+    lobsterai::LobsterAiAdapter, minimax::MiniMaxAdapter, qoder::QoderAdapter, trae::TraeAdapter,
+    workbuddy::WorkBuddyAdapter, AdapterError, ToolAdapter,
 };
 use crate::domain::UnifiedErrorCode;
 use crate::platform::PlatformHost;
@@ -162,6 +163,47 @@ fn allowed_oauth_hosts(tool_id: &str) -> &'static [&'static str] {
             "myhuaweicloud.com",
             "hwclouds-dns.com",
             "hc-cdn.com",
+        ],
+        "codex_sub" => &[
+            "openai.com",
+            "chatgpt.com",
+            "auth0.com",
+            "google.com",
+            "gstatic.com",
+            "googleapis.com",
+            "microsoftonline.com",
+            "microsoft.com",
+            "live.com",
+            "msauth.net",
+            "msftauth.net",
+            "apple.com",
+            "github.com",
+            "okta.com",
+            "arkoselabs.com",
+            "cloudflare.com",
+            "challenges.cloudflare.com",
+            "hcaptcha.com",
+        ],
+        "github_copilot" => &[
+            "github.com",
+            "githubassets.com",
+            "githubusercontent.com",
+            "microsoftonline.com",
+            "okta.com",
+            "duosecurity.com",
+        ],
+        "claude_sub" => &[
+            "claude.ai",
+            "claude.com",
+            "anthropic.com",
+            "google.com",
+            "gstatic.com",
+            "googleapis.com",
+            "apple.com",
+            "cloudflare.com",
+            "challenges.cloudflare.com",
+            "okta.com",
+            "microsoftonline.com",
         ],
         _ => &[],
     }
@@ -409,6 +451,16 @@ pub async fn start_webview_oauth(
         CodeArtsCallback {
             flow: crate::adapter::codearts::CodeArtsOAuthFlow,
         },
+        CodexCallback {
+            flow: crate::adapter::codex_sub::CodexOAuthFlow,
+            listener: tokio::net::TcpListener,
+        },
+        CopilotDevicePoll {
+            auth: crate::adapter::github_copilot::CopilotDeviceAuth,
+        },
+        ClaudeCliAuth {
+            session: crate::adapter::claude_sub::ClaudeCliOAuthSession,
+        },
     }
 
     let (login_url, mode) = match tool_id.as_str() {
@@ -464,6 +516,31 @@ pub async fn start_webview_oauth(
             let auth_url = flow.auth_url.clone();
             (auth_url, OAuthMode::CodeArtsCallback { flow })
         }
+        "codex_sub" => {
+            let port = crate::adapter::codex_sub::CODEX_CALLBACK_PORT;
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+                .await
+                .map_err(|e| format!("启动 Codex 本地回调监听 (127.0.0.1:{port}) 失败: {e}"))?;
+            let flow = CodexSubAdapter::create_oauth_flow(port).map_err(|e| format!("{e}"))?;
+            (
+                flow.auth_url.clone(),
+                OAuthMode::CodexCallback { flow, listener },
+            )
+        }
+        "github_copilot" => {
+            let auth = GithubCopilotAdapter::create_device_authorization()
+                .await
+                .map_err(|e| format!("{e}"))?;
+            let auth_url = auth.verification_uri.clone();
+            (auth_url, OAuthMode::CopilotDevicePoll { auth })
+        }
+        "claude_sub" => {
+            let session = ClaudeSubAdapter::start_cli_oauth_login()
+                .await
+                .map_err(|e| format!("{e}"))?;
+            let auth_url = session.auth_url.clone();
+            (auth_url, OAuthMode::ClaudeCliAuth { session })
+        }
         _ => return Err(format!("ERR_OAUTH_WEBVIEW_UNSUPPORTED|{tool_id}")),
     };
 
@@ -490,15 +567,62 @@ pub async fn start_webview_oauth(
 
     let app_for_popup = app.clone();
     let win_label_popup = win_label.clone();
-    let init_js: String = match mode {
+    let init_js: String = match &mode {
         OAuthMode::TraeCallback { .. }
         | OAuthMode::LobsterAiCallback
         | OAuthMode::WorkBuddyPoll { .. }
         | OAuthMode::QoderPkcePoll { .. } => POPUP_REDIRECT_JS.to_string(),
-        // MiniMax / 豆包工作 / CodeArts 官方登录页依赖自身安全脚本，不注入自定义 JS
+        OAuthMode::CopilotDevicePoll { auth } => {
+            let code_json = serde_json::to_string(&auth.user_code).unwrap_or_else(|_| "\"\"".into());
+            format!(
+                r#"(function() {{
+  if (window.__qwitchCopilotPill) return;
+  window.__qwitchCopilotPill = true;
+  var code = {code_json};
+  function mount() {{
+    if (!document.body || document.getElementById('qwitch-copilot-code-pill')) return;
+    var el = document.createElement('div');
+    el.id = 'qwitch-copilot-code-pill';
+    el.style.cssText = 'position:fixed;top:14px;right:14px;z-index:2147483647;background:#0f172a;color:#f8fafc;border:1px solid rgba(148,163,184,0.35);border-radius:12px;padding:10px 14px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;font-size:12px;box-shadow:0 10px 25px rgba(0,0,0,0.35);display:flex;align-items:center;gap:10px;';
+    var label = document.createElement('span');
+    label.textContent = 'Device Code: ';
+    label.style.opacity = '0.75';
+    var strong = document.createElement('strong');
+    strong.textContent = code;
+    strong.style.cssText = 'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px;letter-spacing:0.08em;color:#38bdf8;';
+    var btn = document.createElement('button');
+    btn.textContent = 'Copy';
+    btn.style.cssText = 'background:#0284c7;color:#fff;border:none;border-radius:7px;padding:4px 10px;cursor:pointer;font-size:11px;font-weight:600;';
+    btn.onclick = function() {{
+      if (navigator.clipboard && navigator.clipboard.writeText) {{
+        navigator.clipboard.writeText(code).then(function() {{ btn.textContent = 'Copied'; }});
+      }}
+    }};
+    el.appendChild(label);
+    el.appendChild(strong);
+    el.appendChild(btn);
+    document.body.appendChild(el);
+  }}
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
+  else mount();
+}})();"#
+            )
+        }
+        // MiniMax / 豆包工作 / CodeArts / Codex / Claude 官方登录页依赖自身安全脚本，不注入自定义 JS
         OAuthMode::MiniMaxDevicePoll { .. }
         | OAuthMode::DoubaoCookiePoll
-        | OAuthMode::CodeArtsCallback { .. } => String::new(),
+        | OAuthMode::CodeArtsCallback { .. }
+        | OAuthMode::CodexCallback { .. }
+        | OAuthMode::ClaudeCliAuth { .. } => String::new(),
+    };
+
+    let window_title = match &mode {
+        OAuthMode::CopilotDevicePoll { auth } => format!(
+            "Qwitch 内置授权登录 - {}（设备码: {}）",
+            adapter.manifest().name,
+            auth.user_code
+        ),
+        _ => format!("Qwitch 内置授权登录 - {}", adapter.manifest().name),
     };
 
     let blank_url: tauri::Url = "about:blank"
@@ -506,7 +630,7 @@ pub async fn start_webview_oauth(
         .map_err(|e| format!("构造空白授权初始地址失败: {e}"))?;
 
     let mut builder = WebviewWindowBuilder::new(&app, &win_label, WebviewUrl::External(blank_url))
-        .title(format!("Qwitch 内置授权登录 - {}", adapter.manifest().name))
+        .title(window_title)
         .inner_size(960.0, 720.0)
         .center()
         .incognito(true)
@@ -531,6 +655,29 @@ pub async fn start_webview_oauth(
                 && nav_url.host_str() == Some("127.0.0.1")
                 && nav_url.port() == Some(callback_port)
                 && nav_url.path() == "/authorize";
+            is_cb
+                || nav_url.as_str() == "about:blank"
+                || is_allowed_oauth_url(nav_url, allowed_hosts)
+        });
+    } else if let OAuthMode::CodexCallback { flow, .. } = &mode {
+        let callback_port = flow.callback_port;
+        builder = builder.on_navigation(move |nav_url| {
+            let is_cb = nav_url.scheme() == "http"
+                && matches!(nav_url.host_str(), Some("localhost" | "127.0.0.1"))
+                && nav_url.port() == Some(callback_port)
+                && nav_url.path() == "/auth/callback";
+            is_cb
+                || nav_url.as_str() == "about:blank"
+                || is_allowed_oauth_url(nav_url, allowed_hosts)
+        });
+    } else if let OAuthMode::ClaudeCliAuth { session } = &mode {
+        let callback_port = session.callback_port;
+        builder = builder.on_navigation(move |nav_url| {
+            let is_cb = callback_port.is_some_and(|port| {
+                nav_url.scheme() == "http"
+                    && matches!(nav_url.host_str(), Some("localhost" | "127.0.0.1"))
+                    && nav_url.port() == Some(port)
+            });
             is_cb
                 || nav_url.as_str() == "about:blank"
                 || is_allowed_oauth_url(nav_url, allowed_hosts)
@@ -1144,6 +1291,344 @@ pub async fn start_webview_oauth(
                                 let _ = app_handle.emit(
                                     "qwitch://oauth-error",
                                     crate::storage::crypto::sanitize_log_message(&format!("{err}")),
+                                );
+                                if let Some(win) = app_handle.get_webview_window(&win_label) {
+                                    let _ = win.close();
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+        OAuthMode::CodexCallback { flow, listener } => {
+            tauri::async_runtime::spawn(async move {
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
+                let mut finished = false;
+
+                while tokio::time::Instant::now() < deadline {
+                    if flow_seq.load(Ordering::SeqCst) != flow_id
+                        || app_handle.get_webview_window(&win_label).is_none()
+                    {
+                        finished = true;
+                        break;
+                    }
+
+                    let accept_res = tokio::time::timeout(
+                        std::time::Duration::from_millis(500),
+                        listener.accept(),
+                    )
+                    .await;
+                    let Ok(Ok((mut socket, _))) = accept_res else {
+                        continue;
+                    };
+
+                    let mut buf = Vec::with_capacity(8192);
+                    let mut tmp = [0u8; 4096];
+                    let read_res = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                        loop {
+                            let n = socket.read(&mut tmp).await?;
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                            if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= 65_536 {
+                                break;
+                            }
+                        }
+                        Ok::<(), std::io::Error>(())
+                    })
+                    .await;
+                    if read_res.is_err() {
+                        continue;
+                    }
+
+                    let req_str = String::from_utf8_lossy(&buf);
+                    let Some(req_line) = req_str.lines().next() else {
+                        continue;
+                    };
+                    let mut parts = req_line.split_whitespace();
+                    let _method = parts.next().unwrap_or("");
+                    let target = parts.next().unwrap_or("/");
+                    let Ok(cb_url) = reqwest::Url::parse(&format!(
+                        "http://localhost:{}{target}",
+                        flow.callback_port
+                    )) else {
+                        let resp = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        continue;
+                    };
+                    if cb_url.path() != "/auth/callback" {
+                        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        continue;
+                    }
+
+                    let state_param = cb_url
+                        .query_pairs()
+                        .find(|(k, _)| k == "state")
+                        .map(|(_, v)| v.into_owned())
+                        .unwrap_or_default();
+                    let err_param = cb_url
+                        .query_pairs()
+                        .find(|(k, _)| k == "error" || k == "error_description")
+                        .map(|(_, v)| v.into_owned())
+                        .filter(|s| !s.trim().is_empty());
+                    let code_param = cb_url
+                        .query_pairs()
+                        .find(|(k, _)| k == "code")
+                        .map(|(_, v)| v.into_owned())
+                        .filter(|s| !s.trim().is_empty());
+
+                    if let Some(err_msg) = err_param {
+                        let body = "<!doctype html><meta charset=\"utf-8\"><p>授权未完成，可关闭窗口并重试。</p>";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        finished = true;
+                        if flow_seq.load(Ordering::SeqCst) == flow_id {
+                            let _ = app_handle.emit("qwitch://oauth-error", err_msg);
+                            if let Some(win) = app_handle.get_webview_window(&win_label) {
+                                let _ = win.close();
+                            }
+                        }
+                        break;
+                    }
+
+                    if state_param != flow.state || code_param.is_none() {
+                        let body = "<!doctype html><meta charset=\"utf-8\"><p>授权回调状态无效，请返回重试。</p>";
+                        let resp = format!(
+                            "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        continue;
+                    }
+
+                    let body = "<!doctype html><meta charset=\"utf-8\"><p>Codex 授权已接收，正在返回 Qwitch…</p>";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+
+                    finished = true;
+                    let code = code_param.unwrap_or_default();
+                    match CodexSubAdapter::exchange_oauth_code(&code, &flow.verifier, &flow.redirect_uri).await {
+                        Ok(envelope) => {
+                            persist_oauth_envelope(
+                                &app_handle,
+                                &db,
+                                &host_arc,
+                                &master_key,
+                                &adapter,
+                                &scheduler_arc,
+                                &flow_seq,
+                                flow_id,
+                                &win_label,
+                                &tool_id_owned,
+                                &label_owned,
+                                target_id_owned.as_deref(),
+                                envelope,
+                            )
+                            .await;
+                        }
+                        Err(err) => {
+                            if flow_seq.load(Ordering::SeqCst) == flow_id {
+                                let _ = app_handle.emit(
+                                    "qwitch://oauth-error",
+                                    crate::storage::crypto::sanitize_log_message(&format!("{err}")),
+                                );
+                                if let Some(win) = app_handle.get_webview_window(&win_label) {
+                                    let _ = win.close();
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+
+                if !finished && flow_seq.load(Ordering::SeqCst) == flow_id {
+                    if let Some(win) = app_handle.get_webview_window(&win_label) {
+                        let _ = app_handle.emit(
+                            "qwitch://oauth-error",
+                            "Codex 内置授权登录超时（5 分钟未完成），请重试",
+                        );
+                        let _ = win.close();
+                    }
+                }
+            });
+        }
+        OAuthMode::CopilotDevicePoll { auth } => {
+            tauri::async_runtime::spawn(async move {
+                let mut consecutive_errors: u32 = 0;
+                let mut poll_interval_ms = auth.poll_interval_ms().clamp(2_000, 30_000);
+                loop {
+                    if flow_seq.load(Ordering::SeqCst) != flow_id
+                        || app_handle.get_webview_window(&win_label).is_none()
+                    {
+                        break;
+                    }
+                    if auth.is_expired() {
+                        if flow_seq.load(Ordering::SeqCst) == flow_id {
+                            let _ = app_handle.emit(
+                                "qwitch://oauth-error",
+                                "GitHub Copilot 设备码授权已超时，请重新发起授权",
+                            );
+                            if let Some(win) = app_handle.get_webview_window(&win_label) {
+                                let _ = win.close();
+                            }
+                        }
+                        break;
+                    }
+                    match GithubCopilotAdapter::poll_device_authorization(&auth).await {
+                        Ok(crate::adapter::github_copilot::CopilotDevicePoll::Pending) => {
+                            consecutive_errors = 0;
+                            tokio::time::sleep(std::time::Duration::from_millis(poll_interval_ms)).await;
+                        }
+                        Ok(crate::adapter::github_copilot::CopilotDevicePoll::SlowDown) => {
+                            consecutive_errors = 0;
+                            poll_interval_ms = (poll_interval_ms.saturating_add(5_000)).min(30_000);
+                            tokio::time::sleep(std::time::Duration::from_millis(poll_interval_ms)).await;
+                        }
+                        Ok(crate::adapter::github_copilot::CopilotDevicePoll::Ready(envelope)) => {
+                            persist_oauth_envelope(
+                                &app_handle,
+                                &db,
+                                &host_arc,
+                                &master_key,
+                                &adapter,
+                                &scheduler_arc,
+                                &flow_seq,
+                                flow_id,
+                                &win_label,
+                                &tool_id_owned,
+                                &label_owned,
+                                target_id_owned.as_deref(),
+                                *envelope,
+                            )
+                            .await;
+                            break;
+                        }
+                        Err(err) => {
+                            let is_transient = matches!(
+                                err,
+                                AdapterError::Unified {
+                                    code: UnifiedErrorCode::NetworkError,
+                                    ..
+                                }
+                            );
+                            if is_transient {
+                                consecutive_errors += 1;
+                                if consecutive_errors < 5 {
+                                    tokio::time::sleep(std::time::Duration::from_millis(poll_interval_ms)).await;
+                                    continue;
+                                }
+                            }
+                            if flow_seq.load(Ordering::SeqCst) == flow_id {
+                                let _ = app_handle.emit(
+                                    "qwitch://oauth-error",
+                                    crate::storage::crypto::sanitize_log_message(&format!("{err}")),
+                                );
+                                if let Some(win) = app_handle.get_webview_window(&win_label) {
+                                    let _ = win.close();
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+        OAuthMode::ClaudeCliAuth { mut session } => {
+            tauri::async_runtime::spawn(async move {
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
+                loop {
+                    if flow_seq.load(Ordering::SeqCst) != flow_id
+                        || app_handle.get_webview_window(&win_label).is_none()
+                    {
+                        let _ = session.child.start_kill();
+                        ClaudeSubAdapter::cleanup_isolated_dir(&session.config_dir);
+                        break;
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        let _ = session.child.start_kill();
+                        ClaudeSubAdapter::cleanup_isolated_dir(&session.config_dir);
+                        if flow_seq.load(Ordering::SeqCst) == flow_id {
+                            let _ = app_handle.emit(
+                                "qwitch://oauth-error",
+                                "Claude 授权登录超时（5 分钟未完成），请重试",
+                            );
+                            if let Some(win) = app_handle.get_webview_window(&win_label) {
+                                let _ = win.close();
+                            }
+                        }
+                        break;
+                    }
+                    match session.child.try_wait() {
+                        Ok(Some(status)) => {
+                            if status.success() {
+                                let res = ClaudeSubAdapter::read_isolated_credentials(&session.config_dir);
+                                ClaudeSubAdapter::cleanup_isolated_dir(&session.config_dir);
+                                match res {
+                                    Ok(envelope) => {
+                                        persist_oauth_envelope(
+                                            &app_handle,
+                                            &db,
+                                            &host_arc,
+                                            &master_key,
+                                            &adapter,
+                                            &scheduler_arc,
+                                            &flow_seq,
+                                            flow_id,
+                                            &win_label,
+                                            &tool_id_owned,
+                                            &label_owned,
+                                            target_id_owned.as_deref(),
+                                            envelope,
+                                        )
+                                        .await;
+                                    }
+                                    Err(err) => {
+                                        if flow_seq.load(Ordering::SeqCst) == flow_id {
+                                            let _ = app_handle.emit(
+                                                "qwitch://oauth-error",
+                                                crate::storage::crypto::sanitize_log_message(&format!("{err}")),
+                                            );
+                                            if let Some(win) = app_handle.get_webview_window(&win_label) {
+                                                let _ = win.close();
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                ClaudeSubAdapter::cleanup_isolated_dir(&session.config_dir);
+                                if flow_seq.load(Ordering::SeqCst) == flow_id {
+                                    let _ = app_handle.emit(
+                                        "qwitch://oauth-error",
+                                        format!("claude auth login 未完成 (status: {status})"),
+                                    );
+                                    if let Some(win) = app_handle.get_webview_window(&win_label) {
+                                        let _ = win.close();
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                        Ok(None) => {
+                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        }
+                        Err(err) => {
+                            let _ = session.child.start_kill();
+                            ClaudeSubAdapter::cleanup_isolated_dir(&session.config_dir);
+                            if flow_seq.load(Ordering::SeqCst) == flow_id {
+                                let _ = app_handle.emit(
+                                    "qwitch://oauth-error",
+                                    format!("等待 claude auth login 失败: {err}"),
                                 );
                                 if let Some(win) = app_handle.get_webview_window(&win_label) {
                                     let _ = win.close();

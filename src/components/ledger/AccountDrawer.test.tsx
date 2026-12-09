@@ -43,7 +43,10 @@ const account: AccountSummary = {
   updatedAt: new Date().toISOString(),
 };
 
-let onClose: ReturnType<typeof vi.fn>;
+// 显式标注 mock 的入参/返回类型：vi.fn() 默认推导为
+// Mock<Procedure | Constructable>，无法赋给 () => void 的回调形参，
+// 会在 tsc 阶段报错（连带使 npm run build 失败）。
+let onClose: ReturnType<typeof vi.fn<() => void>>;
 
 beforeEach(() => {
   onClose = vi.fn();

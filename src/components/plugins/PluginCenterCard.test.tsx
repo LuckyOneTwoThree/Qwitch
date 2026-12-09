@@ -38,7 +38,7 @@ describe("PluginCenterCard", () => {
 
     await waitFor(() => {
       expect(h.invoke).toHaveBeenCalledWith("list_plugins_cmd");
-      expect(screen.getAllByText("Codex Sub").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("Codex 订阅").length).toBeGreaterThan(0);
     });
   });
 });

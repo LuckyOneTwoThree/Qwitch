@@ -1,9 +1,12 @@
+pub use crate::providers::claude_sub::adapter as claude_sub;
 #[path = "../providers/codearts/adapter.rs"]
 pub mod codearts;
+pub use crate::providers::codex_sub::adapter as codex_sub;
 pub mod common;
 #[path = "../providers/doubaowork/adapter.rs"]
 pub mod doubaowork;
 pub mod external;
+pub use crate::providers::github_copilot::adapter as github_copilot;
 #[path = "../providers/lobsterai/adapter.rs"]
 pub mod lobsterai;
 #[path = "../providers/minimax_code_cn/adapter.rs"]

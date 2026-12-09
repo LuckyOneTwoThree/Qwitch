@@ -19,8 +19,8 @@ import {
 import { useFeedback, useQwitch } from "../../context/QwitchContext";
 import {
   API_PROVIDER_PRESETS,
-  API_PROVIDER_PRESET_CATEGORIES,
   buildUpstreamEndpointPreview,
+  getApiProviderPresetCategories,
   parseApiKeyLines,
   protocolShortLabel,
   type ApiManualModelEntry,
@@ -32,7 +32,7 @@ import { ApiProviderModal } from "../../components/api/ApiProviderModal";
 import { ApiProviderIcon } from "../../components/ApiProviderIcon";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { Modal } from "../../components/ui/Modal";
-import { useI18n } from "../../i18n";
+import { getResolvedLocale, useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
 
 export function ApiAssetsView({
@@ -423,7 +423,7 @@ export function ApiAssetsView({
             >
               {t("api.filterAllCount", { count: API_PROVIDER_PRESETS.length })}
             </button>
-            {API_PROVIDER_PRESET_CATEGORIES.map((cat) => (
+            {getApiProviderPresetCategories(getResolvedLocale()).map((cat) => (
               <button
                 key={cat.id}
                 type="button"

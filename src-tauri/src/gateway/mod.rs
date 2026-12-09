@@ -970,7 +970,7 @@ impl GatewayRuntime {
 
         let trace = RoutingTraceItem {
             id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
-            timestamp: now_beijing_hms(),
+            timestamp: now_local_hms(),
             agent_id: input.agent_id,
             pool_id: pool.id.clone(),
             pool_name: pool.name.clone(),
@@ -1025,13 +1025,9 @@ impl GatewayRuntime {
     }
 }
 
-/// 统一按北京时间（UTC+8）输出时分秒，避免部分环境时区不一致或直接截 UTC 串。
-fn now_beijing_hms() -> String {
-    let bj = chrono::FixedOffset::east_opt(8 * 3600).expect("valid UTC+8 offset");
-    chrono::Utc::now()
-        .with_timezone(&bj)
-        .format("%H:%M:%S")
-        .to_string()
+/// Format current local time as `HH:MM:SS` for routing trace entries.
+fn now_local_hms() -> String {
+    chrono::Local::now().format("%H:%M:%S").to_string()
 }
 
 /// 失败或无候选成员时，从请求模型前缀或最后一次尝试推断归属订阅工具 ID，
@@ -8161,7 +8157,7 @@ async fn handle_http_connection(
                                 let latency_ms = t_start.elapsed().as_millis() as u64;
                                 let trace = RoutingTraceItem {
                                     id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
-                                    timestamp: now_beijing_hms(),
+                                    timestamp: now_local_hms(),
                                     agent_id: TargetAgentId::CodexDesktop,
                                     pool_id: "codex-native".into(),
                                     pool_name: "Codex 自有账号直通".into(),
@@ -8376,7 +8372,7 @@ async fn handle_http_connection(
         };
         let trace = RoutingTraceItem {
             id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
-            timestamp: now_beijing_hms(),
+            timestamp: now_local_hms(),
             agent_id: caller_agent.unwrap_or(TargetAgentId::Opencode),
             pool_id: pool.id.clone(),
             pool_name: pool.name.clone(),
@@ -8608,7 +8604,7 @@ async fn handle_http_connection(
                             }
                             let trace = RoutingTraceItem {
                                 id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
-                                timestamp: now_beijing_hms(),
+                                timestamp: now_local_hms(),
                                 agent_id: caller_agent.unwrap_or(TargetAgentId::Opencode),
                                 pool_id: pool.id.clone(),
                                 pool_name: pool.name.clone(),
@@ -9327,7 +9323,7 @@ async fn handle_http_connection(
         let final_tool_id = infer_trace_tool_id(&requested_model, &attempts);
         let trace = RoutingTraceItem {
             id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
-            timestamp: now_beijing_hms(),
+            timestamp: now_local_hms(),
             agent_id: caller_agent.unwrap_or(TargetAgentId::Opencode),
             pool_id: pool.id.clone(),
             pool_name: pool.name.clone(),
@@ -9433,7 +9429,7 @@ async fn handle_http_connection(
     }
     let trace = RoutingTraceItem {
         id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
-        timestamp: now_beijing_hms(),
+        timestamp: now_local_hms(),
         agent_id: caller_agent.unwrap_or(TargetAgentId::Opencode),
         pool_id: pool.id.clone(),
         pool_name: pool.name.clone(),

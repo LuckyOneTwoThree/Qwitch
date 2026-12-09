@@ -153,6 +153,9 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
         (crate::providers::lobsterai::PROVIDER.manifest)(),
         (crate::providers::doubaowork::PROVIDER.manifest)(),
         (crate::providers::codearts::PROVIDER.manifest)(),
+        (crate::providers::codex_sub::PROVIDER.manifest)(),
+        (crate::providers::github_copilot::PROVIDER.manifest)(),
+        (crate::providers::claude_sub::PROVIDER.manifest)(),
         // --- 6 Builtin Ingress Plugins ---
         ingress_manifest(
             "dsh",
@@ -204,8 +207,8 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
         ),
         ingress_manifest(
             "codex_desktop",
-            "Codex 桌面版",
-            "OpenAI Codex / ChatGPT Desktop",
+            "Codex (CLI & 桌面版)",
+            "OpenAI Codex CLI / ChatGPT Desktop",
             "/icons/agent-codex.png",
             IngressProfile {
                 wire_protocols: vec![WireProtocolKind::OpenaiResponses],
@@ -226,6 +229,35 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
                     supports_custom_base_url: true,
                     model_id_policy: ModelIdPolicy::Scoped,
                     requires_ws_426_fallback: true,
+                    supports_own_auth_passthrough: true,
+                },
+                declarative_wiring: None,
+            },
+        ),
+        ingress_manifest(
+            "claude_code",
+            "Claude Code CLI",
+            "Anthropic Claude Code CLI · ~/.claude/settings.json",
+            "/icons/agent-claude.png",
+            IngressProfile {
+                wire_protocols: vec![WireProtocolKind::AnthropicMessages],
+                requires: IngressRequires {
+                    streaming: true,
+                    tools: true,
+                    vision: false,
+                    thinking: false,
+                },
+                optional: IngressOptional {
+                    vision: true,
+                    thinking: true,
+                    tool_choice: true,
+                    count_tokens: true,
+                    compact: false,
+                },
+                quirks: IngressQuirks {
+                    supports_custom_base_url: true,
+                    model_id_policy: ModelIdPolicy::Scoped,
+                    requires_ws_426_fallback: false,
                     supports_own_auth_passthrough: true,
                 },
                 declarative_wiring: None,
@@ -265,6 +297,30 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
             "MiMo Code",
             "小米 MiMo Code 编程助手",
             "/icons/agent-mimo.png",
+            IngressProfile {
+                wire_protocols: vec![WireProtocolKind::OpenaiChat],
+                requires: IngressRequires {
+                    streaming: true,
+                    tools: true,
+                    vision: false,
+                    thinking: false,
+                },
+                optional: IngressOptional {
+                    vision: true,
+                    thinking: true,
+                    tool_choice: true,
+                    count_tokens: false,
+                    compact: false,
+                },
+                quirks: IngressQuirks::default(),
+                declarative_wiring: None,
+            },
+        ),
+        ingress_manifest(
+            "minimax_code",
+            "MiniMax Code",
+            "MiniMax Code 桌面端 / mcode CLI · ~/.minimax/config.yaml",
+            "/icons/minimax-code.png?v=2",
             IngressProfile {
                 wire_protocols: vec![WireProtocolKind::OpenaiChat],
                 requires: IngressRequires {

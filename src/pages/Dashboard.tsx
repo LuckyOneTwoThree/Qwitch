@@ -52,6 +52,8 @@ import {
 import { useI18n } from "../i18n";
 import { BatchClaimBanner } from "../components/BatchClaimBanner";
 import { ColdSwitchModal } from "../components/ColdSwitchModal";
+import { OnboardingWizard } from "../components/onboarding/OnboardingWizard";
+import { shouldAutoOpenOnboarding } from "../components/onboarding/onboardingPresets";
 import { ImportAccountModal } from "../components/ImportAccountModal";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { Tooltip } from "../components/ui/Tooltip";
@@ -234,6 +236,23 @@ export function Dashboard({
   const [confirmResumeFreezeOpen, setConfirmResumeFreezeOpen] = useState(false);
   const [confirmQuitOpen, setConfirmQuitOpen] = useState(false);
   const [simModalOpen, setSimModalOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const onboardingCheckedRef = useRef(false);
+
+  useEffect(() => {
+    if (isInitializing || onboardingCheckedRef.current) return;
+    onboardingCheckedRef.current = true;
+    const hasAccounts = accounts.length > 0;
+    const hasBoundAgents = agentBindings.some((b) => b.status !== "unbound");
+    if (shouldAutoOpenOnboarding({ hasAccounts, hasBoundAgents })) {
+      setOnboardingOpen(true);
+    }
+  }, [isInitializing, accounts.length, agentBindings]);
+
+  const detectedAgentIds = useMemo(
+    () => new Set(agentBindings.filter((b) => b.installed).map((b) => b.agentId)),
+    [agentBindings]
+  );
   const [apiCreateSeq, setApiCreateSeq] = useState(0);
   const handleApiCreateConsumed = useCallback(() => setApiCreateSeq(0), []);
   const [simDefaultPoolId, setSimDefaultPoolId] = useState<string | undefined>(undefined);
@@ -1198,6 +1217,21 @@ export function Dashboard({
   const handleCloseDetailDrawer = useCallback(() => {
     setDetailAccountId(null);
   }, []);
+
+  if (onboardingOpen) {
+    return (
+      <OnboardingWizard
+        open
+        isTauriRuntime={isTauriRuntime}
+        detectedAgentIds={detectedAgentIds}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onComplete={() => setOnboardingOpen(false)}
+        onSkip={() => setOnboardingOpen(false)}
+        onToast={showToast}
+      />
+    );
+  }
 
   return (
     // 画布色统一走 --surface-canvas token。此前这里硬编码 #f6f7f9 / #0c0d10，
@@ -2916,6 +2950,7 @@ export function Dashboard({
               setConfirmLogAction={setConfirmLogAction}
               initialTab={settingsInitialTab}
               onInitialTabConsumed={() => setSettingsInitialTab(undefined)}
+              onOpenOnboarding={() => setOnboardingOpen(true)}
             />
           )}
           </ErrorBoundary>

@@ -125,6 +125,7 @@ export interface SettingsViewProps {
   setConfirmLogAction: Dispatch<SetStateAction<ConfirmLogAction | null>>;
   initialTab?: SettingsTabId;
   onInitialTabConsumed?: () => void;
+  onOpenOnboarding?: () => void;
 }
 
 export function SettingsView({
@@ -139,6 +140,7 @@ export function SettingsView({
   setConfirmLogAction,
   initialTab,
   onInitialTabConsumed,
+  onOpenOnboarding,
 }: SettingsViewProps) {
   const {
     adapters,
@@ -1048,6 +1050,25 @@ export function SettingsView({
           aria-labelledby="settings-tab-plugins"
         >
         <div className="grid grid-cols-1 gap-4 @lg:grid-cols-2">
+          {onOpenOnboarding && (
+            <div className="surface-card flex flex-wrap items-center justify-between gap-3 p-4 @lg:col-span-2">
+              <div>
+                <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  {t("onboarding.settingsBannerTitle")}
+                </div>
+                <p className="mt-0.5 text-label-xs text-zinc-500 dark:text-zinc-400">
+                  {t("onboarding.settingsBannerDesc")}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenOnboarding}
+                className="btn btn-sm btn-secondary shrink-0"
+              >
+                {t("onboarding.settingsBannerAction")}
+              </button>
+            </div>
+          )}
           <PluginCenterCard
             isTauriRuntime={isTauriRuntime}
             onToast={showToast}

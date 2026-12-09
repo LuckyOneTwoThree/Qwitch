@@ -93,6 +93,7 @@ function renderPresetGlyph(presetId: string | undefined, glyphClass: string): Re
       );
     case "dashscope":
     case "dashscope_coding":
+    case "dashscope_intl":
       return (
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={glyphClass} aria-hidden="true">
           <path d="M12 3l8 9-8 9-8-9 8-9z" />
@@ -101,6 +102,7 @@ function renderPresetGlyph(presetId: string | undefined, glyphClass: string): Re
       );
     case "zhipu":
     case "zhipu_coding":
+    case "z_ai":
       return (
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className={glyphClass} aria-hidden="true">
           <path d="M6 6h12L6 18h12" />
@@ -115,6 +117,7 @@ function renderPresetGlyph(presetId: string | undefined, glyphClass: string): Re
       );
     case "moonshot":
     case "kimi_coding":
+    case "moonshot_global":
       return (
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={glyphClass} aria-hidden="true">
           <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z" />

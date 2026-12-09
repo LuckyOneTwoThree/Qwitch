@@ -187,6 +187,9 @@ mod tests {
             "lobsterai",
             "doubaowork",
             "codearts",
+            "codex_sub",
+            "github_copilot",
+            "claude_sub",
         ] {
             assert!(
                 map.contains_key(id),

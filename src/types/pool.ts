@@ -139,12 +139,20 @@ export interface RoutingTraceItem {
   upstreamProtocol: WireProtocolKind;
   requestedModel: string;
   finalAccountLabel: string;
+  finalAccountId?: string;
   finalToolId: string;
   finalModel: string;
   status: "success" | "failover_success" | "failed";
   cacheAffinityHit: boolean;
   ttftMs: number;
   totalTokens: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
+  durationMs?: number;
+  usageSource?: "measured" | "estimated" | "unmeasured";
   attempts: RoutingAttempt[];
 }
 

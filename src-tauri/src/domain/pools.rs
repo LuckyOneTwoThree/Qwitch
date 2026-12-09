@@ -572,6 +572,48 @@ pub enum RoutingTraceStatus {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageSource {
+    Measured,
+    Estimated,
+    #[default]
+    Unmeasured,
+}
+
+impl UsageSource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Measured => "measured",
+            Self::Estimated => "estimated",
+            Self::Unmeasured => "unmeasured",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "measured" => Self::Measured,
+            "estimated" => Self::Estimated,
+            _ => Self::Unmeasured,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiModelPriceEntry {
+    pub input_per_1m: f64,
+    pub output_per_1m: f64,
+    #[serde(default)]
+    pub cache_read_per_1m: Option<f64>,
+    #[serde(default = "default_price_currency")]
+    pub currency: String,
+}
+
+fn default_price_currency() -> String {
+    "USD".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutingTraceItem {
@@ -584,12 +626,28 @@ pub struct RoutingTraceItem {
     pub upstream_protocol: WireProtocolKind,
     pub requested_model: String,
     pub final_account_label: String,
+    #[serde(default)]
+    pub final_account_id: String,
     pub final_tool_id: String,
     pub final_model: String,
     pub status: RoutingTraceStatus,
     pub cache_affinity_hit: bool,
     pub ttft_ms: u64,
     pub total_tokens: u64,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
+    #[serde(default)]
+    pub reasoning_tokens: u64,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub usage_source: UsageSource,
     pub attempts: Vec<RoutingAttempt>,
 }
 

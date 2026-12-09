@@ -7,6 +7,7 @@ pub mod model_discovery;
 pub mod plugins;
 pub mod pools;
 mod settings;
+pub mod usage;
 
 use chrono::{DateTime, Duration, FixedOffset, NaiveDate, Utc};
 use rusqlite::{params, types::Value, Connection, OptionalExtension};
@@ -431,6 +432,53 @@ impl QwitchDatabase {
             &conn,
             "ALTER TABLE plugin_states ADD COLUMN added INTEGER NOT NULL DEFAULT 1",
         )?;
+        // v0.12 P0-B：扩展网关请求流水明细列 + 永久日聚合表
+        for col_sql in [
+            "ALTER TABLE gateway_request_logs ADD COLUMN final_account_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE gateway_request_logs ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE gateway_request_logs ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE gateway_request_logs ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE gateway_request_logs ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE gateway_request_logs ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE gateway_request_logs ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE gateway_request_logs ADD COLUMN usage_source TEXT NOT NULL DEFAULT 'unmeasured'",
+        ] {
+            exec_add_column(&conn, col_sql)?;
+        }
+        conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS gateway_usage_daily (
+                date                 TEXT NOT NULL,
+                tool_id              TEXT NOT NULL DEFAULT '',
+                account_id           TEXT NOT NULL DEFAULT '',
+                pool_id              TEXT NOT NULL DEFAULT '',
+                agent_id             TEXT NOT NULL DEFAULT '',
+                model                TEXT NOT NULL DEFAULT '',
+                account_label        TEXT NOT NULL DEFAULT '',
+                pool_name            TEXT NOT NULL DEFAULT '',
+                request_count        INTEGER NOT NULL DEFAULT 0,
+                success_count        INTEGER NOT NULL DEFAULT 0,
+                failover_count       INTEGER NOT NULL DEFAULT 0,
+                failed_count         INTEGER NOT NULL DEFAULT 0,
+                measured_count       INTEGER NOT NULL DEFAULT 0,
+                cache_eligible_count INTEGER NOT NULL DEFAULT 0,
+                input_tokens         INTEGER NOT NULL DEFAULT 0,
+                output_tokens        INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens    INTEGER NOT NULL DEFAULT 0,
+                cache_write_tokens   INTEGER NOT NULL DEFAULT 0,
+                reasoning_tokens     INTEGER NOT NULL DEFAULT 0,
+                ttft_sum_ms          INTEGER NOT NULL DEFAULT 0,
+                ttft_count           INTEGER NOT NULL DEFAULT 0,
+                ttft_hist_json       TEXT NOT NULL DEFAULT '[0,0,0,0,0,0,0,0,0,0]',
+                gen_output_tokens    INTEGER NOT NULL DEFAULT 0,
+                gen_duration_ms      INTEGER NOT NULL DEFAULT 0,
+                updated_at           TEXT NOT NULL,
+                PRIMARY KEY (date, tool_id, account_id, pool_id, agent_id, model)
+            );
+            CREATE INDEX IF NOT EXISTS idx_usage_daily_date ON gateway_usage_daily(date DESC);
+            ",
+        )?;
+        usage::backfill_usage_daily_from_logs(&conn)?;
         // 豆包「设备每日一次 / 当日被拒」标记已废弃：官方规则是按账号每天一次，
         // 这两类 key（`doubaowork_claim_reject:<id>` 与
         // `daily_claim_device_limit:doubaowork:*`）不再有任何读取点。

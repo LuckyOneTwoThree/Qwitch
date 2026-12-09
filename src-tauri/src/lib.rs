@@ -1047,7 +1047,11 @@ pub fn run() {
             commands::preview_encrypted_backup,
             commands::apply_encrypted_backup,
             commands::get_migration_freeze_status,
-            commands::resume_after_migration_freeze
+            commands::resume_after_migration_freeze,
+            commands::get_gateway_usage_overview_cmd,
+            commands::get_api_model_pricing_cmd,
+            commands::save_api_model_pricing_cmd,
+            commands::export_gateway_usage_csv_cmd
         ])
         .build(tauri::generate_context!());
 

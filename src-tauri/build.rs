@@ -114,6 +114,10 @@ fn main() {
         "apply_encrypted_backup",
         "get_migration_freeze_status",
         "resume_after_migration_freeze",
+        "get_gateway_usage_overview_cmd",
+        "get_api_model_pricing_cmd",
+        "save_api_model_pricing_cmd",
+        "export_gateway_usage_csv_cmd",
     ];
 
     let attributes = tauri_build::Attributes::new()

@@ -29,6 +29,7 @@ import {
 import { getToolBrandMeta, getToolDisplayOrder } from "../../domain/toolRegistry";
 import type { RoutingTraceItem, TargetAgentId } from "../../types/pool";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../../components/AgentBrandIcon";
+import { GatewayUsagePanel } from "../../components/usage/GatewayUsagePanel";
 import { t as translate, useI18n } from "../../i18n";
 
 /** 路由观测页的状态筛选口径：全部 / 直接命中 / Failover 接管 / 失败。 */
@@ -95,6 +96,25 @@ function TraceInspectorContent({
           {t("routing.lockedRequest")}<span className="text-zinc-900 dark:text-zinc-100">{trace.requestedModel}</span>
           <span className="mx-1.5 text-zinc-400">→</span>
           {t("routing.finalModel")}<span className="text-zinc-900 dark:text-zinc-100">{trace.finalModel}</span>
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 font-mono text-label-xs text-zinc-500 dark:text-zinc-400">
+          <span>
+            {t("usage.traceTokensDetail", {
+              input: trace.inputTokens ?? 0,
+              cacheRead: trace.cacheReadTokens ?? 0,
+              cacheWrite: trace.cacheWriteTokens ?? 0,
+              output: trace.outputTokens ?? 0,
+              reasoning: trace.reasoningTokens ?? 0,
+              duration: trace.durationMs ?? trace.ttftMs,
+            })}
+          </span>
+          <span className="badge badge-neutral">
+            {trace.usageSource === "measured"
+              ? t("usage.sourceMeasured")
+              : trace.usageSource === "estimated"
+                ? t("usage.sourceEstimated")
+                : t("usage.sourceUnmeasured")}
+          </span>
         </div>
       </div>
 
@@ -216,6 +236,7 @@ export function RoutingTraceView({
   const { t, formatNumber } = useI18n();
   const { traces, pools, agentBindings, candidates, isWorkspaceReady, refreshWorkspace } =
     usePoolPrototype();
+  const [subView, setSubView] = useState<"usage" | "traces">("usage");
   const [agentFilter, setAgentFilter] = useState<"all" | TargetAgentId>("all");
   const [toolFilter, setToolFilter] = useState<"all" | string>("all");
   const [statusFilter, setStatusFilter] = useState<RoutingStatusFilter>("all");
@@ -242,7 +263,7 @@ export function RoutingTraceView({
       `[${trace.timestamp}] ${trace.agentId} · ${trace.poolName} (${trace.status})`,
       `Protocol: ${WIRE_PROTOCOL_META[trace.incomingProtocol]?.label ?? trace.incomingProtocol} -> ${WIRE_PROTOCOL_META[trace.upstreamProtocol]?.label ?? trace.upstreamProtocol}`,
       `Model: ${trace.requestedModel} -> ${trace.finalModel}`,
-      `Metrics: TTFT ${trace.ttftMs}ms, ${trace.totalTokens} tok, cacheAffinity=${trace.cacheAffinityHit}`,
+      `Metrics: TTFT ${trace.ttftMs}ms, ${trace.totalTokens} tok (in=${trace.inputTokens ?? 0}, cacheRead=${trace.cacheReadTokens ?? 0}, cacheWrite=${trace.cacheWriteTokens ?? 0}, out=${trace.outputTokens ?? 0}, reasoning=${trace.reasoningTokens ?? 0}, dur=${trace.durationMs ?? trace.ttftMs}ms, src=${trace.usageSource ?? "unmeasured"}), cacheAffinity=${trace.cacheAffinityHit}`,
       `Attempts (${trace.attempts.length}):`,
       ...trace.attempts.map(
         (a, i) =>
@@ -451,6 +472,15 @@ export function RoutingTraceView({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          <SegmentedControl
+            ariaLabel={t("usage.ariaSubView")}
+            value={subView}
+            onChange={(v) => setSubView(v as "usage" | "traces")}
+            options={[
+              { value: "usage", label: t("usage.tabOverview") },
+              { value: "traces", label: t("usage.tabTraces") },
+            ]}
+          />
           <button
             type="button"
             disabled={refreshing}
@@ -467,6 +497,15 @@ export function RoutingTraceView({
         </div>
       </section>
 
+      {subView === "usage" ? (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <GatewayUsagePanel
+            pools={pools}
+            isTauriRuntime={Boolean(qwitchCtx?.isTauriRuntime)}
+          />
+        </div>
+      ) : (
+        <>
       {/* 2. 单行紧凑筛选栏 */}
       <section className="flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-200/80 bg-white px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-900">
         <div className="relative min-w-[160px] flex-1">
@@ -769,6 +808,8 @@ export function RoutingTraceView({
           )}
         </aside>
       </div>
+        </>
+      )}
     </div>
   );
 }

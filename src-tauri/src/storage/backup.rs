@@ -305,6 +305,35 @@ pub struct BackupQuotaSnapshotRecord {
     pub fetched_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupUsageDailyRecord {
+    pub date: String,
+    pub tool_id: String,
+    pub account_id: String,
+    pub pool_id: String,
+    pub agent_id: String,
+    pub model: String,
+    pub account_label: String,
+    pub pool_name: String,
+    pub request_count: i64,
+    pub success_count: i64,
+    pub failover_count: i64,
+    pub failed_count: i64,
+    pub measured_count: i64,
+    pub cache_eligible_count: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub ttft_sum_ms: i64,
+    pub ttft_count: i64,
+    pub ttft_hist_json: String,
+    pub gen_output_tokens: i64,
+    pub gen_duration_ms: i64,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BackupPayload {
     #[serde(default)]
@@ -331,6 +360,8 @@ pub struct BackupPayload {
     pub quota_snapshots: Vec<BackupQuotaSnapshotRecord>,
     #[serde(default)]
     pub external_plugin_hints: Vec<String>,
+    #[serde(default)]
+    pub gateway_usage_daily: Vec<BackupUsageDailyRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1338,6 +1369,55 @@ impl QwitchDatabase {
             }
         }
 
+        // 12. gateway_usage_daily (最近 90 天)
+        let cutoff_date = (Utc::now().with_timezone(&crate::storage::cst_offset()).date_naive()
+            - chrono::Duration::days(89))
+        .format("%Y-%m-%d")
+        .to_string();
+        let mut usage_stmt = conn.prepare(
+            "SELECT date, tool_id, account_id, pool_id, agent_id, model,
+                    account_label, pool_name,
+                    request_count, success_count, failover_count, failed_count,
+                    measured_count, cache_eligible_count,
+                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                    ttft_sum_ms, ttft_count, ttft_hist_json,
+                    gen_output_tokens, gen_duration_ms, updated_at
+             FROM gateway_usage_daily
+             WHERE date >= ?1
+             ORDER BY date DESC",
+        )?;
+        let gateway_usage_daily = usage_stmt
+            .query_map(params![cutoff_date], |r| {
+                Ok(BackupUsageDailyRecord {
+                    date: r.get(0)?,
+                    tool_id: r.get(1)?,
+                    account_id: r.get(2)?,
+                    pool_id: r.get(3)?,
+                    agent_id: r.get(4)?,
+                    model: r.get(5)?,
+                    account_label: r.get(6)?,
+                    pool_name: r.get(7)?,
+                    request_count: r.get(8)?,
+                    success_count: r.get(9)?,
+                    failover_count: r.get(10)?,
+                    failed_count: r.get(11)?,
+                    measured_count: r.get(12)?,
+                    cache_eligible_count: r.get(13)?,
+                    input_tokens: r.get(14)?,
+                    output_tokens: r.get(15)?,
+                    cache_read_tokens: r.get(16)?,
+                    cache_write_tokens: r.get(17)?,
+                    reasoning_tokens: r.get(18)?,
+                    ttft_sum_ms: r.get(19)?,
+                    ttft_count: r.get(20)?,
+                    ttft_hist_json: r.get(21)?,
+                    gen_output_tokens: r.get(22)?,
+                    gen_duration_ms: r.get(23)?,
+                    updated_at: r.get(24)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
         Ok(BackupPayload {
             accounts,
             api_providers,
@@ -1351,6 +1431,7 @@ impl QwitchDatabase {
             plugin_orders,
             quota_snapshots,
             external_plugin_hints,
+            gateway_usage_daily,
         })
     }
 
@@ -2048,6 +2129,70 @@ impl QwitchDatabase {
                     ab.default_model_key,
                     ab.options_json,
                     ab.updated_at,
+                ],
+            )?;
+        }
+
+        // I. plugin_states (仅 builtin) & plugin_orders
+        // 先落 gateway_usage_daily (最近 90 天汇总，保留历史账本)
+        for u in &payload.gateway_usage_daily {
+            let mapped_acc = account_id_map
+                .get(&u.account_id)
+                .cloned()
+                .unwrap_or_else(|| u.account_id.clone());
+            let mapped_pool = pool_id_map
+                .get(&u.pool_id)
+                .cloned()
+                .unwrap_or_else(|| u.pool_id.clone());
+            let sql = if strategy == BackupConflictStrategy::Overwrite {
+                "INSERT OR REPLACE INTO gateway_usage_daily (
+                    date, tool_id, account_id, pool_id, agent_id, model,
+                    account_label, pool_name,
+                    request_count, success_count, failover_count, failed_count,
+                    measured_count, cache_eligible_count,
+                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                    ttft_sum_ms, ttft_count, ttft_hist_json,
+                    gen_output_tokens, gen_duration_ms, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)"
+            } else {
+                "INSERT OR IGNORE INTO gateway_usage_daily (
+                    date, tool_id, account_id, pool_id, agent_id, model,
+                    account_label, pool_name,
+                    request_count, success_count, failover_count, failed_count,
+                    measured_count, cache_eligible_count,
+                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                    ttft_sum_ms, ttft_count, ttft_hist_json,
+                    gen_output_tokens, gen_duration_ms, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)"
+            };
+            tx.execute(
+                sql,
+                params![
+                    u.date,
+                    u.tool_id,
+                    mapped_acc,
+                    mapped_pool,
+                    u.agent_id,
+                    u.model,
+                    u.account_label,
+                    u.pool_name,
+                    u.request_count,
+                    u.success_count,
+                    u.failover_count,
+                    u.failed_count,
+                    u.measured_count,
+                    u.cache_eligible_count,
+                    u.input_tokens,
+                    u.output_tokens,
+                    u.cache_read_tokens,
+                    u.cache_write_tokens,
+                    u.reasoning_tokens,
+                    u.ttft_sum_ms,
+                    u.ttft_count,
+                    u.ttft_hist_json,
+                    u.gen_output_tokens,
+                    u.gen_duration_ms,
+                    u.updated_at,
                 ],
             )?;
         }

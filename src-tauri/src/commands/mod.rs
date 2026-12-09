@@ -8,6 +8,7 @@ mod pools;
 mod profile;
 mod settings;
 mod switch;
+mod usage;
 
 pub use accounts::*;
 pub use api_providers::*;
@@ -19,6 +20,7 @@ pub use pools::*;
 pub use profile::*;
 pub use settings::*;
 pub use switch::*;
+pub use usage::*;
 
 use serde::Serialize;
 use std::collections::HashMap;

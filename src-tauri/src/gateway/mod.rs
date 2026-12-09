@@ -981,6 +981,10 @@ impl GatewayRuntime {
                 .as_ref()
                 .map(|m| m.label.clone())
                 .unwrap_or_else(|| "无可用成员".into()),
+            final_account_id: final_member
+                .as_ref()
+                .map(|m| m.account_id.clone())
+                .unwrap_or_default(),
             final_tool_id: final_member
                 .as_ref()
                 .map(|m| m.tool_id.clone())
@@ -994,6 +998,13 @@ impl GatewayRuntime {
             cache_affinity_hit,
             ttft_ms,
             total_tokens,
+            input_tokens: total_tokens,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            duration_ms: ttft_ms,
+            usage_source: crate::domain::UsageSource::Estimated,
             attempts,
         };
 
@@ -5180,11 +5191,29 @@ fn tokens_of_trae(u: &Value) -> Option<Value> {
     } else {
         total
     };
-    Some(json!({
+    let mut out = json!({
         "prompt_tokens": prompt,
         "completion_tokens": completion,
         "total_tokens": total,
-    }))
+    });
+    let cache_read = num(&[
+        "cache_read_input_tokens",
+        "cached_tokens",
+        "cacheReadInputTokens",
+    ]);
+    if cache_read > 0 {
+        out["cache_read_input_tokens"] = json!(cache_read);
+        out["prompt_tokens_details"] = json!({ "cached_tokens": cache_read });
+    }
+    let cache_write = num(&["cache_creation_input_tokens", "cacheCreationInputTokens"]);
+    if cache_write > 0 {
+        out["cache_creation_input_tokens"] = json!(cache_write);
+    }
+    let reasoning = num(&["reasoning_tokens", "reasoningTokens"]);
+    if reasoning > 0 {
+        out["completion_tokens_details"] = json!({ "reasoning_tokens": reasoning });
+    }
+    Some(out)
 }
 
 async fn write_sse_head(stream: &mut TcpStream) -> std::io::Result<()> {
@@ -5284,8 +5313,7 @@ struct OpenAiToAnthropicState {
     thinking_idx: Option<usize>,
     text_idx: Option<usize>,
     stop_reason: String,
-    in_tokens: u64,
-    out_tokens: u64,
+    usage: StreamUsage,
     tools: Vec<(i64, String, String, String)>,
 }
 
@@ -5519,18 +5547,8 @@ async fn drain_openai_events_to_anthropic(
             {
                 st.stop_reason = map_finish_openai_to_anthropic(fr).to_string();
             }
-            if let Some(o) = v
-                .pointer("/usage/completion_tokens")
-                .and_then(Value::as_u64)
-            {
-                st.out_tokens = o;
-            }
-            if let Some(i) = v
-                .pointer("/usage/prompt_tokens")
-                .or_else(|| v.pointer("/usage/input_tokens"))
-                .and_then(Value::as_u64)
-            {
-                st.in_tokens = i;
+            if let Some(u) = ir::extract_usage_from_value(&v, WireProtocolKind::OpenaiChat) {
+                st.usage.merge(StreamUsage::from(u));
             }
         }
     }
@@ -5673,13 +5691,7 @@ async fn relay_openai_chat_to_anthropic(
             &json!({"type":"error","error":{"type":"api_error","message":format!("Upstream stream interrupted; this reply is incomplete: {err}")}}).to_string(),
         )
         .await?;
-        return Ok(StreamOutcome::aborted(
-            StreamUsage {
-                input: st.in_tokens,
-                output: st.out_tokens,
-            },
-            err,
-        ));
+        return Ok(StreamOutcome::aborted(st.usage, err));
     }
     let tools = st.tools.clone();
     for (idx, (_oi, id, name, args)) in tools.iter().enumerate() {
@@ -5722,7 +5734,7 @@ async fn relay_openai_chat_to_anthropic(
         // message_start 里的 input_tokens 只能先填 0（OpenAI 上游的 usage 到流尾才知道），
         // 所以收尾帧必须把 input_tokens 一并带上，否则客户端的上下文占用统计恒为 0，
         // 会一直不触发压缩直到被上游拒掉。
-        &json!({"type":"message_delta","delta":{"stop_reason":stop,"stop_sequence":null},"usage":{"input_tokens":st.in_tokens,"output_tokens":st.out_tokens}}).to_string(),
+        &json!({"type":"message_delta","delta":{"stop_reason":stop,"stop_sequence":null},"usage":{"input_tokens":st.usage.input,"output_tokens":st.usage.output,"cache_read_input_tokens":st.usage.cache_read,"cache_creation_input_tokens":st.usage.cache_write}}).to_string(),
     )
     .await?;
     write_sse_frame(
@@ -5731,17 +5743,13 @@ async fn relay_openai_chat_to_anthropic(
         &json!({"type":"message_stop"}).to_string(),
     )
     .await?;
-    Ok(StreamOutcome::ok(StreamUsage {
-        input: st.in_tokens,
-        output: st.out_tokens,
-    }))
+    Ok(StreamOutcome::ok(st.usage))
 }
 
 #[derive(Default)]
 struct AnthropicToOpenAiState {
     stop_reason: String,
-    out_tokens: u64,
-    in_tokens: u64,
+    usage: StreamUsage,
     tools: Vec<(i64, String, String, String)>,
 }
 
@@ -5828,16 +5836,17 @@ async fn drain_anthropic_events_to_openai(
                     if let Some(sr) = v.pointer("/delta/stop_reason").and_then(Value::as_str) {
                         st.stop_reason = map_stop_anthropic_to_openai(sr).to_string();
                     }
-                    if let Some(o) = v.pointer("/usage/output_tokens").and_then(Value::as_u64) {
-                        st.out_tokens = o;
+                    if let Some(u) =
+                        ir::extract_usage_from_value(&v, WireProtocolKind::AnthropicMessages)
+                    {
+                        st.usage.merge(StreamUsage::from(u));
                     }
                 }
                 "message_start" => {
-                    if let Some(i) = v
-                        .pointer("/message/usage/input_tokens")
-                        .and_then(Value::as_u64)
+                    if let Some(u) =
+                        ir::extract_usage_from_value(&v, WireProtocolKind::AnthropicMessages)
                     {
-                        st.in_tokens = i;
+                        st.usage.merge(StreamUsage::from(u));
                     }
                 }
                 _ => {}
@@ -5948,13 +5957,7 @@ async fn relay_anthropic_to_openai_chat(
         .await?;
         // 中断只发 error，不补 `[DONE]`（0.9.14 契约）：[DONE] 是「本轮正常结束」的
         // 信号，跟在 error 后面会让部分客户端把截断内容当完整回合落历史。
-        return Ok(StreamOutcome::aborted(
-            StreamUsage {
-                input: st.in_tokens,
-                output: st.out_tokens,
-            },
-            err,
-        ));
+        return Ok(StreamOutcome::aborted(st.usage, err));
     }
     let tools = st.tools.clone();
     for (i, (_bi, tid, name, args)) in tools.iter().enumerate() {
@@ -5971,17 +5974,10 @@ async fn relay_anthropic_to_openai_chat(
     } else {
         "tool_calls".to_string()
     };
-    // 收尾帧必须带 usage：Anthropic 上游的用量只在 message_start / message_delta 里，
-    // 不回传的话客户端自己统计的上下文占用恒为 0 → 永不触发压缩，
-    // 直到被上游以「上下文过长」拒掉。（→ Anthropic、→ Responses 两条 relay 都带，
-    // 唯独这条丢。）
-    let final_chunk = json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{},"finish_reason":finish}],"usage":{"prompt_tokens":st.in_tokens,"completion_tokens":st.out_tokens,"total_tokens":st.in_tokens.saturating_add(st.out_tokens)}});
+    let final_chunk = json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{},"finish_reason":finish}],"usage":{"prompt_tokens":st.usage.input.saturating_add(st.usage.cache_read).saturating_add(st.usage.cache_write),"completion_tokens":st.usage.output,"total_tokens":st.usage.total()}});
     write_sse_frame(stream, None, &final_chunk.to_string()).await?;
     write_sse_frame(stream, None, "[DONE]").await?;
-    Ok(StreamOutcome::ok(StreamUsage {
-        input: st.in_tokens,
-        output: st.out_tokens,
-    }))
+    Ok(StreamOutcome::ok(st.usage))
 }
 
 #[derive(Default)]
@@ -5998,8 +5994,7 @@ struct ResponsesAccum {
     reasoning_index: usize,
     message_index: usize,
     next_output_index: usize,
-    in_tokens: u64,
-    out_tokens: u64,
+    usage: StreamUsage,
     finish_reason: Option<String>,
 }
 
@@ -6262,8 +6257,9 @@ async fn responses_finish(
             st.finish_reason.clone().unwrap_or_else(|| "stop".into())
         },
         usage: IrUsage {
-            input_tokens: st.in_tokens,
-            output_tokens: st.out_tokens,
+            input_tokens: st.usage.input.saturating_add(st.usage.cache_read),
+            output_tokens: st.usage.output,
+            ..Default::default()
         },
     };
     let full = to_openai_responses_response(&ir);
@@ -6339,14 +6335,8 @@ async fn drain_openai_events_to_responses(
             {
                 st.finish_reason = Some(fr.to_string());
             }
-            if let Some(o) = v
-                .pointer("/usage/completion_tokens")
-                .and_then(Value::as_u64)
-            {
-                st.out_tokens = o;
-            }
-            if let Some(i) = v.pointer("/usage/prompt_tokens").and_then(Value::as_u64) {
-                st.in_tokens = i;
+            if let Some(u) = ir::extract_usage_from_value(&v, WireProtocolKind::OpenaiChat) {
+                st.usage.merge(StreamUsage::from(u));
             }
         }
     }
@@ -6425,19 +6415,20 @@ async fn drain_anthropic_events_to_responses(
                     }
                 }
                 "message_start" => {
-                    if let Some(i) = v
-                        .pointer("/message/usage/input_tokens")
-                        .and_then(Value::as_u64)
+                    if let Some(u) =
+                        ir::extract_usage_from_value(&v, WireProtocolKind::AnthropicMessages)
                     {
-                        st.in_tokens = i;
+                        st.usage.merge(StreamUsage::from(u));
                     }
                 }
                 "message_delta" => {
                     if let Some(sr) = v.pointer("/delta/stop_reason").and_then(Value::as_str) {
                         st.finish_reason = Some(sr.to_string());
                     }
-                    if let Some(o) = v.pointer("/usage/output_tokens").and_then(Value::as_u64) {
-                        st.out_tokens = o;
+                    if let Some(u) =
+                        ir::extract_usage_from_value(&v, WireProtocolKind::AnthropicMessages)
+                    {
+                        st.usage.merge(StreamUsage::from(u));
                     }
                 }
                 _ => {}
@@ -6535,19 +6526,10 @@ async fn relay_openai_chat_to_responses(
             &json!({"type":"response.failed","response":{"id":format!("resp_{}",st.resp_id),"object":"response","status":"failed","model":model,"error":{"code":"upstream_stream_interrupted","message":format!("Upstream stream interrupted; this reply is incomplete: {err}")}}}).to_string(),
         )
         .await?;
-        return Ok(StreamOutcome::aborted(
-            StreamUsage {
-                input: st.in_tokens,
-                output: st.out_tokens,
-            },
-            err,
-        ));
+        return Ok(StreamOutcome::aborted(st.usage, err));
     }
     responses_finish(&mut st, model, stream).await?;
-    Ok(StreamOutcome::ok(StreamUsage {
-        input: st.in_tokens,
-        output: st.out_tokens,
-    }))
+    Ok(StreamOutcome::ok(st.usage))
 }
 
 /// Anthropic 上游 → OpenAI Responses 客户端（文本实时增量，工具末尾整块）。
@@ -6635,36 +6617,51 @@ async fn relay_anthropic_to_responses(
             &json!({"type":"response.failed","response":{"id":format!("resp_{}",st.resp_id),"object":"response","status":"failed","model":model,"error":{"code":"upstream_stream_interrupted","message":format!("Upstream stream interrupted; this reply is incomplete: {err}")}}}).to_string(),
         )
         .await?;
-        return Ok(StreamOutcome::aborted(
-            StreamUsage {
-                input: st.in_tokens,
-                output: st.out_tokens,
-            },
-            err,
-        ));
+        return Ok(StreamOutcome::aborted(st.usage, err));
     }
     responses_finish(&mut st, model, stream).await?;
-    Ok(StreamOutcome::ok(StreamUsage {
-        input: st.in_tokens,
-        output: st.out_tokens,
-    }))
+    Ok(StreamOutcome::ok(st.usage))
 }
 
-/// 流式用量：透传路径原来一律记为 0，日志里「Token」列对大多数流量是错的。
+/// 流式用量：含净输入、缓存读/写、输出与推理分量及是否上游实报标记。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StreamUsage {
     pub input: u64,
     pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub reasoning: u64,
+    pub measured: bool,
+}
+
+impl From<IrUsage> for StreamUsage {
+    fn from(u: IrUsage) -> Self {
+        Self {
+            input: u.input_tokens,
+            output: u.output_tokens,
+            cache_read: u.cache_read_tokens,
+            cache_write: u.cache_write_tokens,
+            reasoning: u.reasoning_tokens,
+            measured: u.measured,
+        }
+    }
 }
 
 impl StreamUsage {
     pub(crate) fn total(&self) -> u64 {
-        self.input + self.output
+        self.input
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_write)
+            .saturating_add(self.output)
     }
 
     fn merge(&mut self, other: Self) {
         self.input = self.input.max(other.input);
         self.output = self.output.max(other.output);
+        self.cache_read = self.cache_read.max(other.cache_read);
+        self.cache_write = self.cache_write.max(other.cache_write);
+        self.reasoning = self.reasoning.max(other.reasoning);
+        self.measured |= other.measured;
     }
 }
 
@@ -6710,28 +6707,7 @@ fn usage_of_frame(frame: &[u8], protocol: WireProtocolKind) -> Option<StreamUsag
         .find_map(|l| l.trim().strip_prefix("data:"))?
         .trim();
     let v: Value = serde_json::from_str(payload).ok()?;
-    let num = |x: Option<&Value>| x.and_then(Value::as_u64).unwrap_or(0);
-    let (input, output) = match protocol {
-        WireProtocolKind::AnthropicMessages => (
-            num(v.pointer("/message/usage/input_tokens"))
-                .max(num(v.pointer("/usage/input_tokens"))),
-            num(v.pointer("/usage/output_tokens")),
-        ),
-        WireProtocolKind::OpenaiResponses => (
-            num(v.pointer("/response/usage/input_tokens"))
-                .max(num(v.pointer("/usage/input_tokens"))),
-            num(v.pointer("/response/usage/output_tokens"))
-                .max(num(v.pointer("/usage/output_tokens"))),
-        ),
-        _ => (
-            num(v.pointer("/usage/prompt_tokens")).max(num(v.pointer("/usage/input_tokens"))),
-            num(v.pointer("/usage/completion_tokens")).max(num(v.pointer("/usage/output_tokens"))),
-        ),
-    };
-    if input == 0 && output == 0 {
-        return None;
-    }
-    Some(StreamUsage { input, output })
+    ir::extract_usage_from_value(&v, protocol).map(StreamUsage::from)
 }
 
 /// 切出下一个完整 SSE 帧（以空行为界，兼容 `\r\n`）。
@@ -7433,18 +7409,7 @@ fn parse_upstream_response_body_raw(body_txt: &str, model: &str) -> IrResponse {
                         "tool_calls".into()
                     }
                 });
-            let usage = IrUsage {
-                input_tokens: parsed
-                    .pointer("/usage/prompt_tokens")
-                    .or_else(|| parsed.pointer("/usage/input_tokens"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0),
-                output_tokens: parsed
-                    .pointer("/usage/completion_tokens")
-                    .or_else(|| parsed.pointer("/usage/output_tokens"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0),
-            };
+            let usage = ir::extract_usage_auto(&parsed).unwrap_or_default();
             return IrResponse {
                 id: Uuid::new_v4().simple().to_string()[..12].to_string(),
                 model: model.to_string(),
@@ -7470,8 +7435,7 @@ fn parse_upstream_response_body_raw(body_txt: &str, model: &str) -> IrResponse {
     let mut tool_calls_map: std::collections::BTreeMap<usize, (String, String, String)> =
         std::collections::BTreeMap::new();
     let mut finish_reason: Option<String> = None;
-    let mut input_tokens: Option<u64> = None;
-    let mut output_tokens: Option<u64> = None;
+    let mut sse_usage = StreamUsage::default();
     let mut saw_sse_data = false;
 
     for line in body_txt.lines() {
@@ -7489,21 +7453,8 @@ fn parse_upstream_response_body_raw(body_txt: &str, model: &str) -> IrResponse {
         };
         saw_sse_data = true;
 
-        if let Some(u) = chunk.get("usage").filter(|u| !u.is_null()) {
-            if let Some(v) = u
-                .get("prompt_tokens")
-                .or_else(|| u.get("input_tokens"))
-                .and_then(Value::as_u64)
-            {
-                input_tokens = Some(v);
-            }
-            if let Some(v) = u
-                .get("completion_tokens")
-                .or_else(|| u.get("output_tokens"))
-                .and_then(Value::as_u64)
-            {
-                output_tokens = Some(v);
-            }
+        if let Some(u) = ir::extract_usage_auto(&chunk) {
+            sse_usage.merge(StreamUsage::from(u));
         }
 
         if let Some(c0) = chunk.pointer("/choices/0") {
@@ -7538,16 +7489,7 @@ fn parse_upstream_response_body_raw(body_txt: &str, model: &str) -> IrResponse {
         }
 
         match chunk.get("type").and_then(Value::as_str) {
-            Some("message_start") => {
-                if let Some(u) = chunk.pointer("/message/usage") {
-                    if let Some(v) = u.get("input_tokens").and_then(Value::as_u64) {
-                        input_tokens = Some(v);
-                    }
-                    if let Some(v) = u.get("output_tokens").and_then(Value::as_u64) {
-                        output_tokens = Some(v);
-                    }
-                }
-            }
+            Some("message_start") => {}
             Some("content_block_start") => {
                 let idx = chunk.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 if chunk.pointer("/content_block/type").and_then(Value::as_str) == Some("tool_use")
@@ -7606,12 +7548,6 @@ fn parse_upstream_response_body_raw(body_txt: &str, model: &str) -> IrResponse {
                 if let Some(sr) = chunk.pointer("/delta/stop_reason").and_then(Value::as_str) {
                     finish_reason = Some(sr.to_string());
                 }
-                if let Some(v) = chunk
-                    .pointer("/usage/output_tokens")
-                    .and_then(Value::as_u64)
-                {
-                    output_tokens = Some(v);
-                }
             }
             _ => {}
         }
@@ -7645,8 +7581,12 @@ fn parse_upstream_response_body_raw(body_txt: &str, model: &str) -> IrResponse {
         tool_calls,
         finish_reason: final_finish,
         usage: IrUsage {
-            input_tokens: input_tokens.unwrap_or(0),
-            output_tokens: output_tokens.unwrap_or(0),
+            input_tokens: sse_usage.input,
+            output_tokens: sse_usage.output,
+            cache_read_tokens: sse_usage.cache_read,
+            cache_write_tokens: sse_usage.cache_write,
+            reasoning_tokens: sse_usage.reasoning,
+            measured: sse_usage.measured,
         },
     }
 }
@@ -8229,6 +8169,7 @@ async fn handle_http_connection(
                                     upstream_protocol: WireProtocolKind::OpenaiResponses,
                                     requested_model: ir_req.model.clone(),
                                     final_account_label: "Codex 自有登录态".into(),
+                                    final_account_id: "codex-native".into(),
                                     final_tool_id: "codex".into(),
                                     final_model: ir_req.model.clone(),
                                     status: if ok {
@@ -8239,6 +8180,13 @@ async fn handle_http_connection(
                                     cache_affinity_hit: false,
                                     ttft_ms: latency_ms,
                                     total_tokens: (resp_len / 4) as u64,
+                                    input_tokens: (resp_len / 4) as u64,
+                                    output_tokens: 0,
+                                    cache_read_tokens: 0,
+                                    cache_write_tokens: 0,
+                                    reasoning_tokens: 0,
+                                    duration_ms: latency_ms,
+                                    usage_source: crate::domain::UsageSource::Estimated,
                                     attempts: vec![RoutingAttempt {
                                         account_label: "Codex 自有登录态".into(),
                                         tool_id: "codex".into(),
@@ -8256,8 +8204,8 @@ async fn handle_http_connection(
                                     }],
                                 };
                                 log_db_result(
-                                    "append_routing_trace",
-                                    db.append_routing_trace(&trace),
+                                    "append_and_finalize_routing_trace",
+                                    db.append_and_finalize_routing_trace(&trace),
                                 );
                                 return Ok(());
                             }
@@ -8436,15 +8384,26 @@ async fn handle_http_connection(
             upstream_protocol: WireProtocolKind::OpenaiChat,
             requested_model,
             final_account_label: "无可用候选账号".into(),
+            final_account_id: String::new(),
             final_tool_id: tool_id,
             final_model: "—".into(),
             status: RoutingTraceStatus::Failed,
             cache_affinity_hit: false,
             ttft_ms: 0,
             total_tokens: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            duration_ms: 0,
+            usage_source: crate::domain::UsageSource::Unmeasured,
             attempts,
         };
-        log_db_result("append_routing_trace", db.append_routing_trace(&trace));
+        log_db_result(
+            "append_and_finalize_routing_trace",
+            db.append_and_finalize_routing_trace(&trace),
+        );
         if let Some(secs) = cooldown_retry_after_secs {
             // 429 + Retry-After 是「可重试」语义：Claude Code / Codex / opencode 等
             // 客户端会按退避重试，而 503 往往被当成致命错误直接终止会话。
@@ -8657,6 +8616,7 @@ async fn handle_http_connection(
                                 upstream_protocol: upstream_proto,
                                 requested_model: ir_req.model.clone(),
                                 final_account_label: cand.label.clone(),
+                                final_account_id: cand.account_id.clone(),
                                 final_tool_id: cand.tool_id.clone(),
                                 final_model: plan.effective_model.clone(),
                                 // FailoverSuccess 只统计真实的上游尝试：护栏跳过
@@ -8681,6 +8641,13 @@ async fn handle_http_connection(
                                 cache_affinity_hit: actual_affinity_hit,
                                 ttft_ms: t_hop.elapsed().as_millis() as u64,
                                 total_tokens: 0,
+                                input_tokens: 0,
+                                output_tokens: 0,
+                                cache_read_tokens: 0,
+                                cache_write_tokens: 0,
+                                reasoning_tokens: 0,
+                                duration_ms: 0,
+                                usage_source: crate::domain::UsageSource::Unmeasured,
                                 // 留一份给流结束后的中断回填用（中断时要把原因追加到最后一次尝试上）
                                 attempts: attempts.clone(),
                             };
@@ -8693,7 +8660,7 @@ async fn handle_http_connection(
                                     actual_affinity_hit,
                                 ),
                             );
-                            let outcome = match kind {
+                            let relay_res = match kind {
                                 StreamKind::Passthrough => {
                                     // 带 tools 的 OpenAI Chat 同协议透传要过一遍文本工具调用护栏：
                                     // 上游若把调用写进正文（DSML），客户端只会看到一堆标签。
@@ -8715,56 +8682,89 @@ async fn handle_http_connection(
                                         &ir_req.model,
                                         guard,
                                     )
-                                    .await?
+                                    .await
                                 }
                                 StreamKind::OpenAiClientAnthropicUpstream => {
                                     relay_anthropic_to_openai_chat(resp, &ir_req.model, stream)
-                                        .await?
+                                        .await
                                 }
                                 StreamKind::AnthropicClientOpenAiUpstream => {
                                     relay_openai_chat_to_anthropic(resp, &ir_req.model, stream)
-                                        .await?
+                                        .await
                                 }
                                 StreamKind::ResponsesFromOpenAi => {
                                     relay_openai_chat_to_responses(resp, &ir_req.model, stream)
-                                        .await?
+                                        .await
                                 }
                                 StreamKind::ResponsesFromAnthropic => {
                                     relay_anthropic_to_responses(resp, &ir_req.model, stream)
-                                        .await?
+                                        .await
                                 }
                             };
-                            if outcome.usage.total() > 0 {
-                                log_db_result(
-                                    "update_trace_tokens",
-                                    db.update_trace_tokens(&trace.id, outcome.usage.total()),
-                                );
-                            }
-                            if let Some(reason) = &outcome.interrupted {
-                                // 上游中途断开/超时/超限：客户端拿到的是「部分内容 + error 帧」，
-                                // 本轮并未正常完成。trace 是在流开始前按「成功」落的，这里必须改记失败，
-                                // 否则观测页会把被截断的请求统计成成功。
-                                if let Some(last) = attempts.last_mut() {
-                                    last.detail.push_str(&format!(" | 流中断：{reason}"));
-                                    // attempt 之前是按「上游已响应」乐观记成 ok 的；这一轮既没完成、
-                                    // 也没正常收尾，就不能留在 ok —— 否则 attempts 里躺着一个
-                                    // 「成功」，和 failed 的 trace 自相矛盾。
-                                    last.outcome = RoutingAttemptOutcome::HttpError;
+                            let duration_ms = t_start.elapsed().as_millis() as u64;
+                            match relay_res {
+                                Ok(outcome) => {
+                                    let usage_source = if outcome.usage.measured {
+                                        crate::domain::UsageSource::Measured
+                                    } else {
+                                        crate::domain::UsageSource::Unmeasured
+                                    };
+                                    let final_status = if let Some(reason) = &outcome.interrupted {
+                                        if let Some(last) = attempts.last_mut() {
+                                            last.detail.push_str(&format!(" | 流中断：{reason}"));
+                                            last.outcome = RoutingAttemptOutcome::HttpError;
+                                        }
+                                        if is_account_unusable_message(reason) {
+                                            cool_unusable_account(&runtime, &db, cand, reason);
+                                        }
+                                        RoutingTraceStatus::Failed
+                                    } else {
+                                        trace.status
+                                    };
+                                    log_db_result(
+                                        "finalize_routing_trace",
+                                        db.finalize_routing_trace(
+                                            &trace,
+                                            final_status,
+                                            if outcome.interrupted.is_some() {
+                                                Some(&attempts)
+                                            } else {
+                                                None
+                                            },
+                                            outcome.usage.input,
+                                            outcome.usage.output,
+                                            outcome.usage.cache_read,
+                                            outcome.usage.cache_write,
+                                            outcome.usage.reasoning,
+                                            duration_ms,
+                                            usage_source,
+                                        ),
+                                    );
+                                    return Ok(());
                                 }
-                                // 账号级不可用（封禁 / 停用）→ 把这个账号冷却到上游给出的恢复时间。
-                                if is_account_unusable_message(reason) {
-                                    cool_unusable_account(&runtime, &db, cand, reason);
+                                Err(io_err) => {
+                                    if let Some(last) = attempts.last_mut() {
+                                        last.detail.push_str(&format!(" | 下游连接中断：{io_err}"));
+                                        last.outcome = RoutingAttemptOutcome::HttpError;
+                                    }
+                                    log_db_result(
+                                        "finalize_routing_trace_io_err",
+                                        db.finalize_routing_trace(
+                                            &trace,
+                                            RoutingTraceStatus::Failed,
+                                            Some(&attempts),
+                                            0,
+                                            0,
+                                            0,
+                                            0,
+                                            0,
+                                            duration_ms,
+                                            crate::domain::UsageSource::Unmeasured,
+                                        ),
+                                    );
+                                    return Err(io_err);
                                 }
-                                log_db_result(
-                                    "update_trace_status",
-                                    db.update_trace_status(
-                                        &trace.id,
-                                        RoutingTraceStatus::Failed,
-                                        &attempts,
-                                    ),
-                                );
                             }
-                            return Ok(());
                         }
                         Ok(resp) => {
                             let code = resp.status().as_u16();
@@ -9332,15 +9332,26 @@ async fn handle_http_connection(
             upstream_protocol: WireProtocolKind::OpenaiChat,
             requested_model,
             final_account_label: "全部候选均失败".into(),
+            final_account_id: String::new(),
             final_tool_id,
             final_model: "—".into(),
             status: RoutingTraceStatus::Failed,
             cache_affinity_hit: false,
             ttft_ms: t_start.elapsed().as_millis() as u64,
             total_tokens: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            duration_ms: t_start.elapsed().as_millis() as u64,
+            usage_source: crate::domain::UsageSource::Unmeasured,
             attempts,
         };
-        log_db_result("append_routing_trace", db.append_routing_trace(&trace));
+        log_db_result(
+            "append_and_finalize_routing_trace",
+            db.append_and_finalize_routing_trace(&trace),
+        );
         // 若本次失败全部/主要源于凭据失效，返回可操作的 503 与精确文案，
         // 而不是误导性的 502 "first byte"。
         if !auth_expired_hits.is_empty() {
@@ -9427,6 +9438,7 @@ async fn handle_http_connection(
         upstream_protocol: upstream_model_protocol(&winner.tool_id, &plan.effective_model),
         requested_model,
         final_account_label: winner.label.clone(),
+        final_account_id: winner.account_id.clone(),
         final_tool_id: winner.tool_id.clone(),
         final_model: plan.effective_model.clone(),
         // 同流式路径：护栏跳过不计入 Failover 判定
@@ -9448,10 +9460,27 @@ async fn handle_http_connection(
         },
         cache_affinity_hit: actual_affinity_hit,
         ttft_ms: t_start.elapsed().as_millis() as u64,
-        total_tokens: ir_resp.usage.input_tokens + ir_resp.usage.output_tokens,
+        total_tokens: ir_resp.usage.input_tokens
+            + ir_resp.usage.cache_read_tokens
+            + ir_resp.usage.cache_write_tokens
+            + ir_resp.usage.output_tokens,
+        input_tokens: ir_resp.usage.input_tokens,
+        output_tokens: ir_resp.usage.output_tokens,
+        cache_read_tokens: ir_resp.usage.cache_read_tokens,
+        cache_write_tokens: ir_resp.usage.cache_write_tokens,
+        reasoning_tokens: ir_resp.usage.reasoning_tokens,
+        duration_ms: t_start.elapsed().as_millis() as u64,
+        usage_source: if ir_resp.usage.measured {
+            crate::domain::UsageSource::Measured
+        } else {
+            crate::domain::UsageSource::Unmeasured
+        },
         attempts,
     };
-    log_db_result("append_routing_trace", db.append_routing_trace(&trace));
+    log_db_result(
+        "append_and_finalize_routing_trace",
+        db.append_and_finalize_routing_trace(&trace),
+    );
     log_db_result(
         "increment_pool_stats",
         db.increment_pool_stats(

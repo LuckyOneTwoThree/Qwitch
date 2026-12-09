@@ -118,6 +118,10 @@
     "allow-preview-encrypted-backup",
     "allow-apply-encrypted-backup",
     "allow-get-migration-freeze-status",
-    "allow-resume-after-migration-freeze"
+    "allow-resume-after-migration-freeze",
+    "allow-get-gateway-usage-overview-cmd",
+    "allow-get-api-model-pricing-cmd",
+    "allow-save-api-model-pricing-cmd",
+    "allow-export-gateway-usage-csv-cmd"
   ]
 }

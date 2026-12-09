@@ -128,7 +128,7 @@ pub async fn export_encrypted_backup(
         state.gateway.stop_server();
         set_migration_frozen(&state.db, true).map_err(|e| e.to_string())?;
         let _ = app.emit("qwitch://migration-freeze-changed", true);
-        let _ = app.emit("qwitch://gateway-updated", ());
+        let _ = app.emit("qwitch://pool-workspace-updated", ());
         true
     } else {
         is_migration_frozen(&state.db)
@@ -195,7 +195,7 @@ pub async fn apply_encrypted_backup(
 
     if state.gateway.is_running() {
         state.gateway.stop_server();
-        let _ = app.emit("qwitch://gateway-updated", ());
+        let _ = app.emit("qwitch://pool-workspace-updated", ());
     }
 
     let _backup_write_guard = state.backup_rwlock.write().await;
@@ -243,7 +243,10 @@ pub async fn apply_encrypted_backup(
     let _ = app.emit("qwitch://account-updated", ());
     let _ = app.emit("qwitch://logs-updated", ());
     let _ = app.emit("qwitch://plugins-updated", ());
-    let _ = app.emit("qwitch://gateway-updated", ());
+    let _ = app.emit("qwitch://pool-workspace-updated", ());
+    let _ = app.emit("qwitch://api-providers-updated", ());
+    let settings = super::load_app_settings(&state.db);
+    let _ = app.emit("qwitch://settings-updated", settings);
 
     Ok(result)
 }

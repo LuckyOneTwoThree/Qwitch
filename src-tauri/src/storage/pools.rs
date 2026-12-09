@@ -215,7 +215,7 @@ fn stash_aad(agent_id: &str, file_path: &str) -> Vec<u8> {
 /// `Authorization` / `api_key` / `sk-` 密钥。这些明文一旦写进
 /// `gateway_request_logs.attempts_json` 就会长期驻留，并原样显示在观测页。
 /// 网关侧已在拼装 `detail` 时脱敏，这里是存储层的兜底（新增 attempt 构造点时不会再漏）。
-fn attempts_json_for_storage(attempts: &[RoutingAttempt]) -> Result<String, StorageError> {
+pub(crate) fn attempts_json_for_storage(attempts: &[RoutingAttempt]) -> Result<String, StorageError> {
     let redacted: Vec<RoutingAttempt> = attempts
         .iter()
         .map(|a| {
@@ -2232,20 +2232,29 @@ impl QwitchDatabase {
     }
 
     pub fn append_routing_trace(&self, trace: &RoutingTraceItem) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        Self::insert_routing_trace_conn(&conn, trace)
+    }
+
+    pub(crate) fn insert_routing_trace_conn(
+        conn: &rusqlite::Connection,
+        trace: &RoutingTraceItem,
+    ) -> Result<(), StorageError> {
         let now = Utc::now().to_rfc3339();
         let status_str = match trace.status {
             RoutingTraceStatus::Success => "success",
             RoutingTraceStatus::FailoverSuccess => "failover_success",
             RoutingTraceStatus::Failed => "failed",
         };
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         conn.execute(
             "INSERT INTO gateway_request_logs (
                 trace_id, agent_id, pool_id, pool_name, incoming_protocol,
                 upstream_protocol, requested_model, final_account_label,
-                final_tool_id, final_model, status, cache_affinity_hit,
-                ttft_ms, total_tokens, attempts_json, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                final_account_id, final_tool_id, final_model, status, cache_affinity_hit,
+                ttft_ms, total_tokens, input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                duration_ms, usage_source, attempts_json, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
             params![
                 trace.id,
                 trace.agent_id.as_str(),
@@ -2255,12 +2264,20 @@ impl QwitchDatabase {
                 protocol_to_str(trace.upstream_protocol),
                 trace.requested_model,
                 trace.final_account_label,
+                trace.final_account_id,
                 trace.final_tool_id,
                 trace.final_model,
                 status_str,
                 trace.cache_affinity_hit as i64,
                 trace.ttft_ms as i64,
                 trace.total_tokens as i64,
+                trace.input_tokens as i64,
+                trace.output_tokens as i64,
+                trace.cache_read_tokens as i64,
+                trace.cache_write_tokens as i64,
+                trace.reasoning_tokens as i64,
+                trace.duration_ms as i64,
+                trace.usage_source.as_str(),
                 attempts_json_for_storage(&trace.attempts)?,
                 now
             ],
@@ -2341,8 +2358,11 @@ impl QwitchDatabase {
         let mut stmt = conn.prepare(
             "SELECT trace_id, created_at, agent_id, pool_id, pool_name,
                     incoming_protocol, upstream_protocol, requested_model,
-                    final_account_label, final_tool_id, final_model, status,
-                    cache_affinity_hit, ttft_ms, total_tokens, attempts_json
+                    final_account_label, final_account_id, final_tool_id, final_model, status,
+                    cache_affinity_hit, ttft_ms, total_tokens,
+                    input_tokens, output_tokens, cache_read_tokens,
+                    cache_write_tokens, reasoning_tokens, duration_ms, usage_source,
+                    attempts_json
              FROM gateway_request_logs
              ORDER BY id DESC
              LIMIT ?1",
@@ -2354,13 +2374,13 @@ impl QwitchDatabase {
                     TargetAgentId::from_id(&agent_raw).unwrap_or(TargetAgentId::Opencode);
                 let created_at: String = r.get(1)?;
                 let timestamp = Self::format_beijing_trace_timestamp(&created_at, Utc::now());
-                let status = match r.get::<_, String>(11)?.as_str() {
+                let status = match r.get::<_, String>(12)?.as_str() {
                     "failover_success" => RoutingTraceStatus::FailoverSuccess,
                     "failed" => RoutingTraceStatus::Failed,
                     _ => RoutingTraceStatus::Success,
                 };
                 let attempts: Vec<RoutingAttempt> =
-                    serde_json::from_str(&r.get::<_, String>(15)?).unwrap_or_default();
+                    serde_json::from_str(&r.get::<_, String>(23)?).unwrap_or_default();
                 Ok(RoutingTraceItem {
                     id: r.get(0)?,
                     timestamp,
@@ -2371,12 +2391,20 @@ impl QwitchDatabase {
                     upstream_protocol: parse_protocol(&r.get::<_, String>(6)?),
                     requested_model: r.get(7)?,
                     final_account_label: r.get(8)?,
-                    final_tool_id: r.get(9)?,
-                    final_model: r.get(10)?,
+                    final_account_id: r.get(9)?,
+                    final_tool_id: r.get(10)?,
+                    final_model: r.get(11)?,
                     status,
-                    cache_affinity_hit: r.get::<_, i64>(12)? != 0,
-                    ttft_ms: r.get::<_, i64>(13)?.max(0) as u64,
-                    total_tokens: r.get::<_, i64>(14)?.max(0) as u64,
+                    cache_affinity_hit: r.get::<_, i64>(13)? != 0,
+                    ttft_ms: r.get::<_, i64>(14)?.max(0) as u64,
+                    total_tokens: r.get::<_, i64>(15)?.max(0) as u64,
+                    input_tokens: r.get::<_, i64>(16)?.max(0) as u64,
+                    output_tokens: r.get::<_, i64>(17)?.max(0) as u64,
+                    cache_read_tokens: r.get::<_, i64>(18)?.max(0) as u64,
+                    cache_write_tokens: r.get::<_, i64>(19)?.max(0) as u64,
+                    reasoning_tokens: r.get::<_, i64>(20)?.max(0) as u64,
+                    duration_ms: r.get::<_, i64>(21)?.max(0) as u64,
+                    usage_source: crate::domain::UsageSource::from_str_lossy(&r.get::<_, String>(22)?),
                     attempts,
                 })
             })?
@@ -3126,12 +3154,20 @@ mod tests {
             upstream_protocol: WireProtocolKind::OpenaiChat,
             requested_model: "m".into(),
             final_account_label: "A".into(),
+            final_account_id: "acc-1".into(),
             final_tool_id: "trae_cn".into(),
             final_model: "m".into(),
             status: RoutingTraceStatus::Success,
             cache_affinity_hit: false,
             ttft_ms: 12,
             total_tokens: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            duration_ms: 0,
+            usage_source: crate::domain::UsageSource::Unmeasured,
             attempts: vec![RoutingAttempt {
                 account_label: "A".into(),
                 tool_id: "trae_cn".into(),

@@ -164,6 +164,109 @@ impl IrRequest {
 pub struct IrUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub measured: bool,
+}
+
+/// 从任意上游 JSON 载荷提取并按协议归一化为互斥用量分量：
+/// - Anthropic：`input_tokens` 不含缓存，保留原值 + `cache_read_input_tokens` + `cache_creation_input_tokens`
+/// - OpenAI Chat / Responses：`prompt_tokens` / `input_tokens` 已包含 `cached_tokens`，执行 `saturating_sub(cache_read)` 去重
+pub(crate) fn extract_usage_from_value(
+    v: &Value,
+    protocol: WireProtocolKind,
+) -> Option<IrUsage> {
+    let usage_obj = match protocol {
+        WireProtocolKind::AnthropicMessages => v
+            .pointer("/message/usage")
+            .or_else(|| v.pointer("/usage")),
+        WireProtocolKind::OpenaiResponses => v
+            .pointer("/response/usage")
+            .or_else(|| v.pointer("/usage")),
+        _ => v.pointer("/usage"),
+    }?;
+    if !usage_obj.is_object() {
+        return None;
+    }
+    let num = |ptr: &str| usage_obj.pointer(ptr).and_then(Value::as_u64).unwrap_or(0);
+
+    let (input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens) =
+        match protocol {
+            WireProtocolKind::AnthropicMessages => {
+                let inp = num("/input_tokens").max(num("/prompt_tokens"));
+                let outp = num("/output_tokens").max(num("/completion_tokens"));
+                let cr = num("/cache_read_input_tokens")
+                    .max(num("/input_tokens_details/cached_tokens"));
+                let cw = num("/cache_creation_input_tokens");
+                let reas = num("/output_tokens_details/reasoning_tokens");
+                (inp, outp, cr, cw, reas)
+            }
+            WireProtocolKind::OpenaiResponses => {
+                let raw_in = num("/input_tokens").max(num("/prompt_tokens"));
+                let outp = num("/output_tokens").max(num("/completion_tokens"));
+                let cr = num("/input_tokens_details/cached_tokens")
+                    .max(num("/prompt_tokens_details/cached_tokens"))
+                    .max(num("/cache_read_input_tokens"));
+                let cw = num("/cache_creation_input_tokens");
+                let reas = num("/output_tokens_details/reasoning_tokens")
+                    .max(num("/completion_tokens_details/reasoning_tokens"));
+                (raw_in.saturating_sub(cr), outp, cr, cw, reas)
+            }
+            _ => {
+                let raw_in = num("/prompt_tokens").max(num("/input_tokens"));
+                let outp = num("/completion_tokens").max(num("/output_tokens"));
+                let cr = num("/prompt_tokens_details/cached_tokens")
+                    .max(num("/input_tokens_details/cached_tokens"))
+                    .max(num("/prompt_cache_hit_tokens"))
+                    .max(num("/cache_read_input_tokens"));
+                let cw = num("/cache_creation_input_tokens");
+                let reas = num("/completion_tokens_details/reasoning_tokens")
+                    .max(num("/output_tokens_details/reasoning_tokens"));
+                (raw_in.saturating_sub(cr), outp, cr, cw, reas)
+            }
+        };
+
+    if input_tokens == 0
+        && output_tokens == 0
+        && cache_read_tokens == 0
+        && cache_write_tokens == 0
+        && reasoning_tokens == 0
+    {
+        return None;
+    }
+
+    Some(IrUsage {
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        reasoning_tokens,
+        measured: true,
+    })
+}
+
+/// 根据响应 JSON 载荷特征自动判别协议后再提取用量，避免将 Anthropic 的
+/// `input_tokens` 误按 OpenAI 口径扣除 `cache_read` 或漏掉 Responses 的 `/response/usage`。
+pub(crate) fn extract_usage_auto(v: &Value) -> Option<IrUsage> {
+    let is_anthropic = v.pointer("/message/usage").is_some()
+        || v.get("type").and_then(Value::as_str) == Some("message")
+        || v.pointer("/usage/cache_creation_input_tokens").is_some()
+        || (v.pointer("/usage/input_tokens").is_some()
+            && v.pointer("/usage/prompt_tokens").is_none()
+            && v.pointer("/response/usage").is_none());
+
+    let protocol = if is_anthropic {
+        WireProtocolKind::AnthropicMessages
+    } else if v.pointer("/response/usage").is_some()
+        || v.get("object").and_then(Value::as_str) == Some("response")
+    {
+        WireProtocolKind::OpenaiResponses
+    } else {
+        WireProtocolKind::OpenaiChat
+    };
+
+    extract_usage_from_value(v, protocol)
 }
 
 #[derive(Debug, Clone)]
@@ -1534,16 +1637,8 @@ pub fn parse_openai_responses_json(parsed: &Value, model: &str) -> Option<IrResp
         "stop".to_string()
     };
 
-    let usage = IrUsage {
-        input_tokens: parsed
-            .pointer("/usage/input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        output_tokens: parsed
-            .pointer("/usage/output_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-    };
+    let usage = extract_usage_from_value(parsed, WireProtocolKind::OpenaiResponses)
+        .unwrap_or_default();
 
     Some(IrResponse {
         id: parsed
@@ -2478,6 +2573,7 @@ mod tests {
             usage: IrUsage {
                 input_tokens: 1,
                 output_tokens: 2,
+                ..Default::default()
             },
         };
         assert_eq!(
@@ -2549,6 +2645,7 @@ mod tests {
             usage: IrUsage {
                 input_tokens: 10,
                 output_tokens: 5,
+                ..Default::default()
             },
         };
 
@@ -2603,6 +2700,7 @@ mod tests {
             usage: IrUsage {
                 input_tokens: 1,
                 output_tokens: 2,
+                ..Default::default()
             },
         };
         let json_out = to_openai_responses_response(&resp);
@@ -2631,6 +2729,7 @@ mod tests {
             usage: IrUsage {
                 input_tokens: 1,
                 output_tokens: 2,
+                ..Default::default()
             },
         };
         let sse = to_openai_responses_sse(&resp);
@@ -2706,6 +2805,7 @@ mod tests {
             usage: IrUsage {
                 input_tokens: 12,
                 output_tokens: 8,
+                ..Default::default()
             },
         };
 
@@ -2930,5 +3030,95 @@ mod tests {
         assert_eq!(ir_from_sse.text, "Done.");
         assert_eq!(ir_from_sse.tool_calls.len(), 1);
         assert_eq!(ir_from_sse.tool_calls[0].1, "bash");
+    }
+
+    #[test]
+    fn extract_usage_normalizes_cache_tokens_across_protocols() {
+        // Anthropic: input_tokens 不含 cache_read/cache_write
+        let anth = json!({
+            "usage": {
+                "input_tokens": 200,
+                "output_tokens": 50,
+                "cache_read_input_tokens": 800,
+                "cache_creation_input_tokens": 100
+            }
+        });
+        let u_anth = extract_usage_from_value(&anth, WireProtocolKind::AnthropicMessages).unwrap();
+        assert_eq!(u_anth.input_tokens, 200);
+        assert_eq!(u_anth.cache_read_tokens, 800);
+        assert_eq!(u_anth.cache_write_tokens, 100);
+        assert_eq!(u_anth.output_tokens, 50);
+        assert!(u_anth.measured);
+
+        // OpenAI Chat: prompt_tokens 已包含 cached_tokens，需扣除避免分母重复
+        let oai = json!({
+            "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 80,
+                "prompt_tokens_details": { "cached_tokens": 750 },
+                "completion_tokens_details": { "reasoning_tokens": 30 }
+            }
+        });
+        let u_oai = extract_usage_from_value(&oai, WireProtocolKind::OpenaiChat).unwrap();
+        assert_eq!(u_oai.input_tokens, 250);
+        assert_eq!(u_oai.cache_read_tokens, 750);
+        assert_eq!(u_oai.output_tokens, 80);
+        assert_eq!(u_oai.reasoning_tokens, 30);
+
+        // OpenAI Responses: input_tokens 已包含 cached_tokens
+        let resp = json!({
+            "response": {
+                "usage": {
+                    "input_tokens": 500,
+                    "output_tokens": 40,
+                    "input_tokens_details": { "cached_tokens": 400 },
+                    "output_tokens_details": { "reasoning_tokens": 15 }
+                }
+            }
+        });
+        let u_resp = extract_usage_from_value(&resp, WireProtocolKind::OpenaiResponses).unwrap();
+        assert_eq!(u_resp.input_tokens, 100);
+        assert_eq!(u_resp.cache_read_tokens, 400);
+        assert_eq!(u_resp.output_tokens, 40);
+        assert_eq!(u_resp.reasoning_tokens, 15);
+    }
+
+    #[test]
+    fn extract_usage_auto_detects_protocol_without_double_deduction() {
+        let anth = json!({
+            "type": "message",
+            "usage": {
+                "input_tokens": 200,
+                "output_tokens": 50,
+                "cache_read_input_tokens": 800
+            }
+        });
+        let u_anth = extract_usage_auto(&anth).unwrap();
+        assert_eq!(u_anth.input_tokens, 200);
+        assert_eq!(u_anth.cache_read_tokens, 800);
+
+        let oai = json!({
+            "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 80,
+                "prompt_tokens_details": { "cached_tokens": 750 }
+            }
+        });
+        let u_oai = extract_usage_auto(&oai).unwrap();
+        assert_eq!(u_oai.input_tokens, 250);
+        assert_eq!(u_oai.cache_read_tokens, 750);
+
+        let resp = json!({
+            "response": {
+                "usage": {
+                    "input_tokens": 500,
+                    "output_tokens": 40,
+                    "input_tokens_details": { "cached_tokens": 400 }
+                }
+            }
+        });
+        let u_resp = extract_usage_auto(&resp).unwrap();
+        assert_eq!(u_resp.input_tokens, 100);
+        assert_eq!(u_resp.cache_read_tokens, 400);
     }
 }

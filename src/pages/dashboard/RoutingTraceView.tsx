@@ -71,7 +71,12 @@ function TraceInspectorContent({
 }: {
   trace: RoutingTraceItem;
 }) {
-  const { t } = useI18n();
+  const { t, formatNumber } = useI18n();
+  const isLegacyUnsplit =
+    (trace.inputTokens ?? 0) === 0 &&
+    (trace.outputTokens ?? 0) === 0 &&
+    (trace.cacheReadTokens ?? 0) === 0 &&
+    (trace.totalTokens ?? 0) > 0;
   return (
     <div className="space-y-3">
       <div className="rounded-card bg-zinc-900/[0.03] px-3 py-2.5 text-xs dark:bg-white/[0.035]">
@@ -99,14 +104,19 @@ function TraceInspectorContent({
         </div>
         <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 font-mono text-label-xs text-zinc-500 dark:text-zinc-400">
           <span>
-            {t("usage.traceTokensDetail", {
-              input: trace.inputTokens ?? 0,
-              cacheRead: trace.cacheReadTokens ?? 0,
-              cacheWrite: trace.cacheWriteTokens ?? 0,
-              output: trace.outputTokens ?? 0,
-              reasoning: trace.reasoningTokens ?? 0,
-              duration: trace.durationMs ?? trace.ttftMs,
-            })}
+            {isLegacyUnsplit
+              ? t("usage.traceTokensLegacy", {
+                  total: formatNumber(trace.totalTokens ?? 0),
+                  ttft: trace.ttftMs,
+                })
+              : t("usage.traceTokensDetail", {
+                  input: trace.inputTokens ?? 0,
+                  cacheRead: trace.cacheReadTokens ?? 0,
+                  cacheWrite: trace.cacheWriteTokens ?? 0,
+                  output: trace.outputTokens ?? 0,
+                  reasoning: trace.reasoningTokens ?? 0,
+                  duration: trace.durationMs ?? trace.ttftMs,
+                })}
           </span>
           <span className="badge badge-neutral">
             {trace.usageSource === "measured"

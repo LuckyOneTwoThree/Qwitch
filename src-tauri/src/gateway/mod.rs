@@ -8702,6 +8702,7 @@ async fn handle_http_connection(
                                 }
                             };
                             let duration_ms = t_start.elapsed().as_millis() as u64;
+                            let hop_duration_ms = t_hop.elapsed().as_millis() as u64;
                             match relay_res {
                                 Ok(outcome) => {
                                     let usage_source = if outcome.usage.measured {
@@ -8737,6 +8738,7 @@ async fn handle_http_connection(
                                             outcome.usage.cache_write,
                                             outcome.usage.reasoning,
                                             duration_ms,
+                                            hop_duration_ms,
                                             usage_source,
                                         ),
                                     );
@@ -8759,6 +8761,7 @@ async fn handle_http_connection(
                                             0,
                                             0,
                                             duration_ms,
+                                            hop_duration_ms,
                                             crate::domain::UsageSource::Unmeasured,
                                         ),
                                     );

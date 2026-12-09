@@ -1189,6 +1189,9 @@ pub fn to_upstream_openai_chat_body(
         "messages": msgs,
         "stream": stream
     });
+    if stream {
+        body["stream_options"] = json!({ "include_usage": true });
+    }
     if let Some(mt) = ir.max_tokens {
         body["max_tokens"] = json!(mt);
     }
@@ -3120,5 +3123,18 @@ mod tests {
         let u_resp = extract_usage_auto(&resp).unwrap();
         assert_eq!(u_resp.input_tokens, 100);
         assert_eq!(u_resp.cache_read_tokens, 400);
+    }
+
+    #[test]
+    fn to_upstream_openai_chat_body_sets_include_usage_only_when_streaming() {
+        let ir = parse_openai_responses_request(&json!({
+            "model": "gpt-5",
+            "input": "hi"
+        }))
+        .unwrap();
+        let streamed = to_upstream_openai_chat_body(&ir, "gpt-5", true, None);
+        assert_eq!(streamed["stream_options"]["include_usage"], json!(true));
+        let non_streamed = to_upstream_openai_chat_body(&ir, "gpt-5", false, None);
+        assert!(non_streamed.get("stream_options").is_none());
     }
 }

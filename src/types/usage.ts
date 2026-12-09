@@ -37,6 +37,7 @@ export interface UsageTrendBucket {
   cacheWriteTokens: number;
   outputTokens: number;
   totalTokens: number;
+  estimatedTokens: number;
 }
 
 export interface UsageBreakdownRow {

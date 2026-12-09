@@ -117,6 +117,7 @@ pub struct UsageTrendBucket {
     pub cache_write_tokens: u64,
     pub output_tokens: u64,
     pub total_tokens: u64,
+    pub estimated_tokens: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -517,6 +518,7 @@ impl QwitchDatabase {
         cache_write_tokens: u64,
         reasoning_tokens: u64,
         duration_ms: u64,
+        hop_duration_ms: u64,
         usage_source: UsageSource,
     ) -> Result<(), StorageError> {
         let total_tokens = input_tokens + cache_read_tokens + cache_write_tokens + output_tokens;
@@ -586,7 +588,7 @@ impl QwitchDatabase {
             &trace.pool_name,
             final_status,
             trace.ttft_ms,
-            duration_ms,
+            hop_duration_ms,
             input_tokens,
             output_tokens,
             cache_read_tokens,
@@ -677,11 +679,23 @@ impl QwitchDatabase {
 
         // 现存账号 / 号池名称映射（用于判断 deleted 与展示最新改名）
         let mut live_accounts: HashMap<String, String> = HashMap::new();
+        let mut live_accounts_by_tool_label: HashMap<(String, String), Option<String>> =
+            HashMap::new();
         {
-            let mut stmt = conn.prepare("SELECT id, label FROM accounts")?;
-            for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-                let (id, label) = row?;
-                live_accounts.insert(id, label);
+            let mut stmt = conn.prepare("SELECT id, tool_id, label FROM accounts")?;
+            for row in stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })? {
+                let (id, tid, label) = row?;
+                live_accounts.insert(id.clone(), label.clone());
+                live_accounts_by_tool_label
+                    .entry((tid, label))
+                    .and_modify(|slot| *slot = None)
+                    .or_insert_with(|| Some(id));
             }
         }
         let mut live_pools: HashMap<String, String> = HashMap::new();
@@ -845,6 +859,7 @@ impl QwitchDatabase {
                     cache_write_tokens: 0,
                     output_tokens: 0,
                     total_tokens: 0,
+                    estimated_tokens: 0,
                 });
                 tb.request_count += reqs;
                 tb.failed_count += fail;
@@ -853,15 +868,27 @@ impl QwitchDatabase {
                 tb.cache_write_tokens += cw;
                 tb.output_tokens += outp;
                 tb.total_tokens += inp + cr + cw + outp;
+                tb.estimated_tokens += est_tok;
             }
 
-            let acc_key = if aid.is_empty() {
+            let resolved_aid = if aid.is_empty() {
+                live_accounts_by_tool_label
+                    .get(&(tid.clone(), acc_snap.clone()))
+                    .and_then(|opt| opt.clone())
+            } else {
+                None
+            };
+            let acc_key = if let Some(ref rid) = resolved_aid {
+                rid.clone()
+            } else if aid.is_empty() {
                 format!("{tid}::{acc_snap}")
             } else {
                 aid.clone()
             };
-            let acc_label = live_accounts
-                .get(&aid)
+            let acc_label = resolved_aid
+                .as_ref()
+                .and_then(|rid| live_accounts.get(rid))
+                .or_else(|| live_accounts.get(&aid))
                 .cloned()
                 .unwrap_or_else(|| acc_snap.clone());
             let pool_label = live_pools
@@ -919,11 +946,12 @@ impl QwitchDatabase {
                     cache_write_tokens: 0,
                     output_tokens: 0,
                     total_tokens: 0,
+                    estimated_tokens: 0,
                 })
                 .collect();
             let mut h_stmt = conn.prepare(
                 "SELECT created_at, status, input_tokens, cache_read_tokens,
-                        cache_write_tokens, output_tokens, usage_source
+                        cache_write_tokens, output_tokens, usage_source, total_tokens
                  FROM gateway_request_logs
                  WHERE (?1 IS NULL OR agent_id = ?1)
                    AND (?2 IS NULL OR pool_id = ?2)
@@ -939,9 +967,10 @@ impl QwitchDatabase {
                     r.get::<_, i64>(4)?.max(0) as u64,
                     r.get::<_, i64>(5)?.max(0) as u64,
                     r.get::<_, String>(6)?,
+                    r.get::<_, i64>(7)?.max(0) as u64,
                 ))
             })? {
-                let (created_at, status_raw, inp, cr, cw, outp, src_raw) = row?;
+                let (created_at, status_raw, inp, cr, cw, outp, src_raw, tot_tok) = row?;
                 let Ok(dt) = DateTime::parse_from_rfc3339(created_at.trim()) else {
                     continue;
                 };
@@ -961,6 +990,8 @@ impl QwitchDatabase {
                     b.cache_write_tokens += cw;
                     b.output_tokens += outp;
                     b.total_tokens += inp + cr + cw + outp;
+                } else if tot_tok > 0 {
+                    b.estimated_tokens += tot_tok;
                 }
             }
             hourly
@@ -979,6 +1010,7 @@ impl QwitchDatabase {
                     cache_write_tokens: 0,
                     output_tokens: 0,
                     total_tokens: 0,
+                    estimated_tokens: 0,
                 });
                 out.push(item);
             }
@@ -987,8 +1019,8 @@ impl QwitchDatabase {
 
         let sort_rows = |mut v: Vec<UsageBreakdownRow>| -> Vec<UsageBreakdownRow> {
             v.sort_by(|a, b| {
-                b.total_tokens
-                    .cmp(&a.total_tokens)
+                (b.total_tokens + b.estimated_tokens)
+                    .cmp(&(a.total_tokens + a.estimated_tokens))
                     .then_with(|| b.request_count.cmp(&a.request_count))
             });
             v
@@ -1292,6 +1324,7 @@ mod tests {
             800,
             0,
             20,
+            12400,
             2400,
             UsageSource::Measured,
         )
@@ -1389,6 +1422,80 @@ mod tests {
         assert_eq!(ov.kpi.cache_hit_rate_pct, 0);
         assert_eq!(ov.kpi.estimated_tokens, 450);
         assert_eq!(ov.by_account[0].estimated_tokens, 450);
+        assert_eq!(ov.trend.last().unwrap().estimated_tokens, 450);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_empty_account_id_merges_with_live_account_by_tool_and_label() {
+        let (db, key, dir) = temp_db("merge_legacy");
+        let acc = db
+            .upsert_account(
+                &key,
+                Some("TempAcc"),
+                &CredentialEnvelope {
+                    tool_id: "trae_cn".into(),
+                    uid: "u-merge".into(),
+                    display_name: Some("TempAcc".into()),
+                    display_email: None,
+                    payload: CredentialPayload::Token {
+                        access_token: "tok".into(),
+                        refresh_token: None,
+                        expires_at: None,
+                        extra: HashMap::new(),
+                    },
+                },
+            )
+            .unwrap();
+
+        // 老版本日志：final_account_id 为空串，只有 tool_id + label + total_tokens
+        let legacy_trace = RoutingTraceItem {
+            id: "tr-legacy".into(),
+            timestamp: "09:00:00".into(),
+            agent_id: TargetAgentId::Opencode,
+            pool_id: "p1".into(),
+            pool_name: "Pool1".into(),
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            upstream_protocol: WireProtocolKind::OpenaiChat,
+            requested_model: "gpt-5".into(),
+            final_account_label: "TempAcc".into(),
+            final_account_id: String::new(),
+            final_tool_id: "trae_cn".into(),
+            final_model: "gpt-5".into(),
+            status: RoutingTraceStatus::Success,
+            cache_affinity_hit: false,
+            ttft_ms: 200,
+            total_tokens: 300,
+            input_tokens: 300,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            duration_ms: 0,
+            usage_source: UsageSource::Estimated,
+            attempts: vec![],
+        };
+        db.append_and_finalize_routing_trace(&legacy_trace).unwrap();
+
+        // 新版本日志：带真实 account_id
+        let new_trace = RoutingTraceItem {
+            id: "tr-new".into(),
+            final_account_id: acc.id.clone(),
+            total_tokens: 150,
+            input_tokens: 100,
+            output_tokens: 50,
+            duration_ms: 1200,
+            usage_source: UsageSource::Measured,
+            ..legacy_trace
+        };
+        db.append_and_finalize_routing_trace(&new_trace).unwrap();
+
+        let ov = db.query_gateway_usage_overview(7, None, None, None).unwrap();
+        assert_eq!(ov.by_account.len(), 1);
+        assert_eq!(ov.by_account[0].key, acc.id);
+        assert_eq!(ov.by_account[0].request_count, 2);
+        assert_eq!(ov.by_account[0].total_tokens, 150);
+        assert_eq!(ov.by_account[0].estimated_tokens, 300);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

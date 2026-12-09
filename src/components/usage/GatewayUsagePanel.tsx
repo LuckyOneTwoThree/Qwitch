@@ -125,7 +125,7 @@ export function GatewayUsagePanel({
   const kpi = overview?.kpi;
   const trend = useMemo(() => overview?.trend ?? [], [overview?.trend]);
   const maxTrendTokens = useMemo(
-    () => Math.max(1, ...trend.map((b) => b.totalTokens)),
+    () => Math.max(1, ...trend.map((b) => b.totalTokens + b.estimatedTokens)),
     [trend]
   );
 
@@ -144,7 +144,7 @@ export function GatewayUsagePanel({
   }, [dimTab, overview]);
 
   const maxRowTokens = useMemo(
-    () => Math.max(1, ...activeRows.map((r) => r.totalTokens)),
+    () => Math.max(1, ...activeRows.map((r) => r.totalTokens + r.estimatedTokens)),
     [activeRows]
   );
 
@@ -252,7 +252,7 @@ export function GatewayUsagePanel({
           </div>
           <div className="mt-1.5 flex items-baseline justify-between gap-2">
             <span className="text-2xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
-              {formatCompact(kpi?.totalTokens ?? 0)}
+              {formatCompact((kpi?.totalTokens ?? 0) + (kpi?.estimatedTokens ?? 0))}
             </span>
             {kpi && Object.keys(kpi.estimatedApiCosts).length > 0 && (
               <span className="badge badge-info">
@@ -351,6 +351,12 @@ export function GatewayUsagePanel({
               <span className="h-2 w-2 rounded-xs bg-amber-500" />
               {t("usage.legendOutput")}
             </span>
+            {trend.some((b) => b.estimatedTokens > 0) && (
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-xs bg-slate-400/80 dark:bg-slate-500/80" />
+                {t("usage.legendEstimated")}
+              </span>
+            )}
           </div>
         </div>
 
@@ -370,10 +376,14 @@ export function GatewayUsagePanel({
                 const hIn = scale(bucket.inputTokens + bucket.cacheWriteTokens);
                 const hCr = scale(bucket.cacheReadTokens);
                 const hOut = scale(bucket.outputTokens);
+                const hEst = scale(bucket.estimatedTokens);
 
                 const yOut = chartH - hOut;
                 const yCr = yOut - hCr;
                 const yIn = yCr - hIn;
+                const yEst = yIn - hEst;
+                const hasOnlyUnmeasuredReqs =
+                  bucket.requestCount > 0 && bucket.totalTokens + bucket.estimatedTokens === 0;
 
                 return (
                   <g
@@ -383,6 +393,16 @@ export function GatewayUsagePanel({
                     className="cursor-pointer"
                   >
                     <rect x={idx * slotW} y={0} width={slotW} height={150} fill="transparent" />
+                    {hEst > 0 && (
+                      <rect
+                        x={x}
+                        y={yEst}
+                        width={barW}
+                        height={hEst}
+                        rx={1.5}
+                        className="fill-slate-400/75 dark:fill-slate-500/75"
+                      />
+                    )}
                     {hIn > 0 && (
                       <rect x={x} y={yIn} width={barW} height={hIn} rx={1.5} className="fill-indigo-500/90" />
                     )}
@@ -391,6 +411,16 @@ export function GatewayUsagePanel({
                     )}
                     {hOut > 0 && (
                       <rect x={x} y={yOut} width={barW} height={hOut} rx={1.5} className="fill-amber-500/90" />
+                    )}
+                    {hasOnlyUnmeasuredReqs && (
+                      <rect
+                        x={x}
+                        y={chartH - 2}
+                        width={barW}
+                        height={2}
+                        rx={1}
+                        className="fill-zinc-300 dark:fill-zinc-700"
+                      />
                     )}
                     {(count <= 12 || idx % Math.ceil(count / 8) === 0 || idx === count - 1) && (
                       <text
@@ -410,10 +440,13 @@ export function GatewayUsagePanel({
               <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-[11px] text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/70 dark:text-zinc-200">
                 <span className="font-medium">{trend[hoverIdx].label}</span>
                 <span>
-                  {formatCompact(trend[hoverIdx].totalTokens)} tok ({trend[hoverIdx].requestCount} reqs) ·{" "}
+                  {formatCompact(trend[hoverIdx].totalTokens + trend[hoverIdx].estimatedTokens)} tok (
+                  {trend[hoverIdx].requestCount} reqs) ·{" "}
                   {t("usage.legendInput")} {formatCompact(trend[hoverIdx].inputTokens)} ·{" "}
                   {t("usage.legendCacheRead")} {formatCompact(trend[hoverIdx].cacheReadTokens)} ·{" "}
                   {t("usage.legendOutput")} {formatCompact(trend[hoverIdx].outputTokens)}
+                  {trend[hoverIdx].estimatedTokens > 0 &&
+                    ` · ${t("usage.legendEstimated")} ${formatCompact(trend[hoverIdx].estimatedTokens)}`}
                 </span>
               </div>
             )}
@@ -454,7 +487,12 @@ export function GatewayUsagePanel({
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
                 {activeRows.map((row) => {
-                  const barPct = Math.max(2, Math.round((row.totalTokens / maxRowTokens) * 100));
+                  const effectiveTokens = row.totalTokens + row.estimatedTokens;
+                  const legacyOnly = row.totalTokens === 0 && row.estimatedTokens > 0;
+                  const barPct =
+                    effectiveTokens > 0
+                      ? Math.max(2, Math.round((effectiveTokens / maxRowTokens) * 100))
+                      : 0;
                   return (
                     <tr key={`${row.key}-${row.toolId}`} className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/30">
                       <td className="py-2.5 pr-3">
@@ -476,16 +514,16 @@ export function GatewayUsagePanel({
                       </td>
                       <td className="px-3 py-2.5">
                         <div className="flex items-center gap-2">
-                          <span className="w-14 font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
-                            {formatCompact(row.totalTokens)}
+                          <span className="w-16 font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+                            {legacyOnly ? `~${formatCompact(effectiveTokens)}` : formatCompact(effectiveTokens)}
                           </span>
                           <div className="h-1.5 w-24 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
                             <div
-                              className="h-full rounded-full bg-indigo-500"
+                              className={`h-full rounded-full ${legacyOnly ? "bg-slate-400 dark:bg-slate-500" : "bg-indigo-500"}`}
                               style={{ width: `${barPct}%` }}
                             />
                           </div>
-                          {row.estimatedTokens > 0 && (
+                          {row.totalTokens > 0 && row.estimatedTokens > 0 && (
                             <span className="text-[11px] text-zinc-400">
                               (+~{formatCompact(row.estimatedTokens)})
                             </span>

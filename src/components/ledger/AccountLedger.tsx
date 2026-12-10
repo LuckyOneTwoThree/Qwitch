@@ -77,7 +77,7 @@ export function AccountLedger({
   const { batchProgress } = useFeedback();
 
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
-  const { t } = useI18n();
+  const { t, tn } = useI18n();
   const [batchRefreshing, setBatchRefreshing] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [deleteTarget, setDeleteTarget] = useState<AccountSummary | null>(null);
@@ -556,7 +556,7 @@ export function AccountLedger({
           {t("ledger.selectAll", { count: rows.length })}
         </button>
         <span className="tabular-nums">
-          {t("ledger.totalCount", { count: rows.length })}
+          {tn("ledger.totalCount", rows.length)}
           {hiddenSelectedCount > 0 && t("ledger.hiddenSelected", { count: hiddenSelectedCount })}
         </span>
       </div>

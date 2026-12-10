@@ -155,6 +155,32 @@ export function t(key: MessageKey, vars?: TranslationVars, localeOverride?: Reso
   return formatMessage(raw, vars);
 }
 
+/**
+ * 复数渲染：优先取 `<key>.one` / `<key>.other`，缺省回退 `<key>`。
+ * 中文/繁中通常只命中 other；英文按 Intl.PluralRules 选择。
+ */
+export function tn(
+  key: MessageKey,
+  count: number,
+  vars?: TranslationVars,
+  localeOverride?: ResolvedLocale
+): string {
+  const loc = localeOverride ?? currentResolved;
+  const dict = DICTIONARIES[loc] ?? zhCN;
+  let rule = "other";
+  try {
+    rule = new Intl.PluralRules(loc).select(count);
+  } catch {
+    /* keep other */
+  }
+  const candidates = [`${key}.${rule}`, `${key}.other`, key];
+  const table = dict as Record<string, string>;
+  const resolved =
+    candidates.find((candidate) => table[candidate] !== undefined) ?? key;
+  const raw = table[resolved] ?? (zhCN as Record<string, string>)[resolved] ?? key;
+  return formatMessage(raw, { ...vars, count });
+}
+
 export function formatNumber(
   value: number,
   options?: Intl.NumberFormatOptions,
@@ -217,6 +243,7 @@ export function formatMonthDay(
 
 interface BoundI18nHelpers {
   t: (key: MessageKey, vars?: TranslationVars) => string;
+  tn: (key: MessageKey, count: number, vars?: TranslationVars) => string;
   formatNumber: (value: number, options?: Intl.NumberFormatOptions) => string;
   formatTime: (date: Date | string | number, options?: Intl.DateTimeFormatOptions) => string;
   formatDateTime: (date: Date | string | number, options?: Intl.DateTimeFormatOptions) => string;
@@ -225,6 +252,7 @@ interface BoundI18nHelpers {
 function createBoundHelpers(loc: ResolvedLocale): BoundI18nHelpers {
   return {
     t: (key, vars) => t(key, vars, loc),
+    tn: (key, count, vars) => tn(key, count, vars, loc),
     formatNumber: (value, options) => formatNumber(value, options, loc),
     formatTime: (date, options) => formatTime(date, options, loc),
     formatDateTime: (date, options) => formatDateTime(date, options, loc),

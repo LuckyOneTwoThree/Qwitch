@@ -54,7 +54,7 @@ export function TrayPopover({
 }: {
   onOpenMain?: (target?: TrayNavigateTarget) => void;
 }) {
-  const { t, resolvedLocale } = useI18n();
+  const { t, tn, resolvedLocale } = useI18n();
   const {
     adapters,
     accounts: allAccounts,
@@ -840,7 +840,7 @@ export function TrayPopover({
                           />
                         )}
                         <span className="badge badge-neutral shrink-0">
-                          {t("tray.modelCount", { count: exposed.length })}
+                          {tn("tray.modelCount", exposed.length)}
                         </span>
                         {b.status === "drifted" && (
                           <span className="badge badge-warn shrink-0">

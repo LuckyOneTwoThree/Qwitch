@@ -189,7 +189,7 @@ export function Dashboard({
 }: {
   externalNavTarget?: TrayNavigateTarget | null;
 } = {}) {
-  const { t, resolvedLocale } = useI18n();
+  const { t, tn, resolvedLocale } = useI18n();
   const {
     isInitializing,
     isTauriRuntime,
@@ -2722,7 +2722,7 @@ export function Dashboard({
                         {activeToolMeta.name}
                       </h2>
                       <span className="text-label-xs font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
-                        {t("dashboard.accountCount", { count: scopeAccounts.length })}
+                        {tn("dashboard.accountCount", scopeAccounts.length)}
                       </span>
                       <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">
                         ·
@@ -2932,7 +2932,7 @@ export function Dashboard({
                             {group.name}
                           </h2>
                           <span className="text-label-xs font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
-                            {t("dashboard.accountCount", { count: group.accounts.length })}
+                            {tn("dashboard.accountCount", group.accounts.length)}
                           </span>
                           <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">
                             ·

@@ -12,6 +12,7 @@ import {
   resolveLocale,
   setGlobalLocale,
   t,
+  tn,
 } from "./index";
 import { localizeBackendError } from "./backendErrors";
 
@@ -237,6 +238,18 @@ describe("i18n dictionaries & engine", () => {
         }
       }
     }
+  });
+
+  it("selects singular and plural forms via tn()", () => {
+    setGlobalLocale("en", false);
+    expect(tn("ledger.totalCount", 1)).toBe("1 account");
+    expect(tn("ledger.totalCount", 2)).toBe("2 accounts");
+    expect(tn("api.modelsCount", 1)).toBe("1 model");
+    expect(tn("api.modelsCount", 3)).toBe("3 models");
+
+    setGlobalLocale("zh-CN", false);
+    expect(tn("ledger.totalCount", 1)).toBe("共 1 个账号");
+    expect(tn("ledger.totalCount", 2)).toBe("共 2 个账号");
   });
 
   it("keeps English copy free of CJK except language names", () => {

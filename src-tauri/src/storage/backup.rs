@@ -1640,7 +1640,7 @@ impl QwitchDatabase {
                     .create_new(true)
                     .mode(0o600)
                     .open(&bak_path)
-                    .map_err(|e| BackupError::Io(format!("创建导入回滚点失败: {e}")))?;
+                    .map_err(|e| BackupError::Io(format!("ERR_BACKUP_IMPORT_ROLLBACK_CREATE_FAILED|{e}")))?;
             }
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             let bak_res = (|| -> Result<(), BackupError> {

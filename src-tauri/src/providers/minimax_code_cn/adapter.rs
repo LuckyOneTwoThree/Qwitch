@@ -401,7 +401,7 @@ impl MiniMaxAdapter {
                     }));
                 }
             }
-            return Err(map_http_status(status, "领取 MiniMax 签到积分"));
+            return Err(map_http_status(status, "MiniMax claim"));
         }
         let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
@@ -560,7 +560,7 @@ impl MiniMaxAdapter {
         }
 
         if !http_status.is_success() {
-            return Err(map_http_status(http_status, "轮询 MiniMax 设备授权"));
+            return Err(map_http_status(http_status, "MiniMax device authorization"));
         }
 
         let access_token = body
@@ -624,7 +624,7 @@ impl MiniMaxAdapter {
             })?;
         let status = resp.status();
         if !status.is_success() {
-            return Err(map_http_status(status, "获取 MiniMax 账号信息"));
+            return Err(map_http_status(status, "MiniMax account info"));
         }
         let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
@@ -1121,7 +1121,7 @@ impl MiniMaxAdapter {
                     message: "ERR_MINIMAX_REFRESH_TOKEN_INVALID".into(),
                 });
             }
-            return Err(map_http_status(status, "刷新 MiniMax 登录态"));
+            return Err(map_http_status(status, "MiniMax sign-in refresh"));
         }
 
         let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {
@@ -1506,7 +1506,7 @@ impl ToolAdapter for MiniMaxAdapter {
         );
 
         let reward_summary = if confirmed_claimed && points > 0 {
-            format!("成功领取 {points} 积分")
+            format!("ERR_MINIMAX_CLAIM_SUCCESS|{points}")
         } else if confirmed_claimed {
             "每日签到已完成".into()
         } else {

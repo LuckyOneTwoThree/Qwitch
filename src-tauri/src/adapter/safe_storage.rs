@@ -28,7 +28,7 @@ pub(crate) const SAFE_STORAGE_IV: [u8; 16] = [b' '; 16];
 fn unsupported_platform() -> AdapterError {
     AdapterError::Unified {
         code: UnifiedErrorCode::UnsupportedCapability,
-        message: "当前平台不支持读取客户端 safeStorage 凭据（仅 macOS 可复现）".into(),
+        message: "ERR_SAFE_STORAGE_UNSUPPORTED".into(),
     }
 }
 

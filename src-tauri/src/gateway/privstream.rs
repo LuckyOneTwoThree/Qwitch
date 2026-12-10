@@ -430,7 +430,7 @@ pub(crate) fn sse_response(
         .header("content-type", "text/event-stream; charset=utf-8")
         .header("cache-control", "no-cache")
         .body(reqwest::Body::wrap_stream(stream))
-        .map_err(|e| format!("构造私有协议 SSE 响应失败: {e}"))?;
+        .map_err(|e| format!("ERR_PRIVSTREAM_SSE_CONSTRUCT_FAILED|{e}"))?;
     Ok(reqwest::Response::from(http_resp))
 }
 

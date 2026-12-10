@@ -120,7 +120,7 @@ fn qoder_rsa_pubkey() -> Result<&'static PublicKey, String> {
     CACHED_RSA_PUBKEY
         .get_or_init(|| {
             PublicKey::from_public_key_pem(QODER_RSA_PUBLIC_KEY)
-                .map_err(|e| format!("解析 Qoder RSA 公钥失败: {e}"))
+                .map_err(|e| format!("ERR_QODER_RSA_PUBLIC_KEY_PARSE_FAILED|{e}"))
         })
         .as_ref()
         .map_err(Clone::clone)
@@ -152,7 +152,7 @@ fn user_blob(uid: &str, name: &str, email: &str, access: &str) -> Result<(String
     let pubkey = qoder_rsa_pubkey()?;
     let wrapped = pubkey
         .pkcs1v15_encrypt(&key)
-        .map_err(|e| format!("RSA 包裹 AES 密钥失败: {e}"))?;
+        .map_err(|e| format!("ERR_QODER_RSA_WRAP_FAILED|{e}"))?;
     Ok((info, BASE64.encode(wrapped)))
 }
 

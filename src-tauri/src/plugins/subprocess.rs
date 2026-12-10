@@ -50,7 +50,7 @@ async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
         let available = reader
             .fill_buf()
             .await
-            .map_err(|e| format!("读取插件输出失败: {e}"))?;
+            .map_err(|e| format!("ERR_PLUGIN_OUTPUT_READ_FAILED|{e}"))?;
         if available.is_empty() {
             if buf.is_empty() {
                 return Ok(None);
@@ -162,7 +162,7 @@ fn ensure_ok_result(value: &Value, method: &str) -> Result<(), AdapterError> {
     } else {
         Err(AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("插件 {method} 返回失败"),
+            message: format!("ERR_PLUGIN_METHOD_FAILED|{method}"),
         })
     }
 }
@@ -174,7 +174,7 @@ fn credential_from_value(
     let cred: CredentialEnvelope =
         serde_json::from_value(value).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("解析插件返回的凭据失败: {e}"),
+            message: format!("ERR_PLUGIN_CREDENTIAL_PARSE_FAILED|{e}"),
         })?;
     if cred.tool_id != expected_tool_id {
         return Err(AdapterError::Unified {

@@ -467,10 +467,10 @@ pub async fn start_webview_oauth(
         "trae_cn" => {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
-                .map_err(|e| format!("启动 Trae 本地回调监听失败: {e}"))?;
+                .map_err(|e| format!("ERR_OAUTH_TRAE_CALLBACK_LISTEN_FAILED|{e}"))?;
             let callback_port = listener
                 .local_addr()
-                .map_err(|e| format!("获取 Trae 回调端口失败: {e}"))?
+                .map_err(|e| format!("ERR_OAUTH_TRAE_CALLBACK_PORT_FAILED|{e}"))?
                 .port();
             let flow = TraeAdapter::create_oauth_flow(callback_port).map_err(|e| format!("{e}"))?;
             (
@@ -520,7 +520,7 @@ pub async fn start_webview_oauth(
             let port = crate::adapter::codex_sub::CODEX_CALLBACK_PORT;
             let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
                 .await
-                .map_err(|e| format!("启动 Codex 本地回调监听 (127.0.0.1:{port}) 失败: {e}"))?;
+                .map_err(|e| format!("ERR_OAUTH_CODEX_CALLBACK_LISTEN_FAILED|{port} / {e}"))?;
             let flow = CodexSubAdapter::create_oauth_flow(port).map_err(|e| format!("{e}"))?;
             (
                 flow.auth_url.clone(),
@@ -547,13 +547,13 @@ pub async fn start_webview_oauth(
     let allowed_hosts = allowed_oauth_hosts(&tool_id);
     let parsed_url: tauri::Url = login_url
         .parse()
-        .map_err(|e| format!("URL 解析失败: {e}"))?;
+        .map_err(|e| format!("ERR_OAUTH_URL_PARSE_FAILED|{e}"))?;
     if !is_allowed_oauth_url(&parsed_url, allowed_hosts) {
         return Err(format!("ERR_OAUTH_URL_NOT_ALLOWED|{parsed_url}"));
     }
 
     let adapter = super::tool_adapter(&state, &tool_id)
-        .ok_or_else(|| format!("适配器 {tool_id} 尚未注册"))?;
+        .ok_or_else(|| format!("ERR_ADAPTER_NOT_REGISTERED|{tool_id}"))?;
 
     let db = Arc::clone(&state.db);
     let host_arc = Arc::clone(&state.host);
@@ -622,12 +622,12 @@ pub async fn start_webview_oauth(
             adapter.manifest().name,
             auth.user_code
         ),
-        _ => format!("Qwitch 内置授权登录 - {}", adapter.manifest().name),
+        _ => format!("ERR_OAUTH_WINDOW_TITLE|{}", adapter.manifest().name),
     };
 
     let blank_url: tauri::Url = "about:blank"
         .parse()
-        .map_err(|e| format!("构造空白授权初始地址失败: {e}"))?;
+        .map_err(|e| format!("ERR_OAUTH_BLANK_AUTH_URL_FAILED|{e}"))?;
 
     let mut builder = WebviewWindowBuilder::new(&app, &win_label, WebviewUrl::External(blank_url))
         .title(window_title)
@@ -914,7 +914,7 @@ pub async fn start_webview_oauth(
 
     let oauth_win = builder
         .build()
-        .map_err(|e| format!("打开内置授权窗口失败: {e}"))?;
+        .map_err(|e| format!("ERR_OAUTH_WINDOW_OPEN_FAILED|{e}"))?;
     let _ = oauth_win.clear_all_browsing_data();
     if let Err(e) = oauth_win.navigate(parsed_url) {
         let _ = oauth_win.close();
@@ -1610,7 +1610,7 @@ pub async fn start_webview_oauth(
                                 if flow_seq.load(Ordering::SeqCst) == flow_id {
                                     let _ = app_handle.emit(
                                         "qwitch://oauth-error",
-                                        format!("claude auth login 未完成 (status: {status})"),
+                                        format!("ERR_OAUTH_CLAUDE_LOGIN_INCOMPLETE|{status}"),
                                     );
                                     if let Some(win) = app_handle.get_webview_window(&win_label) {
                                         let _ = win.close();
@@ -1628,7 +1628,7 @@ pub async fn start_webview_oauth(
                             if flow_seq.load(Ordering::SeqCst) == flow_id {
                                 let _ = app_handle.emit(
                                     "qwitch://oauth-error",
-                                    format!("等待 claude auth login 失败: {err}"),
+                                    format!("ERR_OAUTH_CLAUDE_LOGIN_WAIT_FAILED|{err}"),
                                 );
                                 if let Some(win) = app_handle.get_webview_window(&win_label) {
                                     let _ = win.close();

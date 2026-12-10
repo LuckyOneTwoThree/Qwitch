@@ -74,16 +74,16 @@ fn extract_zip_to(zip_path: &Path, dest: &Path) -> Result<(), String> {
     const SMALL_FILE_CAP: u64 = 16 * 1024 * 1024;
     const VSCDB_FILE_CAP: u64 = 128 * 1024 * 1024;
 
-    let meta = std::fs::metadata(zip_path).map_err(|e| format!("读取压缩包信息失败: {e}"))?;
+    let meta = std::fs::metadata(zip_path).map_err(|e| format!("ERR_PROFILE_ARCHIVE_METADATA_FAILED|{e}"))?;
     if meta.len() > MAX_ZIP_FILE_BYTES {
         return Err("ERR_PROFILE_ZIP_TOO_LARGE".into());
     }
 
-    std::fs::create_dir_all(dest).map_err(|e| format!("创建解压目录失败: {e}"))?;
+    std::fs::create_dir_all(dest).map_err(|e| format!("ERR_PROFILE_EXTRACT_DIR_CREATE_FAILED|{e}"))?;
     set_private_dir_perms(dest);
 
-    let file = std::fs::File::open(zip_path).map_err(|e| format!("打开导出包失败: {e}"))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("无效的 zip 导出包: {e}"))?;
+    let file = std::fs::File::open(zip_path).map_err(|e| format!("ERR_PROFILE_ARCHIVE_OPEN_FAILED|{e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("ERR_PROFILE_ARCHIVE_INVALID|{e}"))?;
 
     if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err("ERR_PROFILE_ZIP_TOO_MANY_ENTRIES".into());
@@ -94,7 +94,7 @@ fn extract_zip_to(zip_path: &Path, dest: &Path) -> Result<(), String> {
     for i in 0..archive.len() {
         let entry = archive
             .by_index(i)
-            .map_err(|e| format!("读取导出包条目失败: {e}"))?;
+            .map_err(|e| format!("ERR_PROFILE_ARCHIVE_ENTRY_READ_FAILED|{e}"))?;
 
         if entry.enclosed_name().is_none() {
             return Err("ERR_PROFILE_ZIP_UNSAFE_PATH".into());
@@ -102,7 +102,7 @@ fn extract_zip_to(zip_path: &Path, dest: &Path) -> Result<(), String> {
 
         let entry_name = entry
             .name()
-            .map_err(|e| format!("读取导出包条目名称失败: {e}"))?;
+            .map_err(|e| format!("ERR_PROFILE_ARCHIVE_ENTRY_NAME_FAILED|{e}"))?;
         let parts: Vec<&str> = entry_name
             .split(['/', '\\'])
             .filter(|s| !s.is_empty())
@@ -152,7 +152,7 @@ fn extract_zip_to(zip_path: &Path, dest: &Path) -> Result<(), String> {
                     cur.push(comp);
                     if !cur.exists() {
                         std::fs::create_dir_all(&cur)
-                            .map_err(|e| format!("创建目标子目录失败: {e}"))?;
+                            .map_err(|e| format!("ERR_PROFILE_TARGET_DIR_CREATE_FAILED|{e}"))?;
                         set_private_dir_perms(&cur);
                     }
                 }
@@ -163,7 +163,7 @@ fn extract_zip_to(zip_path: &Path, dest: &Path) -> Result<(), String> {
         let mut buf = Vec::new();
         let written = limited
             .read_to_end(&mut buf)
-            .map_err(|e| format!("解压条目内容失败: {e}"))? as u64;
+            .map_err(|e| format!("ERR_PROFILE_ENTRY_EXTRACT_FAILED|{e}"))? as u64;
         if written > file_cap {
             return Err(format!("ERR_PROFILE_ZIP_BOMB|{}", target_rel.join("/")));
         }
@@ -173,7 +173,7 @@ fn extract_zip_to(zip_path: &Path, dest: &Path) -> Result<(), String> {
             return Err("ERR_PROFILE_ZIP_TOTAL_TOO_LARGE".into());
         }
 
-        std::fs::write(&target_path, &buf).map_err(|e| format!("写入解压文件失败: {e}"))?;
+        std::fs::write(&target_path, &buf).map_err(|e| format!("ERR_PROFILE_EXTRACT_WRITE_FAILED|{e}"))?;
         set_private_file_perms(&target_path);
     }
 
@@ -216,7 +216,7 @@ fn resolve_profile_root_input(input: &str) -> Result<(PathBuf, Option<TempDirGua
         return Err("ERR_PROFILE_PICK_ZIP_OR_FOLDER".into());
     }
     let root = find_storage_root(&p, 0).ok_or_else(|| {
-        "未在该文件夹（及其子目录）中找到 Trae CN 的 User/globalStorage/storage.json".to_string()
+        "ERR_PROFILE_TRAE_STORAGE_NOT_FOUND".to_string()
     })?;
     Ok((root, None))
 }
@@ -304,7 +304,7 @@ pub async fn inspect_profile_dir(
         })
     })
     .await
-    .map_err(|e| format!("预检任务异常中断: {e}"))?
+    .map_err(|e| format!("ERR_PROFILE_PRECHECK_FAILED|{e}"))?
 }
 
 /// 原生“选择文件夹”对话框（macOS 需在主线程执行 rfd 弹窗；Windows/Linux 使用异步弹窗并绑定父窗口）。
@@ -454,9 +454,9 @@ pub async fn launch_tool_profile(
     tokio::task::spawn_blocking(move || {
         let settings = load_app_settings(&db);
         let exe = resolve_client_executable(host.as_ref(), &settings, &tool_id)
-            .ok_or_else(|| format!("未检测到 {tool_id} 客户端安装路径，请先在设置中配置"))?;
+            .ok_or_else(|| format!("ERR_PROFILE_CLIENT_PATH_NOT_FOUND|{tool_id}"))?;
         let profile = PathBuf::from(dir);
-        std::fs::create_dir_all(&profile).map_err(|e| format!("创建 profile 目录失败: {e}"))?;
+        std::fs::create_dir_all(&profile).map_err(|e| format!("ERR_PROFILE_DIR_CREATE_FAILED|{e}"))?;
         let extensions_dir = profile.join("extensions");
         std::fs::create_dir_all(&extensions_dir).ok();
         let args = vec![
@@ -469,7 +469,7 @@ pub async fn launch_tool_profile(
         Ok(profile.to_string_lossy().to_string())
     })
     .await
-    .map_err(|e| format!("后台任务执行失败: {e}"))?
+    .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))?
 }
 
 #[cfg(test)]
@@ -605,5 +605,5 @@ pub async fn launch_tool_client(
         Ok(exe.to_string_lossy().to_string())
     })
     .await
-    .map_err(|e| format!("后台任务执行失败: {e}"))?
+    .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))?
 }

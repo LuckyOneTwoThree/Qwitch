@@ -30,11 +30,11 @@ impl DeclarativeEgressPlugin {
         let profile = manifest
             .egress_profile
             .as_ref()
-            .ok_or_else(|| format!("声明式出口插件 {} 缺少 egressProfile", manifest.id))?;
+            .ok_or_else(|| format!("ERR_DECLARATIVE_EGRESS_MISSING_PROFILE|{}", manifest.id))?;
         let http_spec = profile
             .declarative_http
             .as_ref()
-            .ok_or_else(|| format!("声明式出口插件 {} 缺少 declarativeHttp", manifest.id))?;
+            .ok_or_else(|| format!("ERR_DECLARATIVE_EGRESS_MISSING_HTTP|{}", manifest.id))?;
         let headers: Vec<(String, String)> = http_spec
             .extra_headers
             .iter()
@@ -178,7 +178,7 @@ fn resolve_anchor_and_rel(
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
-        .ok_or_else(|| "无法解析用户主目录（HOME/USERPROFILE 未设置）".to_string())?;
+        .ok_or_else(|| "ERR_DECLARATIVE_HOME_UNRESOLVED".to_string())?;
     let anchor = match prefix_kind {
         "appdata" => std::env::var_os("APPDATA")
             .map(PathBuf::from)
@@ -210,11 +210,11 @@ impl DeclarativeIngressPlugin {
         let profile = manifest
             .ingress_profile
             .as_ref()
-            .ok_or_else(|| format!("声明式入口插件 {} 缺少 ingressProfile", manifest.id))?;
+            .ok_or_else(|| format!("ERR_DECLARATIVE_INGRESS_MISSING_PROFILE|{}", manifest.id))?;
         let spec = profile
             .declarative_wiring
             .clone()
-            .ok_or_else(|| format!("声明式入口插件 {} 缺少 declarativeWiring", manifest.id))?;
+            .ok_or_else(|| format!("ERR_DECLARATIVE_INGRESS_MISSING_WIRING|{}", manifest.id))?;
         let protocol = profile
             .wire_protocols
             .first()
@@ -269,7 +269,7 @@ impl DeclarativeIngressPlugin {
         // 若 anchor 已存在，对最深已存在祖先做 canonicalize 归属校验
         if anchor.exists() {
             let canonical_anchor =
-                std::fs::canonicalize(&anchor).map_err(|e| format!("规范化配置根目录失败: {e}"))?;
+                std::fs::canonicalize(&anchor).map_err(|e| format!("ERR_DECLARATIVE_CONFIG_ROOT_CANONICALIZE_FAILED|{e}"))?;
             let mut ancestor = target.as_path();
             while !ancestor.exists() {
                 match ancestor.parent() {
@@ -279,7 +279,7 @@ impl DeclarativeIngressPlugin {
             }
             if ancestor.exists() {
                 let canonical_existing = std::fs::canonicalize(ancestor)
-                    .map_err(|e| format!("规范化目标路径失败: {e}"))?;
+                    .map_err(|e| format!("ERR_DECLARATIVE_TARGET_PATH_CANONICALIZE_FAILED|{e}"))?;
                 if !canonical_existing.starts_with(&canonical_anchor) {
                     return Err(format!("ERR_TARGET_PATH_ESCAPE|{}", target.display()));
                 }
@@ -319,7 +319,7 @@ impl DeclarativeIngressPlugin {
         let raw_path = self
             .configured_raw_paths()
             .get(idx)
-            .ok_or_else(|| format!("声明式入口 {} 缺少目标配置文件索引 {idx}", self.id))?;
+            .ok_or_else(|| format!("ERR_DECLARATIVE_TARGET_INDEX_MISSING|{} / {idx}", self.id))?;
         Self::resolve_path_checked(raw_path, base_dir_override)
     }
 
@@ -338,13 +338,13 @@ impl DeclarativeIngressPlugin {
         self.ensure_supported_format()?;
         let mut doc = if target.exists() {
             let raw = std::fs::read_to_string(target)
-                .map_err(|e| format!("读取配置 {} 失败: {e}", target.display()))?;
+                .map_err(|e| format!("ERR_DECLARATIVE_CONFIG_READ_FAILED|{} / {e}", target.display()))?;
             let stripped = strip_jsonc_comments(&raw);
             if stripped.trim().is_empty() {
                 json!({})
             } else {
                 serde_json::from_str::<Value>(&stripped)
-                    .map_err(|e| format!("解析 JSON/JSONC 配置 {} 失败: {e}", target.display()))?
+                    .map_err(|e| format!("ERR_DECLARATIVE_CONFIG_PARSE_FAILED|{} / {e}", target.display()))?
             }
         } else {
             json!({})
@@ -366,7 +366,7 @@ impl DeclarativeIngressPlugin {
         let target = self.target_path(base_dir_override)?;
         let existing = if target.exists() {
             std::fs::read_to_string(&target)
-                .map_err(|e| format!("读取配置 {} 失败: {e}", target.display()))?
+                .map_err(|e| format!("ERR_DECLARATIVE_CONFIG_READ_FAILED|{} / {e}", target.display()))?
         } else {
             String::new()
         };
@@ -375,7 +375,7 @@ impl DeclarativeIngressPlugin {
         let patched =
             if existing.trim().is_empty() || strip_jsonc_comments(&existing).trim().is_empty() {
                 let doc = self.render_patched_value(ctx, &target)?;
-                serde_json::to_string_pretty(&doc).map_err(|e| format!("序列化配置失败: {e}"))?
+                serde_json::to_string_pretty(&doc).map_err(|e| format!("ERR_DECLARATIVE_CONFIG_SERIALIZE_FAILED|{e}"))?
             } else {
                 patch_jsonc_preserving_comments(&existing, &self.rendered_patch_map(ctx))?
             };
@@ -1028,9 +1028,9 @@ impl<'a> JsoncParser<'a> {
                     return Err("ERR_JSONC_VALUE_INVALID".into());
                 }
                 let token = std::str::from_utf8(&self.src[start..self.pos])
-                    .map_err(|_| "JSONC 值不是合法 UTF-8".to_string())?;
+                    .map_err(|_| "ERR_DECLARATIVE_JSONC_VALUE_NOT_UTF8".to_string())?;
                 serde_json::from_str::<Value>(token)
-                    .map_err(|e| format!("JSONC 值 `{token}` 不合法: {e}"))?;
+                    .map_err(|e| format!("ERR_DECLARATIVE_JSONC_VALUE_INVALID|{token} / {e}"))?;
                 Ok(JsoncNode {
                     start,
                     end: self.pos,
@@ -1060,9 +1060,9 @@ impl<'a> JsoncParser<'a> {
                     let key_start = self.pos;
                     let key_end = self.scan_string()?;
                     let key_raw = std::str::from_utf8(&self.src[key_start..key_end])
-                        .map_err(|_| "JSONC 键不是合法 UTF-8".to_string())?;
+                        .map_err(|_| "ERR_DECLARATIVE_JSONC_KEY_NOT_UTF8".to_string())?;
                     let key = serde_json::from_str::<String>(key_raw)
-                        .map_err(|e| format!("JSONC 键 {key_raw} 不合法: {e}"))?;
+                        .map_err(|e| format!("ERR_DECLARATIVE_JSONC_KEY_INVALID|{key_raw} / {e}"))?;
                     self.skip_trivia()?;
                     if self.peek() != Some(b':') {
                         return Err(format!("ERR_JSONC_MISSING_COLON|{key}"));
@@ -1256,7 +1256,7 @@ pub fn patch_jsonc_preserving_comments(
         }
         let value = set_keys
             .get(key)
-            .ok_or_else(|| format!("缺少键 {key} 的补丁值"))?;
+            .ok_or_else(|| format!("ERR_DECLARATIVE_PATCH_VALUE_MISSING|{key}"))?;
         text = patch_one_jsonc(&text, &parts, value)?;
     }
     Ok(text)

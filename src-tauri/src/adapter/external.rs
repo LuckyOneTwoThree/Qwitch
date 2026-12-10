@@ -191,13 +191,13 @@ impl ExternalAdapter {
             if !is_valid_entry(&self.adapter_dir, &self.entry) {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: format!("外部适配器 {} 入口校验失败，已拒绝执行", self.manifest.id),
+                    message: format!("ERR_EXTERNAL_ADAPTER_ENTRY_CHECK_FAILED|{}", self.manifest.id),
                 });
             }
             let actual_hash =
                 adapter_content_hash(&self.adapter_dir).map_err(|e| AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: format!("外部适配器 {} 完整性校验失败: {e}", self.manifest.id),
+                    message: format!("ERR_EXTERNAL_ADAPTER_INTEGRITY_FAILED|{} / {e}", self.manifest.id),
                 })?;
             if !actual_hash.eq_ignore_ascii_case(expected_hash) {
                 return Err(AdapterError::Unified {
@@ -219,7 +219,7 @@ impl ExternalAdapter {
         };
         let mut req_line = serde_json::to_vec(&req).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("序列化 JSON-RPC 请求失败: {e}"),
+            message: format!("ERR_EXTERNAL_JSONRPC_SERIALIZE_FAILED|{e}"),
         })?;
         req_line.push(b'\n');
 
@@ -242,7 +242,7 @@ impl ExternalAdapter {
 
         let mut child = cmd.spawn().map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("启动外部适配器 {} 失败: {e}", self.manifest.id),
+            message: format!("ERR_EXTERNAL_ADAPTER_START_FAILED|{} / {e}", self.manifest.id),
         })?;
 
         let timeout = Duration::from_millis(self.timeout_ms);
@@ -297,7 +297,7 @@ impl ExternalAdapter {
             Ok(Err(e)) => {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: format!("外部适配器执行异常: {e}"),
+                    message: format!("ERR_EXTERNAL_ADAPTER_EXEC_FAILED|{e}"),
                 });
             }
             Err(_) => {
@@ -316,7 +316,7 @@ impl ExternalAdapter {
         if stdout_bytes.len() as u64 > MAX_ADAPTER_OUTPUT_BYTES {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("外部适配器 {} 输出超过 1MB 上限，已中止", self.manifest.id),
+                message: format!("ERR_EXTERNAL_ADAPTER_OUTPUT_LIMIT|{}", self.manifest.id),
             });
         }
 
@@ -351,7 +351,7 @@ impl ExternalAdapter {
         let resp: JsonRpcResponse =
             serde_json::from_str(last_line).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("解析外部适配器响应失败: {e}{}", stderr_snippet()),
+                message: format!("ERR_EXTERNAL_ADAPTER_RESPONSE_PARSE_FAILED|{e}{}", stderr_snippet()),
             })?;
 
         let matches = resp
@@ -374,7 +374,7 @@ impl ExternalAdapter {
                 code: Self::map_error_code(err.code.as_deref()),
                 message: err
                     .message
-                    .unwrap_or_else(|| "外部适配器返回错误".to_string()),
+                    .unwrap_or_else(|| "ERR_EXTERNAL_ADAPTER_RETURNED_ERROR".to_string()),
             });
         }
 
@@ -417,7 +417,7 @@ impl ToolAdapter for ExternalAdapter {
         let env: CredentialEnvelope =
             serde_json::from_value(res).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!("外部适配器返回凭据格式无效: {e}"),
+                message: format!("ERR_EXTERNAL_CREDENTIAL_INVALID|{e}"),
             })?;
         self.validate_envelope_tool_id(env)
     }
@@ -435,7 +435,7 @@ impl ToolAdapter for ExternalAdapter {
         let env: CredentialEnvelope =
             serde_json::from_value(res).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!("外部适配器解析 Token 失败: {e}"),
+                message: format!("ERR_EXTERNAL_TOKEN_PARSE_FAILED|{e}"),
             })?;
         self.validate_envelope_tool_id(env)
     }
@@ -449,7 +449,7 @@ impl ToolAdapter for ExternalAdapter {
             .await?;
         serde_json::from_value(res).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("外部适配器返回额度格式无效: {e}"),
+            message: format!("ERR_EXTERNAL_QUOTA_INVALID|{e}"),
         })
     }
 
@@ -466,7 +466,7 @@ impl ToolAdapter for ExternalAdapter {
             .await?;
         serde_json::from_value(res).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("外部适配器返回领取结果格式无效: {e}"),
+            message: format!("ERR_EXTERNAL_CLAIM_RESULT_INVALID|{e}"),
         })
     }
 
@@ -667,12 +667,12 @@ fn collect_adapter_files_for_hash(
     out: &mut Vec<(String, Vec<u8>)>,
 ) -> Result<(), String> {
     let entries =
-        std::fs::read_dir(dir).map_err(|e| format!("读取插件目录失败 {}: {e}", dir.display()))?;
+        std::fs::read_dir(dir).map_err(|e| format!("ERR_PLUGIN_DIR_READ_FAILED|{} / {e}", dir.display()))?;
     for entry in entries {
-        let entry = entry.map_err(|e| format!("遍历插件目录失败: {e}"))?;
+        let entry = entry.map_err(|e| format!("ERR_PLUGIN_DIR_ITER_FAILED|{e}"))?;
         let path = entry.path();
         let meta = std::fs::symlink_metadata(&path)
-            .map_err(|e| format!("读取插件文件元数据失败 {}: {e}", path.display()))?;
+            .map_err(|e| format!("ERR_PLUGIN_METADATA_READ_FAILED|{} / {e}", path.display()))?;
         if meta.file_type().is_symlink() {
             return Err(format!("ERR_PLUGIN_DIR_SYMLINK|{}", path.display()));
         }
@@ -688,18 +688,18 @@ fn collect_adapter_files_for_hash(
             let len = meta.len();
             *total_bytes = total_bytes
                 .checked_add(len)
-                .ok_or_else(|| "外部插件总大小溢出".to_string())?;
+                .ok_or_else(|| "ERR_EXTERNAL_PLUGIN_SIZE_OVERFLOW".to_string())?;
             if *total_bytes > MAX_HASH_TOTAL_BYTES {
                 return Err("ERR_PLUGIN_DIR_TOO_LARGE".into());
             }
             let canon_file = std::fs::canonicalize(&path)
-                .map_err(|e| format!("解析插件文件路径失败 {}: {e}", path.display()))?;
+                .map_err(|e| format!("ERR_EXTERNAL_PLUGIN_PATH_PARSE_FAILED|{} / {e}", path.display()))?;
             if !canon_file.starts_with(canon_root) {
                 return Err(format!("ERR_EXTERNAL_FILE_ESCAPES_ROOT|{}", path.display()));
             }
             let rel = path
                 .strip_prefix(root)
-                .map_err(|_| "计算插件相对路径失败".to_string())?;
+                .map_err(|_| "ERR_EXTERNAL_PLUGIN_RELATIVE_PATH_FAILED".to_string())?;
             let rel_norm = rel
                 .components()
                 .filter_map(|c| match c {
@@ -709,7 +709,7 @@ fn collect_adapter_files_for_hash(
                 .collect::<Vec<_>>()
                 .join("/");
             let bytes = std::fs::read(&path)
-                .map_err(|e| format!("读取插件文件失败 {}: {e}", path.display()))?;
+                .map_err(|e| format!("ERR_PLUGIN_FILE_READ_FAILED|{} / {e}", path.display()))?;
             out.push((rel_norm, bytes));
         } else {
             return Err(format!("ERR_EXTERNAL_UNUSUAL_FILE|{}", path.display()));
@@ -721,7 +721,7 @@ fn collect_adapter_files_for_hash(
 /// 计算外部插件目录的内容 SHA-256 哈希，用于信任固定与篡改检测。
 pub fn adapter_content_hash(adapter_dir: &Path) -> Result<String, String> {
     let canon_root = std::fs::canonicalize(adapter_dir)
-        .map_err(|e| format!("无法解析外部插件目录 {}: {e}", adapter_dir.display()))?;
+        .map_err(|e| format!("ERR_EXTERNAL_PLUGIN_DIR_RESOLVE_FAILED|{} / {e}", adapter_dir.display()))?;
     let mut files = Vec::new();
     let mut total_bytes = 0u64;
     collect_adapter_files_for_hash(

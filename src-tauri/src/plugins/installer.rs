@@ -27,14 +27,14 @@ pub fn plugins_root_dir(data_dir: &Path) -> PathBuf {
 pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), String> {
     let manifest_path = dir.join("manifest.json");
     let meta = std::fs::symlink_metadata(&manifest_path)
-        .map_err(|_| "插件目录缺少 manifest.json".to_string())?;
+        .map_err(|_| "ERR_PLUGIN_MANIFEST_MISSING".to_string())?;
     if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_MANIFEST_BYTES {
         return Err("ERR_MANIFEST_INVALID".into());
     }
     let bytes =
-        std::fs::read(&manifest_path).map_err(|e| format!("读取 manifest.json 失败: {e}"))?;
+        std::fs::read(&manifest_path).map_err(|e| format!("ERR_PLUGIN_FILE_READ_FAILED|{e}"))?;
     let manifest: PluginManifest =
-        serde_json::from_slice(&bytes).map_err(|e| format!("解析 manifest.json 失败: {e}"))?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("ERR_PLUGIN_JSON_PARSE_FAILED|{e}"))?;
 
     if !is_valid_plugin_id(&manifest.id) {
         return Err(format!("ERR_PLUGIN_ID_ILLEGAL|{}", manifest.id));
@@ -74,7 +74,7 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
         let entry = manifest
             .entry
             .as_ref()
-            .ok_or_else(|| "subprocess 类型插件必须声明 entry".to_string())?;
+            .ok_or_else(|| "ERR_PLUGIN_SUBPROCESS_ENTRY_MISSING".to_string())?;
         if !is_valid_entry_command(dir, &entry.command)
             || !is_valid_entry_args(dir, &entry.command, &entry.args)
         {
@@ -114,7 +114,7 @@ fn validate_min_qwitch_version(manifest: &PluginManifest) -> Result<(), String> 
         )
     })?;
     let current = semver::Version::parse(env!("CARGO_PKG_VERSION"))
-        .map_err(|e| format!("读取当前 Qwitch 版本失败：{e}"))?;
+        .map_err(|e| format!("ERR_PLUGIN_CURRENT_VERSION_READ_FAILED|{e}"))?;
     if current < min {
         return Err(format!(
             "ERR_PLUGIN_MIN_VERSION|{} ({min} → {current})",
@@ -126,9 +126,9 @@ fn validate_min_qwitch_version(manifest: &PluginManifest) -> Result<(), String> 
 
 fn create_staging_dir(data_dir: &Path) -> Result<PathBuf, String> {
     let root = plugins_root_dir(data_dir);
-    std::fs::create_dir_all(&root).map_err(|e| format!("创建插件目录失败: {e}"))?;
+    std::fs::create_dir_all(&root).map_err(|e| format!("ERR_PLUGIN_DIR_CREATE_FAILED|{e}"))?;
     let staging = root.join(format!(".staging-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&staging).map_err(|e| format!("创建临时暂存目录失败: {e}"))?;
+    std::fs::create_dir_all(&staging).map_err(|e| format!("ERR_PLUGIN_DIR_CREATE_FAILED|{e}"))?;
     Ok(staging)
 }
 
@@ -163,7 +163,7 @@ fn maybe_unwrap_single_root(staging_dir: &Path) -> Result<(), String> {
         return Ok(());
     }
     let entries: Vec<PathBuf> = std::fs::read_dir(staging_dir)
-        .map_err(|e| format!("读取暂存目录失败: {e}"))?
+        .map_err(|e| format!("ERR_PLUGIN_STAGING_READ_FAILED|{e}"))?
         .flatten()
         .map(|e| e.path())
         .filter(|p| {
@@ -176,12 +176,12 @@ fn maybe_unwrap_single_root(staging_dir: &Path) -> Result<(), String> {
     if entries.len() == 1 && entries[0].is_dir() && entries[0].join("manifest.json").is_file() {
         let inner = &entries[0];
         let tmp_inner = staging_dir.join(format!(".unwrap-{}", Uuid::new_v4()));
-        std::fs::rename(inner, &tmp_inner).map_err(|e| format!("剥离外层目录失败: {e}"))?;
-        for child in std::fs::read_dir(&tmp_inner).map_err(|e| format!("读取内层目录失败: {e}"))?
+        std::fs::rename(inner, &tmp_inner).map_err(|e| format!("ERR_PLUGIN_STRIP_WRAPPER_FAILED|{e}"))?;
+        for child in std::fs::read_dir(&tmp_inner).map_err(|e| format!("ERR_PLUGIN_INNER_DIR_READ_FAILED|{e}"))?
         {
-            let child = child.map_err(|e| format!("遍历内层目录失败: {e}"))?;
+            let child = child.map_err(|e| format!("ERR_PLUGIN_INNER_DIR_ITER_FAILED|{e}"))?;
             let target = staging_dir.join(child.file_name());
-            std::fs::rename(child.path(), target).map_err(|e| format!("提升内层文件失败: {e}"))?;
+            std::fs::rename(child.path(), target).map_err(|e| format!("ERR_PLUGIN_INNER_FILE_PROMOTE_FAILED|{e}"))?;
         }
         let _ = std::fs::remove_dir_all(&tmp_inner);
     }
@@ -196,9 +196,9 @@ pub fn stage_zip_plugin(
     let staging_dir = create_staging_dir(data_dir)?;
     let res = (|| -> Result<StagedPlugin, String> {
         let file = std::fs::File::open(zip_path)
-            .map_err(|e| format!("打开 ZIP 文件失败 {}: {e}", zip_path.display()))?;
+            .map_err(|e| format!("ERR_PLUGIN_ZIP_OPEN_FAILED|{} / {e}", zip_path.display()))?;
         let mut archive =
-            zip::ZipArchive::new(file).map_err(|e| format!("无效的 ZIP 压缩包: {e}"))?;
+            zip::ZipArchive::new(file).map_err(|e| format!("ERR_PLUGIN_ZIP_INVALID|{e}"))?;
 
         const MAX_PLUGIN_ARCHIVE_ENTRIES: usize = MAX_PLUGIN_FILES * 4;
         if archive.len() > MAX_PLUGIN_ARCHIVE_ENTRIES {
@@ -214,7 +214,7 @@ pub fn stage_zip_plugin(
         for i in 0..archive.len() {
             let mut entry = archive
                 .by_index(i)
-                .map_err(|e| format!("读取 ZIP 条目失败: {e}"))?;
+                .map_err(|e| format!("ERR_PLUGIN_ZIP_ENTRY_READ_FAILED|{e}"))?;
 
             // 防线 1：Zip Slip 路径穿越防护
             let Some(rel_path) = entry.enclosed_name() else {
@@ -250,7 +250,7 @@ pub fn stage_zip_plugin(
                     return Err(format!("ERR_ZIP_TOO_MANY_DIRS|{MAX_PLUGIN_FILES}"));
                 }
                 std::fs::create_dir_all(&dest)
-                    .map_err(|e| format!("创建目录失败 {}: {e}", dest.display()))?;
+                    .map_err(|e| format!("ERR_PLUGIN_DIR_CREATE_FAILED|{} / {e}", dest.display()))?;
                 continue;
             }
 
@@ -261,20 +261,20 @@ pub fn stage_zip_plugin(
             }
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("创建父目录失败 {}: {e}", parent.display()))?;
+                    .map_err(|e| format!("ERR_PLUGIN_DIR_CREATE_FAILED|{} / {e}", parent.display()))?;
             }
 
             let mut out_file = std::fs::File::create(&dest)
-                .map_err(|e| format!("写入解压文件失败 {}: {e}", dest.display()))?;
+                .map_err(|e| format!("ERR_PLUGIN_EXTRACT_WRITE_FAILED|{} / {e}", dest.display()))?;
             let mut limited = (&mut entry).take(MAX_PLUGIN_SINGLE_FILE_BYTES + 1);
             let copied = std::io::copy(&mut limited, &mut out_file)
-                .map_err(|e| format!("解压文件内容失败 {}: {e}", rel_path.display()))?;
+                .map_err(|e| format!("ERR_PLUGIN_EXTRACT_CONTENT_FAILED|{} / {e}", rel_path.display()))?;
             if copied > MAX_PLUGIN_SINGLE_FILE_BYTES {
                 return Err(format!("ERR_ZIP_FILE_TOO_LARGE|{}", rel_path.display()));
             }
             total_bytes = total_bytes
                 .checked_add(copied)
-                .ok_or_else(|| "ZIP 解压体积溢出".to_string())?;
+                .ok_or_else(|| "ERR_PLUGIN_ZIP_EXPAND_TOO_LARGE".to_string())?;
             if total_bytes > MAX_PLUGIN_TOTAL_BYTES {
                 return Err("ERR_ZIP_TOTAL_TOO_LARGE".into());
             }
@@ -306,13 +306,13 @@ pub fn stage_json_plugin(
     builtin_ids: &HashSet<String>,
 ) -> Result<StagedPlugin, String> {
     let meta =
-        std::fs::symlink_metadata(json_path).map_err(|e| format!("读取插件文件失败: {e}"))?;
+        std::fs::symlink_metadata(json_path).map_err(|e| format!("ERR_PLUGIN_FILE_READ_FAILED|{e}"))?;
     if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_MANIFEST_BYTES {
         return Err("ERR_SINGLE_FILE_PLUGIN_INVALID".into());
     }
-    let bytes = std::fs::read(json_path).map_err(|e| format!("读取 JSON 失败: {e}"))?;
+    let bytes = std::fs::read(json_path).map_err(|e| format!("ERR_PLUGIN_FILE_READ_FAILED|{e}"))?;
     let manifest: PluginManifest =
-        serde_json::from_slice(&bytes).map_err(|e| format!("解析插件 JSON 失败: {e}"))?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("ERR_PLUGIN_JSON_PARSE_FAILED|{e}"))?;
     if manifest.transport != PluginTransport::Declarative {
         return Err("ERR_SINGLE_JSON_DECLARATIVE_ONLY".into());
     }
@@ -320,7 +320,7 @@ pub fn stage_json_plugin(
     let staging_dir = create_staging_dir(data_dir)?;
     let res = (|| -> Result<StagedPlugin, String> {
         std::fs::write(staging_dir.join("manifest.json"), &bytes)
-            .map_err(|e| format!("写入暂存 manifest.json 失败: {e}"))?;
+            .map_err(|e| format!("ERR_PLUGIN_STAGING_MANIFEST_WRITE_FAILED|{e}"))?;
         let (validated, content_hash) = validate_plugin_dir(&staging_dir)?;
         let overrides_builtin = builtin_ids.contains(&validated.id);
         Ok(StagedPlugin {
@@ -347,12 +347,12 @@ fn copy_dir_bounded(
     if depth > MAX_PLUGIN_DEPTH {
         return Err("ERR_PLUGIN_DIR_TOO_DEEP".into());
     }
-    std::fs::create_dir_all(dst).map_err(|e| format!("创建目标目录失败: {e}"))?;
-    for entry in std::fs::read_dir(src).map_err(|e| format!("读取插件目录失败: {e}"))? {
-        let entry = entry.map_err(|e| format!("遍历插件目录失败: {e}"))?;
+    std::fs::create_dir_all(dst).map_err(|e| format!("ERR_PLUGIN_DIR_CREATE_FAILED|{e}"))?;
+    for entry in std::fs::read_dir(src).map_err(|e| format!("ERR_PLUGIN_DIR_READ_FAILED|{e}"))? {
+        let entry = entry.map_err(|e| format!("ERR_PLUGIN_DIR_ITER_FAILED|{e}"))?;
         let path = entry.path();
         let meta = std::fs::symlink_metadata(&path)
-            .map_err(|e| format!("读取元数据失败 {}: {e}", path.display()))?;
+            .map_err(|e| format!("ERR_PLUGIN_METADATA_READ_FAILED|{} / {e}", path.display()))?;
         if meta.file_type().is_symlink() {
             return Err(format!("ERR_PLUGIN_DIR_SYMLINK|{}", path.display()));
         }
@@ -370,12 +370,12 @@ fn copy_dir_bounded(
             }
             *total_bytes = total_bytes
                 .checked_add(len)
-                .ok_or_else(|| "插件总大小溢出".to_string())?;
+                .ok_or_else(|| "ERR_PLUGIN_TOTAL_SIZE_OVERFLOW".to_string())?;
             if *total_bytes > MAX_PLUGIN_TOTAL_BYTES {
                 return Err("ERR_PLUGIN_DIR_TOO_LARGE".into());
             }
             std::fs::copy(&path, &target)
-                .map_err(|e| format!("复制文件失败 {}: {e}", path.display()))?;
+                .map_err(|e| format!("ERR_PLUGIN_FILE_COPY_FAILED|{} / {e}", path.display()))?;
         }
     }
     Ok(())
@@ -420,7 +420,7 @@ pub fn commit_staged_plugin(staged: StagedPlugin, data_dir: &Path) -> Result<Pat
             staged.manifest.id,
             Uuid::new_v4()
         ));
-        std::fs::rename(&final_dir, &bak).map_err(|e| format!("备份旧版插件目录失败: {e}"))?;
+        std::fs::rename(&final_dir, &bak).map_err(|e| format!("ERR_PLUGIN_BACKUP_OLD_DIR_FAILED|{e}"))?;
         Some(bak)
     } else {
         None
@@ -452,7 +452,7 @@ pub fn remove_external_plugin_dir(data_dir: &Path, plugin_id: &str) -> Result<bo
     if !dir.exists() {
         return Ok(false);
     }
-    std::fs::remove_dir_all(&dir).map_err(|e| format!("删除插件目录失败: {e}"))?;
+    std::fs::remove_dir_all(&dir).map_err(|e| format!("ERR_PLUGIN_DIR_DELETE_FAILED|{e}"))?;
     Ok(true)
 }
 

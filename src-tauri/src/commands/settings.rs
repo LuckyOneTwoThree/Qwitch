@@ -46,7 +46,7 @@ pub async fn list_adapters(state: State<'_, AppState>) -> Result<Vec<AdapterMani
         list
     })
     .await
-    .map_err(|e| format!("读取适配器列表任务失败: {e}"))
+    .map_err(|e| format!("ERR_ADAPTER_LIST_READ_FAILED|{e}"))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -85,7 +85,7 @@ pub async fn request_plugin_trust(
     let (plugin_dir, found) = plugins
         .into_iter()
         .find(|(_, m)| m.id == id)
-        .ok_or_else(|| format!("未找到外部插件 {id}"))?;
+        .ok_or_else(|| format!("ERR_EXTERNAL_PLUGIN_NOT_FOUND|{id}"))?;
     let content_hash = crate::adapter::external::adapter_content_hash(&plugin_dir)?;
     let hash_preview = content_hash.chars().take(12).collect::<String>();
     let entry_summary = if found.entry.args.is_empty() {
@@ -128,10 +128,10 @@ pub async fn request_plugin_trust(
         let result = dialog.show();
         let _ = tx.send(result == rfd::MessageDialogResult::Yes);
     })
-    .map_err(|e| format!("调度信任确认对话框失败: {e}"))?;
+    .map_err(|e| format!("ERR_TRUST_DIALOG_SCHEDULE_FAILED|{e}"))?;
     let confirmed = rx
         .await
-        .map_err(|e| format!("信任确认对话框执行失败: {e}"))?;
+        .map_err(|e| format!("ERR_TRUST_DIALOG_FAILED|{e}"))?;
 
     if !confirmed {
         return Err(crate::i18n::plugin_trust_cancelled(locale).into());
@@ -189,7 +189,7 @@ pub async fn list_external_adapters(
         Ok(list)
     })
     .await
-    .map_err(|e| format!("后台任务执行失败: {e}"))?
+    .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))?
 }
 
 #[tauri::command]
@@ -206,7 +206,7 @@ pub async fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettingsD
         Ok(settings)
     })
     .await
-    .map_err(|e| format!("后台任务执行失败: {e}"))?
+    .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))?
 }
 
 /// 校验并固定外部插件信任列表及内容哈希；返回需要新建/重签并经原生确认票据的插件 ID 及最终规范化后的结果。
@@ -268,7 +268,7 @@ fn resolve_trusted_adapters_and_hashes(
 
         let disk_hash = disk_hashes
             .get(id)
-            .ok_or_else(|| format!("未找到外部插件 {id}，无法固定信任哈希"))?
+            .ok_or_else(|| format!("ERR_EXTERNAL_PLUGIN_TRUST_HASH_MISSING|{id}"))?
             .clone();
         if let Some(req) = requested_hash {
             if !req.eq_ignore_ascii_case(&disk_hash) {
@@ -348,7 +348,7 @@ pub async fn save_app_settings(
             // 与启动前的复核保持一致：此处提前拒绝「指向系统二进制」等危险路径，
             // 让用户在设置保存阶段就得到明确反馈，而不是等到切号/启动时才失败。
             crate::platform::validate_client_executable(tool, p)
-                .map_err(|e| format!("工具 {tool} 的自定义客户端路径不可用：{e}"))?;
+                .map_err(|e| format!("ERR_CLIENT_PATH_UNAVAILABLE|{tool} / {e}"))?;
         }
         // 仅当“开机自启”发生变化时才重新配置，避免每次保存设置都触碰系统注册/或误报错
         if settings.launch_at_login != previous.launch_at_login {
@@ -412,7 +412,7 @@ pub async fn save_app_settings(
         Ok(settings)
     })
     .await
-    .map_err(|e| format!("后台任务执行失败: {e}"))?
+    .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))?
 }
 
 #[tauri::command]
@@ -442,7 +442,7 @@ pub async fn detect_client_status(
         })
     })
     .await
-    .map_err(|e| format!("探测客户端状态失败: {e}"))?
+    .map_err(|e| format!("ERR_CLIENT_STATUS_PROBE_FAILED|{e}"))?
 }
 
 /// 批量探测多个工具客户端的运行状态。
@@ -484,7 +484,7 @@ pub async fn detect_client_status_batch(
             .collect())
     })
     .await
-    .map_err(|e| format!("探测客户端状态失败: {e}"))?
+    .map_err(|e| format!("ERR_CLIENT_STATUS_PROBE_FAILED|{e}"))?
 }
 
 /// 校正“本机使用中”标记：纯本地只读探测各工具客户端当前真实登录账号，
@@ -547,7 +547,7 @@ pub async fn reconcile_active_accounts(
             (detected, logged_out)
         })
         .await
-        .map_err(|e| format!("探测本机活跃账号失败: {e}"))?;
+        .map_err(|e| format!("ERR_ACTIVE_ACCOUNT_PROBE_FAILED|{e}"))?;
 
     for (tool_id, uid) in detected {
         let trimmed = uid.trim();

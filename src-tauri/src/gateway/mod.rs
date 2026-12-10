@@ -1515,9 +1515,7 @@ fn diagnose_unmatched_model(pools: &[AccountPool], raw_model: &str) -> String {
     let trimmed = raw_model.trim();
     let (tool_id, bare) = crate::domain::split_scoped_model_id(trimmed);
     let Some(tool_id) = tool_id else {
-        return format!(
-            "号池里没有可用的模型 {trimmed}；请在「Agent 绑定」里为对应工具勾选并开放该模型"
-        );
+        return format!("ERR_GATEWAY_MODEL_NOT_AVAILABLE|{trimmed}");
     };
     let mut has_member = false;
     let mut has_member_with_models = false;
@@ -1530,16 +1528,12 @@ fn diagnose_unmatched_model(pools: &[AccountPool], raw_model: &str) -> String {
         }
     }
     if has_member && !has_member_with_models {
-        return format!(
-            "「{tool_id}」的账号已在号池里，但尚未开放任何模型，因此没有出口能处理 {bare}；请在「Agent 绑定 → {tool_id} → 勾选模型」中开放该模型后再请求"
-        );
+        return format!("ERR_GATEWAY_MODEL_NOT_ENABLED|{tool_id} / {bare}");
     }
     if has_member {
-        return format!(
-            "号池里的「{tool_id}」账号没有开放模型 {bare}；请在「Agent 绑定 → {tool_id} → 勾选模型」中开放该模型"
-        );
+        return format!("ERR_GATEWAY_MODEL_NOT_OPEN|{tool_id} / {bare}");
     }
-    format!("号池里没有「{tool_id}」的账号，无法处理模型 {trimmed}")
+    format!("ERR_GATEWAY_POOL_TOOL_NO_ACCOUNT|{tool_id} / {trimmed}")
 }
 
 /// 构造「请求的模型没有可用出口」的 404 响应体。
@@ -1754,8 +1748,8 @@ async fn forward_codex_own_signin_request(
 
     let mut resp = tokio::time::timeout(std::time::Duration::from_secs(120), req.send())
         .await
-        .map_err(|_| "Codex 自有账号直通上游响应头超时 (120s)".to_string())?
-        .map_err(|e| format!("Codex 自有账号直通上游失败: {e}"))?;
+        .map_err(|_| "ERR_GATEWAY_CODEX_TIMEOUT_120".to_string())?
+        .map_err(|e| format!("ERR_GATEWAY_CODEX_UPSTREAM_FAILED|{e}"))?;
     let status = resp.status();
     let status_code = status.as_u16();
     let status_line = format!(
@@ -1779,7 +1773,7 @@ async fn forward_codex_own_signin_request(
         );
         write_client_frame(stream, head.as_bytes())
             .await
-            .map_err(|e| format!("回写 Codex 客户端响应失败: {e}"))?;
+            .map_err(|e| format!("ERR_GATEWAY_CODEX_WRITEBACK_FAILED|{e}"))?;
         let mut total = 0usize;
         let keepalive_bytes = sse_keepalive_frame(WireProtocolKind::OpenaiResponses);
         let mut keepalive = tokio::time::interval(SSE_CLIENT_KEEPALIVE_INTERVAL);
@@ -1863,7 +1857,7 @@ async fn forward_codex_own_signin_request(
         &[("Cache-Control", "no-cache")],
     )
     .await
-    .map_err(|e| format!("回写 Codex 客户端响应失败: {e}"))?;
+    .map_err(|e| format!("ERR_GATEWAY_CODEX_WRITEBACK_FAILED|{e}"))?;
     Ok((status_code, resp_len))
 }
 
@@ -2436,16 +2430,16 @@ pub(crate) async fn send_with_head_timeout(
         Ok(Err(e)) => {
             let detail = format_reqwest_error_chain(e);
             if label.is_empty() {
-                Err(format!("上游请求失败: {detail}"))
+                Err(format!("ERR_GATEWAY_UPSTREAM_REQUEST_FAILED|{detail}"))
             } else {
-                Err(format!("{label}上游请求失败: {detail}"))
+                Err(format!("ERR_GATEWAY_UPSTREAM_REQUEST_FAILED|{label} / {detail}"))
             }
         }
         Err(_) => {
             if label.is_empty() {
-                Err("上游响应头超时（180s）".to_string())
+                Err("ERR_GATEWAY_UPSTREAM_HEADER_TIMEOUT_180".to_string())
             } else {
-                Err(format!("{label}上游响应头超时（180s）"))
+                Err(format!("ERR_GATEWAY_UPSTREAM_HEADER_TIMEOUT_180|{label}"))
             }
         }
     }
@@ -2796,7 +2790,7 @@ fn resolve_upstream_auth_with_default(
     default_base: &str,
 ) -> Result<UpstreamAuthResult, String> {
     let (token_opt, custom_base, extra_headers) = extract_bearer_and_base_url(cred);
-    let token = token_opt.ok_or_else(|| format!("账号 {} 缺少有效 API Token", member.label))?;
+    let token = token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
     let base_url = validate_custom_base_url(&member.label, custom_base, default_base.to_string())?;
     Ok((base_url, token, extra_headers))
 }
@@ -2838,7 +2832,7 @@ fn resolve_standard_http_auth(
     opts: &StandardHttpOptions<'_>,
 ) -> Result<StandardHttpAuthParts, String> {
     let (token_opt, custom_base, extra_headers) = extract_bearer_and_base_url(cred);
-    let token = token_opt.ok_or_else(|| format!("账号 {} 缺少有效 API Token", member.label))?;
+    let token = token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
     let mut allow_lan = opts.allow_lan_http;
     let mut cred_extra_headers: Vec<(String, String)> = Vec::new();
     if let CredentialPayload::Token { extra, .. } = &cred.payload {
@@ -3095,7 +3089,7 @@ pub(crate) async fn send_codearts_stream(
             body["max_tokens"] = serde_json::json!(65536u64);
         }
     }
-    let body_bytes = serde_json::to_vec(&body).map_err(|e| format!("序列化码道请求体失败: {e}"))?;
+    let body_bytes = serde_json::to_vec(&body).map_err(|e| format!("ERR_GATEWAY_CODEARTS_SERIALIZE_FAILED|{e}"))?;
     let bases = CodeArtsAdapter::snap_base_urls(cred);
     let mut last_err = String::new();
 
@@ -3115,10 +3109,10 @@ pub(crate) async fn send_codearts_stream(
         match tokio::time::timeout(SSE_RESPONSE_HEAD_TIMEOUT, req.send()).await {
             Ok(Ok(resp)) => return Ok(resp),
             Ok(Err(e)) => {
-                last_err = format!("码道上游请求失败: {}", format_reqwest_error_chain(e));
+                last_err = format!("ERR_GATEWAY_CODEARTS_REQUEST_FAILED|{}", format_reqwest_error_chain(e));
             }
             Err(_) => {
-                last_err = "码道上游响应头超时（180s）".to_string();
+                last_err = "ERR_GATEWAY_CODEARTS_HEADER_TIMEOUT_180".to_string();
             }
         }
     }
@@ -3574,7 +3568,7 @@ async fn send_trae_stream_buffered(
     use crate::adapter::trae::TraeAdapter;
 
     let (token_opt, custom_base, _extra) = extract_bearer_and_base_url(cred);
-    let token = token_opt.ok_or_else(|| format!("账号 {} 缺少有效 API Token", member.label))?;
+    let token = token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
     let host = validate_custom_base_url(
         &member.label,
         custom_base,
@@ -3747,7 +3741,7 @@ pub(crate) async fn send_trae_stream(
     }
 
     let (token_opt, custom_base, _extra) = extract_bearer_and_base_url(cred);
-    let token = token_opt.ok_or_else(|| format!("账号 {} 缺少有效 API Token", member.label))?;
+    let token = token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
     let host = validate_custom_base_url(
         &member.label,
         custom_base,
@@ -3947,7 +3941,7 @@ async fn send_qoder_stream_buffered(
     use crate::adapter::qoder_cosy;
 
     let (token_opt, custom_base, _extra) = extract_bearer_and_base_url(cred);
-    let token = token_opt.ok_or_else(|| format!("账号 {} 缺少有效 API Token", member.label))?;
+    let token = token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
     let api = validate_custom_base_url(
         &member.label,
         custom_base,
@@ -4055,7 +4049,7 @@ pub(crate) async fn send_qoder_stream(
     }
 
     let (token_opt, custom_base, _extra) = extract_bearer_and_base_url(cred);
-    let token = token_opt.ok_or_else(|| format!("账号 {} 缺少有效 API Token", member.label))?;
+    let token = token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
     let api = validate_custom_base_url(
         &member.label,
         custom_base,
@@ -13762,11 +13756,11 @@ mod tests {
         let pools = vec![pool];
         let msg = diagnose_unmatched_model(&pools, "workbuddy/deepseek-v4.1-flash");
         assert!(msg.contains("workbuddy"), "{msg}");
-        assert!(msg.contains("勾选模型"), "{msg}");
+        assert!(msg.contains("ERR_GATEWAY_MODEL_NOT_ENABLED"), "{msg}");
 
         // 该工具压根没有账号时，提示也要指向号池
         let msg2 = diagnose_unmatched_model(&pools, "qoder_cn/dfmodel");
-        assert!(msg2.contains("没有"), "{msg2}");
+        assert!(msg2.contains("ERR_GATEWAY_POOL_TOOL_NO_ACCOUNT"), "{msg2}");
     }
 
     #[test]

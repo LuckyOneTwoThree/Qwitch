@@ -162,11 +162,11 @@ impl QwitchDatabase {
     ) -> Result<ApiProviderRecord, StorageError> {
         let name = input.name.trim().to_string();
         if name.is_empty() {
-            return Err(StorageError::Validation("厂商名称不能为空".into()));
+            return Err(StorageError::Validation("ERR_API_PROVIDER_NAME_EMPTY".into()));
         }
         let base_url = input.base_url.trim().to_string();
         if base_url.is_empty() {
-            return Err(StorageError::Validation("Base URL 不能为空".into()));
+            return Err(StorageError::Validation("ERR_API_PROVIDER_BASE_URL_EMPTY".into()));
         }
         let now = Utc::now().to_rfc3339();
 
@@ -410,7 +410,7 @@ impl QwitchDatabase {
             .ok_or_else(|| StorageError::NotFound(format!("api_provider {}", input.provider_id)))?;
         let api_key = input.api_key.trim();
         if api_key.is_empty() {
-            return Err(StorageError::Validation("API Key 不能为空".into()));
+            return Err(StorageError::Validation("ERR_API_KEY_EMPTY".into()));
         }
 
         let uid_hash = crypto::compute_uid_hash_hmac(master_key, &provider.id, api_key);
@@ -536,7 +536,7 @@ impl QwitchDatabase {
             )?;
             let pm_id = format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]);
             let supported_models_json = serde_json::to_string(&models)
-                .map_err(|e| StorageError::Validation(format!("序列化模型列表失败: {e}")))?;
+                .map_err(|e| StorageError::Validation(format!("ERR_API_MODEL_LIST_SERIALIZE_FAILED|{e}")))?;
             tx.execute(
                 "INSERT INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",

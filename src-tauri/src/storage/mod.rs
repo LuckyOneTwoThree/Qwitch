@@ -1472,7 +1472,7 @@ impl QwitchDatabase {
                     .create_new(true)
                     .mode(0o600)
                     .open(&backup)
-                    .map_err(|e| StorageError::Crypto(format!("创建迁移备份文件失败: {e}")))?;
+                    .map_err(|e| StorageError::Crypto(format!("ERR_STORAGE_MIGRATION_BACKUP_FILE_FAILED|{e}")))?;
             }
             // 改用 SQLite 在线 Backup API 生成一致性快照（含 WAL 状态），
             // 避免 WAL 模式下直接 fs::copy 主库文件造成快照不一致/丢 WAL 页。
@@ -1480,12 +1480,12 @@ impl QwitchDatabase {
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             let backup_res = (|| -> Result<(), StorageError> {
                 let mut dest = Connection::open(&backup)
-                    .map_err(|e| StorageError::Crypto(format!("创建迁移备份库失败: {e}")))?;
+                    .map_err(|e| StorageError::Crypto(format!("ERR_STORAGE_MIGRATION_BACKUP_DB_FAILED|{e}")))?;
                 let backup_op = rusqlite::backup::Backup::new(&conn, &mut dest)
-                    .map_err(|e| StorageError::Crypto(format!("迁移前备份初始化失败: {e}")))?;
+                    .map_err(|e| StorageError::Crypto(format!("ERR_STORAGE_MIGRATION_BACKUP_INIT_FAILED|{e}")))?;
                 backup_op
                     .run_to_completion(5, std::time::Duration::from_millis(20), None)
-                    .map_err(|e| StorageError::Crypto(format!("迁移前备份数据库失败: {e}")))?;
+                    .map_err(|e| StorageError::Crypto(format!("ERR_STORAGE_MIGRATION_BACKUP_COPY_FAILED|{e}")))?;
                 Ok(())
             })();
             if let Err(e) = backup_res {
@@ -1658,7 +1658,7 @@ impl QwitchDatabase {
 
         if let Err(e) = std::fs::rename(&tmp, &path) {
             let _ = std::fs::remove_file(&tmp);
-            return Err(StorageError::Crypto(format!("替换密钥指纹文件失败: {e}")));
+            return Err(StorageError::Crypto(format!("ERR_STORAGE_KEY_FINGERPRINT_REPLACE_FAILED|{e}")));
         }
 
         // rename 后同步目录项，确保崩溃后目录条目也落盘（Unix 有效，Windows 忽略）
@@ -1756,7 +1756,7 @@ impl QwitchDatabase {
     ) -> Result<AccountSummary, StorageError> {
         let trimmed = label.trim();
         if trimmed.is_empty() {
-            return Err(StorageError::Crypto("账号备注不能为空".into()));
+            return Err(StorageError::Crypto("ERR_STORAGE_ACCOUNT_NOTE_EMPTY".into()));
         }
         {
             let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;

@@ -18,7 +18,7 @@ fn sync_api_providers_to_registry(
     let providers = db.list_api_providers().map_err(|e| e.to_string())?;
     let mut reg = plugins
         .write()
-        .map_err(|_| "插件注册表锁异常".to_string())?;
+        .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
     reg.sync_api_providers(&providers);
     sync_global_registry_snapshot(&reg);
     Ok(providers)
@@ -37,7 +37,7 @@ pub async fn list_api_providers_cmd(
     let db = Arc::clone(&state.db);
     tokio::task::spawn_blocking(move || db.list_api_providers().map_err(|e| e.to_string()))
         .await
-        .map_err(|e| format!("读取 API 厂商任务失败: {e}"))?
+        .map_err(|e| format!("ERR_API_PROVIDER_LIST_FAILED|{e}"))?
 }
 
 #[tauri::command]
@@ -57,7 +57,7 @@ pub async fn save_api_provider_cmd(
         Ok::<ApiProviderRecord, String>(saved)
     })
     .await
-    .map_err(|e| format!("保存 API 厂商任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_API_PROVIDER_SAVE_FAILED|{e}"))??;
     state.gateway.invalidate_routing_snapshot();
     emit_api_provider_events(&app);
     Ok(saved)
@@ -90,7 +90,7 @@ pub async fn delete_api_provider_cmd(
         Ok::<(), String>(())
     })
     .await
-    .map_err(|e| format!("删除 API 厂商任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_API_PROVIDER_DELETE_FAILED|{e}"))??;
     emit_api_provider_events(&app);
     Ok(())
 }
@@ -110,7 +110,7 @@ pub async fn toggle_api_provider_cmd(
         sync_api_providers_to_registry(&db, &plugins)
     })
     .await
-    .map_err(|e| format!("切换 API 厂商任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_API_PROVIDER_TOGGLE_FAILED|{e}"))??;
     state.gateway.invalidate_routing_snapshot();
     emit_api_provider_events(&app);
     Ok(providers)
@@ -281,7 +281,7 @@ pub async fn add_api_provider_key_cmd(
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("添加 API Key 任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_API_KEY_ADD_FAILED|{e}"))??;
     emit_api_provider_events(&app);
     Ok(summary)
 }
@@ -299,7 +299,7 @@ pub async fn update_api_provider_key_cmd(
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("更新 API Key 任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_API_KEY_UPDATE_FAILED|{e}"))??;
     emit_api_provider_events(&app);
     Ok(summary)
 }
@@ -321,7 +321,7 @@ pub async fn save_api_provider_models_cmd(
         Ok::<ApiProviderRecord, String>(saved)
     })
     .await
-    .map_err(|e| format!("保存 API 模型目录任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_API_MODEL_CATALOG_SAVE_FAILED|{e}"))??;
     emit_api_provider_events(&app);
     Ok(saved)
 }

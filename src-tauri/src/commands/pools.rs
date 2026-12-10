@@ -225,7 +225,7 @@ where
 {
     tokio::task::spawn_blocking(f)
         .await
-        .map_err(|e| format!("后台任务执行失败: {e}"))?
+        .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))?
 }
 
 /// 「改号池 / 改 Agent 绑定 → 重写客户端配置文件」这条链路的**全局写闸门**。
@@ -416,7 +416,7 @@ fn persist_probe_results(
                     tool_id: tool_id.clone(),
                     source: outcome.source.to_string(),
                     model_count: outcome.models.len(),
-                    error: Some(format!("写入模型缓存失败: {err}")),
+                    error: Some(format!("ERR_POOL_MODEL_CACHE_WRITE_FAILED|{err}")),
                 });
                 continue;
             }
@@ -494,7 +494,7 @@ pub async fn ensure_upstream_models_cmd(
     let (live_count, fallback_count, failed_count, _items) =
         tokio::task::spawn_blocking(move || persist_probe_results(&db, &run.results))
             .await
-            .map_err(|e| format!("写入探测缓存任务失败: {e}"))?;
+            .map_err(|e| format!("ERR_POOL_PROBE_CACHE_TASK_FAILED|{e}"))?;
 
     if probed_count > 0 {
         emit_workspace_updated(&app);
@@ -557,7 +557,7 @@ pub async fn check_gateway_port_available_cmd(
             return Ok(GatewayPortCheck {
                 available: true,
                 in_use_by_self: true,
-                message: "当前网关正在使用该端口".into(),
+                message: "ERR_GATEWAY_PORT_IN_USE_SELF".into(),
             });
         }
         match std::net::TcpListener::bind(("127.0.0.1", port)) {
@@ -566,7 +566,7 @@ pub async fn check_gateway_port_available_cmd(
                 Ok(GatewayPortCheck {
                     available: true,
                     in_use_by_self: false,
-                    message: "端口可用".into(),
+                    message: "ERR_GATEWAY_PORT_AVAILABLE".into(),
                 })
             }
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => Ok(GatewayPortCheck {
@@ -675,23 +675,32 @@ pub async fn update_gateway_port_cmd(
                 false
             };
 
-            let reason = if port_taken {
-                format!("端口 {port} 已被其它进程占用（切换过程中被抢占）")
-            } else {
-                format!("端口 {port} 启动失败：{e}")
-            };
-            return Err(if rollback_ok {
-                format!("{reason}；已回滚到 {old_port} 并恢复服务")
+            let code = if port_taken {
+                if rollback_ok {
+                    format!("ERR_GATEWAY_PORT_TAKEN_ROLLED_BACK|{port} / {old_port}")
+                } else {
+                    match set_port_err {
+                        Some(se) => format!(
+                            "ERR_GATEWAY_PORT_TAKEN_ROLLBACK_FAILED|{port} / {old_port} / {se}"
+                        ),
+                        None => format!(
+                            "ERR_GATEWAY_PORT_TAKEN_ROLLBACK_STILL_DOWN|{port} / {old_port}"
+                        ),
+                    }
+                }
+            } else if rollback_ok {
+                format!("ERR_GATEWAY_PORT_START_FAILED_ROLLED_BACK|{port} / {old_port} / {e}")
             } else {
                 match set_port_err {
                     Some(se) => format!(
-                        "{reason}；回滚到 {old_port} 失败（{se}），网关当前处于停止状态，请手动重新启用"
+                        "ERR_GATEWAY_PORT_START_FAILED_ROLLBACK_FAILED|{port} / {old_port} / {se}"
                     ),
                     None => format!(
-                        "{reason}；回滚到 {old_port} 后仍无法启动，网关当前处于停止状态，请手动重新启用"
+                        "ERR_GATEWAY_PORT_START_FAILED_ROLLBACK_STILL_DOWN|{port} / {old_port}"
                     ),
                 }
-            });
+            };
+            return Err(code);
         }
     }
     let db = Arc::clone(&state.db);
@@ -1096,12 +1105,12 @@ pub async fn inject_pool_member_cooldown(
         let pool = pools
             .iter()
             .find(|p| p.id == pool_id)
-            .ok_or_else(|| format!("找不到号池 {pool_id}"))?;
+            .ok_or_else(|| format!("ERR_POOL_NOT_FOUND|{pool_id}"))?;
         let member = pool
             .members
             .iter()
             .find(|m| m.id == member_id)
-            .ok_or_else(|| format!("找不到成员 {member_id}"))?;
+            .ok_or_else(|| format!("ERR_POOL_MEMBER_NOT_FOUND|{member_id}"))?;
         let until = chrono::Utc::now().timestamp_millis()
             + (pool.cooldown_seconds.clamp(10, 86_400) as i64) * 1000;
         gateway.set_member_cooldown(&member.account_id, until);
@@ -1492,7 +1501,7 @@ pub async fn repair_agent_drift_cmd(
             .map_err(|e| e.to_string())?
             .into_iter()
             .find(|b| b.agent_id == agent_id)
-            .ok_or_else(|| "Agent 尚未挂载任何号池".to_string())?;
+            .ok_or_else(|| "ERR_AGENT_NO_POOL_MOUNTED".to_string())?;
         apply_agent_wiring_for(
             &db,
             &master_key,
@@ -1539,7 +1548,7 @@ pub async fn restart_agent_client_cmd(
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await
-    .map_err(|e| format!("重启客户端任务异常中断：{e}"))??;
+    .map_err(|e| format!("ERR_CLIENT_RESTART_TASK_INTERRUPTED|{e}"))??;
     emit_workspace_updated(&app);
     Ok(ws)
 }
@@ -1732,7 +1741,7 @@ pub async fn set_agent_tool_models_batch_cmd(
             ensure_agent_dedicated_pool_without_binding_dispatch(&db, &master_key, &agent_id)?;
         for entry in &entries {
             db.set_pool_tool_models(&master_key, &pool_id, &entry.tool_id, &entry.model_ids)
-                .map_err(|e| format!("写入 {} 的模型方案失败: {e}", entry.tool_id))?;
+                .map_err(|e| format!("ERR_AGENT_MODEL_PLAN_WRITE_FAILED|{} / {e}", entry.tool_id))?;
         }
         let pools = db
             .list_pools(&master_key, &gateway.cooldown_snapshot())

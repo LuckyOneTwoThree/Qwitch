@@ -66,7 +66,7 @@ pub(crate) fn discovery_http_client() -> Result<reqwest::Client, String> {
                 .timeout(Duration::from_secs(DISCOVERY_TIMEOUT_SECS))
                 .redirect(crate::adapter::common::same_host_redirect_policy())
                 .build()
-                .map_err(|e| format!("构造模型探测 HTTP 客户端失败: {e}"))
+                .map_err(|e| format!("ERR_MODEL_PROBE_HTTP_CLIENT_FAILED|{e}"))
         })
         .clone()
 }
@@ -82,7 +82,7 @@ fn inference_http_client() -> Result<reqwest::Client, String> {
                 .timeout(Duration::from_secs(INFERENCE_PROBE_TIMEOUT_SECS))
                 .redirect(crate::adapter::common::same_host_redirect_policy())
                 .build()
-                .map_err(|e| format!("构造推理探测 HTTP 客户端失败: {e}"))
+                .map_err(|e| format!("ERR_MODEL_INFER_HTTP_CLIENT_FAILED|{e}"))
         })
         .clone()
 }
@@ -1337,7 +1337,7 @@ pub async fn probe_models_for_account_with(
                 return ProbeOutcome::fallback(
                     models,
                     source,
-                    Some("插件 discover_models 返回空模型列表".to_string()),
+                    Some("ERR_MODEL_CATALOG_EMPTY|plugin".to_string()),
                 );
             }
             Err(err) => {
@@ -1359,7 +1359,7 @@ pub async fn probe_models_for_account_with(
             }
         }
         Ok(_) => {
-            let err = Some("上游返回了空模型列表".to_string());
+            let err = Some("ERR_MODEL_CATALOG_EMPTY|upstream".to_string());
             let (models, source) = fallback_models(cred);
             ProbeOutcome::fallback(models, source, err)
         }
@@ -1390,7 +1390,7 @@ pub(crate) async fn probe_lobsterai_models(
     cred: &CredentialEnvelope,
 ) -> Result<Vec<UpstreamModelOption>, String> {
     let (token_opt, base_opt, _) = extract_token_and_extra(cred);
-    let token = token_opt.ok_or_else(|| "有道龙虾凭据缺少访问令牌".to_string())?;
+    let token = token_opt.ok_or_else(|| "ERR_MODEL_CATALOG_MISSING_TOKEN|lobsterai".to_string())?;
     let base = base_opt
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
@@ -1408,7 +1408,7 @@ pub(crate) async fn probe_lobsterai_models(
         .header("Cache-Control", "no-store")
         .send()
         .await
-        .map_err(|e| format!("请求有道龙虾模型目录失败: {}", e.without_url()))?;
+        .map_err(|e| format!("ERR_MODEL_CATALOG_REQUEST_FAILED|lobsterai / {}", e.without_url()))?;
     if !resp.status().is_success() {
         return Err(format!(
             "ERR_MODEL_CATALOG_HTTP_LOBSTERAI|{}",
@@ -1418,7 +1418,7 @@ pub(crate) async fn probe_lobsterai_models(
     let json: Value = resp
         .json()
         .await
-        .map_err(|e| format!("解析有道龙虾模型目录失败: {e}"))?;
+        .map_err(|e| format!("ERR_MODEL_CATALOG_PARSE_FAILED|lobsterai / {e}"))?;
     let models = parse_lobsterai_models(&json);
     if models.is_empty() {
         Err("ERR_MODEL_CATALOG_EMPTY_LOBSTERAI".into())
@@ -1728,7 +1728,7 @@ pub(crate) async fn probe_doubao_work_live_models(
         }))
         .send()
         .await
-        .map_err(|e| format!("请求豆包工作模型目录失败: {}", e.without_url()))?;
+        .map_err(|e| format!("ERR_MODEL_CATALOG_REQUEST_FAILED|doubaowork / {}", e.without_url()))?;
     if !resp.status().is_success() {
         return Err(format!(
             "ERR_MODEL_CATALOG_HTTP_DOUBAOWORK|{}",
@@ -1738,7 +1738,7 @@ pub(crate) async fn probe_doubao_work_live_models(
     let json: Value = resp
         .json()
         .await
-        .map_err(|e| format!("解析豆包工作模型目录失败: {e}"))?;
+        .map_err(|e| format!("ERR_MODEL_CATALOG_PARSE_FAILED|doubaowork / {e}"))?;
     let models = parse_doubao_brief_list(&json);
     if models.is_empty() {
         Err("ERR_MODEL_CATALOG_EMPTY_DOUBAOWORK".into())
@@ -1947,7 +1947,7 @@ pub(crate) async fn probe_workbuddy_models(
 ) -> Result<Vec<UpstreamModelOption>, String> {
     let client = discovery_http_client()?;
     let params = extract_workbuddy_probe_params(cred).ok_or_else(|| {
-        "WorkBuddy 凭据缺少可用的 access token（需先完成一次在线授权）".to_string()
+        "ERR_MODEL_CATALOG_MISSING_TOKEN|workbuddy".to_string()
     })?;
     let base = params.endpoint;
     let token = params.token;
@@ -1979,7 +1979,7 @@ pub(crate) async fn probe_workbuddy_models(
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("请求 WorkBuddy 模型目录失败: {}", e.without_url()))?;
+        .map_err(|e| format!("ERR_MODEL_CATALOG_REQUEST_FAILED|workbuddy / {}", e.without_url()))?;
     if !resp.status().is_success() {
         return Err(format!(
             "ERR_MODEL_CATALOG_HTTP_WORKBUDDY|{}",
@@ -1989,7 +1989,7 @@ pub(crate) async fn probe_workbuddy_models(
     let json: Value = resp
         .json()
         .await
-        .map_err(|e| format!("解析 WorkBuddy 模型目录失败: {e}"))?;
+        .map_err(|e| format!("ERR_MODEL_CATALOG_PARSE_FAILED|workbuddy / {e}"))?;
     let parsed = parse_workbuddy_v3_config(&json);
     if parsed.is_empty() {
         Err("ERR_MODEL_CATALOG_EMPTY_WORKBUDDY".into())
@@ -2003,7 +2003,7 @@ pub(crate) async fn probe_qoder_cn_models(
 ) -> Result<Vec<UpstreamModelOption>, String> {
     let client = discovery_http_client()?;
     let (token_opt, _, mid_opt) = extract_token_and_extra(cred);
-    let token = token_opt.ok_or_else(|| "Qoder 凭据缺少 access token".to_string())?;
+    let token = token_opt.ok_or_else(|| "ERR_MODEL_CATALOG_MISSING_TOKEN|qoder".to_string())?;
     let url = "https://gateway.qoder.com.cn/algo/api/v2/model/list?Encode=1";
     let machine_id = mid_opt.unwrap_or_default();
     let mut req = client.get(url);
@@ -2035,14 +2035,14 @@ pub(crate) async fn probe_qoder_cn_models(
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("请求 Qoder 模型目录失败: {}", e.without_url()))?;
+        .map_err(|e| format!("ERR_MODEL_CATALOG_REQUEST_FAILED|qoder / {}", e.without_url()))?;
     if !resp.status().is_success() {
         return Err(format!("ERR_MODEL_CATALOG_HTTP_QODER|{}", resp.status()));
     }
     let json: Value = resp
         .json()
         .await
-        .map_err(|e| format!("解析 Qoder 模型目录失败: {e}"))?;
+        .map_err(|e| format!("ERR_MODEL_CATALOG_PARSE_FAILED|qoder / {e}"))?;
     let parsed = parse_qoder_model_list(&json);
     if parsed.is_empty() {
         Err("ERR_MODEL_CATALOG_EMPTY_QODER".into())
@@ -2056,7 +2056,7 @@ pub(crate) async fn probe_trae_cn_models(
 ) -> Result<Vec<UpstreamModelOption>, String> {
     let client = discovery_http_client()?;
     let (token_opt, _, _) = extract_token_and_extra(cred);
-    let token = token_opt.ok_or_else(|| "Trae CN 凭据缺少 access token".to_string())?;
+    let token = token_opt.ok_or_else(|| "ERR_MODEL_CATALOG_MISSING_TOKEN|trae_cn".to_string())?;
     let device_headers = if let CredentialPayload::LocalSnapshot { files } = &cred.payload {
         extract_trae_device_headers(files)
     } else {
@@ -2108,13 +2108,13 @@ pub(crate) async fn probe_trae_cn_models(
         }))
         .send()
         .await
-        .map_err(|e| format!("请求 Trae CN 模型目录失败: {}", e.without_url()))?;
+        .map_err(|e| format!("ERR_MODEL_CATALOG_REQUEST_FAILED|trae_cn / {}", e.without_url()))?;
     let batch_status = batch_resp.status();
     let mut parsed = if batch_status.is_success() {
         let json: Value = batch_resp
             .json()
             .await
-            .map_err(|e| format!("解析 Trae CN 模型目录失败: {e}"))?;
+            .map_err(|e| format!("ERR_MODEL_CATALOG_PARSE_FAILED|trae_cn / {e}"))?;
         parse_trae_detail_param(&json)
     } else {
         Vec::new()
@@ -2181,13 +2181,13 @@ pub(crate) async fn probe_minimax_code_cn_models(
     };
     let mut resp = send_minimax(token_opt.as_deref())
         .await
-        .map_err(|e| format!("请求 MiniMax 模型目录失败: {}", e.without_url()))?;
+        .map_err(|e| format!("ERR_MODEL_CATALOG_REQUEST_FAILED|minimax / {}", e.without_url()))?;
     if matches!(resp.status().as_u16(), 401 | 403)
         && token_opt.as_deref().is_some_and(|s| !s.trim().is_empty())
     {
         resp = send_minimax(None)
             .await
-            .map_err(|e| format!("匿名回退请求 MiniMax 模型目录失败: {}", e.without_url()))?;
+            .map_err(|e| format!("ERR_MODEL_CATALOG_REQUEST_FAILED|minimax-anonymous / {}", e.without_url()))?;
     }
     if !resp.status().is_success() {
         return Err(format!("ERR_MODEL_CATALOG_HTTP_MINIMAX|{}", resp.status()));
@@ -2195,7 +2195,7 @@ pub(crate) async fn probe_minimax_code_cn_models(
     let json: Value = resp
         .json()
         .await
-        .map_err(|e| format!("解析 MiniMax 模型目录失败: {e}"))?;
+        .map_err(|e| format!("ERR_MODEL_CATALOG_PARSE_FAILED|minimax / {e}"))?;
     let parsed = parse_minimax_models(&json);
     if parsed.is_empty() {
         Err("ERR_MODEL_CATALOG_EMPTY_MINIMAX".into())
@@ -2218,7 +2218,7 @@ async fn try_probe_live_models(
     match cred.tool_id.as_str() {
         "custom_api_key" => {
             let (token_opt, base_opt, _) = extract_token_and_extra(cred);
-            let token = token_opt.ok_or_else(|| "自定义 API Key 缺少密钥".to_string())?;
+            let token = token_opt.ok_or_else(|| "ERR_CUSTOM_API_KEY_MISSING".to_string())?;
             let base = base_opt
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "https://api.openai.com".into());
@@ -2299,10 +2299,10 @@ async fn try_probe_live_models(
         }
         other if crate::domain::is_api_provider_tool_id(other) => {
             let (token_opt, base_opt, _) = extract_token_and_extra(cred);
-            let token = token_opt.ok_or_else(|| "API 资产缺少有效密钥".to_string())?;
+            let token = token_opt.ok_or_else(|| "ERR_API_ASSET_MISSING_KEY".to_string())?;
             let base = base_opt
                 .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| "API 资产缺少 Base URL".to_string())?;
+                .ok_or_else(|| "ERR_API_ASSET_MISSING_BASE_URL".to_string())?;
             let (auth_scheme, auth_header_name, models_path, extra_headers) =
                 extract_api_provider_probe_meta(cred);
             // 凭据 extra 由 build_provider_extra 写入 wire_protocol 字符串；
@@ -2530,7 +2530,7 @@ async fn probe_standard_models_list_detailed(
                 }
                 return Err(ProbeModelsError {
                     http_status: None,
-                    message: format!("请求模型目录失败: {}", describe_reqwest_error(e)),
+                    message: format!("ERR_MODEL_CATALOG_REQUEST_FAILED|{}", describe_reqwest_error(e)),
                 });
             }
         };
@@ -2543,14 +2543,12 @@ async fn probe_standard_models_list_detailed(
             if code == 404 || code == 405 {
                 return Err(ProbeModelsError {
                     http_status: Some(code),
-                    message: format!(
-                        "模型目录接口返回 HTTP {status}（部分厂商/中转不开放 /models 列表，可手动添加模型 ID）"
-                    ),
+                    message: format!("ERR_MODEL_CATALOG_HTTP_UNSUPPORTED|{status}"),
                 });
             }
             return Err(ProbeModelsError {
                 http_status: Some(code),
-                message: format!("模型目录返回 HTTP {status}"),
+                message: format!("ERR_MODEL_CATALOG_HTTP_ERROR|{status}"),
             });
         }
         let json: Value = match resp.json().await {
@@ -2561,7 +2559,7 @@ async fn probe_standard_models_list_detailed(
                 }
                 return Err(ProbeModelsError {
                     http_status: None,
-                    message: format!("解析模型目录响应失败: {e}"),
+                    message: format!("ERR_MODEL_CATALOG_PARSE_FAILED|{e}"),
                 });
             }
         };
@@ -2591,7 +2589,7 @@ async fn probe_standard_models_list_detailed(
     if deduped.is_empty() {
         Err(ProbeModelsError {
             http_status: None,
-            message: "模型目录解析结果为空".into(),
+            message: "ERR_MODEL_CATALOG_EMPTY_RESULT".into(),
         })
     } else {
         Ok(deduped)
@@ -2643,7 +2641,7 @@ async fn probe_standard_inference(
     let resp = req.send().await.map_err(|e| {
         (
             None,
-            format!("推理通路请求失败: {}", describe_reqwest_error(e)),
+            format!("ERR_INFERENCE_PROBE_REQUEST_FAILED|{}", describe_reqwest_error(e)),
         )
     })?;
     let status = resp.status();
@@ -2660,9 +2658,9 @@ async fn probe_standard_inference(
         .collect::<String>();
     let snippet_clean = snippet.trim();
     let msg = if snippet_clean.is_empty() {
-        format!("推理通路校验失败 (HTTP {status}，模型 {model_id})")
+        format!("ERR_INFERENCE_PROBE_FAILED|{status} / {model_id}")
     } else {
-        format!("推理通路校验失败 (HTTP {status}，模型 {model_id}): {snippet_clean}")
+        format!("ERR_INFERENCE_PROBE_FAILED|{status} / {model_id} / {snippet_clean}")
     };
     Err((Some(code), msg))
 }
@@ -3858,7 +3856,7 @@ mod tests {
         assert!(outcome
             .error
             .as_deref()
-            .is_some_and(|e| e.contains("空模型列表")));
+            .is_some_and(|e| e.contains("ERR_MODEL_CATALOG_EMPTY")));
     }
 
     /// 验收「入库测试」：插件探测结果只有 `live` 才允许写 `account_discovered_models`。

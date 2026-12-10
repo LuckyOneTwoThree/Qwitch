@@ -2865,7 +2865,13 @@ Custom Model ID: ${effectiveCustomWire}`;
                                 />
                               </div>
                               <span className="truncate font-mono text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400">
-                                {acc.quotaPercent}% · {acc.quotaText}
+                                {acc.quotaPercent}% ·{" "}
+                                {acc.quotaTextKey
+                                  ? t(
+                                      acc.quotaTextKey as Parameters<typeof t>[0],
+                                      acc.quotaTextParams ?? {}
+                                    )
+                                  : acc.quotaText}
                               </span>
                             </div>
 

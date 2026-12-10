@@ -163,25 +163,47 @@ fn account_status_to_str(status: &AccountStatus) -> &'static str {
     }
 }
 
-fn format_quota_stats(summary: &crate::domain::AccountSummary) -> (u8, String) {
+fn format_quota_stats(
+    summary: &crate::domain::AccountSummary,
+) -> (
+    u8,
+    String,
+    Option<&'static str>,
+    Option<std::collections::BTreeMap<String, String>>,
+) {
     if crate::domain::is_api_provider_tool_id(&summary.tool_id)
         || summary.tool_id == "custom_api_key"
     {
-        return (100, "API 密钥".to_string());
+        return (100, "API 密钥".to_string(), Some("pool.quota.apiKey"), None);
     }
     if let Some(q) = &summary.latest_quota {
         if let Some(b) = q.buckets.first() {
             // 余额型桶（LobsterAI 跨池积分）没有可信总量：只报剩余，
             // 不拿「剩余 / 总量」冒充水位（否则号池里会出现「361/361 积分 · 100%」）
             if !b.has_total || b.total <= 0.0 {
-                return (100, format!("剩余 {:.0} {}", b.remaining, b.unit));
+                let text = format!("剩余 {:.0} {}", b.remaining, b.unit);
+                let params = std::collections::BTreeMap::from([
+                    ("remaining".to_string(), format!("{:.0}", b.remaining)),
+                    ("unit".to_string(), b.unit.clone()),
+                ]);
+                return (100, text, Some("pool.quota.remaining"), Some(params));
             }
             let pct = ((b.remaining / b.total) * 100.0).round().clamp(0.0, 100.0) as u8;
             let text = format!("{:.0} / {:.0} {}", b.remaining, b.total, b.unit);
-            return (pct, text);
+            let params = std::collections::BTreeMap::from([
+                ("remaining".to_string(), format!("{:.0}", b.remaining)),
+                ("total".to_string(), format!("{:.0}", b.total)),
+                ("unit".to_string(), b.unit.clone()),
+            ]);
+            return (pct, text, Some("pool.quota.used"), Some(params));
         }
     }
-    (0, "尚未刷新额度".to_string())
+    (
+        0,
+        "尚未刷新额度".to_string(),
+        Some("pool.quota.notRefreshed"),
+        None,
+    )
 }
 
 /// 同一工具内可比的额度排序值。
@@ -469,7 +491,8 @@ impl QwitchDatabase {
         let mut tool_cache: HashMap<String, Vec<UpstreamModelOption>> = HashMap::new();
         let mut out = Vec::with_capacity(accounts.len());
         for acc in accounts {
-            let (quota_percent, quota_text) = format_quota_stats(&acc);
+            let (quota_percent, quota_text, quota_text_key, quota_text_params) =
+                format_quota_stats(&acc);
             let quota_sort = quota_sort_value(&acc);
             let code_arts_mode = if acc.tool_id == "codearts" {
                 Some(self.detect_codearts_auth_mode(master_key, &acc.id))
@@ -551,6 +574,8 @@ impl QwitchDatabase {
                 default_tier,
                 quota_percent,
                 quota_text,
+                quota_text_key: quota_text_key.map(str::to_string),
+                quota_text_params,
                 quota_sort_value: quota_sort,
                 is_active_on_client: Some(acc.is_active_on_client),
                 account_status: account_status_to_str(&acc.status).to_string(),

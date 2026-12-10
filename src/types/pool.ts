@@ -40,6 +40,9 @@ export interface PoolMember {
   priority: number;
   quotaPercent: number;
   quotaText: string;
+  /** 结构化额度文案；缺省时回退 quotaText */
+  quotaTextKey?: string;
+  quotaTextParams?: Record<string, string>;
   /** 同工具内可比的排序值：有总量时=剩余百分比，余额型时为绝对剩余 */
   quotaSortValue?: number;
   cooldownUntilMs?: number;
@@ -200,6 +203,8 @@ export interface UpstreamAccountCandidate {
   defaultTier: MemberTier;
   quotaPercent: number;
   quotaText: string;
+  quotaTextKey?: string;
+  quotaTextParams?: Record<string, string>;
   quotaSortValue?: number;
   isActiveOnClient?: boolean;
   accountStatus: "active" | "expired" | "risk_paused" | "disabled";

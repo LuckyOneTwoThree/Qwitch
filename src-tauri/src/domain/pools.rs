@@ -727,6 +727,11 @@ pub struct UpstreamAccountCandidate {
     pub default_tier: MemberTier,
     pub quota_percent: u8,
     pub quota_text: String,
+    /// 结构化额度文案：前端优先按 key + params 渲染，`quota_text` 仅作旧前端回退。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_text_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_text_params: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default)]
     pub quota_sort_value: f64,
     pub is_active_on_client: Option<bool>,

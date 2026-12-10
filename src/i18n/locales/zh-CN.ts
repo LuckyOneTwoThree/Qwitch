@@ -240,6 +240,7 @@ export const zhCN = {
   "card.associateLocal": "关联本机",
   "card.mountedOnClient": "已挂载到当前客户端",
   "card.switchToClient": "切至桌面端",
+  "account.autoLabel": "{tool} 账号",
   "card.deleteTitle": "确认删除账号「{label}」？",
   "card.deleteDesc": "将从本地加密库永久移除该账号（{uid}）及其额度快照，此操作不可撤销（不会删除官方桌面端账号）。",
   "card.deleteConfirm": "确认删除",

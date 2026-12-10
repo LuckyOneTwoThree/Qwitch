@@ -242,6 +242,7 @@ export const en: MessageDictionary = {
   "card.associateLocal": "Link Local",
   "card.mountedOnClient": "Mounted on this client",
   "card.switchToClient": "Switch",
+  "account.autoLabel": "{tool} account",
   "card.deleteTitle": "Delete account \"{label}\"?",
   "card.deleteDesc": "Permanently removes this account ({uid}) and its snapshots from the local encrypted vault (official account is unaffected).",
   "card.deleteConfirm": "Delete",

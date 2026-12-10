@@ -91,6 +91,15 @@ export const AccountCard = React.memo(function AccountCard({
 
   const adapter = adapters.find((a) => a.id === account.toolId);
   const toolMeta = getToolBrandMeta(account.toolId, adapters);
+  // 历史自动标签是「{tool_id} 账号」成品串；展示时按当前语种重渲染，自定义备注保持原文。
+  const displayLabel = (() => {
+    const suffix = " 账号";
+    if (!account.label.endsWith(suffix)) return account.label;
+    const prefix = account.label.slice(0, -suffix.length);
+    return prefix === account.toolId
+      ? t("account.autoLabel", { tool: toolMeta.name })
+      : account.label;
+  })();
   const isHealthy = account.status === "active";
   const isDisabled = account.status === "disabled";
   const canClaim = isHealthy && Boolean(adapter?.capabilities.supportsDailyClaim);
@@ -171,7 +180,7 @@ export const AccountCard = React.memo(function AccountCard({
     setManualClaimMessage(
       account.isActiveOnClient
         ? undefined
-        : t("claim.manual.needsDesktop", { label: account.label })
+        : t("claim.manual.needsDesktop", { label: displayLabel })
     );
     setManualClaimOpen(true);
   };
@@ -260,7 +269,7 @@ export const AccountCard = React.memo(function AccountCard({
           t("card.localAccountMismatch", {
             local: preview.matchedAccountLabel ?? localName,
             uid: preview.uidMasked,
-            target: account.label,
+            target: displayLabel,
             tool: toolMeta.name,
           }),
           "warning"
@@ -418,7 +427,7 @@ export const AccountCard = React.memo(function AccountCard({
                 ) : (
                   <div className="flex min-w-0 items-center gap-1.5">
                     <h3 className="section-title truncate">
-                      {account.label}
+                      {displayLabel}
                     </h3>
 
                     {hasCustomAlias && (
@@ -436,7 +445,7 @@ export const AccountCard = React.memo(function AccountCard({
                         setEditingLabel(true);
                       }}
                       title={t("card.editAlias")}
-                      aria-label={t("card.editAliasAria", { label: account.label })}
+                      aria-label={t("card.editAliasAria", { label: displayLabel })}
                       className="shrink-0 rounded p-1 text-zinc-400 opacity-0 transition-colors hover:bg-zinc-100 hover:text-zinc-800 active:bg-zinc-200 group-hover:opacity-100 focus-visible:opacity-100 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:active:bg-zinc-700 max-[1023px]:opacity-100"
                     >
                       <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -644,7 +653,7 @@ export const AccountCard = React.memo(function AccountCard({
                         {!isBalanceOnlyBucket && (
                           <div
                             role="progressbar"
-                            aria-label={`${account.label} ${primaryBucket.label}`}
+                            aria-label={`${displayLabel} ${primaryBucket.label}`}
                             aria-valuenow={pct}
                             aria-valuemin={0}
                             aria-valuemax={100}
@@ -799,7 +808,7 @@ export const AccountCard = React.memo(function AccountCard({
                     type="button"
                     onClick={() => onOpenBindModal(account, "token_paste")}
                     title={t("card.pasteCred")}
-                    aria-label={`${t("card.pasteCred")} ${account.label}`}
+                    aria-label={`${t("card.pasteCred")} ${displayLabel}`}
                     className="btn btn-icon btn-secondary shrink-0"
                   >
                     <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
@@ -810,7 +819,7 @@ export const AccountCard = React.memo(function AccountCard({
                   disabled={recovering || isBatchRunning}
                   onClick={() => void handleRecover()}
                   title={recovering ? t("card.recovering") : t("card.retryRecover")}
-                  aria-label={recovering ? t("card.recovering") : `${t("card.retryRecover")} ${account.label}`}
+                  aria-label={recovering ? t("card.recovering") : `${t("card.retryRecover")} ${displayLabel}`}
                   className="btn btn-icon btn-secondary shrink-0 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <RotateCcw
@@ -867,7 +876,7 @@ export const AccountCard = React.memo(function AccountCard({
             )}
 
             <OverflowMenu
-              label={t("card.menuManage", { label: account.label })}
+              label={t("card.menuManage", { label: displayLabel })}
               items={[
                 ...(onOpenDetail
                   ? [
@@ -975,7 +984,7 @@ export const AccountCard = React.memo(function AccountCard({
 
       <ConfirmDialog
         open={confirmDeleteOpen}
-        title={t("card.deleteTitle", { label: account.label })}
+        title={t("card.deleteTitle", { label: displayLabel })}
         description={t("card.deleteDesc", { uid: account.uidMasked })}
         confirmLabel={t("card.deleteConfirm")}
         danger
@@ -993,7 +1002,7 @@ export const AccountCard = React.memo(function AccountCard({
           tool: toolMeta.name,
           localName: localPreview?.displayName?.trim() || "—",
           localUid: localPreview?.uidMasked ?? "",
-          label: account.label,
+          label: displayLabel,
           uid: account.uidMasked,
         })}
         confirmLabel={t("card.mismatchConfirm")}

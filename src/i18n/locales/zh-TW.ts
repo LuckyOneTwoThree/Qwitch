@@ -242,6 +242,7 @@ export const zhTW: MessageDictionary = {
   "card.associateLocal": "關聯本機",
   "card.mountedOnClient": "已掛載到目前客戶端",
   "card.switchToClient": "切至桌面端",
+  "account.autoLabel": "{tool} 帳號",
   "card.deleteTitle": "確認刪除帳號「{label}」？",
   "card.deleteDesc": "將從本機加密庫永久移除該帳號（{uid}）及其額度快照，此操作不可撤銷（不會刪除官方桌面端帳號）。",
   "card.deleteConfirm": "確認刪除",

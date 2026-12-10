@@ -219,6 +219,26 @@ describe("i18n dictionaries & engine", () => {
     }
   });
 
+  it("localizes every settings tab label and description", () => {
+    // 与 src/pages/dashboard/SettingsView.tsx::SettingsTabId 保持一致。
+    const SETTINGS_TABS = ["general", "automation", "clients", "plugins", "about"] as const;
+    for (const tab of SETTINGS_TABS) {
+      for (const suffix of ["", "Desc"]) {
+        const key = `settings.tab.${tab}${suffix}` as keyof typeof zhCN;
+        for (const [locale, dict] of [
+          ["zh-CN", zhCN],
+          ["zh-TW", zhTW],
+          ["en", en],
+        ] as const) {
+          expect(
+            dict[key]?.trim().length ?? 0,
+            `${locale} missing settings.tab.${tab}${suffix}`
+          ).toBeGreaterThan(0);
+        }
+      }
+    }
+  });
+
   describe("backend error codes (ERR_CODE|detail)", () => {
     it("renders registered codes in the active locale", () => {
       setGlobalLocale("en", false);

@@ -82,6 +82,23 @@ applyHtmlLang(currentResolved);
 
 const listeners = new Set<() => void>();
 
+/** 偏好为 system 时，跟随操作系统/浏览器语言变化即时刷新。 */
+function refreshSystemLocale(): void {
+  if (currentPreference !== "system") return;
+  const next = resolveLocale("system");
+  if (next === currentResolved) return;
+  currentResolved = next;
+  applyHtmlLang(next);
+  for (const listener of listeners) listener();
+}
+
+if (
+  typeof window !== "undefined" &&
+  typeof window.addEventListener === "function"
+) {
+  window.addEventListener("languagechange", refreshSystemLocale);
+}
+
 export function getLocalePreference(): LocalePreference {
   return currentPreference;
 }

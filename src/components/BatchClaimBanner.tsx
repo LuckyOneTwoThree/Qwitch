@@ -3,6 +3,7 @@ import { useFeedback } from "../context/QwitchContext";
 import { useI18n } from "../i18n";
 import { batchOutcome } from "../domain/batchOutcome";
 import { batchSummaryOutcome, renderBatchProgressSummary } from "../domain/batchSummary";
+import { localizeBackendError } from "../i18n/backendErrors";
 
 export function BatchClaimBanner({
   compact = false,
@@ -22,6 +23,7 @@ export function BatchClaimBanner({
   const isRefresh = batchProgress.action === "refresh";
   // 结构化 summary 优先（按当前语种渲染），缺省回退后端中文成品串 summaryText
   const structuredSummary = renderBatchProgressSummary(batchProgress);
+  const fallbackSummary = localizeBackendError(batchProgress.summaryText ?? "").trim();
   const outcome = batchProgress.summary
     ? batchSummaryOutcome(batchProgress.summary)
     : batchOutcome(batchProgress.summaryText ?? "", batchProgress.outcome);
@@ -45,20 +47,19 @@ export function BatchClaimBanner({
       typeof batchProgress.jitterSeconds === "number"
         ? batchProgress.jitterSeconds.toFixed(1)
         : "2.0";
-    statusLine = structuredSummary ?? batchProgress.summaryText?.trim() ?? t("batch.jitterWait", { secs });
+    statusLine = structuredSummary ?? (fallbackSummary || t("batch.jitterWait", { secs }));
     inlineLabel = t("batch.jitterWaitInline", { secs });
   } else if (batchProgress.phase === "switching") {
     const label = batchProgress.currentLabel ?? "";
     statusLine = t("batch.switching", { label });
     inlineLabel = t("batch.switchingInline", { label });
   } else if (batchProgress.phase === "restoring") {
-    statusLine = structuredSummary ?? batchProgress.summaryText?.trim() ?? t("batch.restoring");
+    statusLine = structuredSummary ?? (fallbackSummary || t("batch.restoring"));
     inlineLabel = t("batch.restoringInline");
   } else {
     statusLine =
       structuredSummary ??
-      batchProgress.summaryText ??
-      (isRefresh ? t("batch.doneRefresh") : t("batch.doneClaim"));
+      (fallbackSummary || (isRefresh ? t("batch.doneRefresh") : t("batch.doneClaim")));
     inlineLabel = statusLine;
   }
 

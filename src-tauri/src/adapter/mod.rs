@@ -192,7 +192,7 @@ pub fn backup_files(paths: &[std::path::PathBuf]) -> Result<SessionBackup, Adapt
             Err(e) => {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: format!("备份会话文件失败 {}：{e}，已中止切号", p.display()),
+                    message: format!("ERR_SWITCH_SESSION_BACKUP_FAILED|{} / {e}", p.display()),
                 });
             }
         };
@@ -200,7 +200,7 @@ pub fn backup_files(paths: &[std::path::PathBuf]) -> Result<SessionBackup, Adapt
         if meta.len() <= INLINE_BACKUP_THRESHOLD_BYTES {
             let bytes = std::fs::read(p).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("备份会话文件失败 {}：{e}，已中止切号", p.display()),
+                message: format!("ERR_SWITCH_SESSION_BACKUP_FAILED|{} / {e}", p.display()),
             })?;
             entries.push((p.clone(), BackupEntry::Inline(bytes)));
         } else {
@@ -211,7 +211,7 @@ pub fn backup_files(paths: &[std::path::PathBuf]) -> Result<SessionBackup, Adapt
                         .join(format!("qwitch-session-backup-{}", uuid::Uuid::new_v4()));
                     std::fs::create_dir_all(&dir).map_err(|e| AdapterError::Unified {
                         code: UnifiedErrorCode::InternalError,
-                        message: format!("创建会话备份临时目录失败 {}: {e}", dir.display()),
+                        message: format!("ERR_SWITCH_SESSION_TEMP_DIR_FAILED|{} / {e}", dir.display()),
                     })?;
                     #[cfg(unix)]
                     {
@@ -228,7 +228,7 @@ pub fn backup_files(paths: &[std::path::PathBuf]) -> Result<SessionBackup, Adapt
             let dst = dir_arc.0.join(format!("entry_{idx}.bak"));
             let mut src_file = std::fs::File::open(p).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("打开会话文件失败 {}：{e}，已中止切号", p.display()),
+                message: format!("ERR_SWITCH_SESSION_OPEN_FAILED|{} / {e}", p.display()),
             })?;
             let mut opts = std::fs::OpenOptions::new();
             opts.write(true).create_new(true);
@@ -239,11 +239,11 @@ pub fn backup_files(paths: &[std::path::PathBuf]) -> Result<SessionBackup, Adapt
             }
             let mut dst_file = opts.open(&dst).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("创建临时备份文件失败 {}: {e}", dst.display()),
+                message: format!("ERR_SWITCH_SESSION_TEMP_FILE_FAILED|{} / {e}", dst.display()),
             })?;
             std::io::copy(&mut src_file, &mut dst_file).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("复制会话备份失败 {}：{e}，已中止切号", p.display()),
+                message: format!("ERR_SWITCH_SESSION_COPY_FAILED|{} / {e}", p.display()),
             })?;
             entries.push((p.clone(), BackupEntry::TempFile(dst)));
         }
@@ -263,7 +263,7 @@ pub fn write_private_file_atomic_from_reader<R: std::io::Read>(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("创建会话目录失败 {}: {e}", parent.display()),
+            message: format!("ERR_SWITCH_SESSION_DIR_FAILED|{} / {e}", parent.display()),
         })?;
     }
     let file_name = path
@@ -285,7 +285,7 @@ pub fn write_private_file_atomic_from_reader<R: std::io::Read>(
     }
     let mut file = opts.open(&tmp).map_err(|e| AdapterError::Unified {
         code: UnifiedErrorCode::InternalError,
-        message: format!("创建临时会话文件失败 {}: {e}", path.display()),
+        message: format!("ERR_SWITCH_SESSION_TEMP_SESSION_FILE_FAILED|{} / {e}", path.display()),
     })?;
 
     let written = match std::io::copy(reader, &mut file).and_then(|n| {
@@ -298,7 +298,7 @@ pub fn write_private_file_atomic_from_reader<R: std::io::Read>(
             let _ = std::fs::remove_file(&tmp);
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("写入临时会话文件失败 {}: {e}", path.display()),
+                message: format!("ERR_SWITCH_SESSION_WRITE_FAILED|{} / {e}", path.display()),
             });
         }
     };
@@ -353,7 +353,7 @@ fn restore_backup_entry(path: &Path, entry: &BackupEntry) -> Result<(), AdapterE
         BackupEntry::TempFile(src) => {
             let mut file = std::fs::File::open(src).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("读取临时备份失败 {}: {e}", src.display()),
+                message: format!("ERR_SWITCH_SESSION_READ_BACKUP_FAILED|{} / {e}", src.display()),
             })?;
             write_private_file_atomic_from_reader(path, &mut file)?;
             Ok(())
@@ -363,7 +363,7 @@ fn restore_backup_entry(path: &Path, entry: &BackupEntry) -> Result<(), AdapterE
                 if e.kind() != std::io::ErrorKind::NotFound {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::InternalError,
-                        message: format!("清理新增会话文件失败 {}: {e}", path.display()),
+                        message: format!("ERR_SWITCH_SESSION_CLEANUP_FAILED|{} / {e}", path.display()),
                     });
                 }
             }
@@ -390,7 +390,7 @@ pub fn restore_files(backup: &SessionBackup) -> Result<(), AdapterError> {
     for (path, entry) in primary {
         if let Err(AdapterError::Unified { message, .. }) = restore_backup_entry(path, entry) {
             failed_bases.insert(path.clone());
-            errors.push(format!("恢复会话文件失败 {}: {message}", path.display()));
+            errors.push(format!("ERR_SWITCH_SESSION_RESTORE_FAILED|{} / {message}", path.display()));
         }
     }
 
@@ -403,7 +403,7 @@ pub fn restore_files(backup: &SessionBackup) -> Result<(), AdapterError> {
             continue;
         }
         if let Err(AdapterError::Unified { message, .. }) = restore_backup_entry(path, entry) {
-            errors.push(format!("恢复附属日志失败 {}: {message}", path.display()));
+            errors.push(format!("ERR_SWITCH_SESSION_AUX_RESTORE_FAILED|{} / {message}", path.display()));
         }
     }
 

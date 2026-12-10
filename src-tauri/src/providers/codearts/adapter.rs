@@ -180,7 +180,7 @@ impl HuaweiCreds {
         let CredentialPayload::Token { extra, .. } = &cred.payload else {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "CodeArts 凭据缺少 AK/SK，请重新导入".into(),
+                message: "ERR_CODEARTS_MISSING_AK_SK".into(),
             });
         };
         let get = |k: &str| {
@@ -191,15 +191,15 @@ impl HuaweiCreds {
         };
         let access_key = get(EXTRA_ACCESS_KEY).ok_or_else(|| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: "CodeArts 凭据缺少 access_key".into(),
+            message: "ERR_CODEARTS_MISSING_ACCESS_KEY".into(),
         })?;
         let secret_key = get(EXTRA_SECRET_KEY).ok_or_else(|| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: "CodeArts 凭据缺少 secret_key".into(),
+            message: "ERR_CODEARTS_MISSING_SECRET_KEY".into(),
         })?;
         let security_token = get(EXTRA_SECURITY_TOKEN).ok_or_else(|| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: "CodeArts 凭据缺少 security_token".into(),
+            message: "ERR_CODEARTS_MISSING_SECURITY_TOKEN".into(),
         })?;
         Ok(Self {
             access_key,
@@ -288,7 +288,7 @@ impl CodeArtsAdapter {
             .client_config_dir("codearts")
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::ClientNotFound,
-                message: format!("未找到 CodeArts 配置目录: {e}"),
+                message: format!("ERR_CODEARTS_CONFIG_DIR_NOT_FOUND|{e}"),
             })?;
         let dir = root.join("secretStorage");
         if dir.is_dir() {
@@ -296,7 +296,7 @@ impl CodeArtsAdapter {
         } else {
             Err(AdapterError::Unified {
                 code: UnifiedErrorCode::ClientNotFound,
-                message: "未找到 CodeArts 凭据目录，请先安装并登录客户端".into(),
+                message: "ERR_CODEARTS_CREDENTIAL_DIR_NOT_FOUND".into(),
             })
         }
     }
@@ -330,20 +330,20 @@ impl CodeArtsAdapter {
         )));
         let raw_b64 = std::fs::read_to_string(&file).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::ClientNotFound,
-            message: format!("读取 CodeArts 凭据文件失败: {e}"),
+            message: format!("ERR_CODEARTS_CREDENTIAL_READ_FAILED|{e}"),
         })?;
         let encrypted = base64::engine::general_purpose::STANDARD
             .decode(raw_b64.trim())
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!("CodeArts 凭据文件不是合法 base64: {e}"),
+                message: format!("ERR_CODEARTS_INVALID_BASE64|{e}"),
             })?;
 
         let password = Self::macos_safe_storage_password("codearts")?;
         let plain = Self::decrypt_safe_storage(&encrypted, &password)?;
         serde_json::from_slice(&plain).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: format!("CodeArts 凭据结构解析失败: {e}"),
+            message: format!("ERR_CODEARTS_PARSE_FAILED|{e}"),
         })
     }
 
@@ -353,20 +353,20 @@ impl CodeArtsAdapter {
             .get("session")
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "CodeArts 凭据缺少 session 字段".into(),
+                message: "ERR_CODEARTS_MISSING_SESSION_FIELD".into(),
             })?;
         let access_key = non_empty(s, "accessKey").ok_or_else(|| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: "CodeArts 会话缺少 accessKey".into(),
+            message: "ERR_CODEARTS_SESSION_MISSING_ACCESS_KEY".into(),
         })?;
         let secret_key = non_empty(s, "secretKey").ok_or_else(|| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: "CodeArts 会话缺少 secretKey".into(),
+            message: "ERR_CODEARTS_SESSION_MISSING_SECRET_KEY".into(),
         })?;
         let security_token =
             non_empty(s, "securityToken").ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "CodeArts 会话缺少 securityToken".into(),
+                message: "ERR_CODEARTS_SESSION_MISSING_SECURITY_TOKEN".into(),
             })?;
         let uid = non_empty(s, "userId")
             .or_else(|| non_empty(s, "userName"))
@@ -618,7 +618,7 @@ impl CodeArtsAdapter {
     ) -> Result<Value, AdapterError> {
         let parsed = reqwest::Url::parse(url).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("{context}: URL 非法 ({e})"),
+            message: format!("ERR_CODEARTS_URL_INVALID|{context} / {e}"),
         })?;
         let headers = Self::sign_headers("GET", &parsed, creds, extra_headers);
 
@@ -649,18 +649,18 @@ impl CodeArtsAdapter {
                         }
                         cn_req.send().await.map_err(|e| AdapterError::Unified {
                             code: UnifiedErrorCode::NetworkError,
-                            message: format!("{context}失败: {}", e.without_url()),
+                            message: format!("ERR_CODEARTS_CONTEXT_FAILED|{context} / {}", e.without_url()),
                         })?
                     } else {
                         return Err(AdapterError::Unified {
                             code: UnifiedErrorCode::NetworkError,
-                            message: format!("{context}失败: {}", first_err.without_url()),
+                            message: format!("ERR_CODEARTS_CONTEXT_FAILED|{context} / {}", first_err.without_url()),
                         });
                     }
                 } else {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::NetworkError,
-                        message: format!("{context}失败: {}", first_err.without_url()),
+                        message: format!("ERR_CODEARTS_CONTEXT_FAILED|{context} / {}", first_err.without_url()),
                     });
                 }
             }
@@ -678,7 +678,7 @@ impl CodeArtsAdapter {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::AuthExpired,
                     message: format!(
-                        "{context}: 华为云鉴权/签名失效 (HTTP {})，凭据可能已过期",
+                        "ERR_CODEARTS_AUTH_SIGNATURE_EXPIRED|{context} / {}",
                         status.as_u16()
                     ),
                 });
@@ -689,7 +689,7 @@ impl CodeArtsAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("解析{context}响应失败: {}", e.without_url()),
+                message: format!("ERR_CODEARTS_PARSE_CONTEXT_FAILED|{context} / {}", e.without_url()),
             })
     }
 
@@ -707,7 +707,7 @@ impl CodeArtsAdapter {
     ) -> Result<Value, AdapterError> {
         let parsed = reqwest::Url::parse(url).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("{context}: URL 非法 ({e})"),
+            message: format!("ERR_CODEARTS_URL_INVALID|{context} / {e}"),
         })?;
         let body_bytes = serde_json::to_vec(body).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
@@ -750,18 +750,18 @@ impl CodeArtsAdapter {
                         }
                         cn_req.send().await.map_err(|e| AdapterError::Unified {
                             code: UnifiedErrorCode::NetworkError,
-                            message: format!("{context}失败: {}", e.without_url()),
+                            message: format!("ERR_CODEARTS_CONTEXT_FAILED|{context} / {}", e.without_url()),
                         })?
                     } else {
                         return Err(AdapterError::Unified {
                             code: UnifiedErrorCode::NetworkError,
-                            message: format!("{context}失败: {}", first_err.without_url()),
+                            message: format!("ERR_CODEARTS_CONTEXT_FAILED|{context} / {}", first_err.without_url()),
                         });
                     }
                 } else {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::NetworkError,
-                        message: format!("{context}失败: {}", first_err.without_url()),
+                        message: format!("ERR_CODEARTS_CONTEXT_FAILED|{context} / {}", first_err.without_url()),
                     });
                 }
             }
@@ -783,7 +783,7 @@ impl CodeArtsAdapter {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::AuthExpired,
                     message: format!(
-                        "{context}: 华为云鉴权/签名失效 (HTTP {})，凭据可能已过期 {detail}",
+                        "ERR_CODEARTS_AUTH_SIGNATURE_EXPIRED|{context} / {} / {detail}",
                         status.as_u16()
                     ),
                 });
@@ -794,7 +794,7 @@ impl CodeArtsAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("解析{context}响应失败: {}", e.without_url()),
+                message: format!("ERR_CODEARTS_PARSE_CONTEXT_FAILED|{context} / {}", e.without_url()),
             })
     }
 

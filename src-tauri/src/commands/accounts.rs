@@ -22,7 +22,7 @@ pub async fn list_accounts(
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("读取账号列表任务失败: {e}"))?
+    .map_err(|e| format!("ERR_ACCOUNTS_LIST_FAILED|{e}"))?
 }
 
 /// 单账号增量刷新：供前端在 `qwitch://account-updated` 事件后定向更新单卡，
@@ -38,7 +38,7 @@ pub async fn get_account_summary(
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("读取账号摘要任务失败: {e}"))?
+    .map_err(|e| format!("ERR_ACCOUNTS_SUMMARY_FAILED|{e}"))?
 }
 
 #[tauri::command]
@@ -52,7 +52,7 @@ pub async fn import_local_account(
     device_platform: Option<String>,
 ) -> Result<AccountSummary, String> {
     let adapter = super::tool_adapter(&state, &tool_id)
-        .ok_or_else(|| format!("适配器 {tool_id} 尚未注册"))?;
+        .ok_or_else(|| format!("ERR_ADAPTER_NOT_REGISTERED|{tool_id}"))?;
     if !adapter
         .manifest()
         .capabilities
@@ -78,7 +78,7 @@ pub async fn import_local_account(
         )
     })
     .await
-    .map_err(|e| format!("解析导入目录任务异常: {e}"))??;
+    .map_err(|e| format!("ERR_IMPORT_DIR_PARSE_FAILED|{e}"))??;
 
     let mut envelope = adapter
         .import_from_local(host.as_ref())
@@ -244,7 +244,7 @@ pub async fn preview_local_account(
     profile_dir: Option<String>,
 ) -> Result<LocalAccountPreview, String> {
     let adapter = super::tool_adapter(&state, &tool_id)
-        .ok_or_else(|| format!("适配器 {tool_id} 尚未注册"))?;
+        .ok_or_else(|| format!("ERR_ADAPTER_NOT_REGISTERED|{tool_id}"))?;
     if !adapter
         .manifest()
         .capabilities
@@ -265,7 +265,7 @@ pub async fn preview_local_account(
         )
     })
     .await
-    .map_err(|e| format!("解析导入目录任务异常: {e}"))??;
+    .map_err(|e| format!("ERR_IMPORT_DIR_PARSE_FAILED|{e}"))??;
 
     let envelope = adapter
         .import_from_local(host.as_ref())
@@ -305,7 +305,7 @@ pub async fn add_account_by_token(
     target_account_id: Option<String>,
 ) -> Result<AccountSummary, String> {
     let adapter = super::tool_adapter(&state, &tool_id)
-        .ok_or_else(|| format!("适配器 {tool_id} 尚未注册"))?;
+        .ok_or_else(|| format!("ERR_ADAPTER_NOT_REGISTERED|{tool_id}"))?;
     if !adapter
         .manifest()
         .capabilities
@@ -427,7 +427,7 @@ pub async fn capture_local_session(
         adapter.capture_session_snapshot(host_for_capture.as_ref(), &target_uid)
     })
     .await
-    .map_err(|e| format!("采集任务失败: {e}"))?
+    .map_err(|e| format!("ERR_ACCOUNT_CAPTURE_FAILED|{e}"))?
     .map_err(|e| e.to_string())?;
 
     // 合并进既有凭据：保留 Token（查额/签到用），补上 LocalSnapshot（切号用）
@@ -473,7 +473,7 @@ pub async fn refresh_account_quota(
         .map_err(|e| e.to_string())?;
 
     let adapter = super::tool_adapter(&state, &summary.tool_id)
-        .ok_or_else(|| format!("适配器 {} 尚未注册", summary.tool_id))?;
+        .ok_or_else(|| format!("ERR_ADAPTER_NOT_REGISTERED|{}", summary.tool_id))?;
     if !adapter.manifest().capabilities.supports_quota_query {
         return Err(format!(
             "ERR_TOOL_QUOTA_QUERY_UNSUPPORTED|{}",
@@ -597,7 +597,7 @@ pub async fn refresh_account_quota(
             state
                 .db
                 .save_quota_snapshot(&summary.id, &snapshot)
-                .map_err(|e| format!("额度已查询但落盘失败: {e}"))?;
+                .map_err(|e| format!("ERR_ACCOUNT_QUOTA_PERSIST_FAILED|{e}"))?;
             if let Some((name, email)) = adapter.fetch_account_profile(&active_cred).await {
                 let _ = state.db.sync_account_profile(
                     &state.master_key,
@@ -694,7 +694,7 @@ pub async fn delete_account(
         Ok::<(), String>(())
     })
     .await
-    .map_err(|e| format!("删除账号任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_ACCOUNT_DELETE_FAILED|{e}"))??;
     let _ = app.emit("qwitch://account-updated", &account_id);
     let _ = app.emit("qwitch://logs-updated", ());
     Ok(())
@@ -746,7 +746,7 @@ pub async fn update_account_status(
         Ok::<(), String>(())
     })
     .await
-    .map_err(|e| format!("更新账号状态任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_ACCOUNT_STATUS_UPDATE_FAILED|{e}"))??;
     let _ = app.emit("qwitch://account-updated", &account_id);
     let _ = app.emit("qwitch://logs-updated", ());
     Ok(())
@@ -799,7 +799,7 @@ pub async fn rename_account(
         Ok::<AccountSummary, String>(summary)
     })
     .await
-    .map_err(|e| format!("重命名账号任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_ACCOUNT_RENAME_FAILED|{e}"))??;
     let _ = app.emit("qwitch://account-updated", &summary.id);
     let _ = app.emit("qwitch://logs-updated", ());
     Ok(summary)
@@ -869,7 +869,7 @@ pub async fn refresh_quota_batch(
     let guard = scheduler
         .queue_lock()
         .try_lock_owned()
-        .map_err(|_| "已有批量任务正在进行，请等待完成后再试".to_string())?;
+        .map_err(|_| "ERR_BATCH_IN_PROGRESS".to_string())?;
 
     // 与领取一致：拿到锁后立即广播启动，避免前端二次点击穿透
     let _ = app.emit(
@@ -924,8 +924,8 @@ fn terminal_needed(
 ) -> Option<String> {
     match outcome {
         Ok(Ok(())) => None,
-        Ok(Err(e)) => Some(format!("批量任务异常中断：{e}")),
-        Err(_) => Some("批量任务异常终止，已中断".to_string()),
+        Ok(Err(e)) => Some(format!("ERR_BATCH_INTERRUPTED|{e}")),
+        Err(_) => Some("ERR_BATCH_TERMINATED".to_string()),
     }
 }
 
@@ -987,7 +987,7 @@ pub async fn claim_daily_batch(
     let guard = scheduler
         .queue_lock()
         .try_lock_owned()
-        .map_err(|_| "已有批量任务正在进行，请等待完成后再试".to_string())?;
+        .map_err(|_| "ERR_BATCH_IN_PROGRESS".to_string())?;
 
     let total = account_ids.len();
     // 拿到锁后立刻广播「已启动」，再 spawn 后台执行。
@@ -1146,7 +1146,7 @@ mod tests {
         let panicked: Result<Result<(), String>, Box<dyn std::any::Any + Send>> =
             Err(Box::new("boom"));
         let reason = terminal_needed(&panicked).expect("panic 必须补发终态");
-        assert!(reason.contains("异常终止"), "{reason}");
+        assert!(reason.contains("ERR_BATCH_TERMINATED"), "{reason}");
     }
 
     #[test]

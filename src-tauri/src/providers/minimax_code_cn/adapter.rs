@@ -298,7 +298,7 @@ impl MiniMaxAdapter {
             .map(|t| t.access_token)
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "该账号缺少可用的 MiniMax Code CN 访问令牌，请重新导入本机登录态".into(),
+                message: "ERR_MINIMAX_MISSING_ACCESS_TOKEN".into(),
             })
     }
 
@@ -322,7 +322,7 @@ impl MiniMaxAdapter {
             .unwrap_or("未知业务错误");
         Err(AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("{context}：业务码 {code}（{msg}）"),
+            message: format!("ERR_MINIMAX_BUSINESS_CODE|{context} / {code} / {msg}"),
         })
     }
 
@@ -342,7 +342,7 @@ impl MiniMaxAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("{context}失败: {e}"),
+                message: format!("ERR_MINIMAX_CONTEXT_FAILED|{context} / {e}"),
             })?;
 
         let status = resp.status();
@@ -351,7 +351,7 @@ impl MiniMaxAdapter {
         }
         let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("解析{context}响应失败: {e}"),
+            message: format!("ERR_MINIMAX_PARSE_CONTEXT_FAILED|{context} / {e}"),
         })?;
         Self::ensure_base_resp(&body, context)?;
         Ok(body)
@@ -387,7 +387,7 @@ impl MiniMaxAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("领取 MiniMax 签到积分失败: {e}"),
+                message: format!("ERR_MINIMAX_CLAIM_FAILED|{e}"),
             })?;
 
         let status = resp.status();
@@ -405,7 +405,7 @@ impl MiniMaxAdapter {
         }
         let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("解析 MiniMax 领取响应失败: {e}"),
+            message: format!("ERR_MINIMAX_CLAIM_PARSE_FAILED|{e}"),
         })?;
         Self::ensure_base_resp(&body, "领取 MiniMax 签到积分")?;
         Ok(body)
@@ -434,7 +434,7 @@ impl MiniMaxAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("发起 MiniMax 设备授权失败: {e}"),
+                message: format!("ERR_MINIMAX_DEVICE_AUTH_START_FAILED|{e}"),
             })?;
 
         let http_status = resp.status();
@@ -448,7 +448,7 @@ impl MiniMaxAdapter {
                 .unwrap_or(text.as_str());
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("MiniMax 设备授权被拒绝: {detail}"),
+                message: format!("ERR_MINIMAX_DEVICE_AUTH_REJECTED|{detail}"),
             });
         }
 
@@ -457,7 +457,7 @@ impl MiniMaxAdapter {
         if device_code.is_none() && user_code.is_none() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: "MiniMax 设备授权响应缺少 device_code/user_code".into(),
+                message: "ERR_MINIMAX_DEVICE_AUTH_MISSING_CODE".into(),
             });
         }
         let login_url = body
@@ -466,7 +466,7 @@ impl MiniMaxAdapter {
             .or_else(|| body.get("verification_uri").and_then(non_empty_str))
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: "MiniMax 设备授权响应缺少 verification_uri".into(),
+                message: "ERR_MINIMAX_DEVICE_AUTH_MISSING_URI".into(),
             })?;
         let expires_in = body
             .get("expires_in")
@@ -501,7 +501,7 @@ impl MiniMaxAdapter {
         if auth.is_expired() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::AuthExpired,
-                message: "MiniMax 设备授权已过期，请重新发起登录".into(),
+                message: "ERR_MINIMAX_DEVICE_AUTH_EXPIRED".into(),
             });
         }
         let (poll_field, poll_value) = if let Some(device_code) = auth.device_code.as_deref() {
@@ -511,7 +511,7 @@ impl MiniMaxAdapter {
         } else {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "MiniMax 设备授权缺少轮询凭据".into(),
+                message: "ERR_MINIMAX_DEVICE_AUTH_MISSING_POLL".into(),
             });
         };
 
@@ -530,7 +530,7 @@ impl MiniMaxAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("轮询 MiniMax 设备授权失败: {}", e.without_url()),
+                message: format!("ERR_MINIMAX_DEVICE_AUTH_POLL_FAILED|{}", e.without_url()),
             })?;
 
         let http_status = resp.status();
@@ -547,13 +547,13 @@ impl MiniMaxAdapter {
             Some("denied") | Some("access_denied") => {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: "用户在 MiniMax 授权页拒绝了本次登录".into(),
+                    message: "ERR_MINIMAX_DEVICE_AUTH_DENIED".into(),
                 })
             }
             Some("expired") | Some("expired_token") => {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::AuthExpired,
-                    message: "MiniMax 设备授权已过期，请重新发起登录".into(),
+                    message: "ERR_MINIMAX_DEVICE_AUTH_EXPIRED".into(),
                 })
             }
             _ => {}
@@ -568,14 +568,14 @@ impl MiniMaxAdapter {
             .and_then(non_empty_str)
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "MiniMax 授权响应缺少 access_token".into(),
+                message: "ERR_MINIMAX_AUTH_MISSING_ACCESS_TOKEN".into(),
             })?;
         let refresh_token = body
             .get("refresh_token")
             .and_then(non_empty_str)
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "MiniMax 授权响应缺少 refresh_token".into(),
+                message: "ERR_MINIMAX_AUTH_MISSING_REFRESH_TOKEN".into(),
             })?;
         let expires_in = body
             .get("expires_in")
@@ -620,7 +620,7 @@ impl MiniMaxAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("获取 MiniMax 账号信息失败: {e}"),
+                message: format!("ERR_MINIMAX_PROFILE_FETCH_FAILED|{e}"),
             })?;
         let status = resp.status();
         if !status.is_success() {
@@ -628,7 +628,7 @@ impl MiniMaxAdapter {
         }
         let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("解析 MiniMax 账号信息失败: {e}"),
+            message: format!("ERR_MINIMAX_PROFILE_PARSE_FAILED|{e}"),
         })?;
         Self::ensure_base_resp(&body, "获取 MiniMax 账号信息")?;
 
@@ -637,7 +637,7 @@ impl MiniMaxAdapter {
             .and_then(crate::adapter::common::json_uid_to_string)
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "MiniMax 账号信息缺少 user_id，无法建立账号".into(),
+                message: "ERR_MINIMAX_PROFILE_MISSING_USER_ID".into(),
             })?;
         let name = body.get("user_name").and_then(non_empty_str);
         let email = body.get("email").and_then(non_empty_str);
@@ -657,7 +657,7 @@ impl MiniMaxAdapter {
     ) -> Result<HashMap<String, String>, AdapterError> {
         let record_key = Self::credential_record_key().ok_or_else(|| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: "无法解析 HOME 目录，不能生成 MiniMax 登录快照".into(),
+            message: "ERR_MINIMAX_HOME_UNRESOLVED".into(),
         })?;
         let generation = 1;
         let login_epoch = Uuid::new_v4().to_string();
@@ -729,15 +729,15 @@ impl MiniMaxAdapter {
 
         let auth_bytes = serde_json::to_vec(&auth).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("序列化 MiniMax auth.json 失败: {e}"),
+            message: format!("ERR_MINIMAX_SERIALIZE_FAILED|{e}"),
         })?;
         let state_bytes = serde_json::to_vec(&state).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("序列化 MiniMax auth-state.json 失败: {e}"),
+            message: format!("ERR_MINIMAX_SERIALIZE_FAILED|{e}"),
         })?;
         let config_bytes = serde_json::to_vec(&config).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("序列化 MiniMax 配置快照失败: {e}"),
+            message: format!("ERR_MINIMAX_SERIALIZE_FAILED|{e}"),
         })?;
 
         let mut files = HashMap::new();
@@ -857,11 +857,11 @@ impl MiniMaxAdapter {
     ) -> Result<Vec<u8>, AdapterError> {
         let b64 = files.get(key).ok_or_else(|| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: format!("账号快照缺少 {key}，无法写入客户端会话"),
+            message: format!("ERR_MINIMAX_SNAPSHOT_MISSING_FIELD|{key}"),
         })?;
         BASE64.decode(b64).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: format!("{key} 解码失败: {e}"),
+            message: format!("ERR_MINIMAX_SNAPSHOT_DECODE_FAILED|{key} / {e}"),
         })
     }
 
@@ -882,7 +882,7 @@ impl MiniMaxAdapter {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: "本地 auth.json 快照已损坏，无法写入刷新后的令牌".into(),
+                message: "ERR_MINIMAX_SNAPSHOT_CORRUPTED".into(),
             })?;
 
         let mut generation = 0i64;
@@ -905,7 +905,7 @@ impl MiniMaxAdapter {
 
         let auth_bytes = serde_json::to_vec(&auth).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("序列化刷新后的 auth.json 失败: {e}"),
+            message: format!("ERR_MINIMAX_SERIALIZE_FAILED|{e}"),
         })?;
         files.insert(AUTH_JSON.into(), BASE64.encode(auth_bytes));
 
@@ -1083,7 +1083,7 @@ impl MiniMaxAdapter {
             if force || tokens.expires_at_ms.is_some_and(|e| now_ms >= e) {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::AuthExpired,
-                    message: "MiniMax 登录态已过期且缺少刷新令牌，请重新导入本机登录态".into(),
+                    message: "ERR_MINIMAX_LOGIN_EXPIRED".into(),
                 });
             }
             return Ok(None);
@@ -1103,7 +1103,7 @@ impl MiniMaxAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("刷新 MiniMax 登录态失败: {}", e.without_url()),
+                message: format!("ERR_MINIMAX_REFRESH_FAILED|{}", e.without_url()),
             })?;
 
         let status = resp.status();
@@ -1118,7 +1118,7 @@ impl MiniMaxAdapter {
                 }
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::AuthExpired,
-                    message: "MiniMax 刷新令牌已失效，请重新导入本机登录态".into(),
+                    message: "ERR_MINIMAX_REFRESH_TOKEN_INVALID".into(),
                 });
             }
             return Err(map_http_status(status, "刷新 MiniMax 登录态"));
@@ -1126,14 +1126,14 @@ impl MiniMaxAdapter {
 
         let body: Value = resp.json().await.map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
-            message: format!("解析 MiniMax 刷新响应失败: {e}"),
+            message: format!("ERR_MINIMAX_REFRESH_PARSE_FAILED|{e}"),
         })?;
         let access_token = body
             .get("access_token")
             .and_then(non_empty_str)
             .ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "MiniMax 刷新响应缺少 access_token".into(),
+                message: "ERR_MINIMAX_REFRESH_MISSING_ACCESS_TOKEN".into(),
             })?;
         let new_refresh = body
             .get("refresh_token")
@@ -1222,32 +1222,32 @@ impl ToolAdapter for MiniMaxAdapter {
         let Some((auth_path, state_path)) = Self::auth_file_paths() else {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: "无法读取 HOME 目录，不能定位 MiniMax Code CN 登录态".into(),
+                message: "ERR_MINIMAX_HOME_UNRESOLVED".into(),
             });
         };
         if !auth_path.is_file() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::ClientNotFound,
-                message: format!("未找到 MiniMax Code CN 本机登录态: {}", auth_path.display()),
+                message: format!("ERR_MINIMAX_AUTH_FILE_NOT_FOUND|{}", auth_path.display()),
             });
         }
 
         let auth_bytes = std::fs::read(&auth_path).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("读取 MiniMax auth.json 失败: {e}"),
+            message: format!("ERR_MINIMAX_AUTH_FILE_READ_FAILED|{e}"),
         })?;
         let auth_json: Value =
             serde_json::from_slice(&auth_bytes).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!("MiniMax auth.json 格式无效: {e}"),
+                message: format!("ERR_MINIMAX_AUTH_FILE_INVALID|{e}"),
             })?;
         let record = Self::pick_auth_record(&auth_json).ok_or_else(|| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: "MiniMax auth.json 中没有有效的登录记录，请先在客户端完成登录".into(),
+            message: "ERR_MINIMAX_AUTH_NO_RECORD".into(),
         })?;
         let tokens = Self::tokens_from_record(record).ok_or_else(|| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
-            message: "MiniMax auth.json 登录记录缺少 accessToken，请重新登录".into(),
+            message: "ERR_MINIMAX_AUTH_MISSING_ACCESS_TOKEN_FIELD".into(),
         })?;
 
         let mut files = HashMap::new();
@@ -1332,7 +1332,7 @@ impl ToolAdapter for MiniMaxAdapter {
         if trimmed.is_empty() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: "MiniMax Token 不能为空".into(),
+                message: "ERR_MINIMAX_TOKEN_EMPTY".into(),
             });
         }
 
@@ -1341,7 +1341,7 @@ impl ToolAdapter for MiniMaxAdapter {
         {
             let val: Value = serde_json::from_str(trimmed).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
-                message: format!("JSON 格式无效: {e}"),
+                message: format!("ERR_MINIMAX_JSON_INVALID|{e}"),
             })?;
 
             // 兼容直接粘贴整个 auth.json（records.*）或常见的扁平字段格式
@@ -1359,7 +1359,7 @@ impl ToolAdapter for MiniMaxAdapter {
                 .and_then(non_empty_str)
                 .ok_or_else(|| AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: "JSON 中缺少 accessToken 字段".into(),
+                    message: "ERR_MINIMAX_JSON_MISSING_ACCESS_TOKEN".into(),
                 })?;
             let refresh = source
                 .get("refreshToken")
@@ -1390,7 +1390,7 @@ impl ToolAdapter for MiniMaxAdapter {
             if clean.is_empty() {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: "MiniMax Token 不能为空".into(),
+                    message: "ERR_MINIMAX_TOKEN_EMPTY".into(),
                 });
             }
             (clean, None, None, None, None)
@@ -1475,7 +1475,7 @@ impl ToolAdapter for MiniMaxAdapter {
             ClaimStatus::Unknown => {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::NetworkError,
-                    message: "MiniMax 签到状态未知，为避免重复请求已中止领取".into(),
+                    message: "ERR_MINIMAX_CLAIM_STATUS_UNKNOWN".into(),
                 });
             }
             ClaimStatus::Available => {}
@@ -1495,7 +1495,7 @@ impl ToolAdapter for MiniMaxAdapter {
         if !confirmed_claimed && !already_claimed {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: "MiniMax 领取响应缺少确认状态，请刷新核实".into(),
+                message: "ERR_MINIMAX_CLAIM_MISSING_CONFIRMATION".into(),
             });
         }
 
@@ -1545,7 +1545,7 @@ impl ToolAdapter for MiniMaxAdapter {
         let CredentialPayload::LocalSnapshot { files } = &cred.payload else {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::UnsupportedCapability,
-                message: "该账号缺少 MiniMax 本机登录快照，无法写入客户端会话".into(),
+                message: "ERR_MINIMAX_SNAPSHOT_MISSING".into(),
             });
         };
 
@@ -1558,7 +1558,7 @@ impl ToolAdapter for MiniMaxAdapter {
         let Some((auth_path, state_path)) = Self::auth_file_paths() else {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: "无法读取 HOME 目录，不能定位 MiniMax 登录态写入路径".into(),
+                message: "ERR_MINIMAX_HOME_UNRESOLVED".into(),
             });
         };
 
@@ -1569,7 +1569,7 @@ impl ToolAdapter for MiniMaxAdapter {
             if e.kind() != std::io::ErrorKind::NotFound {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: format!("清理旧 MiniMax auth-state.json 失败: {e}"),
+                    message: format!("ERR_MINIMAX_AUTH_STATE_CLEANUP_FAILED|{e}"),
                 });
             }
         }
@@ -1579,7 +1579,7 @@ impl ToolAdapter for MiniMaxAdapter {
                 .decode(config_b64)
                 .map_err(|e| AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
-                    message: format!("{APP_CONFIG_JSON} 解码失败: {e}"),
+                    message: format!("ERR_MINIMAX_CONFIG_DECODE_FAILED|{e}"),
                 })?;
             let config_dir =
                 host.client_config_dir("minimax_code_cn")
@@ -1600,7 +1600,7 @@ impl ToolAdapter for MiniMaxAdapter {
         let Some((auth_path, state_path)) = Self::auth_file_paths() else {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: "无法读取 HOME 目录，不能定位 MiniMax 会话文件".into(),
+                message: "ERR_MINIMAX_HOME_UNRESOLVED".into(),
             });
         };
         let mut paths = vec![auth_path, state_path];

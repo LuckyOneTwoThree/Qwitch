@@ -161,9 +161,7 @@ fn collect_for_model(
                 tier: Some(m.tier),
                 outcome: RoutingAttemptOutcome::SkippedActive,
                 latency_ms: 1,
-                detail:
-                    "桌面端正在运行且开启了「跳过桌面端活跃账号」护栏，自动避让以免与官方客户端互踢"
-                        .into(),
+                detail: "ERR_GATEWAY_DESKTOP_ACTIVE_SKIP".into(),
             });
             continue;
         }
@@ -178,10 +176,7 @@ fn collect_for_model(
                             tier: Some(m.tier),
                             outcome: RoutingAttemptOutcome::SkippedIncompatible,
                             latency_ms: 0,
-                            detail: format!(
-                                "当前请求包含 tools 工具调用，出口插件 {} 声明不支持 tools，已自动跳过",
-                                m.tool_id
-                            ),
+                            detail: format!("ERR_GATEWAY_TOOLS_UNSUPPORTED|{}", m.tool_id),
                         });
                         continue;
                     }
@@ -276,7 +271,7 @@ pub fn select_candidates_for_request_with_context(
             cache_affinity_hit: false,
             candidates: Vec::new(),
             skipped_attempts,
-            diagnostic_reason: Some(format!("模型 {requested_model} 已在号池中被禁用")),
+            diagnostic_reason: Some(format!("ERR_GATEWAY_MODEL_DISABLED|{requested_model}")),
         };
     }
     let mut effective_model = requested_model.to_string();
@@ -345,12 +340,10 @@ pub fn select_candidates_for_request_with_context(
     let diagnostic_reason = if candidates.is_empty() {
         Some(match policy.and_then(|p| p.fallback_model_id.as_deref()) {
             Some(fb) if fallback_model_disabled(fb) => {
-                format!(
-                    "主模型「{requested_model}」当前无可用账号，其显式降级模型「{fb}」已被用户在模型策略中禁用"
-                )
+                format!("ERR_GATEWAY_FALLBACK_DISABLED|{requested_model} -> {fb}")
             }
             Some(fb) => {
-                format!("主模型「{requested_model}」与显式降级模型「{fb}」当前均无可用账号")
+                format!("ERR_GATEWAY_BOTH_NO_ACCOUNT|{requested_model} / {fb}")
             }
             None => {
                 if !skipped_attempts.is_empty()
@@ -358,21 +351,15 @@ pub fn select_candidates_for_request_with_context(
                         .iter()
                         .all(|a| a.outcome == RoutingAttemptOutcome::SkippedActive)
                 {
-                    format!(
-                        "严格锁模「{requested_model}」：可用账号均被「跳过桌面端活跃账号」护栏避让（请在 Agent 调度页关闭该开关或导入第二个账号）"
-                    )
+                    format!("ERR_GATEWAY_STRICT_ACTIVE_SKIP|{requested_model}")
                 } else if !skipped_attempts.is_empty()
                     && skipped_attempts
                         .iter()
                         .all(|a| a.outcome == RoutingAttemptOutcome::SkippedIncompatible)
                 {
-                    format!(
-                        "严格锁模「{requested_model}」：所有候选账号均不支持本次请求所需的能力（如 tools），已被兼容性护栏跳过"
-                    )
+                    format!("ERR_GATEWAY_STRICT_CAPABILITY|{requested_model}")
                 } else {
-                    format!(
-                        "严格锁模「{requested_model}」：所属账号当前均处于冷却、禁用或未启用 API Key 兜底（网关已拒绝私自换模型）"
-                    )
+                    format!("ERR_GATEWAY_STRICT_NO_CANDIDATE|{requested_model}")
                 }
             }
         })
@@ -637,7 +624,10 @@ mod tests {
             1000,
         );
         assert!(strict_plan.candidates.is_empty());
-        assert!(strict_plan.diagnostic_reason.unwrap().contains("严格锁模"));
+        assert!(strict_plan
+            .diagnostic_reason
+            .unwrap()
+            .starts_with("ERR_GATEWAY_STRICT_NO_CANDIDATE"));
 
         // 配置显式降级后才允许fallback
         pool.model_policies[0].fallback_model_id = Some("claude-sonnet-4.6".into());
@@ -742,7 +732,7 @@ mod tests {
         assert!(
             plan.diagnostic_reason
                 .unwrap()
-                .contains("已被用户在模型策略中禁用"),
+                .contains("ERR_GATEWAY_FALLBACK_DISABLED"),
             "诊断要指出降级模型被禁用"
         );
 
@@ -928,7 +918,7 @@ mod tests {
             plan.diagnostic_reason
                 .as_deref()
                 .unwrap_or("")
-                .contains("跳过桌面端活跃账号"),
+                .contains("ERR_GATEWAY_STRICT_ACTIVE_SKIP"),
             "被活跃护栏跳过时应给出准确诊断：{:?}",
             plan.diagnostic_reason
         );
@@ -1029,7 +1019,7 @@ mod tests {
             plan.diagnostic_reason
                 .as_deref()
                 .unwrap_or("")
-                .contains("跳过桌面端活跃账号"),
+                .contains("ERR_GATEWAY_STRICT_ACTIVE_SKIP"),
             "被运行中桌面端跳过时应给出准确诊断：{:?}",
             plan.diagnostic_reason
         );

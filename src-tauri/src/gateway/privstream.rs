@@ -748,7 +748,7 @@ pub(crate) async fn run_trae_stream(
                         Ok(Ok(Some(bytes))) => {
                             total_bytes = total_bytes.saturating_add(bytes.len() as u64);
                             if total_bytes > super::MAX_UPSTREAM_BODY {
-                                interrupted = Some("上游流式响应超过大小上限，已中断".to_string());
+                                interrupted = Some("ERR_GATEWAY_STREAM_SIZE_LIMIT".to_string());
                                 break 'read_trae;
                             }
                             reader.push(&bytes);
@@ -764,14 +764,14 @@ pub(crate) async fn run_trae_stream(
                                 }
                             }
                             if reader.overflowed() {
-                                interrupted = Some("上游 SSE 单帧超过大小上限，已中断".to_string());
+                                interrupted = Some("ERR_GATEWAY_SSE_FRAME_LIMIT".to_string());
                                 break 'read_trae;
                             }
                         }
                         Ok(Ok(None)) => break 'read_trae,
                         Ok(Err(e)) => {
                             interrupted = Some(format!(
-                                "上游流式传输中断：{}",
+                                "ERR_GATEWAY_STREAM_TRUNCATED|{}",
                                 super::format_reqwest_error_chain(e)
                             ));
                             break 'read_trae;
@@ -1114,7 +1114,7 @@ pub(crate) async fn run_qoder_stream(
                     Ok(Ok(Some(bytes))) => {
                         total_bytes = total_bytes.saturating_add(bytes.len() as u64);
                         if total_bytes > super::MAX_UPSTREAM_BODY {
-                            interrupted = Some("上游流式响应超过大小上限，已中断".to_string());
+                            interrupted = Some("ERR_GATEWAY_STREAM_SIZE_LIMIT".to_string());
                             break 'read_qoder;
                         }
                         reader.push(&bytes);
@@ -1129,14 +1129,14 @@ pub(crate) async fn run_qoder_stream(
                             }
                         }
                         if reader.overflowed() {
-                            interrupted = Some("上游 SSE 单帧超过大小上限，已中断".to_string());
+                            interrupted = Some("ERR_GATEWAY_SSE_FRAME_LIMIT".to_string());
                             break 'read_qoder;
                         }
                     }
                     Ok(Ok(None)) => break 'read_qoder,
                     Ok(Err(e)) => {
                         interrupted = Some(format!(
-                            "上游流式传输中断：{}",
+                            "ERR_GATEWAY_STREAM_TRUNCATED|{}",
                             super::format_reqwest_error_chain(e)
                         ));
                         break 'read_qoder;

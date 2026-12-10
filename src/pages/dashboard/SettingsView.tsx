@@ -1340,7 +1340,9 @@ export function SettingsView({
                             <input
                               type="text"
                               value={pathDrafts[ad.id] ?? ""}
-                              aria-label={t("settings.clients.customPathAria", { name: ad.name })}
+                              aria-label={t("settings.clients.customPathAria", {
+                                name: getToolBrandMeta(ad.id, adapters).name,
+                              })}
                               onChange={(e) => {
                                 setPathDrafts((prev) => ({
                                   ...prev,

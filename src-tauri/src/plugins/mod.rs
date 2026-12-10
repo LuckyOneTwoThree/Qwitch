@@ -55,6 +55,10 @@ mod e2e_tests {
             let Some(egress) = reg.egress_profile(id) else {
                 continue;
             };
+            // 合规模式下刻意不声明协议桥（如 Claude Pro/Max 订阅），本就不该进跨工具网关。
+            if egress.wire_protocols.is_empty() {
+                continue;
+            }
             checked += 1;
             let report = CompatibilityEngine::evaluate(ingress, egress, None, &matrix, runtime);
             if report.level != CompatibilityLevel::Compatible {

@@ -11,7 +11,8 @@
     "tauri": "tauri",
     "lint": "eslint src --max-warnings=0",
     "audit:ui": "node scripts/ui-perf-audit.mjs",
-    "verify": "npm run lint && npm run audit:ui && npm run test && npm run build"
+    "audit:i18n": "node scripts/i18n-error-code-guard.mjs",
+    "verify": "npm run lint && npm run audit:i18n && npm run audit:ui && npm run test && npm run build"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

@@ -25,8 +25,7 @@ impl EgressTransport for ClaudeSubComplianceEgress {
         _upstream_model: &str,
     ) -> Result<reqwest::Response, String> {
         Err(
-            "ERR_CLAUDE_SUB_COMPLIANCE_ONLY|Claude Pro/Max is restricted to quota monitoring and local Claude Code account switching."
-                .into(),
+            "ERR_CLAUDE_SUB_COMPLIANCE_ONLY".into(),
         )
     }
 
@@ -38,8 +37,7 @@ impl EgressTransport for ClaudeSubComplianceEgress {
         _upstream_model: &str,
     ) -> Result<(u16, String), String> {
         Err(
-            "ERR_CLAUDE_SUB_COMPLIANCE_ONLY|Claude Pro/Max is restricted to quota monitoring and local Claude Code account switching."
-                .into(),
+            "ERR_CLAUDE_SUB_COMPLIANCE_ONLY".into(),
         )
     }
 }

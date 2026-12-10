@@ -51,6 +51,7 @@ import {
   type LedgerSortKey,
 } from "../components/ledger/ledgerModel";
 import { useI18n, type LocalePreference } from "../i18n";
+import { localizeBackendError } from "../i18n/backendErrors";
 import { BatchClaimBanner } from "../components/BatchClaimBanner";
 import { ColdSwitchModal } from "../components/ColdSwitchModal";
 import { OnboardingWizard } from "../components/onboarding/OnboardingWizard";
@@ -2684,7 +2685,10 @@ export function Dashboard({
                         setConfirmResumeFreezeOpen(false);
                         showToast(t("backup.resumedToast"), "success");
                       } catch (err) {
-                        showToast(String(err), "error");
+                        showToast(
+                          localizeBackendError(err instanceof Error ? err.message : String(err)),
+                          "error"
+                        );
                       }
                     })();
                   }}

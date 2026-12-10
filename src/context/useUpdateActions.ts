@@ -61,12 +61,12 @@ export function useUpdateActions() {
 
     setInstalling(true);
     try {
-      const message = await invoke<string>("download_and_install_update", {
+      await invoke<string>("download_and_install_update", {
         assetUrl: updateInfo.assetUrl,
         assetName: updateInfo.assetName,
         checksumsUrl: updateInfo.checksumsUrl,
       });
-      showToast(message, "success");
+      showToast(t("toast.updateInstallStarted"), "success");
     } catch (err) {
       setInstalling(false);
       showToast(t("toast.updateFailed", { err: localizeBackendError(String(err)) }), "error");

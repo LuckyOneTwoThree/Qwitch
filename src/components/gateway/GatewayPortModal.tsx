@@ -3,6 +3,7 @@ import { CheckCircle2, Loader2, X, XCircle } from "lucide-react";
 import { Modal } from "../ui/Modal";
 import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
 import { useI18n } from "../../i18n";
+import { localizeBackendError } from "../../i18n/backendErrors";
 
 type CheckResult = { available: boolean; inUseBySelf: boolean; message: string } | null;
 
@@ -47,7 +48,9 @@ export function GatewayPortModal({ open, onClose }: { open: boolean; onClose: ()
       setResult({
         available: false,
         inUseBySelf: false,
-        message: err instanceof Error ? err.message : t("gatewayPort.checkFailed"),
+        message: localizeBackendError(
+          err instanceof Error ? err.message : t("gatewayPort.checkFailed")
+        ),
       });
     } finally {
       setChecking(false);
@@ -72,7 +75,9 @@ export function GatewayPortModal({ open, onClose }: { open: boolean; onClose: ()
       setResult({
         available: false,
         inUseBySelf: false,
-        message: err instanceof Error ? err.message : t("gatewayPort.updateErrorRetry"),
+        message: localizeBackendError(
+          err instanceof Error ? err.message : t("gatewayPort.updateErrorRetry")
+        ),
       });
     } finally {
       setApplying(false);

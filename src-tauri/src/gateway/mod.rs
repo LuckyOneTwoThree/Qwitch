@@ -773,7 +773,7 @@ impl GatewayRuntime {
                 latency_ms: 12,
                 detail: plan
                     .diagnostic_reason
-                    .unwrap_or_else(|| "No available pool members".into()),
+                    .unwrap_or_else(|| "ERR_GATEWAY_NO_MEMBER".into()),
             });
         } else {
             match input.failure_mode {
@@ -796,7 +796,7 @@ impl GatewayRuntime {
                             outcome: RoutingAttemptOutcome::Cooldown429,
                             latency_ms: 185,
                             detail: format!(
-                                "{} 首选号并发限流 HTTP 429，置入 {}s 冷却并触发首字节前 Failover",
+                                "ERR_GATEWAY_FAILOVER_429|{} / {}s",
                                 first.tier.short_label(),
                                 pool.cooldown_seconds
                             ),
@@ -809,7 +809,7 @@ impl GatewayRuntime {
                             outcome: RoutingAttemptOutcome::Ok,
                             latency_ms: second.last_latency_ms.unwrap_or(560),
                             detail: format!(
-                                "{} 接管成功，严格锁定模型 {}",
+                                "ERR_GATEWAY_TAKEOVER_OK|{} / {}",
                                 second.tier.short_label(),
                                 effective_model
                             ),
@@ -848,7 +848,7 @@ impl GatewayRuntime {
                                         outcome: RoutingAttemptOutcome::Cooldown429,
                                         latency_ms: 180,
                                         detail: format!(
-                                            "「{requested_model}」最后可用账号触发 429，按显式降级配置转入 {effective_model}"
+                                            "ERR_GATEWAY_EXPLICIT_FALLBACK_429|{requested_model} -> {effective_model}"
                                         ),
                                     });
                                     attempts.push(RoutingAttempt {
@@ -859,7 +859,7 @@ impl GatewayRuntime {
                                         outcome: RoutingAttemptOutcome::Ok,
                                         latency_ms: fb_m.last_latency_ms.unwrap_or(520),
                                         detail: format!(
-                                            "显式降级模型「{effective_model}」返回成功"
+                                            "ERR_GATEWAY_EXPLICIT_FALLBACK_OK|{effective_model}"
                                         ),
                                     });
                                 }
@@ -875,7 +875,7 @@ impl GatewayRuntime {
                                 outcome: RoutingAttemptOutcome::Cooldown429,
                                 latency_ms: 180,
                                 detail: format!(
-                                    "「{requested_model}」最后一个可用账号触发 429，且未配置显式降级模型，严格锁模拒绝换模型"
+                                    "ERR_GATEWAY_STRICT_MODEL_429|{requested_model}"
                                 ),
                             });
                         }
@@ -892,7 +892,7 @@ impl GatewayRuntime {
                         tier: Some(first.tier),
                         outcome: RoutingAttemptOutcome::Refreshed401,
                         latency_ms: 190,
-                        detail: "上游返回 401，RefreshSingleFlight 按 account_id 单飞刷新并加密写回 qwitch.db".into(),
+                        detail: "ERR_GATEWAY_REFRESH_401".into(),
                     });
                     attempts.push(RoutingAttempt {
                         account_label: first.label.clone(),
@@ -901,7 +901,7 @@ impl GatewayRuntime {
                         tier: Some(first.tier),
                         outcome: RoutingAttemptOutcome::Ok,
                         latency_ms: first.last_latency_ms.unwrap_or(520),
-                        detail: format!("使用新 Token 原地重试 {effective_model} 成功"),
+                        detail: format!("ERR_GATEWAY_RETRY_NEW_TOKEN|{effective_model}"),
                     });
                 }
                 SimulationFailureMode::None => {
@@ -920,16 +920,14 @@ impl GatewayRuntime {
                         outcome: RoutingAttemptOutcome::Ok,
                         latency_ms: first.last_latency_ms.unwrap_or(540),
                         detail: if plan.used_explicit_fallback {
-                            format!("主模型不可用，按显式降级配置由「{effective_model}」接管")
+                            format!("ERR_GATEWAY_PRIMARY_FALLBACK|{effective_model}")
                         } else if plan.cache_affinity_hit {
-                            format!(
-                                "同会话亲和命中 Prompt Cache（自动跳过已冷却号并粘住 {}）",
-                                first.label
-                            )
+                            format!("ERR_GATEWAY_CACHE_AFFINITY|{}", first.label)
                         } else {
                             format!(
-                                "按 {} + 策略命中「{effective_model}」",
-                                first.tier.short_label()
+                                "ERR_GATEWAY_POLICY_HIT|{} / {}",
+                                first.tier.short_label(),
+                                effective_model
                             )
                         },
                     });
@@ -980,7 +978,7 @@ impl GatewayRuntime {
             final_account_label: final_member
                 .as_ref()
                 .map(|m| m.label.clone())
-                .unwrap_or_else(|| "无可用成员".into()),
+                .unwrap_or_else(|| "ERR_GATEWAY_NO_MEMBER".into()),
             final_account_id: final_member
                 .as_ref()
                 .map(|m| m.account_id.clone())
@@ -1305,9 +1303,7 @@ fn auth_expired_reason(tool_id: &str, body: &str) -> String {
             };
             let base = redact_secrets(&base);
             if tool_id == "codearts" {
-                return format!(
-                    "{base}（AK/SK 临时凭据已失效/不存在，请在码道客户端重新登录后重新导入）"
-                );
+                return format!("ERR_GATEWAY_CODEARTS_CREDENTIAL_EXPIRED|{base}");
             }
             return base;
         }
@@ -8355,7 +8351,7 @@ async fn handle_http_connection(
     if plan.candidates.is_empty() {
         let msg = plan
             .diagnostic_reason
-            .unwrap_or_else(|| "号池内暂无可用成员".into());
+            .unwrap_or_else(|| "ERR_GATEWAY_NO_MEMBER".into());
         let tool_id = infer_trace_tool_id(&requested_model, &plan.skipped_attempts);
         let attempts = if plan.skipped_attempts.is_empty() {
             vec![RoutingAttempt {
@@ -8708,7 +8704,7 @@ async fn handle_http_connection(
                                     };
                                     let final_status = if let Some(reason) = &outcome.interrupted {
                                         if let Some(last) = attempts.last_mut() {
-                                            last.detail.push_str(&format!(" | 流中断：{reason}"));
+                                            last.detail.push_str(&format!(" | ERR_GATEWAY_STREAM_INTERRUPTED|{reason}"));
                                             last.outcome = RoutingAttemptOutcome::HttpError;
                                         }
                                         if is_account_unusable_message(reason) {
@@ -8742,7 +8738,7 @@ async fn handle_http_connection(
                                 }
                                 Err(io_err) => {
                                     if let Some(last) = attempts.last_mut() {
-                                        last.detail.push_str(&format!(" | 下游连接中断：{io_err}"));
+                                        last.detail.push_str(&format!(" | ERR_GATEWAY_DOWNSTREAM_DISCONNECTED|{io_err}"));
                                         last.outcome = RoutingAttemptOutcome::HttpError;
                                     }
                                     log_db_result(
@@ -8966,7 +8962,7 @@ async fn handle_http_connection(
                                     tier: Some(cand.tier),
                                     outcome: RoutingAttemptOutcome::AuthExpired,
                                     latency_ms: t_hop.elapsed().as_millis() as u64,
-                                    detail: format!("凭据失效(HTTP {code})：{reason}"),
+                                    detail: format!("ERR_GATEWAY_CREDENTIAL_EXPIRED|{code} / {reason}"),
                                 });
                                 break;
                             } else {
@@ -8978,7 +8974,7 @@ async fn handle_http_connection(
                                     outcome: RoutingAttemptOutcome::HttpError,
                                     latency_ms: t_hop.elapsed().as_millis() as u64,
                                     detail: format!(
-                                        "上游 HTTP {code}（非限流）: {}",
+                                        "ERR_GATEWAY_HTTP_ERROR|{code} / {}",
                                         redact_upstream_body(&body_txt, 120)
                                     ),
                                 });
@@ -9008,7 +9004,7 @@ async fn handle_http_connection(
                                 tier: Some(cand.tier),
                                 outcome: RoutingAttemptOutcome::HttpError,
                                 latency_ms: t_hop.elapsed().as_millis() as u64,
-                                detail: format!("上游请求未到达/传输失败: {e}"),
+                                detail: format!("ERR_GATEWAY_UPSTREAM_UNREACHABLE|{e}"),
                             });
                             break;
                         }
@@ -9068,7 +9064,7 @@ async fn handle_http_connection(
                                 tier: Some(cand.tier),
                                 outcome: RoutingAttemptOutcome::Refreshed401,
                                 latency_ms: t_hop.elapsed().as_millis() as u64,
-                                detail: "401 复用并发单飞已刷新的最新凭据重试".into(),
+                                detail: "ERR_GATEWAY_AUTH_REUSE".into(),
                             });
                             res = call_upstream_member(
                                 cand,
@@ -9168,7 +9164,7 @@ async fn handle_http_connection(
                         tier: Some(cand.tier),
                         outcome: RoutingAttemptOutcome::Ok,
                         latency_ms: t_hop.elapsed().as_millis() as u64,
-                        detail: format!("真实网关路由成功返回 ({code})"),
+                        detail: format!("ERR_GATEWAY_ROUTE_OK|{code}"),
                     });
                     final_ir_resp = Some((ir_resp, cand.clone()));
                     break;
@@ -9244,7 +9240,7 @@ async fn handle_http_connection(
                         tier: Some(cand.tier),
                         outcome: RoutingAttemptOutcome::AuthExpired,
                         latency_ms: t_hop.elapsed().as_millis() as u64,
-                        detail: format!("凭据失效(HTTP {code})：{reason}"),
+                        detail: format!("ERR_GATEWAY_CREDENTIAL_EXPIRED|{code} / {reason}"),
                     });
                     continue;
                 }
@@ -10594,7 +10590,7 @@ mod tests {
         );
         assert!(r.contains("APIG.0301"));
         assert!(r.contains("access key"));
-        assert!(r.contains("重新登录"));
+        assert!(r.contains("ERR_GATEWAY_CODEARTS_CREDENTIAL_EXPIRED"));
     }
 
     #[test]
@@ -13218,13 +13214,18 @@ mod tests {
         let key = [9u8; 32];
 
         let mock = MockServer::start().await;
+        // 恢复时间必须相对当前时间生成，否则夹具过期后会被当成「已恢复」而走默认冷却。
+        let offset = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+        let recovery = chrono::Utc::now().with_timezone(&offset) + chrono::Duration::hours(2);
+        let recovery_str = recovery.format("%Y-%m-%d %H:%M:%S").to_string();
         Mock::given(method("POST"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .insert_header("content-type", "text/event-stream")
-                    .set_body_string(concat!(
-                        "event: error\n",
-                        "data: {\"type\":\"error\",\"error\":{\"message\":\"账号暂时无法使用相关服务，预计于 2026-12-09 09:47:47 (UTC+08:00) 恢复。请通过有道龙虾官方客户端或官网使用服务，勿通过第三方反向代理或插件转接、共享本账号的服务额度。再次出现异常使用可能导致永久停用。\"}}\n\n"
+                    .set_body_string(format!(
+                        "event: error\n\
+                         data: {{\"type\":\"error\",\"error\":{{\"message\":\"账号暂时无法使用相关服务，预计于 {} (UTC+08:00) 恢复。请通过有道龙虾官方客户端或官网使用服务，勿通过第三方反向代理或插件转接、共享本账号的服务额度。再次出现异常使用可能导致永久停用。\"}}}}\n\n",
+                        recovery_str
                     )),
             )
             .mount(&mock)
@@ -13318,13 +13319,7 @@ mod tests {
             .get(&acc.id)
             .copied()
             .unwrap_or_else(|| panic!("被封禁的账号必须进入冷却: {cooldowns:?}"));
-        let expected = chrono::NaiveDate::from_ymd_opt(2026, 12, 9)
-            .expect("date")
-            .and_hms_opt(9, 47, 47)
-            .expect("time")
-            .and_utc()
-            .timestamp()
-            - 8 * 3600;
+        let expected = recovery.timestamp();
         assert_eq!(until, expected * 1000, "冷却应精确到上游给出的恢复时间");
 
         rt.stop_server();
@@ -13647,7 +13642,7 @@ mod tests {
             "model_not_found: 模型不存在",
             "invalid_api_key",
             "勿通过第三方反向代理使用本服务", // 只是合规提示，不能单独判据
-            "上游流式传输中断：connection reset by peer",
+            "ERR_GATEWAY_STREAM_TRUNCATED|connection reset by peer",
         ] {
             assert!(
                 !is_account_unusable_message(msg),

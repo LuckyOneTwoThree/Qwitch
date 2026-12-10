@@ -40,6 +40,7 @@ import {
   type MessageKey,
   type TranslationVars,
 } from "../../i18n";
+import { localizeBackendError } from "../../i18n/backendErrors";
 import type { PluginItemDto } from "../../types/plugin";
 import { AgentBrandIcon, type AgentIconKind } from "../AgentBrandIcon";
 import { QwitchLogo, ToolBrandIcon } from "../ToolBrandIcon";
@@ -663,7 +664,7 @@ export function OnboardingWizard({
       onToast?.(t("onboarding.toastSaved"), "success");
       onComplete();
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = localizeBackendError(err instanceof Error ? err.message : String(err));
       onToast?.(message, "error");
     } finally {
       setSaving(false);
@@ -1106,7 +1107,7 @@ export function OnboardingWizard({
             {stepperIndicator.ready && (
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute top-0 bottom-0 left-0 rounded-full bg-white shadow-2xs transition-[transform,width] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] dark:bg-zinc-800"
+                className="pointer-events-none absolute top-0 bottom-0 left-0 rounded-full bg-white shadow-2xs transition-transform duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] dark:bg-zinc-800"
                 style={{
                   width: stepperIndicator.width,
                   transform: `translate3d(${stepperIndicator.left}px, 0, 0)`,

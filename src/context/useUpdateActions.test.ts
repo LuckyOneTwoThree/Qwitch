@@ -69,7 +69,10 @@ describe("useUpdateActions", () => {
       assetName: "Qwitch_0.5.0_x64-setup.exe",
       checksumsUrl: "https://github.com/x/SHA256SUMS.txt",
     });
-    expect(showToast).toHaveBeenCalledWith("安装程序已启动", "success");
+    expect(showToast).toHaveBeenCalledWith(
+      "安装程序已启动，Qwitch 即将退出以完成更新",
+      "success"
+    );
   });
 
   it("不支持应用内安装时打开下载页而非报错", async () => {

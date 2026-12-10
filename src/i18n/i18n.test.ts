@@ -155,16 +155,27 @@ describe("i18n dictionaries & engine", () => {
       "lobsterai",
       "doubaowork",
       "codearts",
+      "codex_sub",
+      "github_copilot",
+      "claude_sub",
       "dsh",
       "opencode",
       "codex_desktop",
       "claude_desktop",
       "mimo",
+      "claude_code",
+      "minimax_code",
       "zcode",
     ];
     // 这些插件的 manifest 名本身是中文，缺 name 键会让英文界面直接显示中文品牌名；
     // 其余插件 manifest 名已是英文（Trae CN / WorkBuddy …），可不补 name。
-    const CJK_MANIFEST_NAME = new Set(["lobsterai", "codex_desktop", "claude_desktop"]);
+    const CJK_MANIFEST_NAME = new Set([
+      "lobsterai",
+      "doubaowork",
+      "codearts",
+      "codex_desktop",
+      "claude_desktop",
+    ]);
     const suffixOf = (id: string) =>
       id.replace(/_([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
 
@@ -185,6 +196,25 @@ describe("i18n dictionaries & engine", () => {
             `${locale} missing tools.${suffix}.${field} for builtin plugin ${id}`
           ).toBeGreaterThan(0);
         }
+      }
+    }
+  });
+
+  it("localizes every pool strategy used by the simulation selector", () => {
+    // 与 src/types/pool.ts::PoolStrategy 保持一致。动态 key 不走 t() 的类型检查，
+    // 策略改名后必须在这里第一时间报错，否则界面会显示裸 key。
+    const POOL_STRATEGIES = ["quota_first", "drain", "order", "round_robin"] as const;
+    for (const strategy of POOL_STRATEGIES) {
+      const key = `sim.strategyShort.${strategy}` as keyof typeof zhCN;
+      for (const [locale, dict] of [
+        ["zh-CN", zhCN],
+        ["zh-TW", zhTW],
+        ["en", en],
+      ] as const) {
+        expect(
+          dict[key]?.trim().length ?? 0,
+          `${locale} missing sim.strategyShort.${strategy}`
+        ).toBeGreaterThan(0);
       }
     }
   });

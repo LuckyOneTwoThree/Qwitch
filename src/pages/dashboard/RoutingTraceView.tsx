@@ -34,6 +34,19 @@ import type { RoutingTraceItem, TargetAgentId } from "../../types/pool";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../../components/AgentBrandIcon";
 import { GatewayUsagePanel } from "../../components/usage/GatewayUsagePanel";
 import { t as translate, useI18n } from "../../i18n";
+import { localizeBackendError } from "../../i18n/backendErrors";
+
+/** attempt.detail / finalAccountLabel 可能由后端 ERR_GATEWAY_* 码拼接而成，逐段按当前语种渲染。 */
+function localizeRoutingText(raw: string): string {
+  const bySegment = raw
+    .split(" | ")
+    .map((segment) => localizeBackendError(segment.trim()))
+    .join(" | ");
+  // 兼容嵌套码（如 401 原因里再嵌一个 ERR_GATEWAY_* 码）
+  return bySegment.replace(/ERR_GATEWAY_[A-Z_]+(?:\|[^|]+)?/g, (token) =>
+    localizeBackendError(token)
+  );
+}
 
 /** 路由观测页的状态筛选口径：全部 / 直接命中 / Failover 接管 / 失败。 */
 type RoutingStatusFilter = "all" | "failover_success" | "failed" | "success";
@@ -124,7 +137,7 @@ function TraceChain({
       <span className="flex min-w-0 flex-1 flex-col items-center gap-1">
         <span
           className={`qwt-node h-7 w-7 shrink-0 ${failed ? "ring-2 ring-rose-500/60" : ""}`}
-          title={trace.finalAccountLabel}
+          title={localizeRoutingText(trace.finalAccountLabel)}
         >
           <Layers className="h-3.5 w-3.5" aria-hidden="true" />
         </span>
@@ -133,7 +146,7 @@ function TraceChain({
             <span aria-hidden="true" className="dot-danger h-1.5 w-1.5 shrink-0 rounded-full" />
           )}
           <span className="min-w-0 truncate text-label-xs font-medium text-zinc-700 dark:text-zinc-200">
-            {trace.finalAccountLabel}
+            {localizeRoutingText(trace.finalAccountLabel)}
           </span>
         </span>
       </span>
@@ -311,7 +324,7 @@ function TraceInspectorContent({
                       </div>
                     </div>
                     <p className="mt-0.5 break-words text-label-xs text-zinc-600 dark:text-zinc-400">
-                      {att.detail}
+                      {localizeRoutingText(att.detail)}
                     </p>
                   </div>
                 </div>
@@ -393,7 +406,7 @@ export function RoutingTraceView({
       `Attempts (${trace.attempts.length}):`,
       ...trace.attempts.map(
         (a, i) =>
-          `  ${i + 1}. ${a.accountLabel} (${a.model}) -> ${a.outcome} (${a.latencyMs}ms): ${a.detail}`
+          `  ${i + 1}. ${a.accountLabel} (${a.model}) -> ${a.outcome} (${a.latencyMs}ms): ${localizeRoutingText(a.detail)}`
       ),
     ];
     const markCopied = () => {
@@ -829,7 +842,7 @@ export function RoutingTraceView({
                       <span className="inline-flex min-w-0 items-center gap-1">
                         <UpstreamMemberIcon toolId={trace.finalToolId} size="xs" />
                         <span className="truncate text-body font-medium text-zinc-800 dark:text-zinc-200">
-                          {trace.finalAccountLabel}
+                          {localizeRoutingText(trace.finalAccountLabel)}
                         </span>
                       </span>
                     </div>

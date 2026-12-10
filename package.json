@@ -11,7 +11,7 @@
     "tauri": "tauri",
     "lint": "eslint src --max-warnings=0",
     "audit:ui": "node scripts/ui-perf-audit.mjs",
-    "audit:i18n": "node scripts/i18n-error-code-guard.mjs && node scripts/i18n-dictionary-audit.mjs",
+    "audit:i18n": "node scripts/i18n-error-code-guard.mjs && node scripts/i18n-dictionary-audit.mjs && node scripts/i18n-hardcoded-audit.mjs",
     "verify": "npm run lint && npm run audit:i18n && npm run audit:ui && npm run test && npm run build"
   },
   "dependencies": {

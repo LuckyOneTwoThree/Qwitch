@@ -59,7 +59,7 @@ pub struct BatchSummary {
 
 impl BatchSummary {
     /// 中间态（无计数）摘要。
-    fn stage(kind: &str) -> Option<Self> {
+    pub fn stage(kind: &str) -> Option<Self> {
         Some(Self {
             kind: kind.to_string(),
             label: None,

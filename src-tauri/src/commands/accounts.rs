@@ -877,13 +877,13 @@ pub async fn refresh_quota_batch(
         crate::scheduler::BatchProgressEvent {
             action: "refresh".into(),
             running: true,
-            summary: None,
+            summary: crate::scheduler::BatchSummary::stage("initializing"),
             total: account_ids.len(),
             completed: 0,
             current_label: None,
             phase: "checking".into(),
             jitter_seconds: None,
-            summary_text: Some("正在初始化批量队列…".into()),
+            summary_text: None,
             outcome: None,
         },
     );
@@ -1001,13 +1001,13 @@ pub async fn claim_daily_batch(
         crate::scheduler::BatchProgressEvent {
             action: "claim".into(),
             running: true,
-            summary: None,
+            summary: crate::scheduler::BatchSummary::stage("initializing"),
             total,
             completed: 0,
             current_label: None,
             phase: "checking".into(),
             jitter_seconds: None,
-            summary_text: Some("正在初始化批量队列…".into()),
+            summary_text: None,
             outcome: None,
         },
     );

@@ -52,6 +52,9 @@ jobs:
       - name: i18n & UI audits
         run: npm run audit:i18n && npm run audit:ui
 
+      - name: Error code docs are up to date
+        run: npm run docs:i18n && git diff --exit-code docs/ERROR_CODES.md
+
       - name: Frontend tests
         run: npm test
 

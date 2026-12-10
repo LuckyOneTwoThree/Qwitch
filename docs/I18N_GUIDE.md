@@ -13,7 +13,8 @@ Qwitch 支持 `zh-CN`、`zh-TW`、`en` 三种语言。所有用户可见文案�
 | 统一错误码 | `src/i18n/unifiedErrors.ts` |
 
 ```bash
-npm run audit:i18n   # Rust ERR_* 覆盖 + 三语词典质量
+npm run audit:i18n   # Rust ERR_* 覆盖 + 三语词典质量 + JSX 硬编码中文
+npm run docs:i18n    # 生成 docs/ERROR_CODES.md
 npm run verify       # lint + i18n + UI 审计 + 单测 + 构建
 ```
 

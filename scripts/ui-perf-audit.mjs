@@ -16,8 +16,9 @@
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, extname } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SRC = join(ROOT, "src");
 const VERBOSE = process.argv.includes("--verbose");
 
@@ -171,7 +172,7 @@ walk(SRC);
 for (const file of scanned) {
   const raw = readFileSync(file, "utf8");
   const code = stripComments(raw, file);
-  const rel = relative(ROOT, file);
+  const rel = relative(ROOT, file).replace(/\\/g, "/");
   for (const rule of RULES) {
     if (!rule.test(code)) continue;
     const lines = code.split("\n");

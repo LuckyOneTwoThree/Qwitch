@@ -2,7 +2,9 @@ use chrono::Utc;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, Manager, State};
+#[cfg(target_os = "macos")]
+use tauri::Manager;
+use tauri::{AppHandle, Emitter, State};
 use zeroize::Zeroizing;
 
 use crate::storage::backup::{

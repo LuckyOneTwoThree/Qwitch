@@ -20,6 +20,7 @@ pub fn copilot_config_dir() -> PathBuf {
 
 pub fn copilot_config_candidates() -> Vec<PathBuf> {
     let dir = copilot_config_dir();
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut paths = vec![dir.join("apps.json"), dir.join("hosts.json")];
     #[cfg(target_os = "macos")]
     {

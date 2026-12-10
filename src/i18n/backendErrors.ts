@@ -21,14 +21,22 @@ const CODE_PREFIX = "ERR_";
 const UNIFIED_PREFIX = "ERR_UNIFIED_";
 const DETAIL_TOKEN = "{detail}";
 
-export function localizeBackendError(raw: string): string {
+const NESTED_CODE = /ERR_[A-Z][A-Z0-9_]*(?:\|[^|]*)?/g;
+
+/** 组合消息里可能再嵌一个 `ERR_*`（如切号失败原因），递归渲染到第 3 层为止。 */
+function resolveNestedDetail(detail: string, depth: number): string {
+  if (!detail || depth >= 3) return detail;
+  return detail.replace(NESTED_CODE, (token) => localizeBackendError(token, depth + 1));
+}
+
+export function localizeBackendError(raw: string, depth = 0): string {
   if (!raw) return raw;
 
   const sep = raw.indexOf("|");
   const code = sep < 0 ? raw : raw.slice(0, sep);
   if (!code.startsWith(CODE_PREFIX)) return raw;
 
-  const detail = sep < 0 ? "" : raw.slice(sep + 1).trim();
+  const rawDetail = sep < 0 ? "" : raw.slice(sep + 1).trim();
   const key = `err.${code.slice(CODE_PREFIX.length).toLowerCase()}` as MessageKey;
 
   // `ERR_UNIFIED_<CODE>` 走独立码表：模板自包含，不拼接后端原文（原文是中文，
@@ -36,14 +44,15 @@ export function localizeBackendError(raw: string): string {
   // 但若 detail 本身是一个已登记的 `ERR_*` 业务码（例如 `ERR_CLAUDE_SUB_NOT_SIGNED_IN`），
   // 优先渲染更具体的业务提示，避免被泛化的统一错误码吞掉指引。
   if (code.startsWith(UNIFIED_PREFIX)) {
-    if (detail.startsWith(CODE_PREFIX) && !detail.startsWith(UNIFIED_PREFIX)) {
-      const specific = localizeBackendError(detail);
-      if (specific !== detail) return specific;
+    if (rawDetail.startsWith(CODE_PREFIX) && !rawDetail.startsWith(UNIFIED_PREFIX)) {
+      const specific = localizeBackendError(rawDetail, depth + 1);
+      if (specific !== rawDetail) return specific;
     }
     const unified = unifiedErrorText(code.slice(UNIFIED_PREFIX.length), getResolvedLocale());
     return unified ?? raw;
   }
 
+  const detail = resolveNestedDetail(rawDetail, depth);
   const template = t(key);
   // t() 对未登记的键会回显键名，用它当「未命中」哨兵
   if (template === key) return raw;

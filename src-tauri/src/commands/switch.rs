@@ -33,7 +33,7 @@ struct SwitchFlagGuard {
 impl SwitchFlagGuard {
     fn try_acquire(flag: Arc<AtomicBool>) -> Result<Self, String> {
         flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .map_err(|_| "切号进行中，请等待当前切换完成后再试".to_string())?;
+            .map_err(|_| "ERR_SWITCH_IN_PROGRESS".to_string())?;
         Ok(Self { flag })
     }
 }
@@ -50,8 +50,8 @@ async fn restore_session_note(
     backup: &crate::adapter::SessionBackup,
 ) -> String {
     match adapter.restore_session(host, backup).await {
-        Ok(()) => "已恢复原会话".to_string(),
-        Err(e) => format!("原会话恢复失败（{e}），请手动重新登录客户端"),
+        Ok(()) => "ERR_SWITCH_RESTORE_OK".to_string(),
+        Err(e) => format!("ERR_SWITCH_RESTORE_FAILED|{e}"),
     }
 }
 
@@ -117,7 +117,7 @@ pub async fn switch_desktop_account(
         .scheduler
         .queue_lock()
         .try_lock_owned()
-        .map_err(|_| "已有批量查额或签到任务正在进行，请等待完成后再试".to_string())?;
+        .map_err(|_| "ERR_SWITCH_BATCH_BUSY".to_string())?;
 
     let adapters = super::tool_adapter_map(&state);
     perform_switch_core(
@@ -157,9 +157,9 @@ pub(crate) async fn perform_switch_core(
 
     let adapter = adapters
         .get(&summary.tool_id)
-        .ok_or_else(|| format!("适配器 {} 尚未注册", summary.tool_id))?;
+        .ok_or_else(|| format!("ERR_ADAPTER_NOT_REGISTERED|{}", summary.tool_id))?;
     if !adapter.manifest().capabilities.supports_client_switch {
-        let msg = format!("适配器 {} 不支持桌面端切号", summary.tool_id);
+        let msg = format!("ERR_SWITCH_UNSUPPORTED|{}", summary.tool_id);
         log_switch_failure(
             db,
             app,
@@ -534,7 +534,7 @@ pub(crate) async fn perform_switch_core(
         }
         // 写盘失败：磁盘已回滚到预刷新前的旧会话；已被这次刷新消费掉的旧 RT 会失效，
         // 靠上面落库的新 RT 在下次切号/保活时自愈，最坏需一次重新登录，但不会永久失效。
-        let msg = format!("写入新会话失败，{note}: {e}");
+        let msg = format!("ERR_SWITCH_WRITE_SESSION_FAILED|{note} / {e}");
         log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &msg);
         return Err(msg);
     }
@@ -574,7 +574,7 @@ pub(crate) async fn perform_switch_core(
 
     if let Err(e) = host.launch_client(&exe, &[]) {
         let note = restore_session_note(adapter, host.as_ref(), &backup).await;
-        let msg = format!("拉起客户端失败，{note}（客户端当前处于关闭状态，请手动启动）: {e}");
+        let msg = format!("ERR_SWITCH_LAUNCH_FAILED|{note} / {e}");
         log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &msg);
         return Err(msg);
     }
@@ -624,12 +624,10 @@ pub(crate) async fn perform_switch_core(
         let note = restore_session_note(adapter, host.as_ref(), &backup).await;
         // 失败后尽力把原客户端重新拉起，避免用户被留在“客户端已关闭”状态
         let relaunch_note = match host.launch_client(&exe, &[]) {
-            Ok(()) => "，已尝试重新拉起客户端".to_string(),
-            Err(e) => format!("，重新拉起客户端失败（{e}）"),
+            Ok(()) => "ERR_SWITCH_RELAUNCH_OK".to_string(),
+            Err(e) => format!("ERR_SWITCH_RELAUNCH_FAILED|{e}"),
         };
-        let msg = format!(
-            "客户端启动后 12 秒内未确认存活，{note}{relaunch_note}；若仍无法启动请手动检查或重启系统"
-        );
+        let msg = format!("ERR_SWITCH_ALIVE_TIMEOUT|{note} / {relaunch_note}");
         log_switch_failure(db, app, &summary, UnifiedErrorCode::InternalError, &msg);
         return Err(msg);
     }
@@ -654,9 +652,7 @@ pub(crate) async fn perform_switch_core(
             Some("log.msg.switch.activeFlagSaveFailed"),
             Some(&crate::storage::log_params(&[("detail", &e.to_string())])),
         );
-        Some(format!(
-            "切号已生效，但本地活跃状态记录失败（{e}）；不影响使用，可刷新界面重试"
-        ))
+        Some(format!("ERR_SWITCH_ACTIVE_STATE_PERSIST_FAILED|{e}"))
     } else {
         None
     };

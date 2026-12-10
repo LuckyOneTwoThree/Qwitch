@@ -179,15 +179,15 @@ pub fn map_http_status(status: reqwest::StatusCode, context: &str) -> AdapterErr
     match status.as_u16() {
         401 => AdapterError::Unified {
             code: UnifiedErrorCode::AuthExpired,
-            message: format!("{context}: 登录态已过期 (HTTP 401)"),
+            message: format!("ERR_ADAPTER_AUTH_EXPIRED_401|{context}"),
         },
         403 => AdapterError::Unified {
             code: UnifiedErrorCode::RiskTriggered,
-            message: format!("{context}: 服务端拒绝访问 (HTTP 403)"),
+            message: format!("ERR_ADAPTER_FORBIDDEN_403|{context}"),
         },
         429 => AdapterError::Unified {
             code: UnifiedErrorCode::RateLimited,
-            message: format!("{context}: 请求过于频繁 (HTTP 429)"),
+            message: format!("ERR_ADAPTER_RATE_LIMITED_429|{context}"),
         },
         code => AdapterError::Unified {
             code: UnifiedErrorCode::NetworkError,
@@ -416,7 +416,7 @@ pub fn map_business_code(code: i64, context: &str) -> Option<AdapterError> {
     };
     Some(AdapterError::Unified {
         code: unified,
-        message: format!("{context}：业务码 {code}（{hint}）"),
+        message: format!("ERR_ADAPTER_BUSINESS_CODE|{context} / {code} / {hint}"),
     })
 }
 

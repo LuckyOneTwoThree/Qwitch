@@ -428,7 +428,7 @@ pub fn parse_openai_chat_request(body: &Value) -> Result<IrRequest, String> {
     let model = body
         .get("model")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| "缺少 model 字段".to_string())?
+        .ok_or_else(|| "ERR_GATEWAY_MISSING_MODEL_FIELD".to_string())?
         .to_string();
     let stream = body
         .get("stream")
@@ -556,7 +556,7 @@ pub fn parse_anthropic_messages_request(body: &Value) -> Result<IrRequest, Strin
     let model = body
         .get("model")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| "缺少 model 字段".to_string())?
+        .ok_or_else(|| "ERR_GATEWAY_MISSING_MODEL_FIELD".to_string())?
         .to_string();
     let stream = body
         .get("stream")
@@ -699,7 +699,7 @@ pub fn parse_openai_responses_request(body: &Value) -> Result<IrRequest, String>
     let model = body
         .get("model")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| "缺少 model 字段".to_string())?
+        .ok_or_else(|| "ERR_GATEWAY_MISSING_MODEL_FIELD".to_string())?
         .to_string();
     let stream = body
         .get("stream")

@@ -24,6 +24,8 @@ export interface PluginCatalogEntry {
   egressOrder?: number;
   /** 入口方向的用户排序位次；缺省时回退到 order。 */
   ingressOrder?: number;
+  /** 协议声明（纯合规不路由订阅为空数组）。 */
+  wireProtocols?: ReadonlyArray<string>;
   brand: PluginBrand;
 }
 
@@ -39,6 +41,7 @@ function normalizeEntry(entry: PluginCatalogEntry | PluginItemDto): PluginCatalo
     order,
     egressOrder: entry.egressOrder ?? order,
     ingressOrder: entry.ingressOrder ?? order,
+    wireProtocols: entry.wireProtocols,
     brand: entry.brand ?? { shortTagline: "" },
   };
 }

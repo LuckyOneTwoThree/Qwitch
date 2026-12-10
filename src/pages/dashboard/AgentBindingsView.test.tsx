@@ -57,7 +57,7 @@ describe("AgentBindingsView (Agent-centric tool/model & same-tool account schedu
     expect(within(qoderModelSection).getByText("Qwen4-Max")).toBeTruthy();
     fireEvent.click(within(qoderModelSection).getByLabelText("清除搜索"));
     fireEvent.click(within(qoderModelSection).getByRole("button", { name: "清空本工具" }));
-    expect(within(qoderModelSection).getByRole("button", { name: "已勾选 (0)" })).toBeTruthy();
+    expect(within(qoderModelSection).getByRole("radio", { name: "已勾选 (0)" })).toBeTruthy();
 
     // 切换到「账号调度」子分区测试同工具多账号调度：将 #2 备用账号一键「设为主号」及批量启停
     const subTabs = screen.getByRole("tablist", { name: "Agent 配置分区" });

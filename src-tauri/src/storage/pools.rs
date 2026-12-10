@@ -206,12 +206,13 @@ fn format_quota_stats(
     )
 }
 
-/// 同一工具内可比的额度排序值。
+/// 同一工具内可比的剩余额度排序值（同时用于网关 `QuotaFirst` 调度与前端「按剩余额度排序」）。
 ///
-/// - 有可信总量（`has_total`）→ 剩余百分比（0~100）；
-/// - 只有余额没有总量（LobsterAI 跨池积分等）→ 绝对剩余值。
+/// - 百分比窗口制（`unit == "%"`，如 Codex 5h/7d 窗口）且有总量 → 剩余百分比（0~100）；
+/// - 其余所有积分/次数/余额制订阅（无论是否有总量，如 Trae/Qoder/WorkBuddy/CodeArts/MiniMax/Copilot/LobsterAI）→ 绝对剩余额度（`bucket.remaining.max(0.0)`）。
 ///
-/// 排序发生在「同一工具」的候选之间，因此两种口径不会混在一起比较。
+/// 排序仅发生在「同一工具」的候选之间，单位天然一致；按绝对剩余值可避免
+/// `50/50 积分 (100%)` 排在 `200/1000 积分 (20%)` 前面的倒挂问题。
 fn quota_sort_value(summary: &crate::domain::AccountSummary) -> f64 {
     let Some(bucket) = summary
         .latest_quota
@@ -220,7 +221,7 @@ fn quota_sort_value(summary: &crate::domain::AccountSummary) -> f64 {
     else {
         return 0.0;
     };
-    if bucket.has_total && bucket.total > 0.0 {
+    if bucket.unit.trim() == "%" && bucket.has_total && bucket.total > 0.0 {
         ((bucket.remaining / bucket.total) * 100.0).clamp(0.0, 100.0)
     } else {
         bucket.remaining.max(0.0)
@@ -3445,5 +3446,58 @@ mod redaction_tests {
         let json = attempts_json_for_storage(&attempts).expect("serialize");
         assert!(json.contains("HTTP 429 限流"), "{json}");
         assert!(!json.contains("***"), "{json}");
+    }
+
+    #[test]
+    fn quota_sort_value_prefers_absolute_remaining_credits_over_percentage() {
+        let make_summary = |unit: &str, remaining: f64, total: f64, has_total: bool| {
+            crate::domain::AccountSummary {
+                id: "acc".to_string(),
+                tool_id: "qoder_cn".to_string(),
+                label: "acc".to_string(),
+                label_key: None,
+                label_params: None,
+                account_name: None,
+                uid_masked: "u***1".to_string(),
+                email_masked: None,
+                status: crate::domain::AccountStatus::Active,
+                is_active_on_client: false,
+                has_local_snapshot: false,
+                has_api_token: true,
+                device_id_masked: None,
+                device_type: None,
+                latest_quota: Some(crate::domain::QuotaSnapshot {
+                    plan_name: None,
+                    claim_status: crate::domain::ClaimStatus::Unsupported,
+                    buckets: vec![crate::domain::QuotaBucket {
+                        key: "main".to_string(),
+                        label: "main".to_string(),
+                        used: (total - remaining).max(0.0),
+                        total,
+                        remaining,
+                        unit: unit.to_string(),
+                        reset_at: None,
+                        has_total,
+                    }],
+                    fetched_at: "2026-12-10T00:00:00Z".to_string(),
+                }),
+                last_claimed_at: None,
+                credential_expires_at: None,
+                renewal_mode: None,
+                updated_at: "2026-12-10T00:00:00Z".to_string(),
+            }
+        };
+
+        let large_credit = make_summary("Credits", 200.0, 1000.0, true);
+        let small_credit = make_summary("Credits", 50.0, 50.0, true);
+        assert!(quota_sort_value(&large_credit) > quota_sort_value(&small_credit));
+        assert_eq!(quota_sort_value(&large_credit), 200.0);
+        assert_eq!(quota_sort_value(&small_credit), 50.0);
+
+        let balance_only = make_summary("积分", 361.0, 0.0, false);
+        assert_eq!(quota_sort_value(&balance_only), 361.0);
+
+        let pct_window = make_summary("%", 80.0, 100.0, true);
+        assert_eq!(quota_sort_value(&pct_window), 80.0);
     }
 }

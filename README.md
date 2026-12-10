@@ -6,10 +6,10 @@
 
 ### 多个 AI 账号，一个本地入口。
 
-查额度、领签到、切换桌面登录，再把订阅模型接进 Codex、Claude、OpenCode。<br>
-账号、凭据和日志保存在本机，不上传到云端。
+管理 5h/7d 滑动窗口与月度/签到额度、安全切换桌面与 CLI 登录，再通过本地多协议网关与号池把订阅模型和 API Key 接进 Claude Code、Codex、OpenCode、MiniMax Code 等客户端。<br>
+账号、凭据、用量与日志保存在本机加密库，不上传到云端。
 
-<sub>Qwitch is a local-first desktop app for managing multiple AI tool accounts and serving their subscription models through a local gateway.</sub>
+<sub>Qwitch is a local-first desktop app for managing multiple AI tool accounts and serving their subscription models and API keys through a local multi-protocol gateway.</sub>
 
 [![Release](https://img.shields.io/github/v/release/LuckyOneTwoThree/Qwitch?label=release&color=111111)](https://github.com/LuckyOneTwoThree/Qwitch/releases/latest)
 [![CI](https://github.com/LuckyOneTwoThree/Qwitch/actions/workflows/ci.yml/badge.svg)](https://github.com/LuckyOneTwoThree/Qwitch/actions/workflows/ci.yml)
@@ -52,20 +52,21 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
   <br><sub>整体架构 · Agent 客户端经本地三协议网关与号池调度接入订阅账号、API 资产与双端插件</sub>
 </p>
 
-- **账号库**：账号、AES-256-GCM 加密凭据、额度快照与操作日志存于本机 SQLite；主密钥优先放系统钥匙串。
-- **本地网关**：只监听 `127.0.0.1:8187`（默认关闭），在 OpenAI Chat / Responses / Anthropic Messages 之间双向互转，按号池规则选号转发；每个 Agent 独立令牌，同工具内选号、不跨工具顶替、不偷换模型。
-- **Agent 接入**：直接写入 6 个桌面客户端（Codex、Claude、OpenCode、DeepSeek Harness、MiMo Code、ZCode）的配置，改前加密备份、落盘自检、可一键还原。
-- **插件底座（实验性）**：内置工具与 Agent 接入统一走插件清单，经同一兼容引擎评估；外部插件默认不加载。
+- **账号库**：账号、AES-256-GCM 加密凭据、额度快照、用量统计与操作日志存于本机 SQLite；主密钥优先放系统钥匙串，支持加密备份与跨机迁移。
+- **本地网关**：只监听 `127.0.0.1:8187`（默认关闭），在 OpenAI Chat / Responses / Anthropic Messages 之间双向互转，按号池规则选号转发并具备长流保活；每个 Agent 独立令牌，同工具内选号、不跨工具顶替、不偷换模型。
+- **Agent 接入**：直接写入 8 个内置桌面/CLI 客户端（Claude Code CLI、Codex、OpenCode、Claude Desktop、DeepSeek Harness、MiMo Code、MiniMax Code、ZCode）的配置，并支持声明式入口插件（如 Zed、Qoder），改前加密备份、落盘自检、可一键还原。
+- **插件架构 V2**：10 个内置订阅工具与 8 个内置 Agent 接入统一走插件清单与同一兼容引擎，可在插件中心按需添加、停用、移除与排序；支持导入目录 / `.zip` / 声明式 `.json` 外部插件，默认不加载。
 
-适合同时使用多个 AI 工具、多个账号或多个桌面 Agent 的人；如果只用一个账号、一个官方客户端，帮助不大。Qwitch 不做云端同步、团队共享、远程网关或批量注册，也不绕过平台计费与限制。
+适合同时使用多个 AI 工具、多个账号或多个桌面/CLI Agent 的人；如果只用一个账号、一个官方客户端，帮助不大。Qwitch 不做云端同步、团队共享、远程网关或批量注册，也不绕过平台计费与限制。
 
 ## 快速开始
 
 1. **安装**：从 [Releases](https://github.com/LuckyOneTwoThree/Qwitch/releases/latest) 下载对应平台安装包（macOS Apple Silicon 11+ / Intel 10.15+，Windows x64 10+）。
-2. **导入账号**：「账号资产 → 导入账号」选择工具，按提示登录、读取本机客户端，或粘贴 Token。
-3. **查看额度与签到**：账号卡片显示额度、套餐周期与今日签到；点「领取」或顶部按钮批量操作。
-4. **切换桌面账号**：点「切换」，自动关闭客户端 → 备份 → 写入 → 重启，失败自动恢复。
-5. **接入 Agent（可选）**：启动本地网关，选模型、设默认与主备顺序，然后重启客户端。网关默认关闭。
+2. **首次引导**：首次启动进入三步全屏引导向导（国际 / 国内 / 自动探测 / 全部预设 → 订阅工具 → 接入 Agent），右侧实时预览本机 `127.0.0.1:8187` 路由拓扑；换机用户可在第一步直接导入加密备份恢复，后续也可在「设置与环境 → 插件中心」随时重开。
+3. **导入账号**：「账号资产 → 导入账号」选择工具，按提示完成 OAuth / 网页登录、读取本机客户端，或粘贴 Token。
+4. **查看额度与签到**：账号卡片显示 5h/7d 滑动窗口、月度配额、套餐周期或今日签到；点「领取」或顶部按钮批量操作。
+5. **切换桌面 / CLI 账号**：点「切换」，自动关闭客户端（或安全回吸最新令牌）→ 备份 → 写入 → 重启，失败自动恢复。
+6. **接入 Agent（可选）**：启动本地网关，选模型、设默认与主备顺序，然后重启客户端（CLI 客户端下次启动直接生效）。网关默认关闭。
 
 > macOS 安装包未签名，首次打开若被 Gatekeeper 拦截，按 [FAQ](#常见问题) 放行；Windows 首次安装 SmartScreen 可能提示「仍要运行」。软件更新在启动后查询 GitHub Releases，Windows 校验 SHA256 后自动升级，macOS 给出对应架构安装包与放行步骤。
 
@@ -76,12 +77,12 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 - **三种视图**：列表（水位台账，同列对齐、可排序）、分组（默认）、平铺（卡片墙）；侧栏可收起为图标栏（`⌘\`）。
 - **账号详情**：`Enter` 或双击打开抽屉，查看额度桶、设备身份、续期方式与最近操作；`⌘K` 命令面板可搜账号、领取、刷新、启停网关。
 - **批量操作**：勾选后用浮动条批量查额、领取、停用，显示进度与失败原因；豆包工作仅支持在账号卡片/详情抽屉内手动引导打开客户端签到，不参与批量/自动领取，避免打断当前工作。
-- **签到与额度**：区分「可领 / 已领 / 待核实 / 不支持」；只展示服务端真实数值，不把百分比伪装成余额。
+- **签到与额度**：区分「可领 / 已领 / 待核实 / 不支持」；支持 5h/7d 滑动窗口（Codex、Claude Pro/Max）、月度 Premium Requests（GitHub Copilot）与国内版每日签到积分；只展示服务端真实数值，不把百分比伪装成余额。
 - **操作日志**支持归档、恢复、筛选与导出，保留策略可配置。
 
-### 切换桌面账号
+### 切换桌面与 CLI 账号
 
-切换是事务式的：关闭客户端 → 备份当前会话 → 写入目标账号 → 拉起并确认存活；任一步失败都会恢复原会话。批量切号串行执行并带随机等待。
+桌面客户端切号是事务式的：关闭客户端 → 备份当前会话 → 写入目标账号 → 拉起并确认存活；任一步失败都会恢复原会话。Codex 与 Claude Pro/Max 等 CLI/订阅凭据切号会在刷新与写回前先从磁盘回吸最新令牌并原子落盘，降低跨进程覆盖与互踢风险。批量切号串行执行并带随机等待。
 
 <p align="center">
   <picture>
@@ -93,12 +94,13 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 
 ### 本地网关与号池
 
-- **三协议互转**：OpenAI Chat / Responses / Anthropic Messages，支持流式与工具调用。
-- **7 个内置订阅工具**全部走 Rust 原生上游协议，不经过第三方桥接。
+- **三协议互转**：OpenAI Chat / Responses / Anthropic Messages，支持流式、多模态视觉与工具调用。
+- **10 个内置订阅工具**：全部走 Rust 原生上游协议，不经过第三方桥接（Claude Pro/Max 默认合规模式不入池代理）。
 - **号池**：同工具多账号按主备顺序、剩余额度或轮询选择；同一会话优先留在同一账号，复用上游 Prompt Cache。
 - **故障转移**：429 冷却换号、401 单飞刷新凭据并写回加密库、502/503 透传上游错误摘要；可配置通用 API Key 兜底。
+- **长流稳定与企业网络**：所有流式上游禁用总超时，启用 TCP keepalive 与 180 秒首包/空闲超时，并每 15 秒向下游发送 SSE 保活帧（Anthropic `event: ping` / OpenAI `: keep-alive`）；自动展开底层断链错误链并脱敏凭据；支持 `SSL_CERT_FILE` / `CURL_CA_BUNDLE` 自定义企业 CA 证书。
 - **防互踢**：「跳过桌面端活跃账号」默认开启，仅在客户端进程确实运行时避让；LobsterAI、Qoder CN 免除跳过。
-- 文本形式的工具调用（DeepSeek DSML）会反解为结构化 `tool_calls`，流式 `usage` 会回填到路由日志。
+- 文本形式的工具调用（DeepSeek DSML）会反解为结构化 `tool_calls`，流式 `usage` 会回填到路由日志与用量看板。
 
 <p align="center">
   <picture>
@@ -112,7 +114,7 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 
 - **模型方案**：按工具勾选模型、设默认与主备顺序，一套方案可跨订阅复制 / 同步。
 - **真实模型目录**：自动探测上游模型（实时与本地缓存），标注来源，可按「已勾选 / 免费低倍率 / 主力旗舰」筛选；多档位上下文窗口会区分展示并写入配置。
-- **安全写入**：改前显示差异、加密备份；支持漂移检测、一键修复、解绑还原与强制清除。还原会清理 Claude 非法 `deploymentMode`、DSH 悬空默认模型，并按版本写 OpenCode 的 `provider` / `providers`。
+- **安全写入**：改前显示差异、加密备份；支持漂移检测、一键修复、解绑还原与强制清除。还原会清理 Claude 非法 `deploymentMode`、DSH 悬空默认模型，按版本写 OpenCode 的 `provider` / `providers`，并保留 Claude Code / MiniMax Code 原有权限与 YAML 锚点。
 - **生效跟踪**：记录写入时的运行进程，客户端重启后「待重启生效」自动转为已生效。
 - **兼容徽章**：每个工具显示兼容 / 降级可用 / 不兼容，跨协议降级一目了然。
 - 修改网关端口后可一键重启正在运行的客户端；未安装的客户端不显示重启按钮。
@@ -122,27 +124,44 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
   <br><sub>Agent 接入与号池调度 · 模型方案可按订阅复制 / 同步</sub>
 </p>
 
-### 插件扩展（实验性）
+### 插件扩展（V2 架构）
 
-本地插件中心（「设置与环境 → 插件中心」）支持两类插件，均有声明式与脚本两种形态：
+本地插件中心（「设置与环境 → 插件中心」）统一管理内置与外部插件，支持**入口插件**（把更多客户端接入网关）和**出口插件**（把订阅或 API Key 变成号池出口），均有声明式与脚本两种形态：
 
-- **入口插件**：把更多客户端接入网关，声明协议、能力需求与配置写法。
-- **出口插件**：把订阅或 API Key 变成号池出口，声明上游协议与能力。
+- **多种安装形态**：支持从本地目录、`.zip` 压缩包或单个声明式 `.json` 文件安装（`schemaVersion: 2`，自动校验 `minQwitchVersion` 与 ZIP 路径穿越/软链/体积/深度限制）。
+- **内置可裁剪**：10 个内置订阅工具与 8 个内置 Agent 均可在插件中心按需启用、停用、移除与排序；移除时可选择是否清理残留数据。
+- **双执行模式**：出口脚本插件支持**短生命周期子进程（subprocess）**与**常驻守护进程（daemon）**两种模式，后者具备进程池复用、多路复用、空闲回收以及禁用/卸载/退出时的清理机制。
+- **安全边界**：外部插件默认不加载，安装需系统原生对话框确认；插件目录按内容 SHA-256 钉扎并在启动与调用前校验，篡改即拒绝；写权限（冷切号 / 每日签到）默认拒绝并带滑动窗口限流与审计日志；拦截与内置 Agent 冲突的外部入口 slug；跨号池严格隔离（未挂载的外部入口返回 403）；声明式配置路径仅限 `.json` / `.jsonc`。
 
-安全边界：外部插件默认不加载，安装需系统原生对话框确认；插件目录按内容 SHA-256 钉扎，启动与每次调用前校验，篡改即拒绝；入口命令走白名单并清洗环境变量；声明式配置路径仅限 `.json` / `.jsonc`。入口与出口的每个组合都会实时评估，标注兼容 / 降级可用 / 不兼容。
+官方插件目录见 [`qwitch-plugins/`](qwitch-plugins/)（含 `ingress/zed`、`ingress/qoder`、`egress/codex-sub`），示例见 [`examples/plugins/`](examples/plugins/)，完整设计见 [`docs/PLUGIN_ARCHITECTURE_DESIGN.md`](docs/PLUGIN_ARCHITECTURE_DESIGN.md)。
 
-示例见 [`examples/plugins/`](examples/plugins/)，完整设计见 [`docs/PLUGIN_ARCHITECTURE_DESIGN.md`](docs/PLUGIN_ARCHITECTURE_DESIGN.md)。
+### 路由观测与用量看板
 
-### 路由观测
+每次经过网关的请求（含 503 无可用账号）都会记录来源 Agent、订阅工具、模型、最终账号、协议转换、每一跳结果、耗时与 token 用量。支持按 Agent / 工具 / 关键词 / 只看失败 / 只看 Failover 筛选，点开可看完整链路。
 
-每次经过网关的请求（含 503 无可用账号）都会记录来源 Agent、订阅工具、模型、最终账号、协议转换、每一跳结果、耗时与 token 用量，时间按北京时间显示。支持按 Agent / 工具 / 关键词 / 只看失败 / 只看 Failover 筛选，点开可看完整链路。
+路由观测页内置**网关用量与性能看板**：
+
+- **时间与维度筛选**：支持今日 / 近 7 天 / 近 30 天，按 Agent / 号池 / 工具筛选。
+- **四组核心 KPI**：总 Token（拆解输入 / 缓存命中 / 输出 / 思考 / 估算，支持可选 API 参考费用估算）、Prompt Cache 命中率（标注已采样覆盖率）、平均 / P95 首字延迟（TTFT）与平均输出吞吐（`tok/s`）、请求稳定性（直连 / 故障转移 / 失败占比）；无实测样本时显示 `—` 而非伪造 `0` 或 `100%`。
+- **趋势与拆解**：堆叠趋势图 + 按账号 / 号池 / Agent / 模型四维汇总表；支持自定义 API 模型参考单价（USD / CNY 每百万 token）与一键导出 CSV。
 
 内置连通性测试：正常直连、注入 429、注入 401 刷新、同会话连续发包，用来确认冷却跳过与缓存亲和。排障可设 `QWITCH_TRACE_TRAE_RAW` 落上游原始事件流（含完整对话，仅本地临时开启）。
 
 <p align="center">
   <img src="docs/assets/screenshots/routing-dark.png?v=2" alt="路由观测：请求列表、KPI 统计与单条请求的决策链路" />
-  <br><sub>路由观测 · 每次请求的来源、模型、账号与每一跳决策都留痕</sub>
+  <br><sub>路由观测 · 请求明细、每一跳决策链路与网关用量性能看板</sub>
 </p>
+
+### 加密备份与跨机迁移
+
+在「设置与环境 → 常规」（或首次引导第一步 / 空工作区入口）支持一键导出与导入 `.qwitch-backup` 全资产加密备份：
+
+- **强加密格式**：`.qwitch-backup` v1 采用 **PBKDF2-HMAC-SHA256（600,000 次迭代）+ AES-256-GCM（Header JSON 作为 AAD）+ Deflate 压缩**，防篡改且内置解压体积上限保护（常规 64 MiB / 大快照 1 GiB）。
+- **12 类资产全覆盖**：订阅账号、API 资产、号池与成员、模型方案、已发现模型目录、Agent 绑定、脱敏设置、内置插件状态与排序、最新额度快照以及近 90 天每日用量统计。
+- **两种模式**：
+  - **换机迁移模式**：自动剥离绑定本机硬件/OS 的会话快照，保留可跨机复用的令牌，并对需重新登录或重绑的账号标注 `needs_reauth` / `cold_switch_needs_rebind`。
+  - **本机灾备模式**：完整保留本机数据（可选包含大体积桌面快照），用于同机恢复。
+- **防互踢与安全导入**：导出后自动进入「迁移冻结模式」（暂停后台刷新与自动签到，直到手动恢复，避免旧机继续刷新顶掉新机登录态）；导入采用两阶段只读差异预览 + 冲突策略（跳过 / 覆盖）、自动校验网关端口占用、合并空专属号池，并在写入前自动生成 `qwitch.db.pre-import.bak` 热回滚副本。
 
 ### 托盘
 
@@ -154,11 +173,11 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 
 ### 设置与环境
 
-常用选项：语言（简中 / 繁中 / English / 跟随系统，覆盖界面、托盘与系统弹窗）、主题、关闭窗口行为、开机自启、网关端口、自动刷新、自动签到、日志保留与客户端路径。改端口会先检测占用，成功后同步所有已挂载 Agent。插件中心负责插件安装 / 启停，关于与更新提供适配器清单与版本检查。
+设置页按 5 个分区组织（常规 / 自动化 / 客户端环境 / 插件中心 / 关于与更新），清晰区分「即时生效」与「需保存生效」项：语言（简中 / 繁中 / English / 跟随系统，全链路覆盖界面、604 条后端错误码、审计日志、托盘与系统弹窗）、主题、关闭窗口行为、开机自启、加密备份与迁移、网关端口、自动刷新、自动签到（独立危险操作区二次确认）、日志保留、客户端路径、插件中心与版本更新。改端口会先检测占用，成功后同步所有已挂载 Agent。
 
 <p align="center">
   <img src="docs/assets/screenshots/settings-dark.png?v=2" alt="设置与环境：主题、语言、网关端口、占用检测与客户端路径" />
-  <br><sub>设置与环境 · 五个分区，网关端口修改会检测占用并重启已挂载 Agent</sub>
+  <br><sub>设置与环境 · 五个分区，包含备份迁移、端口占用检测与插件中心</sub>
 </p>
 
 <details>
@@ -166,7 +185,7 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 
 | 设置 | 默认值 | 说明 |
 | --- | --- | --- |
-| 界面语言 | 跟随系统 | 简体中文 / 繁體中文 / English / 跟随系统（含原生托盘菜单与系统弹窗） |
+| 界面语言 | 跟随系统 | 简体中文 / 繁體中文 / English / 跟随系统（含原生托盘菜单、系统弹窗与后端错误码） |
 | 主题 | 跟随系统 | 浅色 / 深色 / 跟随系统 |
 | 关闭主窗口 | 收起至托盘 | 可选直接退出 |
 | 开机自启 / 启动最小化 | 关 | 按需开启 |
@@ -185,7 +204,7 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 
 账号动作默认全手动：查询、领取、切号、启动网关都由你触发。启动刷新、定时刷新、自动签到默认关闭，自动签到开启前会二次确认。
 
-唯一的自动行为是**凭据保活**（无界面开关）：启动 45 秒后开始，每 20 分钟巡检可用账号，优先从本机客户端回吸最新凭据，其余走 OAuth 续期 / Cookie 保活；失效退避 6 小时、瞬时错误 10 分钟。它只维护登录态，不查额度、不签到、不切号。
+唯一的自动行为是**凭据保活**（无界面开关）：启动 45 秒后开始，每 20 分钟巡检可用账号，优先从本机客户端回吸最新凭据，其余走 OAuth 续期 / Cookie 保活；失效退避 6 小时、瞬时错误 10 分钟。它只维护登录态，不查额度、不签到、不切号（导出迁移备份进入冻结模式时会暂停）。
 
 批量操作严格串行并带随机抖动；401 标记过期，403 / 429 暂停并熔断对应工具，连续 3 次 5xx 也熔断。
 
@@ -193,10 +212,13 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 
 ### 订阅账号与 API 资产
 
-上游资产分两类：7 个内置桌面客户端「订阅账号」，以及独立管理的「API 资产」——34 组厂商预设（国内官方 / Coding Plan / 国际官方 / 聚合中转 / 本地自定义），也支持任意 OpenAI / Anthropic / Responses 兼容中转与同厂商多 Key 号池。API 资产页按「厂商目录 + 详情」布局，支持搜索、分类与多 Key 批量录入、逐把测通。
+上游资产分两类：**10 个内置订阅工具**（3 个国际版 + 7 个国内版），以及独立管理的**API 资产**——**43 组厂商预设**（国际官方 / 聚合中转 / 本地自定义 / Coding Plan / 国内官方），支持任意 OpenAI / Anthropic / Responses 兼容中转与同厂商多 Key 号池。API 资产页按「厂商目录 + 详情」布局，支持搜索、分类与多 Key 批量录入、逐把测通。
 
-| 工具 | 额度与签到 | 导入方式 | 切换桌面登录 | 加入号池 |
+| 工具 | 额度与签到 | 导入方式 | 切换桌面 / CLI 登录 | 加入号池 |
 | --- | --- | --- | --- | --- |
+| **Codex 订阅（ChatGPT Plus/Pro）** | 5h / 7d 滑动窗口额度 | 内置 OAuth（PKCE） / 本机 `~/.codex/auth.json` / Token 或 JSON | 支持（`~/.codex/auth.json`，切前磁盘回吸防互踢） | 支持（原生 Responses 流式 / 视觉 / 加密推理） |
+| **GitHub Copilot** | 月度 Premium Requests 额度 | 内置设备码 OAuth / 本机 `apps.json`、`hosts.json` 或 `gh` CLI / Token | — | 支持（自动兑换短效 Copilot Token / 视觉） |
+| **Claude Pro / Max（合规模式）** | 5h / 7d 滑动窗口额度 | 隔离临时目录 `claude auth login` / 本机凭据或 macOS Keychain / Token | 支持（本地 Claude Code 凭据，切前只读回吸） | 限制（合规模式：默认不入池代理） |
 | **Trae CN** | 额度与套餐；每日签到 Credits | 内置网页登录 / 本机读取 / Token | 支持 | 支持 |
 | **WorkBuddy** | 签到状态；每日签到与积分领取 | 内置登录 / 本机凭据 / Token | 支持 | 支持 |
 | **Qoder CN** | 活动 Credits；一键领取 | 本机读取 / 内置 OAuth（PKCE）授权 / PAT | 支持 | 支持 |
@@ -204,15 +226,15 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 | **LobsterAI（有道龙虾）** | 积分水位；每日签到 | 内置 OAuth 授权 / 本机读取 / Token | 支持 | 支持 |
 | **豆包工作** | 多类额度与额度包；每日签到（卡片内手动引导客户端签到） | 内置网页登录（Cookie） / 本机读取 / Cookie 或 cURL | 支持（需本机登录快照） | 支持 |
 | **码道 CodeArts** | 积分水位；每日签到一键领取 | 本机读取 / 独立 OAuth / Token | 支持（仅 macOS，需本机会话快照） | 支持（本机只读 / 独立 OAuth） |
-| **API 资产（多厂商）** | 连通性与延迟探测（不模拟进度条） | 34 组预设或自定义 Base URL + 多 Key 批量导入 / 逐把测通 | — | 支持（T1 平权，多 Key 主备/轮询） |
+| **API 资产（多厂商）** | 连通性与延迟探测（不模拟进度条） | 43 组预设（含 OpenAI、Anthropic、Gemini、Z.ai、MiniMax Global、Moonshot Global、DeepInfra、SambaNova、Hugging Face、OpenRouter、Ollama 及国内官方/编程套餐）+ 多 Key 批量导入 | — | 支持（T1 平权，多 Key 主备/轮询） |
 
 说明：
 
-- 7 个内置工具均以 **Rust 原生协议**接入网关；v0.9.0 起与 Agent 接入统一走插件清单，可在插件中心启停。
+- 10 个内置订阅工具均以 **Rust 原生协议**实现，并在插件中心与 Agent 接入统一走插件清单，可按需启停或裁剪。
+- **Claude Pro / Max（合规模式）**：为尊重 Anthropic 消费级服务条款并降低封号风险，`claude_sub` 刻意限制为 5h/7d 额度监控与本地 Claude Code 凭据切换，不开放跨工具 OAuth 网关代理。
 - **豆包工作**：原生 HTTP/SSE 上游，支持流式 / 非流式与临时会话清理；切号需先「关联本机」（保存整份 profile 快照），只写 Cookie 不足以进入登录态。
 - **码道 CodeArts**：华为云签名上游，支持 `USER_LOGIN` 每日签到；本机只读凭据可直接参与调度且不消耗一次性 `refreshToken`；macOS 支持双向切号并自动回吸轮换令牌。
 - **API 资产测通**：除模型目录外会发一次极小补全，避免「Key 无余额 / 无权限」假阳性；只有上游明确拒绝（401/402/403）才降级账号状态。
-- Trae / Qoder 国际版无每日签到，暂未内置。
 
 <details>
 <summary>API 资产页：厂商目录 + 详情（深色）</summary>
@@ -223,59 +245,65 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 
 ### 接入的 Agent
 
-Qwitch 可以写入 6 个桌面客户端的配置，另外提供通用 OpenAI / Anthropic 端点。
+Qwitch 内置 **8 个桌面 / CLI 客户端**配置写入，同时在 [`qwitch-plugins/`](qwitch-plugins/) 提供声明式入口插件（如 Zed、Qoder），并提供主流 IDE / 终端的通用端点一键复制模板。
 
 | Agent | 接口 | Qwitch 会做什么 |
 | --- | --- | --- |
-| **Codex 桌面版** | OpenAI Responses | 写入独立的 `qwitch` provider 和模型清单；没有匹配的模型时，仍走 Codex 自己的登录。 |
-| **Claude 桌面版** | Anthropic Messages | 写入网关配置；非 Anthropic 模型会换成 `mythos-qwitch-*` 名称通过白名单；macOS 使用独立副本，不影响原客户端。 |
+| **Claude Code CLI** | Anthropic Messages | 写入 `~/.claude/settings.json`（或 `$CLAUDE_CONFIG_DIR/settings.json`）的 `env`（不含 `/v1` 的 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_MODEL`），保留原有权限与环境变量，新开 CLI 即生效。 |
+| **Codex（CLI & 桌面版）** | OpenAI Responses | 写入 `~/.codex/config.toml` 的独立 `qwitch` provider 与 `~/.codex/qwitch_models.json`（含 `stream_idle_timeout_ms = 600000`）；没有匹配模型时仍走 Codex 自己的登录。 |
+| **OpenCode** | OpenAI Chat | 写入 `opencode.jsonc` / `opencode.json` 的 provider，兼容 v1（`provider`）和 v2（`providers`）两种结构。 |
+| **Claude 桌面版** | Anthropic Messages | 写入网关配置；非 Anthropic 模型会换成 `mythos-qwitch-*` 名称通过白名单；macOS 使用独立副本（`Claude-3p/`），不影响原客户端。 |
 | **DeepSeek Harness (DSH)** | OpenAI Chat | 修改 profile 里的 `llm-pi-ai` 段和凭据文件，只动 Qwitch 自己写入的部分。 |
-| **OpenCode** | OpenAI Chat | 写入 `opencode.jsonc` / `opencode.json` 的 provider，兼容 v1 和 v2 两种结构。 |
 | **MiMo Code** | OpenAI Chat | 写入 `~/.config/mimocode/mimocode.jsonc`，重启后生效。 |
+| **MiniMax Code（mcode CLI）** | OpenAI Chat | 写入 `~/.minimax/config.yaml`（或 `$MINIMAX_HOME/config.yaml`）中受管的 `custom_provider.qwitch` 段与 `defaultModel`，保留原有 provider 与 YAML 锚点，重启后生效。 |
 | **ZCode** | Anthropic Messages | 写入 `~/.zcode/v2/config.json` 与 `provider_config.json`，重启后生效。 |
-| **通用端点** | OpenAI / Anthropic | 给出 `BASE_URL` 和 Key，供任意兼容客户端使用。 |
+| **Zed / Qoder（声明式插件）** | OpenAI Chat | 在 [`qwitch-plugins/ingress/`](qwitch-plugins/ingress/) 提供声明式入口插件，安装后可直接接入 Zed / Qoder。 |
+| **通用端点** | OpenAI / Anthropic | 提供 **Shell Env**、**Cline / Roo / Kilo**、**Cursor / Windsurf** 一键复制模板，供任意兼容客户端使用。 |
 
 所有写入都会先加密备份并显示配置差异；原文件解析失败即中止，不会用空配置覆盖。写入后会按目标客户端的真实约束做落盘自检（枚举取值、关键字段、provider 段代际），不通过就回滚并报出具体字段，避免静默写坏配置。
 
-需要接入其它 OpenAI / Anthropic 兼容客户端（如 IDE、CLI 工具）时，可以编写声明式「入口插件」扩展，不用改 Qwitch 本体，见[插件扩展](#插件扩展实验性)。
+需要接入其它 OpenAI / Anthropic 兼容客户端（如 IDE、CLI 工具）时，可以编写声明式「入口插件」扩展，不用改 Qwitch 本体，见[插件扩展](#插件扩展v2-架构)。
 
 <details>
 <summary>各 Agent 的配置文件位置</summary>
 
 | Agent | 文件 |
 | --- | --- |
-| Codex 桌面版 | `~/.codex/config.toml` + `~/.codex/qwitch_models.json` |
+| Claude Code CLI | `~/.claude/settings.json`（或 `$CLAUDE_CONFIG_DIR/settings.json`） |
+| Codex（CLI & 桌面版） | `~/.codex/config.toml` + `~/.codex/qwitch_models.json` |
+| OpenCode | `opencode.jsonc` / `opencode.json` |
 | Claude 桌面版 | `Claude/claude_desktop_config.json` + `Claude-3p/` |
 | DeepSeek Harness | `~/.dsh/profiles/*/cordis.patch.yml` + `.env` + `.credentials.yaml` |
-| OpenCode | `opencode.jsonc` / `opencode.json` |
 | MiMo Code | `~/.config/mimocode/mimocode.jsonc` |
+| MiniMax Code | `~/.minimax/config.yaml`（或 `$MINIMAX_HOME/config.yaml`） |
 | ZCode | `~/.zcode/v2/config.json` + `~/.zcode/v2/provider_config.json` |
 
 </details>
 
 ## 安全与隐私
 
-Qwitch 没有云端账号，也不收集使用统计。账号、凭据、会话快照、号池配置和操作日志都保存在本机。
+Qwitch 没有云端账号，也不收集使用统计。账号、凭据、会话快照、号池配置、用量统计和操作日志都保存在本机。
 
 **离开本机的内容**
 
-- 查额度、签到、切号或经网关请求模型时，会访问对应工具的服务器，使用该账号的登录凭据；后台凭据保活也会定期访问鉴权 / 续期端点（启动 45 秒后开始，每 20 分钟一次，无界面开关）。
+- 查额度、签到、切号或经网关请求模型时，会访问对应工具的服务器，使用该账号的登录凭据；后台凭据保活也会定期访问鉴权 / 续期端点（启动 45 秒后开始，每 20 分钟一次，无界面开关；迁移冻结模式期间暂停）。
 - Agent 的模型请求经本机网关转发上游；Qwitch 只记录模型、账号、耗时与 token 用量，不保存提示词或回复。
 - 启动后主窗口与托盘各静默查询一次 GitHub Releases，不包含账号或使用数据。
 
 **保存在本机的内容**
 
 - 凭据与 Agent 原文件备份使用 AES-256-GCM 加密，密文绑定账号上下文（AAD），删除时数据库页同步清零。
+- 导出的 `.qwitch-backup` 备份文件使用 PBKDF2-HMAC-SHA256（600,000 次迭代）+ AES-256-GCM 加密，跨机迁移模式默认剥离本机绑定会话块。
 - 主密钥优先存系统钥匙串；Windows / Linux 钥匙串可用时不落明文，macOS 额外保留一份 `0600` 镜像用于恢复。找不到匹配主密钥时**拒绝启动**，不会生成新钥覆盖旧数据。
-- 数据库与导出文件默认仅当前用户可读；日志默认脱敏邮箱、手机号、UID、Cookie 与 Token。
+- 数据库与导出文件默认仅当前用户可读；日志与错误链默认脱敏邮箱、手机号、UID、Cookie 与 Token。
 - 启动时若历史安全迁移未完成，会弹窗告知降级项，但不阻断启动。
 
 **网关与配置保护**
 
-- 只监听 `127.0.0.1`，默认关闭；每个 Agent 使用独立令牌，缺失或错误返回 401；校验 `Host` 并拒绝跨站请求。
-- 上游 `base_url` 走白名单，请求体 16 MB、非流式响应 64 MB；自定义厂商只跟随同主机重定向。
+- 只监听 `127.0.0.1`，默认关闭；每个 Agent 使用独立令牌（含按本机主密钥派生的安装后缀），缺失或错误返回 401；校验 `Host` 并拒绝跨站请求；跨号池严格隔离。
+- 上游 `base_url` 走白名单，请求体 16 MB、非流式响应 64 MB；自定义厂商只跟随同主机重定向；企业内网支持 `SSL_CERT_FILE` / `CURL_CA_BUNDLE` 自定义 CA。
 - 改 Agent 配置前加密备份，解析失败即中止，多文件失败按备份回滚；临时凭据文件会在下次挂载前清理。
-- 外部插件默认不加载，信任需系统原生对话框确认；插件目录按内容哈希钉扎，篡改即拒绝。
+- 外部插件默认不加载，信任需系统原生对话框确认；插件目录按内容哈希钉扎，篡改即拒绝；写权限默认拒绝并带限流与审计。
 
 **数据目录**
 
@@ -320,7 +348,7 @@ xattr -dr com.apple.quarantine /Applications/Qwitch.app
 <details>
 <summary><b>修改网关端口后，已经打开的 Agent 怎么生效</b></summary>
 
-修改端口时，Qwitch 会检测端口占用、重启网关，并重新写入所有已挂载 Agent 的配置。Claude、Codex、MiMo Code、ZCode 这类启动时读取配置的客户端，可以在「设置与环境 → 客户端环境」里确认一键批量重启，也可以回到「Agent 接入与调度」单独重启某个客户端。
+修改端口时，Qwitch 会检测端口占用、重启网关，并重新写入所有已挂载 Agent 的配置。Claude、Codex、MiMo Code、ZCode 这类启动时读取配置的客户端，可以在「设置与环境 → 客户端环境」里确认一键批量重启，也可以回到「Agent 接入与调度」单独重启某个客户端；Claude Code CLI 在下次启动命令时自动生效。
 
 </details>
 
@@ -347,11 +375,14 @@ npm run tauri dev    # 桌面应用开发模式
 npm run build        # 类型检查 + 生产构建
 npm run lint         # ESLint，--max-warnings=0
 npm test             # 前端单测与 i18n / 组件测试
+npm run audit:i18n   # 三语词典与 604 条错误码一致性审计
+npm run audit:ui     # UI 规范与设计 Token 审计
+npm run verify       # 一键跑完 build + lint + test + audit:ui + audit:i18n
 cd src-tauri && cargo test   # 后端单测与 ACL 集成测试
 cargo fmt --check && cargo clippy --all-targets -- -D warnings
 ```
 
-CI 在 macOS / Windows 双平台跑 `npm audit`、ESLint、前端构建与测试、Rust fmt / clippy / 全量测试，以及 Tauri `--no-bundle` 构建冒烟；Linux 上额外跑 shellcheck 与 `cargo audit`。
+CI 在 macOS / Windows 双平台跑 `npm audit`、ESLint、`audit:i18n` / `audit:ui`、前端构建与测试、Rust fmt / clippy / 全量测试，以及 Tauri `--no-bundle` 构建冒烟；Linux 上额外跑 shellcheck 与 `cargo audit`。
 
 发布由 `v*` 标签触发：先校验三处版本号与 CHANGELOG 段落，再生成 macOS（Apple Silicon / Intel）与 Windows x64 安装包，附 SHA256SUMS。
 
@@ -362,38 +393,41 @@ CI 在 macOS / Windows 双平台跑 `npm audit`、ESLint、前端构建与测试
 | --- | --- |
 | 桌面框架 | Tauri v2（tray-icon、macOS private API、single-instance） |
 | 前端 | React 18、TypeScript strict、Tailwind CSS 4、Vite 6、Vitest |
-| 后端 | Rust 1.88+、tokio、rusqlite、reqwest（rustls）、keyring、aes-gcm |
-| 工程质量 | cargo fmt / clippy `-D warnings` / test、cargo audit、tsc、ESLint、Vitest、wiremock、npm audit |
+| 后端 | Rust 1.88+、tokio、rusqlite、reqwest（rustls）、keyring、aes-gcm、pbkdf2、flate2 |
+| 工程质量 | cargo fmt / clippy `-D warnings` / test、cargo audit、tsc、ESLint、Vitest、wiremock、npm audit、`audit:i18n` / `audit:ui` |
 
 ```
 Qwitch/
 ├─ src/                      # 前端
 │  ├─ pages/                 # Dashboard 主窗口 / TrayPopover 托盘
 │  │  └─ dashboard/          # ApiAssetsView / AgentBindingsView / RoutingTraceView / LogsView / SettingsView
-│  ├─ components/            # 账号台账与抽屉、导入/切号/API 弹窗、命令面板、插件中心、ui/ 基座
+│  ├─ components/            # 账号台账与抽屉、onboarding/ 首次引导、usage/ 用量看板、backup/ 备份迁移、插件中心、ui/
 │  ├─ context/               # 账号 / API 资产 / 日志 / 设置 / 反馈 / 号池网关工作区
 │  ├─ domain/                # 统计口径与工具注册表
-│  ├─ i18n/                  # 三语本地化引擎与词典（zh-CN / zh-TW / en）
+│  ├─ i18n/                  # 三语本地化引擎与词典（zh-CN / zh-TW / en，含 604 条后端错误码映射）
 │  └─ data/                  # 开发态浏览器 Mock
 ├─ src-tauri/                # Rust 后端
 │  └─ src/
-│     ├─ commands/           # Tauri IPC 命令（accounts / api_providers / plugins / pools / settings ...）
-│     ├─ gateway/            # 本地多协议网关（ir.rs 三协议 IR / scheduler.rs 号池调度 / textcalls.rs 文本工具调用反解）
-│     ├─ plugins/            # 双端插件架构：清单 / 注册表 / 兼容引擎 / 安装器 / 子进程宿主
-│     ├─ agent_wiring/       # Agent 探测、事务写入、备份还原、漂移检测与进程对账
-│     ├─ adapter/            # 7 个内置适配器 + JSON-RPC 外部协议
-│     ├─ scheduler/          # 防风控串行调度器
-│     ├─ platform/           # 钥匙串 / 进程 / 路径 / 自启
-│     ├─ storage/            # SQLite / 加密 / 号池 / 模型发现 / 插件状态 / 迁移
-│     ├─ domain/             # 领域模型、API 厂商与设置
-│     └─ i18n.rs             # 原生托盘菜单与系统对话框三语本地化
+│     ├─ commands/           # Tauri IPC 命令（accounts / api_providers / plugins / pools / backup / usage / oauth / settings ...）
+│     ├─ providers/          # 10 个内置订阅工具统一封装（manifest / adapter / egress / discoverer / paths）
+│     ├─ gateway/            # 本地多协议网关（ir.rs 三协议 IR / scheduler.rs / textcalls.rs / 长流保活）
+│     ├─ plugins/            # 插件架构 V2：清单 / 注册表 / 兼容引擎 / 安装器 / subprocess & daemon 宿主
+│     ├─ agent_wiring/       # 8 个内置 Agent 探测、事务写入、备份还原、漂移检测与进程对账
+│     ├─ adapter/            # 适配器公共抽象 + 外部 JSON-RPC 协议
+│     ├─ scheduler/          # 防风控串行调度器与凭据保活
+│     ├─ platform/           # 钥匙串 / 进程 / 路径 / 自启 / 自定义 CA
+│     ├─ storage/            # SQLite / 加密 / 号池 / 模型发现 / 备份迁移 / 用量统计 / 插件状态 / 迁移
+│     ├─ domain/             # 领域模型、43 组 API 厂商预设与设置
+│     ├─ update.rs           # GitHub Releases 更新检查与校验
+│     └─ i18n.rs             # 原生托盘菜单、系统对话框与结构化错误码三语本地化
+├─ qwitch-plugins/           # 官方声明式 / 外部插件仓库（ingress/zed、ingress/qoder、egress/codex-sub）
 ├─ examples/plugins/         # 入口 / 出口插件示例
-├─ scripts/                  # macOS Trae CN 排障与迁移辅助脚本
-├─ docs/                     # 设计文档、assets/（图标/截图/架构图）及 archive/ 历史归档
+├─ scripts/                  # 排障、迁移、i18n/UI 审计与文档生成脚本
+├─ docs/                     # 设计文档、ERROR_CODES.md、I18N_GUIDE.md、UI_SYSTEM.md、assets/ 及 archive/
 └─ .github/workflows/        # CI 双平台门禁 + Release 流水线
 ```
 
-后端注册 91 个 IPC 命令，全部在 `build.rs` 与 `capabilities/*.json` 中显式白名单授权；`main` 与 `tray` 权限 1:1 对齐，由 `tests/command_acl.rs` 守护，避免运行时被 ACL 拒绝。
+后端注册 **109 个 IPC 命令**，全部在 `build.rs` 与 `capabilities/*.json` 中显式白名单授权；`main` 与 `tray` 权限 1:1 对齐，由 `tests/command_acl.rs` 守护，避免运行时被 ACL 拒绝。
 
 </details>
 
@@ -402,8 +436,11 @@ Qwitch/
 | 文档 | 内容 |
 | --- | --- |
 | [变更记录](CHANGELOG.md) | 每个版本的 新增 / 修复 / 破坏性变更 / 升级注意（发布说明据此自动生成） |
+| [错误码手册](docs/ERROR_CODES.md) | 604 条后端结构化 `ERR_*` 错误码的三语说明（由 `npm run docs:i18n` 自动生成） |
+| [国际化规范](docs/I18N_GUIDE.md) | 三语词典组织、复数/插值约定与 CI 门禁说明 |
+| [UI 设计系统](docs/UI_SYSTEM.md) | 色彩 Token、排版、间距与组件规范 |
 | [插件架构设计](docs/PLUGIN_ARCHITECTURE_DESIGN.md) | 双端插件模型、manifest 契约、信任与安装流程、兼容引擎 |
-| [API 资产设计](docs/API_ASSETS_DESIGN.md) | 多厂商 API 资产、34 组预设与同厂商多 Key 号池设计 |
+| [API 资产设计](docs/API_ASSETS_DESIGN.md) | 多厂商 API 资产、43 组预设与同厂商多 Key 号池设计 |
 | [架构与基线设计](docs/ARCHITECTURE.md) | 项目定位、模块划分、防风控规范、非目标与路线图 |
 | [核心契约与数据模型](docs/CORE_DESIGN.md) | 领域模型、Rust trait、JSON-RPC 协议、SQLite Schema、IPC 契约 |
 | [内置适配器规范](docs/ADAPTER_SPEC.md) | 各工具的本机路径、加密格式、服务端接口与幂等约定 |
@@ -415,17 +452,18 @@ Qwitch/
 
 ## 当前限制
 
-- 文中界面截图取自浏览器 Mock 预览，账号与额度均为示例数据。
+- 文中界面截图取自早期版本的浏览器 Mock 预览，账号与额度均为示例数据，部分新界面（首次引导、用量看板、备份迁移、新增工具/Agent）截图待后续同步。
 - macOS / Windows 安装包均未签名，首次打开需手动放行。
 - OpenAI Responses 的跨协议增量流式**默认开启**（Codex 桌面版因此能逐块收到正文，而不是等整轮生成完再一次性下发）；需要临时退回整段缓冲时设置 `QWITCH_GATEWAY_RESPONSES_STREAMING=0`。
-- Trae CN / Qoder CN 的私有 SSE 上游同样**默认逐帧转换**：网关边收上游事件边转成标准 chunk，正文按增量下发（此前是「读全量再转换」，正文永远一整块出现）。上游协议变动时可设 `QWITCH_GATEWAY_PRIV_STREAMING=0` 临时退回整段缓冲。
-- 插件系统仍是实验性能力：能力探针基于清单声明，声明式写入仅 JSON / JSONC，脚本插件仅出口方向。
-- 后台凭据保活没有界面开关；自定义 API 厂商只跟随同主机重定向。
+- Trae CN / Qoder CN 的私有 SSE 上游同样**默认逐帧转换**：网关边收上游事件边转成标准 chunk，正文按增量下发。上游协议变动时可设 `QWITCH_GATEWAY_PRIV_STREAMING=0` 临时退回整段缓冲。
+- 插件 V2 中，声明式配置写入目前仅支持 JSON / JSONC，脚本插件仅限出口方向。
+- 后台凭据保活没有界面开关（仅在迁移冻结模式期间暂停）；自定义 API 厂商只跟随同主机重定向。
 - 不支持云端同步、团队共享、远程访问网关或无人值守批量注册。
 
 <details>
 <summary>工具特定限制</summary>
 
+- **Claude Pro / Max（合规模式）**：默认不开放跨工具 OAuth 网关代理，仅支持 5h/7d 额度查询与本地 Claude Code 凭据切换。
 - **码道 CodeArts 切号**依赖本机会话快照：账号登录过客户端并做过一次「本机导入」后才出现切号按钮；用 safeStorage 重加密写回（仅 macOS，Windows 受 DPAPI 限制），切走前会回吸原账号最新 `refreshToken`。独立 OAuth 账号无快照、不能切号，但可参与调度。
 - **豆包工作签到**仅支持在卡片或详情抽屉点击签到，按引导打开桌面端（必要时切过去）手动完成签到并自动轮询回刷状态，不再走后台纯 HTTP 或批量/自动领取。活动规则是「每日签到每天可领取 1 次、次日刷新」（按账号），不存在设备级配额拦截。
 - **豆包客户端多账号**以 `Local State.profile.last_used` 判断当前账号，关联本机会跟随客户端里切到的账号，切号写回时一并更新当前 profile。
@@ -434,7 +472,7 @@ Qwitch/
 
 ## 贡献
 
-欢迎 Issue 和 PR。提交前请确保 `npm test`、`cargo test` 和 `cargo clippy --all-targets -- -D warnings` 通过。提交信息使用 `feat:`、`fix:`、`docs:` 等前缀，并在 PR 里说明改动和验证方式。
+欢迎 Issue 和 PR。提交前请确保 `npm run verify`、`cargo test` 和 `cargo clippy --all-targets -- -D warnings` 通过。提交信息使用 `feat:`、`fix:`、`docs:` 等前缀，并在 PR 里说明改动和验证方式。
 
 遇到问题、发现某个工具或 Agent 不工作，或者想讨论新功能，请到 [Issues](https://github.com/LuckyOneTwoThree/Qwitch/issues) 反馈。
 
@@ -448,4 +486,4 @@ Qwitch/
 
 Qwitch 只用于管理你本人合法持有的账号。不要用它批量注册、倒卖账号、绕过计费或规避平台限制。使用本工具产生的账号异常或合规风险由你自行承担。
 
-Qwitch 与 Trae、WorkBuddy、Qoder、MiniMax、LobsterAI、豆包、华为云、OpenAI、Anthropic、Codex、Claude 等产品的所属公司没有关联。
+Qwitch 与 Trae、WorkBuddy、Qoder、MiniMax、LobsterAI、豆包、华为云、GitHub、OpenAI、Anthropic、Codex、Claude 等产品的所属公司没有关联。

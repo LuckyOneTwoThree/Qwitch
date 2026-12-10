@@ -3576,12 +3576,15 @@ export function PoolPrototypeProvider({
         agentId,
         toolId,
         (list) =>
-          // 余额型额度（LobsterAI 跨池积分）的 quotaPercent 恒为 100，
-          // 直接按它排序会全部并列；改用后端给的 quotaSortValue（余额=绝对剩余）。
+          // 余额型与积分/次数型订阅均按后端给的 quotaSortValue（绝对剩余额度）降序，
+          // 百分比窗口型（如 Codex 5h/7d）的 quotaSortValue 为剩余百分比；
+          // 同值时再以 quotaPercent、priority 兜底。
           [...list].sort(
             (a, b) =>
               (b.quotaSortValue ?? b.quotaPercent) -
-                (a.quotaSortValue ?? a.quotaPercent) || a.priority - b.priority
+                (a.quotaSortValue ?? a.quotaPercent) ||
+              b.quotaPercent - a.quotaPercent ||
+              a.priority - b.priority
           ),
         undefined,
         t("pool.toast.reorderedByQuota")

@@ -486,30 +486,32 @@ export function ApiAssetsView({
                   {apiProviders.length}
                 </span>
               </div>
-              <div className="relative">
-                <Search
-                  className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
-                  aria-hidden="true"
-                />
-                <input
-                  type="text"
-                  value={providerSearch}
-                  onChange={(e) => setProviderSearch(e.target.value)}
-                  placeholder={t("api.searchPlaceholder")}
-                  aria-label={t("api.searchAria")}
-                  className="field-input w-full py-1 pr-7 pl-8"
-                />
-                {providerSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setProviderSearch("")}
-                    aria-label={t("common.clearSearch")}
-                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-zinc-400 transition hover:bg-zinc-900/[0.05] hover:text-zinc-700 active:bg-zinc-900/[0.09] dark:hover:bg-white/[0.07] dark:hover:text-zinc-200"
-                  >
-                    <X className="h-3 w-3" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
+              {(apiProviders.length > 8 || Boolean(providerSearch)) && (
+                <div className="relative">
+                  <Search
+                    className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    value={providerSearch}
+                    onChange={(e) => setProviderSearch(e.target.value)}
+                    placeholder={t("api.searchPlaceholder")}
+                    aria-label={t("api.searchAria")}
+                    className="field-input w-full py-1 pr-7 pl-8"
+                  />
+                  {providerSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setProviderSearch("")}
+                      aria-label={t("common.clearSearch")}
+                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-zinc-400 transition hover:bg-zinc-900/[0.05] hover:text-zinc-700 active:bg-zinc-900/[0.09] dark:hover:bg-white/[0.07] dark:hover:text-zinc-200"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="min-h-0 max-h-56 flex-1 space-y-0.5 overflow-y-auto p-1.5 @xl:max-h-none">

@@ -863,19 +863,21 @@ export function PluginCenterCard({
                 );
               })}
             </div>
-            <div className="relative w-full max-w-[220px]">
-              <Search
-                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
-                aria-hidden="true"
-              />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={t("plugins.searchPlaceholder")}
-                aria-label={t("plugins.searchAria")}
-                className="field-input w-full py-1.5 pr-8 pl-8 text-meta"
-              />
-            </div>
+            {(installed.length > 8 || Boolean(search)) && (
+              <div className="relative w-full max-w-[220px]">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
+                  aria-hidden="true"
+                />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={t("plugins.searchPlaceholder")}
+                  aria-label={t("plugins.searchAria")}
+                  className="field-input w-full py-1.5 pr-8 pl-8 text-meta"
+                />
+              </div>
+            )}
           </div>
 
           {installed.length === 0 ? (

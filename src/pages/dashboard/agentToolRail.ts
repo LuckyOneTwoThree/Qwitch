@@ -33,10 +33,15 @@ export function buildToolRailIds(input: ToolRailInput): string[] {
     if (id) ids.add(id);
   }
 
-  // 插件被移除或停用后，账号数据仍保留，但切换栏不再展示。
+  // 插件被移除或停用后，或纯合规非网关路由订阅（wireProtocols 为空）不再展示。
   for (const id of Array.from(ids)) {
     const plugin = getPluginById(id);
-    if (plugin && (plugin.added === false || plugin.enabled === false)) {
+    if (!plugin) continue;
+    const isComplianceNonRoutable =
+      (plugin.kind === "egress" || plugin.kind === "hybrid") &&
+      Array.isArray(plugin.wireProtocols) &&
+      plugin.wireProtocols.length === 0;
+    if (plugin.added === false || plugin.enabled === false || isComplianceNonRoutable) {
       ids.delete(id);
     }
   }

@@ -124,6 +124,32 @@ describe("ApiAssetsView 主从双栏目录", () => {
       />
     );
     expect(screen.getByRole("heading", { name: "OpenRouter" })).toBeTruthy();
+    // ≤ 8 项时不展示冗余搜索框；超过 8 项时自动出现并支持过滤
+    expect(screen.queryByLabelText("搜索 API 厂商")).toBeNull();
+
+    for (let i = 1; i <= 7; i += 1) {
+      mockCtx.apiProviders.push({
+        id: `api_extra_${i}`,
+        name: `Extra ${i}`,
+        baseUrl: `https://extra${i}.example.com/v1`,
+        wireProtocol: "openai_chat",
+        authScheme: "bearer",
+        extraHeaders: {},
+        manualModels: [],
+        allowLanHttp: false,
+        accentColor: "#6366f1",
+        enabled: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    rerender(
+      <ApiAssetsView
+        {...props}
+        selectedProviderId="api_openrouter"
+        onSelectProvider={onSelectProvider}
+      />
+    );
 
     // 在左栏搜索过滤时，若当前选中厂商不在过滤结果内，右侧详情应同步切换到首个匹配项
     const searchInput = screen.getByLabelText("搜索 API 厂商");

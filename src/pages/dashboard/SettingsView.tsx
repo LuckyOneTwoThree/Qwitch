@@ -359,6 +359,7 @@ export function SettingsView({
    * 页面长度砍掉一半以上。
    */
   const [pluginSection, setPluginSection] = useState<"list" | "trust">("list");
+  const [expandedPathIds, setExpandedPathIds] = useState<Set<string>>(() => new Set());
   const rootRef = useRef<HTMLDivElement | null>(null);
   const tabListRef = useRef<HTMLDivElement | null>(null);
   const tabIndicator = useSlidingIndicator(tabListRef, activeTab, resolvedLocale);
@@ -1337,22 +1338,40 @@ export function SettingsView({
                               </div>
                             </div>
 
-                            <input
-                              type="text"
-                              value={pathDrafts[ad.id] ?? ""}
-                              aria-label={t("settings.clients.customPathAria", {
-                                name: getToolBrandMeta(ad.id, adapters).name,
-                              })}
-                              onChange={(e) => {
-                                setPathDrafts((prev) => ({
-                                  ...prev,
-                                  [ad.id]: e.target.value,
-                                }));
-                                setPathDraftsDirty(true);
-                              }}
-                              placeholder={t("settings.clients.customPathPlaceholder")}
-                              className="field-input w-full font-mono text-label-xs"
-                            />
+                            {Boolean(pathDrafts[ad.id]?.trim()) || expandedPathIds.has(ad.id) ? (
+                              <input
+                                type="text"
+                                value={pathDrafts[ad.id] ?? ""}
+                                aria-label={t("settings.clients.customPathAria", {
+                                  name: getToolBrandMeta(ad.id, adapters).name,
+                                })}
+                                onChange={(e) => {
+                                  setPathDrafts((prev) => ({
+                                    ...prev,
+                                    [ad.id]: e.target.value,
+                                  }));
+                                  setPathDraftsDirty(true);
+                                }}
+                                placeholder={t("settings.clients.customPathPlaceholder")}
+                                className="field-input w-full font-mono text-label-xs"
+                              />
+                            ) : (
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedPathIds((prev) => {
+                                      const next = new Set(prev);
+                                      next.add(ad.id);
+                                      return next;
+                                    })
+                                  }
+                                  className="btn btn-xs btn-ghost text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                                >
+                                  {t("settings.clients.overridePathBtn")}
+                                </button>
+                              </div>
+                            )}
                           </div>
                         </div>
                       );

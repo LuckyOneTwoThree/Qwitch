@@ -20,7 +20,6 @@ import {
   Loader2,
   Lock,
   Moon,
-  Search,
   ShieldCheck,
   Sun,
   Upload,
@@ -104,13 +103,6 @@ function isWindowsPlatform(): boolean {
 function isInteractiveTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   return !!target.closest('button, a, input, select, textarea, [role="button"], [role="tab"]');
-}
-
-/** 搜索过滤：大小写不敏感，命中任一字段即可。 */
-function matchesQuery(query: string, fields: ReadonlyArray<string | undefined>): boolean {
-  const q = query.trim().toLowerCase();
-  if (!q) return true;
-  return fields.some((field) => (field ?? "").toLowerCase().includes(q));
 }
 
 /* ---------------------------------------------------------------------------
@@ -440,7 +432,6 @@ export function OnboardingWizard({
   const [loadingPlugins, setLoadingPlugins] = useState(false);
   const [saving, setSaving] = useState(false);
   const [egressFilter, setEgressFilter] = useState<EgressFilter>("all");
-  const [query, setQuery] = useState("");
   const [activePreset, setActivePreset] = useState<OnboardingPresetId>(() =>
     locale === "en" ? "global" : "china"
   );
@@ -571,7 +562,6 @@ export function OnboardingWizard({
     setPendingStep(null);
     hasEnteredRef.current = false;
     setEgressFilter("all");
-    setQuery("");
     setNarrowExpanded(false);
     setEscHint(false);
     let cancelled = false;
@@ -942,11 +932,6 @@ export function OnboardingWizard({
     String(visualStep),
     `${locale}:${visualStep}`
   );
-
-  /** 切步骤时清掉搜索词，避免上一屏的过滤条件残留到下一屏。 */
-  useEffect(() => {
-    setQuery("");
-  }, [step]);
 
   if (!open) return null;
 
@@ -1359,21 +1344,6 @@ export function OnboardingWizard({
                       </div>
 
                       <div className="flex items-center gap-2">
-                        <div className="relative">
-                          <Search
-                            className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400 dark:text-zinc-500"
-                            aria-hidden="true"
-                          />
-                          <input
-                            type="search"
-                            value={query}
-                            onChange={(e) => setQuery(e.target.value)}
-                            aria-label={t("common.search")}
-                            placeholder={t("onboarding.searchPlaceholder")}
-                            className="field-input h-7 w-36 pl-7 pr-2 text-label-xs placeholder:text-zinc-400 focus-visible:ring-2 focus-visible:ring-emerald-500/25"
-                          />
-                        </div>
-
                         {step === 1 && (
                           <div className="flex items-center gap-1">
                             {(
@@ -1483,18 +1453,7 @@ export function OnboardingWizard({
                                 },
                               ];
 
-                        const visible = groups
-                          .map((g) => ({
-                            ...g,
-                            rows: g.rows.filter((r) =>
-                              matchesQuery(query, [
-                                r.brand.name,
-                                r.brand.shortTagline,
-                                r.plugin.shortTagline,
-                              ])
-                            ),
-                          }))
-                          .filter((g) => g.rows.length > 0);
+                        const visible = groups.filter((g) => g.rows.length > 0);
 
                         if (visible.length === 0) {
                           return (
@@ -1564,9 +1523,7 @@ export function OnboardingWizard({
                       })()
                     ) : (
                       (() => {
-                        const rows = ingressRows.filter((r) =>
-                          matchesQuery(query, [r.displayName, r.brand.shortTagline, r.plugin.shortTagline])
-                        );
+                        const rows = ingressRows;
                         if (rows.length === 0) {
                           return (
                             <div className="rounded-panel border border-dashed border-zinc-200/85 bg-white/70 px-4 py-6 text-center text-label-xs text-zinc-500 dark:border-white/[0.08] dark:bg-zinc-900/50 dark:text-zinc-400">

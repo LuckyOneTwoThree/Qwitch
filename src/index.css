@@ -408,6 +408,27 @@
   body {
     font-family: var(--font-sans);
     font-feature-settings: "tnum" 1, "cv05" 1;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  input,
+  textarea,
+  pre,
+  code,
+  .select-text {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
+  input[type="number"] {
+    -moz-appearance: textfield;
   }
 
   /* optimizeLegibility 会强制开启连字与字距调整，Windows 上正文逐行整形成本

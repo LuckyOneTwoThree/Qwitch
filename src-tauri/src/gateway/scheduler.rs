@@ -1451,4 +1451,32 @@ mod tests {
         assert_eq!(sorted[0].account_id, "m_high");
         assert_eq!(sorted[1].account_id, "m_low");
     }
+
+    #[test]
+    fn quota_first_prefers_higher_remaining_credits_over_higher_percentage() {
+        let mut small_full = make_member(
+            "small_full",
+            "qoder_cn",
+            MemberTier::T1Primary,
+            1,
+            100,
+            &["qwen4-max"],
+        );
+        small_full.quota_sort_value = 50.0;
+
+        let mut large_20pct = make_member(
+            "large_20pct",
+            "qoder_cn",
+            MemberTier::T1Primary,
+            2,
+            20,
+            &["qwen4-max"],
+        );
+        large_20pct.quota_sort_value = 200.0;
+
+        let sorted =
+            sort_members_in_tier(vec![small_full, large_20pct], PoolStrategy::QuotaFirst, 0);
+        assert_eq!(sorted[0].account_id, "large_20pct");
+        assert_eq!(sorted[1].account_id, "small_full");
+    }
 }

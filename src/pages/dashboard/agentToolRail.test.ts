@@ -104,4 +104,24 @@ describe("buildToolRailIds", () => {
       })
     ).toEqual(["workbuddy", "codearts"]);
   });
+
+  it("纯合规不可路由订阅（wireProtocols 为空）不出现在模型切换栏，除非已有残留配置", () => {
+    setPluginCatalog([
+      makePlugin("claude_sub", { kind: "egress", wireProtocols: [] }),
+      makePlugin("codex_sub", { kind: "egress", wireProtocols: ["openai_responses"] }),
+    ]);
+    expect(
+      buildToolRailIds({
+        candidateToolIds: ["claude_sub", "codex_sub"],
+        toolOrder: ["codex_sub", "claude_sub"],
+      })
+    ).toEqual(["codex_sub"]);
+    expect(
+      buildToolRailIds({
+        candidateToolIds: ["claude_sub", "codex_sub"],
+        configuredToolIds: ["claude_sub"],
+        toolOrder: ["codex_sub", "claude_sub"],
+      })
+    ).toEqual(["codex_sub", "claude_sub"]);
+  });
 });

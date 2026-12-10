@@ -54,6 +54,7 @@ import { getAgentDisplayName, getToolBrandMeta } from "../../domain/toolRegistry
 import { CompatibilityBadge } from "../../components/plugins/CompatibilityBadge";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { OverflowMenu } from "../../components/ui/OverflowMenu";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { Tooltip } from "../../components/ui/Tooltip";
 import { useViewScene } from "../../components/ui/gsap";
 import { useSlidingIndicator } from "../../components/ui/useSlidingIndicator";
@@ -356,13 +357,6 @@ export function AgentBindingsView({
   const [agentRailCollapsed, setAgentRailCollapsed] = useState<boolean>(readAgentRailCollapsed);
   const subTabListRef = useRef<HTMLDivElement | null>(null);
   const subTabIndicator = useSlidingIndicator(subTabListRef, subTab);
-  // 模型快筛分段控件的高亮滑块：此前是「选中项换背景色」的硬切，
-  // 改为滑动指示器后切换有连续感，且与设置页/视图切换器共用一套视觉。
-  const modelFilterTrackRef = useRef<HTMLDivElement | null>(null);
-  const modelFilterIndicator = useSlidingIndicator(
-    modelFilterTrackRef,
-    modelQuickFilter
-  );
   // 二级 Tab 的 roving tabindex：键盘用户按一次 Tab 进入后用方向键在
   // 「模型 / 调度 / 连接」之间移动，而不是需要按三次 Tab 逐个穿过。
   const subTabRoving = useRovingTablist(
@@ -981,32 +975,34 @@ Custom Model ID: ${effectiveCustomWire}`;
    */
   const renderAgentRailFilters = (isHidden = false) => (
     <>
-      <div className="relative">
-        <Search
-          className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-zinc-400"
-          aria-hidden="true"
-        />
-        <input
-          type="text"
-          value={agentSearch}
-          tabIndex={isHidden ? -1 : undefined}
-          onChange={(e) => setAgentSearch(e.target.value)}
-          aria-label={t("agents.ui.filterAgentClient")}
-          placeholder={t("agents.ui.searchAgentPlaceholder")}
-          className="field-input w-full py-1 pr-6 pl-6 text-xs"
-        />
-        {agentSearch && (
-          <button
-            type="button"
+      {(agentBindings.length > 8 || Boolean(agentSearch)) && (
+        <div className="relative">
+          <Search
+            className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-zinc-400"
+            aria-hidden="true"
+          />
+          <input
+            type="text"
+            value={agentSearch}
             tabIndex={isHidden ? -1 : undefined}
-            aria-label={t("agents.ui.clearAgentSearch")}
-            onClick={() => setAgentSearch("")}
-            className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-zinc-400 transition hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
-          >
-            <X className="h-3 w-3" aria-hidden="true" />
-          </button>
-        )}
-      </div>
+            onChange={(e) => setAgentSearch(e.target.value)}
+            aria-label={t("agents.ui.filterAgentClient")}
+            placeholder={t("agents.ui.searchAgentPlaceholder")}
+            className="field-input w-full py-1 pr-6 pl-6 text-xs"
+          />
+          {agentSearch && (
+            <button
+              type="button"
+              tabIndex={isHidden ? -1 : undefined}
+              aria-label={t("agents.ui.clearAgentSearch")}
+              onClick={() => setAgentSearch("")}
+              className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-zinc-400 transition hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
+            >
+              <X className="h-3 w-3" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-1">
         {(
@@ -2109,71 +2105,49 @@ Custom Model ID: ${effectiveCustomWire}`;
 
                   {/* 搜索、快速筛选与批量勾选合并为单条紧凑工作栏 */}
                   <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-zinc-200/70 bg-zinc-50/75 p-1.5 dark:border-zinc-800/80 dark:bg-zinc-950/45">
-                    <div className="relative min-w-[150px] flex-1">
-                      <Search
-                        className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
-                        aria-hidden="true"
-                      />
-                      <input
-                        type="text"
-                        aria-label={t("agents.searchModelsAria")}
-                        value={modelSearch}
-                        onChange={(e) => setModelSearch(e.target.value)}
-                        placeholder={t("agents.searchModelsPlaceholder")}
-                        className="field-input w-full bg-white py-1 pr-7 pl-8 focus:bg-white dark:bg-zinc-900/80"
-                      />
-                      {modelSearch && (
-                        <button
-                          type="button"
-                          aria-label={t("common.clearSearch")}
-                          onClick={() => setModelSearch("")}
-                          className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-                        >
-                          <X className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-
-                    <div
-                      ref={modelFilterTrackRef}
-                      role="group"
-                      aria-label={t("agents.modelSectionAria", { name: activeToolName })}
-                      className="segmented-track"
-                    >
-                      {modelFilterIndicator.ready && (
-                        <span
+                    {(toolModelOptions.length > 8 || Boolean(modelSearch)) && (
+                      <div className="relative min-w-[150px] flex-1">
+                        <Search
+                          className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
                           aria-hidden="true"
-                          className="segmented-thumb"
-                          style={{
-                            transform: `translateX(${modelFilterIndicator.left}px)`,
-                            width: modelFilterIndicator.width,
-                          }}
                         />
-                      )}
-                      {(
-                        [
-                          { id: "all", label: t("plugins.filterAll", { count: filterCounts.all }) },
-                          { id: "checked", label: t("agents.selectedCountBtn", { count: filterCounts.checked }) },
-                          { id: "low_rate", label: `${t("agents.selectFreeLow")} (${filterCounts.lowRate})` },
-                          { id: "flagship", label: `${t("agents.ui.filterFlagship")} (${filterCounts.flagship})` },
-                        ] as const
-                      ).map((tab) => (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          data-tab-key={tab.id}
-                          aria-pressed={modelQuickFilter === tab.id}
-                          onClick={() => setModelQuickFilter(tab.id)}
-                          className={`relative z-[1] rounded-md px-2 py-1 text-label-xs font-medium transition-colors ${
-                            modelQuickFilter === tab.id
-                              ? "font-semibold text-zinc-900 dark:text-zinc-50"
-                              : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-                          }`}
-                        >
-                          {tab.label}
-                        </button>
-                      ))}
-                    </div>
+                        <input
+                          type="text"
+                          aria-label={t("agents.searchModelsAria")}
+                          value={modelSearch}
+                          onChange={(e) => setModelSearch(e.target.value)}
+                          placeholder={t("agents.searchModelsPlaceholder")}
+                          className="field-input w-full bg-white py-1 pr-7 pl-8 focus:bg-white dark:bg-zinc-900/80"
+                        />
+                        {modelSearch && (
+                          <button
+                            type="button"
+                            aria-label={t("common.clearSearch")}
+                            onClick={() => setModelSearch("")}
+                            className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                          >
+                            <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    <SegmentedControl
+                      size="sm"
+                      ariaLabel={t("agents.modelSectionAria", { name: activeToolName })}
+                      value={modelQuickFilter}
+                      onChange={(next) =>
+                        setModelQuickFilter(next as "all" | "checked" | "low_rate" | "flagship")
+                      }
+                      className="max-w-full overflow-x-auto"
+                      itemClassName="whitespace-nowrap"
+                      options={[
+                        { value: "all", label: t("plugins.filterAll", { count: filterCounts.all }) },
+                        { value: "checked", label: t("agents.selectedCountBtn", { count: filterCounts.checked }) },
+                        { value: "low_rate", label: `${t("agents.selectFreeLow")} (${filterCounts.lowRate})` },
+                        { value: "flagship", label: `${t("agents.ui.filterFlagship")} (${filterCounts.flagship})` },
+                      ]}
+                    />
 
                     <span
                       aria-hidden="true"

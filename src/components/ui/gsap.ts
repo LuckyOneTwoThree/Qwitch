@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import gsap from "gsap";
 import { useGSAP } from "@gsap/react";
 
@@ -43,12 +43,20 @@ export const EASE = {
 } as const;
 
 /**
- * 主视图切换编排：新视图淡入下落，旧视图淡出上移。
+ * 主视图切换编排：新视图淡入下落。
  *
  * 为什么用 GSAP 而不是 CSS animation：
  *   - CSS animation 一旦播放无法中断，用户在 200ms 内连续切 3 个视图时
  *     会看到三个动画叠加的「抖动」；GSAP 的 overwrite 可以干净地杀掉前一个。
  *   - 退场需要「等旧内容走完再进新内容」的时序，CSS 无法表达。
+ *
+ * ⚠️ 时序说明：这里的编排是「进」这一侧，退场由调用方决定。
+ * 主仪表盘的 nav 状态被全站十几处引用（命令面板、托盘跳转、外部事件…），
+ * 若在这里拦截退场就得把 nav 拆成「目标态 + 展示态」两份，
+ * 中间会出现「状态已经是 B、界面还显示 A」的错位窗口。
+ * 因此主视图只做入场；**局部 tab 切换**（设置页标签、引导页步骤）
+ * 组件自己持有状态、可以安全延迟换内容，用 useSceneExit + useSceneEnter
+ * 做真正的「先退后进」。
  *
  * 实现上不额外包一层容器——主视图区里有 sticky 工具栏和 flex 分栏，
  * 任何额外包装都会破坏布局。改为约定式契约：视图根节点带
@@ -109,6 +117,79 @@ export function useViewScene(
       );
     },
     { dependencies: [viewKey], scope: scopeRef }
+  );
+}
+
+/**
+ * 局部视图「退场」：把当前场景淡出上移，返回一个 Promise。
+ *
+ * 配合 useSceneEnter 使用，可以做到「旧内容先走完 → 换内容 → 新内容再进来」，
+ * 中间不留空窗、不出现硬切。
+ *
+ * 适用于组件自己持有 tab 状态的场景（设置页标签栏、引导页步骤、
+ * Agent 绑定页子标签）。这些场景延迟换内容是安全的——状态只有一个来源。
+ *
+ * @param scopeRef 场景容器
+ * @param selector 场景根节点选择器（约定式：data-scene-root）
+ */
+export function useSceneExit(
+  scopeRef: React.RefObject<HTMLElement | null>,
+  selector = "[data-scene-root]"
+) {
+  return useCallback(() => {
+    const scope = scopeRef.current;
+    const el = scope?.querySelector<HTMLElement>(selector);
+    if (!el) return Promise.resolve();
+    if (prefersReducedMotion()) {
+      gsap.set(el, { opacity: 1, y: 0 });
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      gsap.to(el, {
+        opacity: 0,
+        y: -6,
+        duration: MOTION.fast,
+        ease: EASE.outFast,
+        overwrite: "auto",
+        onComplete: () => resolve(),
+      });
+    });
+  }, [scopeRef, selector]);
+}
+
+/**
+ * 局部视图「进场」：新场景挂载后淡入下落。
+ *
+ * useGSAP 内部走 layout effect，因此会在浏览器绘制前把初始状态设好，
+ * 不会出现「新内容先以不透明状态闪一帧再淡入」。
+ */
+export function useSceneEnter(
+  scopeRef: React.RefObject<HTMLElement | null>,
+  deps: unknown[],
+  selector = "[data-scene-root]"
+) {
+  useGSAP(
+    () => {
+      const el = scopeRef.current?.querySelector<HTMLElement>(selector);
+      if (!el) return;
+      if (prefersReducedMotion()) {
+        gsap.set(el, { opacity: 1, y: 0 });
+        return;
+      }
+      gsap.fromTo(
+        el,
+        { opacity: 0, y: 8 },
+        {
+          opacity: 1,
+          y: 0,
+          duration: MOTION.base,
+          ease: EASE.soft,
+          overwrite: "auto",
+          clearProps: "transform,opacity",
+        }
+      );
+    },
+    { dependencies: deps, scope: scopeRef }
   );
 }
 

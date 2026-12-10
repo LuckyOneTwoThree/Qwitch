@@ -20,6 +20,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  ArrowLeftRight,
   CircleMinus,
   GripVertical,
   Loader2,
@@ -78,11 +79,11 @@ function DragPreviewRow({
   direction: PluginDirection;
 }) {
   return (
-    <div className="flex select-none items-center gap-2.5 rounded-xl border border-zinc-200 bg-white px-2.5 py-2.5 shadow-2xl ring-1 ring-black/5 dark:border-white/15 dark:bg-zinc-900">
+    <div className="flex select-none items-center gap-2.5 rounded-xl border border-zinc-200 bg-white px-2.5 py-2.5 shadow-float ring-1 ring-black/5 dark:border-white/15 dark:bg-zinc-900">
       <PluginMark plugin={plugin} direction={direction} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
-          <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+          <span className="truncate text-body font-semibold text-zinc-900 dark:text-zinc-100">
             {pluginCopy(plugin).name}
           </span>
           <PluginKindBadge kind={plugin.kind} />
@@ -161,7 +162,7 @@ function SortablePluginRow({
           title={
             dragDisabled ? t("plugins.reorderHintFiltered") : t("plugins.dragAria")
           }
-          className="inline-flex h-8 w-6 shrink-0 touch-none cursor-grab items-center justify-center rounded text-zinc-400 opacity-70 hover:bg-zinc-100 hover:text-zinc-600 hover:opacity-100 focus-visible:opacity-100 active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200"
+          className="inline-flex h-8 w-6 shrink-0 touch-none cursor-grab items-center justify-center rounded text-zinc-400 opacity-70 transition-colors hover:bg-zinc-100 hover:text-zinc-600 hover:opacity-100 active:cursor-grabbing active:bg-zinc-200 focus-visible:opacity-100 disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200 dark:active:bg-white/[0.12]"
         >
           <GripVertical className="h-4 w-4" aria-hidden="true" />
         </button>
@@ -170,7 +171,7 @@ function SortablePluginRow({
 
         <div className="min-w-0 flex-1 select-text">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+            <span className="truncate text-body font-semibold text-zinc-900 dark:text-zinc-100">
               {pluginCopy(plugin).name}
             </span>
             {!plugin.enabled && (
@@ -179,7 +180,12 @@ function SortablePluginRow({
               </span>
             )}
             {plugin.kind === "hybrid" && (
-              <span className="badge badge-brand">{t("plugins.hybridBadge")}</span>
+              // 「混合」= 同时具备出入口能力。它在 PluginKindBadge 里是琥珀色，
+              // 这里保持同一语义色与同一枚双向箭头图标，避免同一状态两种长相。
+              <span className="badge badge-warn gap-1">
+                <ArrowLeftRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                {t("plugins.hybridBadge")}
+              </span>
             )}
             <span className="badge badge-neutral">
               {transportLabel[plugin.transport]}
@@ -209,7 +215,7 @@ function SortablePluginRow({
                   ? t("plugins.restoreBuiltinTitle")
                   : t("plugins.uninstallTitle")
               }
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 hover:bg-rose-500/10 hover:text-rose-600 disabled:opacity-40 dark:hover:text-rose-400"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-rose-500/10 hover:text-rose-600 active:bg-rose-500/20 disabled:opacity-40 dark:hover:text-rose-400"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -220,12 +226,14 @@ function SortablePluginRow({
               onClick={() => onRemove(plugin)}
               title={t("plugins.removeBuiltinTitle")}
               aria-label={t("plugins.removeBuiltinTitle")}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-40 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 active:bg-zinc-200 disabled:opacity-40 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200 dark:active:bg-white/[0.12]"
             >
               <CircleMinus className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           )}
 
+          {/* 开关：轨道与滑块都在合成层上，位移走 transform 而不是 left，
+              避免每帧触发布局（Windows WebView2 上滚动列表时尤其明显）。 */}
           <button
             type="button"
             role="switch"
@@ -238,13 +246,13 @@ function SortablePluginRow({
             })}
             disabled={busy}
             onClick={() => onToggle(plugin)}
-            className={`relative h-5 w-9 shrink-0 rounded-full transition disabled:opacity-50 ${
-              plugin.enabled ? "bg-emerald-500" : "bg-zinc-300 dark:bg-zinc-600"
+            className={`relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
+              plugin.enabled ? "bg-brand-600" : "bg-zinc-300 dark:bg-zinc-600"
             }`}
           >
             <span
-              className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-[left] duration-150 ease-[var(--ease-soft)] ${
-                plugin.enabled ? "left-4.5" : "left-0.5"
+              className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow-xs transition-transform duration-150 ease-[var(--ease-soft)] ${
+                plugin.enabled ? "translate-x-4" : "translate-x-0"
               }`}
             />
           </button>
@@ -628,9 +636,7 @@ export function PluginCenterCard({
       <section className="mt-4">
         <div className="flex flex-wrap items-center justify-between gap-2 px-1">
           <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-              {title}
-            </span>
+            <span className="section-title">{title}</span>
             <span className="text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400">
               {t("plugins.enabledCount", { enabled: enabledCount, total: items.length })}
             </span>
@@ -640,9 +646,9 @@ export function PluginCenterCard({
               type="button"
               disabled={busyId === `order:${direction}`}
               onClick={() => void handleResetOrder(direction)}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-label-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-label-xs text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-700 active:bg-zinc-200 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200 dark:active:bg-white/[0.1]"
             >
-              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
               {t("plugins.resetOrder")}
             </button>
           )}
@@ -652,9 +658,9 @@ export function PluginCenterCard({
         </p>
 
         {items.length === 0 ? (
-          <p className="mt-2 rounded-lg border border-dashed border-zinc-200 px-3 py-4 text-center text-label-xs text-zinc-500 dark:border-white/10 dark:text-zinc-400">
+          <div className="mt-2 rounded-lg border border-dashed border-zinc-200 px-3 py-4 text-center text-label-xs text-zinc-500 dark:border-white/10 dark:text-zinc-400">
             {t("plugins.emptySection")}
-          </p>
+          </div>
         ) : (
           <DndContext
             sensors={sensors}
@@ -715,11 +721,11 @@ export function PluginCenterCard({
     <div className="surface-card p-5 @lg:col-span-2">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <Puzzle className="h-4 w-4 text-sky-500" aria-hidden="true" />
+          <div className="section-title flex items-center gap-2">
+            <Puzzle className="h-4 w-4 text-brand-500" aria-hidden="true" />
             {t("plugins.centerTitle")}
           </div>
-          <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+          <p className="mt-1 text-meta text-zinc-600 dark:text-zinc-400">
             {t("plugins.centerDesc")}
           </p>
         </div>
@@ -736,11 +742,11 @@ export function PluginCenterCard({
       </div>
 
       {!isTauriRuntime ? (
-        <p className="mt-3 text-xs text-zinc-500 dark:text-zinc-400">
+        <p className="mt-3 text-meta text-zinc-500 dark:text-zinc-400">
           {t("plugins.previewNotice")}
         </p>
       ) : loading && plugins.length === 0 ? (
-        <div className="mt-3 flex items-center gap-2 text-xs text-zinc-500">
+        <div className="mt-3 flex items-center gap-2 text-meta text-zinc-500">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           {t("plugins.loading")}
         </div>
@@ -769,11 +775,13 @@ export function PluginCenterCard({
                   <button
                     key={tab.id}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setModuleFilter(tab.id)}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                      active
-                        ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                        : "bg-zinc-100 text-zinc-600 hover:text-zinc-900 dark:bg-white/[0.06] dark:text-zinc-300"
+                    // 过滤芯片走全站统一的 .chip 家族：
+                    // 未选中用 chip-outline（带 1px 边界，避免在白底上「漂浮」，
+                    // 选中用 chip-active（品牌实心），与托盘筛选条完全一致。
+                    className={`chip chip-outline ${
+                      active ? "chip-active" : ""
                     }`}
                   >
                     {tab.label}
@@ -791,7 +799,7 @@ export function PluginCenterCard({
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={t("plugins.searchPlaceholder")}
                 aria-label={t("plugins.searchAria")}
-                className="field-input w-full py-1.5 pr-8 pl-8 text-xs"
+                className="field-input w-full py-1.5 pr-8 pl-8 text-meta"
               />
             </div>
           </div>
@@ -802,7 +810,7 @@ export function PluginCenterCard({
                 className="mx-auto h-6 w-6 text-zinc-300 dark:text-zinc-600"
                 aria-hidden="true"
               />
-              <p className="mt-2 text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              <p className="mt-2 text-body font-medium text-zinc-700 dark:text-zinc-300">
                 {t("plugins.emptyInstalled")}
               </p>
               <p className="mt-1 text-label-xs text-zinc-500 dark:text-zinc-400">

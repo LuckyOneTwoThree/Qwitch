@@ -113,9 +113,19 @@
   /* ---- 列表项入场：供 stagger 编排的 CSS 兜底 ---- */
   --animate-item-in: qw-item-in 0.26s var(--ease-soft) both;
 
-  /* ---- 引导页 → 主工作台转场 ---- */
-  --animate-onboarding-exit: qw-onboarding-exit 0.36s var(--ease-soft) forwards;
-  --animate-workspace-reveal: qw-workspace-reveal 0.46s var(--ease-soft) 0.05s both;
+  /* ---- 引导页 → 主工作台转场 ----
+     退场只做 opacity + translateY，不再叠加 filter: blur()。
+     原因：祖先元素一旦带 filter，整棵子树会被强制进入独立渲染面并逐帧
+     重新栅格化；引导页子树里还有多处 backdrop-filter，两者叠加是
+     Windows WebView2 上「切换瞬间卡一下」的最大单一来源。
+
+     workspace-reveal 用 backwards 而不是 both：both 会让动画结束后
+     仍保留 translateY(0)，而一个非 none 的 transform 会让整棵子树
+     变成 position: fixed 元素的包含块——台账的批量操作栏是 fixed 定位，
+     会被悄悄改成相对工作台定位。backwards 在动画结束后交还自然状态。 */
+  --animate-onboarding-exit: qw-onboarding-exit 0.24s var(--ease-soft) forwards;
+  --animate-workspace-reveal: qw-workspace-reveal 0.4s var(--ease-soft) backwards;
+  /* 地平线辉光：只做透明度呼吸。去掉 scale——缩放会让模糊图层重新栅格化。 */
   --animate-horizon-sweep: qw-horizon-sweep 0.72s var(--ease-soft) both;
   --animate-step-in: qw-step-in 0.22s var(--ease-soft) both;
 }
@@ -304,42 +314,44 @@
   }
 }
 
+/* 引导页退场：纯合成属性（opacity + translateY）。
+   此前这里用 filter: blur(0→5px)，在 Windows WebView2 上会让整屏子树
+   逐帧重新栅格化，是切换动画卡顿的主因；改为纯合成属性后视觉几乎无损。 */
 @keyframes qw-onboarding-exit {
   from {
     opacity: 1;
-    transform: scale(1);
-    filter: blur(0px);
+    transform: translateY(0);
   }
   to {
     opacity: 0;
-    transform: scale(1.02);
-    filter: blur(5px);
+    transform: translateY(-8px);
   }
 }
 
+/* 工作台入场：只做位移 + 淡入。
+   刻意不带 scale——对整棵仪表盘做缩放会迫使 Chromium 在合成时重新
+   栅格化整棵子树，收益远小于成本。 */
 @keyframes qw-workspace-reveal {
   from {
     opacity: 0;
-    transform: scale(0.985) translateY(8px);
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
-    transform: scale(1) translateY(0);
+    transform: translateY(0);
   }
 }
 
+/* 地平线辉光：纯透明度呼吸。辉光本身改用径向渐变实现（不再 blur）。 */
 @keyframes qw-horizon-sweep {
   0% {
     opacity: 0;
-    transform: translateX(-50%) scale(0.92);
   }
-  35% {
-    opacity: 0.65;
-    transform: translateX(-50%) scale(1);
+  40% {
+    opacity: 0.72;
   }
   100% {
     opacity: 0;
-    transform: translateX(-50%) scale(1.06);
   }
 }
 
@@ -383,7 +395,17 @@
   body {
     font-family: var(--font-sans);
     font-feature-settings: "tnum" 1, "cv05" 1;
-    font-variant-numeric: tabular-nums;
+  }
+
+  /* optimizeLegibility 会强制开启连字与字距调整，Windows 上正文逐行整形成本
+     明显高于 macOS（WebView2 vs WKWebView 的整形路径不同）。
+     这里只在标题等少量展示文本上启用，正文走浏览器默认整形。 */
+  h1,
+  h2,
+  h3,
+  h4,
+  .section-title,
+  .brand-display {
     text-rendering: optimizeLegibility;
   }
 
@@ -1053,6 +1075,114 @@
     height: 4px;
   }
 
+  /* ---------------- 语义文字色 ----------------
+     .tone-* / .badge-* 已经把「好 / 坏 / 警告」收敛成语义槽位，
+     但纯文字的语义色此前只能写 text-amber-800 这类硬色，
+     靠人工在十几个文件里同步。这里补一组文字色类，
+     与徽标底色同源（badge-warn 用 amber-800，文字也用 amber-800）。 */
+  .text-tone-success {
+    color: var(--color-emerald-800);
+  }
+  .dark .text-tone-success {
+    color: var(--color-emerald-300);
+  }
+  .text-tone-warn {
+    color: var(--color-amber-800);
+  }
+  .dark .text-tone-warn {
+    color: var(--color-amber-300);
+  }
+  .text-tone-danger {
+    color: var(--color-rose-800);
+  }
+  .dark .text-tone-danger {
+    color: var(--color-rose-300);
+  }
+  .text-tone-info {
+    color: var(--color-sky-800);
+  }
+  .dark .text-tone-info {
+    color: var(--color-sky-300);
+  }
+  .text-tone-neutral {
+    color: var(--color-zinc-600);
+  }
+  .dark .text-tone-neutral {
+    color: var(--color-zinc-400);
+  }
+
+  /* ---------------- 弹窗标题栏 ----------------
+     弹窗外壳只提供面板，标题栏此前由各调用方自行实现，
+     于是图标、字号、间距在 ConfirmDialog / 备份弹窗 /
+     API 厂商弹窗 / 插件弹窗之间各写一套。这里固化成基元。 */
+  .modal-header {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.625rem;
+    padding: 1rem 1.25rem 0.75rem;
+    border-bottom: 1px solid rgb(15 23 42 / 0.07);
+  }
+  .dark .modal-header {
+    border-bottom-color: rgb(255 255 255 / 0.08);
+  }
+  .modal-header-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 2rem;
+    height: 2rem;
+    border-radius: var(--radius-control);
+    background-color: rgb(15 23 42 / 0.05);
+    color: var(--color-zinc-600);
+  }
+  .dark .modal-header-icon {
+    background-color: rgb(255 255 255 / 0.07);
+    color: var(--color-zinc-300);
+  }
+  .modal-header-title {
+    font-size: var(--text-section);
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--color-zinc-900);
+  }
+  .dark .modal-header-title {
+    color: var(--color-zinc-50);
+  }
+  .modal-header-desc {
+    margin-top: 0.25rem;
+    font-size: var(--text-meta);
+    line-height: 1.45;
+    color: var(--color-zinc-500);
+  }
+  .dark .modal-header-desc {
+    color: var(--color-zinc-400);
+  }
+
+  /* ---------------- 列表分组表头 ----------------
+     长列表按日期 / 分组分段时，每段需要一个「滚动分隔带」：
+     标题 + 计数 + 一条底边，读者一眼知道下一段从哪开始。 */
+  .group-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.375rem 0.75rem;
+    font-size: var(--text-label-xs);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--color-zinc-500);
+    background-color: var(--surface-canvas);
+    border-bottom: 1px solid rgb(15 23 42 / 0.07);
+  }
+  .dark .group-head {
+    color: var(--color-zinc-400);
+    border-bottom-color: rgb(255 255 255 / 0.07);
+  }
+
   /* ---------------- 侧边栏导航项 ---------------- */
   .nav-item {
     position: relative;
@@ -1099,11 +1229,13 @@
     position: absolute;
     top: 50%;
     left: 0;
-    height: 1.125rem;
-    width: 3px;
+    height: 1.375rem;
+    width: 4px;
     translate: 0 -50%;
-    border-radius: 9999px;
     background-color: var(--color-brand-500);
+    /* 错位互锁：色条顶端切一个 45° 楔形，与图腾的错位尖角半体同源。
+       这是全站最常被看到的一处品牌签名——侧栏是每次打开都在视线里的表面。 */
+    clip-path: polygon(0 0, 100% 26%, 100% 100%, 0 100%);
   }
   .dark .nav-item-active {
     background-color: color-mix(in oklab, var(--color-brand-500) 14%, transparent);
@@ -1692,25 +1824,27 @@
   .dark .segmented-track {
     background-color: rgb(255 255 255 / 0.06);
   }
-  .segmented-thumb {
+
+  /* ---------------- 滑动指示器（统一基元）----------------
+     全站所有「滑块式选中指示器」（分段控件、设置页标签栏、视图模式切换）
+     都走这一个基元：位置走 transform（合成层），宽度走独立的绝对定位元素。
+
+     为什么不用 transform: scaleX 拉伸宽度：那样会让圆角与阴影一起被拉扁，
+     而且基准宽度的溢出会在祖先 scroll 区域里留下多余的溢出区域。
+     这里保留 width 过渡——指示器是绝对定位的单个小组件，
+     宽度变化只影响它自己的盒子，不会像侧栏那样牵动整棵布局树。 */
+  .slide-indicator {
     pointer-events: none;
     position: absolute;
-    top: 2px;
-    bottom: 2px;
-    /* left 必须是 0：offsetLeft（useSlidingIndicator 的测量值）本身已包含
-       轨道的 2px padding。若这里再写 left: 2px，translateX 会叠加成 4px，
-       指示器比激活项整体右移 2px，与按钮错位。 */
+    top: 0;
+    bottom: 0;
     left: 0;
-    border-radius: 0.5rem;
-    background-color: #fff;
-    box-shadow: 0 1px 2px rgb(15 23 42 / 0.08);
+    width: var(--slide-w, 0px);
+    transform: translateX(var(--slide-x, 0px));
     transition:
-      transform 0.2s var(--ease-soft),
-      width 0.2s var(--ease-soft);
-  }
-  .dark .segmented-thumb {
-    background-color: rgb(255 255 255 / 0.12);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08);
+      transform 0.22s var(--ease-soft),
+      width 0.22s var(--ease-soft);
+    will-change: transform;
   }
 
   /* 行内勾选框 */
@@ -1745,6 +1879,186 @@
     border-color: var(--color-brand-400);
     background-color: var(--color-brand-400);
     color: var(--color-zinc-950);
+  }
+
+  /* ==========================================================================
+     品牌形态语言：错位互锁（Offset Interlock）
+     --------------------------------------------------------------------------
+     Qwitch 的图腾是「双瓣错位互锁」——深炭黑主弧 + 翡翠绿 45° 错位尖角半体。
+     这里把「45° 错位」提炼成可复用的 UI 语法，只用在语义上真正成立的位置
+     （互锁 / 切换 / 连接 / 选中），不做无差别贴图。
+
+     成本约束：错位切口一律用 clip-path（一次裁剪，不新增合成层），
+     绝不引入 filter / backdrop-filter —— 那是 Windows WebView2 的卡顿重灾区。
+     ========================================================================== */
+
+  /* 右上角 45° 错位切口：呼应图腾的错位尖角半体。
+     切口尺寸自适应：小标记上 9px 会占到三分之一，必须按比例收缩。 */
+  .qwt-cut-tr {
+    --qwt-cut: min(9px, 30%);
+    clip-path: polygon(
+      0 0,
+      calc(100% - var(--qwt-cut)) 0,
+      100% var(--qwt-cut),
+      100% 100%,
+      0 100%
+    );
+  }
+
+  /* 左下角 45° 错位切口：与 .qwt-cut-tr 互为「互锁」的一对 */
+  .qwt-cut-bl {
+    --qwt-cut: min(9px, 30%);
+    clip-path: polygon(
+      0 0,
+      100% 0,
+      100% 100%,
+      var(--qwt-cut) 100%,
+      0 calc(100% - var(--qwt-cut))
+    );
+  }
+
+  /* 互锁节点：拓扑里的节点标记。
+     形态直接取自 Qwitch 图腾本身——「冷瓷白浅色底座 + 深炭黑主弧 + 翡翠绿 45° 错位尖角半体」：
+     浅色底 + 深色字形 + 右下角翡翠楔形。
+     楔形用 clip-path 画在 ::after 上，不额外引入 DOM。 */
+  .qwt-node {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 9999px;
+    background-color: #fff;
+    color: var(--color-zinc-900);
+    box-shadow: inset 0 0 0 1px rgb(15 23 42 / 0.1);
+  }
+  .qwt-node::after {
+    content: "";
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: 46%;
+    height: 46%;
+    background-image: linear-gradient(225deg, var(--color-brand-400), var(--color-brand-600));
+    border-radius: 9999px;
+    clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  }
+  .dark .qwt-node {
+    background-color: var(--color-zinc-800);
+    color: var(--color-zinc-50);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12);
+  }
+  /* 节点尺寸档位：默认 1.5rem */
+  .qwt-node {
+    width: 1.5rem;
+    height: 1.5rem;
+    font-size: 0.75rem;
+  }
+  .qwt-node-sm {
+    width: 1.125rem;
+    height: 1.125rem;
+    font-size: 0.5625rem;
+  }
+  .qwt-node-lg {
+    width: 1.75rem;
+    height: 1.75rem;
+    font-size: 0.875rem;
+  }
+  /* 节点语义态：失败与警示也用同一形态，只换色，
+     这样「链路」的三种结局在视觉上是同一套语言。
+     换了底色就必须同时换字形颜色，否则深色字压在深色底上会读不出来。 */
+  .qwt-node[data-tone="danger"] {
+    background-color: var(--color-rose-600);
+    color: #fff;
+  }
+  .qwt-node[data-tone="danger"]::after {
+    background-image: linear-gradient(225deg, var(--color-rose-400), var(--color-rose-600));
+  }
+  .qwt-node[data-tone="warn"] {
+    background-color: var(--color-amber-600);
+    color: #fff;
+  }
+  .qwt-node[data-tone="warn"]::after {
+    background-image: linear-gradient(225deg, var(--color-amber-400), var(--color-amber-600));
+  }
+  .qwt-node[data-tone="brand"] {
+    background-color: var(--color-brand-700);
+    color: #fff;
+  }
+  .qwt-node[data-tone="brand"]::after {
+    background-image: linear-gradient(225deg, var(--color-brand-300), var(--color-brand-500));
+  }
+
+  /* 带 45° 切口的元素：clip-path 会把 outline 一并裁掉，聚焦环在缺口处会缺一段。
+     这类元素改用「内描边 + 底色留白」双层内阴影做焦点环——
+     键盘用户看到的指示同样清晰，且不会被切口切掉。 */
+  .qwt-cut-tr:focus-visible,
+  .qwt-cut-bl:focus-visible {
+    outline: none;
+    box-shadow:
+      inset 0 0 0 2px var(--color-brand-500),
+      inset 0 0 0 4px var(--surface-card);
+  }
+  .dark .qwt-cut-tr:focus-visible,
+  .dark .qwt-cut-bl:focus-visible {
+    box-shadow:
+      inset 0 0 0 2px var(--color-brand-400),
+      inset 0 0 0 4px var(--surface-canvas);
+  }
+
+  /* ---------------- 设置型界面基元 ----------------
+     设置页此前每张卡片手写 p-5 / mt-4，间距一度出现 p-5 / p-4 / p-3.5
+     三套值；「标题 — 说明 — 控件」的三段式也散落成 section-title +
+     hint-text + 手写 flex 三份写法。这里固化成基元，让所有设置型界面
+     （设置页、插件中心、账户偏好）只有一套表达。 */
+  .settings-rows {
+    margin-top: 0.75rem;
+    border-top: 1px solid rgb(15 23 42 / 0.05);
+  }
+  .dark .settings-rows {
+    border-top-color: rgb(255 255 255 / 0.06);
+  }
+  /* 行组是卡片里的第一个元素时，不需要再画一条分隔线——
+     否则卡片顶部会多出一段空白带（分隔线 + 上间距），看起来像空了一行。 */
+  .settings-rows:first-child {
+    margin-top: 0;
+    border-top: none;
+  }
+  .settings-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    padding-block: 0.75rem;
+  }
+  .settings-row + .settings-row {
+    border-top: 1px solid rgb(15 23 42 / 0.05);
+  }
+  .dark .settings-row + .settings-row {
+    border-top-color: rgb(255 255 255 / 0.06);
+  }
+  .settings-row:first-child {
+    padding-top: 0.75rem;
+  }
+  .settings-row:last-child {
+    padding-bottom: 0.25rem;
+  }
+  /* 危险操作行：左侧一条玫红标记，把破坏性操作与普通设置在视觉上隔开 */
+  .settings-row-danger {
+    border-left: 2px solid var(--color-rose-500);
+    padding-left: 0.75rem;
+  }
+  /* 危险操作卡片：玫红描边 + 玫红标题，与普通设置卡在形状上就分得开 */
+  .settings-card-danger {
+    border-color: color-mix(in oklab, var(--color-rose-500) 28%, transparent);
+  }
+  .dark .settings-card-danger {
+    border-color: color-mix(in oklab, var(--color-rose-400) 26%, transparent);
+  }
+  .settings-card-danger .section-title {
+    color: var(--color-rose-800);
+  }
+  .dark .settings-card-danger .section-title {
+    color: var(--color-rose-200);
   }
 }
 

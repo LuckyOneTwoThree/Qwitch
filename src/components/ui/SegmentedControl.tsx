@@ -77,16 +77,20 @@ export function SegmentedControl({
       className={`segmented-track relative inline-flex shrink-0 items-center ${sizeClass.track} ${className}`}
     >
       {/* 滑动的选中指示器：一次只渲染一个，用 transform 平移到位。
-          用 transform 而非 left/width 是为了走合成层，避免逐帧重排。 */}
+          走 .slide-indicator 基元（transform 定位 + width 过渡），
+          与设置页标签栏、视图模式切换共用同一套动效参数。 */}
       {indicator.ready && (
         <span
           aria-hidden="true"
-          className="segmented-thumb pointer-events-none absolute top-0.5 bottom-0.5 z-0 rounded-md bg-white shadow-2xs dark:bg-zinc-700"
-          style={{
-            width: indicator.width,
-            transform: `translateX(${indicator.left}px)`,
-            transition: "transform 0.2s var(--ease-soft), width 0.2s var(--ease-soft)",
-          }}
+          className="slide-indicator rounded-md bg-white shadow-2xs dark:bg-zinc-700"
+          style={
+            {
+              top: 2,
+              bottom: 2,
+              "--slide-w": `${indicator.width}px`,
+              "--slide-x": `${indicator.left}px`,
+            } as React.CSSProperties
+          }
         />
       )}
       {options.map((option) => {

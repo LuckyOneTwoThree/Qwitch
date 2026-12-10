@@ -11,6 +11,7 @@ import {
   Play,
   RefreshCw,
   Search,
+  SearchX,
   ShieldCheck,
   Sparkles,
   X,
@@ -61,17 +62,91 @@ function renderStatusBadge(trace: RoutingTraceItem) {
     );
   }
   return (
-    <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-emerald-700 dark:text-emerald-300">
-      <span className="dot-success h-1.5 w-1.5 rounded-full" aria-hidden="true" />
+    <span className="badge whitespace-nowrap badge-success">
       {translate("routing.badgeDirect")}
     </span>
   );
 }
 
-function TraceInspectorContent({
+/**
+ * 链路条：客户端 → 本地网关（协议桥接）→ 命中的上游账号。
+ *
+ * 「错位互锁」形态语言在全站的落点：三个节点统一用 .qwt-node
+ * （深色圆核 + 翡翠 45° 楔形），楔形朝向右下——正好指向下一个节点。
+ * 这与 Qwitch 图腾的「错位尖角半体」同源，而这里恰恰是「互锁」
+ * 这个词在产品里唯一成立的现场（客户端 / 网关 / 上游三方咬合）。
+ *
+ * 失败路径用语义色表达：断链变玫红，末端节点加玫红描边 + 红点，
+ * 形态语言保持统一，失败只改颜色不改形状。
+ */
+function TraceChain({
   trace,
+  agentName,
 }: {
   trace: RoutingTraceItem;
+  agentName: string;
+}) {
+  const failed = trace.status === "failed";
+  const incoming = WIRE_PROTOCOL_META[trace.incomingProtocol]?.label ?? trace.incomingProtocol;
+  const linkClass = failed ? "bg-rose-400/70" : "bg-zinc-300 dark:bg-zinc-700";
+  const arrowClass = failed ? "text-rose-400" : "text-zinc-400 dark:text-zinc-500";
+
+  return (
+    <div className="flex items-start gap-1.5">
+      <span className="flex min-w-0 flex-1 flex-col items-center gap-1">
+        <span className="qwt-node h-7 w-7 shrink-0" title={agentName}>
+          <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+        </span>
+        <span className="w-full max-w-[7rem] truncate text-center text-label-xs font-medium text-zinc-700 dark:text-zinc-200">
+          {agentName}
+        </span>
+      </span>
+
+      <span aria-hidden="true" className="flex min-w-3 flex-1 items-center pt-3">
+        <span className={`h-px flex-1 ${linkClass}`} />
+        <ArrowRight className={`-ml-0.5 h-3 w-3 ${arrowClass}`} />
+      </span>
+
+      <span className="flex min-w-0 flex-1 flex-col items-center gap-1">
+        <span className="qwt-node h-7 w-7 shrink-0" title={incoming}>
+          <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+        </span>
+        <span className="w-full max-w-[7rem] truncate text-center text-label-xs font-medium text-zinc-700 dark:text-zinc-200">
+          {incoming}
+        </span>
+      </span>
+
+      <span aria-hidden="true" className="flex min-w-3 flex-1 items-center pt-3">
+        <span className={`h-px flex-1 ${linkClass}`} />
+        <ArrowRight className={`-ml-0.5 h-3 w-3 ${arrowClass}`} />
+      </span>
+
+      <span className="flex min-w-0 flex-1 flex-col items-center gap-1">
+        <span
+          className={`qwt-node h-7 w-7 shrink-0 ${failed ? "ring-2 ring-rose-500/60" : ""}`}
+          title={trace.finalAccountLabel}
+        >
+          <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+        </span>
+        <span className="flex w-full max-w-[7rem] items-center justify-center gap-1">
+          {failed && (
+            <span aria-hidden="true" className="dot-danger h-1.5 w-1.5 shrink-0 rounded-full" />
+          )}
+          <span className="min-w-0 truncate text-label-xs font-medium text-zinc-700 dark:text-zinc-200">
+            {trace.finalAccountLabel}
+          </span>
+        </span>
+      </span>
+    </div>
+  );
+}
+
+function TraceInspectorContent({
+  trace,
+  agentName,
+}: {
+  trace: RoutingTraceItem;
+  agentName: string;
 }) {
   const { t, formatNumber } = useI18n();
   const isLegacyUnsplit =
@@ -81,8 +156,10 @@ function TraceInspectorContent({
     (trace.totalTokens ?? 0) > 0;
   return (
     <div className="space-y-3">
-      <div className="rounded-card bg-zinc-900/[0.03] px-3 py-2.5 text-xs dark:bg-white/[0.035]">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="rounded-card bg-zinc-900/[0.03] px-3 py-2.5 text-meta dark:bg-white/[0.035]">
+        {/* 链路条置顶：先看清「谁请求、经由哪个协议桥、落到哪个账号」，再看细节 */}
+        <TraceChain trace={trace} agentName={agentName} />
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-900/[0.06] pt-2.5 dark:border-white/[0.07]">
           <div className="flex flex-wrap items-center gap-1.5 text-zinc-500 dark:text-zinc-400">
             <span>{t("routing.protocolBridge")}</span>
             <span className="font-medium text-zinc-800 dark:text-zinc-200">
@@ -131,7 +208,7 @@ function TraceInspectorContent({
       </div>
 
       <div className="space-y-2">
-        <div className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+        <div className="text-meta font-semibold text-zinc-500 dark:text-zinc-400">
           {t("routing.timeline", { count: trace.attempts.length })}
         </div>
         <div className="space-y-0">
@@ -165,16 +242,23 @@ function TraceInspectorContent({
                 </div>
                 <div
                   className={`flex min-w-0 flex-1 items-start gap-2 rounded-card px-2.5 py-2 ${
+                    // 卡片底色必须与步骤徽标的语义色一致：
+                    // 此前凭据失效 / 上游错误用玫红徽标却配琥珀底，
+                    // 同一屏里出现两套「失败色」。
                     att.outcome === "ok"
                       ? "bg-emerald-500/[0.045] dark:bg-emerald-500/[0.06]"
-                      : att.outcome === "429_cooldown" || att.outcome === "auth_expired" || att.outcome === "http_error"
-                        ? "bg-amber-500/[0.045] dark:bg-amber-500/[0.06]"
-                        : "bg-zinc-900/[0.025] dark:bg-white/[0.025]"
+                      : att.outcome === "401_refreshed"
+                        ? "bg-sky-500/[0.045] dark:bg-sky-500/[0.06]"
+                        : att.outcome === "auth_expired" || att.outcome === "http_error"
+                          ? "bg-rose-500/[0.05] dark:bg-rose-500/[0.07]"
+                          : att.outcome === "429_cooldown" || att.outcome === "skipped_incompatible"
+                            ? "bg-amber-500/[0.045] dark:bg-amber-500/[0.06]"
+                            : "bg-zinc-900/[0.025] dark:bg-white/[0.025]"
                   } ${isLast ? "" : "mb-2"}`}
                 >
                   <UpstreamMemberIcon toolId={att.toolId} size="xs" className="mt-0.5 shrink-0" />
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-meta">
                       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                         <span className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
                           {att.accountLabel}
@@ -473,13 +557,13 @@ export function RoutingTraceView({
       {/* 1. 顶部固定遥测指标栏 */}
       <section className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-200/80 bg-zinc-50/80 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
         {subView === "traces" ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-meta">
           <div className="flex items-center gap-1.5">
             <Activity className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" aria-hidden="true" />
             <span className="font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
               {t("routing.sample", { count: stats.total })}
             </span>
-            <span className="text-xs font-medium tabular-nums text-emerald-700 dark:text-emerald-300">
+            <span className="text-meta font-medium tabular-nums text-emerald-700 dark:text-emerald-300">
               · {t("routing.successRate", { rate: stats.successRate })}
             </span>
           </div>
@@ -516,7 +600,7 @@ export function RoutingTraceView({
              右边只剩一枚孤零零的分段控件，视觉重心严重偏右。
              这里改放「网关侧」的基础遥测——它与用量面板互不重叠
              （面板讲 Token 消耗，这里讲网关拓扑），两态都有信息。 */
-          <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-meta">
             <div className="flex items-center gap-1.5">
               <ShieldCheck className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" aria-hidden="true" />
               <span className="text-zinc-600 dark:text-zinc-400">
@@ -590,7 +674,7 @@ export function RoutingTraceView({
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t("routing.searchPlaceholder")}
             aria-label={t("routing.searchAria")}
-            className="field-input h-8 w-full py-0 pr-7 pl-8 text-xs"
+            className="field-input h-8 w-full py-0 pr-7 pl-8"
           />
           {search && (
             <button
@@ -709,7 +793,9 @@ export function RoutingTraceView({
                 className={
                   isSelected
                     ? "border-l-2 border-l-brand-600 bg-brand-500/[0.05] dark:border-l-brand-400 dark:bg-brand-500/[0.08]"
-                    : ""
+                    : trace.status === "failed"
+                      ? "border-l-2 border-l-rose-500/70 bg-rose-500/[0.03] dark:border-l-rose-400/70"
+                      : ""
                 }
               >
                 <button
@@ -720,25 +806,25 @@ export function RoutingTraceView({
                     const isNarrow = rootRef.current ? rootRef.current.clientWidth < 768 : false;
                     setSelectedId(isNarrow && isInlineOpen ? null : trace.id);
                   }}
-                  className="flex w-full flex-col gap-1 px-3.5 py-2.5 text-left transition hover:bg-zinc-50/80 dark:hover:bg-zinc-800/40"
+                  className="flex w-full flex-col gap-1.5 px-3.5 py-2.5 text-left transition-colors hover:bg-zinc-50/80 dark:hover:bg-zinc-800/40"
                 >
                   <div className="flex w-full items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1">
                       <span className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass}`} />
                       <span className="inline-flex shrink-0 items-center gap-1">
                         <AgentBrandIcon agentId={trace.agentId} size="xs" />
-                        <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        <span className="text-body font-semibold text-zinc-900 dark:text-zinc-100">
                           {agentMeta?.name ?? trace.agentId}
                         </span>
                       </span>
                       <ArrowRight className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
-                      <code className="max-w-full truncate rounded border border-brand-500/25 tone-brand px-1.5 py-0.5 font-mono text-label-xs font-semibold">
+                      <code className="max-w-full truncate rounded-inner border border-brand-500/25 tone-brand px-1.5 py-0.5 font-mono text-label-xs font-semibold">
                         {trace.requestedModel}
                       </code>
                       <ArrowRight className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
                       <span className="inline-flex min-w-0 items-center gap-1">
                         <UpstreamMemberIcon toolId={trace.finalToolId} size="xs" />
-                        <span className="truncate text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                        <span className="truncate text-body font-medium text-zinc-800 dark:text-zinc-200">
                           {trace.finalAccountLabel}
                         </span>
                       </span>
@@ -756,10 +842,14 @@ export function RoutingTraceView({
                     </div>
                   </div>
 
+                  {/* 时序三件套：首字延迟 / 总耗时 / 命中账号（账号见上一行） */}
                   <div className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-3.5 text-label-xs text-zinc-500 dark:text-zinc-400">
                     <span className="font-mono tabular-nums">{trace.timestamp}</span>
                     <span className="badge badge-neutral">{trace.poolName}</span>
-                    <span className="font-mono tabular-nums">{trace.ttftMs}ms</span>
+                    <span className="font-mono tabular-nums">TTFT {trace.ttftMs}ms</span>
+                    <span className="font-mono tabular-nums">
+                      {t("routing.metaTotalLatency", { ms: trace.durationMs ?? trace.ttftMs })}
+                    </span>
                     <span className="font-mono tabular-nums">
                       {formatNumber(trace.totalTokens)} tok
                     </span>
@@ -772,7 +862,10 @@ export function RoutingTraceView({
                 {/* 窄窗下（< @3xl）保留行内展开详情 */}
                 {isInlineOpen && (
                   <div className="border-t border-zinc-200/70 bg-zinc-50/70 px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-950/50 @3xl:hidden">
-                    <TraceInspectorContent trace={trace} />
+                    <TraceInspectorContent
+                      trace={trace}
+                      agentName={agentMeta?.name ?? trace.agentId}
+                    />
                   </div>
                 )}
               </div>
@@ -780,17 +873,20 @@ export function RoutingTraceView({
           })}
 
           {filteredTraces.length === 0 && (
-            <div className="flex flex-col items-center justify-center px-4 py-12 text-center">
-              <Zap className="h-6 w-6 text-zinc-400" aria-hidden="true" />
+            <div className="empty-state">
               {!isWorkspaceReady ? (
-                <p className="mt-2 hint-text">
-                  {t("routing.readingTraces")}
-                </p>
+                <>
+                  <span className="empty-state-icon">
+                    <Activity className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <p className="empty-state-desc">{t("routing.readingTraces")}</p>
+                </>
               ) : hasActiveFilter ? (
                 <>
-                  <p className="mt-2 text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    {t("routing.emptyFilteredTitle")}
-                  </p>
+                  <span className="empty-state-icon">
+                    <SearchX className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <p className="empty-state-title">{t("routing.emptyFilteredTitle")}</p>
                   <button
                     type="button"
                     onClick={() => {
@@ -799,23 +895,22 @@ export function RoutingTraceView({
                       setToolFilter("all");
                       setStatusFilter("all");
                     }}
-                    className="btn btn-sm btn-secondary mt-3"
+                    className="btn btn-sm btn-secondary mt-1"
                   >
                     {t("dashboard.clearFilters")}
                   </button>
                 </>
               ) : (
                 <>
-                  <p className="mt-2 text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    {t("routing.emptyTitle")}
-                  </p>
-                  <p className="mt-1 text-label-xs text-zinc-500 dark:text-zinc-400">
-                    {t("routing.emptyDescFull")}
-                  </p>
+                  <span className="empty-state-icon">
+                    <Zap className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <p className="empty-state-title">{t("routing.emptyTitle")}</p>
+                  <p className="empty-state-desc">{t("routing.emptyDescFull")}</p>
                   <button
                     type="button"
                     onClick={() => onOpenSimulation()}
-                    className="btn btn-sm btn-primary mt-3 gap-1.5"
+                    className="btn btn-sm btn-primary mt-1 gap-1.5"
                   >
                     <Play className="h-3.5 w-3.5" aria-hidden="true" />
                     {t("routing.runSimBtn")}
@@ -837,7 +932,7 @@ export function RoutingTraceView({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-1.5">
                     <AgentBrandIcon agentId={selectedTrace.agentId} size="xs" />
-                    <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                    <span className="truncate text-body font-semibold text-zinc-900 dark:text-zinc-100">
                       {agentById.get(selectedTrace.agentId)?.name ?? selectedTrace.agentId}
                     </span>
                   </div>
@@ -871,17 +966,29 @@ export function RoutingTraceView({
                   <span aria-hidden="true" className="text-zinc-400">·</span>
                   <span className="font-mono">{selectedTrace.timestamp}</span>
                   <span className="font-mono">TTFT {selectedTrace.ttftMs}ms</span>
+                  <span className="font-mono">
+                    {t("routing.metaTotalLatency", {
+                      ms: selectedTrace.durationMs ?? selectedTrace.ttftMs,
+                    })}
+                  </span>
                   <span className="font-mono">{formatNumber(selectedTrace.totalTokens)} tok</span>
                 </div>
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto p-3.5">
-                <TraceInspectorContent trace={selectedTrace} />
+                <TraceInspectorContent
+                  trace={selectedTrace}
+                  agentName={
+                    agentById.get(selectedTrace.agentId)?.name ?? selectedTrace.agentId
+                  }
+                />
               </div>
             </>
           ) : (
-            <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-xs text-zinc-400">
-              <Activity className="mb-2 h-6 w-6 opacity-50" aria-hidden="true" />
-              <span>{t("routing.panelEmptyHint")}</span>
+            <div className="empty-state flex-1">
+              <span className="empty-state-icon">
+                <Activity className="h-4 w-4" aria-hidden="true" />
+              </span>
+              <p className="empty-state-desc">{t("routing.panelEmptyHint")}</p>
             </div>
           )}
         </aside>

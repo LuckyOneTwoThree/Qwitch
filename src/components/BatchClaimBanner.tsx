@@ -121,8 +121,8 @@ export function BatchClaimBanner({
           aria-valuenow={pct}
           aria-valuemin={0}
           aria-valuemax={100}
-          className="pointer-events-none absolute inset-y-0 left-0 bg-brand-500/[0.11] transition-[width] duration-300 ease-out dark:bg-brand-400/[0.15]"
-          style={{ width: `${pct}%` }}
+          className="pointer-events-none absolute inset-x-0 top-0 bottom-0 origin-left bg-brand-500/[0.11] transition-transform duration-300 ease-out dark:bg-brand-400/[0.15]"
+          style={{ transform: `scaleX(${pct / 100})` }}
         />
         <div className="relative z-10 flex min-w-0 items-center gap-2">
           <Loader2
@@ -233,8 +233,8 @@ export function BatchClaimBanner({
         className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-brand-500/15 dark:bg-brand-400/15"
       >
         <div
-          className="h-full rounded-full bg-brand-500 transition-[width] duration-300 ease-[var(--ease-soft)]"
-          style={{ width: `${pct}%` }}
+          className="h-full w-full origin-left rounded-full bg-brand-500 transition-transform duration-300 ease-[var(--ease-soft)]"
+          style={{ transform: `scaleX(${pct / 100})` }}
         />
       </div>
     </div>

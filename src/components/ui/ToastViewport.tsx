@@ -9,6 +9,11 @@ import type { ToastState, ToastTone } from "../../types/qwitch";
 /**
  * Toast 使用「深色浮层 + 语义色图标」的统一语言：
  * 背景压深让提示从页面中浮起，语义色只出现在图标上，避免整块高饱和色带来的廉价感。
+ *
+ * ⚠️ 这里刻意不用 backdrop-filter：
+ *   backdrop-filter 会让 toast 所在区域每帧重新合成，在 Windows WebView2 上
+ *   是明确的卡顿来源；改用「不透明底色 + 1px 描边 + shadow-float」后
+ *   视觉更实、边缘更干净，代价更低。
  */
 const TONE_STYLES: Record<
   ToastTone,
@@ -114,7 +119,8 @@ export function ToastViewport({
             setHovered(false);
             resumeToast?.();
           }}
-          className={`relative flex max-w-sm items-center gap-2 overflow-hidden rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-float backdrop-blur-xl ${
+          // 不透明底 + 1px 描边 + 浮层阴影：不用 backdrop-filter（WebView2 卡顿源）。
+          className={`relative flex max-w-sm items-center gap-2 overflow-hidden rounded-xl border px-3.5 py-2.5 text-meta font-medium shadow-float ${
             isClosing
               ? "pointer-events-none animate-toast-out"
               : "pointer-events-auto animate-fade-up"
@@ -126,7 +132,8 @@ export function ToastViewport({
             type="button"
             onClick={dismissToast}
             aria-label={t("common.close")}
-            className={`shrink-0 rounded p-1 opacity-75 transition hover:opacity-100 ${toneStyle.closeHover}`}
+            title={t("common.close")}
+            className={`shrink-0 rounded p-1 opacity-75 transition-colors hover:opacity-100 active:opacity-60 ${toneStyle.closeHover}`}
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>

@@ -3,6 +3,7 @@ import {
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
+  Check,
   FolderPlus,
   Loader2,
   PackagePlus,
@@ -180,7 +181,7 @@ export function PluginAddDialog({
           )}
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+              <span className="truncate text-body font-semibold text-zinc-900 dark:text-zinc-100">
                 {pluginCopy(plugin).name}
               </span>
               <PluginKindBadge kind={plugin.kind} />
@@ -195,7 +196,7 @@ export function PluginAddDialog({
           onClick={() => onRequestPurge(plugin)}
           title={t("plugins.purgeData")}
           aria-label={t("plugins.purgeData")}
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-rose-500/10 hover:text-rose-600 active:bg-rose-500/20 dark:hover:text-rose-400"
         >
           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
@@ -211,23 +212,37 @@ export function PluginAddDialog({
       maxWidthClass="max-w-2xl"
       flush
     >
+      {/* 标题栏：左侧用一枚「45° 错位切口」的品牌方块把图标与标题连成一体。
+          这是品牌形态语言里语义成立的位置：模态框标题栏是把当前上下文
+          「接到某个动作上」的地方，所以允许出现一处错位互锁的切口。
+          全站只此一处系统性品牌赌注，其余位置只用品牌色，不叠形态。 */}
       <div className="flex items-start justify-between gap-3 border-b border-zinc-200/80 px-5 py-4 dark:border-white/[0.08]">
-        <div>
-          <h3
-            id="plugin-add-title"
-            className="text-sm font-semibold text-zinc-900 dark:text-zinc-100"
+        <div className="flex min-w-0 items-start gap-3">
+          <span
+            aria-hidden="true"
+            className="qwt-cut-tr mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center bg-brand-600 text-white dark:bg-brand-400 dark:text-zinc-950"
+            style={{ "--qwt-cut": "8px" } as React.CSSProperties}
           >
-            {t("plugins.addDialogTitle")}
-          </h3>
-          <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-            {t("plugins.addDialogDesc")}
-          </p>
+            <PackagePlus className="h-4 w-4" />
+          </span>
+          <div className="min-w-0">
+            <h3
+              id="plugin-add-title"
+              className="section-title tracking-[-0.02em]"
+            >
+              {t("plugins.addDialogTitle")}
+            </h3>
+            <p className="mt-1 text-meta text-zinc-600 dark:text-zinc-400">
+              {t("plugins.addDialogDesc")}
+            </p>
+          </div>
         </div>
         <button
           type="button"
           onClick={close}
           className="btn btn-icon btn-ghost shrink-0"
           aria-label={t("confirm.closeAria")}
+          title={t("confirm.closeAria")}
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
@@ -253,15 +268,16 @@ export function PluginAddDialog({
           aria-label={t("plugins.addFilterAll")}
           className="flex flex-wrap items-center gap-1.5"
         >
+          {/* 分类筛选统一走 .chip 家族：未选中 = chip-outline（中性描边），
+              选中 = chip-active（品牌实心）。
+              此前这里给「出口 / 入口」分别用了翡翠绿与天蓝——那是语义色，
+              而出口/入口只是类别，不是「好/坏/警告」；方向信息已经由
+              ArrowUpRight / ArrowDownLeft 图标承担，颜色不该重复表达。 */}
           <button
             type="button"
             aria-pressed={kindFilter === "all"}
             onClick={() => setKindFilter("all")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-label-xs font-medium transition ${
-              kindFilter === "all"
-                ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950"
-                : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-900 dark:bg-white/[0.06] dark:text-zinc-300 dark:hover:bg-white/[0.1] dark:hover:text-zinc-100"
-            }`}
+            className={`chip chip-outline ${kindFilter === "all" ? "chip-active" : ""}`}
           >
             <span>{t("plugins.addFilterAll")}</span>
             <span className="font-mono text-label-xs tabular-nums opacity-75">
@@ -273,13 +289,9 @@ export function PluginAddDialog({
             type="button"
             aria-pressed={kindFilter === "egress"}
             onClick={() => setKindFilter("egress")}
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-label-xs font-medium transition ${
-              kindFilter === "egress"
-                ? "bg-emerald-600 text-white shadow-2xs dark:bg-emerald-500 dark:text-zinc-950"
-                : "tone-success tone-interactive"
-            }`}
+            className={`chip chip-outline ${kindFilter === "egress" ? "chip-active" : ""}`}
           >
-            <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <ArrowUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{t("plugins.addFilterEgress")}</span>
             <span className="font-mono text-label-xs tabular-nums opacity-80">
               {filterCounts.egress}
@@ -290,13 +302,9 @@ export function PluginAddDialog({
             type="button"
             aria-pressed={kindFilter === "ingress"}
             onClick={() => setKindFilter("ingress")}
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-label-xs font-medium transition ${
-              kindFilter === "ingress"
-                ? "bg-sky-600 text-white shadow-2xs dark:bg-sky-400 dark:text-zinc-950"
-                : "tone-info tone-interactive"
-            }`}
+            className={`chip chip-outline ${kindFilter === "ingress" ? "chip-active" : ""}`}
           >
-            <ArrowDownLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <ArrowDownLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{t("plugins.addFilterIngress")}</span>
             <span className="font-mono text-label-xs tabular-nums opacity-80">
               {filterCounts.ingress}
@@ -307,18 +315,21 @@ export function PluginAddDialog({
 
       <div className="max-h-[360px] overflow-y-auto">
         {baseAvailable.length === 0 ? (
-          <p className="px-5 py-10 text-center text-xs text-zinc-500 dark:text-zinc-400">
+          <p className="px-5 py-10 text-center text-meta text-zinc-500 dark:text-zinc-400">
             {t("plugins.noAvailable")}
           </p>
         ) : visiblePlugins.length === 0 ? (
-          <p className="px-5 py-10 text-center text-xs text-zinc-500 dark:text-zinc-400">
+          <p className="px-5 py-10 text-center text-meta text-zinc-500 dark:text-zinc-400">
             {t("plugins.noMatchFilter")}
           </p>
         ) : kindFilter === "all" ? (
           <div>
             {groupedSections.map((section) => (
               <div key={section.key}>
-                <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-y border-zinc-200/70 bg-zinc-50/95 px-5 py-1.5 backdrop-blur-xs first:border-t-0 dark:border-white/[0.06] dark:bg-zinc-900/95">
+                {/* 分组标题栏：粘在列表顶部，不透明底色（不透明是为了粘住时
+                    内容不会从标题栏下面透出来）。「混合」组额外挂一个
+                    品牌互锁节点——它是三类里唯一真正「双向」的。 */}
+                <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-y border-zinc-200/70 bg-zinc-50 px-5 py-1.5 first:border-t-0 dark:border-white/[0.06] dark:bg-zinc-900">
                   <div className="flex items-center gap-1.5">
                     <span
                       aria-hidden="true"
@@ -326,7 +337,7 @@ export function PluginAddDialog({
                     />
                     {section.key === "hybrid" && (
                       <ArrowLeftRight
-                        className="h-3 w-3 text-amber-600 dark:text-amber-400"
+                        className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
                         aria-hidden="true"
                       />
                     )}
@@ -354,7 +365,9 @@ export function PluginAddDialog({
         )}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200/80 px-5 py-3 dark:border-white/[0.08]">
+      {/* 底部操作区：左侧是「另一个入口」（导入本地包），右侧是本模态的唯一主操作。
+          取消与添加并排且添加在最后，视线自然落在主操作上。 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200/80 bg-zinc-50/60 px-5 py-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -387,8 +400,9 @@ export function PluginAddDialog({
             type="button"
             onClick={() => void confirm()}
             disabled={selected.size === 0 || busy}
-            className="btn btn-sm btn-primary disabled:opacity-50"
+            className="btn btn-sm btn-primary gap-1.5 disabled:opacity-50"
           >
+            {selected.size > 0 && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
             {t("plugins.addSelected", { count: selected.size })}
           </button>
         </div>

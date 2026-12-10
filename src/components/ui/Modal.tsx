@@ -133,7 +133,7 @@ export function Modal({
 
   const content = (
     <div
-      className={`fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/35 p-4 backdrop-blur-md dark:bg-black/65 ${
+      className={`fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/40 p-4 backdrop-blur-[2px] dark:bg-black/70 ${
         isClosing ? "pointer-events-none animate-backdrop-out" : "animate-backdrop-in"
       }`}
       onMouseDown={(e) => {
@@ -157,6 +157,8 @@ export function Modal({
         aria-labelledby={labelledBy}
         aria-describedby={describedBy}
         tabIndex={-1}
+        // 面板层级：1px 描边（而不是第二层阴影）+ shadow-float，
+        // 让「浮起」这件事只由一层阴影表达，避免出现双重描边的廉价感。
         className={`w-full ${maxWidthClass} max-h-[calc(100vh-2rem)] rounded-2xl bg-white shadow-float ring-1 ring-black/[0.06] outline-none dark:bg-[#141519] dark:ring-white/[0.08] ${
           isClosing ? "animate-pop-out" : "animate-pop"
         } ${

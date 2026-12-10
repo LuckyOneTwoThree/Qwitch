@@ -116,22 +116,29 @@ export function UsageTrendChart({ buckets, loading = false }: UsageTrendChartPro
   const scaleMax = ticks[ticks.length - 1] || 1;
   const yOf = (v: number) => AXIS_TOP + plotH - (v / scaleMax) * plotH;
 
-  // 柱高补间：数据变化时从 0 长出来
+  // 柱高补间：数据变化时从 0 长出来。
+  //
+  // 两处刻意：
+  //   1. 补间对象是「每个桶的整根柱」而不是每个分段——分段各自缩放会让
+  //      堆叠柱在动画过程中错位（每段以自己的底边为原点）。
+  //   2. stagger 用 amount 而不是 each：桶数随时间范围变化（7 天 / 30 天），
+  //      用 each 会让总时长随桶数线性膨胀；amount 把错峰总量钉死在 120ms 内，
+  //      保证任何数据密度下单次动效都不超过 420ms。
   useGSAP(
     () => {
       if (prefersReducedMotion()) return;
       const g = barsRef.current;
       if (!g) return;
-      const rects = g.querySelectorAll<SVGRectElement>("[data-bar]");
-      if (rects.length === 0) return;
+      const groups = g.querySelectorAll<SVGGElement>("[data-bar-group]");
+      if (groups.length === 0) return;
       gsap.fromTo(
-        rects,
+        groups,
         { scaleY: 0 },
         {
           scaleY: 1,
-          duration: 0.42,
+          duration: 0.32,
           ease: "cubic-bezier(0.22, 1, 0.36, 1)",
-          stagger: { each: 0.012, from: "start" },
+          stagger: { amount: 0.12, from: "start" },
           transformOrigin: "bottom",
           clearProps: "transform",
         }
@@ -191,7 +198,7 @@ export function UsageTrendChart({ buckets, loading = false }: UsageTrendChartPro
               x={AXIS_LEFT - 6}
               y={yOf(tick) + 3}
               textAnchor="end"
-              className="fill-zinc-400 text-[9px] tabular-nums dark:fill-zinc-600"
+              className="fill-zinc-400 text-label-xs tabular-nums dark:fill-zinc-500"
             >
               {tick === 0 ? "0" : formatCompact(tick)}
             </text>
@@ -232,7 +239,12 @@ export function UsageTrendChart({ buckets, loading = false }: UsageTrendChartPro
             const isDimmed = hover != null && hover.index !== idx;
 
             return (
-              <g key={bucket.label} opacity={isDimmed ? 0.45 : 1} className="transition-opacity duration-150">
+              <g
+                key={bucket.label}
+                data-bar-group
+                opacity={isDimmed ? 0.45 : 1}
+                className="transition-opacity duration-150"
+              >
                 {hEst > 0 && (
                   <rect
                     data-bar
@@ -260,7 +272,7 @@ export function UsageTrendChart({ buckets, loading = false }: UsageTrendChartPro
                     width={barW}
                     height={2}
                     rx={1}
-                    className="fill-zinc-300 dark:fill-zinc-700"
+                    className="fill-viz-estimated"
                   />
                 )}
               </g>
@@ -280,7 +292,7 @@ export function UsageTrendChart({ buckets, loading = false }: UsageTrendChartPro
               x={cx}
               y={CHART_HEIGHT - 6}
               textAnchor="middle"
-              className="fill-zinc-400 text-[9px] tabular-nums dark:fill-zinc-600"
+              className="fill-zinc-400 text-label-xs tabular-nums dark:fill-zinc-500"
             >
               {bucket.label.length > 5 ? bucket.label.slice(5) : bucket.label}
             </text>
@@ -293,7 +305,7 @@ export function UsageTrendChart({ buckets, loading = false }: UsageTrendChartPro
           垂直方向同样钳制在图表高度内。 */}
       {hover && hovered && (
         <div
-          className="pointer-events-none absolute z-10 w-[184px] rounded-lg border border-zinc-200 bg-white/95 px-2.5 py-2 text-[11px] shadow-float backdrop-blur-sm dark:border-zinc-700 dark:bg-zinc-900/95"
+          className="pointer-events-none absolute z-10 w-[184px] rounded-lg border border-zinc-200 bg-white px-2.5 py-2 text-label-xs shadow-float dark:border-zinc-700 dark:bg-zinc-900"
           style={{
             left:
               hover.x + 12 + TOOLTIP_WIDTH > width
@@ -305,32 +317,48 @@ export function UsageTrendChart({ buckets, loading = false }: UsageTrendChartPro
             ),
           }}
         >
-          <div className="font-semibold text-zinc-900 dark:text-zinc-100">{hovered.label}</div>
+          <div className="font-semibold tracking-[-0.01em] text-zinc-900 dark:text-zinc-100">
+            {hovered.label}
+          </div>
           <div className="mt-1 space-y-0.5 tabular-nums text-zinc-600 dark:text-zinc-300">
             <div className="flex items-center justify-between gap-3">
-              <span>{t("usage.legendInput")}</span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 shrink-0 rounded-xs bg-viz-input" aria-hidden="true" />
+                {t("usage.legendInput")}
+              </span>
               <span>{formatCompact(hovered.inputTokens)}</span>
             </div>
             <div className="flex items-center justify-between gap-3">
-              <span>{t("usage.legendCacheRead")}</span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 shrink-0 rounded-xs bg-viz-cache" aria-hidden="true" />
+                {t("usage.legendCacheRead")}
+              </span>
               <span>{formatCompact(hovered.cacheReadTokens)}</span>
             </div>
             <div className="flex items-center justify-between gap-3">
-              <span>{t("usage.legendOutput")}</span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 shrink-0 rounded-xs bg-viz-output" aria-hidden="true" />
+                {t("usage.legendOutput")}
+              </span>
               <span>{formatCompact(hovered.outputTokens)}</span>
             </div>
             {hovered.estimatedTokens > 0 && (
               <div className="flex items-center justify-between gap-3">
-                <span>{t("usage.legendEstimated")}</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 shrink-0 rounded-xs bg-viz-estimated" aria-hidden="true" />
+                  {t("usage.legendEstimated")}
+                </span>
                 <span>{formatCompact(hovered.estimatedTokens)}</span>
-            </div>
+              </div>
             )}
             <div className="mt-1 flex items-center justify-between gap-3 border-t border-zinc-200 pt-1 font-medium text-zinc-900 dark:border-zinc-700 dark:text-zinc-100">
               <span>{t("usage.colRequests")}</span>
               <span>
                 {hovered.requestCount}
                 {hovered.failedCount > 0 && (
-                  <span className="ml-1 text-rose-500">/ {hovered.failedCount}</span>
+                  <span className="ml-1 text-rose-600 dark:text-rose-400">
+                    / {hovered.failedCount}
+                  </span>
                 )}
               </span>
             </div>

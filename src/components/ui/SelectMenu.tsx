@@ -159,6 +159,12 @@ export function SelectMenu({
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         enabled[(idx - 1 + enabled.length) % enabled.length]?.focus();
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        enabled[0].focus();
+      } else if (e.key === "End") {
+        e.preventDefault();
+        enabled[enabled.length - 1].focus();
       }
     };
 
@@ -189,8 +195,10 @@ export function SelectMenu({
         aria-label={ariaLabel}
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
-        className={`field-input inline-flex ${height} items-center justify-between gap-2 whitespace-nowrap py-0 pl-2.5 pr-2 text-xs disabled:cursor-not-allowed disabled:opacity-60 ${
-          open ? "border-brand-500 ring-2 ring-brand-500/15 dark:border-brand-400" : ""
+        className={`field-input inline-flex ${height} items-center justify-between gap-2 whitespace-nowrap py-0 pl-2.5 pr-2 text-meta disabled:cursor-not-allowed disabled:opacity-60 ${
+          open
+            ? "border-brand-500 ring-2 ring-brand-500/15 dark:border-brand-400 dark:ring-brand-400/20"
+            : ""
         } ${className}`}
       >
         <span className="flex min-w-0 items-center gap-1.5">
@@ -219,7 +227,10 @@ export function SelectMenu({
               left: coords.left,
               minWidth: coords.minWidth,
             }}
-            className="z-[90] max-h-64 overflow-y-auto rounded-xl border border-zinc-200/90 bg-white/98 p-1 shadow-[var(--shadow-float)] backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/98"
+            // 不透明底色 + 1px 描边 + 浮层阴影：
+            // 不用 backdrop-filter（Windows WebView2 的卡顿来源），
+            // 菜单压在滚动内容上时边缘依然干净。
+            className="z-[90] max-h-64 overflow-y-auto rounded-xl border border-zinc-200/90 bg-white p-1 shadow-float dark:border-zinc-700/80 dark:bg-zinc-900"
           >
             {options.map((opt) => {
               const isSelected = opt.value === value;
@@ -235,9 +246,9 @@ export function SelectMenu({
                     setOpen(false);
                     triggerRef.current?.focus();
                   }}
-                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition outline-none ${
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-meta transition-colors outline-none ${
                     isSelected
-                      ? "tone-brand font-semibold"
+                      ? "bg-brand-500/10 font-semibold text-brand-800 dark:bg-brand-400/12 dark:text-brand-200"
                       : "text-zinc-700 hover:bg-zinc-100 focus:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800 dark:focus:bg-zinc-800"
                   } disabled:cursor-not-allowed disabled:opacity-45`}
                 >

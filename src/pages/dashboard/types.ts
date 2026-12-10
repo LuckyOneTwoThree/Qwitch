@@ -45,8 +45,16 @@ export const ACTION_TYPE_META: Record<
   switch: {
     style: "bg-indigo-500/12 text-indigo-800 dark:text-indigo-300",
   },
+  /*
+   * 颜色是语义位，不能重复占用：
+   * emerald 已经是「成功」的专用色（.badge-success / .tone-success），
+   * 若「导入账号」也用 emerald，一次成功的账号管理与一条成功日志
+   * 在屏幕上就分不出来了。这里改用 violet——不与
+   * success(emerald) / warn(amber) / danger(rose) / info(sky) 冲突，
+   * 也不抢占品牌色。
+   */
   import: {
-    style: "bg-emerald-500/12 text-emerald-800 dark:text-emerald-300",
+    style: "bg-violet-500/12 text-violet-800 dark:text-violet-300",
   },
   keepalive: {
     style: "bg-teal-500/12 text-teal-800 dark:text-teal-300",

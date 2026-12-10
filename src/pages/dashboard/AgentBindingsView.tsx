@@ -1026,7 +1026,7 @@ Custom Model ID: ${effectiveCustomWire}`;
               tabIndex={isHidden ? -1 : undefined}
               aria-pressed={agentStatusFilter === item.id}
               onClick={() => setAgentStatusFilter(item.id)}
-              className={`chip ${agentStatusFilter === item.id ? "chip-active" : ""}`}
+              className={`chip chip-outline ${agentStatusFilter === item.id ? "chip-active" : ""}`}
             >
               {item.label}
               {driftedCount > 0 ? ` (${driftedCount})` : ""}
@@ -1346,7 +1346,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                       aria-label={t("agents.cardAria", {
                         name: getAgentDisplayName(binding.agentId, binding.name),
                       })}
-                      className={`relative flex shrink-0 flex-row items-center gap-1.5 rounded-lg border transition-[background-color,border-color,color,width,padding] duration-200 ease-[var(--ease-out-fast)] ${
+                      className={`relative flex shrink-0 flex-row items-center gap-1.5 rounded-lg border transition-[background-color,border-color,color] duration-200 ease-[var(--ease-out-fast)] ${
                         agentRailCollapsed
                           ? "px-2 py-1.5 @3xl:mx-auto @3xl:h-10 @3xl:w-10 @3xl:flex-col @3xl:items-center @3xl:justify-center @3xl:rounded-xl @3xl:p-0"
                           : "px-2 py-1.5 @3xl:flex-col @3xl:items-stretch @3xl:gap-1.5 @3xl:px-2.5 @3xl:py-2"

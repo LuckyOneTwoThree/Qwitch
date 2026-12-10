@@ -8,6 +8,12 @@ vi.mock("../../context/QwitchContext", () => ({
     adapters: [],
     logs: [],
     logScope: "active",
+    logStats: {
+      activeCount: 0,
+      archivedCount: 0,
+      failedActiveCount: 0,
+      noiseActiveCount: 0,
+    },
     hasMoreLogs: false,
     loadMoreLogs: vi.fn(),
     archiveLogs: vi.fn(),

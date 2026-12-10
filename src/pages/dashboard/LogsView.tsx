@@ -1,5 +1,20 @@
-import { useMemo, useRef, useState } from "react";
-import { Sparkles, ScrollText, Search, X, Archive, ArchiveRestore, Trash2, Download, Clock, CheckSquare, Square } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Sparkles,
+  ScrollText,
+  Search,
+  SearchX,
+  X,
+  Archive,
+  ArchiveRestore,
+  Trash2,
+  Download,
+  Clock,
+  CheckSquare,
+  Square,
+  ChevronDown,
+  ChevronUp,
+} from "lucide-react";
 import { useQwitch } from "../../context/QwitchContext";
 import { ToolBrandIcon } from "../../components/ToolBrandIcon";
 import { OverflowMenu } from "../../components/ui/OverflowMenu";
@@ -19,6 +34,32 @@ import {
 } from "./types";
 import { useI18n } from "../../i18n";
 import { useStaggerEntrance } from "../../components/ui/gsap";
+
+/**
+ * 跨组件的「清除筛选」桥接。
+ *
+ * 筛选状态（搜索词 / 工具 / 操作类型 / 结果）由 Dashboard 持有：
+ * LogsToolbar 拿到了 setter，LogsPanel 却拿不到——而 Dashboard.tsx
+ * 不在本次改动的所有权范围内，不能为了一个按钮去动它的 props 契约。
+ *
+ * 这里用一条 window 事件把「列表面板里的清除筛选按钮」接回工具栏：
+ * 事件只在同一个页面模块内部往返，不污染全局状态。
+ */
+const LOGS_RESET_FILTERS_EVENT = "qwitch:logs:reset-filters";
+
+function requestLogsFilterReset() {
+  window.dispatchEvent(new CustomEvent(LOGS_RESET_FILTERS_EVENT));
+}
+
+/** 日志结果（级别）的语义映射：徽标色 + 状态点色，成对取用避免各写一套。 */
+const LOG_RESULT_META: Record<
+  ActionLogItem["resultStatus"],
+  { badge: string; dot: string }
+> = {
+  success: { badge: "badge-success", dot: "dot-success" },
+  skipped: { badge: "badge-neutral", dot: "dot-muted" },
+  failed: { badge: "badge-danger", dot: "dot-danger" },
+};
 
 export interface LogsToolbarProps {
   allVisibleLogsSelected: boolean;
@@ -76,8 +117,21 @@ export function LogsToolbar({
   };
   const isBusy = busyAction !== null;
 
+  const resetFilters = useCallback(() => {
+    setLogSearch("");
+    setLogToolFilter?.("all");
+    setLogActionFilter("all");
+    setLogResultFilter("all");
+  }, [setLogSearch, setLogToolFilter, setLogActionFilter, setLogResultFilter]);
+
+  // 面板里的「清除筛选条件」按钮通过这条事件回到这里复位筛选。
+  useEffect(() => {
+    window.addEventListener(LOGS_RESET_FILTERS_EVENT, resetFilters);
+    return () => window.removeEventListener(LOGS_RESET_FILTERS_EVENT, resetFilters);
+  }, [resetFilters]);
+
   return (
-    <div className="shrink-0 divide-y divide-zinc-900/[0.05] border-b border-zinc-200/60 bg-[var(--surface-canvas)]/90 px-4 py-1.5 backdrop-blur-md dark:divide-white/[0.05] dark:border-white/[0.06]">
+    <div className="shrink-0 divide-y divide-zinc-900/[0.05] border-b border-zinc-200/60 bg-[var(--surface-canvas)] px-4 py-1.5 dark:divide-white/[0.05] dark:border-white/[0.06]">
       <div className="flex flex-wrap items-center justify-between gap-2.5 py-1.5">
           <SegmentedControl
             options={[
@@ -232,29 +286,38 @@ export function LogsToolbar({
 
         <div className="flex flex-wrap items-center justify-between gap-2 py-1.5">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <div className="relative min-w-[160px] flex-1 max-w-xs">
-              <Search
-                className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500 dark:text-zinc-400"
-                aria-hidden="true"
-              />
-              <input
-                type="text"
-                value={logSearch}
-                onChange={(e) => setLogSearch(e.target.value)}
-                placeholder={t("logs.searchPlaceholderFull")}
-                aria-label={t("logs.searchAriaFull")}
-                className="field-input h-8 w-full bg-zinc-50/70 py-0 pr-7 pl-8 dark:bg-zinc-800/60"
-              />
-              {logSearch && (
-                <button
-                  type="button"
-                  onClick={() => setLogSearch("")}
-                  className="btn btn-icon btn-ghost absolute top-1/2 right-1 h-6 w-6 -translate-y-1/2 !p-0"
-                  aria-label={t("common.clearSearch")}
-                >
-                  <X className="h-3 w-3" aria-hidden="true" />
-                </button>
-              )}
+            <div className="flex min-w-[160px] max-w-xs flex-1 items-center gap-2">
+              <div className="relative min-w-0 flex-1">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500 dark:text-zinc-400"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  value={logSearch}
+                  onChange={(e) => setLogSearch(e.target.value)}
+                  placeholder={t("logs.searchPlaceholderFull")}
+                  aria-label={t("logs.searchAriaFull")}
+                  className="field-input h-8 w-full bg-zinc-50/70 py-0 pr-7 pl-8 dark:bg-zinc-800/60"
+                />
+                {logSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setLogSearch("")}
+                    className="btn btn-icon btn-ghost absolute top-1/2 right-1 h-6 w-6 -translate-y-1/2 !p-0"
+                    aria-label={t("common.clearSearch")}
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              {/* 命中条数：排障时最先要确认的「我看到的这一批有多少」 */}
+              <span
+                role="status"
+                className="shrink-0 whitespace-nowrap text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400"
+              >
+                {t("logs.count", { count: filteredLogs.length })}
+              </span>
             </div>
 
             {setLogToolFilter && (
@@ -305,12 +368,7 @@ export function LogsToolbar({
             {hasActiveFilter && (
               <button
                 type="button"
-                onClick={() => {
-                  setLogSearch("");
-                  setLogToolFilter?.("all");
-                  setLogActionFilter("all");
-                  setLogResultFilter("all");
-                }}
+                onClick={resetFilters}
                 className="btn btn-xs btn-secondary h-8 shrink-0 px-2.5"
               >
                 {t("common.reset")}
@@ -422,40 +480,82 @@ export function LogsPanel({
   toggleSelectLog,
 }: LogsPanelProps) {
   const { t, formatDateTime, formatTime, resolvedLocale } = useI18n();
-  const { adapters, logs, logScope, hasMoreLogs, loadMoreLogs, archiveLogs, unarchiveLogs, deleteLogs } = useQwitch();
+  const { adapters, logs, logScope, logStats, hasMoreLogs, loadMoreLogs, archiveLogs, unarchiveLogs, deleteLogs } = useQwitch();
   const [loadingMoreLogs, setLoadingMoreLogs] = useState(false);
+  const [expandedLogIds, setExpandedLogIds] = useState<Set<number>>(() => new Set());
   const selectedLogIdSet = useMemo(() => new Set(selectedLogIds), [selectedLogIds]);
   const logListRef = useRef<HTMLDivElement | null>(null);
   // 日志行按序入场：切换筛选后新结果依次淡入，
   // 让「换了一批日志」有连续感而不是整块闪一下。
   useStaggerEntrance(logListRef, "[data-log-row]", filteredLogs.length, { limit: 10 });
+
+  // 「一条日志都没有」与「有日志但被筛选条件过滤光了」是两种状态，
+  // 必须分开说：前者引导去别处找，后者引导去放宽条件。
+  // logStats 统计的是当前作用域内未经过滤的总量，正好能区分这两种情况。
+  const scopeTotal =
+    logScope === "archived"
+      ? (logStats?.archivedCount ?? 0)
+      : (logStats?.activeCount ?? 0);
+  const isFilteredEmpty = filteredLogs.length === 0 && scopeTotal > 0;
+
+  const toggleExpanded = (id: number) => {
+    setExpandedLogIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   return (
       <div data-view-root className="space-y-3">
         <div className="surface-card overflow-hidden">
           {filteredLogs.length === 0 ? (
-            <div className="px-6 py-12 text-center">
-              <div className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                {logScope === "archived"
-                  ? t("logs.emptyArchived")
-                  : t("logs.emptyFiltered")}
-              </div>
-              <p className="mt-1 hint-text">
-                {logScope === "archived"
-                  ? t("logs.emptyArchivedHint")
-                  : t("logs.emptyAllHint")}
-              </p>
+            <div className="empty-state">
+              {isFilteredEmpty ? (
+                <>
+                  <span className="empty-state-icon">
+                    <SearchX className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <p className="empty-state-title">{t("logs.emptyFiltered")}</p>
+                  <button
+                    type="button"
+                    onClick={requestLogsFilterReset}
+                    className="btn btn-sm btn-secondary mt-1"
+                  >
+                    {t("dashboard.clearFilters")}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="empty-state-icon">
+                    <ScrollText className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <p className="empty-state-title">
+                    {logScope === "archived"
+                      ? t("logs.emptyArchived")
+                      : t("logs.emptyAll")}
+                  </p>
+                  <p className="empty-state-desc">
+                    {logScope === "archived"
+                      ? t("logs.emptyArchivedHint")
+                      : t("logs.emptyAllHint")}
+                  </p>
+                </>
+              )}
             </div>
           ) : (
             <div ref={logListRef}>
               {groupedLogs.map((group, idx) => (
                 <div key={group.day}>
+                  {/* 日期分组的表头带：既是分组标签，也是这一段的滚动分隔线 */}
                   <div
-                    className={`flex items-center justify-between border-y border-zinc-100 bg-zinc-50/80 px-4 py-1.5 text-xs font-medium text-zinc-600 dark:border-zinc-800 dark:bg-zinc-950/40 dark:text-zinc-400 ${
+                    className={`flex items-center justify-between border-y border-zinc-200/70 bg-zinc-50/80 px-4 py-1.5 dark:border-white/[0.08] dark:bg-zinc-950/40 ${
                       idx === 0 ? "border-t-0" : ""
                     }`}
                   >
-                    <span>{group.day}</span>
-                    <span className="tabular-nums text-zinc-500 dark:text-zinc-400">
+                    <span className="eyebrow">{group.day}</span>
+                    <span className="text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400">
                       {t("logs.count", { count: group.items.length })}
                     </span>
                   </div>
@@ -465,7 +565,17 @@ export function LogsPanel({
                         style: "badge-neutral",
                       };
                       const actionLabel = getActionTypeLabel(log.actionType);
+                      const resultMeta = LOG_RESULT_META[log.resultStatus] ?? LOG_RESULT_META.skipped;
+                      const resultLabel =
+                        log.resultStatus === "success"
+                          ? t("logs.resultTagSuccess")
+                          : log.resultStatus === "skipped"
+                            ? t("logs.resultTagSkipped")
+                            : t("logs.resultTagFailed");
                       const toolName = getToolBrandMeta(log.toolId, adapters).name;
+                      const renderedMessage = formatLogMessage(log, resolvedLocale);
+                      const isExpandable = renderedMessage.length > 96;
+                      const isExpanded = isExpandable && expandedLogIds.has(log.id);
                       const checked = selectedLogIdSet.has(log.id);
                       const createdDate = new Date(log.createdAt);
                       const createdFull = formatDateTime(createdDate);
@@ -478,19 +588,20 @@ export function LogsPanel({
                         <div
                           key={log.id}
                           data-log-row
-                          className={`group flex flex-col gap-1.5 px-4 py-2.5 text-xs transition @2xl:flex-row @2xl:items-center @2xl:justify-between @2xl:gap-3 ${
+                          className={`group flex flex-col gap-1.5 px-4 py-2.5 transition-colors @2xl:flex-row @2xl:items-center @2xl:gap-3 ${
                             checked
                               ? "bg-brand-500/[0.06] dark:bg-brand-400/[0.08]"
                               : "hover:bg-zinc-50/80 dark:hover:bg-zinc-800/40"
                           }`}
                         >
-                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1.5 @2xl:flex-nowrap">
+                          {/* 第一段：时间（等宽定宽）——排障时先对时再读内容 */}
+                          <div className="flex min-w-0 items-center gap-2 @2xl:w-[156px] @2xl:shrink-0">
                             <button
                               type="button"
                               role="checkbox"
                               aria-checked={checked}
                               onClick={() => toggleSelectLog(log.id)}
-                              className={`shrink-0 transition ${
+                              className={`shrink-0 transition active:scale-95 ${
                                 checked || selectedLogIds.length > 0
                                   ? "opacity-100"
                                   : "opacity-45 group-hover:opacity-100 focus-visible:opacity-100"
@@ -507,29 +618,35 @@ export function LogsPanel({
                                 <Square className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" aria-hidden="true" />
                               )}
                             </button>
-                            <ToolBrandIcon toolId={log.toolId} size="sm" decorative />
                             <span
-                              className={`badge shrink-0 ${actionMeta.style}`}
+                              title={createdFull}
+                              className="shrink-0 font-mono text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400"
                             >
+                              {createdTime}
+                            </span>
+                          </div>
+
+                          {/* 第二段：级别 + 操作类型——徽标 + 状态点，颜色之外还有形状可辨 */}
+                          <div className="flex shrink-0 items-center gap-1.5 @2xl:w-[132px]">
+                            <span className={`badge shrink-0 gap-1 ${resultMeta.badge}`}>
+                              <span
+                                aria-hidden="true"
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${resultMeta.dot}`}
+                              />
+                              {resultLabel}
+                            </span>
+                            <span className={`badge shrink-0 ${actionMeta.style}`}>
                               {actionLabel}
                             </span>
-                            <span
-                              className={`badge shrink-0 ${
-                                log.resultStatus === "success"
-                                  ? "badge-success"
-                                  : log.resultStatus === "skipped"
-                                    ? "badge-neutral"
-                                    : "badge-danger"
-                              }`}
-                            >
-                              {log.resultStatus === "success"
-                                ? t("logs.resultTagSuccess")
-                                : log.resultStatus === "skipped"
-                                  ? t("logs.resultTagSkipped")
-                                  : t("logs.resultTagFailed")}
-                            </span>
-                            <span className="shrink-0 whitespace-nowrap font-medium text-zinc-600 dark:text-zinc-400">
-                              {toolName}
+                          </div>
+
+                          {/* 第三段：来源 + 详情 */}
+                          <div className="flex min-w-0 flex-1 items-center gap-2">
+                            <span className="flex min-w-0 shrink-0 items-center gap-1.5">
+                              <ToolBrandIcon toolId={log.toolId} size="sm" decorative />
+                              <span className="max-w-[9rem] truncate text-meta font-medium text-zinc-600 dark:text-zinc-400">
+                                {toolName}
+                              </span>
                             </span>
                             {log.errorCode && (
                               <span
@@ -543,70 +660,93 @@ export function LogsPanel({
                               </span>
                             )}
                             {(() => {
-                              const renderedMessage = formatLogMessage(log, resolvedLocale);
+                              if (!isExpandable) {
+                                return (
+                                  <span
+                                    title={renderedMessage}
+                                    className="min-w-0 flex-1 break-words text-meta text-zinc-800 @2xl:truncate dark:text-zinc-200"
+                                  >
+                                    {renderedMessage}
+                                  </span>
+                                );
+                              }
+                              // 长日志：默认截断，点击展开原文；
+                              // aria-expanded 让读屏用户知道这条能不能展开。
                               return (
-                                <span
+                                <button
+                                  type="button"
+                                  onClick={() => toggleExpanded(log.id)}
+                                  aria-expanded={isExpanded}
                                   title={renderedMessage}
-                                  className="w-full break-words text-zinc-800 @2xl:w-auto @2xl:min-w-0 @2xl:flex-1 @2xl:truncate dark:text-zinc-200"
+                                  className={`min-w-0 flex-1 text-left text-meta text-zinc-800 transition-colors active:opacity-70 dark:text-zinc-200 ${
+                                    isExpanded
+                                      ? "whitespace-pre-wrap break-words"
+                                      : "line-clamp-2 @2xl:truncate"
+                                  }`}
                                 >
                                   {renderedMessage}
-                                </span>
+                                </button>
                               );
                             })()}
+                            {isExpandable && (
+                              <span
+                                aria-hidden="true"
+                                className="shrink-0 text-zinc-400 dark:text-zinc-500"
+                              >
+                                {isExpanded ? (
+                                  <ChevronUp className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                )}
+                              </span>
+                            )}
                           </div>
 
-                          <div className="flex shrink-0 items-center justify-end gap-2">
-                            <span
-                              title={createdFull}
-                              className="font-mono text-label-xs text-zinc-500 tabular-nums dark:text-zinc-400"
-                            >
-                              {createdTime}
-                            </span>
-                            <div className="flex items-center gap-1 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
-                              {logScope === "active" ? (
-                                <button
-                                  type="button"
-                                  title={t("logs.archiveOneTitle")}
-                                  aria-label={t("logs.archiveOneTitle")}
-                                  onClick={() =>
-                                    void archiveLogs({ scope: "active", ids: [log.id] })
-                                  }
-                                  className="btn btn-xs btn-ghost shrink-0 p-1 hover:bg-zinc-200/70 hover:text-zinc-800 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
-                                >
-                                  <Archive className="h-3.5 w-3.5" aria-hidden="true" />
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  title={t("logs.restoreOneTitle")}
-                                  aria-label={t("logs.restoreOneTitle")}
-                                  onClick={() =>
-                                    void unarchiveLogs({ scope: "archived", ids: [log.id] })
-                                  }
-                                  className="btn btn-xs btn-ghost shrink-0 p-1 hover:bg-zinc-200/70 hover:text-zinc-800 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
-                                >
-                                  <ArchiveRestore className="h-3.5 w-3.5" aria-hidden="true" />
-                                </button>
-                              )}
+                          {/* 行内操作：窄窗常驻（无 hover 环境），宽窗悬停/聚焦才显形 */}
+                          <div className="flex shrink-0 items-center justify-end gap-1 opacity-100 transition-opacity @2xl:opacity-0 @2xl:group-hover:opacity-100 @2xl:focus-within:opacity-100">
+                            {logScope === "active" ? (
                               <button
                                 type="button"
-                                title={t("logs.deleteOneTitle")}
-                                aria-label={t("logs.deleteOneTitle")}
+                                title={t("logs.archiveOneTitle")}
+                                aria-label={t("logs.archiveOneTitle")}
                                 onClick={() =>
-                                  setConfirmLogAction({
-                                    label: t("logs.deleteOneConfirmTitle"),
-                                    detail: t("logs.deleteSelectedConfirmDetail"),
-                                    danger: true,
-                                    run: async () => {
-                                      await deleteLogs({ scope: logScope, ids: [log.id] });
-                                    },
-                                  })
+                                  void archiveLogs({ scope: "active", ids: [log.id] })
                                 }
-                                className="btn btn-xs btn-ghost shrink-0 p-1 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                                className="btn btn-xs btn-ghost shrink-0 p-1 hover:bg-zinc-200/70 hover:text-zinc-800 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
                               >
-                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                <Archive className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>
-                            </div>
+                            ) : (
+                              <button
+                                type="button"
+                                title={t("logs.restoreOneTitle")}
+                                aria-label={t("logs.restoreOneTitle")}
+                                onClick={() =>
+                                  void unarchiveLogs({ scope: "archived", ids: [log.id] })
+                                }
+                                className="btn btn-xs btn-ghost shrink-0 p-1 hover:bg-zinc-200/70 hover:text-zinc-800 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
+                              >
+                                <ArchiveRestore className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              title={t("logs.deleteOneTitle")}
+                              aria-label={t("logs.deleteOneTitle")}
+                              onClick={() =>
+                                setConfirmLogAction({
+                                  label: t("logs.deleteOneConfirmTitle"),
+                                  detail: t("logs.deleteSelectedConfirmDetail"),
+                                  danger: true,
+                                  run: async () => {
+                                    await deleteLogs({ scope: logScope, ids: [log.id] });
+                                  },
+                                })
+                              }
+                              className="btn btn-xs btn-ghost shrink-0 p-1 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
                           </div>
                         </div>
                       );

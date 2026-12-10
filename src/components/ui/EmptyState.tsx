@@ -10,6 +10,12 @@ import type { ReactNode } from "react";
  * 此前用量面板的空态是 `<div className="py-10 text-center text-xs text-zinc-400">`，
  * 用户既不知道为什么空，也无从下手。这里把结构固化：
  * 图标 → 标题 → 说明 → 可选行动按钮。
+ *
+ * 作为全站基元，它必须能撑住所有调用场景，因此：
+ *   - 图标容器尺寸由 .empty-state-icon 固定（2.25rem 方块），
+ *     但图标本身尺寸交给调用方（不同场景的图标笔画粗细不同）；
+ *   - 说明文字宽度由 .empty-state-desc 限幅，长文案不会撑破卡片；
+ *   - 行动按钮留白比正文大一档，让「下一步」成为视觉落点。
  */
 export function EmptyState({
   icon,
@@ -26,10 +32,14 @@ export function EmptyState({
 }) {
   return (
     <div className={`empty-state ${className}`.trim()} role="status">
-      {icon != null && <div className="empty-state-icon">{icon}</div>}
+      {icon != null && (
+        <div className="empty-state-icon" aria-hidden="true">
+          {icon}
+        </div>
+      )}
       <p className="empty-state-title">{title}</p>
       {description != null && <p className="empty-state-desc">{description}</p>}
-      {action != null && <div className="mt-1.5">{action}</div>}
+      {action != null && <div className="mt-2">{action}</div>}
     </div>
   );
 }

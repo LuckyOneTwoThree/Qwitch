@@ -557,11 +557,15 @@ export function TrayPopover({
           {trayTabIndicator.ready && (
             <span
               aria-hidden="true"
-              style={{
-                transform: `translateX(${trayTabIndicator.left - 2}px)`,
-                width: trayTabIndicator.width,
-              }}
-              className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 rounded-lg bg-white shadow-2xs transition-[transform,width] duration-200 ease-[var(--ease-soft)] dark:bg-zinc-700"
+              className="slide-indicator rounded-lg bg-white shadow-2xs dark:bg-zinc-700"
+              style={
+                {
+                  top: 2,
+                  bottom: 2,
+                  "--slide-w": `${trayTabIndicator.width}px`,
+                  "--slide-x": `${trayTabIndicator.left - 2}px`,
+                } as React.CSSProperties
+              }
             />
           )}
           <button

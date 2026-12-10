@@ -336,16 +336,21 @@ export const AccountCard = React.memo(function AccountCard({
         onDoubleClick={handleCardDoubleClick}
         className={`group surface-card surface-interactive flex h-full flex-col p-3.5 ${
           account.isActiveOnClient
-            ? "border-emerald-500/35 ring-1 ring-emerald-500/20 shadow-[0_2px_12px_-2px_rgba(16,185,129,0.12)] dark:border-emerald-400/30 dark:ring-emerald-400/20"
+            ? // 「已挂载到当前客户端」是本产品最重要的一条状态：品牌色描边 + 品牌色投影，
+              //   让它在卡片网格里一眼可辨；hover 时保持品牌描边（否则 .surface-interactive
+              //   的中性描边会把品牌信号盖掉）。
+              "border-brand-500/35 ring-1 ring-brand-500/20 shadow-[0_2px_12px_-2px_rgba(5,150,105,0.16)] hover:border-brand-500/50 dark:border-brand-400/30 dark:ring-brand-400/20 dark:hover:border-brand-400/45"
             : isDisabled
               ? "bg-zinc-50/70 opacity-80 dark:bg-white/[0.02]"
               : ""
         } ${highlighted ? "account-focus" : ""}`}
       >
-        <div className="flex flex-col">
+        {/* flex-1：让底部操作条靠 mt-auto 沉到卡片底部，
+            否则同一行里额度条长短不一会让操作条上下跳动。 */}
+        <div className="flex flex-1 flex-col">
           <div className="flex items-start justify-between gap-2">
-            <div className="flex min-w-0 flex-1 items-start gap-2.5">
-              <ToolBrandIcon toolId={account.toolId} size="md" className="mt-0.5" decorative />
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <ToolBrandIcon toolId={account.toolId} size="md" decorative />
               <div className="min-w-0 flex-1">
                 {editingLabel ? (
                   <div className="mt-1 flex items-center gap-1">
@@ -411,15 +416,15 @@ export const AccountCard = React.memo(function AccountCard({
                     </button>
                   </div>
                 ) : (
-                  <div className="flex min-w-0 items-center gap-1">
-                    <h3 className="truncate text-section font-semibold text-zinc-900 dark:text-zinc-100">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <h3 className="section-title truncate">
                       {account.label}
                     </h3>
 
                     {hasCustomAlias && (
                       <span
                         title={t("card.aliasBadgeTitle", { name: account.accountName ?? "" })}
-                        className="shrink-0 rounded bg-zinc-100 px-1 py-0.5 text-label-xs leading-none font-medium text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
+                        className="badge badge-neutral shrink-0"
                       >
                         {t("card.aliasBadge")}
                       </span>
@@ -432,7 +437,7 @@ export const AccountCard = React.memo(function AccountCard({
                       }}
                       title={t("card.editAlias")}
                       aria-label={t("card.editAliasAria", { label: account.label })}
-                      className="shrink-0 rounded p-1 text-zinc-400 opacity-0 transition hover:bg-zinc-100 hover:text-zinc-800 group-hover:opacity-100 focus-visible:opacity-100 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 max-[1023px]:opacity-100"
+                      className="shrink-0 rounded p-1 text-zinc-400 opacity-0 transition-colors hover:bg-zinc-100 hover:text-zinc-800 active:bg-zinc-200 group-hover:opacity-100 focus-visible:opacity-100 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:active:bg-zinc-700 max-[1023px]:opacity-100"
                     >
                       <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -445,7 +450,7 @@ export const AccountCard = React.memo(function AccountCard({
                         onClick={() => onOpenDetail(account)}
                         title={t("card.menuDetail")}
                         aria-label={t("card.menuDetail")}
-                        className="shrink-0 rounded p-1 text-zinc-400 opacity-0 transition hover:bg-zinc-100 hover:text-zinc-800 group-hover:opacity-100 focus-visible:opacity-100 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 max-[1023px]:opacity-100"
+                        className="shrink-0 rounded p-1 text-zinc-400 opacity-0 transition-colors hover:bg-zinc-100 hover:text-zinc-800 active:bg-zinc-200 group-hover:opacity-100 focus-visible:opacity-100 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:active:bg-zinc-700 max-[1023px]:opacity-100"
                       >
                         <PanelRightOpen className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -504,8 +509,8 @@ export const AccountCard = React.memo(function AccountCard({
 
           <div className="mt-3 flex flex-col space-y-2">
             {missingApiToken ? (
-              <div className="flex flex-col gap-2 rounded-lg border border-amber-500/25 bg-amber-500/8 px-3 py-2.5 text-xs">
-                <div className="flex items-start gap-1.5 text-amber-900 dark:text-amber-200">
+              <div className="tone-warn flex flex-col gap-2 rounded-lg border border-amber-500/25 px-3 py-2.5">
+                <div className="flex items-start gap-1.5">
                   <AlertCircle
                     className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
                     aria-hidden="true"
@@ -519,7 +524,7 @@ export const AccountCard = React.memo(function AccountCard({
                     type="button"
                     disabled={oauthLaunching}
                     onClick={() => void handleDirectOAuth()}
-                    className="btn btn-sm gap-1 whitespace-nowrap bg-amber-700 text-white transition hover:bg-amber-800 disabled:opacity-50 dark:bg-amber-400 dark:text-zinc-950 dark:hover:bg-amber-300"
+                    className="btn btn-sm btn-warn gap-1 whitespace-nowrap disabled:opacity-50"
                   >
                     <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     {oauthLaunching ? t("card.authorizing") : t("card.onlineAuth")}
@@ -528,9 +533,9 @@ export const AccountCard = React.memo(function AccountCard({
                     <button
                       type="button"
                       onClick={() => onOpenBindModal(account, "token_paste")}
-                      className="btn btn-sm shrink-0 gap-1 whitespace-nowrap border border-amber-500/35 bg-white/80 font-medium text-amber-900 transition hover:bg-white dark:bg-zinc-900/70 dark:text-amber-200 dark:hover:bg-zinc-800"
+                      className="btn btn-sm btn-secondary shrink-0 gap-1 whitespace-nowrap"
                     >
-                      <ClipboardPaste className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <ClipboardPaste className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       {t("card.pasteCred")}
                     </button>
                   )}
@@ -557,20 +562,22 @@ export const AccountCard = React.memo(function AccountCard({
                             )
                           : 0;
                     const pctBadge = isQoderClaimed
-                      ? "tone-success"
+                      ? "badge-success"
                       : isQoderPendingVerify
-                        ? "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                        ? "badge-neutral"
                         : pct <= 15
-                          ? "tone-danger"
+                          ? "badge-danger"
                           : pct <= 35
-                            ? "tone-warn"
-                            : "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300";
+                            ? "badge-warn"
+                            : "badge-neutral";
+                    // 百分比读数与水位条同源：色相来自语义槽位（.tone-* 的同一组色阶），
+                    // 保证「条的颜色」和「数字的颜色」永远说的是同一件事。
                     const pctTextClass = isQoderClaimed
-                      ? "text-emerald-700 dark:text-emerald-300"
+                      ? "text-emerald-800 dark:text-emerald-300"
                       : pct <= 15
-                        ? "text-rose-600 dark:text-rose-400"
+                        ? "text-rose-800 dark:text-rose-300"
                         : pct <= 35
-                          ? "text-amber-700 dark:text-amber-300"
+                          ? "text-amber-800 dark:text-amber-300"
                           : "text-zinc-500 dark:text-zinc-400";
 
                     const badgeText = isQoderClaimed
@@ -583,10 +590,10 @@ export const AccountCard = React.memo(function AccountCard({
 
                     return (
                       <>
-                        <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
+                        <div className="mb-1.5 flex items-center justify-between gap-2 text-meta">
                           <div className="flex min-w-0 items-center gap-1.5">
                             <span
-                              className="truncate text-zinc-600 dark:text-zinc-400"
+                              className="truncate font-medium text-zinc-600 dark:text-zinc-400"
                               title={
                                 isPercentBucket
                                   ? t("card.percentOnlyHint")
@@ -597,7 +604,7 @@ export const AccountCard = React.memo(function AccountCard({
                             </span>
                             {isQoderClaimBucket && (
                               <span
-                                className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-label-xs font-semibold ${pctBadge}`}
+                                className={`badge shrink-0 whitespace-nowrap ${pctBadge}`}
                               >
                                 {badgeText}
                               </span>
@@ -668,7 +675,7 @@ export const AccountCard = React.memo(function AccountCard({
                 {secondaryBuckets.map((bucket) => (
                   <div
                     key={bucket.key}
-                    className="flex items-center justify-between gap-2 rounded-lg bg-zinc-100/65 px-3 py-1.5 text-xs dark:bg-white/[0.04]"
+                    className="flex items-center justify-between gap-2 rounded-lg bg-zinc-100/65 px-3 py-1.5 text-meta dark:bg-white/[0.04]"
                   >
                     <span className="truncate text-zinc-600 dark:text-zinc-400">
                       {bucket.label}
@@ -680,7 +687,7 @@ export const AccountCard = React.memo(function AccountCard({
                 ))}
               </>
             ) : (
-              <div className="rounded-lg border border-dashed border-zinc-900/[0.09] bg-zinc-50/60 px-3 py-3 text-center text-xs text-zinc-500 dark:border-white/[0.09] dark:bg-white/[0.02] dark:text-zinc-400">
+              <div className="rounded-lg border border-dashed border-zinc-900/[0.09] bg-zinc-50/60 px-3 py-3 text-center text-meta text-zinc-500 dark:border-white/[0.09] dark:bg-white/[0.02] dark:text-zinc-400">
                 {account.latestQuota
                   ? account.latestQuota.claimStatus === "unsupported" &&
                     adapter?.capabilities.supportsDailyClaim
@@ -691,15 +698,15 @@ export const AccountCard = React.memo(function AccountCard({
             )}
           </div>
 
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-zinc-500 dark:text-zinc-400">
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-meta text-zinc-500 dark:text-zinc-400">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               {needsRecovery ? (
-                <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 text-amber-700 dark:text-amber-300">
+                <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 font-medium text-amber-800 dark:text-amber-300">
                   <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
                   {account.status === "expired" ? t("card.expiredOnline") : t("card.riskPaused")}
                 </span>
               ) : isDisabled ? (
-                <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 text-zinc-600 dark:text-zinc-400">
+                <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 font-medium text-zinc-600 dark:text-zinc-400">
                   <PauseCircle className="h-3.5 w-3.5" aria-hidden="true" />
                   {t("card.disabledSkip")}
                 </span>
@@ -708,7 +715,7 @@ export const AccountCard = React.memo(function AccountCard({
                   className="inline-flex shrink-0 items-center gap-1 text-label-xs text-zinc-400 dark:text-zinc-500"
                   title={t("card.capTitle")}
                 >
-                  <Check className="h-3 w-3 text-emerald-600/75 dark:text-emerald-400/75" aria-hidden="true" />
+                  <Check className="h-3.5 w-3.5 text-emerald-600/75 dark:text-emerald-400/75" aria-hidden="true" />
                   {(() => {
                     const caps = [
                       !missingLocalSnapshot && canSwitch ? t("card.capSwitch") : null,
@@ -931,8 +938,14 @@ export const AccountCard = React.memo(function AccountCard({
             </button>
           ) : (
             account.isActiveOnClient ? (
-              <span className="inline-flex shrink-0 items-center gap-1.5 px-1 text-xs font-medium whitespace-nowrap text-emerald-700 dark:text-emerald-300">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+              // 「已挂载到当前客户端」是全站最重要的一个状态标记。
+              // 这里用品牌形态语言的「互锁节点」：深色圆核 + 翡翠 45° 楔形，
+              // 语义上正好对应「账号与本机客户端已互锁」，
+              // 而不是又发明一种绿色圆点。
+              // 楔形故意不做 overflow 裁剪：图腾的「错位」感正来自楔形
+              // 偏移出圆核之外。
+              <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-label-xs font-medium text-brand-700 dark:text-brand-300">
+                <span className="qwt-node h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 {t("card.mountedOnClient")}
               </span>
             ) : (

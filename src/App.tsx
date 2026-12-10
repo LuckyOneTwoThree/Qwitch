@@ -52,7 +52,7 @@ function PrototypeShell() {
   return (
     <div className="relative flex h-screen flex-col overflow-hidden">
       {!isTauriRuntime && (
-        <div className="z-40 flex shrink-0 items-center justify-between border-b border-zinc-200 bg-zinc-100/80 px-4 py-1.5 text-xs backdrop-blur-xl dark:border-zinc-800 dark:bg-zinc-900/80">
+        <div className="z-40 flex shrink-0 items-center justify-between border-b border-zinc-200 bg-zinc-100 px-4 py-1.5 text-xs dark:border-zinc-800 dark:bg-zinc-900">
           <span className="font-medium text-zinc-500 dark:text-zinc-400">
             {t("app.previewBanner")}
           </span>

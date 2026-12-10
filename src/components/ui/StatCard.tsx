@@ -44,13 +44,15 @@ export function StatCard({
   interactive?: boolean;
   className?: string;
 }) {
+  // 提示色只走语义槽位（与 .tone-* / .badge-* 同一组色阶），
+  // 避免同一个「偏低」在不同页面是两种黄。
   const hintToneClass =
     hintTone === "warn"
-      ? "text-amber-700 dark:text-amber-300"
+      ? "text-amber-800 dark:text-amber-300"
       : hintTone === "danger"
-        ? "text-rose-700 dark:text-rose-300"
+        ? "text-rose-800 dark:text-rose-300"
         : hintTone === "info"
-          ? "text-sky-700 dark:text-sky-300"
+          ? "text-sky-800 dark:text-sky-300"
           : "";
 
   return (
@@ -58,10 +60,14 @@ export function StatCard({
       data-stat-card
       className={`stat-card ${interactive ? "stat-card-interactive" : ""} ${className}`.trim()}
     >
+      {/* 标题行：图标固定在最左（度量卡惯例），徽标靠右。
+          两者都用 shrink-0 + 固定宽度，避免长标签把图标挤变形。 */}
       <div className="stat-label">
+        {icon != null && (
+          <span className="flex h-4 w-4 shrink-0 items-center justify-center">{icon}</span>
+        )}
         <span className="min-w-0 truncate">{label}</span>
-        {badge != null && <span className="shrink-0">{badge}</span>}
-        {icon != null && <span className="shrink-0">{icon}</span>}
+        {badge != null && <span className="ml-auto shrink-0">{badge}</span>}
       </div>
 
       <div className="flex items-baseline gap-1.5">

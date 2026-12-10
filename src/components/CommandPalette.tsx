@@ -21,6 +21,30 @@ export interface CommandItem {
 }
 
 /**
+ * 快捷键提示：把文案开头的一串按键符号（↑↓ / ↵ 等）拆出来做成 kbd 芯片，
+ * 其余文字保持普通排版。
+ *
+ * 为什么不用「整句塞进 kbd」：中文提示是「↑↓ 选择」、英文是「↑↓ Navigate」，
+ * 混在同一个盒子里会显得像一串乱码。拆分后键盘部分有独立的视觉重量，
+ * 说明文字仍是正文，读者一眼知道「哪几个键」和「按了会怎样」。
+ */
+function KbdHint({ text }: { text: string }) {
+  const match = /^([\u2190-\u21FF\u21B5\u2318\u2325\u23CF]+)\s*(.*)$/.exec(text);
+  const keys = match?.[1] ?? "";
+  const label = match?.[2] ?? text;
+  return (
+    <span className="inline-flex items-center gap-1">
+      {keys && (
+        <kbd className="rounded border border-zinc-200 bg-white px-1 py-px font-mono leading-none text-zinc-500 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-400">
+          {keys}
+        </kbd>
+      )}
+      <span>{label}</span>
+    </span>
+  );
+}
+
+/**
  * ⌘K 命令面板。
  *
  * 之前的 ⌘K 只是把焦点塞进搜索框——那只能筛当前视图，
@@ -180,8 +204,8 @@ export function CommandPalette({
           isClosing ? "animate-palette-out" : "animate-palette-in"
         }`}
       >
-        <div className="flex shrink-0 items-center gap-2 border-b border-zinc-200/80 px-3.5 dark:border-white/[0.07]">
-          <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+        <div className="flex shrink-0 items-center gap-2 border-b border-zinc-200/80 bg-zinc-50/60 px-3.5 dark:border-white/[0.07] dark:bg-white/[0.02]">
+          <Search className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
           <input
             ref={inputRef}
             value={query}
@@ -194,20 +218,20 @@ export function CommandPalette({
             aria-autocomplete="list"
             className="h-11 w-full bg-transparent text-body text-zinc-900 outline-none placeholder:text-zinc-400 dark:text-zinc-100"
           />
-          <kbd className="shrink-0 rounded border border-zinc-200 px-1 py-0.5 font-mono text-label-xs text-zinc-400 dark:border-zinc-700 dark:text-zinc-500">
+          <kbd className="shrink-0 rounded border border-zinc-200 bg-white px-1.5 py-0.5 font-mono text-label-xs leading-none text-zinc-500 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-400">
             ESC
           </kbd>
         </div>
 
-        <div ref={listRef} id="command-list" role="listbox" className="min-h-0 flex-1 overflow-y-auto py-1">
+        <div ref={listRef} id="command-list" role="listbox" className="min-h-0 flex-1 overflow-y-auto py-1.5">
           {filtered.length === 0 ? (
-            <p className="px-3.5 py-6 text-center text-label-sm text-zinc-500 dark:text-zinc-400">
+            <p className="px-3.5 py-8 text-center text-label-sm text-zinc-500 dark:text-zinc-400">
               {t("palette.empty")}
             </p>
           ) : (
             grouped.map(([group, list]) => (
               <div key={group} className="py-1">
-                <div className="px-3.5 py-1 text-label-xs font-medium tracking-[0.08em] text-zinc-400 uppercase dark:text-zinc-500">
+                <div className="eyebrow px-3.5 py-1.5">
                   {group}
                 </div>
                 {list.map((item) => {
@@ -224,10 +248,10 @@ export function CommandPalette({
                       data-index={index}
                       onMouseMove={() => setActive(index)}
                       onClick={() => runAt(index)}
-                      className={`flex w-full items-center gap-2.5 px-3.5 py-1.5 text-left text-body transition ${
+                      className={`flex w-full items-center gap-2.5 px-3.5 py-1.5 text-left text-body transition-colors ${
                         selected
-                          ? "tone-brand"
-                          : "text-zinc-700 dark:text-zinc-300"
+                          ? "bg-brand-500/10 font-semibold text-brand-800 dark:bg-brand-400/12 dark:text-brand-200"
+                          : "text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-white/[0.04]"
                       }`}
                     >
                       {item.toolId ? (
@@ -245,7 +269,7 @@ export function CommandPalette({
                         </span>
                       )}
                       {selected && (
-                        <CornerDownLeft className="h-3 w-3 shrink-0 text-brand-600 dark:text-brand-300" aria-hidden="true" />
+                        <CornerDownLeft className="h-3.5 w-3.5 shrink-0 text-brand-600 dark:text-brand-300" aria-hidden="true" />
                       )}
                     </button>
                   );
@@ -255,9 +279,9 @@ export function CommandPalette({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-3 border-t border-zinc-200/80 px-3.5 py-1.5 text-label-xs text-zinc-400 dark:border-white/[0.07] dark:text-zinc-500">
-          <span>{t("palette.hintSelect")}</span>
-          <span>{t("palette.hintRun")}</span>
+        <div className="flex shrink-0 items-center gap-3 border-t border-zinc-200/80 bg-zinc-50/60 px-3.5 py-1.5 text-label-xs text-zinc-400 dark:border-white/[0.07] dark:bg-white/[0.02] dark:text-zinc-500">
+          <KbdHint text={t("palette.hintSelect")} />
+          <KbdHint text={t("palette.hintRun")} />
           <span className="ml-auto tabular-nums">{t("palette.count", { count: filtered.length })}</span>
         </div>
       </div>

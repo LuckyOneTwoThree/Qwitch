@@ -325,7 +325,7 @@ export function ApiProviderModal({
                     <button
                       type="button"
                       onClick={() => setPresetCategory("all")}
-                      className={`chip ${presetCategory === "all" ? "chip-active" : ""}`}
+                      className={`chip chip-outline ${presetCategory === "all" ? "chip-active" : ""}`}
                     >
                       {t("api.filterAllCount", { count: API_PROVIDER_PRESETS.length })}
                     </button>

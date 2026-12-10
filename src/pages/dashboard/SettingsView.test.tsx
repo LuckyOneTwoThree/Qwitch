@@ -47,6 +47,17 @@ function renderView(over: Partial<SettingsViewProps> = {}) {
   return props;
 }
 
+/**
+ * 切换标签页现在走「先退后进」的动效编排：旧面板淡出后才换内容，
+ * 因此断言前必须等待新面板真正挂载。
+ */
+async function openTab(name: RegExp, expectedText: string) {
+  fireEvent.click(screen.getByRole("tab", { name }));
+  await waitFor(() => {
+    expect(screen.getByText(expectedText)).toBeTruthy();
+  });
+}
+
 beforeEach(() => {
   settings = normalizeAppSettings();
   tauri = false;
@@ -85,22 +96,36 @@ describe("SettingsView", () => {
     expect(saveAppSettings).toHaveBeenCalledWith({ closeToTray: false });
   });
 
-  it("switches cleanly between the 5 settings category tabs", () => {
+  it("switches cleanly between the 5 settings category tabs", async () => {
     renderView();
     expect(screen.getByText("桌面常驻与启动偏好")).toBeTruthy();
-    fireEvent.click(screen.getByRole("tab", { name: /自动化与日志/ }));
-    expect(screen.getByText("自动化巡检与每日签到策略")).toBeTruthy();
-    fireEvent.click(screen.getByRole("tab", { name: /客户端环境/ }));
-    expect(screen.getByText("本机客户端环境探测与路径覆盖")).toBeTruthy();
-    fireEvent.click(screen.getByRole("tab", { name: /插件中心/ }));
-    expect(screen.getByText("已注册适配器（内置 + 外部扩展）")).toBeTruthy();
-    fireEvent.click(screen.getByRole("tab", { name: /关于与更新/ }));
-    expect(screen.getByText("关于 Qwitch")).toBeTruthy();
+    await openTab(/自动化与日志/, "自动化巡检与每日签到策略");
+    await openTab(/客户端环境/, "本机客户端环境探测与路径覆盖");
+    await openTab(/插件中心/, "已注册适配器（内置 + 外部扩展）");
+    await openTab(/关于与更新/, "关于 Qwitch");
   });
 
-  it("requires confirmation before enabling auto daily claim", () => {
+  it("moves focus with arrow keys and keeps a single tab stop", async () => {
+    renderView();
+    const tablist = screen.getByRole("tablist");
+    const general = screen.getByRole("tab", { name: /常规与外观/ });
+    expect(general.getAttribute("tabindex")).toBe("0");
+    expect(
+      screen.getByRole("tab", { name: /自动化与日志/ }).getAttribute("tabindex")
+    ).toBe("-1");
+
+    fireEvent.keyDown(tablist, { key: "ArrowRight" });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("tab", { name: /自动化与日志/ }).getAttribute("tabindex")
+      ).toBe("0");
+    });
+    expect(document.activeElement?.textContent).toContain("自动化与日志");
+  });
+
+  it("requires confirmation before enabling auto daily claim", async () => {
     const props = renderView();
-    fireEvent.click(screen.getByRole("tab", { name: /自动化与日志/ }));
+    await openTab(/自动化与日志/, "自动化巡检与每日签到策略");
     fireEvent.click(screen.getByRole("switch", { name: /发现待领福利时自动后台签到/ }));
     expect(saveAppSettings).not.toHaveBeenCalled();
     expect(props.setConfirmLogAction).toHaveBeenCalledTimes(1);
@@ -111,19 +136,41 @@ describe("SettingsView", () => {
     });
   });
 
-  it("disables auto daily claim immediately without confirmation", () => {
+  it("disables auto daily claim immediately without confirmation", async () => {
     settings = { ...settings, autoClaimDaily: true };
     const props = renderView();
-    fireEvent.click(screen.getByRole("tab", { name: /自动化与日志/ }));
+    await openTab(/自动化与日志/, "自动化巡检与每日签到策略");
     fireEvent.click(screen.getByRole("switch", { name: /发现待领福利时自动后台签到/ }));
     expect(props.setConfirmLogAction).not.toHaveBeenCalled();
     expect(saveAppSettings).toHaveBeenCalledWith({ autoClaimDaily: false });
   });
 
+  it("isolates the unattended auto-claim switch into the danger zone", async () => {
+    renderView();
+    await openTab(/自动化与日志/, "自动化巡检与每日签到策略");
+    expect(screen.getByText("危险操作")).toBeTruthy();
+    // 危险行带 .settings-row-danger 标记（左侧玫红竖线），与普通设置行区分开
+    const dangerRow = screen
+      .getByRole("switch", { name: /发现待领福利时自动后台签到/ })
+      .closest(".settings-row");
+    expect(dangerRow?.className).toContain("settings-row-danger");
+  });
+
+  it("shows a persistent 已保存 badge after a section is saved", async () => {
+    renderView();
+    await openTab(/自动化与日志/, "自动化巡检与每日签到策略");
+    expect(screen.queryByText("已保存")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /保存配置/ }));
+    await waitFor(() => {
+      expect(screen.getByText("已保存")).toBeTruthy();
+    });
+    expect(saveAppSettings).toHaveBeenCalled();
+  });
+
   it("marks path drafts dirty on input and saves them then re-probes clients", async () => {
     const trae = MOCK_ADAPTERS.find((a) => a.capabilities.supportsClientSwitch)!;
     const props = renderView({ pathDrafts: { [trae.id]: "/old" } });
-    fireEvent.click(screen.getByRole("tab", { name: /客户端环境/ }));
+    await openTab(/客户端环境/, "本机客户端环境探测与路径覆盖");
     const input = screen.getByLabelText(`${trae.name} 自定义客户端路径`) as HTMLInputElement;
     expect(input.value).toBe("/old");
     fireEvent.change(input, { target: { value: "/new" } });
@@ -138,7 +185,7 @@ describe("SettingsView", () => {
   it("keeps drafts dirty when saving paths fails", async () => {
     saveAppSettings.mockResolvedValue(false);
     const props = renderView({ pathDrafts: { a: "/x" } });
-    fireEvent.click(screen.getByRole("tab", { name: /客户端环境/ }));
+    await openTab(/客户端环境/, "本机客户端环境探测与路径覆盖");
     fireEvent.click(screen.getByRole("button", { name: /保存路径覆盖/ }));
     await waitFor(() => expect(saveAppSettings).toHaveBeenCalled());
     expect(props.setPathDraftsDirty).not.toHaveBeenCalled();
@@ -152,7 +199,7 @@ describe("SettingsView", () => {
       { id: "trae_cn", name: "Reserved", version: "1.0.0", platforms: [], trusted: false, reserved: true, contentHash: "h2", hashMismatch: false },
     ];
     const props = renderView({ externalPlugins: plugins, trustedDraft: ["ext_ok"] });
-    fireEvent.click(screen.getByRole("tab", { name: /插件中心/ }));
+    await openTab(/插件中心/, "已注册适配器（内置 + 外部扩展）");
     expect((screen.getByRole("switch", { name: /插件 Reserved/ }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByRole("switch", { name: /停用插件 Ext OK/ }).getAttribute("aria-checked")).toBe("true");
 

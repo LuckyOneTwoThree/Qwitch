@@ -39,7 +39,8 @@ describe("StatCard", () => {
   it("hintTone=warn 时附加警示文字色类", () => {
     const { container } = render(<StatCard label="A" value={1} hint="偏低" hintTone="warn" />);
     const hint = container.querySelector(".stat-hint");
-    expect(hint?.className).toContain("text-amber-700");
+    // 警示文字色与 .badge-warn 走同一组色阶（amber-800），避免同一个「偏低」在不同页面是两种黄。
+    expect(hint?.className).toContain("text-amber-800");
   });
 });
 

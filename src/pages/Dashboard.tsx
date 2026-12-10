@@ -277,15 +277,19 @@ export function Dashboard({
     }
     setOnboardingExiting(true);
     setWorkspaceRevealing(true);
+    // 引导页退场动画 240ms（见 index.css 的 --animate-onboarding-exit）。
+    // 动画结束后才挂载工作台，避免两套重界面在同一帧里同时绘制。
     onboardingExitTimerRef.current = window.setTimeout(() => {
       setOnboardingOpen(false);
       setOnboardingExiting(false);
       onboardingExitTimerRef.current = null;
-    }, 360);
+    }, 240);
+    // 工作台在 240ms 时挂载，其入场动画 400ms、地平线辉光 720ms，
+    // 因此这里等 240 + 740ms 再撤掉辉光层。
     workspaceRevealTimerRef.current = window.setTimeout(() => {
       setWorkspaceRevealing(false);
       workspaceRevealTimerRef.current = null;
-    }, 760);
+    }, 980);
   }, []);
 
   useEffect(() => {
@@ -1267,18 +1271,27 @@ export function Dashboard({
     setDetailAccountId(null);
   }, []);
 
-  if (onboardingOpen && !onboardingExiting) {
+  /* 引导页 → 工作台的转场采用「顺序交接」而非「叠层淡出」：
+     引导页实例全程只挂载一次（此前退场时会再渲染一份全新实例，
+     内部 step 状态归零、插件列表重新加载，用户看到的是「向导瞬间弹回
+     第 0 步再淡出」），退场动画播完才挂载工作台。
+     好处有三：不闪断、不叠帧、也不用在同一帧里同时绘制两套重界面。 */
+  if (onboardingOpen) {
     return (
-      <OnboardingWizard
-        open
-        isTauriRuntime={isTauriRuntime}
-        detectedAgentIds={detectedAgentIds}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        onComplete={handleCloseOnboarding}
-        onSkip={handleCloseOnboarding}
-        onToast={showToast}
-      />
+      <div
+        className={`h-full w-full ${onboardingExiting ? "animate-onboarding-exit pointer-events-none" : ""}`}
+      >
+        <OnboardingWizard
+          open
+          isTauriRuntime={isTauriRuntime}
+          detectedAgentIds={detectedAgentIds}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          onComplete={handleCloseOnboarding}
+          onSkip={handleCloseOnboarding}
+          onToast={showToast}
+        />
+      </div>
     );
   }
 
@@ -1298,27 +1311,21 @@ export function Dashboard({
       }
     >
       {workspaceRevealing && (
+        /* 地平线辉光：用径向渐变代替「大面积高斯模糊」。
+           blur-3xl 意味着 64px 半径的模糊图层，而 sweep 动画还会缩放它，
+           Chromium 必须逐帧重新栅格化——在 Windows WebView2 上是明显卡顿源。
+           径向渐变在视觉上几乎等价，成本几乎为零。 */
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -top-28 left-1/2 z-40 h-56 w-[680px] rounded-full bg-gradient-to-b from-emerald-500/20 via-teal-400/10 to-transparent blur-3xl animate-horizon-sweep"
+          className="pointer-events-none absolute -top-44 left-1/2 z-40 h-64 w-[760px] -translate-x-1/2 animate-horizon-sweep"
+          style={{
+            backgroundImage:
+              "radial-gradient(ellipse 50% 50% at 50% 50%, rgb(16 185 129 / 0.24), rgb(45 212 191 / 0.09) 46%, transparent 72%)",
+          }}
         />
       )}
-      {onboardingOpen && onboardingExiting && (
-        <div className="pointer-events-none fixed inset-0 z-50 animate-onboarding-exit">
-          <OnboardingWizard
-            open
-            isTauriRuntime={isTauriRuntime}
-            detectedAgentIds={detectedAgentIds}
-            theme={theme}
-            onToggleTheme={toggleTheme}
-            onComplete={handleCloseOnboarding}
-            onSkip={handleCloseOnboarding}
-            onToast={showToast}
-          />
-        </div>
-      )}
       <aside
-        className={`relative flex h-full shrink-0 flex-col overflow-x-hidden bg-white/95 pb-3 pt-0 transition-[width,padding] duration-[240ms] ease-[var(--ease-out-fast)] dark:bg-[var(--surface-sidebar)] ${
+        className={`relative flex h-full shrink-0 flex-col overflow-x-hidden bg-white/95 pb-3 pt-0 transition-[width,padding] duration-[200ms] ease-[var(--ease-out-fast)] dark:bg-[var(--surface-sidebar)] ${
           sidebarCollapsed ? "w-[56px] px-2" : "w-52 px-2.5"
         }`}
       >
@@ -1925,7 +1932,7 @@ export function Dashboard({
         <header
           onMouseDown={usesCustomTitleBar ? onTitleBarMouseDown : undefined}
           onDoubleClick={usesCustomTitleBar ? onTitleBarDoubleClick : undefined}
-          className={`relative z-20 flex shrink-0 items-start justify-between gap-x-2 border-b border-zinc-200/60 bg-white/95 pb-2.5 pt-2 backdrop-blur-xl transition-[padding] duration-[240ms] ease-[var(--ease-out-fast)] dark:border-white/[0.06] dark:bg-[var(--surface-sidebar)] ${
+          className={`relative z-20 flex shrink-0 items-start justify-between gap-x-2 border-b border-zinc-200/60 bg-white pb-2.5 pt-2 transition-[padding] duration-[240ms] ease-[var(--ease-out-fast)] dark:border-white/[0.06] dark:bg-[var(--surface-sidebar)] ${
             reservesTrafficLightSpace && sidebarCollapsed ? "pl-10 pr-4" : "px-4"
           }`}
         >
@@ -2208,15 +2215,17 @@ export function Dashboard({
               aria-hidden="true"
               className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden bg-brand-500/10 dark:bg-brand-400/15"
             >
+              {/* 进度条用 scaleX 而不是 width：
+                  width 过渡会逐帧触发布局重排，scaleX 只走合成层。 */}
               <div
-                className="h-full bg-brand-600/80 transition-[width] duration-300 ease-out dark:bg-brand-400/85"
+                className="h-full w-full origin-left bg-brand-600/80 transition-transform duration-300 ease-out dark:bg-brand-400/85"
                 style={{
-                  width: `${Math.max(
-                    4,
+                  transform: `scaleX(${Math.max(
+                    0.04,
                     batchProgress.total > 0
-                      ? Math.round((batchProgress.completed / batchProgress.total) * 100)
+                      ? Math.round((batchProgress.completed / batchProgress.total) * 100) / 100
                       : 0,
-                  )}%`,
+                  )})`,
                 }}
               />
             </div>
@@ -2265,8 +2274,14 @@ export function Dashboard({
           >
           {isAccountSection && (
             <>
-              {/* 统一吸顶控制区（紧贴顶栏无缝衔接，内部包含工具切换 / 核心指标 / 搜索筛选，且全区支持滚轮滚动） */}
-              <div className="sticky top-0 z-10 space-y-2 border-b border-zinc-200/60 bg-[var(--surface-canvas)]/90 px-4 py-2 backdrop-blur-md dark:border-white/[0.06]">
+              {/* 统一吸顶控制区（紧贴顶栏无缝衔接，内部包含工具切换 / 核心指标 / 搜索筛选，且全区支持滚轮滚动）
+
+                  这里刻意用不透明底色而不是「半透明 + backdrop-blur」：
+                  吸顶条压在滚动内容之上，半透明毛玻璃会让 Chromium 在
+                  每一个滚动帧重新做一次背景采样 + 高斯模糊，
+                  而底色 90% 不透明时模糊在视觉上几乎不可见——
+                  纯亏。Windows WebView2 上这一处的开销最大。 */}
+              <div className="sticky top-0 z-10 space-y-2 border-b border-zinc-200/60 bg-[var(--surface-canvas)] px-4 py-2 dark:border-white/[0.06]">
                 {(isInitializing || showFilterToolbar || Boolean(activeToolFilter) || sidebarTools.length > 0) && (
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                     <ToolScopeDropdown
@@ -2347,11 +2362,15 @@ export function Dashboard({
                           {viewModeIndicator.ready && (
                             <span
                               aria-hidden="true"
-                              style={{
-                                transform: `translateX(${viewModeIndicator.left - 2}px)`,
-                                width: viewModeIndicator.width,
-                              }}
-                              className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 rounded-md bg-white shadow-2xs transition-[transform,width] duration-200 ease-[var(--ease-soft)] dark:bg-zinc-800"
+                              className="slide-indicator rounded-md bg-white shadow-2xs dark:bg-zinc-800"
+                              style={
+                                {
+                                  top: 2,
+                                  bottom: 2,
+                                  "--slide-w": `${viewModeIndicator.width}px`,
+                                  "--slide-x": `${viewModeIndicator.left - 2}px`,
+                                } as React.CSSProperties
+                              }
                             />
                           )}
                           {(

@@ -55,11 +55,17 @@ pub struct LobsterAiAdapter {
     manifest: AdapterManifest,
     http: reqwest::Client,
     server_base: String,
+    host: Option<std::sync::Arc<dyn PlatformHost>>,
 }
 
 impl LobsterAiAdapter {
     pub fn new() -> Self {
         Self::with_server_base(DEFAULT_SERVER_BASE)
+    }
+
+    pub fn with_host(mut self, host: std::sync::Arc<dyn PlatformHost>) -> Self {
+        self.host = Some(host);
+        self
     }
 
     #[cfg(test)]
@@ -89,6 +95,7 @@ impl LobsterAiAdapter {
             },
             http: shared_http_client().clone(),
             server_base: server_base.into().trim_end_matches('/').to_string(),
+            host: None,
         }
     }
 
@@ -870,6 +877,29 @@ impl LobsterAiAdapter {
         }
     }
 
+    async fn try_reclaim_fresher_from_disk(
+        &self,
+        cred: &CredentialEnvelope,
+        cur_access_token: &str,
+    ) -> Option<CredentialEnvelope> {
+        let host = self.host.as_deref()?;
+        if CredentialEnvelope::is_fallback_uid(&cred.uid) {
+            return None;
+        }
+        if self.detect_local_active_uid(host).as_deref() != Some(cred.uid.as_str()) {
+            return None;
+        }
+        let incoming = self.import_from_local(host).await.ok()?;
+        if incoming.uid != cred.uid {
+            return None;
+        }
+        let incoming_tokens = Self::extract_tokens(&incoming).ok()?;
+        if incoming_tokens.access_token == cur_access_token {
+            return None;
+        }
+        Some(cred.merge_from(&incoming))
+    }
+
     async fn refresh_credential_inner(
         &self,
         cred: &CredentialEnvelope,
@@ -898,7 +928,26 @@ impl LobsterAiAdapter {
             }
         }
 
-        let (next_access, rotated_refresh) = self.request_token_refresh(&rt).await?;
+        if let Some(reclaimed) = self
+            .try_reclaim_fresher_from_disk(cred, &tokens.access_token)
+            .await
+        {
+            return Ok(Some(reclaimed));
+        }
+
+        let (next_access, rotated_refresh) = match self.request_token_refresh(&rt).await {
+            Ok(pair) => pair,
+            Err(err @ AdapterError::Unified { code: UnifiedErrorCode::AuthExpired, .. }) => {
+                if let Some(reclaimed) = self
+                    .try_reclaim_fresher_from_disk(cred, &tokens.access_token)
+                    .await
+                {
+                    return Ok(Some(reclaimed));
+                }
+                return Err(err);
+            }
+            Err(err) => return Err(err),
+        };
         let next_refresh = rotated_refresh.unwrap_or(rt);
         let next_expires_at = Self::jwt_exp_secs(&next_access);
 

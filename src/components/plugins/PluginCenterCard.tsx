@@ -30,7 +30,7 @@ import {
   Search,
   Trash2,
 } from "lucide-react";
-import { setPluginCatalog } from "../../domain/pluginCatalog";
+import { setPluginCatalog, usePluginCatalog } from "../../domain/pluginCatalog";
 import { useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
 import { getBuiltinCopy } from "../../domain/toolRegistry";
@@ -150,7 +150,7 @@ function SortablePluginRow({
           : "hover:bg-zinc-50/80 dark:hover:bg-white/[0.03]"
       }`}
     >
-      <div className="flex items-center gap-2.5 px-2.5 py-2.5">
+      <div className="flex items-center gap-2.5 px-2.5 py-2">
         <button
           ref={setActivatorNodeRef}
           type="button"
@@ -187,16 +187,44 @@ function SortablePluginRow({
                 {t("plugins.hybridBadge")}
               </span>
             )}
-            <span className="badge badge-neutral">
-              {transportLabel[plugin.transport]}
-            </span>
+            {/* 传输方式：内置插件一律是 builtin，写出来只是噪音；
+                只有声明式 / 子进程这类非内置插件才值得占一个位置。 */}
+            {plugin.transport !== "builtin" && (
+              <span className="badge badge-neutral">{transportLabel[plugin.transport]}</span>
+            )}
             {plugin.source === "external" && (
               <span className="badge badge-info">{t("plugins.externalBadge")}</span>
             )}
+            {/* 版本号与能力：此前这些信息另开一张「已注册适配器」卡片重复列一遍，
+                等于让同一个工具在同一屏出现两次。现在折进插件行本身。 */}
+            <span className="font-mono text-label-xs text-zinc-400 dark:text-zinc-500">
+              v{plugin.version}
+            </span>
           </div>
-          <p className="mt-0.5 truncate text-label-xs text-zinc-500 dark:text-zinc-400">
-            {pluginCopy(plugin).shortTagline || `${plugin.id} · v${plugin.version}`}
-          </p>
+          <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+            <p className="min-w-0 truncate text-label-xs text-zinc-500 dark:text-zinc-400">
+              {pluginCopy(plugin).shortTagline || plugin.id}
+            </p>
+            {plugin.accountCapabilities && (
+              <>
+                {plugin.accountCapabilities.supportsQuotaQuery && (
+                  <span className="chip chip-outline h-5 px-1.5 text-[10px]">
+                    {t("onboarding.cap.quota")}
+                  </span>
+                )}
+                {plugin.accountCapabilities.supportsClientSwitch && (
+                  <span className="chip chip-outline h-5 px-1.5 text-[10px]">
+                    {t("onboarding.cap.switch")}
+                  </span>
+                )}
+                {plugin.accountCapabilities.supportsDailyClaim && (
+                  <span className="chip chip-outline h-5 px-1.5 text-[10px]">
+                    {t("onboarding.cap.checkin")}
+                  </span>
+                )}
+              </>
+            )}
+          </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
@@ -318,6 +346,45 @@ export function PluginCenterCard({
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
   );
 
+  /**
+   * 预览模式（浏览器里跑，非桌面端运行时）没有后端可问，
+   * 而 main.tsx 在预览模式下会把前端夹具目录装载进插件目录。
+   * 这里把它折成列表所需的最小形状，
+   * 否则插件中心在预览模式下是一个空壳（列表、计数、全是空的），
+   * 布局问题根本看不出来。
+   *
+   * 注意：这份兜底只在**渲染期**参与，不进 loadPlugins 的依赖链。
+   * 插件目录每次 publish 都会产生新的数组引用，若让它进依赖链，
+   * 就会形成「加载 → publish → 新引用 → 加载」的无限渲染循环。
+   */
+  const catalog = usePluginCatalog();
+  const previewPlugins = useMemo<PluginItemDto[]>(
+    () =>
+      catalog.map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        version: "1.0.0",
+        order: entry.order,
+        kind: entry.kind,
+        transport: "builtin",
+        source: entry.source,
+        enabled: entry.enabled ?? true,
+        added: entry.added ?? true,
+        egressOrder: entry.egressOrder,
+        ingressOrder: entry.ingressOrder,
+        overridesBuiltin: false,
+        shortTagline: entry.brand?.shortTagline ?? "",
+        brand: entry.brand ?? { shortTagline: "" },
+        reasoningEfforts: [],
+        wireProtocols: [],
+        permissions: [],
+      })),
+    [catalog]
+  );
+
+  /** 渲染用列表：桌面端用后端目录，预览模式用前端夹具兜底。 */
+  const activePlugins = isTauriRuntime ? plugins : previewPlugins;
+
   const loadPlugins = useCallback(async () => {
     if (!isTauriRuntime) return;
     setLoading(true);
@@ -399,8 +466,8 @@ export function PluginCenterCard({
   };
 
   const installed = useMemo(
-    () => plugins.filter((plugin) => plugin.added !== false),
-    [plugins]
+    () => activePlugins.filter((plugin) => plugin.added !== false),
+    [activePlugins]
   );
 
   const directionOf = (plugin: PluginItemDto, direction: PluginDirection) =>
@@ -679,8 +746,10 @@ export function PluginCenterCard({
                     key={plugin.id}
                     plugin={plugin}
                     direction={direction}
-                    busy={busyId === plugin.id}
-                    dragDisabled={search.trim().length > 0 || busyId !== null}
+                    // 预览模式没有后端可写：启停、排序、权限一律置为只读，
+                    // 否则点了只会弹一个「命令不存在」的错误提示。
+                    busy={busyId === plugin.id || !isTauriRuntime}
+                    dragDisabled={!isTauriRuntime || search.trim().length > 0 || busyId !== null}
                     onToggle={(item) => void handleToggle(item)}
                     onRemove={setPendingRemove}
                     onPermission={(item, capability, granted) =>
@@ -741,17 +810,22 @@ export function PluginCenterCard({
         )}
       </div>
 
-      {!isTauriRuntime ? (
-        <p className="mt-3 text-meta text-zinc-500 dark:text-zinc-400">
-          {t("plugins.previewNotice")}
-        </p>
-      ) : loading && plugins.length === 0 ? (
+      {/* 预览模式（浏览器预览，非桌面端运行时）也照常渲染列表：
+          列表数据来自前端夹具目录，行内交互（启停 / 排序 / 权限）置为只读。
+          此前预览模式在这里直接短路成一句提示，整块插件中心变成空壳——
+          布局是否臃肿、行密度是否合理，在预览里根本看不出来。 */}
+      {loading && plugins.length === 0 ? (
         <div className="mt-3 flex items-center gap-2 text-meta text-zinc-500">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           {t("plugins.loading")}
         </div>
       ) : (
         <>
+          {!isTauriRuntime && (
+            <p className="mt-3 text-meta text-zinc-500 dark:text-zinc-400">
+              {t("plugins.previewNotice")}
+            </p>
+          )}
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               {(

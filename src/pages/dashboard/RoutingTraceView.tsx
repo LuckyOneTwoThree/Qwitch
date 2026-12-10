@@ -345,6 +345,8 @@ export function RoutingTraceView({
   const subViewRef = useRef<HTMLDivElement | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(traces[0]?.id ?? null);
   const [refreshing, setRefreshing] = useState(false);
+  /** 顶部刷新按钮同时驱动用量面板重新取数：同屏只保留一个刷新入口。 */
+  const [usageRefreshToken, setUsageRefreshToken] = useState(0);
   const [copiedTraceId, setCopiedTraceId] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
@@ -638,6 +640,7 @@ export function RoutingTraceView({
             disabled={refreshing}
             onClick={() => {
               setRefreshing(true);
+              setUsageRefreshToken((n) => n + 1);
               void Promise.resolve(refreshWorkspace?.()).finally(() => setRefreshing(false));
             }}
             className="btn btn-xs btn-secondary gap-1 whitespace-nowrap"
@@ -657,6 +660,7 @@ export function RoutingTraceView({
           <GatewayUsagePanel
             pools={pools}
             isTauriRuntime={Boolean(qwitchCtx?.isTauriRuntime)}
+            refreshToken={usageRefreshToken}
           />
         </div>
       ) : (

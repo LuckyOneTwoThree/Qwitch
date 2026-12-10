@@ -185,6 +185,55 @@ impl CodexSubAdapter {
         })?;
         parse_codex_auth_json(&raw)
     }
+
+    fn pick_fresher_codex_candidate(
+        cred: &CredentialEnvelope,
+        disk_env: CredentialEnvelope,
+    ) -> Option<CredentialEnvelope> {
+        if disk_env.uid != cred.uid || CredentialEnvelope::is_fallback_uid(&cred.uid) {
+            return None;
+        }
+        let cur_parts = token_parts(cred).ok()?;
+        let disk_parts = token_parts(&disk_env).ok()?;
+        let is_fresher = disk_parts.access_token != cur_parts.access_token
+            || disk_parts.refresh_token != cur_parts.refresh_token
+            || match (cur_parts.expires_at, disk_parts.expires_at) {
+                (Some(c), Some(d)) => d > c + 30_000,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+        if !is_fresher {
+            return None;
+        }
+        Some(disk_env)
+    }
+
+    fn try_reclaim_fresher_from_disk(cred: &CredentialEnvelope) -> Option<CredentialEnvelope> {
+        let raw = std::fs::read_to_string(codex_auth_path()).ok()?;
+        let disk_env = parse_codex_auth_json(&raw).ok()?;
+        Self::pick_fresher_codex_candidate(cred, disk_env)
+    }
+
+    fn sync_refreshed_to_disk_if_active(updated: &CredentialEnvelope) {
+        if CredentialEnvelope::is_fallback_uid(&updated.uid) {
+            return;
+        }
+        let path = codex_auth_path();
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let Ok(disk_env) = parse_codex_auth_json(&raw) else {
+            return;
+        };
+        if disk_env.uid != updated.uid {
+            return;
+        }
+        if let Ok(bytes) = build_auth_json_bytes(updated) {
+            if let Err(e) = write_private_file_atomic(&path, &bytes) {
+                eprintln!("Codex 刷新后回写 auth.json 失败: {e}");
+            }
+        }
+    }
 }
 
 fn non_empty_str(v: Option<&Value>) -> Option<String> {
@@ -570,6 +619,18 @@ impl ToolAdapter for CodexSubAdapter {
         cred: &CredentialEnvelope,
     ) -> Result<Option<CredentialEnvelope>, AdapterError> {
         let parts = token_parts(cred)?;
+        if let Some(reclaimed) = Self::try_reclaim_fresher_from_disk(cred) {
+            if let Ok(reclaimed_parts) = token_parts(&reclaimed) {
+                let now_ms = Utc::now().timestamp_millis();
+                if reclaimed_parts.access_token != parts.access_token
+                    || reclaimed_parts
+                        .expires_at
+                        .is_some_and(|exp| exp - now_ms > REFRESH_SKEW_MS)
+                {
+                    return Ok(Some(reclaimed));
+                }
+            }
+        }
         let Some(rt) = parts.refresh_token.filter(|s| !s.trim().is_empty()) else {
             return Ok(None);
         };
@@ -595,6 +656,11 @@ impl ToolAdapter for CodexSubAdapter {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
+            if matches!(status.as_u16(), 400 | 401) {
+                if let Some(reclaimed) = Self::try_reclaim_fresher_from_disk(cred) {
+                    return Ok(Some(reclaimed));
+                }
+            }
             return Err(map_http_status(status, &body));
         }
         let val: Value = serde_json::from_str(&body).map_err(|e| AdapterError::Unified {
@@ -631,6 +697,7 @@ impl ToolAdapter for CodexSubAdapter {
                 }
             }
         }
+        Self::sync_refreshed_to_disk_if_active(&next);
         Ok(Some(next))
     }
 
@@ -758,5 +825,43 @@ mod tests {
             pairs.get("redirect_uri").map(String::as_str),
             Some("http://localhost:1455/auth/callback")
         );
+    }
+
+    #[test]
+    fn disk_reclaim_detects_fresher_codex_token_for_same_uid() {
+        let old_jwt = fake_jwt(&json!({
+            "email": "dev@example.com",
+            "https://api.openai.com/auth": { "chatgpt_account_id": "acct-1" },
+            "exp": 1700000000
+        }));
+        let new_jwt = fake_jwt(&json!({
+            "email": "dev@example.com",
+            "https://api.openai.com/auth": { "chatgpt_account_id": "acct-1" },
+            "exp": 1893456000
+        }));
+        let old_env = parse_codex_auth_json(
+            &json!({ "tokens": { "access_token": old_jwt, "refresh_token": "rt-1" } }).to_string(),
+        )
+        .expect("old");
+        let new_env = parse_codex_auth_json(
+            &json!({ "tokens": { "access_token": new_jwt, "refresh_token": "rt-2" } }).to_string(),
+        )
+        .expect("new");
+        let other_env = parse_codex_auth_json(
+            &json!({ "tokens": { "access_token": fake_jwt(&json!({
+                "email": "other@example.com",
+                "https://api.openai.com/auth": { "chatgpt_account_id": "acct-2" },
+                "exp": 1893456000
+            })), "refresh_token": "rt-3" } }).to_string(),
+        )
+        .expect("other");
+
+        let reclaimed = CodexSubAdapter::pick_fresher_codex_candidate(&old_env, new_env)
+            .expect("should reclaim fresher token for same uid");
+        assert_eq!(
+            token_parts(&reclaimed).unwrap().refresh_token,
+            Some("rt-2")
+        );
+        assert!(CodexSubAdapter::pick_fresher_codex_candidate(&old_env, other_env).is_none());
     }
 }

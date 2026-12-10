@@ -80,10 +80,17 @@ export function StatCard({
         )}
       </div>
 
-      {hint != null && (
-        <p className={`stat-hint ${hintToneClass}`.trim()}>{hint}</p>
+      {/* 辅助信息与卡内补充说明走同一条行内流：
+          此前 hint 是块级 <p>、children 是另一个块 → 两段说明必然各占一行，
+          「首字延迟」卡下方那行 P95 提示被硬生生推到第三行，卡片高度也不齐。
+          现在两者在同一个 flex-wrap 容器里按基线对齐：
+          空间够就并排一行，不够才自然折行。 */}
+      {(hint != null || children != null) && (
+        <div className="stat-foot">
+          {hint != null && <span className={`stat-hint ${hintToneClass}`.trim()}>{hint}</span>}
+          {children}
+        </div>
       )}
-      {children}
     </div>
   );
 }

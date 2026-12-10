@@ -366,6 +366,19 @@
   }
 }
 
+@keyframes qw-topo-flow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.qw-topo-flow {
+  animation: qw-topo-flow 1.8s linear infinite;
+}
+
 @layer base {
   :root {
     --surface-canvas: #f4f6f8;
@@ -868,6 +881,18 @@
   }
   .dark .stat-hint {
     color: var(--color-zinc-400);
+  }
+  /* 指标卡底部辅助行：说明与卡内补充说明并排在同一条基线上。
+     此前 hint 与 children 各是块级元素，「首字延迟」卡的 P95 提示
+     被硬推到第三行，卡片之间高度也对不齐。 */
+  .stat-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 0.5rem;
+    row-gap: 0.125rem;
+    font-size: var(--text-label-xs);
+    line-height: 1.45;
   }
 
   /* ---------------- 数据表（DataTable）----------------

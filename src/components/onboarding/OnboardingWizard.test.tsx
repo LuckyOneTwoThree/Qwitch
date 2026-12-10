@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { setGlobalLocale } from "../../i18n";
+import { getResolvedLocale, setGlobalLocale } from "../../i18n";
 import type { PluginItemDto } from "../../types/plugin";
 import { OnboardingWizard } from "./OnboardingWizard";
 import { ONBOARDING_STORAGE_KEY } from "./onboardingPresets";
@@ -236,6 +236,38 @@ describe("OnboardingWizard", () => {
     });
   });
 
+  it("switches the starting preset from the compact preset list", async () => {
+    render(
+      <OnboardingWizard
+        open
+        isTauriRuntime
+        detectedAgentIds={new Set()}
+        onComplete={vi.fn()}
+        onSkip={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(WELCOME_TITLE)).toBeTruthy();
+    });
+
+    // 起点预设是单选语义：同一时刻只有一行处于按下态。
+    const globalRow = screen.getByRole("button", { name: /Global Developer Stack/i });
+    const allRow = screen.getByRole("button", { name: /Everything Enabled/i });
+    expect(globalRow.getAttribute("aria-pressed")).toBe("true");
+    expect(allRow.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(allRow);
+
+    await waitFor(() => {
+      expect(allRow.getAttribute("aria-pressed")).toBe("true");
+    });
+    expect(globalRow.getAttribute("aria-pressed")).toBe("false");
+
+    // 底栏计数跟随新选择：夹具里 3 个订阅源 + 2 个 Agent 全部启用。
+    expect(screen.getByText(/3 subscriptions/)).toBeTruthy();
+  });
+
   it("does not silently skip when pressing Escape on the first step", async () => {
     const onSkip = vi.fn();
     const onComplete = vi.fn();
@@ -296,5 +328,111 @@ describe("OnboardingWizard", () => {
     await waitFor(() => {
       expect(screen.getByText("Select your AI subscriptions")).toBeTruthy();
     });
+  });
+
+  it("preserves Step 0 content visibility when navigating forward to Step 1 and back to Step 0", async () => {
+    render(
+      <OnboardingWizard
+        open
+        isTauriRuntime
+        detectedAgentIds={new Set()}
+        onComplete={vi.fn()}
+        onSkip={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(WELCOME_TITLE)).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Select your AI subscriptions")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Back/i }));
+    await waitFor(() => {
+      expect(screen.getByText(WELCOME_TITLE)).toBeTruthy();
+    });
+
+    const globalRow = screen.getByRole("button", { name: /Global Developer Stack/i });
+    expect(globalRow).toBeTruthy();
+    await waitFor(() => {
+      let el: HTMLElement | null = globalRow;
+      while (el) {
+        expect(el.style.opacity).not.toBe("0");
+        el = el.parentElement;
+      }
+    });
+  });
+
+  it("delegates language selection to onSelectLocale when provided and falls back to setGlobalLocale", async () => {
+    const onSelectLocale = vi.fn();
+
+    const { rerender } = render(
+      <OnboardingWizard
+        open
+        isTauriRuntime
+        detectedAgentIds={new Set()}
+        onSelectLocale={onSelectLocale}
+        onComplete={vi.fn()}
+        onSkip={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(WELCOME_TITLE)).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "简" }));
+    expect(onSelectLocale).toHaveBeenCalledTimes(1);
+    expect(onSelectLocale).toHaveBeenCalledWith("zh-CN");
+
+    // Without onSelectLocale, clicking a language button updates global locale directly.
+    rerender(
+      <OnboardingWizard
+        open
+        isTauriRuntime
+        detectedAgentIds={new Set()}
+        onComplete={vi.fn()}
+        onSkip={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "繁" }));
+    expect(getResolvedLocale()).toBe("zh-TW");
+  });
+
+  it("renders migration backup strip on Step 0 when onRestoreBackup is provided", async () => {
+    const onRestoreBackup = vi.fn();
+    const { rerender } = render(
+      <OnboardingWizard
+        open
+        isTauriRuntime
+        detectedAgentIds={new Set()}
+        onRestoreBackup={onRestoreBackup}
+        onComplete={vi.fn()}
+        onSkip={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(WELCOME_TITLE)).toBeTruthy();
+    });
+
+    const migrateBtn = screen.getByRole("button", { name: /Migrating from another machine/i });
+    fireEvent.click(migrateBtn);
+    expect(onRestoreBackup).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <OnboardingWizard
+        open
+        isTauriRuntime
+        detectedAgentIds={new Set()}
+        onComplete={vi.fn()}
+        onSkip={vi.fn()}
+      />
+    );
+    expect(screen.queryByRole("button", { name: /Migrating from another machine/i })).toBeNull();
   });
 });

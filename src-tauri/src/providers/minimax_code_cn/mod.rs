@@ -47,6 +47,5 @@ fn default_models(tool_id: &str) -> Vec<UpstreamModelOption> {
 fn adapter(
     host: std::sync::Arc<dyn crate::platform::PlatformHost>,
 ) -> std::sync::Arc<dyn crate::adapter::ToolAdapter> {
-    let _ = host;
-    Arc::new(crate::adapter::minimax::MiniMaxAdapter::new())
+    Arc::new(crate::adapter::minimax::MiniMaxAdapter::with_host(host))
 }

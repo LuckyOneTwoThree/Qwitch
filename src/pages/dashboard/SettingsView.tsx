@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   RefreshCw,
   ShieldCheck,
-  Puzzle,
+  Compass,
   FolderSearch,
   Save,
   Archive,
@@ -346,6 +346,19 @@ export function SettingsView({
   const [displayTab, setDisplayTab] = useState<SettingsTabId>(activeTab);
   const [exportBackupOpen, setExportBackupOpen] = useState(false);
   const [importBackupOpen, setImportBackupOpen] = useState(false);
+  /**
+   * 插件中心的内部分栏。
+   *
+   * 此前这一页把「引导入口 / 插件列表 / 已注册适配器 / 外部信任」四块
+   * 纵向堆叠，其中「已注册适配器」与插件列表里的出口插件是同一批条目
+   * （getVisibleTools 的来源就是插件目录 + 适配器清单），只是少了开关，
+   * 读者要在同一屏里看到同一个工具出现两次。四个区块叠起来把页面拉到
+   * 很长，用户必须一路滚到底。
+   *
+   * 现在改为两个并列分栏：插件列表 / 外部信任。同屏只留一个面板，
+   * 页面长度砍掉一半以上。
+   */
+  const [pluginSection, setPluginSection] = useState<"list" | "trust">("list");
   const rootRef = useRef<HTMLDivElement | null>(null);
   const tabListRef = useRef<HTMLDivElement | null>(null);
   const tabIndicator = useSlidingIndicator(tabListRef, activeTab, resolvedLocale);
@@ -552,13 +565,26 @@ export function SettingsView({
   const showInstantEffect = INSTANT_EFFECT_TABS.includes(activeTab);
 
   return (
-    // 限宽居中：宽屏下标签与右侧控件原本相距 1100px+，视线要横跨整个窗口才能配对。
-    // 880px 是「标签 + 说明 + 控件」三者在一次注视内可读的上限。
-    <div data-view-root ref={rootRef} className="mx-auto w-full max-w-[880px]">
-      <nav
-        aria-label={t("settings.navAria")}
-        className="@container surface-card flex flex-wrap items-center justify-between gap-x-4 gap-y-2 p-1.5"
-      >
+    <div data-view-root ref={rootRef} className="w-full">
+      {/* 标签栏吸顶。
+          刻意用「全出血 + 不透明底」而不是「半透明 + backdrop-blur」：
+          吸顶条压在滚动内容之上时，毛玻璃会让 Chromium 每滚动一帧都重做
+          一次背景采样 + 高斯模糊，而不透明底色在视觉上零损失
+          （Windows WebView2 上这一处的开销最大）。
+
+          top-[-12px] 不是随手写的：CSS 规定 sticky 的约束矩形是滚动容器
+          **去掉自身 padding** 后的区域，`top-0` 实际会钉在内容盒顶端
+          （main 的 padding-top 之下），于是
+            ① 上方 12px 会漏出正在滚过的内容；
+            ② 滚动开始时标签栏会相对原位整体下移 12px。
+          用 -12px 把钉位拉回滚动容器的边框盒顶端，正好与 -mt-3 / pt-3
+          抵消：未滚动与已吸顶两个状态下标签栏的 y 坐标完全一致。
+          这里的 12px 与 main 的 `py-3` 强耦合，改动 main 内边距需同步这里。 */}
+      <div className="sticky top-[-12px] z-20 -mx-4 -mt-3 bg-[var(--surface-canvas)] px-4 pt-3 pb-2">
+        <nav
+          aria-label={t("settings.navAria")}
+          className="@container surface-card mx-auto flex w-full max-w-[880px] flex-wrap items-center justify-between gap-x-4 gap-y-2 p-1.5"
+        >
         <div
           ref={tabListRef}
           role="tablist"
@@ -629,9 +655,14 @@ export function SettingsView({
             {activeTabDesc}
           </span>
         </div>
-      </nav>
+        </nav>
+      </div>
 
-      <div className="mt-4">
+      {/* 限宽居中：宽屏下标签与右侧控件原本相距 1100px+，视线要横跨整个窗口才能配对。
+          880px 是「标签 + 说明 + 控件」三者在一次注视内可读的上限。
+          面板列与上面的标签栏共用同一个 max-w，居中对齐。 */}
+      <div className="mx-auto w-full max-w-[880px]">
+        <div className="mt-4">
         {displayTab === "general" && (
           <div
             role="tabpanel"
@@ -1337,37 +1368,46 @@ export function SettingsView({
             aria-labelledby="settings-tab-plugins"
             data-scene-root
             aria-hidden={activeTab === displayTab ? undefined : true}
-            className="space-y-5"
+            className="space-y-3"
           >
-            <section className="space-y-2">
-              <GroupHeading icon={<Puzzle className="h-3.5 w-3.5" aria-hidden="true" />}>
-                {t("settings.group.plugins")}
-              </GroupHeading>
+            {/* 引导入口：压成一行，不再单独占一张大卡 */}
+            {onOpenOnboarding && (
+              <div className="surface-card flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control bg-brand-500/10 text-brand-600 dark:text-brand-400">
+                  <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="card-title truncate">{t("onboarding.settingsBannerTitle")}</div>
+                  <p className="hint-text truncate">{t("onboarding.settingsBannerDesc")}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenOnboarding}
+                  className="btn btn-sm btn-secondary shrink-0"
+                >
+                  {t("onboarding.settingsBannerAction")}
+                </button>
+              </div>
+            )}
 
-              {onOpenOnboarding && (
-                <SettingsCard>
-                  <div className="settings-rows">
-                    <div className="settings-row flex-wrap">
-                      <div className="min-w-0 flex-1">
-                        <div className="card-title">
-                          {t("onboarding.settingsBannerTitle")}
-                        </div>
-                        <p className="mt-0.5 hint-text">
-                          {t("onboarding.settingsBannerDesc")}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={onOpenOnboarding}
-                        className="btn btn-sm btn-secondary shrink-0"
-                      >
-                        {t("onboarding.settingsBannerAction")}
-                      </button>
-                    </div>
-                  </div>
-                </SettingsCard>
-              )}
+            {/* 内部分栏：同屏只展示一个面板，页面不再无限拉长。
+                「已注册适配器」不再是独立区块——它的条目就是插件列表里的
+                出口插件（getVisibleTools 的来源即插件目录 + 适配器清单），
+                单独再列一遍等于让同一个工具在同一屏出现两次。
+                版本号与能力标签已折进插件行本身。 */}
+            <SegmentedControl
+              ariaLabel={t("settings.plugins.sectionAria")}
+              value={pluginSection}
+              onChange={(v) => setPluginSection(v as "list" | "trust")}
+              options={[
+                { value: "list", label: t("settings.plugins.sectionList") },
+                ...(isTauriRuntime
+                  ? [{ value: "trust", label: t("settings.plugins.sectionTrust") }]
+                  : []),
+              ]}
+            />
 
+            {pluginSection === "list" && (
               <PluginCenterCard
                 isTauriRuntime={isTauriRuntime}
                 onToast={showToast}
@@ -1375,38 +1415,9 @@ export function SettingsView({
                   void reloadExternalPlugins();
                 }}
               />
+            )}
 
-              <SettingsCard title={t("settings.plugins.adaptersTitle")}>
-                <div className="settings-rows">
-                  {orderedAdapters.map((ad) => (
-                    <div key={ad.id} className="settings-row">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <ToolBrandIcon toolId={ad.id} size="sm" decorative />
-                        <div className="min-w-0">
-                          <div className="card-title truncate">
-                            {getToolBrandMeta(ad.id, adapters).name}
-                          </div>
-                          <div className="hint-text truncate">
-                            {getToolBrandMeta(ad.id, adapters).tagline}
-                          </div>
-                        </div>
-                      </div>
-                      <span
-                        className="badge badge-neutral shrink-0"
-                        title={
-                          ad.capabilities.supportsDailyClaim
-                            ? t("settings.plugins.capClaim")
-                            : t("settings.plugins.capSwitch")
-                        }
-                      >
-                        v{ad.version}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </SettingsCard>
-
-              {isTauriRuntime && (
+            {pluginSection === "trust" && isTauriRuntime && (
                 <SettingsCard
                   title={t("settings.plugins.trustTitle")}
                   desc={t("settings.plugins.trustDesc")}
@@ -1508,7 +1519,6 @@ export function SettingsView({
                   )}
                 </SettingsCard>
               )}
-            </section>
           </div>
         )}
 
@@ -1559,6 +1569,7 @@ export function SettingsView({
             </section>
           </div>
         )}
+        </div>
       </div>
 
       {/* 备份弹窗挂在根节点而非某个面板里：切换标签页不应把打开中的弹窗卸载掉。 */}

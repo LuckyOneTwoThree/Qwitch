@@ -468,6 +468,64 @@ fn build_credentials_json_bytes(cred: &CredentialEnvelope) -> Result<Vec<u8>, Ad
     }
 }
 
+#[cfg(target_os = "macos")]
+fn write_macos_claude_keychain(raw_json: &str) {
+    let account = std::env::var("USER").unwrap_or_else(|_| "default".to_string());
+    let mut cmd = std::process::Command::new("security");
+    cmd.args([
+        "add-generic-password",
+        "-U",
+        "-s",
+        "Claude Code-credentials",
+        "-a",
+        &account,
+        "-w",
+        raw_json,
+    ]);
+    let _ = crate::platform::run_command_with_timeout(cmd, std::time::Duration::from_secs(5));
+}
+
+fn read_local_claude_profile_identity() -> (Option<String>, Option<String>) {
+    let mut candidates = Vec::new();
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        candidates.push(home.join(".claude.json"));
+    }
+    candidates.push(crate::providers::claude_sub::paths::claude_config_dir().join(".claude.json"));
+
+    for path in candidates {
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(oauth) = val.get("oauthAccount") else {
+            continue;
+        };
+        let uuid = non_empty_str(oauth.get("accountUuid"));
+        let email = non_empty_str(oauth.get("emailAddress"));
+        if uuid.is_some() || email.is_some() {
+            return (uuid, email);
+        }
+    }
+    (None, None)
+}
+
+fn enrich_local_identity(env: &mut CredentialEnvelope) {
+    let (uuid, email) = read_local_claude_profile_identity();
+    if let Some(u) = uuid {
+        env.uid = format!("claude-{u}");
+    } else if let Some(em) = &email {
+        env.uid = em.clone();
+    }
+    if let Some(em) = email {
+        env.display_email = Some(em.clone());
+        if env.display_name.is_none() {
+            env.display_name = Some(em);
+        }
+    }
+}
+
 #[async_trait]
 impl ToolAdapter for ClaudeSubAdapter {
     fn manifest(&self) -> &AdapterManifest {
@@ -476,10 +534,12 @@ impl ToolAdapter for ClaudeSubAdapter {
 
     fn detect_local_active_uid(&self, _host: &dyn PlatformHost) -> Option<String> {
         let raw = std::fs::read_to_string(claude_credentials_path()).ok();
-#[cfg(target_os = "macos")]
+        #[cfg(target_os = "macos")]
         let raw = raw.or_else(read_macos_claude_keychain);
         let raw = raw?;
-        parse_claude_credentials_json(&raw).ok().map(|c| c.uid)
+        let mut env = parse_claude_credentials_json(&raw).ok()?;
+        enrich_local_identity(&mut env);
+        Some(env.uid)
     }
 
     async fn import_from_local(
@@ -488,12 +548,16 @@ impl ToolAdapter for ClaudeSubAdapter {
     ) -> Result<CredentialEnvelope, AdapterError> {
         let path = claude_credentials_path();
         if let Ok(raw) = std::fs::read_to_string(&path) {
-            return parse_claude_credentials_json(&raw);
+            let mut env = parse_claude_credentials_json(&raw)?;
+            enrich_local_identity(&mut env);
+            return Ok(env);
         }
-#[cfg(target_os = "macos")]
+        #[cfg(target_os = "macos")]
         {
             if let Some(raw) = read_macos_claude_keychain() {
-                return parse_claude_credentials_json(&raw);
+                let mut env = parse_claude_credentials_json(&raw)?;
+                enrich_local_identity(&mut env);
+                return Ok(env);
             }
         }
         let client_present = crate::providers::claude_sub::paths::claude_config_dir().exists()
@@ -606,6 +670,20 @@ impl ToolAdapter for ClaudeSubAdapter {
         })
     }
 
+    async fn refresh_credential(
+        &self,
+        cred: &CredentialEnvelope,
+    ) -> Result<Option<CredentialEnvelope>, AdapterError> {
+        self.refresh_credential_inner(cred, false).await
+    }
+
+    async fn force_refresh_credential(
+        &self,
+        cred: &CredentialEnvelope,
+    ) -> Result<Option<CredentialEnvelope>, AdapterError> {
+        self.refresh_credential_inner(cred, true).await
+    }
+
     async fn backup_session(&self, _host: &dyn PlatformHost) -> Result<SessionBackup, AdapterError> {
         let paths: Vec<PathBuf> = vec![claude_credentials_path()];
         backup_files(&paths)
@@ -617,7 +695,79 @@ impl ToolAdapter for ClaudeSubAdapter {
         cred: &CredentialEnvelope,
     ) -> Result<(), AdapterError> {
         let bytes = build_credentials_json_bytes(cred)?;
-        write_private_file_atomic(&claude_credentials_path(), &bytes)
+        write_private_file_atomic(&claude_credentials_path(), &bytes)?;
+        #[cfg(target_os = "macos")]
+        write_macos_claude_keychain(&String::from_utf8_lossy(&bytes));
+        Ok(())
+    }
+}
+
+impl ClaudeSubAdapter {
+    async fn refresh_credential_inner(
+        &self,
+        cred: &CredentialEnvelope,
+        force: bool,
+    ) -> Result<Option<CredentialEnvelope>, AdapterError> {
+        let CredentialPayload::Token {
+            access_token: cur_at,
+            expires_at: cur_exp,
+            ..
+        } = &cred.payload
+        else {
+            return Ok(None);
+        };
+        if !force {
+            if let Some(exp) = cur_exp {
+                if exp - Utc::now().timestamp_millis() > 5 * 60 * 1000 {
+                    return Ok(None);
+                }
+            } else {
+                return Ok(None);
+            }
+        }
+
+        // 只读回吸本机 Claude Code 最新凭据（macOS 优先 Keychain，其次 .credentials.json）
+        #[cfg(target_os = "macos")]
+        let raw = read_macos_claude_keychain()
+            .or_else(|| std::fs::read_to_string(claude_credentials_path()).ok());
+        #[cfg(not(target_os = "macos"))]
+        let raw = std::fs::read_to_string(claude_credentials_path()).ok();
+
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let Ok(mut disk_env) = parse_claude_credentials_json(&raw) else {
+            return Ok(None);
+        };
+        enrich_local_identity(&mut disk_env);
+
+        let same_account = disk_env.uid == cred.uid
+            || (cred.display_email.is_some() && disk_env.display_email == cred.display_email);
+        if !same_account {
+            return Ok(None);
+        }
+
+        let CredentialPayload::Token {
+            access_token: disk_at,
+            expires_at: disk_exp,
+            ..
+        } = &disk_env.payload
+        else {
+            return Ok(None);
+        };
+
+        let is_fresher = disk_at != cur_at
+            || match (*cur_exp, *disk_exp) {
+                (Some(c), Some(d)) => d > c + 30_000,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+        if !is_fresher {
+            return Ok(None);
+        }
+        // 保留库内既有 UID，避免历史账号裂行
+        disk_env.uid = cred.uid.clone();
+        Ok(Some(disk_env))
     }
 }
 

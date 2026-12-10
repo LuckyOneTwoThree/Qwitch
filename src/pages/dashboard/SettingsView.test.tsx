@@ -101,7 +101,9 @@ describe("SettingsView", () => {
     expect(screen.getByText("桌面常驻与启动偏好")).toBeTruthy();
     await openTab(/自动化与日志/, "自动化巡检与每日签到策略");
     await openTab(/客户端环境/, "本机客户端环境探测与路径覆盖");
-    await openTab(/插件中心/, "已注册适配器（内置 + 外部扩展）");
+    // 插件中心默认停在「插件列表」分栏：已注册适配器不再是独立区块
+    // （它的条目就是插件列表里的出口插件，单列一遍等于同一工具出现两次）。
+    await openTab(/插件中心/, "双端插件中心（出口订阅 + 入口 Agent）");
     await openTab(/关于与更新/, "关于 Qwitch");
   });
 
@@ -199,7 +201,10 @@ describe("SettingsView", () => {
       { id: "trae_cn", name: "Reserved", version: "1.0.0", platforms: [], trusted: false, reserved: true, contentHash: "h2", hashMismatch: false },
     ];
     const props = renderView({ externalPlugins: plugins, trustedDraft: ["ext_ok"] });
-    await openTab(/插件中心/, "已注册适配器（内置 + 外部扩展）");
+    await openTab(/插件中心/, "双端插件中心（出口订阅 + 入口 Agent）");
+    // 外部信任是插件中心的第二个分栏：同屏只展示一个面板
+    fireEvent.click(screen.getByRole("radio", { name: /外部信任/ }));
+    await waitFor(() => expect(screen.getByText("外部插件信任管理")).toBeTruthy());
     expect((screen.getByRole("switch", { name: /插件 Reserved/ }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByRole("switch", { name: /停用插件 Ext OK/ }).getAttribute("aria-checked")).toBe("true");
 

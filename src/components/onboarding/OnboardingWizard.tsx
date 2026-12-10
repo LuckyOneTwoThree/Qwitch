@@ -4,7 +4,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
@@ -16,18 +15,15 @@ import {
   Check,
   ChevronDown,
   Compass,
-  Gauge,
   Globe2,
   KeyRound,
-  Layers,
   Loader2,
   Lock,
   Moon,
-  Plug,
-  Radar,
+  Search,
   ShieldCheck,
-  Sparkles,
   Sun,
+  Upload,
 } from "lucide-react";
 import {
   getPluginCatalog,
@@ -40,6 +36,7 @@ import {
   getResolvedLocale,
   setGlobalLocale,
   useI18n,
+  type LocalePreference,
   type MessageKey,
   type TranslationVars,
 } from "../../i18n";
@@ -49,6 +46,7 @@ import { QwitchLogo, ToolBrandIcon } from "../ToolBrandIcon";
 import { WindowsWindowControls } from "../WindowsWindowControls";
 import { EASE, gsap, MOTION, prefersReducedMotion, useGSAP } from "../ui/gsap";
 import { useRovingTablist } from "../ui/useRovingTablist";
+import { useSlidingIndicator } from "../ui/useSlidingIndicator";
 import {
   CHINA_EGRESS_IDS,
   computePresetSelection,
@@ -65,6 +63,9 @@ export interface OnboardingWizardProps {
   detectedAgentIds: ReadonlySet<string>;
   theme?: "light" | "dark";
   onToggleTheme?: () => void;
+  onSelectLocale?: (locale: LocalePreference) => void;
+  onRestoreBackup?: () => void;
+  suspendShortcuts?: boolean;
   onComplete: () => void;
   onSkip: () => void;
   onToast?: (message: string, tone?: "success" | "error" | "warning" | "info") => void;
@@ -74,29 +75,9 @@ type WizardStep = 0 | 1 | 2;
 type EgressFilter = "all" | "global" | "china";
 type Translate = (key: MessageKey, vars?: TranslationVars) => string;
 
-/* ---------------------------------------------------------------------------
- * 45° 错位互锁（Offset Interlock）几何常量
- *
- * Qwitch 图腾 = 深炭黑主弧 + 翡翠绿 45° 错位尖角半体。index.css 的
- * .qwt-cut-tr / .qwt-cut-bl 用 clip-path 裁掉卡片的一角；本文件用同样大小的
- * 楔形（wedge）把那个缺口「填」上——于是卡片与品牌尖角互锁，而不是贴图。
- * 边长必须与 index.css 的 --qwt-cut（9px）一致，否则楔形会溢出缺口。
- * ------------------------------------------------------------------------- */
-const CUT = 9;
+/** 本机网关地址：拓扑栏与窄屏摘要条共用同一份文案来源。 */
+const GATEWAY_ADDR = "127.0.0.1:8187";
 
-/** 右上角楔形：补上 .qwt-cut-tr 裁掉的三角。 */
-const WEDGE_TR: CSSProperties = {
-  clipPath: "polygon(0 0, 100% 0, 100% 100%)",
-  backgroundImage:
-    "linear-gradient(135deg, var(--color-brand-400), var(--color-brand-600))",
-};
-
-/** 左下角楔形：补上 .qwt-cut-bl 裁掉的三角（与 .qwt-cut-tr 互为互锁的一对）。 */
-const WEDGE_BL: CSSProperties = {
-  clipPath: "polygon(0 0, 0 100%, 100% 100%)",
-  backgroundImage:
-    "linear-gradient(225deg, var(--color-brand-400), var(--color-brand-600))",
-};
 
 function protocolLabel(protocol?: string): string {
   switch (protocol) {
@@ -125,93 +106,176 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
   return !!target.closest('button, a, input, select, textarea, [role="button"], [role="tab"]');
 }
 
+/** 搜索过滤：大小写不敏感，命中任一字段即可。 */
+function matchesQuery(query: string, fields: ReadonlyArray<string | undefined>): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return fields.some((field) => (field ?? "").toLowerCase().includes(q));
+}
+
+/* ---------------------------------------------------------------------------
+ * 选择圈（Selection Mark）
+ *
+ * Step 0 的预设行与 Step 1/2 的工具行共用同一套「单选」视觉语言：
+ * 未选 = 空心描边圈；选中 = 品牌实心圈 + 内嵌 Check 勾。
+ * 状态不靠颜色单独表达——勾的形状本身就是可读的差异。
+ * ------------------------------------------------------------------------- */
+function SelectionMark({ active }: { active: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors duration-150 ${
+        active
+          ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500"
+          : "border-zinc-300 bg-white/70 dark:border-zinc-600 dark:bg-zinc-900/60"
+      }`}
+    >
+      {active && <Check className="h-2.5 w-2.5" strokeWidth={3.2} />}
+    </span>
+  );
+}
+
 /* ---------------------------------------------------------------------------
  * 拓扑节点
  *
- * 拓扑里的每一个上游 / Agent 都用 .qwt-node 标记：深色圆核 + 翡翠 45° 楔形，
- * 与图腾同源。选中态由「亮起 / 熄灭」表达（GSAP 只动 opacity / scale），
- * 而不是靠彩色块堆砌。
+ * 节点用真实品牌图标（订阅源走 ToolBrandIcon，Agent 走 AgentBrandIcon），
+ * 不再是空心小圆点。选中态由「品牌描边 + 翡翠角标」表达，
+ * 未选中由「灰度 + 透明度 + 无角标」表达——三者叠加，状态不只靠颜色。
  * ------------------------------------------------------------------------- */
 function TopoNode({
   id,
   kind,
   label,
   active,
+  detected = false,
 }: {
   id: string;
   kind: "egress" | "ingress";
   label: string;
   active: boolean;
+  detected?: boolean;
 }) {
   return (
     <span
       data-topo-node={id}
       data-topo-kind={kind}
-      className={`inline-flex max-w-full items-center gap-1.5 rounded-md border px-1.5 py-1 text-label-xs font-medium transition-colors duration-150 ${
+      title={label}
+      aria-label={label}
+      className={`relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-transform duration-150 ${
         active
-          ? "border-emerald-500/45 bg-emerald-500/[0.08] text-zinc-900 dark:border-emerald-400/40 dark:bg-emerald-500/[0.1] dark:text-zinc-100"
-          : "border-zinc-200/80 bg-white/70 text-zinc-500 opacity-[0.45] dark:border-white/[0.08] dark:bg-zinc-900/60 dark:text-zinc-400"
+          ? "border-zinc-200/85 bg-white shadow-2xs hover:-translate-y-0.5 dark:border-white/[0.1] dark:bg-zinc-900"
+          : "border-zinc-200/60 bg-white/50 opacity-45 grayscale dark:border-white/[0.06] dark:bg-zinc-900/40"
       }`}
     >
-      <span className="qwt-node h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-      <span className="truncate">{label}</span>
+      {kind === "egress" ? (
+        <ToolBrandIcon toolId={id} size="sm" />
+      ) : (
+        <AgentBrandIcon agentId={id as AgentIconKind} size="sm" />
+      )}
+      {detected && (
+        <span
+          aria-hidden="true"
+          className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-zinc-900"
+        />
+      )}
     </span>
   );
 }
 
-/** 45° 折角连接线：呼应图腾的错位尖角，代替呆板的直线箭头。 */
-function TopologyConnector({ link }: { link: "upstream" | "agent" }) {
+/** 5 路贝塞尔汇流/分流导管：上方多节点汇入网关，网关再分流到下方多 Agent。 */
+function TopologyConnector({
+  link,
+  activeCount,
+}: {
+  link: "upstream" | "agent";
+  activeCount: number;
+}) {
+  const anchors = [28, 74, 120, 166, 212] as const;
+  const litIndices: ReadonlyArray<number> =
+    activeCount <= 0
+      ? []
+      : activeCount === 1
+        ? [2]
+        : activeCount === 2
+          ? [1, 3]
+          : activeCount === 3
+            ? [1, 2, 3]
+            : activeCount === 4
+              ? [0, 1, 3, 4]
+              : [0, 1, 2, 3, 4];
+
   return (
-    <div data-topo-link={link} className="flex justify-center py-1" aria-hidden="true">
-      <svg width="28" height="30" viewBox="0 0 28 30" fill="none" className="text-emerald-500/70">
-        <path
-          d="M14 0V11L7 18V25"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M7 25L3.5 21.5M7 25L10.5 21.5"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
+    <div data-topo-link={link} className="relative h-9 w-full select-none" aria-hidden="true">
+      <svg
+        viewBox="0 0 240 36"
+        preserveAspectRatio="none"
+        fill="none"
+        className="h-full w-full overflow-visible"
+      >
+        {anchors.map((x, idx) => {
+          const isLit = litIndices.includes(idx);
+          const d =
+            link === "upstream"
+              ? `M ${x} 0 C ${x} 20, 120 16, 120 36`
+              : `M 120 0 C 120 20, ${x} 16, ${x} 36`;
+          return (
+            <g key={x}>
+              <path
+                d={d}
+                stroke="currentColor"
+                strokeWidth={isLit ? 1.5 : 1}
+                className={
+                  isLit
+                    ? "text-emerald-500/30 dark:text-emerald-400/30"
+                    : "text-zinc-200/80 dark:text-white/[0.07]"
+                }
+              />
+              {isLit && (
+                <path
+                  d={d}
+                  stroke="currentColor"
+                  strokeWidth={1.75}
+                  strokeLinecap="round"
+                  strokeDasharray="4 20"
+                  className="qw-topo-flow text-emerald-500/85 dark:text-emerald-400/85"
+                />
+              )}
+            </g>
+          );
+        })}
       </svg>
     </div>
   );
 }
 
-/* ---------------------------------------------------------------------------
- * 拓扑预览栏（贯穿三步）
- *
- * 「订阅源 → 本机网关 → Agent」这条链路是本页最有价值的设计资产，
- * 因此三步都常驻右侧（lg+）。窄窗下由窄屏摘要条接管，绝不让用户
- * 只看到「一个数字」。
- * ------------------------------------------------------------------------- */
 function TopologyRail({
   t,
   egressPlugins,
   ingressPlugins,
   selectedEgress,
   selectedIngress,
+  detectedAgentIds,
+  activeStep = 0,
 }: {
   t: Translate;
   egressPlugins: PluginItemDto[];
   ingressPlugins: PluginItemDto[];
   selectedEgress: ReadonlySet<string>;
   selectedIngress: ReadonlySet<string>;
+  detectedAgentIds: ReadonlySet<string>;
+  activeStep?: WizardStep;
 }) {
   const selectedEgressList = egressPlugins.filter((p) => selectedEgress.has(p.id));
   const selectedIngressList = ingressPlugins.filter((p) => selectedIngress.has(p.id));
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-6">
+    <div className="flex min-h-0 flex-1 flex-col bg-zinc-50/60 px-5 py-5 dark:bg-zinc-950/70">
       <div className="flex items-center justify-between gap-2">
-        <span className="card-title">{t("onboarding.topologyTitle")}</span>
-        <span className="shrink-0 rounded-full bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/18 dark:text-emerald-300">
-          127.0.0.1:8187
+        <span className="text-[13px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+          {t("onboarding.topologyTitle")}
+        </span>
+        <span className="shrink-0 rounded-full bg-emerald-500/12 px-2 py-0.5 font-mono text-[10.5px] font-medium text-emerald-700 dark:bg-emerald-500/18 dark:text-emerald-300">
+          {GATEWAY_ADDR}
         </span>
       </div>
       <p className="mt-1 text-label-xs text-zinc-500 dark:text-zinc-400">
@@ -219,93 +283,129 @@ function TopologyRail({
       </p>
 
       <div className="mt-4 min-h-0 flex-1 overflow-y-auto pr-0.5">
-        {/* 上游：订阅与资产 */}
-        <div className="rounded-card border border-zinc-200/80 bg-zinc-50/80 p-3.5 dark:border-white/[0.07] dark:bg-white/[0.025]">
+        {/* 上游：订阅与资产（纯图标矩阵，最多展示 8 个 + 溢出计数） */}
+        <div
+          className={`rounded-xl border bg-white/85 p-3.5 transition-[border-color,box-shadow,background-color] duration-300 dark:bg-white/[0.025] ${
+            activeStep === 1
+              ? "border-emerald-500/45 shadow-[0_4px_18px_-8px_rgba(16,185,129,0.28)] dark:border-emerald-400/40"
+              : "border-zinc-200/80 shadow-2xs dark:border-white/[0.07]"
+          }`}
+        >
           <div className="flex items-center justify-between text-label-xs text-zinc-500 dark:text-zinc-400">
             <span>{t("onboarding.topologyUpstreams")}</span>
-            <span className="tabular-nums">
+            <span className="font-medium tabular-nums text-zinc-700 dark:text-zinc-300">
               {selectedEgressList.length}/{egressPlugins.length}
             </span>
           </div>
-          <div className="mt-2.5 flex flex-wrap gap-1.5">
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
             {egressPlugins.length === 0 || selectedEgressList.length === 0 ? (
               <span className="text-label-xs text-zinc-400 dark:text-zinc-500">
                 {t("onboarding.topologyEmptyUpstreams")}
               </span>
             ) : (
-              egressPlugins.map((p) => (
-                <TopoNode
-                  key={p.id}
-                  id={p.id}
-                  kind="egress"
-                  label={getToolBrandMeta(p.id).name}
-                  active={selectedEgress.has(p.id)}
-                />
-              ))
+              <>
+                {selectedEgressList.slice(0, 8).map((p) => (
+                  <TopoNode
+                    key={p.id}
+                    id={p.id}
+                    kind="egress"
+                    label={getToolBrandMeta(p.id).name}
+                    active
+                  />
+                ))}
+                {selectedEgressList.length > 8 && (
+                  <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-200/80 bg-zinc-100/80 text-[11px] font-semibold tabular-nums text-zinc-600 dark:border-white/[0.08] dark:bg-white/[0.06] dark:text-zinc-300">
+                    +{selectedEgressList.length - 8}
+                  </span>
+                )}
+                <span
+                  title={t("onboarding.topologyApiPresets")}
+                  aria-label={t("onboarding.topologyApiPresets")}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-dashed border-zinc-300/90 text-zinc-400 dark:border-white/[0.12] dark:text-zinc-500"
+                >
+                  <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                </span>
+              </>
             )}
-            <span className="inline-flex items-center gap-1 rounded-md border border-dashed border-zinc-300 px-2 py-1 text-label-xs text-zinc-500 dark:border-white/[0.12] dark:text-zinc-400">
-              <KeyRound className="h-3 w-3" />
-              {t("onboarding.topologyApiPresets")}
-            </span>
           </div>
         </div>
 
-        <TopologyConnector link="upstream" />
+        <TopologyConnector link="upstream" activeCount={selectedEgressList.length} />
 
-        {/* 本机网关：错位互锁的枢纽（左下切口 + 翡翠楔形） */}
-        <div className="relative">
-          <div className="qwt-cut-bl rounded-card border border-emerald-500/40 bg-emerald-500/[0.06] p-3.5 dark:border-emerald-400/35 dark:bg-emerald-500/[0.08]">
-            <div className="flex items-center gap-2.5">
-              <span className="qwt-node h-7 w-7 shrink-0" aria-hidden="true">
-                <ShieldCheck className="h-4 w-4" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="card-title">{t("onboarding.topologyCore")}</div>
-                <div className="font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
-                  AES-256-GCM · 3-Protocol IR · 429 Failover
-                </div>
+        {/* 中枢：本机网关（带上下物理汇流/分流端口点） */}
+        <div className="relative rounded-xl border border-emerald-500/35 bg-gradient-to-br from-emerald-500/[0.08] via-teal-500/[0.04] to-transparent p-3.5 shadow-[0_2px_12px_-6px_rgba(16,185,129,0.25)] dark:border-emerald-400/30 dark:from-emerald-500/[0.12]">
+          <span
+            aria-hidden="true"
+            className="absolute -top-1 left-1/2 h-2 w-2 -translate-x-1/2 rounded-full bg-emerald-500 ring-2 ring-zinc-50 dark:ring-zinc-950"
+          />
+          <span
+            aria-hidden="true"
+            className="absolute -bottom-1 left-1/2 h-2 w-2 -translate-x-1/2 rounded-full bg-emerald-500 ring-2 ring-zinc-50 dark:ring-zinc-950"
+          />
+          <div className="flex items-center gap-3">
+            <span
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white shadow-2xs dark:bg-emerald-500 dark:text-zinc-950"
+              aria-hidden="true"
+            >
+              <ShieldCheck className="h-4 w-4" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13px] font-semibold text-zinc-900 dark:text-zinc-50">
+                {t("onboarding.topologyCore")}
+              </div>
+              <div className="truncate font-mono text-[10.5px] text-emerald-700 dark:text-emerald-300">
+                AES-256-GCM · 3-Protocol IR
               </div>
             </div>
           </div>
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute bottom-0 left-0"
-            style={{ ...WEDGE_BL, width: CUT, height: CUT }}
-          />
         </div>
 
-        <TopologyConnector link="agent" />
+        <TopologyConnector link="agent" activeCount={selectedIngressList.length} />
 
-        {/* 下游：已接入的 Agent */}
-        <div className="rounded-card border border-zinc-200/80 bg-zinc-50/80 p-3.5 dark:border-white/[0.07] dark:bg-white/[0.025]">
+        {/* 下游：已接入的 Agent（纯图标矩阵，最多展示 8 个 + 溢出计数） */}
+        <div
+          className={`rounded-xl border bg-white/85 p-3.5 transition-[border-color,box-shadow,background-color] duration-300 dark:bg-white/[0.025] ${
+            activeStep === 2
+              ? "border-emerald-500/45 shadow-[0_4px_18px_-8px_rgba(16,185,129,0.28)] dark:border-emerald-400/40"
+              : "border-zinc-200/80 shadow-2xs dark:border-white/[0.07]"
+          }`}
+        >
           <div className="flex items-center justify-between text-label-xs text-zinc-500 dark:text-zinc-400">
             <span>{t("onboarding.topologyAgents")}</span>
-            <span className="tabular-nums">
+            <span className="font-medium tabular-nums text-zinc-700 dark:text-zinc-300">
               {selectedIngressList.length}/{ingressPlugins.length}
             </span>
           </div>
-          <div className="mt-2.5 flex flex-wrap gap-1.5">
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
             {ingressPlugins.length === 0 || selectedIngressList.length === 0 ? (
               <span className="text-label-xs text-zinc-400 dark:text-zinc-500">
                 {t("onboarding.topologyEmpty")}
               </span>
             ) : (
-              ingressPlugins.map((p) => (
-                <TopoNode
-                  key={p.id}
-                  id={p.id}
-                  kind="ingress"
-                  label={getAgentDisplayName(p.id, getToolBrandMeta(p.id).name)}
-                  active={selectedIngress.has(p.id)}
-                />
-              ))
+              <>
+                {selectedIngressList.slice(0, 8).map((p) => (
+                  <TopoNode
+                    key={p.id}
+                    id={p.id}
+                    kind="ingress"
+                    label={getAgentDisplayName(p.id, getToolBrandMeta(p.id).name)}
+                    active
+                    detected={detectedAgentIds.has(p.id)}
+                  />
+                ))}
+                {selectedIngressList.length > 8 && (
+                  <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-200/80 bg-zinc-100/80 text-[11px] font-semibold tabular-nums text-zinc-600 dark:border-white/[0.08] dark:bg-white/[0.06] dark:text-zinc-300">
+                    +{selectedIngressList.length - 8}
+                  </span>
+                )}
+              </>
             )}
           </div>
         </div>
       </div>
 
-      <div className="mt-4 flex items-center gap-2 border-t border-zinc-200/70 pt-3.5 text-label-xs text-zinc-500 dark:border-white/[0.07] dark:text-zinc-400">
-        <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+      <div className="mt-4 flex items-start gap-2 border-t border-zinc-200/70 pt-3.5 text-label-xs leading-relaxed text-zinc-500 dark:border-white/[0.07] dark:text-zinc-400">
+        <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
         <span>{t("onboarding.topologyPrivacy")}</span>
       </div>
     </div>
@@ -318,21 +418,28 @@ export function OnboardingWizard({
   detectedAgentIds,
   theme = "light",
   onToggleTheme,
+  onSelectLocale,
+  onRestoreBackup,
+  suspendShortcuts = false,
   onComplete,
   onSkip,
   onToast,
 }: OnboardingWizardProps) {
   const { t } = useI18n();
   const locale = getResolvedLocale();
+
   const catalogEntries = usePluginCatalog();
   const isMac = useMemo(() => isMacPlatform(), []);
   const isWindows = useMemo(() => isWindowsPlatform(), []);
 
   const [step, setStep] = useState<WizardStep>(0);
+  const [pendingStep, setPendingStep] = useState<WizardStep | null>(null);
+  const visualStep: WizardStep = pendingStep ?? step;
   const [plugins, setPlugins] = useState<PluginItemDto[]>([]);
   const [loadingPlugins, setLoadingPlugins] = useState(false);
   const [saving, setSaving] = useState(false);
   const [egressFilter, setEgressFilter] = useState<EgressFilter>("all");
+  const [query, setQuery] = useState("");
   const [activePreset, setActivePreset] = useState<OnboardingPresetId>(() =>
     locale === "en" ? "global" : "china"
   );
@@ -347,7 +454,7 @@ export function OnboardingWizard({
   useEffect(() => () => dragCleanupRef.current?.(), []);
 
   const onHeaderMouseDown = (e: ReactMouseEvent<HTMLElement>) => {
-    if (e.button !== 0 || isInteractiveTarget(e.target) || !isTauriRuntime) return;
+    if (e.button !== 0 || e.detail >= 2 || isInteractiveTarget(e.target) || !isTauriRuntime) return;
     dragCleanupRef.current?.();
     const startX = e.clientX;
     const startY = e.clientY;
@@ -372,6 +479,22 @@ export function OnboardingWizard({
     window.addEventListener("blur", cleanup);
   };
 
+  const onHeaderDoubleClick = (e: ReactMouseEvent<HTMLElement>) => {
+    if (isInteractiveTarget(e.target) || !isTauriRuntime) return;
+    void (async () => {
+      try {
+        const win = getCurrentWindow();
+        if (await win.isMaximized()) {
+          await win.unmaximize();
+        } else {
+          await win.maximize();
+        }
+      } catch {
+        /* ignore */
+      }
+    })();
+  };
+
   const builtinEgress = useMemo(
     () =>
       plugins.filter(
@@ -386,6 +509,30 @@ export function OnboardingWizard({
         (p) => p.source === "builtin" && (p.kind === "ingress" || p.kind === "hybrid")
       ),
     [plugins]
+  );
+
+  /** Step 1 的工具行数据：品牌元信息（文案与图标都来自单一真相源）。 */
+  const egressRows = useMemo(
+    () =>
+      builtinEgress.map((p) => ({
+        plugin: p,
+        brand: getToolBrandMeta(p.id),
+      })),
+    [builtinEgress]
+  );
+
+  /** Step 2 的 Agent 行数据：展示名 + 品牌元信息。 */
+  const ingressRows = useMemo(
+    () =>
+      builtinIngress.map((p) => {
+        const brand = getToolBrandMeta(p.id);
+        return {
+          plugin: p,
+          brand,
+          displayName: getAgentDisplayName(p.id, brand.name),
+        };
+      }),
+    [builtinIngress]
   );
 
   const filteredEgress = useMemo(() => {
@@ -415,7 +562,10 @@ export function OnboardingWizard({
   useEffect(() => {
     if (!open) return;
     setStep(0);
+    setPendingStep(null);
+    hasEnteredRef.current = false;
     setEgressFilter("all");
+    setQuery("");
     setNarrowExpanded(false);
     setEscHint(false);
     let cancelled = false;
@@ -523,48 +673,81 @@ export function OnboardingWizard({
   /* -------------------------------------------------------------------------
    * 步骤切换编排
    *
-   * 头部（标题 + 计数 / 筛选控件）与内容区挂在同一套 GSAP 编排里：
-   * 前进时新内容自下向上进场、上一步内容向上退场；
-   * 后退时新内容自上而下进场、旧内容向下退场。
+   * 头部（标题 + 计数 / 筛选控件）与内容区挂在同一套 GSAP 水平方向性编排里：
+   * 前进时旧内容向左轻滑退场、新内容自右向左进场；后退时方向镜像翻转。
+   * 顶部步骤指示器通过 pendingStep 零延迟滑动，消除等待退场的滞后感；
+   * 退场 onComplete 不清空内联样式，避免新旧节点交接时出现 1 帧回闪。
    * 只动 transform / opacity，单次交互 ≤ 420ms。
    * ---------------------------------------------------------------------- */
   const stageRef = useRef<HTMLDivElement>(null);
   const directionRef = useRef<1 | -1>(1);
+  const hasEnteredRef = useRef(false);
   const transitionRef = useRef<ReturnType<typeof gsap.to> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      transitionRef.current?.kill();
+      transitionRef.current = null;
+    };
+  }, []);
 
   const gotoStep = useCallback(
     (next: WizardStep) => {
       setEscHint(false);
-      if (next === step) return;
-      directionRef.current = next > step ? 1 : -1;
+      if (next === visualStep) return;
 
       const root = stageRef.current;
       const scenes = root
         ? Array.from(root.querySelectorAll<HTMLElement>("[data-scene-root]"))
         : [];
+
+      if (next === step && pendingStep !== null) {
+        transitionRef.current?.kill();
+        transitionRef.current = null;
+        setPendingStep(null);
+        if (scenes.length > 0) {
+          gsap.to(scenes, {
+            opacity: 1,
+            x: 0,
+            duration: 0.14,
+            ease: EASE.outFast,
+            overwrite: "auto",
+            clearProps: "transform,opacity",
+          });
+        }
+        return;
+      }
+
+      directionRef.current = next > step ? 1 : -1;
+
       if (scenes.length === 0 || prefersReducedMotion()) {
+        setPendingStep(null);
         setStep(next);
         return;
       }
 
+      setPendingStep(next);
       transitionRef.current?.kill();
       transitionRef.current = gsap.to(scenes, {
         opacity: 0,
-        y: directionRef.current > 0 ? -10 : 10,
-        duration: MOTION.fast,
-        ease: EASE.outFast,
+        x: directionRef.current > 0 ? -20 : 20,
+        duration: 0.13,
+        ease: "power2.in",
         overwrite: "auto",
         onComplete: () => {
+          transitionRef.current = null;
+          setPendingStep(null);
           setStep(next);
         },
       });
     },
-    [step]
+    [step, visualStep, pendingStep]
   );
 
-  /** 进场：头部与内容区同一条 timeline，方向随前进 / 后退翻转。 */
+  /** 进场：首次挂载垂直轻落；步骤切换使用水平视差 + 行微错落。 */
   useGSAP(
     () => {
+      if (loadingPlugins) return;
       const root = stageRef.current;
       if (!root) return;
       const head = root.querySelector<HTMLElement>('[data-scene-root="head"]');
@@ -572,26 +755,96 @@ export function OnboardingWizard({
       const targets = [head, body].filter((el): el is HTMLElement => Boolean(el));
       if (targets.length === 0) return;
 
+      const items = Array.from(root.querySelectorAll<HTMLElement>("[data-step-item]")).slice(0, 8);
+
       if (prefersReducedMotion()) {
-        gsap.set(targets, { opacity: 1, y: 0 });
+        gsap.set(targets, { opacity: 1, x: 0, y: 0 });
+        if (items.length > 0) gsap.set(items, { x: 0, y: 0 });
+        hasEnteredRef.current = true;
         return;
       }
 
-      const offset = directionRef.current > 0 ? 12 : -12;
-      const timeline = gsap.timeline();
-      timeline.fromTo(
-        targets,
-        { opacity: 0, y: offset },
-        {
-          opacity: 1,
-          y: 0,
-          duration: MOTION.base,
-          ease: EASE.soft,
-          stagger: 0.04,
-          overwrite: "auto",
-          clearProps: "transform,opacity",
+      if (!hasEnteredRef.current) {
+        hasEnteredRef.current = true;
+        const timeline = gsap.timeline();
+        timeline.fromTo(
+          targets,
+          { opacity: 0, y: 10 },
+          {
+            opacity: 1,
+            y: 0,
+            duration: 0.28,
+            ease: EASE.soft,
+            stagger: 0.04,
+            overwrite: "auto",
+            clearProps: "transform,opacity",
+          }
+        );
+        if (items.length > 0) {
+          timeline.fromTo(
+            items,
+            { y: 8 },
+            {
+              y: 0,
+              duration: 0.24,
+              ease: EASE.soft,
+              stagger: 0.025,
+              overwrite: "auto",
+              clearProps: "transform",
+            },
+            0.04
+          );
         }
-      );
+        return;
+      }
+
+      const dir = directionRef.current;
+      const timeline = gsap.timeline();
+      if (head) {
+        timeline.fromTo(
+          head,
+          { opacity: 0, x: dir * 20 },
+          {
+            opacity: 1,
+            x: 0,
+            duration: 0.26,
+            ease: EASE.soft,
+            overwrite: "auto",
+            clearProps: "transform,opacity",
+          },
+          0
+        );
+      }
+      if (body) {
+        timeline.fromTo(
+          body,
+          { opacity: 0, x: dir * 30 },
+          {
+            opacity: 1,
+            x: 0,
+            duration: 0.28,
+            ease: EASE.soft,
+            overwrite: "auto",
+            clearProps: "transform,opacity",
+          },
+          0.03
+        );
+      }
+      if (items.length > 0) {
+        timeline.fromTo(
+          items,
+          { x: dir * 10 },
+          {
+            x: 0,
+            duration: 0.24,
+            ease: EASE.soft,
+            stagger: 0.018,
+            overwrite: "auto",
+            clearProps: "transform",
+          },
+          0.04
+        );
+      }
     },
     { dependencies: [step, loadingPlugins], scope: stageRef }
   );
@@ -646,8 +899,9 @@ export function OnboardingWizard({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || suspendShortcuts) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key === "Escape") {
         e.preventDefault();
         if (step > 0) {
@@ -668,15 +922,25 @@ export function OnboardingWizard({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, step, saving, handleFinish, gotoStep, onToast, t]);
+  }, [open, suspendShortcuts, step, saving, handleFinish, gotoStep, onToast, t]);
 
   const tabListRef = useRef<HTMLDivElement>(null);
   const roving = useRovingTablist(
     ["0", "1", "2"],
-    String(step),
+    String(visualStep),
     (id) => gotoStep(Number(id) as WizardStep),
     tabListRef
   );
+  const stepperIndicator = useSlidingIndicator(
+    tabListRef,
+    String(visualStep),
+    `${locale}:${visualStep}`
+  );
+
+  /** 切步骤时清掉搜索词，避免上一屏的过滤条件残留到下一屏。 */
+  useEffect(() => {
+    setQuery("");
+  }, [step]);
 
   if (!open) return null;
 
@@ -707,36 +971,53 @@ export function OnboardingWizard({
   const selectedEgressList = builtinEgress.filter((p) => selectedEgress.has(p.id));
   const selectedIngressList = builtinIngress.filter((p) => selectedIngress.has(p.id));
 
-  const presetCards: Array<{
+  /* ---------------------------------------------------------------------------
+   * Step 0 的起点预设：2x2 舒展双层卡片（零截断）。
+   * ------------------------------------------------------------------------- */
+  const detectedIds = Array.from(detectedAgentIds);
+  const detectedLead = detectedIds[0];
+
+  const presetRows: Array<{
     id: OnboardingPresetId;
     title: string;
-    desc: string;
-    icon: ReactNode;
+    subtitle: string;
+    lead: ReactNode;
+    previewKind: "tool" | "agent";
     previewIds: readonly string[];
     badge?: string;
   }> = [
     {
       id: "global",
       title: t("onboarding.preset.globalTitle"),
-      desc: t("onboarding.preset.globalDesc"),
-      icon: <Globe2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />,
-      previewIds: INTERNATIONAL_EGRESS_IDS,
+      subtitle: t("onboarding.preset.globalShort"),
+      lead: <ToolBrandIcon toolId="codex_sub" size="xs" />,
+      previewKind: "tool",
+      previewIds: INTERNATIONAL_EGRESS_IDS.filter((id) => id !== "codex_sub").slice(0, 4),
       badge: locale === "en" ? t("onboarding.recommended") : undefined,
     },
     {
       id: "china",
       title: t("onboarding.preset.chinaTitle"),
-      desc: t("onboarding.preset.chinaDesc"),
-      icon: <Sparkles className="h-4 w-4 text-teal-600 dark:text-teal-400" />,
-      previewIds: CHINA_EGRESS_IDS.slice(0, 4),
+      subtitle: t("onboarding.preset.chinaShort"),
+      lead: <ToolBrandIcon toolId="trae_cn" size="xs" />,
+      previewKind: "tool",
+      previewIds: CHINA_EGRESS_IDS.filter((id) => id !== "trae_cn").slice(0, 4),
       badge: locale !== "en" ? t("onboarding.recommended") : undefined,
     },
     {
       id: "detected",
       title: t("onboarding.preset.detectedTitle"),
-      desc: t("onboarding.preset.detectedDesc", { count: detectedAgentIds.size }),
-      icon: <Radar className="h-4 w-4 text-sky-600 dark:text-sky-400" />,
-      previewIds: Array.from(detectedAgentIds).slice(0, 4),
+      subtitle:
+        detectedAgentIds.size > 0
+          ? t("onboarding.preset.detectedShort")
+          : t("onboarding.preset.detectedEmpty"),
+      lead: detectedLead ? (
+        <AgentBrandIcon agentId={detectedLead as AgentIconKind} size="xs" />
+      ) : (
+        <QwitchLogo size="sm" />
+      ),
+      previewKind: "agent",
+      previewIds: detectedIds.slice(1, 5),
       badge:
         detectedAgentIds.size > 0
           ? t("onboarding.detectedCountBadge", { count: detectedAgentIds.size })
@@ -745,8 +1026,9 @@ export function OnboardingWizard({
     {
       id: "all",
       title: t("onboarding.preset.allTitle"),
-      desc: t("onboarding.preset.allDesc"),
-      icon: <Layers className="h-4 w-4 text-zinc-600 dark:text-zinc-300" />,
+      subtitle: t("onboarding.preset.allShort"),
+      lead: <QwitchLogo size="sm" />,
+      previewKind: "tool",
       previewIds: ["codex_sub", "github_copilot", "trae_cn", "qoder_cn"],
     },
   ];
@@ -772,10 +1054,10 @@ export function OnboardingWizard({
       aria-label={t("onboarding.dialogAria")}
       className="relative flex h-full w-full flex-col overflow-hidden bg-[#FAFBFB] text-zinc-900 select-none dark:bg-[#090A0C] dark:text-zinc-100"
     >
-      {/* Subtle architectural dot-grid + horizon emerald glow（radial-gradient，无 backdrop-filter / blur） */}
+      {/* Subtle architectural dot-grid + horizon emerald glow */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 opacity-[0.45] dark:opacity-[0.22]"
+        className="pointer-events-none absolute inset-0 opacity-[0.28] dark:opacity-[0.14]"
         style={{
           backgroundImage:
             "radial-gradient(circle at 1px 1px, rgb(148 163 184 / 0.35) 1px, transparent 0)",
@@ -784,16 +1066,17 @@ export function OnboardingWizard({
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -top-40 left-1/2 h-[420px] w-[860px] -translate-x-1/2 opacity-[0.45] dark:opacity-[0.22]"
+        className="pointer-events-none absolute -top-40 left-1/2 h-[420px] w-[860px] -translate-x-1/2 opacity-[0.42] dark:opacity-[0.2]"
         style={{
           backgroundImage:
-            "radial-gradient(ellipse 50% 50% at 50% 50%, rgb(16 185 129 / 0.32), rgb(45 212 191 / 0.12) 45%, transparent 72%)",
+            "radial-gradient(ellipse 50% 50% at 50% 50%, rgb(16 185 129 / 0.3), rgb(45 212 191 / 0.1) 45%, transparent 72%)",
         }}
       />
 
       {/* Borderless Native Window Header */}
       <header
         onMouseDown={onHeaderMouseDown}
+        onDoubleClick={onHeaderDoubleClick}
         className={`relative z-20 flex h-10 shrink-0 items-center justify-between border-b border-zinc-200/70 bg-white pr-3 dark:border-white/[0.07] dark:bg-zinc-950 ${
           isTauriRuntime && isMac ? "pl-[82px]" : "pl-4"
         }`}
@@ -818,12 +1101,22 @@ export function OnboardingWizard({
             aria-label={t("onboarding.stepperAria")}
             ref={tabListRef}
             onKeyDown={roving.onKeyDown}
-            className="flex h-full items-center gap-0.5"
+            className="relative flex h-full items-center gap-0.5"
           >
+            {stepperIndicator.ready && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 bottom-0 left-0 rounded-full bg-white shadow-2xs transition-[transform,width] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] dark:bg-zinc-800"
+                style={{
+                  width: stepperIndicator.width,
+                  transform: `translate3d(${stepperIndicator.left}px, 0, 0)`,
+                }}
+              />
+            )}
             {stepLabels.map((label, idx) => {
               const tabId = String(idx);
-              const isCurrent = step === idx;
-              const isDone = step > idx;
+              const isCurrent = visualStep === idx;
+              const isDone = visualStep > idx;
               return (
                 <button
                   key={tabId}
@@ -835,9 +1128,11 @@ export function OnboardingWizard({
                   data-tab-key={tabId}
                   tabIndex={roving.tabIndexFor(tabId)}
                   onClick={() => gotoStep(idx as WizardStep)}
-                  className={`inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-medium transition ${
+                  className={`relative z-10 inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-medium transition-colors duration-150 ${
                     isCurrent
-                      ? "bg-white text-zinc-900 shadow-2xs dark:bg-zinc-800 dark:text-zinc-50"
+                      ? stepperIndicator.ready
+                        ? "text-zinc-900 dark:text-zinc-50"
+                        : "bg-white text-zinc-900 shadow-2xs dark:bg-zinc-800 dark:text-zinc-50"
                       : isDone
                         ? "text-emerald-700 hover:text-emerald-800 dark:text-emerald-400 dark:hover:text-emerald-300"
                         : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
@@ -879,7 +1174,13 @@ export function OnboardingWizard({
                 key={loc}
                 type="button"
                 aria-pressed={locale === loc}
-                onClick={() => setGlobalLocale(loc)}
+                onClick={() => {
+                  if (onSelectLocale) {
+                    onSelectLocale(loc);
+                  } else {
+                    setGlobalLocale(loc);
+                  }
+                }}
                 className={`h-6 rounded-md px-2 text-[11px] font-medium transition ${
                   locale === loc
                     ? "bg-white text-zinc-900 shadow-2xs dark:bg-zinc-800 dark:text-zinc-50"
@@ -926,407 +1227,397 @@ export function OnboardingWizard({
             className="flex min-w-0 flex-1 flex-col overflow-hidden"
           >
             {step === 0 ? (
-              /* Step 0: 价值主张 + 预设起点 */
-              <>
-                <div
-                  data-scene-root="head"
-                  className="shrink-0 px-6 pt-6 sm:px-8"
-                >
-                  <div className="mx-auto flex max-w-3xl flex-col items-center text-center">
-                    <div className="relative flex items-center justify-center">
-                      <div
-                        aria-hidden="true"
-                        className="absolute h-18 w-18 rounded-full border border-emerald-500/20 bg-emerald-500/[0.05] dark:border-emerald-400/20"
-                      />
-                      <QwitchLogo size="md" />
-                    </div>
-
-                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                      <span className="badge badge-brand">{t("onboarding.badgeLocalFirst")}</span>
-                      <span className="text-label-xs text-zinc-400 dark:text-zinc-500">
-                        {t("onboarding.stepHint", { current: 1, total: 3 })}
-                      </span>
-                    </div>
-
-                    <h1 className="mt-3 max-w-2xl text-[26px] font-semibold leading-[1.2] tracking-[-0.03em] text-zinc-900 dark:text-zinc-50">
+              /* Step 0: 价值主张 + 舒展 2×2 起点预设（垂直居中，零截断） */
+              <div key="step-0" className="min-h-0 flex-1 overflow-y-auto px-7 py-8 sm:px-10">
+                <div className="mx-auto flex min-h-full max-w-2xl flex-col justify-center">
+                  <div data-scene-root="head">
+                    <h1 className="text-[26px] font-semibold leading-[1.2] tracking-[-0.035em] text-zinc-900 sm:text-[30px] dark:text-zinc-50">
                       {t("onboarding.welcomeTitle")}
                     </h1>
-                    <p className="mt-2 max-w-xl text-meta leading-relaxed text-zinc-600 dark:text-zinc-400">
+                    <p className="mt-2.5 max-w-[54ch] text-[13.5px] leading-[1.6] text-zinc-500 dark:text-zinc-400">
                       {t("onboarding.welcomeSubtitle")}
                     </p>
                   </div>
-                </div>
 
-                <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6 pt-5 sm:px-8">
-                  <div data-scene-root="body" className="mx-auto max-w-3xl">
-                    {/* 三点机制说明：本机加密 / 额度看板与容灾 / 事务式接入 */}
-                    <div className="grid grid-cols-1 gap-x-6 gap-y-4 border-t border-zinc-200/70 pt-5 sm:grid-cols-3 sm:divide-x sm:divide-zinc-200/70 sm:dark:divide-white/[0.07] dark:border-white/[0.07]">
-                      {(
-                        [
-                          {
-                            icon: <Lock className="h-3.5 w-3.5" />,
-                            title: t("onboarding.pillar.vaultTitle"),
-                            desc: t("onboarding.pillar.vaultDesc"),
-                          },
-                          {
-                            icon: <Gauge className="h-3.5 w-3.5" />,
-                            title: t("onboarding.pillar.gatewayTitle"),
-                            desc: t("onboarding.pillar.gatewayDesc"),
-                          },
-                          {
-                            icon: <Plug className="h-3.5 w-3.5" />,
-                            title: t("onboarding.pillar.wiringTitle"),
-                            desc: t("onboarding.pillar.wiringDesc"),
-                          },
-                        ] as const
-                      ).map((pillar, idx) => (
-                        <div
-                          key={pillar.title}
-                          className={`flex items-start gap-2.5 ${
-                            idx > 0 ? "sm:pl-5" : ""
-                          }`}
-                        >
-                          <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-control bg-zinc-100 text-zinc-600 dark:bg-white/[0.06] dark:text-zinc-300">
-                            {pillar.icon}
-                          </span>
-                          <div className="min-w-0">
-                            <div className="card-title">{pillar.title}</div>
-                            <p className="hint-text mt-1">{pillar.desc}</p>
-                          </div>
-                        </div>
-                      ))}
+                  <div data-scene-root="body" className="mt-7">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <h2 className="text-[13px] font-semibold tracking-[-0.015em] text-zinc-800 dark:text-zinc-200">
+                        {t("onboarding.presetHeading")}
+                      </h2>
+                      <span className="text-label-xs text-zinc-400 dark:text-zinc-500">
+                        {t("onboarding.presetHint")}
+                      </span>
                     </div>
 
-                    {/* 预设起点 */}
-                    <div className="mt-6">
-                      <div className="flex flex-wrap items-end justify-between gap-2">
-                        <div>
-                          <h2 className="section-title tracking-[-0.02em]">
-                            {t("onboarding.presetHeading")}
-                          </h2>
-                          <p className="hint-text mt-1">{t("onboarding.presetHint")}</p>
-                        </div>
-                      </div>
-
-                      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        {presetCards.map((card) => {
-                          const selected = activePreset === card.id;
-                          const hasPreview = card.previewIds.length > 0;
-                          return (
-                            <div key={card.id} className="relative h-full">
-                              <button
-                                type="button"
-                                aria-pressed={selected}
-                                onClick={() => applyPreset(card.id, builtinEgress, builtinIngress)}
-                                className={`group relative flex h-full w-full flex-col rounded-panel border p-4 text-left transition-[border-color,background-color,box-shadow] duration-150 ${
-                                  selected
-                                    ? "qwt-cut-tr border-emerald-500/70 bg-emerald-500/[0.04] shadow-sm dark:border-emerald-400/55 dark:bg-emerald-500/[0.08]"
-                                    : "border-zinc-200/85 bg-white/85 hover:border-zinc-300 hover:bg-white dark:border-white/[0.08] dark:bg-zinc-900/50 dark:hover:border-white/[0.16] dark:hover:bg-zinc-900/80"
-                                }`}
-                              >
-                                <div className="flex items-start justify-between gap-2">
-                                  <div className="flex min-w-0 items-center gap-2.5">
-                                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control bg-zinc-100 dark:bg-white/[0.06]">
-                                      {card.icon}
-                                    </span>
-                                    <span className="card-title truncate">{card.title}</span>
-                                  </div>
-                                  <div className="flex shrink-0 items-center gap-1.5">
-                                    {card.badge && (
-                                      <span className="badge badge-brand">{card.badge}</span>
-                                    )}
-                                    <span
-                                      aria-hidden="true"
-                                      className={`flex h-4.5 w-4.5 items-center justify-center rounded-full border transition-colors duration-150 ${
-                                        selected
-                                          ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500"
-                                          : "border-zinc-300 dark:border-zinc-700"
-                                      }`}
-                                    >
-                                      {selected && <Check className="h-3 w-3" strokeWidth={2.8} />}
-                                    </span>
-                                  </div>
+                    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {presetRows.map((row) => {
+                        const selected = activePreset === row.id;
+                        return (
+                          <button
+                            key={row.id}
+                            type="button"
+                            data-step-item=""
+                            aria-pressed={selected}
+                            onClick={() => applyPreset(row.id, builtinEgress, builtinIngress)}
+                            className={`flex h-full w-full flex-col justify-between rounded-xl border p-4 text-left transition-[border-color,background-color,box-shadow] duration-150 ${
+                              selected
+                                ? "border-emerald-500/75 bg-emerald-500/[0.04] shadow-[0_4px_16px_-6px_rgba(16,185,129,0.22)] dark:border-emerald-400/60 dark:bg-emerald-500/[0.09]"
+                                : "border-zinc-200/85 bg-white/90 hover:border-zinc-300 hover:bg-white dark:border-white/[0.08] dark:bg-zinc-900/60 dark:hover:border-white/[0.16] dark:hover:bg-zinc-900/90"
+                            }`}
+                          >
+                            <div>
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <SelectionMark active={selected} />
+                                  <span className="text-[13.5px] font-semibold leading-snug text-zinc-900 dark:text-zinc-50">
+                                    {row.title}
+                                  </span>
                                 </div>
+                                {row.badge && (
+                                  <span className="badge badge-brand shrink-0">{row.badge}</span>
+                                )}
+                              </div>
+                              <p className="mt-2 text-[12px] leading-[1.55] text-zinc-500 dark:text-zinc-400">
+                                {row.subtitle}
+                              </p>
+                            </div>
 
-                                <p className="mt-2.5 text-meta leading-relaxed text-zinc-500 dark:text-zinc-400">
-                                  {card.desc}
-                                </p>
-
-                                {/* 预览区：无检测结果时给有意义的空态，而不是留一行空白 */}
-                                <div className="mt-3.5 flex min-h-8 items-center gap-2 border-t border-zinc-100 pt-2.5 dark:border-white/[0.05]">
-                                  {hasPreview ? (
-                                    card.previewIds.map((id) =>
-                                      card.id === "detected" ? (
-                                        <AgentBrandIcon
-                                          key={id}
-                                          agentId={id as AgentIconKind}
-                                          size="xs"
-                                        />
-                                      ) : (
-                                        <ToolBrandIcon key={id} toolId={id} size="xs" />
-                                      )
-                                    )
-                                  ) : (
-                                    <>
-                                      <Radar
-                                        className="h-3.5 w-3.5 shrink-0 text-zinc-400 dark:text-zinc-500"
-                                        aria-hidden="true"
-                                      />
-                                      <span className="text-label-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                                        {t("onboarding.preset.detectedEmpty")}
-                                      </span>
-                                    </>
-                                  )}
-                                </div>
-                              </button>
-
-                              {/* 错位互锁：品牌翡翠楔形嵌入卡片右上角的 45° 切口 */}
-                              {selected && (
-                                <span
-                                  aria-hidden="true"
-                                  className="pointer-events-none absolute right-0 top-0"
-                                  style={{ ...WEDGE_TR, width: CUT, height: CUT }}
-                                />
+                            <div className="mt-3.5 flex items-center gap-1.5 border-t border-zinc-100/90 pt-2.5 dark:border-white/[0.06]">
+                              <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+                                {row.lead}
+                              </span>
+                              {row.previewIds.map((id) =>
+                                row.previewKind === "agent" ? (
+                                  <AgentBrandIcon
+                                    key={id}
+                                    agentId={id as AgentIconKind}
+                                    size="xs"
+                                  />
+                                ) : (
+                                  <ToolBrandIcon key={id} toolId={id} size="xs" />
+                                )
                               )}
                             </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </>
-            ) : (
-              <>
-                {/* 步骤头部：标题 + 计数 / 筛选控件，与内容区同一条动画编排 */}
-                <div
-                  data-scene-root="head"
-                  className="shrink-0 border-b border-zinc-200/70 bg-[#FAFBFB] px-6 pt-4 pb-3.5 sm:px-8 dark:border-white/[0.07] dark:bg-[#090A0C]"
-                >
-                  <div className="mx-auto flex max-w-3xl flex-wrap items-end justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="eyebrow">{stepLabels[step]}</span>
-                        <span className="text-label-xs text-zinc-400 dark:text-zinc-500">
-                          {t("onboarding.stepHint", { current: step + 1, total: 3 })}
-                        </span>
-                      </div>
-                      <h1 className="mt-1.5 text-page font-semibold tracking-[-0.03em] text-zinc-900 dark:text-zinc-50">
-                        {stepTitle}
-                      </h1>
-                      <p className="hint-text mt-1">{stepSubtitle}</p>
+                          </button>
+                        );
+                      })}
                     </div>
 
-                    <div className="flex items-center gap-2.5">
-                      <span className="text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400">
-                        {stepCountLabel}
-                      </span>
-                      {step === 1 && (
-                        <div className="inline-flex rounded-lg border border-zinc-200/80 bg-zinc-100/80 p-0.5 dark:border-white/[0.08] dark:bg-zinc-900">
-                          {(
-                            [
-                              ["all", t("onboarding.filter.all")],
-                              ["global", t("onboarding.filter.global")],
-                              ["china", t("onboarding.filter.china")],
-                            ] as const
-                          ).map(([id, label]) => (
-                            <button
-                              key={id}
-                              type="button"
-                              onClick={() => setEgressFilter(id)}
-                              className={`rounded-md px-2.5 py-1 text-label-xs font-medium transition ${
-                                egressFilter === id
-                                  ? "bg-white text-zinc-900 shadow-2xs dark:bg-zinc-800 dark:text-zinc-100"
-                                  : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-                              }`}
-                            >
-                              {label}
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                    {onRestoreBackup && (
                       <button
                         type="button"
-                        onClick={() => {
-                          if (step === 1) {
-                            const allVisible = filteredEgress.every((p) =>
-                              selectedEgress.has(p.id)
-                            );
-                            setSelectedEgress((prev) => {
-                              const next = new Set(prev);
-                              for (const p of filteredEgress) {
-                                if (allVisible) next.delete(p.id);
-                                else next.add(p.id);
-                              }
-                              return next;
-                            });
-                          } else {
-                            const allSelected = builtinIngress.every((p) =>
-                              selectedIngress.has(p.id)
-                            );
-                            setSelectedIngress(
-                              allSelected ? new Set() : new Set(builtinIngress.map((p) => p.id))
-                            );
-                          }
-                        }}
-                        className="text-label-xs font-medium text-emerald-700 hover:underline dark:text-emerald-400"
+                        onClick={onRestoreBackup}
+                        className="group mt-4 flex w-full items-center justify-between gap-3 rounded-xl border border-dashed border-zinc-200/90 bg-white/60 px-4 py-3 text-left transition-[border-color,background-color] duration-150 hover:border-emerald-500/45 hover:bg-emerald-500/[0.03] dark:border-white/[0.1] dark:bg-white/[0.02] dark:hover:border-emerald-400/40 dark:hover:bg-emerald-500/[0.06]"
                       >
-                        {step === 1
-                          ? filteredEgress.every((p) => selectedEgress.has(p.id))
-                            ? t("onboarding.clearVisible")
-                            : t("onboarding.selectVisible")
-                          : builtinIngress.every((p) => selectedIngress.has(p.id))
-                            ? t("onboarding.clearVisible")
-                            : t("onboarding.selectVisible")}
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-zinc-600 transition-colors group-hover:bg-emerald-500/12 group-hover:text-emerald-700 dark:bg-white/[0.06] dark:text-zinc-300 dark:group-hover:bg-emerald-500/18 dark:group-hover:text-emerald-300">
+                            <Upload className="h-4 w-4" aria-hidden="true" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-[12.5px] font-medium text-zinc-800 dark:text-zinc-100">
+                              {t("onboarding.migrateTitle")}
+                            </div>
+                            <div className="truncate text-[11.5px] text-zinc-500 dark:text-zinc-400">
+                              {t("onboarding.migrateDesc")}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-emerald-700 dark:text-emerald-400">
+                          {t("onboarding.migrateAction")}
+                          <ArrowRight
+                            className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5"
+                            aria-hidden="true"
+                          />
+                        </span>
                       </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div key={`step-${step}`} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                {/* 步骤头部：标题 + 计数 / 搜索 / 筛选控件 */}
+                <div
+                  data-scene-root="head"
+                  className="shrink-0 border-b border-zinc-200/70 bg-[#FAFBFB] px-6 pt-3.5 pb-3 sm:px-8 dark:border-white/[0.07] dark:bg-[#090A0C]"
+                >
+                  <div className="mx-auto max-w-3xl">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                      <div className="flex min-w-0 items-baseline gap-2.5">
+                        <h1 className="min-w-0 truncate text-page font-semibold tracking-[-0.03em] text-zinc-900 dark:text-zinc-50">
+                          {stepTitle}
+                        </h1>
+                        <span className="shrink-0 text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400">
+                          {stepCountLabel}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <div className="relative">
+                          <Search
+                            className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400 dark:text-zinc-500"
+                            aria-hidden="true"
+                          />
+                          <input
+                            type="search"
+                            value={query}
+                            onChange={(e) => setQuery(e.target.value)}
+                            aria-label={t("common.search")}
+                            placeholder={t("onboarding.searchPlaceholder")}
+                            className="field-input h-7 w-36 pl-7 pr-2 text-label-xs placeholder:text-zinc-400 focus-visible:ring-2 focus-visible:ring-emerald-500/25"
+                          />
+                        </div>
+
+                        {step === 1 && (
+                          <div className="flex items-center gap-1">
+                            {(
+                              [
+                                ["all", t("onboarding.filter.all")],
+                                ["global", t("onboarding.filter.global")],
+                                ["china", t("onboarding.filter.china")],
+                              ] as const
+                            ).map(([id, label]) => (
+                              <button
+                                key={id}
+                                type="button"
+                                aria-pressed={egressFilter === id}
+                                onClick={() => setEgressFilter(id)}
+                                className={`chip chip-outline ${
+                                  egressFilter === id ? "chip-active" : ""
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (step === 1) {
+                              const allVisible = filteredEgress.every((p) =>
+                                selectedEgress.has(p.id)
+                              );
+                              setSelectedEgress((prev) => {
+                                const next = new Set(prev);
+                                for (const p of filteredEgress) {
+                                  if (allVisible) next.delete(p.id);
+                                  else next.add(p.id);
+                                }
+                                return next;
+                              });
+                            } else {
+                              const allSelected = builtinIngress.every((p) =>
+                                selectedIngress.has(p.id)
+                              );
+                              setSelectedIngress(
+                                allSelected ? new Set() : new Set(builtinIngress.map((p) => p.id))
+                              );
+                            }
+                          }}
+                          className="shrink-0 text-label-xs font-medium text-emerald-700 hover:underline dark:text-emerald-400"
+                        >
+                          {step === 1
+                            ? filteredEgress.every((p) => selectedEgress.has(p.id))
+                              ? t("onboarding.clearVisible")
+                              : t("onboarding.selectVisible")
+                            : builtinIngress.every((p) => selectedIngress.has(p.id))
+                              ? t("onboarding.clearVisible")
+                              : t("onboarding.selectVisible")}
+                        </button>
+                      </div>
                     </div>
+
+                    <p className="hint-text mt-1 truncate" title={stepSubtitle}>
+                      {stepSubtitle}
+                    </p>
                   </div>
                 </div>
 
                 <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4 sm:px-8">
                   <div data-scene-root="body" className="mx-auto max-w-3xl space-y-4">
                     {step === 1 ? (
-                      (egressFilter === "all"
-                        ? (() => {
-                            const globalItems = filteredEgress.filter((p) =>
-                              isInternationalEgress(p.id)
-                            );
-                            const chinaItems = filteredEgress.filter((p) => isChinaEgress(p.id));
-                            const groups =
-                              locale === "en"
-                                ? [
-                                    {
-                                      key: "global",
-                                      label: t("onboarding.filter.global"),
-                                      items: globalItems,
-                                    },
-                                    {
-                                      key: "china",
-                                      label: t("onboarding.filter.china"),
-                                      items: chinaItems,
-                                    },
-                                  ]
-                                : [
-                                    {
-                                      key: "china",
-                                      label: t("onboarding.filter.china"),
-                                      items: chinaItems,
-                                    },
-                                    {
-                                      key: "global",
-                                      label: t("onboarding.filter.global"),
-                                      items: globalItems,
-                                    },
-                                  ];
-                            return groups.filter((g) => g.items.length > 0);
-                          })()
-                        : [{ key: egressFilter, label: null as string | null, items: filteredEgress }]
-                      ).map((group) => (
-                        <div key={group.key} className="space-y-1.5">
-                          {group.label && (
-                            <div className="flex items-center justify-between px-0.5">
-                              <span className="eyebrow">{group.label}</span>
+                      (() => {
+                        const groups =
+                          egressFilter === "all"
+                            ? locale === "en"
+                              ? [
+                                  {
+                                    key: "global",
+                                    label: t("onboarding.filter.global"),
+                                    rows: egressRows.filter((r) => isInternationalEgress(r.plugin.id)),
+                                  },
+                                  {
+                                    key: "china",
+                                    label: t("onboarding.filter.china"),
+                                    rows: egressRows.filter((r) => isChinaEgress(r.plugin.id)),
+                                  },
+                                ]
+                              : [
+                                  {
+                                    key: "china",
+                                    label: t("onboarding.filter.china"),
+                                    rows: egressRows.filter((r) => isChinaEgress(r.plugin.id)),
+                                  },
+                                  {
+                                    key: "global",
+                                    label: t("onboarding.filter.global"),
+                                    rows: egressRows.filter((r) => isInternationalEgress(r.plugin.id)),
+                                  },
+                                ]
+                            : [
+                                {
+                                  key: egressFilter,
+                                  label:
+                                    egressFilter === "global"
+                                      ? t("onboarding.filter.global")
+                                      : t("onboarding.filter.china"),
+                                  rows: egressRows,
+                                },
+                              ];
+
+                        const visible = groups
+                          .map((g) => ({
+                            ...g,
+                            rows: g.rows.filter((r) =>
+                              matchesQuery(query, [
+                                r.brand.name,
+                                r.brand.shortTagline,
+                                r.plugin.shortTagline,
+                              ])
+                            ),
+                          }))
+                          .filter((g) => g.rows.length > 0);
+
+                        if (visible.length === 0) {
+                          return (
+                            <div className="rounded-panel border border-dashed border-zinc-200/85 bg-white/70 px-4 py-6 text-center text-label-xs text-zinc-500 dark:border-white/[0.08] dark:bg-zinc-900/50 dark:text-zinc-400">
+                              {t("onboarding.noMatch")}
+                            </div>
+                          );
+                        }
+
+                        return visible.map((group) => {
+                          const picked = group.rows.filter((r) =>
+                            selectedEgress.has(r.plugin.id)
+                          ).length;
+                          return (
+                            <div key={group.key}>
+                              <div className="mb-1.5 flex items-center justify-between px-0.5">
+                                <span className="eyebrow">
+                                  {group.label ?? t("onboarding.filter.all")}
+                                </span>
+                                <span className="text-label-xs tabular-nums text-zinc-400 dark:text-zinc-500">
+                                  {t("onboarding.egressCount", {
+                                    selected: picked,
+                                    total: group.rows.length,
+                                  })}
+                                </span>
+                              </div>
+                              <div className="overflow-hidden rounded-panel border border-zinc-200/85 bg-white/90 shadow-2xs dark:border-white/[0.08] dark:bg-zinc-900/75">
+                                {group.rows.map((row, idx) => {
+                                  const isSelected = selectedEgress.has(row.plugin.id);
+                                  return (
+                                    <button
+                                      key={row.plugin.id}
+                                      type="button"
+                                      data-step-item=""
+                                      aria-pressed={isSelected}
+                                      onClick={() => toggleEgress(row.plugin.id)}
+                                      className={`flex w-full items-center gap-3 border-l-2 px-3.5 py-2.5 text-left transition-colors duration-150 ${
+                                        idx > 0
+                                          ? "border-t border-zinc-100 dark:border-white/[0.05]"
+                                          : ""
+                                      } ${
+                                        isSelected
+                                          ? "border-l-emerald-600 bg-emerald-500/[0.06] hover:bg-emerald-500/[0.09] dark:border-l-emerald-500 dark:bg-emerald-500/[0.1] dark:hover:bg-emerald-500/[0.14]"
+                                          : "border-l-transparent hover:bg-zinc-50/90 dark:hover:bg-white/[0.03]"
+                                      }`}
+                                    >
+                                      <ToolBrandIcon toolId={row.plugin.id} size="sm" />
+                                      <span className="max-w-[38%] shrink-0 truncate text-body font-medium text-zinc-900 dark:text-zinc-50">
+                                        {row.brand.name}
+                                      </span>
+                                      <span className="min-w-0 flex-1 truncate text-label-xs text-zinc-500 dark:text-zinc-400">
+                                        {row.brand.shortTagline || row.plugin.shortTagline}
+                                      </span>
+                                      {row.plugin.id === "claude_sub" && (
+                                        <span className="shrink-0 rounded bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-500/18 dark:text-amber-300">
+                                          {t("onboarding.cap.compliance")}
+                                        </span>
+                                      )}
+                                      <SelectionMark active={isSelected} />
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        });
+                      })()
+                    ) : (
+                      (() => {
+                        const rows = ingressRows.filter((r) =>
+                          matchesQuery(query, [r.displayName, r.brand.shortTagline, r.plugin.shortTagline])
+                        );
+                        if (rows.length === 0) {
+                          return (
+                            <div className="rounded-panel border border-dashed border-zinc-200/85 bg-white/70 px-4 py-6 text-center text-label-xs text-zinc-500 dark:border-white/[0.08] dark:bg-zinc-900/50 dark:text-zinc-400">
+                              {t("onboarding.noMatch")}
+                            </div>
+                          );
+                        }
+                        const picked = rows.filter((r) => selectedIngress.has(r.plugin.id)).length;
+                        return (
+                          <div>
+                            <div className="mb-1.5 flex items-center justify-between px-0.5">
+                              <span className="eyebrow">{t("onboarding.step.agents")}</span>
                               <span className="text-label-xs tabular-nums text-zinc-400 dark:text-zinc-500">
-                                {group.items.filter((p) => selectedEgress.has(p.id)).length}/
-                                {group.items.length}
+                                {t("onboarding.ingressCount", {
+                                  selected: picked,
+                                  total: rows.length,
+                                })}
                               </span>
                             </div>
-                          )}
-                          <div className="overflow-hidden rounded-xl border border-zinc-200/85 bg-white/90 shadow-2xs dark:border-white/[0.08] dark:bg-zinc-900/75">
-                            <div className="grid grid-cols-1 sm:grid-cols-2">
-                              {group.items.map((plugin, idx) => {
-                                const isSelected = selectedEgress.has(plugin.id);
-                                const brand = getToolBrandMeta(plugin.id);
-                                const isLastRow =
-                                  group.items.length % 2 === 0
-                                    ? idx >= group.items.length - 2
-                                    : idx === group.items.length - 1;
+                            <div className="overflow-hidden rounded-panel border border-zinc-200/85 bg-white/90 shadow-2xs dark:border-white/[0.08] dark:bg-zinc-900/75">
+                              {rows.map((row, idx) => {
+                                const isSelected = selectedIngress.has(row.plugin.id);
+                                const isDetected = detectedAgentIds.has(row.plugin.id);
                                 return (
                                   <button
-                                    key={plugin.id}
+                                    key={row.plugin.id}
                                     type="button"
+                                    data-step-item=""
                                     aria-pressed={isSelected}
-                                    onClick={() => toggleEgress(plugin.id)}
-                                    className={`group flex items-center gap-3 border-l-2 px-3.5 py-2.5 text-left transition-colors duration-150 sm:odd:border-r sm:odd:border-zinc-100 sm:dark:odd:border-white/[0.05] ${
-                                      !isLastRow
-                                        ? "border-b border-zinc-100 dark:border-white/[0.05]"
-                                        : idx < group.items.length - 1
-                                          ? "border-b border-zinc-100 sm:border-b-0 dark:border-white/[0.05]"
-                                          : ""
+                                    onClick={() => toggleIngress(row.plugin.id)}
+                                    className={`flex w-full items-center gap-3 border-l-2 px-3.5 py-2.5 text-left transition-colors duration-150 ${
+                                      idx > 0
+                                        ? "border-t border-zinc-100 dark:border-white/[0.05]"
+                                        : ""
                                     } ${
                                       isSelected
                                         ? "border-l-emerald-600 bg-emerald-500/[0.06] hover:bg-emerald-500/[0.09] dark:border-l-emerald-500 dark:bg-emerald-500/[0.1] dark:hover:bg-emerald-500/[0.14]"
                                         : "border-l-transparent hover:bg-zinc-50/90 dark:hover:bg-white/[0.03]"
                                     }`}
                                   >
-                                    <ToolBrandIcon toolId={plugin.id} size="sm" />
-                                    <div className="min-w-0 flex-1">
-                                      <div className="flex items-center gap-1.5">
-                                        <span className="truncate text-[13px] font-medium text-zinc-900 dark:text-zinc-50">
-                                          {brand.name}
-                                        </span>
-                                        {plugin.id === "claude_sub" && (
-                                          <span className="shrink-0 rounded bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-500/18 dark:text-amber-300">
-                                            {t("onboarding.cap.compliance")}
-                                          </span>
-                                        )}
-                                      </div>
-                                      <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-                                        {brand.shortTagline || plugin.shortTagline}
-                                      </p>
-                                    </div>
-                                    <span
-                                      aria-hidden="true"
-                                      className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border transition-colors duration-150 ${
-                                        isSelected
-                                          ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500"
-                                          : "border-zinc-300 bg-transparent dark:border-zinc-700"
-                                      }`}
-                                    >
-                                      {isSelected && <Check className="h-3 w-3" strokeWidth={2.8} />}
+                                    <AgentBrandIcon
+                                      agentId={row.plugin.id as AgentIconKind}
+                                      size="sm"
+                                    />
+                                    <span className="max-w-[38%] shrink-0 truncate text-body font-medium text-zinc-900 dark:text-zinc-50">
+                                      {row.displayName}
                                     </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        </div>
-                      ))
-                    ) : (
-                      <div className="overflow-hidden rounded-xl border border-zinc-200/85 bg-white/90 shadow-2xs dark:border-white/[0.08] dark:bg-zinc-900/75">
-                        <div className="grid grid-cols-1 sm:grid-cols-2">
-                          {builtinIngress.map((plugin, idx) => {
-                            const isSelected = selectedIngress.has(plugin.id);
-                            const isDetected = detectedAgentIds.has(plugin.id);
-                            const brand = getToolBrandMeta(plugin.id);
-                            const displayName = getAgentDisplayName(plugin.id, brand.name);
-                            const isLastRow =
-                              builtinIngress.length % 2 === 0
-                                ? idx >= builtinIngress.length - 2
-                                : idx === builtinIngress.length - 1;
-                            return (
-                              <button
-                                key={plugin.id}
-                                type="button"
-                                aria-pressed={isSelected}
-                                onClick={() => toggleIngress(plugin.id)}
-                                className={`group flex items-center gap-3 border-l-2 px-3.5 py-2.5 text-left transition-colors duration-150 sm:odd:border-r sm:odd:border-zinc-100 sm:dark:odd:border-white/[0.05] ${
-                                  !isLastRow
-                                    ? "border-b border-zinc-100 dark:border-white/[0.05]"
-                                    : idx < builtinIngress.length - 1
-                                      ? "border-b border-zinc-100 sm:border-b-0 dark:border-white/[0.05]"
-                                      : ""
-                                } ${
-                                  isSelected
-                                    ? "border-l-emerald-600 bg-emerald-500/[0.06] hover:bg-emerald-500/[0.09] dark:border-l-emerald-500 dark:bg-emerald-500/[0.1] dark:hover:bg-emerald-500/[0.14]"
-                                    : "border-l-transparent hover:bg-zinc-50/90 dark:hover:bg-white/[0.03]"
-                                }`}
-                              >
-                                <AgentBrandIcon agentId={plugin.id as AgentIconKind} size="sm" />
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="truncate text-[13px] font-medium text-zinc-900 dark:text-zinc-50">
-                                      {displayName}
+                                    <span className="min-w-0 flex-1 truncate text-label-xs text-zinc-500 dark:text-zinc-400">
+                                      <span className="font-mono text-[10.5px] text-zinc-400 dark:text-zinc-500">
+                                        {protocolLabel(row.plugin.wireProtocols[0])}
+                                      </span>
+                                      {(row.brand.shortTagline || row.plugin.shortTagline) && (
+                                        <span>
+                                          {" · "}
+                                          {row.brand.shortTagline || row.plugin.shortTagline}
+                                        </span>
+                                      )}
                                     </span>
                                     {isDetected && (
                                       <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/18 dark:text-emerald-300">
@@ -1334,38 +1625,27 @@ export function OnboardingWizard({
                                         {t("onboarding.detectedBadge")}
                                       </span>
                                     )}
-                                  </div>
-                                  <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-                                    <span className="font-mono text-[10.5px] text-zinc-400 dark:text-zinc-500">
-                                      {protocolLabel(plugin.wireProtocols[0])}
-                                    </span>
-                                    {(brand.shortTagline || plugin.shortTagline) && (
-                                      <span> · {brand.shortTagline || plugin.shortTagline}</span>
-                                    )}
-                                  </p>
-                                </div>
-                                <span
-                                  aria-hidden="true"
-                                  className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border transition-colors duration-150 ${
-                                    isSelected
-                                      ? "border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500"
-                                      : "border-zinc-300 bg-transparent dark:border-zinc-700"
-                                  }`}
-                                >
-                                  {isSelected && <Check className="h-3 w-3" strokeWidth={2.8} />}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
+                                    <SelectionMark active={isSelected} />
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })()
                     )}
 
                     <div className="flex items-center gap-2 rounded-control border border-zinc-200/75 bg-white/75 px-3.5 py-2.5 text-label-xs text-zinc-600 dark:border-white/[0.07] dark:bg-white/[0.025] dark:text-zinc-400">
                       {step === 1 ? (
-                        <KeyRound className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        <KeyRound
+                          className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                          aria-hidden="true"
+                        />
                       ) : (
-                        <Compass className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        <Compass
+                          className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                          aria-hidden="true"
+                        />
                       )}
                       <span>
                         {step === 1
@@ -1375,18 +1655,20 @@ export function OnboardingWizard({
                     </div>
                   </div>
                 </div>
-              </>
+              </div>
             )}
           </div>
 
           {/* Right Living Local Topology Preview Rail —— 三步常驻 */}
-          <aside className="hidden w-[340px] shrink-0 flex-col border-l border-zinc-200/75 bg-white lg:flex xl:w-[380px] dark:border-white/[0.07] dark:bg-zinc-950">
+          <aside className="hidden w-[300px] shrink-0 flex-col border-l border-zinc-200/75 bg-white lg:flex xl:w-[320px] dark:border-white/[0.07] dark:bg-zinc-950">
             <TopologyRail
               t={t}
               egressPlugins={builtinEgress}
               ingressPlugins={builtinIngress}
               selectedEgress={selectedEgress}
               selectedIngress={selectedIngress}
+              detectedAgentIds={detectedAgentIds}
+              activeStep={visualStep}
             />
           </aside>
         </main>
@@ -1394,10 +1676,13 @@ export function OnboardingWizard({
 
       {/* Narrow Window Selection Summary（lg 以下接管拓扑栏的可见性） */}
       {!loadingPlugins && (
-        <div className="relative z-10 shrink-0 border-t border-zinc-200/75 bg-white px-4 py-2.5 lg:hidden dark:border-white/[0.08] dark:bg-zinc-950">
+        <div className="relative z-10 shrink-0 border-t border-zinc-200/75 bg-white px-4 py-2 lg:hidden dark:border-white/[0.08] dark:bg-zinc-950">
           <div className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2">
               <span className="eyebrow shrink-0">{t("onboarding.narrowSummaryTitle")}</span>
+              <span className="shrink-0 rounded-md border border-zinc-200/80 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 dark:border-white/[0.08] dark:text-zinc-300">
+                {GATEWAY_ADDR}
+              </span>
               <span
                 role="img"
                 aria-label={t("onboarding.egressCount", {
@@ -1441,9 +1726,9 @@ export function OnboardingWizard({
             <div className="mt-2.5 grid gap-3 sm:grid-cols-2">
               <div>
                 <div className="eyebrow">{t("onboarding.topologyUpstreams")}</div>
-                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                <div className="scrollbar-none mt-1.5 flex gap-1.5 overflow-x-auto">
                   {selectedEgressList.length === 0 ? (
-                    <span className="text-label-xs text-zinc-400 dark:text-zinc-500">
+                    <span className="shrink-0 text-label-xs text-zinc-400 dark:text-zinc-500">
                       {t("onboarding.topologyEmptyUpstreams")}
                     </span>
                   ) : (
@@ -1461,9 +1746,9 @@ export function OnboardingWizard({
               </div>
               <div>
                 <div className="eyebrow">{t("onboarding.topologyAgents")}</div>
-                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                <div className="scrollbar-none mt-1.5 flex gap-1.5 overflow-x-auto">
                   {selectedIngressList.length === 0 ? (
-                    <span className="text-label-xs text-zinc-400 dark:text-zinc-500">
+                    <span className="shrink-0 text-label-xs text-zinc-400 dark:text-zinc-500">
                       {t("onboarding.topologyEmpty")}
                     </span>
                   ) : (
@@ -1485,7 +1770,7 @@ export function OnboardingWizard({
       )}
 
       {/* Bottom Navigation Dock：主次分明——跳过为幽灵态，继续 / 完成为品牌实心主按钮 */}
-      <footer className="relative z-10 flex min-h-16 shrink-0 items-center justify-between gap-4 border-t border-zinc-200/75 bg-white px-5 dark:border-white/[0.08] dark:bg-zinc-950">
+      <footer className="relative z-10 flex min-h-14 shrink-0 items-center justify-between gap-4 border-t border-zinc-200/75 bg-white px-5 dark:border-white/[0.08] dark:bg-zinc-950">
         <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
@@ -1495,6 +1780,10 @@ export function OnboardingWizard({
           >
             {t("onboarding.skip")}
           </button>
+          <span
+            aria-hidden="true"
+            className="hidden h-3.5 w-px bg-zinc-200/80 sm:inline-block dark:bg-white/[0.08]"
+          />
           {escHint && (
             <p role="status" aria-live="polite" className="hint-text truncate">
               {t("onboarding.skipHint")}
@@ -1509,25 +1798,25 @@ export function OnboardingWizard({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          {step > 0 && (
+          {visualStep > 0 && (
             <button
               type="button"
-              onClick={() => gotoStep((step - 1) as WizardStep)}
+              onClick={() => gotoStep(Math.max(0, visualStep - 1) as WizardStep)}
               disabled={saving}
-              className="btn btn-sm btn-secondary gap-1"
+              className="group btn btn-sm btn-secondary gap-1 transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98]"
             >
-              <ArrowLeft className="h-3.5 w-3.5" />
+              <ArrowLeft className="h-3.5 w-3.5 transition-transform duration-150 group-hover:-translate-x-0.5" />
               {t("onboarding.back")}
             </button>
           )}
-          {step < 2 ? (
+          {visualStep < 2 ? (
             <button
               type="button"
-              onClick={() => gotoStep((step + 1) as WizardStep)}
-              className="btn btn-sm btn-primary gap-1.5 px-4"
+              onClick={() => gotoStep(Math.min(2, visualStep + 1) as WizardStep)}
+              className="group btn btn-sm btn-primary gap-1.5 px-4 transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98]"
             >
               {t("onboarding.continue")}
-              <ArrowRight className="h-3.5 w-3.5" />
+              <ArrowRight className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
               <span className="font-mono text-[10px] opacity-70" aria-hidden="true">
                 {shortcutHint}
               </span>

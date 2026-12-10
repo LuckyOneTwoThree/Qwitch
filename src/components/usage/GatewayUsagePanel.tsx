@@ -7,7 +7,6 @@ import {
   Download,
   Gauge,
   Layers,
-  RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -53,9 +52,19 @@ function formatDurationMs(ms: number): string {
 export function GatewayUsagePanel({
   pools,
   isTauriRuntime,
+  refreshToken,
 }: {
   pools: AccountPool[];
   isTauriRuntime: boolean;
+  /**
+   * 外部刷新信号。
+   *
+   * 路由观测页顶部本来就有一个「刷新」按钮（刷工作区快照），
+   * 用量面板此前又自带一个「刷新」按钮（刷用量统计）——
+   * 同一屏两个含义相近的按钮，是用户犹豫该点哪个的根源。
+   * 现在顶部按钮同时打上这个信号，用量面板自己不再重复提供刷新入口。
+   */
+  refreshToken?: number;
 }) {
   const { t, formatNumber } = useI18n();
   const { showToast } = useFeedback();
@@ -116,9 +125,16 @@ export function GatewayUsagePanel({
     }
   }, [agentFilter, days, isTauriRuntime, poolFilter, showToast, toolFilter]);
 
+  /**
+   * 取数 effect。
+   *
+   * refreshToken 只作为「外部要求重新取数」的信号，不参与请求参数，
+   * 因此它挂在 effect 上而不是 fetchOverview 的依赖里——
+   * 放进 useCallback 会被 exhaustive-deps 判为多余依赖。
+   */
   useEffect(() => {
     void fetchOverview();
-  }, [fetchOverview]);
+  }, [fetchOverview, refreshToken]);
 
   const handleOpenPricing = async () => {
     if (!isTauriRuntime) return;
@@ -250,7 +266,7 @@ export function GatewayUsagePanel({
   }
 
   return (
-    <div ref={rootRef} className="space-y-4">
+    <div ref={rootRef} className="space-y-4" aria-busy={loading}>
       {/* 筛选工具条 */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -315,15 +331,9 @@ export function GatewayUsagePanel({
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
             {t("usage.exportCsvBtn")}
           </button>
-          <button
-            type="button"
-            disabled={loading || !isTauriRuntime}
-            onClick={() => void fetchOverview()}
-            className="btn btn-sm btn-secondary inline-flex items-center gap-1.5"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
-            {t("common.refresh")}
-          </button>
+          {/* 这里刻意不再放「刷新」：路由观测页顶栏已经有一个刷新按钮，
+              它同时会刷新工作区快照与用量统计（refreshToken）。
+              同屏两个含义相近的刷新按钮只会让人犹豫点哪个。 */}
         </div>
       </div>
 
@@ -389,10 +399,10 @@ export function GatewayUsagePanel({
               }
             >
               {kpi && kpi.measuredCount >= 5 && kpi.cacheHitRatePct < 20 && (
-                <p className="mt-0.5 flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300">
+                <span className="inline-flex items-center gap-1 text-amber-800 dark:text-amber-300">
                   <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span>{t("usage.kpiLowCacheHint")}</span>
-                </p>
+                </span>
               )}
             </StatCard>
 
@@ -412,7 +422,7 @@ export function GatewayUsagePanel({
               }
             >
               {(kpi?.p95TtftMs ?? 0) > 0 && (
-                <p className="mt-0.5 flex items-center gap-1 text-[11px] text-zinc-400">
+                <span className="inline-flex items-center gap-1 text-zinc-400">
                   <Tooltip
                     content={t("usage.kpiSlowTooltip", { slow: formatDurationMs(kpi?.p95TtftMs ?? 0) })}
                     side="bottom"
@@ -424,7 +434,7 @@ export function GatewayUsagePanel({
                       {t("usage.kpiP95Label", { slow: formatDurationMs(kpi?.p95TtftMs ?? 0) })}
                     </span>
                   </Tooltip>
-                </p>
+                </span>
               )}
             </StatCard>
 

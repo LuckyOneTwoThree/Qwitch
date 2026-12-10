@@ -34,6 +34,7 @@ import {
   Sparkles,
   Sun,
   Table2,
+  Upload,
   UserRound,
   X,
 } from "lucide-react";
@@ -49,12 +50,17 @@ import {
   toQuotaView,
   type LedgerSortKey,
 } from "../components/ledger/ledgerModel";
-import { useI18n } from "../i18n";
+import { useI18n, type LocalePreference } from "../i18n";
 import { BatchClaimBanner } from "../components/BatchClaimBanner";
 import { ColdSwitchModal } from "../components/ColdSwitchModal";
 import { OnboardingWizard } from "../components/onboarding/OnboardingWizard";
-import { shouldAutoOpenOnboarding } from "../components/onboarding/onboardingPresets";
+import {
+  markOnboardingCompleted,
+  shouldAutoOpenOnboarding,
+} from "../components/onboarding/onboardingPresets";
 import { ImportAccountModal } from "../components/ImportAccountModal";
+import { ImportBackupModal } from "../components/backup/ImportBackupModal";
+import type { ApplyBackupResult } from "../types/backup";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { Tooltip } from "../components/ui/Tooltip";
 import { useSlidingIndicator } from "../components/ui/useSlidingIndicator";
@@ -195,6 +201,7 @@ export function Dashboard({
     refreshAllQuotas,
     claimDailyBatch,
     appSettings,
+    saveAppSettings,
     customClientPaths,
     clientStatuses,
     resetSettingsDrafts,
@@ -236,6 +243,8 @@ export function Dashboard({
   const [confirmResumeFreezeOpen, setConfirmResumeFreezeOpen] = useState(false);
   const [confirmQuitOpen, setConfirmQuitOpen] = useState(false);
   const [simModalOpen, setSimModalOpen] = useState(false);
+  const [importBackupOpen, setImportBackupOpen] = useState(false);
+  const backupRestoredRef = useRef(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [onboardingExiting, setOnboardingExiting] = useState(false);
   const [workspaceRevealing, setWorkspaceRevealing] = useState(false);
@@ -1271,6 +1280,41 @@ export function Dashboard({
     setDetailAccountId(null);
   }, []);
 
+  const handleOnboardingSelectLocale = useCallback(
+    (nextLocale: LocalePreference) => {
+      void saveAppSettings({ locale: nextLocale }, true);
+    },
+    [saveAppSettings]
+  );
+
+  const handleImportBackupSuccess = useCallback(
+    (res: ApplyBackupResult) => {
+      backupRestoredRef.current = true;
+      showToast(
+        t("backup.importDoneSummary", {
+          imported: res.importedAccounts,
+          overwritten: res.overwrittenAccounts,
+          skipped: res.skippedAccounts,
+          api: res.importedApiProviders,
+          pools: res.importedPools,
+        }),
+        "success"
+      );
+    },
+    [showToast, t]
+  );
+
+  const handleImportBackupClose = useCallback(() => {
+    setImportBackupOpen(false);
+    if (backupRestoredRef.current) {
+      backupRestoredRef.current = false;
+      if (onboardingOpen) {
+        markOnboardingCompleted();
+        handleCloseOnboarding();
+      }
+    }
+  }, [onboardingOpen, handleCloseOnboarding]);
+
   /* 引导页 → 工作台的转场采用「顺序交接」而非「叠层淡出」：
      引导页实例全程只挂载一次（此前退场时会再渲染一份全新实例，
      内部 step 状态归零、插件列表重新加载，用户看到的是「向导瞬间弹回
@@ -1287,9 +1331,17 @@ export function Dashboard({
           detectedAgentIds={detectedAgentIds}
           theme={theme}
           onToggleTheme={toggleTheme}
+          onSelectLocale={handleOnboardingSelectLocale}
+          onRestoreBackup={() => setImportBackupOpen(true)}
+          suspendShortcuts={importBackupOpen}
           onComplete={handleCloseOnboarding}
           onSkip={handleCloseOnboarding}
           onToast={showToast}
+        />
+        <ImportBackupModal
+          open={importBackupOpen}
+          onClose={handleImportBackupClose}
+          onSuccess={handleImportBackupSuccess}
         />
       </div>
     );
@@ -2801,6 +2853,20 @@ export function Dashboard({
                       {t("dashboard.emptyWebviewOAuth")}
                     </button>
                   </div>
+                  {!activeToolFilter && accounts.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setImportBackupOpen(true)}
+                      className="group mt-4 inline-flex items-center gap-1.5 text-xs text-zinc-500 transition-colors hover:text-emerald-700 dark:text-zinc-400 dark:hover:text-emerald-400"
+                    >
+                      <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{t("dashboard.emptyRestoreBackup")}</span>
+                      <ArrowRight
+                        className="h-3 w-3 transition-transform duration-150 group-hover:translate-x-0.5"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  )}
                 </div>
               ) : filteredAccounts.length === 0 ? (
                 <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300/80 bg-white/45 px-6 py-12 text-center dark:border-zinc-700/70 dark:bg-zinc-900/25">
@@ -3131,6 +3197,11 @@ export function Dashboard({
         returnFocusTo={detailReturnFocusRef.current}
         onOpenBindModal={openBindModal}
         onClose={handleCloseDetailDrawer}
+      />
+      <ImportBackupModal
+        open={importBackupOpen}
+        onClose={handleImportBackupClose}
+        onSuccess={handleImportBackupSuccess}
       />
       </ErrorBoundary>
     </div>

@@ -120,10 +120,19 @@ pub enum DeviceAuthPoll {
 pub struct MiniMaxAdapter {
     manifest: AdapterManifest,
     http: reqwest::Client,
+    host: Option<std::sync::Arc<dyn PlatformHost>>,
 }
 
 impl MiniMaxAdapter {
     pub fn new() -> Self {
+        Self::build(None)
+    }
+
+    pub fn with_host(host: std::sync::Arc<dyn PlatformHost>) -> Self {
+        Self::build(Some(host))
+    }
+
+    fn build(host: Option<std::sync::Arc<dyn PlatformHost>>) -> Self {
         Self {
             manifest: AdapterManifest {
                 id: "minimax_code_cn".to_string(),
@@ -144,6 +153,7 @@ impl MiniMaxAdapter {
                 },
             },
             http: shared_http_client().clone(),
+            host,
         }
     }
 
@@ -919,6 +929,125 @@ impl MiniMaxAdapter {
         Ok(())
     }
 
+    /// 若本机桌面端当前登录的正是同一账号，且桌面端磁盘 `auth.json` 已自刷新出更新令牌，
+    /// 直接回吸新令牌入库，避免拿旧的轮换型 refresh_token 去撞服务端触发双端互踢吊销。
+    fn try_reclaim_fresher_from_disk(&self, cred: &CredentialEnvelope) -> Option<CredentialEnvelope> {
+        let host = self.host.as_deref()?;
+        if CredentialEnvelope::is_fallback_uid(&cred.uid) {
+            return None;
+        }
+        if self.detect_local_active_uid(host).as_deref() != Some(cred.uid.as_str()) {
+            return None;
+        }
+        let (auth_path, state_path) = Self::auth_file_paths()?;
+        let auth_bytes = std::fs::read(&auth_path).ok()?;
+        let auth_json: Value = serde_json::from_slice(&auth_bytes).ok()?;
+        let disk_tokens = Self::pick_auth_record(&auth_json).and_then(Self::tokens_from_record)?;
+        let cur_tokens = Self::tokens_from_cred(cred)?;
+
+        let is_fresher = disk_tokens.access_token != cur_tokens.access_token
+            || disk_tokens.refresh_token != cur_tokens.refresh_token
+            || match (cur_tokens.expires_at_ms, disk_tokens.expires_at_ms) {
+                (Some(c), Some(d)) => d > c + 30_000,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+        if !is_fresher {
+            return None;
+        }
+        let now_ms = Utc::now().timestamp_millis();
+        if disk_tokens.expires_at_ms.is_some_and(|exp| exp <= now_ms)
+            && disk_tokens.refresh_token == cur_tokens.refresh_token
+        {
+            return None;
+        }
+
+        let mut updated = cred.clone();
+        match &mut updated.payload {
+            CredentialPayload::Token {
+                access_token,
+                refresh_token,
+                expires_at,
+                ..
+            } => {
+                *access_token = disk_tokens.access_token;
+                if let Some(rt) = disk_tokens.refresh_token {
+                    *refresh_token = Some(rt);
+                }
+                if let Some(exp) = disk_tokens.expires_at_ms {
+                    *expires_at = Some(exp);
+                }
+            }
+            CredentialPayload::LocalSnapshot { files } => {
+                files.insert(AUTH_JSON.to_string(), BASE64.encode(&auth_bytes));
+                if let Ok(state_bytes) = std::fs::read(&state_path) {
+                    files.insert(AUTH_STATE_JSON.to_string(), BASE64.encode(state_bytes));
+                }
+                files.insert(
+                    SNAPSHOT_TOKEN_FILE.to_string(),
+                    BASE64.encode(disk_tokens.access_token.as_bytes()),
+                );
+                if let Some(rt) = &disk_tokens.refresh_token {
+                    files.insert(
+                        SNAPSHOT_REFRESH_FILE.to_string(),
+                        BASE64.encode(rt.as_bytes()),
+                    );
+                }
+            }
+            CredentialPayload::Cookies { .. } => return None,
+        }
+        Some(updated)
+    }
+
+    /// Qwitch 轮换出新的 refresh_token 后，若本机桌面端当前登录的正是同一账号，
+    /// 同步原子回写到桌面端磁盘 `auth.json` / `auth-state.json`，避免桌面端下次拿旧 RT 刷新被踢。
+    fn sync_refreshed_to_disk_if_active(
+        &self,
+        cred: &CredentialEnvelope,
+        access_token: &str,
+        refresh_token: &str,
+        expires_at_ms: i64,
+    ) {
+        let Some(host) = self.host.as_deref() else {
+            return;
+        };
+        if CredentialEnvelope::is_fallback_uid(&cred.uid)
+            || self.detect_local_active_uid(host).as_deref() != Some(cred.uid.as_str())
+        {
+            return;
+        }
+        let Some((auth_path, state_path)) = Self::auth_file_paths() else {
+            return;
+        };
+        let Ok(auth_bytes) = std::fs::read(&auth_path) else {
+            return;
+        };
+        let mut files = HashMap::new();
+        files.insert(AUTH_JSON.to_string(), BASE64.encode(&auth_bytes));
+        if let Ok(state_bytes) = std::fs::read(&state_path) {
+            files.insert(AUTH_STATE_JSON.to_string(), BASE64.encode(state_bytes));
+        }
+        if let Err(e) = Self::rewrite_auth_files(&mut files, access_token, refresh_token, expires_at_ms)
+        {
+            eprintln!("MiniMax 刷新后同步写入本机桌面端磁盘失败: {e}");
+            return;
+        }
+        if let Some(next_auth_b64) = files.get(AUTH_JSON) {
+            if let Ok(next_auth_bytes) = BASE64.decode(next_auth_b64) {
+                if let Err(e) = Self::write_atomic(&auth_path, &next_auth_bytes) {
+                    eprintln!("MiniMax 刷新后回写 auth.json 失败: {e}");
+                }
+            }
+        }
+        if let Some(next_state_b64) = files.get(AUTH_STATE_JSON) {
+            if let Ok(next_state_bytes) = BASE64.decode(next_state_b64) {
+                if let Err(e) = Self::write_atomic(&state_path, &next_state_bytes) {
+                    eprintln!("MiniMax 刷新后回写 auth-state.json 失败: {e}");
+                }
+            }
+        }
+    }
+
     async fn refresh_credential_inner(
         &self,
         cred: &CredentialEnvelope,
@@ -938,6 +1067,18 @@ impl MiniMaxAdapter {
             }
         }
 
+        if let Some(reclaimed) = self.try_reclaim_fresher_from_disk(cred) {
+            if let Some(reclaimed_tokens) = Self::tokens_from_cred(&reclaimed) {
+                let is_valid_and_fresh = reclaimed_tokens
+                    .expires_at_ms
+                    .is_some_and(|exp| exp - now_ms >= REFRESH_SKEW_MS)
+                    || reclaimed_tokens.access_token != tokens.access_token;
+                if is_valid_and_fresh {
+                    return Ok(Some(reclaimed));
+                }
+            }
+        }
+
         let Some(refresh_token) = tokens.refresh_token.filter(|s| !s.is_empty()) else {
             if force || tokens.expires_at_ms.is_some_and(|e| now_ms >= e) {
                 return Err(AdapterError::Unified {
@@ -952,6 +1093,7 @@ impl MiniMaxAdapter {
             .http
             .post(ACCOUNT_TOKEN_URL)
             .header(ACCEPT, "application/json")
+            .header(USER_AGENT, USER_AGENT_VALUE)
             .form(&[
                 ("grant_type", "refresh_token"),
                 ("refresh_token", refresh_token.as_str()),
@@ -971,6 +1113,9 @@ impl MiniMaxAdapter {
                 || status.as_u16() == 401
                 || err_text.contains("invalid_grant")
             {
+                if let Some(reclaimed) = self.try_reclaim_fresher_from_disk(cred) {
+                    return Ok(Some(reclaimed));
+                }
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::AuthExpired,
                     message: "MiniMax 刷新令牌已失效，请重新导入本机登录态".into(),
@@ -1026,6 +1171,8 @@ impl MiniMaxAdapter {
             }
             CredentialPayload::Cookies { .. } => return Ok(None),
         }
+
+        self.sync_refreshed_to_disk_if_active(&updated, &access_token, &new_refresh, new_expires_at_ms);
 
         Ok(Some(updated))
     }

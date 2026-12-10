@@ -781,6 +781,45 @@ impl QoderAdapter {
         None
     }
 
+    fn extract_access_token_str(cred: &CredentialEnvelope) -> Option<String> {
+        match &cred.payload {
+            CredentialPayload::Token { access_token, .. } => {
+                let t = access_token.trim();
+                (!t.is_empty()).then(|| t.to_string())
+            }
+            CredentialPayload::LocalSnapshot { files } => files
+                .get("decrypted_token.txt")
+                .and_then(|b64| BASE64.decode(b64).ok())
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            _ => None,
+        }
+    }
+
+    async fn try_reclaim_fresher_from_disk(
+        &self,
+        cred: &CredentialEnvelope,
+    ) -> Option<CredentialEnvelope> {
+        let host = self.host.as_deref()?;
+        if CredentialEnvelope::is_fallback_uid(&cred.uid) {
+            return None;
+        }
+        if self.detect_local_active_uid(host).as_deref() != Some(cred.uid.as_str()) {
+            return None;
+        }
+        let incoming = self.import_from_local(host).await.ok()?;
+        if incoming.uid != cred.uid {
+            return None;
+        }
+        let cur_tok = Self::extract_access_token_str(cred);
+        let new_tok = Self::extract_access_token_str(&incoming)?;
+        if cur_tok.as_deref() == Some(new_tok.as_str()) {
+            return None;
+        }
+        Some(cred.merge_from(&incoming))
+    }
+
     async fn refresh_credential_inner(
         &self,
         cred: &CredentialEnvelope,
@@ -850,6 +889,10 @@ impl QoderAdapter {
             }
         }
 
+        if let Some(reclaimed) = self.try_reclaim_fresher_from_disk(cred).await {
+            return Ok(Some(reclaimed));
+        }
+
         let url = format!("{}/api/v1/deviceToken/refresh", self.base_url);
         let resp = self
             .http
@@ -866,6 +909,9 @@ impl QoderAdapter {
 
         let status = resp.status();
         if status.as_u16() == 401 || status.as_u16() == 403 {
+            if let Some(reclaimed) = self.try_reclaim_fresher_from_disk(cred).await {
+                return Ok(Some(reclaimed));
+            }
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::AuthExpired,
                 message: "Qoder 刷新令牌已失效，请重新扫码/授权登录".into(),

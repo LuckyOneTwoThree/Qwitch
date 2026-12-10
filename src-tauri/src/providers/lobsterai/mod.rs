@@ -42,6 +42,5 @@ fn default_models(tool_id: &str) -> Vec<UpstreamModelOption> {
 fn adapter(
     host: std::sync::Arc<dyn crate::platform::PlatformHost>,
 ) -> std::sync::Arc<dyn crate::adapter::ToolAdapter> {
-    let _ = host;
-    Arc::new(crate::adapter::lobsterai::LobsterAiAdapter::new())
+    Arc::new(crate::adapter::lobsterai::LobsterAiAdapter::new().with_host(host))
 }

@@ -264,7 +264,8 @@ fn expected_asset_name(version: &str) -> Option<String> {
 
 fn parse_release_tag_version(tag: &str) -> Result<(String, Version), String> {
     let ver_str = tag.trim().trim_start_matches(['v', 'V']).to_string();
-    let parsed = Version::parse(&ver_str).map_err(|e| format!("ERR_UPDATE_VERSION_LATEST_INVALID|{e}"))?;
+    let parsed =
+        Version::parse(&ver_str).map_err(|e| format!("ERR_UPDATE_VERSION_LATEST_INVALID|{e}"))?;
     Ok((ver_str, parsed))
 }
 
@@ -284,7 +285,8 @@ fn build_update_info_from_release(
     os: &str,
     arch: &str,
 ) -> Result<AppUpdateInfo, String> {
-    let current = Version::parse(current_version).map_err(|e| format!("ERR_UPDATE_VERSION_CURRENT_INVALID|{e}"))?;
+    let current = Version::parse(current_version)
+        .map_err(|e| format!("ERR_UPDATE_VERSION_CURRENT_INVALID|{e}"))?;
     let (latest_version, latest) = parse_release_tag_version(&release.tag_name)?;
 
     let asset = pick_asset_for(&release.assets, os, arch);
@@ -356,9 +358,10 @@ fn validate_update_target(
     asset_url: &str,
     checksums_url: Option<&str>,
 ) -> Result<(), String> {
-    let current = Version::parse(current_version).map_err(|e| format!("ERR_UPDATE_VERSION_CURRENT_INVALID|{e}"))?;
-    let latest_ver =
-        Version::parse(&latest.latest_version).map_err(|e| format!("ERR_UPDATE_VERSION_LATEST_INVALID|{e}"))?;
+    let current = Version::parse(current_version)
+        .map_err(|e| format!("ERR_UPDATE_VERSION_CURRENT_INVALID|{e}"))?;
+    let latest_ver = Version::parse(&latest.latest_version)
+        .map_err(|e| format!("ERR_UPDATE_VERSION_LATEST_INVALID|{e}"))?;
 
     if latest_ver <= current {
         return Err(format!(
@@ -441,7 +444,8 @@ async fn fetch_release_via_redirect(client: &reqwest::Client) -> Result<AppUpdat
 
     let (latest_version, latest) = parse_release_tag_version(&tag)?;
     let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let current = Version::parse(&current_version).map_err(|e| format!("ERR_UPDATE_VERSION_CURRENT_INVALID|{e}"))?;
+    let current = Version::parse(&current_version)
+        .map_err(|e| format!("ERR_UPDATE_VERSION_CURRENT_INVALID|{e}"))?;
     let asset_name = expected_asset_name(&latest_version);
     let asset_url = asset_name
         .as_ref()
@@ -514,8 +518,8 @@ async fn verify_checksum(
         }
         raw_checksums.extend_from_slice(&chunk);
     }
-    let text =
-        String::from_utf8(raw_checksums).map_err(|e| format!("ERR_UPDATE_CHECKSUM_NOT_UTF8|{e}"))?;
+    let text = String::from_utf8(raw_checksums)
+        .map_err(|e| format!("ERR_UPDATE_CHECKSUM_NOT_UTF8|{e}"))?;
     let expected = parse_checksum(&text, file_name)
         .ok_or_else(|| "ERR_UPDATE_CHECKSUM_RECORD_MISSING".to_string())?;
     let actual = hex::encode(Sha256::digest(bytes));
@@ -573,8 +577,8 @@ pub async fn download_and_install_update(
         if !file_name.to_ascii_lowercase().ends_with(".exe") {
             return Err("ERR_UPDATE_ASSET_NOT_INSTALLER".into());
         }
-        let checksums_url = checksums_url
-            .ok_or_else(|| "ERR_UPDATE_SHA256SUMS_MISSING".to_string())?;
+        let checksums_url =
+            checksums_url.ok_or_else(|| "ERR_UPDATE_SHA256SUMS_MISSING".to_string())?;
 
         let client = build_download_client()?;
         let url = validate_official_repo_url(&asset_url)?;

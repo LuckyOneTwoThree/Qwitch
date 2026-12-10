@@ -47,7 +47,10 @@ pub fn is_migration_frozen(db: &QwitchDatabase) -> bool {
         .unwrap_or(false)
 }
 
-pub fn set_migration_frozen(db: &QwitchDatabase, frozen: bool) -> Result<(), crate::storage::StorageError> {
+pub fn set_migration_frozen(
+    db: &QwitchDatabase,
+    frozen: bool,
+) -> Result<(), crate::storage::StorageError> {
     let val = if frozen { "true" } else { "false" };
     db.set_setting(MIGRATION_FREEZE_KEY, val)
 }

@@ -20,6 +20,7 @@ import { DoubaoManualClaimModal } from "../DoubaoManualClaimModal";
 import { isManualClaimOnlyTool } from "../../domain/selectors";
 import { formatRelativeSyncTime, isSnapshotStale } from "../../domain/time";
 import { useI18n } from "../../i18n";
+import { accountDisplayLabel } from "../../domain/accountLabel";
 import {
   LEDGER_TONE_DOT,
   LEDGER_TONE_TEXT,
@@ -306,7 +307,7 @@ export function AccountLedger({
                   type="button"
                   role="checkbox"
                   aria-checked={selected}
-                  aria-label={t("ledger.selectAria", { label: account.label })}
+                  aria-label={t("ledger.selectAria", { label: accountDisplayLabel(account, t, adapters) })}
                   data-checked={selected}
                   onClick={(e) => handleSelectClick(index, e)}
                   className="ledger-check"
@@ -327,7 +328,7 @@ export function AccountLedger({
                       />
                     )}
                     <span className="truncate text-body font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-                      {account.label}
+                      {accountDisplayLabel(account, t, adapters)}
                     </span>
                   </span>
                   <span className="mt-px block truncate font-mono text-label-xs text-zinc-500 dark:text-zinc-400">
@@ -412,7 +413,7 @@ export function AccountLedger({
                   <>
                     <span
                       role="progressbar"
-                      aria-label={t("ledger.waterLevelAria", { label: account.label })}
+                      aria-label={t("ledger.waterLevelAria", { label: accountDisplayLabel(account, t, adapters) })}
                       aria-valuenow={quota.pct}
                       aria-valuemin={0}
                       aria-valuemax={100}
@@ -459,7 +460,7 @@ export function AccountLedger({
                   type="button"
                   onClick={() => void runForAccount(account, () => refreshAccountQuota(account.id))}
                   disabled={busy || batchRunning || !canQuery}
-                  aria-label={t("ledger.queryAria", { label: account.label })}
+                  aria-label={t("ledger.queryAria", { label: accountDisplayLabel(account, t, adapters) })}
                   title={canQuery ? t("ledger.refreshQuota") : t("ledger.queryUnsupported")}
                   className="ledger-act-secondary btn btn-icon btn-ghost h-6 w-6 shrink-0 !p-0 disabled:opacity-40"
                 >
@@ -477,7 +478,7 @@ export function AccountLedger({
                       }
                     }}
                     disabled={busy || batchRunning}
-                    aria-label={t("ledger.claimAria", { label: account.label })}
+                    aria-label={t("ledger.claimAria", { label: accountDisplayLabel(account, t, adapters) })}
                     title={
                       claim === "verify"
                         ? t("ledger.claimVerifyTitle")
@@ -494,7 +495,7 @@ export function AccountLedger({
                     type="button"
                     onClick={() => requestColdSwitch(account)}
                     disabled={busy || batchRunning}
-                    aria-label={t("ledger.switchAria", { label: account.label })}
+                    aria-label={t("ledger.switchAria", { label: accountDisplayLabel(account, t, adapters) })}
                     title={t("ledger.switchTitle")}
                     className="ledger-act-secondary btn btn-icon btn-ghost h-6 w-6 shrink-0 !p-0 disabled:opacity-40"
                   >
@@ -503,7 +504,7 @@ export function AccountLedger({
                 )}
 
                 <OverflowMenu
-                  label={t("card.menuManage", { label: account.label })}
+                  label={t("card.menuManage", { label: accountDisplayLabel(account, t, adapters) })}
                   items={[
                     ...(onOpenDetail
                       ? [

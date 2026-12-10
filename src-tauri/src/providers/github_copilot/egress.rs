@@ -74,13 +74,19 @@ async fn resolve_copilot_cred(
 
 fn copilot_headers() -> Vec<(String, String)> {
     vec![
-        ("Copilot-Integration-Id".to_string(), "vscode-chat".to_string()),
+        (
+            "Copilot-Integration-Id".to_string(),
+            "vscode-chat".to_string(),
+        ),
         ("Editor-Version".to_string(), "vscode/1.99.0".to_string()),
         (
             "Editor-Plugin-Version".to_string(),
             "copilot-chat/0.26.0".to_string(),
         ),
-        ("Openai-Intent".to_string(), "conversation-panel".to_string()),
+        (
+            "Openai-Intent".to_string(),
+            "conversation-panel".to_string(),
+        ),
     ]
 }
 

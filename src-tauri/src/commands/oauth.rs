@@ -573,7 +573,8 @@ pub async fn start_webview_oauth(
         | OAuthMode::WorkBuddyPoll { .. }
         | OAuthMode::QoderPkcePoll { .. } => POPUP_REDIRECT_JS.to_string(),
         OAuthMode::CopilotDevicePoll { auth } => {
-            let code_json = serde_json::to_string(&auth.user_code).unwrap_or_else(|_| "\"\"".into());
+            let code_json =
+                serde_json::to_string(&auth.user_code).unwrap_or_else(|_| "\"\"".into());
             format!(
                 r#"(function() {{
   if (window.__qwitchCopilotPill) return;
@@ -1418,7 +1419,13 @@ pub async fn start_webview_oauth(
 
                     finished = true;
                     let code = code_param.unwrap_or_default();
-                    match CodexSubAdapter::exchange_oauth_code(&code, &flow.verifier, &flow.redirect_uri).await {
+                    match CodexSubAdapter::exchange_oauth_code(
+                        &code,
+                        &flow.verifier,
+                        &flow.redirect_uri,
+                    )
+                    .await
+                    {
                         Ok(envelope) => {
                             persist_oauth_envelope(
                                 &app_handle,
@@ -1488,12 +1495,14 @@ pub async fn start_webview_oauth(
                     match GithubCopilotAdapter::poll_device_authorization(&auth).await {
                         Ok(crate::adapter::github_copilot::CopilotDevicePoll::Pending) => {
                             consecutive_errors = 0;
-                            tokio::time::sleep(std::time::Duration::from_millis(poll_interval_ms)).await;
+                            tokio::time::sleep(std::time::Duration::from_millis(poll_interval_ms))
+                                .await;
                         }
                         Ok(crate::adapter::github_copilot::CopilotDevicePoll::SlowDown) => {
                             consecutive_errors = 0;
                             poll_interval_ms = (poll_interval_ms.saturating_add(5_000)).min(30_000);
-                            tokio::time::sleep(std::time::Duration::from_millis(poll_interval_ms)).await;
+                            tokio::time::sleep(std::time::Duration::from_millis(poll_interval_ms))
+                                .await;
                         }
                         Ok(crate::adapter::github_copilot::CopilotDevicePoll::Ready(envelope)) => {
                             persist_oauth_envelope(
@@ -1525,7 +1534,10 @@ pub async fn start_webview_oauth(
                             if is_transient {
                                 consecutive_errors += 1;
                                 if consecutive_errors < 5 {
-                                    tokio::time::sleep(std::time::Duration::from_millis(poll_interval_ms)).await;
+                                    tokio::time::sleep(std::time::Duration::from_millis(
+                                        poll_interval_ms,
+                                    ))
+                                    .await;
                                     continue;
                                 }
                             }
@@ -1572,7 +1584,9 @@ pub async fn start_webview_oauth(
                     match session.child.try_wait() {
                         Ok(Some(status)) => {
                             if status.success() {
-                                let res = ClaudeSubAdapter::read_isolated_credentials(&session.config_dir);
+                                let res = ClaudeSubAdapter::read_isolated_credentials(
+                                    &session.config_dir,
+                                );
                                 ClaudeSubAdapter::cleanup_isolated_dir(&session.config_dir);
                                 match res {
                                     Ok(envelope) => {
@@ -1597,9 +1611,13 @@ pub async fn start_webview_oauth(
                                         if flow_seq.load(Ordering::SeqCst) == flow_id {
                                             let _ = app_handle.emit(
                                                 "qwitch://oauth-error",
-                                                crate::storage::crypto::sanitize_log_message(&format!("{err}")),
+                                                crate::storage::crypto::sanitize_log_message(
+                                                    &format!("{err}"),
+                                                ),
                                             );
-                                            if let Some(win) = app_handle.get_webview_window(&win_label) {
+                                            if let Some(win) =
+                                                app_handle.get_webview_window(&win_label)
+                                            {
                                                 let _ = win.close();
                                             }
                                         }

@@ -31,9 +31,8 @@ impl ClaudeCodePlugin {
         } else {
             home_dir().join(".claude")
         };
-        let installed = base_dir_override.is_some()
-            || claude_dir.exists()
-            || has_cli_binary_on_path("claude");
+        let installed =
+            base_dir_override.is_some() || claude_dir.exists() || has_cli_binary_on_path("claude");
         (claude_dir.join("settings.json"), installed)
     }
 
@@ -112,15 +111,15 @@ impl ClaudeCodePlugin {
         let mut doc: Value = serde_json::from_str(raw)
             .map_err(|e| format!("ERR_CLAUDE_CODE_JSON_UNPARSEABLE|{e}"))?;
         if let Some(obj) = doc.as_object_mut() {
-            let remove_env = if let Some(env_obj) = obj.get_mut("env").and_then(Value::as_object_mut)
-            {
-                env_obj.remove("ANTHROPIC_BASE_URL");
-                env_obj.remove("ANTHROPIC_AUTH_TOKEN");
-                env_obj.remove("ANTHROPIC_MODEL");
-                env_obj.is_empty()
-            } else {
-                false
-            };
+            let remove_env =
+                if let Some(env_obj) = obj.get_mut("env").and_then(Value::as_object_mut) {
+                    env_obj.remove("ANTHROPIC_BASE_URL");
+                    env_obj.remove("ANTHROPIC_AUTH_TOKEN");
+                    env_obj.remove("ANTHROPIC_MODEL");
+                    env_obj.is_empty()
+                } else {
+                    false
+                };
             if remove_env {
                 obj.remove("env");
             }
@@ -156,11 +155,7 @@ impl ClaudeCodePlugin {
         Ok(())
     }
 
-    fn check_drift(
-        mounted_pool_ids: &[String],
-        settings_path: &Path,
-        port: u16,
-    ) -> Option<String> {
+    fn check_drift(mounted_pool_ids: &[String], settings_path: &Path, port: u16) -> Option<String> {
         if mounted_pool_ids.is_empty() {
             return None;
         }
@@ -285,7 +280,8 @@ impl IngressPlugin for ClaudeCodePlugin {
     ) -> (String, String) {
         let base_url = Self::base_url_for_claude_code(host, port);
         let token = agent_token_for_id(AGENT_ID);
-        let default_model = Self::default_wire_model(mounted_pool_ids, default_model_key, all_pools);
+        let default_model =
+            Self::default_wire_model(mounted_pool_ids, default_model_key, all_pools);
         let before = "// ~/.claude/settings.json\n{\n  \"env\": {}\n}".to_string();
         let mut env_map = Map::new();
         env_map.insert("ANTHROPIC_BASE_URL".into(), Value::String(base_url));
@@ -361,8 +357,7 @@ impl IngressPlugin for ClaudeCodePlugin {
         )
         .map_err(|e| e.to_string())?;
 
-        write_private_file_atomic(&settings_path, patched.as_bytes())
-            .map_err(|e| e.to_string())?;
+        write_private_file_atomic(&settings_path, patched.as_bytes()).map_err(|e| e.to_string())?;
 
         if let Err(err) = Self::verify_written_file(&settings_path, port) {
             if let Some(orig) = original {
@@ -684,7 +679,15 @@ mod tests {
         assert!(ClaudeCodePlugin::check_drift(&["pool-1".into()], &settings_path, 8187).is_some());
 
         let restored = plugin
-            .unbind_and_restore(&db, &master, &pools, "127.0.0.1", 8187, false, Some(dir.path()))
+            .unbind_and_restore(
+                &db,
+                &master,
+                &pools,
+                "127.0.0.1",
+                8187,
+                false,
+                Some(dir.path()),
+            )
             .expect("restore");
         assert_eq!(restored.status, AgentBindingStatus::Unbound);
         assert_eq!(

@@ -25,7 +25,10 @@ fn ensure_backup_extension(path: &str) -> String {
 /// 选择加密备份保存路径（macOS 必须在主线程调用 rfd）。
 #[tauri::command]
 pub async fn pick_backup_save_path(app: AppHandle) -> Option<String> {
-    let default_name = format!("qwitch-backup-{}.qwitch-backup", Utc::now().format("%Y%m%d"));
+    let default_name = format!(
+        "qwitch-backup-{}.qwitch-backup",
+        Utc::now().format("%Y%m%d")
+    );
     #[cfg(target_os = "macos")]
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -148,7 +151,8 @@ pub async fn export_encrypted_backup(
 
 fn read_backup_file_bounded(path: &PathBuf) -> Result<Vec<u8>, String> {
     let meta = std::fs::metadata(path).map_err(|e| BackupError::Io(e.to_string()).to_string())?;
-    let max_file_len = (LARGE_SNAPSHOT_MAX_CIPHER_BYTES + crate::storage::backup::MAX_HEADER_BYTES + 64) as u64;
+    let max_file_len =
+        (LARGE_SNAPSHOT_MAX_CIPHER_BYTES + crate::storage::backup::MAX_HEADER_BYTES + 64) as u64;
     if meta.len() == 0 {
         return Err(BackupError::InvalidMagic.to_string());
     }

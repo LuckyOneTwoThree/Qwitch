@@ -306,7 +306,8 @@ pub struct ClientSpec {
 /// 说明：此处**不做**代码签名校验（本项目暂不做 Apple 签名），因此它挡的是
 /// 「指向系统二进制的劫持」，不是「用户主目录内被植入的恶意同名程序」。
 pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<(), String> {
-    let spec = client_spec(tool_id).ok_or_else(|| format!("ERR_PLATFORM_UNKNOWN_TOOL|{tool_id}"))?;
+    let spec =
+        client_spec(tool_id).ok_or_else(|| format!("ERR_PLATFORM_UNKNOWN_TOOL|{tool_id}"))?;
 
     let Some(file_name) = executable.file_name().and_then(|n| n.to_str()) else {
         return Err(format!("ERR_CLIENT_PATH_ILLEGAL|{}", executable.display()));
@@ -375,8 +376,12 @@ pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<()
     }
 
     // 目录白名单：仅允许受信任的安装位置或用户主目录之下
-    let canonical = std::fs::canonicalize(executable)
-        .map_err(|e| format!("ERR_PLATFORM_CLIENT_PATH_RESOLVE_FAILED|{} / {e}", executable.display()))?;
+    let canonical = std::fs::canonicalize(executable).map_err(|e| {
+        format!(
+            "ERR_PLATFORM_CLIENT_PATH_RESOLVE_FAILED|{} / {e}",
+            executable.display()
+        )
+    })?;
     let mut allowed_roots: Vec<PathBuf> = Vec::new();
     #[cfg(target_os = "macos")]
     {
@@ -1104,7 +1109,9 @@ impl NativePlatformHost {
                 cmd.args(["/FI", &format!("IMAGENAME eq {exe}"), "/FO", "CSV", "/NH"]);
                 let output =
                     run_command_with_timeout(cmd, Duration::from_secs(5)).map_err(|e| {
-                        HostError::OperationFailed(format!("ERR_PLATFORM_PROCESS_CHECK_FAILED|{exe} / {e}"))
+                        HostError::OperationFailed(format!(
+                            "ERR_PLATFORM_PROCESS_CHECK_FAILED|{exe} / {e}"
+                        ))
                     })?;
                 let stdout = String::from_utf8_lossy(&output.stdout).to_lowercase();
                 let target_quoted = format!("\"{}\"", exe.to_lowercase());

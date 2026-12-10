@@ -4,6 +4,7 @@ import { useQwitch } from "../context/QwitchContext";
 import { ToolBrandIcon } from "./ToolBrandIcon";
 import { Modal } from "./ui/Modal";
 import { useI18n } from "../i18n";
+import { accountDisplayLabel } from "../domain/accountLabel";
 import { localizeBackendError } from "../i18n/backendErrors";
 import type { AccountSummary } from "../types/qwitch";
 
@@ -34,6 +35,7 @@ export function DoubaoManualClaimModal({
 }: DoubaoManualClaimModalProps) {
   const { switchAccountForClaim, verifyClaimStatus } = useQwitch();
   const { t } = useI18n();
+  const displayLabel = account ? accountDisplayLabel(account, t) : "";
   const titleId = useId();
   // 客户端已经在该账号上时（isActiveOnClient），不需要再走「打开客户端」，
   // 直接进入等待签到状态。
@@ -167,7 +169,7 @@ export function DoubaoManualClaimModal({
               {t("claim.manual.title")}
             </h3>
             <p className="mt-0.5 truncate text-xs text-zinc-600 dark:text-zinc-400">
-              {account.label} · {account.uidMasked}
+              {displayLabel} · {account.uidMasked}
             </p>
           </div>
         </div>

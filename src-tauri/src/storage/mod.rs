@@ -106,11 +106,7 @@ pub fn default_account_label(envelope: &CredentialEnvelope) -> String {
 }
 
 /// 仅当 label 是「{tool_id} 账号」兜底自动标签时，返回结构化渲染键与参数。
-fn auto_label_meta(
-    label: &str,
-    tool_id: &str,
-    is_auto: bool,
-) -> (Option<String>, Option<String>) {
+fn auto_label_meta(label: &str, tool_id: &str, is_auto: bool) -> (Option<String>, Option<String>) {
     if is_auto && label == format!("{tool_id} 账号") {
         (
             Some("account.autoLabel".to_string()),
@@ -256,7 +252,10 @@ impl QwitchDatabase {
         exec_add_column(&conn, "ALTER TABLE accounts ADD COLUMN account_name TEXT")?;
         // 自动标签的结构化渲染键；自定义备注保持 label 原文，这两个字段为空。
         exec_add_column(&conn, "ALTER TABLE accounts ADD COLUMN label_key TEXT")?;
-        exec_add_column(&conn, "ALTER TABLE accounts ADD COLUMN label_params_json TEXT")?;
+        exec_add_column(
+            &conn,
+            "ALTER TABLE accounts ADD COLUMN label_params_json TEXT",
+        )?;
         // 历史自动标签回填：只处理精确的「{tool_id} 账号」兜底串，自定义备注不动。
         {
             let mut stmt = conn.prepare(
@@ -1523,20 +1522,30 @@ impl QwitchDatabase {
                     .create_new(true)
                     .mode(0o600)
                     .open(&backup)
-                    .map_err(|e| StorageError::Crypto(format!("ERR_STORAGE_MIGRATION_BACKUP_FILE_FAILED|{e}")))?;
+                    .map_err(|e| {
+                        StorageError::Crypto(format!(
+                            "ERR_STORAGE_MIGRATION_BACKUP_FILE_FAILED|{e}"
+                        ))
+                    })?;
             }
             // 改用 SQLite 在线 Backup API 生成一致性快照（含 WAL 状态），
             // 避免 WAL 模式下直接 fs::copy 主库文件造成快照不一致/丢 WAL 页。
             let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             let backup_res = (|| -> Result<(), StorageError> {
-                let mut dest = Connection::open(&backup)
-                    .map_err(|e| StorageError::Crypto(format!("ERR_STORAGE_MIGRATION_BACKUP_DB_FAILED|{e}")))?;
-                let backup_op = rusqlite::backup::Backup::new(&conn, &mut dest)
-                    .map_err(|e| StorageError::Crypto(format!("ERR_STORAGE_MIGRATION_BACKUP_INIT_FAILED|{e}")))?;
+                let mut dest = Connection::open(&backup).map_err(|e| {
+                    StorageError::Crypto(format!("ERR_STORAGE_MIGRATION_BACKUP_DB_FAILED|{e}"))
+                })?;
+                let backup_op = rusqlite::backup::Backup::new(&conn, &mut dest).map_err(|e| {
+                    StorageError::Crypto(format!("ERR_STORAGE_MIGRATION_BACKUP_INIT_FAILED|{e}"))
+                })?;
                 backup_op
                     .run_to_completion(5, std::time::Duration::from_millis(20), None)
-                    .map_err(|e| StorageError::Crypto(format!("ERR_STORAGE_MIGRATION_BACKUP_COPY_FAILED|{e}")))?;
+                    .map_err(|e| {
+                        StorageError::Crypto(format!(
+                            "ERR_STORAGE_MIGRATION_BACKUP_COPY_FAILED|{e}"
+                        ))
+                    })?;
                 Ok(())
             })();
             if let Err(e) = backup_res {
@@ -1709,7 +1718,9 @@ impl QwitchDatabase {
 
         if let Err(e) = std::fs::rename(&tmp, &path) {
             let _ = std::fs::remove_file(&tmp);
-            return Err(StorageError::Crypto(format!("ERR_STORAGE_KEY_FINGERPRINT_REPLACE_FAILED|{e}")));
+            return Err(StorageError::Crypto(format!(
+                "ERR_STORAGE_KEY_FINGERPRINT_REPLACE_FAILED|{e}"
+            )));
         }
 
         // rename 后同步目录项，确保崩溃后目录条目也落盘（Unix 有效，Windows 忽略）
@@ -1807,7 +1818,9 @@ impl QwitchDatabase {
     ) -> Result<AccountSummary, StorageError> {
         let trimmed = label.trim();
         if trimmed.is_empty() {
-            return Err(StorageError::Crypto("ERR_STORAGE_ACCOUNT_NOTE_EMPTY".into()));
+            return Err(StorageError::Crypto(
+                "ERR_STORAGE_ACCOUNT_NOTE_EMPTY".into(),
+            ));
         }
         {
             let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;

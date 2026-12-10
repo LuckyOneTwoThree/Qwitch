@@ -649,18 +649,27 @@ impl CodeArtsAdapter {
                         }
                         cn_req.send().await.map_err(|e| AdapterError::Unified {
                             code: UnifiedErrorCode::NetworkError,
-                            message: format!("ERR_CODEARTS_CONTEXT_FAILED|{context} / {}", e.without_url()),
+                            message: format!(
+                                "ERR_CODEARTS_CONTEXT_FAILED|{context} / {}",
+                                e.without_url()
+                            ),
                         })?
                     } else {
                         return Err(AdapterError::Unified {
                             code: UnifiedErrorCode::NetworkError,
-                            message: format!("ERR_CODEARTS_CONTEXT_FAILED|{context} / {}", first_err.without_url()),
+                            message: format!(
+                                "ERR_CODEARTS_CONTEXT_FAILED|{context} / {}",
+                                first_err.without_url()
+                            ),
                         });
                     }
                 } else {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::NetworkError,
-                        message: format!("ERR_CODEARTS_CONTEXT_FAILED|{context} / {}", first_err.without_url()),
+                        message: format!(
+                            "ERR_CODEARTS_CONTEXT_FAILED|{context} / {}",
+                            first_err.without_url()
+                        ),
                     });
                 }
             }
@@ -689,7 +698,10 @@ impl CodeArtsAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("ERR_CODEARTS_PARSE_CONTEXT_FAILED|{context} / {}", e.without_url()),
+                message: format!(
+                    "ERR_CODEARTS_PARSE_CONTEXT_FAILED|{context} / {}",
+                    e.without_url()
+                ),
             })
     }
 
@@ -750,18 +762,27 @@ impl CodeArtsAdapter {
                         }
                         cn_req.send().await.map_err(|e| AdapterError::Unified {
                             code: UnifiedErrorCode::NetworkError,
-                            message: format!("ERR_CODEARTS_CONTEXT_FAILED|{context} / {}", e.without_url()),
+                            message: format!(
+                                "ERR_CODEARTS_CONTEXT_FAILED|{context} / {}",
+                                e.without_url()
+                            ),
                         })?
                     } else {
                         return Err(AdapterError::Unified {
                             code: UnifiedErrorCode::NetworkError,
-                            message: format!("ERR_CODEARTS_CONTEXT_FAILED|{context} / {}", first_err.without_url()),
+                            message: format!(
+                                "ERR_CODEARTS_CONTEXT_FAILED|{context} / {}",
+                                first_err.without_url()
+                            ),
                         });
                     }
                 } else {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::NetworkError,
-                        message: format!("ERR_CODEARTS_CONTEXT_FAILED|{context} / {}", first_err.without_url()),
+                        message: format!(
+                            "ERR_CODEARTS_CONTEXT_FAILED|{context} / {}",
+                            first_err.without_url()
+                        ),
                     });
                 }
             }
@@ -794,7 +815,10 @@ impl CodeArtsAdapter {
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
-                message: format!("ERR_CODEARTS_PARSE_CONTEXT_FAILED|{context} / {}", e.without_url()),
+                message: format!(
+                    "ERR_CODEARTS_PARSE_CONTEXT_FAILED|{context} / {}",
+                    e.without_url()
+                ),
             })
     }
 

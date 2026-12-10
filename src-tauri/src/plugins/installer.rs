@@ -176,12 +176,15 @@ fn maybe_unwrap_single_root(staging_dir: &Path) -> Result<(), String> {
     if entries.len() == 1 && entries[0].is_dir() && entries[0].join("manifest.json").is_file() {
         let inner = &entries[0];
         let tmp_inner = staging_dir.join(format!(".unwrap-{}", Uuid::new_v4()));
-        std::fs::rename(inner, &tmp_inner).map_err(|e| format!("ERR_PLUGIN_STRIP_WRAPPER_FAILED|{e}"))?;
-        for child in std::fs::read_dir(&tmp_inner).map_err(|e| format!("ERR_PLUGIN_INNER_DIR_READ_FAILED|{e}"))?
+        std::fs::rename(inner, &tmp_inner)
+            .map_err(|e| format!("ERR_PLUGIN_STRIP_WRAPPER_FAILED|{e}"))?;
+        for child in std::fs::read_dir(&tmp_inner)
+            .map_err(|e| format!("ERR_PLUGIN_INNER_DIR_READ_FAILED|{e}"))?
         {
             let child = child.map_err(|e| format!("ERR_PLUGIN_INNER_DIR_ITER_FAILED|{e}"))?;
             let target = staging_dir.join(child.file_name());
-            std::fs::rename(child.path(), target).map_err(|e| format!("ERR_PLUGIN_INNER_FILE_PROMOTE_FAILED|{e}"))?;
+            std::fs::rename(child.path(), target)
+                .map_err(|e| format!("ERR_PLUGIN_INNER_FILE_PROMOTE_FAILED|{e}"))?;
         }
         let _ = std::fs::remove_dir_all(&tmp_inner);
     }
@@ -249,8 +252,9 @@ pub fn stage_zip_plugin(
                 if dir_count > MAX_PLUGIN_FILES {
                     return Err(format!("ERR_ZIP_TOO_MANY_DIRS|{MAX_PLUGIN_FILES}"));
                 }
-                std::fs::create_dir_all(&dest)
-                    .map_err(|e| format!("ERR_PLUGIN_DIR_CREATE_FAILED|{} / {e}", dest.display()))?;
+                std::fs::create_dir_all(&dest).map_err(|e| {
+                    format!("ERR_PLUGIN_DIR_CREATE_FAILED|{} / {e}", dest.display())
+                })?;
                 continue;
             }
 
@@ -260,15 +264,20 @@ pub fn stage_zip_plugin(
                 return Err(format!("ERR_ZIP_TOO_MANY_FILES|{MAX_PLUGIN_FILES}"));
             }
             if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("ERR_PLUGIN_DIR_CREATE_FAILED|{} / {e}", parent.display()))?;
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    format!("ERR_PLUGIN_DIR_CREATE_FAILED|{} / {e}", parent.display())
+                })?;
             }
 
             let mut out_file = std::fs::File::create(&dest)
                 .map_err(|e| format!("ERR_PLUGIN_EXTRACT_WRITE_FAILED|{} / {e}", dest.display()))?;
             let mut limited = (&mut entry).take(MAX_PLUGIN_SINGLE_FILE_BYTES + 1);
-            let copied = std::io::copy(&mut limited, &mut out_file)
-                .map_err(|e| format!("ERR_PLUGIN_EXTRACT_CONTENT_FAILED|{} / {e}", rel_path.display()))?;
+            let copied = std::io::copy(&mut limited, &mut out_file).map_err(|e| {
+                format!(
+                    "ERR_PLUGIN_EXTRACT_CONTENT_FAILED|{} / {e}",
+                    rel_path.display()
+                )
+            })?;
             if copied > MAX_PLUGIN_SINGLE_FILE_BYTES {
                 return Err(format!("ERR_ZIP_FILE_TOO_LARGE|{}", rel_path.display()));
             }
@@ -305,8 +314,8 @@ pub fn stage_json_plugin(
     data_dir: &Path,
     builtin_ids: &HashSet<String>,
 ) -> Result<StagedPlugin, String> {
-    let meta =
-        std::fs::symlink_metadata(json_path).map_err(|e| format!("ERR_PLUGIN_FILE_READ_FAILED|{e}"))?;
+    let meta = std::fs::symlink_metadata(json_path)
+        .map_err(|e| format!("ERR_PLUGIN_FILE_READ_FAILED|{e}"))?;
     if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_MANIFEST_BYTES {
         return Err("ERR_SINGLE_FILE_PLUGIN_INVALID".into());
     }
@@ -420,7 +429,8 @@ pub fn commit_staged_plugin(staged: StagedPlugin, data_dir: &Path) -> Result<Pat
             staged.manifest.id,
             Uuid::new_v4()
         ));
-        std::fs::rename(&final_dir, &bak).map_err(|e| format!("ERR_PLUGIN_BACKUP_OLD_DIR_FAILED|{e}"))?;
+        std::fs::rename(&final_dir, &bak)
+            .map_err(|e| format!("ERR_PLUGIN_BACKUP_OLD_DIR_FAILED|{e}"))?;
         Some(bak)
     } else {
         None

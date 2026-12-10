@@ -322,7 +322,11 @@ pub(crate) fn record_usage_daily_conn(
     } else {
         0
     };
-    let ttft_count = if is_success && ttft_ms > 0 { 1i64 } else { 0i64 };
+    let ttft_count = if is_success && ttft_ms > 0 {
+        1i64
+    } else {
+        0i64
+    };
     let ttft_sum = if ttft_count > 0 { ttft_ms as i64 } else { 0i64 };
 
     let existing_hist_raw: Option<String> = conn
@@ -444,8 +448,10 @@ struct AggBucket {
 
 impl AggBucket {
     fn to_row(&self, key: String, deleted: bool, is_api_asset: bool) -> UsageBreakdownRow {
-        let total_tokens =
-            self.input_tokens + self.cache_read_tokens + self.cache_write_tokens + self.output_tokens;
+        let total_tokens = self.input_tokens
+            + self.cache_read_tokens
+            + self.cache_write_tokens
+            + self.output_tokens;
         let total_input = self.input_tokens + self.cache_read_tokens + self.cache_write_tokens;
         let cache_hit_rate_pct = if total_input > 0 {
             ((self.cache_read_tokens as f64 / total_input as f64) * 100.0).round() as u8
@@ -484,7 +490,10 @@ impl AggBucket {
             avg_ttft_ms,
             p95_ttft_ms,
             avg_output_tps,
-            estimated_cost: self.cost_currency.as_ref().map(|_| (self.estimated_cost * 10000.0).round() / 10000.0),
+            estimated_cost: self
+                .cost_currency
+                .as_ref()
+                .map(|_| (self.estimated_cost * 10000.0).round() / 10000.0),
             cost_currency: self.cost_currency.clone(),
         }
     }
@@ -601,7 +610,10 @@ impl QwitchDatabase {
     }
 
     /// 缓冲成功/失败/直通路径：单事务写入 `gateway_request_logs` 并累加 `gateway_usage_daily`。
-    pub fn append_and_finalize_routing_trace(&self, trace: &RoutingTraceItem) -> Result<(), StorageError> {
+    pub fn append_and_finalize_routing_trace(
+        &self,
+        trace: &RoutingTraceItem,
+    ) -> Result<(), StorageError> {
         let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::insert_routing_trace_conn(&tx, trace)?;
@@ -630,7 +642,9 @@ impl QwitchDatabase {
         Ok(())
     }
 
-    pub fn get_api_model_pricing(&self) -> Result<HashMap<String, ApiModelPriceEntry>, StorageError> {
+    pub fn get_api_model_pricing(
+        &self,
+    ) -> Result<HashMap<String, ApiModelPriceEntry>, StorageError> {
         let raw = self.get_setting(USAGE_PRICING_SETTING_KEY)?;
         Ok(raw
             .and_then(|s| serde_json::from_str::<HashMap<String, ApiModelPriceEntry>>(&s).ok())
@@ -701,7 +715,9 @@ impl QwitchDatabase {
         let mut live_pools: HashMap<String, String> = HashMap::new();
         {
             let mut stmt = conn.prepare("SELECT id, name FROM account_pools")?;
-            for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            for row in
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            {
                 let (id, name) = row?;
                 live_pools.insert(id, name);
             }
@@ -850,17 +866,19 @@ impl QwitchDatabase {
             }
 
             if norm_days > 1 {
-                let tb = daily_map.entry(date.clone()).or_insert_with(|| UsageTrendBucket {
-                    label: date.clone(),
-                    request_count: 0,
-                    failed_count: 0,
-                    input_tokens: 0,
-                    cache_read_tokens: 0,
-                    cache_write_tokens: 0,
-                    output_tokens: 0,
-                    total_tokens: 0,
-                    estimated_tokens: 0,
-                });
+                let tb = daily_map
+                    .entry(date.clone())
+                    .or_insert_with(|| UsageTrendBucket {
+                        label: date.clone(),
+                        request_count: 0,
+                        failed_count: 0,
+                        input_tokens: 0,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
+                        output_tokens: 0,
+                        total_tokens: 0,
+                        estimated_tokens: 0,
+                    });
                 tb.request_count += reqs;
                 tb.failed_count += fail;
                 tb.input_tokens += inp;
@@ -896,37 +914,38 @@ impl QwitchDatabase {
                 .cloned()
                 .unwrap_or_else(|| pool_snap.clone());
 
-            let accum = |map: &mut HashMap<String, AggBucket>, k: String, lbl: String, tool: String| {
-                let b = map.entry(k).or_default();
-                if b.label.is_empty() {
-                    b.label = lbl;
-                }
-                if b.tool_id.is_empty() {
-                    b.tool_id = tool;
-                }
-                b.request_count += reqs;
-                b.success_count += succ;
-                b.failover_count += fo;
-                b.failed_count += fail;
-                b.measured_count += meas;
-                b.input_tokens += inp;
-                b.output_tokens += outp;
-                b.cache_read_tokens += cr;
-                b.cache_write_tokens += cw;
-                b.reasoning_tokens += reas;
-                b.ttft_sum_ms += t_sum;
-                b.ttft_count += t_cnt;
-                merge_hist(&mut b.hist, &hist);
-                b.gen_output_tokens += g_out;
-                b.gen_duration_ms += g_dur;
-                b.estimated_tokens += est_tok;
-                if let Some((c, ref cur)) = row_cost {
-                    b.estimated_cost += c;
-                    if b.cost_currency.is_none() {
-                        b.cost_currency = Some(cur.clone());
+            let accum =
+                |map: &mut HashMap<String, AggBucket>, k: String, lbl: String, tool: String| {
+                    let b = map.entry(k).or_default();
+                    if b.label.is_empty() {
+                        b.label = lbl;
                     }
-                }
-            };
+                    if b.tool_id.is_empty() {
+                        b.tool_id = tool;
+                    }
+                    b.request_count += reqs;
+                    b.success_count += succ;
+                    b.failover_count += fo;
+                    b.failed_count += fail;
+                    b.measured_count += meas;
+                    b.input_tokens += inp;
+                    b.output_tokens += outp;
+                    b.cache_read_tokens += cr;
+                    b.cache_write_tokens += cw;
+                    b.reasoning_tokens += reas;
+                    b.ttft_sum_ms += t_sum;
+                    b.ttft_count += t_cnt;
+                    merge_hist(&mut b.hist, &hist);
+                    b.gen_output_tokens += g_out;
+                    b.gen_duration_ms += g_dur;
+                    b.estimated_tokens += est_tok;
+                    if let Some((c, ref cur)) = row_cost {
+                        b.estimated_cost += c;
+                        if b.cost_currency.is_none() {
+                            b.cost_currency = Some(cur.clone());
+                        }
+                    }
+                };
 
             accum(&mut acc_map, acc_key, acc_label, tid.clone());
             accum(&mut pool_map, pid.clone(), pool_label, String::new());
@@ -978,7 +997,12 @@ impl QwitchDatabase {
                 if dt_bj.format("%Y-%m-%d").to_string() != today_str {
                     continue;
                 }
-                let hour = dt_bj.format("%H").to_string().parse::<usize>().unwrap_or(0).min(23);
+                let hour = dt_bj
+                    .format("%H")
+                    .to_string()
+                    .parse::<usize>()
+                    .unwrap_or(0)
+                    .min(23);
                 let b = &mut hourly[hour];
                 b.request_count += 1;
                 if status_raw == "failed" {
@@ -1040,7 +1064,8 @@ impl QwitchDatabase {
             pool_map
                 .into_iter()
                 .map(|(k, b)| {
-                    let deleted = !k.is_empty() && k != "codex-native" && !live_pools.contains_key(&k);
+                    let deleted =
+                        !k.is_empty() && k != "codex-native" && !live_pools.contains_key(&k);
                     b.to_row(k, deleted, false)
                 })
                 .collect(),
@@ -1330,7 +1355,9 @@ mod tests {
         )
         .unwrap();
 
-        let ov = db.query_gateway_usage_overview(7, None, None, None).unwrap();
+        let ov = db
+            .query_gateway_usage_overview(7, None, None, None)
+            .unwrap();
         assert_eq!(ov.kpi.total_requests, 1);
         assert_eq!(ov.kpi.total_tokens, 1100);
         assert_eq!(ov.kpi.cache_hit_rate_pct, 80); // 800 / (200 + 800) = 80%
@@ -1339,7 +1366,9 @@ mod tests {
 
         // 删号后聚合历史依然保留且标注 deleted = true
         db.delete_account(&acc.id).unwrap();
-        let ov2 = db.query_gateway_usage_overview(7, None, None, None).unwrap();
+        let ov2 = db
+            .query_gateway_usage_overview(7, None, None, None)
+            .unwrap();
         assert_eq!(ov2.kpi.total_tokens, 1100);
         assert_eq!(ov2.by_account.len(), 1);
         assert!(ov2.by_account[0].deleted);
@@ -1414,7 +1443,9 @@ mod tests {
             attempts: vec![],
         };
         db.append_and_finalize_routing_trace(&trace).unwrap();
-        let ov = db.query_gateway_usage_overview(7, None, None, None).unwrap();
+        let ov = db
+            .query_gateway_usage_overview(7, None, None, None)
+            .unwrap();
         assert_eq!(ov.kpi.total_requests, 1);
         assert_eq!(ov.kpi.measured_count, 0);
         assert_eq!(ov.kpi.input_tokens, 0);
@@ -1490,7 +1521,9 @@ mod tests {
         };
         db.append_and_finalize_routing_trace(&new_trace).unwrap();
 
-        let ov = db.query_gateway_usage_overview(7, None, None, None).unwrap();
+        let ov = db
+            .query_gateway_usage_overview(7, None, None, None)
+            .unwrap();
         assert_eq!(ov.by_account.len(), 1);
         assert_eq!(ov.by_account[0].key, acc.id);
         assert_eq!(ov.by_account[0].request_count, 2);

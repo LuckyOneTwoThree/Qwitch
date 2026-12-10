@@ -93,8 +93,8 @@ pub fn parse_claude_credentials_json(raw: &str) -> Result<CredentialEnvelope, Ad
             code: UnifiedErrorCode::AuthExpired,
             message: "ERR_CLAUDE_SUB_MISSING_ACCESS_TOKEN".into(),
         })?;
-    let refresh_token =
-        non_empty_str(oauth.get("refreshToken")).or_else(|| non_empty_str(oauth.get("refresh_token")));
+    let refresh_token = non_empty_str(oauth.get("refreshToken"))
+        .or_else(|| non_empty_str(oauth.get("refresh_token")));
     let expires_at = oauth.get("expiresAt").and_then(Value::as_i64);
     let sub_type = non_empty_str(oauth.get("subscriptionType"));
     let rate_tier = non_empty_str(oauth.get("rateLimitTier"));
@@ -376,10 +376,8 @@ impl ClaudeSubAdapter {
             let svc = claude_dir_keychain_service(config_dir);
             let mut cmd = std::process::Command::new("security");
             cmd.args(["delete-generic-password", "-s", &svc]);
-            let _ = crate::platform::run_command_with_timeout(
-                cmd,
-                std::time::Duration::from_secs(3),
-            );
+            let _ =
+                crate::platform::run_command_with_timeout(cmd, std::time::Duration::from_secs(3));
         }
         let _ = std::fs::remove_dir_all(config_dir);
     }
@@ -684,7 +682,10 @@ impl ToolAdapter for ClaudeSubAdapter {
         self.refresh_credential_inner(cred, true).await
     }
 
-    async fn backup_session(&self, _host: &dyn PlatformHost) -> Result<SessionBackup, AdapterError> {
+    async fn backup_session(
+        &self,
+        _host: &dyn PlatformHost,
+    ) -> Result<SessionBackup, AdapterError> {
         let paths: Vec<PathBuf> = vec![claude_credentials_path()];
         backup_files(&paths)
     }
@@ -820,11 +821,8 @@ mod tests {
         std::fs::write(&cred_file, r#"{"claudeAiOauth":{"accessToken":"orig"}}"#).expect("write");
 
         let backup = backup_files(std::slice::from_ref(&cred_file)).expect("backup");
-        write_private_file_atomic(
-            &cred_file,
-            br#"{"claudeAiOauth":{"accessToken":"new"}}"#,
-        )
-        .expect("overwrite");
+        write_private_file_atomic(&cred_file, br#"{"claudeAiOauth":{"accessToken":"new"}}"#)
+            .expect("overwrite");
         restore_files(&backup).expect("restore");
 
         let content = std::fs::read_to_string(&cred_file).expect("read");

@@ -874,9 +874,7 @@ impl GatewayRuntime {
                                 tier: Some(only.tier),
                                 outcome: RoutingAttemptOutcome::Cooldown429,
                                 latency_ms: 180,
-                                detail: format!(
-                                    "ERR_GATEWAY_STRICT_MODEL_429|{requested_model}"
-                                ),
+                                detail: format!("ERR_GATEWAY_STRICT_MODEL_429|{requested_model}"),
                             });
                         }
                     }
@@ -2432,7 +2430,9 @@ pub(crate) async fn send_with_head_timeout(
             if label.is_empty() {
                 Err(format!("ERR_GATEWAY_UPSTREAM_REQUEST_FAILED|{detail}"))
             } else {
-                Err(format!("ERR_GATEWAY_UPSTREAM_REQUEST_FAILED|{label} / {detail}"))
+                Err(format!(
+                    "ERR_GATEWAY_UPSTREAM_REQUEST_FAILED|{label} / {detail}"
+                ))
             }
         }
         Err(_) => {
@@ -2790,7 +2790,8 @@ fn resolve_upstream_auth_with_default(
     default_base: &str,
 ) -> Result<UpstreamAuthResult, String> {
     let (token_opt, custom_base, extra_headers) = extract_bearer_and_base_url(cred);
-    let token = token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
+    let token =
+        token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
     let base_url = validate_custom_base_url(&member.label, custom_base, default_base.to_string())?;
     Ok((base_url, token, extra_headers))
 }
@@ -2832,7 +2833,8 @@ fn resolve_standard_http_auth(
     opts: &StandardHttpOptions<'_>,
 ) -> Result<StandardHttpAuthParts, String> {
     let (token_opt, custom_base, extra_headers) = extract_bearer_and_base_url(cred);
-    let token = token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
+    let token =
+        token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
     let mut allow_lan = opts.allow_lan_http;
     let mut cred_extra_headers: Vec<(String, String)> = Vec::new();
     if let CredentialPayload::Token { extra, .. } = &cred.payload {
@@ -3089,7 +3091,8 @@ pub(crate) async fn send_codearts_stream(
             body["max_tokens"] = serde_json::json!(65536u64);
         }
     }
-    let body_bytes = serde_json::to_vec(&body).map_err(|e| format!("ERR_GATEWAY_CODEARTS_SERIALIZE_FAILED|{e}"))?;
+    let body_bytes = serde_json::to_vec(&body)
+        .map_err(|e| format!("ERR_GATEWAY_CODEARTS_SERIALIZE_FAILED|{e}"))?;
     let bases = CodeArtsAdapter::snap_base_urls(cred);
     let mut last_err = String::new();
 
@@ -3109,7 +3112,10 @@ pub(crate) async fn send_codearts_stream(
         match tokio::time::timeout(SSE_RESPONSE_HEAD_TIMEOUT, req.send()).await {
             Ok(Ok(resp)) => return Ok(resp),
             Ok(Err(e)) => {
-                last_err = format!("ERR_GATEWAY_CODEARTS_REQUEST_FAILED|{}", format_reqwest_error_chain(e));
+                last_err = format!(
+                    "ERR_GATEWAY_CODEARTS_REQUEST_FAILED|{}",
+                    format_reqwest_error_chain(e)
+                );
             }
             Err(_) => {
                 last_err = "ERR_GATEWAY_CODEARTS_HEADER_TIMEOUT_180".to_string();
@@ -3568,7 +3574,8 @@ async fn send_trae_stream_buffered(
     use crate::adapter::trae::TraeAdapter;
 
     let (token_opt, custom_base, _extra) = extract_bearer_and_base_url(cred);
-    let token = token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
+    let token =
+        token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
     let host = validate_custom_base_url(
         &member.label,
         custom_base,
@@ -3741,7 +3748,8 @@ pub(crate) async fn send_trae_stream(
     }
 
     let (token_opt, custom_base, _extra) = extract_bearer_and_base_url(cred);
-    let token = token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
+    let token =
+        token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
     let host = validate_custom_base_url(
         &member.label,
         custom_base,
@@ -3941,7 +3949,8 @@ async fn send_qoder_stream_buffered(
     use crate::adapter::qoder_cosy;
 
     let (token_opt, custom_base, _extra) = extract_bearer_and_base_url(cred);
-    let token = token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
+    let token =
+        token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
     let api = validate_custom_base_url(
         &member.label,
         custom_base,
@@ -4049,7 +4058,8 @@ pub(crate) async fn send_qoder_stream(
     }
 
     let (token_opt, custom_base, _extra) = extract_bearer_and_base_url(cred);
-    let token = token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
+    let token =
+        token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
     let api = validate_custom_base_url(
         &member.label,
         custom_base,
@@ -8683,8 +8693,7 @@ async fn handle_http_connection(
                                         .await
                                 }
                                 StreamKind::ResponsesFromAnthropic => {
-                                    relay_anthropic_to_responses(resp, &ir_req.model, stream)
-                                        .await
+                                    relay_anthropic_to_responses(resp, &ir_req.model, stream).await
                                 }
                             };
                             let duration_ms = t_start.elapsed().as_millis() as u64;
@@ -8698,7 +8707,9 @@ async fn handle_http_connection(
                                     };
                                     let final_status = if let Some(reason) = &outcome.interrupted {
                                         if let Some(last) = attempts.last_mut() {
-                                            last.detail.push_str(&format!(" | ERR_GATEWAY_STREAM_INTERRUPTED|{reason}"));
+                                            last.detail.push_str(&format!(
+                                                " | ERR_GATEWAY_STREAM_INTERRUPTED|{reason}"
+                                            ));
                                             last.outcome = RoutingAttemptOutcome::HttpError;
                                         }
                                         if is_account_unusable_message(reason) {
@@ -8732,7 +8743,9 @@ async fn handle_http_connection(
                                 }
                                 Err(io_err) => {
                                     if let Some(last) = attempts.last_mut() {
-                                        last.detail.push_str(&format!(" | ERR_GATEWAY_DOWNSTREAM_DISCONNECTED|{io_err}"));
+                                        last.detail.push_str(&format!(
+                                            " | ERR_GATEWAY_DOWNSTREAM_DISCONNECTED|{io_err}"
+                                        ));
                                         last.outcome = RoutingAttemptOutcome::HttpError;
                                     }
                                     log_db_result(
@@ -8956,7 +8969,9 @@ async fn handle_http_connection(
                                     tier: Some(cand.tier),
                                     outcome: RoutingAttemptOutcome::AuthExpired,
                                     latency_ms: t_hop.elapsed().as_millis() as u64,
-                                    detail: format!("ERR_GATEWAY_CREDENTIAL_EXPIRED|{code} / {reason}"),
+                                    detail: format!(
+                                        "ERR_GATEWAY_CREDENTIAL_EXPIRED|{code} / {reason}"
+                                    ),
                                 });
                                 break;
                             } else {

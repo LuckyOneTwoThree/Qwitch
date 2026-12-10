@@ -16,6 +16,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getMockAccounts, getMockAdapters } from "../data/mockStoreLoader";
 import { reloadPluginCatalog } from "../domain/pluginCatalog";
 import { t } from "../i18n";
+import { accountDisplayLabel } from "../domain/accountLabel";
 import { localizeBackendError } from "../i18n/backendErrors";
 import {
   getEffectiveClaimStatus,
@@ -614,7 +615,7 @@ export function useAccountStore({
         try {
           await invoke("refresh_account_quota", { accountId });
           await syncFromBackend();
-          showToast(t("toast.accountQuotaRefreshed", { label: target.label }), "success");
+          showToast(t("toast.accountQuotaRefreshed", { label: accountDisplayLabel(target, t) }), "success");
         } catch (err) {
           await syncFromBackend();
           showToast(t("toast.accountRefreshFailed", { err: localizeBackendError(String(err)) }), "error");
@@ -640,7 +641,7 @@ export function useAccountStore({
         messageKey: "log.msg.query.refreshed",
         messageParams: JSON.stringify({ label: target.label, uid: target.uidMasked }),
       });
-      showToast(t("toast.accountQuotaRefreshed", { label: target.label }), "success");
+      showToast(t("toast.accountQuotaRefreshed", { label: accountDisplayLabel(target, t) }), "success");
     },
     [accounts, appendLog, isTauriRuntime, showToast, syncFromBackend]
   );
@@ -756,7 +757,7 @@ export function useAccountStore({
             running: true,
             total: candidates.length,
             completed: i,
-            currentLabel: acc.label,
+            currentLabel: accountDisplayLabel(acc, t),
             phase: "checking",
           });
           await sleep(320);
@@ -773,9 +774,9 @@ export function useAccountStore({
             toolId: acc.toolId,
             actionType: "query",
             resultStatus: "success",
-            messageSanitized: `已刷新 ${acc.label} (${acc.uidMasked}) 的最新额度`,
+            messageSanitized: `已刷新 ${accountDisplayLabel(acc, t)} (${acc.uidMasked}) 的最新额度`,
             messageKey: "log.msg.query.refreshed",
-            messageParams: JSON.stringify({ label: acc.label, uid: acc.uidMasked }),
+            messageParams: JSON.stringify({ label: accountDisplayLabel(acc, t), uid: acc.uidMasked }),
           });
 
           if (i < candidates.length - 1) {
@@ -952,7 +953,7 @@ export function useAccountStore({
           running: true,
           total: candidates.length,
           completed: i,
-          currentLabel: acc.label,
+          currentLabel: accountDisplayLabel(acc, t),
           phase: "checking",
         });
         await sleep(450);
@@ -964,9 +965,9 @@ export function useAccountStore({
             toolId: acc.toolId,
             actionType: "claim",
             resultStatus: "skipped",
-            messageSanitized: `${acc.label} 今日已领取，幂等校验自动跳过`,
+            messageSanitized: `${accountDisplayLabel(acc, t)} 今日已领取，幂等校验自动跳过`,
             messageKey: "log.msg.claim.skippedAlreadyClaimed",
-            messageParams: JSON.stringify({ label: acc.label }),
+            messageParams: JSON.stringify({ label: accountDisplayLabel(acc, t) }),
           });
         } else {
           setBatchProgress({
@@ -974,7 +975,7 @@ export function useAccountStore({
             running: true,
             total: candidates.length,
             completed: i,
-            currentLabel: acc.label,
+            currentLabel: accountDisplayLabel(acc, t),
             phase: "claiming",
           });
           await sleep(550);
@@ -1010,10 +1011,10 @@ export function useAccountStore({
             toolId: acc.toolId,
             actionType: "claim",
             resultStatus: "success",
-            messageSanitized: `${acc.label} (${acc.uidMasked}) 成功领取 +${bonus} 额度`,
+            messageSanitized: `${accountDisplayLabel(acc, t)} (${acc.uidMasked}) 成功领取 +${bonus} 额度`,
             messageKey: "log.msg.claim.rewardGranted",
             messageParams: JSON.stringify({
-              label: acc.label,
+              label: accountDisplayLabel(acc, t),
               uid: acc.uidMasked,
               amount: String(bonus),
               unit: "credits",
@@ -1131,7 +1132,7 @@ export function useAccountStore({
             "warning"
           );
         } else {
-          showToast(t("toast.accountSwitched", { label: target.label }), "success");
+          showToast(t("toast.accountSwitched", { label: accountDisplayLabel(target, t) }), "success");
         }
         if (coldSwitchDoneTimerRef.current !== null) {
           window.clearTimeout(coldSwitchDoneTimerRef.current);
@@ -1181,7 +1182,7 @@ export function useAccountStore({
         coldSwitchDoneTimerRef.current = null;
         coldSwitchSubmittingRef.current = false;
         setSwitchDialog({ account: null, phase: "confirm" });
-        showToast(t("toast.accountSwitched", { label: target.label }), "success");
+        showToast(t("toast.accountSwitched", { label: accountDisplayLabel(target, t) }), "success");
       }, 650);
     } catch (err) {
       coldSwitchSubmittingRef.current = false;
@@ -1384,7 +1385,7 @@ export function useAccountStore({
               : "log.msg.import.oauthImported",
         messageParams: JSON.stringify({ label: newAcc.label, uid: newAcc.uidMasked }),
       });
-      showToast(t("toast.accountImported", { label: newAcc.label, device: "" }), "success");
+      showToast(t("toast.accountImported", { label: accountDisplayLabel(newAcc, t), device: "" }), "success");
     },
     [accounts, adapters, appendLog, isTauriRuntime, showToast, syncFromBackend]
   );
@@ -1617,7 +1618,7 @@ export function useAccountStore({
       try {
         await invoke("capture_local_session", { accountId });
         await syncFromBackend();
-        showToast(t("toast.accountSessionCaptured", { label: target.label }), "success");
+        showToast(t("toast.accountSessionCaptured", { label: accountDisplayLabel(target, t) }), "success");
         return true;
       } catch (err) {
         showToast(t("toast.accountCaptureFailed", { err: localizeBackendError(String(err)) }), "error");
@@ -1644,7 +1645,7 @@ export function useAccountStore({
             await invoke("update_account_status", { accountId, status: "active" });
           }
           await syncFromBackend();
-          showToast(t("toast.accountRecovered", { label: target.label }), "success");
+          showToast(t("toast.accountRecovered", { label: accountDisplayLabel(target, t) }), "success");
         } catch (err) {
           await syncFromBackend();
           showToast(t("toast.accountRecoverFailed", { err: localizeBackendError(String(err)) }), "error");
@@ -1664,7 +1665,7 @@ export function useAccountStore({
         messageKey: "log.msg.account.revalidated",
         messageParams: JSON.stringify({ label: target.label }),
       });
-      showToast(t("toast.accountRecovered", { label: target.label }), "success");
+      showToast(t("toast.accountRecovered", { label: accountDisplayLabel(target, t) }), "success");
     },
     [accounts, adapters, appendLog, isTauriRuntime, showToast, syncFromBackend]
   );
@@ -1679,7 +1680,7 @@ export function useAccountStore({
           await invoke("delete_account", { accountId });
           await syncFromBackend();
           void refreshClientStatuses([target.toolId]);
-          showToast(t("toast.accountDeleted", { label: target.label }), "success");
+          showToast(t("toast.accountDeleted", { label: accountDisplayLabel(target, t) }), "success");
         } catch (err) {
           showToast(t("toast.accountDeleteFailed", { err: localizeBackendError(String(err)) }), "error");
         }
@@ -1697,7 +1698,7 @@ export function useAccountStore({
         messageKey: "log.msg.import.accountDeleted",
         messageParams: JSON.stringify({ label: target.label, uid: target.uidMasked }),
       });
-      showToast(t("toast.accountDeleted", { label: target.label }), "success");
+      showToast(t("toast.accountDeleted", { label: accountDisplayLabel(target, t) }), "success");
     },
     [accounts, appendLog, isTauriRuntime, showToast, syncFromBackend, refreshClientStatuses]
   );

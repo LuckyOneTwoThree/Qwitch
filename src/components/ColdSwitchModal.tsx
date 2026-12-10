@@ -5,6 +5,7 @@ import { getToolBrandMeta } from "../domain/toolRegistry";
 import { ToolBrandIcon } from "./ToolBrandIcon";
 import { Modal } from "./ui/Modal";
 import { useI18n } from "../i18n";
+import { accountDisplayLabel } from "../domain/accountLabel";
 
 const SWITCH_STEPS: Array<{ key: "closing" | "writing" | "launching"; labelKey: "switch.step.closing" | "switch.step.writing" | "switch.step.launching" }> = [
   { key: "closing", labelKey: "switch.step.closing" },
@@ -56,7 +57,7 @@ export function ColdSwitchModal() {
               {t("switch.title", { brand: brand.name })}
             </h3>
             <p className="mt-0.5 truncate text-xs text-zinc-600 dark:text-zinc-400">
-              {t("switch.target", { label: switchDialog.account.label, uid: switchDialog.account.uidMasked })}
+              {t("switch.target", { label: accountDisplayLabel(switchDialog.account, t, adapters), uid: switchDialog.account.uidMasked })}
             </p>
           </div>
         </div>

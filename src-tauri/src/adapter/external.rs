@@ -191,13 +191,19 @@ impl ExternalAdapter {
             if !is_valid_entry(&self.adapter_dir, &self.entry) {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: format!("ERR_EXTERNAL_ADAPTER_ENTRY_CHECK_FAILED|{}", self.manifest.id),
+                    message: format!(
+                        "ERR_EXTERNAL_ADAPTER_ENTRY_CHECK_FAILED|{}",
+                        self.manifest.id
+                    ),
                 });
             }
             let actual_hash =
                 adapter_content_hash(&self.adapter_dir).map_err(|e| AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
-                    message: format!("ERR_EXTERNAL_ADAPTER_INTEGRITY_FAILED|{} / {e}", self.manifest.id),
+                    message: format!(
+                        "ERR_EXTERNAL_ADAPTER_INTEGRITY_FAILED|{} / {e}",
+                        self.manifest.id
+                    ),
                 })?;
             if !actual_hash.eq_ignore_ascii_case(expected_hash) {
                 return Err(AdapterError::Unified {
@@ -242,7 +248,10 @@ impl ExternalAdapter {
 
         let mut child = cmd.spawn().map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
-            message: format!("ERR_EXTERNAL_ADAPTER_START_FAILED|{} / {e}", self.manifest.id),
+            message: format!(
+                "ERR_EXTERNAL_ADAPTER_START_FAILED|{} / {e}",
+                self.manifest.id
+            ),
         })?;
 
         let timeout = Duration::from_millis(self.timeout_ms);
@@ -351,7 +360,10 @@ impl ExternalAdapter {
         let resp: JsonRpcResponse =
             serde_json::from_str(last_line).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("ERR_EXTERNAL_ADAPTER_RESPONSE_PARSE_FAILED|{e}{}", stderr_snippet()),
+                message: format!(
+                    "ERR_EXTERNAL_ADAPTER_RESPONSE_PARSE_FAILED|{e}{}",
+                    stderr_snippet()
+                ),
             })?;
 
         let matches = resp
@@ -666,8 +678,8 @@ fn collect_adapter_files_for_hash(
     total_bytes: &mut u64,
     out: &mut Vec<(String, Vec<u8>)>,
 ) -> Result<(), String> {
-    let entries =
-        std::fs::read_dir(dir).map_err(|e| format!("ERR_PLUGIN_DIR_READ_FAILED|{} / {e}", dir.display()))?;
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| format!("ERR_PLUGIN_DIR_READ_FAILED|{} / {e}", dir.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("ERR_PLUGIN_DIR_ITER_FAILED|{e}"))?;
         let path = entry.path();
@@ -692,8 +704,12 @@ fn collect_adapter_files_for_hash(
             if *total_bytes > MAX_HASH_TOTAL_BYTES {
                 return Err("ERR_PLUGIN_DIR_TOO_LARGE".into());
             }
-            let canon_file = std::fs::canonicalize(&path)
-                .map_err(|e| format!("ERR_EXTERNAL_PLUGIN_PATH_PARSE_FAILED|{} / {e}", path.display()))?;
+            let canon_file = std::fs::canonicalize(&path).map_err(|e| {
+                format!(
+                    "ERR_EXTERNAL_PLUGIN_PATH_PARSE_FAILED|{} / {e}",
+                    path.display()
+                )
+            })?;
             if !canon_file.starts_with(canon_root) {
                 return Err(format!("ERR_EXTERNAL_FILE_ESCAPES_ROOT|{}", path.display()));
             }
@@ -720,8 +736,12 @@ fn collect_adapter_files_for_hash(
 
 /// 计算外部插件目录的内容 SHA-256 哈希，用于信任固定与篡改检测。
 pub fn adapter_content_hash(adapter_dir: &Path) -> Result<String, String> {
-    let canon_root = std::fs::canonicalize(adapter_dir)
-        .map_err(|e| format!("ERR_EXTERNAL_PLUGIN_DIR_RESOLVE_FAILED|{} / {e}", adapter_dir.display()))?;
+    let canon_root = std::fs::canonicalize(adapter_dir).map_err(|e| {
+        format!(
+            "ERR_EXTERNAL_PLUGIN_DIR_RESOLVE_FAILED|{} / {e}",
+            adapter_dir.display()
+        )
+    })?;
     let mut files = Vec::new();
     let mut total_bytes = 0u64;
     collect_adapter_files_for_hash(

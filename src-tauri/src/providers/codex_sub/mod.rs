@@ -45,9 +45,7 @@ fn default_models(tool_id: &str) -> Vec<UpstreamModelOption> {
     ]
 }
 
-fn adapter(
-    host: Arc<dyn crate::platform::PlatformHost>,
-) -> Arc<dyn crate::adapter::ToolAdapter> {
+fn adapter(host: Arc<dyn crate::platform::PlatformHost>) -> Arc<dyn crate::adapter::ToolAdapter> {
     let _ = host;
     Arc::new(adapter::CodexSubAdapter::new())
 }

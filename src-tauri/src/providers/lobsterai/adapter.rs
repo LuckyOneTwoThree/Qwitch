@@ -937,7 +937,12 @@ impl LobsterAiAdapter {
 
         let (next_access, rotated_refresh) = match self.request_token_refresh(&rt).await {
             Ok(pair) => pair,
-            Err(err @ AdapterError::Unified { code: UnifiedErrorCode::AuthExpired, .. }) => {
+            Err(
+                err @ AdapterError::Unified {
+                    code: UnifiedErrorCode::AuthExpired,
+                    ..
+                },
+            ) => {
                 if let Some(reclaimed) = self
                     .try_reclaim_fresher_from_disk(cred, &tokens.access_token)
                     .await

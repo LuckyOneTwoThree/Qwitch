@@ -237,7 +237,9 @@ fn stash_aad(agent_id: &str, file_path: &str) -> Vec<u8> {
 /// `Authorization` / `api_key` / `sk-` 密钥。这些明文一旦写进
 /// `gateway_request_logs.attempts_json` 就会长期驻留，并原样显示在观测页。
 /// 网关侧已在拼装 `detail` 时脱敏，这里是存储层的兜底（新增 attempt 构造点时不会再漏）。
-pub(crate) fn attempts_json_for_storage(attempts: &[RoutingAttempt]) -> Result<String, StorageError> {
+pub(crate) fn attempts_json_for_storage(
+    attempts: &[RoutingAttempt],
+) -> Result<String, StorageError> {
     let redacted: Vec<RoutingAttempt> = attempts
         .iter()
         .map(|a| {
@@ -2429,7 +2431,9 @@ impl QwitchDatabase {
                     cache_write_tokens: r.get::<_, i64>(19)?.max(0) as u64,
                     reasoning_tokens: r.get::<_, i64>(20)?.max(0) as u64,
                     duration_ms: r.get::<_, i64>(21)?.max(0) as u64,
-                    usage_source: crate::domain::UsageSource::from_str_lossy(&r.get::<_, String>(22)?),
+                    usage_source: crate::domain::UsageSource::from_str_lossy(
+                        &r.get::<_, String>(22)?,
+                    ),
                     attempts,
                 })
             })?

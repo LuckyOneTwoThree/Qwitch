@@ -24,9 +24,7 @@ impl EgressTransport for ClaudeSubComplianceEgress {
         _ir_req: &IrRequest,
         _upstream_model: &str,
     ) -> Result<reqwest::Response, String> {
-        Err(
-            "ERR_CLAUDE_SUB_COMPLIANCE_ONLY".into(),
-        )
+        Err("ERR_CLAUDE_SUB_COMPLIANCE_ONLY".into())
     }
 
     async fn call_buffered(
@@ -36,8 +34,6 @@ impl EgressTransport for ClaudeSubComplianceEgress {
         _ir_req: &IrRequest,
         _upstream_model: &str,
     ) -> Result<(u16, String), String> {
-        Err(
-            "ERR_CLAUDE_SUB_COMPLIANCE_ONLY".into(),
-        )
+        Err("ERR_CLAUDE_SUB_COMPLIANCE_ONLY".into())
     }
 }

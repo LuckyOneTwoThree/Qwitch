@@ -173,17 +173,14 @@ pub struct IrUsage {
 /// 从任意上游 JSON 载荷提取并按协议归一化为互斥用量分量：
 /// - Anthropic：`input_tokens` 不含缓存，保留原值 + `cache_read_input_tokens` + `cache_creation_input_tokens`
 /// - OpenAI Chat / Responses：`prompt_tokens` / `input_tokens` 已包含 `cached_tokens`，执行 `saturating_sub(cache_read)` 去重
-pub(crate) fn extract_usage_from_value(
-    v: &Value,
-    protocol: WireProtocolKind,
-) -> Option<IrUsage> {
+pub(crate) fn extract_usage_from_value(v: &Value, protocol: WireProtocolKind) -> Option<IrUsage> {
     let usage_obj = match protocol {
-        WireProtocolKind::AnthropicMessages => v
-            .pointer("/message/usage")
-            .or_else(|| v.pointer("/usage")),
-        WireProtocolKind::OpenaiResponses => v
-            .pointer("/response/usage")
-            .or_else(|| v.pointer("/usage")),
+        WireProtocolKind::AnthropicMessages => {
+            v.pointer("/message/usage").or_else(|| v.pointer("/usage"))
+        }
+        WireProtocolKind::OpenaiResponses => {
+            v.pointer("/response/usage").or_else(|| v.pointer("/usage"))
+        }
         _ => v.pointer("/usage"),
     }?;
     if !usage_obj.is_object() {
@@ -196,8 +193,8 @@ pub(crate) fn extract_usage_from_value(
             WireProtocolKind::AnthropicMessages => {
                 let inp = num("/input_tokens").max(num("/prompt_tokens"));
                 let outp = num("/output_tokens").max(num("/completion_tokens"));
-                let cr = num("/cache_read_input_tokens")
-                    .max(num("/input_tokens_details/cached_tokens"));
+                let cr =
+                    num("/cache_read_input_tokens").max(num("/input_tokens_details/cached_tokens"));
                 let cw = num("/cache_creation_input_tokens");
                 let reas = num("/output_tokens_details/reasoning_tokens");
                 (inp, outp, cr, cw, reas)
@@ -1640,8 +1637,8 @@ pub fn parse_openai_responses_json(parsed: &Value, model: &str) -> Option<IrResp
         "stop".to_string()
     };
 
-    let usage = extract_usage_from_value(parsed, WireProtocolKind::OpenaiResponses)
-        .unwrap_or_default();
+    let usage =
+        extract_usage_from_value(parsed, WireProtocolKind::OpenaiResponses).unwrap_or_default();
 
     Some(IrResponse {
         id: parsed

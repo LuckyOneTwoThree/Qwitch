@@ -268,8 +268,8 @@ impl DeclarativeIngressPlugin {
 
         // 若 anchor 已存在，对最深已存在祖先做 canonicalize 归属校验
         if anchor.exists() {
-            let canonical_anchor =
-                std::fs::canonicalize(&anchor).map_err(|e| format!("ERR_DECLARATIVE_CONFIG_ROOT_CANONICALIZE_FAILED|{e}"))?;
+            let canonical_anchor = std::fs::canonicalize(&anchor)
+                .map_err(|e| format!("ERR_DECLARATIVE_CONFIG_ROOT_CANONICALIZE_FAILED|{e}"))?;
             let mut ancestor = target.as_path();
             while !ancestor.exists() {
                 match ancestor.parent() {
@@ -337,14 +337,22 @@ impl DeclarativeIngressPlugin {
     fn render_patched_value(&self, ctx: &TemplateContext, target: &Path) -> Result<Value, String> {
         self.ensure_supported_format()?;
         let mut doc = if target.exists() {
-            let raw = std::fs::read_to_string(target)
-                .map_err(|e| format!("ERR_DECLARATIVE_CONFIG_READ_FAILED|{} / {e}", target.display()))?;
+            let raw = std::fs::read_to_string(target).map_err(|e| {
+                format!(
+                    "ERR_DECLARATIVE_CONFIG_READ_FAILED|{} / {e}",
+                    target.display()
+                )
+            })?;
             let stripped = strip_jsonc_comments(&raw);
             if stripped.trim().is_empty() {
                 json!({})
             } else {
-                serde_json::from_str::<Value>(&stripped)
-                    .map_err(|e| format!("ERR_DECLARATIVE_CONFIG_PARSE_FAILED|{} / {e}", target.display()))?
+                serde_json::from_str::<Value>(&stripped).map_err(|e| {
+                    format!(
+                        "ERR_DECLARATIVE_CONFIG_PARSE_FAILED|{} / {e}",
+                        target.display()
+                    )
+                })?
             }
         } else {
             json!({})
@@ -365,8 +373,12 @@ impl DeclarativeIngressPlugin {
         self.ensure_supported_format()?;
         let target = self.target_path(base_dir_override)?;
         let existing = if target.exists() {
-            std::fs::read_to_string(&target)
-                .map_err(|e| format!("ERR_DECLARATIVE_CONFIG_READ_FAILED|{} / {e}", target.display()))?
+            std::fs::read_to_string(&target).map_err(|e| {
+                format!(
+                    "ERR_DECLARATIVE_CONFIG_READ_FAILED|{} / {e}",
+                    target.display()
+                )
+            })?
         } else {
             String::new()
         };
@@ -375,7 +387,8 @@ impl DeclarativeIngressPlugin {
         let patched =
             if existing.trim().is_empty() || strip_jsonc_comments(&existing).trim().is_empty() {
                 let doc = self.render_patched_value(ctx, &target)?;
-                serde_json::to_string_pretty(&doc).map_err(|e| format!("ERR_DECLARATIVE_CONFIG_SERIALIZE_FAILED|{e}"))?
+                serde_json::to_string_pretty(&doc)
+                    .map_err(|e| format!("ERR_DECLARATIVE_CONFIG_SERIALIZE_FAILED|{e}"))?
             } else {
                 patch_jsonc_preserving_comments(&existing, &self.rendered_patch_map(ctx))?
             };
@@ -1061,8 +1074,9 @@ impl<'a> JsoncParser<'a> {
                     let key_end = self.scan_string()?;
                     let key_raw = std::str::from_utf8(&self.src[key_start..key_end])
                         .map_err(|_| "ERR_DECLARATIVE_JSONC_KEY_NOT_UTF8".to_string())?;
-                    let key = serde_json::from_str::<String>(key_raw)
-                        .map_err(|e| format!("ERR_DECLARATIVE_JSONC_KEY_INVALID|{key_raw} / {e}"))?;
+                    let key = serde_json::from_str::<String>(key_raw).map_err(|e| {
+                        format!("ERR_DECLARATIVE_JSONC_KEY_INVALID|{key_raw} / {e}")
+                    })?;
                     self.skip_trivia()?;
                     if self.peek() != Some(b':') {
                         return Err(format!("ERR_JSONC_MISSING_COLON|{key}"));

@@ -44,9 +44,12 @@ pub async fn save_api_model_pricing_cmd(
     pricing: HashMap<String, ApiModelPriceEntry>,
 ) -> Result<(), String> {
     let db = Arc::clone(&state.db);
-    tokio::task::spawn_blocking(move || db.save_api_model_pricing(&pricing).map_err(|e| e.to_string()))
-        .await
-        .map_err(|e| format!("ERR_USAGE_TASK_FAILED|{e}"))?
+    tokio::task::spawn_blocking(move || {
+        db.save_api_model_pricing(&pricing)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("ERR_USAGE_TASK_FAILED|{e}"))?
 }
 
 #[tauri::command]

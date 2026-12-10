@@ -139,18 +139,16 @@ impl GithubCopilotAdapter {
             code: UnifiedErrorCode::NetworkError,
             message: format!("Invalid GitHub device code JSON: {e}"),
         })?;
-        let device_code = non_empty_str(val.get("device_code")).ok_or_else(|| {
-            AdapterError::Unified {
+        let device_code =
+            non_empty_str(val.get("device_code")).ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
                 message: "GitHub device code response missing device_code".into(),
-            }
-        })?;
-        let user_code = non_empty_str(val.get("user_code")).ok_or_else(|| {
-            AdapterError::Unified {
+            })?;
+        let user_code =
+            non_empty_str(val.get("user_code")).ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
                 message: "GitHub device code response missing user_code".into(),
-            }
-        })?;
+            })?;
         let verification_uri = non_empty_str(val.get("verification_uri"))
             .unwrap_or_else(|| "https://github.com/login/device".to_string());
         let expires_in = val
@@ -183,10 +181,7 @@ impl GithubCopilotAdapter {
             .form(&[
                 ("client_id", COPILOT_OAUTH_CLIENT_ID),
                 ("device_code", auth.device_code.as_str()),
-                (
-                    "grant_type",
-                    "urn:ietf:params:oauth:grant-type:device_code",
-                ),
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
             ])
             .send()
             .await
@@ -224,12 +219,11 @@ impl GithubCopilotAdapter {
                 }),
             };
         }
-        let access_token = non_empty_str(val.get("access_token")).ok_or_else(|| {
-            AdapterError::Unified {
+        let access_token =
+            non_empty_str(val.get("access_token")).ok_or_else(|| AdapterError::Unified {
                 code: UnifiedErrorCode::AuthExpired,
                 message: "GitHub OAuth response missing access_token".into(),
-            }
-        })?;
+            })?;
         let (login, email) = fetch_github_user(&access_token).await;
         let uid = login.clone().unwrap_or_else(|| hash_uid(&access_token));
         let mut extra = HashMap::new();
@@ -456,7 +450,10 @@ pub async fn exchange_copilot_token(oauth_token: &str) -> Result<(String, i64, S
     let status = resp.status();
     let body = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        return Err(format!("Copilot token exchange HTTP {}: {body}", status.as_u16()));
+        return Err(format!(
+            "Copilot token exchange HTTP {}: {body}",
+            status.as_u16()
+        ));
     }
     let val: Value =
         serde_json::from_str(&body).map_err(|e| format!("Invalid Copilot token JSON: {e}"))?;
@@ -470,7 +467,11 @@ pub async fn exchange_copilot_token(oauth_token: &str) -> Result<(String, i64, S
         .get("endpoints")
         .and_then(|e| non_empty_str(e.get("api")))
         .unwrap_or_else(|| DEFAULT_API_BASE.to_string());
-    Ok((token, expires_at, api_base.trim_end_matches('/').to_string()))
+    Ok((
+        token,
+        expires_at,
+        api_base.trim_end_matches('/').to_string(),
+    ))
 }
 
 #[async_trait]

@@ -931,7 +931,10 @@ impl MiniMaxAdapter {
 
     /// 若本机桌面端当前登录的正是同一账号，且桌面端磁盘 `auth.json` 已自刷新出更新令牌，
     /// 直接回吸新令牌入库，避免拿旧的轮换型 refresh_token 去撞服务端触发双端互踢吊销。
-    fn try_reclaim_fresher_from_disk(&self, cred: &CredentialEnvelope) -> Option<CredentialEnvelope> {
+    fn try_reclaim_fresher_from_disk(
+        &self,
+        cred: &CredentialEnvelope,
+    ) -> Option<CredentialEnvelope> {
         let host = self.host.as_deref()?;
         if CredentialEnvelope::is_fallback_uid(&cred.uid) {
             return None;
@@ -1027,7 +1030,8 @@ impl MiniMaxAdapter {
         if let Ok(state_bytes) = std::fs::read(&state_path) {
             files.insert(AUTH_STATE_JSON.to_string(), BASE64.encode(state_bytes));
         }
-        if let Err(e) = Self::rewrite_auth_files(&mut files, access_token, refresh_token, expires_at_ms)
+        if let Err(e) =
+            Self::rewrite_auth_files(&mut files, access_token, refresh_token, expires_at_ms)
         {
             eprintln!("MiniMax 刷新后同步写入本机桌面端磁盘失败: {e}");
             return;
@@ -1172,7 +1176,12 @@ impl MiniMaxAdapter {
             CredentialPayload::Cookies { .. } => return Ok(None),
         }
 
-        self.sync_refreshed_to_disk_if_active(&updated, &access_token, &new_refresh, new_expires_at_ms);
+        self.sync_refreshed_to_disk_if_active(
+            &updated,
+            &access_token,
+            &new_refresh,
+            new_expires_at_ms,
+        );
 
         Ok(Some(updated))
     }

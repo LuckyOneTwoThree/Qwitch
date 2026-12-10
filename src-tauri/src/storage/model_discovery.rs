@@ -1408,7 +1408,12 @@ pub(crate) async fn probe_lobsterai_models(
         .header("Cache-Control", "no-store")
         .send()
         .await
-        .map_err(|e| format!("ERR_MODEL_CATALOG_REQUEST_FAILED|lobsterai / {}", e.without_url()))?;
+        .map_err(|e| {
+            format!(
+                "ERR_MODEL_CATALOG_REQUEST_FAILED|lobsterai / {}",
+                e.without_url()
+            )
+        })?;
     if !resp.status().is_success() {
         return Err(format!(
             "ERR_MODEL_CATALOG_HTTP_LOBSTERAI|{}",
@@ -1728,7 +1733,12 @@ pub(crate) async fn probe_doubao_work_live_models(
         }))
         .send()
         .await
-        .map_err(|e| format!("ERR_MODEL_CATALOG_REQUEST_FAILED|doubaowork / {}", e.without_url()))?;
+        .map_err(|e| {
+            format!(
+                "ERR_MODEL_CATALOG_REQUEST_FAILED|doubaowork / {}",
+                e.without_url()
+            )
+        })?;
     if !resp.status().is_success() {
         return Err(format!(
             "ERR_MODEL_CATALOG_HTTP_DOUBAOWORK|{}",
@@ -1946,9 +1956,8 @@ pub(crate) async fn probe_workbuddy_models(
     cred: &CredentialEnvelope,
 ) -> Result<Vec<UpstreamModelOption>, String> {
     let client = discovery_http_client()?;
-    let params = extract_workbuddy_probe_params(cred).ok_or_else(|| {
-        "ERR_MODEL_CATALOG_MISSING_TOKEN|workbuddy".to_string()
-    })?;
+    let params = extract_workbuddy_probe_params(cred)
+        .ok_or_else(|| "ERR_MODEL_CATALOG_MISSING_TOKEN|workbuddy".to_string())?;
     let base = params.endpoint;
     let token = params.token;
     let uid = params.uid;
@@ -1976,10 +1985,12 @@ pub(crate) async fn probe_workbuddy_models(
         req = req.header("X-Enterprise-Id", eid.clone());
         req = req.header("X-Tenant-Id", eid);
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("ERR_MODEL_CATALOG_REQUEST_FAILED|workbuddy / {}", e.without_url()))?;
+    let resp = req.send().await.map_err(|e| {
+        format!(
+            "ERR_MODEL_CATALOG_REQUEST_FAILED|workbuddy / {}",
+            e.without_url()
+        )
+    })?;
     if !resp.status().is_success() {
         return Err(format!(
             "ERR_MODEL_CATALOG_HTTP_WORKBUDDY|{}",
@@ -2032,10 +2043,12 @@ pub(crate) async fn probe_qoder_cn_models(
             req = req.header("Cosy-MachineId", machine_id);
         }
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("ERR_MODEL_CATALOG_REQUEST_FAILED|qoder / {}", e.without_url()))?;
+    let resp = req.send().await.map_err(|e| {
+        format!(
+            "ERR_MODEL_CATALOG_REQUEST_FAILED|qoder / {}",
+            e.without_url()
+        )
+    })?;
     if !resp.status().is_success() {
         return Err(format!("ERR_MODEL_CATALOG_HTTP_QODER|{}", resp.status()));
     }
@@ -2108,7 +2121,12 @@ pub(crate) async fn probe_trae_cn_models(
         }))
         .send()
         .await
-        .map_err(|e| format!("ERR_MODEL_CATALOG_REQUEST_FAILED|trae_cn / {}", e.without_url()))?;
+        .map_err(|e| {
+            format!(
+                "ERR_MODEL_CATALOG_REQUEST_FAILED|trae_cn / {}",
+                e.without_url()
+            )
+        })?;
     let batch_status = batch_resp.status();
     let mut parsed = if batch_status.is_success() {
         let json: Value = batch_resp
@@ -2179,15 +2197,21 @@ pub(crate) async fn probe_minimax_code_cn_models(
         }
         req.send()
     };
-    let mut resp = send_minimax(token_opt.as_deref())
-        .await
-        .map_err(|e| format!("ERR_MODEL_CATALOG_REQUEST_FAILED|minimax / {}", e.without_url()))?;
+    let mut resp = send_minimax(token_opt.as_deref()).await.map_err(|e| {
+        format!(
+            "ERR_MODEL_CATALOG_REQUEST_FAILED|minimax / {}",
+            e.without_url()
+        )
+    })?;
     if matches!(resp.status().as_u16(), 401 | 403)
         && token_opt.as_deref().is_some_and(|s| !s.trim().is_empty())
     {
-        resp = send_minimax(None)
-            .await
-            .map_err(|e| format!("ERR_MODEL_CATALOG_REQUEST_FAILED|minimax-anonymous / {}", e.without_url()))?;
+        resp = send_minimax(None).await.map_err(|e| {
+            format!(
+                "ERR_MODEL_CATALOG_REQUEST_FAILED|minimax-anonymous / {}",
+                e.without_url()
+            )
+        })?;
     }
     if !resp.status().is_success() {
         return Err(format!("ERR_MODEL_CATALOG_HTTP_MINIMAX|{}", resp.status()));
@@ -2530,7 +2554,10 @@ async fn probe_standard_models_list_detailed(
                 }
                 return Err(ProbeModelsError {
                     http_status: None,
-                    message: format!("ERR_MODEL_CATALOG_REQUEST_FAILED|{}", describe_reqwest_error(e)),
+                    message: format!(
+                        "ERR_MODEL_CATALOG_REQUEST_FAILED|{}",
+                        describe_reqwest_error(e)
+                    ),
                 });
             }
         };
@@ -2641,7 +2668,10 @@ async fn probe_standard_inference(
     let resp = req.send().await.map_err(|e| {
         (
             None,
-            format!("ERR_INFERENCE_PROBE_REQUEST_FAILED|{}", describe_reqwest_error(e)),
+            format!(
+                "ERR_INFERENCE_PROBE_REQUEST_FAILED|{}",
+                describe_reqwest_error(e)
+            ),
         )
     })?;
     let status = resp.status();

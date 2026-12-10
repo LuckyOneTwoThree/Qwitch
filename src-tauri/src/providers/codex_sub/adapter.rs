@@ -87,10 +87,11 @@ impl CodexSubAdapter {
         let state = BASE64_URL.encode(state_bytes);
 
         let redirect_uri = format!("http://localhost:{callback_port}/auth/callback");
-        let mut url = reqwest::Url::parse(OAUTH_AUTHORIZE_URL).map_err(|e| AdapterError::Unified {
-            code: UnifiedErrorCode::InternalError,
-            message: format!("Invalid Codex authorize URL: {e}"),
-        })?;
+        let mut url =
+            reqwest::Url::parse(OAUTH_AUTHORIZE_URL).map_err(|e| AdapterError::Unified {
+                code: UnifiedErrorCode::InternalError,
+                message: format!("Invalid Codex authorize URL: {e}"),
+            })?;
         url.query_pairs_mut()
             .append_pair("response_type", "code")
             .append_pair("client_id", CODEX_CLIENT_ID)
@@ -148,10 +149,11 @@ impl CodexSubAdapter {
             code: UnifiedErrorCode::NetworkError,
             message: format!("Invalid Codex OAuth token JSON: {e}"),
         })?;
-        let access_token = non_empty_str(val.get("access_token")).ok_or_else(|| AdapterError::Unified {
-            code: UnifiedErrorCode::AuthExpired,
-            message: "ERR_CODEX_MISSING_ACCESS_TOKEN".into(),
-        })?;
+        let access_token =
+            non_empty_str(val.get("access_token")).ok_or_else(|| AdapterError::Unified {
+                code: UnifiedErrorCode::AuthExpired,
+                message: "ERR_CODEX_MISSING_ACCESS_TOKEN".into(),
+            })?;
         let refresh_token = non_empty_str(val.get("refresh_token"));
         let id_token = non_empty_str(val.get("id_token"));
         let account_id = id_token
@@ -318,9 +320,7 @@ pub fn parse_codex_auth_json(raw: &str) -> Result<CredentialEnvelope, AdapterErr
         .and_then(decode_jwt_payload)
         .or_else(|| decode_jwt_payload(&access_token));
 
-    let email = claims
-        .as_ref()
-        .and_then(|c| non_empty_str(c.get("email")));
+    let email = claims.as_ref().and_then(|c| non_empty_str(c.get("email")));
     let sub = claims.as_ref().and_then(|c| non_empty_str(c.get("sub")));
     if chatgpt_account_id.is_none() {
         chatgpt_account_id = claims
@@ -517,9 +517,7 @@ impl ToolAdapter for CodexSubAdapter {
             return parse_codex_auth_json(trimmed);
         }
         let claims = decode_jwt_payload(trimmed);
-        let email = claims
-            .as_ref()
-            .and_then(|c| non_empty_str(c.get("email")));
+        let email = claims.as_ref().and_then(|c| non_empty_str(c.get("email")));
         let account_id = claims
             .as_ref()
             .and_then(|c| c.get("https://api.openai.com/auth"))
@@ -667,10 +665,11 @@ impl ToolAdapter for CodexSubAdapter {
             code: UnifiedErrorCode::NetworkError,
             message: format!("Invalid Codex OAuth refresh JSON: {e}"),
         })?;
-        let new_access = non_empty_str(val.get("access_token")).ok_or_else(|| AdapterError::Unified {
-            code: UnifiedErrorCode::AuthExpired,
-            message: "ERR_CODEX_REFRESH_NO_ACCESS_TOKEN".into(),
-        })?;
+        let new_access =
+            non_empty_str(val.get("access_token")).ok_or_else(|| AdapterError::Unified {
+                code: UnifiedErrorCode::AuthExpired,
+                message: "ERR_CODEX_REFRESH_NO_ACCESS_TOKEN".into(),
+            })?;
         let new_refresh = non_empty_str(val.get("refresh_token")).or_else(|| Some(rt.to_string()));
         let new_exp = jwt_exp_ms(&new_access).or_else(|| {
             val.get("expires_in")
@@ -701,7 +700,10 @@ impl ToolAdapter for CodexSubAdapter {
         Ok(Some(next))
     }
 
-    async fn backup_session(&self, _host: &dyn PlatformHost) -> Result<SessionBackup, AdapterError> {
+    async fn backup_session(
+        &self,
+        _host: &dyn PlatformHost,
+    ) -> Result<SessionBackup, AdapterError> {
         let paths: Vec<PathBuf> = vec![codex_auth_path()];
         backup_files(&paths)
     }
@@ -816,7 +818,10 @@ mod tests {
             .query_pairs()
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect();
-        assert_eq!(pairs.get("code_challenge_method").map(String::as_str), Some("S256"));
+        assert_eq!(
+            pairs.get("code_challenge_method").map(String::as_str),
+            Some("S256")
+        );
         assert_eq!(
             pairs.get("client_id").map(String::as_str),
             Some("app_EMoamEEZ73f0CkXaXp7hrann")
@@ -852,16 +857,14 @@ mod tests {
                 "email": "other@example.com",
                 "https://api.openai.com/auth": { "chatgpt_account_id": "acct-2" },
                 "exp": 1893456000
-            })), "refresh_token": "rt-3" } }).to_string(),
+            })), "refresh_token": "rt-3" } })
+            .to_string(),
         )
         .expect("other");
 
         let reclaimed = CodexSubAdapter::pick_fresher_codex_candidate(&old_env, new_env)
             .expect("should reclaim fresher token for same uid");
-        assert_eq!(
-            token_parts(&reclaimed).unwrap().refresh_token,
-            Some("rt-2")
-        );
+        assert_eq!(token_parts(&reclaimed).unwrap().refresh_token, Some("rt-2"));
         assert!(CodexSubAdapter::pick_fresher_codex_candidate(&old_env, other_env).is_none());
     }
 }

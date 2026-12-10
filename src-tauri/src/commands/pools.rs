@@ -1741,7 +1741,9 @@ pub async fn set_agent_tool_models_batch_cmd(
             ensure_agent_dedicated_pool_without_binding_dispatch(&db, &master_key, &agent_id)?;
         for entry in &entries {
             db.set_pool_tool_models(&master_key, &pool_id, &entry.tool_id, &entry.model_ids)
-                .map_err(|e| format!("ERR_AGENT_MODEL_PLAN_WRITE_FAILED|{} / {e}", entry.tool_id))?;
+                .map_err(|e| {
+                    format!("ERR_AGENT_MODEL_PLAN_WRITE_FAILED|{} / {e}", entry.tool_id)
+                })?;
         }
         let pools = db
             .list_pools(&master_key, &gateway.cooldown_snapshot())

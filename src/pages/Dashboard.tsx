@@ -51,6 +51,7 @@ import {
   type LedgerSortKey,
 } from "../components/ledger/ledgerModel";
 import { useI18n, type LocalePreference } from "../i18n";
+import { accountDisplayLabel } from "../domain/accountLabel";
 import { localizeBackendError } from "../i18n/backendErrors";
 import { BatchClaimBanner } from "../components/BatchClaimBanner";
 import { ColdSwitchModal } from "../components/ColdSwitchModal";
@@ -913,7 +914,7 @@ export function Dashboard({
       return {
         id: `acc:${acc.id}`,
         group: t("palette.group.accounts"),
-        label: acc.label,
+        label: accountDisplayLabel(acc, t, adapters),
         meta,
         keywords: `${acc.uidMasked} ${acc.emailMasked ?? ""} ${getToolBrandMeta(acc.toolId, adapters).name}`,
         icon: UserRound,

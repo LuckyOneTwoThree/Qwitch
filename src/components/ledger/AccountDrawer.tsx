@@ -28,6 +28,7 @@ import { isManualClaimOnlyTool } from "../../domain/selectors";
 import { usePresence } from "../ui/usePresence";
 import { formatRelativeSyncTime, isSnapshotStale } from "../../domain/time";
 import { getToolBrandMeta } from "../../domain/toolRegistry";
+import { accountDisplayLabel } from "../../domain/accountLabel";
 import { formatDateTime, formatTime, t, useI18n } from "../../i18n";
 import type { MessageKey } from "../../i18n";
 import {
@@ -364,7 +365,7 @@ export function AccountDrawer({
         ref={panelRef}
         role="dialog"
         aria-modal="false"
-        aria-label={t("drawer.detailAria", { label: account.label })}
+        aria-label={t("drawer.detailAria", { label: accountDisplayLabel(account, t, adapters) })}
         tabIndex={-1}
         className={`fixed top-0 right-0 z-[50] flex h-full w-[380px] max-w-[92vw] flex-col border-l border-zinc-200/80 bg-white shadow-[-16px_0_40px_-24px_rgba(15,23,42,0.28)] outline-none dark:border-white/[0.08] dark:bg-[var(--surface-sidebar)] ${
           isClosing ? "pointer-events-none animate-slide-out-r" : "animate-slide-in-r"
@@ -428,7 +429,7 @@ export function AccountDrawer({
             ) : (
               <div className="flex items-center gap-1">
                 <h2 className="truncate text-section font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
-                  {account.label}
+                  {accountDisplayLabel(account, t, adapters)}
                 </h2>
                 <button
                   type="button"
@@ -437,7 +438,7 @@ export function AccountDrawer({
                     setEditingLabel(true);
                   }}
                   title={t("drawer.renameTitle")}
-                  aria-label={t("drawer.renameAria", { label: account.label })}
+                  aria-label={t("drawer.renameAria", { label: accountDisplayLabel(account, t, adapters) })}
                   className="shrink-0 rounded p-1 text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                 >
                   <Pencil className="h-3 w-3" aria-hidden="true" />
@@ -775,7 +776,7 @@ export function AccountDrawer({
           <span className="flex-1" />
 
           <OverflowMenu
-            label={t("card.menuManage", { label: account.label })}
+            label={t("card.menuManage", { label: accountDisplayLabel(account, t, adapters) })}
             items={[
               {
                 label: account.status === "disabled" ? t("card.menuEnable") : t("card.menuDisable"),
@@ -796,7 +797,7 @@ export function AccountDrawer({
       <ConfirmDialog
         open={confirmDelete}
         title={t("ledger.deleteTitle")}
-        description={t("ledger.deleteDesc", { label: account.label, uid: account.uidMasked })}
+        description={t("ledger.deleteDesc", { label: accountDisplayLabel(account, t, adapters), uid: account.uidMasked })}
         confirmLabel={t("common.delete")}
         danger
         onCancel={() => setConfirmDelete(false)}

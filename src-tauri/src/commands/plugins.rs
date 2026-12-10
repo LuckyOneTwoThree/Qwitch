@@ -325,7 +325,9 @@ fn list_dtos_from_registry(
     plugins: &std::sync::RwLock<crate::plugins::PluginRegistry>,
     orders: &PluginOrders,
 ) -> Result<Vec<PluginItemDto>, String> {
-    let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
+    let reg = plugins
+        .read()
+        .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
     let mut dtos: Vec<PluginItemDto> = reg
         .list_all()
         .into_iter()
@@ -398,7 +400,9 @@ pub async fn toggle_plugin_cmd(
             return Err("ERR_PLUGIN_API_PROVIDER_MANAGED_ELSEWHERE".to_string());
         }
         let (kind_str, src_str, added) = {
-            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
+            let reg = plugins
+                .read()
+                .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             let rec = reg
                 .get(&plugin_id)
                 .ok_or_else(|| format!("ERR_PLUGIN_NOT_FOUND|{plugin_id}"))?;
@@ -417,7 +421,9 @@ pub async fn toggle_plugin_cmd(
         // 停用入口插件前先还原它写过的客户端配置，避免留下半挂载状态。
         if !enabled {
             let ingress = {
-                let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
+                let reg = plugins
+                    .read()
+                    .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
                 reg.get_registered_ingress_plugin(&plugin_id)
             };
             if let Some(plugin) = ingress {
@@ -464,7 +470,9 @@ pub async fn add_plugin_cmd(
     let db = Arc::clone(&state.db);
     let dtos = tokio::task::spawn_blocking(move || {
         let (kind_str, src_str, is_builtin) = {
-            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
+            let reg = plugins
+                .read()
+                .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             let rec = reg
                 .get(&plugin_id)
                 .ok_or_else(|| format!("ERR_PLUGIN_NOT_FOUND|{plugin_id}"))?;
@@ -516,7 +524,9 @@ pub async fn remove_plugin_cmd(
     let master_key = state.master_key;
     let dtos = tokio::task::spawn_blocking(move || {
         let (kind_str, src_str, is_builtin) = {
-            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
+            let reg = plugins
+                .read()
+                .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             let rec = reg
                 .get(&plugin_id)
                 .ok_or_else(|| format!("ERR_PLUGIN_NOT_FOUND|{plugin_id}"))?;
@@ -538,7 +548,9 @@ pub async fn remove_plugin_cmd(
         // 在移除后会残留 Qwitch 配置。
         {
             let ingress = {
-                let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
+                let reg = plugins
+                    .read()
+                    .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
                 reg.get_registered_ingress_plugin(&plugin_id)
             };
             if let Some(plugin) = ingress {
@@ -586,7 +598,9 @@ pub async fn purge_removed_plugin_data_cmd(
     let plugins = Arc::clone(&state.plugins);
     let purged = tokio::task::spawn_blocking(move || {
         {
-            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
+            let reg = plugins
+                .read()
+                .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             let rec = reg
                 .get(&plugin_id)
                 .ok_or_else(|| format!("ERR_PLUGIN_NOT_FOUND|{plugin_id}"))?;
@@ -647,7 +661,9 @@ pub async fn set_plugin_order_cmd(
     let dtos = tokio::task::spawn_blocking(move || {
         let direction = normalize_plugin_direction(&direction)?;
         let known: HashSet<String> = {
-            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
+            let reg = plugins
+                .read()
+                .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             reg.list_all()
                 .into_iter()
                 // 与“已添加”列表保持一致：API 厂商由独立页面管理；未添加的内置插件
@@ -723,7 +739,9 @@ pub async fn set_plugin_permissions_cmd(
     let db = Arc::clone(&state.db);
     let dtos = tokio::task::spawn_blocking(move || {
         {
-            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
+            let reg = plugins
+                .read()
+                .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             let rec = reg
                 .get(&plugin_id)
                 .ok_or_else(|| format!("ERR_PLUGIN_NOT_FOUND|{plugin_id}"))?;
@@ -876,7 +894,8 @@ pub async fn install_external_plugin_cmd(
             let _ = tx.send(res == rfd::MessageDialogResult::Yes);
         })
         .map_err(|e| format!("ERR_PLUGIN_INSTALL_DIALOG_FAILED|{e}"))?;
-        rx.await.map_err(|e| format!("ERR_PLUGIN_INSTALL_CONFIRM_FAILED|{e}"))?
+        rx.await
+            .map_err(|e| format!("ERR_PLUGIN_INSTALL_CONFIRM_FAILED|{e}"))?
     };
     #[cfg(not(target_os = "macos"))]
     let confirmed = {
@@ -980,7 +999,9 @@ pub async fn remove_external_plugin_cmd(
     tokio::task::spawn_blocking(move || {
         let data_dir = host.qwitch_data_dir().map_err(|e| e.to_string())?;
         let ingress = {
-            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
+            let reg = plugins
+                .read()
+                .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             let rec = reg
                 .get(&plugin_id)
                 .ok_or_else(|| format!("ERR_PLUGIN_NOT_FOUND|{plugin_id}"))?;
@@ -1089,7 +1110,9 @@ pub async fn check_agent_egress_compatibility_cmd(
     };
     tokio::task::spawn_blocking(move || {
         let (ingress, egress_profiles) = {
-            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
+            let reg = plugins
+                .read()
+                .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             let ingress = reg
                 .ingress_profile(&agent_id)
                 .ok_or_else(|| format!("ERR_PLUGIN_INGRESS_NOT_ENABLED|{agent_id}"))?
@@ -1233,10 +1256,7 @@ fn classify_probe_response(status: u16, body: &str) -> (ProbeCapabilities, Optio
             downgraded = true;
         }
         if downgraded {
-            return (
-                caps,
-                Some(format!("ERR_PLUGIN_PROBE_MEASURED|{status}")),
-            );
+            return (caps, Some(format!("ERR_PLUGIN_PROBE_MEASURED|{status}")));
         }
     }
 
@@ -1308,7 +1328,9 @@ pub async fn probe_egress_capabilities_cmd(
 
     let (profile, transport, credential, cached) = tokio::task::spawn_blocking(move || {
         let (profile, transport) = {
-            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
+            let reg = plugins
+                .read()
+                .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             let profile = reg
                 .egress_profile(&probe_id)
                 .ok_or_else(|| format!("ERR_PLUGIN_EGRESS_NOT_ENABLED|{probe_id}"))?

@@ -211,7 +211,10 @@ pub fn backup_files(paths: &[std::path::PathBuf]) -> Result<SessionBackup, Adapt
                         .join(format!("qwitch-session-backup-{}", uuid::Uuid::new_v4()));
                     std::fs::create_dir_all(&dir).map_err(|e| AdapterError::Unified {
                         code: UnifiedErrorCode::InternalError,
-                        message: format!("ERR_SWITCH_SESSION_TEMP_DIR_FAILED|{} / {e}", dir.display()),
+                        message: format!(
+                            "ERR_SWITCH_SESSION_TEMP_DIR_FAILED|{} / {e}",
+                            dir.display()
+                        ),
                     })?;
                     #[cfg(unix)]
                     {
@@ -239,7 +242,10 @@ pub fn backup_files(paths: &[std::path::PathBuf]) -> Result<SessionBackup, Adapt
             }
             let mut dst_file = opts.open(&dst).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("ERR_SWITCH_SESSION_TEMP_FILE_FAILED|{} / {e}", dst.display()),
+                message: format!(
+                    "ERR_SWITCH_SESSION_TEMP_FILE_FAILED|{} / {e}",
+                    dst.display()
+                ),
             })?;
             std::io::copy(&mut src_file, &mut dst_file).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
@@ -285,7 +291,10 @@ pub fn write_private_file_atomic_from_reader<R: std::io::Read>(
     }
     let mut file = opts.open(&tmp).map_err(|e| AdapterError::Unified {
         code: UnifiedErrorCode::InternalError,
-        message: format!("ERR_SWITCH_SESSION_TEMP_SESSION_FILE_FAILED|{} / {e}", path.display()),
+        message: format!(
+            "ERR_SWITCH_SESSION_TEMP_SESSION_FILE_FAILED|{} / {e}",
+            path.display()
+        ),
     })?;
 
     let written = match std::io::copy(reader, &mut file).and_then(|n| {
@@ -353,7 +362,10 @@ fn restore_backup_entry(path: &Path, entry: &BackupEntry) -> Result<(), AdapterE
         BackupEntry::TempFile(src) => {
             let mut file = std::fs::File::open(src).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
-                message: format!("ERR_SWITCH_SESSION_READ_BACKUP_FAILED|{} / {e}", src.display()),
+                message: format!(
+                    "ERR_SWITCH_SESSION_READ_BACKUP_FAILED|{} / {e}",
+                    src.display()
+                ),
             })?;
             write_private_file_atomic_from_reader(path, &mut file)?;
             Ok(())
@@ -363,7 +375,10 @@ fn restore_backup_entry(path: &Path, entry: &BackupEntry) -> Result<(), AdapterE
                 if e.kind() != std::io::ErrorKind::NotFound {
                     return Err(AdapterError::Unified {
                         code: UnifiedErrorCode::InternalError,
-                        message: format!("ERR_SWITCH_SESSION_CLEANUP_FAILED|{} / {e}", path.display()),
+                        message: format!(
+                            "ERR_SWITCH_SESSION_CLEANUP_FAILED|{} / {e}",
+                            path.display()
+                        ),
                     });
                 }
             }
@@ -390,7 +405,10 @@ pub fn restore_files(backup: &SessionBackup) -> Result<(), AdapterError> {
     for (path, entry) in primary {
         if let Err(AdapterError::Unified { message, .. }) = restore_backup_entry(path, entry) {
             failed_bases.insert(path.clone());
-            errors.push(format!("ERR_SWITCH_SESSION_RESTORE_FAILED|{} / {message}", path.display()));
+            errors.push(format!(
+                "ERR_SWITCH_SESSION_RESTORE_FAILED|{} / {message}",
+                path.display()
+            ));
         }
     }
 
@@ -403,7 +421,10 @@ pub fn restore_files(backup: &SessionBackup) -> Result<(), AdapterError> {
             continue;
         }
         if let Err(AdapterError::Unified { message, .. }) = restore_backup_entry(path, entry) {
-            errors.push(format!("ERR_SWITCH_SESSION_AUX_RESTORE_FAILED|{} / {message}", path.display()));
+            errors.push(format!(
+                "ERR_SWITCH_SESSION_AUX_RESTORE_FAILED|{} / {message}",
+                path.display()
+            ));
         }
     }
 

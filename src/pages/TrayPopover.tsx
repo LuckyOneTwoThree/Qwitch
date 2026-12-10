@@ -41,6 +41,7 @@ import { AgentBrandIcon } from "../components/AgentBrandIcon";
 import { SelectMenu } from "../components/ui/SelectMenu";
 import { useSlidingIndicator } from "../components/ui/useSlidingIndicator";
 import { formatNumber, useI18n } from "../i18n";
+import { accountDisplayLabel } from "../domain/accountLabel";
 import type { ToolId } from "../types/qwitch";
 import type { AgentBinding, TrayNavigateTarget } from "../types/pool";
 
@@ -1090,10 +1091,10 @@ export function TrayPopover({
                                 />
                               )}
                               <span
-                                title={acc.label}
+                                title={accountDisplayLabel(acc, t, adapters)}
                                 className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100"
                               >
-                                {acc.label}
+                                {accountDisplayLabel(acc, t, adapters)}
                               </span>
                               {acc.latestQuota?.planName && (
                                 <span className="shrink-0 text-label-xs font-medium text-zinc-500 dark:text-zinc-400">
@@ -1158,7 +1159,7 @@ export function TrayPopover({
                               {pct !== null && (
                                 <div
                                   role="progressbar"
-                                  aria-label={`${acc.label} ${firstBucket.label}`}
+                                  aria-label={`${accountDisplayLabel(acc, t, adapters)} ${firstBucket.label}`}
                                   aria-valuenow={pct}
                                   aria-valuemin={0}
                                   aria-valuemax={100}

@@ -563,9 +563,8 @@ pub fn encode_encrypted_backup_bytes(
         return Err(BackupError::PayloadTooLarge);
     }
 
-    let mut out = Vec::with_capacity(
-        BACKUP_MAGIC.len() + 2 + 4 + header_json.len() + ciphertext.len(),
-    );
+    let mut out =
+        Vec::with_capacity(BACKUP_MAGIC.len() + 2 + 4 + header_json.len() + ciphertext.len());
     out.extend_from_slice(BACKUP_MAGIC);
     out.extend_from_slice(&BACKUP_FORMAT_VERSION.to_be_bytes());
     out.extend_from_slice(&(header_json.len() as u32).to_be_bytes());
@@ -592,7 +591,8 @@ pub fn decode_encrypted_backup_bytes(
     if version != BACKUP_FORMAT_VERSION {
         return Err(BackupError::UnsupportedVersion);
     }
-    let header_len = u32::from_be_bytes([raw[pos], raw[pos + 1], raw[pos + 2], raw[pos + 3]]) as usize;
+    let header_len =
+        u32::from_be_bytes([raw[pos], raw[pos + 1], raw[pos + 2], raw[pos + 3]]) as usize;
     pos += 4;
     if header_len == 0 || header_len > MAX_HEADER_BYTES {
         return Err(BackupError::HeaderTooLarge);
@@ -866,14 +866,20 @@ pub fn sanitize_credential_for_cross_machine(
                             .and_then(|s| parse_expires_at(&s));
                         let mut extra = HashMap::new();
                         if tool_id == "workbuddy" {
-                            if let Some(info_raw) = decode_snapshot_text(files, "workbuddy-desktop.info") {
-                                if let Ok(info_json) = serde_json::from_str::<serde_json::Value>(&info_raw) {
+                            if let Some(info_raw) =
+                                decode_snapshot_text(files, "workbuddy-desktop.info")
+                            {
+                                if let Ok(info_json) =
+                                    serde_json::from_str::<serde_json::Value>(&info_raw)
+                                {
                                     for (ptr, key) in [
                                         ("/auth/endpoint", "endpoint"),
                                         ("/auth/domain", "domain"),
                                         ("/account/enterpriseId", "enterprise_id"),
                                     ] {
-                                        if let Some(val) = info_json.pointer(ptr).and_then(|v| v.as_str()) {
+                                        if let Some(val) =
+                                            info_json.pointer(ptr).and_then(|v| v.as_str())
+                                        {
                                             let trimmed = val.trim();
                                             if !trimmed.is_empty() {
                                                 extra.insert(key.to_string(), trimmed.to_string());
@@ -1389,7 +1395,9 @@ impl QwitchDatabase {
         }
 
         // 12. gateway_usage_daily (最近 90 天)
-        let cutoff_date = (Utc::now().with_timezone(&crate::storage::cst_offset()).date_naive()
+        let cutoff_date = (Utc::now()
+            .with_timezone(&crate::storage::cst_offset())
+            .date_naive()
             - chrono::Duration::days(89))
         .format("%Y-%m-%d")
         .to_string();
@@ -1467,15 +1475,15 @@ impl QwitchDatabase {
             && header.source_os == current_os_name();
         let downgraded_to_cross_machine =
             header.backup_mode == BackupMode::DisasterRecovery && !is_same_machine;
-        let force_cross_machine =
-            header.backup_mode == BackupMode::Migration || !is_same_machine;
+        let force_cross_machine = header.backup_mode == BackupMode::Migration || !is_same_machine;
 
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
 
         let mut existing_accounts: HashSet<(String, String)> = HashSet::new();
         {
             let mut stmt = conn.prepare("SELECT tool_id, uid_hash FROM accounts")?;
-            for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            for row in
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             {
                 existing_accounts.insert(row?);
             }
@@ -1496,11 +1504,8 @@ impl QwitchDatabase {
             }
 
             let (needs_reauth, cold_rebind) = if force_cross_machine {
-                let s = sanitize_credential_for_cross_machine(
-                    &acc.tool_id,
-                    &acc.envelope,
-                    &acc.status,
-                );
+                let s =
+                    sanitize_credential_for_cross_machine(&acc.tool_id, &acc.envelope, &acc.status);
                 (s.needs_reauth, s.cold_switch_needs_rebind)
             } else {
                 (acc.needs_reauth, acc.cold_switch_needs_rebind)
@@ -1548,8 +1553,9 @@ impl QwitchDatabase {
                  LEFT JOIN pool_members m ON m.pool_id = p.id
                  GROUP BY p.id",
             )?;
-            for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize)))?
-            {
+            for row in stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
+            })? {
                 let (slug, cnt) = row?;
                 existing_pools.insert(slug, cnt);
             }
@@ -1614,8 +1620,7 @@ impl QwitchDatabase {
             && header.source_os == current_os_name();
         let downgraded_to_cross_machine =
             header.backup_mode == BackupMode::DisasterRecovery && !is_same_machine;
-        let force_cross_machine =
-            header.backup_mode == BackupMode::Migration || !is_same_machine;
+        let force_cross_machine = header.backup_mode == BackupMode::Migration || !is_same_machine;
 
         let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
 
@@ -1640,7 +1645,9 @@ impl QwitchDatabase {
                     .create_new(true)
                     .mode(0o600)
                     .open(&bak_path)
-                    .map_err(|e| BackupError::Io(format!("ERR_BACKUP_IMPORT_ROLLBACK_CREATE_FAILED|{e}")))?;
+                    .map_err(|e| {
+                        BackupError::Io(format!("ERR_BACKUP_IMPORT_ROLLBACK_CREATE_FAILED|{e}"))
+                    })?;
             }
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             let bak_res = (|| -> Result<(), BackupError> {
@@ -1757,11 +1764,8 @@ impl QwitchDatabase {
                 }
             };
 
-            let new_uid_hash = crypto::compute_uid_hash_hmac(
-                master_key,
-                &acc.tool_id,
-                &sanitized.envelope.uid,
-            );
+            let new_uid_hash =
+                crypto::compute_uid_hash_hmac(master_key, &acc.tool_id, &sanitized.envelope.uid);
             let existing_id: Option<String> = tx
                 .query_row(
                     "SELECT id FROM accounts WHERE tool_id = ?1 AND uid_hash = ?2",
@@ -2354,7 +2358,8 @@ mod tests {
     use std::path::PathBuf;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("qwitch_backup_test_{}_{}", name, Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("qwitch_backup_test_{}_{}", name, Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -2423,7 +2428,10 @@ mod tests {
         let mut qoder_files = HashMap::new();
         qoder_files.insert("decrypted_token.txt".into(), BASE64.encode("q-tok"));
         qoder_files.insert("decrypted_refresh_token.txt".into(), BASE64.encode("q-rt"));
-        qoder_files.insert("decrypted_expires_at.txt".into(), BASE64.encode("1799999999"));
+        qoder_files.insert(
+            "decrypted_expires_at.txt".into(),
+            BASE64.encode("1799999999"),
+        );
         qoder_files.insert("auth.machine-id".into(), BASE64.encode("mach-999"));
         qoder_files.insert("auth.v1.dat".into(), BASE64.encode("os-dpapi-secret"));
         let qoder_env = CredentialEnvelope {
@@ -2445,7 +2453,10 @@ mod tests {
                 assert_eq!(access_token, "q-tok");
                 assert_eq!(refresh_token.as_deref(), Some("q-rt"));
                 assert_eq!(expires_at, Some(1_799_999_999_000));
-                assert_eq!(extra.get("machine_id").map(String::as_str), Some("mach-999"));
+                assert_eq!(
+                    extra.get("machine_id").map(String::as_str),
+                    Some("mach-999")
+                );
             }
             _ => panic!("expected Token"),
         }
@@ -2453,7 +2464,10 @@ mod tests {
         // 2. trae_cn keeps trae_device.json & strips unrelated files
         let mut trae_files = HashMap::new();
         trae_files.insert("decrypted_token.txt".into(), BASE64.encode("t-tok"));
-        trae_files.insert("trae_device.json".into(), BASE64.encode("{\"device_id\":\"d1\"}"));
+        trae_files.insert(
+            "trae_device.json".into(),
+            BASE64.encode("{\"device_id\":\"d1\"}"),
+        );
         trae_files.insert("icube_auth_entries.json".into(), BASE64.encode("old-os"));
         let trae_env = CredentialEnvelope {
             tool_id: "trae_cn".into(),
@@ -2488,7 +2502,10 @@ mod tests {
         assert!(!sd.needs_reauth);
         assert!(sd.cold_switch_needs_rebind);
         assert_eq!(sd.status, "active");
-        assert!(matches!(sd.envelope.payload, CredentialPayload::Token { .. }));
+        assert!(matches!(
+            sd.envelope.payload,
+            CredentialPayload::Token { .. }
+        ));
 
         let mut db_no_tok = HashMap::new();
         db_no_tok.insert("doubaowork_profile.zip".into(), BASE64.encode("huge-zip"));
@@ -2528,11 +2545,15 @@ mod tests {
                 files: HashMap::new(),
             },
         };
-        assert!(sanitize_credential_for_cross_machine("codearts", &ca_local, "risk_paused").status == "risk_paused");
+        assert!(
+            sanitize_credential_for_cross_machine("codearts", &ca_local, "risk_paused").status
+                == "risk_paused"
+        );
     }
 
     #[test]
-    fn export_and_cross_machine_import_preserves_pools_merges_empty_dedicated_and_creates_rollback() {
+    fn export_and_cross_machine_import_preserves_pools_merges_empty_dedicated_and_creates_rollback()
+    {
         let src_dir = temp_dir("src");
         let dst_dir = temp_dir("dst");
         let src_db = QwitchDatabase::open(&src_dir.join("qwitch.db")).unwrap();
@@ -2685,7 +2706,10 @@ mod tests {
             .set_setting(
                 "app.settings",
                 &serde_json::to_string(&AppSettingsDto {
-                    custom_client_paths: HashMap::from([("trae_cn".into(), "/old/mac/path".into())]),
+                    custom_client_paths: HashMap::from([(
+                        "trae_cn".into(),
+                        "/old/mac/path".into(),
+                    )]),
                     gateway_port: 8199,
                     ..Default::default()
                 })
@@ -2696,8 +2720,15 @@ mod tests {
         let payload = src_db
             .build_backup_payload(&src_key, BackupMode::Migration, false)
             .unwrap();
-        assert!(payload.external_plugin_hints.contains(&"ext-third-party".to_string()));
-        assert!(payload.app_settings.as_ref().unwrap().custom_client_paths.is_empty());
+        assert!(payload
+            .external_plugin_hints
+            .contains(&"ext-third-party".to_string()));
+        assert!(payload
+            .app_settings
+            .as_ref()
+            .unwrap()
+            .custom_client_paths
+            .is_empty());
 
         let (bytes, header) = encode_encrypted_backup_bytes(
             &src_key,
@@ -2760,7 +2791,10 @@ mod tests {
 
         // 验证空壳池合并后成员完整且 agent_bindings 指向目标池 ID
         let dst_pools = dst_db.list_pools(&dst_key, &HashMap::new()).unwrap();
-        let merged = dst_pools.iter().find(|p| p.id == dst_empty_codex_id).unwrap();
+        let merged = dst_pools
+            .iter()
+            .find(|p| p.id == dst_empty_codex_id)
+            .unwrap();
         assert!(!merged.members.is_empty());
         assert!(merged.members.iter().any(|m| m.tool_id == "trae_cn"));
         let bindings = dst_db.get_stored_agent_bindings().unwrap();
@@ -2768,7 +2802,10 @@ mod tests {
             .iter()
             .find(|b| b.agent_id == AgentId::from(TargetAgentId::CodexDesktop))
             .unwrap();
-        assert_eq!(codex_binding.mounted_pool_ids, vec![dst_empty_codex_id.clone()]);
+        assert_eq!(
+            codex_binding.mounted_pool_ids,
+            vec![dst_empty_codex_id.clone()]
+        );
 
         // 验证 external 插件未写入目标库
         let dst_plugins = dst_db.list_plugin_states().unwrap();
@@ -2814,10 +2851,7 @@ mod tests {
                     extra.get("endpoint").map(String::as_str),
                     Some("https://copilot.tencent.com")
                 );
-                assert_eq!(
-                    extra.get("domain").map(String::as_str),
-                    Some("tencent.com")
-                );
+                assert_eq!(extra.get("domain").map(String::as_str), Some("tencent.com"));
                 assert_eq!(
                     extra.get("enterprise_id").map(String::as_str),
                     Some("ent-42")

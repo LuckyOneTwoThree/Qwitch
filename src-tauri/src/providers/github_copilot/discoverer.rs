@@ -38,10 +38,7 @@ pub fn probe_models(cred: &CredentialEnvelope) -> ProbeFuture<'_> {
         if let Some(arr) = val.get("data").and_then(Value::as_array) {
             for item in arr {
                 if let Some(id) = item.get("id").and_then(Value::as_str) {
-                    let name = item
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
+                    let name = item.get("name").and_then(Value::as_str).map(str::to_string);
                     out.push(crate::domain::pools::normalize_upstream_model(
                         "github_copilot",
                         id,

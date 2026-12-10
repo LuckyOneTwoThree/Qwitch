@@ -162,11 +162,15 @@ impl QwitchDatabase {
     ) -> Result<ApiProviderRecord, StorageError> {
         let name = input.name.trim().to_string();
         if name.is_empty() {
-            return Err(StorageError::Validation("ERR_API_PROVIDER_NAME_EMPTY".into()));
+            return Err(StorageError::Validation(
+                "ERR_API_PROVIDER_NAME_EMPTY".into(),
+            ));
         }
         let base_url = input.base_url.trim().to_string();
         if base_url.is_empty() {
-            return Err(StorageError::Validation("ERR_API_PROVIDER_BASE_URL_EMPTY".into()));
+            return Err(StorageError::Validation(
+                "ERR_API_PROVIDER_BASE_URL_EMPTY".into(),
+            ));
         }
         let now = Utc::now().to_rfc3339();
 
@@ -535,8 +539,9 @@ impl QwitchDatabase {
                 |r| r.get(0),
             )?;
             let pm_id = format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]);
-            let supported_models_json = serde_json::to_string(&models)
-                .map_err(|e| StorageError::Validation(format!("ERR_API_MODEL_LIST_SERIALIZE_FAILED|{e}")))?;
+            let supported_models_json = serde_json::to_string(&models).map_err(|e| {
+                StorageError::Validation(format!("ERR_API_MODEL_LIST_SERIALIZE_FAILED|{e}"))
+            })?;
             tx.execute(
                 "INSERT INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",

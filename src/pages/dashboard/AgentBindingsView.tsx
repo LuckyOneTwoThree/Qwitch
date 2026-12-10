@@ -75,6 +75,8 @@ import {
 import { getPluginById, usePluginCatalog } from "../../domain/pluginCatalog";
 import { buildToolRailIds } from "./agentToolRail";
 import { t as translate, useI18n, type MessageKey } from "../../i18n";
+import { accountDisplayLabel } from "../../domain/accountLabel";
+import { localizedQuotaText } from "../../domain/quotaText";
 
 type ModelLike = { id: string; isFree?: boolean; creditMultiplier?: number };
 
@@ -2761,7 +2763,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                                     : t("agents.ui.backupAccount", { index: idx + 1 })}
                                 </span>
                                 <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                                  {acc.label}
+                                  {accountDisplayLabel(acc, t, qwitchCtx?.adapters)}
                                 </span>
                                 <code className="text-label-xs text-zinc-400">{acc.uidMasked}</code>
                               </div>
@@ -2808,7 +2810,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                                 <>
                                   <button
                                     type="button"
-                                    aria-label={t("agents.ui.moveUpAria", { label: acc.label })}
+                                    aria-label={t("agents.ui.moveUpAria", { label: accountDisplayLabel(acc, t, qwitchCtx?.adapters) })}
                                     disabled={idx === 0}
                                     onClick={() =>
                                       reorderAgentToolAccount(
@@ -2824,7 +2826,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                                   </button>
                                   <button
                                     type="button"
-                                    aria-label={t("agents.ui.moveDownAria", { label: acc.label })}
+                                    aria-label={t("agents.ui.moveDownAria", { label: accountDisplayLabel(acc, t, qwitchCtx?.adapters) })}
                                     disabled={idx === toolAccounts.length - 1}
                                     onClick={() =>
                                       reorderAgentToolAccount(
@@ -2866,12 +2868,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                               </div>
                               <span className="truncate font-mono text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400">
                                 {acc.quotaPercent}% ·{" "}
-                                {acc.quotaTextKey
-                                  ? t(
-                                      acc.quotaTextKey as Parameters<typeof t>[0],
-                                      acc.quotaTextParams ?? {}
-                                    )
-                                  : acc.quotaText}
+                                {localizedQuotaText(acc, t)}
                               </span>
                             </div>
 

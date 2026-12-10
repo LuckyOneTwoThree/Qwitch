@@ -64,11 +64,7 @@ impl MiniMaxCodePlugin {
             .map(|m| m.wire_model_id.clone())
     }
 
-    fn build_qwitch_block(
-        exposed: &[AgentExposedModel],
-        base_url: &str,
-        token: &str,
-    ) -> String {
+    fn build_qwitch_block(exposed: &[AgentExposedModel], base_url: &str, token: &str) -> String {
         let mut lines = vec![
             MANAGED_START.to_string(),
             "  qwitch:".to_string(),
@@ -129,8 +125,13 @@ impl MiniMaxCodePlugin {
                 continue;
             }
 
-            if !line.starts_with(' ') && !line.starts_with('\t') && !trimmed.is_empty() && !trimmed.starts_with('#') {
-                in_custom_provider = trimmed == "custom_provider:" || trimmed.starts_with("custom_provider:");
+            if !line.starts_with(' ')
+                && !line.starts_with('\t')
+                && !trimmed.is_empty()
+                && !trimmed.starts_with('#')
+            {
+                in_custom_provider =
+                    trimmed == "custom_provider:" || trimmed.starts_with("custom_provider:");
                 in_legacy_qwitch = false;
             }
 
@@ -140,8 +141,7 @@ impl MiniMaxCodePlugin {
                     continue;
                 }
                 if in_legacy_qwitch {
-                    let is_child_or_blank =
-                        trimmed.is_empty() || line.starts_with("    ");
+                    let is_child_or_blank = trimmed.is_empty() || line.starts_with("    ");
                     if is_child_or_blank {
                         continue;
                     }
@@ -221,7 +221,7 @@ impl MiniMaxCodePlugin {
         // Remove dangling `defaultModel: qwitch/...` so MiniMax Code doesn't break.
         lines.retain(|l| {
             let t = l.trim_start();
-            !( !l.starts_with(' ')
+            !(!l.starts_with(' ')
                 && !l.starts_with('\t')
                 && t.starts_with("defaultModel:")
                 && t.contains("qwitch/"))
@@ -234,7 +234,11 @@ impl MiniMaxCodePlugin {
         out
     }
 
-    fn verify_written_file(path: &Path, expected_port: u16, expected_token: &str) -> Result<(), String> {
+    fn verify_written_file(
+        path: &Path,
+        expected_port: u16,
+        expected_token: &str,
+    ) -> Result<(), String> {
         let content = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         if !content.contains("custom_provider:")
             || !content.contains("qwitch:")
@@ -247,11 +251,7 @@ impl MiniMaxCodePlugin {
         Ok(())
     }
 
-    fn check_drift(
-        mounted_pool_ids: &[String],
-        config_path: &Path,
-        port: u16,
-    ) -> Option<String> {
+    fn check_drift(mounted_pool_ids: &[String], config_path: &Path, port: u16) -> Option<String> {
         if mounted_pool_ids.is_empty() {
             return None;
         }
@@ -483,8 +483,7 @@ impl IngressPlugin for MiniMaxCodePlugin {
         )
         .map_err(|e| e.to_string())?;
 
-        write_private_file_atomic(&config_path, patched.as_bytes())
-            .map_err(|e| e.to_string())?;
+        write_private_file_atomic(&config_path, patched.as_bytes()).map_err(|e| e.to_string())?;
 
         if let Err(err) = Self::verify_written_file(&config_path, port, &token) {
             if let Some(orig) = original {
@@ -821,7 +820,15 @@ custom_provider:
         assert!(MiniMaxCodePlugin::check_drift(&["pool-1".into()], &cfg, 9999).is_some());
 
         let restored = plugin
-            .unbind_and_restore(&db, &master, &pools, "127.0.0.1", 8187, false, Some(dir.path()))
+            .unbind_and_restore(
+                &db,
+                &master,
+                &pools,
+                "127.0.0.1",
+                8187,
+                false,
+                Some(dir.path()),
+            )
             .expect("restore");
         assert_eq!(restored.status, AgentBindingStatus::Unbound);
         assert_eq!(std::fs::read_to_string(&cfg).expect("read"), initial);

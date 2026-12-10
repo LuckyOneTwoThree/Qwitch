@@ -49,6 +49,9 @@ jobs:
       - name: Frontend lint
         run: npm run lint
 
+      - name: i18n & UI audits
+        run: npm run audit:i18n && npm run audit:ui
+
       - name: Frontend tests
         run: npm test
 

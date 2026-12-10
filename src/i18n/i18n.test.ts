@@ -239,6 +239,46 @@ describe("i18n dictionaries & engine", () => {
     }
   });
 
+  it("keeps English copy free of CJK except language names", () => {
+    const allow = new Set([
+      "settings.general.languageZhCN",
+      "settings.general.languageZhTW",
+    ]);
+    const offenders = Object.entries(en)
+      .filter(([key, value]) => !allow.has(key) && /[\u4e00-\u9fff]/.test(value))
+      .map(([key]) => key);
+    expect(offenders).toEqual([]);
+  });
+
+  it("uses traditional Chinese glossary terms in zh-TW", () => {
+    // 高置信度简体/大陆术语；发现即说明该条翻译漏改。
+    const FORBIDDEN = [
+      "账号",
+      "插件",
+      "网关",
+      "设置",
+      "默认",
+      "网络",
+      "保存",
+      "加载",
+      "删除",
+      "创建",
+      "错误",
+      "日志",
+      "客户端",
+      "路径",
+      "配置",
+      "显式",
+    ];
+    const offenders: string[] = [];
+    for (const [key, value] of Object.entries(zhTW)) {
+      for (const term of FORBIDDEN) {
+        if (value.includes(term)) offenders.push(`${key}: ${term}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
   describe("backend error codes (ERR_CODE|detail)", () => {
     it("renders registered codes in the active locale", () => {
       setGlobalLocale("en", false);

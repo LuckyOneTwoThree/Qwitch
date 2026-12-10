@@ -1,0 +1,70 @@
+# Qwitch i18n 贡献指南
+
+Qwitch 支持 `zh-CN`、`zh-TW`、`en` 三种语言。所有用户可见文案必须走词典或错误码协议，禁止在后端/前端直接拼接中文成品串。
+
+## 1. 文件与命令
+
+| 用途 | 路径 |
+|---|---|
+| 简体中文词典（基准） | `src/i18n/locales/zh-CN.ts` |
+| 繁体中文词典 | `src/i18n/locales/zh-TW.ts` |
+| 英文词典 | `src/i18n/locales/en.ts` |
+| 错误码渲染 | `src/i18n/backendErrors.ts` |
+| 统一错误码 | `src/i18n/unifiedErrors.ts` |
+
+```bash
+npm run audit:i18n   # Rust ERR_* 覆盖 + 三语词典质量
+npm run verify       # lint + i18n + UI 审计 + 单测 + 构建
+```
+
+## 2. 新增文案
+
+1. 先加 `zh-CN` 键，再补 `zh-TW`、`en`，三语键必须完全一致。
+2. 占位符只使用 `{name}` 形式，三语占位符集合必须一致。
+3. 英文禁止残留中文；语言名称（`简体中文` / `繁體中文`）是唯一例外。
+4. 动态 key（如 `settings.tab.${id}`）必须加守卫测试，列出所有合法 ID。
+
+## 3. 后端错误码协议
+
+后端返回字符串，前端统一渲染：
+
+```text
+ERR_<CODE>              // 无附加上下文
+ERR_<CODE>|<detail>     // | 后是技术细节
+```
+
+- Rust 侧新增 `ERR_*` 后，必须在三语词典补 `err.<code>`。
+- 模板需要技术细节时写 `{detail}`；没有占位符时前端会把 detail 附在末尾。
+- 组合消息可以嵌套 `ERR_*`，`localizeBackendError` 会递归渲染到第 3 层。
+- 统一错误码 `ERR_UNIFIED_*` 走 `unifiedErrors.ts`，不要重复加词典键。
+- 内部日志、解析关键字、测试夹具、持久化标签（如自动账号名）不纳入 UI 文案迁移。
+
+## 4. 术语表
+
+| zh-CN | zh-TW | en |
+|---|---|---|
+| 账号 | 帳號 | account |
+| 插件 | 外掛 | plugin |
+| 网关 | 網關 | gateway |
+| 设置 | 設定 | settings |
+| 默认 | 預設 | default |
+| 网络 | 網路 | network |
+| 保存 | 儲存 | save |
+| 加载 | 載入 | load |
+| 删除 | 刪除 | delete |
+| 创建 | 建立 | create |
+| 错误 | 錯誤 | error |
+| 日志 | 日誌 | log |
+| 客户端 | 用戶端 | client |
+| 路径 | 路徑 | path |
+| 配置 | 設定 | config |
+| 显式 | 明確 | explicit |
+
+`npm run audit:i18n` 会拦截上表中的简体词误入 `zh-TW`。
+
+## 5. 常见坑
+
+- `t()` 对未登记键会回显键名；不要用裸字符串冒充 key。
+- 不要在 Rust 里拼接中文句子再返回前端；返回 `ERR_*` 码。
+- 不要把 `ERR_*` 码直接展示给用户；统一走 `localizeBackendError`。
+- 新增语言时，先补全三语对齐测试与术语表，再接入设置页语言选择。

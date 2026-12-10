@@ -267,7 +267,10 @@ impl ClaudeSubAdapter {
         #[cfg(target_os = "windows")]
         let opener_path = {
             let p = config_dir.join("open-url.cmd");
-            let body = format!("@echo off\r\necho %~1> \"{}\"\r\n", opened_file.display());
+            let body = format!(
+                "@echo off\r\nsetlocal EnableDelayedExpansion\r\nset \"URL=%~1\"\r\n>\"{}\" echo(!URL!\r\n",
+                opened_file.display()
+            );
             std::fs::write(&p, body).map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::InternalError,
                 message: e.to_string(),
@@ -485,7 +488,8 @@ fn write_macos_claude_keychain(raw_json: &str) {
 
 fn read_local_claude_profile_identity() -> (Option<String>, Option<String>) {
     let mut candidates = Vec::new();
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    let home = crate::plugins::ingress::common::home_dir();
+    if !home.as_os_str().is_empty() {
         candidates.push(home.join(".claude.json"));
     }
     candidates.push(crate::providers::claude_sub::paths::claude_config_dir().join(".claude.json"));

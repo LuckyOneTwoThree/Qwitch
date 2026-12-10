@@ -29,7 +29,6 @@ import {
   getPluginCatalog,
   loadPluginCatalog,
   setPluginCatalog,
-  usePluginCatalog,
 } from "../../domain/pluginCatalog";
 import { getAgentDisplayName, getToolBrandMeta } from "../../domain/toolRegistry";
 import {
@@ -429,7 +428,8 @@ export function OnboardingWizard({
   const { t } = useI18n();
   const locale = getResolvedLocale();
 
-  const catalogEntries = usePluginCatalog();
+  const detectedAgentIdsRef = useRef(detectedAgentIds);
+  detectedAgentIdsRef.current = detectedAgentIds;
   const isMac = useMemo(() => isMacPlatform(), []);
   const isWindows = useMemo(() => isWindowsPlatform(), []);
 
@@ -553,11 +553,16 @@ export function OnboardingWizard({
       ingressList: ReadonlyArray<PluginItemDto>
     ) => {
       setActivePreset(preset);
-      const next = computePresetSelection(preset, egressList, ingressList, detectedAgentIds);
+      const next = computePresetSelection(
+        preset,
+        egressList,
+        ingressList,
+        detectedAgentIdsRef.current
+      );
       setSelectedEgress(next.egress);
       setSelectedIngress(next.ingress);
     },
-    [detectedAgentIds]
+    []
   );
 
   useEffect(() => {
@@ -620,7 +625,7 @@ export function OnboardingWizard({
     return () => {
       cancelled = true;
     };
-  }, [open, isTauriRuntime, applyPreset, catalogEntries.length]);
+  }, [open, isTauriRuntime, applyPreset]);
 
   const handleSkip = useCallback(() => {
     markOnboardingCompleted();

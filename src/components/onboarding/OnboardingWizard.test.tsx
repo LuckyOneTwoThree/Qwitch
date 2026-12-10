@@ -435,4 +435,41 @@ describe("OnboardingWizard", () => {
     );
     expect(screen.queryByRole("button", { name: /Migrating from another machine/i })).toBeNull();
   });
+
+  it("does not reset current step or selections when detectedAgentIds updates in background", async () => {
+    const onComplete = vi.fn();
+    const onSkip = vi.fn();
+
+    const { rerender } = render(
+      <OnboardingWizard
+        open
+        isTauriRuntime
+        detectedAgentIds={new Set()}
+        onComplete={onComplete}
+        onSkip={onSkip}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(WELCOME_TITLE)).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Select your AI subscriptions")).toBeTruthy();
+    });
+
+    rerender(
+      <OnboardingWizard
+        open
+        isTauriRuntime
+        detectedAgentIds={new Set(["claude_code"])}
+        onComplete={onComplete}
+        onSkip={onSkip}
+      />
+    );
+
+    expect(screen.getByText("Select your AI subscriptions")).toBeTruthy();
+    expect(screen.queryByText(WELCOME_TITLE)).toBeNull();
+  });
 });

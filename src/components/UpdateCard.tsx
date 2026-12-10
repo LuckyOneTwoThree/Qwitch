@@ -11,6 +11,7 @@ import {
 import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { useUpdateActions } from "../context/useUpdateActions";
 import { formatDateTime, useI18n } from "../i18n";
+import { localizeBackendError } from "../i18n/backendErrors";
 
 function formatSize(bytes?: number): string | null {
   if (!bytes || bytes <= 0) return null;
@@ -194,7 +195,7 @@ export function UpdateCard() {
           </div>
 
           <p className="rounded-xl bg-amber-500/5 p-3 text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
-            {strategyHint || info.hint}
+            {strategyHint || localizeBackendError(info.hint)}
           </p>
 
           {info.strategy === "macos_dmg" && (

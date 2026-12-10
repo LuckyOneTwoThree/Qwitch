@@ -58,7 +58,7 @@ fn build_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
         .timeout(Duration::from_secs(timeout_secs))
         .user_agent(format!("Qwitch/{}", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|e| format!("网络客户端初始化失败：{e}"))
+        .map_err(|e| format!("ERR_UPDATE_HTTP_CLIENT_INIT|{e}"))
 }
 
 fn build_client_no_redirect(timeout_secs: u64) -> Result<reqwest::Client, String> {
@@ -67,7 +67,7 @@ fn build_client_no_redirect(timeout_secs: u64) -> Result<reqwest::Client, String
         .user_agent(format!("Qwitch/{}", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|e| format!("网络客户端初始化失败：{e}"))
+        .map_err(|e| format!("ERR_UPDATE_HTTP_CLIENT_INIT|{e}"))
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -88,17 +88,17 @@ fn build_download_client() -> Result<reqwest::Client, String> {
             }
         }))
         .build()
-        .map_err(|e| format!("网络客户端初始化失败：{e}"))
+        .map_err(|e| format!("ERR_UPDATE_HTTP_CLIENT_INIT|{e}"))
 }
 
 fn validate_official_repo_url(raw: &str) -> Result<reqwest::Url, String> {
-    let url = reqwest::Url::parse(raw).map_err(|e| format!("更新地址无效：{e}"))?;
+    let url = reqwest::Url::parse(raw).map_err(|e| format!("ERR_UPDATE_URL_INVALID|{e}"))?;
     if url.scheme() != "https" {
         return Err("ERR_UPDATE_URL_NOT_HTTPS".into());
     }
     let host = url
         .host_str()
-        .ok_or_else(|| "更新地址缺少主机名".to_string())?
+        .ok_or_else(|| "ERR_UPDATE_URL_MISSING_HOST".to_string())?
         .to_ascii_lowercase();
     if host != "github.com" {
         return Err("ERR_UPDATE_REPO_NOT_GITHUB".into());
@@ -115,13 +115,13 @@ fn validate_official_repo_url(raw: &str) -> Result<reqwest::Url, String> {
 }
 
 fn validate_github_url(raw: &str) -> Result<reqwest::Url, String> {
-    let url = reqwest::Url::parse(raw).map_err(|e| format!("更新地址无效：{e}"))?;
+    let url = reqwest::Url::parse(raw).map_err(|e| format!("ERR_UPDATE_URL_INVALID|{e}"))?;
     if url.scheme() != "https" {
         return Err("ERR_UPDATE_URL_NOT_HTTPS".into());
     }
     let host = url
         .host_str()
-        .ok_or_else(|| "更新地址缺少主机名".to_string())?
+        .ok_or_else(|| "ERR_UPDATE_URL_MISSING_HOST".to_string())?
         .to_ascii_lowercase();
     if host == "github.com" {
         return validate_official_repo_url(raw);
@@ -223,19 +223,19 @@ fn strategy_hint() -> (String, bool, String) {
         (
             "windows_installer".to_string(),
             true,
-            "将下载官方安装包并启动安装程序，Qwitch 会退出以便覆盖安装。若出现 SmartScreen 提示，请选择「更多信息 → 仍要运行」。".to_string(),
+            "ERR_UPDATE_HINT_WINDOWS".to_string(),
         )
     } else if cfg!(target_os = "macos") {
         (
             "macos_dmg".to_string(),
             false,
-            "当前 macOS 包未签名/公证，无法安全自替换。请下载对应架构的 DMG，退出 Qwitch 后将应用拖入 /Applications 覆盖，并执行 xattr -cr /Applications/Qwitch.app。".to_string(),
+            "ERR_UPDATE_HINT_MACOS".to_string(),
         )
     } else {
         (
             "manual".to_string(),
             false,
-            "请前往 Release 页面手动下载对应平台的安装包。".to_string(),
+            "ERR_UPDATE_HINT_MANUAL".to_string(),
         )
     }
 }
@@ -264,7 +264,7 @@ fn expected_asset_name(version: &str) -> Option<String> {
 
 fn parse_release_tag_version(tag: &str) -> Result<(String, Version), String> {
     let ver_str = tag.trim().trim_start_matches(['v', 'V']).to_string();
-    let parsed = Version::parse(&ver_str).map_err(|e| format!("最新版本号无效：{e}"))?;
+    let parsed = Version::parse(&ver_str).map_err(|e| format!("ERR_UPDATE_VERSION_LATEST_INVALID|{e}"))?;
     Ok((ver_str, parsed))
 }
 
@@ -284,7 +284,7 @@ fn build_update_info_from_release(
     os: &str,
     arch: &str,
 ) -> Result<AppUpdateInfo, String> {
-    let current = Version::parse(current_version).map_err(|e| format!("当前版本号无效：{e}"))?;
+    let current = Version::parse(current_version).map_err(|e| format!("ERR_UPDATE_VERSION_CURRENT_INVALID|{e}"))?;
     let (latest_version, latest) = parse_release_tag_version(&release.tag_name)?;
 
     let asset = pick_asset_for(&release.assets, os, arch);
@@ -316,7 +316,7 @@ async fn fetch_release_via_api(client: &reqwest::Client) -> Result<AppUpdateInfo
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(|e| format!("检查更新失败：{e}"))?;
+        .map_err(|e| format!("ERR_UPDATE_CHECK_FAILED|{e}"))?;
 
     if !response.status().is_success() {
         return Err(format!(
@@ -328,7 +328,7 @@ async fn fetch_release_via_api(client: &reqwest::Client) -> Result<AppUpdateInfo
     let release: GithubRelease = response
         .json()
         .await
-        .map_err(|e| format!("解析版本信息失败：{e}"))?;
+        .map_err(|e| format!("ERR_UPDATE_RELEASE_PARSE_FAILED|{e}"))?;
 
     build_update_info_from_release(
         release,
@@ -356,9 +356,9 @@ fn validate_update_target(
     asset_url: &str,
     checksums_url: Option<&str>,
 ) -> Result<(), String> {
-    let current = Version::parse(current_version).map_err(|e| format!("当前版本号无效：{e}"))?;
+    let current = Version::parse(current_version).map_err(|e| format!("ERR_UPDATE_VERSION_CURRENT_INVALID|{e}"))?;
     let latest_ver =
-        Version::parse(&latest.latest_version).map_err(|e| format!("最新版本号无效：{e}"))?;
+        Version::parse(&latest.latest_version).map_err(|e| format!("ERR_UPDATE_VERSION_LATEST_INVALID|{e}"))?;
 
     if latest_ver <= current {
         return Err(format!(
@@ -382,7 +382,7 @@ fn validate_update_target(
     let expected_url = latest
         .asset_url
         .as_deref()
-        .ok_or_else(|| "最新版本缺少安装包下载地址".to_string())?;
+        .ok_or_else(|| "ERR_UPDATE_ASSET_URL_MISSING".to_string())?;
     if expected_url != asset_url {
         return Err("ERR_UPDATE_ASSET_URL_MISMATCH".into());
     }
@@ -411,7 +411,7 @@ async fn fetch_release_via_redirect(client: &reqwest::Client) -> Result<AppUpdat
         .get(&latest_url)
         .send()
         .await
-        .map_err(|e| format!("备用检查失败：{e}"))?;
+        .map_err(|e| format!("ERR_UPDATE_FALLBACK_CHECK_FAILED|{e}"))?;
     let status = response.status();
     let location = response
         .headers()
@@ -441,7 +441,7 @@ async fn fetch_release_via_redirect(client: &reqwest::Client) -> Result<AppUpdat
 
     let (latest_version, latest) = parse_release_tag_version(&tag)?;
     let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let current = Version::parse(&current_version).map_err(|e| format!("当前版本号无效：{e}"))?;
+    let current = Version::parse(&current_version).map_err(|e| format!("ERR_UPDATE_VERSION_CURRENT_INVALID|{e}"))?;
     let asset_name = expected_asset_name(&latest_version);
     let asset_url = asset_name
         .as_ref()
@@ -496,7 +496,7 @@ async fn verify_checksum(
         .get(url)
         .send()
         .await
-        .map_err(|e| format!("下载校验文件失败：{e}"))?;
+        .map_err(|e| format!("ERR_UPDATE_CHECKSUM_DOWNLOAD_FAILED|{e}"))?;
     if !response.status().is_success() {
         return Err(format!(
             "ERR_UPDATE_CHECKSUM_DOWNLOAD_HTTP|{}",
@@ -508,16 +508,16 @@ async fn verify_checksum(
     let mut raw_checksums: Vec<u8> = Vec::new();
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("读取校验文件失败：{e}"))?;
+        let chunk = chunk.map_err(|e| format!("ERR_UPDATE_CHECKSUM_READ_FAILED|{e}"))?;
         if raw_checksums.len() + chunk.len() > MAX_CHECKSUMS_BYTES {
             return Err("ERR_UPDATE_CHECKSUM_TOO_LARGE".into());
         }
         raw_checksums.extend_from_slice(&chunk);
     }
     let text =
-        String::from_utf8(raw_checksums).map_err(|e| format!("校验文件编码非 UTF-8：{e}"))?;
+        String::from_utf8(raw_checksums).map_err(|e| format!("ERR_UPDATE_CHECKSUM_NOT_UTF8|{e}"))?;
     let expected = parse_checksum(&text, file_name)
-        .ok_or_else(|| "校验文件中缺少该安装包记录，已中止自动安装".to_string())?;
+        .ok_or_else(|| "ERR_UPDATE_CHECKSUM_RECORD_MISSING".to_string())?;
     let actual = hex::encode(Sha256::digest(bytes));
     if !actual.eq_ignore_ascii_case(&expected) {
         return Err("ERR_UPDATE_SHA256_MISMATCH".into());
@@ -574,7 +574,7 @@ pub async fn download_and_install_update(
             return Err("ERR_UPDATE_ASSET_NOT_INSTALLER".into());
         }
         let checksums_url = checksums_url
-            .ok_or_else(|| "发布资产缺少 SHA256SUMS.txt，已中止自动安装".to_string())?;
+            .ok_or_else(|| "ERR_UPDATE_SHA256SUMS_MISSING".to_string())?;
 
         let client = build_download_client()?;
         let url = validate_official_repo_url(&asset_url)?;
@@ -588,7 +588,7 @@ pub async fn download_and_install_update(
                 fetch_release_via_redirect(&no_redirect_client)
                     .await
                     .map_err(|redirect_err| {
-                        format!("无法确认最新版本，已中止自动安装：{api_err}；{redirect_err}")
+                        format!("ERR_UPDATE_LATEST_UNCONFIRMED|{api_err} / {redirect_err}")
                     })?
             }
         };
@@ -604,7 +604,7 @@ pub async fn download_and_install_update(
             .get(url)
             .send()
             .await
-            .map_err(|e| format!("下载安装包失败：{e}"))?;
+            .map_err(|e| format!("ERR_UPDATE_INSTALLER_DOWNLOAD_FAILED|{e}"))?;
         if !response.status().is_success() {
             return Err(format!(
                 "ERR_UPDATE_DOWNLOAD_HTTP|{}",
@@ -626,7 +626,7 @@ pub async fn download_and_install_update(
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|e| format!("读取安装包失败：{e}"))?
+            .map_err(|e| format!("ERR_UPDATE_INSTALLER_READ_FAILED|{e}"))?
         {
             if (bytes.len() as u64).saturating_add(chunk.len() as u64) > MAX_DOWNLOAD_BYTES {
                 return Err("ERR_UPDATE_SIZE_ABNORMAL".into());
@@ -661,8 +661,8 @@ pub async fn download_and_install_update(
         let path_write = path.clone();
         tokio::task::spawn_blocking(move || std::fs::write(&path_write, &bytes))
             .await
-            .map_err(|e| format!("写入临时安装包任务失败：{e}"))?
-            .map_err(|e| format!("写入临时安装包失败：{e}"))?;
+            .map_err(|e| format!("ERR_UPDATE_TEMP_TASK_FAILED|{e}"))?
+            .map_err(|e| format!("ERR_UPDATE_TEMP_WRITE_FAILED|{e}"))?;
 
         let spawn_result = tokio::process::Command::new(&path).spawn();
         if let Err(e) = spawn_result {
@@ -695,7 +695,7 @@ pub async fn download_and_install_update(
             app_exit.exit(0);
         });
 
-        Ok("安装程序已启动，Qwitch 即将退出以完成更新".to_string())
+        Ok("OK_UPDATE_INSTALL_STARTED".to_string())
     }
 }
 
@@ -745,21 +745,21 @@ pub async fn open_update_url(url: String) -> Result<(), String> {
         tokio::process::Command::new("open")
             .arg(parsed.as_str())
             .spawn()
-            .map_err(|e| format!("打开下载页失败：{e}"))?;
+            .map_err(|e| format!("ERR_UPDATE_OPEN_DOWNLOAD_PAGE_FAILED|{e}"))?;
     }
     #[cfg(target_os = "windows")]
     {
         tokio::process::Command::new("explorer")
             .arg(parsed.as_str())
             .spawn()
-            .map_err(|e| format!("打开下载页失败：{e}"))?;
+            .map_err(|e| format!("ERR_UPDATE_OPEN_DOWNLOAD_PAGE_FAILED|{e}"))?;
     }
     #[cfg(target_os = "linux")]
     {
         tokio::process::Command::new("xdg-open")
             .arg(parsed.as_str())
             .spawn()
-            .map_err(|e| format!("打开下载页失败：{e}"))?;
+            .map_err(|e| format!("ERR_UPDATE_OPEN_DOWNLOAD_PAGE_FAILED|{e}"))?;
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {

@@ -325,7 +325,7 @@ fn list_dtos_from_registry(
     plugins: &std::sync::RwLock<crate::plugins::PluginRegistry>,
     orders: &PluginOrders,
 ) -> Result<Vec<PluginItemDto>, String> {
-    let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+    let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
     let mut dtos: Vec<PluginItemDto> = reg
         .list_all()
         .into_iter()
@@ -378,7 +378,7 @@ pub async fn list_plugins_cmd(state: State<'_, AppState>) -> Result<Vec<PluginIt
         Ok(dtos)
     })
     .await
-    .map_err(|e| format!("读取插件列表任务失败: {e}"))?
+    .map_err(|e| format!("ERR_PLUGIN_LIST_FAILED|{e}"))?
 }
 
 #[tauri::command]
@@ -398,10 +398,10 @@ pub async fn toggle_plugin_cmd(
             return Err("ERR_PLUGIN_API_PROVIDER_MANAGED_ELSEWHERE".to_string());
         }
         let (kind_str, src_str, added) = {
-            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             let rec = reg
                 .get(&plugin_id)
-                .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
+                .ok_or_else(|| format!("ERR_PLUGIN_NOT_FOUND|{plugin_id}"))?;
             // T4.5：内置 Egress 与外部插件同权，可停用/恢复。内置插件仍是只读归档
             // （不可物理删除），停用后仍保留 manifest 记录，重新开启即可恢复。
             (
@@ -417,7 +417,7 @@ pub async fn toggle_plugin_cmd(
         // 停用入口插件前先还原它写过的客户端配置，避免留下半挂载状态。
         if !enabled {
             let ingress = {
-                let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+                let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
                 reg.get_registered_ingress_plugin(&plugin_id)
             };
             if let Some(plugin) = ingress {
@@ -433,7 +433,7 @@ pub async fn toggle_plugin_cmd(
         {
             let mut reg = plugins
                 .write()
-                .map_err(|_| "插件注册表锁异常".to_string())?;
+                .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             reg.set_enabled(&plugin_id, enabled)?;
             sync_global_registry_snapshot(&reg);
         }
@@ -444,7 +444,7 @@ pub async fn toggle_plugin_cmd(
         Ok::<Vec<PluginItemDto>, String>(dtos)
     })
     .await
-    .map_err(|e| format!("切换插件状态任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_PLUGIN_TOGGLE_FAILED|{e}"))??;
 
     // 启停会改变可用工具与入口绑定，立即失效网关路由快照。
     state.gateway.invalidate_routing_snapshot();
@@ -464,10 +464,10 @@ pub async fn add_plugin_cmd(
     let db = Arc::clone(&state.db);
     let dtos = tokio::task::spawn_blocking(move || {
         let (kind_str, src_str, is_builtin) = {
-            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             let rec = reg
                 .get(&plugin_id)
-                .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
+                .ok_or_else(|| format!("ERR_PLUGIN_NOT_FOUND|{plugin_id}"))?;
             (
                 kind_to_str(rec.manifest.kind),
                 source_to_str(rec.source),
@@ -485,7 +485,7 @@ pub async fn add_plugin_cmd(
         {
             let mut reg = plugins
                 .write()
-                .map_err(|_| "插件注册表锁异常".to_string())?;
+                .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             reg.set_added(&plugin_id, true)?;
             sync_global_registry_snapshot(&reg);
         }
@@ -495,7 +495,7 @@ pub async fn add_plugin_cmd(
         Ok::<Vec<PluginItemDto>, String>(dtos)
     })
     .await
-    .map_err(|e| format!("添加插件任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_PLUGIN_ADD_FAILED|{e}"))??;
 
     state.gateway.invalidate_routing_snapshot();
     emit_plugins_updated(&app);
@@ -516,10 +516,10 @@ pub async fn remove_plugin_cmd(
     let master_key = state.master_key;
     let dtos = tokio::task::spawn_blocking(move || {
         let (kind_str, src_str, is_builtin) = {
-            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             let rec = reg
                 .get(&plugin_id)
-                .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
+                .ok_or_else(|| format!("ERR_PLUGIN_NOT_FOUND|{plugin_id}"))?;
             (
                 kind_to_str(rec.manifest.kind),
                 source_to_str(rec.source),
@@ -538,7 +538,7 @@ pub async fn remove_plugin_cmd(
         // 在移除后会残留 Qwitch 配置。
         {
             let ingress = {
-                let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+                let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
                 reg.get_registered_ingress_plugin(&plugin_id)
             };
             if let Some(plugin) = ingress {
@@ -553,7 +553,7 @@ pub async fn remove_plugin_cmd(
         {
             let mut reg = plugins
                 .write()
-                .map_err(|_| "插件注册表锁异常".to_string())?;
+                .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             reg.set_added(&plugin_id, false)?;
             sync_global_registry_snapshot(&reg);
         }
@@ -563,7 +563,7 @@ pub async fn remove_plugin_cmd(
         Ok::<Vec<PluginItemDto>, String>(dtos)
     })
     .await
-    .map_err(|e| format!("移除插件任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_PLUGIN_REMOVE_FAILED|{e}"))??;
 
     state.gateway.invalidate_routing_snapshot();
     emit_plugins_updated(&app);
@@ -586,10 +586,10 @@ pub async fn purge_removed_plugin_data_cmd(
     let plugins = Arc::clone(&state.plugins);
     let purged = tokio::task::spawn_blocking(move || {
         {
-            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             let rec = reg
                 .get(&plugin_id)
-                .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
+                .ok_or_else(|| format!("ERR_PLUGIN_NOT_FOUND|{plugin_id}"))?;
             if rec.source != PluginSource::Builtin {
                 return Err("ERR_PLUGIN_EXTERNAL_UNINSTALL_DIRECTLY".to_string());
             }
@@ -622,7 +622,7 @@ pub async fn purge_removed_plugin_data_cmd(
         Ok::<usize, String>(deleted)
     })
     .await
-    .map_err(|e| format!("清理插件数据任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_PLUGIN_CLEANUP_FAILED|{e}"))??;
 
     emit_plugins_updated(&app);
     let _ = app.emit("qwitch://pool-workspace-updated", ());
@@ -647,7 +647,7 @@ pub async fn set_plugin_order_cmd(
     let dtos = tokio::task::spawn_blocking(move || {
         let direction = normalize_plugin_direction(&direction)?;
         let known: HashSet<String> = {
-            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             reg.list_all()
                 .into_iter()
                 // 与“已添加”列表保持一致：API 厂商由独立页面管理；未添加的内置插件
@@ -678,7 +678,7 @@ pub async fn set_plugin_order_cmd(
         Ok::<Vec<PluginItemDto>, String>(dtos)
     })
     .await
-    .map_err(|e| format!("写入插件顺序任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_PLUGIN_ORDER_WRITE_FAILED|{e}"))??;
 
     emit_plugins_updated(&app);
     let _ = app.emit("qwitch://pool-workspace-updated", ());
@@ -704,7 +704,7 @@ pub async fn reset_plugin_order_cmd(
         Ok::<Vec<PluginItemDto>, String>(dtos)
     })
     .await
-    .map_err(|e| format!("重置插件顺序任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_PLUGIN_ORDER_RESET_FAILED|{e}"))??;
 
     emit_plugins_updated(&app);
     let _ = app.emit("qwitch://pool-workspace-updated", ());
@@ -723,10 +723,10 @@ pub async fn set_plugin_permissions_cmd(
     let db = Arc::clone(&state.db);
     let dtos = tokio::task::spawn_blocking(move || {
         {
-            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             let rec = reg
                 .get(&plugin_id)
-                .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
+                .ok_or_else(|| format!("ERR_PLUGIN_NOT_FOUND|{plugin_id}"))?;
             if rec.source != PluginSource::External {
                 return Err("ERR_PLUGIN_BUILTIN_NO_TRUST".to_string());
             }
@@ -739,7 +739,7 @@ pub async fn set_plugin_permissions_cmd(
         Ok(dtos)
     })
     .await
-    .map_err(|e| format!("写入插件授权任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_PLUGIN_TRUST_WRITE_FAILED|{e}"))??;
 
     emit_plugins_updated(&app);
     let _ = app.emit("qwitch://pool-workspace-updated", ());
@@ -762,7 +762,7 @@ pub async fn install_external_plugin_cmd(
         let reg = state
             .plugins
             .read()
-            .map_err(|_| "插件注册表锁异常".to_string())?;
+            .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
         reg.list_all()
             .into_iter()
             .filter(|r| r.source == PluginSource::Builtin || r.overrides_builtin)
@@ -793,7 +793,7 @@ pub async fn install_external_plugin_cmd(
         }
     })
     .await
-    .map_err(|e| format!("暂存插件任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_PLUGIN_STAGE_FAILED|{e}"))??;
 
     // 入口插件必须在提交前确认可构建，避免装完后才发现 transport 不支持。
     let ingress_plugin = match build_external_ingress_plugin(&staged.manifest) {
@@ -875,8 +875,8 @@ pub async fn install_external_plugin_cmd(
             let res = dialog.show();
             let _ = tx.send(res == rfd::MessageDialogResult::Yes);
         })
-        .map_err(|e| format!("调度安装确认框失败: {e}"))?;
-        rx.await.map_err(|e| format!("安装确认框执行失败: {e}"))?
+        .map_err(|e| format!("ERR_PLUGIN_INSTALL_DIALOG_FAILED|{e}"))?;
+        rx.await.map_err(|e| format!("ERR_PLUGIN_INSTALL_CONFIRM_FAILED|{e}"))?
     };
     #[cfg(not(target_os = "macos"))]
     let confirmed = {
@@ -902,7 +902,7 @@ pub async fn install_external_plugin_cmd(
     let final_dir =
         tokio::task::spawn_blocking(move || commit_staged_plugin(staged, &data_dir_commit))
             .await
-            .map_err(|e| format!("提交插件目录任务失败: {e}"))??;
+            .map_err(|e| format!("ERR_PLUGIN_DIR_SUBMIT_FAILED|{e}"))??;
 
     let transport = build_external_egress_transport(&manifest, &final_dir, &hash);
     let discoverer = build_external_model_discoverer(&manifest, &final_dir, &hash);
@@ -931,7 +931,7 @@ pub async fn install_external_plugin_cmd(
         let mut reg = state
             .plugins
             .write()
-            .map_err(|_| "插件注册表锁异常".to_string())?;
+            .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
         // 覆盖安装前先回收旧版本的 daemon 进程，避免新旧两版同时驻留。
         crate::plugins::shutdown_daemon_pools(Some(&manifest.id));
         reg.register_external(manifest.clone(), hash, final_dir, true)?;
@@ -950,7 +950,7 @@ pub async fn install_external_plugin_cmd(
         sync_global_registry_snapshot(&reg);
         let rec = reg
             .get(&manifest.id)
-            .ok_or_else(|| "注册插件后读取失败".to_string())?;
+            .ok_or_else(|| "ERR_PLUGIN_REGISTER_READ_FAILED".to_string())?;
         record_to_dto(rec)
     };
     // 同版本覆盖保留既有授权（存储层按 pinned_hash 判定）；新版本或新装为空。
@@ -980,10 +980,10 @@ pub async fn remove_external_plugin_cmd(
     tokio::task::spawn_blocking(move || {
         let data_dir = host.qwitch_data_dir().map_err(|e| e.to_string())?;
         let ingress = {
-            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             let rec = reg
                 .get(&plugin_id)
-                .ok_or_else(|| format!("找不到插件: {plugin_id}"))?;
+                .ok_or_else(|| format!("ERR_PLUGIN_NOT_FOUND|{plugin_id}"))?;
             if rec.source != PluginSource::External {
                 return Err("ERR_PLUGIN_BUILTIN_CANNOT_DELETE".into());
             }
@@ -999,7 +999,7 @@ pub async fn remove_external_plugin_cmd(
         let restored_builtin = {
             let mut reg = plugins
                 .write()
-                .map_err(|_| "插件注册表锁异常".to_string())?;
+                .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             reg.remove_external(&plugin_id);
             let restored = reg
                 .get(&plugin_id)
@@ -1058,7 +1058,7 @@ pub async fn remove_external_plugin_cmd(
         Ok(dtos)
     })
     .await
-    .map_err(|e| format!("后台任务执行失败: {e}"))?
+    .map_err(|e| format!("ERR_PLUGIN_BACKGROUND_TASK_FAILED|{e}"))?
 }
 
 fn is_probe_fresh(verified_at: &str) -> bool {
@@ -1089,10 +1089,10 @@ pub async fn check_agent_egress_compatibility_cmd(
     };
     tokio::task::spawn_blocking(move || {
         let (ingress, egress_profiles) = {
-            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             let ingress = reg
                 .ingress_profile(&agent_id)
-                .ok_or_else(|| format!("未找到已启用的入口插件: {agent_id}"))?
+                .ok_or_else(|| format!("ERR_PLUGIN_INGRESS_NOT_ENABLED|{agent_id}"))?
                 .clone();
             let mut egress_profiles = Vec::with_capacity(egress_plugin_ids.len());
             for egress_id in egress_plugin_ids {
@@ -1125,7 +1125,7 @@ pub async fn check_agent_egress_compatibility_cmd(
         Ok(out)
     })
     .await
-    .map_err(|e| format!("兼容性检查任务失败: {e}"))?
+    .map_err(|e| format!("ERR_PLUGIN_COMPAT_CHECK_FAILED|{e}"))?
 }
 
 /// 构造极轻能力探针请求：基础流式 + 极简 `ping` tool + system prompt。
@@ -1235,7 +1235,7 @@ fn classify_probe_response(status: u16, body: &str) -> (ProbeCapabilities, Optio
         if downgraded {
             return (
                 caps,
-                Some(format!("探针实测返回 {status}，已覆写对应能力声明")),
+                Some(format!("ERR_PLUGIN_PROBE_MEASURED|{status}")),
             );
         }
     }
@@ -1269,13 +1269,13 @@ async fn probe_egress_capabilities_with(
         Ok(Err(e)) => {
             return (
                 ProbeCapabilities::default(),
-                Some(format!("能力探针请求失败，已保留静态能力声明: {e}")),
+                Some(format!("ERR_PLUGIN_PROBE_FAILED|{e}")),
             );
         }
         Err(_) => {
             return (
                 ProbeCapabilities::default(),
-                Some("能力探针超时，已保留静态能力声明".to_string()),
+                Some("ERR_PLUGIN_PROBE_TIMEOUT".to_string()),
             );
         }
     };
@@ -1308,10 +1308,10 @@ pub async fn probe_egress_capabilities_cmd(
 
     let (profile, transport, credential, cached) = tokio::task::spawn_blocking(move || {
         let (profile, transport) = {
-            let reg = plugins.read().map_err(|_| "插件注册表锁异常".to_string())?;
+            let reg = plugins.read().map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
             let profile = reg
                 .egress_profile(&probe_id)
-                .ok_or_else(|| format!("未找到已启用的出口插件: {probe_id}"))?
+                .ok_or_else(|| format!("ERR_PLUGIN_EGRESS_NOT_ENABLED|{probe_id}"))?
                 .clone();
             (profile, reg.get_egress_transport(&probe_id))
         };
@@ -1336,7 +1336,7 @@ pub async fn probe_egress_capabilities_cmd(
         Ok((profile, transport, credential, None))
     })
     .await
-    .map_err(|e| format!("能力探测任务失败: {e}"))??;
+    .map_err(|e| format!("ERR_PLUGIN_PROBE_TASK_FAILED|{e}"))??;
 
     if let Some(existing) = cached {
         return Ok(existing);
@@ -1376,7 +1376,7 @@ pub async fn probe_egress_capabilities_cmd(
     let stored = probe.clone();
     tokio::task::spawn_blocking(move || db.upsert_capability_probe(&probe))
         .await
-        .map_err(|e| format!("能力探测入库任务失败: {e}"))?
+        .map_err(|e| format!("ERR_PLUGIN_PROBE_PERSIST_FAILED|{e}"))?
         .map_err(|e| e.to_string())?;
     Ok(stored)
 }

@@ -73,6 +73,10 @@ export interface AccountSummary {
   id: string;
   toolId: ToolId;
   label: string;
+  /** 自动标签的词典键；为空表示自定义备注。 */
+  labelKey?: string;
+  /** 自动标签参数（JSON 字符串，如 {"tool":"workbuddy"}）。 */
+  labelParams?: string;
   accountName?: string;
   uidMasked: string;
   emailMasked?: string;

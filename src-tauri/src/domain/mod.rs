@@ -113,6 +113,11 @@ pub struct AccountSummary {
     pub id: String,
     pub tool_id: String,
     pub label: String,
+    /// 自动标签的词典键；为空表示 label 是自定义备注或历史数据。
+    #[serde(default)]
+    pub label_key: Option<String>,
+    #[serde(default)]
+    pub label_params: Option<String>,
     pub account_name: Option<String>,
     pub uid_masked: String,
     pub email_masked: Option<String>,

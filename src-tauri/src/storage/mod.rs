@@ -105,6 +105,22 @@ pub fn default_account_label(envelope: &CredentialEnvelope) -> String {
     format!("{} 账号", envelope.tool_id)
 }
 
+/// 仅当 label 是「{tool_id} 账号」兜底自动标签时，返回结构化渲染键与参数。
+fn auto_label_meta(
+    label: &str,
+    tool_id: &str,
+    is_auto: bool,
+) -> (Option<String>, Option<String>) {
+    if is_auto && label == format!("{tool_id} 账号") {
+        (
+            Some("account.autoLabel".to_string()),
+            Some(serde_json::json!({ "tool": tool_id }).to_string()),
+        )
+    } else {
+        (None, None)
+    }
+}
+
 impl QwitchDatabase {
     pub fn open(db_path: &Path) -> Result<Self, StorageError> {
         if let Some(parent) = db_path.parent() {
@@ -238,6 +254,27 @@ impl QwitchDatabase {
         )?;
         exec_add_column(&conn, "ALTER TABLE accounts ADD COLUMN renewal_mode TEXT")?;
         exec_add_column(&conn, "ALTER TABLE accounts ADD COLUMN account_name TEXT")?;
+        // 自动标签的结构化渲染键；自定义备注保持 label 原文，这两个字段为空。
+        exec_add_column(&conn, "ALTER TABLE accounts ADD COLUMN label_key TEXT")?;
+        exec_add_column(&conn, "ALTER TABLE accounts ADD COLUMN label_params_json TEXT")?;
+        // 历史自动标签回填：只处理精确的「{tool_id} 账号」兜底串，自定义备注不动。
+        {
+            let mut stmt = conn.prepare(
+                "SELECT id, tool_id FROM accounts
+                 WHERE label_key IS NULL AND label = tool_id || ' 账号'",
+            )?;
+            let rows: Vec<(String, String)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt);
+            for (id, tool_id) in rows {
+                let params_json = serde_json::json!({ "tool": tool_id }).to_string();
+                conn.execute(
+                    "UPDATE accounts SET label_key = 'account.autoLabel', label_params_json = ?1 WHERE id = ?2",
+                    params![params_json, id],
+                )?;
+            }
+        }
         exec_add_column(&conn, "ALTER TABLE action_logs ADD COLUMN archived_at TEXT")?;
         // 多语日志：结构化渲染所需的键与参数。历史行留空，前端回落 message_sanitized。
         exec_add_column(&conn, "ALTER TABLE action_logs ADD COLUMN message_key TEXT")?;
@@ -585,6 +622,11 @@ impl QwitchDatabase {
                         }
                     }
                 };
+                let (label_key, label_params) = auto_label_meta(
+                    &effective_label,
+                    &merged.tool_id,
+                    label_was_auto && label_override.is_none(),
+                );
                 let account_name = (!new_default.is_empty()).then_some(new_default);
 
                 let incoming_has_token = envelope.account_capabilities().has_api_token;
@@ -600,7 +642,7 @@ impl QwitchDatabase {
                          encrypted_credential = ?5, has_local_snapshot = ?6, has_api_token = ?7,
                          device_id_masked = ?8, device_type = ?9,
                          credential_expires_at = ?10, renewal_mode = ?11, updated_at = ?12,
-                         uid_hash = ?14
+                         uid_hash = ?14, label_key = ?15, label_params_json = ?16
                      WHERE id = ?13"
                 );
                 // uid_hash 必须跟随合并后的权威 uid 同步刷新：否则某账号曾以 fallback UID 落库、
@@ -624,7 +666,9 @@ impl QwitchDatabase {
                         renewal_mode,
                         now,
                         id,
-                        merged_uid_hash
+                        merged_uid_hash,
+                        label_key,
+                        label_params
                     ],
                 )?;
                 id
@@ -633,6 +677,8 @@ impl QwitchDatabase {
                 let id = Uuid::new_v4().to_string();
                 let default_label = default_account_label(envelope);
                 let label = label_override.unwrap_or(&default_label);
+                let (label_key, label_params) =
+                    auto_label_meta(label, &envelope.tool_id, label_override.is_none());
                 let account_name = (!default_label.is_empty()).then_some(default_label.as_str());
                 let uid_masked = crypto::mask_uid(&envelope.uid);
                 let email_masked = envelope.display_email.as_deref().map(crypto::mask_email);
@@ -651,8 +697,9 @@ impl QwitchDatabase {
                         status, is_active_on_client, has_local_snapshot, has_api_token,
                         device_id_masked, device_type,
                         encrypted_credential, last_claimed_at,
-                        credential_expires_at, renewal_mode, created_at, updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', 0, ?8, ?9, ?10, ?11, ?12, NULL, ?13, ?14, ?15, ?15)",
+                        credential_expires_at, renewal_mode, created_at, updated_at,
+                        label_key, label_params_json
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', 0, ?8, ?9, ?10, ?11, ?12, NULL, ?13, ?14, ?15, ?15, ?16, ?17)",
                     params![
                         id,
                         envelope.tool_id,
@@ -668,7 +715,9 @@ impl QwitchDatabase {
                         encrypted_cred,
                         cred_expires_at,
                         renewal_mode,
-                        now
+                        now,
+                        label_key,
+                        label_params
                     ],
                 )?;
 
@@ -1037,10 +1086,12 @@ impl QwitchDatabase {
                 trimmed.to_string()
             };
             let account_name = (!platform_name.is_empty()).then_some(platform_name);
+            let (label_key, label_params) =
+                auto_label_meta(&effective_label, &tool_id, trimmed.is_empty());
             let now = Utc::now().to_rfc3339();
             conn.execute(
-                "UPDATE accounts SET label = ?1, account_name = ?2, updated_at = ?3 WHERE id = ?4",
-                params![effective_label, account_name, now, account_id],
+                "UPDATE accounts SET label = ?1, account_name = ?2, updated_at = ?3, label_key = ?5, label_params_json = ?6 WHERE id = ?4",
+                params![effective_label, account_name, now, account_id, label_key, label_params],
             )?;
         }
         self.get_account_summary(account_id)
@@ -1055,7 +1106,7 @@ impl QwitchDatabase {
                     a.is_active_on_client, a.has_local_snapshot, a.has_api_token,
                     a.last_claimed_at, a.updated_at,
                     q.plan_name, q.claim_status, q.buckets_json, q.fetched_at, a.device_id_masked, a.device_type,
-                    a.credential_expires_at, a.renewal_mode, a.account_name
+                    a.credential_expires_at, a.renewal_mode, a.account_name, a.label_key, a.label_params_json
              FROM accounts a
              LEFT JOIN quota_snapshots q ON q.id = (
                  SELECT q2.id FROM quota_snapshots q2
@@ -1087,7 +1138,7 @@ impl QwitchDatabase {
                         a.is_active_on_client, a.has_local_snapshot, a.has_api_token,
                         a.last_claimed_at, a.updated_at,
                         q.plan_name, q.claim_status, q.buckets_json, q.fetched_at, a.device_id_masked, a.device_type,
-                        a.credential_expires_at, a.renewal_mode, a.account_name
+                        a.credential_expires_at, a.renewal_mode, a.account_name, a.label_key, a.label_params_json
                  FROM accounts a
                  LEFT JOIN quota_snapshots q ON q.id = (
                      SELECT q2.id FROM quota_snapshots q2
@@ -1108,7 +1159,7 @@ impl QwitchDatabase {
                         a.is_active_on_client, a.has_local_snapshot, a.has_api_token,
                         a.last_claimed_at, a.updated_at,
                         q.plan_name, q.claim_status, q.buckets_json, q.fetched_at, a.device_id_masked, a.device_type,
-                        a.credential_expires_at, a.renewal_mode, a.account_name
+                        a.credential_expires_at, a.renewal_mode, a.account_name, a.label_key, a.label_params_json
                  FROM accounts a
                  LEFT JOIN quota_snapshots q ON q.id = (
                      SELECT q2.id FROM quota_snapshots q2
@@ -1980,6 +2031,8 @@ fn map_account_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountSummary> 
         id: row.get(0)?,
         tool_id: row.get(1)?,
         label: row.get(2)?,
+        label_key: row.get(20)?,
+        label_params: row.get(21)?,
         account_name: row.get(19)?,
         uid_masked: row.get(3)?,
         email_masked: row.get(4)?,

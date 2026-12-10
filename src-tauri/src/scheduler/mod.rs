@@ -2568,6 +2568,8 @@ mod tests {
             id: "a".into(),
             tool_id: "doubao".into(),
             label: "豆包".into(),
+            label_key: None,
+            label_params: None,
             account_name: None,
             uid_masked: "u_1***".into(),
             email_masked: None,

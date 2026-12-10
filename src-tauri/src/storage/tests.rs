@@ -1569,6 +1569,34 @@ fn sync_account_profile_updates_auto_label_and_preserves_custom_remark() {
 }
 
 #[test]
+fn auto_fallback_label_gets_structured_key_and_custom_alias_clears_it() {
+    let dir = temp_data_dir("auto_label_key");
+    let key = [31u8; 32];
+    let db = QwitchDatabase::open(&dir.join("qwitch.db")).expect("open");
+
+    let mut env = token_envelope("");
+    env.uid.clear();
+    env.display_name = None;
+    env.display_email = None;
+    let created = db.upsert_account(&key, None, &env).expect("insert");
+    assert_eq!(created.label, format!("{} 账号", env.tool_id));
+    assert_eq!(created.label_key.as_deref(), Some("account.autoLabel"));
+    assert!(created
+        .label_params
+        .as_deref()
+        .is_some_and(|p| p.contains(&env.tool_id)));
+
+    let aliased = db
+        .update_account_alias(&key, &created.id, "我的备注")
+        .expect("set alias");
+    assert_eq!(aliased.label, "我的备注");
+    assert!(aliased.label_key.is_none());
+    assert!(aliased.label_params.is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn account_alias_preserves_platform_name_and_restores_on_empty() {
     let dir = temp_data_dir("alias_restore");
     let key = [29u8; 32];

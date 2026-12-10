@@ -93,6 +93,18 @@ export const AccountCard = React.memo(function AccountCard({
   const toolMeta = getToolBrandMeta(account.toolId, adapters);
   // 历史自动标签是「{tool_id} 账号」成品串；展示时按当前语种重渲染，自定义备注保持原文。
   const displayLabel = (() => {
+    if (account.labelKey === "account.autoLabel") {
+      let toolId = account.toolId;
+      try {
+        const params = JSON.parse(account.labelParams ?? "{}") as { tool?: string };
+        if (params.tool) toolId = params.tool;
+      } catch {
+        /* keep toolId */
+      }
+      return t("account.autoLabel", {
+        tool: getToolBrandMeta(toolId, adapters).name,
+      });
+    }
     const suffix = " 账号";
     if (!account.label.endsWith(suffix)) return account.label;
     const prefix = account.label.slice(0, -suffix.length);

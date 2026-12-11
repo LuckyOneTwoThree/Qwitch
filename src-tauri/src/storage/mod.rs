@@ -401,6 +401,13 @@ impl QwitchDatabase {
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS plugin_builtin_restore (
+                plugin_id TEXT PRIMARY KEY,
+                added INTEGER NOT NULL,
+                enabled INTEGER NOT NULL,
+                saved_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS plugin_capability_probes (
                 egress_plugin_id TEXT NOT NULL,
                 model_id TEXT NOT NULL,

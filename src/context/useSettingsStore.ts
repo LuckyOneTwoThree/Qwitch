@@ -59,6 +59,8 @@ export function useSettingsStore({
 
   const appSettingsRef = useRef(appSettings);
   appSettingsRef.current = appSettings;
+  /** 是否已从磁盘成功载入过一次设置；未载入前不得以默认值作为保存基线。 */
+  const settingsHydratedRef = useRef(false);
   const jitterDirtyRef = useRef(false);
   const logRetentionDirtyRef = useRef(false);
   const settingsSaveChainRef = useRef<Promise<boolean>>(Promise.resolve(true));
@@ -90,6 +92,7 @@ export function useSettingsStore({
   const applyIncomingSettings = useCallback(
     (raw?: Partial<AppSettings> | null, forceDrafts = false) => {
       const normalized = normalizeAppSettings(raw, appSettingsRef.current);
+      settingsHydratedRef.current = true;
       setAppSettings(normalized);
       appSettingsRef.current = normalized;
       if (!normalized.autoClaimDaily) {
@@ -150,6 +153,23 @@ export function useSettingsStore({
       const run = settingsSaveChainRef.current
         .catch(() => false)
         .then(async () => {
+          // 首载尚未完成（或首载失败）时，local state 仍是默认值；若直接以它为基线
+          // 构建整份 payload，会把磁盘上的信任列表、自定义路径、自动化配置一并清空。
+          // 这里先回读磁盘设置作为合并基线，读不到就拒绝本次保存。
+          if (isTauriRuntime && !settingsHydratedRef.current) {
+            try {
+              const fresh = await invoke<AppSettings>("get_app_settings");
+              applyIncomingSettings(fresh, true);
+            } catch (err) {
+              showToast(
+                t("toast.settingsSaveFailed", {
+                  err: localizeBackendError(String(err)),
+                }),
+                "error"
+              );
+              return false;
+            }
+          }
           const previous = appSettingsRef.current;
           const sanitizedNext = sanitizeAppSettingsPatch(next);
           const touchesJitter =

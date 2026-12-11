@@ -335,6 +335,7 @@ export function PluginCenterCard({
   const [addOpen, setAddOpen] = useState(false);
   const [pendingRemove, setPendingRemove] = useState<PluginItemDto | null>(null);
   const [pendingPurge, setPendingPurge] = useState<PluginItemDto | null>(null);
+  const [purgeAccountsOnUninstall, setPurgeAccountsOnUninstall] = useState(false);
   const [activeDrag, setActiveDrag] = useState<{
     plugin: PluginItemDto;
     direction: PluginDirection;
@@ -618,11 +619,12 @@ export function PluginCenterCard({
     }
   };
 
-  const handleRemoveExternal = async (plugin: PluginItemDto) => {
+  const handleRemoveExternal = async (plugin: PluginItemDto, purgeAccounts = false) => {
     setBusyId(plugin.id);
     try {
       const next = await invoke<PluginItemDto[]>("remove_external_plugin_cmd", {
         pluginId: plugin.id,
+        purgeAccounts,
       });
       applyList(next);
       onToast(
@@ -751,7 +753,10 @@ export function PluginCenterCard({
                     busy={busyId === plugin.id || !isTauriRuntime}
                     dragDisabled={!isTauriRuntime || search.trim().length > 0 || busyId !== null}
                     onToggle={(item) => void handleToggle(item)}
-                    onRemove={setPendingRemove}
+                    onRemove={(item) => {
+                      setPurgeAccountsOnUninstall(false);
+                      setPendingRemove(item);
+                    }}
                     onPermission={(item, capability, granted) =>
                       void handlePermission(item, capability, granted)
                     }
@@ -954,13 +959,34 @@ export function PluginCenterCard({
             : t("plugins.removeBuiltin")
         }
         danger={pendingRemove?.source === "external"}
+        extra={
+          pendingRemove?.source === "external" && !pendingRemove.overridesBuiltin ? (
+            <label className="flex cursor-pointer items-start gap-2 rounded-lg bg-zinc-900/[0.03] p-2.5 text-xs text-zinc-600 dark:bg-white/[0.04] dark:text-zinc-300">
+              <input
+                type="checkbox"
+                checked={purgeAccountsOnUninstall}
+                onChange={(e) => setPurgeAccountsOnUninstall(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                <span className="font-medium">{t("plugins.purgeAccountsLabel")}</span>
+                <span className="mt-0.5 block text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {t("plugins.purgeAccountsHint")}
+                </span>
+              </span>
+            </label>
+          ) : null
+        }
         onCancel={() => setPendingRemove(null)}
         onConfirm={async () => {
           const plugin = pendingRemove;
           setPendingRemove(null);
           if (!plugin) return;
-          if (plugin.source === "external") await handleRemoveExternal(plugin);
-          else await handleRemoveBuiltin(plugin);
+          if (plugin.source === "external") {
+            await handleRemoveExternal(plugin, purgeAccountsOnUninstall);
+          } else {
+            await handleRemoveBuiltin(plugin);
+          }
         }}
       />
 

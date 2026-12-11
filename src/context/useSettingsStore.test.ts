@@ -55,8 +55,9 @@ describe("useSettingsStore", () => {
     expect(ok).toBe(false);
     expect(result.current.appSettings.trustedAdapters).toEqual([]);
     expect(result.current.appSettingsRef.current.trustedAdapters).toEqual([]);
-    expect(h.invoke).toHaveBeenCalledTimes(1);
-    expect(h.invoke).toHaveBeenCalledWith("request_plugin_trust", { adapterId: "ext_demo" });
+    // 首载未完成时先回读磁盘设置作为合并基线，再申请信任票据。
+    expect(h.invoke).toHaveBeenNthCalledWith(1, "get_app_settings");
+    expect(h.invoke).toHaveBeenNthCalledWith(2, "request_plugin_trust", { adapterId: "ext_demo" });
 
     // 取消之后修改主题，不应携带未批准的插件信任也不应触发报错
     let themeOk = false;
@@ -160,5 +161,53 @@ describe("useSettingsStore", () => {
     expect(result.current.appSettings.theme).toBe("light");
     expect(result.current.theme).toBe("light");
     expect(showToast).toHaveBeenCalledWith(expect.stringContaining("保存设置失败"), "error");
+  });
+
+  it("首载未完成时保存先回读磁盘设置，不会用默认值覆盖既有配置", async () => {
+    const showToast = vi.fn();
+    const pendingAutoClaimRef = { current: false };
+
+    const { result } = renderHook(() =>
+      useSettingsStore({
+        isTauriRuntime: true,
+        showToast,
+        pendingAutoClaimRef,
+      })
+    );
+
+    h.invoke.mockImplementation(async (cmd: string, args?: { settings?: AppSettings }) => {
+      if (cmd === "get_app_settings") {
+        return {
+          theme: "light",
+          trustedAdapters: ["ext_keep"],
+          trustedAdapterHashes: { ext_keep: "hash_keep" },
+          customClientPaths: { trae_cn: "/Applications/Trae.app" },
+        };
+      }
+      if (cmd === "save_app_settings") {
+        return args?.settings;
+      }
+      return null;
+    });
+
+    let ok = false;
+    await act(async () => {
+      ok = await result.current.saveAppSettings({ theme: "dark" }, true);
+    });
+
+    expect(ok).toBe(true);
+    expect(h.invoke).toHaveBeenNthCalledWith(1, "get_app_settings");
+    // 未显式修改的字段必须来自磁盘快照，而不是模块默认值。
+    expect(h.invoke).toHaveBeenLastCalledWith(
+      "save_app_settings",
+      expect.objectContaining({
+        settings: expect.objectContaining({
+          theme: "dark",
+          trustedAdapters: ["ext_keep"],
+          trustedAdapterHashes: { ext_keep: "hash_keep" },
+          customClientPaths: { trae_cn: "/Applications/Trae.app" },
+        }),
+      })
+    );
   });
 });

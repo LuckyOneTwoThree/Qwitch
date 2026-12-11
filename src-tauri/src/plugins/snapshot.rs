@@ -1,8 +1,9 @@
 //! 插件注册表的原子只读快照（Phase 0）。
 //!
-//! 现状是 `registry.rs` 里四张 `GLOBAL_*` 静态表依次写入，读侧可能观察到
-//! 「新 profile + 旧 transport」的混合状态。本模块先引入单一快照类型与
-//! 发布/读取 API，但**不接管现有生产路径**；Phase 1 再逐步把调用方切过来。
+//! `registry.rs` 现在通过单一的 `GlobalRegistryView` 一次性发布 profile/transport/
+//! disabled/display-name，读侧不会再看到「新 profile + 旧 transport」的混合状态。
+//! 本模块保留带单调代次的不可变快照，承载 ToolAdapter / ModelDiscoverer /
+//! IngressPlugin 等句柄，并继续作为高频读路径的权威来源。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -144,6 +145,8 @@ pub fn global_model_discoverer(tool_id: &str) -> Option<Arc<dyn ModelDiscoverer>
 
 pub fn global_ingress_plugin(agent_id: &str) -> Option<Arc<dyn IngressPlugin>> {
     let snapshot = global_registry_snapshot()?;
+    // 与 is_enabled 保持一致地做 canonical 归一，避免别名查询绕过启用检查后取不到句柄。
+    let agent_id = canonical_id(agent_id);
     if !snapshot.is_enabled(agent_id) {
         return None;
     }

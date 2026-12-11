@@ -205,6 +205,57 @@ impl QwitchDatabase {
         Ok(())
     }
 
+    /// 记录内置插件被外部同 ID 覆盖前的 added/enabled 状态，供卸载时无损恢复。
+    ///
+    /// 覆盖安装会复用同一个 `plugin_id` 主键，若不先快照，用户此前对内置插件的
+    /// 「停用/移除」状态会被外部插件状态覆盖且无法找回。
+    pub fn save_builtin_restore_state(
+        &self,
+        plugin_id: &str,
+        added: bool,
+        enabled: bool,
+    ) -> Result<(), StorageError> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "INSERT INTO plugin_builtin_restore (plugin_id, added, enabled, saved_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(plugin_id) DO UPDATE SET
+               added = excluded.added,
+               enabled = excluded.enabled,
+               saved_at = excluded.saved_at",
+            params![
+                plugin_id,
+                if added { 1 } else { 0 },
+                if enabled { 1 } else { 0 },
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 取出并删除内置插件恢复快照；没有快照时返回 `None`。
+    pub fn take_builtin_restore_state(
+        &self,
+        plugin_id: &str,
+    ) -> Result<Option<(bool, bool)>, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let tx = conn.unchecked_transaction()?;
+        let state = tx
+            .query_row(
+                "SELECT added, enabled FROM plugin_builtin_restore WHERE plugin_id = ?1",
+                params![plugin_id],
+                |row| Ok((row.get::<_, i64>(0)? != 0, row.get::<_, i64>(1)? != 0)),
+            )
+            .optional()?;
+        tx.execute(
+            "DELETE FROM plugin_builtin_restore WHERE plugin_id = ?1",
+            params![plugin_id],
+        )?;
+        tx.commit()?;
+        Ok(state)
+    }
+
     /// 读取某个方向（egress / ingress）的用户排序；未保存过时返回空数组。
     pub fn list_plugin_orders(&self, direction: &str) -> Result<Vec<String>, StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;

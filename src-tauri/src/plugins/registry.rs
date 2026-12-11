@@ -94,11 +94,25 @@ pub struct PluginRegistry {
     ingress_plugins: HashMap<String, Arc<dyn IngressPlugin>>,
 }
 
-static GLOBAL_EGRESS_PROFILES: RwLock<Option<HashMap<String, EgressProfile>>> = RwLock::new(None);
-static GLOBAL_EGRESS_TRANSPORTS: RwLock<Option<HashMap<String, Arc<dyn EgressTransport>>>> =
-    RwLock::new(None);
-static GLOBAL_DISABLED_PLUGINS: RwLock<Option<HashSet<String>>> = RwLock::new(None);
-static GLOBAL_TOOL_DISPLAY_NAMES: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
+/// 全局读表的单一不可变视图。
+///
+/// 四类信息必须一次性替换，读侧才不会看到「新 profile + 旧 transport」这种
+/// 半代混合状态。
+struct GlobalRegistryView {
+    egress_profiles: HashMap<String, EgressProfile>,
+    egress_transports: HashMap<String, Arc<dyn EgressTransport>>,
+    disabled_plugins: HashSet<String>,
+    display_names: HashMap<String, String>,
+}
+
+static GLOBAL_REGISTRY_VIEW: RwLock<Option<Arc<GlobalRegistryView>>> = RwLock::new(None);
+
+fn global_registry_view() -> Option<Arc<GlobalRegistryView>> {
+    GLOBAL_REGISTRY_VIEW
+        .read()
+        .ok()
+        .and_then(|guard| guard.as_ref().cloned())
+}
 
 fn ingress_manifest(
     id: &str,
@@ -663,6 +677,18 @@ impl PluginRegistry {
         }
     }
 
+    /// 外部同 ID 覆盖插件卸载后，把内置插件恢复为被覆盖前的用户状态。
+    ///
+    /// 只在当前记录确实是内置实现时生效，避免误改外部插件的状态。
+    pub fn restore_builtin_state(&mut self, plugin_id: &str, added: bool, enabled: bool) {
+        if let Some(rec) = self.records.get_mut(plugin_id) {
+            if rec.source == PluginSource::Builtin {
+                rec.added = added;
+                rec.enabled = added && enabled;
+            }
+        }
+    }
+
     pub fn register_external(
         &mut self,
         manifest: PluginManifest,
@@ -948,48 +974,35 @@ fn canonical_tool_lookup_key(tool_id: &str) -> &str {
 /// `ToolAdapter` / `ModelDiscoverer` 句柄不会遗漏。旧静态表暂时保留，供 T1.3 前的
 /// 生产读路径继续使用。
 pub fn sync_global_registry_snapshot(registry: &PluginRegistry) {
-    let mut profile_map = HashMap::new();
-    let mut transport_map = HashMap::new();
-    let mut disabled_set = HashSet::new();
-    let mut name_map = HashMap::new();
+    let mut view = GlobalRegistryView {
+        egress_profiles: HashMap::new(),
+        egress_transports: HashMap::new(),
+        disabled_plugins: HashSet::new(),
+        display_names: HashMap::new(),
+    };
     for rec in registry.records.values() {
-        name_map.insert(rec.manifest.id.clone(), rec.manifest.name.clone());
+        view.display_names
+            .insert(rec.manifest.id.clone(), rec.manifest.name.clone());
         if !rec.enabled {
-            disabled_set.insert(rec.manifest.id.clone());
+            view.disabled_plugins.insert(rec.manifest.id.clone());
             continue;
         }
         if matches!(rec.manifest.kind, PluginKind::Egress | PluginKind::Hybrid) {
             if let Some(profile) = &rec.manifest.egress_profile {
-                profile_map.insert(rec.manifest.id.clone(), profile.clone());
+                view.egress_profiles
+                    .insert(rec.manifest.id.clone(), profile.clone());
             }
             if let Some(tr) = registry.egress_transports.get(&rec.manifest.id) {
-                transport_map.insert(rec.manifest.id.clone(), Arc::clone(tr));
+                view.egress_transports
+                    .insert(rec.manifest.id.clone(), Arc::clone(tr));
             }
         }
     }
     {
-        let mut guard = GLOBAL_EGRESS_PROFILES
+        let mut guard = GLOBAL_REGISTRY_VIEW
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        *guard = Some(profile_map);
-    }
-    {
-        let mut guard = GLOBAL_EGRESS_TRANSPORTS
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
-        *guard = Some(transport_map);
-    }
-    {
-        let mut guard = GLOBAL_DISABLED_PLUGINS
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
-        *guard = Some(disabled_set);
-    }
-    {
-        let mut guard = GLOBAL_TOOL_DISPLAY_NAMES
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
-        *guard = Some(name_map);
+        *guard = Some(Arc::new(view));
     }
     // 与旧静态表并行发布不可变快照，读路径在 T1.3 逐步切换。
     super::snapshot::publish_registry_snapshot(registry);
@@ -997,20 +1010,20 @@ pub fn sync_global_registry_snapshot(registry: &PluginRegistry) {
 
 pub fn global_plugin_display_name(tool_id: &str) -> Option<String> {
     let key = canonical_tool_lookup_key(tool_id);
-    if let Ok(guard) = GLOBAL_TOOL_DISPLAY_NAMES.read() {
-        if let Some(map) = guard.as_ref() {
-            return map.get(tool_id).or_else(|| map.get(key)).cloned();
-        }
+    if let Some(view) = global_registry_view() {
+        return view
+            .display_names
+            .get(tool_id)
+            .or_else(|| view.display_names.get(key))
+            .cloned();
     }
     None
 }
 
 pub fn global_is_plugin_enabled(plugin_id: &str) -> bool {
     let key = canonical_tool_lookup_key(plugin_id);
-    if let Ok(guard) = GLOBAL_DISABLED_PLUGINS.read() {
-        if let Some(set) = guard.as_ref() {
-            return !set.contains(plugin_id) && !set.contains(key);
-        }
+    if let Some(view) = global_registry_view() {
+        return !view.disabled_plugins.contains(plugin_id) && !view.disabled_plugins.contains(key);
     }
     true
 }
@@ -1027,10 +1040,12 @@ fn builtin_egress_transports() -> &'static HashMap<String, Arc<dyn EgressTranspo
 
 pub fn global_egress_transport(tool_id: &str) -> Option<Arc<dyn EgressTransport>> {
     let key = canonical_tool_lookup_key(tool_id);
-    if let Ok(guard) = GLOBAL_EGRESS_TRANSPORTS.read() {
-        if let Some(map) = guard.as_ref() {
-            return map.get(tool_id).or_else(|| map.get(key)).cloned();
-        }
+    if let Some(view) = global_registry_view() {
+        return view
+            .egress_transports
+            .get(tool_id)
+            .or_else(|| view.egress_transports.get(key))
+            .cloned();
     }
     builtin_egress_transports().get(key).cloned()
 }
@@ -1078,10 +1093,8 @@ pub fn is_registered_egress_id(id: &str) -> bool {
             return true;
         }
     }
-    if let Ok(guard) = GLOBAL_EGRESS_PROFILES.read() {
-        if let Some(map) = guard.as_ref() {
-            return map.contains_key(key) || map.contains_key(id);
-        }
+    if let Some(view) = global_registry_view() {
+        return view.egress_profiles.contains_key(key) || view.egress_profiles.contains_key(id);
     }
     // 厂商集合来自 provider 表（含历史别名），不再在注册表里重复维护 7 个字面量。
     crate::providers::find(key).is_some() || is_api_provider_tool_id(id)
@@ -1089,10 +1102,12 @@ pub fn is_registered_egress_id(id: &str) -> bool {
 
 pub fn global_egress_profile(tool_id: &str) -> Option<EgressProfile> {
     let key = canonical_tool_lookup_key(tool_id);
-    if let Ok(guard) = GLOBAL_EGRESS_PROFILES.read() {
-        if let Some(map) = guard.as_ref() {
-            return map.get(tool_id).or_else(|| map.get(key)).cloned();
-        }
+    if let Some(view) = global_registry_view() {
+        return view
+            .egress_profiles
+            .get(tool_id)
+            .or_else(|| view.egress_profiles.get(key))
+            .cloned();
     }
     builtin_egress_fallback_map().get(key).cloned()
 }
@@ -1412,6 +1427,32 @@ mod tests {
             handle.discoverer.is_none(),
             "不得复用已卸载的外部 discoverer"
         );
+    }
+
+    #[test]
+    fn restore_builtin_state_restores_covered_builtin_only() {
+        let mut reg = PluginRegistry::new_with_builtins();
+        let mut ext = builtin_default_manifests()
+            .into_iter()
+            .find(|m| m.id == "trae_cn")
+            .unwrap();
+        ext.transport = PluginTransport::Subprocess;
+        reg.register_external(ext, "deadbeef".into(), PathBuf::from("/tmp/trae_cn"), true)
+            .unwrap();
+
+        // 外部记录仍然生效时，恢复接口不得改写它。
+        reg.restore_builtin_state("trae_cn", false, false);
+        let overridden = reg.get("trae_cn").unwrap();
+        assert_eq!(overridden.source, PluginSource::External);
+        assert!(overridden.enabled);
+
+        assert!(reg.remove_external("trae_cn"));
+        // 恢复用户覆盖前的「已添加但停用」状态，而不是无条件启用。
+        reg.restore_builtin_state("trae_cn", true, false);
+        let restored = reg.get("trae_cn").unwrap();
+        assert_eq!(restored.source, PluginSource::Builtin);
+        assert!(restored.added);
+        assert!(!restored.enabled);
     }
 
     #[test]

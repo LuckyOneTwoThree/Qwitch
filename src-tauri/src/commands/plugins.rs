@@ -755,6 +755,69 @@ pub async fn set_plugin_permissions_cmd(
     Ok(dtos)
 }
 
+/// 外部插件安装中途失败时的补偿回滚。
+///
+/// 目录在注册表登记之前就已提交，因此任一后续步骤失败都必须把注册表、状态行与新
+/// 目录一起还原，避免出现「命令报错但插件已半安装」的僵尸状态。
+///
+/// - `db_state_written`：本次是否已写入外部插件状态行；
+/// - `saved_restore_snapshot`：覆盖内置前是否保存过恢复快照。
+fn rollback_failed_external_install(
+    state: &AppState,
+    plugin_id: &str,
+    data_dir: &Path,
+    db_state_written: bool,
+    saved_restore_snapshot: bool,
+) {
+    let mut restored_builtin_kind = None;
+    if let Ok(mut reg) = state.plugins.write() {
+        reg.remove_external(plugin_id);
+        if reg
+            .get(plugin_id)
+            .is_some_and(|rec| rec.source == PluginSource::Builtin)
+        {
+            restored_builtin_kind = reg
+                .get(plugin_id)
+                .map(|rec| kind_to_str(rec.manifest.kind).to_string());
+            if let Some(adapter) = state.builtin_adapters.get(plugin_id) {
+                if adapter.manifest().is_builtin {
+                    reg.register_tool_adapter(plugin_id, Arc::clone(adapter));
+                }
+            }
+        }
+        sync_global_registry_snapshot(&reg);
+    }
+
+    if db_state_written {
+        let restore = if saved_restore_snapshot {
+            state
+                .db
+                .take_builtin_restore_state(plugin_id)
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        match (restore, restored_builtin_kind.as_deref()) {
+            (Some((added, enabled)), Some(kind)) => {
+                let _ = state.db.set_plugin_added(plugin_id, kind, "builtin", added);
+                let _ = state
+                    .db
+                    .set_plugin_enabled(plugin_id, kind, "builtin", enabled);
+            }
+            _ => {
+                let _ = state.db.delete_plugin_state(plugin_id);
+            }
+        }
+    } else if saved_restore_snapshot {
+        // 尚未写入外部状态行：内置记录仍有效，只需丢弃临时快照。
+        let _ = state.db.take_builtin_restore_state(plugin_id);
+    }
+
+    let _ = remove_external_plugin_dir(data_dir, plugin_id);
+    state.gateway.invalidate_routing_snapshot();
+}
+
 #[tauri::command]
 pub async fn install_external_plugin_cmd(
     app: AppHandle,
@@ -932,12 +995,66 @@ pub async fn install_external_plugin_cmd(
         updated_at: now,
     };
 
-    state
-        .db
-        .upsert_plugin_state(&stored)
-        .map_err(|e| e.to_string())?;
+    // 覆盖内置同 ID 时先快照内置插件当前的用户状态；卸载外部实现后据此恢复，
+    // 避免把用户此前「停用/移除」的内置插件静默重新启用。重复覆盖安装时
+    // 当前记录已是 External，不再覆盖首份快照。
+    let mut saved_restore_snapshot = false;
+    if overrides_builtin {
+        let is_builtin_slot = state
+            .plugins
+            .read()
+            .ok()
+            .and_then(|reg| {
+                reg.get(&manifest.id)
+                    .map(|rec| rec.source == PluginSource::Builtin)
+            })
+            .unwrap_or(false);
+        if is_builtin_slot {
+            let previous = match state.db.list_plugin_states() {
+                Ok(states) => states.into_iter().find(|st| st.plugin_id == manifest.id),
+                Err(err) => {
+                    rollback_failed_external_install(
+                        state.inner(),
+                        &manifest.id,
+                        &data_dir,
+                        false,
+                        false,
+                    );
+                    return Err(err.to_string());
+                }
+            };
+            if let Some(previous) = previous {
+                if let Err(err) = state.db.save_builtin_restore_state(
+                    &manifest.id,
+                    previous.added,
+                    previous.enabled,
+                ) {
+                    rollback_failed_external_install(
+                        state.inner(),
+                        &manifest.id,
+                        &data_dir,
+                        false,
+                        false,
+                    );
+                    return Err(err.to_string());
+                }
+                saved_restore_snapshot = true;
+            }
+        }
+    }
 
-    let mut dto = {
+    if let Err(err) = state.db.upsert_plugin_state(&stored) {
+        rollback_failed_external_install(
+            state.inner(),
+            &manifest.id,
+            &data_dir,
+            false,
+            saved_restore_snapshot,
+        );
+        return Err(err.to_string());
+    }
+
+    let registration: Result<PluginItemDto, String> = (|| {
         let mut reg = state
             .plugins
             .write()
@@ -961,7 +1078,20 @@ pub async fn install_external_plugin_cmd(
         let rec = reg
             .get(&manifest.id)
             .ok_or_else(|| "ERR_PLUGIN_REGISTER_READ_FAILED".to_string())?;
-        record_to_dto(rec)
+        Ok(record_to_dto(rec))
+    })();
+    let mut dto = match registration {
+        Ok(dto) => dto,
+        Err(err) => {
+            rollback_failed_external_install(
+                state.inner(),
+                &manifest.id,
+                &data_dir,
+                true,
+                saved_restore_snapshot,
+            );
+            return Err(err);
+        }
     };
     // 同版本覆盖保留既有授权（存储层按 pinned_hash 判定）；新版本或新装为空。
     dto.permissions = state
@@ -980,6 +1110,7 @@ pub async fn remove_external_plugin_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     plugin_id: String,
+    purge_accounts: Option<bool>,
 ) -> Result<Vec<PluginItemDto>, String> {
     let host = Arc::clone(&state.host);
     let plugins = Arc::clone(&state.plugins);
@@ -988,6 +1119,7 @@ pub async fn remove_external_plugin_cmd(
     let builtin_adapters = Arc::clone(&state.builtin_adapters);
     let master_key = state.master_key;
     tokio::task::spawn_blocking(move || {
+        let mut accounts_purged = false;
         let data_dir = host.qwitch_data_dir().map_err(|e| e.to_string())?;
         let ingress = {
             let reg = plugins
@@ -1008,7 +1140,11 @@ pub async fn remove_external_plugin_cmd(
         remove_external_plugin_dir(&data_dir, &plugin_id)?;
         // 卸载后立即回收该插件的 daemon 进程，不等待空闲超时。
         crate::plugins::shutdown_daemon_pools(Some(&plugin_id));
-        let restored_builtin = {
+        // 取出覆盖前的内置状态快照；放在后续不可失败步骤之前，避免失败路径提前消费。
+        let restore_state = db
+            .take_builtin_restore_state(&plugin_id)
+            .map_err(|e| e.to_string())?;
+        let (restored_builtin, restored_kind) = {
             let mut reg = plugins
                 .write()
                 .map_err(|_| "ERR_PLUGIN_REGISTRY_LOCK".to_string())?;
@@ -1017,6 +1153,10 @@ pub async fn remove_external_plugin_cmd(
                 .get(&plugin_id)
                 .is_some_and(|r| r.source == PluginSource::Builtin);
             if restored {
+                // 恢复内置插件被外部覆盖前的状态（用户可能此前已停用/移除）。
+                if let Some((added, enabled)) = restore_state {
+                    reg.restore_builtin_state(&plugin_id, added, enabled);
+                }
                 // 外部实现已从磁盘删除，必须重新挂回内置账号适配器，
                 // 否则本会话内该工具的导入/额度/签到/切号都会打到已删除目录。
                 if let Some(adapter) = builtin_adapters.get(&plugin_id) {
@@ -1026,11 +1166,26 @@ pub async fn remove_external_plugin_cmd(
                 }
             }
             sync_global_registry_snapshot(&reg);
-            restored
+            let kind = if restored {
+                reg.get(&plugin_id)
+                    .map(|r| kind_to_str(r.manifest.kind).to_string())
+            } else {
+                None
+            };
+            (restored, kind)
         };
 
         if restored_builtin {
-            let _ = db.delete_plugin_state(&plugin_id);
+            if let Some((added, enabled)) = restore_state {
+                // 持久化恢复后的状态，否则重启时内置插件会回跳到默认「启用」。
+                let kind = restored_kind.as_deref().unwrap_or("egress");
+                db.set_plugin_added(&plugin_id, kind, "builtin", added)
+                    .map_err(|e| e.to_string())?;
+                db.set_plugin_enabled(&plugin_id, kind, "builtin", enabled)
+                    .map_err(|e| e.to_string())?;
+            } else {
+                let _ = db.delete_plugin_state(&plugin_id);
+            }
         } else {
             db.delete_plugin_state(&plugin_id)
                 .map_err(|e| e.to_string())?;
@@ -1039,11 +1194,31 @@ pub async fn remove_external_plugin_cmd(
             let _ = db.delete_capability_probes_for_plugin(&plugin_id);
         }
 
+        // 用户显式选择「同时删除账号」时才清理；覆盖内置的卸载会恢复内置实现，
+        // 账号仍归属恢复后的工具，绝不能删。
+        if purge_accounts.unwrap_or(false) && !restored_builtin {
+            let mut tool_ids = vec![plugin_id.clone()];
+            if let Some(provider) = crate::providers::find(&plugin_id) {
+                tool_ids.extend(provider.aliases.iter().map(|alias| alias.to_string()));
+            }
+            if let Ok(deleted_ids) = db.delete_accounts_for_tool_ids(&tool_ids) {
+                for account_id in &deleted_ids {
+                    gateway.forget_account(account_id);
+                }
+            }
+            for tool_id in &tool_ids {
+                let _ = db.delete_discovered_models_for_tool(tool_id);
+            }
+            let _ = db.delete_capability_probes_for_plugin(&plugin_id);
+            accounts_purged = true;
+        }
+
         // v1 迁移来源的插件还可能在 <data_dir>/adapters/<id> 留有旧目录，并在
         // app_settings 中保留信任记录。不清掉的话，下次启动会重新迁移并自动启用，
         // 表现为「卸载后重启复活」。
         if crate::adapter::is_valid_adapter_id(&plugin_id) {
             let legacy_dir = data_dir.join("adapters").join(&plugin_id);
+            crate::adapter::external::invalidate_adapter_hash_cache(&legacy_dir);
             if legacy_dir.exists() {
                 let _ = std::fs::remove_dir_all(&legacy_dir);
             }
@@ -1064,6 +1239,10 @@ pub async fn remove_external_plugin_cmd(
         gateway.invalidate_routing_snapshot();
         emit_plugins_updated(&app);
         let _ = app.emit("qwitch://pool-workspace-updated", ());
+        if accounts_purged {
+            let _ = app.emit("qwitch://account-updated", ());
+            let _ = app.emit("qwitch://logs-updated", ());
+        }
         let orders = load_plugin_orders(&db);
         let mut dtos = list_dtos_from_registry(&plugins, &orders)?;
         apply_plugin_permissions(&mut dtos, &db);

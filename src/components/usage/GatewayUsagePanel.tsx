@@ -191,6 +191,9 @@ export function GatewayUsagePanel({
   const apiProviders = useMemo(() => qwitchCtx?.apiProviders ?? [], [qwitchCtx?.apiProviders]);
   const { agentBindings } = usePoolPrototype();
 
+  /** 观测取数请求序号：只让最后一次请求落地。 */
+  const overviewSeqRef = useRef(0);
+
   const [days, setDays] = useState<1 | 7 | 30>(7);
   const [agentFilter, setAgentFilter] = useState<"all" | TargetAgentId>("all");
   const [poolFilter, setPoolFilter] = useState<string>("all");
@@ -204,6 +207,8 @@ export function GatewayUsagePanel({
 
   const [pricingOpen, setPricingOpen] = useState(false);
   const [pricingDraft, setPricingDraft] = useState<Record<string, ApiModelPriceEntry>>({});
+  /** 只有成功读取过磁盘单价才允许保存，避免读取失败时用空草稿整份覆盖。 */
+  const [pricingLoaded, setPricingLoaded] = useState(false);
   const [savingPricing, setSavingPricing] = useState(false);
   /** 已删除厂商的历史模型默认折叠：它们不该和"当前可配置模型"平铺在一起 */
   const [historyExpanded, setHistoryExpanded] = useState(false);
@@ -234,6 +239,9 @@ export function GatewayUsagePanel({
       setInitialLoading(false);
       return;
     }
+    // 筛选/刷新可能并发触发；只允许最后一次请求落地，避免旧响应覆盖新筛选结果，
+    // 也避免旧请求提前清掉 loading 状态。
+    const seq = ++overviewSeqRef.current;
     setLoading(true);
     setLoadError(null);
     try {
@@ -243,13 +251,17 @@ export function GatewayUsagePanel({
         poolId: poolFilter === "all" ? null : poolFilter,
         toolId: toolFilter === "all" ? null : toolFilter,
       });
+      if (seq !== overviewSeqRef.current) return;
       setOverview(data);
     } catch (err) {
+      if (seq !== overviewSeqRef.current) return;
       setLoadError(localizeBackendError(String(err)));
       showToast(localizeBackendError(String(err)), "error");
     } finally {
-      setLoading(false);
-      setInitialLoading(false);
+      if (seq === overviewSeqRef.current) {
+        setLoading(false);
+        setInitialLoading(false);
+      }
     }
   }, [agentFilter, days, isTauriRuntime, poolFilter, showToast, toolFilter]);
 
@@ -269,13 +281,17 @@ export function GatewayUsagePanel({
     try {
       const current = await invoke<Record<string, ApiModelPriceEntry>>("get_api_model_pricing_cmd");
       setPricingDraft(current ?? {});
-    } catch {
-      setPricingDraft({});
+      setPricingLoaded(true);
+      setPricingOpen(true);
+    } catch (err) {
+      // 读取失败时绝不能以空草稿打开：用户一旦点保存就会清空全部单价。
+      setPricingLoaded(false);
+      showToast(localizeBackendError(String(err)), "error");
     }
-    setPricingOpen(true);
   };
 
   const handleSavePricing = async () => {
+    if (!pricingLoaded) return;
     setSavingPricing(true);
     try {
       await invoke("save_api_model_pricing_cmd", { pricing: pricingDraft });
@@ -927,7 +943,7 @@ export function GatewayUsagePanel({
           </button>
           <button
             type="button"
-            disabled={savingPricing}
+            disabled={savingPricing || !pricingLoaded}
             onClick={() => void handleSavePricing()}
             className="btn btn-sm btn-primary"
           >

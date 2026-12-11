@@ -447,6 +447,8 @@ pub fn commit_staged_plugin(staged: StagedPlugin, data_dir: &Path) -> Result<Pat
     if let Some(bak) = backup_dir {
         let _ = std::fs::remove_dir_all(&bak);
     }
+    // 覆盖安装后目录内容已变化，主动失效旧的内容哈希缓存。
+    crate::adapter::external::invalidate_adapter_hash_cache(&final_dir);
     Ok(final_dir)
 }
 
@@ -459,6 +461,7 @@ pub fn remove_external_plugin_dir(data_dir: &Path, plugin_id: &str) -> Result<bo
         return Err(format!("ERR_PLUGIN_ID_ILLEGAL|{plugin_id}"));
     }
     let dir = plugins_root_dir(data_dir).join(plugin_id);
+    crate::adapter::external::invalidate_adapter_hash_cache(&dir);
     if !dir.exists() {
         return Ok(false);
     }

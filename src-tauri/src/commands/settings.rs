@@ -161,8 +161,8 @@ pub async fn list_external_adapters(
                 .map(|(dir, m)| {
                     let reserved = crate::adapter::RESERVED_ADAPTER_IDS.contains(&m.id.as_str());
                     let trusted = !reserved && settings.trusted_adapters.iter().any(|t| t == &m.id);
-                    let content_hash =
-                        crate::adapter::external::adapter_content_hash(&dir).unwrap_or_default();
+                    let content_hash = crate::adapter::external::adapter_content_hash_cached(&dir)
+                        .unwrap_or_default();
                     let pinned_hash = settings
                         .trusted_adapter_hashes
                         .get(&m.id)
@@ -364,7 +364,7 @@ pub async fn save_app_settings(
         if has_non_empty_trusted {
             let data_dir = host.qwitch_data_dir().map_err(|e| e.to_string())?;
             for (dir, m) in crate::adapter::external::scan_external_manifests(&data_dir) {
-                if let Ok(hash) = crate::adapter::external::adapter_content_hash(&dir) {
+                if let Ok(hash) = crate::adapter::external::adapter_content_hash_cached(&dir) {
                     disk_hashes.insert(m.id, hash);
                 }
             }

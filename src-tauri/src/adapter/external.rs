@@ -5,7 +5,8 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use uuid::Uuid;
@@ -197,14 +198,15 @@ impl ExternalAdapter {
                     ),
                 });
             }
-            let actual_hash =
-                adapter_content_hash(&self.adapter_dir).map_err(|e| AdapterError::Unified {
+            let actual_hash = adapter_content_hash_cached(&self.adapter_dir).map_err(|e| {
+                AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
                     message: format!(
                         "ERR_EXTERNAL_ADAPTER_INTEGRITY_FAILED|{} / {e}",
                         self.manifest.id
                     ),
-                })?;
+                }
+            })?;
             if !actual_hash.eq_ignore_ascii_case(expected_hash) {
                 return Err(AdapterError::Unified {
                     code: UnifiedErrorCode::InternalError,
@@ -734,6 +736,56 @@ fn collect_adapter_files_for_hash(
     Ok(())
 }
 
+/// 内容哈希缓存 TTL：与子进程宿主保持一致，避免每次 RPC 都全量扫描插件目录。
+const HASH_CACHE_TTL: Duration = Duration::from_secs(10);
+const HASH_CACHE_MAX_ENTRIES: usize = 64;
+
+#[derive(Clone)]
+struct CachedAdapterHash {
+    computed_at: Instant,
+    result: Result<String, String>,
+}
+
+static ADAPTER_HASH_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedAdapterHash>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// 带 10s TTL 的内容哈希缓存。
+///
+/// 完整性固定值本身不会变；高频路径（账号 RPC、设置页列表/保存）没必要每次都
+/// 对最多 500 个文件、32MB 的目录做一遍 SHA-256。插件目录被安装/替换/删除时
+/// 必须调用 [`invalidate_adapter_hash_cache`] 主动失效。
+pub fn adapter_content_hash_cached(adapter_dir: &Path) -> Result<String, String> {
+    let key = adapter_dir.to_path_buf();
+    if let Ok(cache) = ADAPTER_HASH_CACHE.lock() {
+        if let Some(entry) = cache.get(&key) {
+            if entry.computed_at.elapsed() < HASH_CACHE_TTL {
+                return entry.result.clone();
+            }
+        }
+    }
+    let result = adapter_content_hash(adapter_dir);
+    if let Ok(mut cache) = ADAPTER_HASH_CACHE.lock() {
+        if cache.len() >= HASH_CACHE_MAX_ENTRIES {
+            cache.retain(|_, entry| entry.computed_at.elapsed() < HASH_CACHE_TTL);
+        }
+        cache.insert(
+            key,
+            CachedAdapterHash {
+                computed_at: Instant::now(),
+                result: result.clone(),
+            },
+        );
+    }
+    result
+}
+
+/// 插件目录发生安装/覆盖/删除后主动失效，避免 10s 窗口内命中旧内容哈希。
+pub fn invalidate_adapter_hash_cache(adapter_dir: &Path) {
+    if let Ok(mut cache) = ADAPTER_HASH_CACHE.lock() {
+        cache.remove(adapter_dir);
+    }
+}
+
 /// 计算外部插件目录的内容 SHA-256 哈希，用于信任固定与篡改检测。
 pub fn adapter_content_hash(adapter_dir: &Path) -> Result<String, String> {
     let canon_root = std::fs::canonicalize(adapter_dir).map_err(|e| {
@@ -1011,6 +1063,28 @@ mod tests {
         std::fs::write(valid_dir.join("run.py"), b"print('v2')").unwrap();
         let hash2 = adapter_content_hash(&valid_dir).expect("hash2");
         assert_ne!(hash1, hash2);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adapter_content_hash_cache_hits_until_explicitly_invalidated() {
+        let root = std::env::temp_dir().join(format!("qwitch_hash_cache_{}", Uuid::new_v4()));
+        let dir = root.join("adapters").join("cached_plugin");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("run.py"), b"print('v1')").unwrap();
+
+        let first = adapter_content_hash_cached(&dir).expect("first hash");
+        std::fs::write(dir.join("run.py"), b"print('v2')").unwrap();
+        // TTL 内命中缓存，避免每次 RPC 都全量扫描目录。
+        assert_eq!(
+            adapter_content_hash_cached(&dir).expect("cached hash"),
+            first
+        );
+
+        invalidate_adapter_hash_cache(&dir);
+        let refreshed = adapter_content_hash_cached(&dir).expect("refreshed hash");
+        assert_ne!(refreshed, first);
 
         let _ = std::fs::remove_dir_all(&root);
     }

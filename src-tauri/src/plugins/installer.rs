@@ -52,7 +52,7 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
             return Err(format!("ERR_PLUGIN_ID_TOKEN_CONFLICT|{}", manifest.id));
         }
     }
-    if manifest.schema_version != 2 {
+    if manifest.schema_version != crate::plugins::MANIFEST_SCHEMA_VERSION {
         return Err(format!(
             "ERR_PLUGIN_SCHEMA_UNSUPPORTED|{} ({})",
             manifest.id, manifest.schema_version

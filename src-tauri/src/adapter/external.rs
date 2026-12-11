@@ -537,8 +537,9 @@ fn looks_like_adapter_file(command: &str) -> bool {
 /// * **文件形态的相对路径**（含分隔符、以 `.` 开头、或带脚本扩展名）→ 必须存在，
 ///   且规范化后仍位于 `adapter_dir` 内（历史实现「文件不存在也放行」为 fail-open，
 ///   已改为 fail-closed）。
-/// * **裸命令名**（如 `python3`）→ 保留，这是 `docs/CORE_DESIGN.md` 3.1 公开的
-///   插件协议（`entry.command` 可为解释器名）。残余风险：解析依赖继承的 `PATH`，
+/// * **裸命令名**（如 `python3`）→ 保留，这是 `docs/PLUGIN_ARCHITECTURE_DESIGN.md`
+///   公开的插件协议（`entry.command` 可为受控解释器名，白名单见本文件
+///   `ALLOWED_BARE_INTERPRETERS`）。残余风险：解析依赖继承的 `PATH`，
 ///   若用户 `PATH` 中存在同名恶意程序仍可能被选中；信任外部插件时应确认其入口
 ///   为自带脚本，或改用插件目录内的相对路径。
 const ALLOWED_BARE_INTERPRETERS: &[&str] = &["python3", "python", "node", "deno", "bun", "ruby"];

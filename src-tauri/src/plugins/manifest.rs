@@ -368,7 +368,7 @@ mod tests {
 
     #[test]
     fn example_plugin_manifests_deserialize_cleanly() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/plugins");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins");
         for rel in [
             "egress-codex-sub/manifest.json",
             "ingress-qoder/manifest.json",

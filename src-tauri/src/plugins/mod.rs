@@ -22,6 +22,12 @@ pub use registry::*;
 pub use snapshot::*;
 pub use subprocess::*;
 
+/// 外部插件 manifest 的唯一 schema 版本。
+///
+/// 文档只能引用这个常量名，不得写具体数字：版本升级时，写死数字的说明
+/// 会静默变成错误信息，而引用常量的说明永远正确。
+pub const MANIFEST_SCHEMA_VERSION: u32 = 2;
+
 #[cfg(test)]
 mod e2e_tests {
     use super::*;
@@ -111,12 +117,11 @@ mod e2e_tests {
 
     #[test]
     fn reference_qoder_ingress_and_codex_egress_plugins_validate_and_match_compatibly() {
-        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .to_path_buf();
-        let qoder_dir = repo_root.join("examples/plugins/ingress-qoder");
-        let codex_dir = repo_root.join("examples/plugins/egress-codex-sub");
+        // 只为单测服务的稳定夹具：对外示例统一指向 `qwitch-plugins/`，
+        // 这样产品插件目录的内容改动不会把内核测试一起带漂。
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins");
+        let qoder_dir = fixtures.join("ingress-qoder");
+        let codex_dir = fixtures.join("egress-codex-sub");
 
         let (qoder_manifest, qoder_hash) = validate_plugin_dir(&qoder_dir).unwrap();
         let (codex_manifest, codex_hash) = validate_plugin_dir(&codex_dir).unwrap();
@@ -154,7 +159,7 @@ mod e2e_tests {
         let tmp = std::env::temp_dir().join(format!("qwitch_e2e_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
         let staged = stage_json_plugin(
-            &repo_root.join("examples/plugins/ingress-qoder/manifest.json"),
+            &fixtures.join("ingress-qoder/manifest.json"),
             &tmp,
             &HashSet::new(),
         )

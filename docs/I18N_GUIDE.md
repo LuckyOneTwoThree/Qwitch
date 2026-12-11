@@ -6,11 +6,15 @@ Qwitch 支持 `zh-CN`、`zh-TW`、`en` 三种语言。所有用户可见文案�
 
 | 用途 | 路径 |
 |---|---|
-| 简体中文词典（基准） | `src/i18n/locales/zh-CN.ts` |
-| 繁体中文词典 | `src/i18n/locales/zh-TW.ts` |
-| 英文词典 | `src/i18n/locales/en.ts` |
+| 简体中文词典（基准） | `src/i18n/locales/zh-CN.ts`（汇总入口）+ `src/i18n/locales/zh-CN/*.ts`（按域拆分） |
+| 繁体中文词典 | `src/i18n/locales/zh-TW.ts` + `src/i18n/locales/zh-TW/*.ts` |
+| 英文词典 | `src/i18n/locales/en.ts` + `src/i18n/locales/en/*.ts` |
 | 错误码渲染 | `src/i18n/backendErrors.ts` |
 | 统一错误码 | `src/i18n/unifiedErrors.ts` |
+
+词典按 `key` 的一级前缀拆成域文件（`err` / `agents` / `pool` / `dashboard` / `settings` …），
+键少的域并入同名语种的 `misc.ts`。新增文案时改对应的域文件即可，**汇总入口**
+（`zh-CN.ts` 等）必须登记该域文件，否则文案不生效——`npm run audit:i18n` 会检查这一点。
 
 ```bash
 npm run audit:i18n   # Rust ERR_* 覆盖 + 三语词典质量 + JSX 硬编码中文

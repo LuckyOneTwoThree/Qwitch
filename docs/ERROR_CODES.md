@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 607 个错误码。
+共 596 个错误码。
 
 ## account
 
@@ -42,7 +42,6 @@
 
 | Key | zh-CN | en |
 |---|---|---|
-| `agent_model_plan_write_failed` | 写入模型方案失败：{detail} | Failed to save the model plan: {detail} |
 | `agent_no_pool_mounted` | Agent 尚未挂载任何号池 | This agent has no pool mounted. |
 
 ## api
@@ -583,7 +582,6 @@
 | `plugin_builtin_no_trust` | 内置插件无需授权 | Built-in plugins do not require trust confirmation |
 | `plugin_builtin_transport_forbidden` | 插件 {detail} 不得声明 transport=builtin：内置传输只能由 Qwitch 自身提供 | Plugin {detail} must not declare transport=builtin; built-in transports are provided by Qwitch only |
 | `plugin_cleanup_failed` | 清理插件数据失败：{detail} | Failed to clean up plugin data: {detail} |
-| `plugin_compat_check_failed` | 兼容性检查失败：{detail} | Compatibility check failed: {detail} |
 | `plugin_credential_parse_failed` | 解析插件返回的凭据失败：{detail} | Failed to parse the credentials returned by the plugin: {detail} |
 | `plugin_current_version_read_failed` | 读取当前 Qwitch 版本失败：{detail} | Failed to read the current Qwitch version: {detail} |
 | `plugin_dir_create_failed` | 创建插件目录失败：{detail} | Failed to create the plugin directory: {detail} |
@@ -595,7 +593,6 @@
 | `plugin_dir_too_deep` | 插件目录层级过深（超过 4 层） | The plugin directory is nested too deeply (over 4 levels) |
 | `plugin_dir_too_large` | 插件目录总大小超过 32MB 上限 | The plugin folder exceeds the 32 MB limit |
 | `plugin_direction_unknown` | 未知插件方向：{detail} | Unknown plugin direction: {detail} |
-| `plugin_egress_not_enabled` | 未找到已启用的出口插件：{detail} | No enabled egress plugin found: {detail} |
 | `plugin_egress_transport_unbuildable` | 插件 {detail} 声明为出口插件，但无法构建出口 transport（请检查 egressProfile / declarativeHttp 或 entry） | Plugin {detail} is declared as an egress plugin but its egress transport cannot be built (check egressProfile / declarativeHttp or entry) |
 | `plugin_entry_unsafe` | 插件 {detail} 的入口命令或参数未通过安全校验 | The entry command or arguments of plugin {detail} failed the safety check |
 | `plugin_external_uninstall_directly` | 外部插件请直接卸载 | Uninstall the external plugin directly |
@@ -616,7 +613,6 @@
 | `plugin_id_reserved` | 插件 ID {detail} 保留给 API 供应商，不能作为外部插件安装 | Plugin ID {detail} is reserved for API providers and cannot be installed as an external plugin |
 | `plugin_id_token_conflict` | 插件 ID {detail} 与内置 Agent 的网关绑定令牌冲突，请更换 ID | Plugin ID {detail} collides with a built-in Agent's gateway bind token; choose another ID |
 | `plugin_import_type_unsupported` | 仅支持导入插件目录、.zip 压缩包或声明式 .json 文件 | Only a plugin folder, a .zip archive, or a declarative .json file can be imported |
-| `plugin_ingress_not_enabled` | 未找到已启用的入口插件：{detail} | No enabled ingress plugin found: {detail} |
 | `plugin_inner_dir_iter_failed` | 遍历内层目录失败：{detail} | Failed to iterate the inner directory: {detail} |
 | `plugin_inner_dir_read_failed` | 读取内层目录失败：{detail} | Failed to read the inner directory: {detail} |
 | `plugin_inner_file_promote_failed` | 提升内层文件失败：{detail} | Failed to promote the inner file: {detail} |
@@ -638,11 +634,6 @@
 | `plugin_order_write_failed` | 写入插件顺序失败：{detail} | Failed to save the plugin order: {detail} |
 | `plugin_output_read_failed` | 读取插件输出失败：{detail} | Failed to read plugin output: {detail} |
 | `plugin_path_missing` | 插件路径不存在：{detail} | Plugin path does not exist: {detail} |
-| `plugin_probe_failed` | 能力探针请求失败，已保留静态能力声明：{detail} | The capability probe failed; the static declaration was kept: {detail} |
-| `plugin_probe_measured` | 探针实测返回 {detail}，已覆写对应能力声明 | The probe returned {detail}; the capability declaration was overridden. |
-| `plugin_probe_persist_failed` | 能力探测入库失败：{detail} | Failed to persist the capability probe result: {detail} |
-| `plugin_probe_task_failed` | 能力探测任务失败：{detail} | Capability probe task failed: {detail} |
-| `plugin_probe_timeout` | 能力探针超时，已保留静态能力声明 | The capability probe timed out; the static declaration was kept. |
 | `plugin_purge_only_removed` | 只能清理已移除插件的残留数据 | Only residual data of removed plugins can be purged |
 | `plugin_register_read_failed` | 注册插件后读取失败 | Failed to read the plugin after registration. |
 | `plugin_registry_lock` | 插件注册表锁异常 | The plugin registry lock is unavailable. |
@@ -673,9 +664,7 @@
 
 | Key | zh-CN | en |
 |---|---|---|
-| `pool_member_not_found` | 找不到成员 {detail} | Pool member not found: {detail} |
 | `pool_model_cache_write_failed` | 写入模型缓存失败：{detail} | Failed to write the model cache: {detail} |
-| `pool_model_plan_too_many` | 批量模型方案条目过多（上限 16） | Too many entries in the batch model plan (limit: 16) |
 | `pool_not_found` | 找不到号池 {detail} | Pool not found: {detail} |
 | `pool_probe_cache_task_failed` | 写入探测缓存任务失败：{detail} | Failed to write the probe cache task: {detail} |
 

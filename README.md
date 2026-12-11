@@ -435,8 +435,9 @@ Qwitch/
 
 | 文档 | 内容 |
 | --- | --- |
+| [文档索引](docs/INDEX.md) | 每份文档的状态（现行 / 参考 / 设计 / 生成物 / 已归档）与已知待同步点 |
 | [变更记录](CHANGELOG.md) | 每个版本的 新增 / 修复 / 破坏性变更 / 升级注意（发布说明据此自动生成） |
-| [错误码手册](docs/ERROR_CODES.md) | 604 条后端结构化 `ERR_*` 错误码的三语说明（由 `npm run docs:i18n` 自动生成） |
+| [错误码手册](docs/ERROR_CODES.md) | 596 条后端结构化 `ERR_*` 错误码的三语说明（由 `npm run docs:i18n` 自动生成） |
 | [国际化规范](docs/I18N_GUIDE.md) | 三语词典组织、复数/插值约定与 CI 门禁说明 |
 | [UI 设计系统](docs/UI_SYSTEM.md) | 色彩 Token、排版、间距与组件规范 |
 | [插件架构设计](docs/PLUGIN_ARCHITECTURE_DESIGN.md) | 双端插件模型、manifest 契约、信任与安装流程、兼容引擎 |

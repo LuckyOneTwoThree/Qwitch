@@ -1,8 +1,8 @@
 # Qwitch 双端插件化深度解耦与独立维护优化方案（V2 执行版）
 
-> **文档状态**：V2 执行版，取代 [V1](./PLUGIN_DECOUPLING_OPTIMIZATION_PLAN.md)（V1 保留只读追溯）  
+> **文档状态**：V2 执行版，取代 V1《插件解耦优化方案》（V1 已从仓库删除，如需追溯用 `git log --diff-filter=D` 找回）  
 > **代码基线**：`v0.9.14` / `ccbdffd`，V1 文档提交 `ca11639`  
-> **关联基线**：[双端插件化架构设计基线（v0.8.0）](PLUGIN_ARCHITECTURE_DESIGN.md) · [号池网关与 Agent 指向架构设计](POOL_GATEWAY_DESIGN.md) · [内置适配器规范](ADAPTER_SPEC.md)  
+> **关联基线**：[双端插件化架构设计基线（v0.8.0）](../PLUGIN_ARCHITECTURE_DESIGN.md) · [号池网关与 Agent 指向架构设计](../POOL_GATEWAY_DESIGN.md) · [内置适配器规范](../ADAPTER_SPEC.md)  
 > **使用方式**：本文件是唯一执行基线；§6 任务清单按 ID 推进，§8 门禁每个阶段必须全绿后才能进入下一阶段。
 
 ---
@@ -291,7 +291,7 @@ impl TryFrom<&str> for AgentId { /* 复用 is_valid_plugin_id 校验 */ }
 
 ### 4.7 Phase 0 交付物与门禁
 
-- 文档：本文件 §4 + [`ADAPTER_SPEC.md`](ADAPTER_SPEC.md) 增补「插件 RPC v2」章节。
+- 文档：本文件 §4 + [`ADAPTER_SPEC.md`](../ADAPTER_SPEC.md) 增补「插件 RPC v2」章节。
 - 代码：仅新增 `RegistrySnapshot`、`AgentId`/`BuiltinAgentId`、协议 serde 结构与测试。
 - 门禁：`cd src-tauri && cargo test && cargo clippy -- -D warnings`；`npx tsc --noEmit && npm test`；基线快照入库。
 
@@ -468,7 +468,7 @@ flowchart LR
 
 | 任务 | 状态 | 交付物 |
 | --- | --- | --- |
-| T0.1 | 完成 | [`ADAPTER_SPEC.md`](ADAPTER_SPEC.md) 新增 §3「外部插件 RPC 协议 v2（`schemaVersion: 3`）」：方法表、凭据边界、错误映射、版本协商、幂等单飞 |
+| T0.1 | 完成 | [`ADAPTER_SPEC.md`](../ADAPTER_SPEC.md) 新增 §3「外部插件 RPC 协议 v2（`schemaVersion: 3`）」：方法表、凭据边界、错误映射、版本协商、幂等单飞 |
 | T0.2 | 完成 | [`src-tauri/src/plugins/snapshot.rs`](../src-tauri/src/plugins/snapshot.rs)：`RegistrySnapshot` + `ModelDiscoverer` + 原子发布/读取 API；生产路径仍走旧静态表 |
 | T0.3 | 完成 | [`src-tauri/src/domain/agent_id.rs`](../src-tauri/src/domain/agent_id.rs)：`BuiltinAgentId` + `AgentId(String)` + 双向转换/校验；`TargetAgentId` 未替换 |
 | T0.4 | 完成 | AAD 字节基线、6 Agent 挂载 diff（`src-tauri/tests/fixtures/agent_wiring/`）、Trae/Qoder SSE 语义快照（`src-tauri/tests/fixtures/sse/`）、上游错误分类矩阵 |

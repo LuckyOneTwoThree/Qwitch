@@ -19,11 +19,13 @@ import { t } from "../i18n";
 import { accountDisplayLabel } from "../domain/accountLabel";
 import { localizeBackendError } from "../i18n/backendErrors";
 import {
+  getClaimReadiness,
   getEffectiveClaimStatus,
   isAccountClaimBlockedByMissingSnapshot,
   isManualClaimOnlyTool,
   selectAutoClaimCandidateIds,
   selectClaimCandidates,
+  selectManualUnknownClaimIds,
   toCstDayKey,
 } from "../domain/selectors";
 import type {
@@ -447,6 +449,9 @@ export function useAccountStore({
 
     register<BatchProgressState>("qwitch://batch-progress", (payload) => {
       setBatchProgress(payload);
+      // 自动领取的启动锁由这里接管释放：首条进度事件即证明批量已被
+      // batchProgress.running 守卫接管，launch 锁使命完成。
+      batchLaunchLockRef.current = false;
       if (!payload.running) {
         scheduleSync();
         if (
@@ -841,6 +846,18 @@ export function useAccountStore({
       });
 
       if (candidates.length === 0) {
+        // 豆包等仅手动领取型工具不进自动领取队列，但「核实」是纯只读查额——
+        // 用户点顶部「核实状态」时应直接帮他刷新额度核实今日状态，不能卡在兜底提示里。
+        if (includeUnknown) {
+          const manualUnknownIds = selectManualUnknownClaimIds(accounts, adapters, {
+            targetIds,
+            toolId,
+          });
+          if (manualUnknownIds.length > 0) {
+            await refreshAccountQuotas(manualUnknownIds);
+            return;
+          }
+        }
         const eligibleAll = accounts.filter((acc) => {
           if (targetIds && !targetIds.includes(acc.id)) return false;
           if (!targetIds && toolId && acc.toolId !== toolId) return false;
@@ -854,9 +871,12 @@ export function useAccountStore({
         const alreadyClaimedCount = eligibleAll.filter(
           (acc) => getEffectiveClaimStatus(acc) === "claimed"
         ).length;
-        const unknownCount = eligibleAll.filter(
-          (acc) => getEffectiveClaimStatus(acc) === "unknown"
-        ).length;
+        const unknownCount = includeUnknown
+          ? 0
+          : eligibleAll.filter((acc) => {
+              const r = getClaimReadiness(acc, adapters);
+              return r.batchEligible && r.state === "unknown";
+            }).length;
         const missingTokenCount = accounts.filter((acc) => {
           if (targetIds && !targetIds.includes(acc.id)) return false;
           if (!targetIds && toolId && acc.toolId !== toolId) return false;
@@ -1058,7 +1078,7 @@ export function useAccountStore({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 省略的均为 useRef/useState setter，引用恒定（见文件头说明）
-    [accounts, adapters, appendLog, batchProgress?.running, isTauriRuntime, jitterRangeMs, showToast]
+    [accounts, adapters, appendLog, batchProgress?.running, isTauriRuntime, jitterRangeMs, refreshAccountQuotas, showToast]
   );
 
   const requestColdSwitch = useCallback(
@@ -1727,11 +1747,22 @@ export function useAccountStore({
       try {
         const latestAccounts = await invoke<AccountSummary[]>("list_accounts", { toolId: null });
         const availableIds = pickAvailableIds(latestAccounts);
-        if (availableIds.length === 0) return;
+        if (availableIds.length === 0) {
+          // 没有可领账号就没有批量、也就没有进度事件与 10s 兜底定时器，
+          // 必须当场放行，否则启动锁永久卡死（try 正常 return 不进 catch）。
+          batchLaunchLockRef.current = false;
+          return;
+        }
         await invoke("claim_daily_batch", { accountIds: availableIds });
+        // 后端批量已受理：锁保持到首条 batch-progress 事件到达再释放
+        // （见 register("qwitch://batch-progress") 处）。若此刻立即释放，
+        // 进度事件未回前的空窗内「一键领取」双守卫都放行，会与后台批量并发重入。
+        // 兜底：后端队列忙时会拒绝且不发任何事件，10s 后强制放行防锁死。
+        window.setTimeout(() => {
+          batchLaunchLockRef.current = false;
+        }, 10_000);
       } catch {
         // background automation errors should not crash UI
-      } finally {
         batchLaunchLockRef.current = false;
       }
       return;
@@ -1819,13 +1850,13 @@ export function useAccountStore({
   }, [checkAppUpdate, isInitializing, isTauriRuntime, isTrayWindow, showToast]);
 
   useEffect(() => {
-    if (isTrayWindow || isInitializing) return;
+    // Tauri 桌面端由 Rust AutoRefreshWorker 后台常驻接管，关闭/隐藏到托盘仍稳定执行；
+    // 仅纯浏览器预览模式（!isTauriRuntime）保留前端定时器回退。
+    if (isTauriRuntime || isTrayWindow || isInitializing) return;
     const mins = appSettings.autoRefreshIntervalMinutes ?? 0;
     if (mins <= 0) return;
     const intervalId = window.setInterval(() => {
       if (batchRunningRef.current || migrationFrozenRef.current) return;
-      // 主窗口隐藏到托盘后不再静默刷新（Human-in-the-Loop 边界）
-      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
       const hasRefreshable = accountsRef.current.some((a) => {
         if (a.status !== "active" || a.hasApiToken === false) return false;
         const ad = adaptersRef.current.find((item) => item.id === a.toolId);
@@ -1841,7 +1872,7 @@ export function useAccountStore({
     }, mins * 60_000);
     return () => window.clearInterval(intervalId);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 省略的均为 useRef/useState setter，引用恒定（见文件头说明）
-  }, [appSettings.autoRefreshIntervalMinutes, isInitializing, isTrayWindow]);
+  }, [appSettings.autoRefreshIntervalMinutes, isInitializing, isTauriRuntime, isTrayWindow]);
 
 
   /** 手动领取第二步：切到目标账号并拉起客户端（复用既有冷切内核）。 */

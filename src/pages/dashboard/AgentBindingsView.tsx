@@ -246,10 +246,12 @@ export function AgentBindingsView({
   highlightAgentId,
   onOpenPluginSettings,
   onNavigate,
+  active = true,
 }: {
   highlightAgentId?: TargetAgentId | null;
   onOpenPluginSettings?: () => void;
   onNavigate?: (nav: NavSection) => void;
+  active?: boolean;
 }) {
   const { t } = useI18n();
   const qwitchCtx = useOptionalQwitch();
@@ -368,7 +370,7 @@ export function AgentBindingsView({
   // 右侧内容区的作用域引用：用于在二级 Tab 切换时编排面板淡入。
   // 此前三个子面板是硬切换，内容整块闪一下；加上淡入后切换有了连续感。
   const panelScopeRef = useRef<HTMLDivElement | null>(null);
-  useViewScene(panelScopeRef, subTab);
+  useViewScene(panelScopeRef, subTab, { skipInitial: true });
   const isMacPlatform =
     typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
   const toggleAgentRail = () => {
@@ -387,6 +389,7 @@ export function AgentBindingsView({
     });
   };
   useEffect(() => {
+    if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey) return;
       if (e.key !== "\\" && e.code !== "Backslash") return;
@@ -408,7 +411,7 @@ export function AgentBindingsView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [active]);
   const [agentSearch, setAgentSearch] = useState("");
   const [agentStatusFilter, setAgentStatusFilter] = useState<
     "all" | "bound" | "drifted" | "unbound"
@@ -422,8 +425,9 @@ export function AgentBindingsView({
     }
   }, [highlightAgentId]);
 
-  // 每 6s 轻量刷新各目标应用运行状态，使按钮在「启动 / 重启」间自动切换（隐藏至托盘时暂停轮询）
+  // 每 6s 轻量刷新各目标应用运行状态，使按钮在「启动 / 重启」间自动切换（隐藏至托盘或切走视图时暂停轮询）
   useEffect(() => {
+    if (!active) return;
     refreshAgentRunning();
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") {
@@ -440,7 +444,7 @@ export function AgentBindingsView({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [refreshAgentRunning]);
+  }, [active, refreshAgentRunning]);
 
   const activeBinding = useMemo(
     () =>
@@ -491,6 +495,8 @@ export function AgentBindingsView({
   );
 
   useEffect(() => {
+    // 与下方 6s 轮询一致按 active 门控：pane 常驻挂载后，切走视图时不应继续后台探测
+    if (!active) return;
     const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
     if (!isTauri || !activeBinding?.agentId || !orderedToolIdsKey) {
       // 没有可用 Agent/工具时清空旧兼容性结果，避免展示已不存在的工具行。
@@ -511,7 +517,7 @@ export function AgentBindingsView({
     return () => {
       cancelled = true;
     };
-  }, [activeBinding?.agentId, orderedToolIdsKey]);
+  }, [active, activeBinding?.agentId, orderedToolIdsKey]);
 
   // 实时探测到的模型展示名优先于静态兜底目录
   const liveModelLabels = useMemo(() => buildLiveModelLabels(candidates), [candidates]);
@@ -802,6 +808,9 @@ Custom Model ID: ${effectiveCustomWire}`;
         tone: "ok" as const,
       };
     }
+    if (sources.has("manual")) {
+      return { label: t("agents.source.manual"), tone: "info" as const };
+    }
     if (sources.has("preset")) {
       return { label: t("agents.source.preset"), tone: "info" as const };
     }
@@ -828,7 +837,8 @@ Custom Model ID: ${effectiveCustomWire}`;
 
   const exposedByAgent = useMemo(
     () => computeExposedModelsByAgent(agentBindings, pools, nowMs, liveModelLabels),
-    [agentBindings, pools, nowMs, liveModelLabels]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- apiProviders 更新会同步 toolRegistry，需要重算暴露模型展示名
+    [agentBindings, pools, nowMs, liveModelLabels, qwitchCtx?.apiProviders]
   );
 
   // 账号库（账号 store）与号池工作区是两次独立装载：任一没到位都算「还在读」，

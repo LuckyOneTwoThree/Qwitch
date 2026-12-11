@@ -11,6 +11,26 @@ export interface ToolBrandMeta {
   accentColor?: string;
 }
 
+export interface ApiProviderBrandEntry {
+  id: string;
+  name: string;
+  baseUrl?: string;
+  accentColor?: string;
+  icon?: string;
+}
+
+const apiProviderBrandMap = new Map<string, ApiProviderBrandEntry>();
+
+/** 同步用户级 API 厂商展示名，使全应用 `getToolBrandMeta` 与 Agent 暴露名一致展示厂商名而非原始 `api_custom`。 */
+export function syncApiProviderBrandRegistry(
+  providers: readonly ApiProviderBrandEntry[]
+): void {
+  apiProviderBrandMap.clear();
+  for (const p of providers) {
+    if (p.id) apiProviderBrandMap.set(p.id, p);
+  }
+}
+
 /** `minimax_code_cn` -> `minimaxCodeCn`，用于拼内置文案的 i18n key。 */
 function toI18nSuffix(id: string): string {
   return id.replace(/_([a-z0-9])/g, (_, char: string) => char.toUpperCase());
@@ -52,6 +72,19 @@ export function getToolBrandMeta(
   toolId: string,
   adapters?: AdapterManifest[]
 ): ToolBrandMeta {
+  const apiProvider = apiProviderBrandMap.get(toolId);
+  if (apiProvider) {
+    const displayName = apiProvider.name.trim() || toolId;
+    return {
+      id: toolId,
+      name: displayName,
+      shortTagline: `API · ${displayName}`,
+      tagline: apiProvider.baseUrl?.trim() || `API · ${displayName}`,
+      icon: apiProvider.icon,
+      accentColor: apiProvider.accentColor,
+    };
+  }
+
   const plugin = getPluginById(toolId);
   const adapter = adapters?.find((item) => item.id === toolId);
   const builtin = isBuiltinTool(adapter, plugin);

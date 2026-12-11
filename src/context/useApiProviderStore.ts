@@ -13,6 +13,7 @@ import type {
 import { buildUpstreamEndpointPreview, maskApiKeyPreview } from "../types/apiProvider";
 import { t } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
+import { syncApiProviderBrandRegistry } from "../domain/toolRegistry";
 import type { AccountSummary, ToastTone } from "../types/qwitch";
 
 const MOCK_INITIAL_PROVIDERS: ApiProviderRecord[] = import.meta.env.DEV
@@ -52,10 +53,17 @@ export function useApiProviderStore({
   showToast: (message: string, tone?: ToastTone) => void;
   refreshAccounts: () => Promise<boolean>;
 }) {
-  const [apiProviders, setApiProviders] = useState<ApiProviderRecord[]>(() =>
-    isTauriRuntime ? [] : MOCK_INITIAL_PROVIDERS
-  );
+  const [apiProviders, setApiProviders] = useState<ApiProviderRecord[]>(() => {
+    const initial = isTauriRuntime ? [] : MOCK_INITIAL_PROVIDERS;
+    syncApiProviderBrandRegistry(initial);
+    return initial;
+  });
   const requestSeqRef = useRef(0);
+  const lastSyncedRef = useRef<ApiProviderRecord[] | null>(null);
+  if (lastSyncedRef.current !== apiProviders) {
+    syncApiProviderBrandRegistry(apiProviders);
+    lastSyncedRef.current = apiProviders;
+  }
 
   const refreshApiProviders = useCallback(async () => {
     if (!isTauriRuntime) return;
@@ -63,6 +71,7 @@ export function useApiProviderStore({
     try {
       const list = await invoke<ApiProviderRecord[]>("list_api_providers_cmd");
       if (seq !== requestSeqRef.current) return;
+      syncApiProviderBrandRegistry(list);
       setApiProviders(list);
     } catch (err) {
       console.warn("[Qwitch] list_api_providers_cmd failed:", err);
@@ -70,7 +79,8 @@ export function useApiProviderStore({
   }, [isTauriRuntime]);
 
   useEffect(() => {
-    if (!isTauriRuntime || isTrayWindow) return;
+    void isTrayWindow;
+    if (!isTauriRuntime) return;
     void refreshApiProviders();
     let cancelled = false;
     let unlisten: (() => void) | undefined;

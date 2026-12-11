@@ -67,7 +67,8 @@ export const EASE = {
  */
 export function useViewScene(
   scopeRef: React.RefObject<HTMLElement | null>,
-  viewKey: string
+  viewKey: string,
+  options?: { skipInitial?: boolean }
 ) {
   const previousKeyRef = useRef<string | null>(null);
 
@@ -79,40 +80,30 @@ export function useViewScene(
       const previousKey = previousKeyRef.current;
       previousKeyRef.current = viewKey;
 
-      const root = scope.querySelector<HTMLElement>("[data-view-root]");
+      if (options?.skipInitial && previousKey === null) {
+        return;
+      }
+
+      const root =
+        scope.querySelector<HTMLElement>('[data-view-pane][data-active="true"]') ??
+        scope.querySelector<HTMLElement>("[data-view-root]");
       if (!root) return;
 
       if (prefersReducedMotion()) {
-        gsap.set(root, { opacity: 1, y: 0 });
+        gsap.set(root, { opacity: 1 });
         return;
       }
 
-      // 首次挂载：内容刚进 DOM，没有「旧视图」可退场，直接落位。
-      if (previousKey === null) {
-        gsap.fromTo(
-          root,
-          { opacity: 0, y: 6 },
-          {
-            opacity: 1,
-            y: 0,
-            duration: MOTION.slow,
-            ease: EASE.soft,
-            clearProps: "transform,opacity",
-          }
-        );
-        return;
-      }
-
+      // 纯 opacity 轻过渡（130ms）：避免整屏 DOM 位移与合成层反复创建/销毁导致 Windows WebView2 掉帧与字体亚像素闪烁。
       gsap.fromTo(
         root,
-        { opacity: 0, y: 6 },
+        { opacity: 0 },
         {
           opacity: 1,
-          y: 0,
-          duration: MOTION.slow,
-          ease: EASE.soft,
+          duration: 0.13,
+          ease: EASE.outFast,
           overwrite: "auto",
-          clearProps: "transform,opacity",
+          clearProps: "opacity",
         }
       );
     },
@@ -166,10 +157,18 @@ export function useSceneExit(
 export function useSceneEnter(
   scopeRef: React.RefObject<HTMLElement | null>,
   deps: unknown[],
-  selector = "[data-scene-root]"
+  selector = "[data-scene-root]",
+  options?: { skipInitial?: boolean }
 ) {
+  const hasMountedRef = useRef(false);
+
   useGSAP(
     () => {
+      if (options?.skipInitial && !hasMountedRef.current) {
+        hasMountedRef.current = true;
+        return;
+      }
+      hasMountedRef.current = true;
       const el = scopeRef.current?.querySelector<HTMLElement>(selector);
       if (!el) return;
       if (prefersReducedMotion()) {

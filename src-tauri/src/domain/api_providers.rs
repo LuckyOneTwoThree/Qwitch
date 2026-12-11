@@ -44,8 +44,21 @@ pub fn normalize_api_provider_slug(raw: &str) -> String {
         }
     }
     let slug = slug.trim_matches('_');
-    let fallback = if slug.is_empty() { "custom" } else { slug };
     let max_body = 48usize.saturating_sub(API_PROVIDER_PREFIX.len());
+    // 纯非 ASCII 名称（如纯中文「我的中转」）经规范化后 slug 为空，但输入本身非空。
+    // 若都兜底到 "custom"，第二个同类厂商就会挤成 api_custom_2、与语义彻底脱钩——
+    // 这里改为追加输入的 FNV-1a 短哈希后缀，保证不同名称得到稳定且互不冲突的 id。
+    if slug.is_empty() && !trimmed.is_empty() {
+        let mut hash: u32 = 0x811c9dc5;
+        for b in trimmed.bytes() {
+            hash ^= u32::from(b);
+            hash = hash.wrapping_mul(0x01000193);
+        }
+        let hash_slug = format!("custom_{hash:08x}");
+        let truncated: String = hash_slug.chars().take(max_body).collect();
+        return format!("{API_PROVIDER_PREFIX}{truncated}");
+    }
+    let fallback = if slug.is_empty() { "custom" } else { slug };
     let truncated: String = fallback.chars().take(max_body).collect();
     let clean = truncated.trim_end_matches('_');
     if clean.is_empty() {
@@ -294,6 +307,18 @@ mod tests {
             "api_openrouter"
         );
         assert_eq!(normalize_api_provider_slug("   "), "api_custom");
+    }
+
+    #[test]
+    fn pure_cjk_names_get_distinct_stable_slugs() {
+        // 纯中文名不再全部挤到 api_custom：不同名称得到稳定且互不冲突的 id
+        let mine = normalize_api_provider_slug("我的中转");
+        let other = normalize_api_provider_slug("他的中转");
+        assert!(mine.starts_with("api_custom_"));
+        assert_ne!(mine, other);
+        assert_eq!(mine, normalize_api_provider_slug(" 我的中转 "));
+        // 与保留路由不冲突
+        assert_ne!(mine, "api_assets");
     }
 
     #[test]

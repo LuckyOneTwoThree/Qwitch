@@ -709,6 +709,201 @@ pub fn run() {
                 });
             }
 
+            // 后台定时查额与跨天核实循环（AutoRefreshWorker）：
+            // 由后端持有调度锁独立执行，彻底脱离前端 WebView 的 visibilityState 限制与后台休眠节流；
+            // 关闭或最小化主窗口至托盘期间，仍严格按 auto_refresh_interval_minutes 执行纯只读查额，
+            // 若开启 auto_claim_daily，仅对无需冷切客户端的非手动账号执行自动领取。
+            {
+                let st = match app.try_state::<AppState>() {
+                    Some(st) => st,
+                    None => return Err("ERR_APP_STATE_NOT_READY".into()),
+                };
+                let db_ar = Arc::clone(&st.db);
+                let master_key_ar = st.master_key;
+                let scheduler_ar = Arc::clone(&st.scheduler);
+                let switching_ar = Arc::clone(&st.switching_in_progress);
+                let app_ar = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut last_run_at = std::time::Instant::now();
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        let settings = commands::load_app_settings(&db_ar);
+                        let mins = settings.auto_refresh_interval_minutes;
+                        if mins == 0 {
+                            last_run_at = std::time::Instant::now();
+                            continue;
+                        }
+                        let interval = std::time::Duration::from_secs(u64::from(mins) * 60);
+                        if last_run_at.elapsed() < interval {
+                            continue;
+                        }
+                        if commands::is_migration_frozen(&db_ar)
+                            || switching_ar.load(std::sync::atomic::Ordering::SeqCst)
+                        {
+                            continue;
+                        }
+                        let Ok(guard) = scheduler_ar.queue_lock().try_lock_owned() else {
+                            continue;
+                        };
+                        let adapters = crate::plugins::global_tool_adapters().unwrap_or_default();
+                        let account_ids: Vec<String> = db_ar
+                            .list_accounts(None)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|acc| {
+                                acc.status == domain::AccountStatus::Active
+                                    && acc.has_api_token
+                                    && !domain::is_api_provider_tool_id(&acc.tool_id)
+                                    && adapters
+                                        .get(&acc.tool_id)
+                                        .is_some_and(|ad| ad.manifest().capabilities.supports_quota_query)
+                            })
+                            .map(|acc| acc.id)
+                            .collect();
+                        last_run_at = std::time::Instant::now();
+
+                        if !account_ids.is_empty() {
+                            let jitter = scheduler::JitterConfig {
+                                min_ms: settings.jitter_min_ms,
+                                max_ms: settings.jitter_max_ms.max(settings.jitter_min_ms),
+                            };
+                            let total = account_ids.len();
+                            let _ = app_ar.emit(
+                                "qwitch://batch-progress",
+                                crate::scheduler::BatchProgressEvent {
+                                    action: "refresh".into(),
+                                    running: true,
+                                    summary: crate::scheduler::BatchSummary::stage("initializing"),
+                                    total,
+                                    completed: 0,
+                                    current_label: None,
+                                    phase: "checking".into(),
+                                    jitter_seconds: None,
+                                    summary_text: None,
+                                    outcome: None,
+                                },
+                            );
+                            let outcome = futures_util::FutureExt::catch_unwind(
+                                std::panic::AssertUnwindSafe(scheduler_ar.run_quota_refresh_batch(
+                                    &app_ar,
+                                    &db_ar,
+                                    &master_key_ar,
+                                    &adapters,
+                                    account_ids,
+                                    jitter.clone(),
+                                )),
+                            )
+                            .await;
+                            let failed_reason = match outcome {
+                                Ok(Ok(())) => None,
+                                Ok(Err(e)) => Some(format!("ERR_BATCH_INTERRUPTED|{e}")),
+                                Err(_) => Some("ERR_BATCH_TERMINATED".to_string()),
+                            };
+                            if let Some(reason) = failed_reason {
+                                let _ = app_ar.emit(
+                                    "qwitch://batch-progress",
+                                    crate::scheduler::BatchProgressEvent {
+                                        action: "refresh".into(),
+                                        running: false,
+                                        total,
+                                        completed: total,
+                                        current_label: None,
+                                        phase: "done".into(),
+                                        jitter_seconds: None,
+                                        summary_text: Some(reason),
+                                        summary: None,
+                                        outcome: Some(crate::scheduler::BatchOutcome::Failure),
+                                    },
+                                );
+                            }
+
+                            if settings.auto_claim_daily
+                                && !commands::is_migration_frozen(&db_ar)
+                                && !switching_ar.load(std::sync::atomic::Ordering::SeqCst)
+                            {
+                                let claim_ids: Vec<String> = db_ar
+                                    .list_accounts(None)
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .filter(|acc| {
+                                        acc.status == domain::AccountStatus::Active
+                                            && acc.has_api_token
+                                            && acc.tool_id != "doubaowork"
+                                            && adapters.get(&acc.tool_id).is_some_and(|ad| {
+                                                let caps = &ad.manifest().capabilities;
+                                                caps.supports_daily_claim
+                                                    && !caps.claim_requires_client_switch
+                                            })
+                                            && acc.latest_quota.as_ref().is_some_and(|q| {
+                                                q.claim_status == domain::ClaimStatus::Available
+                                            })
+                                    })
+                                    .map(|acc| acc.id)
+                                    .collect();
+                                if !claim_ids.is_empty() {
+                                    let claim_total = claim_ids.len();
+                                    let _ = app_ar.emit(
+                                        "qwitch://batch-progress",
+                                        crate::scheduler::BatchProgressEvent {
+                                            action: "claim".into(),
+                                            running: true,
+                                            summary: crate::scheduler::BatchSummary::stage(
+                                                "initializing",
+                                            ),
+                                            total: claim_total,
+                                            completed: 0,
+                                            current_label: None,
+                                            phase: "checking".into(),
+                                            jitter_seconds: None,
+                                            summary_text: None,
+                                            outcome: None,
+                                        },
+                                    );
+                                    let claim_outcome = futures_util::FutureExt::catch_unwind(
+                                        std::panic::AssertUnwindSafe(
+                                            scheduler_ar.run_daily_claim_batch(
+                                                &app_ar,
+                                                &db_ar,
+                                                &master_key_ar,
+                                                &adapters,
+                                                claim_ids,
+                                                jitter,
+                                            ),
+                                        ),
+                                    )
+                                    .await;
+                                    let claim_err = match claim_outcome {
+                                        Ok(Ok(())) => None,
+                                        Ok(Err(e)) => Some(format!("ERR_BATCH_INTERRUPTED|{e}")),
+                                        Err(_) => Some("ERR_BATCH_TERMINATED".to_string()),
+                                    };
+                                    if let Some(reason) = claim_err {
+                                        let _ = app_ar.emit(
+                                            "qwitch://batch-progress",
+                                            crate::scheduler::BatchProgressEvent {
+                                                action: "claim".into(),
+                                                running: false,
+                                                total: claim_total,
+                                                completed: claim_total,
+                                                current_label: None,
+                                                phase: "done".into(),
+                                                jitter_seconds: None,
+                                                summary_text: Some(reason),
+                                                summary: None,
+                                                outcome: Some(
+                                                    crate::scheduler::BatchOutcome::Failure,
+                                                ),
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        drop(guard);
+                    }
+                });
+            }
+
             let (menu, tray_tooltip) = build_tray_menu(app.handle(), &startup_settings.locale)?;
 
             #[cfg(target_os = "macos")]

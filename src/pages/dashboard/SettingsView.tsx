@@ -366,8 +366,8 @@ export function SettingsView({
   const exitScene = useSceneExit(rootRef);
   const switchTokenRef = useRef(0);
 
-  // 进场：新面板挂载后淡入下落（GSAP 内部走 layout effect，不会先闪一帧不透明）。
-  useSceneEnter(rootRef, [displayTab]);
+  // 进场：仅在切换子标签时触发淡入，首次挂载由外层主视图统一过渡，避免双重动画。
+  useSceneEnter(rootRef, [displayTab], "[data-scene-root]", { skipInitial: true });
 
   useEffect(() => {
     if (initialTab) {

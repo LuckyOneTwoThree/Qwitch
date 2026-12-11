@@ -388,7 +388,9 @@ export function TrayPopover({
           className="btn btn-md btn-primary min-w-0 flex-1 shrink-0 gap-1.5 whitespace-nowrap"
         >
           <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          {t("tray.verifyClaimBtn", { count: globalStats.unknownClaimCount })}
+          {globalStats.batchUnknownClaimCount > 0
+            ? t("tray.verifyClaimBtn", { count: globalStats.unknownClaimCount })
+            : t("tray.verifyStatusBtn", { count: globalStats.unknownClaimCount })}
         </button>
       );
     }

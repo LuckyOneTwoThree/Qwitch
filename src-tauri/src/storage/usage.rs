@@ -257,7 +257,7 @@ pub(crate) fn backfill_usage_daily_from_logs(conn: &Connection) -> Result<(), St
                 &pool_name,
                 status,
                 ttft_ms,
-                duration_ms,
+                duration_ms.saturating_sub(ttft_ms),
                 eff_input,
                 output_tokens,
                 cache_read_tokens,
@@ -291,7 +291,7 @@ pub(crate) fn record_usage_daily_conn(
     pool_name: &str,
     status: RoutingTraceStatus,
     ttft_ms: u64,
-    duration_ms: u64,
+    gen_duration_ms: u64,
     input_tokens: u64,
     output_tokens: u64,
     cache_read_tokens: u64,
@@ -348,12 +348,16 @@ pub(crate) fn record_usage_daily_conn(
     }
     let hist_json = serde_json::to_string(&hist.to_vec())?;
 
-    let gen_ms = if is_success && output_tokens > 0 && duration_ms > ttft_ms {
-        duration_ms.saturating_sub(ttft_ms)
+    const MIN_TPS_OUTPUT_TOKENS: u64 = 5;
+    const MIN_TPS_GEN_DURATION_MS: u64 = 50;
+    let (gen_out, gen_ms) = if is_success
+        && output_tokens >= MIN_TPS_OUTPUT_TOKENS
+        && gen_duration_ms >= MIN_TPS_GEN_DURATION_MS
+    {
+        (output_tokens, gen_duration_ms)
     } else {
-        0
+        (0, 0)
     };
-    let gen_out = if gen_ms > 0 { output_tokens } else { 0 };
 
     conn.execute(
         "INSERT INTO gateway_usage_daily (
@@ -527,7 +531,8 @@ impl QwitchDatabase {
         cache_write_tokens: u64,
         reasoning_tokens: u64,
         duration_ms: u64,
-        hop_duration_ms: u64,
+        actual_ttft_ms: u64,
+        gen_duration_ms: u64,
         usage_source: UsageSource,
     ) -> Result<(), StorageError> {
         let total_tokens = input_tokens + cache_read_tokens + cache_write_tokens + output_tokens;
@@ -545,8 +550,8 @@ impl QwitchDatabase {
                  SET status = ?1, attempts_json = ?2,
                      total_tokens = ?3, input_tokens = ?4, output_tokens = ?5,
                      cache_read_tokens = ?6, cache_write_tokens = ?7, reasoning_tokens = ?8,
-                     duration_ms = ?9, usage_source = ?10
-                 WHERE trace_id = ?11",
+                     duration_ms = ?9, ttft_ms = ?10, usage_source = ?11
+                 WHERE trace_id = ?12",
                 params![
                     status_str,
                     att_json,
@@ -557,6 +562,7 @@ impl QwitchDatabase {
                     cache_write_tokens as i64,
                     reasoning_tokens as i64,
                     duration_ms as i64,
+                    actual_ttft_ms as i64,
                     usage_source.as_str(),
                     trace.id
                 ],
@@ -567,8 +573,8 @@ impl QwitchDatabase {
                  SET status = ?1,
                      total_tokens = ?2, input_tokens = ?3, output_tokens = ?4,
                      cache_read_tokens = ?5, cache_write_tokens = ?6, reasoning_tokens = ?7,
-                     duration_ms = ?8, usage_source = ?9
-                 WHERE trace_id = ?10",
+                     duration_ms = ?8, ttft_ms = ?9, usage_source = ?10
+                 WHERE trace_id = ?11",
                 params![
                     status_str,
                     total_tokens as i64,
@@ -578,6 +584,7 @@ impl QwitchDatabase {
                     cache_write_tokens as i64,
                     reasoning_tokens as i64,
                     duration_ms as i64,
+                    actual_ttft_ms as i64,
                     usage_source.as_str(),
                     trace.id
                 ],
@@ -596,8 +603,8 @@ impl QwitchDatabase {
             &trace.final_account_label,
             &trace.pool_name,
             final_status,
-            trace.ttft_ms,
-            hop_duration_ms,
+            actual_ttft_ms,
+            gen_duration_ms,
             input_tokens,
             output_tokens,
             cache_read_tokens,
@@ -630,7 +637,7 @@ impl QwitchDatabase {
             &trace.pool_name,
             trace.status,
             trace.ttft_ms,
-            trace.duration_ms,
+            trace.duration_ms.saturating_sub(trace.ttft_ms),
             trace.input_tokens,
             trace.output_tokens,
             trace.cache_read_tokens,
@@ -1350,7 +1357,8 @@ mod tests {
             0,
             20,
             12400,
-            2400,
+            400,
+            2000,
             UsageSource::Measured,
         )
         .unwrap();
@@ -1529,6 +1537,124 @@ mod tests {
         assert_eq!(ov.by_account[0].request_count, 2);
         assert_eq!(ov.by_account[0].total_tokens, 150);
         assert_eq!(ov.by_account[0].estimated_tokens, 300);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finalize_routing_trace_updates_ttft_and_filters_short_tps_samples() {
+        let dir = std::env::temp_dir().join(format!("qwitch-usage-tps-{}", uuid::Uuid::new_v4()));
+        let db = QwitchDatabase::open(&dir).unwrap();
+        let key = [5u8; 32];
+        let env = crate::domain::CredentialEnvelope {
+            tool_id: "workbuddy".into(),
+            uid: "wb-tps".into(),
+            display_name: Some("WB".into()),
+            display_email: None,
+            payload: crate::domain::CredentialPayload::Token {
+                access_token: "tok".into(),
+                refresh_token: None,
+                expires_at: None,
+                extra: std::collections::HashMap::new(),
+            },
+        };
+        let acc = db.upsert_account(&key, Some("WB-TPS"), &env).unwrap();
+
+        let make_trace = |id: &str| RoutingTraceItem {
+            id: id.into(),
+            timestamp: "11:00:00".into(),
+            agent_id: TargetAgentId::Opencode,
+            pool_id: "pool-tps".into(),
+            pool_name: "默认".into(),
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            upstream_protocol: WireProtocolKind::OpenaiChat,
+            requested_model: "workbuddy/glm-5".into(),
+            final_account_label: "WB-TPS".into(),
+            final_account_id: acc.id.clone(),
+            final_tool_id: "workbuddy".into(),
+            final_model: "glm-5".into(),
+            status: RoutingTraceStatus::Success,
+            cache_affinity_hit: false,
+            ttft_ms: 200,
+            total_tokens: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            duration_ms: 0,
+            usage_source: UsageSource::Unmeasured,
+            attempts: vec![],
+        };
+
+        // 1. 极短输出（output_tokens < 5）：不应污染 avg_output_tps，但 TTFT 应更新为真实首字耗时
+        let t_short = make_trace("tr-short");
+        db.append_routing_trace(&t_short).unwrap();
+        db.finalize_routing_trace(
+            &t_short,
+            RoutingTraceStatus::Success,
+            None,
+            100,
+            3,
+            0,
+            0,
+            0,
+            1500,
+            1400,
+            100,
+            UsageSource::Measured,
+        )
+        .unwrap();
+
+        // 2. 极短吐字耗时（gen_duration_ms < 50）：不应拉高为极端值
+        let t_fast = make_trace("tr-fast");
+        db.append_routing_trace(&t_fast).unwrap();
+        db.finalize_routing_trace(
+            &t_fast,
+            RoutingTraceStatus::Success,
+            None,
+            100,
+            20,
+            0,
+            0,
+            0,
+            510,
+            500,
+            10,
+            UsageSource::Measured,
+        )
+        .unwrap();
+
+        // 3. 正常样本：120 tokens / 1000ms = 120 tok/s
+        let t_norm = make_trace("tr-norm");
+        db.append_routing_trace(&t_norm).unwrap();
+        db.finalize_routing_trace(
+            &t_norm,
+            RoutingTraceStatus::Success,
+            None,
+            200,
+            120,
+            0,
+            0,
+            0,
+            2600,
+            1500,
+            1000,
+            UsageSource::Measured,
+        )
+        .unwrap();
+
+        let ov = db
+            .query_gateway_usage_overview(7, None, None, None)
+            .unwrap();
+        assert_eq!(ov.kpi.avg_output_tps, 120);
+        // (1400 + 500 + 1500) / 3 = 1133
+        assert_eq!(ov.kpi.avg_ttft_ms, 1133);
+
+        // 验证 gateway_request_logs 中 ttft_ms 已更新为真实首字耗时
+        let logs = db.list_routing_traces(10).unwrap();
+        let short_log = logs.iter().find(|r| r.id == "tr-short").unwrap();
+        assert_eq!(short_log.ttft_ms, 1400);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

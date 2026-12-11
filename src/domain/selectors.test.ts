@@ -10,6 +10,7 @@ import {
   isSameCstDay,
   selectAutoClaimCandidateIds,
   selectClaimCandidates,
+  selectManualUnknownClaimIds,
   selectScopedStats,
   sortAccountsForFlatView,
 } from "./selectors";
@@ -585,5 +586,26 @@ describe("sortAccountsForFlatView", () => {
     });
     expect(isAccountNeedingAttention(codeartsAcc, adapters)).toBe(false);
     expect(isAccountHealthyReady(codeartsAcc, adapters)).toBe(true);
+  });
+
+  it("豆包处于 unknown 待核实时，计入 manualUnknown 而非 batchUnknown", () => {
+    const doubaoUnknown = makeAcc({
+      id: "db-unk",
+      toolId: "doubaowork",
+      label: "豆包",
+      hasApiToken: true,
+      hasLocalSnapshot: true,
+      latestQuota: {
+        planName: "Pro",
+        claimStatus: "unknown",
+        buckets: [],
+        fetchedAt: NOW_ISO,
+      },
+    });
+    expect(selectManualUnknownClaimIds([doubaoUnknown], adapters)).toEqual(["db-unk"]);
+    const stats = selectScopedStats([doubaoUnknown], adapters, {}, "doubaowork");
+    expect(stats.unknownClaimCount).toBe(1);
+    expect(stats.batchUnknownClaimCount).toBe(0);
+    expect(stats.claimActionState).toBe("verify_and_claim");
   });
 });

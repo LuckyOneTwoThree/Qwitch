@@ -1,0 +1,4 @@
+# 由 Marvis 添加：关闭增量编译缓存，避免 debug/incremental 无上限膨胀
+# 如需恢复增量编译，删除本文件或把 incremental 改回 true
+[build]
+incremental = false

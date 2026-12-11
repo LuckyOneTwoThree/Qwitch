@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Sparkles,
   ScrollText,
@@ -33,7 +33,6 @@ import {
   type LogResultFilter,
 } from "./types";
 import { useI18n } from "../../i18n";
-import { useStaggerEntrance } from "../../components/ui/gsap";
 
 /**
  * 跨组件的「清除筛选」桥接。
@@ -484,10 +483,6 @@ export function LogsPanel({
   const [loadingMoreLogs, setLoadingMoreLogs] = useState(false);
   const [expandedLogIds, setExpandedLogIds] = useState<Set<number>>(() => new Set());
   const selectedLogIdSet = useMemo(() => new Set(selectedLogIds), [selectedLogIds]);
-  const logListRef = useRef<HTMLDivElement | null>(null);
-  // 日志行按序入场：切换筛选后新结果依次淡入，
-  // 让「换了一批日志」有连续感而不是整块闪一下。
-  useStaggerEntrance(logListRef, "[data-log-row]", filteredLogs.length, { limit: 10 });
 
   // 「一条日志都没有」与「有日志但被筛选条件过滤光了」是两种状态，
   // 必须分开说：前者引导去别处找，后者引导去放宽条件。
@@ -545,7 +540,7 @@ export function LogsPanel({
               )}
             </div>
           ) : (
-            <div ref={logListRef}>
+            <div>
               {groupedLogs.map((group, idx) => (
                 <div key={group.day}>
                   {/* 日期分组的表头带：既是分组标签，也是这一段的滚动分隔线 */}

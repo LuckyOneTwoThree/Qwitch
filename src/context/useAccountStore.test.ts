@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { renderHook, act, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppSettings, BatchProgressState, SwitchDialogState } from "../types/qwitch";
+import type {
+  AccountSummary,
+  AdapterManifest,
+  AppSettings,
+  BatchProgressState,
+  SwitchDialogState,
+} from "../types/qwitch";
 
 /**
  * `useAccountStore` 是全仓库最大的模块（1300+ 行），此前**零测试**。
@@ -513,5 +519,75 @@ describe("useAccountStore", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("claimDailyBatch(includeUnknown=true) 对仅手动领取型的待核实账号直接执行只读查额核实", async () => {
+    const { deps } = makeDeps({ isTauriRuntime: true, isTrayWindow: true });
+    const doubaoUnknown: AccountSummary = {
+      id: "db-1",
+      toolId: "doubaowork",
+      label: "豆包主号",
+      uidMasked: "u_12****34",
+      status: "active",
+      isActiveOnClient: true,
+      hasLocalSnapshot: true,
+      hasApiToken: true,
+      updatedAt: "2026-04-08T00:00:00Z",
+      latestQuota: {
+        planName: "Pro",
+        claimStatus: "unknown",
+        buckets: [],
+        fetchedAt: "2026-04-08T00:00:00Z",
+      },
+    };
+    const doubaoAdapter: AdapterManifest = {
+      id: "doubaowork",
+      name: "豆包工作",
+      version: "1.0.0",
+      isBuiltin: true,
+      capabilities: {
+        authMethods: ["local_import"],
+        supportsQuotaQuery: true,
+        supportsDailyClaim: true,
+        supportsClientSwitch: true,
+        claimRequiresClientSwitch: true,
+        supportsMultiInstance: false,
+      },
+    };
+
+    const refreshedQuota = {
+      planName: "Pro",
+      claimStatus: "claimed",
+      buckets: [],
+      fetchedAt: "2026-04-08T00:01:00Z",
+    };
+
+    h.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_adapters") return [doubaoAdapter];
+      if (cmd === "list_accounts") return [doubaoUnknown];
+      if (cmd === "get_action_logs") return [];
+      if (cmd === "get_action_log_stats") {
+        return { activeCount: 0, archivedCount: 0, failedActiveCount: 0, noiseActiveCount: 0 };
+      }
+      if (cmd === "get_app_settings") return DEFAULT_SETTINGS;
+      if (cmd === "refresh_account_quota") return refreshedQuota;
+      return null;
+    });
+
+    const { result } = renderHook(() => useAccountStore(deps));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await result.current.claimDailyBatch(undefined, "doubaowork", true);
+    });
+
+    expect(h.invoke).toHaveBeenCalledWith("refresh_account_quota", { accountId: "db-1" });
+    expect(deps.showToast).not.toHaveBeenCalledWith(
+      expect.stringContaining("请点击「核实并领取」"),
+      expect.anything()
+    );
   });
 });

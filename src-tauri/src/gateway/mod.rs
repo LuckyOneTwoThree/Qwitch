@@ -5311,6 +5311,7 @@ struct OpenAiToAnthropicState {
     stop_reason: String,
     usage: StreamUsage,
     tools: Vec<(i64, String, String, String)>,
+    timing: StreamTiming,
 }
 
 /// 从一帧 OpenAI 形状的数据里取出结构化调用，容忍上游用过的三种历史形态：
@@ -5481,6 +5482,7 @@ async fn drain_openai_events_to_anthropic(
                         .await?;
                     }
                     let bi = st.thinking_idx.unwrap_or(0);
+                    st.timing.mark_token();
                     write_sse_frame(
                         stream,
                         Some("content_block_delta"),
@@ -5514,6 +5516,7 @@ async fn drain_openai_events_to_anthropic(
                         .await?;
                     }
                     let bi = st.text_idx.unwrap_or(0);
+                    st.timing.mark_token();
                     write_sse_frame(
                         stream,
                         Some("content_block_delta"),
@@ -5523,6 +5526,9 @@ async fn drain_openai_events_to_anthropic(
                 }
             }
             for (oi, id, name, args) in openai_frame_tool_calls(&v) {
+                if !name.is_empty() || !args.is_empty() {
+                    st.timing.mark_token();
+                }
                 if !st.tools.iter().any(|e| e.0 == oi) {
                     st.tools
                         .push((oi, String::new(), String::new(), String::new()));
@@ -5687,7 +5693,7 @@ async fn relay_openai_chat_to_anthropic(
             &json!({"type":"error","error":{"type":"api_error","message":format!("Upstream stream interrupted; this reply is incomplete: {err}")}}).to_string(),
         )
         .await?;
-        return Ok(StreamOutcome::aborted(st.usage, err));
+        return Ok(StreamOutcome::aborted(st.usage, err).with_timing(st.timing));
     }
     let tools = st.tools.clone();
     for (idx, (_oi, id, name, args)) in tools.iter().enumerate() {
@@ -5739,7 +5745,7 @@ async fn relay_openai_chat_to_anthropic(
         &json!({"type":"message_stop"}).to_string(),
     )
     .await?;
-    Ok(StreamOutcome::ok(st.usage))
+    Ok(StreamOutcome::ok(st.usage).with_timing(st.timing))
 }
 
 #[derive(Default)]
@@ -5747,6 +5753,7 @@ struct AnthropicToOpenAiState {
     stop_reason: String,
     usage: StreamUsage,
     tools: Vec<(i64, String, String, String)>,
+    timing: StreamTiming,
 }
 
 async fn drain_anthropic_events_to_openai(
@@ -5811,17 +5818,22 @@ async fn drain_anthropic_events_to_openai(
                 "content_block_delta" => {
                     if let Some(t) = v.pointer("/delta/thinking").and_then(Value::as_str) {
                         if !t.is_empty() {
+                            st.timing.mark_token();
                             let chunk = json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{"reasoning_content":t},"finish_reason":null}]});
                             write_sse_frame(stream, None, &chunk.to_string()).await?;
                         }
                     }
                     if let Some(t) = v.pointer("/delta/text").and_then(Value::as_str) {
                         if !t.is_empty() {
+                            st.timing.mark_token();
                             let chunk = json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{"content":t},"finish_reason":null}]});
                             write_sse_frame(stream, None, &chunk.to_string()).await?;
                         }
                     }
                     if let Some(pj) = v.pointer("/delta/partial_json").and_then(Value::as_str) {
+                        if !pj.is_empty() {
+                            st.timing.mark_token();
+                        }
                         let bi = v.get("index").and_then(Value::as_i64).unwrap_or(0);
                         if let Some(e) = st.tools.iter_mut().find(|e| e.0 == bi) {
                             merge_tool_arguments(&mut e.3, pj);
@@ -5953,7 +5965,7 @@ async fn relay_anthropic_to_openai_chat(
         .await?;
         // 中断只发 error，不补 `[DONE]`（0.9.14 契约）：[DONE] 是「本轮正常结束」的
         // 信号，跟在 error 后面会让部分客户端把截断内容当完整回合落历史。
-        return Ok(StreamOutcome::aborted(st.usage, err));
+        return Ok(StreamOutcome::aborted(st.usage, err).with_timing(st.timing));
     }
     let tools = st.tools.clone();
     for (i, (_bi, tid, name, args)) in tools.iter().enumerate() {
@@ -5973,7 +5985,7 @@ async fn relay_anthropic_to_openai_chat(
     let final_chunk = json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{},"finish_reason":finish}],"usage":{"prompt_tokens":st.usage.input.saturating_add(st.usage.cache_read).saturating_add(st.usage.cache_write),"completion_tokens":st.usage.output,"total_tokens":st.usage.total()}});
     write_sse_frame(stream, None, &final_chunk.to_string()).await?;
     write_sse_frame(stream, None, "[DONE]").await?;
-    Ok(StreamOutcome::ok(st.usage))
+    Ok(StreamOutcome::ok(st.usage).with_timing(st.timing))
 }
 
 #[derive(Default)]
@@ -5992,6 +6004,7 @@ struct ResponsesAccum {
     next_output_index: usize,
     usage: StreamUsage,
     finish_reason: Option<String>,
+    timing: StreamTiming,
 }
 
 fn new_responses_accum() -> ResponsesAccum {
@@ -6305,6 +6318,9 @@ async fn drain_openai_events_to_responses(
                 .pointer("/choices/0/delta/content")
                 .and_then(Value::as_str)
             {
+                if !t.is_empty() {
+                    st.timing.mark_token();
+                }
                 responses_text_delta(st, model, t, stream).await?;
             }
             // Responses 客户端也应拿到思考增量；此前 reasoning_content 被整段丢弃。
@@ -6313,9 +6329,15 @@ async fn drain_openai_events_to_responses(
                 .or_else(|| v.pointer("/choices/0/delta/reasoning"))
                 .and_then(Value::as_str)
             {
+                if !r.is_empty() {
+                    st.timing.mark_token();
+                }
                 responses_reasoning_delta(st, r, stream).await?;
             }
             for (oi, id, name, args) in openai_frame_tool_calls(&v) {
+                if !name.is_empty() || !args.is_empty() {
+                    st.timing.mark_token();
+                }
                 let slot = resp_tool_slot(st, oi);
                 if !id.is_empty() {
                     slot.1 = id;
@@ -6398,14 +6420,23 @@ async fn drain_anthropic_events_to_responses(
                 }
                 "content_block_delta" => {
                     if let Some(t) = v.pointer("/delta/text").and_then(Value::as_str) {
+                        if !t.is_empty() {
+                            st.timing.mark_token();
+                        }
                         responses_text_delta(st, model, t, stream).await?;
                     }
                     if v.pointer("/delta/type").and_then(Value::as_str) == Some("thinking_delta") {
                         if let Some(t) = v.pointer("/delta/thinking").and_then(Value::as_str) {
+                            if !t.is_empty() {
+                                st.timing.mark_token();
+                            }
                             responses_reasoning_delta(st, t, stream).await?;
                         }
                     }
                     if let Some(pj) = v.pointer("/delta/partial_json").and_then(Value::as_str) {
+                        if !pj.is_empty() {
+                            st.timing.mark_token();
+                        }
                         let bi = v.get("index").and_then(Value::as_i64).unwrap_or(0);
                         merge_tool_arguments(&mut resp_tool_slot(st, bi).3, pj);
                     }
@@ -6522,10 +6553,10 @@ async fn relay_openai_chat_to_responses(
             &json!({"type":"response.failed","response":{"id":format!("resp_{}",st.resp_id),"object":"response","status":"failed","model":model,"error":{"code":"upstream_stream_interrupted","message":format!("Upstream stream interrupted; this reply is incomplete: {err}")}}}).to_string(),
         )
         .await?;
-        return Ok(StreamOutcome::aborted(st.usage, err));
+        return Ok(StreamOutcome::aborted(st.usage, err).with_timing(st.timing));
     }
     responses_finish(&mut st, model, stream).await?;
-    Ok(StreamOutcome::ok(st.usage))
+    Ok(StreamOutcome::ok(st.usage).with_timing(st.timing))
 }
 
 /// Anthropic 上游 → OpenAI Responses 客户端（文本实时增量，工具末尾整块）。
@@ -6613,10 +6644,10 @@ async fn relay_anthropic_to_responses(
             &json!({"type":"response.failed","response":{"id":format!("resp_{}",st.resp_id),"object":"response","status":"failed","model":model,"error":{"code":"upstream_stream_interrupted","message":format!("Upstream stream interrupted; this reply is incomplete: {err}")}}}).to_string(),
         )
         .await?;
-        return Ok(StreamOutcome::aborted(st.usage, err));
+        return Ok(StreamOutcome::aborted(st.usage, err).with_timing(st.timing));
     }
     responses_finish(&mut st, model, stream).await?;
-    Ok(StreamOutcome::ok(st.usage))
+    Ok(StreamOutcome::ok(st.usage).with_timing(st.timing))
 }
 
 /// 流式用量：含净输入、缓存读/写、输出与推理分量及是否上游实报标记。
@@ -6661,6 +6692,20 @@ impl StreamUsage {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct StreamTiming {
+    pub first_token_at: Option<std::time::Instant>,
+    pub last_token_at: Option<std::time::Instant>,
+}
+
+impl StreamTiming {
+    fn mark_token(&mut self) {
+        let now = std::time::Instant::now();
+        self.first_token_at.get_or_insert(now);
+        self.last_token_at = Some(now);
+    }
+}
+
 /// 一次流式转发的结果：用量 + 是否被上游中断。
 ///
 /// 中断（断流 / 空闲超时 / 超限）时客户端拿到的是「部分内容 + error 帧」，本轮并没有
@@ -6670,6 +6715,7 @@ pub(crate) struct StreamOutcome {
     pub usage: StreamUsage,
     /// 上游中断原因；`None` 表示正常收尾
     pub interrupted: Option<String>,
+    pub timing: StreamTiming,
 }
 
 impl StreamOutcome {
@@ -6677,6 +6723,7 @@ impl StreamOutcome {
         Self {
             usage,
             interrupted: None,
+            timing: StreamTiming::default(),
         }
     }
 
@@ -6684,7 +6731,13 @@ impl StreamOutcome {
         Self {
             usage,
             interrupted: Some(reason.into()),
+            timing: StreamTiming::default(),
         }
+    }
+
+    fn with_timing(mut self, timing: StreamTiming) -> Self {
+        self.timing = timing;
+        self
     }
 }
 
@@ -6704,6 +6757,83 @@ fn usage_of_frame(frame: &[u8], protocol: WireProtocolKind) -> Option<StreamUsag
         .trim();
     let v: Value = serde_json::from_str(payload).ok()?;
     ir::extract_usage_from_value(&v, protocol).map(StreamUsage::from)
+}
+
+/// 快速判断当前 SSE 帧是否携带实际生成增量（文本 / 思考 / 工具参数），用于精确打点首字与末字时刻。
+fn frame_has_token_delta(frame: &[u8], protocol: WireProtocolKind) -> bool {
+    if !bytes_contain(frame, b"delta") {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(frame) else {
+        return false;
+    };
+    let Some(payload) = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("data:"))
+        .map(str::trim)
+    else {
+        return false;
+    };
+    if payload.is_empty() || payload == "[DONE]" {
+        return false;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(payload) else {
+        return false;
+    };
+    match protocol {
+        WireProtocolKind::OpenaiChat => {
+            let Some(delta) = v.pointer("/choices/0/delta") else {
+                return false;
+            };
+            if ["content", "reasoning_content", "reasoning"]
+                .iter()
+                .any(|k| {
+                    delta
+                        .get(k)
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                })
+            {
+                return true;
+            }
+            delta
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter().any(|item| {
+                        item.pointer("/function/name")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.is_empty())
+                            || item
+                                .pointer("/function/arguments")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.is_empty())
+                    })
+                })
+        }
+        WireProtocolKind::AnthropicMessages => {
+            if v.get("type").and_then(Value::as_str) != Some("content_block_delta") {
+                return false;
+            }
+            let Some(delta) = v.get("delta") else {
+                return false;
+            };
+            ["text", "thinking", "partial_json"].iter().any(|k| {
+                delta
+                    .get(k)
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+            })
+        }
+        WireProtocolKind::OpenaiResponses => {
+            v.get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.ends_with(".delta"))
+                && v.get("delta")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+        }
+    }
 }
 
 /// 切出下一个完整 SSE 帧（以空行为界，兼容 `\r\n`）。
@@ -6845,6 +6975,7 @@ async fn relay_sse_stream(
     let mut total_bytes: u64 = 0;
     let mut pending: Vec<u8> = Vec::new();
     let mut usage = StreamUsage::default();
+    let mut timing = StreamTiming::default();
     let keepalive_bytes = sse_keepalive_frame(protocol);
     let mut keepalive = tokio::time::interval(SSE_CLIENT_KEEPALIVE_INTERVAL);
     keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -6888,7 +7019,10 @@ async fn relay_sse_stream(
                                     upstream_error_frame(protocol, model, &msg).as_bytes(),
                                 )
                                 .await;
-                                return Ok(StreamOutcome::aborted(usage, msg));
+                                return Ok(StreamOutcome::aborted(usage, msg).with_timing(timing));
+                            }
+                            if frame_has_token_delta(&frame, protocol) {
+                                timing.mark_token();
                             }
                             if let Some(u) = usage_of_frame(&frame, protocol) {
                                 usage.merge(u);
@@ -6943,7 +7077,7 @@ async fn relay_sse_stream(
             // 这类与真实原因无关的协议错误。
             let frame = stream_interrupt_frame(protocol, model, &msg);
             let _ = write_client_frame(stream, frame.as_bytes()).await;
-            return Ok(StreamOutcome::aborted(usage, msg));
+            return Ok(StreamOutcome::aborted(usage, msg).with_timing(timing));
         }
     }
     // 残余（上游没给结尾空行）也走一遍错误检测、用量提取与护栏
@@ -6960,7 +7094,10 @@ async fn relay_sse_stream(
                 upstream_error_frame(protocol, model, &msg).as_bytes(),
             )
             .await;
-            return Ok(StreamOutcome::aborted(usage, msg));
+            return Ok(StreamOutcome::aborted(usage, msg).with_timing(timing));
+        }
+        if frame_has_token_delta(&pending, protocol) {
+            timing.mark_token();
         }
         if let Some(u) = usage_of_frame(&pending, protocol) {
             usage.merge(u);
@@ -6982,7 +7119,7 @@ async fn relay_sse_stream(
             write_client_frame(stream, &tail).await?;
         }
     }
-    Ok(StreamOutcome::ok(usage))
+    Ok(StreamOutcome::ok(usage).with_timing(timing))
 }
 
 async fn call_upstream_member(
@@ -8700,6 +8837,22 @@ async fn handle_http_connection(
                             let hop_duration_ms = t_hop.elapsed().as_millis() as u64;
                             match relay_res {
                                 Ok(outcome) => {
+                                    let actual_ttft_ms = outcome
+                                        .timing
+                                        .first_token_at
+                                        .map(|t| {
+                                            t.saturating_duration_since(t_hop).as_millis() as u64
+                                        })
+                                        .unwrap_or(trace.ttft_ms);
+                                    let gen_duration_ms = match (
+                                        outcome.timing.first_token_at,
+                                        outcome.timing.last_token_at,
+                                    ) {
+                                        (Some(first), Some(last)) if last > first => {
+                                            last.saturating_duration_since(first).as_millis() as u64
+                                        }
+                                        _ => hop_duration_ms.saturating_sub(actual_ttft_ms),
+                                    };
                                     let usage_source = if outcome.usage.measured {
                                         crate::domain::UsageSource::Measured
                                     } else {
@@ -8735,7 +8888,8 @@ async fn handle_http_connection(
                                             outcome.usage.cache_write,
                                             outcome.usage.reasoning,
                                             duration_ms,
-                                            hop_duration_ms,
+                                            actual_ttft_ms,
+                                            gen_duration_ms,
                                             usage_source,
                                         ),
                                     );
@@ -8760,7 +8914,8 @@ async fn handle_http_connection(
                                             0,
                                             0,
                                             duration_ms,
-                                            hop_duration_ms,
+                                            trace.ttft_ms,
+                                            0,
                                             crate::domain::UsageSource::Unmeasured,
                                         ),
                                     );
@@ -14515,5 +14670,67 @@ mod tests {
         ));
         assert!(update_sse_frame_boundary(&mut tail, b"\r\n"));
         assert!(!update_sse_frame_boundary(&mut tail, b"data: next"));
+    }
+
+    #[test]
+    fn frame_has_token_delta_detects_content_across_protocols() {
+        assert!(!frame_has_token_delta(
+            b"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            WireProtocolKind::OpenaiChat
+        ));
+        assert!(!frame_has_token_delta(
+            b"data: [DONE]\n\n",
+            WireProtocolKind::OpenaiChat
+        ));
+        assert!(!frame_has_token_delta(
+            b"data: {\"choices\":[],\"usage\":{\"completion_tokens\":10}}\n\n",
+            WireProtocolKind::OpenaiChat
+        ));
+        assert!(frame_has_token_delta(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            WireProtocolKind::OpenaiChat
+        ));
+        assert!(frame_has_token_delta(
+            b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think\"}}]}\n\n",
+            WireProtocolKind::OpenaiChat
+        ));
+        assert!(frame_has_token_delta(
+            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"read\"}}]}}]}\n\n",
+            WireProtocolKind::OpenaiChat
+        ));
+
+        assert!(!frame_has_token_delta(
+            b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\"}}\n\n",
+            WireProtocolKind::AnthropicMessages
+        ));
+        assert!(!frame_has_token_delta(
+            b"event: ping\ndata: {\"type\":\"ping\"}\n\n",
+            WireProtocolKind::AnthropicMessages
+        ));
+        assert!(!frame_has_token_delta(
+            b"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+            WireProtocolKind::AnthropicMessages
+        ));
+        assert!(frame_has_token_delta(
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n",
+            WireProtocolKind::AnthropicMessages
+        ));
+        assert!(frame_has_token_delta(
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"...\"}}\n\n",
+            WireProtocolKind::AnthropicMessages
+        ));
+        assert!(frame_has_token_delta(
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"a\\\":1}\"}}\n\n",
+            WireProtocolKind::AnthropicMessages
+        ));
+
+        assert!(!frame_has_token_delta(
+            b"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{}}\n\n",
+            WireProtocolKind::OpenaiResponses
+        ));
+        assert!(frame_has_token_delta(
+            b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n",
+            WireProtocolKind::OpenaiResponses
+        ));
     }
 }

@@ -273,6 +273,21 @@ export function selectClaimCandidates(
   });
 }
 
+export function selectManualUnknownClaimIds(
+  accounts: AccountSummary[],
+  adapters: AdapterManifest[],
+  opts: { targetIds?: string[]; toolId?: ToolId } = {}
+): string[] {
+  return accounts
+    .filter((acc) => {
+      if (opts.targetIds && !opts.targetIds.includes(acc.id)) return false;
+      if (!opts.targetIds && opts.toolId && acc.toolId !== opts.toolId) return false;
+      const readiness = getClaimReadiness(acc, adapters);
+      return !readiness.batchEligible && readiness.state === "unknown";
+    })
+    .map((acc) => acc.id);
+}
+
 export interface ScopedStats {
   total: number;
   healthyCount: number;
@@ -290,6 +305,8 @@ export interface ScopedStats {
   /** 「一键领取」真正能覆盖的账号数（= claimableCount - manualClaimCount）。 */
   batchClaimableCount: number;
   unknownClaimCount: number;
+  /** 可进入「核实并领取」批量队列的待核实账号数（排除豆包等仅手动领取型）。 */
+  batchUnknownClaimCount: number;
   allClaimed: boolean;
   claimActionState: ClaimActionState;
   claimBadgeText: string;
@@ -321,6 +338,7 @@ export function selectScopedStats(
   let unclaimedSnapshotMissingCount = 0;
   let manualClaimCount = 0;
   let unknownClaimCount = 0;
+  let batchUnknownClaimCount = 0;
   let activeClientsCount = 0;
 
   for (const acc of scopeAccounts) {
@@ -338,7 +356,8 @@ export function selectScopedStats(
 
     // 分桶口径与卡片/托盘/批量完全一致（都走 getClaimReadiness），
     // 避免「统计说待领、按钮却是禁用的」这类分叉。
-    switch (getClaimReadiness(acc, adapters).state) {
+    const readiness = getClaimReadiness(acc, adapters);
+    switch (readiness.state) {
       case "ineligible":
         break;
       case "need_auth":
@@ -367,6 +386,9 @@ export function selectScopedStats(
       case "unknown":
         eligibleClaimTotal += 1;
         unknownClaimCount += 1;
+        if (readiness.batchEligible) {
+          batchUnknownClaimCount += 1;
+        }
         break;
     }
   }
@@ -420,6 +442,7 @@ export function selectScopedStats(
     manualClaimCount,
     batchClaimableCount,
     unknownClaimCount,
+    batchUnknownClaimCount,
     allClaimed,
     claimActionState,
     claimBadgeText,

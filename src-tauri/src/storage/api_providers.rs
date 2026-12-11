@@ -185,8 +185,13 @@ impl QwitchDatabase {
             let found = self.get_api_provider(explicit_id)?;
             (explicit_id.to_string(), found)
         } else {
-            let base_slug =
-                normalize_api_provider_slug(input.preset_id.as_deref().unwrap_or(name.as_str()));
+            let slug_source = input
+                .preset_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("custom"))
+                .unwrap_or(name.as_str());
+            let base_slug = normalize_api_provider_slug(slug_source);
             let existing_list = self.list_api_providers()?;
             let mut candidate = base_slug.clone();
             let mut idx = 2usize;
@@ -1076,5 +1081,64 @@ mod tests {
         assert_eq!(grouped[1].1, vec!["api_x/m3".to_string()]);
 
         assert!(group_pool_member_rows(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn custom_api_provider_uses_vendor_name_for_slug_when_ascii() {
+        let (db, key, dir) = temp_db_and_key();
+
+        let ascii = db
+            .upsert_api_provider(
+                &key,
+                SaveApiProviderInput {
+                    id: None,
+                    name: "MyRelay".into(),
+                    preset_id: Some("custom".into()),
+                    base_url: "https://relay.example.com".into(),
+                    wire_protocol: WireProtocolKind::OpenaiChat,
+                    auth_scheme: ApiAuthScheme::Bearer,
+                    auth_header_name: None,
+                    extra_headers: HashMap::new(),
+                    models_path: None,
+                    manual_models: vec![],
+                    allow_lan_http: false,
+                    accent_color: None,
+                    icon: None,
+                    enabled: Some(true),
+                    initial_api_key: None,
+                    initial_key_label: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(ascii.id, "api_myrelay");
+        assert_eq!(ascii.name, "MyRelay");
+
+        let cjk = db
+            .upsert_api_provider(
+                &key,
+                SaveApiProviderInput {
+                    id: None,
+                    name: "我的中转".into(),
+                    preset_id: Some("custom".into()),
+                    base_url: "https://cjk-relay.example.com".into(),
+                    wire_protocol: WireProtocolKind::OpenaiChat,
+                    auth_scheme: ApiAuthScheme::Bearer,
+                    auth_header_name: None,
+                    extra_headers: HashMap::new(),
+                    models_path: None,
+                    manual_models: vec![],
+                    allow_lan_http: false,
+                    accent_color: None,
+                    icon: None,
+                    enabled: Some(true),
+                    initial_api_key: None,
+                    initial_key_label: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(cjk.id, "api_custom_d10747fd");
+        assert_eq!(cjk.name, "我的中转");
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

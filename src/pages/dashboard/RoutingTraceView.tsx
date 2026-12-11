@@ -20,7 +20,7 @@ import {
 import { SelectMenu } from "../../components/ui/SelectMenu";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { Tooltip } from "../../components/ui/Tooltip";
-import { useStaggerEntrance, prefersReducedMotion } from "../../components/ui/gsap";
+import { prefersReducedMotion } from "../../components/ui/gsap";
 import { useGSAP, gsap } from "../../components/ui/gsap";
 import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
 import { useOptionalQwitch } from "../../context/QwitchContext";
@@ -354,7 +354,6 @@ export function RoutingTraceView({
   const filterKey = `${agentFilter}|${toolFilter}|${statusFilter}|${search}`;
   const prevFilterKeyRef = useRef(filterKey);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const traceListRef = useRef<HTMLDivElement | null>(null);
   const subViewRef = useRef<HTMLDivElement | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(traces[0]?.id ?? null);
   const [refreshing, setRefreshing] = useState(false);
@@ -517,10 +516,7 @@ export function RoutingTraceView({
     qwitchCtx?.adapters,
   ]);
 
-  // 流水列表入场：筛选变化时新出现的链路淡入上移。
-  // 这个视图是实时刷新的——如果不加动效，新链路是「突然出现」的，
-  // 用户很难注意到「刚才又来了一次请求」。淡入让「新增」这件事被看见。
-  useStaggerEntrance(traceListRef, "[data-trace-row]", filterKey, { limit: 10 });
+  // 移除长列表并发 stagger 合成层，避免与主视图切页同时触发导致 Windows WebView2 掉帧。
 
   useEffect(() => {
     // 筛选条件变化后恢复自动跟随：否则一次手动点击会让后续筛选永远不再自动选中，
@@ -789,7 +785,6 @@ export function RoutingTraceView({
       >
         {/* 左侧流水列表 */}
         <div
-          ref={traceListRef}
           className="min-h-0 flex-1 divide-y divide-zinc-100 overflow-y-auto dark:divide-zinc-800/80"
         >
           {filteredTraces.map((trace) => {

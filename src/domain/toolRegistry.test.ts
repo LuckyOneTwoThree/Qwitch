@@ -1,8 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { t } from "../i18n";
 import type { AdapterManifest } from "../types/qwitch";
 import { setPluginCatalog } from "./pluginCatalog";
-import { getToolBrandMeta, getVisibleTools } from "./toolRegistry";
+import {
+  getToolBrandMeta,
+  getVisibleTools,
+  syncApiProviderBrandRegistry,
+} from "./toolRegistry";
 
 const BUILTIN_IDS = [
   "trae_cn",
@@ -32,6 +36,9 @@ function makeAdapter(id: string, name = id): AdapterManifest {
 }
 
 describe("toolRegistry", () => {
+  afterEach(() => {
+    syncApiProviderBrandRegistry([]);
+  });
   it("内置工具的名称/标语来自 i18n", () => {
     expect(getToolBrandMeta("trae_cn").tagline).toBe(t("tools.traeCn.tagline"));
     expect(getToolBrandMeta("workbuddy").shortTagline).toBe(t("tools.workbuddy.short"));
@@ -142,5 +149,31 @@ describe("toolRegistry", () => {
     } finally {
       setPluginCatalog([]);
     }
+  });
+
+  it("自定义 API 厂商同步到品牌注册表后优先展示配置名称", () => {
+    syncApiProviderBrandRegistry([
+      {
+        id: "api_custom",
+        name: "我的中转",
+        baseUrl: "https://relay.example.com",
+      },
+    ]);
+    const meta = getToolBrandMeta("api_custom");
+    expect(meta.name).toBe("我的中转");
+    expect(meta.shortTagline).toBe("API · 我的中转");
+    expect(meta.tagline).toBe("https://relay.example.com");
+
+    syncApiProviderBrandRegistry([
+      {
+        id: "api_custom",
+        name: "MyRelay Pro",
+        baseUrl: "https://relay.example.com",
+      },
+    ]);
+    expect(getToolBrandMeta("api_custom").name).toBe("MyRelay Pro");
+
+    syncApiProviderBrandRegistry([]);
+    expect(getToolBrandMeta("api_custom").name).toBe("api_custom");
   });
 });

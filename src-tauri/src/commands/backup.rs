@@ -90,10 +90,13 @@ pub async fn export_encrypted_backup(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
 
-    // 1. 持全局写锁 + 调度器队列锁，原子读取 11 表快照后立即释放
+    // 1. 持调度器队列锁 + 全局写锁，原子读取 11 表快照后立即释放。
+    //    锁序必须与批量任务（scheduler）一致：先 queue_lock 再 backup_rwlock——
+    //    批量在持有 queue_lock 期间逐账号取 backup_rwlock.read()，若备份命令
+    //    反序先取 write 锁会与之互相等待（tokio RwLock 写优先 → 死锁）。
     let payload = {
-        let _backup_write_guard = state.backup_rwlock.write().await;
         let _queue_guard = state.scheduler.queue_lock().lock_owned().await;
+        let _backup_write_guard = state.backup_rwlock.write().await;
         if state.switching_in_progress.load(Ordering::SeqCst) {
             return Err(BackupError::Busy.to_string());
         }
@@ -205,8 +208,9 @@ pub async fn apply_encrypted_backup(
         let _ = app.emit("qwitch://pool-workspace-updated", ());
     }
 
-    let _backup_write_guard = state.backup_rwlock.write().await;
+    // 锁序与批量任务一致：先 queue_lock 再 backup_rwlock（见 export 中注释）
     let _queue_guard = state.scheduler.queue_lock().lock_owned().await;
+    let _backup_write_guard = state.backup_rwlock.write().await;
     if state.switching_in_progress.load(Ordering::SeqCst) {
         return Err(BackupError::Busy.to_string());
     }

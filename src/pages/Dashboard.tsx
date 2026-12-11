@@ -109,7 +109,7 @@ import { PoolSimulationModal } from "../components/pool/PoolSimulationModal";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { MetricValue } from "../components/ui/MetricValue";
 import { ToolScopeDropdown } from "../components/ui/ToolScopeDropdown";
-import { useStaggerEntrance, useViewScene } from "../components/ui/gsap";
+import { useViewScene } from "../components/ui/gsap";
 import { usePoolPrototype } from "../context/usePoolPrototypeStore";
 import type { TargetAgentId, TrayNavigateTarget } from "../types/pool";
 
@@ -366,8 +366,8 @@ export function Dashboard({
 
   useEffect(() => {
     if (!isTauriRuntime) return;
-    let active = true;
-    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
     void (async () => {
       try {
         const [{ invoke }, { listen }] = await Promise.all([
@@ -375,16 +375,21 @@ export function Dashboard({
           import("@tauri-apps/api/event"),
         ]);
         const frozen = await invoke<boolean>("get_migration_freeze_status");
-        if (active) setMigrationFrozen(Boolean(frozen));
-        unlisten = await listen<boolean>("qwitch://migration-freeze-changed", (ev) => {
-          if (active) setMigrationFrozen(Boolean(ev.payload));
+        if (disposed) return;
+        setMigrationFrozen(Boolean(frozen));
+        const fn = await listen<boolean>("qwitch://migration-freeze-changed", (ev) => {
+          if (disposed) return;
+          setMigrationFrozen(Boolean(ev.payload));
         });
+        // 卸载早于 listen resolve 时，监听器已注册但 cleanup 拿不到句柄——立即补拆
+        if (disposed) fn();
+        else unlisten = fn;
       } catch {
         // ignore in non-tauri test environments
       }
     })();
     return () => {
-      active = false;
+      disposed = true;
       unlisten?.();
     };
   }, [isTauriRuntime]);
@@ -1263,20 +1268,42 @@ export function Dashboard({
   const currentLogTotal =
     logScope === "archived" ? logStats.archivedCount : logStats.activeCount;
 
-  // 主视图切换编排：视图标识变化时由 GSAP 接管淡入淡出。
-  // 标识与 ErrorBoundary 的 key 保持同一口径——两者不同步会导致
-  // 「边界已重置但动画没播」或反之的割裂感。
+  // 主视图切换编排：与 6 个惰性保活分区共用同一标识，
+  // 切走只隐藏、不卸载，切回瞬切并恢复各自滚动位置。
   const viewKey = isAccountSection
     ? "accounts"
     : isApiAssetsSection
       ? "api_assets"
-      : nav;
-  useViewScene(mainScrollRef, viewKey);
+      : nav === "pools"
+        ? "agents"
+        : nav;
 
-  // 账号卡片按序入场：分组视图切换工具或筛选后，卡片依次淡入，
-  // 让「内容被替换」变成「内容在生长」，而不是整块硬切。
-  // 刻意只对前 12 张做 stagger——长列表整体 stagger 会拖慢首屏。
-  useStaggerEntrance(mainScrollRef, "[data-account-card]", viewKey, { limit: 12 });
+  const [visitedViews, setVisitedViews] = useState<ReadonlySet<string>>(() => new Set(["accounts"]));
+  useEffect(() => {
+    setVisitedViews((prev) => {
+      if (prev.has(viewKey)) return prev;
+      const next = new Set(prev);
+      next.add(viewKey);
+      return next;
+    });
+  }, [viewKey]);
+  const isPaneMounted = (pane: string) => viewKey === pane || visitedViews.has(pane);
+
+  const scrollTopByViewRef = useRef<Record<string, number>>({});
+  const lastViewKeyRef = useRef<string>(viewKey);
+  useEffect(() => {
+    const el = mainScrollRef.current;
+    const prevKey = lastViewKeyRef.current;
+    if (prevKey !== viewKey) {
+      if (el) {
+        scrollTopByViewRef.current[prevKey] = el.scrollTop;
+        el.scrollTop = scrollTopByViewRef.current[viewKey] ?? 0;
+      }
+      lastViewKeyRef.current = viewKey;
+    }
+  }, [viewKey]);
+
+  useViewScene(mainScrollRef, viewKey);
 
   const handleCloseDetailDrawer = useCallback(() => {
     setDetailAccountId(null);
@@ -2046,6 +2073,10 @@ export function Dashboard({
 
                       if (hasPrimaryBatchCta && hasManualClaim) {
                         const isVerify = scopedStats.claimActionState === "verify_and_claim";
+                        const verifyLabel =
+                          scopedStats.batchUnknownClaimCount > 0
+                            ? t("dashboard.verifyAndClaim", { count: scopedStats.unknownClaimCount })
+                            : t("dashboard.verifyStatus", { count: scopedStats.unknownClaimCount });
                         return (
                           <div className="inline-flex shrink-0 items-stretch rounded-[var(--radius-control)] shadow-[var(--shadow-brand-soft)]">
                             <button
@@ -2056,7 +2087,7 @@ export function Dashboard({
                               disabled={isBatchBusy}
                               title={
                                 isVerify
-                                  ? t("dashboard.verifyAndClaim", { count: scopedStats.unknownClaimCount })
+                                  ? verifyLabel
                                   : t("dashboard.claimAll", { count: scopedStats.batchClaimableCount })
                               }
                               className="inline-flex items-center gap-1.5 rounded-l-[var(--radius-control)] bg-brand-700 px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.18)] transition hover:bg-brand-800 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-brand-400 dark:text-zinc-950 dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.28)] dark:hover:bg-brand-300"
@@ -2067,7 +2098,7 @@ export function Dashboard({
                                 <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                               )}
                               {isVerify
-                                ? t("dashboard.verifyAndClaim", { count: scopedStats.unknownClaimCount })
+                                ? verifyLabel
                                 : t("dashboard.claimAll", { count: scopedStats.batchClaimableCount })}
                             </button>
                             {/* 手动领取型工具（豆包）不进「一键领取」：点击切到「今日待领」并定位该账号 */}
@@ -2100,16 +2131,20 @@ export function Dashboard({
                       }
 
                       if (scopedStats.claimActionState === "verify_and_claim") {
+                        const verifyLabel =
+                          scopedStats.batchUnknownClaimCount > 0
+                            ? t("dashboard.verifyAndClaim", { count: scopedStats.unknownClaimCount })
+                            : t("dashboard.verifyStatus", { count: scopedStats.unknownClaimCount });
                         return (
                           <button
                             type="button"
                             onClick={() => void claimDailyBatch(undefined, activeToolFilter, true)}
                             disabled={isBatchBusy}
-                            title={t("dashboard.verifyAndClaim", { count: scopedStats.unknownClaimCount })}
+                            title={verifyLabel}
                             className="btn btn-sm btn-primary gap-1.5 whitespace-nowrap"
                           >
                             <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                            {t("dashboard.verifyAndClaim", { count: scopedStats.unknownClaimCount })}
+                            {verifyLabel}
                           </button>
                         );
                       }
@@ -2317,17 +2352,14 @@ export function Dashboard({
                   : "overflow-y-auto px-4 py-3"
           }`}
         >
-          <ErrorBoundary
-            key={
-              isAccountSection
-                ? "accounts"
-                : isApiAssetsSection
-                  ? "api_assets"
-                  : nav
-            }
-          >
-          {isAccountSection && (
-            <>
+          {isPaneMounted("accounts") && (
+            <div
+              data-view-pane="accounts"
+              data-active={viewKey === "accounts" ? "true" : undefined}
+              hidden={viewKey !== "accounts"}
+              className={viewKey === "accounts" ? "w-full" : "hidden"}
+            >
+              <ErrorBoundary>
               {/* 统一吸顶控制区（紧贴顶栏无缝衔接，内部包含工具切换 / 核心指标 / 搜索筛选，且全区支持滚轮滚动）
 
                   这里刻意用不透明底色而不是「半透明 + backdrop-blur」：
@@ -3054,67 +3086,119 @@ export function Dashboard({
                 </div>
               )}
               </div>
-            </>
+              </ErrorBoundary>
+            </div>
           )}
 
-          {isApiAssetsSection && (
-            <ApiAssetsView
-              selectedProviderId={selectedApiProviderId}
-              onSelectProvider={(id) => setNav(id ?? "api_assets")}
-              createTriggerSeq={apiCreateSeq}
-              onCreateTriggerConsumed={handleApiCreateConsumed}
-            />
+          {isPaneMounted("api_assets") && (
+            <div
+              data-view-pane="api_assets"
+              data-active={viewKey === "api_assets" ? "true" : undefined}
+              hidden={viewKey !== "api_assets"}
+              className={
+                viewKey === "api_assets"
+                  ? apiProviders.length > 0
+                    ? "flex min-h-0 flex-1 flex-col"
+                    : "w-full"
+                  : "hidden"
+              }
+            >
+              <ErrorBoundary>
+                <ApiAssetsView
+                  selectedProviderId={selectedApiProviderId}
+                  onSelectProvider={(id) => setNav(id ?? "api_assets")}
+                  createTriggerSeq={apiCreateSeq}
+                  onCreateTriggerConsumed={handleApiCreateConsumed}
+                />
+              </ErrorBoundary>
+            </div>
           )}
 
-          {(nav === "agents" || nav === "pools") && (
-            <AgentBindingsView
-              highlightAgentId={highlightAgentId}
-              onNavigate={setNav}
-              onOpenPluginSettings={() => {
-                setSettingsInitialTab("plugins");
-                setNav("settings");
-              }}
-            />
+          {isPaneMounted("agents") && (
+            <div
+              data-view-pane="agents"
+              data-active={viewKey === "agents" ? "true" : undefined}
+              hidden={viewKey !== "agents"}
+              className={viewKey === "agents" ? "flex min-h-0 flex-1 flex-col" : "hidden"}
+            >
+              <ErrorBoundary>
+                <AgentBindingsView
+                  active={viewKey === "agents"}
+                  highlightAgentId={highlightAgentId}
+                  onNavigate={setNav}
+                  onOpenPluginSettings={() => {
+                    setSettingsInitialTab("plugins");
+                    setNav("settings");
+                  }}
+                />
+              </ErrorBoundary>
+            </div>
           )}
 
-          {nav === "routing" && (
-            <RoutingTraceView
-              onOpenSimulation={(poolId) => {
-                setSimDefaultPoolId(poolId);
-                setSimDefaultModelId(undefined);
-                setSimModalOpen(true);
-              }}
-            />
+          {isPaneMounted("routing") && (
+            <div
+              data-view-pane="routing"
+              data-active={viewKey === "routing" ? "true" : undefined}
+              hidden={viewKey !== "routing"}
+              className={viewKey === "routing" ? "flex min-h-0 flex-1 flex-col" : "hidden"}
+            >
+              <ErrorBoundary>
+                <RoutingTraceView
+                  onOpenSimulation={(poolId) => {
+                    setSimDefaultPoolId(poolId);
+                    setSimDefaultModelId(undefined);
+                    setSimModalOpen(true);
+                  }}
+                />
+              </ErrorBoundary>
+            </div>
           )}
 
-          {nav === "logs" && (
-            <LogsPanel
-              currentLogTotal={currentLogTotal}
-              filteredLogs={filteredLogs}
-              groupedLogs={groupedLogs}
-              selectedLogIds={selectedLogIds}
-              setConfirmLogAction={setConfirmLogAction}
-              toggleSelectLog={toggleSelectLog}
-            />
+          {isPaneMounted("logs") && (
+            <div
+              data-view-pane="logs"
+              data-active={viewKey === "logs" ? "true" : undefined}
+              hidden={viewKey !== "logs"}
+              className={viewKey === "logs" ? "w-full" : "hidden"}
+            >
+              <ErrorBoundary>
+                <LogsPanel
+                  currentLogTotal={currentLogTotal}
+                  filteredLogs={filteredLogs}
+                  groupedLogs={groupedLogs}
+                  selectedLogIds={selectedLogIds}
+                  setConfirmLogAction={setConfirmLogAction}
+                  toggleSelectLog={toggleSelectLog}
+                />
+              </ErrorBoundary>
+            </div>
           )}
 
-          {nav === "settings" && (
-            <SettingsView
-              autoStartDescription={autoStartDescription}
-              externalPlugins={externalPlugins}
-              trustedDraft={trustedDraft}
-              setTrustedDraft={setTrustedDraft}
-              pathDrafts={pathDrafts}
-              setPathDrafts={setPathDrafts}
-              setPathDraftsDirty={setPathDraftsDirty}
-              reloadExternalPlugins={reloadExternalPlugins}
-              setConfirmLogAction={setConfirmLogAction}
-              initialTab={settingsInitialTab}
-              onInitialTabConsumed={() => setSettingsInitialTab(undefined)}
-              onOpenOnboarding={handleOpenOnboarding}
-            />
+          {isPaneMounted("settings") && (
+            <div
+              data-view-pane="settings"
+              data-active={viewKey === "settings" ? "true" : undefined}
+              hidden={viewKey !== "settings"}
+              className={viewKey === "settings" ? "w-full" : "hidden"}
+            >
+              <ErrorBoundary>
+                <SettingsView
+                  autoStartDescription={autoStartDescription}
+                  externalPlugins={externalPlugins}
+                  trustedDraft={trustedDraft}
+                  setTrustedDraft={setTrustedDraft}
+                  pathDrafts={pathDrafts}
+                  setPathDrafts={setPathDrafts}
+                  setPathDraftsDirty={setPathDraftsDirty}
+                  reloadExternalPlugins={reloadExternalPlugins}
+                  setConfirmLogAction={setConfirmLogAction}
+                  initialTab={settingsInitialTab}
+                  onInitialTabConsumed={() => setSettingsInitialTab(undefined)}
+                  onOpenOnboarding={handleOpenOnboarding}
+                />
+              </ErrorBoundary>
+            </div>
           )}
-          </ErrorBoundary>
         </main>
       </div>
 

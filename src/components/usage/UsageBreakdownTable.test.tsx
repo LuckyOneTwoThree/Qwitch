@@ -35,6 +35,7 @@ const ROWS: UsageBreakdownRow[] = [
     avgTtftMs: 400,
     p95TtftMs: 900,
     avgOutputTps: 42,
+    estimatedCosts: {},
   },
   {
     key: "acc-b",
@@ -57,6 +58,7 @@ const ROWS: UsageBreakdownRow[] = [
     avgTtftMs: 120,
     p95TtftMs: 300,
     avgOutputTps: 90,
+    estimatedCosts: {},
   },
 ];
 

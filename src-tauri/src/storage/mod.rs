@@ -445,6 +445,9 @@ impl QwitchDatabase {
             CREATE INDEX IF NOT EXISTS idx_pool_members_pool ON pool_members(pool_id, priority ASC);
             CREATE INDEX IF NOT EXISTS idx_pool_members_account ON pool_members(account_id);
             CREATE INDEX IF NOT EXISTS idx_gateway_logs_id ON gateway_request_logs(id DESC);
+            -- 今日趋势按 created_at 区间查流水；没有这条索引时只能全表扫，
+            -- 而该表是滚动表，扫全表既慢又容易被误读成数据丢失。
+            CREATE INDEX IF NOT EXISTS idx_gateway_logs_created ON gateway_request_logs(created_at);
             ",
         )?;
         exec_add_column(

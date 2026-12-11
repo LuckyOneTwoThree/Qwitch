@@ -147,14 +147,16 @@ export function useApiProviderStore({
   );
 
   const deleteApiProvider = useCallback(
-    async (id: string): Promise<boolean> => {
+    async (id: string, purgeUsage = false): Promise<boolean> => {
       if (!isTauriRuntime) {
         setApiProviders((prev) => prev.filter((p) => p.id !== id));
         showToast(t("toast.apiProviderDeleted"), "success");
         return true;
       }
       try {
-        await invoke("delete_api_provider_cmd", { id });
+        // purgeUsage 是"连历史用量一起删"的显式选择：默认保留账本，
+        // 避免用户只是想删一个厂商配置，却把过去的花费记录也抹掉了。
+        await invoke("delete_api_provider_cmd", { id, purgeUsage });
         await Promise.all([refreshApiProviders(), refreshAccounts()]);
         showToast(t("toast.apiProviderDeletedWithKeys"), "success");
         return true;

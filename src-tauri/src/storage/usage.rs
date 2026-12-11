@@ -1,6 +1,6 @@
 //! P0-B：网关用量与性能面板存储层（`gateway_usage_daily` 永久日聚合 + 明细回填 + 多维查询 + CSV 导出）。
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -83,6 +83,20 @@ pub(crate) fn beijing_today() -> String {
         .to_string()
 }
 
+/// 把北京时间的某一天零点换算成 UTC 的 RFC3339 字符串（`plus_days` 用于取"次日零点"）。
+///
+/// `gateway_request_logs.created_at` 存的是 UTC RFC3339，而聚合表按北京日期切日；
+/// 想让流水查询走索引并和聚合口径对齐，就必须在 SQL 里用 UTC 边界，而不是 `date(created_at)`。
+pub(crate) fn bj_midnight_utc(date: &str, plus_days: i64) -> Option<String> {
+    let day = chrono::NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d").ok()?;
+    let day = day + Duration::days(plus_days);
+    let naive = day.and_hms_opt(0, 0, 0)?;
+    cst_offset()
+        .from_local_datetime(&naive)
+        .single()
+        .map(|dt| dt.with_timezone(&Utc).to_rfc3339())
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageKpiSummary {
@@ -128,6 +142,10 @@ pub struct UsageBreakdownRow {
     pub tool_id: String,
     pub deleted: bool,
     pub is_api_asset: bool,
+    /// 每笔费用**按币种分桶**。此前是单个 f64 + 一个"首个币种"标签，
+    /// 当同一聚合行内混有 USD 与 CNY 定价的模型时会把两种货币直接相加，
+    /// 得出的数字既不属 USD 也不属 CNY。
+    pub estimated_costs: BTreeMap<String, f64>,
     pub request_count: u64,
     pub failover_count: u64,
     pub failed_count: u64,
@@ -143,8 +161,26 @@ pub struct UsageBreakdownRow {
     pub avg_ttft_ms: u64,
     pub p95_ttft_ms: u64,
     pub avg_output_tps: u64,
-    pub estimated_cost: Option<f64>,
-    pub cost_currency: Option<String>,
+}
+
+/// 「API 参考单价」弹窗的一条模型条目。
+///
+/// 此前弹窗直接消费 `Vec<String>`（该表全历史 DISTINCT 出来的模型名），
+/// 于是**厂商删了、模型还在**：删除只发生在上游配置层，观测账本对此一无所知。
+/// 现在把"该模型是否还有存活厂商在提供""最近一次调用是什么时候"一并带给前端，
+/// 由前端把已删除厂商的历史模型折叠起来，而不是平铺成"当前可配置的模型"。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiModelOption {
+    pub model: String,
+    /// 仍被某个存活 `api_*` 厂商提供（依据 `api_providers` 表）
+    pub live: bool,
+    /// 所选时间窗内是否发生过调用
+    pub in_window: bool,
+    /// 最近一次调用日期（`YYYY-MM-DD`）；仅存在于单价配置、从未调用时为空串
+    pub last_seen: String,
+    /// 当前已配置的参考单价（无配置时为 None）
+    pub price: Option<ApiModelPriceEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,7 +193,67 @@ pub struct GatewayUsageOverview {
     pub by_pool: Vec<UsageBreakdownRow>,
     pub by_agent: Vec<UsageBreakdownRow>,
     pub by_model: Vec<UsageBreakdownRow>,
-    pub api_models: Vec<String>,
+    /// 按厂商（`tool_id`）归因。此前只有 account/pool/agent/model 四维，
+    /// 已删除厂商的消耗只能混在「全部厂商」里，用户看不出"删掉的那家还占多少"。
+    pub by_tool: Vec<UsageBreakdownRow>,
+    pub api_model_options: Vec<ApiModelOption>,
+}
+
+/// 「清理观测数据」的范围。
+///
+/// 之所以不做成"只清全部"，是因为观测账本的价值恰恰是长期留存：
+/// 用户大多数时候想清的是"某段时间"或"某个已下线厂商"，而不是把历史全抹掉。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UsagePurgeScope {
+    Today,
+    Last7Days,
+    Last30Days,
+    All,
+    /// 自定义区间（`from_date` ~ `to_date`，两端含）
+    Range,
+}
+
+impl UsagePurgeScope {
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "today" => Self::Today,
+            "last7" => Self::Last7Days,
+            "last30" => Self::Last30Days,
+            "range" => Self::Range,
+            _ => Self::All,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsagePurgeRequest {
+    pub scope: String,
+    /// `scope = range` 时的起始日（`YYYY-MM-DD`，含）
+    pub from_date: Option<String>,
+    /// `scope = range` 时的结束日（`YYYY-MM-DD`，含）；缺省为今天
+    pub to_date: Option<String>,
+    /// 只清某个厂商（可以填已删除厂商的 `tool_id`，用于清理孤儿历史）
+    pub tool_id: Option<String>,
+    /// 只清某个 Agent 的用量（与页面上方筛选器保持一致，避免清掉看不见的数据）
+    pub agent_id: Option<String>,
+    /// 只清某个号池的用量
+    pub pool_id: Option<String>,
+    /// 只清某个模型
+    pub model: Option<String>,
+    /// 是否联动清理 `gateway_request_logs` 中同区间的明细
+    pub include_traces: bool,
+    /// 是否顺带移除"已无任何调用记录"的参考单价条目
+    pub include_pricing: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsagePurgeResult {
+    pub deleted_daily_rows: usize,
+    pub deleted_trace_rows: usize,
+    pub deleted_pricing_entries: usize,
 }
 
 /// 首次启动时把已有 `gateway_request_logs` 历史行一次性回填进 `gateway_usage_daily`。
@@ -446,8 +542,9 @@ struct AggBucket {
     gen_output_tokens: u64,
     gen_duration_ms: u64,
     estimated_tokens: u64,
-    estimated_cost: f64,
-    cost_currency: Option<String>,
+    /// 费用按币种分桶累加：`USD -> 1.23`、`CNY -> 8.90`。
+    /// 绝不允许跨币种相加——旧实现只用一个 f64，等于把 1.23 美元和 8.90 元当成同一笔钱。
+    estimated_costs: BTreeMap<String, f64>,
 }
 
 impl AggBucket {
@@ -494,11 +591,11 @@ impl AggBucket {
             avg_ttft_ms,
             p95_ttft_ms,
             avg_output_tps,
-            estimated_cost: self
-                .cost_currency
-                .as_ref()
-                .map(|_| (self.estimated_cost * 10000.0).round() / 10000.0),
-            cost_currency: self.cost_currency.clone(),
+            estimated_costs: self
+                .estimated_costs
+                .iter()
+                .map(|(cur, amt)| (cur.clone(), (amt * 10000.0).round() / 10000.0))
+                .collect(),
         }
     }
 }
@@ -676,6 +773,158 @@ impl QwitchDatabase {
         self.set_setting(USAGE_PRICING_SETTING_KEY, &json)
     }
 
+    /// 显式删除某条参考单价。
+    ///
+    /// `save_api_model_pricing` 会把"三项全 0"的条目过滤掉，那是隐式删除；
+    /// 但用户在弹窗里想做的就是"把这个模型从我的清单里拿掉"，
+    /// 让这个动作依赖"把 3 个输入框都清空再保存"是不可接受的。
+    pub fn delete_api_model_pricing(&self, model: &str) -> Result<bool, StorageError> {
+        let model = model.trim().to_string();
+        if model.is_empty() {
+            return Err(StorageError::Validation(
+                "ERR_USAGE_PRICING_MODEL_EMPTY|empty".into(),
+            ));
+        }
+        let mut removed = false;
+        self.update_json_setting(USAGE_PRICING_SETTING_KEY, |current| {
+            let mut map: HashMap<String, ApiModelPriceEntry> = current
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            removed = map.remove(&model).is_some();
+            Ok(Some(serde_json::to_string(&map)?))
+        })?;
+        Ok(removed)
+    }
+
+    /// 清理观测账本。
+    ///
+    /// 此前 `gateway_usage_daily` 是"只写不删"的永久表，全仓没有任何删除通道，
+    /// 用户清理历史只能删库。这里把"清多少、清谁"做成一等能力：
+    /// 时间范围 × 厂商 × 模型，可选联动明细流水与孤儿单价。
+    ///
+    /// 语义要点：
+    /// - **单事务**：聚合行与流水行要么一起删掉，要么都不动；
+    /// - **幂等**：重复清理返回 0 行，不是错误；
+    /// - **不缩文件**：SQLite 删行不归还磁盘，UI 需说明（此处刻意不 VACUUM，
+    ///   写入期 VACUUM 会整库重写并长时间阻塞网关写入）。
+    pub fn purge_gateway_usage(
+        &self,
+        req: &UsagePurgeRequest,
+    ) -> Result<UsagePurgeResult, StorageError> {
+        let scope = UsagePurgeScope::parse(&req.scope);
+        let today = Utc::now().with_timezone(&cst_offset()).date_naive();
+        let fmt = |d: chrono::NaiveDate| d.format("%Y-%m-%d").to_string();
+
+        let (from_date, to_date): (Option<String>, Option<String>) = match scope {
+            UsagePurgeScope::All => (None, None),
+            UsagePurgeScope::Today => (Some(fmt(today)), Some(fmt(today))),
+            UsagePurgeScope::Last7Days => (
+                Some(fmt(today - Duration::days(6))),
+                Some(fmt(today)),
+            ),
+            UsagePurgeScope::Last30Days => (
+                Some(fmt(today - Duration::days(29))),
+                Some(fmt(today)),
+            ),
+            UsagePurgeScope::Range => {
+                let from_raw = req.from_date.as_deref().unwrap_or("").trim();
+                let from = chrono::NaiveDate::parse_from_str(from_raw, "%Y-%m-%d")
+                    .map_err(|_| StorageError::Validation("ERR_USAGE_PURGE_BAD_RANGE|from".into()))?;
+                let to = match req.to_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(raw) => chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d").map_err(|_| {
+                        StorageError::Validation("ERR_USAGE_PURGE_BAD_RANGE|to".into())
+                    })?,
+                    None => today,
+                };
+                if from > to {
+                    return Err(StorageError::Validation(
+                        "ERR_USAGE_PURGE_BAD_RANGE|order".into(),
+                    ));
+                }
+                (Some(fmt(from)), Some(fmt(to)))
+            }
+        };
+
+        let tool = req.tool_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let agent = req.agent_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let pool = req.pool_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let model = req.model.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+        // 单价在读事务前先取，避免在持锁期间再进 `get_api_model_pricing`（会自锁死）。
+        let pricing_before = if req.include_pricing {
+            self.get_api_model_pricing()?
+        } else {
+            HashMap::new()
+        };
+
+        let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let deleted_daily_rows = tx.execute(
+            "DELETE FROM gateway_usage_daily
+             WHERE (?1 IS NULL OR date >= ?1)
+               AND (?2 IS NULL OR date <= ?2)
+               AND (?3 IS NULL OR tool_id = ?3)
+               AND (?4 IS NULL OR agent_id = ?4)
+               AND (?5 IS NULL OR pool_id = ?5)
+               AND (?6 IS NULL OR model = ?6)",
+            params![from_date, to_date, tool, agent, pool, model],
+        )?;
+
+        let mut deleted_trace_rows = 0usize;
+        if req.include_traces {
+            let start_iso = from_date.as_deref().and_then(|d| bj_midnight_utc(d, 0));
+            let end_iso = to_date.as_deref().and_then(|d| bj_midnight_utc(d, 1));
+            deleted_trace_rows = tx.execute(
+                "DELETE FROM gateway_request_logs
+                 WHERE (?1 IS NULL OR created_at >= ?1)
+                   AND (?2 IS NULL OR created_at < ?2)
+                   AND (?3 IS NULL OR final_tool_id = ?3)
+                   AND (?4 IS NULL OR agent_id = ?4)
+                   AND (?5 IS NULL OR pool_id = ?5)
+                   AND (?6 IS NULL OR final_model = ?6)",
+                params![start_iso, end_iso, tool, agent, pool, model],
+            )?;
+        }
+
+        let mut deleted_pricing_entries = 0usize;
+        if req.include_pricing {
+            let mut remaining: HashSet<String> = HashSet::new();
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT DISTINCT model FROM gateway_usage_daily
+                     WHERE tool_id LIKE 'api_%' AND model != ''",
+                )?;
+                for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                    remaining.insert(row?);
+                }
+            }
+            let kept: HashMap<String, ApiModelPriceEntry> = pricing_before
+                .iter()
+                .filter(|(m, _)| remaining.contains(*m))
+                .map(|(m, v)| (m.clone(), v.clone()))
+                .collect();
+            deleted_pricing_entries = pricing_before.len().saturating_sub(kept.len());
+            if deleted_pricing_entries > 0 {
+                let json = serde_json::to_string(&kept)?;
+                tx.execute(
+                    "INSERT INTO app_settings (key, value_json, updated_at)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json,
+                                                   updated_at = excluded.updated_at",
+                    params![USAGE_PRICING_SETTING_KEY, json, Utc::now().to_rfc3339()],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(UsagePurgeResult {
+            deleted_daily_rows,
+            deleted_trace_rows,
+            deleted_pricing_entries,
+        })
+    }
+
     pub fn query_gateway_usage_overview(
         &self,
         days: u32,
@@ -730,18 +979,69 @@ impl QwitchDatabase {
             }
         }
 
-        // 收集 api_* 资产已出现过的模型列表（供单价编辑弹窗）
-        let mut api_models_set: HashSet<String> = HashSet::new();
+        // ---- 单价弹窗数据源：模型 × 厂商 × 最近调用日 ----
+        //
+        // 旧实现是「全历史 DISTINCT model」，于是删掉的 api_* 厂商留下的模型
+        // 会永久霸占"当前可配置模型"清单。这里补两个判定：
+        //   1. live：`api_providers` 表里是否还有这个厂商；
+        //   2. last_seen：最后一次调用日期，用于"是否落在当前时间窗内"。
+        // 历史仍然保留（账本的价值），只是不再冒充"现存模型"。
+        let live_api_ids: HashSet<String> = {
+            let mut stmt = conn.prepare("SELECT id FROM api_providers")?;
+            let mut ids = HashSet::new();
+            for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                ids.insert(row?);
+            }
+            ids
+        };
+        let mut api_model_meta: HashMap<String, (bool, String)> = HashMap::new();
         {
             let mut stmt = conn.prepare(
-                "SELECT DISTINCT model FROM gateway_usage_daily WHERE tool_id LIKE 'api_%' AND model != ''",
+                "SELECT model, tool_id, MAX(date) FROM gateway_usage_daily
+                 WHERE tool_id LIKE 'api_%' AND model != ''
+                 GROUP BY model, tool_id",
             )?;
-            for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
-                api_models_set.insert(row?);
+            for row in stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })? {
+                let (model, tid, last_seen) = row?;
+                let slot = api_model_meta
+                    .entry(model)
+                    .or_insert_with(|| (false, String::new()));
+                slot.0 = slot.0 || live_api_ids.contains(&tid);
+                if last_seen > slot.1 {
+                    slot.1 = last_seen;
+                }
             }
         }
-        let mut api_models: Vec<String> = api_models_set.into_iter().collect();
-        api_models.sort();
+        // 单价配置里仍然存在、但账本中已无任何调用的条目也要列出来——
+        // 否则它们在弹窗里不可见，也就永远删不掉（用户口中"删过的还显示"的另一半）。
+        for model in pricing.keys() {
+            api_model_meta
+                .entry(model.clone())
+                .or_insert_with(|| (false, String::new()));
+        }
+        let mut api_model_options: Vec<ApiModelOption> = api_model_meta
+            .into_iter()
+            .map(|(model, (live, last_seen))| ApiModelOption {
+                live,
+                in_window: !last_seen.is_empty() && last_seen >= start_date,
+                price: pricing.get(&model).cloned(),
+                model,
+                last_seen,
+            })
+            .collect();
+        api_model_options.sort_by(|a, b| {
+            b.live
+                .cmp(&a.live)
+                .then_with(|| b.in_window.cmp(&a.in_window))
+                .then_with(|| b.last_seen.cmp(&a.last_seen))
+                .then_with(|| a.model.cmp(&b.model))
+        });
 
         let mut stmt = conn.prepare(
             "SELECT date, tool_id, account_id, pool_id, agent_id, model,
@@ -811,6 +1111,7 @@ impl QwitchDatabase {
         let mut pool_map: HashMap<String, AggBucket> = HashMap::new();
         let mut agent_map: HashMap<String, AggBucket> = HashMap::new();
         let mut model_map: HashMap<String, AggBucket> = HashMap::new();
+        let mut tool_map: HashMap<String, AggBucket> = HashMap::new();
 
         for (
             date,
@@ -947,10 +1248,7 @@ impl QwitchDatabase {
                     b.gen_duration_ms += g_dur;
                     b.estimated_tokens += est_tok;
                     if let Some((c, ref cur)) = row_cost {
-                        b.estimated_cost += c;
-                        if b.cost_currency.is_none() {
-                            b.cost_currency = Some(cur.clone());
-                        }
+                        *b.estimated_costs.entry(cur.clone()).or_insert(0.0) += c;
                     }
                 };
 
@@ -958,6 +1256,9 @@ impl QwitchDatabase {
             accum(&mut pool_map, pid.clone(), pool_label, String::new());
             accum(&mut agent_map, agid.clone(), agid.clone(), String::new());
             accum(&mut model_map, model.clone(), model.clone(), tid.clone());
+            // 按厂商归因：label 先放 tool_id，前端有品牌名时再覆盖；
+            // 厂商已删除时正好回落到原始 id，配合 deleted 徽标说明"这是历史残留"。
+            accum(&mut tool_map, tid.clone(), tid.clone(), tid.clone());
         }
 
         // 趋势桶补齐
@@ -975,27 +1276,38 @@ impl QwitchDatabase {
                     estimated_tokens: 0,
                 })
                 .collect();
+            // 「今日」趋势此前把整张流水表扫一遍再在 Rust 里逐行判日期：
+            // ① 无法走索引；② 流水表只滚动保留 ~2000 行，当日请求超过 2000 时
+            // 趋势会被悄悄截断，而 KPI 来自日聚合表仍然准确——同一屏两个数字打架。
+            // 现在把北京日界换算成 UTC 边界下推到 SQL，并保留 Rust 侧日期校验兜底。
+            let day_start_utc = bj_midnight_utc(&today_str, 0);
+            let day_end_utc = bj_midnight_utc(&today_str, 1);
             let mut h_stmt = conn.prepare(
                 "SELECT created_at, status, input_tokens, cache_read_tokens,
                         cache_write_tokens, output_tokens, usage_source, total_tokens
                  FROM gateway_request_logs
                  WHERE (?1 IS NULL OR agent_id = ?1)
                    AND (?2 IS NULL OR pool_id = ?2)
-                   AND (?3 IS NULL OR final_tool_id = ?3)",
+                   AND (?3 IS NULL OR final_tool_id = ?3)
+                   AND (?4 IS NULL OR created_at >= ?4)
+                   AND (?5 IS NULL OR created_at < ?5)",
             )?;
             let bj = cst_offset();
-            for row in h_stmt.query_map(params![agent_id, pool_id, tool_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?.max(0) as u64,
-                    r.get::<_, i64>(3)?.max(0) as u64,
-                    r.get::<_, i64>(4)?.max(0) as u64,
-                    r.get::<_, i64>(5)?.max(0) as u64,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, i64>(7)?.max(0) as u64,
-                ))
-            })? {
+            for row in h_stmt.query_map(
+                params![agent_id, pool_id, tool_id, day_start_utc, day_end_utc],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?.max(0) as u64,
+                        r.get::<_, i64>(3)?.max(0) as u64,
+                        r.get::<_, i64>(4)?.max(0) as u64,
+                        r.get::<_, i64>(5)?.max(0) as u64,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, i64>(7)?.max(0) as u64,
+                    ))
+                },
+            )? {
                 let (created_at, status_raw, inp, cr, cw, outp, src_raw, tot_tok) = row?;
                 let Ok(dt) = DateTime::parse_from_rfc3339(created_at.trim()) else {
                     continue;
@@ -1092,6 +1404,18 @@ impl QwitchDatabase {
                 })
                 .collect(),
         );
+        // 按厂商：已下线的 api_* 厂商在这里会显示成「已删除」，
+        // 用户因此能直接看到"删掉的那家还占了多少 token / 多少钱"。
+        let by_tool = sort_rows(
+            tool_map
+                .into_iter()
+                .map(|(k, b)| {
+                    let is_api = is_api_provider_tool_id(&k);
+                    let deleted = is_api && !live_api_ids.contains(&k);
+                    b.to_row(k, deleted, is_api)
+                })
+                .collect(),
+        );
 
         let total_tokens = total_in + total_cr + total_cw + total_out;
         let total_input = total_in + total_cr + total_cw;
@@ -1143,7 +1467,8 @@ impl QwitchDatabase {
             by_pool,
             by_agent,
             by_model,
-            api_models,
+            by_tool,
+            api_model_options,
         })
     }
 
@@ -1654,6 +1979,228 @@ mod tests {
         let logs = db.list_routing_traces(10).unwrap();
         let short_log = logs.iter().find(|r| r.id == "tr-short").unwrap();
         assert_eq!(short_log.ttft_ms, 1400);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn seed_daily(db: &QwitchDatabase, date: &str, tool: &str, model: &str, label: &str) {
+        let conn = db.conn.lock().unwrap();
+        record_usage_daily_conn(
+            &conn,
+            date,
+            tool,
+            "acc-1",
+            "pool-1",
+            "claude-desktop",
+            model,
+            label,
+            "Coding Pool",
+            RoutingTraceStatus::Success,
+            120,
+            1000,
+            10,
+            5,
+            0,
+            0,
+            0,
+            UsageSource::Measured,
+        )
+        .unwrap();
+    }
+
+    fn make_api_provider(db: &QwitchDatabase, key: &[u8; 32], id: &str) {
+        db.upsert_api_provider(
+            key,
+            crate::domain::SaveApiProviderInput {
+                id: Some(id.to_string()),
+                name: "Acme".into(),
+                preset_id: None,
+                base_url: "https://api.example.com".into(),
+                wire_protocol: WireProtocolKind::OpenaiChat,
+                auth_scheme: Default::default(),
+                auth_header_name: None,
+                extra_headers: HashMap::new(),
+                models_path: None,
+                manual_models: Vec::new(),
+                allow_lan_http: false,
+                accent_color: None,
+                icon: None,
+                enabled: Some(true),
+                initial_api_key: None,
+                initial_key_label: None,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn api_model_options_marks_deleted_provider_models_as_history() {
+        let (db, key, dir) = temp_db("api-model-options");
+        let today = beijing_today();
+        make_api_provider(&db, &key, "api_acme");
+        seed_daily(&db, &today, "api_acme", "acme-pro", "Acme");
+        seed_daily(&db, &today, "trae_cn", "trae-model", "Trae");
+
+        let ov = db
+            .query_gateway_usage_overview(7, None, None, None)
+            .unwrap();
+        assert_eq!(ov.api_model_options.len(), 1, "订阅模型的调用不应进入单价弹窗");
+        assert!(ov.api_model_options[0].live);
+        assert!(ov.api_model_options[0].in_window);
+        assert_eq!(ov.api_model_options[0].last_seen, today);
+
+        // 删厂商：配置层清掉，观测层仍保留历史，但不再冒充"当前模型"
+        db.delete_api_provider("api_acme").unwrap();
+        let ov2 = db
+            .query_gateway_usage_overview(7, None, None, None)
+            .unwrap();
+        assert_eq!(ov2.api_model_options.len(), 1);
+        assert!(!ov2.api_model_options[0].live, "厂商已删除，模型必须标记为历史");
+        assert_eq!(ov2.by_tool.len(), 2);
+        let acme = ov2.by_tool.iter().find(|r| r.tool_id == "api_acme").unwrap();
+        assert!(acme.deleted);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn purge_by_scope_and_tool_keeps_older_rows() {
+        let (db, _key, dir) = temp_db("purge-scope");
+        let today = Utc::now().with_timezone(&cst_offset()).date_naive();
+        let today_s = today.format("%Y-%m-%d").to_string();
+        let old_s = (today - Duration::days(20)).format("%Y-%m-%d").to_string();
+        seed_daily(&db, &today_s, "api_acme", "acme-pro", "Acme");
+        seed_daily(&db, &old_s, "api_acme", "acme-pro", "Acme");
+
+        let result = db
+            .purge_gateway_usage(&UsagePurgeRequest {
+                scope: "last7".into(),
+                from_date: None,
+                to_date: None,
+                tool_id: Some("api_acme".into()),
+                agent_id: None,
+                pool_id: None,
+                model: None,
+                include_traces: true,
+                include_pricing: false,
+            })
+            .unwrap();
+        assert_eq!(result.deleted_daily_rows, 1);
+
+        // 范围外的 20 天前那行必须原样保留
+        let ov = db
+            .query_gateway_usage_overview(30, None, None, None)
+            .unwrap();
+        assert_eq!(ov.kpi.total_requests, 1);
+        assert_eq!(ov.trend.last().unwrap().request_count, 0);
+
+        // 幂等：再清一次应当 0 行而不是报错
+        let again = db
+            .purge_gateway_usage(&UsagePurgeRequest {
+                scope: "last7".into(),
+                from_date: None,
+                to_date: None,
+                tool_id: Some("api_acme".into()),
+                agent_id: None,
+                pool_id: None,
+                model: None,
+                include_traces: true,
+                include_pricing: false,
+            })
+            .unwrap();
+        assert_eq!(again.deleted_daily_rows, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn purge_all_with_pricing_drops_entries_without_remaining_calls() {
+        let (db, _key, dir) = temp_db("purge-pricing");
+        let today = beijing_today();
+        seed_daily(&db, &today, "api_acme", "acme-pro", "Acme");
+
+        let mut pricing = HashMap::new();
+        pricing.insert(
+            "acme-pro".to_string(),
+            ApiModelPriceEntry {
+                input_per_1m: 1.0,
+                output_per_1m: 2.0,
+                cache_read_per_1m: None,
+                currency: "USD".into(),
+            },
+        );
+        pricing.insert(
+            "orphan-model".to_string(),
+            ApiModelPriceEntry {
+                input_per_1m: 3.0,
+                output_per_1m: 4.0,
+                cache_read_per_1m: None,
+                currency: "CNY".into(),
+            },
+        );
+        db.save_api_model_pricing(&pricing).unwrap();
+
+        // 孤儿单价（账本里从无调用）也要出现在弹窗清单里，否则永远删不掉
+        let ov = db
+            .query_gateway_usage_overview(7, None, None, None)
+            .unwrap();
+        assert!(ov.api_model_options.iter().any(|o| o.model == "orphan-model"));
+
+        let result = db
+            .purge_gateway_usage(&UsagePurgeRequest {
+                scope: "all".into(),
+                from_date: None,
+                to_date: None,
+                tool_id: None,
+                agent_id: None,
+                pool_id: None,
+                model: None,
+                include_traces: false,
+                include_pricing: true,
+            })
+            .unwrap();
+        assert_eq!(result.deleted_daily_rows, 1);
+        assert_eq!(result.deleted_pricing_entries, 2);
+        assert!(db.get_api_model_pricing().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn estimated_costs_never_mix_currencies() {
+        let (db, _key, dir) = temp_db("currency-bucket");
+        let today = beijing_today();
+        seed_daily(&db, &today, "api_acme", "usd-model", "Acme");
+        seed_daily(&db, &today, "api_acme", "cny-model", "Acme");
+
+        let mut pricing = HashMap::new();
+        pricing.insert(
+            "usd-model".to_string(),
+            ApiModelPriceEntry {
+                input_per_1m: 10.0,
+                output_per_1m: 0.0,
+                cache_read_per_1m: Some(0.0),
+                currency: "USD".into(),
+            },
+        );
+        pricing.insert(
+            "cny-model".to_string(),
+            ApiModelPriceEntry {
+                input_per_1m: 20.0,
+                output_per_1m: 0.0,
+                cache_read_per_1m: Some(0.0),
+                currency: "CNY".into(),
+            },
+        );
+        db.save_api_model_pricing(&pricing).unwrap();
+
+        let ov = db
+            .query_gateway_usage_overview(7, None, None, None)
+            .unwrap();
+        let account = &ov.by_account[0];
+        // 每次调用 input=10 tokens：USD 10/1M*10 = 0.0001，CNY 20/1M*10 = 0.0002
+        assert!((account.estimated_costs["USD"] - 0.0001).abs() < 1e-9);
+        assert!((account.estimated_costs["CNY"] - 0.0002).abs() < 1e-9);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

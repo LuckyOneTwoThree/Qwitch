@@ -98,6 +98,7 @@ describe("UsageBreakdownTable", () => {
         avgTtftMs: 300,
         p95TtftMs: 500,
         avgOutputTps: 30,
+        estimatedCosts: {},
       },
     ];
     const { container } = render(<UsageBreakdownTable rows={rows} maxTokens={100} />);

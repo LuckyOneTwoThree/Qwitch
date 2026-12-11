@@ -63,15 +63,22 @@ pub async fn save_api_provider_cmd(
     Ok(saved)
 }
 
+/// 删除 API 厂商。
+///
+/// `purge_usage` 控制是否同时清除该厂商的历史用量与孤儿单价：
+/// 默认 false —— 观测账本的价值是长期留存，删配置不该顺手删账本；
+/// 但这必须是用户可选项，而不是"根本没得选"。
 #[tauri::command]
 pub async fn delete_api_provider_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
+    purge_usage: Option<bool>,
 ) -> Result<(), String> {
     let db = Arc::clone(&state.db);
     let plugins = Arc::clone(&state.plugins);
     let gateway = Arc::clone(&state.gateway);
+    let purge = purge_usage.unwrap_or(false);
     tokio::task::spawn_blocking(move || {
         // 删库前先取出关联账号，逐个清理网关内存态（账号锁/冷却/路由快照）。
         let account_ids: Vec<String> = db
@@ -82,6 +89,20 @@ pub async fn delete_api_provider_cmd(
             .map(|acc| acc.id)
             .collect();
         db.delete_api_provider(&id).map_err(|e| e.to_string())?;
+        if purge {
+            db.purge_gateway_usage(&crate::storage::usage::UsagePurgeRequest {
+                scope: "all".into(),
+                from_date: None,
+                to_date: None,
+                tool_id: Some(id.clone()),
+                agent_id: None,
+                pool_id: None,
+                model: None,
+                include_traces: true,
+                include_pricing: true,
+            })
+            .map_err(|e| e.to_string())?;
+        }
         for account_id in account_ids {
             gateway.forget_account(&account_id);
         }

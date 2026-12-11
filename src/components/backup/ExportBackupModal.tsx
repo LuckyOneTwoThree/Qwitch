@@ -121,6 +121,11 @@ export function ExportBackupModal({
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
               {t("backup.exportSubtitle")}
             </p>
+            {/* 观测账本只带最近 90 天，这一点此前对用户完全不可见——
+                换机后以为历史全丢了，或误以为备份"恢复了"早已清理过的数据。 */}
+            <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">
+              {t("backup.usageWindowNote")}
+            </p>
           </div>
         </div>
         <button

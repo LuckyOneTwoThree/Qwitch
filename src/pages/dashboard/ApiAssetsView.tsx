@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  Check,
   CheckCircle2,
+  Copy,
   Edit3,
   Eye,
   EyeOff,
@@ -36,6 +38,25 @@ import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { Modal } from "../../components/ui/Modal";
 import { getResolvedLocale, useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
+
+function ProtocolMicroBadge({ protocol }: { protocol: ApiProviderRecord["wireProtocol"] }) {
+  const { dotClass, shortText } =
+    protocol === "anthropic_messages"
+      ? { dotClass: "bg-amber-500/80", shortText: "Anthropic" }
+      : protocol === "openai_responses"
+        ? { dotClass: "bg-indigo-500/80", shortText: "Responses" }
+        : { dotClass: "bg-emerald-500/80", shortText: "OpenAI" };
+
+  return (
+    <span
+      title={protocolShortLabel(protocol)}
+      className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-400 dark:text-zinc-500"
+    >
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
+      <span>{shortText}</span>
+    </span>
+  );
+}
 
 export function ApiAssetsView({
   selectedProviderId,
@@ -89,6 +110,8 @@ export function ApiAssetsView({
   >({});
   const [presetCategory, setPresetCategory] = useState<"all" | ApiProviderPresetCategory>("all");
   const [deleteTarget, setDeleteTarget] = useState<ApiProviderRecord | null>(null);
+  /** 删除厂商时是否连带清除该厂商的历史用量（默认否：账本与配置是两回事） */
+  const [deleteWithUsage, setDeleteWithUsage] = useState(false);
   const [deleteKeyTarget, setDeleteKeyTarget] = useState<AccountSummary | null>(null);
 
   // 追加/编辑 Key 弹窗
@@ -103,6 +126,7 @@ export function ApiAssetsView({
   const [keySaving, setKeySaving] = useState(false);
   const [providerSearch, setProviderSearch] = useState("");
   const [expandedModelInputIds, setExpandedModelInputIds] = useState<Set<string>>(() => new Set());
+  const [copiedEndpointId, setCopiedEndpointId] = useState<string | null>(null);
 
   // 单厂商下手动模型维护：按 provider id 分桶存储，避免「全部厂商」视图下
   // 多个输入框共享同一 state 导致互相串扰
@@ -403,7 +427,7 @@ export function ApiAssetsView({
           <div className="skeleton h-9 w-4/5 rounded-inner" />
         </div>
       ) : apiProviders.length === 0 ? (
-        <div className="rounded-panel border border-zinc-200/70 bg-zinc-50/60 p-5 dark:border-white/[0.06] dark:bg-white/[0.02]">
+        <div className="qwt-dot-grid rounded-panel border border-zinc-200/70 bg-zinc-50/75 p-5 dark:border-white/[0.06] dark:bg-white/[0.02]">
           <div className="mb-4 flex items-center gap-3">
             {/* 品牌形态语言（错位互锁）落点 1/2：
                 图腾的「深色圆核 + 翡翠 45° 楔形」原样用在凭据入口上，
@@ -448,27 +472,28 @@ export function ApiAssetsView({
                 key={preset.id}
                 type="button"
                 onClick={() => openCreateModal(preset.id)}
-                className="surface-card surface-interactive flex flex-col items-start gap-1 p-3 text-left active:scale-[0.99]"
+                className="surface-card surface-interactive flex flex-col items-start gap-1.5 p-3 text-left active:scale-[0.99]"
               >
-                <div className="flex w-full items-center justify-between gap-1.5">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <ApiProviderIcon
-                      presetId={preset.id}
-                      name={preset.name}
-                      accentColor={preset.accentColor}
-                      size="xs"
-                    />
-                    <span className="truncate text-body font-semibold text-zinc-900 dark:text-zinc-100">
-                      {preset.name}
-                    </span>
-                  </div>
-                  <span className="shrink-0 rounded-inner bg-zinc-100 px-1.5 py-0.5 font-mono text-label-xs text-zinc-500 dark:bg-white/[0.06] dark:text-zinc-400">
-                    {protocolShortLabel(preset.wireProtocol)}
+                <div className="flex w-full items-center gap-2">
+                  <ApiProviderIcon
+                    presetId={preset.id}
+                    name={preset.name}
+                    accentColor={preset.accentColor}
+                    size="sm"
+                  />
+                  <span
+                    title={preset.name}
+                    className="min-w-0 flex-1 truncate text-body font-semibold text-zinc-900 dark:text-zinc-100"
+                  >
+                    {preset.name}
                   </span>
                 </div>
-                <span className="line-clamp-1 text-label-xs text-zinc-500 dark:text-zinc-400">
+                <span className="line-clamp-1 w-full text-label-xs text-zinc-500 dark:text-zinc-400">
                   {preset.tagline}
                 </span>
+                <div className="mt-auto flex w-full items-center pt-0.5">
+                  <ProtocolMicroBadge protocol={preset.wireProtocol} />
+                </div>
               </button>
             ))}
           </div>
@@ -543,7 +568,7 @@ export function ApiAssetsView({
                       title={item.name}
                       className={`relative w-full rounded-card px-2.5 py-2 text-left transition-colors active:bg-zinc-900/[0.06] dark:active:bg-white/[0.08] ${
                         isSelected
-                          ? "bg-brand-500/[0.08] before:absolute before:top-1/2 before:left-0 before:h-5 before:w-[3px] before:-translate-y-1/2 before:rounded-full before:bg-brand-500 dark:bg-brand-400/[0.11] dark:before:bg-brand-400"
+                          ? "qwt-rail-active bg-brand-500/[0.08] dark:bg-brand-400/[0.11]"
                           : "hover:bg-zinc-900/[0.035] dark:hover:bg-white/[0.045]"
                       }`}
                     >
@@ -597,7 +622,7 @@ export function ApiAssetsView({
                         </span>
                       </div>
                       <div className="mt-1 flex items-center gap-1.5 pl-6 text-label-xs text-zinc-500 dark:text-zinc-400">
-                        <span>{protocolShortLabel(item.wireProtocol)}</span>
+                        <ProtocolMicroBadge protocol={item.wireProtocol} />
                         {!item.enabled && (
                           <span className="text-zinc-400 dark:text-zinc-500">
                             · {t("common.disabled")}
@@ -685,9 +710,28 @@ export function ApiAssetsView({
                         </div>
                       </div>
                     </div>
-                    <div className="flex min-w-0 items-center gap-1 text-label-xs text-zinc-500 dark:text-zinc-400">
-                      <span className="shrink-0">{t("api.endpointLabel")}</span>
-                      <span className="truncate font-mono">{endpointPreview}</span>
+                    <div className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-zinc-200/80 bg-zinc-50/90 px-2.5 py-1 text-label-xs text-zinc-500 dark:border-white/[0.07] dark:bg-zinc-950/55 dark:text-zinc-400">
+                      <span className="shrink-0 text-zinc-400 dark:text-zinc-500">{t("api.endpointLabel")}</span>
+                      <span className="truncate font-mono text-zinc-700 dark:text-zinc-300">{endpointPreview}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(endpointPreview);
+                          setCopiedEndpointId(provider.id);
+                          window.setTimeout(() => {
+                            setCopiedEndpointId((prev) => (prev === provider.id ? null : prev));
+                          }, 1500);
+                        }}
+                        title={t("common.copied")}
+                        aria-label={t("api.endpointLabel")}
+                        className="ml-0.5 shrink-0 rounded p-0.5 text-zinc-400 transition hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                      >
+                        {copiedEndpointId === provider.id ? (
+                          <Check className="h-3 w-3 text-emerald-500" aria-hidden="true" />
+                        ) : (
+                          <Copy className="h-3 w-3" aria-hidden="true" />
+                        )}
+                      </button>
                     </div>
                   </div>
 
@@ -781,17 +825,25 @@ export function ApiAssetsView({
                     keys.map((acc) => {
                       const keyTest = keyTestResults[acc.id];
                       const isKeyTesting = testingKeyId === acc.id;
+                      const keyEdgeClass =
+                        acc.status === "expired"
+                          ? "border-l-rose-500/75 dark:border-l-rose-400/75"
+                          : acc.status === "risk_paused" || (keyTest && !keyTest.ok)
+                            ? "border-l-amber-500/75 dark:border-l-amber-400/75"
+                            : keyTest?.ok
+                              ? "border-l-emerald-500/70 dark:border-l-emerald-400/70"
+                              : "border-l-zinc-300/70 dark:border-l-zinc-700";
                       return (
                       <div
                         key={acc.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-card bg-zinc-50/90 px-3 py-2 dark:bg-white/[0.03]"
+                        className={`flex flex-wrap items-center justify-between gap-2 rounded-card border-l-2 bg-zinc-50/90 px-3 py-2 transition-colors hover:bg-zinc-100/70 dark:bg-white/[0.03] dark:hover:bg-white/[0.045] ${keyEdgeClass}`}
                       >
                         <div className="flex min-w-0 items-center gap-2.5">
                           <KeyRound className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
                           <span className="truncate text-body font-medium text-zinc-800 dark:text-zinc-100">
                             {acc.label}
                           </span>
-                          <span className="shrink-0 font-mono text-label-xs text-zinc-500 dark:text-zinc-400">
+                          <span className="shrink-0 rounded-md border border-zinc-200/70 bg-white/80 px-1.5 py-0.5 font-mono text-label-xs text-zinc-500 dark:border-white/[0.07] dark:bg-zinc-900/60 dark:text-zinc-400">
                             {acc.uidMasked}
                           </span>
                           {acc.status === "disabled" ? (
@@ -1097,12 +1149,33 @@ export function ApiAssetsView({
         })}
         confirmLabel={t("card.deleteConfirm")}
         danger
-        onCancel={() => setDeleteTarget(null)}
+        extra={
+          <label className="flex items-start gap-2 rounded-card border border-zinc-200 px-2.5 py-2 text-xs text-zinc-700 dark:border-zinc-700 dark:text-zinc-300">
+            <input
+              type="checkbox"
+              checked={deleteWithUsage}
+              onChange={(e) => setDeleteWithUsage(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 shrink-0"
+            />
+            <span>
+              {t("api.deleteProviderPurgeUsage")}
+              <span className="mt-0.5 block text-[11px] text-zinc-500 dark:text-zinc-400">
+                {t("api.deleteProviderPurgeUsageHint")}
+              </span>
+            </span>
+          </label>
+        }
+        onCancel={() => {
+          setDeleteTarget(null);
+          setDeleteWithUsage(false);
+        }}
         onConfirm={() => {
           if (deleteTarget) {
             const id = deleteTarget.id;
+            const purgeUsage = deleteWithUsage;
             setDeleteTarget(null);
-            void deleteApiProvider(id).then((ok) => {
+            setDeleteWithUsage(false);
+            void deleteApiProvider(id, purgeUsage).then((ok) => {
               if (ok && selectedProviderId === id) {
                 onSelectProvider(null);
               }

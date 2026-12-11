@@ -6,7 +6,9 @@ use tauri::Manager;
 use tauri::{AppHandle, State};
 
 use crate::domain::ApiModelPriceEntry;
-use crate::storage::usage::GatewayUsageOverview;
+use crate::storage::usage::{
+    GatewayUsageOverview, UsagePurgeRequest, UsagePurgeResult,
+};
 
 use super::AppState;
 
@@ -49,6 +51,34 @@ pub async fn save_api_model_pricing_cmd(
     tokio::task::spawn_blocking(move || {
         db.save_api_model_pricing(&pricing)
             .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("ERR_USAGE_TASK_FAILED|{e}"))?
+}
+
+/// 删除一条参考单价（显式删除，而不是"把价格改成 0"）。
+#[tauri::command]
+pub async fn delete_api_model_pricing_cmd(
+    state: State<'_, AppState>,
+    model: String,
+) -> Result<bool, String> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        db.delete_api_model_pricing(&model).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("ERR_USAGE_TASK_FAILED|{e}"))?
+}
+
+/// 清理观测账本（聚合行 + 可选明细流水 + 可选孤儿单价）。
+#[tauri::command]
+pub async fn purge_gateway_usage_cmd(
+    state: State<'_, AppState>,
+    request: UsagePurgeRequest,
+) -> Result<UsagePurgeResult, String> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        db.purge_gateway_usage(&request).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("ERR_USAGE_TASK_FAILED|{e}"))?

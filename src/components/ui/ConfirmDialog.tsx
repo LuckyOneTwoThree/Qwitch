@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { AlertTriangle, Loader2, X } from "lucide-react";
 import { Modal } from "./Modal";
 import { useI18n } from "../../i18n";
@@ -10,6 +10,9 @@ export function ConfirmDialog({
   confirmLabel,
   cancelLabel,
   danger = false,
+  confirmDisabled = false,
+  initialFocusRef,
+  extra,
   onConfirm,
   onCancel,
 }: {
@@ -19,6 +22,10 @@ export function ConfirmDialog({
   confirmLabel?: string;
   cancelLabel?: string;
   danger?: boolean;
+  confirmDisabled?: boolean;
+  initialFocusRef?: RefObject<HTMLElement | null>;
+  /** 可选附加内容（勾选项等），插在说明与按钮之间 */
+  extra?: ReactNode;
   onConfirm: () => void | Promise<void>;
   onCancel: () => void;
 }) {
@@ -32,7 +39,7 @@ export function ConfirmDialog({
   const [submitting, setSubmitting] = useState(false);
 
   const handleConfirm = async () => {
-    if (submitting) return;
+    if (submitting || confirmDisabled) return;
     setSubmitting(true);
     try {
       await onConfirm();
@@ -49,7 +56,7 @@ export function ConfirmDialog({
       describedBy={descId}
       role="alertdialog"
       disableClose={submitting}
-      initialFocusRef={danger ? cancelRef : confirmRef}
+      initialFocusRef={initialFocusRef ?? (danger ? cancelRef : confirmRef)}
       maxWidthClass="max-w-md"
     >
       <div className="flex items-start justify-between gap-3">
@@ -83,6 +90,8 @@ export function ConfirmDialog({
         </button>
       </div>
 
+      {extra && <div className="mt-3">{extra}</div>}
+
       <div className="mt-5 flex justify-end gap-2">
         <button
           ref={cancelRef}
@@ -97,7 +106,7 @@ export function ConfirmDialog({
           ref={confirmRef}
           type="button"
           onClick={() => void handleConfirm()}
-          disabled={submitting}
+          disabled={submitting || confirmDisabled}
           className={`btn btn-md shrink-0 whitespace-nowrap ${
             danger ? "btn-danger" : "btn-primary"
           }`}

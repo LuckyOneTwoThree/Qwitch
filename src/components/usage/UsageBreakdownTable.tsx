@@ -30,6 +30,11 @@ function formatDurationMs(ms: number): string {
   return `${Math.round(ms)}ms`;
 }
 
+/** 费用可能同时含多个币种；排序只看量级之和，展示时逐币种分行。 */
+function costMagnitude(row: UsageBreakdownRow): number {
+  return Object.values(row.estimatedCosts ?? {}).reduce((sum, v) => sum + v, 0);
+}
+
 export function UsageBreakdownTable({
   rows,
   maxTokens,
@@ -59,7 +64,7 @@ export function UsageBreakdownTable({
         case "latency":
           return a.avgTtftMs - b.avgTtftMs;
         case "cost":
-          return (a.estimatedCost ?? 0) - (b.estimatedCost ?? 0);
+          return costMagnitude(a) - costMagnitude(b);
         default:
           return 0;
       }
@@ -183,9 +188,15 @@ export function UsageBreakdownTable({
                   {row.avgOutputTps > 0 ? `${formatNumber(row.avgOutputTps)} tok/s` : "—"}
                 </td>
                 <td className="num">
-                  {row.estimatedCost != null && row.costCurrency ? (
-                    <span className="badge badge-info">
-                      {row.costCurrency} {row.estimatedCost.toFixed(4)}
+                  {Object.keys(row.estimatedCosts ?? {}).length > 0 ? (
+                    <span className="inline-flex flex-wrap justify-end gap-1">
+                      {Object.entries(row.estimatedCosts)
+                        .sort(([a], [b]) => a.localeCompare(b))
+                        .map(([currency, amount]) => (
+                          <span key={currency} className="badge badge-info whitespace-nowrap">
+                            {currency} {amount.toFixed(4)}
+                          </span>
+                        ))}
                     </span>
                   ) : row.isApiAsset ? (
                     <span className="text-[11px] text-zinc-400">-</span>

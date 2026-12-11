@@ -114,7 +114,7 @@ interface QwitchContextValue {
   resetSettingsDrafts: () => void;
   apiProviders: ApiProviderRecord[];
   saveApiProvider: (input: SaveApiProviderInput) => Promise<ApiProviderRecord | null>;
-  deleteApiProvider: (id: string) => Promise<boolean>;
+  deleteApiProvider: (id: string, purgeUsage?: boolean) => Promise<boolean>;
   toggleApiProvider: (id: string, enabled: boolean) => Promise<void>;
   testApiProvider: (input: ApiProviderTestInput) => Promise<ApiProviderTestResult>;
   addApiProviderKey: (input: AddApiProviderKeyInput) => Promise<AccountSummary | null>;

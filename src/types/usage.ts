@@ -61,8 +61,20 @@ export interface UsageBreakdownRow {
   avgTtftMs: number;
   p95TtftMs: number;
   avgOutputTps: number;
-  estimatedCost?: number | null;
-  costCurrency?: string | null;
+  /** 费用按币种分桶：`{ USD: 1.2, CNY: 8.9 }`。绝不跨币种相加。 */
+  estimatedCosts: Record<string, number>;
+}
+
+/** 「API 参考单价」弹窗的一条模型条目。 */
+export interface ApiModelOption {
+  model: string;
+  /** 仍被某个存活的 `api_*` 厂商提供 */
+  live: boolean;
+  /** 当前时间窗内是否有调用 */
+  inWindow: boolean;
+  /** 最近一次调用日期（YYYY-MM-DD）；只在单价配置里、从未调用时为空串 */
+  lastSeen: string;
+  price?: ApiModelPriceEntry | null;
 }
 
 export interface GatewayUsageOverview {
@@ -73,5 +85,27 @@ export interface GatewayUsageOverview {
   byPool: UsageBreakdownRow[];
   byAgent: UsageBreakdownRow[];
   byModel: UsageBreakdownRow[];
-  apiModels: string[];
+  /** 按厂商归因；已删除的 api_* 厂商在这里显示 deleted 徽标 */
+  byTool: UsageBreakdownRow[];
+  apiModelOptions: ApiModelOption[];
+}
+
+export type UsagePurgeScope = "today" | "last7" | "last30" | "all" | "range";
+
+export interface UsagePurgeRequest {
+  scope: UsagePurgeScope;
+  fromDate?: string | null;
+  toDate?: string | null;
+  toolId?: string | null;
+  agentId?: string | null;
+  poolId?: string | null;
+  model?: string | null;
+  includeTraces: boolean;
+  includePricing: boolean;
+}
+
+export interface UsagePurgeResult {
+  deletedDailyRows: number;
+  deletedTraceRows: number;
+  deletedPricingEntries: number;
 }

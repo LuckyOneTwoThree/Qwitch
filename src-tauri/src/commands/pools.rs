@@ -1891,8 +1891,7 @@ pub async fn set_agent_tool_models_cmd(
     let gateway = Arc::clone(&state.gateway);
     let ws = run_gated_pool_blocking(move || {
         let gw = gateway.runtime_state();
-        let (pool_id, binding) =
-            resolve_agent_plan_id_and_binding(&db, &master_key, &agent_id)?;
+        let (pool_id, binding) = resolve_agent_plan_id_and_binding(&db, &master_key, &agent_id)?;
         db.set_pool_tool_models_with_reenable(
             &master_key,
             &pool_id,
@@ -1960,8 +1959,7 @@ pub async fn set_agent_tool_models_batch_cmd(
     let gateway = Arc::clone(&state.gateway);
     let ws = run_gated_pool_blocking(move || {
         let gw = gateway.runtime_state();
-        let (pool_id, binding) =
-            resolve_agent_plan_id_and_binding(&db, &master_key, &agent_id)?;
+        let (pool_id, binding) = resolve_agent_plan_id_and_binding(&db, &master_key, &agent_id)?;
         for entry in &entries {
             db.set_pool_tool_models(&master_key, &pool_id, &entry.tool_id, &entry.model_ids)
                 .map_err(|e| {
@@ -2040,8 +2038,7 @@ pub async fn update_agent_tool_schedule_cmd(
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
     let ws = run_gated_pool_blocking(move || {
-        let (pool_id, _binding) =
-            resolve_agent_plan_id_and_binding(&db, &master_key, &agent_id)?;
+        let (pool_id, _binding) = resolve_agent_plan_id_and_binding(&db, &master_key, &agent_id)?;
         db.update_pool_tool_account_schedule(
             &master_key,
             &pool_id,

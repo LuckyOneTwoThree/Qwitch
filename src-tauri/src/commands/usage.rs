@@ -6,9 +6,7 @@ use tauri::Manager;
 use tauri::{AppHandle, State};
 
 use crate::domain::ApiModelPriceEntry;
-use crate::storage::usage::{
-    GatewayUsageOverview, UsagePurgeRequest, UsagePurgeResult,
-};
+use crate::storage::usage::{GatewayUsageOverview, UsagePurgeRequest, UsagePurgeResult};
 
 use super::AppState;
 
@@ -64,7 +62,8 @@ pub async fn delete_api_model_pricing_cmd(
 ) -> Result<bool, String> {
     let db = Arc::clone(&state.db);
     tokio::task::spawn_blocking(move || {
-        db.delete_api_model_pricing(&model).map_err(|e| e.to_string())
+        db.delete_api_model_pricing(&model)
+            .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("ERR_USAGE_TASK_FAILED|{e}"))?
@@ -77,11 +76,9 @@ pub async fn purge_gateway_usage_cmd(
     request: UsagePurgeRequest,
 ) -> Result<UsagePurgeResult, String> {
     let db = Arc::clone(&state.db);
-    tokio::task::spawn_blocking(move || {
-        db.purge_gateway_usage(&request).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| format!("ERR_USAGE_TASK_FAILED|{e}"))?
+    tokio::task::spawn_blocking(move || db.purge_gateway_usage(&request).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("ERR_USAGE_TASK_FAILED|{e}"))?
 }
 
 #[tauri::command]

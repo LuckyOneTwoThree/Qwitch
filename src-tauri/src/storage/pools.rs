@@ -1356,9 +1356,7 @@ impl QwitchDatabase {
         let mut unbound_legacy_ids: Vec<String> = Vec::new();
         let mut bound_groups: HashMap<String, Vec<AccountPool>> = HashMap::new();
         for lp in legacy_pools {
-            let has_refs = refs_by_legacy_id
-                .get(&lp.id)
-                .is_some_and(|v| !v.is_empty());
+            let has_refs = refs_by_legacy_id.get(&lp.id).is_some_and(|v| !v.is_empty());
             if !has_refs {
                 unbound_legacy_ids.push(lp.id);
                 continue;
@@ -1428,7 +1426,10 @@ impl QwitchDatabase {
                     .optional()?
                     .unwrap_or(false);
                 let final_slug = if slug_in_use {
-                    format!("{target_slug}-{}", &Uuid::new_v4().simple().to_string()[..4])
+                    format!(
+                        "{target_slug}-{}",
+                        &Uuid::new_v4().simple().to_string()[..4]
+                    )
                 } else {
                     target_slug
                 };
@@ -4088,13 +4089,8 @@ mod tests {
             ],
         )
         .expect("set trae models");
-        db.set_pool_tool_models(
-            &key,
-            pool_id,
-            "workbuddy",
-            &["workbuddy/glm-5".to_string()],
-        )
-        .expect("set wb models");
+        db.set_pool_tool_models(&key, pool_id, "workbuddy", &["workbuddy/glm-5".to_string()])
+            .expect("set wb models");
         db.update_pool_tool_account_schedule(
             &key,
             pool_id,
@@ -4129,13 +4125,8 @@ mod tests {
         assert!(!trae_1.enabled);
 
         // 重新写入模型后测试 scope = "all"
-        db.set_pool_tool_models(
-            &key,
-            pool_id,
-            "workbuddy",
-            &["workbuddy/glm-5".to_string()],
-        )
-        .expect("re-set wb models");
+        db.set_pool_tool_models(&key, pool_id, "workbuddy", &["workbuddy/glm-5".to_string()])
+            .expect("re-set wb models");
         db.clear_plan_config(pool_id, "all")
             .expect("clear all config");
         let reset_pool = db
@@ -4145,7 +4136,10 @@ mod tests {
             .find(|p| p.id == pool_id)
             .expect("default pool still exists");
         assert!(reset_pool.model_policies.is_empty());
-        assert!(reset_pool.members.iter().all(|m| m.supported_models.is_empty()));
+        assert!(reset_pool
+            .members
+            .iter()
+            .all(|m| m.supported_models.is_empty()));
         assert_eq!(reset_pool.strategy, PoolStrategy::Order);
         assert!(reset_pool.skip_active_client_account);
         assert_eq!(reset_pool.cooldown_seconds, 60);
@@ -4283,12 +4277,11 @@ mod redaction_tests {
 
         // 自定义方案可删除
         db.delete_pool(&cloned.id).expect("delete custom plan");
-        assert!(
-            !db.list_pools(&key, &HashMap::new())
-                .expect("list pools")
-                .iter()
-                .any(|p| p.id == cloned.id)
-        );
+        assert!(!db
+            .list_pools(&key, &HashMap::new())
+            .expect("list pools")
+            .iter()
+            .any(|p| p.id == cloned.id));
 
         // 3) 幂等迁移：重复执行 migrate_dedicated_pools_to_plans 结果稳定且保留默认方案
         db.migrate_dedicated_pools_to_plans(&key)

@@ -818,22 +818,27 @@ impl QwitchDatabase {
         let (from_date, to_date): (Option<String>, Option<String>) = match scope {
             UsagePurgeScope::All => (None, None),
             UsagePurgeScope::Today => (Some(fmt(today)), Some(fmt(today))),
-            UsagePurgeScope::Last7Days => (
-                Some(fmt(today - Duration::days(6))),
-                Some(fmt(today)),
-            ),
-            UsagePurgeScope::Last30Days => (
-                Some(fmt(today - Duration::days(29))),
-                Some(fmt(today)),
-            ),
+            UsagePurgeScope::Last7Days => (Some(fmt(today - Duration::days(6))), Some(fmt(today))),
+            UsagePurgeScope::Last30Days => {
+                (Some(fmt(today - Duration::days(29))), Some(fmt(today)))
+            }
             UsagePurgeScope::Range => {
                 let from_raw = req.from_date.as_deref().unwrap_or("").trim();
-                let from = chrono::NaiveDate::parse_from_str(from_raw, "%Y-%m-%d")
-                    .map_err(|_| StorageError::Validation("ERR_USAGE_PURGE_BAD_RANGE|from".into()))?;
-                let to = match req.to_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    Some(raw) => chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d").map_err(|_| {
-                        StorageError::Validation("ERR_USAGE_PURGE_BAD_RANGE|to".into())
-                    })?,
+                let from =
+                    chrono::NaiveDate::parse_from_str(from_raw, "%Y-%m-%d").map_err(|_| {
+                        StorageError::Validation("ERR_USAGE_PURGE_BAD_RANGE|from".into())
+                    })?;
+                let to = match req
+                    .to_date
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw) => {
+                        chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d").map_err(|_| {
+                            StorageError::Validation("ERR_USAGE_PURGE_BAD_RANGE|to".into())
+                        })?
+                    }
                     None => today,
                 };
                 if from > to {
@@ -845,10 +850,26 @@ impl QwitchDatabase {
             }
         };
 
-        let tool = req.tool_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let agent = req.agent_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let pool = req.pool_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let model = req.model.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let tool = req
+            .tool_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let agent = req
+            .agent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let pool = req
+            .pool_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let model = req
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
 
         // 单价在读事务前先取，避免在持锁期间再进 `get_api_model_pricing`（会自锁死）。
         let pricing_before = if req.include_pricing {
@@ -2044,7 +2065,11 @@ mod tests {
         let ov = db
             .query_gateway_usage_overview(7, None, None, None)
             .unwrap();
-        assert_eq!(ov.api_model_options.len(), 1, "订阅模型的调用不应进入单价弹窗");
+        assert_eq!(
+            ov.api_model_options.len(),
+            1,
+            "订阅模型的调用不应进入单价弹窗"
+        );
         assert!(ov.api_model_options[0].live);
         assert!(ov.api_model_options[0].in_window);
         assert_eq!(ov.api_model_options[0].last_seen, today);
@@ -2055,9 +2080,16 @@ mod tests {
             .query_gateway_usage_overview(7, None, None, None)
             .unwrap();
         assert_eq!(ov2.api_model_options.len(), 1);
-        assert!(!ov2.api_model_options[0].live, "厂商已删除，模型必须标记为历史");
+        assert!(
+            !ov2.api_model_options[0].live,
+            "厂商已删除，模型必须标记为历史"
+        );
         assert_eq!(ov2.by_tool.len(), 2);
-        let acme = ov2.by_tool.iter().find(|r| r.tool_id == "api_acme").unwrap();
+        let acme = ov2
+            .by_tool
+            .iter()
+            .find(|r| r.tool_id == "api_acme")
+            .unwrap();
         assert!(acme.deleted);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -2144,7 +2176,10 @@ mod tests {
         let ov = db
             .query_gateway_usage_overview(7, None, None, None)
             .unwrap();
-        assert!(ov.api_model_options.iter().any(|o| o.model == "orphan-model"));
+        assert!(ov
+            .api_model_options
+            .iter()
+            .any(|o| o.model == "orphan-model"));
 
         let result = db
             .purge_gateway_usage(&UsagePurgeRequest {

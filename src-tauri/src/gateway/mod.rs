@@ -937,10 +937,7 @@ impl GatewayRuntime {
 
         if let Some(ref winner) = final_member {
             if pool.affinity_mode != crate::domain::AffinityMode::Off {
-                let aff_key = format!(
-                    "{}::{}::{}",
-                    pool.id, effective_model, affinity_session_key
-                );
+                let aff_key = format!("{}::{}::{}", pool.id, effective_model, affinity_session_key);
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 record_affinity_inner(&mut g, aff_key, winner.account_id.clone());
             }
@@ -1466,10 +1463,7 @@ fn record_affinity_inner(g: &mut GatewayInner, key: String, account_id: String) 
 
 /// 将会话亲和性键按调用方 Agent 隔离，避免多个 Agent 共享同一方案时
 /// 无 session header 的默认会话互相串号。
-fn scoped_affinity_session_key(
-    agent: Option<TargetAgentId>,
-    session_key: Option<&str>,
-) -> String {
+fn scoped_affinity_session_key(agent: Option<TargetAgentId>, session_key: Option<&str>) -> String {
     let raw = session_key
         .map(str::trim)
         .filter(|s| !s.is_empty())

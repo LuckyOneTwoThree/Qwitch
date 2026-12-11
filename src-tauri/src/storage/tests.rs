@@ -1964,7 +1964,9 @@ fn migrate_dedicated_pools_to_plans_dedupes_bindings_and_drops_unbound_legacy() 
             extra: HashMap::new(),
         },
     };
-    let wb = db.upsert_account(&mk, None, &env("workbuddy", "u_wb")).expect("wb");
+    let wb = db
+        .upsert_account(&mk, None, &env("workbuddy", "u_wb"))
+        .expect("wb");
     let qoder = db
         .upsert_account(&mk, None, &env("qoder_cn", "u_qoder"))
         .expect("qoder");
@@ -2020,7 +2022,10 @@ fn migrate_dedicated_pools_to_plans_dedupes_bindings_and_drops_unbound_legacy() 
         .filter(|p| p.id.starts_with("pool-agent-"))
         .map(|p| p.id.as_str())
         .collect();
-    assert!(leftovers.is_empty(), "旧专属池应全部消失，仍残留: {leftovers:?}");
+    assert!(
+        leftovers.is_empty(),
+        "旧专属池应全部消失，仍残留: {leftovers:?}"
+    );
 
     let default_plan = pools
         .iter()
@@ -2048,7 +2053,10 @@ fn migrate_dedicated_pools_to_plans_dedupes_bindings_and_drops_unbound_legacy() 
         .iter()
         .find(|b| b.agent_id.as_str() == "mimo")
         .expect("mimo binding");
-    assert_eq!(dsh.mounted_pool_ids, vec![crate::storage::pools::DEFAULT_PLAN_ID.to_string()]);
+    assert_eq!(
+        dsh.mounted_pool_ids,
+        vec![crate::storage::pools::DEFAULT_PLAN_ID.to_string()]
+    );
     assert_eq!(
         mimo.mounted_pool_ids,
         vec![crate::storage::pools::DEFAULT_PLAN_ID.to_string()],
@@ -2062,7 +2070,8 @@ fn migrate_dedicated_pools_to_plans_dedupes_bindings_and_drops_unbound_legacy() 
 
     // 幂等：再跑一次不应新增方案
     let before = pools.len();
-    db.migrate_dedicated_pools_to_plans(&mk).expect("migrate again");
+    db.migrate_dedicated_pools_to_plans(&mk)
+        .expect("migrate again");
     let after = db
         .list_pools_with_candidates(&cands, &HashMap::new())
         .expect("pools after");

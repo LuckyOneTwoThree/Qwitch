@@ -53,7 +53,7 @@ Qwitch brings multi-tool account assets, a local multi-protocol gateway, and Age
 - **Local Vault**: Accounts, AES-256-GCM encrypted credentials, quota snapshots, usage metrics, and action logs live in local SQLite; the master key prefers your OS keychain, with encrypted full-asset backup and cross-machine migration.
 - **Local Gateway**: Listens only on `127.0.0.1:8187` (off by default), translates bidirectionally between OpenAI Chat, OpenAI Responses, and Anthropic Messages with long-stream keepalive, and routes via per-tool pools with per-agent tokens—never silently substituting tools or swapping models.
 - **Agent Wiring**: Writes config transactionally for 8 built-in desktop/CLI Agents (Claude Code CLI, Codex CLI & Desktop, OpenCode, Claude Desktop, DeepSeek Harness, MiMo Code, MiniMax Code, ZCode) plus declarative plugins (e.g. Zed, Qoder) with encrypted backups, post-write self-checks, and clean restore.
-- **Plugin Architecture V2**: All 10 built-in subscription tools and 8 built-in Agents share one manifest and compatibility engine and can be added, disabled, removed, or reordered in the Plugin Center; external plugins (directory / `.zip` / declarative `.json`) stay disabled by default.
+- **Plugin Architecture V2**: Built-in subscription tools and built-in Agents share one manifest and compatibility engine and can be added, disabled, removed, or reordered in the Plugin Center; external plugins (directory / `.zip` / declarative `.json`) stay disabled by default.
 
 Built for people juggling multiple AI tools, accounts, or desktop/CLI Agents. If you only use one account in one official client, it won't add much. Qwitch intentionally does not do cloud sync, team sharing, remote gateways, or bulk registration, and never bypasses platform billing or limits.
 
@@ -126,12 +126,12 @@ Desktop switching is transactional: stop client → encrypt & back up current se
 
 The local Plugin Center (**Settings → Plugins**) manages both built-in and external **Ingress** (additional clients) and **Egress** (additional subscriptions/API upstreams) plugins in declarative or script form:
 
-- **Flexible installation**: Install external plugins from a local directory, `.zip` archive, or single declarative `.json` file (`schemaVersion: 2`, with `minQwitchVersion` checks and ZIP path-traversal, symlink, size, and depth guards).
+- **Flexible installation**: Install external plugins from a local directory, `.zip` archive, or single declarative `.json` file (`schemaVersion` follows `plugins::MANIFEST_SCHEMA_VERSION`, with `minQwitchVersion` checks and ZIP path-traversal, symlink, size, and depth guards).
 - **Modular built-ins**: Built-in subscription tools and Agents can be added, disabled, removed (with optional residual data purge), and reordered directly in the Plugin Center.
 - **Dual script modes**: Egress script plugins support both **subprocess** (short-lived per-call) and **daemon** (long-lived pooled process with multiplexing, idle reclaim, and clean shutdown on disable/uninstall/exit).
 - **Security hardening**: External plugins are disabled by default and require a native OS confirmation dialog on install; directories are pinned by content SHA-256 and verified on startup and before every invocation; write permissions (cold switch / daily claim) default to deny with sliding-window rate limits and audit logging; external Ingress slugs colliding with built-in Agents are blocked; cross-pool isolation rejects unmounted external Ingress (403); declarative patches are restricted to `.json` / `.jsonc`.
 
-See official plugins in [`qwitch-plugins/`](qwitch-plugins/) (`ingress/zed`, `ingress/qoder`, `egress/codex-sub`), examples in [`examples/plugins/`](examples/plugins/), and the full architecture in [`docs/PLUGIN_ARCHITECTURE_DESIGN.md`](docs/PLUGIN_ARCHITECTURE_DESIGN.md).
+See official plugins in [`qwitch-plugins/`](qwitch-plugins/) (`ingress/zed`, `ingress/qoder`, `egress/codex-sub`) and the full architecture in [`docs/PLUGIN_ARCHITECTURE_DESIGN.md`](docs/PLUGIN_ARCHITECTURE_DESIGN.md).
 
 ### Routing Observability & Usage Dashboard
 
@@ -407,7 +407,7 @@ Qwitch/
 │     ├─ providers/          # 10 built-in subscription providers (manifest / adapter / egress / discoverer / paths)
 │     ├─ gateway/            # Local multi-protocol gateway (ir.rs 3-protocol IR / scheduler.rs / textcalls.rs / keepalive)
 │     ├─ plugins/            # Plugin architecture V2: manifest / registry / compat engine / installer / subprocess & daemon host
-│     ├─ agent_wiring/       # 8 built-in Agent discovery, transactional writes, backup/restore, drift check & PID reconciliation
+│     ├─ agent_wiring/       # Facade for built-in Agent wiring (implemented in plugins/ingress): discovery, transactional writes, backup/restore & drift checks
 │     ├─ adapter/            # Shared adapter traits + external JSON-RPC protocol
 │     ├─ scheduler/          # Serial anti-rate-limit scheduler & credential keepalive
 │     ├─ platform/           # Keychain / process / paths / autostart / custom CA
@@ -416,13 +416,12 @@ Qwitch/
 │     ├─ update.rs           # GitHub Releases update checker & verifier
 │     └─ i18n.rs             # Trilingual native tray menu, OS dialogs & structured error codes
 ├─ qwitch-plugins/           # Official declarative / external plugins (ingress/zed, ingress/qoder, egress/codex-sub)
-├─ examples/plugins/         # Ingress / Egress plugin examples
-├─ scripts/                  # Troubleshooting, migration, i18n/UI audit & docs generation scripts
+├─ scripts/                  # Troubleshooting, migration, i18n/UI/docs audit & generation scripts
 ├─ docs/                     # Design docs, ERROR_CODES.md, I18N_GUIDE.md, UI_SYSTEM.md, assets/, and archive/
 └─ .github/workflows/        # Dual-platform CI gates + Release pipeline
 ```
 
-The backend registers **109 IPC commands**, all explicitly allowlisted in `build.rs` and `capabilities/*.json`; `main` and `tray` permissions are kept 1:1 aligned and guarded by `tests/command_acl.rs`.
+Every backend IPC command is declared in `lib.rs` (`generate_handler!`) and explicitly allowlisted in `build.rs` and `capabilities/*.json`; `main` and `tray` permissions are kept 1:1 aligned and guarded by `tests/command_acl.rs`.
 
 </details>
 
@@ -432,16 +431,15 @@ The backend registers **109 IPC commands**, all explicitly allowlisted in `build
 | --- | --- |
 | [Docs Index](docs/INDEX.md) | Status of every document (current / reference / design / generated / archived) and known sync gaps |
 | [Changelog](CHANGELOG.md) | Per-release additions, fixes, breaking changes, and upgrade notes |
-| [Error Codes](docs/ERROR_CODES.md) | Trilingual reference for all 596 backend `ERR_*` codes (generated by `npm run docs:i18n`) |
+| [Error Codes](docs/ERROR_CODES.md) | Trilingual reference for every backend `ERR_*` code (generated by `npm run docs:i18n`) |
 | [i18n Guide](docs/I18N_GUIDE.md) | Trilingual dictionary layout, pluralization/interpolation rules, and CI gates |
 | [UI Design System](docs/UI_SYSTEM.md) | Color tokens, typography, spacing, and component rules |
 | [Plugin Architecture](docs/PLUGIN_ARCHITECTURE_DESIGN.md) | Dual-end plugin model, manifest contract, trust & install flow, compatibility engine |
-| [API Assets Design](docs/API_ASSETS_DESIGN.md) | Multi-provider API assets, 43 presets, and multi-key pooling |
-| [Architecture & Baseline](docs/ARCHITECTURE.md) | Scope, module boundaries, rate-limit policy, non-goals, and roadmap |
-| [Core Contracts & Schema](docs/CORE_DESIGN.md) | Domain models, Rust traits, JSON-RPC protocol, SQLite schema, IPC contracts |
+| [API Assets Design](docs/API_ASSETS_DESIGN.md) | Multi-provider API assets, preset catalog, and multi-key pooling |
+| [Architecture & Baseline](docs/ARCHITECTURE.md) | Scope, module boundaries, rate-limit policy, non-goals, and evolution |
+| [Core Contracts & Schema](docs/CORE_DESIGN.md) | Domain state machines, rate-limit flows, and pointers to source-of-truth code |
 | [Built-in Adapter Spec](docs/ADAPTER_SPEC.md) | Local paths, encryption formats, upstream APIs, and idempotency rules |
 | [Pool & Gateway Architecture](docs/POOL_GATEWAY_DESIGN.md) | Account pools, protocol translation, upstream auth, and Agent wiring |
-| [Product & UX Spec](docs/POOL_GATEWAY_PRD_UX.md) | Information architecture, Agent wiring, routing trace, and tray UX |
 | [Archive](docs/archive/) | Release audits, diagnostics, optimization roadmaps, and UI reviews |
 
 ## Current Limitations

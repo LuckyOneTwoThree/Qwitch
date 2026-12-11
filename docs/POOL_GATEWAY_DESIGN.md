@@ -2,7 +2,7 @@
 
 > **文档状态**：设计基线（支撑产品原型审阅与后续分期落地）  
 > **适用版本**：v0.5.1 已落地（原 v0.6.x 规划基线，已在 0.5.1 代码库实现网关/号池/挂载）  
-> **关联文档**：[架构与基线设计](ARCHITECTURE.md) · [核心契约与数据模型](CORE_DESIGN.md) · [内置适配器规范](ADAPTER_SPEC.md) · [号池网关 PRD 与 UX 规范](POOL_GATEWAY_PRD_UX.md)
+> **关联文档**：[架构与基线设计](ARCHITECTURE.md) · [核心契约与数据模型](CORE_DESIGN.md) · [内置适配器规范](ADAPTER_SPEC.md) · [插件架构设计](PLUGIN_ARCHITECTURE_DESIGN.md)
 
 ---
 
@@ -28,15 +28,23 @@
 3. **Loopback 隔离与反重绑定**：网关仅绑定 `127.0.0.1:<port>`（默认 `8187`），强校验 `Host` 头与绑定专属 Token（`qwitch-bind-<token>`），拦截浏览器 `Origin` / `Sec-Fetch-*` 跨域与 DNS Rebinding 请求（`403`）。
 4. **IPC 最小权限延续**：前端永远不传递任意配置文件写入路径；目标 Agent 的探测、读写、备份与还原均由 Rust 后端硬编码白名单目录或受控环境变量解析完成，并按 `main` / `tray` 窗口拆分 capability。
 
+### 1.3 两条产品原则（从已归档交互稿提炼，不得推翻）
+
+这两条是产品取舍而非实现细节，交互稿可以不看，但结论必须守住：
+
+1. **模型显式直出，网关绝不私自换模型。** 客户端干活时选中的模型是首要语义，网关只能在「具备该模型的账号之间」切号；任何"降级到别的模型"的行为都视为缺陷。这就是锁模逻辑存在的原因。
+2. **禁止跨工具比对「剩余百分比」。** Trae 按次数、WorkBuddy 按可攒积分、Qoder 按每日刷新额度、API Key 按余额，量纲不同，跨工具比百分比等于比苹果和橘子。因此调度分两层：跨工具/跨档只走 `T1 → T2 → T3` 与编排顺位（API Key 锁 T3 兜底），**只有同工具多账号之间**才按 `quota_snapshots` 水位竞争。
+
+> 完整交互推演见归档件 `docs/archive/POOL_GATEWAY_PRD_UX.md`（仅作历史背景，其中导航结构与 Agent 数量已过时）。
+
 ---
 
-## 2. 总体架构（路线 C：纯 Rust 稳核心 + 极简 OpenCode 凭据桥接宿主）
+## 2. 总体架构（路线 C：纯 Rust 稳核心 + 钉扎子进程插件桥）
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
-│  1. 目标 Agent 挂载层（纯 Rust: src-tauri/src/agent_wiring/）              │
-│     Codex 桌面版 · Claude 桌面版 · DeepSeek Harness · OpenCode ·           │
-│     MiMo Code · ZCode · 通用标准端点（6 大客户端 + 环境变量导出）          │
+│  1. 目标 Agent 挂载层（适用实现：src-tauri/src/plugins/ingress/）          │
+│     内置入口插件清单见 create_builtin_ingress_plugins()，agent_wiring/ 仅门面│
 │     职责：配置探测 · Stash 原值备份 · 最小键注入 · Drift 漂移检测 · 还原   │
 └───────────────────────────────────▲────────────────────────────────────────┘
                                     │ HTTP 127.0.0.1:8187 (Loopback + 随机 Token)
@@ -51,11 +59,12 @@
                           │                               │
                           ▼                               ▼
 ┌────────────────────────────────────┐   ┌───────────────────────────────────┐
-│ 3A. Rust 原生标准上游（零运行时）   │   │ 3B. 原生私有协议 & 外部插件桥     │
-│ • 多厂商 API 资产（api_<slug>）    │   │ • 7 个内置订阅 Rust 原生协议       │
-│   显式协议 + 同厂商多 Key 池 + T1  │   │   （Trae / WorkBuddy / Qoder /    │
-│ • 协议干净的原生内置订阅           │   │    MiniMax / Lobster / 豆包 / 码道）│
-│   （MiniMax / WorkBuddy 等直连）   │   │ • 外部插件按需走 NDJSON 子进程桥   │
+│ 3A. Rust 原生标准上游（零运行时）   │   │ 3B. 订阅私有协议 & 外部插件桥     │
+│ • 多厂商 API 资产（api_<slug>）    │   │ • 内置订阅厂商                     │
+│   显式协议 + 同厂商多 Key 池 + T1  │   │   （providers/<tool_id>/egress.rs  │
+│ • 协议干净的原生内置订阅           │   │    实现各自私有协议，清单见        │
+│   （MiniMax / WorkBuddy 等直连）   │   │    providers/mod.rs 的 ALL）       │
+│                                    │   │ • 外部插件按需走钉扎子进程桥       │
 └────────────────────────────────────┘   └───────────────────────────────────┘
 ```
 
@@ -103,7 +112,7 @@ pub enum IrPart {
    - 仅保留 `supported_models` 包含 `requested_model` 的账号成员；
    - 排除 `enabled == false`、`accounts.status != Active`、处于运行时 `cooldown_until_ms > now` 的成员；
    - 若池策略 `skip_active_client_account == true`，跳过 `is_active_on_client == true` 的成员；
-   - 若 `fallback_api_key_enabled == false`，排除 `tool_id == "custom_api_key"`；
+   - 若 `fallback_api_key_enabled == false`，排除兜底成员（历史 `custom_api_key`，以及用户主动降到 T3 的 `api_*` 账号；判定口径见 `src-tauri/src/domain/api_providers.rs` 的 `is_fallback_api_key_member`）；
    - 强制排除 `codearts` 中标记为 `client_readonly` 的只读监控账号（防一次性 refresh token 互废）。
    - 若主模型无可用成员：**默认严格报错拒绝私自换模型**；仅当用户在该模型的 `PoolModelPolicy` 显式配置了 `fallback_model_id` 时才转入备用模型轨道并透明记录日志。
 2. **两层排序（梯队优先 × 梯队内策略）**：
@@ -130,7 +139,7 @@ pub enum IrPart {
 - **绝不复用 `AntiRiskScheduler.queue_lock`**：现有的 `AntiRiskScheduler` 是单队列 + 1.5~3.5s 随机抖动的串行防风控队列（见 [scheduler/mod.rs](../src-tauri/src/scheduler/mod.rs)）。网关长连接 SSE 推理必须并发异步执行，不能被批量签到/查额阻塞，也不能反过来阻塞查额。
 - **共享 `RefreshSingleFlight`**：按 `account_id` 粒度建立内存级异步单飞表 `DashMap<AccountId, Arc<Mutex<()>>>`（或 `tokio::sync::Notify` 广播结果），确保「网关并发请求」与「用户手动刷新额度」同一时刻不会对同一账号发出两次 `refresh_credential`。
 
-### 3.4 极简 OpenCode 凭据桥接宿主（`host.mjs`）
+### 3.4 外部插件子进程桥（`src-tauri/src/plugins/subprocess.rs`）
 
 - **协议裁剪**：基于 stdio 行级 NDJSON RPC（参考 `magpie/internal/plugin/host.js` 的背压与取消机制，剔除 MCP / 中间件 / 搜索 / Pi 扩展等无关模块），仅保留：
   - `init`：加载已通过 Qwitch 哈希信任校验的插件入口；
@@ -143,9 +152,9 @@ pub enum IrPart {
 
 ---
 
-## 4. 7 大上游订阅接入矩阵与约束
+## 4. 上游订阅接入矩阵与约束
 
-全部 7 个内置工具账号均可直接作为号池成员源，同时支持「通用标准 API Key（OpenAI / Anthropic / Gemini 兼容）」作为稳态兜底：
+内置订阅厂商的清单与顺序以 `src-tauri/src/providers/mod.rs` 的 `ALL` 为准，均可直接作为号池成员源；API 资产（`api_*`）与历史 `custom_api_key` 走标准 HTTP 出口，同样可入池参与调度（兜底口径见 §3.2）：
 
 | 上游工具 (`tool_id`) | 通道策略 | 参考来源 / 模块 | Qwitch 凭据桥接字段 | 关键约束与工程对策 |
 | --- | --- | --- | --- | --- |
@@ -156,11 +165,16 @@ pub enum IrPart {
 | **Trae CN** (`trae_cn`) | **Rust 原生 SSE** | `providers/trae_cn/adapter.rs` + `storage/model_discovery.rs` | `Cloud-IDE-JWT` + `trae_device.json` | 强绑定账号级设备身份（`x-device-*`），严格复用 `trae_device.json`；实时模型探测对齐 `batch_get_detail_param` / `get_detail_param` 回退；建议开启活跃号互斥 |
 | **豆包工作** (`doubaowork`) | **Rust 原生 HTTP/SSE** | `providers/doubaowork/{adapter,egress}.rs` | Cookie (`sessionid` / `sid_tt`) + `UniParams` | 字节 AGW 私有流式协议；原生支持会话初始化、增量 SSE/非流式响应、响应后异步清理临时会话，并从本机缓存目录读取模型清单 |
 | **华为云码道** (`codearts`) | **Rust 原生签名上游** | `providers/codearts/adapter.rs` + `gateway/mod.rs` | `accessKey` / `secretKey` / `securityToken`（区分 `client_readonly` / `isolated_oauth`） | 华为云 `SDK-HMAC-SHA256` 签名上游（支持 `.myhuaweicloud.cn` 回退）；`client_readonly` 可入池但不主动消耗客户端一次性 `refreshToken`（遇到 `APIG.0602` 过期仅尝试本机磁盘只读重同步），`isolated_oauth` 走单飞 DPoP 刷新；遇到 `TM.00001041` 并发限流做短冷却 |
+| **Codex 订阅** (`codex_sub`) | **Rust 原生 OpenAI Responses** | `providers/codex_sub/{adapter,egress,paths}.rs` | `$CODEX_HOME`（默认 `~/.codex`）下 `auth.json` 的 `access_token` / `refresh_token`，以及 `chatgpt_account_id` | 出口固定为 `chatgpt.com/backend-api/codex/responses`，必须带 `ChatGPT-Account-Id` 头；清单声明 `must_stream`、`requires_instructions`、`disallow_store`、推理模型剥离 `temperature`；刷新提前量为 5 分钟，当前活跃账号刷新后会回写 `auth.json`；OAuth 本机回调固定端口见 `CODEX_CALLBACK_PORT` |
+| **GitHub Copilot** (`github_copilot`) | **Rust 原生 OpenAI Chat** | `providers/github_copilot/{adapter,egress,paths}.rs` | 本机 `apps.json` / `hosts.json`（或 gh CLI `hosts.yml`）中的 GitHub OAuth token | 长期 OAuth token 必须先用 `copilot_internal/v2/token` 换短期 Copilot token，进程内缓存并在过期前 60s 重新交换；请求需带 `Copilot-Integration-Id` / `Editor-Version` 等编辑器身份头；`token_switch: never` 且 `supports_client_switch = false`（客户端是 VS Code，不做冷切换）；额度按 Premium Requests 计 |
+| **Claude 订阅** (`claude_sub`) | **合规模式（不参与网关推理）** | `providers/claude_sub/{adapter,egress,paths}.rs` | `$CLAUDE_CONFIG_DIR`（默认 `~/.claude`）下 `.credentials.json` 的 OAuth `access_token` | `wire_protocols` 为空、`egress` 直接返回 `ERR_CLAUDE_SUB_COMPLIANCE_ONLY`：按 Anthropic 消费者条款只提供 5h/7d 额度查询与本机账号切换，跨工具网关池明确不路由；OAuth 登录依赖本机 Claude Code CLI；模型目录为空 |
 | **通用标准 API Key** (`custom_api_key`) | **Rust 原生** | `gateway/mod.rs` | API Key + Base URL + Protocol | 零外部依赖、零风控风险；支持放号池末位做免费额度耗尽后的自动兜底 |
 
 ---
 
-## 5. 6 大消费端 Agent 挂载规范（Stash + Drift + 无损还原）
+## 5. 消费端 Agent 挂载规范（Stash + Drift + 无损还原）
+
+内置入口插件的完整清单以 `src-tauri/src/plugins/ingress/mod.rs` 的 `create_builtin_ingress_plugins()` 为准；下文的防坑要点按插件实现补充，新增或改名时同步本表（见 [AGENTS.md](../AGENTS.md) §5）。
 
 所有 Agent 挂载均遵循**四步事务**：`探测 (Detect) → 备份原值 (Stash) → 最小键写入 (Wire) → 漂移校验 (Drift Check)`。解绑时根据 Stash 精确还原。
 
@@ -222,112 +236,75 @@ pub enum IrPart {
 - **接入协议**：Anthropic Messages（`http://127.0.0.1:<port>`）。
 - **核心规范**：注入 Anthropic 兼容网关地址与绑定令牌；修改模型清单或网关端口后支持从 Qwitch 优雅重启桌面客户端生效。
 
----
+### 5.7 Claude Code CLI (`claude_code`)
+- **配置文件**：`$CLAUDE_CONFIG_DIR`（默认 `~/.claude`）下的 `settings.json`。
+- **接入协议**：Anthropic Messages；base_url **只写到** `http://127.0.0.1:<port>`（不带 `/v1`），CLI 会自行追加 `/v1/messages`。
+- **写入内容**：`env.ANTHROPIC_BASE_URL`、`env.ANTHROPIC_AUTH_TOKEN`，有默认模型时再写 `env.ANTHROPIC_MODEL`。
+- **核心规范（防坑要点）**：
+  1. 解绑只删这三个键，`env` 变空则整块移除，用户其它设置（如 `permissions`）原样保留。
+  2. base_url 以 `/v1` 结尾会被写后自检直接拒绝（`ERR_CLAUDE_CODE_SELFCHECK_BASE_URL`），这也是最常见的 404 来源。
+  3. 不检测运行中进程、也不重启客户端：CLI 每次调用都重新读 `settings.json`，`requires_restart_on_gateway_change = false`。
+  4. 文件被手改成非法 JSON、或端口 / 令牌不匹配时判为 `drifted`（`ERR_CLAUDE_CODE_CONFIG_DRIFT`），走一键修复而不是整份覆盖用户文件。
 
-## 6. SQLite 增量 Schema 与 IPC 契约规划
-
-### 6.1 新增 SQLite 表（不影响现有 4 张表）
-
-```sql
--- 1. 号池主表
-CREATE TABLE IF NOT EXISTS account_pools (
-    id TEXT PRIMARY KEY,
-    slug TEXT NOT NULL UNIQUE,
-    name TEXT NOT NULL,
-    description TEXT,
-    strategy TEXT NOT NULL DEFAULT 'quota_first',      -- quota_first(同工具水位) | order | round_robin（历史 drain 读入归一为 order）
-    affinity_mode TEXT NOT NULL DEFAULT 'auto_cache',  -- auto_cache | session | turn | off
-    skip_active_client_account INTEGER NOT NULL DEFAULT 1,
-    cooldown_seconds INTEGER NOT NULL DEFAULT 60,
-    auto_refresh_on_401 INTEGER NOT NULL DEFAULT 1,
-    fallback_api_key_enabled INTEGER NOT NULL DEFAULT 1,
-    enabled INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
--- 2. 号池开放模型策略表（模型一等公民 + 严格锁模 / 可选显式降级）
-CREATE TABLE IF NOT EXISTS pool_model_policies (
-    pool_id TEXT NOT NULL,
-    model_id TEXT NOT NULL,
-    enabled INTEGER NOT NULL DEFAULT 1,
-    fallback_model_id TEXT,                            -- NULL 表示严格锁模，禁止私自换模
-    claude_alias_id TEXT,
-    PRIMARY KEY (pool_id, model_id),
-    FOREIGN KEY (pool_id) REFERENCES account_pools(id) ON DELETE CASCADE
-);
-
--- 3. 号池账号成员表（支持单账号多选模型 + T1/T2/T3 梯队分层）
-CREATE TABLE IF NOT EXISTS pool_members (
-    id TEXT PRIMARY KEY,
-    pool_id TEXT NOT NULL,
-    account_id TEXT NOT NULL,
-    supported_models_json TEXT NOT NULL,               -- JSON 数组：如 ["claude-sonnet-4.6","claude-opus-4.6"]
-    tier TEXT NOT NULL DEFAULT 't1_primary',           -- t1_primary | t2_backup | t3_fallback
-    priority INTEGER NOT NULL DEFAULT 0,
-    enabled INTEGER NOT NULL DEFAULT 1,
-    FOREIGN KEY (pool_id) REFERENCES account_pools(id) ON DELETE CASCADE,
-    FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
-    UNIQUE(pool_id, account_id)
-);
-
--- 4. Agent 指向绑定表（1 Agent 支持同时挂载多个号池 + 默认模型）
-CREATE TABLE IF NOT EXISTS agent_bindings (
-    agent_id TEXT PRIMARY KEY,                         -- codex_desktop | claude_desktop | dsh | opencode
-    mounted_pool_ids_json TEXT NOT NULL DEFAULT '[]',  -- JSON 数组：允许同列多个组合号池
-    default_model_key TEXT,                            -- "<pool_id>::<model_id>"
-    binding_token_hash TEXT NOT NULL,                  -- HMAC-SHA256 校验用
-    options_json TEXT NOT NULL DEFAULT '{}',           -- 双开隔离/Schema版本等专属选项
-    status TEXT NOT NULL DEFAULT 'unbound',            -- bound | drifted | unbound | needs_restart
-    last_checked_at TEXT,
-    updated_at TEXT NOT NULL
-);
-
--- 4. Agent 原始配置 Stash（用于无损解绑还原）
-CREATE TABLE IF NOT EXISTS agent_config_stashes (
-    agent_id TEXT NOT NULL,
-    file_path TEXT NOT NULL,
-    original_existed INTEGER NOT NULL,
-    original_content_encrypted BLOB,                   -- AES-256-GCM 加密，防泄露原第三方 API Key
-    captured_at TEXT NOT NULL,
-    PRIMARY KEY (agent_id, file_path)
-);
-
--- 5. 网关路由观测流水（独立保留期，默认 7 天 / 上限 2000 条，不存放 prompt/response 明文）
-CREATE TABLE IF NOT EXISTS gateway_request_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    trace_id TEXT NOT NULL,
-    agent_id TEXT NOT NULL,
-    pool_id TEXT NOT NULL,
-    incoming_protocol TEXT NOT NULL,
-    upstream_protocol TEXT NOT NULL,
-    final_account_id TEXT,
-    final_tool_id TEXT,
-    final_model TEXT,
-    status TEXT NOT NULL,                              -- success | failover_success | failed
-    cache_affinity_hit INTEGER NOT NULL DEFAULT 0,
-    ttft_ms INTEGER,
-    total_tokens INTEGER,
-    attempts_json TEXT NOT NULL,                       -- 脱敏决策链路
-    created_at TEXT NOT NULL
-);
-```
-
-### 6.2 规划 Tauri IPC 命令与窗口权限边界
-
-- **Main 窗口专属写命令**：`start_gateway` / `stop_gateway` / `get_gateway_status`、`list_pools` / `upsert_pool` / `delete_pool` / `reorder_pool_members`、`detect_target_agents` / `preview_agent_binding_diff` / `apply_agent_binding` / `repair_agent_drift` / `unbind_agent` / `restart_agent_app`、`list_routing_traces`、`run_pool_probe`。
-- **Tray 托盘窗口最小授权**：只读查询（`get_gateway_status`、`list_pools`、`detect_target_agents`）与高频热操作（`start_gateway`/`stop_gateway`、`switch_agent_bound_pool`），不允许从托盘删除号池或解绑重配置。
-- **实时同步事件**：`qwitch://gateway-status-changed`、`qwitch://pool-updated`、`qwitch://agent-binding-updated`、`qwitch://routing-trace-appended`。
+### 5.8 MiniMax Code (`minimax_code`)
+- **配置文件**：`$MINIMAX_HOME`（默认 `~/.minimax`）下的 `config.yaml`。
+- **接入协议**：OpenAI Chat Completions。
+- **写入内容**：在顶层 `custom_provider:` 下插入带 `# qwitch:managed-start` / `# qwitch:managed-end` 哨兵的 `qwitch:` 块（`kind: custom`、`api: openai-completions`、`options.baseURL` / `options.apiKey`、逐模型的 `limit.context` / `limit.output`），并把顶层 `defaultModel` 指向 `qwitch/<model>`。
+- **核心规范（防坑要点）**：
+  1. 只替换哨兵块内的内容，块外的注释与其它自定义 provider 不动；旧版直接写在 `custom_provider.qwitch` 下的块也会被识别并清理。
+  2. 解绑删除哨兵块与残留的 `defaultModel: qwitch/...`；`custom_provider:` 若已无子项，连表头一起移除，避免留下空壳把客户端配置弄坏。
+  3. 写盘后自检 `custom_provider:`、`qwitch:`、`api: openai-completions`、端口、令牌五项，失败报 `ERR_MINIMAX_CODE_SELFCHECK_FAILED`。
+  4. 改模型清单或网关端口后需重启客户端生效；macOS 上插件会重启 `/Applications/MiniMax Code.app`。
+  5. 安装探测以 `mcode` CLI、`~/.minimax` 目录或 App 包为准。
 
 ---
 
-## 7. 四阶段落地路线
+## 6. SQLite Schema 与 IPC 契约
 
-1. **Phase 1：Rust 网关骨架 + 号池引擎 + OpenCode & DeepSeek Harness**
-   - `axum` 网关 + IR（OpenAI Chat ↔ Anthropic Messages）+ 号池调度/亲和/Failover + 标准 API Key 上游 + OpenCode (v1/v2) 与 `dsh`（`.env` + `.credentials.yaml` 双写）挂载与 Stash 还原。
-2. **Phase 2：Claude 桌面版 + 极简 OpenCode 凭据桥接（首批 3 家上游）**
-   - Claude Desktop `3p` 挂载（含伪装 ID `mythos-qwitch-*` 与 macOS 双开隔离）+ 极简 `host.mjs` 内存凭据桥接 + 打通 `minimax_code_cn` / `workbuddy` / `lobsterai`。
-3. **Phase 3：补齐剩余 4 家上游**
-   - 接入 `qoder_cn`（设备令牌链）/ `trae_cn`（固定设备头）/ `doubaowork`（AGW 流式）/ `codearts`（强制隔离 OAuth），实现 7 大工具全部自由混编。
-4. **Phase 4：Codex 桌面版专攻 + 观测闭环**
-   - OpenAI Responses 双向流式转换（WS 426 降级 HTTP SSE）+ `~/.codex/config.toml` 独立表挂载 + `app-server` 精准重启 + 系统代理 502 检测 + 路由决策 Timeline 面板。
+表结构不在文档里手抄：字段、索引与增量迁移只看 `src-tauri/src/storage/mod.rs`，下面只记「每张表负责什么、谁写谁读」。
+
+### 6.1 表职责
+
+| 表 | 存什么 | 谁写 / 谁读 |
+| --- | --- | --- |
+| `accounts` | 账号与 AES-256-GCM 加密凭据、状态、本机活跃标记 | 导入 / Token 添加 / 凭据刷新写；命令层与网关调度读 |
+| `quota_snapshots` | 每账号最近一次额度与签到状态快照 | 查额写；UI 与调度读 |
+| `action_logs` | 脱敏操作日志（含归档列与多语渲染键） | 命令层写；日志页与统计读 |
+| `app_settings` | KV 配置（客户端路径、调度抖动、网关端口等） | 设置命令写；全局读 |
+| `account_pools` | 路由方案主记录：调度策略、亲和模式、冷却、当日统计 | 方案命令写；网关调度与方案工作区读 |
+| `pool_members` | 方案成员：账号、可用模型、梯队、顺位 | 方案命令与「新增 Key 自动入池」写；调度读 |
+| `pool_model_policies` | 方案内每个模型的开放状态、默认思考、可选降级模型 | 方案命令写；锁模与降级判定读 |
+| `agent_bindings` | Agent → 方案的 M:N 绑定、默认模型、绑定令牌哈希、状态 | 绑定命令写；网关按 agent 解析与 UI 读 |
+| `agent_config_stashes` | 挂载前的原配置文件加密备份 | 绑定时写；解绑与漂移修复读 |
+| `gateway_request_logs` | 单次请求的路由流水（协议、最终账号与模型、TTFT、token 用量），不存 prompt / response 明文 | 网关写；路由观测读 |
+| `gateway_usage_daily` | 按日 × 工具 × 账号 × 方案 × Agent × 模型的用量聚合与 TTFT 直方图 | 网关写入 + 启动回填；用量面板读 |
+| `account_discovered_models` | 账号维度的实时模型缓存 | 模型探测写；UI 与调度读 |
+| `api_providers` | API 资产厂商配置与最近测通结果 | `src-tauri/src/storage/api_providers.rs` 写；命令层与注册表读 |
+| `plugin_states` | 插件启用 / 已添加 / 钉扎哈希 / 覆盖内置 / 权限 | 插件命令写；注册表读 |
+| `plugin_builtin_restore` | 内置插件被覆盖前的原始启用状态 | 覆盖与恢复流程读写 |
+| `plugin_capability_probes` | 出口插件 × 模型的能力探测结果缓存 | 探测写；兼容性评估读 |
+| `plugin_orders` | 出口 / 入口插件各自的展示排序 | 排序命令写；注册表快照读 |
+
+字段名、默认值、索引与补列逻辑以 `src-tauri/src/storage/mod.rs` 为准。
+
+### 6.2 命令分组与权限边界
+
+命令清单不在文档里枚举，唯一真相是 `src-tauri/src/lib.rs` 的 `generate_handler!`；它必须与 `src-tauri/build.rs` 的 `APP_COMMANDS`、`src-tauri/capabilities/default.json` 与 `src-tauri/capabilities/tray.json` 三处对齐，由 `src-tauri/tests/command_acl.rs` 守护（规则见 [AGENTS.md](../AGENTS.md) §3）。按职责可分为几组：
+
+- **网关与端口**：启停网关、改端口、端口占用检查、代理模拟开关。
+- **方案与成员**：方案增删改、模型策略、成员顺位、工具模型与调度时间。
+- **Agent 挂载**：环境与运行态探测、挂载 / 改默认模型 / 解绑 / 清空接线、漂移修复、重启客户端。
+- **API 资产**：厂商增删改启停、连通性测试、Key 增改、手动模型目录。
+- **账号与会话**：导入与预检、Token 添加、OAuth、本机会话采集、桌面端冷切换、状态与备注。
+- **额度与领取**：单号查额、批量查额、批量领取（后两者共用单队列锁）。
+- **日志 / 用量 / 备份**：操作日志查询与导出、网关用量概览与 CSV 导出、加密备份导入导出、迁移冻结状态。
+
+权限边界：托盘与主窗口加载同一份前端 bundle，因此两个 capability 的命令白名单是**对齐**的——按窗口收窄只会让托盘的合法操作变成 ACL 拒绝（理由写在 `src-tauri/capabilities/tray.json` 的 description 里）；前端永远不传任意文件路径，写入目标由后端按厂商 `paths` 规范解析。
+
+实时同步事件沿用以 `qwitch://` 前缀的事件名（网关状态、方案更新、绑定更新、用量刷新等），前端监听点即事件清单来源。
+
+---
+
+## 7. 落地历史
+
+本节原为四阶段排期，现已全部交付；逐批次的实际完成记录见 [CHANGELOG.md](../CHANGELOG.md)，此处不再复述。

@@ -103,12 +103,13 @@ Rust 后端通过统一的平台宿主接口屏蔽操作系统差异：
 * `supports_daily_claim`：是否支持每日签到/积分领取（如 WorkBuddy 成长中心、Qoder CN 每日 Credits）。
 * `supports_client_switch`：是否支持本地桌面端一键冷切换（以及后续是否支持 `--user-data-dir` 多开隔离）。
 
-### 4.2 外部适配器协议预留（Extensible Plugin Bridge）
-第一期内置 **Trae**、**WorkBuddy**、**Qoder** 三个 Rust 原生适配器以保证稳定性；同时从 v0.1 起，所有 Adapter 的输入输出结构体均采用**纯 JSON 可序列化 Schema**。
+### 4.2 内置厂商包与外部扩展插件
 
-后续外部扩展目录约定为 `<app_data>/adapters/<adapter_id>/`：
-* `manifest.json`：声明适配器 ID、名称、支持平台、能力清单、可执行入口命令及超时策略。
-* **通信协议**：核心引擎通过子进程 `stdin/stdout` 发送单行 JSON-RPC 请求（`inspect_quota`、`claim_daily`、`apply_session`），外部脚本（Python / Node / 二进制 Sidecar）返回标准化 JSON 响应与统一错误码。
+内置厂商不再按「第几期内置哪几个」列举，清单与顺序以 `src-tauri/src/providers/mod.rs` 的 `ALL` 为准。每个厂商是一个自包含包 `src-tauri/src/providers/<tool_id>/`，内含 `adapter.rs`（采集、查额、领取、切号）、`discoverer.rs`（实时模型目录）、`egress.rs`（出口能力）、`manifest.rs`（插件清单）、`paths.rs`（本机路径与安装探测）；核心模块只通过这张表查表，不再按厂商 ID 做业务分发。
+
+外部扩展不写进 `providers/`，而是独立插件目录 `plugins/<plugin_id>/`：`manifest.json` 声明插件 ID、方向（入口 / 出口 / 混合）、支持平台、能力清单、可执行入口与超时策略。manifest 的 schema 版本只有一个常量来源：`src-tauri/src/plugins/mod.rs` 的 `MANIFEST_SCHEMA_VERSION`。通信协议、信任模型与目录布局以 [PLUGIN_ARCHITECTURE_DESIGN.md](PLUGIN_ARCHITECTURE_DESIGN.md) 为唯一权威源，本文不重复。
+
+Adapter 的输入输出结构体从第一天起就采用**纯 JSON 可序列化 Schema**，目的是让同一套能力既能由 Rust 内置实现，也能由外部子进程实现，避免以后搬迁实现时重写数据结构。
 
 ---
 
@@ -144,22 +145,11 @@ Rust 后端通过统一的平台宿主接口屏蔽操作系统差异：
 
 ---
 
-## 7. 分期迭代路线图
+## 7. 演进里程碑
 
-### Phase 1 — v0.1 MVP（核心闭环）
-* 完成 Tauri v2 + React + TypeScript + Rust 双平台（macOS / Windows）基础工程骨架。
-* 落地 OS Keychain + 本地加密 SQLite 存储层与 `PlatformHost` 抽象。
-* 实现 **Trae**、**WorkBuddy**、**Qoder** 三个内置适配器（支持本机导入/Token 导入、查额、手动防风控串行领取）。
-* 实现目标桌面客户端的**一键冷切换**（安全确认 -> 关进程 -> 写会话 -> 重启）。
-* 完成主窗口 Dashboard 与系统托盘 Popover 的高颜值基础交互。
+逐版本的交付记录属于历史事实，统一记在 [CHANGELOG.md](../CHANGELOG.md)，本文只保留阶段目标（不写版本号与日期）：
 
-### Phase 2 — v0.2 体验深化与生态预留
-* 为 Trae 等支持内置 WebView 登录的适配器补全 OAuth / 2FA 登录流。
-* 上线外部适配器加载器（`manifest.json` + JSON-RPC），支持社区热插拔新工具。
-* 针对 VS Code 内核工具（Trae / Qoder）增加**多开实例管理**（基于 `--user-data-dir` 隔离）。
-* 支持加密 JSON 导入导出备份与多语言（中 / 英）。
-
-### Phase 3 — v0.3–v0.9+ 统一本地网关、双端插件与 API 资产
-* 落地基于星型 IR 的本地三协议跨协议网关（OpenAI Chat ↔ Anthropic Messages ↔ OpenAI Responses）。
-* 落地双端插件底座（Ingress 入口插件 + Egress 出口插件，支持纯声明式 JSON 与 SHA-256 钉扎子进程）。
-* 资产层拆分为「订阅账号」（7 大桌面客户端会话与每日签到）与「API 资产」（多厂商 API Key / Coding Plan / 中转站显式协议与同厂商多 Key 号池）。（详见 [API_ASSETS_DESIGN.md](API_ASSETS_DESIGN.md)）
+1. **核心闭环**：双平台工程骨架、钥匙串主密钥 + 本地加密 SQLite、本机导入 / Token 粘贴、查额与防风控串行领取、桌面端一键冷切换，主窗口与托盘可用。
+2. **号池与网关**：账号池演进为「路由方案」（成员顺位 + 模型策略 + 调度策略），锁模的两层调度、三协议 IR 转换、Agent 挂载的 Stash / Drift / 无损还原。
+3. **双端插件化**：厂商实现收口进 `providers/<tool_id>/`，Agent 接入收口进 `plugins/ingress/`，外部扩展走声明式 manifest 或钉扎子进程，配套权限、排序与兼容性评估。
+4. **API 资产与可观测**：`api_*` 厂商资产与同厂商多 Key 池、网关用量日聚合与路由观测、加密备份与迁移冻结保护。

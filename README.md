@@ -54,8 +54,8 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 
 - **账号库**：账号、AES-256-GCM 加密凭据、额度快照、用量统计与操作日志存于本机 SQLite；主密钥优先放系统钥匙串，支持加密备份与跨机迁移。
 - **本地网关**：只监听 `127.0.0.1:8187`（默认关闭），在 OpenAI Chat / Responses / Anthropic Messages 之间双向互转，按号池规则选号转发并具备长流保活；每个 Agent 独立令牌，同工具内选号、不跨工具顶替、不偷换模型。
-- **Agent 接入**：直接写入 8 个内置桌面/CLI 客户端（Claude Code CLI、Codex、OpenCode、Claude Desktop、DeepSeek Harness、MiMo Code、MiniMax Code、ZCode）的配置，并支持声明式入口插件（如 Zed、Qoder），改前加密备份、落盘自检、可一键还原。
-- **插件架构 V2**：10 个内置订阅工具与 8 个内置 Agent 接入统一走插件清单与同一兼容引擎，可在插件中心按需添加、停用、移除与排序；支持导入目录 / `.zip` / 声明式 `.json` 外部插件，默认不加载。
+- **Agent 接入**：直接写入内置桌面/CLI 客户端（Claude Code CLI、Codex、OpenCode、Claude Desktop、DeepSeek Harness、MiMo Code、MiniMax Code、ZCode）的配置，并支持声明式入口插件（如 Zed、Qoder），改前加密备份、落盘自检、可一键还原。
+- **插件架构 V2**：内置订阅工具与内置 Agent 接入统一走插件清单与同一兼容引擎，可在插件中心按需添加、停用、移除与排序；支持导入目录 / `.zip` / 声明式 `.json` 外部插件，默认不加载。
 
 适合同时使用多个 AI 工具、多个账号或多个桌面/CLI Agent 的人；如果只用一个账号、一个官方客户端，帮助不大。Qwitch 不做云端同步、团队共享、远程网关或批量注册，也不绕过平台计费与限制。
 
@@ -128,12 +128,12 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 
 本地插件中心（「设置与环境 → 插件中心」）统一管理内置与外部插件，支持**入口插件**（把更多客户端接入网关）和**出口插件**（把订阅或 API Key 变成号池出口），均有声明式与脚本两种形态：
 
-- **多种安装形态**：支持从本地目录、`.zip` 压缩包或单个声明式 `.json` 文件安装（`schemaVersion: 2`，自动校验 `minQwitchVersion` 与 ZIP 路径穿越/软链/体积/深度限制）。
-- **内置可裁剪**：10 个内置订阅工具与 8 个内置 Agent 均可在插件中心按需启用、停用、移除与排序；移除时可选择是否清理残留数据。
+- **多种安装形态**：支持从本地目录、`.zip` 压缩包或单个声明式 `.json` 文件安装（`schemaVersion` 以代码常量 `plugins::MANIFEST_SCHEMA_VERSION` 为准，自动校验 `minQwitchVersion` 与 ZIP 路径穿越/软链/体积/深度限制）。
+- **内置可裁剪**：内置订阅工具与内置 Agent 均可在插件中心按需启用、停用、移除与排序；移除时可选择是否清理残留数据。
 - **双执行模式**：出口脚本插件支持**短生命周期子进程（subprocess）**与**常驻守护进程（daemon）**两种模式，后者具备进程池复用、多路复用、空闲回收以及禁用/卸载/退出时的清理机制。
 - **安全边界**：外部插件默认不加载，安装需系统原生对话框确认；插件目录按内容 SHA-256 钉扎并在启动与调用前校验，篡改即拒绝；写权限（冷切号 / 每日签到）默认拒绝并带滑动窗口限流与审计日志；拦截与内置 Agent 冲突的外部入口 slug；跨号池严格隔离（未挂载的外部入口返回 403）；声明式配置路径仅限 `.json` / `.jsonc`。
 
-官方插件目录见 [`qwitch-plugins/`](qwitch-plugins/)（含 `ingress/zed`、`ingress/qoder`、`egress/codex-sub`），示例见 [`examples/plugins/`](examples/plugins/)，完整设计见 [`docs/PLUGIN_ARCHITECTURE_DESIGN.md`](docs/PLUGIN_ARCHITECTURE_DESIGN.md)。
+官方插件目录见 [`qwitch-plugins/`](qwitch-plugins/)（含 `ingress/zed`、`ingress/qoder`、`egress/codex-sub`），完整设计见 [`docs/PLUGIN_ARCHITECTURE_DESIGN.md`](docs/PLUGIN_ARCHITECTURE_DESIGN.md)。
 
 ### 路由观测与用量看板
 
@@ -212,7 +212,7 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 
 ### 订阅账号与 API 资产
 
-上游资产分两类：**10 个内置订阅工具**（3 个国际版 + 7 个国内版），以及独立管理的**API 资产**——**43 组厂商预设**（国际官方 / 聚合中转 / 本地自定义 / Coding Plan / 国内官方），支持任意 OpenAI / Anthropic / Responses 兼容中转与同厂商多 Key 号池。API 资产页按「厂商目录 + 详情」布局，支持搜索、分类与多 Key 批量录入、逐把测通。
+上游资产分两类：**内置订阅工具**（含国际版与国内版），以及独立管理的**API 资产**——**多厂商预设**（国际官方 / 聚合中转 / 本地自定义 / Coding Plan / 国内官方，清单以 `src/types/apiProvider.ts` 的 `API_PROVIDER_PRESETS` 为准），支持任意 OpenAI / Anthropic / Responses 兼容中转与同厂商多 Key 号池。API 资产页按「厂商目录 + 详情」布局，支持搜索、分类与多 Key 批量录入、逐把测通。
 
 | 工具 | 额度与签到 | 导入方式 | 切换桌面 / CLI 登录 | 加入号池 |
 | --- | --- | --- | --- | --- |
@@ -226,7 +226,7 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 | **LobsterAI（有道龙虾）** | 积分水位；每日签到 | 内置 OAuth 授权 / 本机读取 / Token | 支持 | 支持 |
 | **豆包工作** | 多类额度与额度包；每日签到（卡片内手动引导客户端签到） | 内置网页登录（Cookie） / 本机读取 / Cookie 或 cURL | 支持（需本机登录快照） | 支持 |
 | **码道 CodeArts** | 积分水位；每日签到一键领取 | 本机读取 / 独立 OAuth / Token | 支持（仅 macOS，需本机会话快照） | 支持（本机只读 / 独立 OAuth） |
-| **API 资产（多厂商）** | 连通性与延迟探测（不模拟进度条） | 43 组预设（含 OpenAI、Anthropic、Gemini、Z.ai、MiniMax Global、Moonshot Global、DeepInfra、SambaNova、Hugging Face、OpenRouter、Ollama 及国内官方/编程套餐）+ 多 Key 批量导入 | — | 支持（T1 平权，多 Key 主备/轮询） |
+| **API 资产（多厂商）** | 连通性与延迟探测（不模拟进度条） | 内置多厂商预设（含 OpenAI、Anthropic、Gemini、Z.ai、MiniMax Global、Moonshot Global、DeepInfra、SambaNova、Hugging Face、OpenRouter、Ollama 及国内官方/编程套餐，完整清单见 `API_PROVIDER_PRESETS`）+ 多 Key 批量导入 | — | 支持（T1 平权，多 Key 主备/轮询） |
 
 说明：
 
@@ -412,22 +412,21 @@ Qwitch/
 │     ├─ providers/          # 10 个内置订阅工具统一封装（manifest / adapter / egress / discoverer / paths）
 │     ├─ gateway/            # 本地多协议网关（ir.rs 三协议 IR / scheduler.rs / textcalls.rs / 长流保活）
 │     ├─ plugins/            # 插件架构 V2：清单 / 注册表 / 兼容引擎 / 安装器 / subprocess & daemon 宿主
-│     ├─ agent_wiring/       # 8 个内置 Agent 探测、事务写入、备份还原、漂移检测与进程对账
+│     ├─ agent_wiring/       # 内置 Agent 挂载门面（实现位于 plugins/ingress，按需探测、事务写入、备份还原与漂移检测）
 │     ├─ adapter/            # 适配器公共抽象 + 外部 JSON-RPC 协议
 │     ├─ scheduler/          # 防风控串行调度器与凭据保活
 │     ├─ platform/           # 钥匙串 / 进程 / 路径 / 自启 / 自定义 CA
 │     ├─ storage/            # SQLite / 加密 / 号池 / 模型发现 / 备份迁移 / 用量统计 / 插件状态 / 迁移
-│     ├─ domain/             # 领域模型、43 组 API 厂商预设与设置
+│     ├─ domain/             # 领域模型、API 厂商预设与设置
 │     ├─ update.rs           # GitHub Releases 更新检查与校验
 │     └─ i18n.rs             # 原生托盘菜单、系统对话框与结构化错误码三语本地化
 ├─ qwitch-plugins/           # 官方声明式 / 外部插件仓库（ingress/zed、ingress/qoder、egress/codex-sub）
-├─ examples/plugins/         # 入口 / 出口插件示例
 ├─ scripts/                  # 排障、迁移、i18n/UI 审计与文档生成脚本
 ├─ docs/                     # 设计文档、ERROR_CODES.md、I18N_GUIDE.md、UI_SYSTEM.md、assets/ 及 archive/
 └─ .github/workflows/        # CI 双平台门禁 + Release 流水线
 ```
 
-后端注册 **109 个 IPC 命令**，全部在 `build.rs` 与 `capabilities/*.json` 中显式白名单授权；`main` 与 `tray` 权限 1:1 对齐，由 `tests/command_acl.rs` 守护，避免运行时被 ACL 拒绝。
+后端注册的 IPC 命令全部在 `lib.rs` 的 `generate_handler!` 中声明，并在 `build.rs` 与 `capabilities/*.json` 中显式白名单授权；`main` 与 `tray` 权限 1:1 对齐，由 `tests/command_acl.rs` 守护，避免运行时被 ACL 拒绝。
 
 </details>
 
@@ -437,16 +436,15 @@ Qwitch/
 | --- | --- |
 | [文档索引](docs/INDEX.md) | 每份文档的状态（现行 / 参考 / 设计 / 生成物 / 已归档）与已知待同步点 |
 | [变更记录](CHANGELOG.md) | 每个版本的 新增 / 修复 / 破坏性变更 / 升级注意（发布说明据此自动生成） |
-| [错误码手册](docs/ERROR_CODES.md) | 596 条后端结构化 `ERR_*` 错误码的三语说明（由 `npm run docs:i18n` 自动生成） |
+| [错误码手册](docs/ERROR_CODES.md) | 全部后端结构化 `ERR_*` 错误码的三语说明（由 `npm run docs:i18n` 自动生成） |
 | [国际化规范](docs/I18N_GUIDE.md) | 三语词典组织、复数/插值约定与 CI 门禁说明 |
 | [UI 设计系统](docs/UI_SYSTEM.md) | 色彩 Token、排版、间距与组件规范 |
 | [插件架构设计](docs/PLUGIN_ARCHITECTURE_DESIGN.md) | 双端插件模型、manifest 契约、信任与安装流程、兼容引擎 |
-| [API 资产设计](docs/API_ASSETS_DESIGN.md) | 多厂商 API 资产、43 组预设与同厂商多 Key 号池设计 |
-| [架构与基线设计](docs/ARCHITECTURE.md) | 项目定位、模块划分、防风控规范、非目标与路线图 |
-| [核心契约与数据模型](docs/CORE_DESIGN.md) | 领域模型、Rust trait、JSON-RPC 协议、SQLite Schema、IPC 契约 |
+| [API 资产设计](docs/API_ASSETS_DESIGN.md) | 多厂商 API 资产、预设清单与同厂商多 Key 号池设计 |
+| [架构与基线设计](docs/ARCHITECTURE.md) | 项目定位、模块划分、防风控规范、非目标与演进 |
+| [核心契约与数据模型](docs/CORE_DESIGN.md) | 领域状态机、防风控流转与代码真相源索引 |
 | [内置适配器规范](docs/ADAPTER_SPEC.md) | 各工具的本机路径、加密格式、服务端接口与幂等约定 |
 | [号池网关架构](docs/POOL_GATEWAY_DESIGN.md) | 号池、协议转换、上游凭据接入与 Agent 挂载 |
-| [产品形态与 UX](docs/POOL_GATEWAY_PRD_UX.md) | 信息架构、Agent 接入与调度、路由观测、托盘交互 |
 | [历史归档](docs/archive/) | 阶段性发版审查、排障诊断、优化路线图与 UI 评审记录 |
 
 更多设计记录见 [`docs/`](docs/)。

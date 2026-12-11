@@ -2,7 +2,7 @@
 
 > 本文档归档首批接入工具（**Trae / Trae CN**、**WorkBuddy**、**Qoder / Qoder CN**）在 macOS 与 Windows 上的本地会话存储路径、凭据加密格式、服务端接口及冷切换要点。
 >
-> **实现状态（2026-12-12 对齐 `providers/mod.rs`）**：当前注册 **10 个**内置厂商：`trae_cn` / `workbuddy` / `qoder_cn` / `minimax_code_cn` / `lobsterai` / `doubaowork` / `codearts` / `codex_sub` / `github_copilot` / `claude_sub`。每个厂商对应一个自包含目录 `src-tauri/src/providers/<tool_id>/`（`adapter.rs` 采集与切号、`discoverer.rs` 模型发现、`egress.rs` 出口能力、`manifest.rs` 插件清单、`paths.rs` 本机路径）。`providers/mod.rs::ALL` 是注册顺序的唯一真相，同时决定展示顺序与插件 manifest 汇总顺序。Trae/Qoder 国际版条目为格式参考归档，尚未注册实现；`trae` / `qoder` 等历史 ID 被保留为别名，禁止外部插件冒名。
+> **实现状态（2026-12-12 对齐 `providers/mod.rs`）**：内置厂商清单与顺序一律以 `src-tauri/src/providers/mod.rs` 的 `ALL` 为准（含 `trae_cn`、`workbuddy`、`qoder_cn`、`minimax_code_cn`、`lobsterai`、`doubaowork`、`codearts` 等国内出口，以及 `codex_sub`、`github_copilot`、`claude_sub` 等海外订阅出口）。每个厂商对应一个自包含目录 `src-tauri/src/providers/<tool_id>/`（`adapter.rs` 采集与切号、`discoverer.rs` 模型发现、`egress.rs` 出口能力、`manifest.rs` 插件清单、`paths.rs` 本机路径）。`providers/mod.rs::ALL` 是注册顺序的唯一真相，同时决定展示顺序与插件 manifest 汇总顺序。Trae/Qoder 国际版条目为格式参考归档，尚未注册实现；`trae` / `qoder` 等历史 ID 被保留为别名，禁止外部插件冒名。
 
 ---
 
@@ -57,7 +57,7 @@
   * 查询积分：`/minimax-cloud/api/v1/credit/details`
   * 签到状态：`/minimax-cloud/api/v1/signin/status`
   * 每日签到：`/minimax-cloud/api/v1/signin/claim`
-* **令牌刷新**：支持 `refresh_credential`（`accessToken` 有效期约 1 小时；目前全部 7 个内置适配器均已实现 `refresh_credential`）。
+* **令牌刷新**：支持 `refresh_credential`（`accessToken` 有效期约 1 小时）。各内置适配器的刷新方式不统一（OAuth 刷新 / 只读回吸本机凭据），以 `providers/<id>/adapter.rs` 的 `refresh_credential` 实现为准。
 * **已知约束**：
   * 设备码轮询的 `expires_in` 未设上限（仅 `interval` 做了 clamp），
     服务端若返回超长有效期会导致轮询长时间空转；
@@ -290,72 +290,44 @@ Cookies、分区属性、sdk_storage）。要新增账号，必须在该账号�
 
 ---
 
-## 3. 外部插件 RPC 协议 v2（`schemaVersion: 3`）
+## 2.8 Codex 订阅（`codex_sub`）
 
-> 状态：Phase 0 契约。实现从 Phase 3 开始；本节定义内核与外部子进程插件之间唯一允许的通信方式。
+* **本机凭据路径**：`<CODEX_HOME>/auth.json`；未设置 `CODEX_HOME` 时回退 `~/.codex/auth.json`（`src-tauri/src/providers/codex_sub/paths.rs` 的 `codex_home_dir` / `codex_auth_path`）。
+* **凭据结构**：`tokens.access_token` / `tokens.refresh_token` / `tokens.id_token` / `tokens.account_id`；`access_token` 缺失时回退顶层 `OPENAI_API_KEY` / `openaiApiKey`。uid 依次取 `tokens.account_id`、id_token 或 access_token 里 `https://api.openai.com/auth` 的 `chatgpt_account_id`、JWT `sub`、`email`（见 `parse_codex_auth_json`）。
+* **认证方式**：Bearer + `User-Agent: codex_cli_rs/*`，上游为 `https://chatgpt.com/backend-api/codex/responses`；若凭据里有 `chatgpt_account_id`，额外带 `ChatGPT-Account-Id` 头（`adapter.rs`、`egress.rs`）。
+* **刷新机制**：access_token 的 JWT `exp` 距现在不足 5 分钟时，先用 `https://auth.openai.com/oauth/token` 的 `refresh_token` 授权换取新令牌；换之前会先只读回吸本机 `auth.json`（同 uid 且更新的令牌直接采用），换成功后仅在「本机在登账号就是这个账号」时把新令牌写回 `auth.json`（`force_refresh_credential` / `sync_refreshed_to_disk_if_active`）。无 `refresh_token` 的账号无法刷新。
+* **额度语义**：`GET https://chatgpt.com/backend-api/wham/usage`，读 `rate_limit.primary_window` / `secondary_window` 的 `used_percent` 与 `reset_at`，分别展示为 5h / 7d 百分比窗口；`plan_type` 作套餐名（`parse_wham_usage`）。不支持每日签到。
+* **模型目录**：优先 `https://chatgpt.com/backend-api/codex/models`（过滤 `visibility == "hide"` 与 `supported_in_api == false`），失败回退本机 `~/.codex/models_cache.json`（`discoverer.rs`）。
+* **已知约束**（`manifest.rs`）：线协议只有 `openai_responses`，约束为强制流式、缺省补 `instructions`、强制 `store: false`、推理时剥离 `temperature`；`tokenSwitch = always`，`apply_session` 直接写回 `auth.json`（`backup_session` 备份同一文件）。
 
-### 3.1 传输与限制
+---
 
-- stdio + NDJSON：一行一帧 UTF-8 JSON-RPC 2.0，一请求一响应；`Daemon` 模式按 `id` 多路复用。
-- `Daemon` 模式进程按 `(plugin_id, pinned_hash)` 复用，宿主并发上限 4，空闲 60s 回收；宿主可发送 `{"jsonrpc":"2.0","method":"abort","params":{"id":"<请求 id>"}}` 通知插件取消单个请求。
-- 单帧上限 1 MiB；单次调用超时取 manifest `entry.timeoutMs`（默认 30s）。
-- 子进程必须 `env_clear()` 后仅注入白名单环境变量；stderr 只作脱敏日志，不得承载凭据。
-- 插件不得自行持久化凭据；所有密文只存在于 `qwitch.db`。
+## 2.9 GitHub Copilot（`github_copilot`）
 
-### 3.2 方法表
+* **本机凭据路径**：`~/.config/github-copilot/apps.json` 或 `hosts.json`（macOS 另尝试 `~/Library/Application Support/github-copilot/`，Windows 为 `%LOCALAPPDATA%\github-copilot`）；若都没有，回退 `gh` CLI 的 `hosts.yml`（`~/.config/gh/hosts.yml`，Windows 为 `%APPDATA%\GitHub CLI\hosts.yml`），最后回退执行 `gh auth token --hostname github.com`（`paths.rs`、`adapter.rs::import_from_local`）。
+* **凭据结构**：`apps.json` / `hosts.json` 任一 host 条目里的 `oauth_token`（明文 JSON，`user` 作展示名）；`hosts.yml` 取 `github.com:` 段的 `oauth_token` 与 `user`（`parse_copilot_hosts_json` / `parse_gh_hosts_yml`）。
+* **认证与换票**：上游不用 `oauth_token` 直连，而是 `GET https://api.github.com/copilot_internal/v2/token`（`Authorization: token <oauth_token>`）换取短期 Copilot Token，并从响应的 `endpoints.api` 取 api base（缺省 `https://api.githubcopilot.com`），之后 Bearer 调用 `{api_base}/chat/completions`。短期令牌按账号缓存，剩余不足 60s 才重新换票；上游请求另带 `Copilot-Integration-Id` / `Editor-Version` / `Editor-Plugin-Version` / `Openai-Intent` 头（`adapter.rs::exchange_copilot_token`、`egress.rs`）。
+* **额度语义**：`GET https://api.github.com/copilot_internal/user`，读 `quota_snapshots.premium_interactions` 的 `entitlement` / `remaining` / `unlimited`，展示为 Premium Requests 次数桶；`unlimited` 或 `entitlement` 缺失时只给百分比语义（`hasTotal = false`）。`copilot_plan` 作套餐名，`quota_reset_date` 作重置时间（`parse_copilot_user_quota`）。不支持每日签到。
+* **模型目录**：换票后请求 `{api_base}/models`，过滤 `model_picker_enabled == false` 与非 `chat` 类型，按 `billing.multiplier` 标记免费模型（`discoverer.rs`）。
+* **已知约束**（`manifest.rs`、`adapter.rs`）：线协议只有 `openai_chat`；`tokenSwitch = never` 且 `supportsClientSwitch = false`，`apply_session` 直接返回 `UnsupportedCapability`（`ERR_COPILOT_CLIENT_SWITCH_UNSUPPORTED`），即不支持本机客户端切号；凭据里没有 refresh token，令牌轮换只能靠重新换票。
 
-| 域 | 方法 | 入参要点 | 返回要点 | 主要失败码 |
-| --- | --- | --- | --- | --- |
-| 元信息 | `meta.describe` | — | `protocolVersion`、`capabilities[]`、`brand` | 未知版本安装期拦截 |
-| 元信息 | `ping` | — | `{ ok: true }` | `internal` |
-| Egress | `egress.sendStream` | `member`、`credential`、`irRequest`、`upstreamModel` | 流式帧 + 终帧 | `auth_expired` / `rate_limited` / `upstream_error` |
-| Egress | `egress.callBuffered` | 同上 | `{ status, body }` | 同上 |
-| 账号 | `account.importLocal` | 只读 host 能力 | `credential` | `client_not_found` / `invalid_credential` |
-| 账号 | `account.parseToken` | `rawInput` | `credential` | `invalid_input` |
-| 账号 | `account.inspectQuota` | `credential` | `quota` | `auth_expired` / `unsupported_capability` |
-| 账号 | `account.claimDaily` | `credential`、`precheck?`、`idempotencyKey` | `claimResult` | `device_daily_limit_reached` / `unsupported_capability` |
-| 账号 | `account.refresh` | `credential`、`force: bool` | `credential?` | `auth_expired` |
-| 账号 | `account.fetchProfile` | `credential` | `{ name?, email? }` | 可空 |
-| 账号 | `account.detectLocalActiveUid` | — | `uid?` | 只读，不得联网 |
-| 账号 | `account.detectLocalLoggedOut` | — | `bool?` | 只读 |
-| 账号 | `account.dailyClaimDeviceKey` | `credential?` | `key?` | 只读 |
-| 账号 | `account.applySession` / `account.backupSession` / `account.restoreSession` | `credential` / `host` | `{ ok }` / `backup` | `client_running` / `internal` |
-| 模型 | `models.discover` | `credential` | `[{ id, wireId?, displayName, contextWindow?, maxOutputTokens? }]` | `auth_expired` / `unsupported_capability` |
-| Ingress | `ingress.detect` / `buildSnippets` / `applyWiring` / `clearWiring` / `unbindRestore` / `processSnapshot` / `restartClient` | 与 `IngressPlugin` trait 对齐 | 与 trait 返回对齐 | `unsupported_capability` / `client_running` / `internal` |
+---
 
-### 3.3 凭据边界（红线）
+## 2.10 Claude Pro / Max（`claude_sub`）
 
-1. 凭据只允许出现在单次调用的 `params.credential` 中；禁止通过 argv、环境变量或临时文件传递。
-2. 账号域方法返回的新凭据与 Egress 流的 `auth_refreshed` 事件，必须由内核按账号单飞锁加密写回 `qwitch.db`；插件不得自行写回。
-3. 错误体必须脱敏；内核检测到疑似 Token 时按 `redact_secrets` 处理后再落日志。
-4. 外部插件执行 `account.applySession` / `account.claimDaily` 前，必须先获得用户对该能力的显式授权。
+* **本机凭据路径**：`~/.claude/.credentials.json`（可用 `CLAUDE_CONFIG_DIR` 覆盖目录）；macOS 上优先读 Keychain 条目 `Claude Code-credentials`（新版可能带 config-dir 哈希后缀，见 `claude_dir_keychain_service`）。`apply_session` 同时把凭据写回文件与 Keychain（`paths.rs`、`adapter.rs`）。
+* **凭据结构**：`claudeAiOauth.accessToken` / `refreshToken` / `expiresAt` / `subscriptionType` / `rateLimitTier`（同时兼容 snake_case 键）。uid 由 refreshToken（缺省用 accessToken）哈希派生，再用 `~/.claude.json` 的 `oauthAccount.accountUuid` / `emailAddress` 增强显示（`parse_claude_credentials_json`、`enrich_local_identity`）。
+* **认证与额度**：Bearer + `anthropic-beta: oauth-2025-04-20` + `User-Agent: claude-code/*`，额度接口为 `GET https://api.anthropic.com/api/oauth/usage`，读 `five_hour` / `seven_day` 的 `utilization`（已用百分比）与 `resets_at`，套餐名取 `subscriptionType`（`parse_claude_oauth_usage`）。不支持每日签到。
+* **刷新机制**：**不做网络刷新**，只做本机回吸。令牌临期（5 分钟内）或强制刷新时，重新读 Keychain / `.credentials.json`，仅当 uid（或邮箱）一致且磁盘令牌更新时才替换，并保留库内既有 uid 避免历史账号裂行（`refresh_credential_inner`）。`refreshToken` 的轮换由 Claude Code 自己完成，Qwitch 抢刷会让客户端登录态失效。
+* **已知约束（合规边界）**：`manifest.rs` 将 `wireProtocols` 与 `provides` 显式留空，`egress.rs` 的 `send_stream` / `call_buffered` 恒返回 `ERR_CLAUDE_SUB_COMPLIANCE_ONLY`——即该出口**不参与号池的跨工具推理路由**，只提供本机账号管理与额度查看，以遵守 Anthropic 消费者条款。`discoverer.rs` 的 `probe_models` 恒返回空目录，`defaultModels` 为空。
 
-### 3.4 错误模型
+---
 
-插件返回的 `error.code` 统一映射到内核 `UnifiedErrorCode`：
+## 3. 外部插件 RPC 协议
 
-| 插件错误码 | 内核语义 | 处理 |
-| --- | --- | --- |
-| `auth_expired` | `AuthExpired` | 触发单飞刷新；刷新失败则账号标过期 |
-| `risk_triggered` | `RiskTriggered` | 冷却并记风控事件 |
-| `rate_limited` | `RateLimited` | 429 冷却后故障转移 |
-| `device_daily_limit_reached` | `DeviceDailyLimitReached` | 停止当日重复领取 |
-| `client_running` | `ClientRunning` | 提示关闭客户端 |
-| `client_not_found` | `ClientNotFound` | 提示未安装/未登录 |
-| `unsupported_capability` | `UnsupportedCapability` | 不降级、不猜测 |
-| `invalid_input` / `invalid_credential` | `InvalidCredential` | 返回可操作提示 |
-| `upstream_error` / `network_error` / `internal` | 对应错误 | 按瞬时/终态策略处理 |
+外部插件（子进程 NDJSON JSON-RPC）的协议细节、manifest 字段与兼容判定**不在本文重复**，唯一权威源是 [插件化与入口/出口自动适配架构设计](PLUGIN_ARCHITECTURE_DESIGN.md)。
 
-未知错误码一律降级为 `internal`，不得当作成功。
+- manifest 的 schema 版本以 `src-tauri/src/plugins/mod.rs` 的 `MANIFEST_SCHEMA_VERSION` 为准；
+- RPC 方法集、帧格式与超时以 `src-tauri/src/plugins/subprocess.rs` 为准（账号域方法由 `src-tauri/src/adapter/external.rs` 调用）；
+- 内置厂商的 `EgressProfile` 实例见 `src-tauri/src/providers/<tool_id>/manifest.rs`。
 
-### 3.5 版本与能力协商
-
-- `meta.describe.protocolVersion` 必须为 `3`；`capabilities` 显式列出已实现的方法域。
-- 内核只调用插件已声明的方法；缺 `meta.describe` 视为 v2 Egress-only 插件。
-- 插件声明了内核不认识的**必需**能力 → 安装阶段拦截；未知**可选**能力 → 忽略并提示。
-- 新增方法属于次版本演进；删除/改签名必须提升 `schemaVersion`。
-
-### 3.6 幂等与单飞
-
-- `account.claimDaily` 必须携带 `idempotencyKey = account_id + date + device_key`；内核按账号单飞，插件侧仍需幂等。
-- `account.refresh` / `account.forceRefresh` 与网关 401 刷新共用同一按账号单飞锁，防止轮换型 `refreshToken` 被并发双消费。

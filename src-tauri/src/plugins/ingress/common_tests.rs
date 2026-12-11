@@ -1291,3 +1291,67 @@ fn unbind_and_restore_agent_with_empty_stashes_removes_qwitch_config() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 空方案不是「配置漂移」。
+///
+/// 方案里一个可用模型都没有时，后端会主动还原 Agent 原始配置、但保留绑定关系，
+/// 等方案重新启用模型后自动接回。此时若仍按 mounted 非空去跑 check_drift，
+/// 配置里必然没有 qwitch → 必然判定为漂移，用户看到红标点「修复漂移」也永远修不掉
+/// （修复只会写入空模型列表，verify 失败再回滚）。本用例锁定这个判据：
+/// 空方案 → `PausedEmptyPlan` 且不带 driftReason；有模型 → 仍按漂移逻辑走。
+#[test]
+fn empty_plan_binding_is_paused_not_drifted() {
+    let dir = std::env::temp_dir().join(format!("qwitch-plan-empty-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let stored = crate::storage::pools::StoredAgentBinding {
+        agent_id: crate::domain::AgentId::from(TargetAgentId::Zcode),
+        mounted_pool_ids: vec!["pool-phase0".to_string()],
+        default_model_key: None,
+        options: crate::domain::AgentBindingOptions::default(),
+        status: AgentBindingStatus::Bound,
+        last_hit_at: None,
+    };
+
+    // 1) 有模型：磁盘上没有写过的配置 → 仍是漂移（保持原有语义）
+    let healthy = phase0_baseline_pool();
+    let dto = build_agent_binding_dto(
+        TargetAgentId::Zcode,
+        &stored,
+        std::slice::from_ref(&healthy),
+        "127.0.0.1",
+        5317,
+        false,
+        Some(dir.as_path()),
+        Some(""),
+    );
+    assert_eq!(dto.status, AgentBindingStatus::Drifted);
+    assert!(dto.drift_reason.is_some());
+
+    // 2) 方案被清空（0 个启用模型）→ 暂停接线，不再报漂移
+    let mut empty = phase0_baseline_pool();
+    empty.model_policies.clear();
+    for member in &mut empty.members {
+        member.supported_models.clear();
+    }
+    let dto = build_agent_binding_dto(
+        TargetAgentId::Zcode,
+        &stored,
+        std::slice::from_ref(&empty),
+        "127.0.0.1",
+        5317,
+        false,
+        Some(dir.as_path()),
+        Some(""),
+    );
+    assert_eq!(
+        dto.status,
+        AgentBindingStatus::PausedEmptyPlan,
+        "空方案应判定为暂停接线，而不是配置漂移"
+    );
+    assert!(
+        dto.drift_reason.is_none(),
+        "空方案不应带 driftReason，否则 UI 会继续展示「修复漂移」"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

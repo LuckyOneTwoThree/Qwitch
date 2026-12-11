@@ -1724,6 +1724,18 @@ pub async fn repair_agent_drift_cmd(
             .into_iter()
             .find(|b| b.agent_id == agent_id)
             .ok_or_else(|| "ERR_AGENT_NO_POOL_MOUNTED".to_string())?;
+        // 空方案不属于「漂移」：此时写配置只会产出一份空模型列表（上游根本读不了），
+        // 拒绝并给出可执行提示，而不是让用户反复点「修复漂移」却始终是红标。
+        let exposed = compute_ingress_exposed_models(
+            TargetAgentId::from_id(agent_id.as_str()),
+            &existing.mounted_pool_ids,
+            existing.default_model_key.as_deref(),
+            &pools,
+            chrono::Utc::now().timestamp_millis(),
+        );
+        if !existing.mounted_pool_ids.is_empty() && exposed.is_empty() {
+            return Err("ERR_PLAN_EMPTY_NO_MODELS".to_string());
+        }
         apply_agent_wiring_for(
             &db,
             &master_key,

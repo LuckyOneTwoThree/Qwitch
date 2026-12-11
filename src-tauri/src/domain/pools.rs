@@ -346,6 +346,12 @@ pub enum AgentBindingStatus {
     Drifted,
     Unbound,
     NeedsRestart,
+    /// 已绑定方案，但方案当前没有任何可用模型（暴露集合为空）。
+    ///
+    /// 这种状态下后端会主动还原 Agent 原始配置、但保留绑定关系，等方案重新启用模型后
+    /// 自动接回。它不是「配置漂移」：配置文件被抹掉是**我们自己**做的，不该提示用户
+    /// 去「修复漂移」（修复也修不了，反而会写入非法空模型列表）。
+    PausedEmptyPlan,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]

@@ -1361,6 +1361,9 @@ export const zhTW: MessageDictionary = {
   "agents.plan.deleteConfirm": "確認刪除",
   "agents.plan.copySuffix": " 副本",
   "agents.status.drift": "設定漂移",
+  "agents.status.pausedEmptyPlan": "方案為空",
+  "agents.ui.emptyPlanBanner": "方案「{plan}」還沒有啟用任何模型：為避免寫入空模型清單，已暫時還原該 Agent 的原始設定，方案裡啟用模型後會自動接回。",
+  "agents.ui.emptyPlanCta": "去方案啟用模型",
   "agents.strategy.order.label": "主號優先 · 自動切備",
   "agents.strategy.quotaFirst.label": "剩餘額度優先",
   "agents.ui.activeOnClientBadge": "桌面端目前活躍",
@@ -2800,5 +2803,6 @@ export const zhTW: MessageDictionary = {
   "settings.group.gateway": "本機閘道",
   "settings.group.clients": "客戶端路徑",
   "settings.group.about": "關於與更新",
+  "err.plan_empty_no_models": "當前方案沒有任何已啟用的模型，無需修復漂移；請先在方案裡啟用模型",
 
 };

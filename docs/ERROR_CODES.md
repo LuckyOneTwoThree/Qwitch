@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 606 个错误码。
+共 607 个错误码。
 
 ## account
 
@@ -555,6 +555,12 @@
 | Key | zh-CN | en |
 |---|---|---|
 | `path_not_found_detail` | 路径不存在：{detail} | Path does not exist: {detail} |
+
+## plan
+
+| Key | zh-CN | en |
+|---|---|---|
+| `plan_empty_no_models` | 当前方案没有任何已启用的模型，无需修复漂移；请先在方案里启用模型 | This plan has no enabled models; nothing to repair. Enable models in the plan first. |
 
 ## platform
 

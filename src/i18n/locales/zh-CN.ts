@@ -1359,6 +1359,9 @@ export const zhCN = {
   "agents.plan.deleteConfirm": "确认删除",
   "agents.plan.copySuffix": " 副本",
   "agents.status.drift": "配置漂移",
+  "agents.status.pausedEmptyPlan": "方案为空",
+  "agents.ui.emptyPlanBanner": "方案「{plan}」还没有启用任何模型：为避免写入空模型列表，已暂时还原该 Agent 的原始配置，方案里启用模型后会自动接回。",
+  "agents.ui.emptyPlanCta": "去方案启用模型",
   "agents.strategy.order.label": "主号优先 · 自动切备",
   "agents.strategy.quotaFirst.label": "剩余额度优先",
   "agents.ui.activeOnClientBadge": "桌面端当前活跃",
@@ -2799,6 +2802,7 @@ export const zhCN = {
   "settings.group.clients": "客户端路径",
   "settings.group.about": "关于与更新",
 
+  "err.plan_empty_no_models": "当前方案没有任何已启用的模型，无需修复漂移；请先在方案里启用模型",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

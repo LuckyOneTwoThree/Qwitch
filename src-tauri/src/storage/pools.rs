@@ -130,6 +130,7 @@ fn parse_binding_status(raw: &str) -> AgentBindingStatus {
         "bound" => AgentBindingStatus::Bound,
         "drifted" => AgentBindingStatus::Drifted,
         "needs_restart" => AgentBindingStatus::NeedsRestart,
+        "paused_empty_plan" => AgentBindingStatus::PausedEmptyPlan,
         _ => AgentBindingStatus::Unbound,
     }
 }
@@ -139,6 +140,7 @@ pub fn binding_status_to_str(s: AgentBindingStatus) -> &'static str {
         AgentBindingStatus::Bound => "bound",
         AgentBindingStatus::Drifted => "drifted",
         AgentBindingStatus::NeedsRestart => "needs_restart",
+        AgentBindingStatus::PausedEmptyPlan => "paused_empty_plan",
         AgentBindingStatus::Unbound => "unbound",
     }
 }

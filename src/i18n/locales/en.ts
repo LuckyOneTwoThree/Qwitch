@@ -1359,6 +1359,9 @@ export const en: MessageDictionary = {
   "agents.plan.deleteConfirm": "Delete",
   "agents.plan.copySuffix": " Copy",
   "agents.status.drift": "Config drift",
+  "agents.status.pausedEmptyPlan": "Empty plan",
+  "agents.ui.emptyPlanBanner": "Plan \"{plan}\" has no enabled models: the agent's original config was temporarily restored to avoid writing an empty model list; wiring resumes automatically once models are enabled.",
+  "agents.ui.emptyPlanCta": "Enable models in plan",
   "agents.strategy.order.label": "Primary first · Auto failover",
   "agents.strategy.quotaFirst.label": "Highest quota first",
   "agents.ui.activeOnClientBadge": "Active on desktop",
@@ -2798,5 +2801,6 @@ export const en: MessageDictionary = {
   "settings.group.gateway": "Local gateway",
   "settings.group.clients": "Client paths",
   "settings.group.about": "About & updates",
+  "err.plan_empty_no_models": "This plan has no enabled models; nothing to repair. Enable models in the plan first.",
 
 };

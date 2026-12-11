@@ -283,7 +283,13 @@ export function AgentBindingsView({
     const q = agentSearch.trim().toLowerCase();
     return agentBindings.filter((b) => {
       if (agentFilter === "bound" && b.mountedPoolIds.length === 0) return false;
-      if (agentFilter === "attention" && b.status !== "drifted" && !b.restartHint) return false;
+      if (
+        agentFilter === "attention" &&
+        b.status !== "drifted" &&
+        b.status !== "paused_empty_plan" &&
+        !b.restartHint
+      )
+        return false;
       if (!q) return true;
       const displayName = getAgentDisplayName(b.agentId, b.name).toLowerCase();
       return displayName.includes(q) || b.agentId.toLowerCase().includes(q);
@@ -661,9 +667,11 @@ Custom Model ID: ${effectiveCustomWire}`;
                 const statusDot =
                   binding.status === "drifted"
                     ? "bg-amber-500"
-                    : boundPlan
-                      ? "bg-emerald-500"
-                      : "bg-zinc-300 dark:bg-zinc-600";
+                    : binding.status === "paused_empty_plan"
+                      ? "bg-sky-500"
+                      : boundPlan
+                        ? "bg-emerald-500"
+                        : "bg-zinc-300 dark:bg-zinc-600";
 
                 if (railCollapsed) {
                   const collapsedTip = `${displayName} · ${boundPlan ? boundPlan.name : t("agents.plan.unboundOption")}`;
@@ -796,16 +804,20 @@ Custom Model ID: ${effectiveCustomWire}`;
                           className={`badge ${
                             activeBinding.status === "drifted"
                               ? "badge-warn"
-                              : activeAgentPool
-                                ? "badge-success"
-                                : "badge-neutral"
+                              : activeBinding.status === "paused_empty_plan"
+                                ? "badge-info"
+                                : activeAgentPool
+                                  ? "badge-success"
+                                  : "badge-neutral"
                           }`}
                         >
                           {activeBinding.status === "drifted"
                             ? t("agents.status.drift")
-                            : activeAgentPool
-                              ? t("agents.status.bound")
-                              : t("agents.status.unbound")}
+                            : activeBinding.status === "paused_empty_plan"
+                              ? t("agents.status.pausedEmptyPlan")
+                              : activeAgentPool
+                                ? t("agents.status.bound")
+                                : t("agents.status.unbound")}
                         </span>
                         <span className="badge badge-neutral font-mono">
                           {WIRE_PROTOCOL_META[activeBinding.protocol]?.label ??
@@ -888,7 +900,11 @@ Custom Model ID: ${effectiveCustomWire}`;
                         .filter((id): id is string => Boolean(id))
                     )
                   );
-                  const linkHealthy = gateway.running && Boolean(activeAgentPool) && activeBinding.status !== "drifted";
+                  const linkHealthy =
+                    gateway.running &&
+                    Boolean(activeAgentPool) &&
+                    activeBinding.status !== "drifted" &&
+                    activeBinding.status !== "paused_empty_plan";
                   return (
                     <div
                       aria-hidden="true"
@@ -987,7 +1003,27 @@ Custom Model ID: ${effectiveCustomWire}`;
                   );
                 })()}
 
-                {/* Alert Banners (Drift / Restart / Proxy) */}
+                {/* Alert Banners (Empty plan / Drift / Restart / Proxy) */}
+                {activeBinding.status === "paused_empty_plan" && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-sky-500/25 tone-info px-3 py-2 text-xs">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="flex-1">
+                      {t("agents.ui.emptyPlanBanner", {
+                        plan: activeAgentPool?.name ?? "",
+                      })}
+                    </span>
+                    {activeAgentPool && (
+                      <button
+                        type="button"
+                        onClick={() => jumpToPlanEditor(activeAgentPool.id, "models")}
+                        className="btn btn-xs btn-secondary shrink-0 gap-1"
+                      >
+                        {t("agents.ui.emptyPlanCta")}
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {activeBinding.status === "drifted" && activeBinding.driftReason && (
                   <div className="flex items-start gap-2 rounded-xl border border-amber-500/25 tone-warn px-3 py-2 text-xs">
                     <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />

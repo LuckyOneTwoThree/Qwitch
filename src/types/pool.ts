@@ -7,7 +7,17 @@ export type UpstreamChannel = "rust_native" | "opencode_bridge" | "api_key";
 export type BuiltinAgentId = "codex_desktop" | "claude_desktop" | "dsh" | "opencode" | "mimo" | "zcode";
 export type TargetAgentId = BuiltinAgentId | (string & {});
 
-export type AgentBindingStatus = "bound" | "drifted" | "unbound" | "needs_restart";
+/**
+ * `paused_empty_plan`：已绑定方案，但方案当前没有任何可用模型。
+ * 后端在这种情况下会主动还原 Agent 原始配置并保留绑定（等方案恢复模型后自动接回），
+ * 因此它不是「配置漂移」，UI 不应提示用户去修复。
+ */
+export type AgentBindingStatus =
+  | "bound"
+  | "drifted"
+  | "unbound"
+  | "needs_restart"
+  | "paused_empty_plan";
 
 export type WireProtocolKind = "openai_chat" | "anthropic_messages" | "openai_responses";
 

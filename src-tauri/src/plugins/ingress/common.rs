@@ -1236,13 +1236,30 @@ pub fn build_agent_binding_dto(
     let plugin = builtin(agent_id);
     let paths = plugin.resolve_paths(&stored.options, base_dir_override);
     let mut options = stored.options.clone();
-    let drift_reason = plugin.check_drift(&stored.mounted_pool_ids, &paths, port, &options);
+    // 方案为空（绑定仍在、但没有任何可用模型）时，配置是被我们自己主动还原掉的，
+    // 不能按「漂移」处理：否则用户只会看到红标 + 一个点了也没用的「修复漂移」。
+    let paused_empty_plan = !stored.mounted_pool_ids.is_empty()
+        && compute_agent_exposed_models(
+            agent_id,
+            &stored.mounted_pool_ids,
+            stored.default_model_key.as_deref(),
+            all_pools,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .is_empty();
+    let drift_reason = if paused_empty_plan {
+        None
+    } else {
+        plugin.check_drift(&stored.mounted_pool_ids, &paths, port, &options)
+    };
     if let Some(creds_written) = plugin.dsh_creds_written(&paths) {
         options.dsh_dual_creds_written = Some(creds_written);
     }
 
     let status = if stored.mounted_pool_ids.is_empty() {
         AgentBindingStatus::Unbound
+    } else if paused_empty_plan {
+        AgentBindingStatus::PausedEmptyPlan
     } else if drift_reason.is_some() {
         AgentBindingStatus::Drifted
     } else if stored.status == AgentBindingStatus::NeedsRestart {

@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 604 个错误码。
+共 606 个错误码。
 
 ## account
 
@@ -862,6 +862,8 @@
 
 | Key | zh-CN | en |
 |---|---|---|
+| `usage_pricing_model_empty` | 模型标识为空，无法删除参考单价 | Model id is empty; cannot delete reference pricing |
+| `usage_purge_bad_range` | 清理时间范围无效：{detail} | Invalid purge date range: {detail} |
 | `usage_task_failed` | 用量统计查询失败：{detail} | Usage query failed: {detail} |
 
 ## zcode

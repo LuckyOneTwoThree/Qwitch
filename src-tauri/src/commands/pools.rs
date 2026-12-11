@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::sync::{Arc, OnceLock};
 use tauri::{AppHandle, Emitter, State};
 
@@ -2053,66 +2053,6 @@ pub async fn update_agent_tool_schedule_cmd(
             cooldown_seconds,
         )
         .map_err(|e| e.to_string())?;
-        build_workspace_state(&db, &master_key, &gateway)
-    })
-    .await?;
-    emit_workspace_updated(&app);
-    Ok(ws)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentToolScheduleInput {
-    pub tool_id: String,
-    pub ordered_account_ids: Vec<String>,
-    pub enabled_account_ids: Vec<String>,
-}
-
-/// 一次写入某个 Agent 在多个订阅工具上的账号调度方案。
-///
-/// 逐工具调用 `update_agent_tool_schedule_cmd` 时每次都会重建一次 workspace
-/// （~36ms + 200KB 回传）并 emit 一次事件；「全部工具同步」在 6 Agent × 4 订阅下
-/// 就是 24 次。这里合并成一次落库 + 一次快照，语义与单工具版本逐字一致。
-#[tauri::command]
-pub async fn update_agent_tool_schedule_batch_cmd(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    agent_id: AgentId,
-    entries: Vec<AgentToolScheduleInput>,
-    strategy: Option<PoolStrategy>,
-    skip_active_client_account: Option<bool>,
-    cooldown_seconds: Option<u64>,
-) -> Result<PoolWorkspaceState, String> {
-    if entries.len() > 64 {
-        return Err("ERR_POOL_SCHEDULE_PLAN_TOO_MANY".to_string());
-    }
-    let db = Arc::clone(&state.db);
-    let master_key = state.master_key;
-    let gateway = Arc::clone(&state.gateway);
-    if entries.is_empty() {
-        return run_pool_blocking(move || build_workspace_state(&db, &master_key, &gateway)).await;
-    }
-    let ws = run_gated_pool_blocking(move || {
-        let (pool_id, _binding) =
-            resolve_agent_plan_id_and_binding(&db, &master_key, &agent_id)?;
-        for entry in &entries {
-            db.update_pool_tool_account_schedule(
-                &master_key,
-                &pool_id,
-                &entry.tool_id,
-                &entry.ordered_account_ids,
-                &entry.enabled_account_ids,
-                strategy,
-                skip_active_client_account,
-                cooldown_seconds,
-            )
-            .map_err(|e| {
-                format!(
-                    "ERR_AGENT_SCHEDULE_PLAN_WRITE_FAILED|{} / {e}",
-                    entry.tool_id
-                )
-            })?;
-        }
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;

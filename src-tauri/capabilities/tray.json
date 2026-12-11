@@ -106,7 +106,6 @@
     "allow-set-plan-tool-models-cmd",
     "allow-clear-plan-config-cmd",
     "allow-update-agent-tool-schedule-cmd",
-    "allow-update-agent-tool-schedule-batch-cmd",
     "allow-update-plan-tool-schedule-cmd",
     "allow-list-api-providers-cmd",
     "allow-save-api-provider-cmd",

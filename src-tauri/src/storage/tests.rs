@@ -1940,3 +1940,133 @@ fn reopen_purges_legacy_doubaowork_claim_markers_only() {
 
     let _ = std::fs::remove_file(&db_path);
 }
+
+/// 升级路径回归：旧版 1:1 专属池（`pool-agent-*`）必须无痛迁移为「方案」制度。
+///
+/// 这是发版风险最高的一步（会删除旧池、改写 agent_bindings），而此前只有「空库连跑两次」
+/// 的幂等用例，真实升级场景（多个已绑定专属池 + 未绑定残留池）完全没有覆盖。
+/// 本用例锁定三件事：同构池按配置指纹合并为同一方案、绑定与默认模型键前缀一并重写、
+/// 无人引用的旧池被删除，且重复执行结果稳定。
+#[test]
+fn migrate_dedicated_pools_to_plans_dedupes_bindings_and_drops_unbound_legacy() {
+    let db_path = temp_db_path("plan-migration");
+    let db = QwitchDatabase::open(&db_path).expect("open db");
+    let mk = [7u8; 32];
+    let env = |tool: &str, uid: &str| CredentialEnvelope {
+        tool_id: tool.to_string(),
+        uid: uid.to_string(),
+        display_name: None,
+        display_email: None,
+        payload: CredentialPayload::Token {
+            access_token: "t".to_string(),
+            refresh_token: None,
+            expires_at: None,
+            extra: HashMap::new(),
+        },
+    };
+    let wb = db.upsert_account(&mk, None, &env("workbuddy", "u_wb")).expect("wb");
+    let qoder = db
+        .upsert_account(&mk, None, &env("qoder_cn", "u_qoder"))
+        .expect("qoder");
+
+    let now = Utc::now().to_rfc3339();
+    {
+        let conn = db.conn.lock().expect("lock");
+        // dsh / mimo 配置完全一致 → 应合并为同一方案并晋升内置默认方案；zcode 无人引用 → 删除
+        conn.execute(
+            "INSERT INTO account_pools (id, slug, name, description, scene_tag, strategy, affinity_mode, skip_active_client_account, cooldown_seconds, auto_refresh_on_401, fallback_api_key_enabled, enabled, today_requests, today_failovers, cache_hit_rate, created_at, updated_at)
+             VALUES ('pool-agent-dsh','dsh','dsh','','','order','auto_cache',1,60,1,1,1,0,0,0,?1,?1),
+                    ('pool-agent-mimo','mimo','mimo','','','order','auto_cache',1,60,1,1,1,0,0,0,?1,?1),
+                    ('pool-agent-zcode','zcode','zcode','','','order','auto_cache',0,120,1,0,1,0,0,0,?1,?1)",
+            rusqlite::params![now],
+        )
+        .expect("pools");
+        conn.execute(
+            "INSERT INTO agent_bindings (agent_id, mounted_pool_ids_json, default_model_key, options_json, status, updated_at)
+             VALUES ('dsh','[\"pool-agent-dsh\"]','pool-agent-dsh::workbuddy/deepseek-v4-pro','{}','bound',?1),
+                    ('mimo','[\"pool-agent-mimo\"]',NULL,'{}','bound',?1)",
+            rusqlite::params![now],
+        )
+        .expect("bindings");
+        conn.execute(
+            "INSERT INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled)
+             VALUES ('m-dsh-wb','pool-agent-dsh',?1,'[\"workbuddy/deepseek-v4-pro\"]','t1_primary',1,1),
+                    ('m-dsh-qo','pool-agent-dsh',?2,'[\"qoder_cn/qwen3.8-max\"]','t1_primary',2,1),
+                    ('m-mimo-wb','pool-agent-mimo',?1,'[\"workbuddy/deepseek-v4-pro\"]','t1_primary',1,1),
+                    ('m-mimo-qo','pool-agent-mimo',?2,'[\"qoder_cn/qwen3.8-max\"]','t1_primary',2,1),
+                    ('m-zcode-wb','pool-agent-zcode',?1,'[\"workbuddy/deepseek-v4-pro\"]','t1_primary',1,1)",
+            rusqlite::params![wb.id, qoder.id],
+        )
+        .expect("members");
+        conn.execute(
+            "INSERT INTO pool_model_policies (pool_id, model_id, enabled)
+             VALUES ('pool-agent-dsh','workbuddy/deepseek-v4-pro',1),
+                    ('pool-agent-dsh','qoder_cn/qwen3.8-max',1),
+                    ('pool-agent-mimo','workbuddy/deepseek-v4-pro',1),
+                    ('pool-agent-mimo','qoder_cn/qwen3.8-max',1)",
+            [],
+        )
+        .expect("policies");
+    }
+
+    db.migrate_dedicated_pools_to_plans(&mk).expect("migrate");
+
+    let cands = db.list_upstream_candidates(&mk).expect("cands");
+    let pools = db
+        .list_pools_with_candidates(&cands, &HashMap::new())
+        .expect("pools");
+    let leftovers: Vec<&str> = pools
+        .iter()
+        .filter(|p| p.id.starts_with("pool-agent-"))
+        .map(|p| p.id.as_str())
+        .collect();
+    assert!(leftovers.is_empty(), "旧专属池应全部消失，仍残留: {leftovers:?}");
+
+    let default_plan = pools
+        .iter()
+        .find(|p| p.id == crate::storage::pools::DEFAULT_PLAN_ID)
+        .expect("合并组应晋升为内置默认方案");
+    assert_eq!(
+        default_plan.members.len(),
+        2,
+        "同构池合并后成员应去重为 2 个，而不是按池数量翻倍"
+    );
+    let merged_models: Vec<&str> = default_plan
+        .members
+        .iter()
+        .flat_map(|m| m.supported_models.iter().map(|s| s.as_str()))
+        .collect();
+    assert!(merged_models.contains(&"workbuddy/deepseek-v4-pro"));
+    assert!(merged_models.contains(&"qoder_cn/qwen3.8-max"));
+
+    let bindings = db.get_stored_agent_bindings().expect("bindings");
+    let dsh = bindings
+        .iter()
+        .find(|b| b.agent_id.as_str() == "dsh")
+        .expect("dsh binding");
+    let mimo = bindings
+        .iter()
+        .find(|b| b.agent_id.as_str() == "mimo")
+        .expect("mimo binding");
+    assert_eq!(dsh.mounted_pool_ids, vec![crate::storage::pools::DEFAULT_PLAN_ID.to_string()]);
+    assert_eq!(
+        mimo.mounted_pool_ids,
+        vec![crate::storage::pools::DEFAULT_PLAN_ID.to_string()],
+        "同构旧池的两个 Agent 必须落到同一方案，而不是各自一份"
+    );
+    assert_eq!(
+        dsh.default_model_key.as_deref(),
+        Some("pool-default::workbuddy/deepseek-v4-pro"),
+        "默认模型键的号池前缀必须同步重写，否则默认模型会指向已删除的旧池"
+    );
+
+    // 幂等：再跑一次不应新增方案
+    let before = pools.len();
+    db.migrate_dedicated_pools_to_plans(&mk).expect("migrate again");
+    let after = db
+        .list_pools_with_candidates(&cands, &HashMap::new())
+        .expect("pools after");
+    assert_eq!(after.len(), before, "重复迁移不应再产生新方案");
+
+    let _ = std::fs::remove_file(&db_path);
+}

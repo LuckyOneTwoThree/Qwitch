@@ -2604,16 +2604,16 @@ export function Dashboard({
                       className="pointer-events-none absolute inset-x-3 bottom-0 h-[2px] overflow-hidden rounded-full bg-zinc-200/70 dark:bg-white/[0.07]"
                     >
                       <span
-                        className={`block h-full rounded-full transition-[width] duration-300 ${
+                        className={`block h-full w-full origin-left rounded-full transition-transform duration-300 ${
                           scopedStats.allClaimed
                             ? "bg-emerald-500"
                             : "bg-sky-500/80"
                         }`}
                         style={{
-                          width: `${Math.min(
-                            100,
-                            Math.round((scopedStats.claimedCount / scopedStats.eligibleClaimTotal) * 100)
-                          )}%`,
+                          transform: `scaleX(${Math.min(
+                            1,
+                            scopedStats.claimedCount / scopedStats.eligibleClaimTotal
+                          )})`,
                         }}
                       />
                     </span>

@@ -1168,6 +1168,9 @@ impl QwitchDatabase {
                 let mut cloned = m.clone();
                 cloned.id = format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]);
                 cloned.priority = built_members.len() + 1;
+                // 冷却/是否活跃是运行期状态，不属于「方案配置」：从源方案克隆时不能带过去，
+                // 否则新方案一开场就有一个根本不存在的「账号冷却中」。
+                cloned.cooldown_until_ms = None;
                 built_members.push(cloned);
             }
         }
@@ -1314,19 +1317,6 @@ impl QwitchDatabase {
         })
     }
 
-    /// 列出所有当前引用了指定方案的 Agent ID。
-    pub fn list_agent_ids_referencing_pool(
-        &self,
-        pool_id: &str,
-    ) -> Result<Vec<AgentId>, StorageError> {
-        let bindings = self.get_stored_agent_bindings()?;
-        Ok(bindings
-            .into_iter()
-            .filter(|b| b.mounted_pool_ids.iter().any(|pid| pid == pool_id))
-            .map(|b| b.agent_id)
-            .collect())
-    }
-
     /// 幂等迁移：将历史 1:1 Agent 专属池（`pool-agent-*`）无痛升级为多方案制度。
     ///
     /// - 未被任何 Agent 引用的旧专属池直接删除；
@@ -1397,6 +1387,12 @@ impl QwitchDatabase {
         let mut id_remap: HashMap<String, String> = HashMap::new();
         let now = Utc::now().to_rfc3339();
 
+        // 整段迁移必须原子：新建方案 / 改写绑定 / 删除旧池要么全成，要么全不成。
+        // 此前是三段独立事务 + 逐条 upsert_agent_binding，中途崩溃会留下「新方案已建、
+        // 旧池仍在」的半成品，下次启动再跑一遍就会重复造方案。这里合并成单个事务。
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let tx = conn.unchecked_transaction()?;
+
         for group in &ordered_groups {
             let rep = &group[0];
             let (target_id, target_slug, target_name, target_scene) = if !default_exists {
@@ -1423,8 +1419,7 @@ impl QwitchDatabase {
             };
 
             {
-                let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-                let slug_in_use: bool = conn
+                let slug_in_use: bool = tx
                     .query_row(
                         "SELECT 1 FROM account_pools WHERE slug = ?1 AND id != ?2",
                         params![target_slug, target_id],
@@ -1437,7 +1432,6 @@ impl QwitchDatabase {
                 } else {
                     target_slug
                 };
-                let tx = conn.unchecked_transaction()?;
                 tx.execute(
                     "INSERT INTO account_pools (
                         id, slug, name, description, scene_tag, strategy, affinity_mode,
@@ -1496,7 +1490,6 @@ impl QwitchDatabase {
                         ],
                     )?;
                 }
-                tx.commit()?;
             }
 
             for lp in group {
@@ -1527,26 +1520,46 @@ impl QwitchDatabase {
             }
             if changed {
                 b.mounted_pool_ids = next_pools;
-                self.upsert_agent_binding(&b)?;
+                // 与 upsert_agent_binding 同语义，但必须走当前事务，否则会二次加锁死锁。
+                tx.execute(
+                    "INSERT INTO agent_bindings (
+                        agent_id, mounted_pool_ids_json, default_model_key, binding_token_hash,
+                        options_json, status, last_hit_at, last_checked_at, updated_at
+                     ) VALUES (?1, ?2, ?3, '', ?4, ?5, ?6, ?7, ?7)
+                     ON CONFLICT(agent_id) DO UPDATE SET
+                        mounted_pool_ids_json = excluded.mounted_pool_ids_json,
+                        default_model_key = excluded.default_model_key,
+                        options_json = excluded.options_json,
+                        status = excluded.status,
+                        last_hit_at = excluded.last_hit_at,
+                        last_checked_at = excluded.last_checked_at,
+                        updated_at = excluded.updated_at",
+                    params![
+                        b.agent_id.as_str(),
+                        serde_json::to_string(&b.mounted_pool_ids)?,
+                        b.default_model_key,
+                        serde_json::to_string(&b.options)?,
+                        binding_status_to_str(b.status),
+                        b.last_hit_at,
+                        now
+                    ],
+                )?;
             }
         }
 
-        {
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-            let tx = conn.unchecked_transaction()?;
-            for old_id in unbound_legacy_ids.iter().chain(id_remap.keys()) {
-                tx.execute(
-                    "DELETE FROM pool_model_policies WHERE pool_id = ?1",
-                    params![old_id],
-                )?;
-                tx.execute(
-                    "DELETE FROM pool_members WHERE pool_id = ?1",
-                    params![old_id],
-                )?;
-                tx.execute("DELETE FROM account_pools WHERE id = ?1", params![old_id])?;
-            }
-            tx.commit()?;
+        for old_id in unbound_legacy_ids.iter().chain(id_remap.keys()) {
+            tx.execute(
+                "DELETE FROM pool_model_policies WHERE pool_id = ?1",
+                params![old_id],
+            )?;
+            tx.execute(
+                "DELETE FROM pool_members WHERE pool_id = ?1",
+                params![old_id],
+            )?;
+            tx.execute("DELETE FROM account_pools WHERE id = ?1", params![old_id])?;
         }
+        tx.commit()?;
+        drop(conn);
 
         self.ensure_default_plan(master_key)?;
         Ok(())
@@ -2340,6 +2353,7 @@ impl QwitchDatabase {
     /// 快速清空指定路由方案的配置：
     /// - `scope = "models"`：清空该方案下所有工具已选模型与模型策略，保留账号启用状态、优先级与调度策略；
     /// - `scope = "all"`：在清空全部模型的基础上，同时重置账号调度策略（`order` / 跳过活跃号 / 冷却 60s）并恢复所有成员为启用状态与默认排序。
+    ///
     /// 无论哪种范围，均保留方案实体及已绑定 Agent 关系。
     pub fn clear_plan_config(&self, pool_id: &str, scope: &str) -> Result<(), StorageError> {
         if !matches!(scope, "models" | "all") {
@@ -3100,7 +3114,7 @@ mod tests {
     use super::*;
     use crate::domain::{CredentialEnvelope, RoutingAttemptOutcome};
 
-    fn temp_db(name: &str) -> (QwitchDatabase, [u8; 32], std::path::PathBuf) {
+    pub(super) fn temp_db(name: &str) -> (QwitchDatabase, [u8; 32], std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("qwitch-pool-db-{name}-{}", Uuid::new_v4()));
         let db = QwitchDatabase::open(&dir.join("qwitch.db")).expect("open temp db");
         (db, [9u8; 32], dir)
@@ -4086,7 +4100,7 @@ mod tests {
             pool_id,
             "traecn",
             &[trae_2_id.clone(), trae_1_id.clone()],
-            &[trae_2_id.clone()],
+            std::slice::from_ref(&trae_2_id),
             Some(PoolStrategy::QuotaFirst),
             Some(false),
             Some(120),
@@ -4146,6 +4160,7 @@ mod tests {
 
 #[cfg(test)]
 mod redaction_tests {
+    use super::tests::temp_db;
     use super::*;
     use crate::domain::RoutingAttemptOutcome;
 
@@ -4248,7 +4263,7 @@ mod redaction_tests {
 
         // 1) 确保内置默认方案存在且不可删除
         let def = db.ensure_default_plan(&key).expect("ensure default");
-        assert_eq!(def.id, DEFAULT_PLAN_ID);
+        assert_eq!(def, DEFAULT_PLAN_ID);
         assert!(
             db.delete_pool(DEFAULT_PLAN_ID).is_err(),
             "内置默认方案不可删除"

@@ -208,19 +208,6 @@ export interface PoolPrototypeContextValue {
       cooldownSeconds?: number;
     }
   ) => void;
-  syncToolScheduleToAllAgents: (sourceAgentId: TargetAgentId, toolId: string) => void;
-  /** 某个 Agent 已经有账号调度方案的订阅工具列表（专属号池里存在该工具的账号） */
-  getAgentScheduledToolIds: (agentId: TargetAgentId) => string[];
-  /**
-   * 把源 Agent 在**全部订阅**上的账号顺位同步到其余已绑定 Agent，返回被同步的 Agent 数。
-   * `includePoolPolicy` 为 true 时连整池策略 / 跳过客户端活跃号 / 冷却时间一起下发。
-   */
-  syncAllToolSchedulesToAllAgents: (
-    sourceAgentId: TargetAgentId,
-    opts?: { includePoolPolicy?: boolean }
-  ) => number;
-  /** 把一个 Agent 全部订阅的账号顺位复制给另一个 Agent，返回写入的方案数 */
-  copyAgentAllToolSchedules: (fromAgentId: TargetAgentId, toAgentId: TargetAgentId) => number;
   /** 从另一 Agent 复制同一工具的模型方案（勾选集合 + 默认模型），返回实际复制的模型数 */
   copyAgentToolModelPlan: (
     fromAgentId: TargetAgentId,
@@ -553,10 +540,6 @@ const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
   setAllAgentToolAccountsEnabled: () => {},
   sortAgentToolAccountsByQuota: () => {},
   updateAgentToolRoutingOptions: () => {},
-  syncToolScheduleToAllAgents: () => {},
-  getAgentScheduledToolIds: () => [],
-  syncAllToolSchedulesToAllAgents: () => 0,
-  copyAgentAllToolSchedules: () => 0,
   copyAgentToolModelPlan: () => 0,
   syncAgentToolModelPlanToAllAgents: () => 0,
   getAgentConfiguredToolIds: () => [],
@@ -592,13 +575,6 @@ export function useCooldownNowMs(): number {
 
 /** 勾选模型的合并窗口：窗口内同一 (agent, tool) 只下发一次写命令 */
 const MODEL_WRITE_DEBOUNCE_MS = 250;
-
-/** 一条账号调度方案（对应后端 update_agent_tool_schedule_batch_cmd 的一个条目） */
-type AgentToolScheduleEntry = {
-  toolId: string;
-  orderedAccountIds: string[];
-  enabledAccountIds: string[];
-};
 
 type PendingModelWrite = {
   kind?: "agent" | "plan";
@@ -3893,262 +3869,6 @@ export function PoolPrototypeProvider({
     [commitAgentToolAccountSchedule]
   );
 
-  const syncToolScheduleToAllAgents = useCallback(
-    (sourceAgentId: TargetAgentId, toolId: string) => {
-      const sourceOrder = getAgentToolAccounts(sourceAgentId, toolId);
-      const orderedIds = sourceOrder.map((m) => m.accountId);
-      const enabledSet = new Set(sourceOrder.filter((m) => m.enabled).map((m) => m.accountId));
-      // 只同步到**已绑定**的 Agent，且只同步该工具的账号队列顺位与启用状态，
-      // 不覆盖目标 Agent 各自的整池调度策略 / 跳过客户端活跃号 / 冷却时间。
-      const allAgents = agentBindings
-        .filter((b) => b.status !== "unbound" && b.agentId !== sourceAgentId)
-        .map((b) => b.agentId);
-      let syncedCount = 0;
-      for (const targetAgentId of allAgents) {
-        commitAgentToolAccountSchedule(targetAgentId, toolId, (list) => {
-          const byId = new Map(list.map((m) => [m.accountId, m]));
-          const sorted: PoolMember[] = [];
-          for (const aid of orderedIds) {
-            const found = byId.get(aid);
-            if (found) {
-              sorted.push({ ...found, enabled: enabledSet.has(aid) });
-              byId.delete(aid);
-            }
-          }
-          for (const rem of byId.values()) {
-            sorted.push(rem);
-          }
-          return sorted;
-        });
-        syncedCount += 1;
-      }
-      if (syncedCount === 0) {
-        notify(t("pool.toast.scheduleSyncNoTargets"), "info");
-        return;
-      }
-      notify(
-        t("pool.toast.scheduleSyncedAll", { tool: getToolBrandMeta(toolId).name }),
-        "success"
-      );
-    },
-    [
-      agentBindings,
-      commitAgentToolAccountSchedule,
-      getAgentToolAccounts,
-      notify,
-    ]
-  );
-
-  /** 某个 Agent 已经有账号调度方案的订阅工具集合（专属号池里存在该工具的账号）。 */
-  const getAgentScheduledToolIds = useCallback(
-    (agentId: TargetAgentId): string[] => {
-      const binding = rawBindings.find((b) => b.agentId === agentId);
-      const boundPoolId = binding?.mountedPoolIds[0];
-      const sourcePool =
-        (boundPoolId ? pools.find((p) => p.id === boundPoolId) : undefined) ??
-        pools.find((p) => p.id === DEFAULT_PLAN_ID) ??
-        pools[0];
-      if (!sourcePool) return [];
-      const toolIds = new Set<string>();
-      for (const m of sourcePool.members) {
-        if (m.toolId) toolIds.add(m.toolId);
-      }
-      return Array.from(toolIds);
-    },
-    [pools, rawBindings]
-  );
-
-  /**
-   * 把源 Agent 在**全部订阅**上的账号顺位/启用状态写入一组目标 Agent。
-   *
-   * 「同步到全部 Agent」原本只覆盖当前选中的那个订阅，4~5 个订阅下要逐个点一遍；
-   * 这里一次遍历完成。每个目标 Agent 只下发**一条** batch 命令——逐条调用单工具
-   * 命令时，N 个 Agent × M 个订阅就是 N×M 次 workspace 重建（每次 ~36ms + 200KB）。
-   * `includePoolPolicy` 为 true 时连整池策略 / 跳过活跃号 / 冷却一起下发，默认不覆盖。
-   */
-  const applyAllToolScheduleSync = useCallback(
-    (
-      sourceAgentId: TargetAgentId,
-      targetAgentIds: TargetAgentId[],
-      opts?: { includePoolPolicy?: boolean }
-    ): { agents: number; plans: number; toolIds: string[] } => {
-      const toolIds = getAgentScheduledToolIds(sourceAgentId);
-      if (toolIds.length === 0) return { agents: 0, plans: 0, toolIds };
-
-      // 源队列快照：顺位 + 启用集合
-      const sourceQueues = new Map<string, { ordered: string[]; enabled: Set<string> }>();
-      for (const toolId of toolIds) {
-        const list = getAgentToolAccounts(sourceAgentId, toolId);
-        if (list.length === 0) continue;
-        sourceQueues.set(toolId, {
-          ordered: list.map((m) => m.accountId),
-          enabled: new Set(list.filter((m) => m.enabled).map((m) => m.accountId)),
-        });
-      }
-      if (sourceQueues.size === 0) return { agents: 0, plans: 0, toolIds: [] };
-
-      const includePolicy = opts?.includePoolPolicy === true;
-      const sourceBinding = rawBindingsRef.current.find((b) => b.agentId === sourceAgentId);
-      const sourcePool =
-        (sourceBinding?.mountedPoolIds[0]
-          ? poolsRef.current.find((p) => p.id === sourceBinding.mountedPoolIds[0])
-          : undefined) ??
-        poolsRef.current.find((p) => p.id === DEFAULT_PLAN_ID) ??
-        poolsRef.current[0];
-      const policyPatch =
-        includePolicy && sourcePool
-          ? {
-              strategy: sourcePool.strategy,
-              skipActiveClientAccount: sourcePool.skipActiveClientAccount,
-              cooldownSeconds: sourcePool.cooldownSeconds,
-            }
-          : undefined;
-
-      let workPools = poolsRef.current;
-      let workBindings = rawBindingsRef.current;
-      const batches: Array<{
-        targetAgentId: TargetAgentId;
-        entries: AgentToolScheduleEntry[];
-      }> = [];
-
-      for (const targetAgentId of targetAgentIds) {
-        if (targetAgentId === sourceAgentId) continue;
-        const mat = resolveOrEnsureTargetPlanForAgent(
-          workPools,
-          workBindings,
-          candidates,
-          targetAgentId
-        );
-        workPools = mat.nextPools;
-        workBindings = mat.nextBindings;
-
-        const targetPlan = workPools.find((p) => p.id === mat.planId);
-        if (!targetPlan) continue;
-
-        const entries: AgentToolScheduleEntry[] = [];
-        let members = targetPlan.members;
-        for (const [toolId, queue] of sourceQueues) {
-          const current = members
-            .filter((m) => m.toolId === toolId)
-            .sort((a, b) => a.priority - b.priority);
-          if (current.length === 0) continue;
-          const byId = new Map(current.map((m) => [m.accountId, m]));
-          const next: PoolMember[] = [];
-          for (const accountId of queue.ordered) {
-            const found = byId.get(accountId);
-            if (found) {
-              next.push({ ...found, enabled: queue.enabled.has(accountId) });
-              byId.delete(accountId);
-            }
-          }
-          // 目标侧多出来的账号排在后面（不丢账号，只是顺位下沉）
-          for (const remaining of byId.values()) next.push(remaining);
-          const prioritySlots = current.map((m) => m.priority).sort((a, b) => a - b);
-          const byAcc = new Map<string, PoolMember>(
-            next.map((m, idx) => [
-              m.accountId,
-              { ...m, priority: prioritySlots[idx] ?? targetPlan.members.length + idx + 1 },
-            ])
-          );
-          members = members
-            .map((m) => (m.toolId === toolId ? (byAcc.get(m.accountId) ?? m) : m))
-            .sort((a, b) => a.priority - b.priority);
-          entries.push({
-            toolId,
-            orderedAccountIds: next.map((m) => m.accountId),
-            enabledAccountIds: next.filter((m) => m.enabled).map((m) => m.accountId),
-          });
-        }
-        if (entries.length === 0) continue;
-
-        const nextPlan: AccountPool = { ...targetPlan, ...(policyPatch ?? {}), members };
-        workPools = workPools.map((p) => (p.id === mat.planId ? nextPlan : p));
-        batches.push({ targetAgentId, entries });
-      }
-
-      if (batches.length === 0) return { agents: 0, plans: 0, toolIds };
-
-      poolsRef.current = workPools;
-      setPools(workPools);
-      rawBindingsRef.current = workBindings;
-      setRawBindings(workBindings);
-
-      void (async () => {
-        await flushModelWrites();
-        for (const batch of batches) {
-          await syncWorkspaceCommand("update_agent_tool_schedule_batch_cmd", {
-            agentId: batch.targetAgentId,
-            entries: batch.entries,
-            strategy: policyPatch?.strategy ?? null,
-            skipActiveClientAccount: policyPatch?.skipActiveClientAccount ?? null,
-            cooldownSeconds: policyPatch?.cooldownSeconds ?? null,
-          });
-        }
-      })();
-
-      return {
-        agents: batches.length,
-        plans: batches.reduce((sum, b) => sum + b.entries.length, 0),
-        toolIds: Array.from(sourceQueues.keys()),
-      };
-    },
-    [
-      candidates,
-      flushModelWrites,
-      getAgentScheduledToolIds,
-      getAgentToolAccounts,
-      syncWorkspaceCommand,
-    ]
-  );
-
-  /** 把当前 Agent 全部订阅的账号顺位同步到其余已绑定 Agent（返回被同步的 Agent 数）。 */
-  const syncAllToolSchedulesToAllAgents = useCallback(
-    (sourceAgentId: TargetAgentId, opts?: { includePoolPolicy?: boolean }): number => {
-      const targets = agentBindings
-        .filter((b) => b.status !== "unbound" && b.agentId !== sourceAgentId)
-        .map((b) => b.agentId);
-      if (targets.length === 0) {
-        notify(t("pool.toast.scheduleSyncNoTargets"), "info");
-        return 0;
-      }
-      const result = applyAllToolScheduleSync(sourceAgentId, targets, opts);
-      if (result.agents === 0) {
-        notify(t("pool.toast.noSchedulesCurrent"), "info");
-        return 0;
-      }
-      notify(
-        t("pool.toast.schedulesSyncedAll", {
-          tools: result.toolIds.length,
-          agents: result.agents,
-          plans: result.plans,
-        }),
-        "success"
-      );
-      return result.agents;
-    },
-    [agentBindings, applyAllToolScheduleSync, notify]
-  );
-
-  /** 把一个 Agent 全部订阅的账号顺位复制给另一个 Agent（返回写入的方案数）。 */
-  const copyAgentAllToolSchedules = useCallback(
-    (fromAgentId: TargetAgentId, toAgentId: TargetAgentId): number => {
-      if (fromAgentId === toAgentId) return 0;
-      const result = applyAllToolScheduleSync(fromAgentId, [toAgentId]);
-      if (result.agents === 0) {
-        notify(t("pool.toast.sourceNoSchedules"), "info");
-        return 0;
-      }
-      const fromName = rawBindings.find((b) => b.agentId === fromAgentId)?.name ?? fromAgentId;
-      const toName = rawBindings.find((b) => b.agentId === toAgentId)?.name ?? toAgentId;
-      notify(
-        t("pool.toast.schedulesCopied", { from: fromName, to: toName, count: result.plans }),
-        "success"
-      );
-      return result.plans;
-    },
-    [applyAllToolScheduleSync, notify, rawBindings]
-  );
-
   /** 某个 Agent 当前在哪些订阅工具上配过模型（方案覆盖的工具集合）。 */
   const getAgentConfiguredToolIds = useCallback(
     (agentId: TargetAgentId): string[] => {
@@ -5025,10 +4745,6 @@ export function PoolPrototypeProvider({
       setAllAgentToolAccountsEnabled,
       sortAgentToolAccountsByQuota,
       updateAgentToolRoutingOptions,
-      syncToolScheduleToAllAgents,
-      getAgentScheduledToolIds,
-      syncAllToolSchedulesToAllAgents,
-      copyAgentAllToolSchedules,
       copyAgentToolModelPlan,
       syncAgentToolModelPlanToAllAgents,
       getAgentConfiguredToolIds,
@@ -5122,10 +4838,6 @@ export function PoolPrototypeProvider({
       setAllAgentToolAccountsEnabled,
       sortAgentToolAccountsByQuota,
       updateAgentToolRoutingOptions,
-      syncToolScheduleToAllAgents,
-      getAgentScheduledToolIds,
-      syncAllToolSchedulesToAllAgents,
-      copyAgentAllToolSchedules,
       copyAgentToolModelPlan,
       syncAgentToolModelPlanToAllAgents,
       getAgentConfiguredToolIds,

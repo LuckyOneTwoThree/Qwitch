@@ -1230,7 +1230,6 @@ pub fn run() {
             commands::set_plan_tool_models_cmd,
             commands::clear_plan_config_cmd,
             commands::update_agent_tool_schedule_cmd,
-            commands::update_agent_tool_schedule_batch_cmd,
             commands::update_plan_tool_schedule_cmd,
             commands::list_api_providers_cmd,
             commands::save_api_provider_cmd,

@@ -101,7 +101,6 @@ fn main() {
         "set_plan_tool_models_cmd",
         "clear_plan_config_cmd",
         "update_agent_tool_schedule_cmd",
-        "update_agent_tool_schedule_batch_cmd",
         "update_plan_tool_schedule_cmd",
         "list_api_providers_cmd",
         "save_api_provider_cmd",

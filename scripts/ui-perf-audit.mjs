@@ -48,6 +48,11 @@ const ALLOW = [
     why: "顶栏内边距随交通灯让位变化，只影响顶栏自身子元素，不牵动主区布局",
   },
   {
+    file: "src/pages/dashboard/AgentBindingsView.tsx",
+    match: /transition-\[width\][^\n]*duration-200/,
+    why: "Agent 侧栏折叠：改的是布局列宽本身（68px ↔ 252/272px），没有 transform-only 的等价写法，与工作台侧栏同一类例外",
+  },
+  {
     file: "src/components/ledger/AccountLedger.tsx",
     match: /transition-\[padding\]/,
     why: "批量操作栏让开侧栏宽度，只影响这一个 fixed 元素",

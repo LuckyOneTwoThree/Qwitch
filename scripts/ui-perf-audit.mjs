@@ -14,7 +14,7 @@
  * 退出码：有违规返回 1，否则返回 0。
  */
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,66 +23,45 @@ const SRC = join(ROOT, "src");
 const VERBOSE = process.argv.includes("--verbose");
 
 /**
- * 有意保留的例外。每一项都要写清理由——
- * 这张表是「例外清单」不是「黑名单」，任何新增项都应被质疑。
+ * 例外登记表 —— 全站唯一入口。
  *
- * 可选 `file` 字段把例外限定到具体文件，避免一个例外顺手放过整站同类写法。
+ * 一条登记 = { rule?: "R4", file?: "src/...", match: /.../, why: "..." }
+ * - `rule`：把例外绑定到具体规则，避免同一个正则顺手放过别的规则；
+ * - `file`：把例外限定到具体文件，避免一处例外放过整站同类写法；
+ * - `why` ：必填。这张表是「例外清单」不是「黑名单」，任何新增项都应被质疑。
+ *
+ * 登记表本身也要被审计，以下任一情况直接判失败：
+ * - 缺 why、rule 不认识、file 指向不存在的文件；
+ * - 登记在本次扫描里一次都没命中（过期例外），必须删掉——
+ *   留着它等于给未来一段本不该放行的代码提前发了通行证。
  */
 const ALLOW = [
   {
-    match: /backdrop-blur-\[2px\]/,
-    why: "全屏遮罩的 2px 模糊：半径极小、面积大但只做一次，用于聚焦当前上下文",
-  },
-  {
-    match: /backdrop-blur-(xs|sm)\b/,
-    why: "≤4px 的局部模糊（悬浮提示、小浮层），成本可接受",
-  },
-  {
-    file: "src/pages/Dashboard.tsx",
-    match: /transition-\[width,padding\][^\n]*duration-\[200ms\]/,
-    why: "侧栏折叠：改的是布局列宽本身，没有 transform-only 的等价写法；时长已从 240ms 压到 200ms",
-  },
-  {
+    rule: "R4",
     file: "src/pages/Dashboard.tsx",
     match: /transition-\[padding\]/,
     why: "顶栏内边距随交通灯让位变化，只影响顶栏自身子元素，不牵动主区布局",
   },
   {
+    rule: "R4",
+    file: "src/pages/dashboard/DashboardSidebar.tsx",
+    match: /transition-\[width,padding\][^\n]*duration-\[200ms\]/,
+    why: "侧栏折叠：改的是布局列宽本身，没有 transform-only 的等价写法；时长已从 240ms 压到 200ms",
+  },
+  {
+    rule: "R4",
     file: "src/pages/dashboard/AgentBindingsView.tsx",
     match: /transition-\[width\][^\n]*duration-200/,
     why: "Agent 侧栏折叠：改的是布局列宽本身（68px ↔ 252/272px），没有 transform-only 的等价写法，与工作台侧栏同一类例外",
   },
   {
+    rule: "R4",
     file: "src/components/ledger/AccountLedger.tsx",
     match: /transition-\[padding\]/,
     why: "批量操作栏让开侧栏宽度，只影响这一个 fixed 元素",
   },
   {
-    file: "src/pages/TrayPopover.tsx",
-    match: /transition-\[transform,width\]/,
-    why: "单个绝对定位的小滑块指示器，宽度变化不牵动其它元素",
-  },
-  {
-    file: "src/pages/dashboard/AgentBindingsView.tsx",
-    match: /transition-\[transform,width\]/,
-    why: "单个绝对定位的 2px 下划线指示器",
-  },
-  {
-    file: "src/pages/dashboard/AgentBindingsView.tsx",
-    match: /transition-\[opacity,max-width,transform\]/,
-    why: "折叠 160px 内的单个标签：宽度塌缩必然触发布局，但作用域仅限该标签，不牵动整棵树",
-  },
-  {
-    file: "src/pages/dashboard/AgentBindingsView.tsx",
-    match: /transition-\[grid-template-rows,opacity,margin\]/,
-    why: "0fr→1fr 折叠动画是唯一能对「高度自适应」做动画的方案，作用域是搜索筛选区这一小块",
-  },
-  {
-    file: "src/index.css",
-    match: /transition:\s*transform[^;]*width[^;]*;/,
-    why: ".slide-indicator：位置走 transform，宽度过渡发生在单个绝对定位的小滑块上，不牵动其它元素",
-  },
-  {
+    rule: "R4",
     file: "src/index.css",
     match: /transition:\s*width\s*0\.4s/,
     why: ".meter-fill：水位条填充是 overflow:hidden 轨道内的一个 6px 小盒，宽度过渡不牵动外部布局",
@@ -165,14 +144,50 @@ function walk(dir) {
   }
 }
 
-function isAllowed(text, file) {
-  return ALLOW.some((a) => {
-    if (a.file && a.file !== file) return false;
-    return a.match.test(text);
+/** 命中的例外索引 → 命中次数，用于识别「过期登记」。 */
+const allowHits = new Map();
+
+/** 命中则返回登记索引（并计数），否则 -1。 */
+function findAllow(text, file, ruleId) {
+  for (let index = 0; index < ALLOW.length; index += 1) {
+    const a = ALLOW[index];
+    if (a.file && a.file !== file) continue;
+    if (a.rule && a.rule !== ruleId) continue;
+    if (!a.match.test(text)) continue;
+    allowHits.set(index, (allowHits.get(index) ?? 0) + 1);
+    return index;
+  }
+  return -1;
+}
+
+/**
+ * 登记表自身的问题：写得不全、指向不存在的文件、指向不认识的规则。
+ * 在扫描前检查，避免「表里有、实际永远不生效」。
+ */
+function validateAllowTable() {
+  const problems = [];
+  const ruleIds = new Set(RULES.map((r) => r.id));
+  ALLOW.forEach((a, index) => {
+    const label = `ALLOW[${index}]`;
+    if (!a.why || !a.why.trim()) {
+      problems.push(`${label} 缺少 why（例外必须写明理由）`);
+    }
+    if (!(a.match instanceof RegExp)) {
+      problems.push(`${label} 的 match 不是正则`);
+    }
+    if (a.rule && !ruleIds.has(a.rule)) {
+      problems.push(`${label} 指向不存在的规则 ${a.rule}`);
+    }
+    if (a.file && !existsSync(join(ROOT, a.file))) {
+      problems.push(`${label} 指向不存在的文件 ${a.file}（文件被移动或删除后必须同步更新登记表）`);
+    }
   });
+  return problems;
 }
 
 walk(SRC);
+
+const allowProblems = validateAllowTable();
 
 for (const file of scanned) {
   const raw = readFileSync(file, "utf8");
@@ -183,10 +198,10 @@ for (const file of scanned) {
     const lines = code.split("\n");
     lines.forEach((line, i) => {
       if (!rule.test(line)) return;
-      if (isAllowed(line, rel)) {
+      const allowIndex = findAllow(line, rel, rule.id);
+      if (allowIndex !== -1) {
         if (VERBOSE) {
-          const a = ALLOW.find((x) => x.match.test(line) && (!x.file || x.file === rel));
-          console.log(`  ✓ ${rel}:${i + 1}  [${rule.id} 例外] ${a.why}`);
+          console.log(`  ✓ ${rel}:${i + 1}  [${rule.id} 例外] ${ALLOW[allowIndex].why}`);
         }
         return;
       }
@@ -195,7 +210,25 @@ for (const file of scanned) {
   }
 }
 
-console.log(`\nUI 性能审计 · 扫描 ${scanned.length} 个源文件\n`);
+// 过期登记：本次扫描一次都没用上的例外，说明对应代码已经不存在或换了写法。
+const staleAllow = ALLOW.map((a, index) => ({ a, index })).filter(
+  ({ index }) => !allowHits.has(index)
+);
+for (const { a, index } of staleAllow) {
+  allowProblems.push(
+    `ALLOW[${index}] 未命中任何代码（过期例外）：${a.file ?? "<任意文件>"} ${a.match}`
+  );
+}
+
+console.log(`\nUI 性能审计 · 扫描 ${scanned.length} 个源文件`);
+console.log(`例外登记 ${ALLOW.length} 条，本次命中 ${allowHits.size} 条\n`);
+
+if (allowProblems.length > 0) {
+  console.log(`❌ 例外登记表有问题（${allowProblems.length} 处）`);
+  for (const p of allowProblems) console.log(`   ${p}`);
+  console.log("\n请修正或删除上述登记项后重试。\n");
+  process.exit(1);
+}
 
 if (violations.length === 0) {
   console.log("✅ 未发现性能反模式。\n");

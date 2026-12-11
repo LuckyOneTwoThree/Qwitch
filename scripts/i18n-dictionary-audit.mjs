@@ -29,8 +29,14 @@ const TW_FORBIDDEN = [
   "显式",
 ];
 
-function loadDictionary(locale) {
-  const file = path.join(ROOT, "src/i18n/locales", `${locale}.ts`);
+/**
+ * 词典按域拆分后，每个 locale 是「一个汇总入口 + 若干域文件」。
+ * 这里逐个域文件解析对象字面量后合并，等价于读原来的单文件大对象；
+ * 同时校验汇总入口是否登记了每一个域文件——漏登记会让文案静默不生效。
+ */
+const wiringIssues = [];
+
+function collectFrom(file, entries, duplicates) {
   const source = ts.createSourceFile(
     file,
     fs.readFileSync(file, "utf8"),
@@ -52,16 +58,37 @@ function loadDictionary(locale) {
     ts.forEachChild(node, visit);
   };
   visit(source);
-  if (!object) throw new Error(`${locale}: dictionary object not found`);
+  if (!object) throw new Error(`${path.basename(file)}: dictionary object not found`);
 
-  const entries = new Map();
-  const duplicates = [];
   for (const prop of object.properties) {
     if (!ts.isPropertyAssignment(prop) || !ts.isStringLiteral(prop.name)) continue;
     const key = prop.name.text;
     if (entries.has(key)) duplicates.push(key);
     entries.set(key, prop.initializer.getText(source));
   }
+}
+
+function loadDictionary(locale) {
+  const dir = path.join(ROOT, "src/i18n/locales", locale);
+  const entryFile = path.join(ROOT, "src/i18n/locales", `${locale}.ts`);
+  const files = fs
+    .readdirSync(dir)
+    .filter((name) => name.endsWith(".ts"))
+    .sort()
+    .map((name) => path.join(dir, name));
+
+  const entries = new Map();
+  const duplicates = [];
+  for (const file of files) collectFrom(file, entries, duplicates);
+
+  const barrel = fs.readFileSync(entryFile, "utf8");
+  for (const file of files) {
+    const specifier = `"./${locale}/${path.basename(file, ".ts")}"`;
+    if (!barrel.includes(specifier)) {
+      wiringIssues.push(`${locale}: ${specifier} 未在汇总入口登记`);
+    }
+  }
+
   return { entries, duplicates };
 }
 
@@ -77,6 +104,7 @@ for (const locale of LOCALES) {
   const { duplicates } = dictionaries[locale];
   if (duplicates.length) failures.push(`${locale} duplicate keys: ${duplicates.join(", ")}`);
 }
+failures.push(...wiringIssues);
 
 for (const locale of ["zh-TW", "en"]) {
   const keys = dictionaries[locale].entries;

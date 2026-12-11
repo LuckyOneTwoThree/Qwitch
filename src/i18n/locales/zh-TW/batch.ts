@@ -1,0 +1,31 @@
+// batch 域文案（key 前缀 "batch."）。
+export const batchMessages = {
+  // ---- 批次進度條 ----
+  "batch.checkingRefresh": "正在查額：{label}…",
+  "batch.checkingClaim": "正在冪等檢查：{label}…",
+  "batch.checkingRefreshInline": "查額 {label}",
+  "batch.checkingClaimInline": "檢查 {label}",
+  "batch.claiming": "正在領取每日額度：{label}…",
+  "batch.claimingInline": "領取 {label}",
+  "batch.jitterWait": "防風控錯峰等待 {secs}s…",
+  "batch.jitterWaitInline": "等待 {secs}s",
+  "batch.switching": "正在切換桌面端：{label}…",
+  "batch.switchingInline": "切換 {label}",
+  "batch.restoring": "正在切回原桌面端帳號…",
+  "batch.initQueue": "正在初始化批量佇列…",
+  "batch.switchCooldown": "切換裝置身分，冷卻中…",
+  "batch.preparingColdSwitch": "正在準備序列冷切領取…",
+  "batch.restoringInline": "切回原帳號",
+  "batch.doneRefresh": "批次查額已完成",
+  "batch.doneClaim": "領取佇列已完成",
+  "batch.autoCollapse": "自動收合",
+  "batch.dismissAria": "關閉任務狀態提示",
+  "batch.progressRefreshAria": "批次額度重新整理進度",
+  "batch.progressClaimAria": "批次簽到領取進度",
+
+  "batch.summaryRefresh": "額度重新整理完成：成功 {success} 個，跳過 {skipped} 個，異常 {failed} 個",
+  "batch.summaryClaim": "序列領取完成：成功 {claimed} 個，冪等跳過 {skipped} 個，異常 {failed} 個",
+  "batch.summaryTailSwitchFailed": "（{count} 個帳號冷切失敗）",
+  "batch.summaryTailBreakerTools": "，{count} 個工具因風控熔斷中止",
+  "batch.summaryTailDeviceLimit": "，裝置日額度限制跳過 {count} 個帳號",
+} as const;

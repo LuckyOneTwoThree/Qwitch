@@ -1,0 +1,31 @@
+// batch 域文案（key 前缀 "batch."）。
+export const batchMessages = {
+  // ---- Batch Progress Banner ----
+  "batch.checkingRefresh": "Refreshing quota: {label}…",
+  "batch.checkingClaim": "Checking eligibility: {label}…",
+  "batch.checkingRefreshInline": "Query {label}",
+  "batch.checkingClaimInline": "Check {label}",
+  "batch.claiming": "Claiming daily credits: {label}…",
+  "batch.claimingInline": "Claim {label}",
+  "batch.jitterWait": "Rate-limit delay {secs}s…",
+  "batch.jitterWaitInline": "Wait {secs}s",
+  "batch.switching": "Switching client: {label}…",
+  "batch.switchingInline": "Switch {label}",
+  "batch.restoring": "Restoring previous client account…",
+  "batch.initQueue": "Initializing the batch queue…",
+  "batch.switchCooldown": "Switching device identity, cooling down…",
+  "batch.preparingColdSwitch": "Preparing serial cold-switch claiming…",
+  "batch.restoringInline": "Restoring",
+  "batch.doneRefresh": "Quota refresh complete",
+  "batch.doneClaim": "Claim queue complete",
+  "batch.autoCollapse": "Auto-hide",
+  "batch.dismissAria": "Dismiss task status",
+  "batch.progressRefreshAria": "Batch quota refresh progress",
+  "batch.progressClaimAria": "Batch daily claim progress",
+
+  "batch.summaryRefresh": "Quota refresh complete: {success} succeeded, {skipped} skipped, {failed} failed",
+  "batch.summaryClaim": "Claim queue complete: {claimed} succeeded, {skipped} idempotent skips, {failed} failed",
+  "batch.summaryTailSwitchFailed": " ({count} failed to cold-switch)",
+  "batch.summaryTailBreakerTools": "; {count} tool(s) halted by the risk-control breaker",
+  "batch.summaryTailDeviceLimit": "; {count} skipped by the per-device daily limit",
+} as const;

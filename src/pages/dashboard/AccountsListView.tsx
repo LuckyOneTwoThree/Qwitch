@@ -1,0 +1,544 @@
+import { useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  AlertTriangle,
+  ArrowRight,
+  Globe,
+  HardDriveDownload,
+  Loader2,
+  Play,
+  Plus,
+  Search,
+  Upload,
+} from "lucide-react";
+import { AccountCard } from "../../components/AccountCard";
+import { AccountLedger } from "../../components/ledger/AccountLedger";
+import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
+import { ToolBrandIcon } from "../../components/ToolBrandIcon";
+import { UpdateBanner } from "../../components/UpdateBanner";
+import type { LedgerSortKey } from "../../components/ledger/ledgerModel";
+import { useFeedback } from "../../context/QwitchContext";
+import { resolveRunningState } from "../../domain/clientStatus";
+import type { ToolBrandMeta, VisibleToolEntry } from "../../domain/toolRegistry";
+import { useI18n } from "../../i18n";
+import { localizeBackendError } from "../../i18n/backendErrors";
+import type {
+  AccountSummary,
+  AuthMethod,
+  ClientHostStatus,
+  ToolId,
+} from "../../types/qwitch";
+import type { AccountGroup, AllViewMode, NavSection } from "./types";
+
+function SecondAccountGhostCard({
+  toolName,
+  scopeHint,
+  onClick,
+}: {
+  toolName: string;
+  scopeHint: string;
+  onClick: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="qwt-dot-grid group flex min-h-[168px] flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300/80 bg-white/55 p-4 text-center transition hover:border-brand-400/70 hover:bg-white dark:border-zinc-700/80 dark:bg-zinc-900/40 dark:hover:border-brand-500/50 dark:hover:bg-zinc-900/75"
+    >
+      <div className="qwt-cut-tr flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-200/90 bg-white text-zinc-500 shadow-2xs transition group-hover:scale-105 group-hover:border-brand-300 group-hover:bg-brand-50/80 group-hover:text-brand-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400 dark:group-hover:border-brand-500/50 dark:group-hover:bg-brand-950/50 dark:group-hover:text-brand-300">
+        <Plus className="h-4 w-4" aria-hidden="true" />
+      </div>
+      <span className="mt-2.5 text-xs font-medium text-zinc-700 transition-colors group-hover:text-zinc-950 dark:text-zinc-300 dark:group-hover:text-zinc-100">
+        {t("dashboard.addSecondAccount", { toolName })}
+      </span>
+      <span className="mt-0.5 text-label-xs text-zinc-500 dark:text-zinc-400">
+        {scopeHint}
+      </span>
+    </button>
+  );
+}
+
+export interface AccountsListViewProps {
+  isInitializing: boolean;
+  /** 全量账号数（不受作用域/搜索裁剪），用于区分「空库」与「作用域为空」 */
+  totalAccountCount: number;
+  migrationFrozen: boolean;
+  onMigrationFrozenChange: (frozen: boolean) => void;
+  updateBannerDismissed: boolean;
+  onDismissUpdateBanner: () => void;
+  onOpenSettings: () => void;
+
+  activeToolFilter?: ToolId;
+  activeToolMeta?: ToolBrandMeta;
+  scopeAccounts: AccountSummary[];
+  clientStatuses: Record<string, ClientHostStatus>;
+  visibleTools: VisibleToolEntry[];
+  launchingToolId: string | null;
+  onLaunchToolClient: (toolId: ToolId) => void;
+  onImport: (method?: AuthMethod, toolId?: ToolId) => void;
+  onOpenRestoreBackup: () => void;
+
+  nav: NavSection;
+  viewMode: AllViewMode;
+  onClearFilters: () => void;
+
+  filteredAccounts: AccountSummary[];
+  sortedFlatAccounts: AccountSummary[];
+  groupedModules: AccountGroup[];
+  ledgerSort: LedgerSortKey;
+  onLedgerSortChange: (sort: LedgerSortKey) => void;
+  focusAccountId: string | null;
+  selectedAccountIds: Set<string>;
+  onSelectedIdsChange: (ids: Set<string>) => void;
+  onOpenDetail: (account: AccountSummary) => void;
+  onOpenBindModal: (account: AccountSummary, preferredMethod?: AuthMethod) => void;
+  isFiltered: boolean;
+}
+
+/**
+ * 账号分区的内容区：冻结提示 / 更新横幅 / 模块条 / 三套列表排布（台账 · 分组 · 平铺）。
+ *
+ * 只负责渲染与轻交互；所有会写全局状态的动作都以语义回调上抛，
+ * 便于父层继续持有唯一的状态源。
+ */
+export function AccountsListView({
+  isInitializing,
+  totalAccountCount,
+  migrationFrozen,
+  onMigrationFrozenChange,
+  updateBannerDismissed,
+  onDismissUpdateBanner,
+  onOpenSettings,
+  activeToolFilter,
+  activeToolMeta,
+  scopeAccounts,
+  clientStatuses,
+  visibleTools,
+  launchingToolId,
+  onLaunchToolClient,
+  onImport,
+  onOpenRestoreBackup,
+  nav,
+  viewMode,
+  onClearFilters,
+  filteredAccounts,
+  sortedFlatAccounts,
+  groupedModules,
+  ledgerSort,
+  onLedgerSortChange,
+  focusAccountId,
+  selectedAccountIds,
+  onSelectedIdsChange,
+  onOpenDetail,
+  onOpenBindModal,
+  isFiltered,
+}: AccountsListViewProps) {
+  const { t, tn } = useI18n();
+  const { showToast } = useFeedback();
+  const [confirmResumeFreezeOpen, setConfirmResumeFreezeOpen] = useState(false);
+
+  const handleConfirmResumeFreeze = () => {
+    void (async () => {
+      try {
+        await invoke("resume_after_migration_freeze");
+        onMigrationFrozenChange(false);
+        setConfirmResumeFreezeOpen(false);
+        showToast(t("backup.resumedToast"), "success");
+      } catch (err) {
+        showToast(
+          localizeBackendError(err instanceof Error ? err.message : String(err)),
+          "error"
+        );
+      }
+    })();
+  };
+
+  return (
+    <div data-view-root className="space-y-3 px-4 py-3">
+      {migrationFrozen && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950 shadow-xs dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-100"
+        >
+          <div className="flex items-center gap-2 font-medium">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+            <span>{t("backup.freezeBannerText")}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setConfirmResumeFreezeOpen(true)}
+            className="rounded-lg bg-amber-600 px-3 py-1 text-xs font-medium text-white hover:bg-amber-500 dark:bg-amber-500 dark:text-zinc-950 dark:hover:bg-amber-400"
+          >
+            {t("backup.resumeBtn")}
+          </button>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={confirmResumeFreezeOpen}
+        title={t("backup.resumeConfirmTitle")}
+        description={t("backup.resumeConfirmDetail")}
+        confirmLabel={t("backup.resumeBtn")}
+        cancelLabel={t("common.cancel")}
+        onCancel={() => setConfirmResumeFreezeOpen(false)}
+        onConfirm={handleConfirmResumeFreeze}
+      />
+
+      <UpdateBanner
+        onOpenSettings={onOpenSettings}
+        dismissed={updateBannerDismissed}
+        onDismiss={onDismissUpdateBanner}
+      />
+
+      {/* 单个工具的模块条：进入某个工具后，分组头就没了，
+          「快捷启动 / 添加账号」也就跟着消失。把模块级操作留在
+          列表上方，和分组视图里的模块头保持一致的位置与语义。 */}
+      {activeToolFilter && activeToolMeta && scopeAccounts.length > 0 && (
+        <section
+          aria-label={t("dashboard.toolModuleAria", { tool: activeToolMeta.name })}
+          className="flex flex-wrap items-center justify-between gap-2 px-0.5"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span
+              aria-hidden="true"
+              className={`h-3.5 w-[3px] shrink-0 rounded-full ${
+                clientStatuses[activeToolFilter]?.isRunning
+                  ? "bg-emerald-500"
+                  : "bg-zinc-300 dark:bg-zinc-700"
+              }`}
+            />
+            <ToolBrandIcon toolId={activeToolFilter} size="sm" decorative />
+            <h2 className="text-body font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+              {activeToolMeta.name}
+            </h2>
+            <span className="text-label-xs font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
+              {tn("dashboard.accountCount", scopeAccounts.length)}
+            </span>
+            <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">
+              ·
+            </span>
+            <span
+              className={`inline-flex items-center gap-1.5 text-label-xs font-medium ${
+                clientStatuses[activeToolFilter]?.isRunning
+                  ? "text-emerald-700 dark:text-emerald-400"
+                  : "text-zinc-500 dark:text-zinc-400"
+              }`}
+            >
+              {resolveRunningState(clientStatuses[activeToolFilter]) === "running" && (
+                <span
+                  className="h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_0_2px_rgba(16,185,129,0.2)]"
+                  aria-hidden="true"
+                />
+              )}
+              {resolveRunningState(clientStatuses[activeToolFilter]) === "running"
+                ? t("dashboard.clientRunning")
+                : resolveRunningState(clientStatuses[activeToolFilter]) === "unknown"
+                  ? t("dashboard.clientUnknown")
+                  : t("dashboard.clientNotRunning")}
+            </span>
+            {scopeAccounts.find((a) => a.isActiveOnClient) && (
+              <span className="hidden text-label-xs text-zinc-500 sm:inline dark:text-zinc-400">
+                {t("dashboard.currentMounted", {
+                  label: scopeAccounts.find((a) => a.isActiveOnClient)!.label,
+                })}
+              </span>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => void onLaunchToolClient(activeToolFilter)}
+              disabled={launchingToolId === activeToolFilter}
+              title={
+                clientStatuses[activeToolFilter]?.isRunning
+                  ? t("dashboard.openClientAria", { name: activeToolMeta.name })
+                  : t("dashboard.quickLaunchAria", { name: activeToolMeta.name })
+              }
+              aria-label={
+                clientStatuses[activeToolFilter]?.isRunning
+                  ? t("dashboard.openClientAria", { name: activeToolMeta.name })
+                  : t("dashboard.quickLaunchAria", { name: activeToolMeta.name })
+              }
+              className="btn btn-xs btn-ghost shrink-0 gap-1 whitespace-nowrap"
+            >
+              {launchingToolId === activeToolFilter ? (
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+              ) : (
+                <Play className="h-3 w-3 shrink-0" aria-hidden="true" />
+              )}
+              {clientStatuses[activeToolFilter]?.isRunning
+                ? t("dashboard.openClientBtn")
+                : t("dashboard.quickLaunchBtn")}
+            </button>
+            <button
+              type="button"
+              onClick={() => onImport(undefined, activeToolFilter)}
+              className="btn btn-xs btn-ghost shrink-0 gap-1 whitespace-nowrap"
+            >
+              <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
+              {t("dashboard.addAccountBtn")}
+            </button>
+          </div>
+        </section>
+      )}
+
+      {isInitializing && scopeAccounts.length === 0 ? (
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label={t("dashboard.loadingAccountsAria")}
+        className="grid gap-3.5 [grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))]"
+      >
+        {[0, 1, 2].map((idx) => (
+          <div
+            key={idx}
+            className="surface-card h-44 p-4"
+          >
+            <div className="flex items-center gap-3">
+              <div className="skeleton h-9 w-9 rounded-xl" />
+              <div className="flex-1 space-y-2">
+                <div className="skeleton h-3 w-24 rounded" />
+                <div className="skeleton h-4 w-36 rounded" />
+              </div>
+            </div>
+            <div className="skeleton mt-6 h-2 w-full rounded-full" />
+            <div className="mt-6 flex justify-between">
+              <div className="skeleton h-6 w-24 rounded-lg" />
+              <div className="skeleton h-6 w-20 rounded-lg" />
+            </div>
+          </div>
+        ))}
+      </div>
+    ) : scopeAccounts.length === 0 ? (
+      <div className="qwt-dot-grid flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300/80 bg-white/65 px-6 py-14 text-center dark:border-zinc-700/70 dark:bg-zinc-900/35">
+        {activeToolFilter ? (
+          <ToolBrandIcon toolId={activeToolFilter} size="lg" decorative />
+        ) : (
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {visibleTools.map((t) => (
+              <ToolBrandIcon key={t.id} toolId={t.id} size="md" decorative />
+            ))}
+          </div>
+        )}
+        <h2 className="mt-4 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+          {activeToolMeta
+            ? t("dashboard.emptyToolTitle", { name: activeToolMeta.name })
+            : t("dashboard.emptyAllTitle")}
+        </h2>
+        <p className="mt-1 max-w-md text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+          {t("dashboard.emptyDesc")}
+        </p>
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => onImport("local_import")}
+            className="btn btn-md btn-primary gap-1.5"
+          >
+            <HardDriveDownload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {t("dashboard.emptyLocalImport")}
+          </button>
+          <button
+            type="button"
+            onClick={() => onImport("webview_oauth")}
+            className="btn btn-md btn-secondary gap-1.5"
+          >
+            <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {t("dashboard.emptyWebviewOAuth")}
+          </button>
+        </div>
+        {!activeToolFilter && totalAccountCount === 0 && (
+          <button
+            type="button"
+            onClick={onOpenRestoreBackup}
+            className="group mt-4 inline-flex items-center gap-1.5 text-xs text-zinc-500 transition-colors hover:text-emerald-700 dark:text-zinc-400 dark:hover:text-emerald-400"
+          >
+            <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{t("dashboard.emptyRestoreBackup")}</span>
+            <ArrowRight
+              className="h-3 w-3 transition-transform duration-150 group-hover:translate-x-0.5"
+              aria-hidden="true"
+            />
+          </button>
+        )}
+      </div>
+    ) : filteredAccounts.length === 0 ? (
+      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300/80 bg-white/45 px-6 py-12 text-center dark:border-zinc-700/70 dark:bg-zinc-900/25">
+        <Search className="h-6 w-6 text-zinc-400 dark:text-zinc-600" aria-hidden="true" />
+        <h2 className="mt-3 text-sm font-medium text-zinc-800 dark:text-zinc-200">
+          {t("dashboard.noMatchTitle")}
+        </h2>
+        <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+          {t("dashboard.noMatchDesc")}
+        </p>
+        <button
+          type="button"
+          onClick={onClearFilters}
+          className="btn btn-sm btn-secondary mt-4"
+        >
+          {t("dashboard.clearFilters")}
+        </button>
+      </div>
+    ) : viewMode === "ledger" ? (
+      <AccountLedger
+        accounts={filteredAccounts}
+        sort={ledgerSort}
+        highlightedAccountId={focusAccountId}
+        onSortChange={onLedgerSortChange}
+        selectedIds={selectedAccountIds}
+        onSelectedIdsChange={onSelectedIdsChange}
+        hiddenSelectedCount={
+          [...selectedAccountIds].filter(
+            (id) => !filteredAccounts.some((a) => a.id === id)
+          ).length
+        }
+        onOpenDetail={onOpenDetail}
+      />
+    ) : nav === "all" && viewMode === "grouped" ? (
+      <div className="space-y-6">
+        {groupedModules.map((group) => (
+          <section key={group.id}>
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2.5 px-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className={`h-3.5 w-[3px] shrink-0 rounded-full ${
+                    group.isRunning
+                      ? "bg-emerald-500"
+                      : "bg-zinc-300 dark:bg-zinc-700"
+                  }`}
+                />
+                <ToolBrandIcon toolId={group.id} size="sm" decorative />
+                <h2 className="text-body font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+                  {group.name}
+                </h2>
+                <span className="text-label-xs font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
+                  {tn("dashboard.accountCount", group.accounts.length)}
+                </span>
+                <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">
+                  ·
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1.5 text-label-xs font-medium ${
+                    group.runningState === "running"
+                      ? "text-emerald-700 dark:text-emerald-400"
+                      : "text-zinc-500 dark:text-zinc-400"
+                  }`}
+                >
+                  {group.runningState === "running" && (
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_0_2px_rgba(16,185,129,0.2)]"
+                      aria-hidden="true"
+                    />
+                  )}
+                  {group.runningState === "running"
+                    ? t("dashboard.clientRunning")
+                    : group.runningState === "unknown"
+                      ? t("dashboard.clientUnknown")
+                      : t("dashboard.clientNotRunning")}
+                </span>
+                {group.activeAccount && (
+                  <span className="hidden text-label-xs text-zinc-500 sm:inline dark:text-zinc-400">
+                    {t("dashboard.currentMounted", {
+                      label: group.activeAccount.label,
+                    })}
+                  </span>
+                )}
+              </div>
+
+              <span
+                aria-hidden="true"
+                className="hidden h-px flex-1 bg-zinc-200/70 sm:block dark:bg-white/[0.06]"
+              />
+
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => void onLaunchToolClient(group.id)}
+                  disabled={launchingToolId === group.id}
+                  title={
+                    group.isRunning
+                      ? t("dashboard.openClientAria", { name: group.name })
+                      : t("dashboard.quickLaunchAria", { name: group.name })
+                  }
+                  aria-label={
+                    group.isRunning
+                      ? t("dashboard.openClientAria", { name: group.name })
+                      : t("dashboard.quickLaunchAria", { name: group.name })
+                  }
+                  className="btn btn-xs btn-ghost shrink-0 gap-1 whitespace-nowrap"
+                >
+                  {launchingToolId === group.id ? (
+                    <Loader2
+                      className="h-3 w-3 shrink-0 animate-spin"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Play className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  )}
+                  {group.isRunning
+                    ? t("dashboard.openClientBtn")
+                    : t("dashboard.quickLaunchBtn")}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onImport(undefined, group.id)}
+                  className="btn btn-xs btn-ghost shrink-0 gap-1 whitespace-nowrap"
+                >
+                  <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  {t("dashboard.addAccountBtn")}
+                </button>
+              </div>
+            </div>
+
+            <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))]">
+              {group.accounts.map((acc) => (
+                <AccountCard
+                  key={acc.id}
+                  account={acc}
+                  highlighted={focusAccountId === acc.id}
+                  onOpenBindModal={onOpenBindModal}
+                  onOpenDetail={onOpenDetail}
+                />
+              ))}
+
+              {group.accounts.length === 1 && !isFiltered && (
+                <SecondAccountGhostCard
+                  toolName={group.name}
+                  scopeHint={t("dashboard.addSecondAccountHint")}
+                  onClick={() => onImport(undefined, group.id)}
+                />
+              )}
+            </div>
+          </section>
+        ))}
+      </div>
+    ) : (
+      <div className="grid gap-3.5 [grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))]">
+        {sortedFlatAccounts.map((acc) => (
+          <AccountCard
+            key={acc.id}
+            account={acc}
+            highlighted={focusAccountId === acc.id}
+            onOpenBindModal={onOpenBindModal}
+            onOpenDetail={onOpenDetail}
+          />
+        ))}
+
+        {activeToolFilter &&
+          activeToolMeta &&
+          sortedFlatAccounts.length === 1 &&
+          !isFiltered && (
+            <SecondAccountGhostCard
+              toolName={activeToolMeta.name}
+              scopeHint={t("dashboard.addSecondAccountHint")}
+              onClick={() => onImport(undefined, activeToolFilter)}
+            />
+          )}
+      </div>
+    )}
+    </div>
+  );
+}

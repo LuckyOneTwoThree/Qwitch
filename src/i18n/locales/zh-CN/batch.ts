@@ -1,0 +1,31 @@
+// batch 域文案（key 前缀 "batch."）。
+export const batchMessages = {
+  // ---- 批量进度条 ----
+  "batch.checkingRefresh": "正在查额：{label}…",
+  "batch.checkingClaim": "正在幂等检查：{label}…",
+  "batch.checkingRefreshInline": "查额 {label}",
+  "batch.checkingClaimInline": "检查 {label}",
+  "batch.claiming": "正在领取每日额度：{label}…",
+  "batch.claimingInline": "领取 {label}",
+  "batch.jitterWait": "防风控错峰等待 {secs}s…",
+  "batch.jitterWaitInline": "等待 {secs}s",
+  "batch.switching": "正在切换桌面端：{label}…",
+  "batch.switchingInline": "切换 {label}",
+  "batch.restoring": "正在切回原桌面端账号…",
+  "batch.initQueue": "正在初始化批量队列…",
+  "batch.switchCooldown": "切换设备身份，冷却中…",
+  "batch.preparingColdSwitch": "正在准备串行冷切领取…",
+  "batch.restoringInline": "切回原账号",
+  "batch.doneRefresh": "批量查额已完成",
+  "batch.doneClaim": "领取队列已完成",
+  "batch.autoCollapse": "自动收起",
+  "batch.dismissAria": "关闭任务状态提示",
+  "batch.progressRefreshAria": "批量额度刷新进度",
+  "batch.progressClaimAria": "批量签到领取进度",
+
+  "batch.summaryRefresh": "额度刷新完成：成功 {success} 个，跳过 {skipped} 个，异常 {failed} 个",
+  "batch.summaryClaim": "串行领取完成：成功 {claimed} 个，幂等跳过 {skipped} 个，异常 {failed} 个",
+  "batch.summaryTailSwitchFailed": "（{count} 个账号冷切失败）",
+  "batch.summaryTailBreakerTools": "，{count} 个工具因风控熔断中止",
+  "batch.summaryTailDeviceLimit": "，设备日额度限制跳过 {count} 个账号",
+} as const;

@@ -1,4 +1,5 @@
-import type { ActionLogItem, ToolId } from "../../types/qwitch";
+import type { AccountSummary, ActionLogItem, ToolId } from "../../types/qwitch";
+import type { ClientRunningState } from "../../domain/clientStatus";
 import { t } from "../../i18n";
 
 export type NavSection =
@@ -17,6 +18,16 @@ export type NavSection =
  * - flat    ：不分组的卡片平铺
  */
 export type AllViewMode = "ledger" | "grouped" | "flat";
+
+/** 分组视图里的一个工具模块（含该模块下的账号与运行态）。 */
+export interface AccountGroup {
+  id: string;
+  name: string;
+  accounts: AccountSummary[];
+  activeAccount: AccountSummary | undefined;
+  isRunning: boolean;
+  runningState: ClientRunningState;
+}
 export type LogActionFilter = "all" | ActionLogItem["actionType"];
 export type LogResultFilter = "all" | ActionLogItem["resultStatus"];
 

@@ -123,12 +123,13 @@ describe("Dashboard navigation", () => {
     }
   });
 
-  it("moves aria-current and mounts the settings view", () => {
+  it("moves aria-current and mounts the settings view", async () => {
     render(<Dashboard />);
     fireEvent.click(navButton(/设置与环境/));
     expect(navButton(/设置与环境/).getAttribute("aria-current")).toBe("page");
     expect(navButton(/订阅账号/).getAttribute("aria-current")).toBeNull();
-    expect(screen.getByTestId("settings-view")).toBeTruthy();
+    // 设置页是惰性分区（独立 chunk），首次进入需要等一次动态 import
+    expect(await screen.findByTestId("settings-view")).toBeTruthy();
   });
 
   it("mounts the logs toolbar and panel on the logs view", () => {
@@ -345,9 +346,11 @@ describe("Dashboard 指标口径自洽", () => {
     expect(card.className).toContain("justify-between");
   });
 
-  it("点击侧栏「API 资产」仅渲染单份主体且不出现「返回全部厂商」", () => {
+  it("点击侧栏「API 资产」仅渲染单份主体且不出现「返回全部厂商」", async () => {
     render(<Dashboard />);
     fireEvent.click(navButton(/API 资产/));
+    // API 资产页是惰性分区（独立 chunk），首次进入需要等一次动态 import
+    expect(await screen.findByText("还没有添加任何 API 厂商资产")).toBeTruthy();
     expect(screen.getAllByText("还没有添加任何 API 厂商资产")).toHaveLength(1);
     expect(screen.queryByText("返回全部厂商")).toBeNull();
     expect(screen.getAllByRole("button", { name: /添加 API 厂商/ })).toHaveLength(1);

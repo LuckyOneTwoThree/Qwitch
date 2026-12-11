@@ -8,8 +8,14 @@ const locales = ["zh-CN", "zh-TW", "en"];
 const dictionaries = new Map();
 
 for (const locale of locales) {
-  const file = path.join(root, "src/i18n/locales", `${locale}.ts`);
-  const source = fs.readFileSync(file, "utf8");
+  // 词典按域拆分成目录：把所有域文件拼起来扫，等价于原来的单文件大对象
+  const dir = path.join(root, "src/i18n/locales", locale);
+  const source = fs
+    .readdirSync(dir)
+    .filter((name) => name.endsWith(".ts"))
+    .sort()
+    .map((name) => fs.readFileSync(path.join(dir, name), "utf8"))
+    .join("\n");
   const keys = new Set(
     [...source.matchAll(/"err\.([a-z0-9_]+)"\s*:/g)].map((match) => match[1])
   );

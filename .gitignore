@@ -33,3 +33,7 @@ qwitch/
 
 # Trae 分享包临时产物（本地生成，不随仓库分发）
 .trae-html-share-packages/
+
+# Trae IDE 本地数据（规则 / 缓存 / 会话），不随仓库分发；
+# 需要归档的设计文档请放 docs/archive/ 而不是 .trae/documents/
+.trae/

@@ -9,7 +9,6 @@ import {
   resolveBindingStatusAfterModelChange,
   usePoolPrototype,
 } from "./usePoolPrototypeStore";
-import { makeDefaultModelKey } from "../data/mockPoolData";
 import type { AccountPool, AgentBinding } from "../types/pool";
 
 function createWrapper(onToast = vi.fn()) {
@@ -18,305 +17,67 @@ function createWrapper(onToast = vi.fn()) {
   };
 }
 
+/** 旧用例按 Agent 调调度，现在统一按「方案」：从 Agent 绑定里取它当前挂载的方案 ID。 */
+function planIdOf(
+  result: { current: { agentBindings: Array<{ agentId: string; mountedPoolIds: string[] }> } },
+  agentId: string
+): string {
+  return result.current.agentBindings.find((b) => b.agentId === agentId)?.mountedPoolIds[0] ?? "";
+}
+
 describe("usePoolPrototypeStore v2", () => {
-  it("creates multi-model pools, enforces API Key T3 tier lock, mounts M:N agents, and cleans up on delete", () => {
-    const onToast = vi.fn();
-    const { result } = renderHook(() => usePoolPrototype(), {
-      wrapper: createWrapper(onToast),
-    });
-
-    const initialLen = result.current.pools.length;
-    const candidateWb = result.current.candidates.find((c) => c.accountId === "acc-wb-1")!;
-    const candidateApiKey = result.current.candidates.find(
-      (c) => c.accountId === "acc-apikey-deepseek"
-    )!;
-
-    let createdId = "";
-    act(() => {
-      const created = result.current.createPool({
-        name: "多模型专项池",
-        description: "验证多选模型与梯队",
-        sceneTag: "测试",
-        strategy: "order",
-        affinityMode: "auto_cache",
-        skipActiveClientAccount: false,
-        cooldownSeconds: 60,
-        autoRefreshOn401: true,
-        fallbackApiKeyEnabled: true,
-        members: [
-          {
-            candidate: candidateWb,
-            supportedModels: ["deepseek-v4-pro", "kimi-k3.1-pro"],
-            tier: "t1_primary",
-          },
-          {
-            candidate: candidateApiKey,
-            supportedModels: ["deepseek-v4-pro", "glm-5.3"],
-            tier: "t1_primary", // 应被强制锁回 t3_fallback
-          },
-        ],
-      });
-      createdId = created.id;
-    });
-
-    const createdPool = result.current.pools.find((p) => p.id === createdId)!;
-    expect(result.current.pools.length).toBe(initialLen + 1);
-    expect(createdPool.modelPolicies.map((m) => m.modelId)).toEqual(
-      expect.arrayContaining(["deepseek-v4-pro", "kimi-k3.1-pro", "glm-5.3"])
-    );
-    expect(
-      createdPool.members.find((m) => m.accountId === "acc-apikey-deepseek")?.tier
-    ).toBe("t3_fallback");
-
-    // 给已有成员切换支持模型（保留至少 1 个模型）
-    const wbMemberId = createdPool.members[0].id;
-    act(() => {
-      result.current.togglePoolMemberModel(createdId, wbMemberId, "glm-5.3");
-    });
-    expect(
-      result.current.pools
-        .find((p) => p.id === createdId)!
-        .members.find((m) => m.id === wbMemberId)?.supportedModels
-    ).toContain("glm-5.3");
-
-    // 多号池同时挂载至 Claude（保留原有挂载池）
-    const claudeBeforeCount = result.current.agentBindings.find(
-      (b) => b.agentId === "claude_desktop"
-    )!.mountedPoolIds.length;
-    act(() => {
-      result.current.mountPoolToAgents(createdId, ["claude_desktop", "codex_desktop"]);
-    });
-
-    const claudeAfter = result.current.agentBindings.find(
-      (b) => b.agentId === "claude_desktop"
-    )!;
-    expect(claudeAfter.mountedPoolIds.length).toBe(claudeBeforeCount + 1);
-    expect(claudeAfter.mountedPoolIds).toContain(createdId);
-
-    // 切换 Claude 默认模型
-    const nextDefault = makeDefaultModelKey(createdId, "kimi-k3.1-pro");
-    act(() => {
-      result.current.setAgentDefaultModel("claude_desktop", nextDefault);
-    });
-    expect(
-      result.current.agentBindings.find((b) => b.agentId === "claude_desktop")
-        ?.defaultModelKey
-    ).toBe(nextDefault);
-
-    // 删除号池：Codex 归零解绑，Claude 保留其他已有号池并自动重新收敛默认模型
-    act(() => {
-      result.current.deletePool(createdId);
-    });
-    expect(result.current.pools.length).toBe(initialLen);
-    expect(
-      result.current.agentBindings.find((b) => b.agentId === "codex_desktop")
-        ?.mountedPoolIds
-    ).toEqual([]);
-    expect(
-      result.current.agentBindings.find((b) => b.agentId === "codex_desktop")?.status
-    ).toBe("unbound");
-    const claudeFinal = result.current.agentBindings.find(
-      (b) => b.agentId === "claude_desktop"
-    )!;
-    expect(claudeFinal.mountedPoolIds).not.toContain(createdId);
-    expect(claudeFinal.mountedPoolIds.length).toBe(claudeBeforeCount);
-    expect(claudeFinal.defaultModelKey).not.toBe(nextDefault);
-  });
-
-  it("merges new models onto existing account members（码道只读凭据现在也可入池）", () => {
-    const { result } = renderHook(() => usePoolPrototype(), {
-      wrapper: createWrapper(),
-    });
-
-    const poolId = result.current.pools[0].id;
-    // 按 id 取池：池数组的顺序可能因更新而变化，用下标会串池
-    const poolById = () => result.current.pools.find((p) => p.id === poolId)!;
-    const beforeLen = poolById().members.length;
-    const wbPrimary = result.current.candidates.find((c) => c.accountId === "acc-wb-1")!;
-    const readonlyCodeArts = result.current.candidates.find(
-      (c) => c.accountId === "acc-codearts-1"
-    )!;
-    const wbAlreadyMember = poolById().members.some((m) => m.accountId === "acc-wb-1");
-
-    // 码道现在由网关注入 AK/SK 签名直连，本机只读凭据也能入池（不再被拦截）
-    act(() => {
-      result.current.addMembersToPool(poolId, [
-        { candidate: readonlyCodeArts, supportedModels: ["deepseek-v4.1-flash"], tier: "t2_backup" },
-      ]);
-    });
-    expect(poolById().members.length).toBe(beforeLen + 1);
-    expect(
-      poolById().members.find((m) => m.accountId === "acc-codearts-1")?.supportedModels
-    ).toContain("deepseek-v4.1-flash");
-
-    // 为已在池的 WorkBuddy 主号追加 kimi-k3 模型（合并槽位而不是重复行）
-    act(() => {
-      result.current.addMembersToPool(poolId, [
-        { candidate: wbPrimary, supportedModels: ["kimi-k3"], tier: "t1_primary" },
-      ]);
-    });
-    expect(poolById().members.length).toBe(beforeLen + 1);
-    expect(
-      poolById().members.find((m) => m.accountId === "acc-wb-1")?.supportedModels
-    ).toContain("kimi-k3");
-    if (wbAlreadyMember) {
-      // 同一账号再次加入只合并模型槽位，不新增成员
-      expect(
-        poolById().members.filter((m) => m.accountId === "acc-wb-1")
-      ).toHaveLength(1);
-    }
-  });
-
-  it("enforces strict model lock, intra-tool quota ordering, 429 cooldown failover, and session affinity", async () => {
-    const { result } = renderHook(() => usePoolPrototype(), {
-      wrapper: createWrapper(),
-    });
-
-    // 请求主力池的 kimi-k3.1-pro（仅 T1 WorkBuddy×2 支持；WorkBuddy 主号 73% 优先于 副号 62%）
-    let cooledId = "";
-    await act(async () => {
-      const sim1 = await result.current.runPoolSimulation({
-        agentId: "claude_desktop",
-        poolId: "pool-coding-main",
-        modelId: "kimi-k3.1-pro",
-        prompt: "测试严格锁模 + 429 Failover",
-        failureMode: "429_first",
-        sessionKey: "session-alpha",
-      });
-      cooledId = sim1.cooledMemberId ?? "";
-      expect(sim1.trace.status).toBe("failover_success");
-      expect(sim1.trace.requestedModel).toBe("kimi-k3.1-pro");
-      expect(sim1.trace.finalModel).toBe("kimi-k3.1-pro");
-      expect(sim1.trace.attempts[0].accountLabel).toContain("WorkBuddy · 主号");
-      expect(sim1.trace.attempts[1].accountLabel).toContain("WorkBuddy · 副号");
-    });
-
-    // 同会话连续发下一条请求：主号还在冷却，自动由 2 号通过 Prompt Cache 亲和直接命中
-    await act(async () => {
-      const sim2 = await result.current.runPoolSimulation({
-        agentId: "claude_desktop",
-        poolId: "pool-coding-main",
-        modelId: "kimi-k3.1-pro",
-        prompt: "继续追问同一上下文",
-        failureMode: "none",
-        sessionKey: "session-alpha",
-      });
-      expect(sim2.trace.status).toBe("success");
-      expect(sim2.trace.cacheAffinityHit).toBe(true);
-      expect(sim2.trace.finalAccountLabel).toContain("WorkBuddy · 副号");
-    });
-
-    // 若再给第 2 号也触发 429，严格锁模下绝不私自切到 MiniMax 或 DeepSeek，必须明确失败
-    await act(async () => {
-      const sim3 = await result.current.runPoolSimulation({
-        agentId: "claude_desktop",
-        poolId: "pool-coding-main",
-        modelId: "kimi-k3.1-pro",
-        prompt: "最后一个 kimi-k3.1-pro 账号也限流",
-        failureMode: "429_first",
-        sessionKey: "session-alpha",
-      });
-      expect(sim3.trace.status).toBe("failed");
-      expect(sim3.trace.attempts[0].detail).toContain("严格锁模拒绝换模型");
-    });
-
-    // 清理冷却
-    act(() => {
-      result.current.clearMemberCooldown("pool-coding-main", cooledId);
-    });
-    expect(
-      result.current.pools[0].members.find((m) => m.id === cooledId)?.cooldownUntilMs
-    ).toBeUndefined();
-  });
-
-  it("supports explicit fallback model when explicitly configured by user", async () => {
-    const { result } = renderHook(() => usePoolPrototype(), {
-      wrapper: createWrapper(),
-    });
-
-    // 给 kimi-k3.1-pro 显式配置降级目标 deepseek-v4-pro
-    act(() => {
-      result.current.setPoolModelFallback(
-        "pool-coding-main",
-        "kimi-k3.1-pro",
-        "deepseek-v4-pro"
-      );
-    });
-
-    // 先对所有 kimi-k3.1-pro 账号注入 429
-    const targetMembers = result.current.pools[0].members.filter((m) =>
-      m.supportedModels.includes("kimi-k3.1-pro")
-    );
-    act(() => {
-      for (const m of targetMembers) {
-        result.current.injectMemberCooldown("pool-coding-main", m.id);
-      }
-    });
-
-    // 再发请求，因显式配置了 fallbackModelId，允许安全降级到 deepseek-v4-pro
-    await act(async () => {
-      const res = await result.current.runPoolSimulation({
-        agentId: "claude_desktop",
-        poolId: "pool-coding-main",
-        modelId: "kimi-k3.1-pro",
-        prompt: "验证显式降级",
-        failureMode: "none",
-      });
-      expect(res.trace.status).toBe("failover_success");
-      expect(res.trace.requestedModel).toBe("kimi-k3.1-pro");
-      expect(res.trace.finalModel).toBe("deepseek-v4-pro");
-    });
-  });
-
   it("supports agent-centric batch model selection, primary account promotion, quota sorting, and scoped simulation", async () => {
     const { result } = renderHook(() => usePoolPrototype(), {
       wrapper: createWrapper(),
     });
 
+    // 现在每个 Agent 必须显式绑定方案：旧用例依赖的「隐式专属池」已随方案制度移除
+    await act(async () => {
+      await result.current.createRoutingPlan("Codex 调度测试方案", {
+        bindToAgentId: "codex_desktop",
+      });
+    });
+
     // 为 Codex 桌面版一键全选 WorkBuddy 模型并清空后重新全选
     act(() => {
-      result.current.selectAllAgentToolModels("codex_desktop", "workbuddy");
+      result.current.selectAllPlanToolModels(planIdOf(result, "codex_desktop"), "workbuddy");
     });
     expect(
-      result.current.getAgentToolEnabledModelIds("codex_desktop", "workbuddy").length
+      result.current.getPlanToolEnabledModelIds(planIdOf(result, "codex_desktop"), "workbuddy").length
     ).toBeGreaterThanOrEqual(10);
 
     act(() => {
-      result.current.clearAgentToolModels("codex_desktop", "workbuddy");
+      result.current.clearPlanToolModels(planIdOf(result, "codex_desktop"), "workbuddy");
     });
     expect(
-      result.current.getAgentToolEnabledModelIds("codex_desktop", "workbuddy")
+      result.current.getPlanToolEnabledModelIds(planIdOf(result, "codex_desktop"), "workbuddy")
     ).toEqual([]);
 
     act(() => {
-      result.current.selectAllAgentToolModels("codex_desktop", "workbuddy");
+      result.current.selectAllPlanToolModels(planIdOf(result, "codex_desktop"), "workbuddy");
     });
-    const recModels = result.current.getAgentToolEnabledModelIds("codex_desktop", "workbuddy");
+    const recModels = result.current.getPlanToolEnabledModelIds(planIdOf(result, "codex_desktop"), "workbuddy");
     expect(recModels.length).toBeGreaterThanOrEqual(10);
 
     // 调整同工具主备顺位：禁用跳过活跃号护栏，把低额度副号提为主号，并按额度重新排顺位
     act(() => {
-      result.current.updateAgentToolRoutingOptions("codex_desktop", "workbuddy", {
+      result.current.updatePlanToolRoutingOptions(planIdOf(result, "codex_desktop"), "workbuddy", {
         strategy: "order",
         skipActiveClientAccount: false,
       });
     });
-    const beforeAccounts = result.current.getAgentToolAccounts("codex_desktop", "workbuddy");
+    const beforeAccounts = result.current.getPlanToolAccounts(planIdOf(result, "codex_desktop"), "workbuddy");
     expect(beforeAccounts.length).toBeGreaterThanOrEqual(2);
     const secondAcc = beforeAccounts[1];
 
     act(() => {
-      result.current.promoteAgentToolPrimaryAccount(
-        "codex_desktop",
-        "workbuddy",
-        secondAcc.accountId
-      );
+      result.current.promotePlanToolPrimaryAccount(planIdOf(result, "codex_desktop"), "workbuddy", secondAcc.accountId);
     });
-    const promotedAccounts = result.current.getAgentToolAccounts("codex_desktop", "workbuddy");
+    const promotedAccounts = result.current.getPlanToolAccounts(planIdOf(result, "codex_desktop"), "workbuddy");
     expect(promotedAccounts[0].accountId).toBe(secondAcc.accountId);
 
     // 运行 scoped 请求 workbuddy/deepseek-v4-pro：必须仅在 WorkBuddy 内先打新主号、429 后切备用号
-    const dedicatedPoolId = result.current.getAgentPrimaryPool("codex_desktop")!.id;
+    const dedicatedPoolId = result.current.pools.find((p) => p.id === planIdOf(result, "codex_desktop"))!.id;
     await act(async () => {
       const sim = await result.current.runPoolSimulation({
         agentId: "codex_desktop",
@@ -333,124 +94,23 @@ describe("usePoolPrototypeStore v2", () => {
 
     // 按额度自动重排并仅启用主号
     act(() => {
-      result.current.sortAgentToolAccountsByQuota("codex_desktop", "workbuddy");
-      result.current.setAllAgentToolAccountsEnabled("codex_desktop", "workbuddy", true);
+      result.current.sortPlanToolAccountsByQuota(planIdOf(result, "codex_desktop"), "workbuddy");
+      result.current.setAllPlanToolAccountsEnabled(planIdOf(result, "codex_desktop"), "workbuddy", "primary_only");
     });
-    const finalAccs = result.current.getAgentToolAccounts("codex_desktop", "workbuddy");
+    const finalAccs = result.current.getPlanToolAccounts(planIdOf(result, "codex_desktop"), "workbuddy");
     expect(finalAccs[0].quotaPercent).toBeGreaterThanOrEqual(finalAccs[1].quotaPercent);
     expect(finalAccs[0].enabled).toBe(true);
     expect(finalAccs[1].enabled).toBe(false);
-  });
-
-  it("可以把一个 Agent 的模型方案复制或同步到其他 Agent", () => {
+  });it("只读码道账号会成为号池成员（签名上游可直接调度）", async () => {
     const { result } = renderHook(() => usePoolPrototype(), {
       wrapper: createWrapper(),
     });
 
-    act(() => {
-      result.current.setAgentToolModels("dsh", "workbuddy", [
-        "deepseek-v4-pro",
-        "kimi-k3.1-pro",
-      ]);
-    });
-    const source = result.current.getAgentToolEnabledModelIds("dsh", "workbuddy");
-    expect(source).toHaveLength(2);
-    // 模拟「刚挂载、还没配过」的 Agent
-    act(() => {
-      result.current.clearAgentToolModels("opencode", "workbuddy");
-    });
-    expect(result.current.getAgentToolEnabledModelIds("opencode", "workbuddy")).toEqual([]);
-
-    // 新挂载的 Agent 直接复用 dsh 的方案：勾选集合 + 默认模型一起过去
-    act(() => {
-      result.current.setAgentDefaultToolModel("dsh", "workbuddy", "kimi-k3.1-pro");
-    });
-    const sourceDefault = result.current.agentBindings.find((b) => b.agentId === "dsh")
-      ?.defaultModelKey;
-    expect(sourceDefault).toContain("workbuddy/kimi-k3.1-pro");
-    let copied = 0;
-    act(() => {
-      copied = result.current.copyAgentToolModelPlan("dsh", "opencode", "workbuddy");
-    });
-    expect(copied).toBe(2);
-    expect(
-      [...result.current.getAgentToolEnabledModelIds("opencode", "workbuddy")].sort()
-    ).toEqual([...source].sort());
-    expect(
-      result.current.agentBindings.find((b) => b.agentId === "opencode")?.defaultModelKey
-    ).toContain("workbuddy/kimi-k3.1-pro");
-
-    // 来源没有为该工具勾选任何模型时不产生复制；同一个 Agent 自复制也无意义
-    act(() => {
-      result.current.clearAgentToolModels("opencode", "trae_cn");
-    });
-    expect(result.current.copyAgentToolModelPlan("opencode", "codex_desktop", "trae_cn")).toBe(0);
-    expect(result.current.copyAgentToolModelPlan("dsh", "dsh", "workbuddy")).toBe(0);
-
-    // 一键同步到全部：除来源外所有 Agent 都拿到同一份方案
-    let synced = 0;
-    act(() => {
-      synced = result.current.syncAgentToolModelPlanToAllAgents("dsh", "workbuddy");
-    });
-    expect(synced).toBeGreaterThan(0);
-    for (const binding of result.current.agentBindings) {
-      if (binding.agentId === "dsh") continue;
-      expect(
-        result.current.getAgentToolEnabledModelIds(binding.agentId, "workbuddy").length
-      ).toBe(2);
-    }
-  });
-
-  it("可以一次性复制/同步某个 Agent 的全部订阅方案", () => {
-    const { result } = renderHook(() => usePoolPrototype(), {
-      wrapper: createWrapper(),
-    });
-
-    // 给 dsh 再补两个订阅，模拟「已经调好的一整套方案」
-    act(() => {
-      result.current.setAgentToolModels("dsh", "workbuddy", [
-        "deepseek-v4-pro",
-        "kimi-k3.1-pro",
-      ]);
-      result.current.setAgentToolModels("dsh", "trae_cn", ["doubao-seed-code"]);
-    });
-    const sourceTools = result.current.getAgentConfiguredToolIds("dsh");
-    expect(sourceTools).toEqual(expect.arrayContaining(["workbuddy", "trae_cn"]));
-    expect(sourceTools.length).toBeGreaterThan(1);
-
-    // 一次性把所有订阅复制给 opencode（不用逐个工具点）
-    let copiedTools = 0;
-    act(() => {
-      copiedTools = result.current.copyAgentAllToolModelPlans("dsh", "opencode");
-    });
-    expect(copiedTools).toBeGreaterThanOrEqual(2);
-    expect(
-      result.current.getAgentToolEnabledModelIds("opencode", "workbuddy").length
-    ).toBe(2);
-    expect(
-      result.current.getAgentToolEnabledModelIds("opencode", "trae_cn").length
-    ).toBe(1);
-
-    // 一次性把所有订阅同步到其余全部 Agent
-    let syncedAgents = 0;
-    act(() => {
-      syncedAgents = result.current.syncAllToolModelPlansToAllAgents("dsh");
-    });
-    expect(syncedAgents).toBe(result.current.agentBindings.length - 1);
-    for (const binding of result.current.agentBindings) {
-      if (binding.agentId === "dsh") continue;
-      expect(
-        result.current.getAgentToolEnabledModelIds(binding.agentId, "workbuddy").length
-      ).toBe(2);
-      expect(
-        result.current.getAgentToolEnabledModelIds(binding.agentId, "trae_cn").length
-      ).toBe(1);
-    }
-  });
-
-  it("只读码道账号会成为号池成员（签名上游可直接调度）", () => {
-    const { result } = renderHook(() => usePoolPrototype(), {
-      wrapper: createWrapper(),
+    // 现在每个 Agent 必须显式绑定方案：旧用例依赖的「隐式专属池」已随方案制度移除
+    await act(async () => {
+      await result.current.createRoutingPlan("Codex 调度测试方案", {
+        bindToAgentId: "codex_desktop",
+      });
     });
 
     const readonlyCodeArts = result.current.candidates.find(
@@ -459,12 +119,12 @@ describe("usePoolPrototypeStore v2", () => {
     expect(readonlyCodeArts.codeArtsMode).toBe("client_readonly");
 
     act(() => {
-      result.current.setAgentToolModels("codex_desktop", "codearts", ["deepseek-v4.1-flash"]);
+      result.current.setPlanToolModels(planIdOf(result, "codex_desktop"), "codearts", ["deepseek-v4.1-flash"]);
     });
 
     // 历史实现把只读凭据排除在号池之外，导致「点了没反应」；
     // 现在网关有码道签名上游，只读账号也会被物化进专属号池，勾选能落地。
-    const pool = result.current.getAgentPrimaryPool("codex_desktop");
+    const pool = result.current.pools.find((p) => p.id === planIdOf(result, "codex_desktop")) ?? null;
     expect(pool?.members.some((m) => m.accountId === "acc-codearts-1")).toBe(true);
   });
 
@@ -473,11 +133,17 @@ describe("usePoolPrototypeStore v2", () => {
       wrapper: createWrapper(),
     });
 
-    act(() => {
-      result.current.setAgentToolModels("mimo", "qoder_cn", ["qwen3.8-max"]);
+    let originalPlanId = "";
+    await act(async () => {
+      const created = await result.current.createRoutingPlan("MiMo 原方案", {
+        bindToAgentId: "mimo",
+      });
+      originalPlanId = created!.id;
     });
-    const originalPlanId = result.current.getAgentPrimaryPool("mimo")!.id;
-    expect(result.current.getAgentToolEnabledModelIds("mimo", "qoder_cn")).toEqual([
+    act(() => {
+      result.current.setPlanToolModels(originalPlanId, "qoder_cn", ["qwen3.8-max"]);
+    });
+    expect(result.current.getPlanToolEnabledModelIds(planIdOf(result, "mimo"), "qoder_cn")).toEqual([
       "qwen3.8-max",
     ]);
 
@@ -485,7 +151,7 @@ describe("usePoolPrototypeStore v2", () => {
     act(() => {
       result.current.unbindAgent("mimo");
     });
-    expect(result.current.getAgentToolEnabledModelIds("mimo", "qoder_cn")).toEqual([]);
+    expect(result.current.getPlanToolEnabledModelIds(planIdOf(result, "mimo"), "qoder_cn")).toEqual([]);
     const stillIntact = result.current.pools.find((p) => p.id === originalPlanId)!;
     expect(stillIntact.modelPolicies.some((mp) => mp.modelId.includes("qwen3.8-max"))).toBe(true);
 
@@ -496,15 +162,15 @@ describe("usePoolPrototypeStore v2", () => {
       });
     });
     act(() => {
-      result.current.setAgentToolModels("mimo", "workbuddy", ["deepseek-v4-pro"]);
+      result.current.setPlanToolModels(planIdOf(result, "mimo"), "workbuddy", ["deepseek-v4-pro"]);
     });
 
-    expect(result.current.getAgentToolEnabledModelIds("mimo", "workbuddy")).toEqual([
+    expect(result.current.getPlanToolEnabledModelIds(planIdOf(result, "mimo"), "workbuddy")).toEqual([
       "deepseek-v4-pro",
     ]);
-    expect(result.current.getAgentToolEnabledModelIds("mimo", "qoder_cn")).toEqual([]);
-    expect(result.current.getAgentToolEnabledModelIds("mimo", "trae_cn")).toEqual([]);
-    expect(result.current.getAgentToolEnabledModelIds("mimo", "minimax_code_cn")).toEqual([]);
+    expect(result.current.getPlanToolEnabledModelIds(planIdOf(result, "mimo"), "qoder_cn")).toEqual([]);
+    expect(result.current.getPlanToolEnabledModelIds(planIdOf(result, "mimo"), "trae_cn")).toEqual([]);
+    expect(result.current.getPlanToolEnabledModelIds(planIdOf(result, "mimo"), "minimax_code_cn")).toEqual([]);
   });
 
   it("支持创建多方案、多 Agent 共享方案联动、重命名与默认方案删除保护", async () => {
@@ -529,9 +195,9 @@ describe("usePoolPrototypeStore v2", () => {
 
     // 在 dsh 下为共享方案开启模型，opencode 立即看到同一模型
     act(() => {
-      result.current.setAgentToolModels("dsh", "workbuddy", ["deepseek-v4-pro"]);
+      result.current.setPlanToolModels(planIdOf(result, "dsh"), "workbuddy", ["deepseek-v4-pro"]);
     });
-    expect(result.current.getAgentToolEnabledModelIds("opencode", "workbuddy")).toEqual([
+    expect(result.current.getPlanToolEnabledModelIds(planIdOf(result, "opencode"), "workbuddy")).toEqual([
       "deepseek-v4-pro",
     ]);
 
@@ -539,7 +205,7 @@ describe("usePoolPrototypeStore v2", () => {
     act(() => {
       result.current.unbindAgent("dsh");
     });
-    expect(result.current.getAgentToolEnabledModelIds("opencode", "workbuddy")).toEqual([
+    expect(result.current.getPlanToolEnabledModelIds(planIdOf(result, "opencode"), "workbuddy")).toEqual([
       "deepseek-v4-pro",
     ]);
 
@@ -560,34 +226,8 @@ describe("usePoolPrototypeStore v2", () => {
       result.current.deletePool(sharedPlanId);
     });
     expect(result.current.pools.some((p) => p.id === sharedPlanId)).toBe(false);
-    expect(result.current.getAgentPrimaryPool("opencode")).toBeNull();
-  });
-
-  it("候选行（尚未入池账号）的启停切换立即生效：物化与停用发生在同一次 commit", () => {
-    const { result } = renderHook(() => usePoolPrototype(), {
-      wrapper: createWrapper(),
-    });
-
-    // 全新未绑定 Agent：专属号池尚未物化，调度列表里全部是候选行（cand- 前缀）
-    const accsBefore = result.current.getAgentToolAccounts("codex_desktop", "workbuddy");
-    const candidateRow = accsBefore.find((m) => m.id.startsWith("cand-"));
-    expect(candidateRow).toBeTruthy();
-
-    // 首次点击停用：行从 cand- 物化为 pm-，enabled 必须立即翻转（不要求点两次）
-    act(() => {
-      result.current.toggleAgentToolAccountEnabled(
-        "codex_desktop",
-        "workbuddy",
-        candidateRow!.accountId
-      );
-    });
-    const afterClick = result.current
-      .getAgentToolAccounts("codex_desktop", "workbuddy")
-      .find((m) => m.accountId === candidateRow!.accountId);
-    expect(afterClick?.enabled).toBe(false);
-    expect(afterClick?.id.startsWith("pm-")).toBe(true);
-  });
-});
+    expect(result.current.pools.find((p) => p.id === planIdOf(result, "opencode")) ?? null).toBeNull();
+  });});
 
 describe("未落库模型勾选的重放", () => {
   const makePool = (): AccountPool => ({

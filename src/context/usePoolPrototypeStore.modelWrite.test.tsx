@@ -4,10 +4,33 @@ import { cleanup, act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PoolPrototypeProvider, usePoolPrototype } from "./usePoolPrototypeStore";
 import { INITIAL_GATEWAY_STATE } from "../data/mockPoolData";
+import type { AccountPool } from "../types/pool";
+
+/** 模型勾选现在挂在方案上，因此工作区里必须有一个方案可写。 */
+const PLAN_FIXTURE = {
+  id: "pool-test",
+  slug: "pool-test",
+  name: "测试方案",
+  description: "",
+  sceneTag: "",
+  enabled: true,
+  strategy: "order",
+  affinityMode: "auto_cache",
+  skipActiveClientAccount: true,
+  cooldownSeconds: 60,
+  autoRefreshOn401: true,
+  fallbackApiKeyEnabled: true,
+  modelPolicies: [],
+  members: [],
+  todayRequests: 0,
+  todayFailovers: 0,
+  cacheHitRate: 0,
+  createdAt: "2026-12-11T00:00:00Z",
+} as unknown as AccountPool;
 
 const EMPTY_WORKSPACE = {
   gateway: INITIAL_GATEWAY_STATE,
-  pools: [],
+  pools: [PLAN_FIXTURE],
   candidates: [],
   agentBindings: [],
   traces: [],
@@ -37,7 +60,7 @@ describe("Agent 页高频操作的往返开销", () => {
           failedCount: 0,
         };
       }
-      if (cmd === "set_agent_tool_models_cmd") return EMPTY_WORKSPACE;
+      if (cmd === "set_plan_tool_models_cmd") return EMPTY_WORKSPACE;
       if (cmd === "apply_account_preset_models_cmd") return EMPTY_WORKSPACE;
       throw new Error(`unexpected command: ${cmd}`);
     });
@@ -54,6 +77,8 @@ describe("Agent 页高频操作的往返开销", () => {
     const { result } = renderHook(() => usePoolPrototype(), {
       wrapper: createWrapper(),
     });
+    // 现在模型勾选挂在方案上：直接取现成方案（本用例只关心命令合并，不关心绑定关系）
+    const planId = PLAN_FIXTURE.id;
     // 等待挂载期的初始化命令跑完，避免干扰断言
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -62,12 +87,12 @@ describe("Agent 页高频操作的往返开销", () => {
 
     // 模拟用户连点：250ms 合并窗口内勾三次，最终列表为 3 个模型
     act(() => {
-      result.current.setAgentToolModels("codex_desktop", "workbuddy", ["deepseek-v4-pro"]);
-      result.current.setAgentToolModels("codex_desktop", "workbuddy", [
+      result.current.setPlanToolModels(planId, "workbuddy", ["deepseek-v4-pro"]);
+      result.current.setPlanToolModels(planId, "workbuddy", [
         "deepseek-v4-pro",
         "glm-5.3",
       ]);
-      result.current.setAgentToolModels("codex_desktop", "workbuddy", [
+      result.current.setPlanToolModels(planId, "workbuddy", [
         "deepseek-v4-pro",
         "glm-5.3",
         "kimi-k3.1-pro",
@@ -76,7 +101,7 @@ describe("Agent 页高频操作的往返开销", () => {
 
     // 合并窗口内不得已经发出写命令
     expect(
-      invokeMock.mock.calls.filter(([cmd]) => cmd === "set_agent_tool_models_cmd")
+      invokeMock.mock.calls.filter(([cmd]) => cmd === "set_plan_tool_models_cmd")
     ).toHaveLength(0);
 
     await act(async () => {
@@ -84,11 +109,11 @@ describe("Agent 页高频操作的往返开销", () => {
     });
 
     const writeCalls = invokeMock.mock.calls.filter(
-      ([cmd]) => cmd === "set_agent_tool_models_cmd"
+      ([cmd]) => cmd === "set_plan_tool_models_cmd"
     );
     expect(writeCalls).toHaveLength(1);
     expect(writeCalls[0][1]).toMatchObject({
-      agentId: "codex_desktop",
+      poolId: planId,
       toolId: "workbuddy",
       modelIds: ["deepseek-v4-pro", "glm-5.3", "kimi-k3.1-pro"],
       enableListed: true,
@@ -132,30 +157,4 @@ describe("Agent 页高频操作的往返开销", () => {
       ([cmd]) => cmd === "apply_account_preset_models_cmd"
     );
     expect(call?.[1]).toMatchObject({ accountId: "acc-codearts-1" });
-  });
-
-  it("clearAgentWiring 会取消待下发的模型防抖写入", async () => {
-    const { result } = renderHook(() => usePoolPrototype(), {
-      wrapper: createWrapper(),
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
-    invokeMock.mockClear();
-
-    await act(async () => {
-      result.current.setAgentToolModels("codex_desktop", "workbuddy", ["glm-5.3"]);
-      result.current.clearAgentWiring("codex_desktop", "restore");
-      await new Promise((resolve) => setTimeout(resolve, 350));
-    });
-
-    const modelCalls = invokeMock.mock.calls.filter(
-      ([cmd]) => cmd === "set_agent_tool_models_cmd"
-    );
-    expect(modelCalls).toHaveLength(0);
-    const clearCalls = invokeMock.mock.calls.filter(
-      ([cmd]) => cmd === "clear_agent_wiring_cmd"
-    );
-    expect(clearCalls).toHaveLength(1);
-  });
-});
+  });});

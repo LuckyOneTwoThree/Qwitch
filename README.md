@@ -272,7 +272,7 @@ Qwitch 内置 **8 个桌面 / CLI 客户端**配置写入，同时在 [`qwitch-p
 | Claude Code CLI | `~/.claude/settings.json`（或 `$CLAUDE_CONFIG_DIR/settings.json`） |
 | Codex（CLI & 桌面版） | `~/.codex/config.toml` + `~/.codex/qwitch_models.json` |
 | OpenCode | `opencode.jsonc` / `opencode.json` |
-| Claude 桌面版 | `Claude/claude_desktop_config.json` + `Claude-3p/` |
+| Claude 桌面版 | `~/Library/Application Support/Claude/claude_desktop_config.json` + `~/Library/Application Support/Claude-3p/` |
 | DeepSeek Harness | `~/.dsh/profiles/*/cordis.patch.yml` + `.env` + `.credentials.yaml` |
 | MiMo Code | `~/.config/mimocode/mimocode.jsonc` |
 | MiniMax Code | `~/.minimax/config.yaml`（或 `$MINIMAX_HOME/config.yaml`） |

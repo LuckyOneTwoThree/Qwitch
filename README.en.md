@@ -270,7 +270,7 @@ Need to wire another OpenAI/Anthropic-compatible IDE or CLI? You can add a decla
 | Claude Code CLI | `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`) |
 | Codex (CLI & Desktop) | `~/.codex/config.toml` + `~/.codex/qwitch_models.json` |
 | OpenCode | `opencode.jsonc` / `opencode.json` |
-| Claude Desktop | `Claude/claude_desktop_config.json` + `Claude-3p/` |
+| Claude Desktop | `~/Library/Application Support/Claude/claude_desktop_config.json` + `~/Library/Application Support/Claude-3p/` |
 | DeepSeek Harness | `~/.dsh/profiles/*/cordis.patch.yml` + `.env` + `.credentials.yaml` |
 | MiMo Code | `~/.config/mimocode/mimocode.jsonc` |
 | MiniMax Code | `~/.minimax/config.yaml` (or `$MINIMAX_HOME/config.yaml`) |

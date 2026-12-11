@@ -2,7 +2,7 @@
 
 > 本文档归档首批接入工具（**Trae / Trae CN**、**WorkBuddy**、**Qoder / Qoder CN**）在 macOS 与 Windows 上的本地会话存储路径、凭据加密格式、服务端接口及冷切换要点。
 >
-> **实现状态（2026-12-02）**：当前注册 **7 个**国内版内置适配器：`trae_cn` / `workbuddy` / `qoder_cn` / `minimax_code_cn` / `lobsterai` / `doubaowork` / `codearts`。Trae/Qoder 国际版条目为格式参考归档，尚未注册实现。`trae` / `qoder` 等历史 ID 已被保留，禁止外部插件冒名。
+> **实现状态（2026-12-12 对齐 `providers/mod.rs`）**：当前注册 **10 个**内置厂商：`trae_cn` / `workbuddy` / `qoder_cn` / `minimax_code_cn` / `lobsterai` / `doubaowork` / `codearts` / `codex_sub` / `github_copilot` / `claude_sub`。每个厂商对应一个自包含目录 `src-tauri/src/providers/<tool_id>/`（`adapter.rs` 采集与切号、`discoverer.rs` 模型发现、`egress.rs` 出口能力、`manifest.rs` 插件清单、`paths.rs` 本机路径）。`providers/mod.rs::ALL` 是注册顺序的唯一真相，同时决定展示顺序与插件 manifest 汇总顺序。Trae/Qoder 国际版条目为格式参考归档，尚未注册实现；`trae` / `qoder` 等历史 ID 被保留为别名，禁止外部插件冒名。
 
 ---
 
@@ -214,7 +214,7 @@ Cookies、分区属性、sdk_storage）。要新增账号，必须在该账号�
 
 ### 本地网关推理通道
 
-* 已通过 `src-tauri/src/gateway/doubao.rs` 接入原生 HTTP/SSE 网关上游：自动完成会话初始化，支持流式 SSE 与非流式响应转换，并在响应结束后异步清理临时会话。
+* 已通过 `src-tauri/src/providers/doubaowork/{adapter,egress}.rs` 接入原生 HTTP/SSE 网关上游：自动完成会话初始化，支持流式 SSE 与非流式响应转换，并在响应结束后异步清理临时会话。
 * 模型目录支持直接从本机插件/客户端缓存目录读取真实模型清单。
 
 ---

@@ -21,16 +21,16 @@
 | `CHANGELOG.md` | 按版本倒序的发布说明；发版时补段落 |
 | `docs/I18N_GUIDE.md` | 词典按域拆分后的组织方式、审计命令、新增文案规范（2026-12-12 重写） |
 | `docs/UI_SYSTEM.md` | 设计 token、动效约定、Windows 性能红线，与 `npm run audit:ui` 一一对应 |
-| `docs/ADAPTER_SPEC.md` | 各工具本地存储路径、错误码语义、额度解析、切号约束——厂商知识最细的一份 |
+| `docs/ADAPTER_SPEC.md` | 各工具本地存储路径、错误码语义、额度解析、切号约束——厂商知识最细的一份；厂商清单与目录已于 2026-12-12 对齐 `providers/` |
+| `docs/ARCHITECTURE.md` | 四层架构 + 代码落位（3.1）+ 路由方案取代 Agent 专属池（3.2），2026-12-12 补齐 |
 | `docs/BRAND_IDENTITY.md` | 品牌色、图标形态与导出规范 |
 
 ## 参考（有已知待同步点）
 
 | 文档 | 待同步点 |
 |---|---|
-| `docs/CORE_DESIGN.md` | IPC Commands 列表未跟上「摘除无调用命令」；缺用量日汇总表与索引变更 |
-| `docs/ARCHITECTURE.md` | 四层架构写于插件化之前，未含 Kernel/Ingress/Egress 与「方案制度」 |
-| `docs/POOL_GATEWAY_DESIGN.md` | 3 处模块路径失效；消费端 Agent 清单待核对 |
+| `docs/CORE_DESIGN.md` | 手写的 IPC Commands 清单只覆盖 94 个注册命令中的 14 个，建议改为「以 `lib.rs` 的 `generate_handler!` 为准」+ 保留核心分组 |
+| `docs/POOL_GATEWAY_DESIGN.md` | 消费端 Agent 清单待与 `agent_wiring/` 现状核对（模块路径已于 2026-12-12 对齐 `providers/`） |
 | `docs/API_ASSETS_DESIGN.md` | 与 `api_providers` / 凭据复用现状基本一致，细节以代码为准 |
 
 ## 设计（目标态，落地程度不一）
@@ -76,14 +76,20 @@
 
 其余归档件按日期与主题命名，无外部引用。
 
-## 已知待同步清单（本次文档审查遗留）
+## 已知待同步清单
 
-按影响排序，完成一项删一项：
+按影响排序，完成一项删一项。
 
-1. `docs/ADAPTER_SPEC.md`：豆包章节指向已删除的 `gateway/doubao.rs`，现实现位于 `src-tauri/src/providers/doubaowork/adapter.rs`。
-2. `docs/POOL_GATEWAY_DESIGN.md`：`adapter/codearts.rs`、`gateway/doubao.rs`、`storage/models.rs` 三处失效；并缺 `providers/` 目录说明。
-3. `docs/ARCHITECTURE.md`：补「Kernel + Ingress/Egress 插件」与「方案制度取代 Agent 专属池」两节。
-4. `docs/CORE_DESIGN.md`：按当前代码重建 IPC Commands 清单与数据表结构。
-5. `docs/POOL_GATEWAY_PRD_UX.md`：修正一级导航结构（4+2）与「账号调度 → 方案工作区」。
-6. `docs/PLUGIN_ARCHITECTURE_DESIGN.md`：决策 A/B 与兼容性引擎逐节标注「已落地 / 未落地」。
-7. `README.md` / `README.en.md`：`Claude/claude_desktop_config.json` 路径写法有误；补一节「路由方案」概念；中英同步。
+**已完成（2026-12-12）**
+
+- ~~`docs/ADAPTER_SPEC.md` 指向已删除的豆包网关模块~~：厂商清单 7 → 10，并补 `providers/<tool_id>/` 目录职责。
+- ~~`docs/POOL_GATEWAY_DESIGN.md` 三处失效模块路径~~：全部改为 `providers/` 实际落位。
+- ~~`docs/ARCHITECTURE.md` 缺插件内核与方案制度~~：新增 3.1「代码落位」与 3.2「路由方案取代 Agent 专属池」。
+- ~~README 的 Claude 桌面版配置路径写法含糊~~：补全为 `~/Library/Application Support/...`。
+
+**待办**
+
+1. `docs/CORE_DESIGN.md`：IPC Commands 手写清单只覆盖 94 个注册命令中的 14 个。建议改为「完整清单以 `src-tauri/src/lib.rs` 的 `generate_handler!` 为准」并把表格降级为核心命令分组说明，同时补 `gateway_usage_daily`、插件三张表与索引变更。
+2. `docs/POOL_GATEWAY_PRD_UX.md`：一级导航需改为现状两段（账号资产 4 项 + 系统管理 2 项），「账号调度」表述改为方案工作区；与 `POOL_GATEWAY_DESIGN.md` 有重叠，可考虑合并。
+3. `docs/PLUGIN_ARCHITECTURE_DESIGN.md`：决策 A（导入/卸载协议）与决策 B（内置插件生命周期）均已落地，需逐节标注状态，否则读者无法区分设计与现状。
+4. `README.md` / `README.en.md`：尚无「路由方案（共享方案）」概念的系统说明，只有零散提及；补一小节并中英同步。

@@ -72,6 +72,7 @@
     "allow-cycle-bridge-runtime-cmd",
     "allow-toggle-proxy-simulation-cmd",
     "allow-create-account-pool",
+    "allow-create-routing-plan-cmd",
     "allow-update-account-pool",
     "allow-delete-account-pool",
     "allow-toggle-account-pool-enabled",
@@ -88,6 +89,7 @@
     "allow-clear-pool-member-cooldown",
     "allow-authorize-codearts-isolated-cmd",
     "allow-update-agent-mounted-pools-cmd",
+    "allow-bind-agent-to-plan-cmd",
     "allow-set-agent-default-model-cmd",
     "allow-mount-pool-to-agents-cmd",
     "allow-unmount-pool-from-agent-cmd",
@@ -101,7 +103,11 @@
     "allow-run-pool-simulation-cmd",
     "allow-set-agent-tool-models-cmd",
     "allow-set-agent-tool-models-batch-cmd",
+    "allow-set-plan-tool-models-cmd",
+    "allow-clear-plan-config-cmd",
     "allow-update-agent-tool-schedule-cmd",
+    "allow-update-agent-tool-schedule-batch-cmd",
+    "allow-update-plan-tool-schedule-cmd",
     "allow-list-api-providers-cmd",
     "allow-save-api-provider-cmd",
     "allow-delete-api-provider-cmd",
@@ -122,6 +128,8 @@
     "allow-get-gateway-usage-overview-cmd",
     "allow-get-api-model-pricing-cmd",
     "allow-save-api-model-pricing-cmd",
+    "allow-delete-api-model-pricing-cmd",
+    "allow-purge-gateway-usage-cmd",
     "allow-export-gateway-usage-csv-cmd"
   ]
 }

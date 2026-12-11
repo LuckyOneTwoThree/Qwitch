@@ -225,9 +225,9 @@ pub fn run() {
                     eprintln!("Qwitch 已平滑迁移 {migrated} 个历史标准 API Key 至自定义 API 厂商");
                 }
             }
-            // 启动时清理已解绑 Agent 的休眠专属池残留模型与策略。
-            if let Err(e) = db.cleanup_unbound_dedicated_pools() {
-                eprintln!("Qwitch 休眠专属池清理失败: {e}");
+            // 启动时将历史 Agent 专属池幂等迁移为多方案制度，并确保内置默认方案存在。
+            if let Err(e) = db.migrate_dedicated_pools_to_plans(&master_key) {
+                eprintln!("Qwitch 方案制度迁移失败: {e}");
             }
             // 启动预热：将 SQLite 中的实测/人工模型清单注册进进程内路由元信息表，
             // 确保开机自启或托盘直启网关时 Trae @max 等上下文窗口与 upstream_model_name 立即可用。
@@ -1196,6 +1196,7 @@ pub fn run() {
             commands::cycle_bridge_runtime_cmd,
             commands::toggle_proxy_simulation_cmd,
             commands::create_account_pool,
+            commands::create_routing_plan_cmd,
             commands::update_account_pool,
             commands::delete_account_pool,
             commands::toggle_account_pool_enabled,
@@ -1212,6 +1213,7 @@ pub fn run() {
             commands::clear_pool_member_cooldown,
             commands::authorize_codearts_isolated_cmd,
             commands::update_agent_mounted_pools_cmd,
+            commands::bind_agent_to_plan_cmd,
             commands::set_agent_default_model_cmd,
             commands::mount_pool_to_agents_cmd,
             commands::unmount_pool_from_agent_cmd,
@@ -1225,7 +1227,11 @@ pub fn run() {
             commands::run_pool_simulation_cmd,
             commands::set_agent_tool_models_cmd,
             commands::set_agent_tool_models_batch_cmd,
+            commands::set_plan_tool_models_cmd,
+            commands::clear_plan_config_cmd,
             commands::update_agent_tool_schedule_cmd,
+            commands::update_agent_tool_schedule_batch_cmd,
+            commands::update_plan_tool_schedule_cmd,
             commands::list_api_providers_cmd,
             commands::save_api_provider_cmd,
             commands::delete_api_provider_cmd,
@@ -1246,6 +1252,8 @@ pub fn run() {
             commands::get_gateway_usage_overview_cmd,
             commands::get_api_model_pricing_cmd,
             commands::save_api_model_pricing_cmd,
+            commands::delete_api_model_pricing_cmd,
+            commands::purge_gateway_usage_cmd,
             commands::export_gateway_usage_csv_cmd
         ])
         .build(tauri::generate_context!());

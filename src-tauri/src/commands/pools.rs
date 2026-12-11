@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
 use tauri::{AppHandle, Emitter, State};
 
@@ -134,38 +134,43 @@ fn emit_workspace_updated(app: &AppHandle) {
     let _ = app.emit("qwitch://pool-workspace-updated", ());
 }
 
-/// 取（或创建）某个 Agent 的专属号池，同时兼容内置与外部入口。
-///
-/// 命令层的 `AgentId` 允许外部声明式 Agent 通过；内置 Agent 沿用原有名称与
-/// 初始策略，外部 Agent 直接以 ID 作为展示名复用同一套专属号池能力。
-#[allow(dead_code)]
-fn ensure_agent_dedicated_pool_dispatch(
+/// 解析指定 Agent 当前应操作的方案 ID 与绑定记录：
+/// - 若该 Agent 已绑定方案且方案仍存在，直接复用其绑定的方案；
+/// - 否则确保内置「默认方案」(`pool-default`) 存在并返回它，不再隐式创建 `pool-agent-*` 专属池。
+fn resolve_agent_plan_id_and_binding(
     db: &QwitchDatabase,
     master_key: &[u8; 32],
     agent_id: &AgentId,
 ) -> Result<(String, crate::storage::pools::StoredAgentBinding), String> {
-    let result = match TargetAgentId::from_id(agent_id.as_str()) {
-        Some(builtin) => db.ensure_agent_dedicated_pool(master_key, builtin),
-        None => db.ensure_agent_dedicated_pool_for(master_key, agent_id, agent_id.as_str()),
-    };
-    result.map_err(|e| e.to_string())
-}
+    let binding = db
+        .get_stored_agent_bindings()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|b| b.agent_id == *agent_id)
+        .unwrap_or(crate::storage::pools::StoredAgentBinding {
+            agent_id: agent_id.clone(),
+            mounted_pool_ids: Vec::new(),
+            default_model_key: None,
+            options: Default::default(),
+            status: crate::domain::AgentBindingStatus::Unbound,
+            last_hit_at: None,
+        });
 
-/// 仅确保 Agent 专属号池存在，不把未绑定的 Agent 静默标记为已绑定。
-fn ensure_agent_dedicated_pool_without_binding_dispatch(
-    db: &QwitchDatabase,
-    master_key: &[u8; 32],
-    agent_id: &AgentId,
-) -> Result<(String, crate::storage::pools::StoredAgentBinding), String> {
-    let result = match TargetAgentId::from_id(agent_id.as_str()) {
-        Some(builtin) => db.ensure_agent_dedicated_pool_without_binding(master_key, builtin),
-        None => db.ensure_agent_dedicated_pool_without_binding_for(
-            master_key,
-            agent_id,
-            agent_id.as_str(),
-        ),
-    };
-    result.map_err(|e| e.to_string())
+    if let Some(bound_pool_id) = binding.mounted_pool_ids.first() {
+        let exists = db
+            .list_pools(master_key, &std::collections::HashMap::new())
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|p| p.id == *bound_pool_id);
+        if exists {
+            return Ok((bound_pool_id.clone(), binding));
+        }
+    }
+
+    let default_pool = db
+        .ensure_default_plan(master_key)
+        .map_err(|e| e.to_string())?;
+    Ok((default_pool, binding))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -215,6 +220,70 @@ fn apply_or_unbind_agent_models(
         gw.global_proxy_detected,
         None,
     )?;
+    Ok(())
+}
+
+/// 当某个方案的暴露模型集合或启用状态变化时，将变更扇出重写入所有引用该方案的 Agent 配置文件。
+/// 若某个 Agent 的方案在变更后没有可用模型，会安全恢复其配置而不是写入非法空模型列表；
+/// 仅跳过 `skip_agent_id`（调用方已单独接线该 Agent 时使用）。
+fn fanout_rewire_agents_for_pool(
+    db: &QwitchDatabase,
+    master_key: &[u8; 32],
+    gateway: &GatewayRuntime,
+    pool_id: &str,
+    skip_agent_id: Option<&AgentId>,
+) -> Result<(), String> {
+    let gw = gateway.runtime_state();
+    let pools = db
+        .list_pools(master_key, &gateway.cooldown_snapshot())
+        .map_err(|e| e.to_string())?;
+    let stored = db.get_stored_agent_bindings().map_err(|e| e.to_string())?;
+    for binding in stored {
+        if skip_agent_id.is_some_and(|skip| *skip == binding.agent_id) {
+            continue;
+        }
+        if !binding.mounted_pool_ids.iter().any(|id| id == pool_id) {
+            continue;
+        }
+        let exposed = compute_ingress_exposed_models(
+            TargetAgentId::from_id(binding.agent_id.as_str()),
+            &binding.mounted_pool_ids,
+            binding.default_model_key.as_deref(),
+            &pools,
+            chrono::Utc::now().timestamp_millis(),
+        );
+        if exposed.is_empty() {
+            let _ = unbind_and_restore_agent_for(
+                db,
+                master_key,
+                &binding.agent_id,
+                &pools,
+                &gw.host,
+                gw.port,
+                gw.global_proxy_detected,
+                None,
+            )?;
+            // 仍保留 Agent 对该方案的绑定关系（status 为 Unbound），待用户向方案重新开启模型时自动恢复接线
+            let mut preserved = binding.clone();
+            preserved.default_model_key = None;
+            preserved.status = crate::domain::AgentBindingStatus::Unbound;
+            let _ = db.upsert_agent_binding(&preserved);
+        } else {
+            let _ = apply_agent_wiring_for(
+                db,
+                master_key,
+                &binding.agent_id,
+                &binding.mounted_pool_ids,
+                binding.default_model_key.as_deref(),
+                &binding.options,
+                &pools,
+                &gw.host,
+                gw.port,
+                gw.global_proxy_detected,
+                None,
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -805,6 +874,38 @@ pub async fn create_account_pool(
     Ok(created)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateRoutingPlanResult {
+    pub pool: AccountPool,
+    pub workspace: PoolWorkspaceState,
+}
+
+/// 创建新的调度方案（空白方案，或从已有方案克隆模型与账号策略）。
+#[tauri::command]
+pub async fn create_routing_plan_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    description: Option<String>,
+    source_pool_id: Option<String>,
+) -> Result<CreateRoutingPlanResult, String> {
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let desc = description.unwrap_or_default();
+    let res = run_gated_pool_blocking(move || {
+        let pool = db
+            .create_routing_plan(&master_key, &name, &desc, source_pool_id.as_deref())
+            .map_err(|e| e.to_string())?;
+        let workspace = build_workspace_state(&db, &master_key, &gateway)?;
+        Ok(CreateRoutingPlanResult { pool, workspace })
+    })
+    .await?;
+    emit_workspace_updated(&app);
+    Ok(res)
+}
+
 #[tauri::command]
 pub async fn update_account_pool(
     app: AppHandle,
@@ -884,6 +985,7 @@ pub async fn toggle_account_pool_enabled(
     let ws = run_gated_pool_blocking(move || {
         db.toggle_pool_enabled(&pool_id)
             .map_err(|e| e.to_string())?;
+        fanout_rewire_agents_for_pool(&db, &master_key, &gateway, &pool_id, None)?;
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
@@ -946,6 +1048,7 @@ pub async fn toggle_account_pool_member_model(
     let ws = run_gated_pool_blocking(move || {
         db.toggle_pool_member_model(&pool_id, &member_id, &model_id)
             .map_err(|e| e.to_string())?;
+        fanout_rewire_agents_for_pool(&db, &master_key, &gateway, &pool_id, None)?;
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
@@ -987,6 +1090,7 @@ pub async fn toggle_account_pool_model_enabled(
     let ws = run_gated_pool_blocking(move || {
         db.toggle_pool_model_enabled(&pool_id, &model_id)
             .map_err(|e| e.to_string())?;
+        fanout_rewire_agents_for_pool(&db, &master_key, &gateway, &pool_id, None)?;
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
@@ -1060,6 +1164,7 @@ pub async fn add_account_pool_members(
     let ws = run_gated_pool_blocking(move || {
         db.add_members_to_pool(&master_key, &pool_id, &members)
             .map_err(|e| e.to_string())?;
+        fanout_rewire_agents_for_pool(&db, &master_key, &gateway, &pool_id, None)?;
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
@@ -1080,6 +1185,7 @@ pub async fn remove_account_pool_member(
     let ws = run_gated_pool_blocking(move || {
         db.remove_pool_member(&pool_id, &member_id)
             .map_err(|e| e.to_string())?;
+        fanout_rewire_agents_for_pool(&db, &master_key, &gateway, &pool_id, None)?;
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
@@ -1229,6 +1335,122 @@ pub async fn update_agent_mounted_pools_cmd(
             mounted_pool_ids,
             default_model_key,
         )
+    })
+    .await?;
+    emit_workspace_updated(&app);
+    Ok(ws)
+}
+
+/// 将指定 Agent 绑定到某个调度方案，或传入 None/空字符串解除绑定（绝不清空任何方案）。
+/// 若目标方案尚无暴露模型（如刚创建的空白方案），先安全恢复 Agent 旧配置，
+/// 并仅记录其方案引用（status = Unbound），待方案开启模型后由扇出机制自动完成接线。
+#[tauri::command]
+pub async fn bind_agent_to_plan_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    agent_id: AgentId,
+    pool_id: Option<String>,
+    default_model_key: Option<String>,
+) -> Result<PoolWorkspaceState, String> {
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let target_pool_id = pool_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let ws = run_gated_pool_blocking(move || {
+        let gw = gateway.runtime_state();
+        let pools = db
+            .list_pools(&master_key, &gateway.cooldown_snapshot())
+            .map_err(|e| e.to_string())?;
+
+        let Some(pid) = target_pool_id else {
+            unbind_and_restore_agent_for(
+                &db,
+                &master_key,
+                &agent_id,
+                &pools,
+                &gw.host,
+                gw.port,
+                gw.global_proxy_detected,
+                None,
+            )?;
+            return build_workspace_state(&db, &master_key, &gateway);
+        };
+
+        if !pools.iter().any(|p| p.id == pid) {
+            return Err(format!("ERR_POOL_NOT_FOUND|{pid}"));
+        }
+
+        let existing = db
+            .get_stored_agent_bindings()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|b| b.agent_id == agent_id);
+        let options = existing
+            .as_ref()
+            .map(|b| b.options.clone())
+            .unwrap_or_default();
+        let prefix = format!("{pid}::");
+        let effective_default = default_model_key.or_else(|| {
+            existing
+                .as_ref()
+                .and_then(|b| b.default_model_key.clone())
+                .filter(|k| k.starts_with(&prefix))
+        });
+        let mounted = vec![pid.clone()];
+        let exposed = compute_ingress_exposed_models(
+            TargetAgentId::from_id(agent_id.as_str()),
+            &mounted,
+            effective_default.as_deref(),
+            &pools,
+            chrono::Utc::now().timestamp_millis(),
+        );
+
+        if exposed.is_empty() {
+            if existing
+                .as_ref()
+                .is_some_and(|b| !b.mounted_pool_ids.is_empty())
+            {
+                unbind_and_restore_agent_for(
+                    &db,
+                    &master_key,
+                    &agent_id,
+                    &pools,
+                    &gw.host,
+                    gw.port,
+                    gw.global_proxy_detected,
+                    None,
+                )?;
+            }
+            let preserved = crate::storage::pools::StoredAgentBinding {
+                agent_id: agent_id.clone(),
+                mounted_pool_ids: mounted,
+                default_model_key: None,
+                options,
+                status: crate::domain::AgentBindingStatus::Unbound,
+                last_hit_at: existing.and_then(|b| b.last_hit_at),
+            };
+            db.upsert_agent_binding(&preserved)
+                .map_err(|e| e.to_string())?;
+        } else {
+            apply_agent_wiring_for(
+                &db,
+                &master_key,
+                &agent_id,
+                &mounted,
+                effective_default.as_deref(),
+                &options,
+                &pools,
+                &gw.host,
+                gw.port,
+                gw.global_proxy_detected,
+                None,
+            )?;
+        }
+        build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
     emit_workspace_updated(&app);
@@ -1670,7 +1892,7 @@ pub async fn set_agent_tool_models_cmd(
     let ws = run_gated_pool_blocking(move || {
         let gw = gateway.runtime_state();
         let (pool_id, binding) =
-            ensure_agent_dedicated_pool_without_binding_dispatch(&db, &master_key, &agent_id)?;
+            resolve_agent_plan_id_and_binding(&db, &master_key, &agent_id)?;
         db.set_pool_tool_models_with_reenable(
             &master_key,
             &pool_id,
@@ -1693,6 +1915,7 @@ pub async fn set_agent_tool_models_cmd(
             &pools,
             &gw,
         )?;
+        fanout_rewire_agents_for_pool(&db, &master_key, &gateway, &pool_id, Some(&agent_id))?;
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
@@ -1738,7 +1961,7 @@ pub async fn set_agent_tool_models_batch_cmd(
     let ws = run_gated_pool_blocking(move || {
         let gw = gateway.runtime_state();
         let (pool_id, binding) =
-            ensure_agent_dedicated_pool_without_binding_dispatch(&db, &master_key, &agent_id)?;
+            resolve_agent_plan_id_and_binding(&db, &master_key, &agent_id)?;
         for entry in &entries {
             db.set_pool_tool_models(&master_key, &pool_id, &entry.tool_id, &entry.model_ids)
                 .map_err(|e| {
@@ -1762,6 +1985,37 @@ pub async fn set_agent_tool_models_batch_cmd(
             &pools,
             &gw,
         )?;
+        fanout_rewire_agents_for_pool(&db, &master_key, &gateway, &pool_id, Some(&agent_id))?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
+    emit_workspace_updated(&app);
+    Ok(ws)
+}
+
+/// 直接编辑指定方案在某个工具下的暴露模型集合，并扇出重写所有引用该方案的 Agent 配置。
+#[tauri::command]
+pub async fn set_plan_tool_models_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pool_id: String,
+    tool_id: String,
+    model_ids: Vec<String>,
+    enable_listed: Option<bool>,
+) -> Result<PoolWorkspaceState, String> {
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_gated_pool_blocking(move || {
+        db.set_pool_tool_models_with_reenable(
+            &master_key,
+            &pool_id,
+            &tool_id,
+            &model_ids,
+            enable_listed.unwrap_or(false),
+        )
+        .map_err(|e| e.to_string())?;
+        fanout_rewire_agents_for_pool(&db, &master_key, &gateway, &pool_id, None)?;
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;
@@ -1787,7 +2041,7 @@ pub async fn update_agent_tool_schedule_cmd(
     let gateway = Arc::clone(&state.gateway);
     let ws = run_gated_pool_blocking(move || {
         let (pool_id, _binding) =
-            ensure_agent_dedicated_pool_without_binding_dispatch(&db, &master_key, &agent_id)?;
+            resolve_agent_plan_id_and_binding(&db, &master_key, &agent_id)?;
         db.update_pool_tool_account_schedule(
             &master_key,
             &pool_id,
@@ -1799,6 +2053,123 @@ pub async fn update_agent_tool_schedule_cmd(
             cooldown_seconds,
         )
         .map_err(|e| e.to_string())?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
+    emit_workspace_updated(&app);
+    Ok(ws)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentToolScheduleInput {
+    pub tool_id: String,
+    pub ordered_account_ids: Vec<String>,
+    pub enabled_account_ids: Vec<String>,
+}
+
+/// 一次写入某个 Agent 在多个订阅工具上的账号调度方案。
+///
+/// 逐工具调用 `update_agent_tool_schedule_cmd` 时每次都会重建一次 workspace
+/// （~36ms + 200KB 回传）并 emit 一次事件；「全部工具同步」在 6 Agent × 4 订阅下
+/// 就是 24 次。这里合并成一次落库 + 一次快照，语义与单工具版本逐字一致。
+#[tauri::command]
+pub async fn update_agent_tool_schedule_batch_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    agent_id: AgentId,
+    entries: Vec<AgentToolScheduleInput>,
+    strategy: Option<PoolStrategy>,
+    skip_active_client_account: Option<bool>,
+    cooldown_seconds: Option<u64>,
+) -> Result<PoolWorkspaceState, String> {
+    if entries.len() > 64 {
+        return Err("ERR_POOL_SCHEDULE_PLAN_TOO_MANY".to_string());
+    }
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    if entries.is_empty() {
+        return run_pool_blocking(move || build_workspace_state(&db, &master_key, &gateway)).await;
+    }
+    let ws = run_gated_pool_blocking(move || {
+        let (pool_id, _binding) =
+            resolve_agent_plan_id_and_binding(&db, &master_key, &agent_id)?;
+        for entry in &entries {
+            db.update_pool_tool_account_schedule(
+                &master_key,
+                &pool_id,
+                &entry.tool_id,
+                &entry.ordered_account_ids,
+                &entry.enabled_account_ids,
+                strategy,
+                skip_active_client_account,
+                cooldown_seconds,
+            )
+            .map_err(|e| {
+                format!(
+                    "ERR_AGENT_SCHEDULE_PLAN_WRITE_FAILED|{} / {e}",
+                    entry.tool_id
+                )
+            })?;
+        }
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
+    emit_workspace_updated(&app);
+    Ok(ws)
+}
+
+/// 直接编辑指定方案在某个工具下的账号调度顺序与策略（网关热生效，无需重写 Agent 配置文件）。
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn update_plan_tool_schedule_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pool_id: String,
+    tool_id: String,
+    ordered_account_ids: Vec<String>,
+    enabled_account_ids: Vec<String>,
+    strategy: Option<PoolStrategy>,
+    skip_active_client_account: Option<bool>,
+    cooldown_seconds: Option<u64>,
+) -> Result<PoolWorkspaceState, String> {
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_gated_pool_blocking(move || {
+        db.update_pool_tool_account_schedule(
+            &master_key,
+            &pool_id,
+            &tool_id,
+            &ordered_account_ids,
+            &enabled_account_ids,
+            strategy,
+            skip_active_client_account,
+            cooldown_seconds,
+        )
+        .map_err(|e| e.to_string())?;
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
+    emit_workspace_updated(&app);
+    Ok(ws)
+}
+
+#[tauri::command]
+pub async fn clear_plan_config_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pool_id: String,
+    scope: String,
+) -> Result<PoolWorkspaceState, String> {
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let ws = run_gated_pool_blocking(move || {
+        db.clear_plan_config(&pool_id, &scope)
+            .map_err(|e| e.to_string())?;
+        fanout_rewire_agents_for_pool(&db, &master_key, &gateway, &pool_id, None)?;
         build_workspace_state(&db, &master_key, &gateway)
     })
     .await?;

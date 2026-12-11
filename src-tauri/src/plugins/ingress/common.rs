@@ -1619,7 +1619,6 @@ pub fn clear_agent_wiring(
     };
     db.upsert_agent_binding(&stored)
         .map_err(|e| e.to_string())?;
-    let _ = db.clear_agent_dedicated_pool_models(agent_id);
     Ok(build_agent_binding_dto(
         agent_id,
         &stored,
@@ -1696,7 +1695,6 @@ pub fn unbind_and_restore_agent(
     };
     db.upsert_agent_binding(&stored)
         .map_err(|e| e.to_string())?;
-    let _ = db.clear_agent_dedicated_pool_models(agent_id);
 
     Ok(build_agent_binding_dto(
         agent_id,
@@ -2058,9 +2056,6 @@ pub fn clear_agent_wiring_for(
         global_proxy,
         base_dir_override,
     )?;
-    // 与内置清理保持一致：解绑后专属号池里的模型方案也应失效，
-    // 否则下次重新挂载前会残留上一次的旧模型选择。
-    let _ = db.clear_agent_dedicated_pool_models_for(agent_id);
     Ok(binding)
 }
 
@@ -2099,7 +2094,6 @@ pub fn unbind_and_restore_agent_for(
         global_proxy,
         base_dir_override,
     )?;
-    let _ = db.clear_agent_dedicated_pool_models_for(agent_id);
     Ok(binding)
 }
 

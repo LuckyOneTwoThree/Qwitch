@@ -18,6 +18,11 @@ use crate::domain::{
 use crate::storage::model_discovery::load_magpie_provider_models;
 use crate::storage::{crypto, QwitchDatabase, StorageError};
 
+/// 内置默认方案的固定 ID（不可删除，供新接入 Agent 零配置直接选用）。
+pub const DEFAULT_PLAN_ID: &str = "pool-default";
+/// 内置默认方案的初始名称（允许用户重命名，ID 保持不变）。
+pub const DEFAULT_PLAN_NAME: &str = "默认方案";
+
 /// 实时模型目录缓存的有效期（小时）。
 ///
 /// 超过该时长的缓存视为过期并丢弃：上游模型目录会随版本发布而增删，
@@ -620,7 +625,7 @@ impl QwitchDatabase {
                     fallback_api_key_enabled, enabled, today_requests, today_failovers,
                     cache_hit_rate, created_at
              FROM account_pools
-             ORDER BY created_at DESC",
+             ORDER BY CASE WHEN id = 'pool-default' THEN 0 ELSE 1 END, created_at ASC",
         )?;
 
         struct RawPool {
@@ -1021,8 +1026,587 @@ impl QwitchDatabase {
         Ok(())
     }
 
-    pub fn delete_pool(&self, pool_id: &str) -> Result<(), StorageError> {
+    /// 确保内置「默认方案」（`pool-default`）存在；若不存在则自动创建。
+    pub fn ensure_default_plan(&self, master_key: &[u8; 32]) -> Result<String, StorageError> {
+        {
+            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let exists: bool = conn
+                .query_row(
+                    "SELECT 1 FROM account_pools WHERE id = ?1",
+                    params![DEFAULT_PLAN_ID],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if exists {
+                return Ok(DEFAULT_PLAN_ID.to_string());
+            }
+        }
+        let candidates = self.list_upstream_candidates(master_key)?;
+        let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let slug_in_use: bool = conn
+            .query_row(
+                "SELECT 1 FROM account_pools WHERE slug = 'default'",
+                [],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        let slug = if slug_in_use {
+            format!("default-{}", &Uuid::new_v4().simple().to_string()[..4])
+        } else {
+            "default".to_string()
+        };
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO account_pools (
+                id, slug, name, description, scene_tag, strategy, affinity_mode,
+                skip_active_client_account, cooldown_seconds, auto_refresh_on_401,
+                fallback_api_key_enabled, enabled, today_requests, today_failovers,
+                cache_hit_rate, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, 'order', 'auto_cache', 1, 60, 1, 1, 1, 0, 0, 0, ?6, ?6)",
+            params![
+                DEFAULT_PLAN_ID,
+                slug,
+                DEFAULT_PLAN_NAME,
+                "适用于多数 Agent 的通用账号与模型策略方案",
+                "默认方案",
+                now
+            ],
+        )?;
+        for (idx, cand) in candidates.iter().enumerate() {
+            let mid = format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]);
+            let tier = if cand.tool_id == "custom_api_key" {
+                MemberTier::T3Fallback
+            } else {
+                MemberTier::T1Primary
+            };
+            tx.execute(
+                "INSERT INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled, last_latency_ms)
+                 VALUES (?1, ?2, ?3, '[]', ?4, ?5, 1, 520)",
+                params![mid, DEFAULT_PLAN_ID, cand.account_id, tier.as_str(), (idx + 1) as i64],
+            )?;
+        }
+        tx.commit()?;
+        Ok(DEFAULT_PLAN_ID.to_string())
+    }
+
+    /// 创建一个新的策略方案（支持空白创建或从已有方案克隆）。
+    ///
+    /// 与旧版 `create_pool` 不同：允许在尚未导入任何账号时先创建空方案，
+    /// 后续导入账号时会自动按工具加入已有方案。
+    pub fn create_routing_plan(
+        &self,
+        master_key: &[u8; 32],
+        name: &str,
+        description: &str,
+        source_pool_id: Option<&str>,
+    ) -> Result<AccountPool, StorageError> {
+        let trimmed_name = name.trim();
+        if trimmed_name.is_empty() {
+            return Err(StorageError::Validation("方案名称不能为空".into()));
+        }
+        let candidates = self.list_upstream_candidates(master_key)?;
+        let source_pool = match source_pool_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(src_id) => {
+                let pools = self.list_pools_with_candidates(&candidates, &HashMap::new())?;
+                let found = pools
+                    .into_iter()
+                    .find(|p| p.id == src_id)
+                    .ok_or_else(|| StorageError::NotFound(src_id.to_string()))?;
+                Some(found)
+            }
+            None => None,
+        };
+
+        let id = format!("pool-plan-{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let mut slug = slugify_pool_name(trimmed_name);
+        let now = Utc::now().to_rfc3339();
+
+        let strategy = source_pool
+            .as_ref()
+            .map(|p| p.strategy)
+            .unwrap_or(PoolStrategy::Order);
+        let affinity_mode = source_pool
+            .as_ref()
+            .map(|p| p.affinity_mode)
+            .unwrap_or(AffinityMode::AutoCache);
+        let skip_active = source_pool
+            .as_ref()
+            .map(|p| p.skip_active_client_account)
+            .unwrap_or(true);
+        let cooldown_seconds = source_pool
+            .as_ref()
+            .map(|p| p.cooldown_seconds)
+            .unwrap_or(60)
+            .clamp(10, 86_400);
+        let auto_401 = source_pool
+            .as_ref()
+            .map(|p| p.auto_refresh_on_401)
+            .unwrap_or(true);
+        let fallback_key = source_pool
+            .as_ref()
+            .map(|p| p.fallback_api_key_enabled)
+            .unwrap_or(true);
+        let final_desc = if !description.trim().is_empty() {
+            description.trim().to_string()
+        } else {
+            source_pool
+                .as_ref()
+                .map(|p| p.description.clone())
+                .unwrap_or_default()
+        };
+
+        let mut built_members: Vec<PoolMember> = Vec::new();
+        let mut seen_accounts: HashSet<String> = HashSet::new();
+        if let Some(src) = &source_pool {
+            for m in &src.members {
+                if !seen_accounts.insert(m.account_id.clone()) {
+                    continue;
+                }
+                let mut cloned = m.clone();
+                cloned.id = format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]);
+                cloned.priority = built_members.len() + 1;
+                built_members.push(cloned);
+            }
+        }
+        for cand in &candidates {
+            if !seen_accounts.insert(cand.account_id.clone()) {
+                continue;
+            }
+            built_members.push(PoolMember {
+                id: format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]),
+                account_id: cand.account_id.clone(),
+                tool_id: cand.tool_id.clone(),
+                label: cand.label.clone(),
+                uid_masked: cand.uid_masked.clone(),
+                supported_models: Vec::new(),
+                tier: if cand.tool_id == "custom_api_key" {
+                    MemberTier::T3Fallback
+                } else {
+                    MemberTier::T1Primary
+                },
+                channel: cand.channel,
+                enabled: true,
+                priority: built_members.len() + 1,
+                quota_percent: cand.quota_percent,
+                quota_text: cand.quota_text.clone(),
+                quota_sort_value: cand.quota_sort_value,
+                cooldown_until_ms: None,
+                is_active_on_client: cand.is_active_on_client,
+                account_status: Some(cand.account_status.clone()),
+                code_arts_mode: cand.code_arts_mode,
+                last_latency_ms: Some(520),
+            });
+        }
+
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let slug_exists: bool = conn
+            .query_row(
+                "SELECT 1 FROM account_pools WHERE slug = ?1",
+                params![slug],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if slug_exists {
+            slug = format!("{slug}-{}", &Uuid::new_v4().simple().to_string()[..4]);
+        }
+
+        let existing_policies = source_pool
+            .as_ref()
+            .map(|p| {
+                p.model_policies
+                    .iter()
+                    .map(|pol| PoolModelPolicy {
+                        model_id: pol.model_id.clone(),
+                        enabled: pol.enabled,
+                        fallback_model_id: pol.fallback_model_id.clone(),
+                        claude_alias_id: Some(crate::domain::build_claude_model_alias(
+                            &slug,
+                            &pol.model_id,
+                        )),
+                        default_thinking: pol.default_thinking.clone(),
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let policies = sync_pool_model_policies(&slug, &built_members, &existing_policies, None);
+
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO account_pools (
+                id, slug, name, description, scene_tag, strategy, affinity_mode,
+                skip_active_client_account, cooldown_seconds, auto_refresh_on_401,
+                fallback_api_key_enabled, enabled, today_requests, today_failovers,
+                cache_hit_rate, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, 0, 0, 0, ?12, ?12)",
+            params![
+                id,
+                slug,
+                trimmed_name,
+                final_desc,
+                "自定义方案",
+                strategy_to_str(strategy),
+                affinity_to_str(affinity_mode),
+                skip_active as i64,
+                cooldown_seconds as i64,
+                auto_401 as i64,
+                fallback_key as i64,
+                now
+            ],
+        )?;
+
+        for pol in &policies {
+            tx.execute(
+                "INSERT INTO pool_model_policies (pool_id, model_id, enabled, fallback_model_id, claude_alias_id, default_thinking)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    id,
+                    pol.model_id,
+                    pol.enabled as i64,
+                    pol.fallback_model_id,
+                    pol.claude_alias_id,
+                    pol.default_thinking
+                ],
+            )?;
+        }
+
+        for m in &built_members {
+            let models_json = serde_json::to_string(&m.supported_models)?;
+            tx.execute(
+                "INSERT INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled, last_latency_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    m.id,
+                    id,
+                    m.account_id,
+                    models_json,
+                    m.tier.as_str(),
+                    m.priority as i64,
+                    m.enabled as i64,
+                    m.last_latency_ms.map(|v| v as i64)
+                ],
+            )?;
+        }
+        tx.commit()?;
+
+        Ok(AccountPool {
+            id,
+            slug,
+            name: trimmed_name.to_string(),
+            description: final_desc,
+            scene_tag: "自定义方案".to_string(),
+            enabled: true,
+            strategy,
+            affinity_mode,
+            skip_active_client_account: skip_active,
+            cooldown_seconds,
+            auto_refresh_on_401: auto_401,
+            fallback_api_key_enabled: fallback_key,
+            model_policies: policies,
+            members: built_members,
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: now,
+        })
+    }
+
+    /// 列出所有当前引用了指定方案的 Agent ID。
+    pub fn list_agent_ids_referencing_pool(
+        &self,
+        pool_id: &str,
+    ) -> Result<Vec<AgentId>, StorageError> {
+        let bindings = self.get_stored_agent_bindings()?;
+        Ok(bindings
+            .into_iter()
+            .filter(|b| b.mounted_pool_ids.iter().any(|pid| pid == pool_id))
+            .map(|b| b.agent_id)
+            .collect())
+    }
+
+    /// 幂等迁移：将历史 1:1 Agent 专属池（`pool-agent-*`）无痛升级为多方案制度。
+    ///
+    /// - 未被任何 Agent 引用的旧专属池直接删除；
+    /// - 已绑定的旧专属池按配置指纹去重：相同配置合并为同一方案，最大分组优先晋升为
+    ///   内置「默认方案」（`pool-default`），其余差异化分组晋升为以 Agent 命名的独立方案；
+    /// - 同步改写 `agent_bindings.mounted_pool_ids_json` 与 `default_model_key` 前缀；
+    /// - 最终确保 `pool-default` 一定存在。
+    pub fn migrate_dedicated_pools_to_plans(
+        &self,
+        master_key: &[u8; 32],
+    ) -> Result<(), StorageError> {
+        let pools = self.list_pools(master_key, &HashMap::new())?;
+        let legacy_pools: Vec<AccountPool> = pools
+            .iter()
+            .filter(|p| p.id.starts_with("pool-agent-"))
+            .cloned()
+            .collect();
+
+        if legacy_pools.is_empty() {
+            self.ensure_default_plan(master_key)?;
+            return Ok(());
+        }
+
+        let stored_bindings = self.get_stored_agent_bindings()?;
+        let mut refs_by_legacy_id: HashMap<String, Vec<StoredAgentBinding>> = HashMap::new();
+        for b in &stored_bindings {
+            for pid in &b.mounted_pool_ids {
+                if pid.starts_with("pool-agent-") {
+                    refs_by_legacy_id
+                        .entry(pid.clone())
+                        .or_default()
+                        .push(b.clone());
+                }
+            }
+        }
+
+        let mut unbound_legacy_ids: Vec<String> = Vec::new();
+        let mut bound_groups: HashMap<String, Vec<AccountPool>> = HashMap::new();
+        for lp in legacy_pools {
+            let has_refs = refs_by_legacy_id
+                .get(&lp.id)
+                .is_some_and(|v| !v.is_empty());
+            if !has_refs {
+                unbound_legacy_ids.push(lp.id);
+                continue;
+            }
+            let sig = Self::pool_migration_signature(&lp);
+            bound_groups.entry(sig).or_default().push(lp);
+        }
+
+        let mut ordered_groups: Vec<Vec<AccountPool>> = bound_groups.into_values().collect();
+        for grp in &mut ordered_groups {
+            grp.sort_by(|a, b| a.id.cmp(&b.id));
+        }
+        ordered_groups.sort_by(|a, b| {
+            let count_a: usize = a
+                .iter()
+                .map(|p| refs_by_legacy_id.get(&p.id).map_or(0, Vec::len))
+                .sum();
+            let count_b: usize = b
+                .iter()
+                .map(|p| refs_by_legacy_id.get(&p.id).map_or(0, Vec::len))
+                .sum();
+            count_b.cmp(&count_a).then_with(|| a[0].id.cmp(&b[0].id))
+        });
+
+        let mut default_exists = pools.iter().any(|p| p.id == DEFAULT_PLAN_ID);
+        let mut id_remap: HashMap<String, String> = HashMap::new();
+        let now = Utc::now().to_rfc3339();
+
+        for group in &ordered_groups {
+            let rep = &group[0];
+            let (target_id, target_slug, target_name, target_scene) = if !default_exists {
+                default_exists = true;
+                (
+                    DEFAULT_PLAN_ID.to_string(),
+                    "default".to_string(),
+                    DEFAULT_PLAN_NAME.to_string(),
+                    "默认方案".to_string(),
+                )
+            } else {
+                let first_agent_raw = rep.id.trim_start_matches("pool-agent-");
+                let agent_display = TargetAgentId::from_id(first_agent_raw)
+                    .map(Self::builtin_agent_display_name)
+                    .unwrap_or(first_agent_raw);
+                let plan_name = if group.len() > 1 {
+                    format!("{agent_display} 等方案")
+                } else {
+                    format!("{agent_display} 方案")
+                };
+                let pid = format!("pool-plan-{}", &Uuid::new_v4().simple().to_string()[..10]);
+                let pslug = slugify_pool_name(&plan_name);
+                (pid, pslug, plan_name, "自定义方案".to_string())
+            };
+
+            {
+                let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+                let slug_in_use: bool = conn
+                    .query_row(
+                        "SELECT 1 FROM account_pools WHERE slug = ?1 AND id != ?2",
+                        params![target_slug, target_id],
+                        |_| Ok(true),
+                    )
+                    .optional()?
+                    .unwrap_or(false);
+                let final_slug = if slug_in_use {
+                    format!("{target_slug}-{}", &Uuid::new_v4().simple().to_string()[..4])
+                } else {
+                    target_slug
+                };
+                let tx = conn.unchecked_transaction()?;
+                tx.execute(
+                    "INSERT INTO account_pools (
+                        id, slug, name, description, scene_tag, strategy, affinity_mode,
+                        skip_active_client_account, cooldown_seconds, auto_refresh_on_401,
+                        fallback_api_key_enabled, enabled, today_requests, today_failovers,
+                        cache_hit_rate, created_at, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)",
+                    params![
+                        target_id,
+                        final_slug,
+                        target_name,
+                        rep.description,
+                        target_scene,
+                        strategy_to_str(rep.strategy),
+                        affinity_to_str(rep.affinity_mode),
+                        rep.skip_active_client_account as i64,
+                        rep.cooldown_seconds.clamp(10, 86_400) as i64,
+                        rep.auto_refresh_on_401 as i64,
+                        rep.fallback_api_key_enabled as i64,
+                        rep.enabled as i64,
+                        rep.today_requests as i64,
+                        rep.today_failovers as i64,
+                        rep.cache_hit_rate as i64,
+                        now
+                    ],
+                )?;
+                for m in &rep.members {
+                    let mid = format!("pm-{}", &Uuid::new_v4().simple().to_string()[..10]);
+                    tx.execute(
+                        "INSERT INTO pool_members (id, pool_id, account_id, supported_models_json, tier, priority, enabled, last_latency_ms)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        params![
+                            mid,
+                            target_id,
+                            m.account_id,
+                            serde_json::to_string(&m.supported_models)?,
+                            m.tier.as_str(),
+                            m.priority as i64,
+                            m.enabled as i64,
+                            m.last_latency_ms.map(|v| v as i64)
+                        ],
+                    )?;
+                }
+                for pol in &rep.model_policies {
+                    let alias = crate::domain::build_claude_model_alias(&final_slug, &pol.model_id);
+                    tx.execute(
+                        "INSERT INTO pool_model_policies (pool_id, model_id, enabled, fallback_model_id, claude_alias_id, default_thinking)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![
+                            target_id,
+                            pol.model_id,
+                            pol.enabled as i64,
+                            pol.fallback_model_id,
+                            alias,
+                            pol.default_thinking
+                        ],
+                    )?;
+                }
+                tx.commit()?;
+            }
+
+            for lp in group {
+                id_remap.insert(lp.id.clone(), target_id.clone());
+            }
+        }
+
+        for mut b in stored_bindings {
+            let mut changed = false;
+            let mut next_pools: Vec<String> = Vec::new();
+            for pid in &b.mounted_pool_ids {
+                if let Some(new_id) = id_remap.get(pid) {
+                    changed = true;
+                    if !next_pools.contains(new_id) {
+                        next_pools.push(new_id.clone());
+                    }
+                } else if !next_pools.contains(pid) {
+                    next_pools.push(pid.clone());
+                }
+            }
+            if let Some(ref dk) = b.default_model_key {
+                if let Some((old_pid, rest)) = dk.split_once("::") {
+                    if let Some(new_id) = id_remap.get(old_pid) {
+                        b.default_model_key = Some(format!("{new_id}::{rest}"));
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                b.mounted_pool_ids = next_pools;
+                self.upsert_agent_binding(&b)?;
+            }
+        }
+
+        {
+            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let tx = conn.unchecked_transaction()?;
+            for old_id in unbound_legacy_ids.iter().chain(id_remap.keys()) {
+                tx.execute(
+                    "DELETE FROM pool_model_policies WHERE pool_id = ?1",
+                    params![old_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM pool_members WHERE pool_id = ?1",
+                    params![old_id],
+                )?;
+                tx.execute("DELETE FROM account_pools WHERE id = ?1", params![old_id])?;
+            }
+            tx.commit()?;
+        }
+
+        self.ensure_default_plan(master_key)?;
+        Ok(())
+    }
+
+    fn pool_migration_signature(pool: &AccountPool) -> String {
+        let mut members: Vec<String> = pool
+            .members
+            .iter()
+            .map(|m| {
+                let mut models = m.supported_models.clone();
+                models.sort();
+                format!(
+                    "{}:{}:{}:{}:{}",
+                    m.account_id,
+                    m.priority,
+                    m.enabled as u8,
+                    m.tier.as_str(),
+                    models.join(",")
+                )
+            })
+            .collect();
+        members.sort();
+        let mut policies: Vec<String> = pool
+            .model_policies
+            .iter()
+            .map(|p| {
+                format!(
+                    "{}:{}:{}:{}",
+                    p.model_id,
+                    p.enabled as u8,
+                    p.fallback_model_id.as_deref().unwrap_or(""),
+                    p.default_thinking.as_deref().unwrap_or("")
+                )
+            })
+            .collect();
+        policies.sort();
+        format!(
+            "{}|{}|{}|{}|{}|{}|M[{}]|P[{}]",
+            strategy_to_str(pool.strategy),
+            affinity_to_str(pool.affinity_mode),
+            pool.skip_active_client_account as u8,
+            pool.cooldown_seconds,
+            pool.auto_refresh_on_401 as u8,
+            pool.fallback_api_key_enabled as u8,
+            members.join(";"),
+            policies.join(";")
+        )
+    }
+
+    pub fn delete_pool(&self, pool_id: &str) -> Result<(), StorageError> {
+        if pool_id == DEFAULT_PLAN_ID {
+            return Err(StorageError::Validation("默认方案不可删除".into()));
+        }
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let total_pools: i64 =
+            conn.query_row("SELECT COUNT(*) FROM account_pools", [], |r| r.get(0))?;
+        if total_pools <= 1 {
+            return Err(StorageError::Validation("至少需保留 1 个方案".into()));
+        }
         let affected = conn.execute("DELETE FROM account_pools WHERE id = ?1", params![pool_id])?;
         if affected == 0 {
             return Err(StorageError::NotFound(pool_id.to_string()));
@@ -1749,6 +2333,74 @@ impl QwitchDatabase {
         // 新模型由上面的 resync 以默认 enabled=1 插入；而**已经被用户显式禁用**的模型
         // （enabled=0）必须保持禁用——否则用户在模型策略里关掉的模型，
         // 会被任何一次模型写入（哪怕是「同步方案」）静默复活。
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 快速清空指定路由方案的配置：
+    /// - `scope = "models"`：清空该方案下所有工具已选模型与模型策略，保留账号启用状态、优先级与调度策略；
+    /// - `scope = "all"`：在清空全部模型的基础上，同时重置账号调度策略（`order` / 跳过活跃号 / 冷却 60s）并恢复所有成员为启用状态与默认排序。
+    /// 无论哪种范围，均保留方案实体及已绑定 Agent 关系。
+    pub fn clear_plan_config(&self, pool_id: &str, scope: &str) -> Result<(), StorageError> {
+        if !matches!(scope, "models" | "all") {
+            return Err(StorageError::Validation(format!(
+                "invalid clear_plan_config scope: {scope}"
+            )));
+        }
+
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM account_pools WHERE id = ?1)",
+                params![pool_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !exists {
+            return Err(StorageError::NotFound(pool_id.to_string()));
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let tx = conn.unchecked_transaction()?;
+
+        tx.execute(
+            "UPDATE pool_members SET supported_models_json = '[]' WHERE pool_id = ?1",
+            params![pool_id],
+        )?;
+        tx.execute(
+            "DELETE FROM pool_model_policies WHERE pool_id = ?1",
+            params![pool_id],
+        )?;
+
+        if scope == "all" {
+            tx.execute(
+                "UPDATE account_pools
+                 SET strategy = 'order', skip_active_client_account = 1, cooldown_seconds = 60, updated_at = ?1
+                 WHERE id = ?2",
+                params![now, pool_id],
+            )?;
+
+            let mut stmt = tx.prepare(
+                "SELECT id FROM pool_members WHERE pool_id = ?1 ORDER BY account_id ASC, id ASC",
+            )?;
+            let member_ids: Vec<String> = stmt
+                .query_map(params![pool_id], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt);
+
+            for (idx, member_id) in member_ids.iter().enumerate() {
+                tx.execute(
+                    "UPDATE pool_members SET enabled = 1, priority = ?1 WHERE id = ?2",
+                    params![(idx + 1) as i64, member_id],
+                )?;
+            }
+        } else {
+            tx.execute(
+                "UPDATE account_pools SET updated_at = ?1 WHERE id = ?2",
+                params![now, pool_id],
+            )?;
+        }
+
         tx.commit()?;
         Ok(())
     }
@@ -3401,6 +4053,95 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn clear_plan_config_models_and_all_scopes_work_atomically() {
+        let (db, key, dir) = temp_db("clear-plan-config");
+        let trae_1_id = seed_account(&db, &key, "traecn", "u-trae-1", "Trae 主号");
+        let trae_2_id = seed_account(&db, &key, "traecn", "u-trae-2", "Trae 备号");
+        let _wb_1_id = seed_account(&db, &key, "workbuddy", "u-wb-1", "WB 主号");
+
+        db.ensure_default_plan(&key).expect("seed default plan");
+        let pool_id = DEFAULT_PLAN_ID;
+
+        db.set_pool_tool_models(
+            &key,
+            pool_id,
+            "traecn",
+            &[
+                "traecn/doubao-seed-2.1-pro".to_string(),
+                "traecn/deepseek-v3".to_string(),
+            ],
+        )
+        .expect("set trae models");
+        db.set_pool_tool_models(
+            &key,
+            pool_id,
+            "workbuddy",
+            &["workbuddy/glm-5".to_string()],
+        )
+        .expect("set wb models");
+        db.update_pool_tool_account_schedule(
+            &key,
+            pool_id,
+            "traecn",
+            &[trae_2_id.clone(), trae_1_id.clone()],
+            &[trae_2_id.clone()],
+            Some(PoolStrategy::QuotaFirst),
+            Some(false),
+            Some(120),
+        )
+        .expect("customize schedule");
+
+        // 1) scope = "models": 清空所有工具的模型与策略，但保留账号调度配置
+        db.clear_plan_config(pool_id, "models")
+            .expect("clear models only");
+        let pool = db
+            .list_pools(&key, &HashMap::new())
+            .expect("list pools")
+            .into_iter()
+            .find(|p| p.id == pool_id)
+            .expect("default pool exists");
+        assert!(pool.model_policies.is_empty());
+        assert!(pool.members.iter().all(|m| m.supported_models.is_empty()));
+        assert_eq!(pool.strategy, PoolStrategy::QuotaFirst);
+        assert!(!pool.skip_active_client_account);
+        assert_eq!(pool.cooldown_seconds, 120);
+        let trae_1 = pool
+            .members
+            .iter()
+            .find(|m| m.account_id == trae_1_id)
+            .expect("trae 1");
+        assert!(!trae_1.enabled);
+
+        // 重新写入模型后测试 scope = "all"
+        db.set_pool_tool_models(
+            &key,
+            pool_id,
+            "workbuddy",
+            &["workbuddy/glm-5".to_string()],
+        )
+        .expect("re-set wb models");
+        db.clear_plan_config(pool_id, "all")
+            .expect("clear all config");
+        let reset_pool = db
+            .list_pools(&key, &HashMap::new())
+            .expect("list pools after reset")
+            .into_iter()
+            .find(|p| p.id == pool_id)
+            .expect("default pool still exists");
+        assert!(reset_pool.model_policies.is_empty());
+        assert!(reset_pool.members.iter().all(|m| m.supported_models.is_empty()));
+        assert_eq!(reset_pool.strategy, PoolStrategy::Order);
+        assert!(reset_pool.skip_active_client_account);
+        assert_eq!(reset_pool.cooldown_seconds, 60);
+        assert!(reset_pool.members.iter().all(|m| m.enabled));
+
+        // 非法 scope 应返回校验错误
+        assert!(db.clear_plan_config(pool_id, "unknown").is_err());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[cfg(test)]
@@ -3499,5 +4240,49 @@ mod redaction_tests {
 
         let pct_window = make_summary("%", 80.0, 100.0, true);
         assert_eq!(quota_sort_value(&pct_window), 80.0);
+    }
+
+    #[test]
+    fn routing_plan_lifecycle_default_protection_and_idempotent_migration() {
+        let (db, key, dir) = temp_db("routing-plans");
+
+        // 1) 确保内置默认方案存在且不可删除
+        let def = db.ensure_default_plan(&key).expect("ensure default");
+        assert_eq!(def.id, DEFAULT_PLAN_ID);
+        assert!(
+            db.delete_pool(DEFAULT_PLAN_ID).is_err(),
+            "内置默认方案不可删除"
+        );
+
+        // 2) 创建空白方案与克隆方案
+        let blank = db
+            .create_routing_plan(&key, "省钱日常", "低倍率模型", None)
+            .expect("create blank plan");
+        assert_eq!(blank.name, "省钱日常");
+
+        let cloned = db
+            .create_routing_plan(&key, "省钱副本", "", Some(&blank.id))
+            .expect("clone plan");
+        assert_eq!(cloned.name, "省钱副本");
+        assert_ne!(cloned.id, blank.id);
+
+        // 自定义方案可删除
+        db.delete_pool(&cloned.id).expect("delete custom plan");
+        assert!(
+            !db.list_pools(&key, &HashMap::new())
+                .expect("list pools")
+                .iter()
+                .any(|p| p.id == cloned.id)
+        );
+
+        // 3) 幂等迁移：重复执行 migrate_dedicated_pools_to_plans 结果稳定且保留默认方案
+        db.migrate_dedicated_pools_to_plans(&key)
+            .expect("first migration");
+        db.migrate_dedicated_pools_to_plans(&key)
+            .expect("second migration");
+        let after = db.list_pools(&key, &HashMap::new()).expect("list after");
+        assert!(after.iter().any(|p| p.id == DEFAULT_PLAN_ID));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

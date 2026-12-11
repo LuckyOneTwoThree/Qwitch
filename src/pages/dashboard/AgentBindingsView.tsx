@@ -1,31 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  ArrowDown,
-  ArrowDownWideNarrow,
   ArrowRight,
-  ArrowUp,
   Check,
   CheckCircle2,
-  CheckSquare,
-  Copy,
-  CopyCheck,
-  Crown,
+  ChevronDown,
+  ChevronUp,
   FileCode2,
-  Flame,
+  Layers,
   PanelLeftClose,
   PanelLeftOpen,
-  PackageOpen,
   Plus,
   Puzzle,
   RefreshCw,
   RotateCcw,
   Search,
   ShieldAlert,
-  Sparkles,
   ShieldCheck,
-  SlidersHorizontal,
-  Square,
   Star,
   Terminal,
   Trash2,
@@ -34,10 +25,12 @@ import {
   X,
 } from "lucide-react";
 import type { NavSection } from "./types";
-import { invoke } from "@tauri-apps/api/core";
 import { useOptionalQwitch } from "../../context/QwitchContext";
-import { useCooldownNowMs, usePoolPrototype } from "../../context/usePoolPrototypeStore";
-import { isApiProviderToolId } from "../../types/apiProvider";
+import {
+  DEFAULT_PLAN_ID,
+  useCooldownNowMs,
+  usePoolPrototype,
+} from "../../context/usePoolPrototypeStore";
 import {
   WIRE_PROTOCOL_META,
   buildAgentConfigSnippets,
@@ -47,192 +40,29 @@ import {
   formatScopedModelId,
   splitScopedModelId,
 } from "../../data/mockPoolData";
-import type { AgentBinding, PoolStrategy, TargetAgentId } from "../../types/pool";
-import type { CompatibilityReport } from "../../types/plugin";
+import type { AccountPool, AgentBinding, TargetAgentId } from "../../types/pool";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../../components/AgentBrandIcon";
-import { getAgentDisplayName, getToolBrandMeta } from "../../domain/toolRegistry";
-import { CompatibilityBadge } from "../../components/plugins/CompatibilityBadge";
+import { getAgentDisplayName } from "../../domain/toolRegistry";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { OverflowMenu } from "../../components/ui/OverflowMenu";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { Tooltip } from "../../components/ui/Tooltip";
 import { useViewScene } from "../../components/ui/gsap";
-import { useSlidingIndicator } from "../../components/ui/useSlidingIndicator";
-import { useRovingTablist } from "../../components/ui/useRovingTablist";
 import { GatewayPortModal } from "../../components/gateway/GatewayPortModal";
 import { ConfigDiffModal, type DiffActionKind } from "../../components/pool/ConfigDiffModal";
-import {
-  gatewayUnsupportedReason,
-  isToolGatewayRoutable,
-  isToolScopeReadonly,
-} from "../../domain/toolScope";
-import {
-  formatModelSpec,
-  formatModelSpecTitle,
-  formatTokenCount,
-  hasDistinctContextTiers,
-  splitModelTierId,
-} from "../../domain/modelMeta";
-import { getPluginById, usePluginCatalog } from "../../domain/pluginCatalog";
 import { buildToolRailIds } from "./agentToolRail";
-import { t as translate, useI18n, type MessageKey } from "../../i18n";
-import { accountDisplayLabel } from "../../domain/accountLabel";
-import { localizedQuotaText } from "../../domain/quotaText";
-
-type ModelLike = { id: string; isFree?: boolean; creditMultiplier?: number };
-
-/// 与 Rust `recommended_model_options_for_tool` 保持一致的「有内置推荐目录」工具集
-const TOOLS_WITH_PRESET = new Set(["codearts", "lobsterai", "doubaowork"]);
-
-function isLowRateModel(opt: ModelLike) {
-  return (
-    Boolean(opt.isFree) ||
-    (typeof opt.creditMultiplier === "number" && opt.creditMultiplier <= 0.25) ||
-    /flash|turbo|mini|fast/i.test(opt.id)
-  );
-}
-
-function isFlagshipModel(opt: ModelLike) {
-  const { baseId } = splitModelTierId(opt.id);
-  return (
-    (typeof opt.creditMultiplier === "number" && opt.creditMultiplier >= 0.45) ||
-    /pro|max|k3|seed-2\.1|pangu|claude/i.test(baseId)
-  );
-}
-
-/** 去掉展示名里的「工具短名 · 」前缀，配合左侧品牌图标，避免模型名过长 */
-function shortModelLabel(name: string): string {
-  const parts = name.split(" · ");
-  return parts.length > 1 ? parts.slice(1).join(" · ") : name;
-}
-
-type ModelQuickFilter = "all" | "checked" | "low_rate" | "flagship";
-type AgentSubTab = "models" | "scheduling" | "connection";
-
-/** 二级 Tab 的固定顺序，供 roving tabindex 的方向键导航使用。 */
-const AGENT_SUB_TAB_IDS = ["models", "scheduling", "connection"] as const;
-
-const AGENT_STRATEGY_OPTIONS: ReadonlyArray<{
-  id: PoolStrategy;
-  shortLabelKey: MessageKey;
-  descKey: MessageKey;
-}> = [
-  {
-    id: "order",
-    shortLabelKey: "agents.strategy.order.short",
-    descKey: "agents.strategy.order.desc",
-  },
-  {
-    id: "quota_first",
-    shortLabelKey: "agents.strategy.quota.short",
-    descKey: "agents.strategy.quota.desc",
-  },
-];
-
-/** 没有任何可用订阅资产时的模型配置空态：不铺一屏「未探测 / 0 个模型」。 */
-function NoSubscriptionAssets({
-  agentName,
-  loading,
-  onNavigate,
-}: {
-  agentName: string;
-  loading: boolean;
-  onNavigate?: (nav: NavSection) => void;
-}) {
-  const { t } = useI18n();
-  if (loading) {
-    return (
-      <div
-        role="status"
-        aria-busy="true"
-        aria-label={t("agents.loadingAssetsAria")}
-        className="space-y-2 rounded-2xl border border-zinc-200/70 bg-white/60 p-4 dark:border-zinc-800/70 dark:bg-zinc-900/30"
-      >
-        <div className="skeleton h-4 w-40 rounded" />
-        <div className="skeleton h-9 w-full rounded-lg" />
-        <div className="skeleton h-9 w-5/6 rounded-lg" />
-      </div>
-    );
-  }
-  return (
-    <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-zinc-300/80 bg-white/60 px-6 py-14 text-center dark:border-zinc-700/70 dark:bg-zinc-900/30">
-      <PackageOpen className="h-6 w-6 text-zinc-400 dark:text-zinc-500" aria-hidden="true" />
-      <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-        {t("agents.noAssetsTitle")}
-      </h3>
-      <p className="max-w-md text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-        {t("agents.noAssetsDesc", { agentName })}
-      </p>
-      {onNavigate && (
-        <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-          <button
-            type="button"
-            onClick={() => onNavigate("all")}
-            className="btn btn-sm btn-primary gap-1.5"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            {t("agents.goImport")}
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate("api_assets")}
-            className="btn btn-sm btn-secondary gap-1.5"
-          >
-            {t("dashboard.addApiProvider")}
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function renderStatusBadge(status: AgentBinding["status"], compact = false) {
-  const padClass = compact ? "px-1.5 py-0.5 text-label-xs" : "";
-  switch (status) {
-    case "bound":
-      return (
-        <span className={`badge badge-success ${padClass}`}>
-          <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-          {translate("agents.status.bound")}
-        </span>
-      );
-    case "drifted":
-      return (
-        <span className={`badge badge-warn ${padClass}`}>
-          <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-          {translate("agents.status.drifted")}
-        </span>
-      );
-    case "needs_restart":
-      return (
-        <span className={`badge badge-info ${padClass}`}>
-          <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
-          {translate("agents.status.needsRestart")}
-        </span>
-      );
-    case "unbound":
-      return <span className={`badge badge-neutral ${padClass}`}>{translate("agents.status.unbound")}</span>;
-  }
-}
-
-function agentStatusMeta(status: AgentBinding["status"]): {
-  dotClass: string;
-  label: string;
-} {
-  switch (status) {
-    case "bound":
-      return { dotClass: "dot-success", label: translate("agents.status.bound") };
-    case "drifted":
-      return { dotClass: "dot-warn", label: translate("agents.status.drifted") };
-    case "needs_restart":
-      return { dotClass: "dot-info", label: translate("agents.status.needsRestart") };
-    case "unbound":
-      return { dotClass: "dot-muted", label: translate("agents.status.unbound") };
-  }
-}
+import { RoutingPlansWorkspace } from "./RoutingPlansWorkspace";
+import { useI18n } from "../../i18n";
 
 const AGENT_RAIL_COLLAPSED_KEY = "qwitch.agents.railCollapsed";
+const AGENTS_WITH_COMPAT_OPTIONS = new Set([
+  "claude_desktop",
+  "codex_desktop",
+  "dsh",
+  "opencode",
+  "mimo",
+  "zcode",
+]);
 
 function readAgentRailCollapsed(): boolean {
   try {
@@ -240,6 +70,47 @@ function readAgentRailCollapsed(): boolean {
   } catch {
     return false;
   }
+}
+
+function shortModelLabel(name: string): string {
+  const parts = name.split(" · ");
+  return parts.length > 1 ? parts.slice(1).join(" · ") : name;
+}
+
+function countPoolEnabledModels(pool: AccountPool): number {
+  const enabledPolicies = new Set(
+    pool.modelPolicies.filter((mp) => mp.enabled).map((mp) => mp.modelId)
+  );
+  const models = new Set<string>();
+  for (const m of pool.members) {
+    if (!m.enabled) continue;
+    for (const rawMid of m.supportedModels) {
+      const { toolId, modelId } = splitScopedModelId(rawMid);
+      const tid = toolId || m.toolId;
+      const scoped = formatScopedModelId(tid, modelId);
+      if (
+        enabledPolicies.has(rawMid) ||
+        enabledPolicies.has(scoped) ||
+        (!toolId && enabledPolicies.has(modelId))
+      ) {
+        models.add(scoped);
+      }
+    }
+  }
+  return models.size;
+}
+
+type WorkspaceMode = "agents" | "plans";
+type AgentRailFilter = "all" | "bound" | "attention";
+
+interface DiffModalState {
+  binding: AgentBinding;
+  actionKind: DiffActionKind;
+  nextPoolIds?: string[];
+  mountedPoolNames: string[];
+  defaultModelDisplay: string | null;
+  beforeText: string;
+  afterText: string;
 }
 
 export function AgentBindingsView({
@@ -255,196 +126,113 @@ export function AgentBindingsView({
 }) {
   const { t } = useI18n();
   const qwitchCtx = useOptionalQwitch();
-  const apiProviders = useMemo(
-    () => qwitchCtx?.apiProviders ?? [],
-    [qwitchCtx?.apiProviders]
-  );
-  const apiProviderMap = useMemo(
-    () => new Map(apiProviders.map((p) => [p.id, p])),
-    [apiProviders]
-  );
-  const resolveToolName = useMemo(
-    () => (tid: string) =>
-      apiProviderMap.get(tid)?.name ?? getToolBrandMeta(tid, qwitchCtx?.adapters).name,
-    [apiProviderMap, qwitchCtx?.adapters]
-  );
-
   const nowMs = useCooldownNowMs();
+
   const {
     gateway,
     pools,
     candidates,
+    agentBindings,
     isWorkspaceReady,
-    agentBindings: allAgentBindings,
-    isRefreshingModels,
-    refreshUpstreamModels,
-    cycleBridgeRuntime,
+    gatewayBusy,
+    toggleGateway,
     toggleProxySimulation,
+    detectAgentEnvironment,
+    detectingAgents,
     updateAgentMountedPools,
+    setAgentDefaultModel,
     unbindAgent,
     clearAgentWiring,
     clearAllAgentWiring,
     repairAgentDrift,
     restartAgentClient,
     restartingAgentId,
-    refreshAgentRunning,
     toggleAgentOption,
-    injectMemberCooldown,
-    clearMemberCooldown,
-    authorizeCodeArtsIsolated,
-    applyAccountPresetModels,
-    getAgentToolModelOptions,
-    getAgentToolEnabledModelIds,
-    getAgentToolAccounts,
-    getAgentPrimaryPool,
-    setAgentToolModels,
-    selectAllAgentToolModels,
-    selectLowRateAgentToolModels,
-    invertAgentToolModels,
-    clearAgentToolModels,
-    setAgentDefaultToolModel,
-    promoteAgentToolPrimaryAccount,
-    reorderAgentToolAccount,
-    toggleAgentToolAccountEnabled,
-    setAllAgentToolAccountsEnabled,
-    sortAgentToolAccountsByQuota,
-    updateAgentToolRoutingOptions,
-    syncToolScheduleToAllAgents,
-    copyAgentToolModelPlan,
-    syncAgentToolModelPlanToAllAgents,
-    getAgentConfiguredToolIds,
-    copyAgentAllToolModelPlans,
-    syncAllToolModelPlansToAllAgents,
+    createRoutingPlan,
+    renameRoutingPlan,
+    deletePool,
+    bindAgentToPlan,
+    getPlanBoundAgents,
+    getPlanConfiguredToolIds,
   } = usePoolPrototype();
 
-  // 入口插件被移除或停用后，Agent 接入列表不再展示它；历史绑定数据仍保留。
-  const pluginCatalog = usePluginCatalog();
-  const agentBindings = useMemo(() => {
-    void pluginCatalog;
-    return allAgentBindings.filter((binding) => {
-      const plugin = getPluginById(binding.agentId);
-      return !plugin || (plugin.added !== false && plugin.enabled !== false);
-    });
-  }, [allAgentBindings, pluginCatalog]);
-
-  const isTauriRuntime =
-    typeof window !== "undefined" &&
-    ("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
+  const viewRef = useRef<HTMLDivElement>(null);
+  const detailScrollRef = useRef<HTMLElement>(null);
+  const createPlanInputRef = useRef<HTMLInputElement>(null);
+  const renamePlanInputRef = useRef<HTMLInputElement>(null);
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("agents");
+  useViewScene(viewRef, active ? `agents-${workspaceMode}` : "inactive");
+  const [selectedPlanId, setSelectedPlanId] = useState<string>(
+    () => pools[0]?.id ?? DEFAULT_PLAN_ID
+  );
+  const [planTab, setPlanTab] = useState<"models" | "accounts">("models");
 
   const [selectedAgentId, setSelectedAgentId] = useState<TargetAgentId>(
-    highlightAgentId ?? agentBindings[0]?.agentId ?? ""
+    () => highlightAgentId ?? agentBindings[0]?.agentId ?? "claude_desktop"
   );
-  const [subTab, setSubTab] = useState<AgentSubTab>("models");
-  // 默认不预设工具：由 orderedToolIds 的第一项决定当前工具，避免"没导入 workbuddy
-  // 却先跳到 workbuddy"这种与账号不符的初始选中
-  const [selectedToolId, setSelectedToolId] = useState<string>("");
-  const [modelSearch, setModelSearch] = useState<string>("");
-  const [modelQuickFilter, setModelQuickFilter] = useState<ModelQuickFilter>("all");
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [diffModal, setDiffModal] = useState<{
-    binding: AgentBinding;
-    actionKind: DiffActionKind;
-    nextPoolIds?: string[];
-    mountedPoolNames: string[];
-    defaultModelDisplay?: string | null;
-    beforeText: string;
-    afterText: string;
-  } | null>(null);
-  const [clearConfirm, setClearConfirm] = useState<{
-    mode: "restore" | "force";
-    agentId?: TargetAgentId;
-  } | null>(null);
-  const [portModalOpen, setPortModalOpen] = useState(false);
-  const [compatMap, setCompatMap] = useState<Record<string, CompatibilityReport>>({});
-  const [agentRailCollapsed, setAgentRailCollapsed] = useState<boolean>(readAgentRailCollapsed);
-  const subTabListRef = useRef<HTMLDivElement | null>(null);
-  const subTabIndicator = useSlidingIndicator(subTabListRef, subTab);
-  // 二级 Tab 的 roving tabindex：键盘用户按一次 Tab 进入后用方向键在
-  // 「模型 / 调度 / 连接」之间移动，而不是需要按三次 Tab 逐个穿过。
-  const subTabRoving = useRovingTablist(
-    AGENT_SUB_TAB_IDS,
-    subTab,
-    setSubTab as (id: string) => void,
-    subTabListRef
-  );
-  // 右侧内容区的作用域引用：用于在二级 Tab 切换时编排面板淡入。
-  // 此前三个子面板是硬切换，内容整块闪一下；加上淡入后切换有了连续感。
-  const panelScopeRef = useRef<HTMLDivElement | null>(null);
-  useViewScene(panelScopeRef, subTab, { skipInitial: true });
-  const isMacPlatform =
-    typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
-  const toggleAgentRail = () => {
-    setAgentRailCollapsed((v) => {
-      const next = !v;
-      if (next) {
-        setAgentSearch("");
-        setAgentStatusFilter("all");
-      }
-      try {
-        localStorage.setItem(AGENT_RAIL_COLLAPSED_KEY, String(next));
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
-  };
-  useEffect(() => {
-    if (!active) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey) return;
-      if (e.key !== "\\" && e.code !== "Backslash") return;
-      if (document.querySelector('[role="alertdialog"], [role="dialog"][aria-modal="true"]')) {
-        return;
-      }
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      e.preventDefault();
-      toggleAgentRail();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active]);
+  const [railCollapsed, setRailCollapsed] = useState<boolean>(readAgentRailCollapsed);
   const [agentSearch, setAgentSearch] = useState("");
-  const [agentStatusFilter, setAgentStatusFilter] = useState<
-    "all" | "bound" | "drifted" | "unbound"
-  >("all");
-  // 窄窗下筛选面板的展开态
-  const [railFilterOpen, setRailFilterOpen] = useState(false);
+  const [agentFilter, setAgentFilter] = useState<AgentRailFilter>("all");
+
+  const [customEndpointPreset, setCustomEndpointPreset] = useState<"env" | "cline" | "cursor">(
+    "env"
+  );
+  const [customEndpointExpanded, setCustomEndpointExpanded] = useState(true);
+  const [customModelWire, setCustomModelWire] = useState("");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const [portModalOpen, setPortModalOpen] = useState(false);
+  const [diffModal, setDiffModal] = useState<DiffModalState | null>(null);
+  const [clearConfirm, setClearConfirm] = useState<{
+    agentId?: TargetAgentId;
+    mode: "restore" | "force";
+  } | null>(null);
+
+  const [planCreateModal, setPlanCreateModal] = useState<{
+    open: boolean;
+    name: string;
+    mode: "blank" | "clone";
+    sourcePoolId: string | null;
+    bindAfterCreate: boolean;
+  }>({
+    open: false,
+    name: "",
+    mode: "blank",
+    sourcePoolId: null,
+    bindAfterCreate: false,
+  });
+  const [planRenameModal, setPlanRenameModal] = useState<{
+    poolId: string;
+    name: string;
+  } | null>(null);
+  const [planDeleteModal, setPlanDeleteModal] = useState<AccountPool | null>(null);
 
   useEffect(() => {
     if (highlightAgentId) {
+      setWorkspaceMode("agents");
       setSelectedAgentId(highlightAgentId);
     }
   }, [highlightAgentId]);
 
-  // 每 6s 轻量刷新各目标应用运行状态，使按钮在「启动 / 重启」间自动切换（隐藏至托盘或切走视图时暂停轮询）
   useEffect(() => {
-    if (!active) return;
-    refreshAgentRunning();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        refreshAgentRunning();
-      }
-    }, 6000);
-    const handleVisibility = () => {
-      if (document.visibilityState === "visible") {
-        refreshAgentRunning();
-      }
-    };
-    document.addEventListener("visibilitychange", handleVisibility);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", handleVisibility);
-    };
-  }, [active, refreshAgentRunning]);
+    if (pools.length > 0 && !pools.some((p) => p.id === selectedPlanId)) {
+      setSelectedPlanId(pools[0].id);
+    }
+  }, [pools, selectedPlanId]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(AGENT_RAIL_COLLAPSED_KEY, String(railCollapsed));
+    } catch {
+      // ignore storage errors
+    }
+  }, [railCollapsed]);
+
+  useEffect(() => {
+    if (detailScrollRef.current) {
+      detailScrollRef.current.scrollTop = 0;
+    }
+  }, [selectedAgentId, workspaceMode]);
 
   const activeBinding = useMemo(
     () =>
@@ -454,296 +242,73 @@ export function AgentBindingsView({
     [agentBindings, selectedAgentId]
   );
 
-  // 只列「真有上游账号」或「该 Agent 已经配过模型」的订阅工具。
-  //
-  // 旧实现从 7 个内置工具的全集出发，于是没导入的订阅也会占一排切换项，点进去还是
-  // 一份静态模型目录——选中的模型根本没有账号可路由，纯属噪音。没有账号的工具不出现，
-  // 它们的入口是「订阅账号 → 导入账号」。
-  const orderedToolIds = useMemo(
-    () => {
-      void pluginCatalog;
-      return buildToolRailIds({
-        candidateToolIds: candidates.map((c) => c.toolId),
-        enabledApiProviderIds: apiProviders.filter((p) => p.enabled).map((p) => p.id),
-        configuredToolIds: activeBinding
-          ? getAgentConfiguredToolIds(activeBinding.agentId)
-          : [],
-      });
-    },
-    [candidates, apiProviders, activeBinding, getAgentConfiguredToolIds, pluginCatalog]
+  const boundAgentCount = useMemo(
+    () => agentBindings.filter((b) => b.mountedPoolIds.length > 0).length,
+    [agentBindings]
   );
 
-  const activeToolId = useMemo(
-    () => (orderedToolIds.includes(selectedToolId) ? selectedToolId : (orderedToolIds[0] ?? "")),
-    [orderedToolIds, selectedToolId]
+  const liveModelLabels = useMemo(
+    () => buildLiveModelLabels(candidates),
+    [candidates]
   );
 
-  const orderedToolIdsKey = useMemo(() => orderedToolIds.join(","), [orderedToolIds]);
-
-  // 工具栏 Tab 的 roving tabindex：工具数量随用户导入的资产动态变化，
-  // 方向键在当前可见的工具之间循环移动。
-  const toolRailListRef = useRef<HTMLDivElement | null>(null);
-  const toolRailRoving = useRovingTablist(
-    orderedToolIds,
-    activeToolId,
-    (id) => {
-      setSelectedToolId(id);
-      setModelSearch("");
-      setModelQuickFilter("all");
-    },
-    toolRailListRef
+  const exposedByAgent = useMemo(
+    () => computeExposedModelsByAgent(agentBindings, pools, nowMs, liveModelLabels),
+    [agentBindings, liveModelLabels, nowMs, pools]
   );
 
-  useEffect(() => {
-    // 与下方 6s 轮询一致按 active 门控：pane 常驻挂载后，切走视图时不应继续后台探测
-    if (!active) return;
-    const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-    if (!isTauri || !activeBinding?.agentId || !orderedToolIdsKey) {
-      // 没有可用 Agent/工具时清空旧兼容性结果，避免展示已不存在的工具行。
-      setCompatMap({});
-      return;
-    }
-    let cancelled = false;
-    invoke<Record<string, CompatibilityReport>>("check_agent_egress_compatibility_cmd", {
-      agentId: activeBinding.agentId,
-      egressPluginIds: orderedToolIdsKey.split(","),
-    })
-      .then((res) => {
-        if (!cancelled) setCompatMap(res);
-      })
-      .catch(() => {
-        if (!cancelled) setCompatMap({});
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [active, activeBinding?.agentId, orderedToolIdsKey]);
-
-  // 实时探测到的模型展示名优先于静态兜底目录
-  const liveModelLabels = useMemo(() => buildLiveModelLabels(candidates), [candidates]);
-
-  const activeExposedModels = useMemo(() => {
-    if (!activeBinding) return [];
-    return computeAgentExposedModels(activeBinding, pools, nowMs, liveModelLabels);
-  }, [activeBinding, pools, nowMs, liveModelLabels]);
-
-  const defaultExposedItem = useMemo(
-    () => activeExposedModels.find((m) => m.isDefault) ?? activeExposedModels[0] ?? null,
-    [activeExposedModels]
+  const activeExposedModels = useMemo(
+    () => (activeBinding ? (exposedByAgent.get(activeBinding.agentId) ?? []) : []),
+    [activeBinding, exposedByAgent]
   );
 
-  const activeAgentPool = useMemo(
-    () => (activeBinding ? getAgentPrimaryPool(activeBinding.agentId) : null),
-    [activeBinding, getAgentPrimaryPool]
-  );
+  const activeAgentPool = useMemo(() => {
+    if (!activeBinding || activeBinding.mountedPoolIds.length === 0) return null;
+    return pools.find((p) => p.id === activeBinding.mountedPoolIds[0]) ?? null;
+  }, [activeBinding, pools]);
 
-  const toolModelOptions = useMemo(
-    () => getAgentToolModelOptions(activeToolId),
-    [activeToolId, getAgentToolModelOptions]
-  );
-
-  const enabledBareModelIds = useMemo(
-    () =>
-      activeBinding
-        ? getAgentToolEnabledModelIds(activeBinding.agentId, activeToolId)
-        : [],
-    [activeBinding, activeToolId, getAgentToolEnabledModelIds]
-  );
-
-  const enabledModelSet = useMemo(
-    () => new Set(enabledBareModelIds),
-    [enabledBareModelIds]
-  );
-
-  // 可作为「方案来源」的其他 Agent：同一工具下已经勾过模型，才有复制价值
-  const modelPlanCopySources = useMemo(() => {
-    if (!activeBinding) return [];
-    return agentBindings
-      .filter((b) => b.agentId !== activeBinding.agentId)
-      .map((b) => ({
-        agentId: b.agentId,
-        name: b.name,
-        modelCount: getAgentToolEnabledModelIds(b.agentId, activeToolId).length,
-        toolCount: getAgentConfiguredToolIds(b.agentId).length,
-      }))
-      .filter((s) => s.modelCount > 0)
-      .sort((a, b) => b.modelCount - a.modelCount);
-  }, [
-    activeBinding,
-    activeToolId,
-    agentBindings,
-    getAgentConfiguredToolIds,
-    getAgentToolEnabledModelIds,
-  ]);
-
-  // 当前 Agent 已经配过模型的订阅工具（决定「全部订阅」批量同步的范围）
-  const configuredToolIds = useMemo(
-    () => (activeBinding ? getAgentConfiguredToolIds(activeBinding.agentId) : []),
-    [activeBinding, getAgentConfiguredToolIds]
-  );
-
-  // 全局范围（跨订阅）的「方案来源」：不依赖当前选中的是哪个订阅
-  const modelPlanGlobalSources = useMemo(() => {
-    if (!activeBinding) return [];
-    return agentBindings
-      .filter((b) => b.agentId !== activeBinding.agentId)
-      .map((b) => ({
-        agentId: b.agentId,
-        name: b.name,
-        toolCount: getAgentConfiguredToolIds(b.agentId).length,
-      }))
-      .filter((s) => s.toolCount > 0)
-      .sort((a, b) => b.toolCount - a.toolCount);
-  }, [activeBinding, agentBindings, getAgentConfiguredToolIds]);
-
-  const filteredToolModels = useMemo(() => {
-    const q = modelSearch.trim().toLowerCase();
-    return toolModelOptions.filter((opt) => {
-      if (modelQuickFilter === "checked" && !enabledModelSet.has(opt.id)) {
-        return false;
-      }
-      if (modelQuickFilter === "low_rate" && !isLowRateModel(opt)) {
-        return false;
-      }
-      if (modelQuickFilter === "flagship" && !isFlagshipModel(opt)) {
-        return false;
-      }
-      if (!q) return true;
-      return `${opt.displayName} ${opt.id} ${opt.vendorWireId} ${opt.family}`
-        .toLowerCase()
-        .includes(q);
+  const visibleToolIds = useMemo(() => {
+    const enabledApiProviderIds = (qwitchCtx?.apiProviders ?? [])
+      .filter((p) => p.enabled)
+      .map((p) => p.id);
+    const configuredToolIds = getPlanConfiguredToolIds(selectedPlanId);
+    return buildToolRailIds({
+      candidateToolIds: candidates.map((c) => c.toolId),
+      enabledApiProviderIds,
+      configuredToolIds,
     });
-  }, [toolModelOptions, modelQuickFilter, enabledModelSet, modelSearch]);
+  }, [candidates, getPlanConfiguredToolIds, qwitchCtx?.apiProviders, selectedPlanId]);
 
-  const filterCounts = useMemo(() => {
-    let lowRate = 0;
-    let flagship = 0;
-    for (const opt of toolModelOptions) {
-      if (isLowRateModel(opt)) {
-        lowRate += 1;
-      }
-      if (isFlagshipModel(opt)) {
-        flagship += 1;
-      }
-    }
-    return {
-      all: toolModelOptions.length,
-      checked: enabledBareModelIds.length,
-      lowRate,
-      flagship,
-    };
-  }, [toolModelOptions, enabledBareModelIds.length]);
-
-  const toolAccounts = useMemo(
-    () =>
-      activeBinding
-        ? getAgentToolAccounts(activeBinding.agentId, activeToolId)
-        : [],
-    [activeBinding, activeToolId, getAgentToolAccounts]
-  );
-
-  const [customModelWire, setCustomModelWire] = useState<string>("");
-  const [customEndpointPreset, setCustomEndpointPreset] = useState<"env" | "cline" | "cursor">(
-    "env"
-  );
+  const filteredAgents = useMemo(() => {
+    const q = agentSearch.trim().toLowerCase();
+    return agentBindings.filter((b) => {
+      if (agentFilter === "bound" && b.mountedPoolIds.length === 0) return false;
+      if (agentFilter === "attention" && b.status !== "drifted" && !b.restartHint) return false;
+      if (!q) return true;
+      const displayName = getAgentDisplayName(b.agentId, b.name).toLowerCase();
+      return displayName.includes(q) || b.agentId.toLowerCase().includes(q);
+    });
+  }, [agentBindings, agentFilter, agentSearch]);
 
   const customExportModels = useMemo(() => {
     if (activeExposedModels.length > 0) {
       return activeExposedModels.map((m) => ({
         wireId: m.wireModelId,
-        label: m.displayName,
+        label: shortModelLabel(m.displayName),
       }));
     }
-    return toolModelOptions.slice(0, 6).map((m) => ({
-      wireId: formatScopedModelId(activeToolId, m.id),
-      label: `${resolveToolName(activeToolId)} · ${m.displayName}`,
-    }));
-  }, [activeExposedModels, toolModelOptions, activeToolId, resolveToolName]);
+    return [{ wireId: "default", label: "default" }];
+  }, [activeExposedModels]);
 
-  const effectiveCustomWire = useMemo(() => {
-    if (customExportModels.some((m) => m.wireId === customModelWire)) {
-      return customModelWire;
-    }
-    return (
-      defaultExposedItem?.wireModelId ??
-      customExportModels[0]?.wireId ??
-      "workbuddy/deepseek-v4-pro"
-    );
-  }, [customExportModels, customModelWire, defaultExposedItem]);
+  const effectiveCustomWire =
+    customExportModels.some((m) => m.wireId === customModelWire)
+      ? customModelWire
+      : (customExportModels[0]?.wireId ?? "default");
 
-  const copyTimerRef = useRef<number | null>(null);
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
-
-  const copyText = (id: string, text: string) => {
-    const markCopied = () => {
-      setCopiedId(id);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopiedId((prev) => (prev === id ? null : prev));
-      }, 1500);
-    };
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      // 只有真正写入成功才显示「已复制」
-      void navigator.clipboard.writeText(text).then(markCopied).catch(() => {});
-    }
-  };
-
-  const openDiffForMountChange = (binding: AgentBinding, nextPoolIds: string[]) => {
-    const useRealUnbindSnippets =
-      nextPoolIds.length === 0 &&
-      Boolean(binding.beforeSnippet?.trim()) &&
-      Boolean(binding.afterSnippet?.trim());
-    const snippets = useRealUnbindSnippets
-      ? {
-          beforeSnippet: binding.beforeSnippet,
-          afterSnippet: binding.afterSnippet,
-        }
-      : buildAgentConfigSnippets(
-          binding.agentId,
-          nextPoolIds,
-          binding.defaultModelKey,
-          pools,
-          gateway,
-          binding.options,
-          false
-        );
-    const exposed = computeAgentExposedModels(
-      {
-        agentId: binding.agentId,
-        mountedPoolIds: nextPoolIds,
-        defaultModelKey: binding.defaultModelKey,
-      },
-      pools,
-      nowMs,
-      liveModelLabels
-    );
-    const defaultItem = exposed.find((e) => e.isDefault) ?? exposed[0] ?? null;
-    setDiffModal({
-      binding,
-      actionKind: nextPoolIds.length === 0 ? "unbind" : "update_mounts",
-      nextPoolIds,
-      mountedPoolNames: nextPoolIds
-        .map((id) => pools.find((p) => p.id === id)?.name)
-        .filter((n): n is string => Boolean(n)),
-      defaultModelDisplay: defaultItem?.displayName ?? null,
-      beforeText: snippets.beforeSnippet,
-      afterText: snippets.afterSnippet,
-    });
-  };
-
-  const noProxyCmd = "export NO_PROXY=127.0.0.1,localhost,::1";
   const resolvedGatewayToken =
     activeBinding?.gatewayToken ??
     `qwitch-bind-${(activeBinding?.agentId ?? "custom").replace(/_/g, "-")}`;
+
   const customEndpointEnv = `export OPENAI_BASE_URL=http://${gateway.host}:${gateway.port}/v1
 export OPENAI_API_KEY=${resolvedGatewayToken}
 ${t("agents.ui.customEnvDirect", { model: effectiveCustomWire })}
@@ -773,390 +338,195 @@ Custom Model ID: ${effectiveCustomWire}`;
         ? customEndpointCursor
         : customEndpointEnv;
 
-  const activeToolName = resolveToolName(activeToolId);
-  // 该工具的账号是否全部为「本机只读凭据」：这类账号不参与网关，勾选模型不会生效
-  const toolAccountsForScope = candidates.filter((c) => c.toolId === activeToolId);
-  const scopeReadonly = isToolScopeReadonly(candidates, activeToolId);
-  // 网关侧根本没有该工具的上游实现（码道是 AK/SK 签名，无 bearer 令牌）
-  const gatewayUnsupported = !isToolGatewayRoutable(activeToolId);
-  // 只有「网关根本没有该工具的上游」才会让勾选失去落点；
-  // 只读凭据现在也能调度（码道走签名上游），不再阻止勾选
-  const scopeNotSelectable = gatewayUnsupported;
-  const presetAvailable = TOOLS_WITH_PRESET.has(activeToolId);
-
-  // 模型目录的可信度必须如实展示：实时 / 本机客户端 / 内置预设 / 手工 / 未探测
-  const modelSourceBadge = (() => {
-    const sources = new Set(toolModelOptions.map((o) => o.source));
-    if (toolModelOptions.length === 0) {
-      return { label: t("agents.source.unprobed"), tone: "warn" as const };
-    }
-    if (sources.has("live")) {
-      return {
-        label:
-          sources.size === 1
-            ? t("agents.source.live")
-            : t("agents.source.partialLive"),
-        tone: "ok" as const,
-      };
-    }
-    if (sources.has("client")) {
-      return {
-        label:
-          sources.size === 1
-            ? t("agents.source.client")
-            : t("agents.source.partialClient"),
-        tone: "ok" as const,
-      };
-    }
-    if (sources.has("manual")) {
-      return { label: t("agents.source.manual"), tone: "info" as const };
-    }
-    if (sources.has("preset")) {
-      return { label: t("agents.source.preset"), tone: "info" as const };
-    }
-    if (sources.has("cache")) {
-      return { label: t("agents.source.cache"), tone: "info" as const };
-    }
-    return { label: t("agents.source.staticFallback"), tone: "warn" as const };
-  })();
-  const allModelsUnprobed =
-    toolModelOptions.length > 0 &&
-    toolModelOptions.every(
-      (o) =>
-        o.source !== "live" &&
-        o.source !== "client" &&
-        o.source !== "manual" &&
-        o.source !== "preset"
-    );
-  const currentStrategy: PoolStrategy =
-    activeAgentPool?.strategy === "drain"
-      ? "order"
-      : (activeAgentPool?.strategy ?? "order");
-  const currentSkipActive = activeAgentPool?.skipActiveClientAccount ?? true;
-  const currentCooldownSec = activeAgentPool?.cooldownSeconds ?? 60;
-
-  const exposedByAgent = useMemo(
-    () => computeExposedModelsByAgent(agentBindings, pools, nowMs, liveModelLabels),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- apiProviders 更新会同步 toolRegistry，需要重算暴露模型展示名
-    [agentBindings, pools, nowMs, liveModelLabels, qwitchCtx?.apiProviders]
-  );
-
-  // 账号库（账号 store）与号池工作区是两次独立装载：任一没到位都算「还在读」，
-  // 否则会先按空集合渲染一版「没有资产 / 未绑定」，再跳成真实内容
-  const libraryLoading = Boolean(qwitchCtx?.isInitializing) || !isWorkspaceReady;
-
-  const activeStrategyDescKey =
-    AGENT_STRATEGY_OPTIONS.find((opt) => opt.id === currentStrategy)?.descKey ??
-    AGENT_STRATEGY_OPTIONS[0].descKey;
-
-  const renderToolSwitcher = () => {
-    if (!activeBinding) return null;
-    // 还在读账号库时不铺任何切换项，也不先说「没有资产」——两种都会闪一下
-    if (libraryLoading) {
-      return (
-        <section
-          role="status"
-          aria-busy="true"
-          aria-label={t("agents.ui.loadingSubscriptionsAria")}
-          className="shrink-0 border-b border-zinc-200/80 bg-zinc-50/55 px-3.5 py-2 dark:border-zinc-800/80 dark:bg-zinc-950/35"
-        >
-          <div className="flex items-center gap-1.5">
-            {[0, 1, 2].map((idx) => (
-              <div key={idx} className="skeleton h-6 rounded-lg" style={{ width: 78 + idx * 14 }} />
-            ))}
-          </div>
-        </section>
-      );
-    }
-    if (orderedToolIds.length === 0) {
-      return (
-        <section className="shrink-0 border-b border-zinc-200/80 bg-zinc-50/55 px-3.5 py-2 dark:border-zinc-800/80 dark:bg-zinc-950/35">
-          <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            {t("agents.ui.noSubscriptionAssets")}
-          </p>
-        </section>
-      );
-    }
-    return (
-      <section className="shrink-0 border-b border-zinc-200/70 bg-zinc-50/45 px-3.5 py-1.5 dark:border-zinc-800/80 dark:bg-zinc-950/30">
-        <div
-          ref={toolRailListRef}
-          role="tablist"
-          aria-label={t("agents.toolRailAria")}
-          onKeyDown={toolRailRoving.onKeyDown}
-          className="flex flex-wrap items-center gap-1"
-        >
-          {orderedToolIds.map((toolId) => {
-            const isActive = toolId === activeToolId;
-            const toolName = resolveToolName(toolId);
-            const totalToolModels = getAgentToolModelOptions(toolId).length;
-            const selectedToolCount = getAgentToolEnabledModelIds(
-              activeBinding.agentId,
-              toolId
-            ).length;
-            const toolAccs = getAgentToolAccounts(activeBinding.agentId, toolId);
-            const hasDefaultHere =
-              defaultExposedItem &&
-              splitScopedModelId(defaultExposedItem.modelId).toolId === toolId;
-            const compat = compatMap[toolId];
-            const compatNote =
-              compat?.level === "compatible"
-                ? t("agents.ui.compatCompatible")
-                : compat?.level === "degraded"
-                  ? t("agents.ui.compatDegraded")
-                  : compat?.level === "incompatible"
-                    ? t("agents.ui.compatIncompatible")
-                    : null;
-            const tip = [
-              toolName,
-              toolAccs.length > 0
-                ? t("agents.ui.toolTipAccounts", { count: toolAccs.length })
-                : t("agents.ui.toolTipNoAccounts"),
-              t("agents.ui.toolTipSelected", {
-                selected: selectedToolCount,
-                total: totalToolModels,
-              }),
-              compatNote,
-            ]
-              .filter(Boolean)
-              .join(" · ");
-
-            return (
-              <button
-                key={toolId}
-                type="button"
-                role="tab"
-                data-tab-key={toolId}
-                aria-selected={isActive}
-                tabIndex={toolRailRoving.tabIndexFor(toolId)}
-                title={tip}
-                onClick={() => {
-                  setSelectedToolId(toolId);
-                  setModelSearch("");
-                  setModelQuickFilter("all");
-                }}
-                className={`relative flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
-                  isActive
-                    ? "bg-brand-500/10 font-semibold text-brand-800 after:absolute after:inset-x-2 after:bottom-0 after:h-[2px] after:rounded-full after:bg-brand-500 dark:bg-brand-400/12 dark:text-brand-200 dark:after:bg-brand-400"
-                    : selectedToolCount > 0
-                      ? "bg-zinc-900/[0.03] font-medium text-zinc-800 hover:bg-zinc-900/[0.06] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
-                      : "text-zinc-500 hover:bg-zinc-900/[0.04] hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.05] dark:hover:text-zinc-200"
-                }`}
-              >
-                <UpstreamMemberIcon toolId={toolId} size="xs" />
-                <span>{toolName}</span>
-                {compat?.level === "compatible" ? (
-                  <span
-                    aria-hidden="true"
-                    className="h-1.5 w-1.5 shrink-0 rounded-full dot-success"
-                  />
-                ) : compat ? (
-                  <CompatibilityBadge report={compat} />
-                ) : null}
-                {hasDefaultHere && (
-                  <Star
-                    className="h-3 w-3 shrink-0 fill-amber-500 text-amber-500"
-                    aria-label={t("agents.hasDefaultModelAria")}
-                  />
-                )}
-                <span
-                  className={`text-label-xs font-normal tabular-nums ${
-                    selectedToolCount > 0
-                      ? "font-semibold text-brand-700 dark:text-brand-300"
-                      : "text-zinc-400"
-                  }`}
-                >
-                  {selectedToolCount}/{totalToolModels}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-    );
+  const copyText = (id: string, text: string) => {
+    void navigator.clipboard?.writeText(text);
+    setCopiedId(id);
+    window.setTimeout(() => {
+      setCopiedId((prev) => (prev === id ? null : prev));
+    }, 1800);
   };
 
-  /**
-   * Agent 侧栏的搜索 + 状态筛选。
-   *
-   * 宽窗（≥@3xl）在侧栏展开态常驻显示；窄窗则折叠为一个「筛选」按钮，
-   * 点击后展开同一套控件。此前窄窗把整块筛选区 `hidden` 掉了，
-   * 导致窄窗口下既不能搜索也不能筛选，用户会以为搜索失效。
-   */
-  const renderAgentRailFilters = (isHidden = false) => (
-    <>
-      {(agentBindings.length > 8 || Boolean(agentSearch)) && (
-        <div className="relative">
-          <Search
-            className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-zinc-400"
-            aria-hidden="true"
-          />
-          <input
-            type="text"
-            value={agentSearch}
-            tabIndex={isHidden ? -1 : undefined}
-            onChange={(e) => setAgentSearch(e.target.value)}
-            aria-label={t("agents.ui.filterAgentClient")}
-            placeholder={t("agents.ui.searchAgentPlaceholder")}
-            className="field-input w-full py-1 pr-6 pl-6 text-xs"
-          />
-          {agentSearch && (
-            <button
-              type="button"
-              tabIndex={isHidden ? -1 : undefined}
-              aria-label={t("agents.ui.clearAgentSearch")}
-              onClick={() => setAgentSearch("")}
-              className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-zinc-400 transition hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
-            >
-              <X className="h-3 w-3" aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      )}
+  const openDiffModalForAgent = (
+    binding: AgentBinding,
+    actionKind: DiffActionKind,
+    nextPoolIds?: string[]
+  ) => {
+    const targetPoolIds = nextPoolIds ?? binding.mountedPoolIds;
+    const simulatedBinding: AgentBinding = {
+      ...binding,
+      mountedPoolIds: targetPoolIds,
+    };
+    const exposed = computeAgentExposedModels(simulatedBinding, pools);
+    const snippets = buildAgentConfigSnippets(
+      binding.agentId,
+      targetPoolIds,
+      binding.defaultModelKey,
+      pools,
+      gateway,
+      binding.options,
+      binding.status === "drifted"
+    );
+    const defaultItem = exposed.find((e) => e.isDefault) ?? exposed[0] ?? null;
+    setDiffModal({
+      binding,
+      actionKind,
+      nextPoolIds,
+      mountedPoolNames: targetPoolIds
+        .map((id) => pools.find((p) => p.id === id)?.name)
+        .filter((n): n is string => Boolean(n)),
+      defaultModelDisplay: defaultItem?.displayName ?? null,
+      beforeText: snippets.beforeSnippet,
+      afterText: snippets.afterSnippet,
+    });
+  };
 
-      <div className="flex flex-wrap items-center gap-1">
-        {(
-          [
-            { id: "all", label: t("agents.railFilterAll") },
-            { id: "bound", label: t("agents.railFilterBound") },
-            { id: "drifted", label: t("agents.railFilterDrifted") },
-            { id: "unbound", label: t("agents.railFilterUnbound") },
-          ] as const
-        ).map((item) => {
-          const driftedCount =
-            item.id === "drifted"
-              ? agentBindings.filter((b) => b.status === "drifted").length
-              : 0;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              tabIndex={isHidden ? -1 : undefined}
-              aria-pressed={agentStatusFilter === item.id}
-              onClick={() => setAgentStatusFilter(item.id)}
-              className={`chip chip-outline ${agentStatusFilter === item.id ? "chip-active" : ""}`}
-            >
-              {item.label}
-              {driftedCount > 0 ? ` (${driftedCount})` : ""}
-            </button>
-          );
-        })}
-      </div>
-    </>
-  );
+  const openCreatePlanModal = (
+    sourcePoolId?: string | null,
+    options?: { bindAfterCreate?: boolean }
+  ) => {
+    const sourcePool = sourcePoolId ? pools.find((p) => p.id === sourcePoolId) : null;
+    setPlanCreateModal({
+      open: true,
+      name: sourcePool ? `${sourcePool.name}${t("agents.plan.copySuffix")}` : "",
+      mode: sourcePool ? "clone" : "blank",
+      sourcePoolId: sourcePool?.id ?? null,
+      bindAfterCreate: options?.bindAfterCreate ?? workspaceMode === "agents",
+    });
+  };
+
+  const submitCreatePlan = () => {
+    const name = planCreateModal.name.trim();
+    if (!name) {
+      createPlanInputRef.current?.focus();
+      return;
+    }
+    const sourceId =
+      planCreateModal.mode === "clone" ? planCreateModal.sourcePoolId : null;
+    const targetAgent =
+      workspaceMode === "agents" && planCreateModal.bindAfterCreate && activeBinding
+        ? activeBinding.agentId
+        : null;
+    setPlanCreateModal((prev) => ({ ...prev, open: false }));
+    void createRoutingPlan(name, {
+      sourcePoolId: sourceId,
+      bindToAgentId: targetAgent,
+    }).then((created) => {
+      if (created) {
+        setSelectedPlanId(created.id);
+      }
+    });
+  };
+
+  const submitRenamePlan = () => {
+    if (!planRenameModal) return;
+    const trimmed = planRenameModal.name.trim();
+    if (!trimmed) {
+      renamePlanInputRef.current?.focus();
+      return;
+    }
+    renameRoutingPlan(planRenameModal.poolId, trimmed);
+    setPlanRenameModal(null);
+  };
+
+  const jumpToPlanEditor = (poolId: string, tab: "models" | "accounts" = "models") => {
+    setSelectedPlanId(poolId);
+    setPlanTab(tab);
+    setWorkspaceMode("plans");
+  };
+
+  const jumpToAgentDetail = (agentId: TargetAgentId) => {
+    setSelectedAgentId(agentId);
+    setWorkspaceMode("agents");
+  };
+
+  const libraryLoading = !isWorkspaceReady;
 
   return (
     <div
+      ref={viewRef}
       data-view-root
-      className="flex flex-col overflow-hidden bg-white dark:bg-[var(--surface-card)] @3xl:h-full @3xl:min-h-0"
+      className="flex min-h-0 flex-1 flex-col bg-white dark:bg-[var(--surface-card)] @3xl:h-full @3xl:overflow-hidden"
     >
-      {/* 顶部固定网关状态栏（整页工作台顶栏，不随左右面板滚动） */}
-      <section className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-200/75 bg-zinc-50/75 px-3.5 py-1.5 dark:border-zinc-800 dark:bg-zinc-950/60">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-label-xs">
-          <div className="flex items-center gap-1.5">
+      {/* Slim Flush Top Bar: Gateway Status | Dual-Workspace Switcher | Global Overflow */}
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-zinc-200/80 bg-zinc-50/80 px-4 py-2 dark:border-white/[0.06] dark:bg-zinc-950/60">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={gatewayBusy}
+            onClick={() => void toggleGateway()}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+              gateway.running
+                ? "border-emerald-500/30 tone-success tone-interactive"
+                : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400"
+            }`}
+          >
             <span
-              aria-hidden="true"
               className={`h-2 w-2 rounded-full ${
-                gateway.running
-                  ? "bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.16)]"
-                  : "bg-zinc-400"
+                gateway.running ? "qwt-pulse-dot bg-emerald-500" : "bg-zinc-400"
               }`}
+              aria-hidden="true"
             />
-            <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-              {t("agents.localGateway")}
-            </span>
+            <span>{t("agents.ui.localGateway")}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPortModalOpen(true)}
+            className="rounded-lg border border-zinc-200/80 bg-zinc-50 px-2 py-1 font-mono text-label-xs text-zinc-700 transition hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
+          >
+            :{gateway.port}
+          </button>
+
+
+          {gateway.globalProxyDetected && (
             <button
               type="button"
-              onClick={() => setPortModalOpen(true)}
-              title={t("agents.gatewayPortTitle")}
-              className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-label-xs tabular-nums text-zinc-700 transition hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+              onClick={toggleProxySimulation}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-300/80 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
             >
-              {gateway.host}:{gateway.port}
+              <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+              <span>{t("agents.ui.proxyActiveBadge")}</span>
             </button>
-          </div>
-
-          {isTauriRuntime ? (
-            <>
-              <span className="h-3 w-px bg-zinc-200 dark:bg-white/[0.1]" aria-hidden="true" />
-              <span
-                className={`text-xs ${
-                  gateway.bridgeRuntime === "missing"
-                    ? "font-medium text-rose-600 dark:text-rose-400"
-                    : "text-zinc-500 dark:text-zinc-400"
-                }`}
-              >
-                {t("agents.pluginBridge", { version: gateway.bridgeVersion })}
-              </span>
-              <span className="h-3 w-px bg-zinc-200 dark:bg-white/[0.1]" aria-hidden="true" />
-              <span
-                className={`inline-flex items-center gap-1 text-xs font-medium ${
-                  gateway.globalProxyDetected
-                    ? "text-amber-700 dark:text-amber-300"
-                    : "text-emerald-700 dark:text-emerald-300"
-                }`}
-              >
-                {gateway.globalProxyDetected ? (
-                  <>
-                    <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    {t("agents.ui.proxyGlobal")}
-                  </>
-                ) : (
-                  <>
-                    <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    {t("agents.ui.loopbackOk")}
-                  </>
-                )}
-              </span>
-            </>
-          ) : (
-            <>
-              <span className="h-3 w-px bg-zinc-200 dark:bg-white/[0.1]" aria-hidden="true" />
-              <button
-                type="button"
-                onClick={cycleBridgeRuntime}
-                title={t("agents.ui.toggleOpenCodeProbe")}
-                className={`cursor-pointer text-xs transition-colors hover:underline ${
-                  gateway.bridgeRuntime === "missing"
-                    ? "font-medium text-rose-600 dark:text-rose-400"
-                    : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
-                }`}
-              >
-                {t("agents.ui.pluginBridge")}{gateway.bridgeVersion}
-              </button>
-              <span className="h-3 w-px bg-zinc-200 dark:bg-white/[0.1]" aria-hidden="true" />
-              <button
-                type="button"
-                onClick={toggleProxySimulation}
-                title={t("agents.ui.toggleProxyProbe")}
-                className={`inline-flex cursor-pointer items-center gap-1 text-xs font-medium transition-colors hover:underline ${
-                  gateway.globalProxyDetected
-                    ? "text-amber-700 dark:text-amber-300"
-                    : "text-emerald-700 dark:text-emerald-300"
-                }`}
-              >
-                {gateway.globalProxyDetected ? (
-                  <>
-                    <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    {t("agents.ui.proxyGlobal")}
-                  </>
-                ) : (
-                  <>
-                    <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    {t("agents.ui.loopbackOk")}
-                  </>
-                )}
-              </button>
-            </>
           )}
         </div>
 
-        <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+        {/* Prominent Dual-Workspace Switcher */}
+        <SegmentedControl
+          ariaLabel={t("agents.workspace.switcherAria")}
+          value={workspaceMode}
+          onChange={(val) => setWorkspaceMode(val as WorkspaceMode)}
+          options={[
+            {
+              value: "agents",
+              label: `${t("agents.workspace.agentsTab")} (${boundAgentCount}/${agentBindings.length})`,
+            },
+            {
+              value: "plans",
+              label: `${t("agents.workspace.plansTab")} (${pools.length})`,
+            },
+          ]}
+        />
+
+        <div className="flex items-center gap-1.5">
+          <Tooltip content={t("agents.ui.redetectEnv")}>
+            <button
+              type="button"
+              disabled={detectingAgents}
+              onClick={() => void detectAgentEnvironment()}
+              className="btn btn-xs btn-ghost px-2"
+              aria-label={t("agents.ui.redetectEnv")}
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${detectingAgents ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+            </button>
+          </Tooltip>
           <OverflowMenu
-            display="text"
-            label={t("agents.ui.moreActions")}
+            label={t("agents.ui.moreActionsAria")}
             items={[
               {
-                label: t("agents.ui.clearAllConfig"),
+                label: t("agents.ui.clearAllAgents"),
                 icon: Trash2,
                 danger: true,
                 onSelect: () => setClearConfirm({ mode: "restore" }),
@@ -1164,1787 +534,717 @@ Custom Model ID: ${effectiveCustomWire}`;
             ]}
           />
         </div>
-      </section>
+      </header>
 
-      {/* 左右主从分栏主体：宽窗左右独立滚动，窄窗自动降级为顶部单行横向胶囊条 */}
-      <div
-        className={`flex min-h-0 flex-1 flex-col @3xl:grid @3xl:transition-[grid-template-columns] @3xl:duration-[240ms] @3xl:ease-[var(--ease-out-fast)] ${
-          agentRailCollapsed
-            ? "@3xl:grid-cols-[68px_minmax(0,1fr)]"
-            : "@3xl:grid-cols-[232px_minmax(0,1fr)] @5xl:grid-cols-[248px_minmax(0,1fr)]"
-        }`}
-      >
-        <aside
-          aria-label={t("agents.railAria")}
-          className="relative flex flex-col border-b border-zinc-200/80 bg-zinc-50/50 p-2 dark:border-zinc-800 dark:bg-zinc-950/40 @3xl:min-h-0 @3xl:border-b-0 @3xl:border-r"
+      {/* Workspace 1: Agent 接入 */}
+      {workspaceMode === "agents" ? (
+        <div
+          data-testid="agents-workspace"
+          className="flex min-h-0 flex-1 flex-col @3xl:flex-row @3xl:overflow-hidden"
         >
-          {/* 桌面端右侧分割线双击快速收起/展开 */}
-          <div
-            aria-hidden="true"
-            onDoubleClick={toggleAgentRail}
-            title={
-              agentRailCollapsed
-                ? t("agents.ui.expandAgentList")
-                : t("agents.ui.collapseAgentList")
-            }
-            className="group/seam absolute inset-y-0 -right-1 z-10 hidden w-2 cursor-col-resize @3xl:flex @3xl:justify-center"
-          >
-            <span className="h-full w-px bg-transparent transition-colors duration-150 group-hover/seam:bg-brand-500/50 dark:group-hover/seam:bg-brand-400/50" />
-          </div>
-
-          {/* 桌面端左侧栏标题与折叠开关 */}
-          <div
-            className={`hidden items-center border-b border-zinc-200/70 pb-2 dark:border-zinc-800/80 @3xl:flex ${
-              agentRailCollapsed ? "justify-center" : "justify-between gap-1.5"
+          {/* Left Collapsible Agent Rail */}
+          <aside
+            className={`flex w-full shrink-0 flex-col overflow-hidden border-b border-zinc-200/70 bg-zinc-50/55 transition-[width] duration-200 dark:border-white/[0.06] dark:bg-[var(--surface-sidebar)]/60 @3xl:h-full @3xl:border-r @3xl:border-b-0 ${
+              railCollapsed ? "@3xl:w-[68px]" : "@3xl:w-[252px] @5xl:w-[272px]"
             }`}
           >
             <div
-              aria-hidden={agentRailCollapsed}
-              className={`flex min-w-0 items-center gap-1.5 overflow-hidden transition-[opacity,max-width,transform] duration-200 ease-[var(--ease-out-fast)] ${
-                agentRailCollapsed
-                  ? "pointer-events-none max-w-0 -translate-x-2 opacity-0"
-                  : "max-w-[160px] translate-x-0 opacity-100"
+              className={`shrink-0 border-b border-zinc-200/60 dark:border-white/[0.06] ${
+                railCollapsed ? "p-2" : "space-y-2 p-2.5"
               }`}
             >
-              <span className="truncate text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                {t("agents.ui.ingressAgent")}
-              </span>
-              <span className="badge badge-neutral shrink-0 tabular-nums">
-                {agentBindings.length}
-              </span>
-            </div>
-            <Tooltip
-              side="right"
-              content={
-                agentRailCollapsed
-                  ? t("agents.ui.expandAgentList")
-                  : t("agents.ui.collapseAgentList")
-              }
-              shortcut={isMacPlatform ? "⌘⇧\\" : "Ctrl+Shift+\\"}
-            >
-              <button
-                type="button"
-                onClick={toggleAgentRail}
-                aria-label={
-                  agentRailCollapsed
-                    ? t("agents.ui.expandAgentList")
-                    : t("agents.ui.collapseAgentList")
-                }
-                className={`btn btn-icon btn-ghost shrink-0 rounded-lg ${
-                  agentRailCollapsed ? "h-9 w-9" : "h-7 w-7"
+              <div
+                className={`flex items-center gap-1.5 ${
+                  railCollapsed ? "justify-center" : "justify-between px-0.5"
                 }`}
               >
-                {agentRailCollapsed ? (
-                  <PanelLeftOpen className="h-[18px] w-[18px]" aria-hidden="true" />
-                ) : (
-                  <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
+                {!railCollapsed && (
+                  <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                    {t("agents.workspace.agentsRailTitle")}
+                  </span>
                 )}
-              </button>
-            </Tooltip>
-          </div>
-
-          {/* 桌面端展开态：搜索与状态筛选（网格行折叠动画，避免瞬移） */}
-          <div
-            aria-hidden={agentRailCollapsed}
-            className={`hidden transition-[grid-template-rows,opacity,margin] duration-200 ease-[var(--ease-out-fast)] @3xl:grid ${
-              agentRailCollapsed
-                ? "invisible pointer-events-none mt-0 grid-rows-[0fr] opacity-0"
-                : "mt-2 grid-rows-[1fr] opacity-100"
-            }`}
-          >
-            <div className="min-h-0 space-y-1.5 overflow-hidden">
-              {renderAgentRailFilters(agentRailCollapsed)}
-            </div>
-          </div>
-
-          {/* 窄窗（<@3xl）：搜索与筛选折叠为一个「筛选」按钮，点击展开同一套控件。
-              没有这个入口时窄窗口下无法搜索 Agent，也无法按状态筛选。 */}
-          <div className="@3xl:hidden">
-            <button
-              type="button"
-              onClick={() => setRailFilterOpen((v) => !v)}
-              aria-expanded={railFilterOpen}
-              aria-controls="agents-rail-filter-panel"
-              className="btn btn-xs btn-secondary w-full gap-1.5"
-            >
-              <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
-              {t("agents.ui.filterAgentClient")}
-              {(agentSearch || agentStatusFilter !== "all") && (
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 rounded-full bg-brand-500"
-                />
-              )}
-            </button>
-            {railFilterOpen && (
-              <div
-                id="agents-rail-filter-panel"
-                className="mt-1.5 space-y-1.5 animate-fade-up"
-              >
-                {renderAgentRailFilters()}
-              </div>
-            )}
-          </div>
-
-          {/* 列表主体：窄窗单行横向滚动 + 固定插件入口；宽窗纵向列表 */}
-          <div className="flex items-center gap-2 @3xl:mt-2 @3xl:min-h-0 @3xl:flex-1 @3xl:flex-col @3xl:items-stretch">
-            <div
-              className={`flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 @3xl:flex-col @3xl:items-stretch @3xl:overflow-x-visible @3xl:overflow-y-auto @3xl:pb-0 ${
-                agentRailCollapsed ? "@3xl:gap-2" : ""
-              }`}
-            >
-              {agentBindings.length === 0 && (
-                <div className="px-2 py-2 text-xs text-zinc-500 dark:text-zinc-400">
-                  {t("agents.railEmpty")}
-                </div>
-              )}
-              {(() => {
-                const visibleBindings = agentBindings.filter((b) => {
-                      if (agentStatusFilter !== "all" && b.status !== agentStatusFilter) {
-                        return false;
-                      }
-                      const q = agentSearch.trim().toLowerCase();
-                      if (!q) return true;
-                      const protoLabel = (WIRE_PROTOCOL_META[b.protocol]?.label ?? b.protocol).toLowerCase();
-                      return (
-                        b.name.toLowerCase().includes(q) ||
-                        b.agentId.toLowerCase().includes(q) ||
-                        protoLabel.includes(q)
-                      );
-                    });
-
-                if (agentBindings.length > 0 && visibleBindings.length === 0) {
-                  return (
-                    <div className="px-2 py-4 text-center text-xs text-zinc-400">
-                      <p>{t("agents.ui.noMatchingAgent")}</p>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAgentSearch("");
-                          setAgentStatusFilter("all");
-                        }}
-                        className="btn btn-xs btn-secondary mt-2"
-                      >
-                        {t("agents.ui.clearAgentFilters")}
-                      </button>
-                    </div>
-                  );
-                }
-
-                return visibleBindings.map((binding) => {
-                  const isSelected = activeBinding?.agentId === binding.agentId;
-                  const exposed = exposedByAgent.get(binding.agentId) ?? [];
-                  const defModel = exposed.find((m) => m.isDefault) ?? exposed[0];
-                  const statusMeta = agentStatusMeta(binding.status);
-                  const tipParts = [
-                    getAgentDisplayName(binding.agentId, binding.name),
-                    WIRE_PROTOCOL_META[binding.protocol]?.label ?? binding.protocol,
-                    statusMeta.label,
-                    defModel
-                      ? t("agents.ui.defaultModelShort", {
-                          model: shortModelLabel(defModel.displayName),
-                        })
-                      : t("agents.ui.noModelConfigured"),
-                    t("agents.ui.modelCount", { count: exposed.length }),
-                  ];
-
-                  return (
-                    <section
-                      key={binding.agentId}
-                      aria-label={t("agents.cardAria", {
-                        name: getAgentDisplayName(binding.agentId, binding.name),
-                      })}
-                      className={`relative flex shrink-0 flex-row items-center gap-1.5 rounded-lg border transition-[background-color,border-color,color] duration-200 ease-[var(--ease-out-fast)] ${
-                        agentRailCollapsed
-                          ? "px-2 py-1.5 @3xl:mx-auto @3xl:h-10 @3xl:w-10 @3xl:flex-col @3xl:items-center @3xl:justify-center @3xl:rounded-xl @3xl:p-0"
-                          : "px-2 py-1.5 @3xl:flex-col @3xl:items-stretch @3xl:gap-1.5 @3xl:px-2.5 @3xl:py-2"
-                      } ${
-                        agentRailCollapsed && isSelected
-                          ? "@3xl:before:absolute @3xl:before:top-1/2 @3xl:before:-left-1.5 @3xl:before:h-4 @3xl:before:w-[3px] @3xl:before:-translate-y-1/2 @3xl:before:rounded-full @3xl:before:bg-brand-500 dark:@3xl:before:bg-brand-400"
-                          : ""
-                      } ${
-                        isSelected
-                          ? "border-brand-500/60 tone-brand font-semibold dark:border-brand-400/50"
-                          : binding.status === "drifted"
-                            ? "border-amber-500/50 bg-amber-500/[0.06] text-zinc-900 hover:border-amber-500 dark:text-zinc-100"
-                            : agentRailCollapsed
-                              ? "border-zinc-200/90 bg-zinc-50/70 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100/80 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-300 dark:hover:border-zinc-700 dark:hover:bg-white/[0.06] @3xl:border-transparent @3xl:bg-transparent @3xl:hover:border-zinc-200/70 @3xl:hover:bg-zinc-100/80 dark:@3xl:border-transparent dark:@3xl:bg-transparent dark:@3xl:hover:border-white/[0.08] dark:@3xl:hover:bg-white/[0.06]"
-                              : "border-zinc-200/90 bg-zinc-50/70 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100/80 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-300 dark:hover:border-zinc-700 dark:hover:bg-white/[0.06]"
-                      }`}
-                    >
-                      <Tooltip
-                        disabled={!agentRailCollapsed}
-                        side="right"
-                        content={getAgentDisplayName(binding.agentId, binding.name)}
-                        subtitle={`${WIRE_PROTOCOL_META[binding.protocol]?.label ?? binding.protocol} · ${
-                          defModel
-                            ? shortModelLabel(defModel.displayName)
-                            : statusMeta.label
-                        } · ${t("agents.ui.modelCount", { count: exposed.length })}`}
-                        statusDotClass={statusMeta.dotClass}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setSelectedAgentId(binding.agentId)}
-                          aria-pressed={isSelected}
-                          title={agentRailCollapsed ? undefined : tipParts.join(" · ")}
-                          className={`flex min-w-0 flex-1 items-center gap-2 text-left ${
-                            agentRailCollapsed ? "@3xl:h-full @3xl:w-full @3xl:justify-center" : ""
-                          }`}
-                        >
-                        <span className="relative inline-flex shrink-0">
-                          <AgentBrandIcon
-                            agentId={binding.agentId}
-                            size="sm"
-                            className={
-                              agentRailCollapsed
-                                ? isSelected
-                                  ? "@3xl:h-8 @3xl:w-8 @3xl:rounded-control @3xl:ring-0"
-                                  : "@3xl:h-8 @3xl:w-8 @3xl:rounded-control"
-                                : ""
-                            }
-                          />
-                          <span
-                            aria-hidden="true"
-                            className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-1 ring-white dark:ring-zinc-900 ${
-                              agentRailCollapsed ? "@3xl:h-2.5 @3xl:w-2.5 @3xl:ring-2" : ""
-                            } ${statusMeta.dotClass}`}
-                          />
-                        </span>
-                        <div
-                          className={`min-w-0 flex-1 ${
-                            agentRailCollapsed ? "@3xl:hidden" : ""
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1.5">
-                            <h2 className="max-w-[132px] truncate text-xs font-semibold leading-tight @3xl:max-w-none">
-                              {getAgentDisplayName(binding.agentId, binding.name)}
-                            </h2>
-                            <span className="shrink-0 rounded bg-black/[0.05] px-1 py-0.5 text-label-xs font-medium tabular-nums text-zinc-500 dark:bg-white/[0.08] dark:text-zinc-400">
-                              {libraryLoading ? (
-                                <span className="skeleton inline-block h-2.5 w-3 rounded align-middle" />
-                              ) : (
-                                exposed.length
-                              )}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 hidden items-center gap-1 truncate text-label-xs text-zinc-500 dark:text-zinc-400 @3xl:flex">
-                            <span className="shrink-0">
-                              {WIRE_PROTOCOL_META[binding.protocol]?.label ?? binding.protocol}
-                            </span>
-                            <span>·</span>
-                            <span className="truncate">
-                              {libraryLoading
-                                ? t("agents.ui.reading")
-                                : defModel
-                                  ? shortModelLabel(defModel.displayName)
-                                  : statusMeta.label}
-                            </span>
-                          </div>
-                        </div>
-                        <span className="sr-only">{statusMeta.label}</span>
-                        </button>
-                      </Tooltip>
-
-                      {binding.status === "drifted" && (
-                        <button
-                          type="button"
-                          aria-label={t("agents.ui.viewDiffFix")}
-                          title={t("agents.ui.viewDiffFix")}
-                          onClick={() => {
-                            setSelectedAgentId(binding.agentId);
-                            setDiffModal({
-                              binding,
-                              actionKind: "repair",
-                              nextPoolIds: binding.mountedPoolIds,
-                              mountedPoolNames: binding.mountedPoolIds
-                                .map((id) => pools.find((p) => p.id === id)?.name)
-                                .filter((n): n is string => Boolean(n)),
-                              beforeText: binding.beforeSnippet,
-                              afterText: binding.afterSnippet,
-                            });
-                          }}
-                          className={`inline-flex shrink-0 items-center justify-center gap-1 rounded-md border border-amber-500/30 tone-warn tone-interactive px-1.5 py-0.5 text-label-xs font-semibold transition dark:border-amber-400/30 @3xl:w-full @3xl:py-1 @3xl:text-label-xs ${
-                            agentRailCollapsed ? "@3xl:hidden" : ""
-                          }`}
-                        >
-                          <Wrench className="h-2.5 w-2.5 @3xl:h-3 @3xl:w-3" aria-hidden="true" />
-                          <span className="@3xl:hidden">{t("agents.ui.fix")}</span>
-                          <span className="hidden @3xl:inline">
-                            {t("agents.ui.viewDiffFix")}
-                          </span>
-                        </button>
-                      )}
-                    </section>
-                  );
-                });
-              })()}
-            </div>
-
-            {onOpenPluginSettings && (
-              <div className="shrink-0 border-l border-zinc-200/80 pl-2 dark:border-zinc-800 @3xl:border-l-0 @3xl:border-t @3xl:pl-0 @3xl:pt-2">
                 <Tooltip
-                  disabled={!agentRailCollapsed}
-                  side="right"
-                  content={t("agents.ui.pluginManageExtend")}
+                  content={
+                    railCollapsed
+                      ? t("agents.ui.expandRail")
+                      : t("agents.ui.collapseRail")
+                  }
                 >
                   <button
                     type="button"
-                    onClick={onOpenPluginSettings}
-                    title={agentRailCollapsed ? undefined : t("agents.ui.goPluginManage")}
-                    className={`inline-flex w-full items-center gap-1.5 rounded-lg border border-dashed border-zinc-300 bg-zinc-50/70 px-2 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-brand-500/70 hover:bg-brand-50/50 hover:text-brand-900 dark:border-zinc-700 dark:bg-zinc-900/40 dark:text-zinc-200 dark:hover:border-brand-400/60 dark:hover:bg-brand-500/10 dark:hover:text-brand-100 ${
-                      agentRailCollapsed
-                        ? "@3xl:mx-auto @3xl:h-10 @3xl:w-11 @3xl:justify-center @3xl:rounded-xl @3xl:px-0 @3xl:py-0"
-                        : "@3xl:justify-center"
-                    }`}
+                    onClick={() => setRailCollapsed((v) => !v)}
+                    aria-label={
+                      railCollapsed
+                        ? t("agents.ui.expandRail")
+                        : t("agents.ui.collapseRail")
+                    }
+                    className={
+                      railCollapsed
+                        ? "inline-flex h-9 w-9 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-200/65 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-100"
+                        : "btn btn-xs btn-ghost px-1.5"
+                    }
                   >
-                    <Puzzle
-                      className={
-                        agentRailCollapsed
-                          ? "h-3.5 w-3.5 shrink-0 @3xl:h-[18px] @3xl:w-[18px]"
-                          : "h-3.5 w-3.5 shrink-0"
-                      }
-                      aria-hidden="true"
-                    />
-                    <span className={agentRailCollapsed ? "@3xl:hidden" : ""}>
-                      <span className="@3xl:hidden">{t("agents.ui.pluginTab")}</span>
-                      <span className="hidden @3xl:inline">
-                        {t("agents.ui.pluginManageExtend")}
-                      </span>
-                    </span>
+                    {railCollapsed ? (
+                      <PanelLeftOpen className="h-4 w-4" />
+                    ) : (
+                      <PanelLeftClose className="h-3.5 w-3.5" />
+                    )}
                   </button>
                 </Tooltip>
               </div>
-            )}
-          </div>
-        </aside>
 
-      {/* 当前选中 Agent 的固定顶栏 + 固定订阅工具栏 + 独立滚动工作区 */}
-      {activeBinding && (
-        <section
-          aria-label={t("agents.ui.workspaceTitle", { name: activeBinding.name })}
-          className="@container/studio flex min-h-0 min-w-0 flex-1 flex-col bg-white dark:bg-zinc-900/90"
-        >
-          {/* A. 固定顶栏：Agent 身份、自适应单排主操作与底边下划线 3 分区 Tab */}
-          <section className="shrink-0 border-b border-zinc-200/80 bg-white px-3.5 pt-2 dark:border-zinc-800 dark:bg-zinc-900">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-1 items-center gap-2">
-                <AgentBrandIcon agentId={activeBinding.agentId} size="sm" />
-                <div className="min-w-0 flex-1">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <h2 className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                      {activeBinding.name}
-                    </h2>
-                    <span className="hidden shrink-0 font-mono text-label-xs text-zinc-400 @xl/studio:inline">
-                      v{activeBinding.version}
-                    </span>
-                    {libraryLoading ? (
-                      <span className="badge badge-neutral">
-                        {t("agents.ui.readingShort")}
-                      </span>
-                    ) : (
-                      renderStatusBadge(activeBinding.status, true)
-                    )}
-                    <span
-                      className={`badge hidden shrink-0 @lg/studio:inline-flex ${WIRE_PROTOCOL_META[activeBinding.protocol]?.badgeClass ?? "badge-neutral"}`}
-                    >
-                      {WIRE_PROTOCOL_META[activeBinding.protocol]?.label ?? activeBinding.protocol}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 flex items-center gap-2 truncate text-label-xs text-zinc-500 dark:text-zinc-400">
-                    <code className="truncate font-mono">{activeBinding.configPath}</code>
-                    {activeBinding.lastHitAt && (
-                      <span className="hidden shrink-0 @2xl/studio:inline">
-                        {t("agents.ui.recentCall")}{activeBinding.lastHitAt}
-                      </span>
+              {!railCollapsed && (
+                <>
+                  <div className="relative">
+                    <Search
+                      className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      value={agentSearch}
+                      onChange={(e) => setAgentSearch(e.target.value)}
+                      placeholder={t("agents.ui.searchAgentsPlaceholder")}
+                      className="field-input w-full py-1 pl-8 pr-7 text-xs"
+                    />
+                    {agentSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setAgentSearch("")}
+                        aria-label={t("common.clear")}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
                     )}
                   </div>
-                </div>
-              </div>
 
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  title={t("agents.ui.previewConfigDiff")}
-                  aria-label={t("agents.ui.previewConfigDiff")}
-                  onClick={() =>
-                    setDiffModal({
-                      binding: activeBinding,
-                      actionKind: "preview",
-                      mountedPoolNames: activeBinding.mountedPoolIds
-                        .map((id) => pools.find((p) => p.id === id)?.name)
-                        .filter((n): n is string => Boolean(n)),
-                      defaultModelDisplay: defaultExposedItem?.displayName ?? null,
-                      beforeText: activeBinding.beforeSnippet,
-                      afterText: activeBinding.afterSnippet,
-                    })
-                  }
-                  className="btn btn-xs btn-secondary gap-1"
-                >
-                  <FileCode2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span className="hidden @lg/studio:inline">
-                    {t("agents.ui.previewDiffShort")}
-                  </span>
-                </button>
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        ["all", t("agents.ui.filterAll")],
+                        ["bound", t("agents.workspace.filterBound")],
+                        ["attention", t("agents.workspace.filterAttention")],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setAgentFilter(key)}
+                        className={`chip flex-1 justify-center text-[11px] ${
+                          agentFilter === key ? "chip-active" : ""
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
 
-                {activeBinding.status === "drifted" ? (
+            <div
+              className={`min-h-0 max-h-60 flex-1 space-y-1.5 overflow-x-hidden overflow-y-auto @3xl:max-h-none ${
+                railCollapsed ? "px-1.5 py-2" : "p-2"
+              }`}
+              role="listbox"
+              aria-label={t("agents.workspace.agentsTab")}
+            >
+              {filteredAgents.map((binding) => {
+                const isSelected = activeBinding?.agentId === binding.agentId;
+                const displayName = getAgentDisplayName(binding.agentId, binding.name);
+                const exposedCount = exposedByAgent.get(binding.agentId)?.length ?? 0;
+                const boundPlan =
+                  binding.mountedPoolIds.length > 0
+                    ? pools.find((p) => p.id === binding.mountedPoolIds[0]) ?? null
+                    : null;
+                const statusDot =
+                  binding.status === "drifted"
+                    ? "bg-amber-500"
+                    : boundPlan
+                      ? "bg-emerald-500"
+                      : "bg-zinc-300 dark:bg-zinc-600";
+
+                if (railCollapsed) {
+                  const collapsedTip = `${displayName} · ${boundPlan ? boundPlan.name : t("agents.plan.unboundOption")}`;
+                  return (
+                    <Tooltip key={binding.agentId} content={collapsedTip}>
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        onClick={() => setSelectedAgentId(binding.agentId)}
+                        className={`mx-auto flex h-12 w-12 items-center justify-center rounded-xl border transition ${
+                          isSelected
+                            ? "border-brand-400/80 bg-brand-50/75 shadow-2xs dark:border-brand-500/60 dark:bg-brand-950/40"
+                            : "border-transparent hover:bg-zinc-200/55 dark:hover:bg-zinc-800/60"
+                        }`}
+                      >
+                        <span className="relative inline-flex">
+                          <AgentBrandIcon agentId={binding.agentId} size="md" />
+                          <span
+                            className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-white dark:ring-zinc-900 ${statusDot}`}
+                          />
+                        </span>
+                      </button>
+                    </Tooltip>
+                  );
+                }
+
+                return (
                   <button
+                    key={binding.agentId}
                     type="button"
-                    title={t("agents.repairAndDiffBtn")}
-                    aria-label={t("agents.repairAndDiffBtn")}
-                    onClick={() =>
-                      setDiffModal({
-                        binding: activeBinding,
-                        actionKind: "repair",
-                        nextPoolIds: activeBinding.mountedPoolIds,
-                        mountedPoolNames: activeBinding.mountedPoolIds
-                          .map((id) => pools.find((p) => p.id === id)?.name)
-                          .filter((n): n is string => Boolean(n)),
-                        beforeText: activeBinding.beforeSnippet,
-                        afterText: activeBinding.afterSnippet,
-                      })
-                    }
-                    className="btn btn-xs btn-primary gap-1"
+                    role="option"
+                    aria-selected={isSelected}
+                    onClick={() => setSelectedAgentId(binding.agentId)}
+                    data-testid={`agent-rail-item-${binding.agentId}`}
+                    className={`relative w-full rounded-xl border px-2.5 py-2 text-left transition ${
+                      isSelected
+                        ? "qwt-rail-active border-brand-400/70 bg-brand-50/70 shadow-xs dark:border-brand-500/50 dark:bg-brand-950/35"
+                        : "border-transparent bg-zinc-50/60 hover:border-zinc-200/80 hover:bg-zinc-100/80 dark:bg-zinc-900/45 dark:hover:border-zinc-800 dark:hover:bg-zinc-800/60"
+                    }`}
                   >
-                    <Wrench className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span className="hidden @lg/studio:inline">{t("agents.repairAndDiffBtn")}</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <AgentBrandIcon agentId={binding.agentId} size="xs" />
+                        <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                          {displayName}
+                        </span>
+                      </div>
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${statusDot}`}
+                        aria-hidden="true"
+                      />
+                    </div>
+
+                    <div className="mt-1.5 flex items-center justify-between gap-1.5 text-[11px]">
+                      <span
+                        className={`truncate rounded-md px-1.5 py-0.5 font-medium ${
+                          boundPlan
+                            ? "bg-brand-100/70 text-brand-700 dark:bg-brand-950/70 dark:text-brand-300"
+                            : "bg-zinc-200/70 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
+                        }`}
+                      >
+                        {boundPlan ? boundPlan.name : t("agents.plan.unboundOption")}
+                      </span>
+                      <span className="shrink-0 font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                        {exposedCount > 0 ? `${exposedCount}m` : "—"}
+                      </span>
+                    </div>
                   </button>
-                ) : activeBinding.agentId === "opencode" ? (
-                  <span
-                    className="hidden text-label-xs text-zinc-400 @lg/studio:inline"
-                    title={t("agents.ui.opencodeTerminalHint")}
-                  >
-                    {t("agents.ui.nextLaunch")}
-                  </span>
-                ) : !activeBinding.installed ? (
-                  <span
-                    className="hidden text-label-xs text-zinc-400 @lg/studio:inline"
-                    title={t("agents.ui.clientNotInstalled")}
-                  >
-                    {t("agents.ui.notInstalled")}
-                  </span>
+                );
+              })}
+            </div>
+
+            {onOpenPluginSettings && (
+              <div className="shrink-0 border-t border-zinc-200/60 p-2 dark:border-white/[0.06]">
+                {railCollapsed ? (
+                  <Tooltip content={t("agents.ui.managePlugins")}>
+                    <button
+                      type="button"
+                      onClick={onOpenPluginSettings}
+                      data-testid="agent-rail-plugins-btn"
+                      aria-label={t("agents.ui.managePlugins")}
+                      className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl text-zinc-500 transition hover:bg-zinc-200/65 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-100"
+                    >
+                      <Puzzle className="h-[18px] w-[18px]" aria-hidden="true" />
+                    </button>
+                  </Tooltip>
                 ) : (
                   <button
                     type="button"
-                    onClick={() => void restartAgentClient(activeBinding.agentId)}
-                    disabled={restartingAgentId === activeBinding.agentId}
-                    aria-busy={restartingAgentId === activeBinding.agentId}
-                    title={t("agents.ui.reloadForConfig", {
-                      action: activeBinding.running
-                        ? t("agents.ui.restart")
-                        : t("agents.ui.start"),
-                      name: activeBinding.name,
-                    })}
-                    aria-label={t("agents.ui.reloadAria", {
-                      action: activeBinding.running
-                        ? t("agents.ui.restart")
-                        : t("agents.ui.start"),
-                      name: activeBinding.name,
-                    })}
-                    className="btn btn-xs btn-sky-soft gap-1 disabled:cursor-not-allowed disabled:opacity-60"
+                    onClick={onOpenPluginSettings}
+                    data-testid="agent-rail-plugins-btn"
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 transition hover:bg-zinc-200/65 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-100"
                   >
-                    <RotateCcw
-                      className={`h-3 w-3 shrink-0 ${restartingAgentId === activeBinding.agentId ? "animate-spin" : ""}`}
-                      aria-hidden="true"
-                    />
-                    <span className="hidden @lg/studio:inline">
-                      {restartingAgentId === activeBinding.agentId
-                        ? t("common.processing")
-                        : activeBinding.running
-                          ? t("agents.ui.restart")
-                          : t("agents.ui.start")}
+                    <span className="inline-flex items-center gap-2">
+                      <Puzzle className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t("agents.ui.managePlugins")}</span>
                     </span>
+                    <ArrowRight className="h-3 w-3 opacity-50" aria-hidden="true" />
                   </button>
                 )}
-
-                <OverflowMenu
-                  label={t("agents.ui.moreActionsAria", { name: activeBinding.name })}
-                  items={[
-                    ...(activeBinding.mountedPoolIds.length > 0
-                      ? [
-                          {
-                            label: t("agents.ui.unbindAllRestore"),
-                            icon: Unlink,
-                            danger: true,
-                            onSelect: () => openDiffForMountChange(activeBinding, []),
-                          },
-                        ]
-                      : []),
-                    {
-                      label: t("agents.ui.forceClearWrites"),
-                      icon: Trash2,
-                      danger: true,
-                      onSelect: () =>
-                        setClearConfirm({ mode: "force", agentId: activeBinding.agentId }),
-                    },
-                  ]}
-                />
-              </div>
-            </div>
-
-            {activeBinding.status === "drifted" && activeBinding.driftReason && (
-              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 tone-warn px-3 py-1.5 text-xs">
-                <div className="flex items-start gap-2">
-                  <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{activeBinding.driftReason}</span>
-                </div>
               </div>
             )}
+          </aside>
 
-            {activeBinding.status === "needs_restart" && activeBinding.restartHint && (
-              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 tone-info px-3 py-1.5 text-xs">
-                <span>{activeBinding.restartHint}</span>
-              </div>
-            )}
-
-            {activeBinding.proxyWarning && (
-              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 tone-warn px-3 py-1.5 text-xs">
-                <span>{activeBinding.proxyWarning}</span>
-                <button
-                  type="button"
-                  onClick={() => copyText("noproxy", noProxyCmd)}
-                  className="btn btn-xs btn-secondary shrink-0 gap-1"
-                >
-                  {copiedId === "noproxy" ? (
-                    <Check className="h-3 w-3 text-emerald-500" aria-hidden="true" />
-                  ) : (
-                    <Copy className="h-3 w-3" aria-hidden="true" />
-                  )}
-                  {t("agents.ui.copyNoProxy")}
-                </button>
-              </div>
-            )}
-
-            {/* 3 分区二级导航 Tab（贴底边下划线 + 右侧全部方案与插件入口） */}
-            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 pt-0.5 dark:border-zinc-800/80">
-              <div
-                ref={subTabListRef}
-                role="tablist"
-                aria-label={t("agents.subTabsAria")}
-                onKeyDown={subTabRoving.onKeyDown}
-                className="relative -mb-px flex flex-wrap items-center gap-1"
-              >
-                {subTabIndicator.ready && (
-                  <span
-                    aria-hidden="true"
-                    style={{
-                      transform: `translateX(${subTabIndicator.left}px)`,
-                      width: subTabIndicator.width,
-                    }}
-                    className="pointer-events-none absolute bottom-0 left-0 h-0.5 rounded-full bg-brand-600 transition-[transform,width] duration-200 ease-[var(--ease-soft)] dark:bg-brand-400"
-                  />
-                )}
-                <button
-                  type="button"
-                  role="tab"
-                  id="agents-tab-models"
-                  data-tab-key="models"
-                  aria-selected={subTab === "models"}
-                  tabIndex={subTabRoving.tabIndexFor("models")}
-                  onClick={() => setSubTab("models")}
-                  className={`inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-1.5 text-xs font-medium transition-colors ${
-                    subTab === "models"
-                      ? "text-brand-700 dark:text-brand-300"
-                      : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
-                  }`}
-                >
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{t("agents.tabModels")}</span>
-                  <span className="text-label-xs tabular-nums opacity-70">
-                    {activeExposedModels.length}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  role="tab"
-                  id="agents-tab-scheduling"
-                  data-tab-key="scheduling"
-                  aria-selected={subTab === "scheduling"}
-                  tabIndex={subTabRoving.tabIndexFor("scheduling")}
-                  onClick={() => setSubTab("scheduling")}
-                  className={`inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-1.5 text-xs font-medium transition-colors ${
-                    subTab === "scheduling"
-                      ? "text-brand-700 dark:text-brand-300"
-                      : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
-                  }`}
-                >
-                  <Crown className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{t("agents.tabScheduling")}</span>
-                  <span className="text-label-xs tabular-nums opacity-70">
-                    {toolAccounts.filter((a) => a.enabled).length}/{toolAccounts.length}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  role="tab"
-                  id="agents-tab-connection"
-                  data-tab-key="connection"
-                  aria-selected={subTab === "connection"}
-                  tabIndex={subTabRoving.tabIndexFor("connection")}
-                  onClick={() => setSubTab("connection")}
-                  className={`inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-1.5 text-xs font-medium transition-colors ${
-                    subTab === "connection"
-                      ? "text-brand-700 dark:text-brand-300"
-                      : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
-                  }`}
-                >
-                  <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{t("agents.ui.connectionSettings")}</span>
-                </button>
-              </div>
-
-              {(subTab === "models" || subTab === "scheduling") && (() => {
-                const globalItems =
-                  subTab === "models"
-                    ? [
-                        ...(configuredToolIds.length > 1
-                          ? [
-                              {
-                                label: t("agents.ui.syncAllSubscriptions", {
-                                  count: configuredToolIds.length,
-                                }),
-                                icon: CopyCheck,
-                                onSelect: () =>
-                                  syncAllToolModelPlansToAllAgents(activeBinding.agentId),
-                              },
-                            ]
-                          : []),
-                        ...modelPlanGlobalSources.map((source) => ({
-                          label: t("agents.ui.copyAllFrom", {
-                            name: source.name,
-                            count: source.toolCount,
-                          }),
-                          icon: Copy,
-                          onSelect: () =>
-                            copyAgentAllToolModelPlans(source.agentId, activeBinding.agentId),
-                        })),
-                      ]
-                    : [];
-                if (globalItems.length === 0 && !onOpenPluginSettings) return null;
-                return (
-                  <div className="flex shrink-0 items-center gap-1.5 pb-1">
-                    {globalItems.length > 0 && (
-                      <OverflowMenu
-                        display="text"
-                        label={t("agents.ui.allPlans")}
-                        items={globalItems}
-                      />
-                    )}
-                    {onOpenPluginSettings && (
-                      <button
-                        type="button"
-                        onClick={onOpenPluginSettings}
-                        title={t("agents.ui.goPluginManageSubscriptions")}
-                        className="inline-flex items-center gap-1 rounded-lg border border-dashed border-zinc-300 bg-zinc-50/70 px-2 py-1 text-xs font-medium text-zinc-600 transition hover:border-brand-500/70 hover:bg-brand-50/50 hover:text-brand-900 dark:border-zinc-700 dark:bg-zinc-900/50 dark:text-zinc-300 dark:hover:border-brand-400/60 dark:hover:bg-brand-500/10 dark:hover:text-brand-100"
-                      >
-                        <Puzzle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        <span>{t("agents.ui.pluginTab")}</span>
-                      </button>
-                    )}
-                  </div>
-                );
-              })()}
-            </div>
-          </section>
-
-          {/* B0. Agent 级通用调度规则（作用于当前 Agent 下全部订阅工具与 API 厂商，位于工具切换栏上方） */}
-          {subTab === "scheduling" &&
-            (() => {
-              const targetToolId = activeToolId ?? orderedToolIds[0] ?? "";
-              return (
-                <section
-                  aria-label={t("agents.ui.agentSchedulingRulesTitle", {
-                    name: activeBinding.name,
-                  })}
-                  className="shrink-0 border-b border-zinc-200/75 bg-zinc-50/55 px-3.5 py-2.5 dark:border-zinc-800/75 dark:bg-zinc-950/35"
-                >
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                        {t("agents.ui.agentSchedulingRulesTitle", { name: activeBinding.name })}
-                      </span>
-                      <span className="rounded-md border border-zinc-200/80 bg-white/80 px-2 py-0.5 text-label-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-400">
-                        {t("agents.ui.agentSchedulingRulesHint")}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-3 text-label-xs text-zinc-600 dark:text-zinc-400">
-                      <label className="flex cursor-pointer items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={currentSkipActive}
-                          disabled={!targetToolId}
-                          onChange={(e) => {
-                            if (!targetToolId) return;
-                            updateAgentToolRoutingOptions(activeBinding.agentId, targetToolId, {
-                              skipActiveClientAccount: e.target.checked,
-                            });
-                          }}
-                          className="rounded border-zinc-300 text-brand-600 focus:ring-brand-500"
-                        />
-                        <span>{t("agents.ui.skipActiveClient")}</span>
-                      </label>
-
-                      <label className="flex items-center gap-1">
-                        <span>{t("agents.ui.cooldown")}</span>
-                        <select
-                          aria-label={t("agents.ui.cooldownDuration")}
-                          value={currentCooldownSec}
-                          disabled={!targetToolId}
-                          onChange={(e) => {
-                            if (!targetToolId) return;
-                            updateAgentToolRoutingOptions(activeBinding.agentId, targetToolId, {
-                              cooldownSeconds: Number(e.target.value),
-                            });
-                          }}
-                          className="field-input h-7 py-0 pl-2 font-mono text-label-xs"
+          {/* Right Single Scrollable Agent Detail Pane (Zero Sub-tabs, Zero Model Checkboxes, Zero Account Queues) */}
+          {activeBinding && (
+            <section
+              ref={detailScrollRef}
+              className="@container min-h-0 min-w-0 flex-1 overflow-x-hidden bg-[var(--surface-canvas)] @3xl:overflow-y-auto"
+              data-testid="agent-detail-panel"
+            >
+              <div className="mx-auto max-w-5xl space-y-3 p-3.5 pb-6">
+              {/* 1. Agent Header Bar */}
+              <div className="surface-card space-y-2.5 p-3.5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex min-w-0 items-start gap-3">
+                    <AgentBrandIcon agentId={activeBinding.agentId} size="md" />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="truncate text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                          {getAgentDisplayName(activeBinding.agentId, activeBinding.name)}
+                        </h2>
+                        {activeBinding.version && (
+                          <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
+                            v{activeBinding.version}
+                          </span>
+                        )}
+                        <span
+                          className={`badge ${
+                            activeBinding.status === "drifted"
+                              ? "badge-warn"
+                              : activeAgentPool
+                                ? "badge-success"
+                                : "badge-neutral"
+                          }`}
                         >
-                          <option value={30}>30s</option>
-                          <option value={60}>60s</option>
-                          <option value={90}>90s</option>
-                          <option value={120}>120s</option>
-                        </select>
-                      </label>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <div className="grid grid-cols-1 gap-1.5 @lg:grid-cols-2">
-                      {AGENT_STRATEGY_OPTIONS.map((mode) => {
-                        const active = currentStrategy === mode.id;
-                        return (
-                          <button
-                            key={mode.id}
-                            type="button"
-                            aria-pressed={active}
-                            disabled={!targetToolId}
-                            onClick={() => {
-                              if (!targetToolId) return;
-                              updateAgentToolRoutingOptions(activeBinding.agentId, targetToolId, {
-                                strategy: mode.id,
-                              });
-                            }}
-                            className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition disabled:opacity-45 ${
-                              active
-                                ? "border-brand-500 bg-brand-500/10 font-semibold text-brand-900 dark:border-brand-400 dark:text-brand-100"
-                                : "border-zinc-200/80 bg-white/80 text-zinc-700 hover:bg-white dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-300 dark:hover:bg-zinc-900/80"
-                            }`}
-                          >
-                            {t(mode.shortLabelKey)}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <p className="px-0.5 text-label-xs text-zinc-500 dark:text-zinc-400">
-                      {t(activeStrategyDescKey)}
-                    </p>
-                  </div>
-                </section>
-              );
-            })()}
-
-          {/* B. 固定订阅工具切换栏（紧凑自动换行，零横向滚动、不随下方列表滚动） */}
-          {(subTab === "models" || subTab === "scheduling") && renderToolSwitcher()}
-
-          {/* C. 右侧独立滚动内容区（不论左侧栏收起或展开都能正常上下滚动） */}
-          <div ref={panelScopeRef} className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
-          {/* 分区 1：模型配置（全宽订阅模型列表 + 底部实时预览） */}
-          {subTab === "models" &&
-            (activeToolId ? (
-            <div
-              role="tabpanel"
-              id="agents-panel-models"
-              aria-labelledby="agents-tab-models"
-              data-view-root
-              className="space-y-2.5"
-            >
-              {isApiProviderToolId(activeToolId) && toolAccounts.length === 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 tone-warn p-3 text-xs dark:border-amber-400/25">
-                  <span>
-                    {t("agents.ui.apiKeyMissingPrefix")}
-                    {activeToolName}
-                    {t("agents.ui.apiKeyMissingSuffix")}
-                  </span>
-                  {onNavigate && (
-                    <button
-                      type="button"
-                      onClick={() => onNavigate(activeToolId)}
-                      className="btn btn-xs btn-secondary shrink-0 gap-1"
-                    >
-                      {t("agents.ui.goAddKey")}
-                      <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-              )}
-              <section
-                aria-label={t("agents.ui.subscriptionModelPickerAria", {
-                  tool: activeToolName,
-                })}
-                className="flex flex-col justify-between gap-2.5"
-              >
-                <div className="space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                        {t("agents.ui.subscriptionModelsWithTool", {
-                          tool: activeToolName,
-                        })}
-                      </h3>
-                      <span
-                        className={`badge ${
-                          modelSourceBadge.tone === "ok"
-                            ? "border-emerald-500/30 tone-success"
-                            : modelSourceBadge.tone === "info"
-                              ? "border-sky-500/30 tone-info"
-                              : "border-amber-500/30 tone-warn"
-                        }`}
-                        title={
-                          modelSourceBadge.tone === "warn"
-                            ? t("agents.ui.staticCatalogWarning")
-                            : undefined
-                        }
-                      >
-                        {modelSourceBadge.label}
-                      </span>
-                      <span
-                        className="text-label-xs text-zinc-500 dark:text-zinc-400"
-                        title={t("agents.ui.exposeHint", {
-                          tool: activeToolId,
-                          name: activeBinding.name,
-                        })}
-                      >
-                        {t("agents.ui.checkedModels", {
-                          count: enabledBareModelIds.length,
-                          total: toolModelOptions.length,
-                        })}
-                      </span>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {modelPlanCopySources.length > 0 && (
-                        <OverflowMenu
-                          display="text"
-                          label={t("agents.ui.copyThisSubscription")}
-                          items={modelPlanCopySources.map((source) => ({
-                            label: t("agents.ui.sourceWithCount", {
-                              name: source.name,
-                              count: source.modelCount,
-                            }),
-                            icon: Copy,
-                            onSelect: () =>
-                              copyAgentToolModelPlan(
-                                source.agentId,
-                                activeBinding.agentId,
-                                activeToolId
-                              ),
-                          }))}
-                        />
-                      )}
-                      <button
-                        type="button"
-                        disabled={scopeNotSelectable || enabledBareModelIds.length === 0}
-                        onClick={() =>
-                          syncAgentToolModelPlanToAllAgents(activeBinding.agentId, activeToolId)
-                        }
-                        className="btn btn-xs btn-secondary gap-1 disabled:opacity-45"
-                        title={t("agents.ui.syncThisHint")}
-                      >
-                        <CopyCheck className="h-3 w-3 text-brand-500" aria-hidden="true" />
-                        {t("agents.ui.syncThis")}
-                      </button>
-                      {presetAvailable &&
-                        modelSourceBadge.tone === "warn" &&
-                        toolAccountsForScope[0] && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              applyAccountPresetModels(toolAccountsForScope[0].accountId)
-                            }
-                            className="btn btn-xs btn-primary gap-1"
-                            title={t("agents.ui.applyPresetHint")}
-                          >
-                            <Sparkles className="h-3 w-3" aria-hidden="true" />
-                            {t("agents.ui.applyPreset")}
-                          </button>
-                        )}
-                      <button
-                        type="button"
-                        disabled={isRefreshingModels}
-                        onClick={() => void refreshUpstreamModels()}
-                        className="btn btn-xs btn-secondary gap-1"
-                        title={t("agents.ui.refreshAllHint")}
-                        aria-label={t("agents.ui.refreshAllTitle")}
-                      >
-                        <RefreshCw
-                          className={`h-3 w-3 ${isRefreshingModels ? "animate-spin" : ""}`}
-                          aria-hidden="true"
-                        />
-                        {t("agents.ui.refreshAll")}
-                      </button>
-                    </div>
-                  </div>
-
-                  {gatewayUnsupported && (
-                    <div className="flex flex-wrap items-start gap-2 rounded-xl border border-amber-500/25 tone-warn px-3 py-2 text-label-xs leading-relaxed">
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span className="min-w-0 flex-1">
-                        <strong className="font-medium">
-                          {activeToolName} {t("agents.ui.gatewayUnsupported")}
-                        </strong>
-                        {gatewayUnsupportedReason(activeToolId)}
-                        {t("agents.ui.catalogClientOnly")}
-                      </span>
-                    </div>
-                  )}
-
-                  {!gatewayUnsupported && scopeReadonly && activeToolId === "codearts" && (
-                    <div className="flex flex-wrap items-start gap-2 rounded-xl border border-sky-500/25 tone-info px-3 py-2 text-label-xs leading-relaxed">
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span className="min-w-0 flex-1">
-                        {t("agents.ui.codeartsReadonlyPrefix")}
-                        <strong className="font-medium">
-                          {t("agents.ui.codeartsReadonlyStrong")}
-                        </strong>
-                        {t("agents.ui.codeartsReadonlySuffix")}
-                      </span>
-                    </div>
-                  )}
-
-                  {/* 搜索、快速筛选与批量勾选合并为单条紧凑工作栏 */}
-                  <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-zinc-200/70 bg-zinc-50/75 p-1.5 dark:border-zinc-800/80 dark:bg-zinc-950/45">
-                    {(toolModelOptions.length > 8 || Boolean(modelSearch)) && (
-                      <div className="relative min-w-[150px] flex-1">
-                        <Search
-                          className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
-                          aria-hidden="true"
-                        />
-                        <input
-                          type="text"
-                          aria-label={t("agents.searchModelsAria")}
-                          value={modelSearch}
-                          onChange={(e) => setModelSearch(e.target.value)}
-                          placeholder={t("agents.searchModelsPlaceholder")}
-                          className="field-input w-full bg-white py-1 pr-7 pl-8 focus:bg-white dark:bg-zinc-900/80"
-                        />
-                        {modelSearch && (
-                          <button
-                            type="button"
-                            aria-label={t("common.clearSearch")}
-                            onClick={() => setModelSearch("")}
-                            className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-                          >
-                            <X className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                        )}
+                          {activeBinding.status === "drifted"
+                            ? t("agents.status.drift")
+                            : activeAgentPool
+                              ? t("agents.status.bound")
+                              : t("agents.status.unbound")}
+                        </span>
+                        <span className="badge badge-neutral font-mono">
+                          {WIRE_PROTOCOL_META[activeBinding.protocol]?.label ??
+                            activeBinding.protocol}
+                        </span>
                       </div>
-                    )}
-
-                    <SegmentedControl
-                      size="sm"
-                      ariaLabel={t("agents.modelSectionAria", { name: activeToolName })}
-                      value={modelQuickFilter}
-                      onChange={(next) =>
-                        setModelQuickFilter(next as "all" | "checked" | "low_rate" | "flagship")
-                      }
-                      className="max-w-full overflow-x-auto"
-                      itemClassName="whitespace-nowrap"
-                      options={[
-                        { value: "all", label: t("plugins.filterAll", { count: filterCounts.all }) },
-                        { value: "checked", label: t("agents.selectedCountBtn", { count: filterCounts.checked }) },
-                        { value: "low_rate", label: `${t("agents.selectFreeLow")} (${filterCounts.lowRate})` },
-                        { value: "flagship", label: `${t("agents.ui.filterFlagship")} (${filterCounts.flagship})` },
-                      ]}
-                    />
-
-                    <span
-                      aria-hidden="true"
-                      className="hidden h-4 w-px bg-zinc-200/80 @4xl:block dark:bg-zinc-800"
-                    />
-
-                    <div
-                      role="toolbar"
-                      aria-label={t("agents.ui.modelBulkToolbarAria")}
-                      className="flex flex-wrap items-center gap-1"
-                    >
-                      <button
-                        type="button"
-                        disabled={scopeNotSelectable}
-                        onClick={() => {
-                          const pool =
-                            modelSearch || modelQuickFilter !== "all"
-                              ? filteredToolModels
-                              : toolModelOptions;
-                          selectAllAgentToolModels(
-                            activeBinding.agentId,
-                            activeToolId,
-                            pool
-                              .filter((m) => !splitModelTierId(m.id).tierKey)
-                              .map((m) => m.id)
-                          );
-                        }}
-                        className="btn btn-xs btn-ghost gap-1 text-zinc-700 hover:bg-white dark:text-zinc-200 dark:hover:bg-zinc-800"
-                      >
-                        <CheckSquare className="h-3 w-3 text-brand-600 dark:text-brand-400" aria-hidden="true" />
-                        {t("agents.selectAllCurrent")}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={scopeNotSelectable}
-                        onClick={() =>
-                          selectLowRateAgentToolModels(activeBinding.agentId, activeToolId)
-                        }
-                        className="btn btn-xs btn-ghost gap-1 text-zinc-700 hover:bg-white dark:text-zinc-200 dark:hover:bg-zinc-800"
-                      >
-                        <Flame className="h-3 w-3 text-emerald-500" aria-hidden="true" />
-                        {t("agents.selectFreeLow")}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={scopeNotSelectable}
-                        onClick={() =>
-                          invertAgentToolModels(
-                            activeBinding.agentId,
-                            activeToolId,
-                            modelSearch || modelQuickFilter !== "all"
-                              ? filteredToolModels.map((m) => m.id)
-                              : undefined
-                          )
-                        }
-                        className="btn btn-xs btn-ghost text-zinc-700 hover:bg-white dark:text-zinc-200 dark:hover:bg-zinc-800"
-                      >
-                        {t("agents.ui.invertSelection")}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={scopeNotSelectable || enabledBareModelIds.length === 0}
-                        onClick={() =>
-                          clearAgentToolModels(activeBinding.agentId, activeToolId)
-                        }
-                        className="btn btn-xs btn-ghost text-rose-600 hover:bg-rose-50 disabled:opacity-45 dark:text-rose-400 dark:hover:bg-rose-950/40"
-                      >
-                        {t("agents.clearTool")}
-                      </button>
+                      <p className="mt-1 truncate font-mono text-label-xs text-zinc-500 dark:text-zinc-400">
+                        {activeBinding.configPath}
+                      </p>
                     </div>
                   </div>
 
-                  {/* 双列宽松模型复选列表 */}
-                  <div className="grid grid-cols-1 gap-1.5 @2xl:grid-cols-2">
-                    {filteredToolModels.length === 0 ? (
-                      toolModelOptions.length === 0 ? (
-                        <div className="col-span-full flex flex-col items-center gap-2 rounded-xl border border-dashed border-zinc-200 py-8 text-center dark:border-zinc-800">
-                          <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                            {activeToolName} {t("agents.ui.noCatalog")}
-                          </span>
-                          <span className="text-label-xs text-zinc-400">
-                            {t("agents.ui.noCatalogHint")}
-                          </span>
-                          <div className="flex flex-wrap items-center justify-center gap-1.5">
-                            {presetAvailable && toolAccountsForScope[0] && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  applyAccountPresetModels(toolAccountsForScope[0].accountId)
-                                }
-                                className="btn btn-xs btn-primary gap-1"
-                              >
-                                <Sparkles className="h-3 w-3" aria-hidden="true" />
-                                {t("agents.ui.applyPreset")}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="col-span-full rounded-xl border border-dashed border-zinc-200 py-8 text-center text-xs text-zinc-400 dark:border-zinc-800">
-                          {t("agents.ui.noMatchingModels")}
-                        </div>
-                      )
-                    ) : (
-                      (() => {
-                        const groupedModels: Array<{
-                          baseId: string;
-                          items: typeof filteredToolModels;
-                        }> = [];
-                        const groupMap = new Map<string, (typeof groupedModels)[number]>();
-                        for (const opt of filteredToolModels) {
-                          const { baseId } = splitModelTierId(opt.id);
-                          let grp = groupMap.get(baseId);
-                          if (!grp) {
-                            grp = { baseId, items: [] };
-                            groupMap.set(baseId, grp);
-                            groupedModels.push(grp);
-                          }
-                          grp.items.push(opt);
-                        }
-
-                        const isOptDefault = (optId: string) => {
-                          const legacyFirstTool = activeAgentPool?.members.find(
-                            (m) => m.enabled && m.supportedModels.includes(optId)
-                          )?.toolId;
-                          return (
-                            Boolean(defaultExposedItem) &&
-                            (defaultExposedItem!.modelId === formatScopedModelId(activeToolId, optId) ||
-                              (splitScopedModelId(defaultExposedItem!.modelId).toolId === null &&
-                                defaultExposedItem!.modelId === optId &&
-                                legacyFirstTool === activeToolId))
-                          );
-                        };
-
-                        return groupedModels.map((grp) => {
-                          if (grp.items.length === 1) {
-                            const opt = grp.items[0];
-                            const checked = enabledModelSet.has(opt.id);
-                            const isCurrentDefault = isOptDefault(opt.id);
-
-                            return (
-                              <div
-                                key={opt.id}
-                                className={`group flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-xs transition ${
-                                  isCurrentDefault
-                                    ? "border-amber-500/50 bg-amber-500/[0.07] dark:border-amber-400/40"
-                                    : checked
-                                      ? "border-brand-500/45 bg-brand-500/[0.04] dark:border-brand-400/40"
-                                      : "border-zinc-200/80 bg-white hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900/60"
-                                }`}
-                              >
-                                <button
-                                  type="button"
-                                  role="checkbox"
-                                  aria-checked={checked}
-                                  aria-label={t("agents.ui.selectModelAria", {
-                                    model: opt.displayName,
-                                  })}
-                                  disabled={scopeNotSelectable}
-                                  title={
-                                    scopeNotSelectable
-                                      ? gatewayUnsupported
-                                        ? t("agents.ui.notGatewayRouted")
-                                        : t("agents.ui.readonlyCredentials")
-                                      : undefined
-                                  }
-                                  onClick={() => {
-                                    const next = checked
-                                      ? enabledBareModelIds.filter((id) => id !== opt.id)
-                                      : [...enabledBareModelIds, opt.id];
-                                    setAgentToolModels(activeBinding.agentId, activeToolId, next);
-                                  }}
-                                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                                >
-                                  <span
-                                    className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
-                                      checked
-                                        ? "border-brand-600 bg-brand-600 text-white dark:border-brand-400 dark:bg-brand-400 dark:text-zinc-950"
-                                        : "border-zinc-300 bg-white dark:border-zinc-600 dark:bg-zinc-900"
-                                    }`}
-                                  >
-                                    {checked && <Check className="h-3 w-3 animate-check-pop" aria-hidden="true" />}
-                                  </span>
-
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center justify-between gap-2">
-                                      <span className="truncate font-mono text-body font-semibold text-zinc-900 dark:text-zinc-100">
-                                        {opt.displayName}
-                                      </span>
-                                      {opt.isFree ? (
-                                        <span className="shrink-0 text-label-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                                          {t("agents.ui.free")}
-                                        </span>
-                                      ) : typeof opt.creditMultiplier === "number" ? (
-                                        <span
-                                          className={`shrink-0 text-label-xs font-medium tabular-nums ${
-                                            opt.creditMultiplier <= 0.2
-                                              ? "text-sky-700 dark:text-sky-300"
-                                              : "text-zinc-500 dark:text-zinc-400"
-                                          }`}
-                                        >
-                                          {opt.creditMultiplier}×
-                                        </span>
-                                      ) : null}
-                                    </div>
-                                    <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-label-xs text-zinc-500 dark:text-zinc-400">
-                                      <span>{opt.family}</span>
-                                      {(() => {
-                                        const spec = formatModelSpec(opt);
-                                        const isTiered = hasDistinctContextTiers(opt);
-                                        return spec ? (
-                                          <span
-                                            className={
-                                              isTiered
-                                                ? "font-medium tabular-nums text-violet-700 dark:text-violet-300"
-                                                : "tabular-nums"
-                                            }
-                                            title={formatModelSpecTitle(opt) ?? spec}
-                                          >
-                                            · {spec}
-                                          </span>
-                                        ) : null;
-                                      })()}
-                                      {opt.source === "manual" ? (
-                                        <span
-                                          className="font-medium text-sky-700 dark:text-sky-300"
-                                          title={t("agents.ui.sourceManualDesc")}
-                                        >
-                                          · {t("agents.ui.sourceManual")}
-                                        </span>
-                                      ) : opt.source === "preset" ? (
-                                        <span
-                                          className="font-medium text-indigo-700 dark:text-indigo-300"
-                                          title={t("agents.ui.sourcePresetDesc")}
-                                        >
-                                          · {t("agents.ui.sourcePreset")}
-                                        </span>
-                                      ) : opt.source === "client" ? (
-                                        <span
-                                          className="font-medium text-teal-700 dark:text-teal-300"
-                                          title={t("agents.ui.sourceClientDesc")}
-                                        >
-                                          · {t("agents.ui.sourceClient")}
-                                        </span>
-                                      ) : opt.source !== "live" && !allModelsUnprobed ? (
-                                        <span
-                                          className="font-medium text-amber-700 dark:text-amber-300"
-                                          title={t("agents.ui.sourceCacheDesc")}
-                                        >
-                                          · {t("agents.ui.sourceUnprobed")}
-                                        </span>
-                                      ) : null}
-                                    </div>
-                                  </div>
-                                </button>
-
-                                {isCurrentDefault ? (
-                                  <span className="inline-flex shrink-0 items-center gap-1 rounded-lg tone-warn px-2 py-1 text-label-xs font-semibold">
-                                    <Star className="h-3 w-3 animate-check-pop fill-current" aria-hidden="true" />
-                                    {t("agents.ui.defaultModel")}
-                                  </span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    disabled={scopeNotSelectable}
-                                    onClick={() =>
-                                      setAgentDefaultToolModel(
-                                        activeBinding.agentId,
-                                        activeToolId,
-                                        opt.id
-                                      )
-                                    }
-                                    className="shrink-0 rounded-lg px-2 py-1 text-label-xs font-medium text-zinc-400 opacity-0 transition-[opacity,background-color,color] duration-150 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-brand-500/10 hover:text-brand-700 disabled:opacity-40 disabled:hover:bg-transparent dark:text-zinc-500 dark:hover:text-brand-300"
-                                  >
-                                    {t("agents.ui.setDefault")}
-                                  </button>
-                                )}
-                              </div>
-                            );
-                          }
-
-                          // 多档位模型（例如标准 116K + MAX 1M）：合并为单张卡片，内嵌独立档位勾选与默认切换
-                          const primaryOpt =
-                            grp.items.find((o) => !splitModelTierId(o.id).tierKey) ?? grp.items[0];
-                          const anyChecked = grp.items.some((o) => enabledModelSet.has(o.id));
-                          const defaultTierOpt = grp.items.find((o) => isOptDefault(o.id));
-                          const preferredDefaultOpt =
-                            grp.items.find((o) => enabledModelSet.has(o.id)) ?? primaryOpt;
-
-                          return (
-                            <div
-                              key={grp.baseId}
-                              className={`group flex flex-col gap-1.5 rounded-xl border px-2.5 py-2 text-xs transition ${
-                                defaultTierOpt
-                                  ? "border-amber-500/50 bg-amber-500/[0.07] dark:border-amber-400/40"
-                                  : anyChecked
-                                    ? "border-brand-500/45 bg-brand-500/[0.04] dark:border-brand-400/40"
-                                    : "border-zinc-200/80 bg-white hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900/60"
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                                  <span className="truncate font-mono font-semibold text-zinc-900 dark:text-zinc-100">
-                                    {primaryOpt.displayName}
-                                  </span>
-                                  <span className="badge badge-neutral">
-                                    {primaryOpt.family}
-                                  </span>
-                                  {primaryOpt.isFree ? (
-                                    <span className="rounded tone-success px-1.5 py-0.5 text-label-xs font-medium">
-                                      {t("agents.ui.free")}
-                                    </span>
-                                  ) : typeof primaryOpt.creditMultiplier === "number" ? (
-                                    <span
-                                      className={`rounded px-1.5 py-0.5 font-mono text-label-xs tabular-nums ${
-                                        primaryOpt.creditMultiplier <= 0.2
-                                          ? "tone-info"
-                                          : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
-                                      }`}
-                                    >
-                                      {primaryOpt.creditMultiplier}×
-                                    </span>
-                                  ) : null}
-                                </div>
-
-                                {defaultTierOpt ? (
-                                  <span className="inline-flex shrink-0 items-center gap-1 rounded-lg tone-warn px-2 py-0.5 text-label-xs font-semibold">
-                                    <Star className="h-3 w-3 animate-check-pop fill-current" aria-hidden="true" />
-                                    {t("agents.ui.defaultModel")}
-                                  </span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    disabled={scopeNotSelectable}
-                                    onClick={() =>
-                                      setAgentDefaultToolModel(
-                                        activeBinding.agentId,
-                                        activeToolId,
-                                        preferredDefaultOpt.id
-                                      )
-                                    }
-                                    className="shrink-0 rounded-lg px-2 py-0.5 text-label-xs font-medium text-zinc-400 transition hover:bg-brand-500/10 group-hover:text-brand-700 disabled:opacity-40 disabled:hover:bg-transparent dark:text-zinc-500 dark:group-hover:text-brand-300"
-                                  >
-                                    {t("agents.ui.setDefault")}
-                                  </button>
-                                )}
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {grp.items.map((tierOpt) => {
-                                  const { tierKey } = splitModelTierId(tierOpt.id);
-                                  const isMax = tierKey === "max";
-                                  const checked = enabledModelSet.has(tierOpt.id);
-                                  const isTierDefault = isOptDefault(tierOpt.id);
-                                  const ctxLabel = formatTokenCount(tierOpt.contextWindow);
-                                  const tierTitle = isMax
-                                    ? t("agents.ui.tierMax")
-                                    : t("agents.ui.tierStandard");
-                                  const pillText = ctxLabel
-                                    ? `${tierTitle} ${ctxLabel}`
-                                    : tierTitle;
-
-                                  return (
-                                    <div key={tierOpt.id} className="inline-flex items-center gap-0.5">
-                                      <button
-                                        type="button"
-                                        role="checkbox"
-                                        aria-checked={checked}
-                                        aria-label={t("agents.ui.selectModelAria", {
-                                          model: tierOpt.displayName,
-                                        })}
-                                        disabled={scopeNotSelectable}
-                                        title={formatModelSpecTitle(tierOpt)}
-                                        onClick={() => {
-                                          const next = checked
-                                            ? enabledBareModelIds.filter((id) => id !== tierOpt.id)
-                                            : [...enabledBareModelIds, tierOpt.id];
-                                          setAgentToolModels(activeBinding.agentId, activeToolId, next);
-                                        }}
-                                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-label-xs font-medium transition ${
-                                          checked
-                                            ? isMax
-                                              ? "border-violet-500/50 bg-violet-500/12 text-violet-900 dark:border-violet-400/50 dark:bg-violet-500/20 dark:text-violet-100"
-                                              : "border-brand-500/50 tone-brand dark:border-brand-400/50"
-                                            : "border-zinc-200/90 bg-zinc-50/70 text-zinc-600 hover:border-zinc-300 hover:bg-zinc-100 dark:border-zinc-700/80 dark:bg-zinc-800/60 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:bg-zinc-700/70"
-                                        }`}
-                                      >
-                                        <span
-                                          className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition ${
-                                            checked
-                                              ? isMax
-                                                ? "border-violet-600 bg-violet-600 text-white dark:border-violet-400 dark:bg-violet-400 dark:text-zinc-950"
-                                                : "border-brand-600 bg-brand-600 text-white dark:border-brand-400 dark:bg-brand-400 dark:text-zinc-950"
-                                              : "border-zinc-300 bg-white dark:border-zinc-600 dark:bg-zinc-900"
-                                          }`}
-                                        >
-                                          {checked && (
-                                            <Check className="h-2.5 w-2.5 animate-check-pop" aria-hidden="true" />
-                                          )}
-                                        </span>
-                                        <span className="tabular-nums">{pillText}</span>
-                                        {isTierDefault && (
-                                          <Star
-                                            className="h-2.5 w-2.5 fill-amber-500 text-amber-500"
-                                            aria-label={t("agents.ui.defaultTierShort")}
-                                          />
-                                        )}
-                                      </button>
-                                      {checked && !isTierDefault && defaultTierOpt && (
-                                        <button
-                                          type="button"
-                                          disabled={scopeNotSelectable}
-                                          title={t("agents.ui.setDefault")}
-                                          aria-label={`${t("agents.ui.setDefault")} ${tierOpt.displayName}`}
-                                          onClick={() =>
-                                            setAgentDefaultToolModel(
-                                              activeBinding.agentId,
-                                              activeToolId,
-                                              tierOpt.id
-                                            )
-                                          }
-                                          className="rounded p-1 text-zinc-400 transition hover:bg-amber-500/15 hover:text-amber-600 dark:hover:text-amber-300"
-                                        >
-                                          <Star className="h-3 w-3" aria-hidden="true" />
-                                        </button>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          );
-                        });
-                      })()
-                    )}
-                  </div>
-                </div>
-              </section>
-            </div>
-            ) : (
-              <NoSubscriptionAssets
-                agentName={activeBinding?.name ?? t("agents.ui.thisApp")}
-                loading={libraryLoading}
-                onNavigate={onNavigate}
-              />
-            ))}
-
-          {/* 分区 2：账号调度（紧凑策略分段 + 主备顺位队列） */}
-          {subTab === "scheduling" &&
-            (activeToolId ? (
-            <div
-              role="tabpanel"
-              id="agents-panel-scheduling"
-              aria-labelledby="agents-tab-scheduling"
-              data-view-root
-              className="space-y-3"
-            >
-              {isApiProviderToolId(activeToolId) && toolAccounts.length === 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 tone-warn p-3 text-xs dark:border-amber-400/25">
-                  <span>{t("agents.ui.apiKeyMissingScheduling")}</span>
-                  {onNavigate && (
-                    <button
-                      type="button"
-                      onClick={() => onNavigate(activeToolId)}
-                      className="btn btn-xs btn-secondary shrink-0 gap-1"
-                    >
-                      {t("agents.ui.goAddKey")}
-                      <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-              )}
-              <section
-                aria-label={t("agents.ui.schedulingTitle", { tool: activeToolName })}
-                className="flex flex-col gap-3.5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-1.5">
-                      <Crown className="h-4 w-4 text-amber-500" aria-hidden="true" />
-                      <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                        {activeToolName} {t("agents.ui.accountScheduling")}
-                      </h3>
-                      <span className="badge badge-info">
-                        {t("agents.ui.enabledCount", {
-                          enabled: toolAccounts.filter((a) => a.enabled).length,
-                          total: toolAccounts.length,
-                        })}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 text-label-xs text-zinc-500 dark:text-zinc-400">
-                      {t("agents.ui.schedulingScopeHint")} {activeBinding.name}
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={toolAccounts.length === 0}
-                    onClick={() =>
-                      syncToolScheduleToAllAgents(activeBinding.agentId, activeToolId)
-                    }
-                    className="btn btn-xs btn-secondary gap-1 disabled:opacity-45"
-                  >
-                    <CopyCheck className="h-3 w-3 text-brand-500" aria-hidden="true" />
-                    {t("agents.ui.syncAllAgents")}
-                  </button>
-                </div>
-
-                {/* 账号批量操作 */}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200/80 bg-zinc-50/75 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950/45">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      disabled={toolAccounts.length === 0}
-                      onClick={() =>
-                        setAllAgentToolAccountsEnabled(activeBinding.agentId, activeToolId, false)
-                      }
-                      className="btn btn-xs btn-secondary gap-1 disabled:opacity-45"
+                      onClick={() => openDiffModalForAgent(activeBinding, "preview")}
+                      className="btn btn-xs btn-secondary gap-1"
                     >
-                      <Check className="h-3 w-3 text-emerald-500" aria-hidden="true" />
-                      {t("agents.enableAll")}
+                      <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      {t("agents.ui.previewDiff")}
                     </button>
-                    <button
-                      type="button"
-                      disabled={toolAccounts.length === 0}
-                      onClick={() =>
-                        setAllAgentToolAccountsEnabled(activeBinding.agentId, activeToolId, true)
-                      }
-                      className="btn btn-xs btn-secondary gap-1 disabled:opacity-45"
-                    >
-                      <Square className="h-3 w-3 text-zinc-500" aria-hidden="true" />
-                      {t("agents.enablePrimaryOnly")}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={toolAccounts.length <= 1}
-                      onClick={() =>
-                        sortAgentToolAccountsByQuota(activeBinding.agentId, activeToolId)
-                      }
-                      className="btn btn-xs btn-secondary gap-1 disabled:opacity-45"
-                    >
-                      <ArrowDownWideNarrow className="h-3 w-3 text-sky-500" aria-hidden="true" />
-                      {t("agents.ui.sortByQuota")}
-                    </button>
+
+                    {activeBinding.status === "drifted" && (
+                      <button
+                        type="button"
+                        onClick={() => openDiffModalForAgent(activeBinding, "repair")}
+                        className="btn btn-xs btn-primary gap-1"
+                      >
+                        <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+                        {t("agents.ui.repairDrift")}
+                      </button>
+                    )}
+
+                    {(activeBinding.running || activeBinding.restartHint) && (
+                      <button
+                        type="button"
+                        disabled={restartingAgentId === activeBinding.agentId}
+                        onClick={() => void restartAgentClient(activeBinding.agentId)}
+                        className="btn btn-xs btn-secondary gap-1"
+                      >
+                        <RotateCcw
+                          className={`h-3.5 w-3.5 ${
+                            restartingAgentId === activeBinding.agentId ? "animate-spin" : ""
+                          }`}
+                          aria-hidden="true"
+                        />
+                        {t("agents.ui.restartClient")}
+                      </button>
+                    )}
+
+                    <OverflowMenu
+                      label={t("agents.ui.agentActionsAria")}
+                      items={[
+                        {
+                          label: t("agents.ui.unbindRestore"),
+                          icon: Unlink,
+                          onSelect: () => openDiffModalForAgent(activeBinding, "unbind", []),
+                        },
+                        {
+                          label: t("agents.ui.forceClearThisAgent"),
+                          icon: Trash2,
+                          danger: true,
+                          onSelect: () =>
+                            setClearConfirm({
+                              agentId: activeBinding.agentId,
+                              mode: "force",
+                            }),
+                        },
+                      ]}
+                    />
                   </div>
                 </div>
 
-                {/* 有序同工具主备账号队列 */}
-                <div className="grid grid-cols-1 gap-2 @2xl:grid-cols-2">
-                  {toolAccounts.length === 0 ? (
-                    <div className="col-span-full rounded-xl border border-dashed border-zinc-200 py-8 text-center text-xs text-zinc-400 dark:border-zinc-800">
-                      {t("agents.ui.noAccountsImportedPrefix")} {activeToolName}{" "}
-                      {t("agents.ui.noAccountsImportedSuffix")}
-                    </div>
-                  ) : (
-                    toolAccounts.map((acc, idx) => {
-                      const isPrimary = idx === 0;
-                      const cooldownRemain =
-                        acc.cooldownUntilMs && acc.cooldownUntilMs > nowMs
-                          ? Math.ceil((acc.cooldownUntilMs - nowMs) / 1000)
-                          : 0;
-                      const isReadonlyCodeArts = acc.codeArtsMode === "client_readonly";
+                {/* Mini Interlock Topology Strip: Agent → Local Gateway → Active Plan → Upstream Sources */}
+                {(() => {
+                  const activeSourceToolIds = Array.from(
+                    new Set(
+                      activeExposedModels
+                        .map((m) => splitScopedModelId(m.modelId).toolId)
+                        .filter((id): id is string => Boolean(id))
+                    )
+                  );
+                  const linkHealthy = gateway.running && Boolean(activeAgentPool) && activeBinding.status !== "drifted";
+                  return (
+                    <div
+                      aria-hidden="true"
+                      className="flex items-center gap-2 rounded-xl border border-zinc-200/70 bg-zinc-50/70 px-3 py-2 dark:border-white/[0.06] dark:bg-zinc-950/45"
+                    >
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span className="qwt-node qwt-node-sm">
+                          <AgentBrandIcon agentId={activeBinding.agentId} size="xs" />
+                        </span>
+                        <span className="hidden text-label-xs font-medium text-zinc-700 @md:inline dark:text-zinc-300">
+                          {getAgentDisplayName(activeBinding.agentId, activeBinding.name)}
+                        </span>
+                      </div>
 
-                      return (
-                        <div
-                          key={acc.accountId}
-                          className={`rounded-xl border p-3 transition ${
-                            isPrimary
-                              ? "border-brand-500/50 bg-brand-500/[0.05] dark:border-brand-400/45"
-                              : acc.enabled
-                                ? "border-zinc-200/80 bg-white dark:border-zinc-800 dark:bg-zinc-900/60"
-                                : "border-zinc-200/60 bg-zinc-50/70 opacity-70 dark:border-zinc-800/70 dark:bg-zinc-950/40"
-                          }`}
+                      <svg className="h-3 min-w-6 flex-1" viewBox="0 0 64 12" preserveAspectRatio="none">
+                        <line
+                          x1="0"
+                          y1="6"
+                          x2="64"
+                          y2="6"
+                          strokeWidth="1.5"
+                          strokeDasharray="4 4"
+                          className={
+                            linkHealthy
+                              ? "qw-topo-flow stroke-brand-500/80 dark:stroke-brand-400/80"
+                              : activeBinding.status === "drifted"
+                                ? "stroke-amber-500/80"
+                                : "stroke-zinc-300 dark:stroke-zinc-700"
+                          }
+                        />
+                      </svg>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span
+                          className="qwt-node qwt-node-sm"
+                          data-tone={
+                            activeBinding.status === "drifted"
+                              ? "warn"
+                              : gateway.running
+                                ? "brand"
+                                : undefined
+                          }
                         >
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span
-                                  className={`rounded-md px-1.5 py-0.5 text-label-xs font-semibold ${
-                                    isPrimary
-                                      ? "bg-brand-700 text-white dark:bg-brand-400 dark:text-zinc-950"
-                                      : "bg-zinc-200/80 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
-                                  }`}
-                                >
-                                  {isPrimary
-                                    ? t("agents.ui.primaryAccount")
-                                    : t("agents.ui.backupAccount", { index: idx + 1 })}
-                                </span>
-                                <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                                  {accountDisplayLabel(acc, t, qwitchCtx?.adapters)}
-                                </span>
-                                <code className="text-label-xs text-zinc-400">{acc.uidMasked}</code>
-                              </div>
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                        </span>
+                        <span className="font-mono text-[11px] font-medium tabular-nums text-zinc-700 dark:text-zinc-300">
+                          :{gateway.port}
+                        </span>
+                      </div>
 
-                              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-label-xs">
-                                {acc.isActiveOnClient && (
-                                  <span className="rounded tone-warn px-1.5 py-0.5">
-                                    {t("agents.ui.mountedDesktop")}
-                                  </span>
-                                )}
-                                {cooldownRemain > 0 && (
-                                  <span className="rounded tone-danger px-1.5 py-0.5 font-medium">
-                                    {t("agents.ui.coolingSeconds", {
-                                      secs: cooldownRemain,
-                                    })}
-                                  </span>
-                                )}
-                                {isReadonlyCodeArts && (
-                                  <span className="rounded tone-warn px-1.5 py-0.5">
-                                    {t("agents.ui.readonlyClientCreds")}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
+                      <svg className="h-3 min-w-6 flex-1" viewBox="0 0 64 12" preserveAspectRatio="none">
+                        <line
+                          x1="0"
+                          y1="6"
+                          x2="64"
+                          y2="6"
+                          strokeWidth="1.5"
+                          strokeDasharray="4 4"
+                          className={
+                            linkHealthy
+                              ? "qw-topo-flow stroke-brand-500/80 dark:stroke-brand-400/80"
+                              : "stroke-zinc-300 dark:stroke-zinc-700"
+                          }
+                        />
+                      </svg>
 
-                            <div className="flex shrink-0 items-center gap-1">
-                              {!isPrimary && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    promoteAgentToolPrimaryAccount(
-                                      activeBinding.agentId,
-                                      activeToolId,
-                                      acc.accountId
-                                    )
-                                  }
-                                  className="btn btn-xs btn-primary"
-                                >
-                                  {t("agents.ui.setPrimary")}
-                                </button>
-                              )}
-
-                              {toolAccounts.length > 1 && (
-                                <>
-                                  <button
-                                    type="button"
-                                    aria-label={t("agents.ui.moveUpAria", { label: accountDisplayLabel(acc, t, qwitchCtx?.adapters) })}
-                                    disabled={idx === 0}
-                                    onClick={() =>
-                                      reorderAgentToolAccount(
-                                        activeBinding.agentId,
-                                        activeToolId,
-                                        acc.accountId,
-                                        "up"
-                                      )
-                                    }
-                                    className="rounded-lg border border-zinc-200 p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-35 dark:border-zinc-700 dark:hover:bg-zinc-800"
-                                  >
-                                    <ArrowUp className="h-3 w-3" aria-hidden="true" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    aria-label={t("agents.ui.moveDownAria", { label: accountDisplayLabel(acc, t, qwitchCtx?.adapters) })}
-                                    disabled={idx === toolAccounts.length - 1}
-                                    onClick={() =>
-                                      reorderAgentToolAccount(
-                                        activeBinding.agentId,
-                                        activeToolId,
-                                        acc.accountId,
-                                        "down"
-                                      )
-                                    }
-                                    className="rounded-lg border border-zinc-200 p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-35 dark:border-zinc-700 dark:hover:bg-zinc-800"
-                                  >
-                                    <ArrowDown className="h-3 w-3" aria-hidden="true" />
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="mt-2.5 flex items-center justify-between gap-2 text-label-xs">
-                            <div className="flex min-w-0 flex-1 items-center gap-2">
-                              <div
-                                className="ledger-meter w-20 shrink-0"
-                                role="progressbar"
-                                aria-valuenow={Math.round(acc.quotaPercent)}
-                                aria-valuemin={0}
-                                aria-valuemax={100}
-                                aria-label={t("ledger.colWater")}
+                      <div className="flex min-w-0 shrink-0 items-center gap-1.5">
+                        <span
+                          className="qwt-node qwt-node-sm"
+                          data-tone={activeAgentPool ? "brand" : undefined}
+                        >
+                          <Layers className="h-3.5 w-3.5" />
+                        </span>
+                        <span className="max-w-[110px] truncate text-label-xs font-medium text-zinc-700 dark:text-zinc-200">
+                          {activeAgentPool ? activeAgentPool.name : t("agents.plan.unboundOption")}
+                        </span>
+                        {activeSourceToolIds.length > 0 && (
+                          <span className="hidden items-center -space-x-1 @lg:inline-flex">
+                            {activeSourceToolIds.slice(0, 4).map((tid) => (
+                              <span
+                                key={tid}
+                                className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-white ring-1 ring-zinc-200/80 dark:bg-zinc-900 dark:ring-zinc-700"
                               >
-                                <i
-                                  data-tone={
-                                    acc.quotaPercent <= 15
-                                      ? "critical"
-                                      : acc.quotaPercent <= 35
-                                        ? "low"
-                                        : undefined
-                                  }
-                                  style={{ width: `${Math.min(100, Math.max(0, acc.quotaPercent))}%` }}
-                                />
-                              </div>
-                              <span className="truncate font-mono text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400">
-                                {acc.quotaPercent}% ·{" "}
-                                {localizedQuotaText(acc, t)}
+                                <UpstreamMemberIcon toolId={tid} size="xs" className="scale-75" />
+                              </span>
+                            ))}
+                            {activeSourceToolIds.length > 4 && (
+                              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-zinc-200 px-1 font-mono text-[9px] font-semibold text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                                +{activeSourceToolIds.length - 4}
+                              </span>
+                            )}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Alert Banners (Drift / Restart / Proxy) */}
+                {activeBinding.status === "drifted" && activeBinding.driftReason && (
+                  <div className="flex items-start gap-2 rounded-xl border border-amber-500/25 tone-warn px-3 py-2 text-xs">
+                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="flex-1">{activeBinding.driftReason}</span>
+                  </div>
+                )}
+
+                {activeBinding.restartHint && (
+                  <div className="flex items-start gap-2 rounded-xl border border-sky-500/25 tone-info px-3 py-2 text-xs">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="flex-1">{activeBinding.restartHint}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* 2. Card-Based Routing Plan Selector */}
+              <section className="surface-card space-y-3 p-4" data-testid="agent-plan-selector">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="flex items-center gap-1.5 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                      <Layers className="h-4 w-4 text-brand-500" aria-hidden="true" />
+                      {t("agents.workspace.bindPlanSectionTitle")}
+                    </h3>
+                    <p className="mt-0.5 text-label-xs text-zinc-500 dark:text-zinc-400">
+                      {t("agents.workspace.bindPlanSectionDesc")}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openCreatePlanModal(activeAgentPool?.id ?? null, {
+                        bindAfterCreate: true,
+                      })
+                    }
+                    className="btn btn-xs btn-secondary gap-1"
+                    data-testid="agent-new-plan-btn"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    {t("agents.plan.newBtn")}
+                  </button>
+                </div>
+
+                <div
+                  className="grid grid-cols-1 gap-2.5 @lg:grid-cols-2 @4xl:grid-cols-3"
+                  role="radiogroup"
+                  aria-label={t("agents.plan.selectAria")}
+                >
+                  {pools.map((plan) => {
+                    const isSelected = activeAgentPool?.id === plan.id;
+                    const isDefault = plan.id === DEFAULT_PLAN_ID;
+                    const modelCount = countPoolEnabledModels(plan);
+                    const boundAgents = getPlanBoundAgents(plan.id);
+                    const otherBoundAgents = boundAgents.filter(
+                      (b) => b.agentId !== activeBinding.agentId
+                    );
+                    const strategyLabel =
+                      plan.strategy === "quota_first"
+                        ? t("agents.workspace.strategyShortQuota")
+                        : t("agents.workspace.strategyShortOrder");
+
+                    return (
+                      <div
+                        key={plan.id}
+                        data-testid={`plan-card-${plan.id}`}
+                        className={`flex flex-col justify-between rounded-xl border p-3 transition ${
+                          isSelected
+                            ? "border-brand-400 bg-brand-50/55 ring-1 ring-brand-400/30 dark:border-brand-500/70 dark:bg-brand-950/35"
+                            : "border-zinc-200/80 bg-zinc-50/50 hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900/40 dark:hover:border-zinc-700"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={isSelected}
+                          onClick={() => bindAgentToPlan(activeBinding.agentId, plan.id)}
+                          className="w-full text-left"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                                  isSelected
+                                    ? "border-brand-500 bg-brand-500 text-white"
+                                    : "border-zinc-300 dark:border-zinc-600"
+                                }`}
+                              >
+                                {isSelected && <Check className="h-2.5 w-2.5" />}
+                              </span>
+                              <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                                {plan.name}
                               </span>
                             </div>
+                            {isDefault && (
+                              <span className="shrink-0 rounded-full bg-zinc-200/80 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                                {t("agents.workspace.builtinBadge")}
+                              </span>
+                            )}
+                          </div>
 
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              {isReadonlyCodeArts && (
-                                <button
-                                  type="button"
-                                  onClick={() => authorizeCodeArtsIsolated(acc.accountId)}
-                                  className="btn btn-xs btn-secondary"
-                                >
-                                  {t("agents.ui.issueOAuth")}
-                                </button>
-                              )}
-                              {activeAgentPool && !acc.id.startsWith("cand-") && (
-                                    cooldownRemain > 0 ? (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          clearMemberCooldown(activeAgentPool.id, acc.id)
-                                        }
-                                        className="rounded-lg border border-emerald-500/40 px-1.5 py-0.5 text-label-xs font-medium text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
-                                      >
-                                        {t("agents.ui.clearCooldown")}
-                                      </button>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          injectMemberCooldown(activeAgentPool.id, acc.id)
-                                        }
-                                        className="rounded-lg border border-zinc-200 px-1.5 py-0.5 text-label-xs text-zinc-500 hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-                                      >
-                                        {t("agents.ui.tempCooldown")}
-                                      </button>
-                                    )
-                                  )}
+                          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-label-xs text-zinc-500 dark:text-zinc-400">
+                            <span>{t("agents.workspace.modelCountBadge", { count: modelCount })}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{strategyLabel}</span>
+                          </div>
 
-                                  <button
-                                    type="button"
-                                    aria-pressed={acc.enabled}
-                                    onClick={() =>
-                                      toggleAgentToolAccountEnabled(
-                                        activeBinding.agentId,
-                                        activeToolId,
-                                        acc.accountId
-                                      )
-                                    }
-                                    className={`rounded-lg px-2 py-0.5 text-label-xs font-medium transition ${
-                                      acc.enabled
-                                        ? "tone-success tone-interactive"
-                                        : "bg-zinc-200 text-zinc-600 hover:bg-zinc-300 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700"
-                                    }`}
-                                  >
-                                    {acc.enabled
-                                      ? t("agents.ui.participate")
-                                      : t("agents.ui.disabledState")}
-                                  </button>
+                          <p className="mt-1 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                            {otherBoundAgents.length > 0
+                              ? t("agents.plan.sharedWith", {
+                                  agents: otherBoundAgents
+                                    .map((b) => getAgentDisplayName(b.agentId, b.name))
+                                    .join("、"),
+                                })
+                              : boundAgents.length > 0
+                                ? t("agents.workspace.boundAgentCount", {
+                                    count: boundAgents.length,
+                                  })
+                                : t("agents.workspace.noBoundAgentsShort")}
+                          </p>
+                        </button>
+
+                        {isSelected && (
+                          <div className="mt-2.5 border-t border-brand-200/60 pt-2 dark:border-brand-800/50">
+                            <button
+                              type="button"
+                              onClick={() => jumpToPlanEditor(plan.id, "models")}
+                              data-testid={`edit-bound-plan-${plan.id}`}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-brand-700 transition hover:text-brand-800 dark:text-brand-300 dark:hover:text-brand-200"
+                            >
+                              <span>{t("agents.workspace.editThisPlan")}</span>
+                              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {/* Unbound Option Card */}
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={activeAgentPool === null}
+                    onClick={() => bindAgentToPlan(activeBinding.agentId, null)}
+                    data-testid="plan-card-unbound"
+                    className={`flex flex-col justify-between rounded-xl border p-3 text-left transition ${
+                      activeAgentPool === null
+                        ? "border-zinc-400 bg-zinc-100/80 ring-1 ring-zinc-400/30 dark:border-zinc-600 dark:bg-zinc-800/70"
+                        : "border-dashed border-zinc-300/80 bg-transparent hover:border-zinc-400 dark:border-zinc-700 dark:hover:border-zinc-600"
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <Unlink className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
+                      <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                        {t("agents.plan.unboundOption")}
+                      </span>
+                    </div>
+                    <p className="mt-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {t("agents.workspace.unboundCardDesc")}
+                    </p>
+                  </button>
+                </div>
+              </section>
+
+              {/* 3. Read-Only Effective Models & Per-Agent Startup Default Model */}
+              <section className="surface-card space-y-3 p-4" data-testid="agent-effective-models">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                      {t("agents.workspace.effectiveModelsTitle")} ({activeExposedModels.length})
+                    </h3>
+                    <p className="mt-0.5 text-label-xs text-zinc-500 dark:text-zinc-400">
+                      {t("agents.workspace.effectiveModelsDesc")}
+                    </p>
+                  </div>
+                  {activeAgentPool && (
+                    <button
+                      type="button"
+                      onClick={() => jumpToPlanEditor(activeAgentPool.id, "models")}
+                      className="btn btn-xs btn-ghost gap-1 text-brand-600 dark:text-brand-400"
+                    >
+                      <span>{t("agents.workspace.editPlanModelsLink")}</span>
+                      <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+
+                {activeAgentPool === null ? (
+                  <div className="rounded-xl border border-dashed border-zinc-200 px-4 py-6 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                    {t("agents.workspace.unboundModelsPrompt")}
+                  </div>
+                ) : activeExposedModels.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-200 px-4 py-6 text-center dark:border-zinc-800">
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                      {t("agents.workspace.emptyPlanModelsPrompt", {
+                        plan: activeAgentPool.name,
+                      })}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => jumpToPlanEditor(activeAgentPool.id, "models")}
+                      data-testid="goto-plan-pick-models-btn"
+                      className="btn btn-xs btn-primary gap-1"
+                    >
+                      <span>{t("agents.workspace.gotoPickModelsCta")}</span>
+                      <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-2 @lg:grid-cols-2 @4xl:grid-cols-3">
+                    {activeExposedModels.map((item) => {
+                      const { toolId: itemToolId } = splitScopedModelId(item.modelId);
+                      return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => setAgentDefaultModel(activeBinding.agentId, item.key)}
+                        data-testid={`effective-model-${item.wireModelId}`}
+                        aria-pressed={item.isDefault}
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
+                          item.isDefault
+                            ? "border-amber-300/80 bg-amber-50/60 dark:border-amber-700/60 dark:bg-amber-950/30"
+                            : "border-zinc-200/80 bg-zinc-50/50 hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900/40 dark:hover:border-zinc-700"
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <UpstreamMemberIcon toolId={itemToolId || "custom"} size="xs" />
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                              {shortModelLabel(item.displayName)}
+                            </div>
+                            <div className="truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                              {item.wireModelId}
                             </div>
                           </div>
                         </div>
+                        <Star
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            item.isDefault
+                              ? "fill-amber-400 text-amber-500"
+                              : "text-zinc-300 dark:text-zinc-600"
+                          }`}
+                          aria-hidden="true"
+                        />
+                      </button>
                       );
-                    })
-                  )}
-                </div>
+                    })}
+                  </div>
+                )}
               </section>
-            </div>
-            ) : (
-              <NoSubscriptionAssets
-                agentName={activeBinding?.name ?? t("agents.ui.thisApp")}
-                loading={libraryLoading}
-                onNavigate={onNavigate}
-              />
-            ))}
 
-          {/* 分区 3：接入设置与通用端点 */}
-          {subTab === "connection" && (
-            <div
-              role="tabpanel"
-              id="agents-panel-connection"
-              aria-labelledby="agents-tab-connection"
-              data-view-root
-              className="space-y-3.5"
-            >
-              <section className="surface-card space-y-3 p-4">
-                <div>
-                  <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                    {activeBinding.name} {t("agents.ui.compatOptions")}
-                  </h3>
-                  <p className="mt-0.5 font-mono text-label-xs text-zinc-500 dark:text-zinc-400">
-                    {activeBinding.configPath}
-                  </p>
-                </div>
+              {/* 4. Compatibility Options (Only rendered for agents with specific compat options) */}
+              {AGENTS_WITH_COMPAT_OPTIONS.has(activeBinding.agentId) && (
+              <section className="surface-card space-y-2.5 p-3.5">
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  {getAgentDisplayName(activeBinding.agentId, activeBinding.name)}{" "}
+                  {t("agents.ui.compatOptions")}
+                </h3>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-zinc-50 px-3 py-2.5 text-xs text-zinc-600 dark:bg-zinc-950/55 dark:text-zinc-400">
                   {activeBinding.agentId === "claude_desktop" && (
@@ -2966,19 +1266,18 @@ Custom Model ID: ${effectiveCustomWire}`;
                   )}
 
                   {activeBinding.agentId === "codex_desktop" && (
-                    <div className="flex w-full flex-wrap items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5">
-                        <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
-                        {t("agents.ui.written")} <code>qwitch_models.json</code>
-                        {t("agents.ui.codexPreserve")}
-                      </span>
-                    </div>
+                    <span className="flex items-center gap-1.5">
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+                      {t("agents.ui.written")} <code>qwitch_models.json</code>
+                      {t("agents.ui.codexPreserve")}
+                    </span>
                   )}
 
                   {activeBinding.agentId === "dsh" && (
                     <span>
-                      {t("agents.ui.dualCredentialCheck")}<code>.env</code>{" "}
-                      {t("agents.ui.writtenDot")} <code>.credentials.yaml</code>{" "}
+                      {t("agents.ui.dualCredentialCheck")}
+                      <code>.env</code> {t("agents.ui.writtenDot")}{" "}
+                      <code>.credentials.yaml</code>{" "}
                       {activeBinding.options.dshDualCredsWritten ? (
                         <strong className="text-emerald-600 dark:text-emerald-400">
                           {t("agents.ui.synced")}
@@ -2994,7 +1293,8 @@ Custom Model ID: ${effectiveCustomWire}`;
                   {activeBinding.agentId === "opencode" && (
                     <div className="flex w-full items-center justify-between gap-2">
                       <span>
-                        {t("agents.ui.opencodeConfigFormatPrefix")} <code>opencode.jsonc</code>
+                        {t("agents.ui.opencodeConfigFormatPrefix")}{" "}
+                        <code>opencode.jsonc</code>
                         {t("agents.ui.opencodeConfigFormatSuffix")}
                       </span>
                       <button
@@ -3010,31 +1310,28 @@ Custom Model ID: ${effectiveCustomWire}`;
                   )}
 
                   {activeBinding.agentId === "mimo" && (
-                    <div className="flex w-full flex-wrap items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5">
-                        <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
-                        {t("agents.ui.written")} <code>mimocode.jsonc</code>
-                        {t("agents.ui.managedNodesOnly")} <code>provider.qwitch</code>
-                        {t("agents.ui.restartDesktopToApply")}
-                      </span>
-                    </div>
+                    <span className="flex items-center gap-1.5">
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+                      {t("agents.ui.written")} <code>mimocode.jsonc</code>
+                      {t("agents.ui.managedNodesOnly")} <code>provider.qwitch</code>
+                      {t("agents.ui.restartDesktopToApply")}
+                    </span>
                   )}
 
                   {activeBinding.agentId === "zcode" && (
-                    <div className="flex w-full flex-wrap items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5">
-                        <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
-                        {t("agents.ui.written")} <code>config.json</code>
-                        {t("agents.ui.managedNodesOnly")} <code>provider.qwitch</code>
-                        {t("agents.ui.restartDesktopToApply")}
-                      </span>
-                    </div>
+                    <span className="flex items-center gap-1.5">
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+                      {t("agents.ui.written")} <code>config.json</code>
+                      {t("agents.ui.managedNodesOnly")} <code>provider.qwitch</code>
+                      {t("agents.ui.restartDesktopToApply")}
+                    </span>
                   )}
                 </div>
               </section>
+              )}
 
-              {/* 通用标准端点生成卡 */}
-              <section className="surface-card p-4">
+              {/* Generic Standard Endpoint Card (Collapsible Terminal Drawer) */}
+              <section className="surface-card overflow-hidden p-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
                     <AgentBrandIcon agentId="custom_endpoint" size="sm" />
@@ -3053,7 +1350,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                       value={effectiveCustomWire}
                       onChange={(e) => setCustomModelWire(e.target.value)}
                       aria-label={t("agents.ui.exportEnvModelAria")}
-                      className="field-input max-w-full min-w-0 font-mono"
+                      className="field-input max-w-full min-w-0 font-mono text-xs"
                     >
                       {customExportModels.map((m) => (
                         <option key={m.wireId} value={m.wireId}>
@@ -3064,50 +1361,89 @@ Custom Model ID: ${effectiveCustomWire}`;
                     <button
                       type="button"
                       onClick={() => copyText("customEnv", customEndpointContent)}
-                      className="btn btn-sm btn-secondary gap-1.5"
+                      className="btn btn-xs btn-secondary gap-1.5"
                     >
                       {copiedId === "customEnv" ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
                       ) : (
-                        <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+                        <Terminal className="h-3.5 w-3.5" />
                       )}
                       {copiedId === "customEnv"
                         ? t("agents.ui.envCopied")
                         : t("agents.ui.copyEnv")}
                     </button>
+                    <button
+                      type="button"
+                      aria-expanded={customEndpointExpanded}
+                      onClick={() => setCustomEndpointExpanded((prev) => !prev)}
+                      className="btn btn-xs btn-ghost px-1.5 text-zinc-500"
+                    >
+                      {customEndpointExpanded ? (
+                        <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </button>
                   </div>
                 </div>
 
-                <div className="mt-3 flex flex-wrap gap-1.5">
-                  {(
-                    [
-                      ["env", t("agents.ui.presetShellEnv")],
-                      ["cline", t("agents.ui.presetClineRoo")],
-                      ["cursor", t("agents.ui.presetCursorWindsurf")],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setCustomEndpointPreset(id)}
-                      className={`chip ${customEndpointPreset === id ? "chip-active" : ""}`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-
-                <pre className="mt-2.5 overflow-x-auto rounded-xl border border-zinc-200/80 bg-zinc-50 p-3 font-mono text-label-xs leading-relaxed text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300">
-                  {customEndpointContent}
-                </pre>
+                {customEndpointExpanded && (
+                  <div className="mt-3 overflow-hidden rounded-xl border border-zinc-200/80 bg-zinc-950/[0.025] dark:border-white/[0.08] dark:bg-zinc-950/75">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200/70 bg-zinc-100/70 px-3 py-1.5 dark:border-white/[0.06] dark:bg-white/[0.03]">
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            ["env", t("agents.ui.presetShellEnv")],
+                            ["cline", t("agents.ui.presetClineRoo")],
+                            ["cursor", t("agents.ui.presetCursorWindsurf")],
+                          ] as const
+                        ).map(([id, label]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => setCustomEndpointPreset(id)}
+                            className={`chip ${customEndpointPreset === id ? "chip-active" : ""}`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="font-mono text-[10px] text-zinc-400 dark:text-zinc-500">
+                        http://{gateway.host}:{gateway.port}/v1
+                      </span>
+                    </div>
+                    <pre className="overflow-x-auto p-3 font-mono text-label-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
+                      {customEndpointContent}
+                    </pre>
+                  </div>
+                )}
               </section>
-            </div>
+              </div>
+            </section>
           )}
-          </div>
-        </section>
+        </div>
+      ) : (
+        /* Workspace 2: 调度方案 */
+        <RoutingPlansWorkspace
+          selectedPlanId={selectedPlanId}
+          onSelectPlanId={setSelectedPlanId}
+          activeTab={planTab}
+          onChangeTab={setPlanTab}
+          visibleToolIds={visibleToolIds}
+          libraryLoading={libraryLoading}
+          onOpenCreatePlan={(sourcePoolId) =>
+            openCreatePlanModal(sourcePoolId, { bindAfterCreate: false })
+          }
+          onOpenRenamePlan={(pool) =>
+            setPlanRenameModal({ poolId: pool.id, name: pool.name })
+          }
+          onOpenDeletePlan={(pool) => setPlanDeleteModal(pool)}
+          onJumpToAgent={jumpToAgentDetail}
+          onNavigate={onNavigate}
+        />
       )}
-      </div>
 
+      {/* Shared Modals */}
       {diffModal && (
         <ConfigDiffModal
           open={Boolean(diffModal)}
@@ -3171,6 +1507,170 @@ Custom Model ID: ${effectiveCustomWire}`;
 
       <GatewayPortModal open={portModalOpen} onClose={() => setPortModalOpen(false)} />
 
+      {/* Create Plan Dialog */}
+      <ConfirmDialog
+        open={planCreateModal.open}
+        title={t("agents.plan.createTitle")}
+        description={t("agents.plan.createDesc")}
+        confirmLabel={t("agents.plan.createConfirm")}
+        confirmDisabled={!planCreateModal.name.trim()}
+        initialFocusRef={createPlanInputRef}
+        extra={
+          <div className="space-y-3 text-xs">
+            <label className="block space-y-1">
+              <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                {t("agents.plan.nameLabel")}
+              </span>
+              <input
+                ref={createPlanInputRef}
+                type="text"
+                autoFocus
+                value={planCreateModal.name}
+                onChange={(e) =>
+                  setPlanCreateModal((prev) => ({ ...prev, name: e.target.value }))
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    submitCreatePlan();
+                  }
+                }}
+                placeholder={t("agents.plan.namePlaceholder")}
+                className="field-input w-full"
+              />
+            </label>
+            {pools.length > 0 && (
+              <div className="space-y-1.5">
+                <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                  {t("agents.plan.modeLabel")}
+                </span>
+                <div className="space-y-1">
+                  <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-200 px-2.5 py-1.5 dark:border-zinc-800">
+                    <input
+                      type="radio"
+                      name="plan-create-mode"
+                      checked={planCreateModal.mode === "blank"}
+                      onChange={() =>
+                        setPlanCreateModal((prev) => ({
+                          ...prev,
+                          mode: "blank",
+                          sourcePoolId: null,
+                        }))
+                      }
+                    />
+                    <span>{t("agents.plan.modeBlank")}</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-200 px-2.5 py-1.5 dark:border-zinc-800">
+                    <input
+                      type="radio"
+                      name="plan-create-mode"
+                      checked={planCreateModal.mode === "clone"}
+                      onChange={() =>
+                        setPlanCreateModal((prev) => ({
+                          ...prev,
+                          mode: "clone",
+                          sourcePoolId:
+                            prev.sourcePoolId ?? activeAgentPool?.id ?? pools[0]?.id ?? null,
+                        }))
+                      }
+                    />
+                    <span>
+                      {t("agents.plan.modeClone", {
+                        name:
+                          pools.find((p) => p.id === planCreateModal.sourcePoolId)?.name ??
+                          activeAgentPool?.name ??
+                          pools[0]?.name ??
+                          "",
+                      })}
+                    </span>
+                  </label>
+                </div>
+              </div>
+            )}
+            {workspaceMode === "agents" && activeBinding && (
+              <label className="flex cursor-pointer items-center gap-2 text-zinc-700 dark:text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={planCreateModal.bindAfterCreate}
+                  onChange={(e) =>
+                    setPlanCreateModal((prev) => ({
+                      ...prev,
+                      bindAfterCreate: e.target.checked,
+                    }))
+                  }
+                />
+                <span>
+                  {t("agents.plan.bindAfterCreate", {
+                    agent: getAgentDisplayName(activeBinding.agentId, activeBinding.name),
+                  })}
+                </span>
+              </label>
+            )}
+          </div>
+        }
+        onCancel={() => setPlanCreateModal((prev) => ({ ...prev, open: false }))}
+        onConfirm={submitCreatePlan}
+      />
+
+      {/* Rename Plan Dialog */}
+      <ConfirmDialog
+        open={planRenameModal !== null}
+        title={t("agents.plan.renameTitle")}
+        description={t("agents.plan.createDesc")}
+        confirmLabel={t("agents.plan.renameConfirm")}
+        confirmDisabled={!planRenameModal?.name.trim()}
+        initialFocusRef={renamePlanInputRef}
+        extra={
+          <label className="block space-y-1 text-xs">
+            <span className="font-medium text-zinc-700 dark:text-zinc-300">
+              {t("agents.plan.nameLabel")}
+            </span>
+            <input
+              ref={renamePlanInputRef}
+              type="text"
+              autoFocus
+              value={planRenameModal?.name ?? ""}
+              onChange={(e) =>
+                setPlanRenameModal((prev) =>
+                  prev ? { ...prev, name: e.target.value } : null
+                )
+              }
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  submitRenamePlan();
+                }
+              }}
+              placeholder={t("agents.plan.namePlaceholder")}
+              className="field-input w-full"
+            />
+          </label>
+        }
+        onCancel={() => setPlanRenameModal(null)}
+        onConfirm={submitRenamePlan}
+      />
+
+      {/* Delete Plan Dialog */}
+      <ConfirmDialog
+        open={planDeleteModal !== null}
+        danger
+        title={t("agents.plan.deleteTitle", { name: planDeleteModal?.name ?? "" })}
+        description={
+          planDeleteModal && getPlanBoundAgents(planDeleteModal.id).length > 0
+            ? t("agents.plan.deleteDesc", {
+                count: getPlanBoundAgents(planDeleteModal.id).length,
+              })
+            : t("agents.plan.deleteDescNone")
+        }
+        confirmLabel={t("agents.plan.deleteConfirm")}
+        onCancel={() => setPlanDeleteModal(null)}
+        onConfirm={() => {
+          if (!planDeleteModal) return;
+          const id = planDeleteModal.id;
+          setPlanDeleteModal(null);
+          deletePool(id);
+        }}
+      />
     </div>
   );
 }

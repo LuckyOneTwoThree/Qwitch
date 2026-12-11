@@ -53,6 +53,9 @@ import {
   type CatalogModelEntry,
 } from "../data/mockPoolData";
 
+/** 内置默认方案 ID，与后端 `storage::pools::DEFAULT_PLAN_ID` 保持一致 */
+export const DEFAULT_PLAN_ID = "pool-default";
+
 export interface CreatePoolMemberInput {
   candidate: UpstreamAccountCandidate;
   supportedModels: string[];
@@ -206,6 +209,18 @@ export interface PoolPrototypeContextValue {
     }
   ) => void;
   syncToolScheduleToAllAgents: (sourceAgentId: TargetAgentId, toolId: string) => void;
+  /** 某个 Agent 已经有账号调度方案的订阅工具列表（专属号池里存在该工具的账号） */
+  getAgentScheduledToolIds: (agentId: TargetAgentId) => string[];
+  /**
+   * 把源 Agent 在**全部订阅**上的账号顺位同步到其余已绑定 Agent，返回被同步的 Agent 数。
+   * `includePoolPolicy` 为 true 时连整池策略 / 跳过客户端活跃号 / 冷却时间一起下发。
+   */
+  syncAllToolSchedulesToAllAgents: (
+    sourceAgentId: TargetAgentId,
+    opts?: { includePoolPolicy?: boolean }
+  ) => number;
+  /** 把一个 Agent 全部订阅的账号顺位复制给另一个 Agent，返回写入的方案数 */
+  copyAgentAllToolSchedules: (fromAgentId: TargetAgentId, toAgentId: TargetAgentId) => number;
   /** 从另一 Agent 复制同一工具的模型方案（勾选集合 + 默认模型），返回实际复制的模型数 */
   copyAgentToolModelPlan: (
     fromAgentId: TargetAgentId,
@@ -224,6 +239,77 @@ export interface PoolPrototypeContextValue {
   ) => number;
   /** 把当前 Agent 全部订阅的模型方案同步到其余全部 Agent，返回被同步的 Agent 数 */
   syncAllToolModelPlansToAllAgents: (sourceAgentId: TargetAgentId) => number;
+  /** 创建新的调度方案（空白方案或从现有方案克隆），可选直接绑定到指定 Agent */
+  createRoutingPlan: (
+    name: string,
+    opts?: {
+      description?: string;
+      sourcePoolId?: string | null;
+      bindToAgentId?: TargetAgentId | null;
+    }
+  ) => Promise<AccountPool | null>;
+  /** 重命名调度方案（可选更新简介） */
+  renameRoutingPlan: (poolId: string, name: string, description?: string) => void;
+  /** 将指定 Agent 绑定到某个调度方案，或传入 null 解绑（绝不清空任何方案） */
+  bindAgentToPlan: (
+    agentId: TargetAgentId,
+    poolId: string | null,
+    defaultModelKey?: string | null
+  ) => void;
+  /** 返回所有当前绑定到指定方案的 Agent 列表 */
+  getPlanBoundAgents: (poolId: string) => AgentBinding[];
+  /** 直接读取指定方案在某工具下当前已勾选的模型列表（无前缀裸 ID） */
+  getPlanToolEnabledModelIds: (poolId: string, toolId: string) => string[];
+  /** 直接读取指定方案在某工具下的完整账号调度队列（按 priority 升序） */
+  getPlanToolAccounts: (poolId: string, toolId: string) => PoolMember[];
+  /** 统计指定方案在哪些工具下已启用至少 1 个模型 */
+  getPlanConfiguredToolIds: (poolId: string) => string[];
+  /** 直接更新指定方案在某工具下启用的模型清单（扇出同步所有绑定 Agent） */
+  setPlanToolModels: (
+    poolId: string,
+    toolId: string,
+    modelIds: string[],
+    opts?: { silent?: boolean; enableListed?: boolean }
+  ) => void;
+  /** 方案内一键全选指定工具的模型 */
+  selectAllPlanToolModels: (poolId: string, toolId: string, filterModelIds?: string[]) => void;
+  /** 方案内仅选免费 / 低倍率模型 */
+  selectLowRatePlanToolModels: (poolId: string, toolId: string) => void;
+  /** 方案内反选当前工具的模型 */
+  invertPlanToolModels: (poolId: string, toolId: string, filterModelIds?: string[]) => void;
+  /** 方案内清空指定工具已选模型 */
+  clearPlanToolModels: (poolId: string, toolId: string) => void;
+  /** 快速清空方案配置：models = 清空全部工具模型，all = 清空全部模型并重置账号调度配置 */
+  clearPlanConfig: (poolId: string, scope: "models" | "all") => void;
+  /** 方案内将某账号设为主号 */
+  promotePlanToolPrimaryAccount: (poolId: string, toolId: string, accountId: string) => void;
+  /** 方案内上移 / 下移某账号优先级 */
+  reorderPlanToolAccount: (
+    poolId: string,
+    toolId: string,
+    accountId: string,
+    direction: "up" | "down"
+  ) => void;
+  /** 方案内开关某账号是否参与本工具自动切备 */
+  togglePlanToolAccountEnabled: (poolId: string, toolId: string, accountId: string) => void;
+  /** 方案内批量开启或仅保留主号 */
+  setAllPlanToolAccountsEnabled: (
+    poolId: string,
+    toolId: string,
+    mode: "all" | "primary_only"
+  ) => void;
+  /** 方案内按剩余额度从高到低重排 */
+  sortPlanToolAccountsByQuota: (poolId: string, toolId: string) => void;
+  /** 方案内修改策略 / 跳过客户端活跃账号 / 冷却时长 */
+  updatePlanToolRoutingOptions: (
+    poolId: string,
+    toolId: string,
+    patch: {
+      strategy?: AccountPool["strategy"];
+      skipActiveClientAccount?: boolean;
+      cooldownSeconds?: number;
+    }
+  ) => void;
 }
 
 interface PoolWorkspaceState {
@@ -468,11 +554,33 @@ const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
   sortAgentToolAccountsByQuota: () => {},
   updateAgentToolRoutingOptions: () => {},
   syncToolScheduleToAllAgents: () => {},
+  getAgentScheduledToolIds: () => [],
+  syncAllToolSchedulesToAllAgents: () => 0,
+  copyAgentAllToolSchedules: () => 0,
   copyAgentToolModelPlan: () => 0,
   syncAgentToolModelPlanToAllAgents: () => 0,
   getAgentConfiguredToolIds: () => [],
   copyAgentAllToolModelPlans: () => 0,
   syncAllToolModelPlansToAllAgents: () => 0,
+  createRoutingPlan: async () => null,
+  renameRoutingPlan: () => {},
+  bindAgentToPlan: () => {},
+  getPlanBoundAgents: () => [],
+  getPlanToolEnabledModelIds: () => [],
+  getPlanToolAccounts: () => [],
+  getPlanConfiguredToolIds: () => [],
+  setPlanToolModels: () => {},
+  selectAllPlanToolModels: () => {},
+  selectLowRatePlanToolModels: () => {},
+  invertPlanToolModels: () => {},
+  clearPlanToolModels: () => {},
+  clearPlanConfig: () => {},
+  promotePlanToolPrimaryAccount: () => {},
+  reorderPlanToolAccount: () => {},
+  togglePlanToolAccountEnabled: () => {},
+  setAllPlanToolAccountsEnabled: () => {},
+  sortPlanToolAccountsByQuota: () => {},
+  updatePlanToolRoutingOptions: () => {},
 };
 
 const PoolPrototypeContext = createContext<PoolPrototypeContextValue | null>(null);
@@ -485,8 +593,17 @@ export function useCooldownNowMs(): number {
 /** 勾选模型的合并窗口：窗口内同一 (agent, tool) 只下发一次写命令 */
 const MODEL_WRITE_DEBOUNCE_MS = 250;
 
+/** 一条账号调度方案（对应后端 update_agent_tool_schedule_batch_cmd 的一个条目） */
+type AgentToolScheduleEntry = {
+  toolId: string;
+  orderedAccountIds: string[];
+  enabledAccountIds: string[];
+};
+
 type PendingModelWrite = {
-  agentId: TargetAgentId;
+  kind?: "agent" | "plan";
+  agentId?: TargetAgentId;
+  poolId?: string;
   toolId: string;
   modelIds: string[];
   defaultModelKey: string | null;
@@ -580,8 +697,10 @@ export function reapplyPendingModelWrites(
   if (pending.size === 0) return pools;
   let out = pools;
   for (const write of pending.values()) {
-    const binding = bindings.find((b) => b.agentId === write.agentId);
-    const poolId = binding?.mountedPoolIds?.[0];
+    const poolId =
+      write.kind === "plan"
+        ? write.poolId
+        : bindings.find((b) => b.agentId === write.agentId)?.mountedPoolIds?.[0];
     if (!poolId) continue;
     const scoped = write.modelIds.map((bare) => formatScopedModelId(write.toolId, bare));
     out = out.map((p) =>
@@ -716,37 +835,38 @@ function candidateScopedModels(cand: UpstreamAccountCandidate): string[] {
   );
 }
 
-function materializeDedicatedPoolForAgent(
+/**
+ * 解析指定 Agent 当前应操作的调度方案 ID：
+ * - 若 Agent 已绑定有效方案，直接复用该方案（绝不隐式派生 `pool-agent-*` 专属池）；
+ * - 否则复用内置「默认方案」(`pool-default`) 或首个可用方案，若尚无任何方案则在本地初始化默认方案。
+ * 同时补齐方案里缺失的上游候选账号（初始 `supportedModels: []`）。
+ */
+function resolveOrEnsureTargetPlanForAgent(
   prevPools: AccountPool[],
   prevBindings: AgentBinding[],
   allCandidates: UpstreamAccountCandidate[],
   agentId: TargetAgentId
 ): {
-  dedicatedId: string;
+  planId: string;
   nextPools: AccountPool[];
   nextBindings: AgentBinding[];
 } {
-  const dedicatedId = `pool-agent-${agentId}`;
   const binding = prevBindings.find((b) => b.agentId === agentId);
-  const existing = prevPools.find((p) => p.id === dedicatedId);
+  const boundId = binding?.mountedPoolIds?.[0];
+  const existing =
+    (boundId ? prevPools.find((p) => p.id === boundId) : undefined) ??
+    prevPools.find((p) => p.id === DEFAULT_PLAN_ID) ??
+    prevPools[0];
 
   if (existing) {
-    const wasUnbound = !binding || binding.mountedPoolIds.length === 0;
-    const basePool: AccountPool = wasUnbound
-      ? {
-          ...existing,
-          members: existing.members.map((m) => ({ ...m, supportedModels: [] })),
-          modelPolicies: [],
-        }
-      : existing;
-    const existingAccIds = new Set(basePool.members.map((m) => m.accountId));
+    const existingAccIds = new Set(existing.members.map((m) => m.accountId));
     const missingCandidates = allCandidates.filter((c) => !existingAccIds.has(c.accountId));
-    let updatedPool = basePool;
+    let updatedPool = existing;
     if (missingCandidates.length > 0) {
       let nextPrio =
-        basePool.members.reduce((max, m) => Math.max(max, m.priority), 0) + 1;
+        existing.members.reduce((max, m) => Math.max(max, m.priority), 0) + 1;
       const appended: PoolMember[] = missingCandidates.map((cand) => ({
-        id: `pm-${agentId}-${cand.accountId}`,
+        id: `pm-${existing.id}-${cand.accountId}`,
         accountId: cand.accountId,
         toolId: cand.toolId,
         label: cand.label,
@@ -766,146 +886,79 @@ function materializeDedicatedPoolForAgent(
         lastLatencyMs: 540,
       }));
       updatedPool = {
-        ...basePool,
-        members: [...basePool.members, ...appended],
+        ...existing,
+        members: [...existing.members, ...appended],
       };
     }
-
-    const nextPools = prevPools.map((p) => (p.id === dedicatedId ? updatedPool : p));
-    const nextBindings =
-      !wasUnbound &&
-      binding?.mountedPoolIds.length === 1 &&
-      binding.mountedPoolIds[0] === dedicatedId
-        ? prevBindings
-        : prevBindings.map((b) =>
-            b.agentId === agentId
-              ? {
-                  ...b,
-                  mountedPoolIds: [dedicatedId],
-                  defaultModelKey: wasUnbound ? null : b.defaultModelKey,
-                }
-              : b
-          );
-    return { dedicatedId, nextPools, nextBindings };
+    const nextPools = prevPools.map((p) => (p.id === existing.id ? updatedPool : p));
+    const alreadyBound =
+      binding?.mountedPoolIds.length === 1 && binding.mountedPoolIds[0] === existing.id;
+    const nextBindings = alreadyBound
+      ? prevBindings
+      : prevBindings.map((b) =>
+          b.agentId === agentId
+            ? {
+                ...b,
+                mountedPoolIds: [existing.id],
+              }
+            : b
+        );
+    return { planId: existing.id, nextPools, nextBindings };
   }
 
-  const sourcePools = (binding?.mountedPoolIds ?? [])
-    .map((pid) => prevPools.find((p) => p.id === pid))
-    .filter((p): p is AccountPool => Boolean(p));
-  const seenAccIds = new Set<string>();
-  const builtMembers: PoolMember[] = [];
-
-  for (const srcPool of sourcePools) {
-    const enabledSet = new Set(
-      srcPool.modelPolicies.filter((mp) => mp.enabled).map((mp) => mp.modelId)
-    );
-    for (const m of [...srcPool.members].sort((a, b) => a.priority - b.priority)) {
-      if (seenAccIds.has(m.accountId)) continue;
-      seenAccIds.add(m.accountId);
-      const scoped = Array.from(
-        new Set(
-          m.supportedModels
-            .filter(
-              (mid) =>
-                enabledSet.size === 0 ||
-                enabledSet.has(mid) ||
-                enabledSet.has(formatScopedModelId(m.toolId, mid))
-            )
-            .map((mid) => formatScopedModelId(m.toolId, mid))
-        )
-      );
-      builtMembers.push({
-        ...m,
-        id: `pm-${agentId}-${m.accountId}`,
-        supportedModels: scoped,
-        priority: builtMembers.length + 1,
-      });
-    }
-  }
-
-  for (const cand of allCandidates) {
-    if (seenAccIds.has(cand.accountId)) continue;
-    seenAccIds.add(cand.accountId);
-    // 后加入的订阅工具（qoder/trae/minimax 等）与源池成员走同一套「按工具勾选」口径：
-    // 初始开放为空，避免「建池瞬间把所有工具的全部模型一次性点亮」，导致用户以为
-    // 点一个工具的模型后其他工具也被连带选中。用户在该工具页勾选后才会开放并通过
-    // 后端 set_pool_tool_models 持久化，从而进入 /v1/models 可路由。
-    builtMembers.push({
-      id: `pm-${agentId}-${cand.accountId}`,
-      accountId: cand.accountId,
-      toolId: cand.toolId,
-      label: cand.label,
-      uidMasked: cand.uidMasked,
-      supportedModels: [],
-      tier: cand.toolId === "custom_api_key" ? "t3_fallback" : "t1_primary",
-      channel: cand.channel,
-      enabled: true,
-      priority: builtMembers.length + 1,
-      quotaPercent: cand.quotaPercent,
-      quotaText: cand.quotaText,
-        quotaTextKey: cand.quotaTextKey,
-        quotaTextParams: cand.quotaTextParams,
-      isActiveOnClient: cand.isActiveOnClient,
-      accountStatus: cand.accountStatus,
-      codeArtsMode: cand.codeArtsMode,
-      lastLatencyMs: 540,
-    });
-  }
-
-  const primarySrc = sourcePools[0];
-  const agentName = binding?.name ?? agentId;
-  const dedicatedPool: AccountPool = {
-    id: dedicatedId,
-    slug: agentId,
-    name: t("pool.label.agentRoute", { name: agentName }),
-    description: t("pool.label.agentRouteDesc", { name: agentName }),
-    sceneTag: t("pool.label.agentExclusive"),
+  const builtMembers: PoolMember[] = allCandidates.map((cand, idx) => ({
+    id: `pm-${DEFAULT_PLAN_ID}-${cand.accountId}`,
+    accountId: cand.accountId,
+    toolId: cand.toolId,
+    label: cand.label,
+    uidMasked: cand.uidMasked,
+    supportedModels: [],
+    tier: cand.toolId === "custom_api_key" ? "t3_fallback" : "t1_primary",
+    channel: cand.channel,
     enabled: true,
-    strategy: primarySrc?.strategy ?? "order",
-    affinityMode: primarySrc?.affinityMode ?? "auto_cache",
-    skipActiveClientAccount: primarySrc?.skipActiveClientAccount ?? true,
-    cooldownSeconds: primarySrc?.cooldownSeconds ?? 60,
-    autoRefreshOn401: primarySrc?.autoRefreshOn401 ?? true,
-    fallbackApiKeyEnabled: primarySrc?.fallbackApiKeyEnabled ?? true,
-    modelPolicies: syncPoolModelPolicies(agentId, builtMembers, []),
+    priority: idx + 1,
+    quotaPercent: cand.quotaPercent,
+    quotaText: cand.quotaText,
+    quotaTextKey: cand.quotaTextKey,
+    quotaTextParams: cand.quotaTextParams,
+    isActiveOnClient: cand.isActiveOnClient,
+    accountStatus: cand.accountStatus,
+    codeArtsMode: cand.codeArtsMode,
+    lastLatencyMs: 540,
+  }));
+
+  const defaultPlan: AccountPool = {
+    id: DEFAULT_PLAN_ID,
+    slug: "default",
+    name: t("agents.plan.defaultName"),
+    description: t("agents.plan.defaultDesc"),
+    sceneTag: t("agents.plan.sceneTag"),
+    enabled: true,
+    strategy: "order",
+    affinityMode: "auto_cache",
+    skipActiveClientAccount: true,
+    cooldownSeconds: 60,
+    autoRefreshOn401: true,
+    fallbackApiKeyEnabled: true,
+    modelPolicies: syncPoolModelPolicies("default", builtMembers, []),
     members: builtMembers,
-    todayRequests: primarySrc?.todayRequests ?? 0,
-    todayFailovers: primarySrc?.todayFailovers ?? 0,
-    cacheHitRate: primarySrc?.cacheHitRate ?? 0,
+    todayRequests: 0,
+    todayFailovers: 0,
+    cacheHitRate: 0,
     createdAt: new Date().toISOString(),
   };
 
-  let mappedDefaultKey = binding?.defaultModelKey ?? null;
-  if (mappedDefaultKey && mappedDefaultKey.includes("::")) {
-    const [srcPid, rawMid] = mappedDefaultKey.split("::");
-    const srcPool = sourcePools.find((p) => p.id === srcPid) ?? primarySrc;
-    const { toolId: existingTid, modelId: bare } = splitScopedModelId(rawMid);
-    const matchingMember = existingTid
-      ? builtMembers.find((m) => m.toolId === existingTid)
-      : srcPool?.members.find((m) =>
-          m.supportedModels.some(
-            (s) => s === rawMid || splitScopedModelId(s).modelId === bare
-          )
-        );
-    if (matchingMember) {
-      mappedDefaultKey = makeDefaultModelKey(
-        dedicatedId,
-        formatScopedModelId(matchingMember.toolId, bare)
-      );
-    }
-  }
-
-  const nextPools = [dedicatedPool, ...prevPools];
+  const nextPools = [defaultPlan, ...prevPools];
   const nextBindings = prevBindings.map((b) =>
     b.agentId === agentId
       ? {
           ...b,
-          mountedPoolIds: [dedicatedId],
-          defaultModelKey: mappedDefaultKey,
+          mountedPoolIds: [DEFAULT_PLAN_ID],
+          defaultModelKey: null,
         }
       : b
   );
-  return { dedicatedId, nextPools, nextBindings };
+  return { planId: DEFAULT_PLAN_ID, nextPools, nextBindings };
 }
 
 export function PoolPrototypeProvider({
@@ -1188,13 +1241,21 @@ export function PoolPrototypeProvider({
         if (pendingModelWritesRef.current.get(key) !== write) continue;
         // 仅在真正下发本条前移除自己，保留后续未落盘工具的乐观状态不被回写覆盖
         pendingModelWritesRef.current.delete(key);
-        const ok = await syncWorkspaceCommand("set_agent_tool_models_cmd", {
-          agentId: write.agentId,
-          toolId: write.toolId,
-          modelIds: write.modelIds,
-          defaultModelKey: write.defaultModelKey,
-          enableListed: write.enableListed ?? false,
-        });
+        const ok =
+          write.kind === "plan" && write.poolId
+            ? await syncWorkspaceCommand("set_plan_tool_models_cmd", {
+                poolId: write.poolId,
+                toolId: write.toolId,
+                modelIds: write.modelIds,
+                enableListed: write.enableListed ?? true,
+              })
+            : await syncWorkspaceCommand("set_agent_tool_models_cmd", {
+                agentId: write.agentId,
+                toolId: write.toolId,
+                modelIds: write.modelIds,
+                defaultModelKey: write.defaultModelKey,
+                enableListed: write.enableListed ?? false,
+              });
         if ((modelWriteGenRef.current.get(key) ?? 0) !== gen) continue;
         if (ok && !write.silent) {
           notify(write.message, "success");
@@ -1207,7 +1268,11 @@ export function PoolPrototypeProvider({
 
   const queueModelWrite = useCallback(
     (write: PendingModelWrite) => {
-      pendingModelWritesRef.current.set(`${write.agentId}:${write.toolId}`, write);
+      const key =
+        write.kind === "plan" && write.poolId
+          ? `plan:${write.poolId}:${write.toolId}`
+          : `${write.agentId}:${write.toolId}`;
+      pendingModelWritesRef.current.set(key, write);
       if (modelWriteTimerRef.current !== null) {
         window.clearTimeout(modelWriteTimerRef.current);
       }
@@ -1770,6 +1835,17 @@ export function PoolPrototypeProvider({
 
   const deletePool = useCallback(
     (poolId: string) => {
+      if (poolId === DEFAULT_PLAN_ID || pools.length <= 1) {
+        notify(t("agents.plan.cannotDeleteDefault"), "warning");
+        return;
+      }
+      const planPrefix = `plan:${poolId}:`;
+      for (const key of Array.from(pendingModelWritesRef.current.keys())) {
+        if (key.startsWith(planPrefix)) {
+          pendingModelWritesRef.current.delete(key);
+          modelWriteGenRef.current.set(key, (modelWriteGenRef.current.get(key) ?? 0) + 1);
+        }
+      }
       const target = pools.find((p) => p.id === poolId);
       const remainingPools = pools.filter((p) => p.id !== poolId);
       setPools(remainingPools);
@@ -2381,18 +2457,7 @@ export function PoolPrototypeProvider({
   const unbindAgent = useCallback(
     (agentId: TargetAgentId) => {
       cancelPendingModelWrites(agentId);
-      const dedicatedId = `pool-agent-${agentId}`;
-      const nextPools = poolsRef.current.map((p) =>
-        p.id === dedicatedId
-          ? {
-              ...p,
-              members: p.members.map((m) => ({ ...m, supportedModels: [] })),
-              modelPolicies: [],
-            }
-          : p
-      );
-      poolsRef.current = nextPools;
-      setPools(nextPools);
+      // 解绑 Agent 绝不清空所引用的方案，确保共享方案与其他 Agent 不受影响。
       setRawBindings((prev) =>
         prev.map((b) => {
           if (b.agentId !== agentId) return b;
@@ -2416,6 +2481,222 @@ export function PoolPrototypeProvider({
       void syncWorkspaceCommand("unbind_agent_cmd", { agentId });
     },
     [cancelPendingModelWrites, notify, rawBindings, syncWorkspaceCommand]
+  );
+
+  const bindAgentToPlan = useCallback(
+    (
+      agentId: TargetAgentId,
+      poolId: string | null,
+      defaultModelKey?: string | null
+    ) => {
+      cancelPendingModelWrites(agentId);
+      const targetId = poolId?.trim() || null;
+      if (!targetId) {
+        unbindAgent(agentId);
+        return;
+      }
+      const targetPool = poolsRef.current.find((p) => p.id === targetId);
+      if (!targetPool) return;
+
+      const agentName = rawBindingsRef.current.find((b) => b.agentId === agentId)?.name ?? agentId;
+      const prefix = `${targetId}::`;
+      const exposed = computeAgentExposedModels(
+        {
+          agentId,
+          mountedPoolIds: [targetId],
+          defaultModelKey: defaultModelKey ?? null,
+        },
+        poolsRef.current
+      );
+      const nextBindings = rawBindingsRef.current.map((b) => {
+        if (b.agentId !== agentId) return b;
+        const keptDefault =
+          defaultModelKey ??
+          (b.defaultModelKey?.startsWith(prefix) ? b.defaultModelKey : null);
+        const validDefault =
+          exposed.length === 0
+            ? null
+            : resolveValidDefaultModelKey(
+                agentId,
+                [targetId],
+                keptDefault,
+                poolsRef.current
+              );
+        const needsRestart =
+          exposed.length > 0 && b.running && b.requiresRestartOnGatewayChange === true;
+        return {
+          ...b,
+          mountedPoolIds: [targetId],
+          defaultModelKey: validDefault,
+          status: (exposed.length === 0
+            ? "unbound"
+            : needsRestart
+              ? "needs_restart"
+              : "bound") as AgentBinding["status"],
+          driftReason: undefined,
+          restartHint: !needsRestart
+            ? undefined
+            : agentId === "claude_desktop"
+              ? t("pool.hint.claudeRestartModels3p")
+              : agentId === "codex_desktop"
+                ? t("pool.hint.codexRestartAppServer")
+                : undefined,
+        };
+      });
+      rawBindingsRef.current = nextBindings;
+      setRawBindings(nextBindings);
+      notify(
+        exposed.length === 0
+          ? t("agents.plan.toastBoundBlank", { agent: agentName, plan: targetPool.name })
+          : t("agents.plan.toastBound", { agent: agentName, plan: targetPool.name }),
+        "success"
+      );
+      void syncWorkspaceCommand("bind_agent_to_plan_cmd", {
+        agentId,
+        poolId: targetId,
+        defaultModelKey: defaultModelKey ?? null,
+      });
+    },
+    [cancelPendingModelWrites, notify, syncWorkspaceCommand, unbindAgent]
+  );
+
+  const createRoutingPlan = useCallback(
+    async (
+      name: string,
+      opts?: {
+        description?: string;
+        sourcePoolId?: string | null;
+        bindToAgentId?: TargetAgentId | null;
+      }
+    ): Promise<AccountPool | null> => {
+      const trimmed = name.trim();
+      if (!trimmed) {
+        notify(t("agents.plan.toastNameRequired"), "warning");
+        return null;
+      }
+      const description = opts?.description?.trim() ?? "";
+      const sourcePoolId = opts?.sourcePoolId ?? null;
+
+      if (isTauriRuntime) {
+        const seq = ++opSeqRef.current;
+        try {
+          const { invoke } = await import("@tauri-apps/api/core");
+          const res = await invoke<{
+            pool: AccountPool;
+            workspace: PoolWorkspaceState;
+          }>("create_routing_plan_cmd", {
+            name: trimmed,
+            description,
+            sourcePoolId,
+          });
+          if (seq >= appliedSeqRef.current) {
+            appliedSeqRef.current = seq;
+            selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
+            poolsRef.current = res.workspace.pools;
+            rawBindingsRef.current = res.workspace.agentBindings;
+            applyWorkspaceState(res.workspace);
+          }
+          notify(t("agents.plan.toastCreated", { name: res.pool.name }), "success");
+          if (opts?.bindToAgentId) {
+            bindAgentToPlan(opts.bindToAgentId, res.pool.id);
+          }
+          return res.pool;
+        } catch (err) {
+          notify(
+            t("pool.toast.savePoolFailed", {
+              err: localizeBackendError(err instanceof Error ? err.message : String(err)),
+            }),
+            "error"
+          );
+          return null;
+        }
+      }
+
+      const src = sourcePoolId
+        ? poolsRef.current.find((p) => p.id === sourcePoolId)
+        : undefined;
+      const id = `pool-${safeRandomUuid()}`;
+      const slug = slugifyPoolName(trimmed);
+      const members: PoolMember[] = src
+        ? src.members.map((m, idx) => ({
+            ...m,
+            id: `pm-${id}-${m.accountId}`,
+            priority: idx + 1,
+          }))
+        : candidates.map((cand, idx) => ({
+            id: `pm-${id}-${cand.accountId}`,
+            accountId: cand.accountId,
+            toolId: cand.toolId,
+            label: cand.label,
+            uidMasked: cand.uidMasked,
+            supportedModels: [],
+            tier: cand.toolId === "custom_api_key" ? "t3_fallback" : "t1_primary",
+            channel: cand.channel,
+            enabled: true,
+            priority: idx + 1,
+            quotaPercent: cand.quotaPercent,
+            quotaText: cand.quotaText,
+            quotaTextKey: cand.quotaTextKey,
+            quotaTextParams: cand.quotaTextParams,
+            isActiveOnClient: cand.isActiveOnClient,
+            accountStatus: cand.accountStatus,
+            codeArtsMode: cand.codeArtsMode,
+            lastLatencyMs: 540,
+          }));
+      const created: AccountPool = {
+        id,
+        slug,
+        name: trimmed,
+        description: description || src?.description || t("agents.plan.customDesc"),
+        sceneTag: src?.sceneTag || t("agents.plan.sceneTag"),
+        enabled: true,
+        strategy: src?.strategy ?? "order",
+        affinityMode: src?.affinityMode ?? "auto_cache",
+        skipActiveClientAccount: src?.skipActiveClientAccount ?? true,
+        cooldownSeconds: src?.cooldownSeconds ?? 60,
+        autoRefreshOn401: src?.autoRefreshOn401 ?? true,
+        fallbackApiKeyEnabled: src?.fallbackApiKeyEnabled ?? true,
+        modelPolicies: src
+          ? syncPoolModelPolicies(slug, members, src.modelPolicies)
+          : [],
+        members,
+        todayRequests: 0,
+        todayFailovers: 0,
+        cacheHitRate: 0,
+        createdAt: new Date().toISOString(),
+      };
+      const nextPools = [...poolsRef.current, created];
+      poolsRef.current = nextPools;
+      setPools(nextPools);
+      notify(t("agents.plan.toastCreated", { name: created.name }), "success");
+      if (opts?.bindToAgentId) {
+        bindAgentToPlan(opts.bindToAgentId, created.id);
+      }
+      return created;
+    },
+    [applyWorkspaceState, bindAgentToPlan, candidates, isTauriRuntime, notify]
+  );
+
+  const renameRoutingPlan = useCallback(
+    (poolId: string, name: string, description?: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) {
+        notify(t("agents.plan.toastNameRequired"), "warning");
+        return;
+      }
+      updatePool(poolId, {
+        name: trimmed,
+        ...(description !== undefined ? { description: description.trim() } : {}),
+      });
+      notify(t("agents.plan.toastRenamed", { name: trimmed }), "success");
+    },
+    [notify, updatePool]
+  );
+
+  const getPlanBoundAgents = useCallback(
+    (poolId: string): AgentBinding[] =>
+      agentBindings.filter((b) => b.mountedPoolIds.includes(poolId)),
+    [agentBindings]
   );
 
   const clearAgentWiring = useCallback(
@@ -3074,9 +3355,8 @@ export function PoolPrototypeProvider({
   const getAgentPrimaryPool = useCallback(
     (agentId: TargetAgentId): AccountPool | null => {
       const binding = rawBindings.find((b) => b.agentId === agentId);
-      const dedicated = pools.find((p) => p.id === `pool-agent-${agentId}`);
-      if (dedicated) return dedicated;
       const firstId = binding?.mountedPoolIds[0];
+      if (!firstId) return null;
       return pools.find((p) => p.id === firstId) ?? null;
     },
     [pools, rawBindings]
@@ -3120,12 +3400,11 @@ export function PoolPrototypeProvider({
   const getAgentToolAccounts = useCallback(
     (agentId: TargetAgentId, toolId: string): PoolMember[] => {
       const binding = rawBindings.find((b) => b.agentId === agentId);
-      const dedicated = pools.find((p) => p.id === `pool-agent-${agentId}`);
+      const boundPoolId = binding?.mountedPoolIds[0];
       const sourcePool =
-        dedicated ??
-        (binding?.mountedPoolIds[0]
-          ? pools.find((p) => p.id === binding.mountedPoolIds[0])
-          : undefined);
+        (boundPoolId ? pools.find((p) => p.id === boundPoolId) : undefined) ??
+        pools.find((p) => p.id === DEFAULT_PLAN_ID) ??
+        pools[0];
       const result: PoolMember[] = [];
       const seenAccIds = new Set<string>();
       if (sourcePool) {
@@ -3187,7 +3466,7 @@ export function PoolPrototypeProvider({
       );
       const scopedList = uniqueBare.map((bare) => formatScopedModelId(toolId, bare));
 
-      const { dedicatedId, nextPools, nextBindings } = materializeDedicatedPoolForAgent(
+      const { planId, nextPools, nextBindings } = resolveOrEnsureTargetPlanForAgent(
         poolsRef.current,
         rawBindingsRef.current,
         candidates,
@@ -3195,7 +3474,7 @@ export function PoolPrototypeProvider({
       );
 
       const updatedPools = nextPools.map((p) =>
-        p.id === dedicatedId ? applyToolModelPlanToPool(p, toolId, scopedList, enableListed) : p
+        p.id === planId ? applyToolModelPlanToPool(p, toolId, scopedList, enableListed) : p
       );
 
       // 复制方案时希望「默认模型也一起搬过去」：这里直接接受调用方的偏好，
@@ -3203,7 +3482,7 @@ export function PoolPrototypeProvider({
       const preferred = opts?.preferredDefaultModelId ?? null;
       const preferredKey =
         preferred && uniqueBare.includes(preferred)
-          ? makeDefaultModelKey(dedicatedId, formatScopedModelId(toolId, preferred))
+          ? makeDefaultModelKey(planId, formatScopedModelId(toolId, preferred))
           : null;
 
       let computedDefaultKey: string | null = null;
@@ -3213,7 +3492,7 @@ export function PoolPrototypeProvider({
           preferredKey ??
           resolveValidDefaultModelKey(
             agentId,
-            [dedicatedId],
+            [planId],
             b.defaultModelKey,
             updatedPools
           );
@@ -3223,7 +3502,7 @@ export function PoolPrototypeProvider({
         const nextStatus = resolveBindingStatusAfterModelChange(b);
         return {
           ...b,
-          mountedPoolIds: [dedicatedId],
+          mountedPoolIds: [planId],
           defaultModelKey: validDefault,
           status: nextStatus,
           driftReason: undefined,
@@ -3344,18 +3623,18 @@ export function PoolPrototypeProvider({
         ? currentEnabled
         : [...currentEnabled, bare];
 
-      const { dedicatedId, nextPools, nextBindings } = materializeDedicatedPoolForAgent(
+      const { planId, nextPools, nextBindings } = resolveOrEnsureTargetPlanForAgent(
         poolsRef.current,
         rawBindingsRef.current,
         candidates,
         agentId
       );
       const scopedDefault = formatScopedModelId(toolId, bare);
-      const nextDefaultKey = makeDefaultModelKey(dedicatedId, scopedDefault);
+      const nextDefaultKey = makeDefaultModelKey(planId, scopedDefault);
 
       const scopedList = nextModels.map((id) => formatScopedModelId(toolId, id));
       const updatedPools = nextPools.map((p) => {
-        if (p.id !== dedicatedId) return p;
+        if (p.id !== planId) return p;
         const nextMembers = p.members.map((m) =>
           m.toolId === toolId ? { ...m, supportedModels: scopedList } : m
         );
@@ -3388,7 +3667,7 @@ export function PoolPrototypeProvider({
         const nextStatus = resolveBindingStatusAfterModelChange(b);
         return {
           ...b,
-          mountedPoolIds: [dedicatedId],
+          mountedPoolIds: [planId],
           defaultModelKey: nextDefaultKey,
           status: nextStatus,
         };
@@ -3431,7 +3710,7 @@ export function PoolPrototypeProvider({
     ) => {
       const wasUnbound =
         (rawBindingsRef.current.find((b) => b.agentId === agentId)?.mountedPoolIds.length ?? 0) === 0;
-      const { dedicatedId, nextPools, nextBindings } = materializeDedicatedPoolForAgent(
+      const { planId, nextPools, nextBindings } = resolveOrEnsureTargetPlanForAgent(
         poolsRef.current,
         rawBindingsRef.current,
         candidates,
@@ -3442,7 +3721,7 @@ export function PoolPrototypeProvider({
       let enabledAccIds: string[] = [];
 
       const updatedPools = nextPools.map((p) => {
-        if (p.id !== dedicatedId) return p;
+        if (p.id !== planId) return p;
         const currentToolMembers = p.members
           .filter((m) => m.toolId === toolId)
           .sort((a, b) => a.priority - b.priority);
@@ -3660,6 +3939,216 @@ export function PoolPrototypeProvider({
     ]
   );
 
+  /** 某个 Agent 已经有账号调度方案的订阅工具集合（专属号池里存在该工具的账号）。 */
+  const getAgentScheduledToolIds = useCallback(
+    (agentId: TargetAgentId): string[] => {
+      const binding = rawBindings.find((b) => b.agentId === agentId);
+      const boundPoolId = binding?.mountedPoolIds[0];
+      const sourcePool =
+        (boundPoolId ? pools.find((p) => p.id === boundPoolId) : undefined) ??
+        pools.find((p) => p.id === DEFAULT_PLAN_ID) ??
+        pools[0];
+      if (!sourcePool) return [];
+      const toolIds = new Set<string>();
+      for (const m of sourcePool.members) {
+        if (m.toolId) toolIds.add(m.toolId);
+      }
+      return Array.from(toolIds);
+    },
+    [pools, rawBindings]
+  );
+
+  /**
+   * 把源 Agent 在**全部订阅**上的账号顺位/启用状态写入一组目标 Agent。
+   *
+   * 「同步到全部 Agent」原本只覆盖当前选中的那个订阅，4~5 个订阅下要逐个点一遍；
+   * 这里一次遍历完成。每个目标 Agent 只下发**一条** batch 命令——逐条调用单工具
+   * 命令时，N 个 Agent × M 个订阅就是 N×M 次 workspace 重建（每次 ~36ms + 200KB）。
+   * `includePoolPolicy` 为 true 时连整池策略 / 跳过活跃号 / 冷却一起下发，默认不覆盖。
+   */
+  const applyAllToolScheduleSync = useCallback(
+    (
+      sourceAgentId: TargetAgentId,
+      targetAgentIds: TargetAgentId[],
+      opts?: { includePoolPolicy?: boolean }
+    ): { agents: number; plans: number; toolIds: string[] } => {
+      const toolIds = getAgentScheduledToolIds(sourceAgentId);
+      if (toolIds.length === 0) return { agents: 0, plans: 0, toolIds };
+
+      // 源队列快照：顺位 + 启用集合
+      const sourceQueues = new Map<string, { ordered: string[]; enabled: Set<string> }>();
+      for (const toolId of toolIds) {
+        const list = getAgentToolAccounts(sourceAgentId, toolId);
+        if (list.length === 0) continue;
+        sourceQueues.set(toolId, {
+          ordered: list.map((m) => m.accountId),
+          enabled: new Set(list.filter((m) => m.enabled).map((m) => m.accountId)),
+        });
+      }
+      if (sourceQueues.size === 0) return { agents: 0, plans: 0, toolIds: [] };
+
+      const includePolicy = opts?.includePoolPolicy === true;
+      const sourceBinding = rawBindingsRef.current.find((b) => b.agentId === sourceAgentId);
+      const sourcePool =
+        (sourceBinding?.mountedPoolIds[0]
+          ? poolsRef.current.find((p) => p.id === sourceBinding.mountedPoolIds[0])
+          : undefined) ??
+        poolsRef.current.find((p) => p.id === DEFAULT_PLAN_ID) ??
+        poolsRef.current[0];
+      const policyPatch =
+        includePolicy && sourcePool
+          ? {
+              strategy: sourcePool.strategy,
+              skipActiveClientAccount: sourcePool.skipActiveClientAccount,
+              cooldownSeconds: sourcePool.cooldownSeconds,
+            }
+          : undefined;
+
+      let workPools = poolsRef.current;
+      let workBindings = rawBindingsRef.current;
+      const batches: Array<{
+        targetAgentId: TargetAgentId;
+        entries: AgentToolScheduleEntry[];
+      }> = [];
+
+      for (const targetAgentId of targetAgentIds) {
+        if (targetAgentId === sourceAgentId) continue;
+        const mat = resolveOrEnsureTargetPlanForAgent(
+          workPools,
+          workBindings,
+          candidates,
+          targetAgentId
+        );
+        workPools = mat.nextPools;
+        workBindings = mat.nextBindings;
+
+        const targetPlan = workPools.find((p) => p.id === mat.planId);
+        if (!targetPlan) continue;
+
+        const entries: AgentToolScheduleEntry[] = [];
+        let members = targetPlan.members;
+        for (const [toolId, queue] of sourceQueues) {
+          const current = members
+            .filter((m) => m.toolId === toolId)
+            .sort((a, b) => a.priority - b.priority);
+          if (current.length === 0) continue;
+          const byId = new Map(current.map((m) => [m.accountId, m]));
+          const next: PoolMember[] = [];
+          for (const accountId of queue.ordered) {
+            const found = byId.get(accountId);
+            if (found) {
+              next.push({ ...found, enabled: queue.enabled.has(accountId) });
+              byId.delete(accountId);
+            }
+          }
+          // 目标侧多出来的账号排在后面（不丢账号，只是顺位下沉）
+          for (const remaining of byId.values()) next.push(remaining);
+          const prioritySlots = current.map((m) => m.priority).sort((a, b) => a - b);
+          const byAcc = new Map<string, PoolMember>(
+            next.map((m, idx) => [
+              m.accountId,
+              { ...m, priority: prioritySlots[idx] ?? targetPlan.members.length + idx + 1 },
+            ])
+          );
+          members = members
+            .map((m) => (m.toolId === toolId ? (byAcc.get(m.accountId) ?? m) : m))
+            .sort((a, b) => a.priority - b.priority);
+          entries.push({
+            toolId,
+            orderedAccountIds: next.map((m) => m.accountId),
+            enabledAccountIds: next.filter((m) => m.enabled).map((m) => m.accountId),
+          });
+        }
+        if (entries.length === 0) continue;
+
+        const nextPlan: AccountPool = { ...targetPlan, ...(policyPatch ?? {}), members };
+        workPools = workPools.map((p) => (p.id === mat.planId ? nextPlan : p));
+        batches.push({ targetAgentId, entries });
+      }
+
+      if (batches.length === 0) return { agents: 0, plans: 0, toolIds };
+
+      poolsRef.current = workPools;
+      setPools(workPools);
+      rawBindingsRef.current = workBindings;
+      setRawBindings(workBindings);
+
+      void (async () => {
+        await flushModelWrites();
+        for (const batch of batches) {
+          await syncWorkspaceCommand("update_agent_tool_schedule_batch_cmd", {
+            agentId: batch.targetAgentId,
+            entries: batch.entries,
+            strategy: policyPatch?.strategy ?? null,
+            skipActiveClientAccount: policyPatch?.skipActiveClientAccount ?? null,
+            cooldownSeconds: policyPatch?.cooldownSeconds ?? null,
+          });
+        }
+      })();
+
+      return {
+        agents: batches.length,
+        plans: batches.reduce((sum, b) => sum + b.entries.length, 0),
+        toolIds: Array.from(sourceQueues.keys()),
+      };
+    },
+    [
+      candidates,
+      flushModelWrites,
+      getAgentScheduledToolIds,
+      getAgentToolAccounts,
+      syncWorkspaceCommand,
+    ]
+  );
+
+  /** 把当前 Agent 全部订阅的账号顺位同步到其余已绑定 Agent（返回被同步的 Agent 数）。 */
+  const syncAllToolSchedulesToAllAgents = useCallback(
+    (sourceAgentId: TargetAgentId, opts?: { includePoolPolicy?: boolean }): number => {
+      const targets = agentBindings
+        .filter((b) => b.status !== "unbound" && b.agentId !== sourceAgentId)
+        .map((b) => b.agentId);
+      if (targets.length === 0) {
+        notify(t("pool.toast.scheduleSyncNoTargets"), "info");
+        return 0;
+      }
+      const result = applyAllToolScheduleSync(sourceAgentId, targets, opts);
+      if (result.agents === 0) {
+        notify(t("pool.toast.noSchedulesCurrent"), "info");
+        return 0;
+      }
+      notify(
+        t("pool.toast.schedulesSyncedAll", {
+          tools: result.toolIds.length,
+          agents: result.agents,
+          plans: result.plans,
+        }),
+        "success"
+      );
+      return result.agents;
+    },
+    [agentBindings, applyAllToolScheduleSync, notify]
+  );
+
+  /** 把一个 Agent 全部订阅的账号顺位复制给另一个 Agent（返回写入的方案数）。 */
+  const copyAgentAllToolSchedules = useCallback(
+    (fromAgentId: TargetAgentId, toAgentId: TargetAgentId): number => {
+      if (fromAgentId === toAgentId) return 0;
+      const result = applyAllToolScheduleSync(fromAgentId, [toAgentId]);
+      if (result.agents === 0) {
+        notify(t("pool.toast.sourceNoSchedules"), "info");
+        return 0;
+      }
+      const fromName = rawBindings.find((b) => b.agentId === fromAgentId)?.name ?? fromAgentId;
+      const toName = rawBindings.find((b) => b.agentId === toAgentId)?.name ?? toAgentId;
+      notify(
+        t("pool.toast.schedulesCopied", { from: fromName, to: toName, count: result.plans }),
+        "success"
+      );
+      return result.plans;
+    },
+    [applyAllToolScheduleSync, notify, rawBindings]
+  );
+
   /** 某个 Agent 当前在哪些订阅工具上配过模型（方案覆盖的工具集合）。 */
   const getAgentConfiguredToolIds = useCallback(
     (agentId: TargetAgentId): string[] => {
@@ -3782,12 +4271,15 @@ export function PoolPrototypeProvider({
         silent: true,
         skipWrite: true,
       });
+      const targetPoolId =
+        rawBindingsRef.current.find((b) => b.agentId === toAgentId)?.mountedPoolIds[0] ??
+        DEFAULT_PLAN_ID;
       return {
         toolId,
         modelIds: plan.models,
         defaultModelKey: plan.defaultModelId
           ? makeDefaultModelKey(
-              `pool-agent-${toAgentId}`,
+              targetPoolId,
               formatScopedModelId(toolId, plan.defaultModelId)
             )
           : undefined,
@@ -3933,6 +4425,536 @@ export function PoolPrototypeProvider({
     ]
   );
 
+  const materializePoolCandidates = useCallback(
+    (pool: AccountPool): AccountPool => {
+      const existingAccIds = new Set(pool.members.map((m) => m.accountId));
+      const missingCandidates = candidates.filter((c) => !existingAccIds.has(c.accountId));
+      if (missingCandidates.length === 0) return pool;
+      let nextPrio = pool.members.reduce((max, m) => Math.max(max, m.priority), 0) + 1;
+      const appended: PoolMember[] = missingCandidates.map((cand) => ({
+        id: `pm-${pool.id}-${cand.accountId}`,
+        accountId: cand.accountId,
+        toolId: cand.toolId,
+        label: cand.label,
+        uidMasked: cand.uidMasked,
+        supportedModels: [],
+        tier: cand.toolId === "custom_api_key" ? "t3_fallback" : "t1_primary",
+        channel: cand.channel,
+        enabled: true,
+        priority: nextPrio++,
+        quotaPercent: cand.quotaPercent,
+        quotaText: cand.quotaText,
+        quotaTextKey: cand.quotaTextKey,
+        quotaTextParams: cand.quotaTextParams,
+        isActiveOnClient: cand.isActiveOnClient,
+        accountStatus: cand.accountStatus,
+        codeArtsMode: cand.codeArtsMode,
+        lastLatencyMs: 540,
+      }));
+      return {
+        ...pool,
+        members: [...pool.members, ...appended],
+      };
+    },
+    [candidates]
+  );
+
+  const getPlanToolEnabledModelIds = useCallback(
+    (poolId: string, toolId: string): string[] => {
+      const pool = poolsRef.current.find((p) => p.id === poolId);
+      if (!pool) return [];
+      const enabledPolicyIds = new Set(
+        pool.modelPolicies.filter((mp) => mp.enabled).map((mp) => mp.modelId)
+      );
+      const enabled = new Set<string>();
+      const toolMembers = pool.members.filter((m) => m.toolId === toolId);
+      for (const m of toolMembers) {
+        for (const rawMid of m.supportedModels) {
+          const { toolId: scopedTid, modelId: bare } = splitScopedModelId(rawMid);
+          if (scopedTid && scopedTid !== toolId) continue;
+          if (
+            enabledPolicyIds.has(rawMid) ||
+            enabledPolicyIds.has(formatScopedModelId(toolId, bare)) ||
+            (!scopedTid && enabledPolicyIds.has(bare))
+          ) {
+            enabled.add(bare);
+          }
+        }
+      }
+      return Array.from(enabled);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pools]
+  );
+
+  const getPlanToolAccounts = useCallback(
+    (poolId: string, toolId: string): PoolMember[] => {
+      const sourcePool = pools.find((p) => p.id === poolId);
+      const result: PoolMember[] = [];
+      const seenAccIds = new Set<string>();
+      if (sourcePool) {
+        const sortedMembers = [...sourcePool.members]
+          .filter((m) => m.toolId === toolId)
+          .sort((a, b) => a.priority - b.priority);
+        for (const m of sortedMembers) {
+          if (seenAccIds.has(m.accountId)) continue;
+          seenAccIds.add(m.accountId);
+          result.push(m);
+        }
+      }
+      let nextPrio = result.reduce((max, m) => Math.max(max, m.priority), 0) + 1;
+      for (const cand of candidates) {
+        if (cand.toolId !== toolId || seenAccIds.has(cand.accountId)) continue;
+        seenAccIds.add(cand.accountId);
+        result.push({
+          id: `cand-${poolId}-${cand.accountId}`,
+          accountId: cand.accountId,
+          toolId: cand.toolId,
+          label: cand.label,
+          uidMasked: cand.uidMasked,
+          supportedModels: candidateScopedModels(cand),
+          tier: cand.toolId === "custom_api_key" ? "t3_fallback" : "t1_primary",
+          channel: cand.channel,
+          enabled: true,
+          priority: nextPrio++,
+          quotaPercent: cand.quotaPercent,
+          quotaText: cand.quotaText,
+          quotaTextKey: cand.quotaTextKey,
+          quotaTextParams: cand.quotaTextParams,
+          isActiveOnClient: cand.isActiveOnClient,
+          accountStatus: cand.accountStatus,
+          codeArtsMode: cand.codeArtsMode,
+          lastLatencyMs: 540,
+        });
+      }
+      return result;
+    },
+    [candidates, pools]
+  );
+
+  const getPlanConfiguredToolIds = useCallback(
+    (poolId: string): string[] => {
+      const pool = poolsRef.current.find((p) => p.id === poolId);
+      if (!pool) return [];
+      const seen = new Set<string>();
+      const toolIds: string[] = [];
+      for (const m of pool.members) {
+        if (seen.has(m.toolId)) continue;
+        seen.add(m.toolId);
+        if (getPlanToolEnabledModelIds(poolId, m.toolId).length > 0) {
+          toolIds.push(m.toolId);
+        }
+      }
+      return toolIds;
+    },
+    [getPlanToolEnabledModelIds]
+  );
+
+  const setPlanToolModels = useCallback(
+    (
+      poolId: string,
+      toolId: string,
+      modelIds: string[],
+      opts?: { silent?: boolean; enableListed?: boolean }
+    ) => {
+      const targetPool = poolsRef.current.find((p) => p.id === poolId);
+      if (!targetPool) return;
+      const enableListed = opts?.enableListed ?? true;
+      const uniqueBare = Array.from(
+        new Set(modelIds.map((m) => splitScopedModelId(m).modelId).filter(Boolean))
+      );
+      const scopedList = uniqueBare.map((bare) => formatScopedModelId(toolId, bare));
+
+      const updatedPools = poolsRef.current.map((p) => {
+        if (p.id !== poolId) return p;
+        const materialized = materializePoolCandidates(p);
+        return applyToolModelPlanToPool(materialized, toolId, scopedList, enableListed);
+      });
+
+      const updatedBindings: AgentBinding[] = rawBindingsRef.current.map((b) => {
+        if (!b.mountedPoolIds.includes(poolId)) return b;
+        const validDefault = resolveValidDefaultModelKey(
+          b.agentId,
+          b.mountedPoolIds,
+          b.defaultModelKey,
+          updatedPools
+        );
+        const exposed = computeAgentExposedModels(
+          { ...b, defaultModelKey: validDefault },
+          updatedPools
+        );
+        const needsRestart = b.running && b.requiresRestartOnGatewayChange === true;
+        const nextStatus =
+          exposed.length === 0 ? "unbound" : resolveBindingStatusAfterModelChange(b);
+        return {
+          ...b,
+          defaultModelKey: validDefault,
+          status: nextStatus,
+          driftReason: undefined,
+          restartHint: !needsRestart
+            ? undefined
+            : b.agentId === "claude_desktop"
+              ? t("pool.hint.claudeCatalogRestart")
+              : b.agentId === "codex_desktop"
+                ? t("pool.hint.codexCatalogModels")
+                : undefined,
+          options: {
+            ...b.options,
+            dshDualCredsWritten:
+              b.agentId === "dsh" ? true : b.options.dshDualCredsWritten,
+          },
+        };
+      });
+
+      poolsRef.current = updatedPools;
+      rawBindingsRef.current = updatedBindings;
+      setPools(updatedPools);
+      setRawBindings(updatedBindings);
+
+      const toolLabel = getToolBrandMeta(toolId).name;
+      queueModelWrite({
+        kind: "plan",
+        poolId,
+        toolId,
+        modelIds: uniqueBare,
+        defaultModelKey: null,
+        message:
+          scopedList.length === 0
+            ? t("pool.toast.modelsCleared", { tool: toolLabel })
+            : t("pool.toast.modelsOpened", { tool: toolLabel, count: scopedList.length }),
+        silent: opts?.silent,
+        enableListed,
+      });
+    },
+    [materializePoolCandidates, queueModelWrite]
+  );
+
+  const selectAllPlanToolModels = useCallback(
+    (poolId: string, toolId: string, filterModelIds?: string[]) => {
+      const options = getCatalogModelsForTool(toolId, candidates);
+      const targetIds = filterModelIds ? filterModelIds : options.map((o) => o.id);
+      const current = getPlanToolEnabledModelIds(poolId, toolId);
+      const merged = filterModelIds
+        ? Array.from(new Set([...current, ...targetIds]))
+        : targetIds;
+      setPlanToolModels(poolId, toolId, merged);
+    },
+    [candidates, getPlanToolEnabledModelIds, setPlanToolModels]
+  );
+
+  const selectLowRatePlanToolModels = useCallback(
+    (poolId: string, toolId: string) => {
+      const options = getCatalogModelsForTool(toolId, candidates);
+      const lowRateIds = options
+        .filter(
+          (o) =>
+            !splitModelTierId(o.id).tierKey &&
+            (o.isFree ||
+              (typeof o.creditMultiplier === "number" && o.creditMultiplier <= 0.25) ||
+              /flash|turbo|mini|fast/i.test(o.id))
+        )
+        .map((o) => o.id);
+      if (lowRateIds.length === 0) {
+        notify(t("pool.toast.lowRateKept"), "info");
+        setPlanToolModels(
+          poolId,
+          toolId,
+          options.slice(0, 2).map((o) => o.id)
+        );
+        return;
+      }
+      setPlanToolModels(poolId, toolId, lowRateIds);
+    },
+    [candidates, notify, setPlanToolModels]
+  );
+
+  const invertPlanToolModels = useCallback(
+    (poolId: string, toolId: string, filterModelIds?: string[]) => {
+      const options = getCatalogModelsForTool(toolId, candidates);
+      const scopeIds = filterModelIds ?? options.map((o) => o.id);
+      const scopeSet = new Set(scopeIds);
+      const current = new Set(getPlanToolEnabledModelIds(poolId, toolId));
+      const next = new Set<string>();
+      for (const id of current) {
+        if (!scopeSet.has(id)) next.add(id);
+      }
+      for (const id of scopeIds) {
+        if (!current.has(id)) next.add(id);
+      }
+      setPlanToolModels(poolId, toolId, Array.from(next));
+    },
+    [candidates, getPlanToolEnabledModelIds, setPlanToolModels]
+  );
+
+  const clearPlanToolModels = useCallback(
+    (poolId: string, toolId: string) => {
+      setPlanToolModels(poolId, toolId, []);
+    },
+    [setPlanToolModels]
+  );
+
+  const clearPlanConfig = useCallback(
+    (poolId: string, scope: "models" | "all") => {
+      const targetPool = poolsRef.current.find((p) => p.id === poolId);
+      if (!targetPool) return;
+
+      // 取消该方案在 250ms 防抖队列中尚未提交的模型写入，防止旧写入回放覆盖清空结果
+      const keyPrefix = `plan:${poolId}:`;
+      for (const key of Array.from(pendingModelWritesRef.current.keys())) {
+        if (key.startsWith(keyPrefix)) {
+          pendingModelWritesRef.current.delete(key);
+          modelWriteGenRef.current.set(key, (modelWriteGenRef.current.get(key) ?? 0) + 1);
+        }
+      }
+      if (pendingModelWritesRef.current.size === 0 && modelWriteTimerRef.current !== null) {
+        window.clearTimeout(modelWriteTimerRef.current);
+        modelWriteTimerRef.current = null;
+      }
+
+      const updatedPools: AccountPool[] = poolsRef.current.map((p) => {
+        if (p.id !== poolId) return p;
+        const nextMembers = p.members.map((m) => ({
+          ...m,
+          supportedModels: [],
+          ...(scope === "all" ? { enabled: true } : {}),
+        }));
+        if (scope === "all") {
+          nextMembers.sort((a, b) => a.accountId.localeCompare(b.accountId));
+          nextMembers.forEach((m, idx) => {
+            m.priority = idx + 1;
+          });
+        }
+        return {
+          ...p,
+          members: nextMembers,
+          modelPolicies: [],
+          ...(scope === "all"
+            ? {
+                strategy: "order" as const,
+                skipActiveClientAccount: true,
+                cooldownSeconds: 60,
+              }
+            : {}),
+        };
+      });
+
+      const updatedBindings: AgentBinding[] = rawBindingsRef.current.map((b) => {
+        if (!b.mountedPoolIds.includes(poolId)) return b;
+        const validDefault = resolveValidDefaultModelKey(
+          b.agentId,
+          b.mountedPoolIds,
+          b.defaultModelKey,
+          updatedPools
+        );
+        const exposed = computeAgentExposedModels(
+          { ...b, defaultModelKey: validDefault },
+          updatedPools
+        );
+        const nextStatus =
+          exposed.length === 0 ? "unbound" : resolveBindingStatusAfterModelChange(b);
+        return {
+          ...b,
+          defaultModelKey: exposed.length === 0 ? null : validDefault,
+          status: nextStatus,
+          driftReason: undefined,
+          restartHint: undefined,
+        };
+      });
+
+      poolsRef.current = updatedPools;
+      rawBindingsRef.current = updatedBindings;
+      setPools(updatedPools);
+      setRawBindings(updatedBindings);
+
+      const planName = targetPool.name;
+      notify(
+        scope === "all"
+          ? t("agents.plan.toastClearedAllConfig", { plan: planName })
+          : t("agents.plan.toastClearedAllModels", { plan: planName }),
+        "success"
+      );
+
+      void syncWorkspaceCommand("clear_plan_config_cmd", { poolId, scope });
+    },
+    [notify, syncWorkspaceCommand]
+  );
+
+  const commitPlanToolAccountSchedule = useCallback(
+    (
+      poolId: string,
+      toolId: string,
+      transformToolMembers: (toolMembers: PoolMember[]) => PoolMember[],
+      patch?: {
+        strategy?: AccountPool["strategy"];
+        skipActiveClientAccount?: boolean;
+        cooldownSeconds?: number;
+      },
+      toastMsg?: string
+    ) => {
+      const targetPool = poolsRef.current.find((p) => p.id === poolId);
+      if (!targetPool) return;
+
+      let orderedAccIds: string[] = [];
+      let enabledAccIds: string[] = [];
+
+      const updatedPools = poolsRef.current.map((p) => {
+        if (p.id !== poolId) return p;
+        const materialized = materializePoolCandidates(p);
+        const currentToolMembers = materialized.members
+          .filter((m) => m.toolId === toolId)
+          .sort((a, b) => a.priority - b.priority);
+        const nextToolMembers = transformToolMembers(currentToolMembers);
+        orderedAccIds = nextToolMembers.map((m) => m.accountId);
+        enabledAccIds = nextToolMembers.filter((m) => m.enabled).map((m) => m.accountId);
+
+        const toolPrioritySlots = currentToolMembers
+          .map((m) => m.priority)
+          .sort((a, b) => a - b);
+        const updatedByAcc = new Map<string, PoolMember>();
+        nextToolMembers.forEach((m, idx) => {
+          updatedByAcc.set(m.accountId, {
+            ...m,
+            priority: toolPrioritySlots[idx] ?? materialized.members.length + idx + 1,
+          });
+        });
+
+        const nextMembers = materialized.members
+          .map((m) => (m.toolId === toolId ? (updatedByAcc.get(m.accountId) ?? m) : m))
+          .sort((a, b) => a.priority - b.priority);
+
+        return {
+          ...materialized,
+          ...(patch?.strategy !== undefined ? { strategy: patch.strategy } : {}),
+          ...(patch?.skipActiveClientAccount !== undefined
+            ? { skipActiveClientAccount: patch.skipActiveClientAccount }
+            : {}),
+          ...(patch?.cooldownSeconds !== undefined
+            ? { cooldownSeconds: patch.cooldownSeconds }
+            : {}),
+          members: nextMembers,
+        };
+      });
+
+      poolsRef.current = updatedPools;
+      setPools(updatedPools);
+      if (toastMsg) {
+        notify(toastMsg, "success");
+      }
+
+      void (async () => {
+        await flushModelWrites();
+        await syncWorkspaceCommand("update_plan_tool_schedule_cmd", {
+          poolId,
+          toolId,
+          orderedAccountIds: orderedAccIds,
+          enabledAccountIds: enabledAccIds,
+          strategy: patch?.strategy ?? null,
+          skipActiveClientAccount: patch?.skipActiveClientAccount ?? null,
+          cooldownSeconds: patch?.cooldownSeconds ?? null,
+        });
+      })();
+    },
+    [flushModelWrites, materializePoolCandidates, notify, syncWorkspaceCommand]
+  );
+
+  const promotePlanToolPrimaryAccount = useCallback(
+    (poolId: string, toolId: string, accountId: string) => {
+      commitPlanToolAccountSchedule(
+        poolId,
+        toolId,
+        (list) => {
+          const target = list.find((m) => m.accountId === accountId);
+          if (!target) return list;
+          const rest = list.filter((m) => m.accountId !== accountId);
+          return [{ ...target, enabled: true }, ...rest];
+        },
+        undefined,
+        t("pool.toast.primarySwitched")
+      );
+    },
+    [commitPlanToolAccountSchedule]
+  );
+
+  const reorderPlanToolAccount = useCallback(
+    (poolId: string, toolId: string, accountId: string, direction: "up" | "down") => {
+      commitPlanToolAccountSchedule(poolId, toolId, (list) => {
+        const idx = list.findIndex((m) => m.accountId === accountId);
+        if (idx < 0) return list;
+        const swapIdx = direction === "up" ? idx - 1 : idx + 1;
+        if (swapIdx < 0 || swapIdx >= list.length) return list;
+        const next = [...list];
+        [next[idx], next[swapIdx]] = [next[swapIdx], next[idx]];
+        return next;
+      });
+    },
+    [commitPlanToolAccountSchedule]
+  );
+
+  const togglePlanToolAccountEnabled = useCallback(
+    (poolId: string, toolId: string, accountId: string) => {
+      commitPlanToolAccountSchedule(poolId, toolId, (list) =>
+        list.map((m) => (m.accountId === accountId ? { ...m, enabled: !m.enabled } : m))
+      );
+    },
+    [commitPlanToolAccountSchedule]
+  );
+
+  const setAllPlanToolAccountsEnabled = useCallback(
+    (poolId: string, toolId: string, mode: "all" | "primary_only") => {
+      commitPlanToolAccountSchedule(
+        poolId,
+        toolId,
+        (list) =>
+          list.map((m, idx) => ({
+            ...m,
+            enabled: mode === "all" ? true : idx === 0,
+          })),
+        undefined,
+        mode === "all" ? t("pool.toast.allAccountsEnabled") : t("pool.toast.primaryOnly")
+      );
+    },
+    [commitPlanToolAccountSchedule]
+  );
+
+  const sortPlanToolAccountsByQuota = useCallback(
+    (poolId: string, toolId: string) => {
+      commitPlanToolAccountSchedule(
+        poolId,
+        toolId,
+        (list) =>
+          [...list].sort((a, b) => {
+            const qa = a.quotaPercent ?? -1;
+            const qb = b.quotaPercent ?? -1;
+            if (qb !== qa) return qb - qa;
+            return a.priority - b.priority;
+          }),
+        undefined,
+        t("pool.toast.reorderedByQuota")
+      );
+    },
+    [commitPlanToolAccountSchedule]
+  );
+
+  const updatePlanToolRoutingOptions = useCallback(
+    (
+      poolId: string,
+      toolId: string,
+      patch: {
+        strategy?: AccountPool["strategy"];
+        skipActiveClientAccount?: boolean;
+        cooldownSeconds?: number;
+      }
+    ) => {
+      commitPlanToolAccountSchedule(
+        poolId,
+        toolId,
+        (list) => list,
+        patch
+      );
+    },
+    [commitPlanToolAccountSchedule]
+  );
+
   const value = useMemo<PoolPrototypeContextValue>(
     () => ({
       isTauriRuntime,
@@ -4004,11 +5026,33 @@ export function PoolPrototypeProvider({
       sortAgentToolAccountsByQuota,
       updateAgentToolRoutingOptions,
       syncToolScheduleToAllAgents,
+      getAgentScheduledToolIds,
+      syncAllToolSchedulesToAllAgents,
+      copyAgentAllToolSchedules,
       copyAgentToolModelPlan,
       syncAgentToolModelPlanToAllAgents,
       getAgentConfiguredToolIds,
       copyAgentAllToolModelPlans,
       syncAllToolModelPlansToAllAgents,
+      createRoutingPlan,
+      renameRoutingPlan,
+      bindAgentToPlan,
+      getPlanBoundAgents,
+      getPlanToolEnabledModelIds,
+      getPlanToolAccounts,
+      getPlanConfiguredToolIds,
+      setPlanToolModels,
+      selectAllPlanToolModels,
+      selectLowRatePlanToolModels,
+      invertPlanToolModels,
+      clearPlanToolModels,
+      clearPlanConfig,
+      promotePlanToolPrimaryAccount,
+      reorderPlanToolAccount,
+      togglePlanToolAccountEnabled,
+      setAllPlanToolAccountsEnabled,
+      sortPlanToolAccountsByQuota,
+      updatePlanToolRoutingOptions,
     }),
     [
       isTauriRuntime,
@@ -4079,11 +5123,33 @@ export function PoolPrototypeProvider({
       sortAgentToolAccountsByQuota,
       updateAgentToolRoutingOptions,
       syncToolScheduleToAllAgents,
+      getAgentScheduledToolIds,
+      syncAllToolSchedulesToAllAgents,
+      copyAgentAllToolSchedules,
       copyAgentToolModelPlan,
       syncAgentToolModelPlanToAllAgents,
       getAgentConfiguredToolIds,
       copyAgentAllToolModelPlans,
       syncAllToolModelPlansToAllAgents,
+      createRoutingPlan,
+      renameRoutingPlan,
+      bindAgentToPlan,
+      getPlanBoundAgents,
+      getPlanToolEnabledModelIds,
+      getPlanToolAccounts,
+      getPlanConfiguredToolIds,
+      setPlanToolModels,
+      selectAllPlanToolModels,
+      selectLowRatePlanToolModels,
+      invertPlanToolModels,
+      clearPlanToolModels,
+      clearPlanConfig,
+      promotePlanToolPrimaryAccount,
+      reorderPlanToolAccount,
+      togglePlanToolAccountEnabled,
+      setAllPlanToolAccountsEnabled,
+      sortPlanToolAccountsByQuota,
+      updatePlanToolRoutingOptions,
     ]
   );
 

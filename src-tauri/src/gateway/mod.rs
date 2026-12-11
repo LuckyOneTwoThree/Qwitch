@@ -741,14 +741,16 @@ impl GatewayRuntime {
             input.model_id.clone()
         };
 
+        let affinity_session_key =
+            scoped_affinity_session_key(Some(input.agent_id), input.session_key.as_deref());
         let affinity_snap =
-            self.lookup_affinity_subset(pool, &requested_model, input.session_key.as_deref());
+            self.lookup_affinity_subset(pool, &requested_model, Some(&affinity_session_key));
         let running_clients = self.running_clients_for_pool_sync(pool);
 
         let plan = select_candidates_for_request_with_context(
             pool,
             &requested_model,
-            input.session_key.as_deref(),
+            Some(&affinity_session_key),
             &cooldowns,
             &affinity_snap,
             now,
@@ -829,7 +831,7 @@ impl GatewayRuntime {
                                 let fb_plan = select_candidates_for_request_with_context(
                                     pool,
                                     fb,
-                                    input.session_key.as_deref(),
+                                    Some(&affinity_session_key),
                                     &self.cooldown_snapshot(),
                                     &affinity_snap,
                                     now,
@@ -937,9 +939,7 @@ impl GatewayRuntime {
             if pool.affinity_mode != crate::domain::AffinityMode::Off {
                 let aff_key = format!(
                     "{}::{}::{}",
-                    pool.id,
-                    effective_model,
-                    input.session_key.as_deref().unwrap_or("default")
+                    pool.id, effective_model, affinity_session_key
                 );
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 record_affinity_inner(&mut g, aff_key, winner.account_id.clone());
@@ -1461,6 +1461,41 @@ fn record_affinity_inner(g: &mut GatewayInner, key: String, account_id: String) 
     }
     if g.session_affinity.insert(key.clone(), account_id).is_none() {
         g.affinity_order.push_back(key);
+    }
+}
+
+/// 将会话亲和性键按调用方 Agent 隔离，避免多个 Agent 共享同一方案时
+/// 无 session header 的默认会话互相串号。
+fn scoped_affinity_session_key(
+    agent: Option<TargetAgentId>,
+    session_key: Option<&str>,
+) -> String {
+    let raw = session_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default");
+    match agent {
+        Some(a) => format!("{}::{}", a.as_str(), raw),
+        None => raw.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod affinity_scope_tests {
+    use super::scoped_affinity_session_key;
+    use crate::domain::TargetAgentId;
+
+    #[test]
+    fn shared_plan_isolates_default_sessions_across_agents() {
+        let claude_key = scoped_affinity_session_key(Some(TargetAgentId::ClaudeDesktop), None);
+        let codex_key = scoped_affinity_session_key(Some(TargetAgentId::CodexDesktop), None);
+        assert_ne!(claude_key, codex_key);
+        assert_eq!(claude_key, "claude_desktop::default");
+        assert_eq!(codex_key, "codex_desktop::default");
+
+        let explicit = scoped_affinity_session_key(Some(TargetAgentId::Dsh), Some("conv-42"));
+        assert_eq!(explicit, "dsh::conv-42");
+        assert_eq!(scoped_affinity_session_key(None, None), "default");
     }
 }
 
@@ -8408,8 +8443,9 @@ async fn handle_http_connection(
         r.session = session_key.clone();
         r
     };
+    let affinity_session_key = scoped_affinity_session_key(caller_agent, session_key.as_deref());
     let affinity_snap =
-        runtime.lookup_affinity_subset(&pool, &requested_model, session_key.as_deref());
+        runtime.lookup_affinity_subset(&pool, &requested_model, Some(&affinity_session_key));
     let now = chrono::Utc::now().timestamp_millis();
     let req_features = RequestFeatures {
         has_tools: !ir_req.tools.is_empty(),
@@ -8421,7 +8457,7 @@ async fn handle_http_connection(
     let mut plan = select_candidates_for_request_with_context(
         &pool,
         &requested_model,
-        session_key.as_deref(),
+        Some(&affinity_session_key),
         &cooldowns,
         &affinity_snap,
         now,
@@ -8462,7 +8498,7 @@ async fn handle_http_connection(
                 plan = select_candidates_for_request_with_context(
                     &pool,
                     &requested_model,
-                    session_key.as_deref(),
+                    Some(&affinity_session_key),
                     &cooldowns_after,
                     &affinity_snap,
                     chrono::Utc::now().timestamp_millis(),
@@ -8667,7 +8703,7 @@ async fn handle_http_connection(
                                 &runtime,
                                 &pool,
                                 &plan.effective_model,
-                                session_key.as_deref(),
+                                Some(&affinity_session_key),
                                 &cand.account_id,
                             );
                             let actual_affinity_hit = plan.cache_affinity_hit
@@ -9566,7 +9602,7 @@ async fn handle_http_connection(
         &runtime,
         &pool,
         &plan.effective_model,
-        session_key.as_deref(),
+        Some(&affinity_session_key),
         &winner.account_id,
     );
     let actual_affinity_hit = plan.cache_affinity_hit

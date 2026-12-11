@@ -543,14 +543,14 @@ export function LogsPanel({
             <div>
               {groupedLogs.map((group, idx) => (
                 <div key={group.day}>
-                  {/* 日期分组的表头带：既是分组标签，也是这一段的滚动分隔线 */}
+                  {/* 日期分组吸顶表头带：使用实心不透明底色保证 WebView2 滚动零掉帧 */}
                   <div
-                    className={`flex items-center justify-between border-y border-zinc-200/70 bg-zinc-50/80 px-4 py-1.5 dark:border-white/[0.08] dark:bg-zinc-950/40 ${
+                    className={`sticky top-0 z-10 flex items-center justify-between border-y border-zinc-200/80 bg-zinc-50 px-4 py-1.5 dark:border-white/[0.08] dark:bg-zinc-900 ${
                       idx === 0 ? "border-t-0" : ""
                     }`}
                   >
                     <span className="eyebrow">{group.day}</span>
-                    <span className="text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400">
+                    <span className="rounded-full bg-zinc-200/70 px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
                       {t("logs.count", { count: group.items.length })}
                     </span>
                   </div>
@@ -583,10 +583,12 @@ export function LogsPanel({
                         <div
                           key={log.id}
                           data-log-row
-                          className={`group flex flex-col gap-1.5 px-4 py-2.5 transition-colors @2xl:flex-row @2xl:items-center @2xl:gap-3 ${
+                          className={`group flex flex-col gap-1.5 border-l-2 px-4 py-2.5 transition-colors @2xl:flex-row @2xl:items-center @2xl:gap-3 ${
                             checked
-                              ? "bg-brand-500/[0.06] dark:bg-brand-400/[0.08]"
-                              : "hover:bg-zinc-50/80 dark:hover:bg-zinc-800/40"
+                              ? "border-l-brand-500 bg-brand-500/[0.06] dark:border-l-brand-400 dark:bg-brand-400/[0.08]"
+                              : log.resultStatus === "failed"
+                                ? "border-l-rose-500/75 bg-rose-500/[0.025] hover:bg-rose-500/[0.045] dark:border-l-rose-400/75 dark:bg-rose-500/[0.04]"
+                                : "border-l-transparent hover:bg-zinc-50/80 dark:hover:bg-zinc-800/40"
                           }`}
                         >
                           {/* 第一段：时间（等宽定宽）——排障时先对时再读内容 */}

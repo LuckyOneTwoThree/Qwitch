@@ -170,12 +170,12 @@ function SecondAccountGhostCard({
     <button
       type="button"
       onClick={onClick}
-      className="group flex min-h-[168px] flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300/80 bg-white/50 p-4 text-center transition hover:border-zinc-400 hover:bg-white dark:border-zinc-700/80 dark:bg-zinc-900/40 dark:hover:border-zinc-600 dark:hover:bg-zinc-900/70"
+      className="qwt-dot-grid group flex min-h-[168px] flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300/80 bg-white/55 p-4 text-center transition hover:border-brand-400/70 hover:bg-white dark:border-zinc-700/80 dark:bg-zinc-900/40 dark:hover:border-brand-500/50 dark:hover:bg-zinc-900/75"
     >
-      <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-500 shadow-2xs transition group-hover:scale-105 group-hover:text-zinc-800 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400 dark:group-hover:text-zinc-200">
+      <div className="qwt-cut-tr flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-200/90 bg-white text-zinc-500 shadow-2xs transition group-hover:scale-105 group-hover:border-brand-300 group-hover:bg-brand-50/80 group-hover:text-brand-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400 dark:group-hover:border-brand-500/50 dark:group-hover:bg-brand-950/50 dark:group-hover:text-brand-300">
         <Plus className="h-4 w-4" aria-hidden="true" />
       </div>
-      <span className="mt-2.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">
+      <span className="mt-2.5 text-xs font-medium text-zinc-700 transition-colors group-hover:text-zinc-950 dark:text-zinc-300 dark:group-hover:text-zinc-100">
         {t("dashboard.addSecondAccount", { toolName })}
       </span>
       <span className="mt-0.5 text-label-xs text-zinc-500 dark:text-zinc-400">
@@ -230,8 +230,6 @@ export function Dashboard({
     traces,
     toggleGateway,
     gatewayBusy,
-    detectAgentEnvironment,
-    detectingAgents,
     ensureUpstreamModels,
   } = usePoolPrototype();
 
@@ -1880,8 +1878,8 @@ export function Dashboard({
             </div>
           ) : (
             <>
-              {/* 本地网关快捷启停控制（以启动/关闭为主交互，隐藏原始端口号） */}
-              <div className="flex items-center justify-between gap-2 rounded-xl bg-zinc-900/[0.035] px-2.5 py-2 text-xs transition-colors hover:bg-zinc-900/[0.055] dark:bg-white/[0.035] dark:hover:bg-white/[0.055]">
+              {/* 本地网关快捷启停控制：精密仪表盘形态（脉动指示灯 + 端口/Agent 遥测副标） */}
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200/60 bg-zinc-900/[0.03] px-2.5 py-2 text-xs transition-colors hover:border-zinc-300/70 hover:bg-zinc-900/[0.05] dark:border-white/[0.06] dark:bg-white/[0.03] dark:hover:border-white/[0.1] dark:hover:bg-white/[0.055]">
                 <button
                   type="button"
                   onClick={() => setNav("agents")}
@@ -1892,12 +1890,17 @@ export function Dashboard({
                     aria-hidden="true"
                     className={`h-2 w-2 shrink-0 rounded-full ${
                       gateway.running
-                        ? "bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.18)]"
+                        ? "qwt-pulse-dot bg-emerald-500"
                         : "bg-zinc-400"
                     }`}
                   />
-                  <span className="truncate">
-                    {gateway.running ? t("dashboard.gatewayRunning") : t("dashboard.gatewayStopped")}
+                  <span className="min-w-0">
+                    <span className="block truncate leading-tight">
+                      {gateway.running ? t("dashboard.gatewayRunning") : t("dashboard.gatewayStopped")}
+                    </span>
+                    <span className="mt-0.5 block truncate font-mono text-[10px] font-normal leading-none text-zinc-400 dark:text-zinc-500">
+                      :{gateway.port} · {boundAgentCount} Agent
+                    </span>
                   </span>
                 </button>
                 <button
@@ -2226,53 +2229,18 @@ export function Dashboard({
             )}
 
           {(nav === "agents" || nav === "pools") && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSimDefaultPoolId(undefined);
-                    setSimDefaultModelId(undefined);
-                    setSimModalOpen(true);
-                  }}
-                  className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap"
-                >
-                  <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  {t("dashboard.testRouting")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void detectAgentEnvironment()}
-                  disabled={detectingAgents}
-                  aria-busy={detectingAgents}
-                  className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 shrink-0 ${detectingAgents ? "animate-spin" : ""}`}
-                    aria-hidden="true"
-                  />
-                  {detectingAgents ? t("dashboard.detecting") : t("dashboard.redetect")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void toggleGateway()}
-                  disabled={gatewayBusy}
-                  aria-busy={gatewayBusy}
-                  className={`btn btn-sm gap-1.5 whitespace-nowrap ${
-                    gateway.running ? "btn-secondary" : "btn-primary"
-                  } disabled:cursor-not-allowed disabled:opacity-60`}
-                >
-                  {gatewayBusy ? (
-                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <Power className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  )}
-                  {gatewayBusy
-                    ? t("common.processing")
-                    : gateway.running
-                      ? t("dashboard.stopGateway")
-                      : t("dashboard.startGateway")}
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => {
+                  setSimDefaultPoolId(undefined);
+                  setSimDefaultModelId(undefined);
+                  setSimModalOpen(true);
+                }}
+                className="btn btn-sm btn-primary gap-1.5 whitespace-nowrap"
+              >
+                <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                {t("dashboard.testRouting")}
+              </button>
             )}
 
             {nav === "routing" && (
@@ -2545,7 +2513,7 @@ export function Dashboard({
                   title={t("dashboard.kpiMountedTitle")}
                   className={`relative flex min-w-0 items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${
                     statusFilter === "active_client"
-                      ? "bg-emerald-500/[0.055] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-emerald-500 dark:bg-emerald-400/[0.07]"
+                      ? "bg-brand-500/[0.055] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-brand-500 dark:bg-brand-400/[0.07]"
                       : "hover:bg-zinc-900/[0.025] dark:hover:bg-white/[0.03]"
                   }`}
                 >
@@ -2590,7 +2558,7 @@ export function Dashboard({
                   title={t("dashboard.kpiClaimableTitle")}
                   className={`relative flex min-w-0 items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${
                     statusFilter === "claimable"
-                      ? "bg-sky-500/[0.055] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-sky-500 dark:bg-sky-400/[0.07]"
+                      ? "bg-brand-500/[0.055] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-brand-500 dark:bg-brand-400/[0.07]"
                       : "hover:bg-zinc-900/[0.025] dark:hover:bg-white/[0.03]"
                   }`}
                 >
@@ -2630,6 +2598,26 @@ export function Dashboard({
                           : t("dashboard.kpiNoneClaimable")}
                     </span>
                   </div>
+                  {scopedStats.eligibleClaimTotal > 0 && statusFilter !== "claimable" && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-3 bottom-0 h-[2px] overflow-hidden rounded-full bg-zinc-200/70 dark:bg-white/[0.07]"
+                    >
+                      <span
+                        className={`block h-full rounded-full transition-[width] duration-300 ${
+                          scopedStats.allClaimed
+                            ? "bg-emerald-500"
+                            : "bg-sky-500/80"
+                        }`}
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round((scopedStats.claimedCount / scopedStats.eligibleClaimTotal) * 100)
+                          )}%`,
+                        }}
+                      />
+                    </span>
+                  )}
                 </button>
 
                 <button
@@ -2641,7 +2629,7 @@ export function Dashboard({
                   title={t("dashboard.kpiAttentionTitle")}
                   className={`relative flex min-w-0 items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${
                     statusFilter === "attention"
-                      ? "bg-amber-500/[0.055] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-amber-500 dark:bg-amber-400/[0.07]"
+                      ? "bg-brand-500/[0.055] after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:rounded-full after:bg-brand-500 dark:bg-brand-400/[0.07]"
                       : "hover:bg-zinc-900/[0.025] dark:hover:bg-white/[0.03]"
                   }`}
                 >
@@ -2854,7 +2842,7 @@ export function Dashboard({
                   ))}
                 </div>
               ) : scopeAccounts.length === 0 ? (
-                <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300/80 bg-white/60 px-6 py-14 text-center dark:border-zinc-700/70 dark:bg-zinc-900/30">
+                <div className="qwt-dot-grid flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300/80 bg-white/65 px-6 py-14 text-center dark:border-zinc-700/70 dark:bg-zinc-900/35">
                   {activeToolFilter ? (
                     <ToolBrandIcon toolId={activeToolFilter} size="lg" decorative />
                   ) : (
@@ -2950,7 +2938,7 @@ export function Dashboard({
                 <div className="space-y-6">
                   {groupedModules.map((group) => (
                     <section key={group.id}>
-                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-0.5">
+                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2.5 px-0.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <span
                             aria-hidden="true"
@@ -2997,6 +2985,11 @@ export function Dashboard({
                             </span>
                           )}
                         </div>
+
+                        <span
+                          aria-hidden="true"
+                          className="hidden h-px flex-1 bg-zinc-200/70 sm:block dark:bg-white/[0.06]"
+                        />
 
                         <div className="flex shrink-0 items-center gap-1">
                           <button

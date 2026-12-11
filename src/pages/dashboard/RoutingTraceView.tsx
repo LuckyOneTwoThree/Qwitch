@@ -100,28 +100,51 @@ function TraceChain({
   agentName: string;
 }) {
   const failed = trace.status === "failed";
+  const failover = trace.status === "failover_success";
   const incoming = WIRE_PROTOCOL_META[trace.incomingProtocol]?.label ?? trace.incomingProtocol;
-  const linkClass = failed ? "bg-rose-400/70" : "bg-zinc-300 dark:bg-zinc-700";
-  const arrowClass = failed ? "text-rose-400" : "text-zinc-400 dark:text-zinc-500";
+  const strokeClass = failed
+    ? "stroke-rose-400/85"
+    : failover
+      ? "qw-topo-flow stroke-amber-500/80 dark:stroke-amber-400/80"
+      : "qw-topo-flow stroke-brand-500/80 dark:stroke-brand-400/80";
+  const arrowClass = failed
+    ? "text-rose-400"
+    : failover
+      ? "text-amber-500"
+      : "text-brand-500/80 dark:text-brand-400/80";
 
   return (
     <div className="flex items-start gap-1.5">
       <span className="flex min-w-0 flex-1 flex-col items-center gap-1">
         <span className="qwt-node h-7 w-7 shrink-0" title={agentName}>
-          <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+          <AgentBrandIcon agentId={trace.agentId} size="xs" />
         </span>
         <span className="w-full max-w-[7rem] truncate text-center text-label-xs font-medium text-zinc-700 dark:text-zinc-200">
           {agentName}
         </span>
       </span>
 
-      <span aria-hidden="true" className="flex min-w-3 flex-1 items-center pt-3">
-        <span className={`h-px flex-1 ${linkClass}`} />
-        <ArrowRight className={`-ml-0.5 h-3 w-3 ${arrowClass}`} />
+      <span aria-hidden="true" className="flex min-w-4 flex-1 items-center pt-2.5">
+        <svg className="h-2.5 flex-1" viewBox="0 0 48 10" preserveAspectRatio="none">
+          <line
+            x1="0"
+            y1="5"
+            x2="48"
+            y2="5"
+            strokeWidth="1.5"
+            strokeDasharray="4 4"
+            className={strokeClass}
+          />
+        </svg>
+        <ArrowRight className={`-ml-0.5 h-3 w-3 shrink-0 ${arrowClass}`} />
       </span>
 
       <span className="flex min-w-0 flex-1 flex-col items-center gap-1">
-        <span className="qwt-node h-7 w-7 shrink-0" title={incoming}>
+        <span
+          className="qwt-node h-7 w-7 shrink-0"
+          data-tone={failed ? "danger" : failover ? "warn" : "brand"}
+          title={incoming}
+        >
           <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
         </span>
         <span className="w-full max-w-[7rem] truncate text-center text-label-xs font-medium text-zinc-700 dark:text-zinc-200">
@@ -129,17 +152,28 @@ function TraceChain({
         </span>
       </span>
 
-      <span aria-hidden="true" className="flex min-w-3 flex-1 items-center pt-3">
-        <span className={`h-px flex-1 ${linkClass}`} />
-        <ArrowRight className={`-ml-0.5 h-3 w-3 ${arrowClass}`} />
+      <span aria-hidden="true" className="flex min-w-4 flex-1 items-center pt-2.5">
+        <svg className="h-2.5 flex-1" viewBox="0 0 48 10" preserveAspectRatio="none">
+          <line
+            x1="0"
+            y1="5"
+            x2="48"
+            y2="5"
+            strokeWidth="1.5"
+            strokeDasharray="4 4"
+            className={strokeClass}
+          />
+        </svg>
+        <ArrowRight className={`-ml-0.5 h-3 w-3 shrink-0 ${arrowClass}`} />
       </span>
 
       <span className="flex min-w-0 flex-1 flex-col items-center gap-1">
         <span
           className={`qwt-node h-7 w-7 shrink-0 ${failed ? "ring-2 ring-rose-500/60" : ""}`}
+          data-tone={failed ? "danger" : undefined}
           title={localizeRoutingText(trace.finalAccountLabel)}
         >
-          <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+          <UpstreamMemberIcon toolId={trace.finalToolId} size="xs" />
         </span>
         <span className="flex w-full max-w-[7rem] items-center justify-center gap-1">
           {failed && (
@@ -563,7 +597,7 @@ export function RoutingTraceView({
     <div
       ref={rootRef}
       data-view-root
-      className="flex flex-col overflow-hidden bg-white dark:bg-[var(--surface-card)] @3xl:h-full @3xl:min-h-0"
+      className="flex min-h-0 flex-1 flex-col bg-white dark:bg-[var(--surface-card)] @3xl:h-full @3xl:overflow-hidden"
     >
       {/* 1. 顶部固定遥测指标栏 */}
       <section className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-200/80 bg-zinc-50/80 px-3.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
@@ -664,7 +698,7 @@ export function RoutingTraceView({
       {subView === "usage" ? (
         <div
           ref={subViewRef}
-          className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5"
+          className="min-h-0 flex-1 overflow-x-hidden px-4 py-3.5 @3xl:overflow-y-auto"
         >
           <GatewayUsagePanel
             pools={pools}
@@ -785,7 +819,7 @@ export function RoutingTraceView({
       >
         {/* 左侧流水列表 */}
         <div
-          className="min-h-0 flex-1 divide-y divide-zinc-100 overflow-y-auto dark:divide-zinc-800/80"
+          className="min-h-0 flex-1 divide-y divide-zinc-100 @3xl:overflow-y-auto dark:divide-zinc-800/80"
         >
           {filteredTraces.map((trace) => {
             const isSelected = selectedTrace?.id === trace.id;
@@ -798,13 +832,22 @@ export function RoutingTraceView({
                   ? "dot-warn"
                   : "dot-success";
 
+            const ttftHeatClass =
+              trace.ttftMs <= 0
+                ? "text-zinc-500 dark:text-zinc-400"
+                : trace.ttftMs < 800
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : trace.ttftMs <= 2500
+                    ? "text-amber-600 dark:text-amber-400"
+                    : "text-rose-600 dark:text-rose-400";
+
             return (
               <div
                 key={trace.id}
                 data-trace-row
                 className={
                   isSelected
-                    ? "border-l-2 border-l-brand-600 bg-brand-500/[0.05] dark:border-l-brand-400 dark:bg-brand-500/[0.08]"
+                    ? "qwt-rail-active relative bg-brand-500/[0.05] dark:bg-brand-500/[0.08]"
                     : trace.status === "failed"
                       ? "border-l-2 border-l-rose-500/70 bg-rose-500/[0.03] dark:border-l-rose-400/70"
                       : ""
@@ -854,11 +897,11 @@ export function RoutingTraceView({
                     </div>
                   </div>
 
-                  {/* 时序三件套：首字延迟 / 总耗时 / 命中账号（账号见上一行） */}
+                  {/* 时序三件套：首字延迟热力着色 / 总耗时 / Token */}
                   <div className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-3.5 text-label-xs text-zinc-500 dark:text-zinc-400">
                     <span className="font-mono tabular-nums">{trace.timestamp}</span>
                     <span className="badge badge-neutral">{trace.poolName}</span>
-                    <span className="font-mono tabular-nums">TTFT {trace.ttftMs}ms</span>
+                    <span className={`font-mono font-medium tabular-nums ${ttftHeatClass}`}>TTFT {trace.ttftMs}ms</span>
                     <span className="font-mono tabular-nums">
                       {t("routing.metaTotalLatency", { ms: trace.durationMs ?? trace.ttftMs })}
                     </span>

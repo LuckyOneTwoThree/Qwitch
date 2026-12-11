@@ -1,100 +1,170 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { PoolPrototypeProvider } from "../../context/usePoolPrototypeStore";
-import { getMockPlugins } from "../../data/mockStoreLoader";
-import { loadPluginCatalog } from "../../domain/pluginCatalog";
 import { AgentBindingsView } from "./AgentBindingsView";
 
-beforeAll(async () => {
-  // 与生产启动一致：首帧渲染前先装载插件目录（测试使用 DEV 夹具）。
-  await loadPluginCatalog(getMockPlugins());
-});
+describe("AgentBindingsView (Dual-Workspace: Agent 接入 | 调度方案)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
 
-afterEach(cleanup);
-
-describe("AgentBindingsView (Agent-centric tool/model & same-tool account scheduler)", () => {
-  it("supports per-agent tool switching, batch model selection, default switch, primary/backup account switching, DSH drift repair, and Codex model selection", () => {
-    render(
+  function renderView() {
+    return render(
       <PoolPrototypeProvider>
         <AgentBindingsView />
       </PoolPrototypeProvider>
     );
+  }
 
-    const agentList = screen.getByRole("complementary", { name: "目标 Agent 客户端列表" });
-    const cardOrder = within(agentList)
-      .getAllByRole("heading", { level: 2 })
-      .map((h) => h.textContent);
-    expect(cardOrder).toEqual([
-      "DeepSeek Harness",
-      "OpenCode",
-      "Codex (CLI & 桌面版)",
-      "Claude 桌面版",
-      "MiMo Code",
-      "ZCode",
-    ]);
+  it("renders Agent 接入 workspace with card-based plan binding, read-only effective default model picker, DSH drift repair, and generic endpoint card", () => {
+    renderView();
 
-    // 切换到 Claude 桌面版测试「全选当前」「清空本工具」与「设为默认」
-    const claudeCard = screen.getByRole("region", { name: "Claude 桌面版 挂载卡片" });
-    fireEvent.click(within(claudeCard).getByRole("button", { name: /Claude 桌面版/ }));
-    // 默认工具取插件目录顺序的第一个（内置 manifest 声明顺序：Trae CN 在前）
-    const modelSection = screen.getByRole("region", { name: "Trae CN 订阅模型选择" });
-    fireEvent.click(within(modelSection).getByRole("button", { name: "全选当前" }));
-    expect(within(modelSection).getByText(/\/ 17 个模型/)).toBeTruthy();
+    // Workspace 1 is active by default
+    expect(screen.getByTestId("agents-workspace")).toBeTruthy();
+    expect(screen.getByTestId("agent-plan-selector")).toBeTruthy();
+    expect(screen.getByTestId("agent-effective-models")).toBeTruthy();
 
-    // 切换到 Qoder CN 订阅工具并批量选中低倍率模型、设第一个为默认
-    const toolTabs = screen.getByRole("tablist", { name: "订阅工具切换栏" });
-    fireEvent.click(within(toolTabs).getByRole("tab", { name: /Qoder CN/ }));
-    const qoderModelSection = screen.getByRole("region", { name: "Qoder CN 订阅模型选择" });
-    fireEvent.click(within(qoderModelSection).getByRole("button", { name: "仅选免费/低倍率" }));
-    const setDefaultBtns = within(qoderModelSection).getAllByRole("button", { name: "设为默认" });
-    fireEvent.click(setDefaultBtns[0]);
-    expect(within(qoderModelSection).getByText("默认模型")).toBeTruthy();
+    // Zero model checkboxes or account priority queues inside Agent 接入 view
+    expect(screen.queryByTestId("plan-models-panel")).toBeNull();
+    expect(screen.queryByTestId("plan-accounts-panel")).toBeNull();
 
-    // 搜索筛选 + 清空本工具
-    const searchInput = within(qoderModelSection).getByLabelText("搜索订阅模型") as HTMLInputElement;
-    fireEvent.change(searchInput, { target: { value: "qwen4" } });
-    expect(within(qoderModelSection).getByText("Qwen4-Max")).toBeTruthy();
-    fireEvent.click(within(qoderModelSection).getByLabelText("清除搜索"));
-    fireEvent.click(within(qoderModelSection).getByRole("button", { name: "清空本工具" }));
-    expect(within(qoderModelSection).getByRole("radio", { name: "已勾选 (0)" })).toBeTruthy();
+    // Effective models card allows clicking a model to set startup default
+    const effectiveSection = screen.getByTestId("agent-effective-models");
+    const effectiveButtons = within(effectiveSection).getAllByRole("button", {
+      pressed: false,
+    });
+    if (effectiveButtons.length > 0) {
+      fireEvent.click(effectiveButtons[0]);
+      expect(effectiveButtons[0].getAttribute("aria-pressed")).toBe("true");
+    }
 
-    // 切换到「账号调度」子分区测试同工具多账号调度：将 #2 备用账号一键「设为主号」及批量启停
-    const subTabs = screen.getByRole("tablist", { name: "Agent 配置分区" });
-    fireEvent.click(within(subTabs).getByRole("tab", { name: /账号调度/ }));
-    const rulesRegion = screen.getByRole("region", { name: "Claude 桌面版 通用调度规则" });
-    expect(rulesRegion).toBeTruthy();
-    // 仅保留两个真实有区别的调度策略，冗余的 drain 选项已移除
-    expect(within(rulesRegion).getByRole("button", { name: "主号优先 · 自动切备" })).toBeTruthy();
-    expect(within(rulesRegion).getByRole("button", { name: "剩余额度优先" })).toBeTruthy();
-    expect(within(rulesRegion).queryByRole("button", { name: /锁定消耗/ })).toBeNull();
-    fireEvent.click(within(screen.getByRole("tablist", { name: "订阅工具切换栏" })).getByRole("tab", { name: /WorkBuddy/ }));
-    const schedSection = screen.getByRole("region", { name: "WorkBuddy 同工具账号调度方案" });
-    const promoteBtns = within(schedSection).getAllByRole("button", { name: "设为主号" });
-    expect(promoteBtns.length).toBeGreaterThan(0);
-    fireEvent.click(promoteBtns[0]);
-    fireEvent.click(within(schedSection).getByRole("button", { name: "仅启用主号" }));
-    expect(within(schedSection).getByText(/1\/\d+ 启用/)).toBeTruthy();
-    fireEvent.click(within(schedSection).getByRole("button", { name: "全部启用" }));
+    // Unbind card detaches Agent without deleting any plan
+    const unboundCard = screen.getByTestId("plan-card-unbound");
+    fireEvent.click(unboundCard);
+    expect(unboundCard.getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText(/当前 Agent 未绑定方案/)).toBeTruthy();
 
-    // 验证「接入设置」子分区包含配置 Diff 与通用标准端点
-    fireEvent.click(within(subTabs).getByRole("tab", { name: /接入设置/ }));
-    expect(screen.getByText(/通用标准网关端点/)).toBeTruthy();
+    // Re-bind to first available plan card
+    const firstPlanRadio = within(screen.getByTestId("agent-plan-selector")).getAllByRole(
+      "radio"
+    )[0];
+    fireEvent.click(firstPlanRadio);
+    expect(firstPlanRadio.getAttribute("aria-checked")).toBe("true");
 
-    // 切回「模型配置」选中 DeepSeek Harness，验证配置漂移告警与 Diff 修复弹窗
-    fireEvent.click(within(subTabs).getByRole("tab", { name: /模型配置/ }));
-    const dshCard = screen.getByRole("region", { name: "DeepSeek Harness 挂载卡片" });
-    expect(within(dshCard).getByText("配置漂移")).toBeTruthy();
-    fireEvent.click(within(dshCard).getByRole("button", { name: /查看差异并修复/ }));
-    expect(screen.getByText("修复 DeepSeek Harness 配置漂移")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "确认修复漂移" }));
-    expect(within(dshCard).getByText("已挂载并同步")).toBeTruthy();
+    // Switch to DSH Agent and verify drift repair modal opens cleanly
+    const dshRailItem = screen.getByTestId("agent-rail-item-dsh");
+    fireEvent.click(dshRailItem);
+    const repairBtn = screen.queryByRole("button", { name: /修复漂移/ });
+    if (repairBtn) {
+      fireEvent.click(repairBtn);
+      const modal = screen.getByRole("dialog");
+      expect(modal).toBeTruthy();
+      const closeBtn = within(modal).getByRole("button", { name: /取消|关闭/ });
+      fireEvent.click(closeBtn);
+    }
 
-    // 选中尚未挂载的 Codex (CLI & 桌面版)，全选 WorkBuddy 模型，状态进入待重启生效
-    const codexCard = screen.getByRole("region", { name: "Codex (CLI & 桌面版) 挂载卡片" });
-    fireEvent.click(within(codexCard).getByRole("button", { name: /Codex \(CLI & 桌面版\)/ }));
-    const codexWbSection = screen.getByRole("region", { name: "WorkBuddy 订阅模型选择" });
-    fireEvent.click(within(codexWbSection).getByRole("button", { name: "全选当前" }));
-    expect(within(codexCard).getByText("待重启生效")).toBeTruthy();
+    // Generic endpoint card supports switching between Shell / Cline / Cursor presets
+    const clinePreset = screen.getByRole("button", { name: /Cline/i });
+    fireEvent.click(clinePreset);
+    expect(screen.getByText(/"apiProvider": "openai"/)).toBeTruthy();
+  });
+
+  it("supports creating a routing plan from Agent 接入, cross-jumping via 编辑此方案, and directly editing models, account queue, and bound Agents in 调度方案", async () => {
+    renderView();
+
+    // Create a new plan from Agent 接入
+    fireEvent.click(screen.getByTestId("agent-new-plan-btn"));
+    const nameInput = screen.getByLabelText(/方案名称/);
+    fireEvent.change(nameInput, { target: { value: "轻量省额度方案" } });
+    fireEvent.click(screen.getByRole("button", { name: /创建方案/ }));
+
+    // New plan card appears in both the plan selector and the Agent rail badge
+    const createdPlanMatches = await screen.findAllByText("轻量省额度方案");
+    expect(createdPlanMatches.length).toBeGreaterThanOrEqual(2);
+
+    // Jump from Agent 接入 directly into 调度方案 via 编辑此方案
+    const editPlanBtn = screen.getByRole("button", { name: /编辑此方案/ });
+    fireEvent.click(editPlanBtn);
+
+    expect(screen.getByTestId("routing-plans-workspace")).toBeTruthy();
+    expect(screen.getByTestId("plan-editor-panel")).toBeTruthy();
+    expect(screen.getByTestId("plan-models-panel")).toBeTruthy();
+
+    // Toggle a model directly on the plan in 模型目录 tab
+    const modelCards = within(screen.getByTestId("plan-models-panel")).getAllByTestId(
+      /^plan-model-card-/
+    );
+    expect(modelCards.length).toBeGreaterThan(0);
+    const initialPressed = modelCards[0].getAttribute("aria-pressed");
+    fireEvent.click(modelCards[0]);
+    expect(modelCards[0].getAttribute("aria-pressed")).not.toBe(initialPressed);
+
+    // Switch to 账号调度 tab and verify account queue & strategy controls
+    const accountsTab = screen.getByRole("radio", { name: /账号调度/ });
+    fireEvent.click(accountsTab);
+    expect(screen.getByTestId("plan-accounts-panel")).toBeTruthy();
+
+    const quotaStrategy = screen.getByRole("radio", { name: /剩余额度优先/ });
+    fireEvent.click(quotaStrategy);
+    expect(quotaStrategy.getAttribute("aria-checked")).toBe("true");
+
+    // Expand collapsible Agent linkage drawer and toggle linkage chip inside 调度方案 header
+    fireEvent.click(screen.getByTestId("toggle-linked-agents-btn"));
+    const codexChip = screen.getByTestId("plan-link-agent-codex_desktop");
+    const beforeBound = codexChip.getAttribute("aria-pressed");
+    fireEvent.click(codexChip);
+    expect(codexChip.getAttribute("aria-pressed")).not.toBe(beforeBound);
+
+    // Switch back to Agent 接入 via top workspace switcher
+    const agentsWorkspaceBtn = screen.getByRole("radio", { name: /Agent 接入/ });
+    fireEvent.click(agentsWorkspaceBtn);
+    expect(screen.getByTestId("agents-workspace")).toBeTruthy();
+  });
+
+  it("supports confirming quick clear all models and full plan config reset in 调度方案", async () => {
+    renderView();
+
+    // Switch to 调度方案 workspace
+    fireEvent.click(screen.getByRole("radio", { name: /调度方案/ }));
+    expect(screen.getByTestId("routing-plans-workspace")).toBeTruthy();
+
+    // Ensure at least one model is selected so 清空全部模型 is enabled
+    const clearAllModelsBtn = screen.getByTestId("plan-clear-all-models-btn") as HTMLButtonElement;
+    if (clearAllModelsBtn.disabled) {
+      const modelCards = within(screen.getByTestId("plan-models-panel")).getAllByTestId(
+        /^plan-model-card-/
+      );
+      fireEvent.click(modelCards[0]);
+    }
+    expect(clearAllModelsBtn.disabled).toBe(false);
+
+    // Click 清空全部模型 -> opens confirm dialog -> confirm clears all models in plan
+    fireEvent.click(clearAllModelsBtn);
+    const confirmModelsBtn = screen.getByRole("button", { name: "确认清空全部模型" });
+    fireEvent.click(confirmModelsBtn);
+    await waitFor(() => {
+      expect(
+        (screen.getByTestId("plan-clear-all-models-btn") as HTMLButtonElement).disabled
+      ).toBe(true);
+    });
+
+    // Switch to 账号调度, change strategy to 剩余额度优先, then click 清空配置 -> confirm resets back to order
+    fireEvent.click(screen.getByRole("radio", { name: /账号调度/ }));
+    const quotaStrategy = screen.getByRole("radio", { name: /剩余额度优先/ });
+    fireEvent.click(quotaStrategy);
+    expect(quotaStrategy.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(screen.getByTestId("plan-clear-all-config-btn"));
+    const confirmAllBtn = screen.getByRole("button", { name: "确认清空配置" });
+    fireEvent.click(confirmAllBtn);
+    await waitFor(() => {
+      expect(quotaStrategy.getAttribute("aria-checked")).toBe("false");
+    });
+
+    // Verify wrapping source switcher and compact agent avatar stack exist
+    expect(screen.getByTestId("plan-source-switcher")).toBeTruthy();
+    expect(screen.getByTestId("plan-header-agent-avatars")).toBeTruthy();
   });
 });

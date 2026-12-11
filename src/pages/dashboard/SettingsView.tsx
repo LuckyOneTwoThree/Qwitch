@@ -57,7 +57,7 @@ import { useFeedback, useQwitch } from "../../context/QwitchContext";
 import { UpdateCard } from "../../components/UpdateCard";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
-import { ToolBrandIcon } from "../../components/ToolBrandIcon";
+import { QwitchLogo, ToolBrandIcon } from "../../components/ToolBrandIcon";
 import { resolveRunningState } from "../../domain/clientStatus";
 import { usePluginCatalog } from "../../domain/pluginCatalog";
 import { getToolBrandMeta, getVisibleTools } from "../../domain/toolRegistry";
@@ -1557,36 +1557,50 @@ export function SettingsView({
                 {t("settings.group.about")}
               </GroupHeading>
               <UpdateCard />
-              <SettingsCard title={t("settings.about.title")} desc={t("settings.about.desc")}>
-                <div className="settings-rows">
-                  <div className="settings-row">
-                    <div className="min-w-0 flex-1">
-                      <div className="card-title">
-                        {t("settings.about.protocolLabel")}
-                      </div>
-                      <p className="mt-0.5 hint-text">OpenAI / Responses / Anthropic</p>
+              <section className="surface-card overflow-hidden">
+                <div className="qwt-dot-grid flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200/70 px-5 py-4 dark:border-white/[0.06]">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="qwt-cut-tr inline-flex shrink-0">
+                      <QwitchLogo size="md" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="section-title">{t("settings.about.title")}</div>
+                      <p className="mt-0.5 hint-text leading-relaxed">{t("settings.about.desc")}</p>
                     </div>
                   </div>
-                  <div className="settings-row">
-                    <div className="min-w-0 flex-1">
-                      <div className="card-title">
-                        {t("settings.about.securityLabel")}
+                  <span className="badge badge-brand font-mono">Local-First Gateway</span>
+                </div>
+                <div className="px-5 pb-3">
+                  <div className="settings-rows mt-0 border-t-0">
+                    <div className="settings-row">
+                      <div className="min-w-0 flex-1">
+                        <div className="card-title">
+                          {t("settings.about.protocolLabel")}
+                        </div>
+                        <p className="mt-0.5 hint-text font-mono">OpenAI / Responses / Anthropic</p>
                       </div>
-                      <p className="mt-0.5 hint-text">
-                        {t("settings.about.securityValue")}
-                      </p>
                     </div>
-                  </div>
-                  <div className="settings-row">
-                    <div className="min-w-0 flex-1">
-                      <div className="card-title">{t("settings.about.repoLabel")}</div>
-                      <p className="mt-0.5 hint-text truncate font-mono">
-                        LuckyOneTwoThree/Qwitch
-                      </p>
+                    <div className="settings-row">
+                      <div className="min-w-0 flex-1">
+                        <div className="card-title">
+                          {t("settings.about.securityLabel")}
+                        </div>
+                        <p className="mt-0.5 hint-text">
+                          {t("settings.about.securityValue")}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="settings-row">
+                      <div className="min-w-0 flex-1">
+                        <div className="card-title">{t("settings.about.repoLabel")}</div>
+                        <p className="mt-0.5 hint-text truncate font-mono">
+                          LuckyOneTwoThree/Qwitch
+                        </p>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </SettingsCard>
+              </section>
             </section>
           </div>
         )}

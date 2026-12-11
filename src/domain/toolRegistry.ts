@@ -31,6 +31,11 @@ export function syncApiProviderBrandRegistry(
   }
 }
 
+/** 判断指定 toolId 是否属于 API 资产（而非内置订阅工具）。 */
+export function isApiProviderTool(toolId: string): boolean {
+  return apiProviderBrandMap.has(toolId) || toolId.startsWith("api_");
+}
+
 /** `minimax_code_cn` -> `minimaxCodeCn`，用于拼内置文案的 i18n key。 */
 function toI18nSuffix(id: string): string {
   return id.replace(/_([a-z0-9])/g, (_, char: string) => char.toUpperCase());

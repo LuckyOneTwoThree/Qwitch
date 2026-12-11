@@ -560,7 +560,7 @@ export function TrayPopover({
           {trayTabIndicator.ready && (
             <span
               aria-hidden="true"
-              className="slide-indicator rounded-lg bg-white shadow-2xs dark:bg-zinc-700"
+              className="slide-indicator qwt-cut-tr rounded-lg bg-white shadow-2xs dark:bg-zinc-700"
               style={
                 {
                   top: 2,
@@ -685,11 +685,14 @@ export function TrayPopover({
               >
                 <span
                   className={`h-2 w-2 shrink-0 rounded-full ${
-                    gateway.running ? "dot-success" : "dot-muted"
+                    gateway.running ? "qwt-pulse-dot dot-success" : "dot-muted"
                   }`}
                 />
                 <span className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
                   {gateway.running ? t("tray.gatewayRunning") : t("tray.gatewayStopped")}
+                </span>
+                <span className="shrink-0 font-mono text-[10px] tabular-nums text-zinc-500 dark:text-zinc-400">
+                  :{gateway.port}
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
@@ -842,8 +845,22 @@ export function TrayPopover({
                             className="h-1.5 w-1.5 shrink-0 rounded-full dot-success"
                           />
                         )}
-                        <span className="badge badge-neutral shrink-0">
-                          {tn("tray.modelCount", exposed.length)}
+                        {(() => {
+                          const boundPlan = pools.find((p) => p.id === b.mountedPoolIds[0]);
+                          return boundPlan ? (
+                            <span
+                              title={`${boundPlan.name} · ${tn("tray.modelCount", exposed.length)}`}
+                              className="badge badge-info max-w-[104px] shrink-0 truncate"
+                            >
+                              {boundPlan.name}
+                            </span>
+                          ) : null;
+                        })()}
+                        <span
+                          title={tn("tray.modelCount", exposed.length)}
+                          className="shrink-0 font-mono text-[10px] tabular-nums text-zinc-500 dark:text-zinc-400"
+                        >
+                          {exposed.length}m
                         </span>
                         {b.status === "drifted" && (
                           <span className="badge badge-warn shrink-0">

@@ -3,6 +3,7 @@ import React from "react";
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
+  DEFAULT_PLAN_ID,
   PoolPrototypeProvider,
   reapplyPendingModelWrites,
   resolveBindingStatusAfterModelChange,
@@ -447,7 +448,114 @@ describe("usePoolPrototypeStore v2", () => {
     }
   });
 
-  it("只读码道账号会成为号池成员（签名上游可直接调度）", () => {    const { result } = renderHook(() => usePoolPrototype(), {
+  it("可以一次性把某个 Agent 全部订阅的账号顺位同步到其他 Agent", () => {
+    const onToast = vi.fn();
+    const { result } = renderHook(() => usePoolPrototype(), {
+      wrapper: createWrapper(onToast),
+    });
+
+    // dsh 上先造一份「非默认」的调度方案：workbuddy 把二号提为主号且只启用它
+    act(() => {
+      result.current.setAllAgentToolAccountsEnabled("dsh", "workbuddy", false);
+    });
+    const wbAccounts = result.current.getAgentToolAccounts("dsh", "workbuddy");
+    expect(wbAccounts.length).toBeGreaterThan(1);
+    act(() => {
+      result.current.promoteAgentToolPrimaryAccount("dsh", "workbuddy", wbAccounts[1].accountId);
+      result.current.setAllAgentToolAccountsEnabled("dsh", "workbuddy", true);
+      result.current.setAllAgentToolAccountsEnabled("dsh", "trae_cn", true);
+    });
+
+    const scheduledTools = result.current.getAgentScheduledToolIds("dsh");
+    expect(scheduledTools).toEqual(expect.arrayContaining(["workbuddy", "trae_cn"]));
+    expect(scheduledTools.length).toBeGreaterThan(1);
+
+    const snapshot = (agentId: string, toolId: string) =>
+      result.current
+        .getAgentToolAccounts(agentId, toolId)
+        .map((a) => `${a.accountId}:${a.enabled ? 1 : 0}`);
+    const wbSource = snapshot("dsh", "workbuddy");
+    const traeSource = snapshot("dsh", "trae_cn");
+    expect(wbSource[0].endsWith(":1")).toBe(true);
+    expect(wbSource.slice(1).every((s) => s.endsWith(":0"))).toBe(true);
+
+    // 单个目标：一次性复制全部订阅（不用逐个工具点）
+    let copiedPlans = 0;
+    act(() => {
+      copiedPlans = result.current.copyAgentAllToolSchedules("dsh", "opencode");
+    });
+    expect(copiedPlans).toBeGreaterThanOrEqual(2);
+    expect(snapshot("opencode", "workbuddy")).toEqual(wbSource);
+    expect(snapshot("opencode", "trae_cn")).toEqual(traeSource);
+
+    // 全部已绑定目标：一条批量命令覆盖所有订阅
+    let syncedAgents = 0;
+    act(() => {
+      syncedAgents = result.current.syncAllToolSchedulesToAllAgents("dsh");
+    });
+    const boundTargets = result.current.agentBindings.filter(
+      (b) => b.status !== "unbound" && b.agentId !== "dsh"
+    );
+    expect(syncedAgents).toBe(boundTargets.length);
+    for (const binding of boundTargets) {
+      expect(snapshot(binding.agentId, "workbuddy")).toEqual(wbSource);
+      expect(snapshot(binding.agentId, "trae_cn")).toEqual(traeSource);
+    }
+
+    // 同一 Agent 自复制无意义，不产生写入也不弹成功提示
+    onToast.mockClear();
+    expect(result.current.copyAgentAllToolSchedules("dsh", "dsh")).toBe(0);
+    expect(onToast).not.toHaveBeenCalled();
+  });
+
+  it("只同步账号顺位时不动目标 Agent 的整池策略，勾选后才覆盖", async () => {
+    const { result } = renderHook(() => usePoolPrototype(), {
+      wrapper: createWrapper(),
+    });
+
+    // 让 dsh 与 opencode 绑定到两个不同的方案，验证跨方案同步账号顺位时不覆盖策略
+    await act(async () => {
+      await result.current.createRoutingPlan("OpenCode 独立方案", {
+        sourcePoolId: result.current.pools[0].id,
+        bindToAgentId: "opencode",
+      });
+    });
+
+    act(() => {
+      result.current.updateAgentToolRoutingOptions("dsh", "workbuddy", {
+        strategy: "quota_first",
+        skipActiveClientAccount: true,
+        cooldownSeconds: 300,
+      });
+      result.current.updateAgentToolRoutingOptions("opencode", "workbuddy", {
+        strategy: "order",
+        skipActiveClientAccount: false,
+        cooldownSeconds: 30,
+      });
+    });
+    const poolOf = (agentId: string) =>
+      result.current.getAgentPrimaryPool(agentId);
+    expect(poolOf("opencode")?.strategy).toBe("order");
+
+    // 默认不携带策略：目标方案保持自己调好的 order / 30s
+    act(() => {
+      result.current.syncAllToolSchedulesToAllAgents("dsh");
+    });
+    expect(poolOf("opencode")?.strategy).toBe("order");
+    expect(poolOf("opencode")?.cooldownSeconds).toBe(30);
+    expect(poolOf("opencode")?.skipActiveClientAccount).toBe(false);
+
+    // 显式勾选后才覆盖目标方案的整池策略
+    act(() => {
+      result.current.syncAllToolSchedulesToAllAgents("dsh", { includePoolPolicy: true });
+    });
+    expect(poolOf("opencode")?.strategy).toBe("quota_first");
+    expect(poolOf("opencode")?.cooldownSeconds).toBe(300);
+    expect(poolOf("opencode")?.skipActiveClientAccount).toBe(true);
+  });
+
+  it("只读码道账号会成为号池成员（签名上游可直接调度）", () => {
+    const { result } = renderHook(() => usePoolPrototype(), {
       wrapper: createWrapper(),
     });
 
@@ -466,7 +574,7 @@ describe("usePoolPrototypeStore v2", () => {
     expect(pool?.members.some((m) => m.accountId === "acc-codearts-1")).toBe(true);
   });
 
-  it("解绑后的 Agent 再次仅勾选某工具 1 个模型时，不会连带点亮其他工具的残留模型", () => {
+  it("解绑 Agent 绝不清空原方案，且新建空白方案绑定后不会携带其他方案的残留模型", async () => {
     const { result } = renderHook(() => usePoolPrototype(), {
       wrapper: createWrapper(),
     });
@@ -474,15 +582,25 @@ describe("usePoolPrototypeStore v2", () => {
     act(() => {
       result.current.setAgentToolModels("mimo", "qoder_cn", ["qwen3.8-max"]);
     });
+    const originalPlanId = result.current.getAgentPrimaryPool("mimo")!.id;
     expect(result.current.getAgentToolEnabledModelIds("mimo", "qoder_cn")).toEqual([
       "qwen3.8-max",
     ]);
 
+    // 解绑 mimo：mimo 自身清空，但原方案内的模型配置必须完整保留
     act(() => {
       result.current.unbindAgent("mimo");
     });
     expect(result.current.getAgentToolEnabledModelIds("mimo", "qoder_cn")).toEqual([]);
+    const stillIntact = result.current.pools.find((p) => p.id === originalPlanId)!;
+    expect(stillIntact.modelPolicies.some((mp) => mp.modelId.includes("qwen3.8-max"))).toBe(true);
 
+    // 创建空白方案并绑定给 mimo，仅勾选 workbuddy 1 个模型，其他工具保持为空
+    await act(async () => {
+      await result.current.createRoutingPlan("MiMo 空白方案", {
+        bindToAgentId: "mimo",
+      });
+    });
     act(() => {
       result.current.setAgentToolModels("mimo", "workbuddy", ["deepseek-v4-pro"]);
     });
@@ -493,6 +611,62 @@ describe("usePoolPrototypeStore v2", () => {
     expect(result.current.getAgentToolEnabledModelIds("mimo", "qoder_cn")).toEqual([]);
     expect(result.current.getAgentToolEnabledModelIds("mimo", "trae_cn")).toEqual([]);
     expect(result.current.getAgentToolEnabledModelIds("mimo", "minimax_code_cn")).toEqual([]);
+  });
+
+  it("支持创建多方案、多 Agent 共享方案联动、重命名与默认方案删除保护", async () => {
+    const { result } = renderHook(() => usePoolPrototype(), {
+      wrapper: createWrapper(),
+    });
+
+    let sharedPlanId = "";
+    await act(async () => {
+      const created = await result.current.createRoutingPlan("省钱日常", {
+        bindToAgentId: "dsh",
+      });
+      sharedPlanId = created!.id;
+    });
+
+    act(() => {
+      result.current.bindAgentToPlan("opencode", sharedPlanId);
+    });
+    expect(result.current.getPlanBoundAgents(sharedPlanId).map((b) => b.agentId)).toEqual(
+      expect.arrayContaining(["dsh", "opencode"])
+    );
+
+    // 在 dsh 下为共享方案开启模型，opencode 立即看到同一模型
+    act(() => {
+      result.current.setAgentToolModels("dsh", "workbuddy", ["deepseek-v4-pro"]);
+    });
+    expect(result.current.getAgentToolEnabledModelIds("opencode", "workbuddy")).toEqual([
+      "deepseek-v4-pro",
+    ]);
+
+    // 解绑 dsh 不影响 opencode 与共享方案
+    act(() => {
+      result.current.unbindAgent("dsh");
+    });
+    expect(result.current.getAgentToolEnabledModelIds("opencode", "workbuddy")).toEqual([
+      "deepseek-v4-pro",
+    ]);
+
+    // 重命名方案
+    act(() => {
+      result.current.renameRoutingPlan(sharedPlanId, "轻量日常");
+    });
+    expect(result.current.pools.find((p) => p.id === sharedPlanId)?.name).toBe("轻量日常");
+
+    // 默认方案不可删除，普通自定义方案可删除并自动解绑引用它的 Agent
+    const countBefore = result.current.pools.length;
+    act(() => {
+      result.current.deletePool(DEFAULT_PLAN_ID);
+    });
+    expect(result.current.pools.length).toBe(countBefore);
+
+    act(() => {
+      result.current.deletePool(sharedPlanId);
+    });
+    expect(result.current.pools.some((p) => p.id === sharedPlanId)).toBe(false);
+    expect(result.current.getAgentPrimaryPool("opencode")).toBeNull();
   });
 
   it("候选行（尚未入池账号）的启停切换立即生效：物化与停用发生在同一次 commit", () => {
@@ -650,5 +824,149 @@ describe("改了模型方案之后的 Agent 绑定状态", () => {
         requiresRestartOnGatewayChange: undefined,
       })
     ).toBe("bound");
+  });
+});
+
+describe("Direct plan-level model & account scheduling methods", () => {
+  it("setPlanToolModels updates target plan models and fans out to bound agents without affecting unbound agents", async () => {
+    const { renderHook, act } = await import("@testing-library/react");
+    const { PoolPrototypeProvider, usePoolPrototype, DEFAULT_PLAN_ID } = await import(
+      "./usePoolPrototypeStore"
+    );
+
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <PoolPrototypeProvider>{children}</PoolPrototypeProvider>
+    );
+    const { result } = renderHook(() => usePoolPrototype(), { wrapper });
+
+    // Create a custom plan and bind codex_desktop to it
+    let newPlanId = "";
+    await act(async () => {
+      const created = await result.current.createRoutingPlan("方案-直编测试", {
+        sourcePoolId: null,
+        bindToAgentId: "codex_desktop",
+      });
+      newPlanId = created?.id ?? "";
+    });
+    expect(newPlanId).toBeTruthy();
+    expect(result.current.getPlanToolEnabledModelIds(newPlanId, "codearts")).toEqual([]);
+
+    const defaultModelsBefore = result.current.getPlanToolEnabledModelIds(
+      DEFAULT_PLAN_ID,
+      "codearts"
+    );
+
+    // Directly enable models on the custom plan
+    act(() => {
+      result.current.setPlanToolModels(newPlanId, "codearts", ["deepseek-v3.2"]);
+    });
+    expect(result.current.getPlanToolEnabledModelIds(newPlanId, "codearts")).toEqual([
+      "deepseek-v3.2",
+    ]);
+    expect(result.current.getPlanConfiguredToolIds(newPlanId)).toContain("codearts");
+
+    // Default plan remains untouched by custom plan edits
+    expect(
+      result.current.getPlanToolEnabledModelIds(DEFAULT_PLAN_ID, "codearts")
+    ).toEqual(defaultModelsBefore);
+
+    // Update routing strategy and primary account directly on the custom plan
+    act(() => {
+      result.current.updatePlanToolRoutingOptions(newPlanId, "codearts", {
+        strategy: "quota_first",
+        cooldownSeconds: 300,
+      });
+    });
+    const updatedPlan = result.current.pools.find((p) => p.id === newPlanId);
+    expect(updatedPlan?.strategy).toBe("quota_first");
+    expect(updatedPlan?.cooldownSeconds).toBe(300);
+
+    const accounts = result.current.getPlanToolAccounts(newPlanId, "codearts");
+    if (accounts.length >= 2) {
+      const secondAccId = accounts[1].accountId;
+      act(() => {
+        result.current.promotePlanToolPrimaryAccount(newPlanId, "codearts", secondAccId);
+      });
+      const afterPromote = result.current.getPlanToolAccounts(newPlanId, "codearts");
+      expect(afterPromote[0].accountId).toBe(secondAccId);
+    }
+
+    // Clearing all models on the custom plan marks bound agents as unbound status
+    act(() => {
+      result.current.clearPlanToolModels(newPlanId, "codearts");
+    });
+    expect(result.current.getPlanToolEnabledModelIds(newPlanId, "codearts")).toEqual([]);
+    const codexBinding = result.current.agentBindings.find(
+      (b) => b.agentId === "codex_desktop"
+    );
+    expect(codexBinding?.status).toBe("unbound");
+  });
+
+  it("clearPlanConfig supports models-only and full config reset while preserving plan and bindings", async () => {
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <PoolPrototypeProvider>{children}</PoolPrototypeProvider>
+    );
+    const { result } = renderHook(() => usePoolPrototype(), { wrapper });
+
+    let planId = "";
+    await act(async () => {
+      const created = await result.current.createRoutingPlan("待清空测试方案", {
+        sourcePoolId: null,
+        bindToAgentId: "codex_desktop",
+      });
+      planId = created?.id ?? "";
+    });
+    expect(planId).toBeTruthy();
+
+    act(() => {
+      result.current.setPlanToolModels(planId, "codearts", ["deepseek-v3.2"]);
+      result.current.setPlanToolModels(planId, "workbuddy", ["glm-5"]);
+      result.current.updatePlanToolRoutingOptions(planId, "codearts", {
+        strategy: "quota_first",
+        skipActiveClientAccount: false,
+        cooldownSeconds: 180,
+      });
+    });
+
+    const accounts = result.current.getPlanToolAccounts(planId, "codearts");
+    if (accounts.length > 0) {
+      act(() => {
+        result.current.togglePlanToolAccountEnabled(planId, "codearts", accounts[0].accountId);
+      });
+    }
+
+    // 1) scope = "models": clears models across ALL tools, keeps routing strategy/account schedule & agent binding
+    act(() => {
+      result.current.clearPlanConfig(planId, "models");
+    });
+
+    expect(result.current.getPlanToolEnabledModelIds(planId, "codearts")).toEqual([]);
+    expect(result.current.getPlanToolEnabledModelIds(planId, "workbuddy")).toEqual([]);
+    const afterModelsClear = result.current.pools.find((p) => p.id === planId);
+    expect(afterModelsClear?.strategy).toBe("quota_first");
+    expect(afterModelsClear?.skipActiveClientAccount).toBe(false);
+    expect(afterModelsClear?.cooldownSeconds).toBe(180);
+    const codexAfterModels = result.current.agentBindings.find(
+      (b) => b.agentId === "codex_desktop"
+    );
+    expect(codexAfterModels?.mountedPoolIds).toContain(planId);
+    expect(codexAfterModels?.defaultModelKey).toBeNull();
+    expect(codexAfterModels?.status).toBe("unbound");
+
+    // 2) scope = "all": clears models AND resets strategy/cooldown/member enabled flags while keeping plan & binding
+    act(() => {
+      result.current.setPlanToolModels(planId, "workbuddy", ["glm-5"]);
+      result.current.clearPlanConfig(planId, "all");
+    });
+
+    expect(result.current.getPlanToolEnabledModelIds(planId, "workbuddy")).toEqual([]);
+    const afterAllClear = result.current.pools.find((p) => p.id === planId);
+    expect(afterAllClear?.strategy).toBe("order");
+    expect(afterAllClear?.skipActiveClientAccount).toBe(true);
+    expect(afterAllClear?.cooldownSeconds).toBe(60);
+    expect(afterAllClear?.members.every((m) => m.enabled)).toBe(true);
+    expect(result.current.getPlanBoundAgents(planId).map((a) => a.agentId)).toContain(
+      "codex_desktop"
+    );
   });
 });

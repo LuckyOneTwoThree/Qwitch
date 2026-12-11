@@ -559,15 +559,22 @@ describe("TrayPopover", () => {
   });
 
   it("全部额度快照均为今日时不在托盘显示过期标记", () => {
-    const freshFetchedAt = new Date(Date.now() - 5 * 60_000).toISOString();
-    ctx.accounts = INITIAL_ACCOUNTS.map((acc) =>
-      acc.latestQuota
-        ? { ...acc, latestQuota: { ...acc.latestQuota, fetchedAt: freshFetchedAt } }
-        : acc
-    );
+    // 固定到当天正午，避免在 00:00~00:05 运行时「5 分钟前」跨到昨天导致用例抖动。
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date(2026, 11, 10, 12, 0, 0));
+    try {
+      const freshFetchedAt = new Date(Date.now() - 5 * 60_000).toISOString();
+      ctx.accounts = INITIAL_ACCOUNTS.map((acc) =>
+        acc.latestQuota
+          ? { ...acc, latestQuota: { ...acc.latestQuota, fetchedAt: freshFetchedAt } }
+          : acc
+      );
 
-    render(<TrayPopover onOpenMain={vi.fn()} />);
-    expect(screen.queryAllByText("已过期")).toHaveLength(0);
+      render(<TrayPopover onOpenMain={vi.fn()} />);
+      expect(screen.queryAllByText("已过期")).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("额度快照跨日时在托盘显式标记「已过期」", () => {

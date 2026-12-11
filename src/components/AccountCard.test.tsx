@@ -203,20 +203,27 @@ describe("AccountCard", () => {
   });
 
   it("今日快照显示相对时间且不标记过期", () => {
-    render(
-      <AccountCard
-        account={{
-          ...account,
-          latestQuota: {
-            ...account.latestQuota!,
-            fetchedAt: new Date(Date.now() - 5 * 60_000).toISOString(),
-          },
-        }}
-      />
-    );
+    // 固定到当天正午，避免在 00:00~00:05 运行时「5 分钟前」跨到昨天导致用例抖动。
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date(2026, 11, 10, 12, 0, 0));
+    try {
+      render(
+        <AccountCard
+          account={{
+            ...account,
+            latestQuota: {
+              ...account.latestQuota!,
+              fetchedAt: new Date(Date.now() - 5 * 60_000).toISOString(),
+            },
+          }}
+        />
+      );
 
-    expect(screen.getByText("5 分钟前")).toBeTruthy();
-    expect(screen.queryByText("· 已过期")).toBeNull();
+      expect(screen.getByText("5 分钟前")).toBeTruthy();
+      expect(screen.queryByText("· 已过期")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("跨日快照显式标记「已过期」，避免昨日额度被误读为当前水位", () => {

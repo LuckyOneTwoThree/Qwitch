@@ -27,6 +27,36 @@ const TOOL_INSTRUCTION: &str = concat!(
     "tool_choice 为 auto 且无需调用工具时，直接输出答复正文，不要包成 JSON。"
 );
 
+/// 豆包内容安全审核的固定话术前缀。
+///
+/// 真机证据：同账号、同模型、同一句「你好」，第一次被上游拦下并返回这段固定话术，
+/// 原样重发即通过；两次请求在网关里都被记成 success。也就是说这是**上游概率性
+/// 内容审核**，既不是账号故障，也不是 401/403 风控——但旧实现把它当普通正文
+/// 吐给了客户端，用户看到的是一句「涉嫌违规」的假回复。
+///
+/// 识别到它必须按「可重试的上游错误」处理：换号/重发，绝不作为正常回复下发。
+pub(crate) const DOUBAO_MODERATION_MARKER: &str = "该内容涉嫌违反豆包使用规范";
+
+/// 审核话术整段的长度上限。超过它的正文即使以该前缀开头，也算模型在正常讨论
+/// 这句话（比如用户问「豆包这条提示是什么意思」），不能误判成本轮被拦。
+const MODERATION_NOTICE_MAX_CHARS: usize = 200;
+
+/// 首字预读阶段「正文仍可能是审核话术」的观察窗口。
+///
+/// 话术常常被拆成多个增量（先到「该内容」几个字），此时不能立刻把 200 交给客户端，
+/// 否则话术就播出去了。但也不能无限等——正常回复若碰巧以这几个字开头，
+/// 最多被拖这么久就照常放行。
+const MODERATION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// 审核拦截的统一错误文案。
+///
+/// 必须以 [`DOUBAO_MODERATION_MARKER`] 开头：网关会把它截成 80 字符写进
+/// `RoutingAttempt.detail`，最后「全部候选都被审核拦下」的判定靠 detail 里的这个前缀。
+pub(crate) const DOUBAO_MODERATION_ERROR: &str = concat!(
+    "该内容涉嫌违反豆包使用规范：豆包内容安全审核拦截了本次请求（已自动换号重试仍未通过）。",
+    "这不是账号或网关故障，请精简或改写提示词后重试，或更换模型。"
+);
+
 #[derive(Debug, Clone)]
 pub(crate) struct DoubaoModelSpec {
     pub key: String,
@@ -311,7 +341,65 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
+/// 纯对话（无 system 指令、无 tools、消息里只有文本）的直发文本。
+///
+/// 旧实现不管什么请求都把「你在一次 API 调用中扮演 assistant…」的包装词和整段 JSON
+/// 历史塞进用户消息。同走网页接口的 magpie-doubao 只在需要工具/结构化输出时才加包装，
+/// 纯对话直发原文（多轮用 `用户：` / `助手：` 标签）——包装词越长，上游内容审核越容易
+/// 把请求当成「注入式代理流量」，用户看到的就是那句审核话术。
+///
+/// 只要出现 system 指令或工具（它们的语义必须靠包装词承载）就返回 `None`，
+/// 退回原有的 JSON 包装路径，行为不变。
+fn plain_conversation_prompt(ir_req: &IrRequest) -> Option<String> {
+    if ir_req
+        .system_prompt
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return None;
+    }
+    if !ir_req.tools.is_empty() && !crate::gateway::ir::tool_calls_disabled(&ir_req.tool_choice) {
+        return None;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for msg in &ir_req.messages {
+        let mut text = String::new();
+        for part in &msg.parts {
+            match part {
+                IrPart::Text(s) => text.push_str(s),
+                // 图片与思考过程本来就不进 prompt（包装路径同理），保持一致
+                IrPart::Thinking { .. } | IrPart::Image { .. } => {}
+                // 出现工具调用/工具结果就不是「纯对话」，交给包装路径处理
+                IrPart::ToolCall { .. } | IrPart::ToolResult { .. } => return None,
+            }
+        }
+        let label = match msg.role {
+            IrRole::User => "用户",
+            IrRole::Assistant => "助手",
+            IrRole::System | IrRole::Tool => return None,
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        lines.push(format!("{label}：{text}"));
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let mut prompt = lines.join("\n\n");
+    if let Some(max_tokens) = ir_req.max_tokens {
+        prompt.push_str(&format!("\n\n回复长度预算约 {max_tokens} token。"));
+    }
+    if prompt.len() > MAX_PROMPT_BYTES {
+        return None;
+    }
+    Some(prompt)
+}
+
 pub(crate) fn build_doubao_prompt(ir_req: &IrRequest) -> String {
+    if let Some(plain) = plain_conversation_prompt(ir_req) {
+        return plain;
+    }
     let mut preamble = String::from(
         "你在一次 API 调用中扮演 assistant，只生成下一条回复。下面是一个 JSON，其中 messages 是完整对话历史。\
          保留历史中的事实与结论；system 与 developer 角色的内容是指令，tool 角色的内容是外部工具已返回的数据。\
@@ -1133,6 +1221,101 @@ fn classify_doubao_error_status(code_str: &str, msg: &str) -> u16 {
     502
 }
 
+fn moderation_error() -> (u16, String) {
+    (502, DOUBAO_MODERATION_ERROR.to_string())
+}
+
+/// 整段正文是否就是豆包的内容审核话术。
+///
+/// 判据刻意收得很紧：必须以固定话术前缀开头、且整段不超过
+/// [`MODERATION_NOTICE_MAX_CHARS`]。只在「开头 + 短」这两个条件同时成立时才判定，
+/// 避免把模型正常讨论这句话的长回答当成被拦截。
+pub(crate) fn is_doubao_moderation_notice(text: &str) -> bool {
+    let t = text.trim();
+    t.starts_with(DOUBAO_MODERATION_MARKER) && t.chars().count() <= MODERATION_NOTICE_MAX_CHARS
+}
+
+/// 首字预读阶段的审核探测结论。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModerationProbe {
+    /// 与审核话术无关，按正常回复放行
+    Idle,
+    /// 仍可能发展成审核话术，继续观察
+    Waiting,
+    /// 已确认是审核话术
+    Confirmed,
+}
+
+/// 根据已收到的正文判断是否命中审核话术。
+///
+/// `reply_finished` 为真表示上游已收尾：此时「以话术前缀开头且不超长」即为结论，
+/// 不必再等尾句；未收尾时只认话术尾句（`反馈`）出现，否则继续观察，
+/// 避免把「模型正在讨论这句话」误判成被拦截。
+fn classify_moderation_probe(text: &str, reply_finished: bool) -> ModerationProbe {
+    let t = text.trim_start();
+    if t.is_empty() {
+        return ModerationProbe::Idle;
+    }
+    if DOUBAO_MODERATION_MARKER.starts_with(t) {
+        // 还只是话术的前缀（「该内容」这种），继续观察
+        return ModerationProbe::Waiting;
+    }
+    if !t.starts_with(DOUBAO_MODERATION_MARKER) {
+        return ModerationProbe::Idle;
+    }
+    if t.chars().count() > MODERATION_NOTICE_MAX_CHARS {
+        return ModerationProbe::Idle;
+    }
+    if reply_finished || t.contains("反馈") {
+        return ModerationProbe::Confirmed;
+    }
+    ModerationProbe::Waiting
+}
+
+/// 把新增的正文增量并入探测缓冲，返回当前结论。
+fn refresh_moderation_probe(
+    pending: &[DoubaoDelta],
+    scanned: &mut usize,
+    text: &mut String,
+    reply_finished: bool,
+) -> ModerationProbe {
+    for delta in &pending[*scanned..] {
+        if let DoubaoDelta::Text(t) = delta {
+            // 超过判定上限的正文只可能是正常回答，不必再往缓冲里堆
+            if text.chars().count() <= MODERATION_NOTICE_MAX_CHARS * 5 {
+                text.push_str(t);
+            }
+        }
+    }
+    *scanned = pending.len();
+    classify_moderation_probe(text, reply_finished)
+}
+
+/// 从 OpenAI Chat 的 SSE 文本里拼回整段正文（缓冲路径判定审核话术用）。
+pub(crate) fn openai_sse_content_text(raw: &str) -> String {
+    let mut out = String::new();
+    for line in raw.lines() {
+        let Some(data) = line.trim().strip_prefix("data:") else {
+            continue;
+        };
+        let data = data.trim();
+        if data.is_empty() || data == "[DONE]" {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        if let Some(c) = v
+            .pointer("/choices/0/delta/content")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+        {
+            out.push_str(c);
+        }
+    }
+    out
+}
+
 fn extract_tool_json(text: &str) -> Option<Value> {
     let trimmed = text.trim();
     if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
@@ -1728,6 +1911,11 @@ async fn peek_doubao_stream(
     let mut state = DoubaoStreamState::default();
     let mut pending_deltas: Vec<DoubaoDelta> = Vec::new();
     let deadline = tokio::time::Instant::now() + FIRST_EVENT_TIMEOUT;
+    // 审核话术探测：话术常被拆成多个增量（先到「该内容」），此时立刻返回就是把
+    // 话术当正常回复播出去。文本一旦偏离话术前缀，或观察窗口到期，立即放行。
+    let mut probe_text = String::new();
+    let mut probe_scanned = 0usize;
+    let mut probe_deadline: Option<tokio::time::Instant> = None;
 
     loop {
         let now = tokio::time::Instant::now();
@@ -1741,9 +1929,18 @@ async fn peek_doubao_stream(
                 ),
             ));
         }
-        let remain = deadline - now;
+        if probe_deadline.is_some_and(|pd| now >= pd) {
+            return finish_moderation_probe(buffer, state, pending_deltas, &probe_text);
+        }
+        let mut remain = deadline - now;
+        if let Some(pd) = probe_deadline {
+            remain = remain.min(pd.saturating_duration_since(now));
+        }
         let chunk = match tokio::time::timeout(remain, resp.chunk()).await {
             Err(_) => {
+                if probe_deadline.is_some() {
+                    return finish_moderation_probe(buffer, state, pending_deltas, &probe_text);
+                }
                 return Err((
                     502,
                     format!(
@@ -1774,6 +1971,18 @@ async fn peek_doubao_stream(
                         note_challenge(account_id);
                     }
                     return Err((status, msg));
+                }
+                // 流已收尾：以审核话术前缀开头就按拦截处理
+                if matches!(
+                    refresh_moderation_probe(
+                        &pending_deltas,
+                        &mut probe_scanned,
+                        &mut probe_text,
+                        true
+                    ),
+                    ModerationProbe::Confirmed
+                ) {
+                    return Err(moderation_error());
                 }
                 if pending_deltas.is_empty() {
                     return Err((
@@ -1812,6 +2021,23 @@ async fn peek_doubao_stream(
             }
         }
 
+        match refresh_moderation_probe(
+            &pending_deltas,
+            &mut probe_scanned,
+            &mut probe_text,
+            state.finished,
+        ) {
+            ModerationProbe::Confirmed => return Err(moderation_error()),
+            ModerationProbe::Waiting if !state.finished => {
+                if probe_deadline.is_none() {
+                    probe_deadline = Some(tokio::time::Instant::now() + MODERATION_PROBE_TIMEOUT);
+                }
+                continue;
+            }
+            // Idle，或上游已收尾但正文只是话术的前半截：按正常回复放行
+            _ => {}
+        }
+
         if !pending_deltas.is_empty() || state.finished {
             if state.finished && pending_deltas.is_empty() {
                 return Err((
@@ -1831,6 +2057,27 @@ async fn peek_doubao_stream(
             });
         }
     }
+}
+
+/// 探测窗口到期时的结论：正文仍以话术前缀开头就按审核拦截处理，否则照常放行。
+fn finish_moderation_probe(
+    buffer: SseEventBuffer,
+    state: DoubaoStreamState,
+    pending_deltas: Vec<DoubaoDelta>,
+    probe_text: &str,
+) -> Result<PeekedDoubaoStream, (u16, String)> {
+    if probe_text
+        .trim_start()
+        .starts_with(DOUBAO_MODERATION_MARKER)
+    {
+        return Err(moderation_error());
+    }
+    Ok(PeekedDoubaoStream {
+        buffer,
+        state,
+        pending_deltas,
+        eof: false,
+    })
 }
 
 #[cfg(test)]
@@ -2557,6 +2804,131 @@ mod tests {
             .expect_err("空流应返回 502 并附带事件摘要");
         assert_eq!(empty_err.0, 502);
         assert!(empty_err.1.contains("SSE_ACK"));
+    }
+
+    fn plain_ir(messages: Vec<IrMessage>) -> IrRequest {
+        IrRequest {
+            model: "doubaowork/deepseek-v4.1-flash".into(),
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            system_prompt: None,
+            messages,
+            tools: Vec::new(),
+            tool_choice: None,
+            stream: true,
+            temperature: None,
+            max_tokens: None,
+            thinking: None,
+            session: None,
+        }
+    }
+
+    /// 纯对话不再套「你在一次 API 调用中扮演 assistant…」的包装词与 JSON 历史：
+    /// 同走网页接口的 magpie-doubao 也是纯对话直发原文。包装词越长，上游内容审核
+    /// 越容易把请求当成注入式代理流量误判（用户看到的就是那句审核话术）。
+    #[test]
+    fn plain_chat_is_sent_without_prompt_wrapper() {
+        let single = plain_ir(vec![IrMessage {
+            role: IrRole::User,
+            parts: vec![IrPart::Text("你好".into())],
+        }]);
+        assert_eq!(build_doubao_prompt(&single), "用户：你好");
+
+        let multi = plain_ir(vec![
+            IrMessage {
+                role: IrRole::User,
+                parts: vec![IrPart::Text("你好".into())],
+            },
+            IrMessage {
+                role: IrRole::Assistant,
+                parts: vec![IrPart::Text("你好！".into())],
+            },
+            IrMessage {
+                role: IrRole::User,
+                parts: vec![IrPart::Text("继续".into())],
+            },
+        ]);
+        let prompt = build_doubao_prompt(&multi);
+        assert_eq!(prompt, "用户：你好\n\n助手：你好！\n\n用户：继续");
+        assert!(
+            !prompt.contains("\"messages\""),
+            "纯对话不应再包一层 JSON: {prompt}"
+        );
+    }
+
+    /// 有 system 指令或工具时必须保留包装路径（这些语义靠包装词承载）。
+    #[test]
+    fn system_or_tool_requests_keep_the_json_wrapper() {
+        let mut with_system = plain_ir(vec![IrMessage {
+            role: IrRole::User,
+            parts: vec![IrPart::Text("你好".into())],
+        }]);
+        with_system.system_prompt = Some("你是代码助手".into());
+        let prompt = build_doubao_prompt(&with_system);
+        assert!(
+            prompt.contains("你在一次 API 调用中扮演 assistant"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("\"messages\""), "{prompt}");
+
+        let mut with_tools = plain_ir(vec![IrMessage {
+            role: IrRole::User,
+            parts: vec![IrPart::Text("看看目录".into())],
+        }]);
+        with_tools.tools = vec![json!({
+            "type": "function",
+            "function": {
+                "name": "bash",
+                "description": "run",
+                "parameters": { "type": "object" }
+            }
+        })];
+        let prompt = build_doubao_prompt(&with_tools);
+        assert!(prompt.contains("工具传输协议"), "{prompt}");
+    }
+
+    const NOTICE: &str =
+        "该内容涉嫌违反豆包使用规范，若有误判，请长按本条消息后点击“反馈与举报”进行反馈。";
+
+    #[test]
+    fn detects_doubao_moderation_notice_conservatively() {
+        assert!(is_doubao_moderation_notice(NOTICE));
+        assert!(is_doubao_moderation_notice("  该内容涉嫌违反豆包使用规范"));
+        assert!(!is_doubao_moderation_notice("你好，我帮你看看这段代码"));
+        assert!(
+            !is_doubao_moderation_notice("这句话的意思是：该内容涉嫌违反豆包使用规范"),
+            "话术出现在正文中间不算拦截"
+        );
+        let long = format!("该内容涉嫌违反豆包使用规范{}", "这是正常解释".repeat(50));
+        assert!(
+            !is_doubao_moderation_notice(&long),
+            "以话术前缀开头的长回答是正常回复"
+        );
+    }
+
+    #[test]
+    fn openai_sse_content_text_joins_delta_content() {
+        let raw = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"该内容涉嫌违反豆包使用规范\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"，若有误判，请长按本条消息后点击“反馈与举报”进行反馈。\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let content = openai_sse_content_text(raw);
+        assert_eq!(content, NOTICE);
+        assert!(is_doubao_moderation_notice(&content));
+    }
+
+    /// 首字预读阶段就要把审核话术变成可重试的上游错误，否则它会被当正常回复下发。
+    #[tokio::test]
+    async fn peek_turns_moderation_notice_into_retryable_error() {
+        let raw = format!(
+            "event: STREAM_CHUNK\ndata: {{\"message_id\":\"m1\",\"patch_op\":[{{\"patch_object\":1,\"patch_type\":1,\"patch_value\":{{\"content_block\":[{{\"block_id\":\"b1\",\"block_type\":10000,\"content\":{{\"text_block\":{{\"text\":\"{NOTICE}\"}}}}}}]}}}}]}}\n\nevent: SSE_REPLY_END\ndata: {{\"end_type\":3}}\n\n"
+        );
+        let mut resp = sse_response_from(&raw);
+        let err = peek_doubao_stream(&mut resp, "acc-mod")
+            .await
+            .expect_err("审核话术必须转成可重试错误");
+        assert_eq!(err.0, 502);
+        assert!(err.1.starts_with(DOUBAO_MODERATION_MARKER), "{}", err.1);
     }
 
     #[test]

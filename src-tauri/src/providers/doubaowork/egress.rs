@@ -51,6 +51,19 @@ impl EgressTransport for DoubaoEgress {
                     serde_json::json!({ "error": { "message": msg } }).to_string(),
                 ));
             }
+            // 内容审核话术是以 200 正常流下发的：不识别就会变成「成功的正常回复」，
+            // 既写进客户端历史、又不会触发换号重试。
+            if crate::gateway::doubao::is_doubao_moderation_notice(
+                &crate::gateway::doubao::openai_sse_content_text(&text),
+            ) {
+                return Ok((
+                    502,
+                    serde_json::json!({
+                        "error": { "message": crate::gateway::doubao::DOUBAO_MODERATION_ERROR }
+                    })
+                    .to_string(),
+                ));
+            }
         }
         Ok((code, text))
     }

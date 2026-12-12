@@ -1105,6 +1105,15 @@ fn is_risk_challenge_response(code: u16, body: &str) -> bool {
         || lower.contains("risk_control")
 }
 
+/// 判定一次上游响应是否为「豆包内容安全审核拦截」。
+///
+/// 豆包网页出口的审核话术是以正常流（200）或 502 下发的固定文案，与账号状态无关、
+/// 且**概率性**触发——同一账号原样重发通常就过。因此这类失败既不冷却账号、
+/// 也不标记过期，只当作可重试的上游错误：先同号重试一次，再交给号池换号。
+fn is_doubao_moderation_block(code: u16, body: &str) -> bool {
+    code == 502 && body.contains(crate::gateway::doubao::DOUBAO_MODERATION_MARKER)
+}
+
 /// 账号级不可用（封禁 / 停用）的默认冷却时长。
 ///
 /// 上游通常会在文案里给出确切的恢复时间（见 [`account_unusable_recovery_ms`]），
@@ -9352,6 +9361,24 @@ async fn handle_http_connection(
                 }
             }
 
+            // 豆包侧是**概率性**内容审核：同一账号、同一句话原样重发往往直接通过
+            // （真机证据：第一次被拦、重发通过）。先在同一账号上补一次重试，
+            // 再交给号池换号——否则单账号池会被一次误判直接判死。
+            if let Ok((code, body_txt)) = &res {
+                if is_doubao_moderation_block(*code, body_txt) {
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                    res = call_upstream_member(
+                        cand,
+                        &cred,
+                        &ir_req,
+                        &plan.effective_model,
+                        Some(&auth_patch_tx),
+                    )
+                    .await;
+                    normalize_success_body_error(&mut res);
+                }
+            }
+
             match res {
                 Ok((code, body_txt)) if (200..300).contains(&code) => {
                     let buffered_names = if tool_calls_disabled(&ir_req.tool_choice) {
@@ -9520,6 +9547,21 @@ async fn handle_http_connection(
                     .map(|a| a.detail.clone())
             })
             .unwrap_or_else(|| "无可用候选账号".to_string());
+        let moderation_details: Vec<&String> = attempts
+            .iter()
+            .filter(|a| {
+                !matches!(
+                    a.outcome,
+                    RoutingAttemptOutcome::SkippedActive
+                        | RoutingAttemptOutcome::SkippedIncompatible
+                )
+            })
+            .map(|a| &a.detail)
+            .collect();
+        let moderation_blocked = !moderation_details.is_empty()
+            && moderation_details
+                .iter()
+                .all(|d| d.contains(crate::gateway::doubao::DOUBAO_MODERATION_MARKER));
         let final_tool_id = infer_trace_tool_id(&requested_model, &attempts);
         let trace = RoutingTraceItem {
             id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
@@ -9581,6 +9623,30 @@ async fn handle_http_connection(
         }
         // 抽一条最具体的失败明细，让客户端直接看到真实原因。
         let summary = format!("全部候选账号均失败：{first_detail}");
+        // 全部失败且失败明细清一色是豆包内容审核话术：这是**请求内容**被上游概率性
+        // 审核拦截，不是账号坏了、也不是网关挂了。给客户端一个可区分的 error_type，
+        // 免得用户以为要去重新登录，也免得把审核话术当成正常回复显示。
+        if moderation_blocked {
+            let payload = serde_json::json!({
+                "error": {
+                    "message": crate::gateway::doubao::DOUBAO_MODERATION_ERROR,
+                    "type": "content_filter",
+                },
+                "message": crate::gateway::doubao::DOUBAO_MODERATION_ERROR,
+                "error_type": "content_filter",
+                "detail": first_detail,
+                "hint": "所有候选账号都被豆包内容安全审核拦截（已逐个重试）。请精简或改写提示词后重试，或更换模型。",
+            })
+            .to_string();
+            return write_http_response(
+                stream,
+                "502 Bad Gateway",
+                "application/json",
+                payload.as_bytes(),
+                &[],
+            )
+            .await;
+        }
         let payload = serde_json::json!({
             "error": {
                 "message": summary,

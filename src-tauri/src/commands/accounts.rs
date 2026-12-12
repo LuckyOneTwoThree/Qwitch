@@ -1016,6 +1016,34 @@ pub async fn claim_daily_batch(
         let _guard = guard;
         let total_for_terminal = total;
 
+        // panic 兜底准备：批次中途 panic 会跳过 run_daily_claim_switch_batch_with_sink
+        // 内部的恢复循环（用户被留在临停账号上）。这里在进入批次前独立记录各工具在
+        // 登账号，catch_unwind 返回 Err 时尽力切回；正常结束路径不受影响。
+        let panic_backup_active_by_tool: Vec<(String, String)> = {
+            let mut list = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for id in &account_ids {
+                if let Ok(s) = db.get_account_summary(id) {
+                    if seen.insert(s.tool_id.clone()) {
+                        if let Ok(Some(active_id)) = db.get_active_account_id(&s.tool_id) {
+                            list.push((s.tool_id, active_id));
+                        }
+                    }
+                }
+            }
+            list
+        };
+        let switcher_for_panic_restore = crate::commands::switch::AppStateClientSwitcher {
+            app: app.clone(),
+            db: Arc::clone(&db),
+            master_key,
+            host: Arc::clone(&host),
+            switching_in_progress: Arc::clone(&switching_in_progress),
+            tray_blur_suppress_until_ms: Arc::clone(&tray_blur_suppress_until_ms),
+            gateway: Arc::clone(&gateway),
+            force_kill: true,
+        };
+
         let outcome = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(async {
             // 按「是否需要冷切桌面端」分流：豆包等签到绑定本机在登账号的工具，
             // 必须串行冷切后领取；其余纯网络工具沿用现有并发批处理。
@@ -1098,6 +1126,10 @@ pub async fn claim_daily_batch(
                     gateway: Arc::clone(&gateway),
                     force_kill: true,
                 };
+                // panic 兜底：批次中途 panic 会跳过 run_daily_claim_switch_batch_with_sink
+                // 内部的恢复循环（用户被留在临停账号上）。这里在进入批次前独立记录各
+                // 工具在登账号，catch_unwind 返回 Err 时尽力切回。
+                // （记录已提前到 catch_unwind 外：panic_backup_active_by_tool）
                 let _ = scheduler
                     .run_daily_claim_switch_batch_with_sink(
                         &app,
@@ -1115,6 +1147,14 @@ pub async fn claim_daily_batch(
         // 领取路径由网络批与冷切批各发一次带计数的终态，命令层只兜 panic：
         // 每条 `run_*_batch` 自己负责在正常/失败结束时发出终态。
         if outcome.is_err() {
+            // 尽力恢复：批次前记录的在登账号逐一切回（失败不影响终态事件）。
+            for (_tool_id, restore_id) in &panic_backup_active_by_tool {
+                let _ = crate::scheduler::ClientSwitcher::switch_to(
+                    &switcher_for_panic_restore,
+                    restore_id,
+                )
+                .await;
+            }
             emit_batch_terminal(
                 &app,
                 "claim",

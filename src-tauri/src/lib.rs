@@ -377,15 +377,20 @@ pub fn run() {
                 .flatten()
                 .is_some_and(|json| !json.contains("\"gateway_port\""));
             if legacy_settings_without_port {
-                if let Ok(pools) = db.list_pools(&master_key, &gateway_runtime.cooldown_snapshot())
-                {
-                    if let Ok(list) = db.get_stored_agent_bindings() {
+                // wiring 重写与「标记迁移完成」必须同成败：任一环节失败都不能写回
+                // settings，否则下次启动因 settings 已含 gateway_port 不再重试，
+                // Agent 配里永远留着旧端口 18425。
+                let pools = db.list_pools(&master_key, &gateway_runtime.cooldown_snapshot());
+                let bindings = db.get_stored_agent_bindings();
+                let migrated = match (pools, bindings) {
+                    (Ok(pools), Ok(list)) => {
                         let global_proxy = gateway_runtime.runtime_state().global_proxy_detected;
+                        let mut all_ok = true;
                         for b in list {
                             if b.mounted_pool_ids.is_empty() {
                                 continue;
                             }
-                            let _ = crate::agent_wiring::apply_agent_wiring_for(
+                            if let Err(err) = crate::agent_wiring::apply_agent_wiring_for(
                                 &db,
                                 &master_key,
                                 &b.agent_id,
@@ -397,12 +402,28 @@ pub fn run() {
                                 effective_gateway_port,
                                 global_proxy,
                                 None,
-                            );
+                            ) {
+                                eprintln!(
+                                    "[migrate] legacy port rewrite failed for agent {}: {err}",
+                                    b.agent_id
+                                );
+                                // 任一 agent 重写失败都标记为未迁移，下次启动整体
+                                // 重试；wiring 写入是幂等重写，重复执行无副作用。
+                                all_ok = false;
+                                break;
+                            }
                         }
+                        all_ok
                     }
-                }
-                if let Ok(json) = serde_json::to_string(&startup_settings) {
-                    let _ = db.set_setting(commands::SETTINGS_KEY, &json);
+                    (Err(err), _) | (_, Err(err)) => {
+                        eprintln!("[migrate] legacy port migration skipped: {err}");
+                        false
+                    }
+                };
+                if migrated {
+                    if let Ok(json) = serde_json::to_string(&startup_settings) {
+                        let _ = db.set_setting(commands::SETTINGS_KEY, &json);
+                    }
                 }
             }
 

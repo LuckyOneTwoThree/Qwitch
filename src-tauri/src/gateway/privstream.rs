@@ -743,40 +743,59 @@ pub(crate) async fn run_trae_stream(
         let mut total_bytes: u64 = 0;
         if interrupted.is_none() {
             if let Some(r) = resp.as_mut() {
+                // 下游保活：TextHold 把正文扣到流尾等场景下，转换输出可长达数分钟
+                // 零字节，客户端会因长静默断连。这里与 mod.rs 的 relay 保活同节奏
+                // （15s 一帧 SSE 注释），只在等上游 chunk 时插入。注意保活 tick
+                // **不重置**空闲超时：上游真断流仍按 SSE_RELAY_IDLE_TIMEOUT 判定。
+                let mut keepalive = tokio::time::interval(super::SSE_CLIENT_KEEPALIVE_INTERVAL);
+                keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                keepalive.tick().await; // 第一个 tick 立即完成，消费掉
+                let mut idle_deadline = tokio::time::Instant::now() + super::SSE_RELAY_IDLE_TIMEOUT;
                 'read_trae: loop {
-                    match tokio::time::timeout(super::SSE_RELAY_IDLE_TIMEOUT, r.chunk()).await {
-                        Ok(Ok(Some(bytes))) => {
-                            total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-                            if total_bytes > super::MAX_UPSTREAM_BODY {
-                                interrupted = Some("ERR_GATEWAY_STREAM_SIZE_LIMIT".to_string());
-                                break 'read_trae;
+                    tokio::select! {
+                        _ = keepalive.tick() => {
+                            if !sink.send(b": keep-alive\n\n".to_vec()).await {
+                                return;
                             }
-                            reader.push(&bytes);
-                            while let Some(block) = reader.pop_block() {
-                                dump(&block);
-                                if let Some((_, msg)) = super::trae_block_error(&block) {
-                                    interrupted = Some(msg);
+                        }
+                        item = r.chunk() => {
+                            match item {
+                                Ok(Some(bytes)) => {
+                                    idle_deadline =
+                                        tokio::time::Instant::now() + super::SSE_RELAY_IDLE_TIMEOUT;
+                                    total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+                                    if total_bytes > super::MAX_UPSTREAM_BODY {
+                                        interrupted = Some("ERR_GATEWAY_STREAM_SIZE_LIMIT".to_string());
+                                        break 'read_trae;
+                                    }
+                                    reader.push(&bytes);
+                                    while let Some(block) = reader.pop_block() {
+                                        dump(&block);
+                                        if let Some((_, msg)) = super::trae_block_error(&block) {
+                                            interrupted = Some(msg);
+                                            break 'read_trae;
+                                        }
+                                        let out = writer.on_block(&block);
+                                        if !sink.send(out).await {
+                                            return;
+                                        }
+                                    }
+                                    if reader.overflowed() {
+                                        interrupted = Some("ERR_GATEWAY_SSE_FRAME_LIMIT".to_string());
+                                        break 'read_trae;
+                                    }
+                                }
+                                Ok(None) => break 'read_trae,
+                                Err(e) => {
+                                    interrupted = Some(format!(
+                                        "ERR_GATEWAY_STREAM_TRUNCATED|{}",
+                                        super::format_reqwest_error_chain(e)
+                                    ));
                                     break 'read_trae;
                                 }
-                                let out = writer.on_block(&block);
-                                if !sink.send(out).await {
-                                    return;
-                                }
-                            }
-                            if reader.overflowed() {
-                                interrupted = Some("ERR_GATEWAY_SSE_FRAME_LIMIT".to_string());
-                                break 'read_trae;
                             }
                         }
-                        Ok(Ok(None)) => break 'read_trae,
-                        Ok(Err(e)) => {
-                            interrupted = Some(format!(
-                                "ERR_GATEWAY_STREAM_TRUNCATED|{}",
-                                super::format_reqwest_error_chain(e)
-                            ));
-                            break 'read_trae;
-                        }
-                        Err(_) => {
+                        _ = tokio::time::sleep_until(idle_deadline) => {
                             interrupted = Some(super::SSE_IDLE_TIMEOUT_MESSAGE.to_string());
                             break 'read_trae;
                         }
@@ -1109,39 +1128,55 @@ pub(crate) async fn run_qoder_stream(
     }
     if interrupted.is_none() {
         if let Some(r) = resp.as_mut() {
+            // 下游保活：与 run_trae_stream 同款（15s 一帧 SSE 注释，不重置空闲超时）。
+            let mut keepalive = tokio::time::interval(super::SSE_CLIENT_KEEPALIVE_INTERVAL);
+            keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            keepalive.tick().await; // 第一个 tick 立即完成，消费掉
+            let mut idle_deadline = tokio::time::Instant::now() + super::SSE_RELAY_IDLE_TIMEOUT;
             'read_qoder: loop {
-                match tokio::time::timeout(super::SSE_RELAY_IDLE_TIMEOUT, r.chunk()).await {
-                    Ok(Ok(Some(bytes))) => {
-                        total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-                        if total_bytes > super::MAX_UPSTREAM_BODY {
-                            interrupted = Some("ERR_GATEWAY_STREAM_SIZE_LIMIT".to_string());
-                            break 'read_qoder;
+                tokio::select! {
+                    _ = keepalive.tick() => {
+                        if !sink.send(b": keep-alive\n\n".to_vec()).await {
+                            return;
                         }
-                        reader.push(&bytes);
-                        while let Some(block) = reader.pop_block() {
-                            if let Some((_, msg)) = super::qoder_block_error(&block) {
-                                interrupted = Some(msg);
+                    }
+                    item = r.chunk() => {
+                        match item {
+                            Ok(Some(bytes)) => {
+                                idle_deadline =
+                                    tokio::time::Instant::now() + super::SSE_RELAY_IDLE_TIMEOUT;
+                                total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+                                if total_bytes > super::MAX_UPSTREAM_BODY {
+                                    interrupted = Some("ERR_GATEWAY_STREAM_SIZE_LIMIT".to_string());
+                                    break 'read_qoder;
+                                }
+                                reader.push(&bytes);
+                                while let Some(block) = reader.pop_block() {
+                                    if let Some((_, msg)) = super::qoder_block_error(&block) {
+                                        interrupted = Some(msg);
+                                        break 'read_qoder;
+                                    }
+                                    let out = writer.on_block(&block);
+                                    if !sink.send(out).await {
+                                        return;
+                                    }
+                                }
+                                if reader.overflowed() {
+                                    interrupted = Some("ERR_GATEWAY_SSE_FRAME_LIMIT".to_string());
+                                    break 'read_qoder;
+                                }
+                            }
+                            Ok(None) => break 'read_qoder,
+                            Err(e) => {
+                                interrupted = Some(format!(
+                                    "ERR_GATEWAY_STREAM_TRUNCATED|{}",
+                                    super::format_reqwest_error_chain(e)
+                                ));
                                 break 'read_qoder;
                             }
-                            let out = writer.on_block(&block);
-                            if !sink.send(out).await {
-                                return;
-                            }
-                        }
-                        if reader.overflowed() {
-                            interrupted = Some("ERR_GATEWAY_SSE_FRAME_LIMIT".to_string());
-                            break 'read_qoder;
                         }
                     }
-                    Ok(Ok(None)) => break 'read_qoder,
-                    Ok(Err(e)) => {
-                        interrupted = Some(format!(
-                            "ERR_GATEWAY_STREAM_TRUNCATED|{}",
-                            super::format_reqwest_error_chain(e)
-                        ));
-                        break 'read_qoder;
-                    }
-                    Err(_) => {
+                    _ = tokio::time::sleep_until(idle_deadline) => {
                         interrupted = Some(super::SSE_IDLE_TIMEOUT_MESSAGE.to_string());
                         break 'read_qoder;
                     }

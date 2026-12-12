@@ -546,10 +546,20 @@ impl GatewayRuntime {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.cooldowns.remove(account_id);
         }
-        self.refresh_locks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(account_id);
+        {
+            // 锁条目本身持有 1 个强引用；若 >1 说明仍有 in-flight 任务（网关 401
+            // 刷新 / 保活）持有或即将持有这把锁。此时保留条目：同 uid 重导入会经
+            // `or_insert_with` 复用同一实例，与旧持有者保持互斥；否则立即移除的
+            // 新锁会让两者并发双消费轮换型 refreshToken（invalid_grant 误标 Expired）。
+            // 代价只是「删除时恰好有刷新在途且之后不再重导入」这一极小概率下的
+            // 单条目滞留，量级有界。
+            let mut map = self.refresh_locks.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(lock) = map.get(account_id) {
+                if Arc::strong_count(lock) == 1 {
+                    map.remove(account_id);
+                }
+            }
+        }
         crate::gateway::doubao::forget_account(account_id);
         self.invalidate_routing_snapshot();
     }

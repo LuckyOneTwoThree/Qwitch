@@ -105,6 +105,10 @@ jobs:
       # 只卡 high/critical：低危告警（多为传递依赖的 dev-only 路径）不应拦住发版
       - run: npm audit --omit=dev --audit-level=high
       - run: npm run lint
+      # 发版入口与 ci.yml 同口径：i18n / UI / 文档三道审计 + 错误码文档漂移检查
+      - run: npm run audit:i18n && npm run audit:ui
+      - run: npm run audit:docs
+      - run: npm run docs:i18n && git diff --exit-code docs/ERROR_CODES.md
       - run: npm run build
       - run: npm test
       - name: Shell 脚本静态检查

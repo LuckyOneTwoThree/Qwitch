@@ -16,7 +16,7 @@ export const toolsMessages = {
   "tools.lobsterai.short": "網易 AI 助手",
   "tools.lobsterai.tagline": "網易有道桌面 AI Agent",
   "tools.doubaowork.short": "豆包工作",
-  "tools.doubaowork.tagline": "字節辦公 Agent",
+  "tools.doubaowork.tagline": "字節辦公 Agent（自主執行，非模型介面 · 僅純文字）",
   "tools.doubaowork.name": "豆包工作",
   "tools.codearts.short": "華為雲 AI IDE",
   "tools.codearts.tagline": "華為雲 CodeArts 桌面 AI IDE（支援每日簽到領積分）",

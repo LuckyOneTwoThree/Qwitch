@@ -1251,8 +1251,18 @@ Custom Model ID: ${effectiveCustomWire}`;
                         <div className="flex min-w-0 items-center gap-2">
                           <UpstreamMemberIcon toolId={itemToolId || "custom"} size="xs" />
                           <div className="min-w-0">
-                            <div className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                              {shortModelLabel(item.displayName)}
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                                {shortModelLabel(item.displayName)}
+                              </span>
+                              {itemToolId === "doubaowork" && (
+                                // 在「给本 Agent 选启动默认模型」这一步再标一次：
+                                // 这里是用户真正把一个模型挂到 Claude Code / Codex 上的地方，
+                                // 也是「以为是普通订阅模型」最容易造成误用的入口。
+                                <span className="badge badge-warn shrink-0 text-[10px]">
+                                  {t("agents.ui.agentBackendBadge")}
+                                </span>
+                              )}
                             </div>
                             <div className="truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
                               {item.wireModelId}

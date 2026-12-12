@@ -16,7 +16,7 @@ export const toolsMessages = {
   "tools.lobsterai.short": "网易 AI 助手",
   "tools.lobsterai.tagline": "网易有道桌面 AI Agent",
   "tools.doubaowork.short": "豆包工作",
-  "tools.doubaowork.tagline": "字节办公 Agent",
+  "tools.doubaowork.tagline": "字节办公 Agent（自主执行，非模型接口 · 仅纯文本）",
   "tools.doubaowork.name": "豆包工作",
   "tools.codearts.short": "华为云 AI IDE",
   "tools.codearts.tagline": "华为云 CodeArts 桌面 AI IDE（支持每日签到领积分）",

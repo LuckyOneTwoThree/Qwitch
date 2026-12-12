@@ -10,6 +10,7 @@ import {
   Copy,
   Crown,
   Flame,
+  Info,
   Layers,
   Pencil,
   Plus,
@@ -171,6 +172,92 @@ function AgentAvatarStack({
 }
 
 type AccountRatioTone = "normal" | "partial" | "disabled" | "empty";
+
+const AGENT_BACKEND_NOTICE_KEY = "qwitch.doubaowork.agentBackendNoticeCollapsed";
+
+/**
+ * 豆包工作不是模型接口而是端到端自主 Agent，必须在这里说清楚。
+ *
+ * 它没有面向第三方的模型接口：整段对话被压成一条消息交给豆包自己的云端 Agent，
+ * 由它自行规划并用自己的工具执行；工具调用语义、执行环境、可复现性都与普通订阅
+ * 模型不同。不提示的话，用户会默认它和「主号优先切备」的订阅工具一样可精确控制，
+ * 而这正是接入后「工具行为失控 / 文件被改」的来源。
+ *
+ * 提示只在选中豆包工作时出现，可折叠，折叠状态记在本地，不打扰已经了解过的用户。
+ */
+export function AgentBackendNotice() {
+  const { t } = useI18n();
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return window.localStorage.getItem(AGENT_BACKEND_NOTICE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  const persist = (next: boolean) => {
+    setCollapsed(next);
+    try {
+      window.localStorage.setItem(AGENT_BACKEND_NOTICE_KEY, next ? "1" : "0");
+    } catch {
+      // localStorage 不可用（隐私模式 / 配额满）时只影响记忆，不阻断提示
+    }
+  };
+
+  if (collapsed) {
+    return (
+      <button
+        type="button"
+        onClick={() => persist(false)}
+        data-testid="agent-backend-notice-expand"
+        className="flex w-full items-center gap-1.5 rounded-xl border border-amber-200/70 bg-amber-50/60 px-3 py-1.5 text-left text-[11px] text-amber-800 transition hover:bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200 dark:hover:bg-amber-950/55"
+      >
+        <Info className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span className="truncate font-medium">{t("agents.ui.agentBackendBadge")}</span>
+        <span aria-hidden="true">·</span>
+        <span className="truncate opacity-80">{t("agents.ui.agentBackendBannerTitle")}</span>
+        <ChevronDown className="ml-auto h-3 w-3 shrink-0" aria-hidden="true" />
+      </button>
+    );
+  }
+
+  return (
+    <section
+      data-testid="agent-backend-notice"
+      className="rounded-xl border border-amber-200/80 bg-amber-50/70 p-3 dark:border-amber-900/60 dark:bg-amber-950/40"
+    >
+      <div className="flex items-start gap-2">
+        <Info
+          className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+          aria-hidden="true"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="badge badge-warn shrink-0 text-[10px]">
+              {t("agents.ui.agentBackendBadge")}
+            </span>
+            <h4 className="text-xs font-semibold text-amber-900 dark:text-amber-100">
+              {t("agents.ui.agentBackendBannerTitle")}
+            </h4>
+          </div>
+          <p className="mt-1 text-[11px] leading-relaxed text-amber-800/90 dark:text-amber-200/85">
+            {t("agents.ui.agentBackendBannerDesc")}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => persist(true)}
+          aria-label={t("agents.ui.agentBackendBannerCollapse")}
+          title={t("agents.ui.agentBackendBannerCollapse")}
+          data-testid="agent-backend-notice-collapse"
+          className="shrink-0 rounded-md p-0.5 text-amber-700/70 transition hover:bg-amber-100/60 hover:text-amber-900 dark:text-amber-300/70 dark:hover:bg-amber-900/40 dark:hover:text-amber-100"
+        >
+          <X className="h-3 w-3" aria-hidden="true" />
+        </button>
+      </div>
+    </section>
+  );
+}
 
 interface SourceSwitcherItem {
   id: string;
@@ -563,7 +650,12 @@ export function RoutingPlansWorkspace({
         id: tid,
         name: getToolBrandMeta(tid).name,
         badgeText: String(count),
-        tooltipSubtitle: t("agents.workspace.modelCountBadge", { count }),
+        // 豆包工作是云 Agent 而非模型接口：在切换栏的 tooltip 里先点明，
+        // 用户还没进模型页就能知道它和订阅工具不是一回事。
+        tooltipSubtitle:
+          tid === "doubaowork"
+            ? `${t("agents.ui.agentBackendBadge")} · ${t("agents.workspace.modelCountBadge", { count })}`
+            : t("agents.workspace.modelCountBadge", { count }),
         highlighted: count > 0,
         isApi: isApiProviderTool(tid),
       };
@@ -1044,6 +1136,7 @@ export function RoutingPlansWorkspace({
                   {activeTab === "models" ? (
                     /* Tab 1: Model Catalog */
                     <div className="space-y-2.5" data-testid="plan-models-panel">
+                      {activeToolId === "doubaowork" && <AgentBackendNotice />}
                       {/* Active Tool Model Catalog Card */}
                   <section className="surface-card space-y-2.5 p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1242,6 +1335,13 @@ export function RoutingPlansWorkspace({
                                       {!opt.isFree && typeof opt.creditMultiplier === "number" && (
                                         <span className="badge badge-neutral shrink-0 font-mono tabular-nums">
                                           {opt.creditMultiplier}x
+                                        </span>
+                                      )}
+                                      {activeToolId === "doubaowork" && (
+                                        // 与同页面的云 Agent 横幅呼应：逐个模型也标一次，
+                                        // 避免用户只扫卡片、没看横幅就以为它是普通模型。
+                                        <span className="badge badge-warn shrink-0 text-[10px]">
+                                          {t("agents.ui.agentBackendTextOnly")}
                                         </span>
                                       )}
                                     </div>

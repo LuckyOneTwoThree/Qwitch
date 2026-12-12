@@ -16,7 +16,7 @@ export const toolsMessages = {
   "tools.lobsterai.short": "NetEase AI assistant",
   "tools.lobsterai.tagline": "NetEase Youdao desktop AI Agent",
   "tools.doubaowork.short": "Doubao Work",
-  "tools.doubaowork.tagline": "ByteDance office Agent",
+  "tools.doubaowork.tagline": "ByteDance office Agent (autonomous, not a model API · text only)",
   "tools.doubaowork.name": "Doubao Work",
   "tools.codearts.short": "Huawei Cloud AI IDE",
   "tools.codearts.tagline": "Huawei Cloud CodeArts desktop AI IDE (daily check-in for credits)",

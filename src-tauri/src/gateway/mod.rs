@@ -14300,6 +14300,24 @@ mod tests {
         assert_eq!(res.as_ref().unwrap().0, 200);
     }
 
+    /// 豆包审核拦截要先同号重试一次，所以判定必须精确：只认 502 + 固定话术前缀。
+    #[test]
+    fn is_doubao_moderation_block_matches_only_the_notice() {
+        let body = format!(
+            "{{\"error\":{{\"message\":\"{}\"}}}}",
+            crate::gateway::doubao::DOUBAO_MODERATION_ERROR
+        );
+        assert!(is_doubao_moderation_block(502, &body));
+        assert!(
+            !is_doubao_moderation_block(400, &body),
+            "只有 502 才走同号重试"
+        );
+        assert!(!is_doubao_moderation_block(
+            502,
+            "{\"error\":{\"message\":\"upstream exploded\"}}"
+        ));
+    }
+
     #[test]
     fn is_auth_expired_response_recognizes_codearts_apig_0602() {
         assert!(is_auth_expired_response(

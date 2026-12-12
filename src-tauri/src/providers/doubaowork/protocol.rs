@@ -53,7 +53,7 @@ const MODERATION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_
 /// 必须以 [`DOUBAO_MODERATION_MARKER`] 开头：网关会把它截成 80 字符写进
 /// `RoutingAttempt.detail`，最后「全部候选都被审核拦下」的判定靠 detail 里的这个前缀。
 pub(crate) const DOUBAO_MODERATION_ERROR: &str = concat!(
-    "该内容涉嫌违反豆包使用规范：豆包内容安全审核拦截了本次请求（已自动换号重试仍未通过）。",
+    "该内容涉嫌违反豆包使用规范：豆包内容安全审核拦截了本次请求（已自动重试仍未通过）。",
     "这不是账号或网关故障，请精简或改写提示词后重试，或更换模型。"
 );
 
@@ -341,16 +341,16 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// 纯对话（无 system 指令、无 tools、消息里只有文本）的直发文本。
+/// **单轮**纯文本对话（无 system 指令、无 tools、只有一条用户消息）直发用户原文。
 ///
-/// 旧实现不管什么请求都把「你在一次 API 调用中扮演 assistant…」的包装词和整段 JSON
-/// 历史塞进用户消息。同走网页接口的 magpie-doubao 只在需要工具/结构化输出时才加包装，
-/// 纯对话直发原文（多轮用 `用户：` / `助手：` 标签）——包装词越长，上游内容审核越容易
-/// 把请求当成「注入式代理流量」，用户看到的就是那句审核话术。
+/// 旧实现连「你好」这种一句话也套上「你在一次 API 调用中扮演 assistant…」的包装词和
+/// 一段 JSON，用户能在客户端里看到这段自述（真机反馈：「为什么发的每条都自己写了一段
+/// 提示词」），而且越像注入式代理流量，越容易撞上上游的内容审核。
 ///
-/// 只要出现 system 指令或工具（它们的语义必须靠包装词承载）就返回 `None`，
-/// 退回原有的 JSON 包装路径，行为不变。
-fn plain_conversation_prompt(ir_req: &IrRequest) -> Option<String> {
+/// 只放行「一条用户消息 + 纯文本」这一种最没有歧义的形态：多轮、system、工具、图片都
+/// 仍然走原有的 JSON 包装路径——历史角色、工具调用语义都靠它承载，格式改动没有真机
+/// 验证前不扩散。
+fn single_turn_plain_prompt(ir_req: &IrRequest) -> Option<String> {
     if ir_req
         .system_prompt
         .as_deref()
@@ -361,32 +361,27 @@ fn plain_conversation_prompt(ir_req: &IrRequest) -> Option<String> {
     if !ir_req.tools.is_empty() && !crate::gateway::ir::tool_calls_disabled(&ir_req.tool_choice) {
         return None;
     }
-    let mut lines: Vec<String> = Vec::new();
-    for msg in &ir_req.messages {
-        let mut text = String::new();
-        for part in &msg.parts {
-            match part {
-                IrPart::Text(s) => text.push_str(s),
-                // 图片与思考过程本来就不进 prompt（包装路径同理），保持一致
-                IrPart::Thinking { .. } | IrPart::Image { .. } => {}
-                // 出现工具调用/工具结果就不是「纯对话」，交给包装路径处理
-                IrPart::ToolCall { .. } | IrPart::ToolResult { .. } => return None,
-            }
-        }
-        let label = match msg.role {
-            IrRole::User => "用户",
-            IrRole::Assistant => "助手",
-            IrRole::System | IrRole::Tool => return None,
-        };
-        if text.trim().is_empty() {
-            continue;
-        }
-        lines.push(format!("{label}：{text}"));
-    }
-    if lines.is_empty() {
+    let [msg] = ir_req.messages.as_slice() else {
+        return None;
+    };
+    if !matches!(msg.role, IrRole::User) {
         return None;
     }
-    let mut prompt = lines.join("\n\n");
+    let mut text = String::new();
+    for part in &msg.parts {
+        match part {
+            IrPart::Text(s) => text.push_str(s),
+            // 图片与思考过程本来就不进 prompt（包装路径同理），保持一致
+            IrPart::Thinking { .. } | IrPart::Image { .. } => {}
+            // 出现工具调用/工具结果就不是纯对话，交给包装路径处理
+            IrPart::ToolCall { .. } | IrPart::ToolResult { .. } => return None,
+        }
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut prompt = text.to_string();
     if let Some(max_tokens) = ir_req.max_tokens {
         prompt.push_str(&format!("\n\n回复长度预算约 {max_tokens} token。"));
     }
@@ -397,7 +392,7 @@ fn plain_conversation_prompt(ir_req: &IrRequest) -> Option<String> {
 }
 
 pub(crate) fn build_doubao_prompt(ir_req: &IrRequest) -> String {
-    if let Some(plain) = plain_conversation_prompt(ir_req) {
+    if let Some(plain) = single_turn_plain_prompt(ir_req) {
         return plain;
     }
     let mut preamble = String::from(
@@ -2822,16 +2817,15 @@ mod tests {
         }
     }
 
-    /// 纯对话不再套「你在一次 API 调用中扮演 assistant…」的包装词与 JSON 历史：
-    /// 同走网页接口的 magpie-doubao 也是纯对话直发原文。包装词越长，上游内容审核
-    /// 越容易把请求当成注入式代理流量误判（用户看到的就是那句审核话术）。
+    /// 单轮纯对话直发原文（不再套包装词与 JSON 历史）。
+    /// 多轮仍走包装路径：历史角色语义靠它承载，格式改动没有真机验证前不扩散。
     #[test]
-    fn plain_chat_is_sent_without_prompt_wrapper() {
+    fn single_turn_plain_chat_is_sent_without_prompt_wrapper() {
         let single = plain_ir(vec![IrMessage {
             role: IrRole::User,
-            parts: vec![IrPart::Text("你好".into())],
+            parts: vec![IrPart::Text("  你好\n".into())],
         }]);
-        assert_eq!(build_doubao_prompt(&single), "用户：你好");
+        assert_eq!(build_doubao_prompt(&single), "你好");
 
         let multi = plain_ir(vec![
             IrMessage {
@@ -2848,11 +2842,11 @@ mod tests {
             },
         ]);
         let prompt = build_doubao_prompt(&multi);
-        assert_eq!(prompt, "用户：你好\n\n助手：你好！\n\n用户：继续");
         assert!(
-            !prompt.contains("\"messages\""),
-            "纯对话不应再包一层 JSON: {prompt}"
+            prompt.contains("你在一次 API 调用中扮演 assistant"),
+            "多轮仍应保留包装路径: {prompt}"
         );
+        assert!(prompt.contains("\"messages\""), "{prompt}");
     }
 
     /// 有 system 指令或工具时必须保留包装路径（这些语义靠包装词承载）。

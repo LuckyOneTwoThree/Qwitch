@@ -20,6 +20,7 @@ export const dashboardMessages = {
   "dashboard.navSettings": "Settings",
   "dashboard.gatewayRunning": "Gateway On",
   "dashboard.gatewayStopped": "Gateway Off",
+  "dashboard.boundAgents": "{{count}} Agents",
   "dashboard.gatewayStart": "Start",
   "dashboard.gatewayStop": "Stop",
   "dashboard.updateAvailableShort": "Update available",

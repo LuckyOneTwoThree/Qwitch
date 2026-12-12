@@ -585,7 +585,7 @@ export function DashboardSidebar({
                 onClick={onNavigateAgents}
                 title={
                   boundAgentCount > 0
-                    ? `${gateway.host}:${gateway.port} · ${boundAgentCount} Agent`
+                    ? `${gateway.host}:${gateway.port} · ${t("dashboard.boundAgents", { count: boundAgentCount })}`
                     : `${gateway.host}:${gateway.port}`
                 }
                 className="flex min-w-0 items-center gap-2 text-left font-medium text-zinc-700 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white"
@@ -606,7 +606,9 @@ export function DashboardSidebar({
                       既没信息量又像是渲染错误；没有绑定就只留端口。 */}
                   <span className="mt-0.5 block truncate font-mono text-[10px] font-normal leading-none text-zinc-400 dark:text-zinc-500">
                     :{gateway.port}
-                    {boundAgentCount > 0 ? ` · ${boundAgentCount} Agent` : ""}
+                    {boundAgentCount > 0
+                      ? ` · ${t("dashboard.boundAgents", { count: boundAgentCount })}`
+                      : ""}
                   </span>
                 </span>
               </button>

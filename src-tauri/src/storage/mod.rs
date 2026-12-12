@@ -791,7 +791,39 @@ impl QwitchDatabase {
         // 不 drop 的话下面的 get_account_summary 再次 lock 同一把 Mutex 会自锁死
         // （与 apply_doubaowork_claim_block 的「独立作用域再算提示」同一教训）。
         drop(conn);
-        self.get_account_summary(&account_id)
+        // commit 已成功 = 账号一定建成了。summary 只是回显用的提示数据，若并发
+        // 撞上 delete_account（Not Found）之类失败，不应把整个导入判成失败——
+        // 调用方按 Err 处理会重试导入，反而制造与刚才并发删除同样的竞态。
+        match self.get_account_summary(&account_id) {
+            Ok(summary) => Ok(summary),
+            Err(err) => {
+                eprintln!(
+                    "[storage] upsert_account committed but summary readback failed ({err}); \
+                     returning minimal summary"
+                );
+                Ok(AccountSummary {
+                    id: account_id.clone(),
+                    tool_id: envelope.tool_id.clone(),
+                    label: String::new(),
+                    label_key: None,
+                    label_params: None,
+                    account_name: None,
+                    uid_masked: String::new(),
+                    email_masked: None,
+                    status: AccountStatus::Active,
+                    is_active_on_client: false,
+                    has_local_snapshot: false,
+                    has_api_token: true,
+                    device_id_masked: None,
+                    device_type: None,
+                    latest_quota: None,
+                    last_claimed_at: None,
+                    credential_expires_at: None,
+                    renewal_mode: None,
+                    updated_at: String::new(),
+                })
+            }
+        }
     }
 
     pub fn bind_account_credential(

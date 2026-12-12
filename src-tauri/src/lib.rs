@@ -507,6 +507,12 @@ pub fn run() {
                     loop {
                         if !commands::is_migration_frozen(&db_ka) {
                         if let Ok(accounts) = db_ka.list_accounts(None) {
+                            // 对账清理：账号删除后其退避条目永久残留（慢性泄漏）。
+                            // 每轮巡检开始时按当前账号列表修剪，只保留仍存在的账号。
+                            let live_ids: std::collections::HashSet<&str> =
+                                accounts.iter().map(|a| a.id.as_str()).collect();
+                            failed_until
+                                .retain(|id, _| live_ids.contains(id.as_str()));
                             let now_inst = std::time::Instant::now();
                             for acc in accounts {
                                 if commands::is_migration_frozen(&db_ka) {

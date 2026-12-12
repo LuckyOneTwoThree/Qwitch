@@ -204,7 +204,10 @@ pub async fn apply_encrypted_backup(
     }
 
     if state.gateway.is_running() {
-        state.gateway.stop_server();
+        // 与 pools.rs 的池重建同款：等 accept 循环与已接受连接排空（上限 3s）。
+        // 只发同步停止信号的话，in-flight 流式请求仍持旧凭据，可能在导入事务
+        // 进行中/结束后继续写 routing trace 或对已替换账号 bind 凭据。
+        state.gateway.stop_server_and_wait().await;
         let _ = app.emit("qwitch://pool-workspace-updated", ());
     }
 

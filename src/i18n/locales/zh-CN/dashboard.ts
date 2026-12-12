@@ -20,6 +20,7 @@ export const dashboardMessages = {
   "dashboard.navSettings": "设置与环境",
   "dashboard.gatewayRunning": "网关运行中",
   "dashboard.gatewayStopped": "网关已关闭",
+  "dashboard.boundAgents": "{{count}} 个 Agent",
   "dashboard.gatewayStart": "启动",
   "dashboard.gatewayStop": "关闭",
   "dashboard.updateAvailableShort": "新版本可升级",

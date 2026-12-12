@@ -37,6 +37,14 @@ const TOOL_INSTRUCTION: &str = concat!(
 /// 识别到它必须按「可重试的上游错误」处理：换号/重发，绝不作为正常回复下发。
 pub(crate) const DOUBAO_MODERATION_MARKER: &str = "该内容涉嫌违反豆包使用规范";
 
+/// 已知审核话术的稳定长前缀（只到「点击」为止）。
+///
+/// 用于「探测窗口到期」与「流已收尾」的**精确**判定：正文必须仍是这句话的前缀
+/// 才算被拦。只看 14 字前缀会把「该内容涉嫌违反豆包使用规范，不过这是用户让我
+/// 复述的」这类正常回答也判成被拦——多要求 17 个字，误判面几乎归零。
+/// 故意不包含后面的引号（半角/全角引号在不同端上不一致）。
+const MODERATION_NOTICE_HEAD: &str = "该内容涉嫌违反豆包使用规范，若有误判，请长按本条消息后点击";
+
 /// 审核话术整段的长度上限。超过它的正文即使以该前缀开头，也算模型在正常讨论
 /// 这句话（比如用户问「豆包这条提示是什么意思」），不能误判成本轮被拦。
 const MODERATION_NOTICE_MAX_CHARS: usize = 200;
@@ -1216,18 +1224,65 @@ fn classify_doubao_error_status(code_str: &str, msg: &str) -> u16 {
     502
 }
 
-fn moderation_error() -> (u16, String) {
-    (502, DOUBAO_MODERATION_ERROR.to_string())
+/// 首字预读失败：状态码、可直接展示的文案，以及本轮已在上游创建、需要清理的会话 id。
+///
+/// 会话 id 必须带出来：正常路径会在收尾时删掉临时会话，失败路径同样要删，
+/// 否则每次被拦 / 超时都会在用户的豆包网页历史里留下一条垃圾会话。
+type PeekError = (u16, String, Option<String>);
+
+fn moderation_error(conversation_id: Option<String>) -> PeekError {
+    (502, DOUBAO_MODERATION_ERROR.to_string(), conversation_id)
 }
 
-/// 整段正文是否就是豆包的内容审核话术。
+/// 整段正文是否就是豆包的内容审核话术（缓冲路径用：整段正文已拿到）。
 ///
-/// 判据刻意收得很紧：必须以固定话术前缀开头、且整段不超过
-/// [`MODERATION_NOTICE_MAX_CHARS`]。只在「开头 + 短」这两个条件同时成立时才判定，
-/// 避免把模型正常讨论这句话的长回答当成被拦截。
+/// 两级判据：
+/// - 硬匹配：与已知话术措辞一致（前缀匹配到「点击」，见 [`MODERATION_NOTICE_HEAD`]）；
+/// - 软匹配：措辞漂移的兜底（「该内容/该消息」开头 + 违规判定词 + 举报/反馈词 + 很短）。
+///
+/// 两种情况都要求整段不超过 [`MODERATION_NOTICE_MAX_CHARS`]，
+/// 长回答即使是同题讨论也不会被当成被拦。
 pub(crate) fn is_doubao_moderation_notice(text: &str) -> bool {
     let t = text.trim();
-    t.starts_with(DOUBAO_MODERATION_MARKER) && t.chars().count() <= MODERATION_NOTICE_MAX_CHARS
+    if t.chars().count() > MODERATION_NOTICE_MAX_CHARS {
+        return false;
+    }
+    if is_moderation_notice_head(t) {
+        return true;
+    }
+    if looks_like_moderation_notice(t) {
+        // 软匹配命中而硬匹配未命中＝上游换了措辞：留一条日志，别让识别静默退化。
+        eprintln!(
+            "[doubaowork] 审核话术疑似措辞漂移（硬匹配未命中，软匹配已拦截）：{}",
+            t.chars().take(40).collect::<String>()
+        );
+        return true;
+    }
+    false
+}
+
+/// 正文是否仍严格走在**已知话术**上：必须以完整话术前缀开头，且尚未偏离话术长前缀。
+///
+/// 注意顺序：先要求「已说完 14 字前缀」，再要求「仍是长前缀的前缀 / 已包含长前缀」。
+/// 只要求「是长前缀的前缀」会把只有一个「该」字的正常回复也当成话术。
+fn is_moderation_notice_head(text: &str) -> bool {
+    let t = text.trim_start();
+    if !t.starts_with(DOUBAO_MODERATION_MARKER) {
+        return false;
+    }
+    MODERATION_NOTICE_HEAD.starts_with(t) || t.starts_with(MODERATION_NOTICE_HEAD)
+}
+
+/// 措辞漂移的兜底判据：短、以「该内容/该消息」开头、同时含违规判定词与举报词。
+fn looks_like_moderation_notice(text: &str) -> bool {
+    let t = text.trim();
+    if t.chars().count() > MODERATION_NOTICE_MAX_CHARS {
+        return false;
+    }
+    let head_ok = t.starts_with("该内容") || t.starts_with("该消息");
+    let violation = t.contains("涉嫌违反") || t.contains("不符合") || t.contains("违反豆包");
+    let report = t.contains("反馈") || t.contains("举报");
+    head_ok && violation && report
 }
 
 /// 首字预读阶段的审核探测结论。
@@ -1243,8 +1298,8 @@ enum ModerationProbe {
 
 /// 根据已收到的正文判断是否命中审核话术。
 ///
-/// `reply_finished` 为真表示上游已收尾：此时「以话术前缀开头且不超长」即为结论，
-/// 不必再等尾句；未收尾时只认话术尾句（`反馈`）出现，否则继续观察，
+/// `reply_finished` 为真表示上游已收尾：此时「仍走在已知话术上」即为结论，
+/// 不必再等尾句；未收尾时只认话术尾句（`反馈` / `举报`）或软匹配，否则继续观察，
 /// 避免把「模型正在讨论这句话」误判成被拦截。
 fn classify_moderation_probe(text: &str, reply_finished: bool) -> ModerationProbe {
     let t = text.trim_start();
@@ -1252,16 +1307,38 @@ fn classify_moderation_probe(text: &str, reply_finished: bool) -> ModerationProb
         return ModerationProbe::Idle;
     }
     if DOUBAO_MODERATION_MARKER.starts_with(t) {
-        // 还只是话术的前缀（「该内容」这种），继续观察
-        return ModerationProbe::Waiting;
+        // 还只是话术的前缀（「该内容」这种），继续观察；
+        // 上游已收尾时：正好说完整个前缀按「截断的话术」处理，只说了一半则放行。
+        if !reply_finished {
+            return ModerationProbe::Waiting;
+        }
+        return if t.starts_with(DOUBAO_MODERATION_MARKER) {
+            ModerationProbe::Confirmed
+        } else {
+            ModerationProbe::Idle
+        };
     }
     if !t.starts_with(DOUBAO_MODERATION_MARKER) {
-        return ModerationProbe::Idle;
+        // 已经偏离硬匹配：整段仍像审核话术（措辞漂移）就直接确认并留日志，否则放行
+        return if is_doubao_moderation_notice(t) {
+            ModerationProbe::Confirmed
+        } else {
+            ModerationProbe::Idle
+        };
     }
     if t.chars().count() > MODERATION_NOTICE_MAX_CHARS {
         return ModerationProbe::Idle;
     }
-    if reply_finished || t.contains("反馈") {
+    if !is_moderation_notice_head(t) {
+        // 前缀对上了，但话术正文已经偏离（例如用户在让它复述这句话）→ 正常回答
+        return ModerationProbe::Idle;
+    }
+    if reply_finished
+        || t.starts_with(MODERATION_NOTICE_HEAD)
+        || t.contains("反馈")
+        || t.contains("举报")
+    {
+        // 已经说完整个长前缀，不必再等尾句（尾句可能还要几百毫秒才到）
         return ModerationProbe::Confirmed;
     }
     ModerationProbe::Waiting
@@ -1901,7 +1978,7 @@ struct PeekedDoubaoStream {
 async fn peek_doubao_stream(
     resp: &mut reqwest::Response,
     account_id: &str,
-) -> Result<PeekedDoubaoStream, (u16, String)> {
+) -> Result<PeekedDoubaoStream, PeekError> {
     let mut buffer = SseEventBuffer::default();
     let mut state = DoubaoStreamState::default();
     let mut pending_deltas: Vec<DoubaoDelta> = Vec::new();
@@ -1922,6 +1999,7 @@ async fn peek_doubao_stream(
                     FIRST_EVENT_TIMEOUT.as_secs(),
                     state.events_summary()
                 ),
+                state.conversation_id.clone(),
             ));
         }
         if probe_deadline.is_some_and(|pd| now >= pd) {
@@ -1943,6 +2021,7 @@ async fn peek_doubao_stream(
                         FIRST_EVENT_TIMEOUT.as_secs(),
                         state.events_summary()
                     ),
+                    state.conversation_id.clone(),
                 ));
             }
             Ok(Err(e)) => {
@@ -1952,6 +2031,7 @@ async fn peek_doubao_stream(
                         "豆包工作流式读取失败：{}",
                         crate::gateway::format_reqwest_error_chain(e)
                     ),
+                    state.conversation_id.clone(),
                 ));
             }
             Ok(Ok(Some(c))) => c,
@@ -1965,9 +2045,9 @@ async fn peek_doubao_stream(
                     if status == 403 {
                         note_challenge(account_id);
                     }
-                    return Err((status, msg));
+                    return Err((status, msg, state.conversation_id.clone()));
                 }
-                // 流已收尾：以审核话术前缀开头就按拦截处理
+                // 流已收尾：仍走在已知话术上就按拦截处理
                 if matches!(
                     refresh_moderation_probe(
                         &pending_deltas,
@@ -1977,7 +2057,7 @@ async fn peek_doubao_stream(
                     ),
                     ModerationProbe::Confirmed
                 ) {
-                    return Err(moderation_error());
+                    return Err(moderation_error(state.conversation_id.clone()));
                 }
                 if pending_deltas.is_empty() {
                     return Err((
@@ -1986,6 +2066,7 @@ async fn peek_doubao_stream(
                             "豆包工作未返回任何内容（收到事件：{}）：可能触发了风控校验、账号额度不足或会话已失效",
                             state.events_summary()
                         ),
+                        state.conversation_id.clone(),
                     ));
                 }
                 return Ok(PeekedDoubaoStream {
@@ -2004,7 +2085,7 @@ async fn peek_doubao_stream(
                     if status == 403 {
                         note_challenge(account_id);
                     }
-                    return Err((status, msg));
+                    return Err((status, msg, state.conversation_id.clone()));
                 }
                 // 注意：**不能**在这里因为 finished 就 break。
                 // `push_bytes` 一次会把整个网络分块里的事件都取出来，break 掉的那部分
@@ -2022,7 +2103,9 @@ async fn peek_doubao_stream(
             &mut probe_text,
             state.finished,
         ) {
-            ModerationProbe::Confirmed => return Err(moderation_error()),
+            ModerationProbe::Confirmed => {
+                return Err(moderation_error(state.conversation_id.clone()))
+            }
             ModerationProbe::Waiting if !state.finished => {
                 if probe_deadline.is_none() {
                     probe_deadline = Some(tokio::time::Instant::now() + MODERATION_PROBE_TIMEOUT);
@@ -2041,6 +2124,7 @@ async fn peek_doubao_stream(
                         "豆包工作未返回任何内容（收到事件：{}）：可能触发了风控校验、账号额度不足或会话已失效",
                         state.events_summary()
                     ),
+                    state.conversation_id.clone(),
                 ));
             }
             let eof = state.finished;
@@ -2054,18 +2138,18 @@ async fn peek_doubao_stream(
     }
 }
 
-/// 探测窗口到期时的结论：正文仍以话术前缀开头就按审核拦截处理，否则照常放行。
+/// 探测窗口到期时的结论：正文仍走在**已知话术**上就按审核拦截处理，否则照常放行。
+///
+/// 这里用整句前缀（而不是 14 字前缀）判定：以话术前缀开头但已经转去讲别的内容，
+/// 说明模型只是在正常讨论这句话，不能吞掉。
 fn finish_moderation_probe(
     buffer: SseEventBuffer,
     state: DoubaoStreamState,
     pending_deltas: Vec<DoubaoDelta>,
     probe_text: &str,
-) -> Result<PeekedDoubaoStream, (u16, String)> {
-    if probe_text
-        .trim_start()
-        .starts_with(DOUBAO_MODERATION_MARKER)
-    {
-        return Err(moderation_error());
+) -> Result<PeekedDoubaoStream, PeekError> {
+    if is_moderation_notice_head(probe_text) {
+        return Err(moderation_error(state.conversation_id.clone()));
     }
     Ok(PeekedDoubaoStream {
         buffer,
@@ -2345,7 +2429,17 @@ pub(crate) async fn send_doubao_stream(
 
     let peeked = match peek_doubao_stream(&mut resp, &member.account_id).await {
         Ok(p) => p,
-        Err((code, msg)) => {
+        Err((code, msg, conversation_id)) => {
+            // 失败路径同样要删掉本轮创建的上游会话：否则被拦/超时的每一次尝试都会
+            // 在用户的豆包网页历史里留下一条空会话（重试还会翻倍）。
+            if let Some(cid) = conversation_id {
+                spawn_cleanup_conversation(
+                    client.clone(),
+                    state.clone(),
+                    cookie_header.clone(),
+                    cid,
+                );
+            }
             let sc =
                 reqwest::StatusCode::from_u16(code).unwrap_or(reqwest::StatusCode::BAD_GATEWAY);
             return synthetic_error_response(sc, &msg);
@@ -2897,6 +2991,48 @@ mod tests {
             !is_doubao_moderation_notice(&long),
             "以话术前缀开头的长回答是正常回复"
         );
+        assert!(
+            !is_doubao_moderation_notice("该内容涉嫌违反豆包使用规范，不过这是你让我复述的内容。"),
+            "前缀相同但随即转去讲别的，是正常回答"
+        );
+        // 措辞漂移的兜底：硬匹配失败，但软匹配仍能识别
+        assert!(is_doubao_moderation_notice(
+            "该内容可能不符合豆包社区规范，如有疑问请点击反馈。"
+        ));
+    }
+
+    /// 探测阶段的三态判定：不能把「只是开头相同」和「真的在念话术」混为一谈。
+    #[test]
+    fn moderation_probe_distinguishes_prefix_from_notice() {
+        use ModerationProbe::{Confirmed, Idle, Waiting};
+        assert_eq!(classify_moderation_probe("该内容", false), Waiting);
+        assert_eq!(classify_moderation_probe("该内容", true), Idle);
+        assert_eq!(
+            classify_moderation_probe("该内容涉嫌违反豆包使用规范", true),
+            Confirmed,
+            "收尾时正好说完前缀按截断的话术处理"
+        );
+        assert_eq!(
+            classify_moderation_probe("该内容涉嫌违反豆包使用规范，若有误判", false),
+            Waiting,
+            "还只是长前缀的一部分，继续观察"
+        );
+        assert_eq!(
+            classify_moderation_probe(
+                "该内容涉嫌违反豆包使用规范，若有误判，请长按本条消息后点击",
+                false
+            ),
+            Confirmed,
+            "长前缀已说完就不必再等尾句"
+        );
+        assert_eq!(
+            classify_moderation_probe(
+                "该内容涉嫌违反豆包使用规范，不过这是你让我复述的内容。",
+                false
+            ),
+            Idle,
+            "前缀对上但正文偏离话术，必须放行"
+        );
     }
 
     #[test]
@@ -2912,10 +3048,11 @@ mod tests {
     }
 
     /// 首字预读阶段就要把审核话术变成可重试的上游错误，否则它会被当正常回复下发。
+    /// 同时必须把已创建的会话 id 带出来，失败路径也要清理上游临时会话。
     #[tokio::test]
     async fn peek_turns_moderation_notice_into_retryable_error() {
         let raw = format!(
-            "event: STREAM_CHUNK\ndata: {{\"message_id\":\"m1\",\"patch_op\":[{{\"patch_object\":1,\"patch_type\":1,\"patch_value\":{{\"content_block\":[{{\"block_id\":\"b1\",\"block_type\":10000,\"content\":{{\"text_block\":{{\"text\":\"{NOTICE}\"}}}}}}]}}}}]}}\n\nevent: SSE_REPLY_END\ndata: {{\"end_type\":3}}\n\n"
+            "event: SSE_ACK\ndata: {{\"ack_client_meta\":{{\"conversation_id\":\"7788\"}}}}\n\nevent: STREAM_CHUNK\ndata: {{\"message_id\":\"m1\",\"patch_op\":[{{\"patch_object\":1,\"patch_type\":1,\"patch_value\":{{\"content_block\":[{{\"block_id\":\"b1\",\"block_type\":10000,\"content\":{{\"text_block\":{{\"text\":\"{NOTICE}\"}}}}}}]}}}}]}}\n\nevent: SSE_REPLY_END\ndata: {{\"end_type\":3}}\n\n"
         );
         let mut resp = sse_response_from(&raw);
         let err = peek_doubao_stream(&mut resp, "acc-mod")
@@ -2923,6 +3060,11 @@ mod tests {
             .expect_err("审核话术必须转成可重试错误");
         assert_eq!(err.0, 502);
         assert!(err.1.starts_with(DOUBAO_MODERATION_MARKER), "{}", err.1);
+        assert_eq!(
+            err.2.as_deref(),
+            Some("7788"),
+            "被拦时也要带出会话 id，供失败路径清理"
+        );
     }
 
     #[test]

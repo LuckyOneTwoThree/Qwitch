@@ -8635,6 +8635,10 @@ async fn handle_http_connection(
     // 收集“凭据失效”这类永久性鉴权失败的账号与文案；若整个池只因它失败，
     // 最终返回 503 + 精确指引，而不是误导性的 502 first byte。
     let mut auth_expired_hits: Vec<(String, String)> = Vec::new();
+    // 豆包审核拦截的同号重试预算：**整个请求**只重试一次。
+    // 每个候选都重试一次会让上游请求量翻倍（延迟也翻倍），而真正被拦的内容换号也过不了；
+    // 一次同号重试足以覆盖「概率性误拦、重发即过」，之后直接交给号池换号。
+    let mut moderation_retries = 0u8;
 
     let mut attempted_fallback = plan.used_explicit_fallback;
     'attempt_rounds: loop {
@@ -9364,8 +9368,10 @@ async fn handle_http_connection(
             // 豆包侧是**概率性**内容审核：同一账号、同一句话原样重发往往直接通过
             // （真机证据：第一次被拦、重发通过）。先在同一账号上补一次重试，
             // 再交给号池换号——否则单账号池会被一次误判直接判死。
+            // 重试预算按请求计（不是按候选计）：N 个候选全被拦时不至于打 2N 次上游。
             if let Ok((code, body_txt)) = &res {
-                if is_doubao_moderation_block(*code, body_txt) {
+                if moderation_retries < 1 && is_doubao_moderation_block(*code, body_txt) {
+                    moderation_retries += 1;
                     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
                     res = call_upstream_member(
                         cand,

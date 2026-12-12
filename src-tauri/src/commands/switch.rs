@@ -785,6 +785,11 @@ impl crate::scheduler::ClientSwitcher for AppStateClientSwitcher {
         Ok(())
     }
 
+    fn switching_busy(&self) -> bool {
+        self.switching_in_progress
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn current_active_account_id(&self, tool_id: &str) -> Option<String> {
         // 优先用磁盘权威活跃态：批量冷切的「切回原账号」判定依赖此值，若只信库内标记，
         // 一旦 set_active_on_client 落库失败导致库内滞后，就会错误跳过切回、把用户留在

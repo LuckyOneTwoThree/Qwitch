@@ -77,6 +77,10 @@ pub enum BackupError {
     PayloadTooLarge,
     #[error("ERR_BACKUP_SWITCHING_IN_PROGRESS")]
     Busy,
+    /// backup_rwlock 在限期内等不到（网关 401 刷新在 read guard 内做网络请求
+    /// 可达数十秒）。与 Busy 区分开：前者是切号互斥，这里应该提示稍后重试。
+    #[error("ERR_BACKUP_LOCK_TIMEOUT")]
+    LockTimeout,
     #[error("ERR_BACKUP_IO|{0}")]
     Io(String),
     #[error("ERR_BACKUP_STORAGE|{0}")]

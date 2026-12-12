@@ -15,6 +15,11 @@ use crate::storage::backup::{
 
 use super::{is_migration_frozen, set_migration_frozen, AppState};
 
+/// backup_rwlock 写锁的最长等待时间。网关 401 刷新在 read guard 内做网络请求
+/// （可达数十秒，多账号并发 401 时更久），超过这个时限导出/导入按超时失败，
+/// 给用户明确反馈而不是无限期卡住。
+const BACKUP_LOCK_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 fn ensure_backup_extension(path: &str) -> String {
     let trimmed = path.trim();
     if trimmed.ends_with(".qwitch-backup") {
@@ -94,9 +99,14 @@ pub async fn export_encrypted_backup(
     //    锁序必须与批量任务（scheduler）一致：先 queue_lock 再 backup_rwlock——
     //    批量在持有 queue_lock 期间逐账号取 backup_rwlock.read()，若备份命令
     //    反序先取 write 锁会与之互相等待（tokio RwLock 写优先 → 死锁）。
+    //    write 锁必须带超时：网关 401 刷新在 read guard 内做网络请求（可达数十秒，
+    //    多账号并发时更久），无限等待会让导出按钮看起来永久卡死且无任何反馈。
     let payload = {
         let _queue_guard = state.scheduler.queue_lock().lock_owned().await;
-        let _backup_write_guard = state.backup_rwlock.write().await;
+        let _backup_write_guard =
+            tokio::time::timeout(BACKUP_LOCK_WAIT_TIMEOUT, state.backup_rwlock.write())
+                .await
+                .map_err(|_| BackupError::LockTimeout.to_string())?;
         if state.switching_in_progress.load(Ordering::SeqCst) {
             return Err(BackupError::Busy.to_string());
         }
@@ -213,7 +223,10 @@ pub async fn apply_encrypted_backup(
 
     // 锁序与批量任务一致：先 queue_lock 再 backup_rwlock（见 export 中注释）
     let _queue_guard = state.scheduler.queue_lock().lock_owned().await;
-    let _backup_write_guard = state.backup_rwlock.write().await;
+    let _backup_write_guard =
+        tokio::time::timeout(BACKUP_LOCK_WAIT_TIMEOUT, state.backup_rwlock.write())
+            .await
+            .map_err(|_| BackupError::LockTimeout.to_string())?;
     if state.switching_in_progress.load(Ordering::SeqCst) {
         return Err(BackupError::Busy.to_string());
     }
@@ -221,6 +234,7 @@ pub async fn apply_encrypted_backup(
     let path = PathBuf::from(file_path.trim());
     let db = Arc::clone(&state.db);
     let data_dir = state.host.qwitch_data_dir().map_err(|e| e.to_string())?;
+    let rollback_probe_dir = data_dir.clone();
     let master_key = state.master_key;
     let current_port = state.gateway.runtime_state().port;
 
@@ -239,7 +253,22 @@ pub async fn apply_encrypted_backup(
         .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("ERR_BACKUP_TASK_FAILED|{e}"))??;
+    .map_err(|e| format!("ERR_BACKUP_TASK_FAILED|{e}"))?;
+
+    // 导入失败时把回滚点的存在性带回给 UI：库目录下的 qwitch.db.pre-import.bak
+    // 是导入事务开始前的完整快照，事务回滚后它不会被清理（作为人工恢复的凭证）。
+    // 不附带这个信息的话，用户面对半失败状态无从得知数据有恢复路径。
+    let result = result.map_err(|err| {
+        let bak = rollback_probe_dir.join("qwitch.db.pre-import.bak");
+        if bak.exists() {
+            format!(
+                "{err}|ERR_BACKUP_IMPORT_ROLLBACK_AVAILABLE|{}",
+                bak.display()
+            )
+        } else {
+            err
+        }
+    })?;
 
     // 提交后内存态水合与同步
     if let Ok(providers) = state.db.list_api_providers() {

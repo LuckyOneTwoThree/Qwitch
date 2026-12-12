@@ -41,6 +41,16 @@ const MAX_SUBPROCESS_CHUNKS: usize = 32;
 /// 每次调用都重算会成为高频热路径开销；短 TTL 让同波请求复用结果。
 const INTEGRITY_CACHE_TTL: Duration = Duration::from_secs(10);
 
+/// manifest `timeout_ms` 的 clamp 区间语义（见 docs/PLUGIN_ARCHITECTURE_DESIGN.md）：
+/// - RPC 型调用（账号 RPC / discover_models）：clamp 到 1s–60s。manifest 声明的
+///   timeout_ms 是「预期单次调用时长」，RPC 不允许挂太久。
+/// - 流式/长调用（stream head / 长轮询）：clamp 到 180s–300s。head 阶段要等插件
+///   转发上游首包，声明值过小会被抬到 180s 下限。
+///
+/// 注意这是「静默截断」：声明 120s 的 RPC 实际 60s 到期。插件作者应按路径类型声明。
+const RPC_TIMEOUT_CLAMP: (u64, u64) = (1000, 60_000);
+const STREAM_TIMEOUT_CLAMP: (u64, u64) = (180_000, 300_000);
+
 async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
     reader: &mut R,
     max_bytes: usize,
@@ -725,7 +735,11 @@ impl SubprocessPluginHost {
     }
 
     fn rpc_timeout(&self) -> Duration {
-        Duration::from_millis(self.entry.timeout_ms.clamp(1000, 60_000))
+        Duration::from_millis(
+            self.entry
+                .timeout_ms
+                .clamp(RPC_TIMEOUT_CLAMP.0, RPC_TIMEOUT_CLAMP.1),
+        )
     }
 
     /// 只读 host 描述：外部插件据此定位客户端配置，内核不暴露 `qwitch.db` 路径。
@@ -876,7 +890,11 @@ impl SubprocessPluginHost {
             .spawn()
             .map_err(|e| format!("启动插件 {} 失败: {e}", self.manifest.id))?;
 
-        let timeout = Duration::from_millis(self.entry.timeout_ms.clamp(1000, 60_000));
+        let timeout = Duration::from_millis(
+            self.entry
+                .timeout_ms
+                .clamp(RPC_TIMEOUT_CLAMP.0, RPC_TIMEOUT_CLAMP.1),
+        );
         let mut stdin = child.stdin.take();
         let stdout = child.stdout.take();
 
@@ -1032,7 +1050,11 @@ impl SubprocessPluginHost {
             .spawn_command()
             .spawn()
             .map_err(|e| format!("启动插件 {} 失败: {e}", self.manifest.id))?;
-        let head_timeout = Duration::from_millis(self.entry.timeout_ms.clamp(180_000, 300_000));
+        let head_timeout = Duration::from_millis(
+            self.entry
+                .timeout_ms
+                .clamp(STREAM_TIMEOUT_CLAMP.0, STREAM_TIMEOUT_CLAMP.1),
+        );
         let mut stdin = child.stdin.take();
         let Some(stdout) = child.stdout.take() else {
             let _ = child.start_kill();
@@ -1282,7 +1304,11 @@ impl SubprocessPluginHost {
             .spawn()
             .map_err(|e| format!("启动插件 {} 失败: {e}", self.manifest.id))?;
 
-        let timeout = Duration::from_millis(self.entry.timeout_ms.clamp(180_000, 300_000));
+        let timeout = Duration::from_millis(
+            self.entry
+                .timeout_ms
+                .clamp(STREAM_TIMEOUT_CLAMP.0, STREAM_TIMEOUT_CLAMP.1),
+        );
         let mut stdin = child.stdin.take();
         let stdout = child.stdout.take();
 
@@ -1419,7 +1445,11 @@ impl SubprocessPluginHost {
         let request =
             self.invoke_stream_request(&request_id, cred, protocol, wire_model, body, stream);
         let mut call = open_daemon_call(self, request).await?;
-        let head_timeout = Duration::from_millis(self.entry.timeout_ms.clamp(180_000, 300_000));
+        let head_timeout = Duration::from_millis(
+            self.entry
+                .timeout_ms
+                .clamp(STREAM_TIMEOUT_CLAMP.0, STREAM_TIMEOUT_CLAMP.1),
+        );
         let mut status = 502u16;
         let mut headers = HashMap::new();
         let mut pre_head_chunks: std::collections::VecDeque<Vec<u8>> =
@@ -1618,7 +1648,11 @@ impl SubprocessPluginHost {
         let request =
             self.invoke_stream_request(&request_id, cred, protocol, wire_model, body, stream);
         let mut call = open_daemon_call(self, request).await?;
-        let timeout = Duration::from_millis(self.entry.timeout_ms.clamp(180_000, 300_000));
+        let timeout = Duration::from_millis(
+            self.entry
+                .timeout_ms
+                .clamp(STREAM_TIMEOUT_CLAMP.0, STREAM_TIMEOUT_CLAMP.1),
+        );
         let mut status = 502u16;
         let mut body_bytes = Vec::new();
         loop {

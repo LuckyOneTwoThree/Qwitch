@@ -156,6 +156,12 @@ pub trait ClientSwitcher: Send + Sync {
 
     /// 读取当前本机桌面端"使用中"账号在库中的 account_id（用于冷切前判断是否需要真正切换）。
     fn current_active_account_id(&self, tool_id: &str) -> Option<String>;
+
+    /// 切号哨兵当前是否被占用。冷切批次的重试间隔里复查，避免与用户手动切号
+    /// 交叠：批量冷切走的是同一哨兵，但用户在重试窗口内手动切号会真值翻转。
+    fn switching_busy(&self) -> bool {
+        false
+    }
 }
 
 /// 同一工具连续出现网络/服务端错误（5xx、超时、连接失败）达到该次数后，
@@ -1110,6 +1116,13 @@ impl AntiRiskScheduler {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                    // 重试间隔内库可能被动过（备份导入会重写全部账号、用户可能手动
+                    // 切号）：重试前复查迁移冻结与切号哨兵，命中则停止重试，避免
+                    // 拿冻结前的旧凭据继续写。claim_daily 内部会重新读取实时 Cookie，
+                    // 此处只放弃本轮重试。
+                    if crate::commands::is_migration_frozen(db) || switcher.switching_busy() {
+                        break;
+                    }
                     claim_res = adapter.claim_daily(&cred, None).await;
                 }
             }

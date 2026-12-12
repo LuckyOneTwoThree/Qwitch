@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 596 个错误码。
+共 598 个错误码。
 
 ## account
 
@@ -95,10 +95,12 @@
 |---|---|---|
 | `backup_auth_failed` | 口令错误或备份文件已损坏 | Incorrect passphrase or corrupted backup file |
 | `backup_header_too_large` | 备份文件头损坏或超出大小限制 | Backup header is corrupted or exceeds size limit |
+| `backup_import_rollback_available` | 数据库已回滚到导入前状态；完整快照保存在 {detail}，如界面数据异常可手动恢复该文件 | The database was rolled back to its pre-import state; a full snapshot is saved at {detail} — restore it manually if the UI shows inconsistent data |
 | `backup_import_rollback_create_failed` | 创建导入回滚点失败：{detail} | Failed to create the import rollback point: {detail} |
 | `backup_invalid_header` | 备份文件头无效：{detail} | Invalid backup header: {detail} |
 | `backup_invalid_magic` | 无效的备份文件格式（不是 .qwitch-backup 文件） | Invalid backup file format (not a .qwitch-backup file) |
 | `backup_io` | 备份文件读写失败：{detail} | Backup file I/O error: {detail} |
+| `backup_lock_timeout` | 备份操作等待其他任务（凭据刷新等）超时，请稍后重试 | The backup operation timed out waiting for other tasks (credential refresh, etc.); please retry shortly |
 | `backup_passphrase_too_short` | 备份口令长度不能少于 8 个字符 | Backup passphrase must be at least 8 characters |
 | `backup_payload_too_large` | 备份文件解压后超出安全大小限制 | Decompressed backup payload exceeds safety size limit |
 | `backup_schema_too_new` | 该备份由更高版本的 Qwitch 生成，请先升级当前应用 | This backup was created by a newer version of Qwitch. Please upgrade first. |

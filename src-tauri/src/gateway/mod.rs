@@ -14510,11 +14510,15 @@ mod tests {
         phase0_assert_sse_golden("minimax_code_cn.json", &phase0_normalize_sse(&sse));
     }
 
-    /// T4.1 门禁：7 个内置 Egress 都必须同时具备上游样本与 golden。
+    /// T4.1 门禁：有上游 SSE 样本的 7 个内置 Egress 都必须同时具备上游样本与 golden。
+    ///
+    /// 注意 `providers::ALL` 共 10 个厂商，其中 codex_sub / github_copilot / claude_sub
+    /// 暂无上游 SSE 样本（订阅型直连，无独立上游 SSE 可录），不在本清单内——新增
+    /// 厂商若录了样本应同时加入这里与 providers::ALL。
     #[test]
-    fn phase4_goldens_cover_all_builtin_egress_vendors() {
+    fn phase4_goldens_cover_all_sampled_builtin_egress_vendors() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sse");
-        for vendor in [
+        let sampled: std::collections::HashSet<String> = [
             "trae_cn",
             "workbuddy",
             "qoder_cn",
@@ -14522,7 +14526,26 @@ mod tests {
             "lobsterai",
             "doubaowork",
             "codearts",
-        ] {
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        // 门禁本义：凡 fixtures 里录了上游样本的厂商都必须有 golden，防漏配。
+        let upstream_dir = dir.join("upstream");
+        let mut recorded = std::collections::HashSet::new();
+        for entry in std::fs::read_dir(&upstream_dir).expect("read upstream fixtures") {
+            let path = entry.expect("dir entry").path();
+            if path.extension().and_then(|e| e.to_str()) == Some("txt") {
+                if let Some(stem) = path.file_stem().and_then(|e| e.to_str()) {
+                    recorded.insert(stem.to_string());
+                }
+            }
+        }
+        assert_eq!(
+            recorded, sampled,
+            "fixtures 上游样本清单与本测试的厂商清单不一致，请同步更新"
+        );
+        for vendor in sampled {
             let upstream = dir.join("upstream").join(format!("{vendor}.txt"));
             assert!(
                 upstream.is_file(),

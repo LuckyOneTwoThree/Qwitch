@@ -9372,7 +9372,12 @@ async fn handle_http_connection(
             if let Ok((code, body_txt)) = &res {
                 if moderation_retries < 1 && is_doubao_moderation_block(*code, body_txt) {
                     moderation_retries += 1;
-                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                    // 间隔不能太短：上游对「同账号 + 同内容」的审核结论有短期缓存，
+                    // 400ms 内原样重发大概率再撞同一条判定。1.5s + 抖动既跨过一个典型
+                    // 判定窗口，又不让并发请求在同一时刻集体重放。
+                    let jitter =
+                        u64::from(cand.label.as_bytes().first().copied().unwrap_or(0)) % 700;
+                    tokio::time::sleep(std::time::Duration::from_millis(1500 + jitter)).await;
                     res = call_upstream_member(
                         cand,
                         &cred,

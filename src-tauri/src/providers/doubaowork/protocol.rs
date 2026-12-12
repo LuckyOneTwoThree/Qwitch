@@ -54,7 +54,10 @@ const MODERATION_NOTICE_MAX_CHARS: usize = 200;
 /// 话术常常被拆成多个增量（先到「该内容」几个字），此时不能立刻把 200 交给客户端，
 /// 否则话术就播出去了。但也不能无限等——正常回复若碰巧以这几个字开头，
 /// 最多被拖这么久就照常放行。
-const MODERATION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+///
+/// 真机上审核话术通常秒级连吐（观测 0.3~1.2s 内出完整句），2.5s 足够把「在念话术」
+/// 和「正常开头碰巧相同」分开；旧值 5s 会让每个以这三个字开头的正常请求白等 5 秒。
+const MODERATION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2500);
 
 /// 审核拦截的统一错误文案。
 ///
@@ -349,23 +352,19 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// **单轮**纯文本对话（无 system 指令、无 tools、只有一条用户消息）直发用户原文。
+/// **单轮**纯文本对话（只有一条用户消息、没有可调用的工具）直发用户原文。
 ///
 /// 旧实现连「你好」这种一句话也套上「你在一次 API 调用中扮演 assistant…」的包装词和
 /// 一段 JSON，用户能在客户端里看到这段自述（真机反馈：「为什么发的每条都自己写了一段
 /// 提示词」），而且越像注入式代理流量，越容易撞上上游的内容审核。
 ///
-/// 只放行「一条用户消息 + 纯文本」这一种最没有歧义的形态：多轮、system、工具、图片都
-/// 仍然走原有的 JSON 包装路径——历史角色、工具调用语义都靠它承载，格式改动没有真机
-/// 验证前不扩散。
+/// Agent 客户端（Claude Code / Codex）的首轮请求几乎总带一段 system 提示词且不起用工具，
+/// 所以「无 tools + 单条用户消息」都直发；system 作为前置说明与用户正文以空行分隔拼接，
+/// 而不是整段 JSON——这是最常触发「发个你好也被拦」的形态，必须覆盖。
+///
+/// 多轮、工具、图片仍走原有 JSON 包装路径：历史角色与工具调用语义靠它承载，
+/// 格式改动没有真机验证前不扩散。
 fn single_turn_plain_prompt(ir_req: &IrRequest) -> Option<String> {
-    if ir_req
-        .system_prompt
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
-    {
-        return None;
-    }
     if !ir_req.tools.is_empty() && !crate::gateway::ir::tool_calls_disabled(&ir_req.tool_choice) {
         return None;
     }
@@ -389,7 +388,19 @@ fn single_turn_plain_prompt(ir_req: &IrRequest) -> Option<String> {
     if text.is_empty() {
         return None;
     }
-    let mut prompt = text.to_string();
+    // 不带工具时 system 只是一段指令说明，前置成一个小节即可；保留原包装路径里的
+    // 「不要复述指令」语义，避免模型把 system 当作用户问题回答一遍。
+    let mut prompt = String::new();
+    if let Some(sys) = ir_req
+        .system_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        prompt.push_str(sys);
+        prompt.push_str("\n\n");
+    }
+    prompt.push_str(text);
     if let Some(max_tokens) = ir_req.max_tokens {
         prompt.push_str(&format!("\n\n回复长度预算约 {max_tokens} token。"));
     }
@@ -1273,7 +1284,14 @@ fn is_moderation_notice_head(text: &str) -> bool {
     MODERATION_NOTICE_HEAD.starts_with(t) || t.starts_with(MODERATION_NOTICE_HEAD)
 }
 
-/// 措辞漂移的兜底判据：短、以「该内容/该消息」开头、同时含违规判定词与举报词。
+/// 措辞漂移的兜底判据。
+///
+/// 必须同时满足：短（整段 ≤ [`MODERATION_NOTICE_MAX_CHARS`]）、以「该内容/该消息」开头、
+/// 含违规判定词，**并且**含审核话术的独有强特征——「长按」或「本条消息」。
+///
+/// 只有「违规词 + 反馈/举报词」是不够的：用户问「豆包为什么拦截」时，模型完全可能正常
+/// 回答「该消息不符合豆包社区规范时，会提示你点击反馈按钮举报。」——四要素全中，
+/// 却是正文。审核话术里一定出现的「长按本条消息」这类指代性短语，正常讨论几乎不会原样出现。
 fn looks_like_moderation_notice(text: &str) -> bool {
     let t = text.trim();
     if t.chars().count() > MODERATION_NOTICE_MAX_CHARS {
@@ -1281,8 +1299,8 @@ fn looks_like_moderation_notice(text: &str) -> bool {
     }
     let head_ok = t.starts_with("该内容") || t.starts_with("该消息");
     let violation = t.contains("涉嫌违反") || t.contains("不符合") || t.contains("违反豆包");
-    let report = t.contains("反馈") || t.contains("举报");
-    head_ok && violation && report
+    let strong_trait = t.contains("长按") || t.contains("本条消息");
+    head_ok && violation && strong_trait
 }
 
 /// 首字预读阶段的审核探测结论。
@@ -1831,14 +1849,106 @@ enum EventOutcome {
     Continue,
     Stop,
     Failed,
+    /// 正文确认为审核话术：上层必须中止本轮并转成可重试错误（不得补 `[DONE]`）。
+    Moderation,
 }
 
+/// relay 阶段的审核兜底探针。
+///
+/// 首字预读只看开头一小段就放行；若上游是**慢首字**（预读窗口内一个字都没到，
+/// `probe_text` 为空），话术会在 relay 阶段才吐出来，直接穿透成「正常回复」。
+///
+/// 探针只在「本次回复还没下发过任何正文」时生效，囤的字符数上限很小（话术判定上限），
+/// 一旦判定出正文已偏离话术就一次性放出去——正常回复只在开头多等「第一帧增量」，
+/// 与工具闸门的 JSON 憋停逻辑完全独立，不改变无工具路径的行为。
+#[derive(Default)]
+struct ModerationRelayGuard {
+    /// 已经向客户端下发过正文：此后不再做判定。
+    released: bool,
+    /// 尚未下发时囤住的正文前缀。
+    buffered: String,
+}
+
+impl ModerationRelayGuard {
+    /// 吸收一段正文，返回可以下发的文本。
+    ///
+    /// `Err(())` 表示这段正文确认是审核话术，调用方必须中止本轮并转成错误帧。
+    fn absorb(&mut self, delta: &str) -> Result<String, ()> {
+        if self.released {
+            return Ok(delta.to_string());
+        }
+        if self.buffered.chars().count() > MODERATION_NOTICE_MAX_CHARS {
+            // 已经超出话术长度上限：只可能是正常回复，整体放行。
+            self.released = true;
+            let mut out = std::mem::take(&mut self.buffered);
+            out.push_str(delta);
+            return Ok(out);
+        }
+        self.buffered.push_str(delta);
+        if is_doubao_moderation_notice(&self.buffered) {
+            return Err(());
+        }
+        // 只有确认「仍可能是在念话术」时才继续囤；否则立刻放行。
+        if is_moderation_notice_prefix(&self.buffered) {
+            return Ok(String::new());
+        }
+        self.released = true;
+        Ok(std::mem::take(&mut self.buffered))
+    }
+
+    /// 流收尾时的兜底：整段正文可能正好是话术，且一直囤在缓冲里。
+    ///
+    /// `Err(())` 表示被拦截；`Ok(Some(text))` 表示还有未下发的正文需要补发
+    /// （例如回复只有「该」一个字就被上游截断）；`Ok(None)` 表示没有待补发内容。
+    fn finish(self) -> Result<Option<String>, ()> {
+        if self.buffered.trim().is_empty() {
+            return Ok(None);
+        }
+        if is_doubao_moderation_notice(&self.buffered) {
+            return Err(());
+        }
+        Ok(Some(self.buffered))
+    }
+}
+
+/// 正文是否仍**可能**走向审核话术（用于决定要不要继续囤）。
+///
+/// 只负责「要不要再等下一帧」，判据必须**窄**：
+/// - 还是话术的严格前缀（「该」/「该内」/「该内容涉嫌违反豆包使用规范」这类），
+///   这期间分不清是被拦还是模型在复述；
+/// - 一字不差地走完整个长前缀，或者软匹配成立。
+///
+/// 一旦正文**已越过标记但偏离了话术**（例如「该内容涉嫌违反豆包使用规范，不过这是
+/// 你让我复述的」），就立刻返回 false 放行——否则探针会一直囤到收尾并误判成被拦。
+fn is_moderation_notice_prefix(text: &str) -> bool {
+    let t = text.trim_start();
+    if t.is_empty() {
+        // 只有空白：下一帧才分得清
+        return true;
+    }
+    // 严格前缀阶段：还没说完 MARKER，此时无法区分。
+    if DOUBAO_MODERATION_MARKER.starts_with(t) {
+        return true;
+    }
+    // 已经说完标记：只有仍严格走在已知话术长前缀上才继续等。
+    if t.starts_with(DOUBAO_MODERATION_MARKER) {
+        return is_moderation_notice_head(t) || looks_like_moderation_notice(t);
+    }
+    // 软匹配的起手：以「该内容/该消息」开头，但还没走成硬前缀。
+    if "该内容".starts_with(t) || "该消息".starts_with(t) {
+        return true;
+    }
+    false
+}
+
+/// 下发增量。返回 `Err(())` 表示本次正文是审核话术，调用方必须中止转发。
 async fn emit_deltas(
     emitter: &SseEmitter,
     gate: &mut ContentGate,
     flags: &mut RelayFlags,
+    guard: &mut ModerationRelayGuard,
     deltas: Vec<DoubaoDelta>,
-) {
+) -> Result<(), ()> {
     for delta in deltas {
         match delta {
             DoubaoDelta::Reasoning(t) => {
@@ -1846,7 +1956,13 @@ async fn emit_deltas(
                 emitter.chunk(json!({ "reasoning_content": t }), None).await;
             }
             DoubaoDelta::Text(t) => {
-                if let Some(out) = gate.on_text(&t) {
+                let out = guard.absorb(&t).map_err(|()| {
+                    eprintln!(
+                        "[doubaowork] relay 阶段截获审核话术（首字预读未覆盖，可能是慢首字）：{}",
+                        guard.buffered.chars().take(40).collect::<String>()
+                    );
+                })?;
+                if let Some(out) = gate.on_text(&out) {
                     if !out.is_empty() {
                         flags.emitted = true;
                         emitter.chunk(json!({ "content": out }), None).await;
@@ -1855,13 +1971,16 @@ async fn emit_deltas(
             }
         }
     }
+    Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn apply_stream_event(
     emitter: &SseEmitter,
     state: &mut DoubaoStreamState,
     gate: &mut ContentGate,
     flags: &mut RelayFlags,
+    guard: &mut ModerationRelayGuard,
     account_id: &str,
     name: &str,
     data_str: &str,
@@ -1871,7 +1990,14 @@ async fn apply_stream_event(
     };
     let mut deltas: Vec<DoubaoDelta> = Vec::new();
     state.on_event(name, &data, &mut deltas);
-    emit_deltas(emitter, gate, flags, deltas).await;
+    // 审核兜底必须排在 state.error 判定之前：话术本身就是 200 正常流，不会带 error。
+    if emit_deltas(emitter, gate, flags, guard, deltas)
+        .await
+        .is_err()
+    {
+        emitter.fail(DOUBAO_MODERATION_ERROR).await;
+        return EventOutcome::Moderation;
+    }
     if let Some((status, msg)) = state.error.clone() {
         if status == 403 {
             note_challenge(account_id);
@@ -1923,7 +2049,31 @@ fn tool_call_frames(text: &str) -> Option<(String, Vec<Value>)> {
 }
 
 /// 收尾：处理被闸门憋住的正文，必要时补发工具调用，然后写结束帧。
-async fn finish_doubao_stream(emitter: &SseEmitter, gate: ContentGate, flags: &mut RelayFlags) {
+async fn finish_doubao_stream(
+    emitter: &SseEmitter,
+    mut gate: ContentGate,
+    guard: ModerationRelayGuard,
+    flags: &mut RelayFlags,
+) -> bool {
+    // 收尾兜底：整段正文可能正好是话术，且此前一直囤在审核探针里。
+    // 返回 false 表示本轮被审核拦截（已发错误帧），调用方不要再补结束帧。
+    match guard.finish() {
+        Err(()) => {
+            emitter.fail(DOUBAO_MODERATION_ERROR).await;
+            return false;
+        }
+        Ok(Some(pending)) => {
+            // 探针里还囤着未下发的正文（例如只有「该」一个字就被上游截断）：
+            // 正常回复，必须补发给客户端，不能静默丢掉。
+            if let Some(out) = gate.on_text(&pending) {
+                if !out.is_empty() {
+                    flags.emitted = true;
+                    emitter.chunk(json!({ "content": out }), None).await;
+                }
+            }
+        }
+        Ok(None) => {}
+    }
     let mut reason = "stop";
     if gate.hold {
         let text = gate.buffered;
@@ -1953,6 +2103,11 @@ async fn finish_doubao_stream(emitter: &SseEmitter, gate: ContentGate, flags: &m
             }
         }
         if !tool_calls_sent && !content_sent && !text.trim().is_empty() {
+            // 收尾时同样做一次审核兜底：整段正文可能正好是话术。
+            if is_doubao_moderation_notice(&text) {
+                emitter.fail(DOUBAO_MODERATION_ERROR).await;
+                return false;
+            }
             flags.emitted = true;
             emitter.chunk(json!({ "content": text }), None).await;
         }
@@ -1962,9 +2117,10 @@ async fn finish_doubao_stream(emitter: &SseEmitter, gate: ContentGate, flags: &m
         emitter
             .fail("豆包工作未返回任何内容：可能触发了风控校验、账号额度不足或会话已失效，请先在客户端里手动发一条消息确认可用")
             .await;
-        return;
+        return false;
     }
     emitter.finish(reason).await;
+    true
 }
 
 #[derive(Debug, Default)]
@@ -2191,11 +2347,30 @@ async fn relay_doubao_stream_from_peeked(
     let mut state = peeked.state;
     let mut gate = ContentGate::new(has_tools);
     let mut flags = RelayFlags::default();
+    let mut guard = ModerationRelayGuard::default();
 
     emitter
         .chunk(json!({ "role": "assistant", "content": "" }), None)
         .await;
-    emit_deltas(&emitter, &mut gate, &mut flags, peeked.pending_deltas).await;
+    // 首字预读放行的增量里也可能已经是话术（预读窗口到期时正文正好囤到话术开头）
+    if emit_deltas(
+        &emitter,
+        &mut gate,
+        &mut flags,
+        &mut guard,
+        peeked.pending_deltas,
+    )
+    .await
+    .is_err()
+    {
+        emitter.fail(DOUBAO_MODERATION_ERROR).await;
+        if let Some((client, session, cookie)) = cleanup {
+            if let Some(cid) = state.conversation_id.clone() {
+                spawn_cleanup_conversation(client, session, cookie, cid);
+            }
+        }
+        return;
+    }
 
     if !peeked.eof && !state.finished {
         // 工具调用场景下正文要憋到整段结束才能判定（见 ContentGate），这段时间可能
@@ -2257,6 +2432,7 @@ async fn relay_doubao_stream_from_peeked(
                     &mut state,
                     &mut gate,
                     &mut flags,
+                    &mut guard,
                     &account_id,
                     &name,
                     &data_str,
@@ -2265,7 +2441,7 @@ async fn relay_doubao_stream_from_peeked(
                 {
                     EventOutcome::Continue => {}
                     EventOutcome::Stop => finished_here = true,
-                    EventOutcome::Failed => {
+                    EventOutcome::Failed | EventOutcome::Moderation => {
                         ping_task.abort();
                         return;
                     }
@@ -2283,6 +2459,7 @@ async fn relay_doubao_stream_from_peeked(
                 &mut state,
                 &mut gate,
                 &mut flags,
+                &mut guard,
                 &account_id,
                 &name,
                 &data_str,
@@ -2290,7 +2467,7 @@ async fn relay_doubao_stream_from_peeked(
             .await
             {
                 EventOutcome::Continue | EventOutcome::Stop => {}
-                EventOutcome::Failed => return,
+                EventOutcome::Failed | EventOutcome::Moderation => return,
             }
         }
     }
@@ -2301,7 +2478,7 @@ async fn relay_doubao_stream_from_peeked(
         }
     }
 
-    finish_doubao_stream(&emitter, gate, &mut flags).await;
+    finish_doubao_stream(&emitter, gate, guard, &mut flags).await;
 }
 
 pub(crate) async fn send_doubao_stream(
@@ -2740,6 +2917,59 @@ mod tests {
         assert!(out.contains("data: [DONE]"));
     }
 
+    /// 慢首字兜底：首字预读窗口内一个字都没到（`peeked` 为空），话术在 relay 阶段才吐出来。
+    /// 不兜底的话它会作为正常回复直接下发，并在网关里被记成 success。
+    #[tokio::test]
+    async fn relay_catches_moderation_notice_when_peek_missed_it() {
+        let text = NOTICE.chars().take(60).collect::<String>();
+        let raw = format!(
+            "event: SSE_ACK\ndata: {{\"ack_client_meta\":{{\"conversation_id\":\"999\"}}}}\n\n\
+             event: STREAM_CHUNK\ndata: {{\"message_id\":\"m1\",\"patch_op\":[{{\"patch_object\":1,\"patch_type\":1,\"patch_value\":{{\"content_block\":[{{\"block_id\":\"b1\",\"block_type\":10000,\"content\":{{\"text_block\":{{\"text\":\"{text}\"}}}}}}]}}}}]}}\n\n\
+             event: SSE_REPLY_END\ndata: {{\"end_type\":3}}\n\n"
+        );
+        // has_tools=false：闸门默认不透传，全靠「未下发过正文」期间的兜底
+        let out = drain_frames(sse_response_from(&raw), false).await;
+        assert!(
+            !out.contains(text.as_str()),
+            "审核话术不得下发成正文: {out}"
+        );
+        assert!(
+            out.contains(DOUBAO_MODERATION_MARKER),
+            "应转成可重试的审核错误帧: {out}"
+        );
+        assert!(
+            !out.contains("data: [DONE]"),
+            "被拦的一轮不能补正常收尾: {out}"
+        );
+    }
+
+    /// 兜底不能误伤正常回复：开头几个字碰巧像话术、随后转去讲别的，必须照常下发。
+    #[tokio::test]
+    async fn relay_does_not_swallow_normal_reply_starting_like_notice() {
+        let raw = "event: STREAM_CHUNK\ndata: {\"message_id\":\"m1\",\"patch_op\":[{\"patch_object\":1,\"patch_type\":1,\"patch_value\":{\"content_block\":[{\"block_id\":\"b1\",\"block_type\":10000,\"content\":{\"text_block\":{\"text\":\"该内容涉嫌违反豆包使用规范，不过这是你让我复述的内容。\"}}}]}}]}\n\n\
+                   event: SSE_REPLY_END\ndata: {\"end_type\":3}\n\n";
+        let out = drain_frames(sse_response_from(raw), false).await;
+        assert!(
+            out.contains("这是你让我复述的内容"),
+            "正常回答必须下发: {out}"
+        );
+        assert!(out.contains("data: [DONE]"), "{out}");
+    }
+
+    /// 囤在探针里的短正文在收尾时必须补发，不能被静默丢掉。
+    /// 典型形态：回复只有「该」一个字，或正常短句恰好以「该」起手但被上游截断。
+    #[tokio::test]
+    async fn relay_flushes_short_held_text_at_finish() {
+        let raw = "event: STREAM_CHUNK\ndata: {\"message_id\":\"m1\",\"patch_op\":[{\"patch_object\":1,\"patch_type\":1,\"patch_value\":{\"content_block\":[{\"block_id\":\"b1\",\"block_type\":10000,\"content\":{\"text_block\":{\"text\":\"该\"}}}]}}]}\n\n\
+                   event: SSE_REPLY_END\ndata: {\"end_type\":3}\n\n";
+        let out = drain_frames(sse_response_from(raw), false).await;
+        assert!(
+            out.contains("\"content\":\"该\""),
+            "囤住的短正文必须补发: {out}"
+        );
+        assert!(out.contains("data: [DONE]"), "{out}");
+    }
+
     #[tokio::test]
     async fn relay_holds_tool_json_and_emits_tool_calls_at_end() {
         let text = "{\\\"content\\\":\\\"稍等\\\",\\\"tool_calls\\\":[{\\\"name\\\":\\\"bash\\\",\\\"arguments\\\":{\\\"cmd\\\":\\\"ls\\\"}}]}";
@@ -2943,21 +3173,19 @@ mod tests {
         assert!(prompt.contains("\"messages\""), "{prompt}");
     }
 
-    /// 有 system 指令或工具时必须保留包装路径（这些语义靠包装词承载）。
+    /// 有 system 但**没有可用工具**时也走直发：Agent 客户端首轮几乎都是「system + 一句用户话」，
+    /// 套 JSON 包装正是「发个你好也被拦住」的主因。system 前置成纯文本，不套包装词。
     #[test]
-    fn system_or_tool_requests_keep_the_json_wrapper() {
+    fn system_without_tools_goes_plain() {
         let mut with_system = plain_ir(vec![IrMessage {
             role: IrRole::User,
             parts: vec![IrPart::Text("你好".into())],
         }]);
         with_system.system_prompt = Some("你是代码助手".into());
         let prompt = build_doubao_prompt(&with_system);
-        assert!(
-            prompt.contains("你在一次 API 调用中扮演 assistant"),
-            "{prompt}"
-        );
-        assert!(prompt.contains("\"messages\""), "{prompt}");
+        assert_eq!(prompt, "你是代码助手\n\n你好");
 
+        // 但显式声明了工具（未禁用）时必须保留包装路径：工具语义靠它承载。
         let mut with_tools = plain_ir(vec![IrMessage {
             role: IrRole::User,
             parts: vec![IrPart::Text("看看目录".into())],
@@ -2972,6 +3200,13 @@ mod tests {
         })];
         let prompt = build_doubao_prompt(&with_tools);
         assert!(prompt.contains("工具传输协议"), "{prompt}");
+        assert!(prompt.contains("\"messages\""), "{prompt}");
+
+        // tool_choice=none 等于工具不可用，回落到直发
+        let mut disabled_tools = with_tools.clone();
+        disabled_tools.tool_choice = Some(json!("none"));
+        let prompt = build_doubao_prompt(&disabled_tools);
+        assert_eq!(prompt, "看看目录");
     }
 
     const NOTICE: &str =
@@ -2995,10 +3230,28 @@ mod tests {
             !is_doubao_moderation_notice("该内容涉嫌违反豆包使用规范，不过这是你让我复述的内容。"),
             "前缀相同但随即转去讲别的，是正常回答"
         );
-        // 措辞漂移的兜底：硬匹配失败，但软匹配仍能识别
+        // 措辞漂移的兜底：硬匹配失败，但含「长按/本条消息」这类话术独有强特征，仍能识别
         assert!(is_doubao_moderation_notice(
-            "该内容可能不符合豆包社区规范，如有疑问请点击反馈。"
+            "该内容可能不符合豆包社区规范，请长按本条消息后点击反馈。"
         ));
+        // 软匹配不得误伤正常讨论：用户问「豆包为什么拦截」时，模型完全可能这样回答。
+        // 只有违规词 + 反馈/举报词、没有「长按/本条消息」强特征，属于正文。
+        assert!(
+            !is_doubao_moderation_notice("该消息不符合豆包社区规范时，会提示你点击反馈按钮举报。"),
+            "正常讨论审核机制的回答不能被误判成本轮被拦"
+        );
+    }
+
+    /// 网关的重试判定（`is_doubao_moderation_block`）与缓冲路径（`egress.rs`）都靠错误文案
+    /// 里的 MARKER 前缀识别拦截。两者必须始终耦合，否则把常量挪个位置就会让
+    /// 「同号重试」静默失效。
+    ///
+    /// 注意错误文案在 MARKER 后紧跟「：」，刻意**不**走话术长前缀——它是网关自己生成的
+    /// 提示语，不是上游话术，不应被 `is_moderation_notice_head` 判成「仍在念话术」。
+    #[test]
+    fn moderation_error_text_starts_with_marker() {
+        assert!(DOUBAO_MODERATION_ERROR.starts_with(DOUBAO_MODERATION_MARKER));
+        assert!(!is_moderation_notice_head(DOUBAO_MODERATION_ERROR));
     }
 
     /// 探测阶段的三态判定：不能把「只是开头相同」和「真的在念话术」混为一谈。

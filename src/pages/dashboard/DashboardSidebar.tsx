@@ -503,8 +503,8 @@ export function DashboardSidebar({
             <Tooltip
               side="right"
               content={gateway.running ? t("dashboard.gatewayRunning") : t("dashboard.gatewayStopped")}
-              subtitle={`${gateway.host}:${gateway.port}`}
-              statusDotClass={gateway.running ? "bg-emerald-500" : "bg-zinc-400"}
+              subtitle={`:${gateway.port}`}
+              statusDotClass={gateway.running ? "dot-success" : "dot-muted"}
             >
               <button
                 type="button"
@@ -583,32 +583,29 @@ export function DashboardSidebar({
               <button
                 type="button"
                 onClick={onNavigateAgents}
-                title={
-                  boundAgentCount > 0
-                    ? `${gateway.host}:${gateway.port} · ${t("dashboard.boundAgents", { count: boundAgentCount })}`
-                    : `${gateway.host}:${gateway.port}`
-                }
                 className="flex min-w-0 items-center gap-2 text-left font-medium text-zinc-700 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white"
               >
                 <span
                   aria-hidden="true"
                   className={`h-2 w-2 shrink-0 rounded-full ${
                     gateway.running
-                      ? "qwt-pulse-dot bg-emerald-500"
-                      : "bg-zinc-400"
+                      ? "qwt-pulse-dot dot-success"
+                      // 关闭态用「空心环」而不是灰色实心块：实心灰在这套系统里是
+                      // 禁用控件的语言，容易被读成「这块坏了 / 不可点」；空心环是
+                      // 仪表盘里「灯灭」的写法，和运行中的实心脉动点形成明确对照。
+                      // 关闭态是每次启动的默认态，不能让它看起来像坏掉的占位符。
+                      : "border-2 border-zinc-400 bg-transparent dark:border-zinc-500"
                   }`}
                 />
                 <span className="min-w-0">
-                  <span className="block truncate leading-tight">
+                  {/* 状态文案保持正文对比度（不要用次级灰），否则关闭态会被读成禁用态 */}
+                  <span className="block truncate leading-tight text-zinc-900 dark:text-zinc-100">
                     {gateway.running ? t("dashboard.gatewayRunning") : t("dashboard.gatewayStopped")}
                   </span>
-                  {/* 侧栏只有一列宽，0 个绑定时再显示「· 0 Agent」只会被截成「Ag…」，
-                      既没信息量又像是渲染错误；没有绑定就只留端口。 */}
+                  {/* 侧栏只有一列宽：状态 + 端口足够，绑定数已在「Agent」卡片里展示，
+                      再塞「· N Agent」既冗余又会被截成「Ag…」。 */}
                   <span className="mt-0.5 block truncate font-mono text-[10px] font-normal leading-none text-zinc-400 dark:text-zinc-500">
                     :{gateway.port}
-                    {boundAgentCount > 0
-                      ? ` · ${t("dashboard.boundAgents", { count: boundAgentCount })}`
-                      : ""}
                   </span>
                 </span>
               </button>

@@ -38,13 +38,13 @@ import {
   INITIAL_GATEWAY_STATE,
   INITIAL_POOLS,
   INITIAL_ROUTING_TRACES,
-  MEMBER_TIER_META,
   UPSTREAM_MODEL_OPTIONS,
   buildAgentConfigSnippets,
   computeAgentExposedModels,
   createInitialAgentBindings,
   formatScopedModelId,
   getCatalogModelsForTool,
+  resolveMemberTierShortLabel,
   splitScopedModelId,
   syncPoolModelPolicies,
   type CatalogModelEntry,
@@ -2133,7 +2133,7 @@ export function PoolPrototypeProvider({
             outcome: "429_cooldown",
             latencyMs: 185,
             detail: t("pool.sim.first429", {
-              tier: MEMBER_TIER_META[first.tier]?.shortLabel ?? first.tier,
+              tier: resolveMemberTierShortLabel(first.tier, t),
               secs: pool.cooldownSeconds,
             }),
           });
@@ -2145,7 +2145,7 @@ export function PoolPrototypeProvider({
             outcome: "ok",
             latencyMs: second.lastLatencyMs ?? 560,
             detail: t("pool.sim.secondTookOver", {
-              tier: MEMBER_TIER_META[second.tier]?.shortLabel ?? second.tier,
+              tier: resolveMemberTierShortLabel(second.tier, t),
               model: effectiveModel,
               channel:
                 second.channel === "rust_native"
@@ -2247,7 +2247,7 @@ export function PoolPrototypeProvider({
             : affinityMatched
               ? t("pool.sim.cacheAffinity", { label: first.label })
               : t("pool.sim.matched", {
-                  tier: MEMBER_TIER_META[first.tier]?.shortLabel ?? first.tier,
+                  tier: resolveMemberTierShortLabel(first.tier, t),
                   basis:
                     pool.strategy === "quota_first"
                       ? t("pool.sim.basis.quota")

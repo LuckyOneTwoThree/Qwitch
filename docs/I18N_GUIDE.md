@@ -17,7 +17,7 @@ Qwitch 支持 `zh-CN`、`zh-TW`、`en` 三种语言。所有用户可见文案�
 （`zh-CN.ts` 等）必须登记该域文件，否则文案不生效——`npm run audit:i18n` 会检查这一点。
 
 ```bash
-npm run audit:i18n   # Rust ERR_* 覆盖 + 三语词典质量 + JSX 硬编码中文
+npm run audit:i18n   # Rust ERR_* 覆盖 + 三语词典质量 + JSX 硬编码中文 + `*_META` 表内嵌中文
 npm run docs:i18n    # 生成 docs/ERROR_CODES.md
 npm run verify       # lint + i18n + UI 审计 + 单测 + 构建
 ```
@@ -28,6 +28,7 @@ npm run verify       # lint + i18n + UI 审计 + 单测 + 构建
 2. 占位符只使用 `{name}` 形式，三语占位符集合必须一致。
 3. 英文禁止残留中文；语言名称（`简体中文` / `繁體中文`）是唯一例外。
 4. 动态 key（如 `settings.tab.${id}`）必须加守卫测试，列出所有合法 ID。
+5. 元数据表（`*_META`）只放样式与词典键，可见文案一律走 `t()`——表内内嵌中文会被 `npm run audit:i18n` 拦下。
 
 ## 3. 后端错误码协议
 

@@ -157,4 +157,7 @@ export const poolMessages = {
   "pool.sim.basis.drain": "單號耗盡",
   "pool.sim.basis.order": "固定順位",
   "pool.sim.basis.rotation": "輪詢",
+  "pool.tier.t1_primary.short": "T1 主力",
+  "pool.tier.t2_backup.short": "T2 備選",
+  "pool.tier.t3_fallback.short": "T3 兜底",
 } as const;

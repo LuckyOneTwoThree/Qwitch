@@ -27,6 +27,7 @@ import { useOptionalQwitch } from "../../context/QwitchContext";
 import {
   MEMBER_TIER_META,
   WIRE_PROTOCOL_META,
+  resolveMemberTierShortLabel,
   splitScopedModelId,
 } from "../../data/mockPoolData";
 import { formatModelIdForDisplay, getToolBrandMeta, getToolDisplayOrder } from "../../domain/toolRegistry";
@@ -314,7 +315,7 @@ function TraceInspectorContent({
                           <span
                             className={`badge whitespace-nowrap ${MEMBER_TIER_META[att.tier]?.badgeClass ?? "badge-neutral"}`}
                           >
-                            {MEMBER_TIER_META[att.tier]?.shortLabel ?? att.tier}
+                            {resolveMemberTierShortLabel(att.tier, t)}
                           </span>
                         )}
                         <code className="break-all font-mono text-label-xs text-zinc-500">

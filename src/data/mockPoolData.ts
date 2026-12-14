@@ -1,7 +1,7 @@
 import { isApiProviderToolId } from "../types/apiProvider";
+import type { MessageKey } from "../i18n";
 import type {
   AccountPool,
-  AffinityMode,
   AgentBinding,
   AgentExposedModel,
   GatewayRuntimeState,
@@ -9,7 +9,6 @@ import type {
   PoolMember,
   PoolModelPolicy,
   PoolSceneTemplate,
-  PoolStrategy,
   RoutingTraceItem,
   TargetAgentId,
   UpstreamAccountCandidate,
@@ -19,91 +18,41 @@ import type {
 } from "../types/pool";
 import { getToolBrandMeta, getToolDisplayOrder } from "../domain/toolRegistry";
 
+/**
+ * 档位元数据只保留样式与词典键：可见文案一律走 `t(shortLabelKey)`，
+ * 避免中文标签在英文界面直接漏出（`scripts/i18n-hardcoded-audit.mjs` 会拦）。
+ */
 export const MEMBER_TIER_META: Record<
   MemberTier,
-  {
-    label: string;
-    shortLabel: string;
-    badgeClass: string;
-    description: string;
-    rank: number;
-  }
+  { shortLabelKey: MessageKey; badgeClass: string }
 > = {
   t1_primary: {
-    label: "T1 主力档",
-    shortLabel: "T1 主力",
+    shortLabelKey: "pool.tier.t1_primary.short",
     badgeClass:
       "border-brand-500/30 bg-brand-500/12 text-brand-800 dark:border-brand-400/35 dark:text-brand-200",
-    description: "优先承接流量；同工具多账号间按水位/策略竞争",
-    rank: 1,
   },
   t2_backup: {
-    label: "T2 备选降级档",
-    shortLabel: "T2 备选",
+    shortLabelKey: "pool.tier.t2_backup.short",
     badgeClass:
       "border-sky-500/30 bg-sky-500/12 text-sky-800 dark:border-sky-400/30 dark:text-sky-200",
-    description: "T1 全员冷却、风控或耗尽时自动顺延接管",
-    rank: 2,
   },
   t3_fallback: {
-    label: "T3 付费兜底档",
-    shortLabel: "T3 兜底",
+    shortLabelKey: "pool.tier.t3_fallback.short",
     badgeClass:
       "border-zinc-400/35 bg-zinc-500/10 text-zinc-700 dark:border-zinc-600 dark:text-zinc-300",
-    description: "末位保底通道；标准 API Key 强制锁定此档防抢免费流量",
-    rank: 3,
   },
 };
 
-export const POOL_STRATEGY_META: Record<
-  PoolStrategy,
-  { label: string; shortLabel: string; description: string }
-> = {
-  quota_first: {
-    label: "同工具水位优先",
-    shortLabel: "同工具水位",
-    description:
-      "跨工具严守 T1→T2→T3 与编排顺位（绝不盲比不同工具百分比）；同一工具多号间按实时水位降序择优",
-  },
-  drain: {
-    label: "单号优先耗尽",
-    shortLabel: "单号耗尽",
-    description:
-      "在当前最高可用梯队内持续锁定同一主力账号直到耗尽或限流，最大化 Prompt Cache 命中",
-  },
-  order: {
-    label: "固定顺位故障转移",
-    shortLabel: "固定顺位",
-    description: "严格按 T1→T2→T3 与成员顺位路由，仅在 429 / 401 / 耗尽时顺延下一号",
-  },
-  round_robin: {
-    label: "均衡轮询分摊",
-    shortLabel: "均衡轮询",
-    description: "在当前最高可用梯队成员间均匀轮转分摊新会话，降低单号并发限流概率",
-  },
-};
-
-export const AFFINITY_MODE_META: Record<
-  AffinityMode,
-  { label: string; description: string }
-> = {
-  auto_cache: {
-    label: "智能保缓存",
-    description: "缓存窗口期内（5–60 分钟）自动粘住上次成功账号与对应模型",
-  },
-  session: {
-    label: "整会话绑定",
-    description: "同一对话始终路由到同一账号，避免跨号推理签名失效",
-  },
-  turn: {
-    label: "单轮内绑定",
-    description: "仅在当前 Tool Use 循环内粘滞，下一轮用户发言重新按梯队与同工具水位选号",
-  },
-  off: {
-    label: "关闭亲和",
-    description: "每次请求独立按策略重算（不推荐用于多轮长上下文）",
-  },
-};
+/**
+ * 解析档位短标签：已知档位走词典，未知档位回退为原始值（不抛错、不漏中文）。
+ */
+export function resolveMemberTierShortLabel(
+  tier: MemberTier,
+  translate: (key: MessageKey) => string
+): string {
+  const meta = MEMBER_TIER_META[tier];
+  return meta ? translate(meta.shortLabelKey) : tier;
+}
 
 export const WIRE_PROTOCOL_META: Record<
   WireProtocolKind,
@@ -123,30 +72,6 @@ export const WIRE_PROTOCOL_META: Record<
     label: "Chat",
     badgeClass:
       "border-sky-500/25 bg-sky-500/10 text-sky-700 dark:text-sky-300",
-  },
-};
-
-export const CHANNEL_META: Record<
-  UpstreamChannel,
-  { label: string; shortLabel: string; badgeClass: string }
-> = {
-  rust_native: {
-    label: "Rust 原生通道",
-    shortLabel: "Rust 原生",
-    badgeClass:
-      "border-brand-500/25 bg-brand-500/10 text-brand-800 dark:text-brand-300",
-  },
-  opencode_bridge: {
-    label: "OpenCode 桥接",
-    shortLabel: "插件桥接",
-    badgeClass:
-      "border-indigo-500/25 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
-  },
-  api_key: {
-    label: "标准 API Key 兜底",
-    shortLabel: "API Key",
-    badgeClass:
-      "border-zinc-400/30 bg-zinc-500/10 text-zinc-700 dark:text-zinc-300",
   },
 };
 

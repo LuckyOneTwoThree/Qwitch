@@ -157,4 +157,7 @@ export const poolMessages = {
   "pool.sim.basis.drain": "single-account drain",
   "pool.sim.basis.order": "fixed order",
   "pool.sim.basis.rotation": "rotation",
+  "pool.tier.t1_primary.short": "T1 primary",
+  "pool.tier.t2_backup.short": "T2 backup",
+  "pool.tier.t3_fallback.short": "T3 fallback",
 } as const;

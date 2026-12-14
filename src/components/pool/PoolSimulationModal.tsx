@@ -17,6 +17,7 @@ import {
   MEMBER_TIER_META,
   WIRE_PROTOCOL_META,
   computePoolServingAccounts,
+  resolveMemberTierShortLabel,
 } from "../../data/mockPoolData";
 import type {
   RoutingTraceItem,
@@ -485,7 +486,7 @@ export function PoolSimulationModal({
                         </span>
                         {att.tier && (
                           <span className={`badge ${MEMBER_TIER_META[att.tier]?.badgeClass ?? "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"}`}>
-                            {MEMBER_TIER_META[att.tier]?.shortLabel ?? att.tier}
+                            {resolveMemberTierShortLabel(att.tier, t)}
                           </span>
                         )}
                         <span className="font-mono text-label-xs text-zinc-500">{att.model}</span>

@@ -12,6 +12,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::net::TcpStream;
 use uuid::Uuid;
 
+use super::codex_signin::{forward_codex_own_signin_request, resolve_codex_own_auth};
+use super::db_blocking::{db_best_effort, db_call};
 use super::io_frames::{read_bounded_response_text, write_http_response};
 use super::ir::{
     declared_tool_names, parse_anthropic_messages_request, parse_openai_chat_request,
@@ -23,6 +25,11 @@ use super::relay::{
     relay_anthropic_to_openai_chat, relay_anthropic_to_responses, relay_openai_chat_to_anthropic,
     relay_openai_chat_to_responses,
 };
+use super::routing::{
+    cool_unusable_account, infer_trace_tool_id, now_local_hms, rate_limit_cooldown_secs,
+    record_session_affinity, resolve_target_pool_and_model, scoped_affinity_session_key,
+    unmatched_model_body, COOLDOWN_GRACE_MS,
+};
 use super::scheduler::{select_candidates_for_request_with_context, RequestFeatures};
 use super::upstream_call::{call_upstream_member, parse_upstream_response_body, relay_sse_stream};
 use super::upstream_classify::{
@@ -33,12 +40,7 @@ use super::upstream_classify::{
 };
 use super::upstream_send::send_upstream_stream;
 use super::urlguard::is_valid_loopback_host;
-use super::{
-    cool_unusable_account, forward_codex_own_signin_request, infer_trace_tool_id, log_db_result,
-    now_local_hms, priv_streaming_enabled, rate_limit_cooldown_secs, record_session_affinity,
-    resolve_codex_own_auth, resolve_target_pool_and_model, scoped_affinity_session_key,
-    spawn_auth_patch_sink, unmatched_model_body, GatewayRuntime, COOLDOWN_GRACE_MS,
-};
+use super::{priv_streaming_enabled, spawn_auth_patch_sink, GatewayRuntime};
 use super::{reasoning, textguard};
 use crate::adapter::ToolAdapter;
 use crate::agent_wiring::{agent_id_from_token, agent_id_str_from_token};
@@ -394,13 +396,10 @@ pub(super) async fn handle_http_connection(
     let cooldowns = runtime.cooldown_snapshot();
     // 号池与 Agent 绑定走 1.5s TTL 快照缓存：同一波并发请求只需查询一次 SQLite
     // 并解密一次凭据；存储失败时返回脱敏 500，而不是把空号池伪装成「无可用账号」。
-    let (pools, stored_bindings) = match runtime.routing_snapshot(|| {
-        let pools = db
-            .list_pools(&master_key, &cooldowns)
-            .map_err(|e| e.to_string())?;
-        let bindings = db.get_stored_agent_bindings().map_err(|e| e.to_string())?;
-        Ok((pools, bindings))
-    }) {
+    let (pools, stored_bindings) = match runtime
+        .routing_snapshot_async(&db, master_key, cooldowns.clone())
+        .await
+    {
         Ok(snapshot) => snapshot,
         Err(e) => {
             eprintln!("[qwitch][gateway] 读取路由快照失败: {e}");
@@ -663,10 +662,13 @@ pub(super) async fn handle_http_connection(
                                         detail: format!("HTTP {code} -> {}", own_auth.upstream_url),
                                     }],
                                 };
-                                log_db_result(
+                                let trace_for_db = trace.clone();
+                                db_best_effort(
+                                    &db,
                                     "append_and_finalize_routing_trace",
-                                    db.append_and_finalize_routing_trace(&trace),
-                                );
+                                    move |db| db.append_and_finalize_routing_trace(&trace_for_db),
+                                )
+                                .await;
                                 return Ok(());
                             }
                             Err(msg) => {
@@ -861,10 +863,11 @@ pub(super) async fn handle_http_connection(
             usage_source: crate::domain::UsageSource::Unmeasured,
             attempts,
         };
-        log_db_result(
-            "append_and_finalize_routing_trace",
-            db.append_and_finalize_routing_trace(&trace),
-        );
+        let trace_for_db = trace.clone();
+        db_best_effort(&db, "append_and_finalize_routing_trace", move |db| {
+            db.append_and_finalize_routing_trace(&trace_for_db)
+        })
+        .await;
         if let Some(secs) = cooldown_retry_after_secs {
             // 429 + Retry-After 是「可重试」语义：Claude Code / Codex / opencode 等
             // 客户端会按退避重试，而 503 往往被当成致命错误直接终止会话。
@@ -922,7 +925,12 @@ pub(super) async fn handle_http_connection(
     let mut attempted_fallback = plan.used_explicit_fallback;
     'attempt_rounds: loop {
         for cand in &plan.candidates {
-            let Ok((_, mut cred)) = db.get_account_credential(&master_key, &cand.account_id) else {
+            let account_id = cand.account_id.clone();
+            let Ok((_, mut cred)) = db_call(&db, move |db| {
+                db.get_account_credential(&master_key, &account_id)
+            })
+            .await
+            else {
                 continue;
             };
             let t_hop = std::time::Instant::now();
@@ -1116,15 +1124,22 @@ pub(super) async fn handle_http_connection(
                                 // 留一份给流结束后的中断回填用（中断时要把原因追加到最后一次尝试上）
                                 attempts: attempts.clone(),
                             };
-                            log_db_result("append_routing_trace", db.append_routing_trace(&trace));
-                            log_db_result(
-                                "increment_pool_stats",
+                            let trace_for_db = trace.clone();
+                            db_best_effort(&db, "append_routing_trace", move |db| {
+                                db.append_routing_trace(&trace_for_db)
+                            })
+                            .await;
+                            let pool_id = pool.id.clone();
+                            let failover_success =
+                                trace.status == RoutingTraceStatus::FailoverSuccess;
+                            db_best_effort(&db, "increment_pool_stats", move |db| {
                                 db.increment_pool_stats(
-                                    &pool.id,
-                                    trace.status == RoutingTraceStatus::FailoverSuccess,
+                                    &pool_id,
+                                    failover_success,
                                     actual_affinity_hit,
-                                ),
-                            );
+                                )
+                            })
+                            .await;
                             let relay_res = match kind {
                                 StreamKind::Passthrough => {
                                     // 带 tools 的 OpenAI Chat 同协议透传要过一遍文本工具调用护栏：
@@ -1198,33 +1213,49 @@ pub(super) async fn handle_http_connection(
                                             last.outcome = RoutingAttemptOutcome::HttpError;
                                         }
                                         if is_account_unusable_message(reason) {
-                                            cool_unusable_account(&runtime, &db, cand, reason);
+                                            cool_unusable_account(&runtime, &db, cand, reason)
+                                                .await;
                                         }
                                         RoutingTraceStatus::Failed
                                     } else {
                                         trace.status
                                     };
-                                    log_db_result(
-                                        "finalize_routing_trace",
+                                    let trace_for_db = trace.clone();
+                                    let attempts_for_db = if outcome.interrupted.is_some() {
+                                        Some(attempts.clone())
+                                    } else {
+                                        None
+                                    };
+                                    let (
+                                        u_input,
+                                        u_output,
+                                        u_cache_read,
+                                        u_cache_write,
+                                        u_reasoning,
+                                    ) = (
+                                        outcome.usage.input,
+                                        outcome.usage.output,
+                                        outcome.usage.cache_read,
+                                        outcome.usage.cache_write,
+                                        outcome.usage.reasoning,
+                                    );
+                                    db_best_effort(&db, "finalize_routing_trace", move |db| {
                                         db.finalize_routing_trace(
-                                            &trace,
+                                            &trace_for_db,
                                             final_status,
-                                            if outcome.interrupted.is_some() {
-                                                Some(&attempts)
-                                            } else {
-                                                None
-                                            },
-                                            outcome.usage.input,
-                                            outcome.usage.output,
-                                            outcome.usage.cache_read,
-                                            outcome.usage.cache_write,
-                                            outcome.usage.reasoning,
+                                            attempts_for_db.as_deref(),
+                                            u_input,
+                                            u_output,
+                                            u_cache_read,
+                                            u_cache_write,
+                                            u_reasoning,
                                             duration_ms,
                                             actual_ttft_ms,
                                             gen_duration_ms,
                                             usage_source,
-                                        ),
-                                    );
+                                        )
+                                    })
+                                    .await;
                                     return Ok(());
                                 }
                                 Err(io_err) => {
@@ -1234,23 +1265,30 @@ pub(super) async fn handle_http_connection(
                                         ));
                                         last.outcome = RoutingAttemptOutcome::HttpError;
                                     }
-                                    log_db_result(
+                                    let trace_for_db = trace.clone();
+                                    let attempts_for_db = attempts.clone();
+                                    let ttft_ms = trace.ttft_ms;
+                                    db_best_effort(
+                                        &db,
                                         "finalize_routing_trace_io_err",
-                                        db.finalize_routing_trace(
-                                            &trace,
-                                            RoutingTraceStatus::Failed,
-                                            Some(&attempts),
-                                            0,
-                                            0,
-                                            0,
-                                            0,
-                                            0,
-                                            duration_ms,
-                                            trace.ttft_ms,
-                                            0,
-                                            crate::domain::UsageSource::Unmeasured,
-                                        ),
-                                    );
+                                        move |db| {
+                                            db.finalize_routing_trace(
+                                                &trace_for_db,
+                                                RoutingTraceStatus::Failed,
+                                                Some(attempts_for_db.as_slice()),
+                                                0,
+                                                0,
+                                                0,
+                                                0,
+                                                0,
+                                                duration_ms,
+                                                ttft_ms,
+                                                0,
+                                                crate::domain::UsageSource::Unmeasured,
+                                            )
+                                        },
+                                    )
+                                    .await;
                                     return Err(io_err);
                                 }
                             }
@@ -1313,7 +1351,7 @@ pub(super) async fn handle_http_connection(
                             });
                                 break;
                             } else if is_account_unusable_message(&body_txt) {
-                                cool_unusable_account(&runtime, &db, cand, &body_txt);
+                                cool_unusable_account(&runtime, &db, cand, &body_txt).await;
                                 attempts.push(RoutingAttempt {
                                 account_label: cand.label.clone(),
                                 tool_id: cand.tool_id.clone(),
@@ -1347,8 +1385,11 @@ pub(super) async fn handle_http_connection(
                                         let guard = lock.lock().await;
                                         let prev_json = serde_json::to_value(&cred).ok();
                                         let mut already_refreshed = false;
-                                        if let Ok((_, fresh)) =
-                                            db.get_account_credential(&master_key, &cand.account_id)
+                                        let account_id = cand.account_id.clone();
+                                        if let Ok((_, fresh)) = db_call(&db, move |db| {
+                                            db.get_account_credential(&master_key, &account_id)
+                                        })
+                                        .await
                                         {
                                             if serde_json::to_value(&fresh).ok() != prev_json {
                                                 cred = fresh;
@@ -1397,19 +1438,23 @@ pub(super) async fn handle_http_connection(
                                                 "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
                                                 cand.account_id
                                             );
-                                                let _ = db.append_action_log(
-                                                Some(&cand.account_id),
-                                                &cand.tool_id,
-                                                "gateway_refresh",
-                                                "failed",
-                                                Some(
-                                                    &crate::domain::UnifiedErrorCode::InternalError,
-                                                ),
-                                                &format!(
+                                                let account_id = cand.account_id.clone();
+                                                let tool_id = cand.tool_id.clone();
+                                                let detail = format!(
                                                     "{} 刷新后的凭据落库失败（本次请求已用新令牌，重启后会回退旧令牌）：{e}",
                                                     cand.label
-                                                ),
-                                            );
+                                                );
+                                                db_best_effort(&db, "append_action_log", move |db| {
+                                                    db.append_action_log(
+                                                        Some(&account_id),
+                                                        &tool_id,
+                                                        "gateway_refresh",
+                                                        "failed",
+                                                        Some(&crate::domain::UnifiedErrorCode::InternalError),
+                                                        &detail,
+                                                    )
+                                                })
+                                                .await;
                                             }
                                             cred = refreshed;
                                             drop(guard);
@@ -1442,10 +1487,14 @@ pub(super) async fn handle_http_connection(
                                         }
                                     }
                                 }
-                                let _ = db.update_account_status(
-                                    &cand.account_id,
-                                    crate::domain::AccountStatus::Expired,
-                                );
+                                let account_id = cand.account_id.clone();
+                                let _ = db_call(&db, move |db| {
+                                    db.update_account_status(
+                                        &account_id,
+                                        crate::domain::AccountStatus::Expired,
+                                    )
+                                })
+                                .await;
                                 runtime.invalidate_routing_snapshot();
                                 let reason = auth_expired_reason(&cand.tool_id, &body_txt);
                                 auth_expired_hits.push((cand.label.clone(), reason.clone()));
@@ -1543,8 +1592,11 @@ pub(super) async fn handle_http_connection(
                         let guard = lock.lock().await;
                         let prev_json = serde_json::to_value(&cred).ok();
                         let mut already_refreshed = false;
-                        if let Ok((_, fresh)) =
-                            db.get_account_credential(&master_key, &cand.account_id)
+                        let account_id = cand.account_id.clone();
+                        if let Ok((_, fresh)) = db_call(&db, move |db| {
+                            db.get_account_credential(&master_key, &account_id)
+                        })
+                        .await
                         {
                             if serde_json::to_value(&fresh).ok() != prev_json {
                                 cred = fresh;
@@ -1588,17 +1640,23 @@ pub(super) async fn handle_http_connection(
                                 "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
                                 cand.account_id
                             );
-                                let _ = db.append_action_log(
-                                Some(&cand.account_id),
-                                &cand.tool_id,
-                                "gateway_refresh",
-                                "failed",
-                                Some(&crate::domain::UnifiedErrorCode::InternalError),
-                                &format!(
+                                let account_id = cand.account_id.clone();
+                                let tool_id = cand.tool_id.clone();
+                                let detail = format!(
                                     "{} 刷新后的凭据落库失败（本次请求已用新令牌，重启后会回退旧令牌）：{e}",
                                     cand.label
-                                ),
-                            );
+                                );
+                                db_best_effort(&db, "append_action_log", move |db| {
+                                    db.append_action_log(
+                                        Some(&account_id),
+                                        &tool_id,
+                                        "gateway_refresh",
+                                        "failed",
+                                        Some(&crate::domain::UnifiedErrorCode::InternalError),
+                                        &detail,
+                                    )
+                                })
+                                .await;
                             }
                             cred = refreshed;
                             drop(guard);
@@ -1732,7 +1790,7 @@ pub(super) async fn handle_http_connection(
                     });
                 }
                 Ok((code, err_body)) if is_account_unusable_message(&err_body) => {
-                    cool_unusable_account(&runtime, &db, cand, &err_body);
+                    cool_unusable_account(&runtime, &db, cand, &err_body).await;
                     attempts.push(RoutingAttempt {
                         account_label: cand.label.clone(),
                         tool_id: cand.tool_id.clone(),
@@ -1747,10 +1805,11 @@ pub(super) async fn handle_http_connection(
                 }
                 Ok((code, err_body)) if is_auth_expired_response(code, &err_body) => {
                     // 永久性鉴权失败（401 / 华为云 APIG.0301）：标记当前账号过期后继续 Failover 下一健康备号。
-                    let _ = db.update_account_status(
-                        &cand.account_id,
-                        crate::domain::AccountStatus::Expired,
-                    );
+                    let account_id = cand.account_id.clone();
+                    let _ = db_call(&db, move |db| {
+                        db.update_account_status(&account_id, crate::domain::AccountStatus::Expired)
+                    })
+                    .await;
                     runtime.invalidate_routing_snapshot();
                     let reason = auth_expired_reason(&cand.tool_id, &err_body);
                     auth_expired_hits.push((cand.label.clone(), reason.clone()));
@@ -1879,10 +1938,11 @@ pub(super) async fn handle_http_connection(
             usage_source: crate::domain::UsageSource::Unmeasured,
             attempts,
         };
-        log_db_result(
-            "append_and_finalize_routing_trace",
-            db.append_and_finalize_routing_trace(&trace),
-        );
+        let trace_for_db = trace.clone();
+        db_best_effort(&db, "append_and_finalize_routing_trace", move |db| {
+            db.append_and_finalize_routing_trace(&trace_for_db)
+        })
+        .await;
         // 若本次失败全部/主要源于凭据失效，返回可操作的 503 与精确文案，
         // 而不是误导性的 502 "first byte"。
         if !auth_expired_hits.is_empty() {
@@ -2032,18 +2092,17 @@ pub(super) async fn handle_http_connection(
         },
         attempts,
     };
-    log_db_result(
-        "append_and_finalize_routing_trace",
-        db.append_and_finalize_routing_trace(&trace),
-    );
-    log_db_result(
-        "increment_pool_stats",
-        db.increment_pool_stats(
-            &pool.id,
-            trace.status == RoutingTraceStatus::FailoverSuccess,
-            actual_affinity_hit,
-        ),
-    );
+    let trace_for_db = trace.clone();
+    db_best_effort(&db, "append_and_finalize_routing_trace", move |db| {
+        db.append_and_finalize_routing_trace(&trace_for_db)
+    })
+    .await;
+    let pool_id = pool.id.clone();
+    let failover_success = trace.status == RoutingTraceStatus::FailoverSuccess;
+    db_best_effort(&db, "increment_pool_stats", move |db| {
+        db.increment_pool_stats(&pool_id, failover_success, actual_affinity_hit)
+    })
+    .await;
 
     if ir_req.stream {
         let sse = match ir_req.incoming_protocol {

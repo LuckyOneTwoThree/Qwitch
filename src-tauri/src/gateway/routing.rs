@@ -4,8 +4,11 @@
 //! 账号冷却时长策略，以及会话亲和键的隔离与淘汰都在这里；
 //! 具体候选账号的调度在 `scheduler`，连接处理在 `http_ingress`。
 
+use std::sync::Arc;
+
 use serde_json::json;
 
+use super::db_blocking::db_best_effort;
 use super::upstream_classify::{
     account_unusable_recovery_ms, ACCOUNT_UNUSABLE_COOLDOWN_MAX_MS, ACCOUNT_UNUSABLE_COOLDOWN_MS,
 };
@@ -38,9 +41,9 @@ pub(super) fn log_db_result<T, E: std::fmt::Display>(ctx: &str, r: Result<T, E>)
 }
 
 /// 将上游报告「暂时不可用/封禁」的账号精确冷却到恢复时间并写入操作日志。
-pub(super) fn cool_unusable_account(
+pub(super) async fn cool_unusable_account(
     runtime: &GatewayRuntime,
-    db: &QwitchDatabase,
+    db: &Arc<QwitchDatabase>,
     cand: &PoolMember,
     reason: &str,
 ) {
@@ -49,22 +52,28 @@ pub(super) fn cool_unusable_account(
         .filter(|t| *t > now_ms && *t - now_ms <= ACCOUNT_UNUSABLE_COOLDOWN_MAX_MS)
         .unwrap_or(now_ms + ACCOUNT_UNUSABLE_COOLDOWN_MS);
     runtime.set_member_cooldown(&cand.account_id, until);
-    let _ = db.append_action_log_keyed(
-        Some(&cand.account_id),
-        &cand.tool_id,
-        "upstream_account_ban",
-        "failed",
-        None,
-        &format!(
-            "上游报告该账号暂时无法使用相关服务，已置入冷却（{}）：{}",
-            chrono::DateTime::from_timestamp_millis(until)
-                .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
-                .unwrap_or_else(|| "未知".into()),
-            reason
-        ),
-        None,
-        None,
+    let account_id = cand.account_id.clone();
+    let tool_id = cand.tool_id.clone();
+    let detail = format!(
+        "上游报告该账号暂时无法使用相关服务，已置入冷却（{}）：{}",
+        chrono::DateTime::from_timestamp_millis(until)
+            .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+            .unwrap_or_else(|| "未知".into()),
+        reason
     );
+    db_best_effort(db, "upstream_account_ban", move |db| {
+        db.append_action_log_keyed(
+            Some(&account_id),
+            &tool_id,
+            "upstream_account_ban",
+            "failed",
+            None,
+            &detail,
+            None,
+            None,
+        )
+    })
+    .await;
 }
 
 /// 429 的冷却时长。

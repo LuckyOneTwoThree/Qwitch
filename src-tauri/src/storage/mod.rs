@@ -132,6 +132,15 @@ fn auto_label_meta(label: &str, tool_id: &str, is_auto: bool) -> (Option<String>
 }
 
 impl QwitchDatabase {
+    /// 测试用：持住连接锁一段时间，模拟备份 / 迁移这类长操作。
+    ///
+    /// 只在测试构建里存在，用于验证「等锁的调用方不会占住 tokio worker」。
+    #[cfg(test)]
+    pub fn hold_connection_lock_for_test(&self, dur: std::time::Duration) {
+        let _guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        std::thread::sleep(dur);
+    }
+
     pub fn open(db_path: &Path) -> Result<Self, StorageError> {
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| StorageError::Crypto(e.to_string()))?;

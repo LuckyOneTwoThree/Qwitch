@@ -1,5 +1,6 @@
 mod body_rewrite;
 mod codex_signin;
+mod db_blocking;
 #[path = "../providers/doubaowork/protocol.rs"]
 pub(crate) mod doubao;
 mod http_ingress;
@@ -37,6 +38,7 @@ use crate::domain::{
 };
 use crate::storage::QwitchDatabase;
 
+use db_blocking::db_call;
 use http_ingress::handle_http_connection;
 use io_frames::write_http_response;
 pub(crate) use io_frames::{format_reqwest_error_chain, read_bounded_response_text};
@@ -170,7 +172,7 @@ fn apply_egress_auth_patch(env: &mut CredentialEnvelope, patch: &Value) -> Resul
 /// 在账号级单飞锁内读取凭据、应用补丁并加密落盘。
 async fn persist_egress_auth_patch(
     runtime: &GatewayRuntime,
-    db: &QwitchDatabase,
+    db: &Arc<QwitchDatabase>,
     master_key: &[u8; 32],
     account_id: &str,
     tool_id: &str,
@@ -178,8 +180,10 @@ async fn persist_egress_auth_patch(
 ) -> Result<bool, String> {
     let lock = runtime.refresh_lock_for(account_id);
     let _guard = lock.lock().await;
-    let (summary, mut env) = db
-        .get_account_credential(master_key, account_id)
+    let key = *master_key;
+    let id = account_id.to_string();
+    let (summary, mut env) = db_call(db, move |db| db.get_account_credential(&key, &id))
+        .await
         .map_err(|e| format!("Failed to read credential: {e}"))?;
     if summary.tool_id != tool_id {
         return Err(format!(
@@ -190,8 +194,12 @@ async fn persist_egress_auth_patch(
     if !apply_egress_auth_patch(&mut env, patch)? {
         return Ok(false);
     }
-    db.bind_account_credential(master_key, account_id, None, &env)
-        .map_err(|e| format!("Failed to persist refreshed credential: {e}"))?;
+    let id = account_id.to_string();
+    db_call(db, move |db| {
+        db.bind_account_credential(&key, &id, None, &env)
+    })
+    .await
+    .map_err(|e| format!("Failed to persist refreshed credential: {e}"))?;
     Ok(true)
 }
 
@@ -439,16 +447,14 @@ impl GatewayRuntime {
 
     /// 读取路由快照（号池 + Agent 绑定），TTL 内直接复用缓存。
     ///
-    /// 存储层错误不会被吞成空快照，而是原样返回给调用方，由网关回 500。
-    pub fn routing_snapshot(
+    /// 缓存未命中时把存储层查询放进阻塞池：号池快照要抢 `QwitchDatabase` 的同步锁，
+    /// 不能占住 tokio worker。存储层错误不会被吞成空快照，而是原样返回给调用方，
+    /// 由网关回 500。
+    pub async fn routing_snapshot_async(
         &self,
-        load: impl FnOnce() -> Result<
-            (
-                Vec<AccountPool>,
-                Vec<crate::storage::pools::StoredAgentBinding>,
-            ),
-            String,
-        >,
+        db: &Arc<QwitchDatabase>,
+        master_key: [u8; 32],
+        cooldowns: HashMap<String, i64>,
     ) -> Result<
         (
             Vec<AccountPool>,
@@ -468,7 +474,12 @@ impl GatewayRuntime {
                 }
             }
         }
-        let (pools, bindings) = load()?;
+        let (pools, bindings) = db_call(db, move |db| {
+            let pools = db.list_pools(&master_key, &cooldowns)?;
+            let bindings = db.get_stored_agent_bindings()?;
+            Ok::<_, crate::storage::StorageError>((pools, bindings))
+        })
+        .await?;
         let mut g = self
             .routing_snapshot
             .lock()
@@ -620,7 +631,7 @@ impl GatewayRuntime {
         if already_running {
             return Ok(port);
         }
-        let _ = db.hydrate_live_model_registries();
+        let _ = db_call(&db, |db| db.hydrate_live_model_registries()).await;
 
         // 同步版 `stop_server()` 只发关闭信号就返回，accept 循环此刻可能还没释放监听。
         // 若紧接着重新监听同一端口，就会撞上 EADDRINUSE（托盘快速「关→开」、改端口、
@@ -2405,6 +2416,58 @@ mod tests {
         assert!(body.trim_end().ends_with("data: [DONE]"), "body: {body}");
         rt.stop_server();
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 网关热路径的存储调用必须走阻塞池。
+    ///
+    /// 备份 / 迁移等长操作持住 `QwitchDatabase` 的连接锁时，等锁的网关请求只能落在
+    /// 阻塞池；若还在 worker 上同步等锁，单线程运行时会被整段冻住，正在转发的 SSE 流
+    /// 也跟着停摆。这条用例在 current_thread 运行时上把两种行为区分开：
+    /// 持锁期间心跳任务必须继续被调度。
+    #[tokio::test(flavor = "current_thread")]
+    async fn held_db_lock_does_not_freeze_the_runtime() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let root = std::env::temp_dir().join(format!("qwitch-db-lock-{}", Uuid::new_v4()));
+        let db = Arc::new(QwitchDatabase::open(&root.join("qwitch.db")).unwrap());
+        let key = [7u8; 32];
+
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let ticks_bg = Arc::clone(&ticks);
+        let heartbeat = tokio::spawn(async move {
+            loop {
+                ticks_bg.fetch_add(1, Ordering::Relaxed);
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        });
+
+        let hold = std::time::Duration::from_millis(600);
+        let holder_db = Arc::clone(&db);
+        let holder = std::thread::spawn(move || holder_db.hold_connection_lock_for_test(hold));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        let runtime = GatewayRuntime::new();
+        let before = ticks.load(Ordering::Relaxed);
+        let started = std::time::Instant::now();
+        let snapshot = runtime
+            .routing_snapshot_async(&db, key, HashMap::new())
+            .await;
+        let waited = started.elapsed();
+        let during = ticks.load(Ordering::Relaxed) - before;
+
+        holder.join().unwrap();
+        heartbeat.abort();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(snapshot.is_ok(), "快照应正常返回");
+        assert!(
+            waited >= std::time::Duration::from_millis(300),
+            "用例必须真的等到了锁释放，否则是空测：{waited:?}"
+        );
+        assert!(
+            during >= 20,
+            "等锁期间运行时被冻住：心跳只走了 {during} 次（同步等锁会让它停在 0）"
+        );
     }
 
     #[test]
@@ -6230,7 +6293,7 @@ mod tests {
     async fn egress_auth_patch_updates_encrypted_credential() {
         let root = std::env::temp_dir().join(format!("qwitch_auth_patch_{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
-        let db = QwitchDatabase::open(&root.join("qwitch.db")).unwrap();
+        let db = Arc::new(QwitchDatabase::open(&root.join("qwitch.db")).unwrap());
         let key = [9u8; 32];
         let acc = db
             .upsert_account(

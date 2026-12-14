@@ -1,14 +1,18 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { Monitor, PanelTop, Moon, Sun } from "lucide-react";
 import { QwitchProvider, useFeedback, useQwitch } from "./context/QwitchContext";
 import { PoolPrototypeProvider } from "./context/usePoolPrototypeStore";
-import { Dashboard } from "./pages/Dashboard";
 import { TrayPopover } from "./pages/TrayPopover";
 import { ToastViewport } from "./components/ui/ToastViewport";
 import { useI18n } from "./i18n";
 import type { TrayNavigateTarget } from "./types/pool";
+
+// Dashboard 只在主窗口 / 预览模式用到：按需加载，托盘窗口（?view=tray）不必解析整套主界面依赖。
+const Dashboard = lazy(() =>
+  import("./pages/Dashboard").then((m) => ({ default: m.Dashboard }))
+);
 
 function PrototypeShell() {
   const params = new URLSearchParams(window.location.search);
@@ -105,7 +109,9 @@ function PrototypeShell() {
       {previewMode === "dashboard" ? (
         <>
           <div className="min-h-0 flex-1 overflow-hidden">
-            <Dashboard externalNavTarget={previewNavTarget} />
+            <Suspense fallback={<div className="h-full w-full" aria-busy="true" />}>
+              <Dashboard externalNavTarget={previewNavTarget} />
+            </Suspense>
           </div>
           <ToastViewport />
         </>

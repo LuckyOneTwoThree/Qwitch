@@ -1,4 +1,5 @@
 mod body_rewrite;
+mod codex_signin;
 #[path = "../providers/doubaowork/protocol.rs"]
 pub(crate) mod doubao;
 mod http_ingress;
@@ -8,6 +9,7 @@ mod privstream;
 mod qoder;
 mod reasoning;
 mod relay;
+mod routing;
 pub mod scheduler;
 mod sse_frames;
 pub(crate) mod textcalls;
@@ -18,11 +20,10 @@ mod upstream_classify;
 mod upstream_send;
 mod urlguard;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -37,21 +38,15 @@ use crate::domain::{
 use crate::storage::QwitchDatabase;
 
 use http_ingress::handle_http_connection;
+use io_frames::write_http_response;
 pub(crate) use io_frames::{format_reqwest_error_chain, read_bounded_response_text};
-use io_frames::{
-    read_bounded_response_bytes, write_client_frame, write_http_response, MAX_UPSTREAM_BODY,
-    SSE_IDLE_TIMEOUT_MESSAGE, SSE_RELAY_IDLE_TIMEOUT,
-};
 pub(crate) use qoder::send_qoder_stream;
+use routing::{log_db_result, now_local_hms, record_affinity_inner, scoped_affinity_session_key};
 use scheduler::select_candidates_for_request_with_context;
-use sse_frames::{sse_keepalive_frame, update_sse_frame_boundary, SSE_CLIENT_KEEPALIVE_INTERVAL};
 pub(crate) use trae::send_trae_stream;
 pub(crate) use upstream_call::{
     call_minimax_buffered, call_standard_http_buffered, call_workbuddy_buffered,
     send_workbuddy_stream,
-};
-use upstream_classify::{
-    account_unusable_recovery_ms, ACCOUNT_UNUSABLE_COOLDOWN_MAX_MS, ACCOUNT_UNUSABLE_COOLDOWN_MS,
 };
 pub(crate) use upstream_classify::{first_sse_error_frame, redact_secrets};
 pub(crate) use upstream_send::{
@@ -1044,537 +1039,6 @@ impl GatewayRuntime {
     }
 }
 
-/// Format current local time as `HH:MM:SS` for routing trace entries.
-fn now_local_hms() -> String {
-    chrono::Local::now().format("%H:%M:%S").to_string()
-}
-
-/// 失败或无候选成员时，从请求模型前缀或最后一次尝试推断归属订阅工具 ID，
-/// 避免所有失败记录在「路由观测」里都被错标成 `custom_api_key`。
-fn infer_trace_tool_id(requested_model: &str, attempts: &[RoutingAttempt]) -> String {
-    if let (Some(tid), _) = crate::domain::split_scoped_model_id(requested_model) {
-        return tid.to_string();
-    }
-    if let Some(last) = attempts.last() {
-        return last.tool_id.clone();
-    }
-    "custom_api_key".to_string()
-}
-
-/// 记录 best-effort 持久化失败（路由 trace / 统计），避免 `let _` 完全吞错。
-fn log_db_result<T, E: std::fmt::Display>(ctx: &str, r: Result<T, E>) {
-    if let Err(e) = r {
-        eprintln!("[qwitch][gateway] {ctx} 写入失败: {e}");
-    }
-}
-
-/// 将上游报告「暂时不可用/封禁」的账号精确冷却到恢复时间并写入操作日志。
-fn cool_unusable_account(
-    runtime: &GatewayRuntime,
-    db: &QwitchDatabase,
-    cand: &PoolMember,
-    reason: &str,
-) {
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let until = account_unusable_recovery_ms(reason)
-        .filter(|t| *t > now_ms && *t - now_ms <= ACCOUNT_UNUSABLE_COOLDOWN_MAX_MS)
-        .unwrap_or(now_ms + ACCOUNT_UNUSABLE_COOLDOWN_MS);
-    runtime.set_member_cooldown(&cand.account_id, until);
-    let _ = db.append_action_log_keyed(
-        Some(&cand.account_id),
-        &cand.tool_id,
-        "upstream_account_ban",
-        "failed",
-        None,
-        &format!(
-            "上游报告该账号暂时无法使用相关服务，已置入冷却（{}）：{}",
-            chrono::DateTime::from_timestamp_millis(until)
-                .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
-                .unwrap_or_else(|| "未知".into()),
-            reason
-        ),
-        None,
-        None,
-    );
-}
-
-/// 429 的冷却时长。
-///
-/// 网页侧限流（豆包工作 / 码道这类把网页接口当 API 用的出口）恢复很快，
-/// 用号池默认的 60s 会把一次瞬时 429 放大成「整池冷却 → 后续请求秒失败」的黑洞。
-fn rate_limit_cooldown_secs(pool: &AccountPool, tool_id: &str, is_session_cap: bool) -> u64 {
-    if is_session_cap {
-        return pool.cooldown_seconds.min(15);
-    }
-    match crate::providers::find(tool_id).and_then(|p| p.cooldown_cap_secs) {
-        Some(cap) => pool.cooldown_seconds.min(cap),
-        None => pool.cooldown_seconds,
-    }
-}
-
-/// 全池冷却时的最大等待时长：在此之内宁可不报错、慢一点等账号恢复。
-const COOLDOWN_GRACE_MS: u64 = 15_000;
-
-/// 记录会话亲和：容量 4096，超限时按插入顺序淘汰最早键，而不是全表清空——
-/// 全清会把所有活跃会话的 Prompt Cache 亲和一次打掉，高峰期命中率雪崩。
-fn record_affinity_inner(g: &mut GatewayInner, key: String, account_id: String) {
-    const AFFINITY_CAP: usize = 4096;
-    if !g.session_affinity.contains_key(&key) && g.session_affinity.len() >= AFFINITY_CAP {
-        while g.session_affinity.len() >= AFFINITY_CAP {
-            match g.affinity_order.pop_front() {
-                Some(oldest) => {
-                    g.session_affinity.remove(&oldest);
-                }
-                None => break,
-            }
-        }
-    }
-    if g.session_affinity.insert(key.clone(), account_id).is_none() {
-        g.affinity_order.push_back(key);
-    }
-}
-
-/// 将会话亲和性键按调用方 Agent 隔离，避免多个 Agent 共享同一方案时
-/// 无 session header 的默认会话互相串号。
-fn scoped_affinity_session_key(agent: Option<TargetAgentId>, session_key: Option<&str>) -> String {
-    let raw = session_key
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("default");
-    match agent {
-        Some(a) => format!("{}::{}", a.as_str(), raw),
-        None => raw.to_string(),
-    }
-}
-
-#[cfg(test)]
-mod affinity_scope_tests {
-    use super::scoped_affinity_session_key;
-    use crate::domain::TargetAgentId;
-
-    #[test]
-    fn shared_plan_isolates_default_sessions_across_agents() {
-        let claude_key = scoped_affinity_session_key(Some(TargetAgentId::ClaudeDesktop), None);
-        let codex_key = scoped_affinity_session_key(Some(TargetAgentId::CodexDesktop), None);
-        assert_ne!(claude_key, codex_key);
-        assert_eq!(claude_key, "claude_desktop::default");
-        assert_eq!(codex_key, "codex_desktop::default");
-
-        let explicit = scoped_affinity_session_key(Some(TargetAgentId::Dsh), Some("conv-42"));
-        assert_eq!(explicit, "dsh::conv-42");
-        assert_eq!(scoped_affinity_session_key(None, None), "default");
-    }
-}
-
-fn record_session_affinity(
-    runtime: &GatewayRuntime,
-    pool: &AccountPool,
-    effective_model: &str,
-    session_key: Option<&str>,
-    winner_account_id: &str,
-) {
-    if pool.affinity_mode != crate::domain::AffinityMode::Off {
-        let aff_key = format!(
-            "{}::{}::{}",
-            pool.id,
-            effective_model,
-            session_key.unwrap_or("default")
-        );
-        let mut g = runtime.inner.lock().unwrap_or_else(|e| e.into_inner());
-        record_affinity_inner(&mut g, aff_key, winner_account_id.to_string());
-    }
-}
-
-/// 解释「请求的模型没有任何号池能接」的原因，产出可操作提示。
-///
-/// 默认文案 "No active pool matches requested model" 对用户毫无指导意义。真实场景里
-/// 最常见的一种是：账号**已经进了号池**，但成员一个模型都没开放——号池成员的初始
-/// `supported_models` 就是空的，等用户在「Agent 绑定 → 工具 → 勾选模型」里按工具
-/// 勾选。此时若只说「没有匹配的号池」，用户会误以为是账号没加进池子，反复折腾账号。
-fn diagnose_unmatched_model(pools: &[AccountPool], raw_model: &str) -> String {
-    let trimmed = raw_model.trim();
-    let (tool_id, bare) = crate::domain::split_scoped_model_id(trimmed);
-    let Some(tool_id) = tool_id else {
-        return format!("ERR_GATEWAY_MODEL_NOT_AVAILABLE|{trimmed}");
-    };
-    let mut has_member = false;
-    let mut has_member_with_models = false;
-    for p in pools.iter().filter(|p| p.enabled) {
-        for m in p.members.iter().filter(|m| m.tool_id == tool_id) {
-            has_member = true;
-            if m.enabled && !m.supported_models.is_empty() {
-                has_member_with_models = true;
-            }
-        }
-    }
-    if has_member && !has_member_with_models {
-        return format!("ERR_GATEWAY_MODEL_NOT_ENABLED|{tool_id} / {bare}");
-    }
-    if has_member {
-        return format!("ERR_GATEWAY_MODEL_NOT_OPEN|{tool_id} / {bare}");
-    }
-    format!("ERR_GATEWAY_POOL_TOOL_NO_ACCOUNT|{tool_id} / {trimmed}")
-}
-
-/// 构造「请求的模型没有可用出口」的 404 响应体。
-fn unmatched_model_body(pools: &[AccountPool], raw_model: &str) -> String {
-    let msg = diagnose_unmatched_model(pools, raw_model);
-    json!({
-        "error": { "message": msg, "type": "model_not_available" },
-        "message": msg,
-        "hint": msg,
-    })
-    .to_string()
-}
-
-/// 对外模型 ID 是否命中「厂商显示名/模型」形式。
-///
-/// API 厂商对客户端暴露的是显示名前缀（如 `书生/sage-s2.1-flash`），
-/// 内部策略仍以 `api_custom_<hash>/<model>` 为键；这里负责把两种形式对齐。
-fn matches_display_prefixed_model(
-    display_prefix: &str,
-    bare_model: &str,
-    requested: &str,
-    pool_slug: &str,
-) -> bool {
-    requested == format!("{display_prefix}/{bare_model}")
-        || requested == format!("{pool_slug}/{display_prefix}/{bare_model}")
-}
-
-fn resolve_target_pool_and_model(
-    pools: &[AccountPool],
-    agent_id: Option<TargetAgentId>,
-    raw_model: &str,
-) -> Option<(AccountPool, String)> {
-    let trimmed_raw = raw_model.trim();
-    // 1. 优先精确匹配 `<tool_id>/<model_id>` 工具作用域策略
-    if let (Some(tid), bare) = crate::domain::split_scoped_model_id(trimmed_raw) {
-        for p in pools.iter().filter(|p| p.enabled) {
-            if p.model_policies
-                .iter()
-                .any(|pol| pol.enabled && pol.model_id == trimmed_raw)
-            {
-                return Some((p.clone(), trimmed_raw.to_string()));
-            }
-            let has_tool_member = p.members.iter().any(|m| {
-                m.enabled
-                    && m.tool_id == tid
-                    && m.supported_models.iter().any(|s| {
-                        s == trimmed_raw || crate::domain::split_scoped_model_id(s).1 == bare
-                    })
-            });
-            if has_tool_member
-                && p.model_policies
-                    .iter()
-                    .any(|pol| pol.enabled && (pol.model_id == trimmed_raw || pol.model_id == bare))
-            {
-                return Some((p.clone(), trimmed_raw.to_string()));
-            }
-        }
-    }
-    // 1.5 对外模型 ID 用厂商显示名做前缀（API 厂商），先反查回内部 scoped 策略 id；
-    //     必须在按池 slug 解包之前，否则 `书生/xxx` 会被当成池 slug 处理。
-    //     放在精确 tool id 匹配之后：显示名由用户可改且不唯一，内部 id 命中必须优先。
-    for p in pools.iter().filter(|p| p.enabled) {
-        for pol in p.model_policies.iter().filter(|pol| pol.enabled) {
-            let (scoped_tid, bare) = crate::domain::split_scoped_model_id(&pol.model_id);
-            let Some(tid) = scoped_tid else { continue };
-            if !crate::domain::is_api_provider_tool_id(tid) {
-                continue;
-            }
-            if matches_display_prefixed_model(
-                &crate::domain::tool_display_name(tid),
-                bare,
-                trimmed_raw,
-                &p.slug,
-            ) {
-                return Some((p.clone(), pol.model_id.clone()));
-            }
-        }
-    }
-    // 2. 尝试解包 `<pool_slug>/<model_or_scoped_id>`
-    if let Some((slug, model)) = trimmed_raw.split_once('/') {
-        if let Some(p) = pools.iter().find(|p| p.slug == slug && p.enabled) {
-            let disabled = p
-                .model_policies
-                .iter()
-                .any(|pol| !pol.enabled && pol.model_id == model);
-            if !disabled {
-                return Some((p.clone(), model.to_string()));
-            }
-        }
-    }
-    // 3. Claude Desktop 伪装 ID `mythos-qwitch-*` 反向映射回池与模型
-    if agent_id == Some(TargetAgentId::ClaudeDesktop) {
-        for p in pools.iter().filter(|p| p.enabled) {
-            for pol in &p.model_policies {
-                if pol.enabled && pol.claude_alias_id.as_deref() == Some(trimmed_raw) {
-                    return Some((p.clone(), pol.model_id.clone()));
-                }
-            }
-        }
-    }
-    // 4. 按启用池顺序精确匹配 model_id
-    for p in pools.iter().filter(|p| p.enabled) {
-        if p.model_policies
-            .iter()
-            .any(|pol| pol.enabled && pol.model_id == trimmed_raw)
-        {
-            return Some((p.clone(), trimmed_raw.to_string()));
-        }
-    }
-    None
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CodexOwnAuth {
-    upstream_url: String,
-    bearer_token: String,
-    account_id: Option<String>,
-}
-
-fn resolve_codex_own_auth(
-    path: &str,
-    headers: &HashMap<String, String>,
-    auth_token: &str,
-    codex_home_override: Option<&Path>,
-) -> Option<CodexOwnAuth> {
-    let codex_home = codex_home_override
-        .map(Path::to_path_buf)
-        .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(|h| PathBuf::from(h).join(".codex"))
-        });
-
-    let chatgpt_endpoint = || {
-        if path.ends_with("/compact") {
-            "https://chatgpt.com/backend-api/codex/responses/compact".to_string()
-        } else {
-            "https://chatgpt.com/backend-api/codex/responses".to_string()
-        }
-    };
-
-    if let Some(dir) = codex_home {
-        let auth_path = dir.join("auth.json");
-        if let Ok(raw) = std::fs::read_to_string(&auth_path) {
-            if let Ok(doc) = serde_json::from_str::<Value>(&raw) {
-                if let Some(access_token) = doc
-                    .get("tokens")
-                    .and_then(|t| t.get("access_token"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    let account_id = headers
-                        .get("chatgpt-account-id")
-                        .cloned()
-                        .or_else(|| {
-                            doc.get("tokens")
-                                .and_then(|t| t.get("account_id"))
-                                .and_then(Value::as_str)
-                                .map(String::from)
-                        })
-                        .filter(|s| !s.trim().is_empty());
-                    return Some(CodexOwnAuth {
-                        upstream_url: chatgpt_endpoint(),
-                        bearer_token: access_token.to_string(),
-                        account_id,
-                    });
-                }
-                if let Some(api_key) = doc
-                    .get("OPENAI_API_KEY")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    return Some(CodexOwnAuth {
-                        upstream_url: format!("https://api.openai.com{path}"),
-                        bearer_token: api_key.to_string(),
-                        account_id: None,
-                    });
-                }
-            }
-        }
-    }
-
-    let trimmed_auth = auth_token.trim();
-    if !trimmed_auth.is_empty()
-        && !trimmed_auth.starts_with("qwitch-bind-")
-        && !trimmed_auth.eq_ignore_ascii_case("qwitch")
-    {
-        let account_id = headers
-            .get("chatgpt-account-id")
-            .cloned()
-            .filter(|s| !s.trim().is_empty());
-        let upstream_url = if account_id.is_some() {
-            chatgpt_endpoint()
-        } else {
-            format!("https://api.openai.com{path}")
-        };
-        return Some(CodexOwnAuth {
-            upstream_url,
-            bearer_token: trimmed_auth.to_string(),
-            account_id,
-        });
-    }
-
-    None
-}
-
-async fn forward_codex_own_signin_request(
-    stream: &mut TcpStream,
-    auth: &CodexOwnAuth,
-    headers: &HashMap<String, String>,
-    body_bytes: &[u8],
-) -> Result<(u16, usize), String> {
-    // 直通全程可能持续数分钟：这里不做总超时（改用逐块读 + 空闲判定），
-    // 否则一次长回答会在 300s 处被腰斩，客户端表现为「莫名中断」。
-    let client = crate::adapter::common::streaming_http_client();
-
-    let mut req = client
-        .post(&auth.upstream_url)
-        .bearer_auth(&auth.bearer_token)
-        .body(body_bytes.to_vec());
-    if let Some(acc_id) = &auth.account_id {
-        req = req.header("ChatGPT-Account-Id", acc_id);
-    }
-    if !headers.contains_key("content-type") {
-        req = req.header("content-type", "application/json");
-    }
-    for (k, v) in headers {
-        if matches!(
-            k.as_str(),
-            "content-type"
-                | "accept"
-                | "user-agent"
-                | "originator"
-                | "openai-beta"
-                | "session_id"
-                | "conversation_id"
-        ) || k.starts_with("x-codex-")
-            || k.starts_with("x-oai-")
-        {
-            req = req.header(k, v);
-        }
-    }
-
-    let mut resp = tokio::time::timeout(std::time::Duration::from_secs(120), req.send())
-        .await
-        .map_err(|_| "ERR_GATEWAY_CODEX_TIMEOUT_120".to_string())?
-        .map_err(|e| format!("ERR_GATEWAY_CODEX_UPSTREAM_FAILED|{e}"))?;
-    let status = resp.status();
-    let status_code = status.as_u16();
-    let status_line = format!(
-        "{status_code} {}",
-        status.canonical_reason().unwrap_or("OK")
-    );
-    let header_ct = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-
-    // SSE 直通流式回写：Codex 桌面端对「长时间无输出」很敏感，旧的整段缓冲
-    // 会让一次长回答在生成期间完全静默。
-    let is_sse = header_ct
-        .as_deref()
-        .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
-    if is_sse {
-        let head = format!(
-            "HTTP/1.1 {status_line}\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n"
-        );
-        write_client_frame(stream, head.as_bytes())
-            .await
-            .map_err(|e| format!("ERR_GATEWAY_CODEX_WRITEBACK_FAILED|{e}"))?;
-        let mut total = 0usize;
-        let keepalive_bytes = sse_keepalive_frame(WireProtocolKind::OpenaiResponses);
-        let mut keepalive = tokio::time::interval(SSE_CLIENT_KEEPALIVE_INTERVAL);
-        keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        keepalive.tick().await;
-        let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
-        let mut tail_bytes: Vec<u8> = Vec::with_capacity(4);
-        let mut at_frame_boundary = true;
-        loop {
-            tokio::select! {
-                _ = tokio::time::sleep_until(idle_deadline) => {
-                    let frame = json!({
-                        "type": "error",
-                        "error": { "type": "api_error", "message": SSE_IDLE_TIMEOUT_MESSAGE }
-                    });
-                    let _ = write_client_frame(
-                        stream,
-                        format!("event: error\ndata: {frame}\n\n").as_bytes(),
-                    )
-                    .await;
-                    break;
-                }
-                _ = keepalive.tick() => {
-                    if at_frame_boundary
-                        && write_client_frame(stream, keepalive_bytes).await.is_err()
-                    {
-                        break;
-                    }
-                }
-                res = resp.chunk() => match res {
-                    Ok(Some(chunk)) => {
-                        idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
-                        total = total.saturating_add(chunk.len());
-                        if total as u64 > MAX_UPSTREAM_BODY {
-                            break;
-                        }
-                        if write_client_frame(stream, &chunk).await.is_err() {
-                            break;
-                        }
-                        at_frame_boundary = update_sse_frame_boundary(&mut tail_bytes, &chunk);
-                    }
-                    Ok(None) => break,
-                    Err(e) => {
-                        let frame = json!({
-                            "type": "error",
-                            "error": { "type": "api_error", "message": format!("Upstream stream interrupted: {}", format_reqwest_error_chain(e)) }
-                        });
-                        let _ = write_client_frame(
-                            stream,
-                            format!("event: error\ndata: {frame}\n\n").as_bytes(),
-                        )
-                        .await;
-                        break;
-                    }
-                }
-            }
-        }
-        return Ok((status_code, total));
-    }
-
-    let resp_bytes = read_bounded_response_bytes(
-        resp,
-        MAX_UPSTREAM_BODY,
-        std::time::Duration::from_secs(60),
-        "Codex",
-    )
-    .await?;
-    let content_type = header_ct.unwrap_or_else(|| {
-        if resp_bytes.starts_with(b"event:") || resp_bytes.starts_with(b"data:") {
-            "text/event-stream; charset=utf-8".to_string()
-        } else {
-            "application/json".to_string()
-        }
-    });
-    let resp_len = resp_bytes.len();
-    write_http_response(
-        stream,
-        &status_line,
-        &content_type,
-        &resp_bytes,
-        &[("Cache-Control", "no-cache")],
-    )
-    .await
-    .map_err(|e| format!("ERR_GATEWAY_CODEX_WRITEBACK_FAILED|{e}"))?;
-    Ok((status_code, resp_len))
-}
-
 /// 解析账号的上游 base_url / token / 额外请求头（统一校验 base_url）。
 #[allow(clippy::type_complexity)]
 fn extract_bearer_and_base_url(
@@ -1659,36 +1123,6 @@ fn extract_bearer_and_base_url(
 }
 
 const WORKBUDDY_DEFAULT_SYSTEM: &str = "You are a helpful assistant.";
-
-/// Trae 的 `llm_utils_chat` 请求体。
-///
-/// 两条容易踩空的约定（协议依据 magpie 的 `opencode-trae-auth`）：
-/// - `content` 必须是「内容块数组」（`LLMRawMessageContent`）：传字符串会触发 Go 反序列化
-///   错误，只给 `text` 字段则被服务端判 4001 参数非法；
-/// - `tools[].function.parameters` 必须是 **JSON 字符串**，传对象会被判 4001。
-///
-/// 工具回合也必须按 Trae 的原生形状回灌：assistant 带 `tool_calls`
-/// （`function_call.{name,arguments}`），tool 回合带 `tool_call_id`。少了它们，上游认不出
-/// 「这条结果是哪一次调用」，模型只能在正文里把调用写出来——那正是 DSML 乱码的来源。
-/// 由会话 key 派生**稳定**、UUID 形态的 Trae `session_id`：同一对话多轮得到同一个值，
-/// 使 Trae 把它们当作同一会话（保留上下文与工具链）。用 SHA-256 前 16 字节拼成 UUID 文本，
-/// 设置版本位为 4，仅借用 UUID 形态，非随机。
-fn stable_session_uuid(session_key: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(b"qwitch-trae-session|");
-    hasher.update(session_key.as_bytes());
-    let d = hasher.finalize();
-    let mut b = [0u8; 16];
-    b.copy_from_slice(&d[..16]);
-    // 版本位 4 / variant 位，保证形态合法
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
-    )
-}
 
 /// 私有协议上游是否走逐帧流式转换的**运行期覆盖**。
 ///
@@ -1862,14 +1296,21 @@ mod tests {
     use crate::gateway::body_rewrite::{
         move_system_to_user_for_workbuddy, sanitize_workbuddy_chat_body, unflag_workbuddy_text,
     };
+    use crate::gateway::codex_signin::{
+        forward_codex_own_signin_request, resolve_codex_own_auth, CodexOwnAuth,
+    };
     use crate::gateway::ir::{to_openai_chat_sse, IrRequest};
     use crate::gateway::qoder::{qoder_first_error, qoder_sse_to_openai};
     use crate::gateway::relay::{
         drain_openai_events_to_anthropic, openai_frame_tool_calls, sse_error_frame_message,
         tool_call_id_or_index, OpenAiToAnthropicState, Utf8SseDecoder,
     };
+    use crate::gateway::routing::{
+        diagnose_unmatched_model, matches_display_prefixed_model, resolve_target_pool_and_model,
+    };
     use crate::gateway::sse_frames::{
-        frame_has_token_delta, stream_interrupt_frame, upstream_error_frame_message,
+        frame_has_token_delta, sse_keepalive_frame, stream_interrupt_frame,
+        update_sse_frame_boundary, upstream_error_frame_message,
     };
     use crate::gateway::trae::{
         build_trae_body, build_trae_body_with_route, merge_trae_arguments, merge_trae_native_calls,
@@ -1878,11 +1319,13 @@ mod tests {
     use crate::gateway::upstream_call::{call_upstream_member, parse_upstream_response_body};
     use crate::gateway::upstream_classify::error_code_in_success_body;
     use crate::gateway::upstream_classify::{
-        auth_expired_reason, is_account_unusable_message, is_auth_expired_response,
-        is_concurrency_limit_response, is_doubao_moderation_block, is_transient_transport_error,
-        normalize_success_body_error, redact_upstream_body,
+        account_unusable_recovery_ms, auth_expired_reason, is_account_unusable_message,
+        is_auth_expired_response, is_concurrency_limit_response, is_doubao_moderation_block,
+        is_transient_transport_error, normalize_success_body_error, redact_upstream_body,
     };
     use crate::gateway::urlguard::validate_custom_base_url_with_lan;
+    use serde_json::json;
+    use std::path::Path;
     use tokio::io::AsyncReadExt;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};

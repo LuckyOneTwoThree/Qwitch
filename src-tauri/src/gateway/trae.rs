@@ -13,11 +13,41 @@ use super::ir::{
 };
 use super::{
     declared_tool_name, extract_bearer_and_base_url, is_complete_json, merge_tool_arguments,
-    priv_streaming_enabled, privstream, reasoning, stable_session_uuid, synthetic_response,
-    textcalls, validate_custom_base_url,
+    priv_streaming_enabled, privstream, reasoning, synthetic_response, textcalls,
+    validate_custom_base_url,
 };
 use crate::domain::{resolve_trae_route_meta, CredentialEnvelope, PoolMember, TraeRouteMeta};
 
+/// 由会话 key 派生**稳定**、UUID 形态的 Trae `session_id`：同一对话多轮得到同一个值，
+/// 使 Trae 把它们当作同一会话（保留上下文与工具链）。用 SHA-256 前 16 字节拼成 UUID 文本，
+/// 设置版本位为 4，仅借用 UUID 形态，非随机。
+fn stable_session_uuid(session_key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"qwitch-trae-session|");
+    hasher.update(session_key.as_bytes());
+    let d = hasher.finalize();
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&d[..16]);
+    // 版本位 4 / variant 位，保证形态合法
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    )
+}
+
+/// Trae 的 `llm_utils_chat` 请求体。
+///
+/// 两条容易踩空的约定（协议依据 magpie 的 `opencode-trae-auth`）：
+/// - `content` 必须是「内容块数组」（`LLMRawMessageContent`）：传字符串会触发 Go 反序列化
+///   错误，只给 `text` 字段则被服务端判 4001 参数非法；
+/// - `tools[].function.parameters` 必须是 **JSON 字符串**，传对象会被判 4001。
+///
+/// 工具回合也必须按 Trae 的原生形状回灌：assistant 带 `tool_calls`
+/// （`function_call.{name,arguments}`），tool 回合带 `tool_call_id`。少了它们，上游认不出
+/// 「这条结果是哪一次调用」，模型只能在正文里把调用写出来——那正是 DSML 乱码的来源。
 pub(super) fn build_trae_body_with_route(
     ir_req: &IrRequest,
     route: &TraeRouteMeta,

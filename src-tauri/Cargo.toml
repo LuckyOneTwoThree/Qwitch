@@ -65,14 +65,13 @@ winreg = "0.56"
 # （200 正常 / 400 业务码 / 401 过期 / 403 风控 / 429 限流 / 5xx / 非 JSON）
 wiremock = "0.6"
 
-[profile.release]
-# 发布构建体积与启动速度：默认 release 不做 LTO、codegen-units=16、保留符号表，
-# 对「12 万行 Rust + Tauri」这种体量是白付的开销。
-#   * lto = "thin"：跨 crate 内联，体积与运行时都受益，比 fat LTO 链接快得多；
-#   * codegen-units = 1：给 LTO 完整优化视野（代价是编译时间，换来更小的产物）；
-#   * strip = true：去掉符号表，产物显著变小（本项目无崩溃符号化需求）。
-# 不设 panic = "abort"：异步任务里的 panic 需要能被 tokio 隔离，不能让整个进程陪葬。
-# 代价：release 链接时间明显变长，CI 的 `tauri build --no-bundle` 也会受影响。
-lto = "thin"
-codegen-units = 1
-strip = true
+
+# 发布构建优化刻意不写在这里，而是由 .github/workflows/release.yml 在产出安装包的
+# 作业上通过环境变量施加：
+#   CARGO_PROFILE_RELEASE_LTO=thin
+#   CARGO_PROFILE_RELEASE_STRIP=true
+#   CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+# 原因：写在 manifest 里会让 CI 的 `tauri build --no-bundle` 冒烟也吃满成本。
+# 本机实测（macOS arm64，主二进制）：无优化 30M / thin LTO + strip 23M / 三项全开 19M；
+# 而 codegen-units=1 把 Windows 检查作业从 8m22s 拉到 17m34s。发布产物值得吃满，
+# 每次 push 的门禁不值得，所以只在发版作业上开。

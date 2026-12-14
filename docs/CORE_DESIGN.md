@@ -75,6 +75,7 @@
 | 内置厂商清单与顺序 | `src-tauri/src/providers/mod.rs` 的 `ALL` |
 | 内置 Agent 接入清单 | `src-tauri/src/plugins/ingress/mod.rs` 的 `create_builtin_ingress_plugins()` |
 | 对外暴露模型（`/v1/models` 与客户端配置）的跨端契约 | `src-tauri/src/domain/pools.rs` 的 `build_exposed_models_golden()` 与 `src/data/__fixtures__/exposedModels.golden.json`；前端 `src/data/mockPoolData.golden.test.ts` 用同一份输入复算比对 |
+| 暴露模型里的厂商显示名 | 后端 `src-tauri/src/domain/pools.rs` 的 `tool_display_name()`（经 `PoolWorkspaceState.tool_display_names` 下发）；前端 `src/domain/toolRegistry.ts` 的 `getExposedVendorName()` 读取，缺失时才回退 i18n 品牌元数据 |
 | 错误码目录 | [ERROR_CODES.md](ERROR_CODES.md)（生成物，禁止手改） |
 
 早期版本的 TypeScript 工具枚举、`ToolAdapter` 手抄代码、SQLite DDL、命令清单与 JSON-RPC 协议样例已从本文删除：这些内容会随代码静默变错，需要时直接读上表指向的位置。

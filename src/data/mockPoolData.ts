@@ -16,7 +16,7 @@ import type {
   UpstreamModelOption,
   WireProtocolKind,
 } from "../types/pool";
-import { getToolBrandMeta, getToolDisplayOrder } from "../domain/toolRegistry";
+import { getExposedVendorName, getToolDisplayOrder } from "../domain/toolRegistry";
 
 /**
  * 档位元数据只保留样式与词典键：可见文案一律走 `t(shortLabelKey)`，
@@ -845,7 +845,7 @@ export function computeAgentExposedModels(
     if (!scopedTid) return `${pool.slug}/${policy.modelId}`;
     const prefix =
       !useToolIdPrefix && isApiProviderToolId(scopedTid)
-        ? getToolBrandMeta(scopedTid).name
+        ? getExposedVendorName(scopedTid)
         : scopedTid;
     return collision ? `${pool.slug}/${prefix}/${bareModel}` : `${prefix}/${bareModel}`;
   };
@@ -871,8 +871,8 @@ export function computeAgentExposedModels(
       : policy.modelId;
     let displayName = scopedTid
       ? collision
-        ? `${getToolBrandMeta(scopedTid).name} · ${humanLabel} · ${pool.name}`
-        : `${getToolBrandMeta(scopedTid).name} · ${humanLabel}`
+        ? `${getExposedVendorName(scopedTid)} · ${humanLabel} · ${pool.name}`
+        : `${getExposedVendorName(scopedTid)} · ${humanLabel}`
       : collision
         ? `${policy.modelId} · ${pool.name}`
         : policy.modelId;
@@ -938,8 +938,8 @@ export function groupExposedModelsByVendor(
       if (b.toolId === null && a.toolId !== null) return -1;
       const delta = rank(a.toolId) - rank(b.toolId);
       if (delta !== 0) return delta;
-      const nameA = a.toolId ? getToolBrandMeta(a.toolId).name : "";
-      const nameB = b.toolId ? getToolBrandMeta(b.toolId).name : "";
+      const nameA = a.toolId ? getExposedVendorName(a.toolId) : "";
+      const nameB = b.toolId ? getExposedVendorName(b.toolId) : "";
       return nameA.localeCompare(nameB);
     });
 }

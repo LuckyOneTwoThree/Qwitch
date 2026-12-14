@@ -3,9 +3,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import rawFixture from "./__fixtures__/exposedModels.golden.json";
 import { computeAgentExposedModels } from "./mockPoolData";
 import {
+  getExposedVendorName,
   getToolBrandMeta,
-  isApiProviderTool,
   syncApiProviderBrandRegistry,
+  syncExposedVendorNames,
 } from "../domain/toolRegistry";
 import type { AccountPool, AgentExposedModel, TargetAgentId } from "../types/pool";
 
@@ -48,32 +49,10 @@ const CONTRACT_FIELDS = [
   "collision",
 ] as const;
 
-const VENDOR_PLACEHOLDER = "<vendor>";
-
-/** 模型 id 里的厂商段（`workbuddy/xxx` → `workbuddy`）；裸模型返回 null。 */
-function vendorToolId(modelId: string): string | null {
-  const slash = modelId.indexOf("/");
-  return slash > 0 ? modelId.slice(0, slash) : null;
-}
-
-/**
- * 展示名里的「厂商名」这一段允许两端不同，其余部分必须逐字节一致：
- *
- * - API 厂商：显示名由后端注入，并且会进入对外模型 ID，原样比对；
- * - 内置厂商：前端走 i18n 词典（可按语言不同），后端走厂商静态表，
- *   各自把厂商名替换成占位符后再比对，池名前缀、撞车后缀与模型名仍受契约保护。
- */
-function projectDisplayName(model: AgentExposedModel, vendorName: string | undefined): string {
-  const toolId = vendorToolId(model.modelId);
-  if (!toolId || isApiProviderTool(toolId) || !vendorName) return model.displayName;
-  return model.displayName.split(vendorName).join(VENDOR_PLACEHOLDER);
-}
-
-function project(model: AgentExposedModel, vendorName: string | undefined): Record<string, unknown> {
+function project(model: AgentExposedModel): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const field of CONTRACT_FIELDS) {
-    out[field] =
-      field === "displayName" ? projectDisplayName(model, vendorName) : model[field];
+    out[field] = model[field];
   }
   return out;
 }
@@ -81,14 +60,17 @@ function project(model: AgentExposedModel, vendorName: string | undefined): Reco
 describe("对外暴露模型跨端契约（golden fixture）", () => {
   afterEach(() => {
     syncApiProviderBrandRegistry([]);
+    syncExposedVendorNames(null);
   });
 
   for (const testCase of fixture.cases) {
     it(`与 Rust 实现逐字段一致：${testCase.name}`, () => {
-      // API 厂商显示名与 Rust 侧的注入解析保持同一份映射。
+      // 两端走同一条厂商名解析：API 厂商来自品牌注册表，内置厂商来自工作区下发的映射。
+      // 厂商名会进 `displayName` 与对外模型 ID 前缀，因此必须逐字节一致，不做占位符归一化。
       syncApiProviderBrandRegistry(
         Object.entries(fixture.displayNames).map(([id, name]) => ({ id, name }))
       );
+      syncExposedVendorNames(fixture.toolDisplayNames);
 
       const actual = computeAgentExposedModels(
         {
@@ -100,26 +82,24 @@ describe("对外暴露模型跨端契约（golden fixture）", () => {
         fixture.nowMs
       );
 
-      expect(
-        actual.map((model) => {
-          const toolId = vendorToolId(model.modelId);
-          return project(model, toolId ? getToolBrandMeta(toolId).name : undefined);
-        })
-      ).toEqual(
-        testCase.expected.map((model) => {
-          const toolId = vendorToolId(model.modelId);
-          return project(model, toolId ? fixture.toolDisplayNames[toolId] : undefined);
-        })
-      );
+      expect(actual.map(project)).toEqual(testCase.expected.map(project));
     });
   }
 
   it("内置厂商在插件目录未加载时也要有显示名，不得回退到原始 tool id", () => {
     // 后端厂商清单由 Rust 生成进 fixture，前端不重复维护这份列表。
+    // 这条守住回退路径：浏览器预览 / 旧快照没有后端映射时，仍由 i18n 词典兜底。
     for (const toolId of Object.keys(fixture.toolDisplayNames)) {
       const name = getToolBrandMeta(toolId).name;
       expect(name, `${toolId} 的显示名不应回退到原始 id`).not.toBe(toolId);
       expect(name.trim(), `${toolId} 的显示名不应为空`).not.toBe("");
+    }
+  });
+
+  it("暴露模型厂商名以后端下发的映射为准，优先于 i18n 词典", () => {
+    syncExposedVendorNames(fixture.toolDisplayNames);
+    for (const [toolId, name] of Object.entries(fixture.toolDisplayNames)) {
+      expect(getExposedVendorName(toolId), `${toolId} 应使用后端显示名`).toBe(name);
     }
   });
 });

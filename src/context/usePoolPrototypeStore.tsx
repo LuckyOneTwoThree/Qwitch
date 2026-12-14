@@ -10,7 +10,7 @@ import React, {
 import { t } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
 import { splitModelTierId } from "../domain/modelMeta";
-import { getToolBrandMeta } from "../domain/toolRegistry";
+import { getToolBrandMeta, syncExposedVendorNames } from "../domain/toolRegistry";
 import type { ToastTone } from "../types/qwitch";
 import {
   EMPTY_GUARD,
@@ -221,6 +221,8 @@ interface PoolWorkspaceState {
   candidates: UpstreamAccountCandidate[];
   agentBindings: AgentBinding[];
   traces: RoutingTraceItem[];
+  /** toolId → 后端 `tool_display_name`；暴露模型的厂商名以它为准，缺失时回退品牌元数据。 */
+  toolDisplayNames?: Record<string, string>;
 }
 
 /** 单个账号的模型探测结果（后端如实上报，区分实时/回退/失败） */
@@ -665,6 +667,8 @@ export function PoolPrototypeProvider({
   );
 
   const applyWorkspaceState = useCallback((ws: PoolWorkspaceState) => {
+    // 暴露模型的厂商名必须与后端生成对外模型 ID 用同一份解析，界面不能再按 i18n 另起一套。
+    syncExposedVendorNames(ws.toolDisplayNames);
     setGateway(ws.gateway);
     // 未落库的模型勾选必须重放到新快照上：模型勾选有 250ms 防抖窗口，
     // 窗口内回流的后端快照会把乐观更新整份覆盖掉，导致「勾了两个只生效一个」。

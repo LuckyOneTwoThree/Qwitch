@@ -4,9 +4,12 @@ import type { AdapterManifest } from "../types/qwitch";
 import { setPluginCatalog } from "./pluginCatalog";
 import {
   formatModelIdForDisplay,
+  getExposedVendorName,
+  getExposedVendorNameVersion,
   getToolBrandMeta,
   getVisibleTools,
   syncApiProviderBrandRegistry,
+  syncExposedVendorNames,
 } from "./toolRegistry";
 
 const BUILTIN_IDS = [
@@ -39,6 +42,7 @@ function makeAdapter(id: string, name = id): AdapterManifest {
 describe("toolRegistry", () => {
   afterEach(() => {
     syncApiProviderBrandRegistry([]);
+    syncExposedVendorNames(null);
   });
   it("内置工具的名称/标语来自 i18n", () => {
     expect(getToolBrandMeta("trae_cn").tagline).toBe(t("tools.traeCn.tagline"));
@@ -207,5 +211,37 @@ describe("toolRegistry", () => {
     } finally {
       syncApiProviderBrandRegistry([]);
     }
+  });
+
+  it("暴露模型厂商名以后端映射为准，缺失时回退品牌元数据", () => {
+    // 内置厂商的 i18n 名可以与后端不同（如 Codex 订阅 / Codex），暴露模型必须跟后端。
+    syncExposedVendorNames({ codex_sub: "Codex", api_custom_x: "后端名" });
+    expect(getExposedVendorName("codex_sub")).toBe("Codex");
+    expect(getExposedVendorName("api_custom_x")).toBe("后端名");
+    // 映射里没有的 tool id 仍走品牌元数据（浏览器预览 / 旧快照）。
+    expect(getExposedVendorName("workbuddy")).toBe(getToolBrandMeta("workbuddy").name);
+
+    syncExposedVendorNames({ api_custom_x: "后端名" });
+    expect(formatModelIdForDisplay("api_custom_x/gpt-5")).toBe("后端名/gpt-5");
+  });
+
+  it("后端映射内容不变时不递增版本号，变化时才递增", () => {
+    syncExposedVendorNames({ codex_sub: "Codex" });
+    const before = getExposedVendorNameVersion();
+
+    syncExposedVendorNames({ codex_sub: "Codex" });
+    expect(getExposedVendorNameVersion()).toBe(before);
+
+    // 条目相同（顺序无关）不递增；空白名字的条目被忽略，不会挤掉回退路径。
+    syncExposedVendorNames({ codex_sub: "Codex", workbuddy: "  " });
+    expect(getExposedVendorNameVersion()).toBe(before);
+    expect(getExposedVendorName("workbuddy")).toBe(getToolBrandMeta("workbuddy").name);
+
+    syncExposedVendorNames({ codex_sub: "Codex 订阅" });
+    expect(getExposedVendorNameVersion()).toBe(before + 1);
+
+    syncExposedVendorNames(null);
+    expect(getExposedVendorNameVersion()).toBe(before + 2);
+    expect(getExposedVendorName("codex_sub")).toBe(getToolBrandMeta("codex_sub").name);
   });
 });

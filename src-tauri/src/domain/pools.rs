@@ -823,6 +823,13 @@ pub struct PoolWorkspaceState {
     pub candidates: Vec<UpstreamAccountCandidate>,
     pub agent_bindings: Vec<AgentBinding>,
     pub traces: Vec<RoutingTraceItem>,
+    /// toolId -> 后端权威显示名（[`tool_display_name`]）。
+    ///
+    /// 前端展示「暴露给客户端的模型」时必须用这份名字：对外模型 ID 的 API 厂商前缀
+    /// 与 `/v1/models` 的 `display_name` 都由后端生成，界面再按 i18n 词典另起一套名字，
+    /// 会出现「界面里看到的厂商名 ≠ 客户端下拉里看到的厂商名」。
+    #[serde(default)]
+    pub tool_display_names: std::collections::BTreeMap<String, String>,
 }
 
 pub fn split_scoped_model_id(raw: &str) -> (Option<&str>, &str) {
@@ -859,6 +866,44 @@ pub fn tool_display_name(tool_id: &str) -> String {
         _ => crate::plugins::registry::global_plugin_display_name(tool_id)
             .unwrap_or_else(|| tool_id.to_string()),
     }
+}
+
+/// 收集前端展示暴露模型所需的 `toolId -> 显示名` 映射（全部经 [`tool_display_name`] 解析）。
+///
+/// 覆盖内置厂商（规范 id + 历史别名）、号池成员与模型策略里出现的 scoped tool id、
+/// 以及候选账号的 tool id。外部插件与 API 厂商走注册表解析；注册表未发布时回退原始 id，
+/// 与后端生成对外模型 ID 时用的是同一条解析路径，因此两端名字不会漂移。
+pub fn collect_tool_display_names(
+    pools: &[AccountPool],
+    candidates: &[UpstreamAccountCandidate],
+) -> std::collections::BTreeMap<String, String> {
+    let mut ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    ids.insert("custom_api_key".to_string());
+    for provider in crate::providers::all() {
+        ids.insert(provider.id.to_string());
+        for alias in provider.aliases {
+            ids.insert((*alias).to_string());
+        }
+    }
+    for pool in pools {
+        for member in &pool.members {
+            ids.insert(member.tool_id.clone());
+        }
+        for policy in &pool.model_policies {
+            if let Some(tid) = split_scoped_model_id(&policy.model_id).0 {
+                ids.insert(tid.to_string());
+            }
+        }
+    }
+    for candidate in candidates {
+        ids.insert(candidate.tool_id.clone());
+    }
+    ids.into_iter()
+        .map(|id| {
+            let name = tool_display_name(&id);
+            (id, name)
+        })
+        .collect()
 }
 
 pub fn is_anthropic_model_name(model_id: &str) -> bool {
@@ -2821,5 +2866,48 @@ mod tests {
             json,
             "golden fixture 与当前 Rust 实现不一致：确认每一处变化都是预期的，再用 QWITCH_WRITE_EXPOSED_GOLDEN=1 重新生成并人工 diff"
         );
+    }
+
+    /// 工作区快照下发的厂商名必须与后端生成对外模型 ID 用的是同一套解析。
+    #[test]
+    fn collect_tool_display_names_covers_builtin_aliases_and_pool_scopes() {
+        let pools = vec![golden_pool(
+            "pool-1",
+            "coding",
+            "主力池",
+            &["workbuddy/deepseek-v4-pro", "api_custom_x/golden-model"],
+        )];
+        let names = collect_tool_display_names(&pools, &[]);
+
+        // 内置厂商：规范 id 与历史别名都映射到同一个显示名。
+        for provider in crate::providers::all() {
+            assert_eq!(
+                names.get(provider.id).map(String::as_str),
+                Some(provider.display_name),
+                "{} 的显示名应来自内置厂商表",
+                provider.id
+            );
+            for alias in provider.aliases {
+                assert_eq!(
+                    names.get(*alias).map(String::as_str),
+                    Some(provider.display_name),
+                    "别名 {alias} 应解析到 {} 的显示名",
+                    provider.id
+                );
+            }
+        }
+        // 号池策略里出现的 scoped tool id 也要在映射里（未登记的插件由 tool_display_name 决定回退）。
+        assert!(
+            names.contains_key("api_custom_x"),
+            "策略里的 scoped tool id 应被收集"
+        );
+        assert_eq!(
+            names.get("custom_api_key").map(String::as_str),
+            Some("标准 API")
+        );
+        // 每个条目都必须与后端单点解析一致，前端才不会与 `/v1/models` 漂移。
+        for (tool_id, name) in &names {
+            assert_eq!(name, &tool_display_name(tool_id));
+        }
     }
 }

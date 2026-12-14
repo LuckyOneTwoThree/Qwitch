@@ -120,6 +120,7 @@ fn build_workspace_state(
     .filter(|b| crate::plugins::registry::global_is_plugin_enabled(b.agent_id.as_str()))
     .collect();
     let traces = db.list_routing_traces(200).map_err(|e| e.to_string())?;
+    let tool_display_names = crate::domain::collect_tool_display_names(&pools, &candidates);
 
     Ok(PoolWorkspaceState {
         gateway: gw_state,
@@ -127,6 +128,7 @@ fn build_workspace_state(
         candidates,
         agent_bindings,
         traces,
+        tool_display_names,
     })
 }
 

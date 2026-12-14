@@ -159,6 +159,78 @@ export function getToolBrandMeta(
 }
 
 /**
+ * 后端下发的「暴露模型厂商名」映射（toolId → Rust `tool_display_name`）。
+ *
+ * 对外模型 ID 的 API 厂商前缀与 `/v1/models` 的 `display_name` 都由后端生成；界面若继续
+ * 按 i18n 词典取名，会出现「界面里的厂商名 ≠ 客户端下拉里的厂商名」（如 Codex 订阅 / Codex）。
+ * 因此暴露模型相关的展示一律先查这张表，缺失时（浏览器预览、旧快照、单测）才回退 `getToolBrandMeta`。
+ */
+let exposedVendorNames = new Map<string, string>();
+const exposedVendorNameListeners = new Set<() => void>();
+let exposedVendorNameVersion = 0;
+
+/** 暴露模型厂商名映射的版本号：内容真正变化时才递增，供 `useMemo` 声明依赖。 */
+export function getExposedVendorNameVersion(): number {
+  return exposedVendorNameVersion;
+}
+
+export function subscribeExposedVendorNames(listener: () => void): () => void {
+  exposedVendorNameListeners.add(listener);
+  return () => {
+    exposedVendorNameListeners.delete(listener);
+  };
+}
+
+/** 响应式读取暴露模型厂商名映射的版本号（被 `memo` 包住的组件也要显式订阅）。 */
+export function useExposedVendorNameVersion(): number {
+  return useSyncExternalStore(
+    subscribeExposedVendorNames,
+    getExposedVendorNameVersion,
+    getExposedVendorNameVersion
+  );
+}
+
+/**
+ * 同步后端下发的 toolId → 显示名映射。
+ *
+ * 内容没变时不递增版本号、不通知：工作区快照每次命令都会重建，避免无谓的重渲染。
+ */
+export function syncExposedVendorNames(
+  names: Record<string, string> | null | undefined
+): void {
+  const next = new Map<string, string>();
+  if (names) {
+    for (const [id, name] of Object.entries(names)) {
+      const trimmed = name?.trim();
+      if (id && trimmed) next.set(id, trimmed);
+    }
+  }
+  if (next.size === exposedVendorNames.size) {
+    let same = true;
+    for (const [id, name] of next) {
+      if (exposedVendorNames.get(id) !== name) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return;
+  }
+  exposedVendorNames = next;
+  exposedVendorNameVersion += 1;
+  if (exposedVendorNameListeners.size > 0) {
+    // 同步可能发生在别的组件渲染期间，推迟到微任务再通知。
+    queueMicrotask(() => {
+      for (const listener of exposedVendorNameListeners) listener();
+    });
+  }
+}
+
+/** 暴露模型里某个厂商的展示名：后端权威名优先，缺失时回退品牌元数据。 */
+export function getExposedVendorName(toolId: string): string {
+  return exposedVendorNames.get(toolId) ?? getToolBrandMeta(toolId).name;
+}
+
+/**
  * 把 `api_custom_<hash>/<model>` 这类 scoped 模型 id 展示成「厂商名/模型」，
  * 避免客户端与界面里出现无法识别的内部哈希；内置厂商与裸模型 id 原样返回。
  */
@@ -167,7 +239,7 @@ export function formatModelIdForDisplay(modelId: string): string {
   if (slash <= 0) return modelId;
   const prefix = modelId.slice(0, slash);
   if (!isApiProviderTool(prefix)) return modelId;
-  return `${getToolBrandMeta(prefix).name}/${modelId.slice(slash + 1)}`;
+  return `${getExposedVendorName(prefix)}/${modelId.slice(slash + 1)}`;
 }
 
 export interface VisibleToolEntry {

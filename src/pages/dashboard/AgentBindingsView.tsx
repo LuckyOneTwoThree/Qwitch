@@ -46,9 +46,10 @@ import { AgentBrandIcon, UpstreamMemberIcon } from "../../components/AgentBrandI
 import {
   formatModelIdForDisplay,
   getAgentDisplayName,
-  getToolBrandMeta,
+  getExposedVendorName,
   isApiProviderTool,
   useApiProviderBrandVersion,
+  useExposedVendorNameVersion,
 } from "../../domain/toolRegistry";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { OverflowMenu } from "../../components/ui/OverflowMenu";
@@ -278,13 +279,16 @@ export function AgentBindingsView({
   // 暴露模型的名字与对外 ID 会读模块级 API 厂商品牌注册表；注册表每次同步都会递增版本号，
   // 必须订阅并声明成依赖，否则厂商改名后这里会停在旧值（本组件被 memo 包住，父组件重渲染不会带它更新）。
   const apiBrandVersion = useApiProviderBrandVersion();
+  // 后端下发的暴露模型厂商名映射同理：内容变化时版本号递增，厂商分组标题与模型名都要跟着刷新。
+  const vendorNameVersion = useExposedVendorNameVersion();
 
   const exposedByAgent = useMemo(
     () => {
       void apiBrandVersion;
+      void vendorNameVersion;
       return computeExposedModelsByAgent(agentBindings, pools, nowMs, liveModelLabels);
     },
-    [agentBindings, apiBrandVersion, liveModelLabels, nowMs, pools]
+    [agentBindings, apiBrandVersion, liveModelLabels, nowMs, pools, vendorNameVersion]
   );
 
   const activeExposedModels = useMemo(
@@ -1341,7 +1345,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                       const groupKey = group.toolId ?? "__unknown";
                       const collapsed = collapsedVendorGroups.has(groupKey);
                       const vendorName = group.toolId
-                        ? getToolBrandMeta(group.toolId).name
+                        ? getExposedVendorName(group.toolId)
                         : t("agents.workspace.unlabeledVendor");
                       return (
                         <div

@@ -9,7 +9,7 @@
 //! 这里改成「边收上游事件、边转换、边下发」：
 //!
 //! - [`SseBlockReader`] 把上游字节流切成完整事件块（容忍 CRLF 与跨 chunk 的半截事件）；
-//! - Trae 事件按 [`super::trae_event_parts`] 的字段语义拆成正文 / 思考 / 原生调用；
+//! - Trae 事件按 [`super::trae::trae_event_parts`] 的字段语义拆成正文 / 思考 / 原生调用；
 //! - Qoder 事件先剥外层信封，内层本身就是标准 OpenAI chunk；
 //! - 正文里混进来的工具调用标记（DSML / `<tool_call>`）由 [`TextHold`] 扣住，
 //!   流尾再决定它是「结构化调用」还是「普通文本」。
@@ -444,7 +444,7 @@ pub(crate) struct TraeStreamWriter {
     tool_names: Vec<String>,
     hold: TextHold,
     /// 原生结构化调用（分片合并后的累积结果，流尾整块下发）
-    native: Vec<super::TraeNativeCall>,
+    native: Vec<super::trae::TraeNativeCall>,
     /// 上游给的结束原因
     finish_reason: Option<String>,
     usage: Option<Value>,
@@ -476,7 +476,7 @@ impl TraeStreamWriter {
 
     /// 吃一个上游事件块，返回要下发的字节。
     pub(crate) fn on_block(&mut self, block: &str) -> Vec<u8> {
-        let (event, data_line) = super::trae_event_of(block);
+        let (event, data_line) = super::trae::trae_event_of(block);
         if data_line.is_empty() {
             return Vec::new();
         }
@@ -494,7 +494,7 @@ impl TraeStreamWriter {
             self.apply_control_event(&event, &v);
             return Vec::new();
         }
-        let parts = super::trae_event_parts(&v);
+        let parts = super::trae::trae_event_parts(&v);
         let mut out = Vec::new();
         if let Some(r) = parts.reasoning {
             out.extend(
@@ -502,7 +502,7 @@ impl TraeStreamWriter {
                     .frame(json!({ "reasoning_content": r }), Value::Null, None),
             );
         }
-        if !parts.text.is_empty() && !super::trae_is_ide_progress(&parts.text) {
+        if !parts.text.is_empty() && !super::trae::trae_is_ide_progress(&parts.text) {
             let ready = self.hold.push(&parts.text);
             if !ready.is_empty() {
                 out.extend(
@@ -513,14 +513,14 @@ impl TraeStreamWriter {
         }
         if !parts.tool_calls.is_empty() {
             // 原生调用在流尾整块下发：参数要先合并成完整 JSON，客户端才对得上。
-            super::merge_trae_native_calls(&mut self.native, &parts.tool_calls);
+            super::trae::merge_trae_native_calls(&mut self.native, &parts.tool_calls);
         }
-        if let Some(u) = v.get("usage").and_then(super::tokens_of_trae) {
+        if let Some(u) = v.get("usage").and_then(super::trae::tokens_of_trae) {
             self.usage = Some(u);
         }
         if let Some(fr) = v.get("finish_reason").and_then(Value::as_str) {
             self.terminated = true;
-            self.finish_reason = Some(super::trae_normalize_finish_reason(fr));
+            self.finish_reason = Some(super::trae::trae_normalize_finish_reason(fr));
         }
         out
     }
@@ -528,19 +528,19 @@ impl TraeStreamWriter {
     /// 控制事件（token_usage / done / finish_reason）。
     fn apply_control_event(&mut self, event: &str, v: &Value) {
         if event == "token_usage" {
-            if let Some(u) = super::tokens_of_trae(v) {
+            if let Some(u) = super::trae::tokens_of_trae(v) {
                 self.usage = Some(u);
             }
         }
         if matches!(event, "done" | "response_done" | "stream_done") {
             self.terminated = true;
-            if let Some(u) = v.get("usage").and_then(super::tokens_of_trae) {
+            if let Some(u) = v.get("usage").and_then(super::trae::tokens_of_trae) {
                 self.usage = Some(u);
             }
         }
         if let Some(fr) = v.get("finish_reason").and_then(Value::as_str) {
             self.terminated = true;
-            self.finish_reason = Some(super::trae_normalize_finish_reason(fr));
+            self.finish_reason = Some(super::trae::trae_normalize_finish_reason(fr));
         }
     }
 
@@ -702,7 +702,7 @@ pub(crate) async fn run_trae_stream(
     reader: SseBlockReader,
     mut writer: TraeStreamWriter,
     sink: SseSink,
-    retry_ctx: Option<super::TraeRetryCtx>,
+    retry_ctx: Option<super::trae::TraeRetryCtx>,
     trace_path: Option<std::path::PathBuf>,
 ) {
     if !sink.send(writer.role_frame()).await {
@@ -730,7 +730,7 @@ pub(crate) async fn run_trae_stream(
         // 预读阶段切出的事件块在这里按序消费
         while let Some(block) = reader.pop_block() {
             dump(&block);
-            if let Some((_, msg)) = super::trae_block_error(&block) {
+            if let Some((_, msg)) = super::trae::trae_block_error(&block) {
                 interrupted = Some(msg);
                 break;
             }
@@ -771,7 +771,7 @@ pub(crate) async fn run_trae_stream(
                                     reader.push(&bytes);
                                     while let Some(block) = reader.pop_block() {
                                         dump(&block);
-                                        if let Some((_, msg)) = super::trae_block_error(&block) {
+                                        if let Some((_, msg)) = super::trae::trae_block_error(&block) {
                                             interrupted = Some(msg);
                                             break 'read_trae;
                                         }
@@ -805,7 +805,7 @@ pub(crate) async fn run_trae_stream(
                     reader.finish();
                     while let Some(block) = reader.pop_block() {
                         dump(&block);
-                        if let Some((_, msg)) = super::trae_block_error(&block) {
+                        if let Some((_, msg)) = super::trae::trae_block_error(&block) {
                             interrupted = Some(msg);
                             break;
                         }
@@ -853,7 +853,7 @@ pub(crate) async fn run_trae_stream(
 
 /// 追问一次：重发同一对话（换 `request_id`），并预读新流的首帧。
 async fn retry_trae_turn(
-    ctx: &super::TraeRetryCtx,
+    ctx: &super::trae::TraeRetryCtx,
 ) -> Result<(reqwest::Response, SseBlockReader), String> {
     let mut retry_body = ctx.body.clone();
     // request_id 每请求唯一，重发必须换新的（session_id 保持不变，仍是同一对话）
@@ -861,14 +861,14 @@ async fn retry_trae_turn(
     if let Some(msgs) = retry_body.get_mut("messages").and_then(Value::as_array_mut) {
         msgs.push(json!({
             "role": "user",
-            "content": super::trae_text_blocks(super::TRAE_THINK_ON),
+            "content": super::trae::trae_text_blocks(super::trae::TRAE_THINK_ON),
         }));
         // Trae 不接受相邻同角色消息，合并规则与正常请求一致
-        let merged = super::merge_trae_consecutive_roles(std::mem::take(msgs));
+        let merged = super::trae::merge_trae_consecutive_roles(std::mem::take(msgs));
         *msgs = merged;
     }
     let mut resp = super::send_with_head_timeout(
-        super::trae_request_builder(ctx, &retry_body),
+        super::trae::trae_request_builder(ctx, &retry_body),
         "Trae follow-up ",
     )
     .await?;
@@ -882,8 +882,8 @@ async fn retry_trae_turn(
     let peek = peek_upstream_stream(
         &mut resp,
         &mut reader,
-        super::trae_block_error,
-        super::trae_block_is_decisive,
+        super::trae::trae_block_error,
+        super::trae::trae_block_is_decisive,
     )
     .await?;
     if let Some((code, msg)) = peek.error {
@@ -940,7 +940,7 @@ impl QoderStreamWriter {
 
     /// 吃一个上游事件块，返回要下发的字节。
     pub(crate) fn on_block(&mut self, block: &str) -> Vec<u8> {
-        let (_, data_line) = super::trae_event_of(block);
+        let (_, data_line) = super::trae::trae_event_of(block);
         if data_line.is_empty() {
             return Vec::new();
         }
@@ -1117,7 +1117,7 @@ pub(crate) async fn run_qoder_stream(
     let mut total_bytes: u64 = 0;
     let mut interrupted: Option<String> = None;
     while let Some(block) = reader.pop_block() {
-        if let Some((_, msg)) = super::qoder_block_error(&block) {
+        if let Some((_, msg)) = super::qoder::qoder_block_error(&block) {
             interrupted = Some(msg);
             break;
         }
@@ -1152,7 +1152,7 @@ pub(crate) async fn run_qoder_stream(
                                 }
                                 reader.push(&bytes);
                                 while let Some(block) = reader.pop_block() {
-                                    if let Some((_, msg)) = super::qoder_block_error(&block) {
+                                    if let Some((_, msg)) = super::qoder::qoder_block_error(&block) {
                                         interrupted = Some(msg);
                                         break 'read_qoder;
                                     }
@@ -1185,7 +1185,7 @@ pub(crate) async fn run_qoder_stream(
             if interrupted.is_none() {
                 reader.finish();
                 while let Some(block) = reader.pop_block() {
-                    if let Some((_, msg)) = super::qoder_block_error(&block) {
+                    if let Some((_, msg)) = super::qoder::qoder_block_error(&block) {
                         interrupted = Some(msg);
                         break;
                     }
@@ -1309,8 +1309,11 @@ mod tests {
     /// 逐帧路径与整段路径必须给出**同样的语义结果**。
     #[test]
     fn trae_stream_matches_buffered_conversion() {
-        let buffered =
-            super::super::render_trae_turn(super::super::parse_trae_sse(TRAE_SAMPLE), "m", &[]);
+        let buffered = super::super::trae::render_trae_turn(
+            super::super::trae::parse_trae_sse(TRAE_SAMPLE),
+            "m",
+            &[],
+        );
         let streamed = feed_trae(TRAE_SAMPLE, &[]);
         assert_eq!(
             summarize(&streamed),
@@ -1367,8 +1370,8 @@ mod tests {
             "{streamed}"
         );
         // 与整段路径一致
-        let buffered = super::super::render_trae_turn(
-            super::super::parse_trae_sse(&raw),
+        let buffered = super::super::trae::render_trae_turn(
+            super::super::trae::parse_trae_sse(&raw),
             "m",
             &["bash".to_string()],
         );
@@ -1393,8 +1396,8 @@ mod tests {
             streamed.contains("\"finish_reason\":\"tool_calls\""),
             "{streamed}"
         );
-        let buffered = super::super::render_trae_turn(
-            super::super::parse_trae_sse(raw),
+        let buffered = super::super::trae::render_trae_turn(
+            super::super::trae::parse_trae_sse(raw),
             "m",
             &["bash".to_string()],
         );
@@ -1411,7 +1414,7 @@ mod tests {
 
     #[test]
     fn qoder_stream_matches_buffered_conversion() {
-        let buffered = super::super::qoder_sse_to_openai(QODER_SAMPLE, "m", &[]);
+        let buffered = super::super::qoder::qoder_sse_to_openai(QODER_SAMPLE, "m", &[]);
         let streamed = feed_qoder(QODER_SAMPLE, &[]);
         assert_eq!(
             summarize(&streamed),
@@ -1451,7 +1454,7 @@ mod tests {
             "结束原因未被纠正: {streamed}"
         );
         // 整段路径必须给出同样的语义
-        let buffered = super::super::qoder_sse_to_openai(
+        let buffered = super::super::qoder::qoder_sse_to_openai(
             QODER_NATIVE_CALL_WITH_STOP,
             "m",
             &["bash".to_string()],

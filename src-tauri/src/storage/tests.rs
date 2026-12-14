@@ -2079,3 +2079,164 @@ fn migrate_dedicated_pools_to_plans_dedupes_bindings_and_drops_unbound_legacy() 
 
     let _ = std::fs::remove_file(&db_path);
 }
+
+/// schema 版本守卫与升级前快照的回归。
+///
+/// 三条硬约束：
+///  1. 全新空库不产生快照（没有可丢的数据）；
+///  2. 版本落后的既有库必须先快照再升级，且快照内容可用；
+///  3. 库由更高版本创建时拒绝打开，且一个字节都不改。
+#[test]
+fn schema_version_guard_snapshots_before_upgrade_and_refuses_downgrade() {
+    fn sandbox(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("qwitch_schema_{tag}_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+    fn snapshots(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut found: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+            .expect("read dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(SCHEMA_SNAPSHOT_PREFIX))
+            })
+            .collect();
+        found.sort();
+        found
+    }
+    fn user_version(db: &QwitchDatabase) -> i64 {
+        db.conn
+            .lock()
+            .expect("lock")
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .expect("user_version")
+    }
+
+    // --- 1. 全新库：直接盖章，不留快照 ---
+    let dir = sandbox("fresh");
+    let db_path = dir.join("qwitch.db");
+    let db = QwitchDatabase::open(&db_path).expect("fresh open");
+    assert_eq!(user_version(&db), SCHEMA_VERSION);
+    assert!(snapshots(&dir).is_empty(), "空库首装不应产生快照");
+    drop(db);
+    // 已是当前版本：再次打开同样不该补快照
+    let db = QwitchDatabase::open(&db_path).expect("reopen");
+    assert_eq!(user_version(&db), SCHEMA_VERSION);
+    assert!(snapshots(&dir).is_empty(), "当前版本重开不应产生快照");
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // --- 2. 版本落后的既有库：先快照，再升级 ---
+    let dir = sandbox("legacy");
+    let db_path = dir.join("qwitch.db");
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+        raw.execute_batch(
+            "CREATE TABLE legacy_probe (id INTEGER PRIMARY KEY, note TEXT);
+             INSERT INTO legacy_probe (id, note) VALUES (1, 'keep-me');",
+        )
+        .expect("seed legacy db");
+    }
+    let db = QwitchDatabase::open(&db_path).expect("legacy open");
+    assert_eq!(user_version(&db), SCHEMA_VERSION, "升级后必须盖章");
+    let snaps = snapshots(&dir);
+    assert_eq!(snaps.len(), 1, "落后版本必须恰好产生一份快照");
+    assert!(
+        snaps[0]
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(&format!("{SCHEMA_SNAPSHOT_PREFIX}0-"))),
+        "快照名应带上旧版本号，实际 {:?}",
+        snaps[0].file_name()
+    );
+    // 快照必须是可打开的完整副本，且带着升级前的数据
+    let snap = rusqlite::Connection::open(&snaps[0]).expect("open snapshot");
+    let note: String = snap
+        .query_row("SELECT note FROM legacy_probe WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .expect("snapshot keeps pre-upgrade rows");
+    assert_eq!(note, "keep-me");
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // --- 3. 更高版本创建的库：拒绝打开且不改动任何文件 ---
+    let dir = sandbox("newer");
+    let db_path = dir.join("qwitch.db");
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+        raw.execute_batch(
+            "CREATE TABLE accounts (id TEXT PRIMARY KEY);
+             PRAGMA user_version = 999;",
+        )
+        .expect("seed newer db");
+    }
+    let before = std::fs::read(&db_path).expect("read before");
+    let err = match QwitchDatabase::open(&db_path) {
+        Ok(_) => panic!("必须拒绝降级打开"),
+        Err(e) => e,
+    };
+    assert!(
+        err.to_string().contains("更高版本"),
+        "错误信息应说明版本不匹配，实际：{err}"
+    );
+    assert!(snapshots(&dir).is_empty(), "拒绝打开时不应产生快照");
+    let after = std::fs::read(&db_path).expect("read after");
+    assert_eq!(before, after, "拒绝打开不得改动数据库文件");
+    let raw = rusqlite::Connection::open(&db_path).expect("reopen raw");
+    let version: i64 = raw
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(version, 999, "版本号不得被旧构建改写");
+    drop(raw);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 快照只保留最新几份，避免每次 schema 升级都永久堆积一份整库副本。
+#[test]
+fn schema_snapshots_are_pruned_to_keep_limit() {
+    let dir = std::env::temp_dir().join(format!("qwitch_schema_prune_{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let db_path = dir.join("qwitch.db");
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+        raw.execute_batch("CREATE TABLE legacy_probe (id INTEGER PRIMARY KEY);")
+            .expect("seed legacy db");
+    }
+    // 造 3 份「旧快照」，mtime 明确早于本次升级、且 old0 最旧，保证淘汰顺序确定
+    for (idx, age_secs) in [10_000u64, 20_000, 30_000].into_iter().enumerate() {
+        let path = dir.join(format!("{SCHEMA_SNAPSHOT_PREFIX}0-old{idx}.db"));
+        std::fs::write(&path, b"old").expect("write fake snapshot");
+        let file = std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open fake snapshot");
+        file.set_modified(
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(age_secs),
+        )
+        .expect("set mtime");
+    }
+    let db = QwitchDatabase::open(&db_path).expect("legacy open");
+    drop(db);
+
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .expect("read dir")
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .filter(|n| n.starts_with(SCHEMA_SNAPSHOT_PREFIX))
+        .collect();
+    names.sort();
+    assert_eq!(
+        names.len(),
+        SCHEMA_SNAPSHOT_KEEP,
+        "快照总数应被裁到保留上限，实际 {names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n.contains("old0")),
+        "最旧的快照必须被淘汰，实际 {names:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

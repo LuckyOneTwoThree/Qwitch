@@ -27,6 +27,20 @@ const CODEARTS_MODE_EXTRA_KEY: &str = "codearts_mode";
 /// LocalSnapshot 形态下承载该标记的文件名。
 const ISOLATED_OAUTH_MARKER_FILE: &str = "isolated_oauth.json";
 
+/// 当前 schema 版本，写入 `PRAGMA user_version`。
+///
+/// 用途有三（`init_schema` 本身仍是幂等的、每次打开都会跑，版本号不改变这一点）：
+///  1. **升级前快照**：版本落后且库里已有数据时，先 `VACUUM INTO` 一份
+///     `qwitch.db.bak-v<旧版本>-<时间戳>`，迁移失败可回退；
+///  2. **降级保护**：版本高于本构建时拒绝打开，避免旧代码写坏新结构的数据；
+///  3. **未来有序迁移的锚点**：新增表结构/索引/启动期数据迁移时 +1，并在此登记
+///     对应步骤，不要再只靠「CREATE IF NOT EXISTS + 幂等加列」堆叠。
+const SCHEMA_VERSION: i64 = 1;
+/// 升级前快照最多保留几份（按修改时间淘汰更旧的）。
+const SCHEMA_SNAPSHOT_KEEP: usize = 3;
+/// 快照文件名前缀，便于扫描与淘汰。
+const SCHEMA_SNAPSHOT_PREFIX: &str = "qwitch.db.bak-v";
+
 fn incoming_codearts_isolated(envelope: &CredentialEnvelope) -> bool {
     match &envelope.payload {
         CredentialPayload::Token { extra, .. } => {
@@ -127,7 +141,9 @@ impl QwitchDatabase {
             conn: Mutex::new(conn),
             db_path: db_path.to_path_buf(),
         };
+        db.guard_schema_version_and_snapshot()?;
         db.init_schema()?;
+        db.stamp_schema_version()?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -139,6 +155,102 @@ impl QwitchDatabase {
             }
         }
         Ok(db)
+    }
+
+    /// 打开前的版本守卫与升级前快照。
+    ///
+    /// - 库由更高版本创建 → 拒绝打开，不改动任何文件（避免旧代码写坏新结构的数据）；
+    /// - 版本落后且库里已有表 → 先 `VACUUM INTO` 一份快照，迁移失败可回退；
+    /// - 全新空库 → 没有可丢的数据，直接跳过。
+    ///
+    /// 快照失败只告警不阻断：`init_schema` 全是幂等建表/加列，快照是兜底而非前置条件，
+    /// 为它把应用变成不可用得不偿失。
+    fn guard_schema_version_and_snapshot(&self) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(StorageError::Validation(format!(
+                "数据库由更高版本的 Qwitch 创建（schema v{version}，当前构建支持到 v{SCHEMA_VERSION}）。\
+                 已保留全部数据文件且未做任何修改，请升级应用后再打开。"
+            )));
+        }
+        if version >= SCHEMA_VERSION {
+            return Ok(());
+        }
+        let has_tables: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                           WHERE type = 'table' AND name NOT LIKE 'sqlite_%')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_tables {
+            return Ok(());
+        }
+
+        let stamp = Utc::now().format("%Y%m%dT%H%M%SZ");
+        let unique = Uuid::new_v4().simple().to_string();
+        let snapshot = self.db_path.with_file_name(format!(
+            "{SCHEMA_SNAPSHOT_PREFIX}{version}-{stamp}-{}.db",
+            &unique[..8]
+        ));
+        // VACUUM INTO 的目标必须尚不存在；路径里的单引号按 SQL 字面量转义。
+        let escaped = snapshot.to_string_lossy().replace('\'', "''");
+        match conn.execute_batch(&format!("VACUUM INTO '{escaped}'")) {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    // 快照含凭据密文与用量账本，权限必须与主库一致
+                    let _ =
+                        std::fs::set_permissions(&snapshot, std::fs::Permissions::from_mode(0o600));
+                }
+                Self::prune_schema_snapshots(self.db_path.parent());
+            }
+            Err(e) => {
+                eprintln!("Qwitch 数据库升级前快照失败（继续启动，但失去回退点）: {e}");
+                let _ = std::fs::remove_file(&snapshot);
+            }
+        }
+        Ok(())
+    }
+
+    /// 淘汰超出保留份数的旧快照（按修改时间保留最新 `SCHEMA_SNAPSHOT_KEEP` 份）。
+    fn prune_schema_snapshots(dir: Option<&Path>) {
+        let Some(dir) = dir else { return };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut snapshots: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(SCHEMA_SNAPSHOT_PREFIX)
+            })
+            .filter_map(|e| {
+                let modified = e.metadata().ok()?.modified().ok()?;
+                Some((modified, e.path()))
+            })
+            .collect();
+        if snapshots.len() <= SCHEMA_SNAPSHOT_KEEP {
+            return;
+        }
+        snapshots.sort_by_key(|(modified, _)| *modified);
+        let remove_count = snapshots.len() - SCHEMA_SNAPSHOT_KEEP;
+        for (_, path) in snapshots.into_iter().take(remove_count) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// 把当前 schema 版本写进 `PRAGMA user_version`。
+    ///
+    /// 只在 `init_schema` 成功之后调用：中途失败时版本号保持落后，下次启动会重新
+    /// 走「快照 + 幂等补齐」，不会把半迁移状态误标成已完成。
+    fn stamp_schema_version(&self) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        // PRAGMA 不支持参数绑定；SCHEMA_VERSION 是编译期整数常量，没有注入面。
+        conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
+        Ok(())
     }
 
     /// 执行一次 PASSIVE checkpoint（不阻塞读者，不强制截断）。

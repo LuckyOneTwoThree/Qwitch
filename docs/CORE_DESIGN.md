@@ -68,7 +68,7 @@
 | 想知道什么 | 看哪里 |
 | --- | --- |
 | 领域模型与枚举 | `src-tauri/src/domain/`（`mod.rs`、`pools.rs`、`api_providers.rs`、`agent_id.rs`） |
-| 表结构、索引与迁移 | `src-tauri/src/storage/mod.rs` |
+| 表结构、索引与迁移 | `src-tauri/src/storage/mod.rs`；schema 版本常量与升级前快照策略见同文件的 `SCHEMA_VERSION` / `guard_schema_version_and_snapshot` |
 | IPC 命令清单 | `src-tauri/src/lib.rs` 的 `generate_handler!`（与 `src-tauri/build.rs` 的 `APP_COMMANDS`、`src-tauri/capabilities/*.json` 对齐，`src-tauri/tests/command_acl.rs` 守护） |
 | 适配器契约与平台抽象 | `src-tauri/src/adapter/mod.rs`、`src-tauri/src/platform/` |
 | 插件 manifest 与执行协议 | [PLUGIN_ARCHITECTURE_DESIGN.md](PLUGIN_ARCHITECTURE_DESIGN.md)；schema 版本常量见 `src-tauri/src/plugins/mod.rs` |

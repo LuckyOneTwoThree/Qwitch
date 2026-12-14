@@ -17,7 +17,7 @@
 | 外部插件 manifest 的 schema 版本 | `src-tauri/src/plugins/mod.rs` 的 `MANIFEST_SCHEMA_VERSION` |
 | IPC 命令清单 | `src-tauri/src/lib.rs` 的 `generate_handler!`（与 `src-tauri/build.rs` 的 `APP_COMMANDS` 一致） |
 | 窗口权限白名单 | `src-tauri/capabilities/default.json`、`tray.json` |
-| 数据库表与索引 | `src-tauri/src/storage/mod.rs` |
+| 数据库表与索引 | `src-tauri/src/storage/mod.rs`；改表结构 / 索引 / 启动期数据迁移时必须递增同文件的 `SCHEMA_VERSION`（落后版本会在升级前自动 `VACUUM INTO` 快照） |
 | 三语词典与错误码 | `src/i18n/locales/{zh-CN,zh-TW,en}/<domain>.ts` |
 | 错误码文档 | `docs/ERROR_CODES.md`（`npm run docs:i18n` 生成，**禁止手改**） |
 

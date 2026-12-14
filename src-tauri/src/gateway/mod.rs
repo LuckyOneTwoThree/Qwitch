@@ -831,7 +831,7 @@ impl GatewayRuntime {
                             latency_ms: 185,
                             detail: format!(
                                 "ERR_GATEWAY_FAILOVER_429|{} / {}s",
-                                first.tier.short_label(),
+                                first.tier.as_str(),
                                 pool.cooldown_seconds
                             ),
                         });
@@ -844,7 +844,7 @@ impl GatewayRuntime {
                             latency_ms: second.last_latency_ms.unwrap_or(560),
                             detail: format!(
                                 "ERR_GATEWAY_TAKEOVER_OK|{} / {}",
-                                second.tier.short_label(),
+                                second.tier.as_str(),
                                 effective_model
                             ),
                         });
@@ -958,7 +958,7 @@ impl GatewayRuntime {
                         } else {
                             format!(
                                 "ERR_GATEWAY_POLICY_HIT|{} / {}",
-                                first.tier.short_label(),
+                                first.tier.as_str(),
                                 effective_model
                             )
                         },

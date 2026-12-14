@@ -46,6 +46,22 @@ describe("模型规格格式化", () => {
     expect(
       formatModelSpecTitle({ contextWindow: 1_000_000, contextSource: "meta" })
     ).toContain("models.dev 理论上限");
+
+    // 档位标签按 key 查词典：英文界面不得漏出后端历史行里的中文 label
+    const en = formatModelSpecTitle(opt, "en");
+    expect(en).toContain("Standard 256K");
+    expect(en).toContain("MAX 1M");
+    expect(en).not.toMatch(/[\u4e00-\u9fff]/);
+    // 未登记的档位 key 回落后端 label
+    expect(
+      formatModelSpecTitle({
+        contextWindow: 256_000,
+        contextWindowTiers: [
+          { key: "ultra", label: "ULTRA", tokens: 256_000 },
+          { key: "max", label: "MAX", tokens: 1_000_000 },
+        ],
+      })
+    ).toContain("分档上下文：ULTRA 256K / MAX 1M");
   });
 
   it("能正确拆分 @max 档位后缀并识别真伪多档位", () => {

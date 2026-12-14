@@ -1,4 +1,4 @@
-import { t } from "../i18n";
+import { t, type MessageKey, type ResolvedLocale } from "../i18n";
 import type { ContextWindowTier } from "../types/pool";
 
 /**
@@ -99,18 +99,33 @@ export function formatModelSpec(opt: ModelSpecInput): string | null {
     : t("model.spec.context", { ctx });
 }
 
-export function formatModelSpecTitle(opt: ModelSpecInput): string | undefined {
+/**
+ * 上下文档位标签：优先按上游档位 key 查词典（`model.tierLabel.<key>`），
+ * 未登记时回落 `label`——历史行里它可能是后端写死的中文。
+ */
+function contextTierLabel(tier: ContextWindowTier, locale?: ResolvedLocale): string {
+  const key = `model.tierLabel.${tier.key}` as MessageKey;
+  const rendered = t(key, undefined, locale);
+  return rendered === key ? tier.label : rendered;
+}
+
+export function formatModelSpecTitle(
+  opt: ModelSpecInput,
+  locale?: ResolvedLocale
+): string | undefined {
   const spec = formatModelSpec(opt);
   if (!spec) return undefined;
 
   const tiers = opt.contextWindowTiers;
   if (tiers && tiers.length > 1) {
     const tierDesc = tiers
-      .map((t) => `${t.label} ${formatTokenCount(t.tokens) ?? t.tokens}`)
+      .map(
+        (tier) => `${contextTierLabel(tier, locale)} ${formatTokenCount(tier.tokens) ?? tier.tokens}`
+      )
       .join(" / ");
     const active = formatTokenCount(opt.contextWindow);
-    const activeNote = active ? t("model.spec.activeTier", { active }) : "";
-    return t("model.spec.tierTitle", { desc: tierDesc, note: activeNote });
+    const activeNote = active ? t("model.spec.activeTier", { active }, locale) : "";
+    return t("model.spec.tierTitle", { desc: tierDesc, note: activeNote }, locale);
   }
 
   if (opt.contextSource === "meta") {

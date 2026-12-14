@@ -388,14 +388,6 @@ impl MemberTier {
         }
     }
 
-    pub fn short_label(self) -> &'static str {
-        match self {
-            Self::T1Primary => "T1 主力",
-            Self::T2Backup => "T2 备选",
-            Self::T3Fallback => "T3 兜底",
-        }
-    }
-
     pub fn rank(self) -> u8 {
         match self {
             Self::T1Primary => 1,

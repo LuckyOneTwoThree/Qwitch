@@ -17,7 +17,7 @@ Qwitch 支持 `zh-CN`、`zh-TW`、`en` 三种语言。所有用户可见文案�
 （`zh-CN.ts` 等）必须登记该域文件，否则文案不生效——`npm run audit:i18n` 会检查这一点。
 
 ```bash
-npm run audit:i18n   # Rust ERR_* 覆盖 + 三语词典质量 + JSX 硬编码中文 + `*_META` 表内嵌中文
+npm run audit:i18n   # Rust ERR_* 覆盖 + 三语词典质量 + JSX 硬编码中文 + `*_META` 表内嵌中文 + Rust 硬编码中文
 npm run docs:i18n    # 生成 docs/ERROR_CODES.md
 npm run verify       # lint + i18n + UI 审计 + 单测 + 构建
 ```
@@ -29,6 +29,7 @@ npm run verify       # lint + i18n + UI 审计 + 单测 + 构建
 3. 英文禁止残留中文；语言名称（`简体中文` / `繁體中文`）是唯一例外。
 4. 动态 key（如 `settings.tab.${id}`）必须加守卫测试，列出所有合法 ID。
 5. 元数据表（`*_META`）只放样式与词典键，可见文案一律走 `t()`——表内内嵌中文会被 `npm run audit:i18n` 拦下。
+6. Rust 侧同样受 `npm run audit:i18n` 约束：见 §3 的「Rust 侧硬编码中文」。
 
 ## 3. 后端错误码协议
 
@@ -44,6 +45,19 @@ ERR_<CODE>|<detail>     // | 后是技术细节
 - 组合消息可以嵌套 `ERR_*`，`localizeBackendError` 会递归渲染到第 3 层。
 - 统一错误码 `ERR_UNIFIED_*` 走 `unifiedErrors.ts`，不要重复加词典键。
 - 内部日志、解析关键字、测试夹具、持久化标签（如自动账号名）不纳入 UI 文案迁移。
+- detail 里不要拼中文成品串：需要展示的枚举值给语言无关 slug（如 `t1_primary`），由前端查词典渲染。
+
+### Rust 侧硬编码中文
+
+`scripts/rust-i18n-audit.mjs` 扫描 `src-tauri/src` 的中文字面量，允许类别只有四类：
+
+1. 测试代码（`#[cfg(test)]` 项、`*_tests.rs` / `tests.rs`、`probe_support.rs`）；
+2. 日志宏实参（`eprintln!` / `println!` / `log::` / `tracing!` 等）；
+3. 原生层词典 `src-tauri/src/i18n.rs`（托盘菜单 / 信任对话框）；
+4. 与上游原文做比较或替换的解析关键字（`.contains(` / `.starts_with(` / `==` 等）。
+
+其余字面量必须在基线 `scripts/rust-i18n-baseline.json` 里。基线是棘轮：存量登记在册，
+新增即失败；迁移掉一条后运行 `node scripts/rust-i18n-audit.mjs --update` 收紧。
 
 ## 4. 术语表
 

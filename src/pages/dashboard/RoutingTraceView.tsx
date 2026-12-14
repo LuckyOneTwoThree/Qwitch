@@ -30,24 +30,12 @@ import {
   resolveMemberTierShortLabel,
   splitScopedModelId,
 } from "../../data/mockPoolData";
+import { localizeRoutingText } from "../../domain/routingText";
 import { formatModelIdForDisplay, getToolBrandMeta, getToolDisplayOrder } from "../../domain/toolRegistry";
 import type { RoutingTraceItem, TargetAgentId } from "../../types/pool";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../../components/AgentBrandIcon";
 import { GatewayUsagePanel } from "../../components/usage/GatewayUsagePanel";
 import { t as translate, useI18n } from "../../i18n";
-import { localizeBackendError } from "../../i18n/backendErrors";
-
-/** attempt.detail / finalAccountLabel 可能由后端 ERR_GATEWAY_* 码拼接而成，逐段按当前语种渲染。 */
-function localizeRoutingText(raw: string): string {
-  const bySegment = raw
-    .split(" | ")
-    .map((segment) => localizeBackendError(segment.trim()))
-    .join(" | ");
-  // 兼容嵌套码（如 401 原因里再嵌一个 ERR_GATEWAY_* 码）
-  return bySegment.replace(/ERR_GATEWAY_[A-Z_]+(?:\|[^|]+)?/g, (token) =>
-    localizeBackendError(token)
-  );
-}
 
 /** 路由观测页的状态筛选口径：全部 / 直接命中 / Failover 接管 / 失败。 */
 type RoutingStatusFilter = "all" | "failover_success" | "failed" | "success";

@@ -270,17 +270,6 @@ fn magpie_provider_cache_paths() -> Vec<PathBuf> {
     paths
 }
 
-fn context_tier_label(key: &str) -> String {
-    match key.trim().to_ascii_lowercase().as_str() {
-        "dev" => "标准".to_string(),
-        "max" => "MAX".to_string(),
-        "lite" => "轻量".to_string(),
-        "pro" => "Pro".to_string(),
-        "solo" => "SOLO".to_string(),
-        _ => key.trim().to_string(),
-    }
-}
-
 /// 解析多档位上下文窗口对象（如 Trae `{"dev": 256000, "max": 1000000}`），按 tokens 升序去重。
 fn parse_context_window_tiers(val: &Value) -> Vec<ContextWindowTier> {
     let Some(map) = val.as_object() else {
@@ -297,7 +286,9 @@ fn parse_context_window_tiers(val: &Value) -> Vec<ContextWindowTier> {
             continue;
         };
         tiers.push(ContextWindowTier {
-            label: context_tier_label(&key),
+            // label 保持语言无关（上游档位 key），展示侧按 key 查词典；
+            // 写死中文会让英文界面直接漏出。
+            label: key.clone(),
             key,
             tokens,
         });

@@ -25,6 +25,7 @@ import type {
   TargetAgentId,
 } from "../../types/pool";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../AgentBrandIcon";
+import { localizeRoutingText } from "../../domain/routingText";
 import { getAgentDisplayName } from "../../domain/toolRegistry";
 import { useI18n, type MessageKey } from "../../i18n";
 
@@ -500,7 +501,7 @@ export function PoolSimulationModal({
                         )}
                       </div>
                       <p className="mt-0.5 text-label-xs text-zinc-600 dark:text-zinc-400">
-                        {att.detail}
+                        {localizeRoutingText(att.detail)}
                       </p>
                     </div>
                   </div>

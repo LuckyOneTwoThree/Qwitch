@@ -11,6 +11,9 @@ pub mod scheduler;
 pub mod storage;
 pub mod update;
 
+#[cfg(test)]
+mod probe_support;
+
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::{

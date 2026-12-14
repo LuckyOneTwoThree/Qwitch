@@ -150,6 +150,14 @@ pub enum IrPart {
   - Rust 侧验证后反向合并入 `CredentialEnvelope`，经 `AES-256-GCM(AAD)` 更新 `qwitch.db`。
 - **安全复用**：继续走 Qwitch [adapter/external.rs](../src-tauri/src/adapter/external.rs) 机制——目录内容 SHA-256 哈希绑定、原生系统弹窗一次性信任票据、环境变量严格白名单（仅透传 `PATH`/`HOME`/`TMPDIR` 等必需变量，绝不透传无关凭据）。
 
+### 3.5 私有协议链路的测试分层与真机探针
+
+私有协议链路的回归分三层，越往上越接近真实、越不能进 CI：
+
+1. **转换层 golden**（CI）：`src-tauri/tests/fixtures/sse/` 下录制的上游 SSE 样本 → 归一化后的客户端 golden 逐字节比对，锁住「协议形状不变」。
+2. **进程内全链路冒烟**（CI）：起真实网关（真实库 + 号池）指向本地假上游，走完「HTTP 接入 → 路由 → 调度 → 出口请求构造 → SSE 转换 → 客户端帧」。只覆盖**允许自定义 `base_url`** 的出口；码道（上游域名与签名固定）与豆包工作（固定域名 + 会话握手）没有注入缝，只做第 1 层覆盖。
+3. **真机探针**（手动，`#[ignore]`）：`probe_real_*` 测试读本机真实数据目录的库与主密钥、访问真实上游并消耗少量额度，用于核对「上游到底流不流式」这类线上行为。前置与用法见 `src-tauri/src/probe_support.rs`，串行执行用 `scripts/run-real-probes.sh`。
+
 ---
 
 ## 4. 上游订阅接入矩阵与约束

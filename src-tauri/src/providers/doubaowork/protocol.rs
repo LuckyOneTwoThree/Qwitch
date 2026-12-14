@@ -3348,23 +3348,13 @@ mod tests {
     ///
     /// 用法：`cargo test --lib probe_real_doubaowork_raw_upstream -- --ignored --nocapture --test-threads=1`
     #[tokio::test]
-    #[ignore = "需要本机真实账号与外网，手动执行"]
+    #[ignore = "真机探针：需本机真实账号与外网，手动执行（见 crate::probe_support）"]
     async fn probe_real_doubaowork_raw_upstream_chunk_timing() {
         use futures_util::StreamExt;
-        let home = std::env::var("HOME").unwrap_or_default();
-        let data_dir =
-            std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
-        let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
-        let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&key_bytes);
-        let db = crate::storage::QwitchDatabase::open(&data_dir.join("qwitch.db")).expect("开库");
-        let account_id = std::env::var("QWITCH_PROBE_ACCOUNT")
-            .unwrap_or_else(|_| "90071627-c300-4805-97db-8bdb37a88d13".to_string());
-        let cred = db
-            .get_account_credential(&key, &account_id)
-            .expect("取豆包工作凭据")
-            .1;
+        let ctx = crate::probe_support::ProbeContext::open(
+            "probe_real_doubaowork_raw_upstream_chunk_timing",
+        );
+        let (account_id, cred) = ctx.credential("doubaowork");
         let cookie_header = DoubaoWorkAdapter::extract_cookie_header(&cred).expect("取 cookie");
         let client = crate::adapter::common::long_running_http_client();
         let state = ensure_session_state(client, &account_id, &cookie_header).await;
@@ -3457,22 +3447,11 @@ mod tests {
     ///
     /// 用法：`cargo test --lib probe_real_doubaowork_egress_frame_timing -- --ignored --nocapture --test-threads=1`
     #[tokio::test]
-    #[ignore = "需要本机真实账号与外网，手动执行"]
+    #[ignore = "真机探针：需本机真实账号与外网，手动执行（见 crate::probe_support）"]
     async fn probe_real_doubaowork_egress_frame_timing() {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let data_dir =
-            std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
-        let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
-        let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&key_bytes);
-        let db = crate::storage::QwitchDatabase::open(&data_dir.join("qwitch.db")).expect("开库");
-        let account_id = std::env::var("QWITCH_PROBE_ACCOUNT")
-            .unwrap_or_else(|_| "90071627-c300-4805-97db-8bdb37a88d13".to_string());
-        let cred = db
-            .get_account_credential(&key, &account_id)
-            .expect("取豆包工作凭据")
-            .1;
+        let ctx =
+            crate::probe_support::ProbeContext::open("probe_real_doubaowork_egress_frame_timing");
+        let (account_id, cred) = ctx.credential("doubaowork");
         let member = PoolMember {
             id: format!("pm-probe-{}", &Uuid::new_v4().simple().to_string()[..10]),
             account_id: account_id.clone(),

@@ -2364,6 +2364,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// WorkBuddy 私有出口的端到端冒烟：HTTP 接入 → 路由 → 调度 → `/v2/chat/completions`
+    /// 请求构造（整套 WorkBuddy 客户端头 + body 清洗）→ SSE 转换 → 客户端帧。
+    ///
+    /// 上游样本取自 `tests/fixtures/sse/upstream/workbuddy.txt`（与 golden 同一份录制），
+    /// 断言客户端拿到的是 OpenAI Chat 形状的增量帧、收尾原因与 usage。
+    #[tokio::test]
+    async fn gateway_workbuddy_streams_and_converts_real_sse_shape() {
+        let mock = MockServer::start().await;
+        let upstream = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sse/upstream/workbuddy.txt"),
+        )
+        .expect("读 workbuddy 上游样本");
+        Mock::given(method("POST"))
+            .and(path("/v2/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(upstream),
+            )
+            .mount(&mock)
+            .await;
+        let (_db, rt, port, root, model_id) =
+            spawn_gateway_with_custom_account("workbuddy", "workbuddy-x", mock.uri(), "workbuddy")
+                .await;
+        let resp = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .bearer_auth("qwitch-bind-opencode")
+            .json(&json!({"model": model_id, "stream": true, "messages": [{"role": "user", "content": "hi"}]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let body = resp.text().await.unwrap();
+        assert!(body.contains("chat.completion.chunk"), "body: {body}");
+        assert!(body.contains("你好"), "body: {body}");
+        assert!(body.contains("世界"), "body: {body}");
+        assert!(body.contains("\"finish_reason\":\"stop\""), "body: {body}");
+        assert!(body.contains("\"total_tokens\":18"), "body: {body}");
+        assert!(body.trim_end().ends_with("data: [DONE]"), "body: {body}");
+        rt.stop_server();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn classifies_auth_expired_responses() {
         // 华为云 APIG.0301 两条真实文案（signature fail / access key not found）
@@ -4044,22 +4087,10 @@ mod tests {
     /// 默认跳过（手动跑：`cargo test --lib probe_real_trae -- --ignored --nocapture`）：
     /// 会访问真实上游并消耗一点账号额度。
     #[tokio::test]
-    #[ignore = "需要本机真实账号与外网，手动执行"]
+    #[ignore = "真机探针：需本机真实账号与外网，手动执行（见 crate::probe_support）"]
     async fn probe_real_trae_upstream_frame_timing() {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let data_dir =
-            std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
-        let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
-        let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&key_bytes);
-        let db = crate::storage::QwitchDatabase::open(&data_dir.join("qwitch.db")).expect("开库");
-        let account_id = std::env::var("QWITCH_PROBE_ACCOUNT")
-            .unwrap_or_else(|_| "56d555ba-4a98-4ec3-a25c-2463cbefd63b".to_string());
-        let cred = db
-            .get_account_credential(&key, &account_id)
-            .expect("取 Trae 凭据")
-            .1;
+        let ctx = crate::probe_support::ProbeContext::open("probe_real_trae_upstream_frame_timing");
+        let (account_id, cred) = ctx.credential("trae_cn");
         let member = crate::domain::PoolMember {
             id: "probe".into(),
             account_id: account_id.clone(),
@@ -4127,22 +4158,11 @@ mod tests {
     ///
     /// 与 Trae 探针对照：Qoder 的上游是 OpenAI 形状的 chunk，理论上是真流式。
     #[tokio::test]
-    #[ignore = "需要本机真实账号与外网，手动执行"]
+    #[ignore = "真机探针：需本机真实账号与外网，手动执行（见 crate::probe_support）"]
     async fn probe_real_qoder_upstream_frame_timing() {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let data_dir =
-            std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
-        let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
-        let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&key_bytes);
-        let db = crate::storage::QwitchDatabase::open(&data_dir.join("qwitch.db")).expect("开库");
-        let account_id = std::env::var("QWITCH_PROBE_ACCOUNT")
-            .unwrap_or_else(|_| "54d7c8ea-cda8-43c8-9ff9-9f6278a4cfc4".to_string());
-        let cred = db
-            .get_account_credential(&key, &account_id)
-            .expect("取 Qoder 凭据")
-            .1;
+        let ctx =
+            crate::probe_support::ProbeContext::open("probe_real_qoder_upstream_frame_timing");
+        let (account_id, cred) = ctx.credential("qoder_cn");
         let member = crate::domain::PoolMember {
             id: "probe".into(),
             account_id: account_id.clone(),
@@ -4219,23 +4239,12 @@ mod tests {
     ///   再怎么做逐帧转换也救不了；
     /// - 若原始分块是分散的 → 是网关侧的问题。
     #[tokio::test]
-    #[ignore = "需要本机真实账号与外网，手动执行"]
+    #[ignore = "真机探针：需本机真实账号与外网，手动执行（见 crate::probe_support）"]
     async fn probe_real_trae_raw_upstream_chunk_timing() {
         use futures_util::StreamExt;
-        let home = std::env::var("HOME").unwrap_or_default();
-        let data_dir =
-            std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
-        let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
-        let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&key_bytes);
-        let db = crate::storage::QwitchDatabase::open(&data_dir.join("qwitch.db")).expect("开库");
-        let account_id = std::env::var("QWITCH_PROBE_ACCOUNT")
-            .unwrap_or_else(|_| "56d555ba-4a98-4ec3-a25c-2463cbefd63b".to_string());
-        let cred = db
-            .get_account_credential(&key, &account_id)
-            .expect("取 Trae 凭据")
-            .1;
+        let ctx =
+            crate::probe_support::ProbeContext::open("probe_real_trae_raw_upstream_chunk_timing");
+        let (_account_id, cred) = ctx.credential("trae_cn");
         use crate::adapter::trae::TraeAdapter;
         let (token_opt, custom_base, _extra) = extract_bearer_and_base_url(&cred);
         let token = token_opt.expect("token");
@@ -4345,18 +4354,12 @@ mod tests {
     /// 用途：一次性回答「除 Trae 外，其他出口还有没有『正文一次性出现』的问题」。
     /// 判据：首个正文帧的时刻 ≪ 总耗时 ⇒ 逐帧；两者接近 ⇒ 整段缓冲。
     #[tokio::test]
-    #[ignore = "需要本机真实账号与外网，手动执行"]
+    #[ignore = "真机探针：需本机真实账号与外网，手动执行（见 crate::probe_support）"]
     async fn probe_real_gateway_egress_stream_timing() {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let data_dir =
-            std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
-        let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
-        let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&key_bytes);
-        let db = Arc::new(
-            crate::storage::QwitchDatabase::open(&data_dir.join("qwitch.db")).expect("开库"),
-        );
+        let ctx =
+            crate::probe_support::ProbeContext::open("probe_real_gateway_egress_stream_timing");
+        let key = ctx.master_key;
+        let db = Arc::new(ctx.db);
         let rt = Arc::new(GatewayRuntime::new());
         rt.inner.lock().unwrap().port = 0;
         let port = rt
@@ -4447,18 +4450,11 @@ mod tests {
     /// 用途：正文「一次性到达」时，要看上游到底发了什么帧、是什么形状。
     /// 用法：QWITCH_PROBE_MODEL=minimax_code_cn/minimax-m3.1-flash cargo test --lib probe_real_gateway_frames -- --ignored --nocapture
     #[tokio::test]
-    #[ignore = "需要本机真实账号与外网，手动执行"]
+    #[ignore = "真机探针：需本机真实账号与外网，手动执行（见 crate::probe_support）"]
     async fn probe_real_gateway_frames() {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let data_dir =
-            std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
-        let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
-        let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&key_bytes);
-        let db = Arc::new(
-            crate::storage::QwitchDatabase::open(&data_dir.join("qwitch.db")).expect("开库"),
-        );
+        let ctx = crate::probe_support::ProbeContext::open("probe_real_gateway_frames");
+        let key = ctx.master_key;
+        let db = Arc::new(ctx.db);
         let rt = Arc::new(GatewayRuntime::new());
         rt.inner.lock().unwrap().port = 0;
         let port = rt
@@ -5136,18 +5132,13 @@ mod tests {
     ///
     /// 用法：`cargo test --lib probe_real_gateway_model_catalog -- --ignored --nocapture --test-threads=1`
     #[tokio::test]
-    #[ignore = "需要本机真实账号与外网，手动执行"]
+    #[ignore = "真机探针：需本机真实账号与外网，手动执行（见 crate::probe_support）"]
     async fn probe_real_gateway_model_catalog_consistency() {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let data_dir =
-            std::path::PathBuf::from(format!("{home}/Library/Application Support/qwitch"));
-        let key_hex = std::fs::read_to_string(data_dir.join("master.key")).expect("读 master.key");
-        let key_bytes = hex::decode(key_hex.trim()).expect("master.key 必须是 hex");
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&key_bytes);
-        let db = Arc::new(
-            crate::storage::QwitchDatabase::open(&data_dir.join("qwitch.db")).expect("开库"),
+        let ctx = crate::probe_support::ProbeContext::open(
+            "probe_real_gateway_model_catalog_consistency",
         );
+        let key = ctx.master_key;
+        let db = Arc::new(ctx.db);
         let rt = Arc::new(GatewayRuntime::new());
         rt.inner.lock().unwrap().port = 0;
         let port = rt
@@ -5192,7 +5183,7 @@ mod tests {
         }
 
         // opencode 配置里写入的模型 key
-        let cfg_path = std::path::PathBuf::from(&home).join(".config/opencode/opencode.jsonc");
+        let cfg_path = crate::probe_support::home_dir().join(".config/opencode/opencode.jsonc");
         if let Ok(raw) = std::fs::read_to_string(&cfg_path) {
             if let Ok(doc) = crate::plugins::ingress::common::parse_jsonc_lenient(&raw) {
                 let configured: Vec<String> = doc
@@ -5217,7 +5208,7 @@ mod tests {
         }
 
         // Codex 的模型目录文件
-        let catalog = std::path::PathBuf::from(&home).join(".codex/qwitch_models.json");
+        let catalog = crate::probe_support::home_dir().join(".codex/qwitch_models.json");
         if let Ok(raw) = std::fs::read_to_string(&catalog) {
             if let Ok(doc) = serde_json::from_str::<Value>(&raw) {
                 let slugs: Vec<String> = doc

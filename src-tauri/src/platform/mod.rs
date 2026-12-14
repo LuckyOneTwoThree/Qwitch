@@ -12,6 +12,16 @@ const KEYRING_SERVICE: &str = "dev.qwitch.app";
 const LEGACY_KEYRING_SERVICE: &str = "dev.quiver.app";
 const KEYRING_MASTER_USER: &str = "master_key_v1";
 
+/// 本次构建是否来自「已签名发布」流程（build.rs 依据 `QWITCH_SIGNED` 注入）。
+///
+/// 签名版的钥匙串 ACL 绑定签名身份，覆盖升级不会失效，因此新装不再把主密钥
+/// 明文镜像落盘；未签名构建保持既有行为（macOS 保留 0600 兜底镜像）。
+///
+/// 用函数而不是 `const`：`env!` 与字符串字面量的比较在 const 语境下尚未稳定。
+fn signed_build() -> bool {
+    env!("QWITCH_SIGNED") == "1"
+}
+
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -1362,6 +1372,17 @@ impl NativePlatformHost {
         persistent: bool,
         expectation: &KeyExpectation,
     ) -> Result<[u8; 32], HostError> {
+        Self::get_or_create_master_key_with_flags(data_dir, persistent, expectation, signed_build())
+    }
+
+    /// `signed_build` 显式入参而不是直接读编译期常量：单测需要在同一个测试里
+    /// 同时覆盖「已签名 / 未签名」两种镜像策略，编译期常量无法在测试中切换。
+    fn get_or_create_master_key_with_flags(
+        data_dir: &Path,
+        persistent: bool,
+        expectation: &KeyExpectation,
+        signed_build: bool,
+    ) -> Result<[u8; 32], HostError> {
         let key_file = data_dir.join("master.key");
 
         // 原子写入明文密钥副本：临时文件（0600）→ fsync → rename。
@@ -1395,10 +1416,15 @@ impl NativePlatformHost {
         };
         // 兜底镜像：钥匙串托管成功后是否**保留**一份 0600 明文副本，按平台区分。
         //
-        // - macOS：保留。本项目暂不做代码签名，每次覆盖升级都会让钥匙串 ACL 失效，
-        //   用户若在弹窗中误点「拒绝」，或重装系统/清理钥匙串，主密钥将再无副本，
-        //   全部账号凭据永久不可恢复（见 verify_or_init_key_fingerprint 的拒启分支）。
+        // - macOS 未签名构建：保留。本项目默认不做代码签名，每次覆盖升级都会让钥匙串
+        //   ACL 失效，用户若在弹窗中误点「拒绝」，或重装系统/清理钥匙串，主密钥将再无
+        //   副本，全部账号凭据永久不可恢复（见 verify_or_init_key_fingerprint 的拒启分支）。
         //   保留镜像后，钥匙串失效时仍可正常启动；镜像本身仍受 0600 文件权限保护。
+        // - macOS 已签名构建（QWITCH_SIGNED=1）：**不再新增**明文镜像。签名后钥匙串 ACL
+        //   绑定签名身份、覆盖升级不再失效，镜像的唯一存在理由消失；而「同用户进程可读
+        //   master.key + qwitch.db」等于把静态加密降级成裸文件权限，备份/同步工具还会
+        //   把密钥一并带出本机。已存在的历史镜像**继续维护**（保持与钥匙串一致），
+        //   主动删除等于赌钥匙串永不丢失——那是不可逆的可用性让渡，留给用户显式决定。
         // - Windows / Linux：不保留。Credential Manager 与 Secret Service 随用户配置
         //   持久化，覆盖升级不会使其失效；此时再把主密钥明文落盘，收益极低而风险变高
         //   （同机其他账户可读，备份/同步工具会把密钥带出本机）。只在钥匙串**不可用**
@@ -1408,6 +1434,10 @@ impl NativePlatformHost {
         let keep_backup_copy = |hex_key: &str| {
             #[cfg(target_os = "macos")]
             {
+                if signed_build && !key_file.exists() {
+                    // 已签名构建的新装：钥匙串已是唯一权威来源，不落明文副本
+                    return;
+                }
                 if let Err(e) = write_key_file(&key_file, hex_key) {
                     // 镜像写入失败不应阻断启动：钥匙串已是有效来源
                     eprintln!("Qwitch 主密钥兜底副本写入失败（不影响本次启动）: {e}");
@@ -1415,7 +1445,7 @@ impl NativePlatformHost {
             }
             #[cfg(not(target_os = "macos"))]
             {
-                let _ = hex_key;
+                let _ = (hex_key, signed_build);
             }
         };
         let persist_in_keyring = |kr: &Entry, hex_key: &str| -> bool {
@@ -3086,6 +3116,60 @@ disabled services = {
                 .expect("legacy keyring fallback should recover correct key");
         assert_eq!(recovered, correct_key);
         let _ = std::fs::remove_dir_all(&dir);
+
+        // --- 场景 9：已签名构建（QWITCH_SIGNED=1）新装不得落明文主密钥镜像 ---
+        // 签名后钥匙串 ACL 绑定签名身份，覆盖升级不再失效，镜像的唯一存在理由消失；
+        // 而「同用户进程可读 master.key + qwitch.db」等于把静态加密降级成裸文件权限。
+        #[cfg(target_os = "macos")]
+        {
+            fake_store().lock().unwrap().clear();
+            let dir = temp_data_dir("signed_fresh");
+            let signed_exp = KeyExpectation::default();
+            let key_signed = NativePlatformHost::get_or_create_master_key_with_flags(
+                &dir,
+                true,
+                &signed_exp,
+                true,
+            )
+            .expect("signed first boot");
+            assert!(
+                !dir.join("master.key").exists(),
+                "已签名构建的新装不得落明文主密钥镜像"
+            );
+            // 镜像缺席不影响正常路径：重启仍必须从钥匙串取回同一主密钥
+            let key_signed_again = NativePlatformHost::get_or_create_master_key_with_flags(
+                &dir,
+                true,
+                &signed_exp,
+                true,
+            )
+            .expect("signed restart");
+            assert_eq!(key_signed, key_signed_again);
+            let _ = std::fs::remove_dir_all(&dir);
+
+            // --- 场景 10：已签名构建遇到历史镜像 → 继续维护，不删除也不放任变旧 ---
+            fake_store().lock().unwrap().clear();
+            let dir = temp_data_dir("signed_legacy_mirror");
+            let legacy_mirror_key = [11u8; 32];
+            std::fs::write(dir.join("master.key"), hex::encode(legacy_mirror_key)).unwrap();
+            std::fs::write(dir.join("qwitch.db"), b"placeholder").unwrap();
+            let key_migrated = NativePlatformHost::get_or_create_master_key_with_flags(
+                &dir,
+                true,
+                &KeyExpectation::default(),
+                true,
+            )
+            .expect("signed migrate");
+            assert_eq!(key_migrated, legacy_mirror_key);
+            assert_eq!(
+                std::fs::read_to_string(dir.join("master.key"))
+                    .unwrap()
+                    .trim(),
+                hex::encode(legacy_mirror_key),
+                "历史镜像必须保持与钥匙串一致：既不能被删除，也不能留下过期内容"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
 
         // 恢复 mock，避免影响后续可能使用 keyring 的测试
         keyring::set_default_credential_builder(keyring::mock::default_credential_builder());

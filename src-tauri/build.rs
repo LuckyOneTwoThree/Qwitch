@@ -106,6 +106,21 @@ fn main() {
         "export_gateway_usage_csv_cmd",
     ];
 
+    // 「已签名发布构建」标志：签名版的钥匙串 ACL 绑定签名身份，覆盖升级不会失效，
+    // 因此不再需要把主密钥明文镜像落盘（见 platform/mod.rs 的 keep_backup_copy）。
+    // 未设置时按未签名处理，行为与现状完全一致。
+    println!("cargo:rerun-if-env-changed=QWITCH_SIGNED");
+    let signed = std::env::var("QWITCH_SIGNED")
+        .map(|v| {
+            let v = v.trim();
+            v == "1" || v.eq_ignore_ascii_case("true")
+        })
+        .unwrap_or(false);
+    println!(
+        "cargo:rustc-env=QWITCH_SIGNED={}",
+        if signed { "1" } else { "0" }
+    );
+
     let attributes = tauri_build::Attributes::new()
         .app_manifest(tauri_build::AppManifest::new().commands(APP_COMMANDS));
 

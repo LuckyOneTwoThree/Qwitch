@@ -172,6 +172,9 @@ jobs:
       - name: Build arm64 bundles (macOS signed & notarized)
         if: vars.MACOS_SIGNING_ENABLED == 'true'
         env:
+          # 告诉 build.rs 这是签名构建：签名后钥匙串 ACL 绑定签名身份、覆盖升级不再失效，
+          # 主密钥不再需要落 0600 明文镜像（未签名构建保持既有兜底行为）。
+          QWITCH_SIGNED: "1"
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -213,6 +216,8 @@ jobs:
       - name: Build x64 bundles (macOS signed & notarized)
         if: vars.MACOS_SIGNING_ENABLED == 'true'
         env:
+          # 同 arm64：签名构建不再落主密钥明文镜像
+          QWITCH_SIGNED: "1"
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}

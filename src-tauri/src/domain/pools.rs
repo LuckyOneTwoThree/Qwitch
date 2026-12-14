@@ -2575,4 +2575,251 @@ mod tests {
         );
         assert_eq!(deduped[0].max_output_tokens, Some(32_768));
     }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ExposedGoldenFixture {
+        note: String,
+        now_ms: i64,
+        display_names: std::collections::BTreeMap<String, String>,
+        /// 内置厂商（规范 id 与历史别名）在后端的静态显示名。
+        /// 前端展示名走 i18n 词典，允许按语言不同；比对时只把这一段替换成占位符，
+        /// 池名前缀、撞车后缀与模型名仍逐字节比对。
+        tool_display_names: std::collections::BTreeMap<String, String>,
+        cases: Vec<ExposedGoldenCase>,
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ExposedGoldenCase {
+        name: String,
+        agent_id: TargetAgentId,
+        mounted_pool_ids: Vec<String>,
+        default_model_key: Option<String>,
+        pools: Vec<AccountPool>,
+        expected: Vec<AgentExposedModel>,
+    }
+
+    fn golden_pool(id: &str, slug: &str, name: &str, model_ids: &[&str]) -> AccountPool {
+        let model_policies = model_ids
+            .iter()
+            .map(|model_id| PoolModelPolicy {
+                model_id: (*model_id).to_string(),
+                enabled: true,
+                fallback_model_id: None,
+                claude_alias_id: None,
+                default_thinking: None,
+            })
+            .collect();
+        let members = model_ids
+            .iter()
+            .enumerate()
+            .map(|(idx, model_id)| {
+                let (scoped_tid, _bare) = split_scoped_model_id(model_id);
+                PoolMember {
+                    id: format!("m{idx}"),
+                    account_id: format!("acc-{idx}"),
+                    tool_id: scoped_tid.unwrap_or("custom_api_key").to_string(),
+                    label: format!("成员 {idx}"),
+                    uid_masked: "u".into(),
+                    supported_models: vec![(*model_id).to_string()],
+                    tier: MemberTier::T1Primary,
+                    channel: UpstreamChannel::OpencodeBridge,
+                    enabled: true,
+                    priority: idx,
+                    quota_percent: 80,
+                    quota_text: "".into(),
+                    quota_sort_value: 80.0,
+                    cooldown_until_ms: None,
+                    is_active_on_client: Some(false),
+                    account_status: Some("active".into()),
+                    code_arts_mode: None,
+                    last_latency_ms: Some(400),
+                }
+            })
+            .collect();
+        AccountPool {
+            id: id.into(),
+            slug: slug.into(),
+            name: name.into(),
+            description: "".into(),
+            scene_tag: "Agent".into(),
+            enabled: true,
+            strategy: PoolStrategy::Order,
+            affinity_mode: AffinityMode::AutoCache,
+            skip_active_client_account: false,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: true,
+            fallback_api_key_enabled: true,
+            model_policies,
+            members,
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: "".into(),
+        }
+    }
+
+    fn build_exposed_models_golden() -> ExposedGoldenFixture {
+        let now_ms = 1_000;
+        let display_names: std::collections::BTreeMap<String, String> = [
+            ("api_custom_a", "同名厂商"),
+            ("api_custom_b", "同名厂商"),
+            ("api_custom_c", "书生"),
+        ]
+        .into_iter()
+        .map(|(id, name)| (id.to_string(), name.to_string()))
+        .collect();
+        let resolve = |tid: &str| {
+            display_names
+                .get(tid)
+                .cloned()
+                .unwrap_or_else(|| tool_display_name(tid))
+        };
+        let tool_display_names: std::collections::BTreeMap<String, String> =
+            crate::providers::all()
+                .iter()
+                .flat_map(|provider| {
+                    std::iter::once((provider.id.to_string(), provider.display_name.to_string()))
+                        .chain(
+                            provider.aliases.iter().map(|alias| {
+                                (alias.to_string(), provider.display_name.to_string())
+                            }),
+                        )
+                })
+                .collect();
+
+        let mut cases = Vec::new();
+        let mut push_case = |name: &str,
+                             agent_id: TargetAgentId,
+                             pools: Vec<AccountPool>,
+                             default_model_key: Option<String>| {
+            let mounted_pool_ids: Vec<String> = pools.iter().map(|p| p.id.clone()).collect();
+            let expected = compute_ingress_exposed_models_with(
+                Some(agent_id),
+                &mounted_pool_ids,
+                default_model_key.as_deref(),
+                &pools,
+                now_ms,
+                &resolve,
+            );
+            cases.push(ExposedGoldenCase {
+                name: name.into(),
+                agent_id,
+                mounted_pool_ids,
+                default_model_key,
+                pools,
+                expected,
+            });
+        };
+
+        push_case(
+            "builtin-two-tools",
+            TargetAgentId::Opencode,
+            vec![golden_pool(
+                "pool-1",
+                "coding",
+                "主力池",
+                &["workbuddy/deepseek-v4-pro", "qoder_cn/deepseek-v4-pro"],
+            )],
+            None,
+        );
+        push_case(
+            "same-model-in-two-pools",
+            TargetAgentId::Opencode,
+            vec![
+                golden_pool("pool-1", "coding", "主力池", &["workbuddy/deepseek-v4-pro"]),
+                golden_pool("pool-2", "backup", "备用池", &["workbuddy/deepseek-v4-pro"]),
+            ],
+            None,
+        );
+        push_case(
+            "api-provider-display-prefix",
+            TargetAgentId::Opencode,
+            vec![golden_pool(
+                "pool-3",
+                "api",
+                "API 池",
+                &["api_custom_c/golden-model"],
+            )],
+            None,
+        );
+        push_case(
+            "duplicate-display-names",
+            TargetAgentId::Opencode,
+            vec![golden_pool(
+                "pool-4",
+                "api-dup",
+                "同名池",
+                &["api_custom_a/golden-model", "api_custom_b/golden-model"],
+            )],
+            None,
+        );
+        push_case(
+            "unscoped-model",
+            TargetAgentId::Opencode,
+            vec![golden_pool("pool-5", "bare", "裸模型池", &["golden-model"])],
+            None,
+        );
+        push_case(
+            "claude-desktop-alias",
+            TargetAgentId::ClaudeDesktop,
+            vec![golden_pool(
+                "pool-6",
+                "claude",
+                "Claude 池",
+                &["workbuddy/claude-sonnet-4.6", "workbuddy/golden-model"],
+            )],
+            None,
+        );
+        push_case(
+            "explicit-default-model-key",
+            TargetAgentId::Opencode,
+            vec![golden_pool(
+                "pool-7",
+                "default",
+                "默认池",
+                &["workbuddy/deepseek-v4-pro", "qoder_cn/glm-5.3"],
+            )],
+            Some(make_default_model_key("pool-7", "qoder_cn/glm-5.3")),
+        );
+
+        ExposedGoldenFixture {
+            note: "对外暴露模型的跨端契约：由 Rust 实现生成，前端 `src/data/mockPoolData.golden.test.ts` 用同一份输入复算并逐字段比对。改实现后用 QWITCH_WRITE_EXPOSED_GOLDEN=1 重新生成并人工 diff。".into(),
+            now_ms,
+            display_names,
+            tool_display_names,
+            cases,
+        }
+    }
+
+    /// 跨端契约：对外暴露模型（`/v1/models`、客户端配置片段、界面列表共用同一套计算）。
+    ///
+    /// - 默认：重新计算并与仓库里的 golden fixture 逐字节比对；
+    /// - `QWITCH_WRITE_EXPOSED_GOLDEN=1`：把当前实现的结果写回 fixture（确认是有意变更后再用）。
+    #[test]
+    fn exposed_models_golden_fixture_is_up_to_date() {
+        let fixture = build_exposed_models_golden();
+        let json = serde_json::to_string_pretty(&fixture).expect("serialize golden fixture");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("repo root")
+            .join("src/data/__fixtures__/exposedModels.golden.json");
+        if std::env::var("QWITCH_WRITE_EXPOSED_GOLDEN").as_deref() == Ok("1") {
+            std::fs::create_dir_all(path.parent().expect("fixture dir")).expect("mkdir");
+            std::fs::write(&path, format!("{json}\n")).expect("write golden fixture");
+            return;
+        }
+        let committed = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+            panic!(
+                "读取 golden fixture 失败（{e}）：{}；确认实现后用 QWITCH_WRITE_EXPOSED_GOLDEN=1 生成",
+                path.display()
+            )
+        });
+        assert_eq!(
+            committed.trim_end(),
+            json,
+            "golden fixture 与当前 Rust 实现不一致：确认每一处变化都是预期的，再用 QWITCH_WRITE_EXPOSED_GOLDEN=1 重新生成并人工 diff"
+        );
+    }
 }

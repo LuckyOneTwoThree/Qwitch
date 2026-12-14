@@ -48,6 +48,7 @@ import {
   getAgentDisplayName,
   getToolBrandMeta,
   isApiProviderTool,
+  useApiProviderBrandVersion,
 } from "../../domain/toolRegistry";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { OverflowMenu } from "../../components/ui/OverflowMenu";
@@ -274,9 +275,16 @@ export function AgentBindingsView({
     [candidates]
   );
 
+  // 暴露模型的名字与对外 ID 会读模块级 API 厂商品牌注册表；注册表每次同步都会递增版本号，
+  // 必须订阅并声明成依赖，否则厂商改名后这里会停在旧值（本组件被 memo 包住，父组件重渲染不会带它更新）。
+  const apiBrandVersion = useApiProviderBrandVersion();
+
   const exposedByAgent = useMemo(
-    () => computeExposedModelsByAgent(agentBindings, pools, nowMs, liveModelLabels),
-    [agentBindings, liveModelLabels, nowMs, pools]
+    () => {
+      void apiBrandVersion;
+      return computeExposedModelsByAgent(agentBindings, pools, nowMs, liveModelLabels);
+    },
+    [agentBindings, apiBrandVersion, liveModelLabels, nowMs, pools]
   );
 
   const activeExposedModels = useMemo(

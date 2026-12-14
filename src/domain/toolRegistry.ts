@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { t, type MessageKey } from "../i18n";
 import type { AdapterManifest, ToolId } from "../types/qwitch";
 import { getEgressPlugins, getPluginById, type PluginCatalogEntry } from "./pluginCatalog";
@@ -20,6 +21,40 @@ export interface ApiProviderBrandEntry {
 }
 
 const apiProviderBrandMap = new Map<string, ApiProviderBrandEntry>();
+const apiProviderBrandListeners = new Set<() => void>();
+let apiProviderBrandVersion = 0;
+
+/**
+ * 品牌注册表的版本号：每次同步递增。
+ *
+ * 注册表是模块级可变状态，`computeAgentExposedModels` 等纯函数会在内部读它。
+ * 记忆化计算（`useMemo`）必须把它声明成依赖，否则厂商改名后暴露模型的名字与
+ * 对外 ID 会停在旧值，直到其它依赖恰好变化。
+ */
+export function getApiProviderBrandVersion(): number {
+  return apiProviderBrandVersion;
+}
+
+export function subscribeApiProviderBrandRegistry(listener: () => void): () => void {
+  apiProviderBrandListeners.add(listener);
+  return () => {
+    apiProviderBrandListeners.delete(listener);
+  };
+}
+
+/**
+ * 响应式读取品牌注册表版本号。
+ *
+ * 订阅者可能是被 `memo` 包住的组件：注册表变化时它不会因为父组件重渲染而更新，
+ * 只有显式订阅才能拿到新版本号。
+ */
+export function useApiProviderBrandVersion(): number {
+  return useSyncExternalStore(
+    subscribeApiProviderBrandRegistry,
+    getApiProviderBrandVersion,
+    getApiProviderBrandVersion
+  );
+}
 
 /** 同步用户级 API 厂商展示名，使全应用 `getToolBrandMeta` 与 Agent 暴露名一致展示厂商名而非原始 `api_custom`。 */
 export function syncApiProviderBrandRegistry(
@@ -28,6 +63,14 @@ export function syncApiProviderBrandRegistry(
   apiProviderBrandMap.clear();
   for (const p of providers) {
     if (p.id) apiProviderBrandMap.set(p.id, p);
+  }
+  apiProviderBrandVersion += 1;
+  if (apiProviderBrandListeners.size > 0) {
+    // 注册表会在别的组件渲染期间被同步（`useApiProviderStore` 在渲染体里对齐状态），
+    // 同步通知会触发「渲染期间更新其它组件」；推迟到微任务里再通知。
+    queueMicrotask(() => {
+      for (const listener of apiProviderBrandListeners) listener();
+    });
   }
 }
 

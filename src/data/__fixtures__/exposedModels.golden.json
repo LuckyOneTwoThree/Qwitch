@@ -1,0 +1,828 @@
+{
+  "note": "对外暴露模型的跨端契约：由 Rust 实现生成，前端 `src/data/mockPoolData.golden.test.ts` 用同一份输入复算并逐字段比对。改实现后用 QWITCH_WRITE_EXPOSED_GOLDEN=1 重新生成并人工 diff。",
+  "nowMs": 1000,
+  "displayNames": {
+    "api_custom_a": "同名厂商",
+    "api_custom_b": "同名厂商",
+    "api_custom_c": "书生"
+  },
+  "toolDisplayNames": {
+    "claude_sub": "Claude Pro/Max",
+    "codearts": "码道 CodeArts",
+    "codex_sub": "Codex",
+    "doubaowork": "豆包工作",
+    "github_copilot": "GitHub Copilot",
+    "lobsterai": "有道龙虾",
+    "minimax_code_cn": "MiniMax",
+    "qoder": "Qoder CN",
+    "qoder_cn": "Qoder CN",
+    "trae": "Trae CN",
+    "trae_cn": "Trae CN",
+    "workbuddy": "WorkBuddy"
+  },
+  "cases": [
+    {
+      "name": "builtin-two-tools",
+      "agentId": "opencode",
+      "mountedPoolIds": [
+        "pool-1"
+      ],
+      "defaultModelKey": null,
+      "pools": [
+        {
+          "id": "pool-1",
+          "slug": "coding",
+          "name": "主力池",
+          "description": "",
+          "sceneTag": "Agent",
+          "enabled": true,
+          "strategy": "order",
+          "affinityMode": "auto_cache",
+          "skipActiveClientAccount": false,
+          "cooldownSeconds": 60,
+          "autoRefreshOn401": true,
+          "fallbackApiKeyEnabled": true,
+          "modelPolicies": [
+            {
+              "modelId": "workbuddy/deepseek-v4-pro",
+              "enabled": true,
+              "fallbackModelId": null,
+              "claudeAliasId": null,
+              "defaultThinking": null
+            },
+            {
+              "modelId": "qoder_cn/deepseek-v4-pro",
+              "enabled": true,
+              "fallbackModelId": null,
+              "claudeAliasId": null,
+              "defaultThinking": null
+            }
+          ],
+          "members": [
+            {
+              "id": "m0",
+              "accountId": "acc-0",
+              "toolId": "workbuddy",
+              "label": "成员 0",
+              "uidMasked": "u",
+              "supportedModels": [
+                "workbuddy/deepseek-v4-pro"
+              ],
+              "tier": "t1_primary",
+              "channel": "opencode_bridge",
+              "enabled": true,
+              "priority": 0,
+              "quotaPercent": 80,
+              "quotaText": "",
+              "quotaSortValue": 80.0,
+              "cooldownUntilMs": null,
+              "isActiveOnClient": false,
+              "accountStatus": "active",
+              "codeArtsMode": null,
+              "lastLatencyMs": 400
+            },
+            {
+              "id": "m1",
+              "accountId": "acc-1",
+              "toolId": "qoder_cn",
+              "label": "成员 1",
+              "uidMasked": "u",
+              "supportedModels": [
+                "qoder_cn/deepseek-v4-pro"
+              ],
+              "tier": "t1_primary",
+              "channel": "opencode_bridge",
+              "enabled": true,
+              "priority": 1,
+              "quotaPercent": 80,
+              "quotaText": "",
+              "quotaSortValue": 80.0,
+              "cooldownUntilMs": null,
+              "isActiveOnClient": false,
+              "accountStatus": "active",
+              "codeArtsMode": null,
+              "lastLatencyMs": 400
+            }
+          ],
+          "todayRequests": 0,
+          "todayFailovers": 0,
+          "cacheHitRate": 0,
+          "createdAt": ""
+        }
+      ],
+      "expected": [
+        {
+          "key": "pool-1::workbuddy/deepseek-v4-pro",
+          "poolId": "pool-1",
+          "poolName": "主力池",
+          "modelId": "workbuddy/deepseek-v4-pro",
+          "displayName": "WorkBuddy · DeepSeek-V4-Pro",
+          "wireModelId": "workbuddy/deepseek-v4-pro",
+          "isClaudeDisguised": false,
+          "accountCount": 1,
+          "healthyAccountCount": 1,
+          "tierSummary": "T1×1",
+          "isDefault": true,
+          "collision": false,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 393216,
+          "supportsReasoning": true
+        },
+        {
+          "key": "pool-1::qoder_cn/deepseek-v4-pro",
+          "poolId": "pool-1",
+          "poolName": "主力池",
+          "modelId": "qoder_cn/deepseek-v4-pro",
+          "displayName": "Qoder CN · DeepSeek-V4-Pro",
+          "wireModelId": "qoder_cn/deepseek-v4-pro",
+          "isClaudeDisguised": false,
+          "accountCount": 1,
+          "healthyAccountCount": 1,
+          "tierSummary": "T1×1",
+          "isDefault": false,
+          "collision": false,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 393216,
+          "supportsReasoning": true
+        }
+      ]
+    },
+    {
+      "name": "same-model-in-two-pools",
+      "agentId": "opencode",
+      "mountedPoolIds": [
+        "pool-1",
+        "pool-2"
+      ],
+      "defaultModelKey": null,
+      "pools": [
+        {
+          "id": "pool-1",
+          "slug": "coding",
+          "name": "主力池",
+          "description": "",
+          "sceneTag": "Agent",
+          "enabled": true,
+          "strategy": "order",
+          "affinityMode": "auto_cache",
+          "skipActiveClientAccount": false,
+          "cooldownSeconds": 60,
+          "autoRefreshOn401": true,
+          "fallbackApiKeyEnabled": true,
+          "modelPolicies": [
+            {
+              "modelId": "workbuddy/deepseek-v4-pro",
+              "enabled": true,
+              "fallbackModelId": null,
+              "claudeAliasId": null,
+              "defaultThinking": null
+            }
+          ],
+          "members": [
+            {
+              "id": "m0",
+              "accountId": "acc-0",
+              "toolId": "workbuddy",
+              "label": "成员 0",
+              "uidMasked": "u",
+              "supportedModels": [
+                "workbuddy/deepseek-v4-pro"
+              ],
+              "tier": "t1_primary",
+              "channel": "opencode_bridge",
+              "enabled": true,
+              "priority": 0,
+              "quotaPercent": 80,
+              "quotaText": "",
+              "quotaSortValue": 80.0,
+              "cooldownUntilMs": null,
+              "isActiveOnClient": false,
+              "accountStatus": "active",
+              "codeArtsMode": null,
+              "lastLatencyMs": 400
+            }
+          ],
+          "todayRequests": 0,
+          "todayFailovers": 0,
+          "cacheHitRate": 0,
+          "createdAt": ""
+        },
+        {
+          "id": "pool-2",
+          "slug": "backup",
+          "name": "备用池",
+          "description": "",
+          "sceneTag": "Agent",
+          "enabled": true,
+          "strategy": "order",
+          "affinityMode": "auto_cache",
+          "skipActiveClientAccount": false,
+          "cooldownSeconds": 60,
+          "autoRefreshOn401": true,
+          "fallbackApiKeyEnabled": true,
+          "modelPolicies": [
+            {
+              "modelId": "workbuddy/deepseek-v4-pro",
+              "enabled": true,
+              "fallbackModelId": null,
+              "claudeAliasId": null,
+              "defaultThinking": null
+            }
+          ],
+          "members": [
+            {
+              "id": "m0",
+              "accountId": "acc-0",
+              "toolId": "workbuddy",
+              "label": "成员 0",
+              "uidMasked": "u",
+              "supportedModels": [
+                "workbuddy/deepseek-v4-pro"
+              ],
+              "tier": "t1_primary",
+              "channel": "opencode_bridge",
+              "enabled": true,
+              "priority": 0,
+              "quotaPercent": 80,
+              "quotaText": "",
+              "quotaSortValue": 80.0,
+              "cooldownUntilMs": null,
+              "isActiveOnClient": false,
+              "accountStatus": "active",
+              "codeArtsMode": null,
+              "lastLatencyMs": 400
+            }
+          ],
+          "todayRequests": 0,
+          "todayFailovers": 0,
+          "cacheHitRate": 0,
+          "createdAt": ""
+        }
+      ],
+      "expected": [
+        {
+          "key": "pool-1::workbuddy/deepseek-v4-pro",
+          "poolId": "pool-1",
+          "poolName": "主力池",
+          "modelId": "workbuddy/deepseek-v4-pro",
+          "displayName": "WorkBuddy · DeepSeek-V4-Pro · 主力池",
+          "wireModelId": "coding/workbuddy/deepseek-v4-pro",
+          "isClaudeDisguised": false,
+          "accountCount": 1,
+          "healthyAccountCount": 1,
+          "tierSummary": "T1×1",
+          "isDefault": true,
+          "collision": true,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 393216,
+          "supportsReasoning": false
+        },
+        {
+          "key": "pool-2::workbuddy/deepseek-v4-pro",
+          "poolId": "pool-2",
+          "poolName": "备用池",
+          "modelId": "workbuddy/deepseek-v4-pro",
+          "displayName": "WorkBuddy · DeepSeek-V4-Pro · 备用池",
+          "wireModelId": "backup/workbuddy/deepseek-v4-pro",
+          "isClaudeDisguised": false,
+          "accountCount": 1,
+          "healthyAccountCount": 1,
+          "tierSummary": "T1×1",
+          "isDefault": false,
+          "collision": true,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 393216,
+          "supportsReasoning": false
+        }
+      ]
+    },
+    {
+      "name": "api-provider-display-prefix",
+      "agentId": "opencode",
+      "mountedPoolIds": [
+        "pool-3"
+      ],
+      "defaultModelKey": null,
+      "pools": [
+        {
+          "id": "pool-3",
+          "slug": "api",
+          "name": "API 池",
+          "description": "",
+          "sceneTag": "Agent",
+          "enabled": true,
+          "strategy": "order",
+          "affinityMode": "auto_cache",
+          "skipActiveClientAccount": false,
+          "cooldownSeconds": 60,
+          "autoRefreshOn401": true,
+          "fallbackApiKeyEnabled": true,
+          "modelPolicies": [
+            {
+              "modelId": "api_custom_c/golden-model",
+              "enabled": true,
+              "fallbackModelId": null,
+              "claudeAliasId": null,
+              "defaultThinking": null
+            }
+          ],
+          "members": [
+            {
+              "id": "m0",
+              "accountId": "acc-0",
+              "toolId": "api_custom_c",
+              "label": "成员 0",
+              "uidMasked": "u",
+              "supportedModels": [
+                "api_custom_c/golden-model"
+              ],
+              "tier": "t1_primary",
+              "channel": "opencode_bridge",
+              "enabled": true,
+              "priority": 0,
+              "quotaPercent": 80,
+              "quotaText": "",
+              "quotaSortValue": 80.0,
+              "cooldownUntilMs": null,
+              "isActiveOnClient": false,
+              "accountStatus": "active",
+              "codeArtsMode": null,
+              "lastLatencyMs": 400
+            }
+          ],
+          "todayRequests": 0,
+          "todayFailovers": 0,
+          "cacheHitRate": 0,
+          "createdAt": ""
+        }
+      ],
+      "expected": [
+        {
+          "key": "pool-3::api_custom_c/golden-model",
+          "poolId": "pool-3",
+          "poolName": "API 池",
+          "modelId": "api_custom_c/golden-model",
+          "displayName": "书生 · golden-model",
+          "wireModelId": "书生/golden-model",
+          "isClaudeDisguised": false,
+          "accountCount": 1,
+          "healthyAccountCount": 1,
+          "tierSummary": "T1×1",
+          "isDefault": true,
+          "collision": false,
+          "supportsReasoning": true
+        }
+      ]
+    },
+    {
+      "name": "duplicate-display-names",
+      "agentId": "opencode",
+      "mountedPoolIds": [
+        "pool-4"
+      ],
+      "defaultModelKey": null,
+      "pools": [
+        {
+          "id": "pool-4",
+          "slug": "api-dup",
+          "name": "同名池",
+          "description": "",
+          "sceneTag": "Agent",
+          "enabled": true,
+          "strategy": "order",
+          "affinityMode": "auto_cache",
+          "skipActiveClientAccount": false,
+          "cooldownSeconds": 60,
+          "autoRefreshOn401": true,
+          "fallbackApiKeyEnabled": true,
+          "modelPolicies": [
+            {
+              "modelId": "api_custom_a/golden-model",
+              "enabled": true,
+              "fallbackModelId": null,
+              "claudeAliasId": null,
+              "defaultThinking": null
+            },
+            {
+              "modelId": "api_custom_b/golden-model",
+              "enabled": true,
+              "fallbackModelId": null,
+              "claudeAliasId": null,
+              "defaultThinking": null
+            }
+          ],
+          "members": [
+            {
+              "id": "m0",
+              "accountId": "acc-0",
+              "toolId": "api_custom_a",
+              "label": "成员 0",
+              "uidMasked": "u",
+              "supportedModels": [
+                "api_custom_a/golden-model"
+              ],
+              "tier": "t1_primary",
+              "channel": "opencode_bridge",
+              "enabled": true,
+              "priority": 0,
+              "quotaPercent": 80,
+              "quotaText": "",
+              "quotaSortValue": 80.0,
+              "cooldownUntilMs": null,
+              "isActiveOnClient": false,
+              "accountStatus": "active",
+              "codeArtsMode": null,
+              "lastLatencyMs": 400
+            },
+            {
+              "id": "m1",
+              "accountId": "acc-1",
+              "toolId": "api_custom_b",
+              "label": "成员 1",
+              "uidMasked": "u",
+              "supportedModels": [
+                "api_custom_b/golden-model"
+              ],
+              "tier": "t1_primary",
+              "channel": "opencode_bridge",
+              "enabled": true,
+              "priority": 1,
+              "quotaPercent": 80,
+              "quotaText": "",
+              "quotaSortValue": 80.0,
+              "cooldownUntilMs": null,
+              "isActiveOnClient": false,
+              "accountStatus": "active",
+              "codeArtsMode": null,
+              "lastLatencyMs": 400
+            }
+          ],
+          "todayRequests": 0,
+          "todayFailovers": 0,
+          "cacheHitRate": 0,
+          "createdAt": ""
+        }
+      ],
+      "expected": [
+        {
+          "key": "pool-4::api_custom_a/golden-model",
+          "poolId": "pool-4",
+          "poolName": "同名池",
+          "modelId": "api_custom_a/golden-model",
+          "displayName": "同名厂商 · golden-model · api_custom_a",
+          "wireModelId": "api_custom_a/golden-model",
+          "isClaudeDisguised": false,
+          "accountCount": 1,
+          "healthyAccountCount": 1,
+          "tierSummary": "T1×1",
+          "isDefault": true,
+          "collision": true,
+          "supportsReasoning": true
+        },
+        {
+          "key": "pool-4::api_custom_b/golden-model",
+          "poolId": "pool-4",
+          "poolName": "同名池",
+          "modelId": "api_custom_b/golden-model",
+          "displayName": "同名厂商 · golden-model · api_custom_b",
+          "wireModelId": "api_custom_b/golden-model",
+          "isClaudeDisguised": false,
+          "accountCount": 1,
+          "healthyAccountCount": 1,
+          "tierSummary": "T1×1",
+          "isDefault": false,
+          "collision": true,
+          "supportsReasoning": true
+        }
+      ]
+    },
+    {
+      "name": "unscoped-model",
+      "agentId": "opencode",
+      "mountedPoolIds": [
+        "pool-5"
+      ],
+      "defaultModelKey": null,
+      "pools": [
+        {
+          "id": "pool-5",
+          "slug": "bare",
+          "name": "裸模型池",
+          "description": "",
+          "sceneTag": "Agent",
+          "enabled": true,
+          "strategy": "order",
+          "affinityMode": "auto_cache",
+          "skipActiveClientAccount": false,
+          "cooldownSeconds": 60,
+          "autoRefreshOn401": true,
+          "fallbackApiKeyEnabled": true,
+          "modelPolicies": [
+            {
+              "modelId": "golden-model",
+              "enabled": true,
+              "fallbackModelId": null,
+              "claudeAliasId": null,
+              "defaultThinking": null
+            }
+          ],
+          "members": [
+            {
+              "id": "m0",
+              "accountId": "acc-0",
+              "toolId": "custom_api_key",
+              "label": "成员 0",
+              "uidMasked": "u",
+              "supportedModels": [
+                "golden-model"
+              ],
+              "tier": "t1_primary",
+              "channel": "opencode_bridge",
+              "enabled": true,
+              "priority": 0,
+              "quotaPercent": 80,
+              "quotaText": "",
+              "quotaSortValue": 80.0,
+              "cooldownUntilMs": null,
+              "isActiveOnClient": false,
+              "accountStatus": "active",
+              "codeArtsMode": null,
+              "lastLatencyMs": 400
+            }
+          ],
+          "todayRequests": 0,
+          "todayFailovers": 0,
+          "cacheHitRate": 0,
+          "createdAt": ""
+        }
+      ],
+      "expected": [
+        {
+          "key": "pool-5::golden-model",
+          "poolId": "pool-5",
+          "poolName": "裸模型池",
+          "modelId": "golden-model",
+          "displayName": "golden-model",
+          "wireModelId": "bare/golden-model",
+          "isClaudeDisguised": false,
+          "accountCount": 1,
+          "healthyAccountCount": 1,
+          "tierSummary": "T1×1",
+          "isDefault": true,
+          "collision": false,
+          "supportsReasoning": false
+        }
+      ]
+    },
+    {
+      "name": "claude-desktop-alias",
+      "agentId": "claude_desktop",
+      "mountedPoolIds": [
+        "pool-6"
+      ],
+      "defaultModelKey": null,
+      "pools": [
+        {
+          "id": "pool-6",
+          "slug": "claude",
+          "name": "Claude 池",
+          "description": "",
+          "sceneTag": "Agent",
+          "enabled": true,
+          "strategy": "order",
+          "affinityMode": "auto_cache",
+          "skipActiveClientAccount": false,
+          "cooldownSeconds": 60,
+          "autoRefreshOn401": true,
+          "fallbackApiKeyEnabled": true,
+          "modelPolicies": [
+            {
+              "modelId": "workbuddy/claude-sonnet-4.6",
+              "enabled": true,
+              "fallbackModelId": null,
+              "claudeAliasId": null,
+              "defaultThinking": null
+            },
+            {
+              "modelId": "workbuddy/golden-model",
+              "enabled": true,
+              "fallbackModelId": null,
+              "claudeAliasId": null,
+              "defaultThinking": null
+            }
+          ],
+          "members": [
+            {
+              "id": "m0",
+              "accountId": "acc-0",
+              "toolId": "workbuddy",
+              "label": "成员 0",
+              "uidMasked": "u",
+              "supportedModels": [
+                "workbuddy/claude-sonnet-4.6"
+              ],
+              "tier": "t1_primary",
+              "channel": "opencode_bridge",
+              "enabled": true,
+              "priority": 0,
+              "quotaPercent": 80,
+              "quotaText": "",
+              "quotaSortValue": 80.0,
+              "cooldownUntilMs": null,
+              "isActiveOnClient": false,
+              "accountStatus": "active",
+              "codeArtsMode": null,
+              "lastLatencyMs": 400
+            },
+            {
+              "id": "m1",
+              "accountId": "acc-1",
+              "toolId": "workbuddy",
+              "label": "成员 1",
+              "uidMasked": "u",
+              "supportedModels": [
+                "workbuddy/golden-model"
+              ],
+              "tier": "t1_primary",
+              "channel": "opencode_bridge",
+              "enabled": true,
+              "priority": 1,
+              "quotaPercent": 80,
+              "quotaText": "",
+              "quotaSortValue": 80.0,
+              "cooldownUntilMs": null,
+              "isActiveOnClient": false,
+              "accountStatus": "active",
+              "codeArtsMode": null,
+              "lastLatencyMs": 400
+            }
+          ],
+          "todayRequests": 0,
+          "todayFailovers": 0,
+          "cacheHitRate": 0,
+          "createdAt": ""
+        }
+      ],
+      "expected": [
+        {
+          "key": "pool-6::workbuddy/claude-sonnet-4.6",
+          "poolId": "pool-6",
+          "poolName": "Claude 池",
+          "modelId": "workbuddy/claude-sonnet-4.6",
+          "displayName": "WorkBuddy · claude-sonnet-4.6",
+          "wireModelId": "claude-sonnet-4.6",
+          "isClaudeDisguised": false,
+          "accountCount": 1,
+          "healthyAccountCount": 1,
+          "tierSummary": "T1×1",
+          "isDefault": true,
+          "collision": false,
+          "contextWindow": 200000,
+          "maxOutputTokens": 32000,
+          "supportsReasoning": false
+        },
+        {
+          "key": "pool-6::workbuddy/golden-model",
+          "poolId": "pool-6",
+          "poolName": "Claude 池",
+          "modelId": "workbuddy/golden-model",
+          "displayName": "WorkBuddy · golden-model",
+          "wireModelId": "mythos-qwitch-c65846",
+          "isClaudeDisguised": true,
+          "accountCount": 1,
+          "healthyAccountCount": 1,
+          "tierSummary": "T1×1",
+          "isDefault": false,
+          "collision": false,
+          "supportsReasoning": false
+        }
+      ]
+    },
+    {
+      "name": "explicit-default-model-key",
+      "agentId": "opencode",
+      "mountedPoolIds": [
+        "pool-7"
+      ],
+      "defaultModelKey": "pool-7::qoder_cn/glm-5.3",
+      "pools": [
+        {
+          "id": "pool-7",
+          "slug": "default",
+          "name": "默认池",
+          "description": "",
+          "sceneTag": "Agent",
+          "enabled": true,
+          "strategy": "order",
+          "affinityMode": "auto_cache",
+          "skipActiveClientAccount": false,
+          "cooldownSeconds": 60,
+          "autoRefreshOn401": true,
+          "fallbackApiKeyEnabled": true,
+          "modelPolicies": [
+            {
+              "modelId": "workbuddy/deepseek-v4-pro",
+              "enabled": true,
+              "fallbackModelId": null,
+              "claudeAliasId": null,
+              "defaultThinking": null
+            },
+            {
+              "modelId": "qoder_cn/glm-5.3",
+              "enabled": true,
+              "fallbackModelId": null,
+              "claudeAliasId": null,
+              "defaultThinking": null
+            }
+          ],
+          "members": [
+            {
+              "id": "m0",
+              "accountId": "acc-0",
+              "toolId": "workbuddy",
+              "label": "成员 0",
+              "uidMasked": "u",
+              "supportedModels": [
+                "workbuddy/deepseek-v4-pro"
+              ],
+              "tier": "t1_primary",
+              "channel": "opencode_bridge",
+              "enabled": true,
+              "priority": 0,
+              "quotaPercent": 80,
+              "quotaText": "",
+              "quotaSortValue": 80.0,
+              "cooldownUntilMs": null,
+              "isActiveOnClient": false,
+              "accountStatus": "active",
+              "codeArtsMode": null,
+              "lastLatencyMs": 400
+            },
+            {
+              "id": "m1",
+              "accountId": "acc-1",
+              "toolId": "qoder_cn",
+              "label": "成员 1",
+              "uidMasked": "u",
+              "supportedModels": [
+                "qoder_cn/glm-5.3"
+              ],
+              "tier": "t1_primary",
+              "channel": "opencode_bridge",
+              "enabled": true,
+              "priority": 1,
+              "quotaPercent": 80,
+              "quotaText": "",
+              "quotaSortValue": 80.0,
+              "cooldownUntilMs": null,
+              "isActiveOnClient": false,
+              "accountStatus": "active",
+              "codeArtsMode": null,
+              "lastLatencyMs": 400
+            }
+          ],
+          "todayRequests": 0,
+          "todayFailovers": 0,
+          "cacheHitRate": 0,
+          "createdAt": ""
+        }
+      ],
+      "expected": [
+        {
+          "key": "pool-7::workbuddy/deepseek-v4-pro",
+          "poolId": "pool-7",
+          "poolName": "默认池",
+          "modelId": "workbuddy/deepseek-v4-pro",
+          "displayName": "WorkBuddy · DeepSeek-V4-Pro",
+          "wireModelId": "workbuddy/deepseek-v4-pro",
+          "isClaudeDisguised": false,
+          "accountCount": 1,
+          "healthyAccountCount": 1,
+          "tierSummary": "T1×1",
+          "isDefault": false,
+          "collision": false,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 393216,
+          "supportsReasoning": false
+        },
+        {
+          "key": "pool-7::qoder_cn/glm-5.3",
+          "poolId": "pool-7",
+          "poolName": "默认池",
+          "modelId": "qoder_cn/glm-5.3",
+          "displayName": "Qoder CN · GLM-5.3",
+          "wireModelId": "qoder_cn/glm-5.3",
+          "isClaudeDisguised": false,
+          "accountCount": 1,
+          "healthyAccountCount": 1,
+          "tierSummary": "T1×1",
+          "isDefault": true,
+          "collision": false,
+          "contextWindow": 1000000,
+          "maxOutputTokens": 131072,
+          "supportsReasoning": true
+        }
+      ]
+    }
+  ]
+}

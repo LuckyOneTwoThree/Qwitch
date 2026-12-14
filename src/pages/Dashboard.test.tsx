@@ -5,6 +5,7 @@ import { computeMockLogStats } from "../context/logStateUtils";
 import { normalizeAppSettings } from "../context/settingsUtils";
 import { INITIAL_ACCOUNTS, INITIAL_LOGS, MOCK_ADAPTERS } from "../data/mockStore";
 import { toCstDayKey } from "../domain/selectors";
+import { getToolBrandMeta } from "../domain/toolRegistry";
 
 const resetSettingsDrafts = vi.fn();
 const refreshClientStatuses = vi.fn().mockResolvedValue(undefined);
@@ -117,7 +118,8 @@ describe("Dashboard navigation", () => {
     for (const a of INITIAL_ACCOUNTS) expected.set(a.toolId, (expected.get(a.toolId) ?? 0) + 1);
     expect(counts.reduce((x, y) => x + y, 0)).toBe(INITIAL_ACCOUNTS.length);
     for (const [toolId, n] of expected) {
-      const name = MOCK_ADAPTERS.find((ad) => ad.id === toolId)!.name;
+      // 菜单项展示的是 `getToolBrandMeta` 解析后的名称（i18n 词典优先于 manifest），测试用同一套解析。
+      const name = getToolBrandMeta(toolId, MOCK_ADAPTERS).name;
       const btn = items.find((b) => b.textContent!.includes(name))!;
       expect(btn.textContent!.endsWith(String(n))).toBe(true);
     }

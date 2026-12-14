@@ -45,9 +45,18 @@ describe("toolRegistry", () => {
     expect(getToolBrandMeta("workbuddy").shortTagline).toBe(t("tools.workbuddy.short"));
   });
 
-  it("名称优先使用适配器提供的 manifest 名称", () => {
-    const meta = getToolBrandMeta("workbuddy", [makeAdapter("workbuddy", "WorkBuddy")]);
-    expect(meta.name).toBe("WorkBuddy");
+  it("内置厂商的名称以 i18n 词典为准，词典没有这个名字时才回落到 manifest", () => {
+    expect(getToolBrandMeta("workbuddy", [makeAdapter("workbuddy", "Manifest 名")]).name).toBe(
+      t("tools.workbuddy.name")
+    );
+    expect(getToolBrandMeta("demo_builtin", [makeAdapter("demo_builtin", "演示内置")]).name).toBe(
+      "演示内置"
+    );
+  });
+
+  it("外部插件的名称来自 manifest", () => {
+    const external = { ...makeAdapter("external_demo", "外部插件"), isBuiltin: false };
+    expect(getToolBrandMeta("external_demo", [external]).name).toBe("外部插件");
   });
 
   it("未知工具不抛错并回退到 id", () => {

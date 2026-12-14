@@ -61,6 +61,120 @@ pub(crate) fn opencode_reasoning_variants(m: &AgentExposedModel) -> Option<Value
     ))
 }
 
+/// OpenCode 类客户端的 provider id：按厂商拆分后每个厂商一个 provider。
+///
+/// 拆分不是为了路由（所有 provider 都指向同一个本机网关），而是让客户端的模型选择器
+/// 以 provider 名作为分组标题，呈现「厂商 → 模型」两级结构。
+pub(crate) fn opencode_provider_id(vendor: Option<&str>) -> String {
+    match vendor {
+        Some(tid) => {
+            let slug: String = tid
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '-'
+                    }
+                })
+                .collect();
+            format!("qwitch-{slug}")
+        }
+        None => "qwitch".to_string(),
+    }
+}
+
+/// 分组内的模型名：分组标题已经写明厂商，条目里去掉重复的「厂商 · 」前缀。
+fn opencode_model_label(m: &AgentExposedModel, vendor_label: &str) -> String {
+    let prefix = format!("{vendor_label} · ");
+    m.display_name
+        .strip_prefix(&prefix)
+        .map(str::to_string)
+        .unwrap_or_else(|| m.display_name.clone())
+}
+
+fn opencode_model_entry(m: &AgentExposedModel, vendor_label: &str, v1: bool) -> Value {
+    let (ctx_win, out) = effective_agent_limits(m, 200_000, 64_000);
+    let name = opencode_model_label(m, vendor_label);
+    if v1 {
+        json!({
+            "name": name,
+            "limit": { "context": ctx_win, "output": out },
+            "modalities": { "input": ["text", "image"], "output": ["text"] },
+            "tool_call": true
+        })
+    } else {
+        let mut entry = json!({
+            "name": name,
+            "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+            "limit": { "context": ctx_win, "output": out }
+        });
+        if let Some(variants) = opencode_reasoning_variants(m) {
+            entry["variants"] = variants;
+        }
+        entry
+    }
+}
+
+/// 生成按厂商分组的 provider 表（provider id → provider 对象）。
+pub(crate) fn opencode_qwitch_providers(
+    exposed: &[AgentExposedModel],
+    base_url: &str,
+    token: &str,
+    v1: bool,
+) -> Vec<(String, Value)> {
+    super::common::group_exposed_models_by_vendor(exposed)
+        .into_iter()
+        .map(|(vendor, models)| {
+            let label = super::common::exposed_model_vendor_label(vendor);
+            let mut models_map = serde_json::Map::new();
+            for m in models {
+                models_map.insert(m.wire_model_id.clone(), opencode_model_entry(m, &label, v1));
+            }
+            let entry = if v1 {
+                json!({
+                    "npm": "@ai-sdk/openai-compatible",
+                    "name": label,
+                    "options": {
+                        "baseURL": format!("{base_url}/v1"),
+                        "apiKey": token
+                    },
+                    "models": models_map
+                })
+            } else {
+                json!({
+                    "name": label,
+                    "package": "aisdk:@ai-sdk/openai-compatible",
+                    "settings": {
+                        "baseURL": format!("{base_url}/v1"),
+                        "apiKey": token
+                    },
+                    "models": models_map
+                })
+            };
+            (opencode_provider_id(vendor), entry)
+        })
+        .collect()
+}
+
+/// 顶层默认模型的完整引用 `<provider>/<wire_model_id>`（模型 id 本身可含 `/`）。
+pub(crate) fn opencode_model_ref(exposed: &[AgentExposedModel], default_wire: &str) -> String {
+    let vendor = exposed
+        .iter()
+        .find(|m| m.wire_model_id == default_wire)
+        .and_then(super::common::exposed_model_vendor);
+    format!("{}/{}", opencode_provider_id(vendor), default_wire)
+}
+
+/// 清掉上一轮写入的 provider（旧的单 `qwitch` 形状，以及已下线厂商的 `qwitch-*` 分组）。
+pub(crate) fn clear_opencode_qwitch_providers(obj: &mut serde_json::Map<String, Value>) {
+    for key in ["provider", "providers"] {
+        if let Some(pm) = obj.get_mut(key).and_then(Value::as_object_mut) {
+            pm.retain(|id, _| !super::common::is_qwitch_opencode_provider_id(id));
+        }
+    }
+}
+
 impl BuiltinAgentLogic for OpencodePlugin {
     fn agent(&self) -> TargetAgentId {
         TargetAgentId::Opencode
@@ -137,66 +251,18 @@ impl BuiltinAgentLogic for OpencodePlugin {
         let before =
             "// ~/.config/opencode/opencode.jsonc\n{\n  \"model\": \"deepseek/deepseek-chat\"\n}"
                 .to_string();
-        let after_json = if schema_v1 {
-            let mut map = serde_json::Map::new();
-            for m in exposed {
-                let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
-                map.insert(
-                    m.wire_model_id.clone(),
-                    json!({
-                        "name": m.display_name,
-                        "limit": { "context": ctx, "output": out },
-                        "modalities": { "input": ["text", "image"], "output": ["text"] },
-                        "tool_call": true
-                    }),
-                );
-            }
-            json!({
-                "model": format!("qwitch/{default_wire}"),
-                "provider": {
-                    "qwitch": {
-                        "npm": "@ai-sdk/openai-compatible",
-                        "name": "Qwitch 号池网关",
-                        "options": {
-                            "baseURL": format!("{base_url}/v1"),
-                            "apiKey": token
-                        },
-                        "models": map
-                    }
-                }
-            })
-        } else {
-            let mut map = serde_json::Map::new();
-            for m in exposed {
-                let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
-                map.insert(
-                    m.wire_model_id.clone(),
-                    json!({
-                        "name": m.display_name,
-                        "capabilities": {
-                            "tools": true,
-                            "input": ["text", "image"],
-                            "output": ["text"]
-                        },
-                        "limit": { "context": ctx, "output": out }
-                    }),
-                );
-            }
-            json!({
-                "model": format!("qwitch/{default_wire}"),
-                "providers": {
-                    "qwitch": {
-                        "name": "Qwitch 号池网关",
-                        "package": "aisdk:@ai-sdk/openai-compatible",
-                        "settings": {
-                            "baseURL": format!("{base_url}/v1"),
-                            "apiKey": token
-                        },
-                        "models": map
-                    }
-                }
-            })
-        };
+        let section = if schema_v1 { "provider" } else { "providers" };
+        let mut providers = serde_json::Map::new();
+        for (id, entry) in opencode_qwitch_providers(exposed, base_url, token, schema_v1) {
+            providers.insert(id, entry);
+        }
+        let mut doc = serde_json::Map::new();
+        doc.insert(
+            "model".into(),
+            Value::String(opencode_model_ref(exposed, default_wire)),
+        );
+        doc.insert(section.into(), Value::Object(providers));
+        let after_json = Value::Object(doc);
         let after = format!(
             "// ~/.config/opencode/opencode.jsonc\n{}",
             serde_json::to_string_pretty(&after_json).unwrap_or_default()
@@ -225,7 +291,8 @@ impl BuiltinAgentLogic for OpencodePlugin {
         } else {
             content.contains("\"providers\"")
         };
-        if !has_key || !content.contains("\"qwitch\"") || !has_port_ref(&content, port) {
+        // 按厂商拆分组后 provider id 是 `qwitch-<vendor>`，不能再匹配带引号的 `"qwitch"`。
+        if !has_key || !content.contains("\"qwitch") || !has_port_ref(&content, port) {
             return Some("ERR_OPENCODE_CONFIG_DRIFT".into());
         }
         None
@@ -243,81 +310,17 @@ impl BuiltinAgentLogic for OpencodePlugin {
         if let Some(obj) = doc.as_object_mut() {
             obj.insert(
                 "model".into(),
-                Value::String(format!("qwitch/{}", ctx.default_wire)),
+                Value::String(opencode_model_ref(ctx.exposed, ctx.default_wire)),
             );
-            if is_v1 {
-                if let Some(pm) = obj.get_mut("providers").and_then(Value::as_object_mut) {
-                    pm.remove("qwitch");
-                }
-                let mut models_map = serde_json::Map::new();
-                for m in ctx.exposed {
-                    let (ctx_win, out) = effective_agent_limits(m, 200_000, 64_000);
-                    models_map.insert(
-                        m.wire_model_id.clone(),
-                        json!({
-                            "name": m.display_name,
-                            "limit": { "context": ctx_win, "output": out },
-                            "modalities": { "input": ["text", "image"], "output": ["text"] },
-                            "tool_call": true
-                        }),
-                    );
-                }
-                let provider_map = obj
-                    .entry("provider")
-                    .or_insert_with(|| json!({}))
-                    .as_object_mut();
-                if let Some(pm) = provider_map {
-                    pm.insert(
-                        "qwitch".into(),
-                        json!({
-                            "npm": "@ai-sdk/openai-compatible",
-                            "name": "Qwitch 号池网关",
-                            "options": {
-                                "baseURL": format!("{}/v1", ctx.base_url),
-                                "apiKey": ctx.token
-                            },
-                            "models": models_map
-                        }),
-                    );
-                }
-            } else {
-                if let Some(pm) = obj.get_mut("provider").and_then(Value::as_object_mut) {
-                    pm.remove("qwitch");
-                }
-                let mut models_map = serde_json::Map::new();
-                for m in ctx.exposed {
-                    let (ctx_win, out) = effective_agent_limits(m, 200_000, 64_000);
-                    let mut entry = json!({
-                        "name": m.display_name,
-                        "capabilities": {
-                            "tools": true,
-                            "input": ["text", "image"],
-                            "output": ["text"]
-                        },
-                        "limit": { "context": ctx_win, "output": out }
-                    });
-                    if let Some(variants) = opencode_reasoning_variants(m) {
-                        entry["variants"] = variants;
-                    }
-                    models_map.insert(m.wire_model_id.clone(), entry);
-                }
-                let providers_map = obj
-                    .entry("providers")
-                    .or_insert_with(|| json!({}))
-                    .as_object_mut();
-                if let Some(pm) = providers_map {
-                    pm.insert(
-                        "qwitch".into(),
-                        json!({
-                            "name": "Qwitch 号池网关",
-                            "package": "aisdk:@ai-sdk/openai-compatible",
-                            "settings": {
-                                "baseURL": format!("{}/v1", ctx.base_url),
-                                "apiKey": ctx.token
-                            },
-                            "models": models_map
-                        }),
-                    );
+            // 先清掉上一轮写入（含旧的单 provider 形状与已下线厂商的分组），再按当前厂商重建，
+            // 否则解绑某厂商后它的 provider 会一直残留在选择器里。
+            clear_opencode_qwitch_providers(obj);
+            let section = if is_v1 { "provider" } else { "providers" };
+            let providers = opencode_qwitch_providers(ctx.exposed, ctx.base_url, ctx.token, is_v1);
+            let pm = obj.entry(section).or_insert_with(|| json!({}));
+            if let Some(pm) = pm.as_object_mut() {
+                for (id, entry) in providers {
+                    pm.insert(id, entry);
                 }
             }
         }

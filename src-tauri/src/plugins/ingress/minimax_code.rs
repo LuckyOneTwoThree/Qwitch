@@ -10,8 +10,8 @@ use crate::storage::pools::StoredAgentBinding;
 use crate::storage::QwitchDatabase;
 
 use super::common::{
-    effective_agent_limits, escape_yaml_double_quoted, has_cli_binary_on_path, has_port_ref,
-    home_dir,
+    cluster_exposed_models_by_vendor, effective_agent_limits, escape_yaml_double_quoted,
+    has_cli_binary_on_path, has_port_ref, home_dir,
 };
 use super::IngressPlugin;
 
@@ -47,13 +47,14 @@ impl MiniMaxCodePlugin {
         default_model_key: Option<&str>,
         all_pools: &[AccountPool],
     ) -> Vec<AgentExposedModel> {
-        compute_ingress_exposed_models(
+        // 模型选择器只按列表顺序展示，按厂商聚簇让同厂商模型相邻。
+        cluster_exposed_models_by_vendor(&compute_ingress_exposed_models(
             None,
             mounted_pool_ids,
             default_model_key,
             all_pools,
             chrono::Utc::now().timestamp_millis(),
-        )
+        ))
     }
 
     fn default_wire_model(exposed: &[AgentExposedModel]) -> Option<String> {

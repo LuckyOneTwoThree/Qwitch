@@ -452,6 +452,189 @@ fn opencode_v2_writes_models_as_keyed_object_map() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// 一个池里同时挂了两个厂商的模型，且同一厂商的策略不相邻：
+/// OpenCode 类客户端的模型选择器按 provider 分组，必须按厂商拆成多个 provider。
+fn multi_vendor_pool() -> crate::domain::AccountPool {
+    let policy = |model_id: &str| PoolModelPolicy {
+        model_id: model_id.into(),
+        enabled: true,
+        fallback_model_id: None,
+        claude_alias_id: None,
+        default_thinking: None,
+    };
+    let member = |id: &str, tool_id: &str, supported: &[&str]| PoolMember {
+        id: id.into(),
+        account_id: format!("acc-{id}"),
+        tool_id: tool_id.into(),
+        label: id.into(),
+        uid_masked: format!("{id}***"),
+        supported_models: supported.iter().map(|s| s.to_string()).collect(),
+        tier: MemberTier::T1Primary,
+        channel: UpstreamChannel::RustNative,
+        enabled: true,
+        priority: 1,
+        quota_percent: 100,
+        quota_text: "100%".into(),
+        quota_sort_value: 100.0,
+        cooldown_until_ms: None,
+        is_active_on_client: None,
+        account_status: Some("active".into()),
+        code_arts_mode: None,
+        last_latency_ms: None,
+    };
+    crate::domain::AccountPool {
+        id: "pool-multi".into(),
+        slug: "multi".into(),
+        name: "多厂商池".into(),
+        description: String::new(),
+        scene_tag: String::new(),
+        enabled: true,
+        strategy: PoolStrategy::Order,
+        affinity_mode: AffinityMode::AutoCache,
+        skip_active_client_account: false,
+        cooldown_seconds: 60,
+        auto_refresh_on_401: true,
+        fallback_api_key_enabled: false,
+        model_policies: vec![
+            policy("workbuddy/deepseek-v4-pro"),
+            policy("trae_cn/deepseek-v4.1-flash"),
+            policy("workbuddy/glm-5.3"),
+        ],
+        members: vec![
+            member(
+                "wb",
+                "workbuddy",
+                &["workbuddy/deepseek-v4-pro", "workbuddy/glm-5.3"],
+            ),
+            member("trae", "trae_cn", &["trae_cn/deepseek-v4.1-flash"]),
+        ],
+        today_requests: 0,
+        today_failovers: 0,
+        cache_hit_rate: 0,
+        created_at: "2026-01-01T00:00:00Z".into(),
+    }
+}
+
+#[test]
+fn opencode_model_picker_groups_models_by_vendor() {
+    let pools = vec![multi_vendor_pool()];
+    let mounted = vec!["pool-multi".to_string()];
+    let options = AgentBindingOptions {
+        opencode_schema_version: Some("v2".into()),
+        ..Default::default()
+    };
+    let (_, after) = build_agent_config_snippets(
+        TargetAgentId::Opencode,
+        &mounted,
+        Some("pool-multi::trae_cn/deepseek-v4.1-flash"),
+        &pools,
+        "127.0.0.1",
+        18425,
+        &options,
+        false,
+    );
+    let body = after.split_once('\n').expect("snippet has header").1;
+    let doc: Value = serde_json::from_str(body).expect("v2 config json");
+
+    let providers = doc["providers"].as_object().expect("providers object");
+    assert_eq!(
+        providers.keys().cloned().collect::<Vec<_>>(),
+        vec!["qwitch-trae_cn".to_string(), "qwitch-workbuddy".to_string()],
+        "每个厂商一个 provider（选择器分组标题即 provider 名）"
+    );
+    assert_eq!(providers["qwitch-workbuddy"]["name"], "WorkBuddy");
+    assert_eq!(providers["qwitch-trae_cn"]["name"], "Trae CN");
+
+    let wb_models = providers["qwitch-workbuddy"]["models"]
+        .as_object()
+        .expect("workbuddy models");
+    assert!(wb_models.contains_key("workbuddy/deepseek-v4-pro"));
+    assert!(wb_models.contains_key("workbuddy/glm-5.3"));
+    // 模型 key 必须保持完整 wire id：网关按 `厂商/模型` 解析出口
+    let trae_models = providers["qwitch-trae_cn"]["models"]
+        .as_object()
+        .expect("trae models");
+    assert_eq!(
+        trae_models.keys().cloned().collect::<Vec<_>>(),
+        vec!["trae_cn/deepseek-v4.1-flash".to_string()]
+    );
+    // 分组标题已写明厂商，条目名去掉重复前缀
+    assert_eq!(
+        trae_models["trae_cn/deepseek-v4.1-flash"]["name"],
+        "DeepSeek-V4.1-Flash"
+    );
+    // 默认模型指向所属厂商的 provider
+    assert_eq!(doc["model"], "qwitch-trae_cn/trae_cn/deepseek-v4.1-flash");
+}
+
+#[test]
+fn opencode_v1_schema_also_splits_providers_per_vendor() {
+    let pools = vec![multi_vendor_pool()];
+    let mounted = vec!["pool-multi".to_string()];
+    let options = AgentBindingOptions {
+        opencode_schema_version: Some("v1".into()),
+        ..Default::default()
+    };
+    let (_, after) = build_agent_config_snippets(
+        TargetAgentId::Opencode,
+        &mounted,
+        None,
+        &pools,
+        "127.0.0.1",
+        18425,
+        &options,
+        false,
+    );
+    let body = after.split_once('\n').expect("snippet has header").1;
+    let doc: Value = serde_json::from_str(body).expect("v1 config json");
+    let providers = doc["provider"].as_object().expect("provider object");
+    assert!(providers.contains_key("qwitch-workbuddy"));
+    assert!(providers.contains_key("qwitch-trae_cn"));
+    // 1.x 形状用 npm/options
+    assert_eq!(
+        providers["qwitch-workbuddy"]["npm"],
+        "@ai-sdk/openai-compatible"
+    );
+    assert!(providers["qwitch-workbuddy"]["options"]["baseURL"]
+        .as_str()
+        .unwrap_or_default()
+        .ends_with("/v1"));
+    assert_eq!(
+        doc["model"], "qwitch-workbuddy/workbuddy/deepseek-v4-pro",
+        "默认模型（未显式指定时为首个模型）指向其所属厂商的 provider"
+    );
+}
+
+#[test]
+fn codex_catalog_keeps_same_vendor_models_adjacent() {
+    let pools = vec![multi_vendor_pool()];
+    let mounted = vec!["pool-multi".to_string()];
+    let (_, after) = build_agent_config_snippets(
+        TargetAgentId::CodexDesktop,
+        &mounted,
+        None,
+        &pools,
+        "127.0.0.1",
+        18425,
+        &AgentBindingOptions::default(),
+        false,
+    );
+    let order: Vec<&str> = after
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("#   - "))
+        .map(|rest| rest.split(" (").next().unwrap_or(rest))
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            "workbuddy/deepseek-v4-pro",
+            "workbuddy/glm-5.3",
+            "trae_cn/deepseek-v4.1-flash",
+        ],
+        "Codex 选择器不支持分组，必须靠顺序把同厂商模型聚在一起"
+    );
+}
+
 #[test]
 fn agent_wiring_uses_live_registered_limits_and_falls_back_to_defaults() {
     let mut live_opt = crate::domain::normalize_upstream_model(
@@ -1072,7 +1255,7 @@ fn force_clear_removes_qwitch_but_keeps_other_providers() {
     std::fs::create_dir_all(home_dir.join("zcode/v2")).unwrap();
     std::fs::write(
         home_dir.join("mimocode/mimocode.jsonc"),
-        r#"{"model":"qwitch/x","provider":{"qwitch":{"npm":"@ai-sdk/openai-compatible"},"other":{"npm":"keep"}}}"#,
+        r#"{"model":"qwitch/x","provider":{"qwitch":{"npm":"@ai-sdk/openai-compatible"},"qwitch-trae_cn":{"npm":"@ai-sdk/openai-compatible"},"other":{"npm":"keep"}}}"#,
     )
     .unwrap();
     std::fs::write(
@@ -1099,6 +1282,7 @@ fn force_clear_removes_qwitch_but_keeps_other_providers() {
     )
     .expect("clear mimo");
     let mimo = std::fs::read_to_string(home_dir.join("mimocode/mimocode.jsonc")).unwrap();
+    // 按厂商拆分后的 `qwitch-<vendor>` 也必须一并清掉，否则分组会残留在模型选择器里
     assert!(!mimo.contains("qwitch"));
     assert!(mimo.contains("other"));
 

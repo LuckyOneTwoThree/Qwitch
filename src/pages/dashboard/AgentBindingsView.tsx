@@ -38,11 +38,17 @@ import {
   computeAgentExposedModels,
   computeExposedModelsByAgent,
   formatScopedModelId,
+  groupExposedModelsByVendor,
   splitScopedModelId,
 } from "../../data/mockPoolData";
-import type { AccountPool, AgentBinding, TargetAgentId } from "../../types/pool";
+import type { AccountPool, AgentBinding, AgentExposedModel, TargetAgentId } from "../../types/pool";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../../components/AgentBrandIcon";
-import { getAgentDisplayName } from "../../domain/toolRegistry";
+import {
+  formatModelIdForDisplay,
+  getAgentDisplayName,
+  getToolBrandMeta,
+  isApiProviderTool,
+} from "../../domain/toolRegistry";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { OverflowMenu } from "../../components/ui/OverflowMenu";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
@@ -72,9 +78,24 @@ function readAgentRailCollapsed(): boolean {
   }
 }
 
-function shortModelLabel(name: string): string {
+/**
+ * 内置订阅工具的厂商名由品牌图标承担，标题只留模型名；
+ * API 厂商没有品牌图标可认，剥掉前缀会让整张卡只剩一串内部 ID。
+ */
+function shortModelLabel(name: string, toolId?: string | null): string {
+  if (toolId && isApiProviderTool(toolId)) return name;
   const parts = name.split(" · ");
   return parts.length > 1 ? parts.slice(1).join(" · ") : name;
+}
+
+/**
+ * 接入标识的展示文案。
+ *
+ * `api_custom_<hash>/<model>` 是写进客户端配置的机器 ID，直接展示像乱码；
+ * 这里把前缀换成厂商名、保留真实模型 ID，完整 wire ID 交给 title 兜底。
+ */
+function wireModelLabel(wireId: string): { text: string; full: string } {
+  return { text: formatModelIdForDisplay(wireId), full: wireId };
 }
 
 function countPoolEnabledModels(pool: AccountPool): number {
@@ -179,6 +200,7 @@ export function AgentBindingsView({
   );
   const [customEndpointExpanded, setCustomEndpointExpanded] = useState(true);
   const [customModelWire, setCustomModelWire] = useState("");
+  const [collapsedVendorGroups, setCollapsedVendorGroups] = useState<Set<string>>(new Set());
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [portModalOpen, setPortModalOpen] = useState(false);
@@ -267,6 +289,21 @@ export function AgentBindingsView({
     return pools.find((p) => p.id === activeBinding.mountedPoolIds[0]) ?? null;
   }, [activeBinding, pools]);
 
+  // 厂商分组：只有单厂商时返回空数组，保持现有平铺形态
+  const modelVendorGroups = useMemo(
+    () => groupExposedModelsByVendor(activeExposedModels),
+    [activeExposedModels]
+  );
+
+  const toggleVendorGroup = (groupKey: string) => {
+    setCollapsedVendorGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  };
+
   const visibleToolIds = useMemo(() => {
     const enabledApiProviderIds = (qwitchCtx?.apiProviders ?? [])
       .filter((p) => p.enabled)
@@ -300,7 +337,7 @@ export function AgentBindingsView({
     if (activeExposedModels.length > 0) {
       return activeExposedModels.map((m) => ({
         wireId: m.wireModelId,
-        label: shortModelLabel(m.displayName),
+        label: shortModelLabel(m.displayName, splitScopedModelId(m.modelId).toolId),
       }));
     }
     return [{ wireId: "default", label: "default" }];
@@ -446,6 +483,61 @@ Custom Model ID: ${effectiveCustomWire}`;
   };
 
   const libraryLoading = !isWorkspaceReady;
+
+  // 生效模型卡片：平铺与厂商分组共用，保证点击设默认、星标、豆包徽标行为一致
+  const renderEffectiveModelCard = (item: AgentExposedModel) => {
+    const { toolId: itemToolId } = splitScopedModelId(item.modelId);
+    const wireLabel = wireModelLabel(item.wireModelId);
+    return (
+      <button
+        key={item.key}
+        type="button"
+        onClick={() => {
+          if (activeBinding) setAgentDefaultModel(activeBinding.agentId, item.key);
+        }}
+        data-testid={`effective-model-${item.wireModelId}`}
+        aria-pressed={item.isDefault}
+        className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
+          item.isDefault
+            ? "border-amber-300/80 bg-amber-50/60 dark:border-amber-700/60 dark:bg-amber-950/30"
+            : "border-zinc-200/80 bg-zinc-50/50 hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900/40 dark:hover:border-zinc-700"
+        }`}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <UpstreamMemberIcon toolId={itemToolId || "custom"} size="xs" />
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                {shortModelLabel(item.displayName, itemToolId)}
+              </span>
+              {itemToolId === "doubaowork" && (
+                // 在「给本 Agent 选启动默认模型」这一步再标一次：
+                // 这里是用户真正把一个模型挂到 Claude Code / Codex 上的地方，
+                // 也是「以为是普通订阅模型」最容易造成误用的入口。
+                <span className="badge badge-warn shrink-0 text-[10px]">
+                  {t("agents.ui.agentBackendBadge")}
+                </span>
+              )}
+            </div>
+            <div
+              className="truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400"
+              title={wireLabel.full}
+            >
+              {wireLabel.text}
+            </div>
+          </div>
+        </div>
+        <Star
+          className={`h-3.5 w-3.5 shrink-0 ${
+            item.isDefault
+              ? "fill-amber-400 text-amber-500"
+              : "text-zinc-300 dark:text-zinc-600"
+          }`}
+          aria-hidden="true"
+        />
+      </button>
+    );
+  };
 
   return (
     <div
@@ -1231,53 +1323,52 @@ Custom Model ID: ${effectiveCustomWire}`;
                       <ArrowRight className="h-3 w-3" aria-hidden="true" />
                     </button>
                   </div>
-                ) : (
+                ) : modelVendorGroups.length === 0 ? (
                   <div className="grid grid-cols-1 gap-2 @lg:grid-cols-2 @4xl:grid-cols-3">
-                    {activeExposedModels.map((item) => {
-                      const { toolId: itemToolId } = splitScopedModelId(item.modelId);
+                    {activeExposedModels.map(renderEffectiveModelCard)}
+                  </div>
+                ) : (
+                  <div className="space-y-3" data-testid="effective-model-vendor-groups">
+                    {modelVendorGroups.map((group) => {
+                      const groupKey = group.toolId ?? "__unknown";
+                      const collapsed = collapsedVendorGroups.has(groupKey);
+                      const vendorName = group.toolId
+                        ? getToolBrandMeta(group.toolId).name
+                        : t("agents.workspace.unlabeledVendor");
                       return (
-                      <button
-                        key={item.key}
-                        type="button"
-                        onClick={() => setAgentDefaultModel(activeBinding.agentId, item.key)}
-                        data-testid={`effective-model-${item.wireModelId}`}
-                        aria-pressed={item.isDefault}
-                        className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
-                          item.isDefault
-                            ? "border-amber-300/80 bg-amber-50/60 dark:border-amber-700/60 dark:bg-amber-950/30"
-                            : "border-zinc-200/80 bg-zinc-50/50 hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900/40 dark:hover:border-zinc-700"
-                        }`}
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <UpstreamMemberIcon toolId={itemToolId || "custom"} size="xs" />
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                                {shortModelLabel(item.displayName)}
-                              </span>
-                              {itemToolId === "doubaowork" && (
-                                // 在「给本 Agent 选启动默认模型」这一步再标一次：
-                                // 这里是用户真正把一个模型挂到 Claude Code / Codex 上的地方，
-                                // 也是「以为是普通订阅模型」最容易造成误用的入口。
-                                <span className="badge badge-warn shrink-0 text-[10px]">
-                                  {t("agents.ui.agentBackendBadge")}
-                                </span>
-                              )}
+                        <div
+                          key={groupKey}
+                          className="space-y-2"
+                          data-testid={`effective-model-group-${groupKey}`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => toggleVendorGroup(groupKey)}
+                            aria-expanded={!collapsed}
+                            className="flex w-full items-center gap-1.5 text-left"
+                          >
+                            <ChevronDown
+                              className={`h-3 w-3 shrink-0 text-zinc-400 transition-transform ${
+                                collapsed ? "-rotate-90" : ""
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <UpstreamMemberIcon toolId={group.toolId ?? "custom"} size="xs" />
+                            <span className="truncate text-label-xs font-semibold text-zinc-700 dark:text-zinc-200">
+                              {vendorName}
+                            </span>
+                            <span className="badge badge-neutral shrink-0 text-[10px]">
+                              {t("agents.workspace.modelCountBadge", {
+                                count: group.items.length,
+                              })}
+                            </span>
+                          </button>
+                          {!collapsed && (
+                            <div className="grid grid-cols-1 gap-2 pl-4 @lg:grid-cols-2 @4xl:grid-cols-3">
+                              {group.items.map(renderEffectiveModelCard)}
                             </div>
-                            <div className="truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
-                              {item.wireModelId}
-                            </div>
-                          </div>
+                          )}
                         </div>
-                        <Star
-                          className={`h-3.5 w-3.5 shrink-0 ${
-                            item.isDefault
-                              ? "fill-amber-400 text-amber-500"
-                              : "text-zinc-300 dark:text-zinc-600"
-                          }`}
-                          aria-hidden="true"
-                        />
-                      </button>
                       );
                     })}
                   </div>
@@ -1399,8 +1490,8 @@ Custom Model ID: ${effectiveCustomWire}`;
                       className="field-input max-w-full min-w-0 font-mono text-xs"
                     >
                       {customExportModels.map((m) => (
-                        <option key={m.wireId} value={m.wireId}>
-                          {m.label} ({m.wireId})
+                        <option key={m.wireId} value={m.wireId} title={m.wireId}>
+                          {m.label}
                         </option>
                       ))}
                     </select>

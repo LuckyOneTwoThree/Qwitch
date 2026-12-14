@@ -209,6 +209,7 @@ export const agentsMessages = {
   "agents.workspace.editThisPlan": "编辑此方案",
   "agents.workspace.effectiveModelsDesc": "以下模型由当前绑定方案提供；点击任意模型设为本 Agent 的启动默认模型。",
   "agents.workspace.effectiveModelsTitle": "生效模型与默认模型",
+  "agents.workspace.unlabeledVendor": "未标注厂商",
   "agents.workspace.emptyAssetsDesc": "请先在账号与订阅页登录至少一个 AI 工具，再回来配置方案模型与账号队列。",
   "agents.workspace.emptyAssetsTitle": "暂未发现可调度的上游账号",
   "agents.workspace.emptyPlanModelsPrompt": "「{plan}」尚未勾选任何模型，无法向此 Agent 暴露模型目录。",

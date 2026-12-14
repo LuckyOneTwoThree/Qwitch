@@ -6,9 +6,10 @@ import {
   computeExposedModelsByAgent,
   formatScopedModelId,
   getCatalogModelsForTool,
+  groupExposedModelsByVendor,
   splitScopedModelId,
 } from "./mockPoolData";
-import type { AccountPool, UpstreamAccountCandidate } from "../types/pool";
+import type { AccountPool, AgentExposedModel, UpstreamAccountCandidate } from "../types/pool";
 
 function makePool(): AccountPool {
   return {
@@ -193,5 +194,40 @@ describe("模型目录：实时探测结果优先", () => {
     expect(formatScopedModelId("api_openrouter", "anthropic/claude-sonnet-4")).toBe(
       "api_openrouter/anthropic/claude-sonnet-4"
     );
+  });
+
+  it("按厂商分组生效模型：单厂商不分组、默认模型组内置顶、未识别厂商排最后", () => {
+    const exposedModel = (overrides: Partial<AgentExposedModel>): AgentExposedModel => ({
+      key: "k",
+      poolId: "pool-1",
+      poolName: "主力池",
+      modelId: "trae_cn/kimi-k3",
+      displayName: "Trae · Kimi K3",
+      wireModelId: "trae_cn/kimi-k3",
+      isClaudeDisguised: false,
+      accountCount: 1,
+      healthyAccountCount: 1,
+      tierSummary: "T1×1",
+      isDefault: false,
+      collision: false,
+      ...overrides,
+    });
+
+    // 单厂商保持平铺，不引入分组层级
+    expect(groupExposedModelsByVendor([exposedModel({})])).toEqual([]);
+
+    const groups = groupExposedModelsByVendor([
+      exposedModel({ key: "trae-normal", modelId: "trae_cn/kimi-k3" }),
+      exposedModel({ key: "trae-default", modelId: "trae_cn/glm-5", isDefault: true }),
+      exposedModel({ key: "wb", modelId: "workbuddy/deepseek-v4-pro" }),
+      exposedModel({ key: "legacy", modelId: "legacy-bare-model" }),
+    ]);
+
+    expect(groups).toHaveLength(3);
+    const traeGroup = groups.find((group) => group.toolId === "trae_cn");
+    expect(traeGroup?.items.map((item) => item.key)).toEqual(["trae-default", "trae-normal"]);
+    expect(groups.find((group) => group.toolId === "workbuddy")?.items).toHaveLength(1);
+    // 裸模型 id 无法归属厂商，固定落在最后一组
+    expect(groups[groups.length - 1].toolId).toBeNull();
   });
 });

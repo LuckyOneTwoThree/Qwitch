@@ -209,6 +209,7 @@ export const agentsMessages = {
   "agents.workspace.editThisPlan": "Edit this plan",
   "agents.workspace.effectiveModelsDesc": "Models exposed by the bound plan. Click any model to set it as this Agent's startup default.",
   "agents.workspace.effectiveModelsTitle": "Effective & Default Models",
+  "agents.workspace.unlabeledVendor": "Unlabeled vendor",
   "agents.workspace.emptyAssetsDesc": "Sign in to at least one AI tool on the Accounts page before configuring plan models and queues.",
   "agents.workspace.emptyAssetsTitle": "No routable upstream accounts found",
   "agents.workspace.emptyPlanModelsPrompt": "\"{plan}\" has no models enabled yet, so nothing is exposed to this Agent.",

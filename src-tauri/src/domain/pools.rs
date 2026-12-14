@@ -1743,10 +1743,18 @@ pub fn compute_ingress_exposed_models(
                     })
                 }
             } else if let Some(tid) = scoped_tid {
-                if collision {
-                    format!("{}/{tid}/{bare_model}", item.pool.slug)
+                // 对外模型 ID 的前缀：内置厂商沿用稳定 id（客户端配置已依赖它），
+                // API 厂商的内部 id 是 `api_custom_<hash>` 这类哈希，客户端模型下拉会显示成乱码，
+                // 这里换成厂商显示名（允许中文），网关侧按显示名前缀反查回内部 id。
+                let prefix = if crate::domain::is_api_provider_tool_id(tid) {
+                    tool_display_name(tid)
                 } else {
-                    format!("{tid}/{bare_model}")
+                    tid.to_string()
+                };
+                if collision {
+                    format!("{}/{prefix}/{bare_model}", item.pool.slug)
+                } else {
+                    format!("{prefix}/{bare_model}")
                 }
             } else {
                 format!("{}/{}", item.pool.slug, item.policy.model_id)

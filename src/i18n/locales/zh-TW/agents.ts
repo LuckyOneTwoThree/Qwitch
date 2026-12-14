@@ -209,6 +209,7 @@ export const agentsMessages = {
   "agents.workspace.editThisPlan": "編輯此方案",
   "agents.workspace.effectiveModelsDesc": "以下模型由目前綁定方案提供；點擊任意模型設為本 Agent 的啟動預設模型。",
   "agents.workspace.effectiveModelsTitle": "生效模型與預設模型",
+  "agents.workspace.unlabeledVendor": "未標註廠商",
   "agents.workspace.emptyAssetsDesc": "請先在帳號與訂閱頁登入至少一個 AI 工具，再回來設定方案模型與帳號佇列。",
   "agents.workspace.emptyAssetsTitle": "暫未發現可調度的上游帳號",
   "agents.workspace.emptyPlanModelsPrompt": "「{plan}」尚未勾選任何模型，無法向此 Agent 暴露模型目錄。",

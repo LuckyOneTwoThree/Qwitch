@@ -5,11 +5,12 @@ use crate::adapter::write_private_file_atomic;
 use crate::domain::{AgentBindingOptions, AgentExposedModel, TargetAgentId, WireProtocolKind};
 
 use super::common::{
-    effective_agent_limits, has_port_ref, home_dir, parse_jsonc_lenient,
-    remove_qwitch_from_opencode_like, verify_opencode_like_provider, AgentPaths, BuiltinAgentLogic,
-    WriteCtx,
+    has_port_ref, home_dir, parse_jsonc_lenient, remove_qwitch_from_opencode_like,
+    verify_opencode_like_provider, AgentPaths, BuiltinAgentLogic, WriteCtx,
 };
-use super::opencode::opencode_reasoning_variants;
+use super::opencode::{
+    clear_opencode_qwitch_providers, opencode_model_ref, opencode_qwitch_providers,
+};
 use super::IngressPlugin;
 
 #[cfg(target_os = "macos")]
@@ -33,44 +34,16 @@ fn write_opencode_like_provider(
     if let Some(obj) = doc.as_object_mut() {
         obj.insert(
             "model".into(),
-            Value::String(format!("qwitch/{default_wire}")),
+            Value::String(opencode_model_ref(exposed, default_wire)),
         );
-        let mut models_map = serde_json::Map::new();
-        for m in exposed {
-            let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
-            let mut entry = if v1 {
-                json!({"name": m.display_name, "limit": {"context": ctx, "output": out}, "modalities": {"input": ["text", "image"], "output": ["text"]}, "tool_call": true})
-            } else {
-                json!({"name": m.display_name, "capabilities": {"tools": true, "input": ["text", "image"], "output": ["text"]}, "limit": {"context": ctx, "output": out}})
-            };
-            if !v1 {
-                if let Some(variants) = opencode_reasoning_variants(m) {
-                    entry["variants"] = variants;
-                }
-            }
-            models_map.insert(m.wire_model_id.clone(), entry);
-        }
-        if v1 {
-            let pm = obj
-                .entry("provider")
-                .or_insert_with(|| json!({}))
-                .as_object_mut();
-            if let Some(pm) = pm {
-                pm.insert(
-                    "qwitch".into(),
-                    json!({"npm": "@ai-sdk/openai-compatible", "name": "Qwitch 号池网关", "options": {"baseURL": format!("{base_url}/v1"), "apiKey": token}, "models": models_map}),
-                );
-            }
-        } else {
-            let pm = obj
-                .entry("providers")
-                .or_insert_with(|| json!({}))
-                .as_object_mut();
-            if let Some(pm) = pm {
-                pm.insert(
-                    "qwitch".into(),
-                    json!({"name": "Qwitch 号池网关", "package": "aisdk:@ai-sdk/openai-compatible", "settings": {"baseURL": format!("{base_url}/v1"), "apiKey": token}, "models": models_map}),
-                );
+        // 与 OpenCode 一致：按厂商拆 provider，并先清掉上一轮写入（含旧单 provider 形状）。
+        clear_opencode_qwitch_providers(obj);
+        let section = if v1 { "provider" } else { "providers" };
+        let providers = opencode_qwitch_providers(exposed, base_url, token, v1);
+        let pm = obj.entry(section).or_insert_with(|| json!({}));
+        if let Some(pm) = pm.as_object_mut() {
+            for (id, entry) in providers {
+                pm.insert(id, entry);
             }
         }
     }
@@ -143,18 +116,17 @@ impl BuiltinAgentLogic for MimoPlugin {
         _options: &AgentBindingOptions,
         _is_drifted: bool,
     ) -> (String, String) {
-        let mut map = serde_json::Map::new();
-        for m in exposed {
-            let (ctx, out) = effective_agent_limits(m, 200_000, 64_000);
-            map.insert(
-                m.wire_model_id.clone(),
-                json!({"name": m.display_name, "limit": {"context": ctx, "output": out}, "modalities": {"input": ["text", "image"], "output": ["text"]}, "tool_call": true}),
-            );
+        let mut providers = serde_json::Map::new();
+        for (id, entry) in opencode_qwitch_providers(exposed, base_url, token, true) {
+            providers.insert(id, entry);
         }
-        let after_json = json!({
-            "model": format!("qwitch/{default_wire}"),
-            "provider": {"qwitch": {"npm": "@ai-sdk/openai-compatible", "name": "Qwitch 号池网关", "options": {"baseURL": format!("{base_url}/v1"), "apiKey": token}, "models": map}}
-        });
+        let mut doc = serde_json::Map::new();
+        doc.insert(
+            "model".into(),
+            Value::String(opencode_model_ref(exposed, default_wire)),
+        );
+        doc.insert("provider".into(), Value::Object(providers));
+        let after_json = Value::Object(doc);
         (
             "// ~/.config/mimocode/mimocode.jsonc".to_string(),
             format!(
@@ -175,7 +147,8 @@ impl BuiltinAgentLogic for MimoPlugin {
             return None;
         }
         let content = std::fs::read_to_string(&paths.files[0]).unwrap_or_default();
-        if !content.contains("\"qwitch\"") || !has_port_ref(&content, port) {
+        // 按厂商拆分组后 provider id 是 `qwitch-<vendor>`，不能再匹配带引号的 `"qwitch"`。
+        if !content.contains("\"qwitch") || !has_port_ref(&content, port) {
             return Some("ERR_MIMO_CONFIG_DRIFT".into());
         }
         None

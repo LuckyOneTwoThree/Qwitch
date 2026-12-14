@@ -3,6 +3,7 @@ import { t } from "../i18n";
 import type { AdapterManifest } from "../types/qwitch";
 import { setPluginCatalog } from "./pluginCatalog";
 import {
+  formatModelIdForDisplay,
   getToolBrandMeta,
   getVisibleTools,
   syncApiProviderBrandRegistry,
@@ -175,5 +176,27 @@ describe("toolRegistry", () => {
 
     syncApiProviderBrandRegistry([]);
     expect(getToolBrandMeta("api_custom").name).toBe("api_custom");
+  });
+
+  it("模型 id 展示时用厂商名替换 API 厂哈希前缀", () => {
+    syncApiProviderBrandRegistry([
+      {
+        id: "api_custom_b7bcbcfc",
+        name: "书生",
+        baseUrl: "https://relay.example.com",
+      },
+    ]);
+    try {
+      expect(formatModelIdForDisplay("api_custom_b7bcbcfc/sage-s2.1-flash")).toBe(
+        "书生/sage-s2.1-flash",
+      );
+      // 内置厂商与裸模型 id 保持原样，避免影响已有可读标识
+      expect(formatModelIdForDisplay("workbuddy/deepseek-v4-pro")).toBe(
+        "workbuddy/deepseek-v4-pro",
+      );
+      expect(formatModelIdForDisplay("sage-s2.1-flash")).toBe("sage-s2.1-flash");
+    } finally {
+      syncApiProviderBrandRegistry([]);
+    }
   });
 });

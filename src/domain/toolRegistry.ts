@@ -115,6 +115,18 @@ export function getToolBrandMeta(
   };
 }
 
+/**
+ * 把 `api_custom_<hash>/<model>` 这类 scoped 模型 id 展示成「厂商名/模型」，
+ * 避免客户端与界面里出现无法识别的内部哈希；内置厂商与裸模型 id 原样返回。
+ */
+export function formatModelIdForDisplay(modelId: string): string {
+  const slash = modelId.indexOf("/");
+  if (slash <= 0) return modelId;
+  const prefix = modelId.slice(0, slash);
+  if (!isApiProviderTool(prefix)) return modelId;
+  return `${getToolBrandMeta(prefix).name}/${modelId.slice(slash + 1)}`;
+}
+
 export interface VisibleToolEntry {
   id: ToolId;
   name: string;

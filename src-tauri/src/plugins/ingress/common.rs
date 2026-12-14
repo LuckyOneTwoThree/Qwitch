@@ -487,6 +487,47 @@ pub(crate) fn effective_agent_limits(
     (ctx, out)
 }
 
+/// 暴露模型所属的上游厂商（策略 id 未带厂商作用域时返回 `None`，即按池暴露的模型）。
+pub(crate) fn exposed_model_vendor(m: &AgentExposedModel) -> Option<&str> {
+    crate::domain::split_scoped_model_id(&m.model_id).0
+}
+
+/// 厂商分组标题：内置/外部厂商用其展示名，未带厂商作用域的模型归入网关自身。
+pub(crate) fn exposed_model_vendor_label(vendor: Option<&str>) -> String {
+    match vendor {
+        Some(tid) => crate::domain::tool_display_name(tid),
+        None => "Qwitch 号池网关".to_string(),
+    }
+}
+
+/// 按首次出现顺序把暴露模型聚成厂商分组，组内保持池/策略原有顺序。
+pub(crate) fn group_exposed_models_by_vendor(
+    exposed: &[AgentExposedModel],
+) -> Vec<(Option<&str>, Vec<&AgentExposedModel>)> {
+    let mut groups: Vec<(Option<&str>, Vec<&AgentExposedModel>)> = Vec::new();
+    for m in exposed {
+        let vendor = exposed_model_vendor(m);
+        match groups.iter_mut().find(|(seen, _)| *seen == vendor) {
+            Some((_, list)) => list.push(m),
+            None => groups.push((vendor, vec![m])),
+        }
+    }
+    groups
+}
+
+/// 把暴露模型按厂商聚簇（组间按首次出现顺序，组内保持原顺序）。
+///
+/// Codex / DSH / ZCode / MiniMax Code 的模型选择器不支持 provider 分组，只能靠列表顺序
+/// 配合 `display_name` 里的厂商前缀，让同一厂商的模型相邻，而不是 A 厂/B 厂交替出现。
+pub(crate) fn cluster_exposed_models_by_vendor(
+    exposed: &[AgentExposedModel],
+) -> Vec<AgentExposedModel> {
+    group_exposed_models_by_vendor(exposed)
+        .into_iter()
+        .flat_map(|(_, list)| list.into_iter().cloned())
+        .collect()
+}
+
 pub(crate) fn has_port_ref(content: &str, port: u16) -> bool {
     let needle = format!(":{port}");
     let bytes = content.as_bytes();
@@ -1104,6 +1145,13 @@ fn read_or(path: &Path, default: &str) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|_| default.to_string())
 }
 
+/// 是否为本应用写入 OpenCode 类客户端的 provider id。
+///
+/// 按厂商拆分组后 id 为 `qwitch-<vendor>`；未带厂商作用域的模型仍落在 `qwitch`。
+pub(crate) fn is_qwitch_opencode_provider_id(id: &str) -> bool {
+    id == "qwitch" || id.starts_with("qwitch-")
+}
+
 pub(crate) fn remove_qwitch_from_opencode_like(path: &Path) -> Result<(), String> {
     // 文件不存在时直接跳过：解绑不应凭空创建一份空的 "{}" 配置。
     if !path.exists() {
@@ -1117,12 +1165,12 @@ pub(crate) fn remove_qwitch_from_opencode_like(path: &Path) -> Result<(), String
     if let Some(obj) = doc.as_object_mut() {
         for key in ["provider", "providers"] {
             if let Some(pm) = obj.get_mut(key).and_then(|v| v.as_object_mut()) {
-                pm.remove("qwitch");
+                pm.retain(|id, _| !is_qwitch_opencode_provider_id(id));
             }
         }
         for key in ["model", "small_model"] {
             if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
-                if s.starts_with("qwitch/") {
+                if s.starts_with("qwitch/") || s.starts_with("qwitch-") {
                     obj.remove(key);
                 }
             }
@@ -1138,6 +1186,9 @@ pub(crate) fn remove_qwitch_from_opencode_like(path: &Path) -> Result<(), String
 }
 
 /// OpenCode / MiMo 共用的 provider 段校验：段位置、baseURL、模型非空、默认模型指向。
+///
+/// 按厂商拆分组后一个客户端会有多个 `qwitch*` provider，这里逐个校验；
+/// 一个都不存在说明 provider 段代际（v1 `provider` / v2 `providers`）选错或写入缺失。
 pub(crate) fn verify_opencode_like_provider(
     doc: &Value,
     legacy: bool,
@@ -1145,40 +1196,51 @@ pub(crate) fn verify_opencode_like_provider(
     path: &Path,
 ) -> Result<(), String> {
     let section = if legacy { "provider" } else { "providers" };
-    let entry = doc
+    let missing = || {
+        format!(
+            "{label} 配置缺少 {section}.qwitch（provider 段代际选错会被静默忽略）：{}",
+            path.display()
+        )
+    };
+    let providers = doc
         .get(section)
-        .and_then(|v| v.get("qwitch"))
-        .ok_or_else(|| {
-            format!(
-                "{label} 配置缺少 {section}.qwitch（provider 段代际选错会被静默忽略）：{}",
-                path.display()
-            )
-        })?;
+        .and_then(Value::as_object)
+        .ok_or_else(missing)?;
     let (group, base_key) = if legacy {
         ("options", "baseURL")
     } else {
         ("settings", "baseURL")
     };
-    if entry
-        .get(group)
-        .and_then(|v| v.get(base_key))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .is_empty()
-    {
-        return Err(format!("{label} {section}.qwitch.{group}.baseURL 缺失"));
+    let mut checked = 0usize;
+    for (id, entry) in providers {
+        if !is_qwitch_opencode_provider_id(id) {
+            continue;
+        }
+        checked += 1;
+        if entry
+            .get(group)
+            .and_then(|v| v.get(base_key))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .is_empty()
+        {
+            return Err(format!("{label} {section}.{id}.{group}.baseURL 缺失"));
+        }
+        let empty_models = match entry.get("models").and_then(Value::as_object) {
+            Some(m) => m.is_empty(),
+            None => true,
+        };
+        if empty_models {
+            return Err(format!("{label} {section}.{id}.models 为空"));
+        }
     }
-    let empty_models = match entry.get("models").and_then(Value::as_object) {
-        Some(m) => m.is_empty(),
-        None => true,
-    };
-    if empty_models {
-        return Err(format!("{label} {section}.qwitch.models 为空"));
+    if checked == 0 {
+        return Err(missing());
     }
     let points_to_qwitch = doc
         .get("model")
         .and_then(Value::as_str)
-        .is_some_and(|m| m.starts_with("qwitch/"));
+        .is_some_and(|m| m.starts_with("qwitch/") || m.starts_with("qwitch-"));
     if !points_to_qwitch {
         return Err(format!("{label} 顶层 model 未指向 qwitch/<model>"));
     }
@@ -1210,9 +1272,11 @@ pub fn build_agent_config_snippets(
         .or_else(|| exposed.first())
         .map(|m| m.wire_model_id.clone())
         .unwrap_or_else(|| "coding-main/deepseek-v4-pro".to_string());
+    // 与真实写入保持同一顺序：不支持 provider 分组的客户端靠厂商聚簇做视觉分组。
+    let clustered = cluster_exposed_models_by_vendor(&exposed);
     let token = agent_token(agent_id);
     builtin(agent_id).build_snippets(
-        &exposed,
+        &clustered,
         &default_wire,
         &base_url,
         &token,
@@ -1491,6 +1555,9 @@ pub fn apply_agent_wiring(
     let default_wire = default_item
         .map(|m| m.wire_model_id.clone())
         .unwrap_or_else(|| "coding-main/deepseek-v4-pro".into());
+    // 写入前按厂商聚簇：Codex / DSH / ZCode / MiniMax Code 的模型选择器只按列表顺序展示，
+    // 同厂商模型必须相邻才能看出「厂商 → 模型」的层级。
+    let exposed = cluster_exposed_models_by_vendor(&exposed);
     let base_url = format!("http://{host}:{port}");
     let token = agent_token(agent_id);
 

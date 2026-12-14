@@ -29,7 +29,7 @@ import {
   WIRE_PROTOCOL_META,
   splitScopedModelId,
 } from "../../data/mockPoolData";
-import { getToolBrandMeta, getToolDisplayOrder } from "../../domain/toolRegistry";
+import { formatModelIdForDisplay, getToolBrandMeta, getToolDisplayOrder } from "../../domain/toolRegistry";
 import type { RoutingTraceItem, TargetAgentId } from "../../types/pool";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../../components/AgentBrandIcon";
 import { GatewayUsagePanel } from "../../components/usage/GatewayUsagePanel";
@@ -873,8 +873,11 @@ export function RoutingTraceView({
                         </span>
                       </span>
                       <ArrowRight className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
-                      <code className="max-w-full truncate rounded-inner border border-brand-500/25 tone-brand px-1.5 py-0.5 font-mono text-label-xs font-semibold">
-                        {trace.requestedModel}
+                      <code
+                        className="max-w-full truncate rounded-inner border border-brand-500/25 tone-brand px-1.5 py-0.5 font-mono text-label-xs font-semibold"
+                        title={trace.requestedModel}
+                      >
+                        {formatModelIdForDisplay(trace.requestedModel)}
                       </code>
                       <ArrowRight className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
                       <span className="inline-flex min-w-0 items-center gap-1">

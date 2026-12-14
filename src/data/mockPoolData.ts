@@ -17,7 +17,7 @@ import type {
   UpstreamModelOption,
   WireProtocolKind,
 } from "../types/pool";
-import { getToolBrandMeta } from "../domain/toolRegistry";
+import { getToolBrandMeta, getToolDisplayOrder } from "../domain/toolRegistry";
 
 export const MEMBER_TIER_META: Record<
   MemberTier,
@@ -938,6 +938,51 @@ export function computeAgentExposedModels(
       collision,
     };
   });
+}
+
+export interface ExposedModelVendorGroup {
+  /** 厂商 tool id；旧数据的裸模型 id 无法归属厂商时为 null */
+  toolId: string | null;
+  items: AgentExposedModel[];
+}
+
+/**
+ * 按上游厂商给「生效模型」分组，供 Agent 接入页按 Trae / WorkBuddy / API 资产分区展示。
+ *
+ * 只有一个厂商时返回空数组（不分组），避免给单厂商方案增加无意义的层级；
+ * 厂商顺序与侧栏 `getToolDisplayOrder()` 一致，未识别厂商排最后；组内默认模型置顶。
+ */
+export function groupExposedModelsByVendor(
+  models: AgentExposedModel[]
+): ExposedModelVendorGroup[] {
+  const buckets = new Map<string, ExposedModelVendorGroup>();
+  for (const item of models) {
+    const { toolId } = splitScopedModelId(item.modelId);
+    const key = toolId ?? "";
+    const bucket = buckets.get(key) ?? { toolId: toolId ?? null, items: [] };
+    bucket.items.push(item);
+    buckets.set(key, bucket);
+  }
+  if (buckets.size <= 1) return [];
+  const orderIndex = new Map(getToolDisplayOrder().map((id, idx) => [id, idx]));
+  const rank = (toolId: string | null) =>
+    toolId ? orderIndex.get(toolId) ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER;
+  return [...buckets.values()]
+    .map((group) => ({
+      ...group,
+      // 默认模型必须一眼可见，置顶；其余保持方案里的原有顺序
+      items: [...group.items].sort((a, b) => Number(b.isDefault) - Number(a.isDefault)),
+    }))
+    .sort((a, b) => {
+      // 未识别厂商固定排最后，避免旧数据混到 Trae / WorkBuddy 之间
+      if (a.toolId === null && b.toolId !== null) return 1;
+      if (b.toolId === null && a.toolId !== null) return -1;
+      const delta = rank(a.toolId) - rank(b.toolId);
+      if (delta !== 0) return delta;
+      const nameA = a.toolId ? getToolBrandMeta(a.toolId).name : "";
+      const nameB = b.toolId ? getToolBrandMeta(b.toolId).name : "";
+      return nameA.localeCompare(nameB);
+    });
 }
 
 export const INITIAL_GATEWAY_STATE: GatewayRuntimeState = {

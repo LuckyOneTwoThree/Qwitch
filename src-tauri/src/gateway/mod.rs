@@ -1593,12 +1593,45 @@ fn unmatched_model_body(pools: &[AccountPool], raw_model: &str) -> String {
     .to_string()
 }
 
+/// 对外模型 ID 是否命中「厂商显示名/模型」形式。
+///
+/// API 厂商对客户端暴露的是显示名前缀（如 `书生/sage-s2.1-flash`），
+/// 内部策略仍以 `api_custom_<hash>/<model>` 为键；这里负责把两种形式对齐。
+fn matches_display_prefixed_model(
+    display_prefix: &str,
+    bare_model: &str,
+    requested: &str,
+    pool_slug: &str,
+) -> bool {
+    requested == format!("{display_prefix}/{bare_model}")
+        || requested == format!("{pool_slug}/{display_prefix}/{bare_model}")
+}
+
 fn resolve_target_pool_and_model(
     pools: &[AccountPool],
     agent_id: Option<TargetAgentId>,
     raw_model: &str,
 ) -> Option<(AccountPool, String)> {
     let trimmed_raw = raw_model.trim();
+    // 1.5 对外模型 ID 用厂商显示名做前缀（API 厂商），先反查回内部 scoped 策略 id；
+    //     必须在按池 slug 解包之前，否则 `书生/xxx` 会被当成池 slug 处理。
+    for p in pools.iter().filter(|p| p.enabled) {
+        for pol in p.model_policies.iter().filter(|pol| pol.enabled) {
+            let (scoped_tid, bare) = crate::domain::split_scoped_model_id(&pol.model_id);
+            let Some(tid) = scoped_tid else { continue };
+            if !crate::domain::is_api_provider_tool_id(tid) {
+                continue;
+            }
+            if matches_display_prefixed_model(
+                &crate::domain::tool_display_name(tid),
+                bare,
+                trimmed_raw,
+                &p.slug,
+            ) {
+                return Some((p.clone(), pol.model_id.clone()));
+            }
+        }
+    }
     // 1. 优先精确匹配 `<tool_id>/<model_id>` 工具作用域策略
     if let (Some(tid), bare) = crate::domain::split_scoped_model_id(trimmed_raw) {
         for p in pools.iter().filter(|p| p.enabled) {
@@ -14048,6 +14081,31 @@ mod tests {
         // 该工具压根没有账号时，提示也要指向号池
         let msg2 = diagnose_unmatched_model(&pools, "qoder_cn/dfmodel");
         assert!(msg2.contains("ERR_GATEWAY_POOL_TOOL_NO_ACCOUNT"), "{msg2}");
+    }
+
+    #[test]
+    fn display_prefixed_api_model_matches_display_name_forms() {
+        // API 厂商对客户端暴露「厂商显示名/模型」，内部策略仍是 `api_custom_<hash>/<model>`
+        assert!(matches_display_prefixed_model(
+            "书生",
+            "sage-s2.1-flash",
+            "书生/sage-s2.1-flash",
+            "coding-main",
+        ));
+        // 同名模型跨池冲突时，对外 ID 会带池 slug
+        assert!(matches_display_prefixed_model(
+            "书生",
+            "sage-s2.1-flash",
+            "coding-main/书生/sage-s2.1-flash",
+            "coding-main",
+        ));
+        // 客户端仍持有旧哈希 ID 时不算显示名命中，由精确匹配兜底
+        assert!(!matches_display_prefixed_model(
+            "书生",
+            "sage-s2.1-flash",
+            "api_custom_b7bcbcfc/sage-s2.1-flash",
+            "coding-main",
+        ));
     }
 
     #[test]

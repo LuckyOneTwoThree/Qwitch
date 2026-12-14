@@ -30,13 +30,14 @@ use super::upstream_classify::{
     is_session_cap_body, is_transient_transport_error, normalize_success_body_error,
     redact_upstream_body,
 };
+use super::upstream_send::send_upstream_stream;
 use super::urlguard::is_valid_loopback_host;
 use super::{
     cool_unusable_account, forward_codex_own_signin_request, infer_trace_tool_id, log_db_result,
     now_local_hms, priv_streaming_enabled, rate_limit_cooldown_secs, read_bounded_response_text,
     record_session_affinity, resolve_codex_own_auth, resolve_target_pool_and_model,
-    scoped_affinity_session_key, send_upstream_stream, spawn_auth_patch_sink, unmatched_model_body,
-    write_http_response, GatewayRuntime, COOLDOWN_GRACE_MS,
+    scoped_affinity_session_key, spawn_auth_patch_sink, unmatched_model_body, write_http_response,
+    GatewayRuntime, COOLDOWN_GRACE_MS,
 };
 use super::{reasoning, textguard};
 use crate::adapter::ToolAdapter;

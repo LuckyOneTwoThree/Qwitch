@@ -13,6 +13,7 @@ pub(crate) mod textguard;
 mod trae;
 mod upstream_call;
 mod upstream_classify;
+mod upstream_send;
 mod urlguard;
 
 use serde_json::{json, Value};
@@ -23,24 +24,18 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::adapter::common::{limited_redirect_streaming_http_client, streaming_http_client};
 use crate::adapter::ToolAdapter;
 use crate::agent_wiring::{detect_bridge_runtime, detect_global_proxy_active};
 use crate::domain::{
-    resolve_vendor_wire_model_id, upstream_model_protocol, AccountPool, CredentialEnvelope,
-    CredentialPayload, GatewayRuntimeState, PoolMember, RoutingAttempt, RoutingAttemptOutcome,
-    RoutingTraceItem, RoutingTraceStatus, RunPoolSimulationInput, RunPoolSimulationResult,
-    SimulationFailureMode, TargetAgentId, WireProtocolKind,
+    upstream_model_protocol, AccountPool, CredentialEnvelope, CredentialPayload,
+    GatewayRuntimeState, PoolMember, RoutingAttempt, RoutingAttemptOutcome, RoutingTraceItem,
+    RoutingTraceStatus, RunPoolSimulationInput, RunPoolSimulationResult, SimulationFailureMode,
+    TargetAgentId, WireProtocolKind,
 };
 use crate::storage::QwitchDatabase;
 
 use http_ingress::handle_http_connection;
-use ir::{
-    to_upstream_anthropic_body, to_upstream_openai_chat_body, to_upstream_openai_responses_body,
-    IrRequest,
-};
 pub(crate) use qoder::send_qoder_stream;
-use reasoning::plan_thinking;
 use relay::{sse_error_frame_message, StreamUsage};
 use scheduler::select_candidates_for_request_with_context;
 pub(crate) use trae::send_trae_stream;
@@ -53,8 +48,11 @@ use upstream_classify::{
     ACCOUNT_UNUSABLE_COOLDOWN_MS,
 };
 pub(crate) use upstream_classify::{first_sse_error_frame, redact_secrets};
+pub(crate) use upstream_send::{
+    send_codearts_stream, send_minimax_stream, send_standard_http_stream, StandardHttpOptions,
+};
+use urlguard::validate_custom_base_url;
 pub(crate) use urlguard::{is_denied_custom_header, is_lan_http_url, is_loopback_http_url};
-use urlguard::{validate_custom_base_url, validate_custom_base_url_with_lan};
 
 struct GatewayInner {
     running: bool,
@@ -1855,350 +1853,6 @@ pub(super) async fn read_bounded_response_text(
     Ok(String::from_utf8_lossy(&bytes).to_string())
 }
 
-type UpstreamAuthResult = (String, String, Vec<(&'static str, String)>);
-
-fn resolve_upstream_auth_with_default(
-    member: &PoolMember,
-    cred: &CredentialEnvelope,
-    default_base: &str,
-) -> Result<UpstreamAuthResult, String> {
-    let (token_opt, custom_base, extra_headers) = extract_bearer_and_base_url(cred);
-    let token =
-        token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
-    let base_url = validate_custom_base_url(&member.label, custom_base, default_base.to_string())?;
-    Ok((base_url, token, extra_headers))
-}
-
-pub(crate) struct StandardHttpOptions<'a> {
-    pub default_base: &'a str,
-    pub plugin_headers: &'a [(String, String)],
-    pub explicit_protocol: Option<WireProtocolKind>,
-    pub auth_scheme: crate::domain::ApiAuthScheme,
-    pub auth_header_name: Option<&'a str>,
-    pub allow_lan_http: bool,
-}
-
-impl<'a> StandardHttpOptions<'a> {
-    pub fn default_with_base(default_base: &'a str) -> Self {
-        Self {
-            default_base,
-            plugin_headers: &[],
-            explicit_protocol: None,
-            auth_scheme: crate::domain::ApiAuthScheme::Bearer,
-            auth_header_name: None,
-            allow_lan_http: false,
-        }
-    }
-}
-
-/// 标准 HTTP 上游的鉴权解析结果：
-/// `(base_url, token, 协议级固定头, 凭据 extra 声明的追加头)`
-type StandardHttpAuthParts = (
-    String,
-    String,
-    Vec<(&'static str, String)>,
-    Vec<(String, String)>,
-);
-
-fn resolve_standard_http_auth(
-    member: &PoolMember,
-    cred: &CredentialEnvelope,
-    opts: &StandardHttpOptions<'_>,
-) -> Result<StandardHttpAuthParts, String> {
-    let (token_opt, custom_base, extra_headers) = extract_bearer_and_base_url(cred);
-    let token =
-        token_opt.ok_or_else(|| format!("ERR_GATEWAY_ACCOUNT_MISSING_TOKEN|{}", member.label))?;
-    let mut allow_lan = opts.allow_lan_http;
-    let mut cred_extra_headers: Vec<(String, String)> = Vec::new();
-    if let CredentialPayload::Token { extra, .. } = &cred.payload {
-        if extra.get("allow_lan_http").map(String::as_str) == Some("true") {
-            allow_lan = true;
-        }
-        if let Some(raw_json) = extra.get("extra_headers_json") {
-            if let Ok(map) =
-                serde_json::from_str::<std::collections::HashMap<String, String>>(raw_json)
-            {
-                // 危险头 denylist：这些头由内核按协议/鉴权方案统一注入或由传输层
-                // 控制，用户自定义值会破坏鉴权/分帧语义（reqwest header() 是
-                // append 语义，同名头会出现两个值）
-                for (k, v) in map {
-                    if !k.trim().is_empty() && !v.trim().is_empty() && !is_denied_custom_header(&k)
-                    {
-                        cred_extra_headers.push((k.trim().to_string(), v));
-                    }
-                }
-            }
-        }
-    }
-    let base_url = validate_custom_base_url_with_lan(
-        &member.label,
-        custom_base,
-        opts.default_base.to_string(),
-        allow_lan,
-    )?;
-    Ok((base_url, token, extra_headers, cred_extra_headers))
-}
-
-fn apply_standard_http_auth(
-    mut req: reqwest::RequestBuilder,
-    protocol: WireProtocolKind,
-    token: &str,
-    opts: &StandardHttpOptions<'_>,
-) -> reqwest::RequestBuilder {
-    match opts.auth_scheme {
-        crate::domain::ApiAuthScheme::XApiKey => {
-            req = req.header("x-api-key", token);
-            if protocol == WireProtocolKind::AnthropicMessages {
-                req = req.header("anthropic-version", "2023-06-01");
-            }
-            req
-        }
-        crate::domain::ApiAuthScheme::CustomHeader => {
-            let hdr = opts
-                .auth_header_name
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Authorization");
-            if hdr.eq_ignore_ascii_case("authorization") {
-                req.bearer_auth(token)
-            } else {
-                req = req.header(hdr, token);
-                if protocol == WireProtocolKind::AnthropicMessages {
-                    req = req.header("anthropic-version", "2023-06-01");
-                }
-                req
-            }
-        }
-        crate::domain::ApiAuthScheme::Bearer => {
-            if opts.explicit_protocol.is_none() && protocol == WireProtocolKind::AnthropicMessages {
-                req.header("x-api-key", token)
-                    .header("anthropic-version", "2023-06-01")
-            } else {
-                req = req.bearer_auth(token);
-                if protocol == WireProtocolKind::AnthropicMessages {
-                    req = req.header("anthropic-version", "2023-06-01");
-                }
-                req
-            }
-        }
-    }
-}
-
-/// 以流式（SSE）方式向上游发起「与客户端同协议」的请求，返回未读取 body 的响应，
-/// 供调用方在首字节前完成状态判定后直接透传给客户端。
-/// 无注册 transport 时是否允许回退到标准 HTTP 转发。
-///
-/// 仅 API 厂商账号（`api_*`）与标准 API Key 兜底没有插件传输层，
-/// 其余工具（尤其是外部 Egress 插件）缺失 transport 时必须 fail-closed，
-/// 不能静默把流量/凭据发往默认的 `api.openai.com`。
-fn standard_http_fallback_allowed(tool_id: &str) -> bool {
-    crate::domain::is_api_provider_tool_id(tool_id) || tool_id == "custom_api_key"
-}
-
-async fn send_upstream_stream(
-    member: &PoolMember,
-    cred: &CredentialEnvelope,
-    ir_req: &IrRequest,
-    upstream_model: &str,
-    auth_patch_tx: Option<&crate::plugins::egress::AuthPatchSender>,
-) -> Result<reqwest::Response, String> {
-    if !crate::plugins::registry::global_is_plugin_enabled(&member.tool_id) {
-        return Err(format!(
-            "Egress channel {} is disabled; request rejected",
-            member.tool_id
-        ));
-    }
-    if let Some(transport) = crate::plugins::registry::global_egress_transport(&member.tool_id) {
-        return transport
-            .send_stream_with_patch(member, cred, ir_req, upstream_model, auth_patch_tx)
-            .await;
-    }
-    if !standard_http_fallback_allowed(&member.tool_id) {
-        return Err(format!(
-            "Egress plugin {} provides no usable transport; request rejected (reinstall or enable the plugin)",
-            member.tool_id
-        ));
-    }
-    send_standard_http_stream(
-        member,
-        cred,
-        ir_req,
-        upstream_model,
-        StandardHttpOptions::default_with_base("https://api.openai.com"),
-    )
-    .await
-}
-
-pub(crate) async fn send_standard_http_stream(
-    member: &PoolMember,
-    cred: &CredentialEnvelope,
-    ir_req: &IrRequest,
-    upstream_model: &str,
-    opts: StandardHttpOptions<'_>,
-) -> Result<reqwest::Response, String> {
-    let client = limited_redirect_streaming_http_client();
-    let (_, bare) = crate::domain::split_scoped_model_id(upstream_model);
-    let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare);
-    let (base_url, token, extra_headers, cred_extra_headers) =
-        resolve_standard_http_auth(member, cred, &opts)?;
-    let protocol = opts
-        .explicit_protocol
-        .unwrap_or_else(|| upstream_model_protocol(&member.tool_id, &wire_model));
-    let constraints =
-        crate::plugins::registry::global_egress_profile(&member.tool_id).map(|p| p.constraints);
-    let max_output =
-        crate::domain::resolve_model_limits(Some(member.tool_id.as_str()), &wire_model).1;
-    let thinking = plan_thinking(ir_req.thinking, &member.tool_id, protocol, max_output);
-    let url = crate::domain::build_upstream_endpoint(&base_url, protocol);
-    let body = match protocol {
-        WireProtocolKind::AnthropicMessages => {
-            to_upstream_anthropic_body(ir_req, &wire_model, true, thinking.anthropic_budget)
-        }
-        WireProtocolKind::OpenaiResponses => to_upstream_openai_responses_body(
-            ir_req,
-            &wire_model,
-            true,
-            constraints.as_ref(),
-            thinking.responses_effort,
-        ),
-        WireProtocolKind::OpenaiChat => {
-            to_upstream_openai_chat_body(ir_req, &wire_model, true, thinking.chat_effort)
-        }
-    };
-    let mut req = client
-        .post(&url)
-        .json(&body)
-        .header("Accept", "text/event-stream");
-    req = apply_standard_http_auth(req, protocol, &token, &opts);
-    for (k, v) in opts.plugin_headers {
-        if !k.trim().is_empty() && !v.trim().is_empty() && !is_denied_custom_header(k) {
-            req = req.header(k.as_str(), v.as_str());
-        }
-    }
-    // 厂商级 extra_headers（plugin_headers）与凭据级 extra_headers_json 可能是
-    // 同一份配置（两路下发）：同名头去重，避免 reqwest append 语义出现重复值
-    for (k, v) in &cred_extra_headers {
-        if opts
-            .plugin_headers
-            .iter()
-            .any(|(pk, _)| pk.eq_ignore_ascii_case(k))
-        {
-            continue;
-        }
-        req = req.header(k.as_str(), v.as_str());
-    }
-    for (k, v) in &extra_headers {
-        req = req.header(*k, v);
-    }
-    send_with_head_timeout(req, "").await
-}
-
-pub(crate) async fn send_minimax_stream(
-    member: &PoolMember,
-    cred: &CredentialEnvelope,
-    ir_req: &IrRequest,
-    upstream_model: &str,
-) -> Result<reqwest::Response, String> {
-    let client = streaming_http_client();
-    let (_, bare) = crate::domain::split_scoped_model_id(upstream_model);
-    let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare);
-    let (base_url, token, extra_headers) = resolve_upstream_auth_with_default(
-        member,
-        cred,
-        "https://agent.minimax.cn/mavis/api/v1/llm",
-    )?;
-    let base = base_url.trim_end_matches('/');
-    let url = format!("{base}/v1/messages");
-    let max_output =
-        crate::domain::resolve_model_limits(Some(member.tool_id.as_str()), &wire_model).1;
-    let thinking = plan_thinking(
-        ir_req.thinking,
-        &member.tool_id,
-        WireProtocolKind::AnthropicMessages,
-        max_output,
-    );
-    let body = to_upstream_anthropic_body(ir_req, &wire_model, true, thinking.anthropic_budget);
-    let mut req = client
-        .post(&url)
-        .json(&body)
-        .header("Accept", "text/event-stream")
-        .bearer_auth(&token)
-        .header("x-api-key", "minimax-agent")
-        .header("anthropic-version", "2023-06-01")
-        .header("X-Mavis-Session-Id", Uuid::new_v4().to_string());
-    for (k, v) in &extra_headers {
-        req = req.header(*k, v);
-    }
-    send_with_head_timeout(req, "").await
-}
-
-/// 码道 CodeArts 的对话上游。
-///
-/// 协议依据 magpie 的 `opencode-codearts-auth`：`POST {snap-access}/api/v2/chat/completions`，
-/// OpenAI 兼容，**上游始终流式**（码道只对流式计费），鉴权用 SDK-HMAC-SHA256
-/// 对「含请求体哈希」的规范请求签名。会话用 `x-ot-session-id` 区分，每账号 3 个并发。
-pub(crate) async fn send_codearts_stream(
-    client: &reqwest::Client,
-    member: &PoolMember,
-    cred: &CredentialEnvelope,
-    ir_req: &IrRequest,
-    wire_model: &str,
-) -> Result<reqwest::Response, String> {
-    use crate::adapter::codearts::CodeArtsAdapter;
-
-    let thinking = plan_thinking(
-        ir_req.thinking,
-        "codearts",
-        WireProtocolKind::OpenaiChat,
-        None,
-    );
-    let mut body = to_upstream_openai_chat_body(ir_req, wire_model, true, None);
-    // 码道把思考单独放在 reasoning_content，不开 thinking 就拿不到。
-    // 显式 Off 时省略该字段；其余情况保持原有“默认开启”。
-    if thinking.codearts_enabled != Some(false) && body.get("thinking").is_none() {
-        body["thinking"] = serde_json::json!({ "type": "enabled" });
-    }
-    // 输出预算上限 65536（上游硬限制，超了会被拒）
-    if let Some(max) = body.get("max_tokens").and_then(Value::as_u64) {
-        if max > 65536 {
-            body["max_tokens"] = serde_json::json!(65536u64);
-        }
-    }
-    let body_bytes = serde_json::to_vec(&body)
-        .map_err(|e| format!("ERR_GATEWAY_CODEARTS_SERIALIZE_FAILED|{e}"))?;
-    let bases = CodeArtsAdapter::snap_base_urls(cred);
-    let mut last_err = String::new();
-
-    for base in bases {
-        let url = format!("{base}/api/v2/chat/completions");
-        let signed = CodeArtsAdapter::signed_request_headers(cred, "POST", &url, &body_bytes)?;
-
-        let mut req = client
-            .post(&url)
-            .header("Accept", "text/event-stream")
-            // 每账号一个稳定会话 id，避免同一账号被码道当成 3 个不同会话
-            .header("x-ot-session-id", member.account_id.clone())
-            .body(body_bytes.clone());
-        for (k, v) in signed {
-            req = req.header(k, v);
-        }
-        match tokio::time::timeout(SSE_RESPONSE_HEAD_TIMEOUT, req.send()).await {
-            Ok(Ok(resp)) => return Ok(resp),
-            Ok(Err(e)) => {
-                last_err = format!(
-                    "ERR_GATEWAY_CODEARTS_REQUEST_FAILED|{}",
-                    format_reqwest_error_chain(e)
-                );
-            }
-            Err(_) => {
-                last_err = "ERR_GATEWAY_CODEARTS_HEADER_TIMEOUT_180".to_string();
-            }
-        }
-    }
-
-    Err(last_err)
-}
-
 /// Trae 的 `llm_utils_chat` 请求体。
 ///
 /// 两条容易踩空的约定（协议依据 magpie 的 `opencode-trae-auth`）：
@@ -2641,7 +2295,7 @@ mod tests {
     use crate::gateway::body_rewrite::{
         move_system_to_user_for_workbuddy, sanitize_workbuddy_chat_body, unflag_workbuddy_text,
     };
-    use crate::gateway::ir::to_openai_chat_sse;
+    use crate::gateway::ir::{to_openai_chat_sse, IrRequest};
     use crate::gateway::qoder::{qoder_first_error, qoder_sse_to_openai};
     use crate::gateway::relay::{
         drain_openai_events_to_anthropic, openai_frame_tool_calls, tool_call_id_or_index,
@@ -2658,6 +2312,7 @@ mod tests {
         is_concurrency_limit_response, is_doubao_moderation_block, is_transient_transport_error,
         normalize_success_body_error,
     };
+    use crate::gateway::urlguard::validate_custom_base_url_with_lan;
     use tokio::io::AsyncReadExt;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};

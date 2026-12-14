@@ -18,15 +18,17 @@ use super::ir::{
 };
 use super::reasoning::plan_thinking;
 use super::relay::{openai_frame_tool_calls, StreamOutcome, StreamTiming, StreamUsage};
+use super::upstream_send::{
+    apply_standard_http_auth, resolve_standard_http_auth, resolve_upstream_auth_with_default,
+    standard_http_fallback_allowed, StandardHttpOptions,
+};
 use super::urlguard::is_denied_custom_header;
 use super::{
-    anthropic_tool_input_seed, apply_standard_http_auth, format_reqwest_error_chain,
-    frame_has_token_delta, merge_tool_arguments, read_bounded_response_text,
-    resolve_standard_http_auth, resolve_upstream_auth_with_default, send_with_head_timeout,
-    sse_keepalive_frame, standard_http_fallback_allowed, stream_interrupt_frame, take_sse_frame,
-    upstream_error_frame, upstream_error_frame_message, usage_of_frame, write_client_frame,
-    StandardHttpOptions, MAX_SSE_LINE_BUF_BYTES, MAX_UPSTREAM_BODY, SSE_CLIENT_KEEPALIVE_INTERVAL,
-    SSE_IDLE_TIMEOUT_MESSAGE, SSE_RELAY_IDLE_TIMEOUT,
+    anthropic_tool_input_seed, format_reqwest_error_chain, frame_has_token_delta,
+    merge_tool_arguments, read_bounded_response_text, send_with_head_timeout, sse_keepalive_frame,
+    stream_interrupt_frame, take_sse_frame, upstream_error_frame, upstream_error_frame_message,
+    usage_of_frame, write_client_frame, MAX_SSE_LINE_BUF_BYTES, MAX_UPSTREAM_BODY,
+    SSE_CLIENT_KEEPALIVE_INTERVAL, SSE_IDLE_TIMEOUT_MESSAGE, SSE_RELAY_IDLE_TIMEOUT,
 };
 use super::{textcalls, textguard};
 use crate::adapter::common::{

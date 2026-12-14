@@ -121,16 +121,19 @@ if (existsSync(join(ROOT, indexFile))) {
   }
 }
 
-// 归档件只给总量与前几条样例，避免每次门禁刷屏
-if (warnings.length > 0) {
-  for (const w of warnings.slice(0, 5)) console.warn(`[warn] ${w}`);
-  if (warnings.length > 5) console.warn(`[warn] …… 其余 ${warnings.length - 5} 条归档告警已省略`);
+// 归档件的断链是历史事实、不会被修掉：默认只在汇总行给数量，需要排查时用
+// `--show-archive` 打印明细。旧实现每次固定刷 5 条样例 + 一行省略提示，
+// 长期下来会让真正需要看的告警被淹没。
+const SHOW_ARCHIVE = process.argv.includes("--show-archive");
+if (SHOW_ARCHIVE) {
+  for (const w of warnings) console.warn(`[warn] ${w}`);
 }
 for (const v of violations) console.error(`[error] ${v}`);
 
 console.log(
   `docs-link-audit: ${files.length} 份文档，${violations.length} 处无效，` +
-    `${warnings.length} 处归档告警`,
+    `${warnings.length} 处归档告警` +
+    (warnings.length > 0 && !SHOW_ARCHIVE ? "（加 --show-archive 查看明细）" : ""),
 );
 
 if (violations.length > 0) {

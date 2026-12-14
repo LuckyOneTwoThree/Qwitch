@@ -30,8 +30,14 @@
 ## 4. 提交前门禁
 
 ```bash
+npm run verify:all                    # 一次跑完下面两段（前端 + Rust）
+```
+
+等价于分开执行：
+
+```bash
 npm run verify                        # lint + i18n + UI + 文档审计 + 单测 + 构建
-cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+npm run verify:rust                   # cargo fmt --check + clippy -D warnings + cargo test
 ```
 
 `npm run audit:docs` 会检查：Markdown 相对链接、正文里写死的仓库路径、文档是否在 `docs/INDEX.md` 登记、以及正文是否出现易变数字（命令数 / Agent 数 / schema 版本等）。

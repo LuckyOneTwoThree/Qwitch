@@ -78,10 +78,26 @@ pub(crate) fn opencode_provider_id(vendor: Option<&str>) -> String {
                     }
                 })
                 .collect();
-            format!("qwitch-{slug}")
+            if slug == tid {
+                format!("qwitch-{slug}")
+            } else {
+                // 厂商 id 含特殊字符时 slug 会丢信息，两个不同厂商可能撞成同一个 id
+                // （写入时后者静默覆盖前者，其中一个厂商的模型就消失了）；
+                // 追加稳定哈希后缀保证不同厂商的 provider id 互不相同。
+                format!("qwitch-{slug}-{:08x}", fnv1a_32(tid))
+            }
         }
         None => "qwitch".to_string(),
     }
+}
+
+fn fnv1a_32(input: &str) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in input.as_bytes() {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
 }
 
 /// 分组内的模型名：分组标题已经写明厂商，条目里去掉重复的「厂商 · 」前缀。
@@ -167,10 +183,12 @@ pub(crate) fn opencode_model_ref(exposed: &[AgentExposedModel], default_wire: &s
 }
 
 /// 清掉上一轮写入的 provider（旧的单 `qwitch` 形状，以及已下线厂商的 `qwitch-*` 分组）。
+///
+/// 只清本应用写出来的条目（id 前缀 + baseURL 指向本机网关），用户自建的 `qwitch-*` provider 不动。
 pub(crate) fn clear_opencode_qwitch_providers(obj: &mut serde_json::Map<String, Value>) {
     for key in ["provider", "providers"] {
         if let Some(pm) = obj.get_mut(key).and_then(Value::as_object_mut) {
-            pm.retain(|id, _| !super::common::is_qwitch_opencode_provider_id(id));
+            pm.retain(|id, entry| !super::common::is_qwitch_opencode_provider_entry(id, entry));
         }
     }
 }
@@ -536,5 +554,52 @@ impl IngressPlugin for OpencodePlugin {
     fn restart_client(&self, options: &AgentBindingOptions) -> Result<String, String> {
         self.restart_process(options)?;
         Ok(self.id().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_ids_stay_stable_for_ascii_vendors_and_differ_on_slug_collision() {
+        assert_eq!(opencode_provider_id(Some("workbuddy")), "qwitch-workbuddy");
+        assert_eq!(opencode_provider_id(None), "qwitch");
+        // 两个不同厂商 id 经 slug 化后会撞成同一个字符串，必须靠哈希后缀区分，
+        // 否则写入配置时后者会静默覆盖前者，其中一个厂商的模型直接消失。
+        let a = opencode_provider_id(Some("vendor.a"));
+        let b = opencode_provider_id(Some("vendor-a"));
+        assert_ne!(a, b);
+        assert!(a.starts_with("qwitch-vendor-a-"), "unexpected id: {a}");
+        assert_eq!(b, "qwitch-vendor-a");
+    }
+
+    #[test]
+    fn clearing_providers_keeps_user_defined_qwitch_prefixed_entries() {
+        let mut obj = serde_json::Map::new();
+        let mut providers = serde_json::Map::new();
+        providers.insert(
+            "qwitch-workbuddy".into(),
+            json!({
+                "name": "WorkBuddy",
+                "settings": { "baseURL": "http://127.0.0.1:8787/v1" },
+                "models": { "workbuddy/deepseek-v4-pro": {} }
+            }),
+        );
+        providers.insert(
+            "qwitch-mine".into(),
+            json!({
+                "name": "自建",
+                "settings": { "baseURL": "https://api.example.com/v1" },
+                "models": { "foo": {} }
+            }),
+        );
+        obj.insert("providers".into(), Value::Object(providers));
+
+        clear_opencode_qwitch_providers(&mut obj);
+
+        let providers = obj.get("providers").and_then(Value::as_object).unwrap();
+        assert!(!providers.contains_key("qwitch-workbuddy"));
+        assert!(providers.contains_key("qwitch-mine"));
     }
 }

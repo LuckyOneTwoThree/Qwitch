@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   buildLiveModelLabels,
   computeAgentExposedModels,
@@ -9,6 +9,7 @@ import {
   groupExposedModelsByVendor,
   splitScopedModelId,
 } from "./mockPoolData";
+import { syncApiProviderBrandRegistry } from "../domain/toolRegistry";
 import type { AccountPool, AgentExposedModel, UpstreamAccountCandidate } from "../types/pool";
 
 function makePool(): AccountPool {
@@ -229,5 +230,105 @@ describe("模型目录：实时探测结果优先", () => {
     expect(groups.find((group) => group.toolId === "workbuddy")?.items).toHaveLength(1);
     // 裸模型 id 无法归属厂商，固定落在最后一组
     expect(groups[groups.length - 1].toolId).toBeNull();
+  });
+});
+
+describe("对外模型 ID 与后端网关口径一致", () => {
+  const makeApiPool = (): AccountPool =>
+    ({
+      id: "pool-api",
+      slug: "api",
+      name: "API 池",
+      description: "",
+      sceneTag: "",
+      strategy: "order",
+      affinityMode: "auto_cache",
+      skipActiveClientAccount: false,
+      cooldownSeconds: 60,
+      autoRefreshOn401: true,
+      fallbackApiKeyEnabled: false,
+      enabled: true,
+      todayRequests: 0,
+      todayFailovers: 0,
+      cacheHitRate: 0,
+      createdAt: "2026-01-01T00:00:00Z",
+      modelPolicies: [
+        { modelId: "api_custom_a/deepseek-v3", enabled: true, fallbackModelId: null },
+        { modelId: "api_custom_b/deepseek-v3", enabled: true, fallbackModelId: null },
+      ],
+      members: [
+        {
+          id: "pm-a",
+          accountId: "acc-a",
+          toolId: "api_custom_a",
+          label: "A 号",
+          uidMasked: "1***2",
+          supportedModels: ["api_custom_a/deepseek-v3"],
+          tier: "t1_primary",
+          channel: "api_key",
+          enabled: true,
+          priority: 1,
+          quotaPercent: 80,
+          quotaText: "80%",
+          accountStatus: "active",
+        },
+        {
+          id: "pm-b",
+          accountId: "acc-b",
+          toolId: "api_custom_b",
+          label: "B 号",
+          uidMasked: "3***4",
+          supportedModels: ["api_custom_b/deepseek-v3"],
+          tier: "t1_primary",
+          channel: "api_key",
+          enabled: true,
+          priority: 2,
+          quotaPercent: 80,
+          quotaText: "80%",
+          accountStatus: "active",
+        },
+      ],
+    }) as unknown as AccountPool;
+
+  afterEach(() => {
+    syncApiProviderBrandRegistry([]);
+  });
+
+  it("单个 API 厂商用显示名做前缀（与网关下发一致）", () => {
+    syncApiProviderBrandRegistry([{ id: "api_custom_a", name: "书生" }]);
+    const pool = makeApiPool();
+    pool.modelPolicies = [
+      { modelId: "api_custom_a/deepseek-v3", enabled: true, fallbackModelId: null },
+    ];
+
+    const exposed = computeAgentExposedModels(
+      { agentId: "opencode", mountedPoolIds: ["pool-api"], defaultModelKey: null },
+      [pool],
+      Date.now()
+    );
+
+    expect(exposed[0]?.wireModelId).toBe("书生/deepseek-v3");
+  });
+
+  it("两个同名 API 厂商退回内部 tool id，保证对外 ID 唯一且可区分", () => {
+    // 回归：显示名由用户可改且不唯一，同名厂商会算出同一个对外 ID，
+    // 网关反查只命中第一个，另一个厂商的模型永远不可达且不报错。
+    syncApiProviderBrandRegistry([
+      { id: "api_custom_a", name: "同名厂商" },
+      { id: "api_custom_b", name: "同名厂商" },
+    ]);
+
+    const exposed = computeAgentExposedModels(
+      { agentId: "opencode", mountedPoolIds: ["pool-api"], defaultModelKey: null },
+      [makeApiPool()],
+      Date.now()
+    );
+
+    expect(exposed.map((m) => m.wireModelId).sort()).toEqual([
+      "api_custom_a/deepseek-v3",
+      "api_custom_b/deepseek-v3",
+    ]);
+    expect(new Set(exposed.map((m) => m.displayName)).size).toBe(2);
+    expect(exposed.every((m) => m.collision)).toBe(true);
   });
 });

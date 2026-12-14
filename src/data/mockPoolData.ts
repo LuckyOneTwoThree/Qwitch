@@ -821,32 +821,67 @@ export function computeAgentExposedModels(
   const hasExplicitDefault =
     Boolean(binding.defaultModelKey) && keys.includes(binding.defaultModelKey as string);
 
+  const internalCollision = (modelId: string) => (modelCount.get(modelId) ?? 0) > 1;
+  const isClaude = binding.agentId === "claude_desktop";
+
+  /**
+   * 计算某个策略的对外 wire ID（必须与 Rust 侧 `build_exposed_wire_id` 保持一致）：
+   * - Claude Desktop 走伪装别名；
+   * - API 厂商用**显示名**做前缀（内部 id 是哈希，客户端下拉会显示成乱码）；
+   * - `useToolIdPrefix` 为真时退回内部 tool id，用于消除显示名撞车造成的重复对外 ID。
+   */
+  const buildWireModelId = (
+    pool: AccountPool,
+    policy: PoolModelPolicy,
+    collision: boolean,
+    useToolIdPrefix: boolean
+  ): string => {
+    const { toolId: scopedTid, modelId: bareModel } = splitScopedModelId(policy.modelId);
+    if (isClaude) {
+      return scopedTid && isAnthropicModelName(bareModel) && !collision
+        ? bareModel
+        : policy.claudeAliasId ?? buildClaudeModelAlias(pool.slug, policy.modelId);
+    }
+    if (!scopedTid) return `${pool.slug}/${policy.modelId}`;
+    const prefix =
+      !useToolIdPrefix && isApiProviderToolId(scopedTid)
+        ? getToolBrandMeta(scopedTid).name
+        : scopedTid;
+    return collision ? `${pool.slug}/${prefix}/${bareModel}` : `${prefix}/${bareModel}`;
+  };
+
+  // 先按「显示名前缀」算出基础 wire ID 并统计撞车：撞车条目改用内部 tool id 前缀。
+  const baseWireIds = rawItems.map(({ pool, policy }) =>
+    buildWireModelId(pool, policy, internalCollision(policy.modelId), false)
+  );
+  const wireCount = new Map<string, number>();
+  for (const id of baseWireIds) {
+    wireCount.set(id, (wireCount.get(id) ?? 0) + 1);
+  }
+
   return rawItems.map(({ pool, policy, serving }, idx) => {
-    const key = makeDefaultModelKey(pool.id, policy.modelId);
-    const collision = (modelCount.get(policy.modelId) ?? 0) > 1;
+    const key = keys[idx];
+    const collision = internalCollision(policy.modelId);
+    const wireCollision = (wireCount.get(baseWireIds[idx]) ?? 0) > 1;
     const { toolId: scopedTid, modelId: bareModel } = splitScopedModelId(policy.modelId);
     const humanLabel = scopedTid
       ? (liveModelLabels?.get(`${scopedTid}/${bareModel}`) ??
         UPSTREAM_MODEL_OPTIONS[scopedTid]?.find((o) => o.id === bareModel)?.displayName ??
         bareModel)
       : policy.modelId;
-    const displayName = scopedTid
+    let displayName = scopedTid
       ? collision
         ? `${getToolBrandMeta(scopedTid).name} · ${humanLabel} · ${pool.name}`
         : `${getToolBrandMeta(scopedTid).name} · ${humanLabel}`
       : collision
         ? `${policy.modelId} · ${pool.name}`
         : policy.modelId;
-    const wireModelId =
-      binding.agentId === "claude_desktop"
-        ? scopedTid && isAnthropicModelName(bareModel) && !collision
-          ? bareModel
-          : policy.claudeAliasId ?? buildClaudeModelAlias(pool.slug, policy.modelId)
-        : scopedTid
-          ? collision
-            ? `${pool.slug}/${scopedTid}/${bareModel}`
-            : `${scopedTid}/${bareModel}`
-          : `${pool.slug}/${policy.modelId}`;
+    const wireModelId = buildWireModelId(pool, policy, collision, wireCollision);
+    // 显示名前缀撞车时，展示名补上内部 tool id，界面才能区分两个同名厂商。
+    const displayCollision = wireCollision && Boolean(scopedTid) && !isClaude;
+    if (displayCollision) {
+      displayName = `${displayName} · ${scopedTid}`;
+    }
     return {
       key,
       poolId: pool.id,
@@ -854,13 +889,12 @@ export function computeAgentExposedModels(
       modelId: policy.modelId,
       displayName,
       wireModelId,
-      isClaudeDisguised:
-        binding.agentId === "claude_desktop" && wireModelId !== bareModel,
+      isClaudeDisguised: isClaude && wireModelId !== bareModel,
       accountCount: serving.total,
       healthyAccountCount: serving.healthy,
       tierSummary: serving.tierSummary,
       isDefault: hasExplicitDefault ? key === binding.defaultModelKey : idx === 0,
-      collision,
+      collision: displayCollision ? true : collision,
     };
   });
 }

@@ -1152,6 +1152,62 @@ pub(crate) fn is_qwitch_opencode_provider_id(id: &str) -> bool {
     id == "qwitch" || id.starts_with("qwitch-")
 }
 
+/// provider 条目是否确实是本应用写出来的。
+///
+/// 只看 id 前缀会误伤用户自建的 `qwitch-*` provider（解绑/重写时被静默删掉），因此：
+/// - 条目写了 `baseURL` 时，必须指向本机网关（我们只会写 `http://127.0.0.1:<port>/v1`）才算我们的；
+/// - 条目没有 `baseURL`（历史/精简形状）时无法判定，按「我们写的」处理，
+///   否则会留下再也清不掉的残留分组。
+pub(crate) fn is_qwitch_opencode_provider_entry(id: &str, entry: &Value) -> bool {
+    if !is_qwitch_opencode_provider_id(id) {
+        return false;
+    }
+    match provider_base_url(entry) {
+        Some(base) => is_local_gateway_base_url(base),
+        None => true,
+    }
+}
+
+fn provider_base_url(entry: &Value) -> Option<&str> {
+    ["options", "settings"].iter().find_map(|group| {
+        entry
+            .get(group)
+            .and_then(|v| v.get("baseURL"))
+            .and_then(Value::as_str)
+    })
+}
+
+fn is_local_gateway_base_url(base: &str) -> bool {
+    let lowered = base.trim().to_ascii_lowercase();
+    let rest = lowered
+        .strip_prefix("http://")
+        .or_else(|| lowered.strip_prefix("https://"))
+        .unwrap_or(&lowered);
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = if authority.starts_with('[') {
+        authority
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('[')
+    } else {
+        authority
+            .rsplit_once(':')
+            .map(|(h, _)| h)
+            .unwrap_or(authority)
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+/// 两个 provider 段里都找不到该 id（引用已悬空）。
+fn provider_entry_missing(doc: &serde_json::Map<String, Value>, provider_id: &str) -> bool {
+    !["provider", "providers"].iter().any(|section| {
+        doc.get(*section)
+            .and_then(Value::as_object)
+            .is_some_and(|pm| pm.contains_key(provider_id))
+    })
+}
+
 pub(crate) fn remove_qwitch_from_opencode_like(path: &Path) -> Result<(), String> {
     // 文件不存在时直接跳过：解绑不应凭空创建一份空的 "{}" 配置。
     if !path.exists() {
@@ -1163,16 +1219,32 @@ pub(crate) fn remove_qwitch_from_opencode_like(path: &Path) -> Result<(), String
     }
     let mut doc: Value = parse_jsonc_lenient(&raw)?;
     if let Some(obj) = doc.as_object_mut() {
+        // 先记下哪些 provider 是我们写的，再删：删完之后引用就查不到了。
+        let mut ours: Vec<String> = Vec::new();
+        for key in ["provider", "providers"] {
+            if let Some(pm) = obj.get(key).and_then(Value::as_object) {
+                for (id, entry) in pm {
+                    if is_qwitch_opencode_provider_entry(id, entry) {
+                        ours.push(id.clone());
+                    }
+                }
+            }
+        }
         for key in ["provider", "providers"] {
             if let Some(pm) = obj.get_mut(key).and_then(|v| v.as_object_mut()) {
-                pm.retain(|id, _| !is_qwitch_opencode_provider_id(id));
+                pm.retain(|id, entry| !is_qwitch_opencode_provider_entry(id, entry));
             }
         }
         for key in ["model", "small_model"] {
-            if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
-                if s.starts_with("qwitch/") || s.starts_with("qwitch-") {
-                    obj.remove(key);
-                }
+            let stale = obj.get(key).and_then(Value::as_str).is_some_and(|s| {
+                s.split_once('/').is_some_and(|(pid, _)| {
+                    // 我们写过的 provider，或指向一个已不存在的 provider（悬空引用，
+                    // 留着只会让客户端默认模型指向空分组）。
+                    ours.iter().any(|o| o == pid) || provider_entry_missing(obj, pid)
+                })
+            });
+            if stale {
+                obj.remove(key);
             }
         }
     }
@@ -1212,11 +1284,13 @@ pub(crate) fn verify_opencode_like_provider(
         ("settings", "baseURL")
     };
     let mut checked = 0usize;
+    let mut our_ids: Vec<&str> = Vec::new();
     for (id, entry) in providers {
-        if !is_qwitch_opencode_provider_id(id) {
+        if !is_qwitch_opencode_provider_entry(id, entry) {
             continue;
         }
         checked += 1;
+        our_ids.push(id.as_str());
         if entry
             .get(group)
             .and_then(|v| v.get(base_key))
@@ -1240,9 +1314,10 @@ pub(crate) fn verify_opencode_like_provider(
     let points_to_qwitch = doc
         .get("model")
         .and_then(Value::as_str)
-        .is_some_and(|m| m.starts_with("qwitch/") || m.starts_with("qwitch-"));
+        .and_then(|m| m.split_once('/'))
+        .is_some_and(|(pid, _)| our_ids.contains(&pid));
     if !points_to_qwitch {
-        return Err(format!("{label} 顶层 model 未指向 qwitch/<model>"));
+        return Err(format!("{label} 顶层 model 未指向本应用写入的 provider"));
     }
     Ok(())
 }

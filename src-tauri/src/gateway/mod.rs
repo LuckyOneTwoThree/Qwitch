@@ -1613,25 +1613,6 @@ fn resolve_target_pool_and_model(
     raw_model: &str,
 ) -> Option<(AccountPool, String)> {
     let trimmed_raw = raw_model.trim();
-    // 1.5 对外模型 ID 用厂商显示名做前缀（API 厂商），先反查回内部 scoped 策略 id；
-    //     必须在按池 slug 解包之前，否则 `书生/xxx` 会被当成池 slug 处理。
-    for p in pools.iter().filter(|p| p.enabled) {
-        for pol in p.model_policies.iter().filter(|pol| pol.enabled) {
-            let (scoped_tid, bare) = crate::domain::split_scoped_model_id(&pol.model_id);
-            let Some(tid) = scoped_tid else { continue };
-            if !crate::domain::is_api_provider_tool_id(tid) {
-                continue;
-            }
-            if matches_display_prefixed_model(
-                &crate::domain::tool_display_name(tid),
-                bare,
-                trimmed_raw,
-                &p.slug,
-            ) {
-                return Some((p.clone(), pol.model_id.clone()));
-            }
-        }
-    }
     // 1. 优先精确匹配 `<tool_id>/<model_id>` 工具作用域策略
     if let (Some(tid), bare) = crate::domain::split_scoped_model_id(trimmed_raw) {
         for p in pools.iter().filter(|p| p.enabled) {
@@ -1654,6 +1635,26 @@ fn resolve_target_pool_and_model(
                     .any(|pol| pol.enabled && (pol.model_id == trimmed_raw || pol.model_id == bare))
             {
                 return Some((p.clone(), trimmed_raw.to_string()));
+            }
+        }
+    }
+    // 1.5 对外模型 ID 用厂商显示名做前缀（API 厂商），先反查回内部 scoped 策略 id；
+    //     必须在按池 slug 解包之前，否则 `书生/xxx` 会被当成池 slug 处理。
+    //     放在精确 tool id 匹配之后：显示名由用户可改且不唯一，内部 id 命中必须优先。
+    for p in pools.iter().filter(|p| p.enabled) {
+        for pol in p.model_policies.iter().filter(|pol| pol.enabled) {
+            let (scoped_tid, bare) = crate::domain::split_scoped_model_id(&pol.model_id);
+            let Some(tid) = scoped_tid else { continue };
+            if !crate::domain::is_api_provider_tool_id(tid) {
+                continue;
+            }
+            if matches_display_prefixed_model(
+                &crate::domain::tool_display_name(tid),
+                bare,
+                trimmed_raw,
+                &p.slug,
+            ) {
+                return Some((p.clone(), pol.model_id.clone()));
             }
         }
     }

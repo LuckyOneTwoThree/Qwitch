@@ -1642,12 +1642,79 @@ pub fn compute_agent_exposed_models(
 
 /// 与 [`compute_agent_exposed_models`] 相同，但允许外部声明式入口传入 `None`：
 /// 无内置 Agent 语义（如 Claude 伪装 ID）时，统一使用通用 wire ID。
+///
+/// 对外 wire ID 在同一次计算内保证唯一：
+/// 1. 同一内部策略 id 出现在多个池时，沿用 `<pool_slug>/` 前缀消歧；
+/// 2. 不同厂商的**显示名前缀**撞车（两个 API 厂商同名，或 API 厂商显示名与内置厂商 id 相同）
+///    时，改用内部 tool id 做前缀——显示名由用户可改且不唯一，只有内部 id 唯一；
+/// 3. 其余形态（`<tool_id>/<model>`、`<pool_slug>/<model_id>`）天然唯一。
 pub fn compute_ingress_exposed_models(
     agent_id: Option<TargetAgentId>,
     mounted_pool_ids: &[String],
     default_model_key: Option<&str>,
     all_pools: &[AccountPool],
     now_ms: i64,
+) -> Vec<AgentExposedModel> {
+    compute_ingress_exposed_models_with(
+        agent_id,
+        mounted_pool_ids,
+        default_model_key,
+        all_pools,
+        now_ms,
+        &tool_display_name,
+    )
+}
+
+/// 计算某个策略的对外 wire ID。
+///
+/// `use_tool_id_prefix` 为真时，API 厂商不用显示名而用内部 tool id 做前缀，
+/// 用于消除显示名撞车造成的重复对外 ID（网关按 `<tool_id>/<model>` 精确匹配同样能解析）。
+fn build_exposed_wire_id(
+    agent_id: Option<TargetAgentId>,
+    pool_slug: &str,
+    policy: &PoolModelPolicy,
+    collision: bool,
+    use_tool_id_prefix: bool,
+    display_name_of: &dyn Fn(&str) -> String,
+) -> String {
+    let (scoped_tid, bare_model) = split_scoped_model_id(&policy.model_id);
+    if agent_id == Some(TargetAgentId::ClaudeDesktop) {
+        if scoped_tid.is_some() && is_anthropic_model_name(bare_model) && !collision {
+            return bare_model.to_string();
+        }
+        return policy
+            .claude_alias_id
+            .clone()
+            .unwrap_or_else(|| build_claude_model_alias(pool_slug, &policy.model_id));
+    }
+    match scoped_tid {
+        Some(tid) => {
+            // 对外模型 ID 的前缀：内置厂商沿用稳定 id（客户端配置已依赖它），
+            // API 厂商的内部 id 是 `api_custom_<hash>` 这类哈希，客户端模型下拉会显示成乱码，
+            // 这里换成厂商显示名（允许中文），网关侧按显示名前缀反查回内部 id。
+            let prefix = if !use_tool_id_prefix && crate::domain::is_api_provider_tool_id(tid) {
+                display_name_of(tid)
+            } else {
+                tid.to_string()
+            };
+            if collision {
+                format!("{pool_slug}/{prefix}/{bare_model}")
+            } else {
+                format!("{prefix}/{bare_model}")
+            }
+        }
+        None => format!("{pool_slug}/{}", policy.model_id),
+    }
+}
+
+/// 与 [`compute_ingress_exposed_models`] 相同，但可注入厂商显示名解析（测试用）。
+fn compute_ingress_exposed_models_with(
+    agent_id: Option<TargetAgentId>,
+    mounted_pool_ids: &[String],
+    default_model_key: Option<&str>,
+    all_pools: &[AccountPool],
+    now_ms: i64,
+    display_name_of: &dyn Fn(&str) -> String,
 ) -> Vec<AgentExposedModel> {
     struct Raw<'a> {
         pool: &'a AccountPool,
@@ -1687,6 +1754,7 @@ pub fn compute_ingress_exposed_models(
             .entry(item.policy.model_id.as_str())
             .or_insert(0) += 1;
     }
+    let internal_collision = |model_id: &str| model_counts.get(model_id).copied().unwrap_or(0) > 1;
 
     let keys: Vec<String> = raw_items
         .iter()
@@ -1694,18 +1762,38 @@ pub fn compute_ingress_exposed_models(
         .collect();
     let has_explicit_default = default_model_key.is_some_and(|dk| keys.iter().any(|k| k == dk));
 
+    // 先按「显示名前缀」算出基础 wire ID 并统计撞车：撞车条目稍后改用内部 tool id 前缀。
+    let base_wire_ids: Vec<String> = raw_items
+        .iter()
+        .map(|item| {
+            build_exposed_wire_id(
+                agent_id,
+                &item.pool.slug,
+                item.policy,
+                internal_collision(&item.policy.model_id),
+                false,
+                display_name_of,
+            )
+        })
+        .collect();
+    let mut wire_counts: HashMap<&str, usize> = HashMap::new();
+    for wire in &base_wire_ids {
+        *wire_counts.entry(wire.as_str()).or_insert(0) += 1;
+    }
+
     raw_items
         .into_iter()
         .enumerate()
         .map(|(idx, item)| {
-            let key = make_default_model_key(&item.pool.id, &item.policy.model_id);
-            let collision = model_counts
-                .get(item.policy.model_id.as_str())
+            let key = keys[idx].clone();
+            let collision = internal_collision(&item.policy.model_id);
+            let wire_collision = wire_counts
+                .get(base_wire_ids[idx].as_str())
                 .copied()
                 .unwrap_or(0)
                 > 1;
             let (scoped_tid, bare_model) = split_scoped_model_id(&item.policy.model_id);
-            let display_name = if let Some(tid) = scoped_tid {
+            let mut display_name = if let Some(tid) = scoped_tid {
                 let (base_model, tier_suffix) = split_model_tier_suffix(bare_model);
                 let base_label = default_model_options_for_tool(tid)
                     .into_iter()
@@ -1723,7 +1811,7 @@ pub fn compute_ingress_exposed_models(
                     Some(other) if !other.is_empty() => format!("{base_label} ({other})"),
                     _ => base_label,
                 };
-                let base_name = format!("{} · {}", tool_display_name(tid), human_label);
+                let base_name = format!("{} · {}", display_name_of(tid), human_label);
                 if collision {
                     format!("{base_name} · {}", item.pool.name)
                 } else {
@@ -1734,30 +1822,23 @@ pub fn compute_ingress_exposed_models(
             } else {
                 item.policy.model_id.clone()
             };
-            let wire_model_id = if agent_id == Some(TargetAgentId::ClaudeDesktop) {
-                if scoped_tid.is_some() && is_anthropic_model_name(bare_model) && !collision {
-                    bare_model.to_string()
-                } else {
-                    item.policy.claude_alias_id.clone().unwrap_or_else(|| {
-                        build_claude_model_alias(&item.pool.slug, &item.policy.model_id)
-                    })
-                }
-            } else if let Some(tid) = scoped_tid {
-                // 对外模型 ID 的前缀：内置厂商沿用稳定 id（客户端配置已依赖它），
-                // API 厂商的内部 id 是 `api_custom_<hash>` 这类哈希，客户端模型下拉会显示成乱码，
-                // 这里换成厂商显示名（允许中文），网关侧按显示名前缀反查回内部 id。
-                let prefix = if crate::domain::is_api_provider_tool_id(tid) {
-                    tool_display_name(tid)
-                } else {
-                    tid.to_string()
-                };
-                if collision {
-                    format!("{}/{prefix}/{bare_model}", item.pool.slug)
-                } else {
-                    format!("{prefix}/{bare_model}")
-                }
+            let wire_model_id = build_exposed_wire_id(
+                agent_id,
+                &item.pool.slug,
+                item.policy,
+                collision,
+                wire_collision,
+                display_name_of,
+            );
+            // 显示名前缀撞车时，展示名补上内部 tool id，界面才能区分两个同名厂商。
+            let collision = if wire_collision
+                && scoped_tid.is_some()
+                && agent_id != Some(TargetAgentId::ClaudeDesktop)
+            {
+                display_name = format!("{display_name} · {}", scoped_tid.unwrap_or_default());
+                true
             } else {
-                format!("{}/{}", item.pool.slug, item.policy.model_id)
+                collision
             };
             let is_claude_disguised =
                 agent_id == Some(TargetAgentId::ClaudeDesktop) && wire_model_id != bare_model;
@@ -2020,6 +2101,86 @@ mod tests {
         assert_eq!(exposed[1].wire_model_id, "qoder_cn/deepseek-v4-pro");
         assert_eq!(exposed[1].display_name, "Qoder CN · DeepSeek-V4-Pro");
         assert_eq!(exposed[1].account_count, 1);
+    }
+
+    #[test]
+    fn duplicate_display_name_prefixes_fall_back_to_internal_tool_id() {
+        // 两个 API 厂商同名时，显示名前缀会算出同一个对外 ID；网关反查只命中第一个，
+        // 另一个厂商的模型永远不可达且不报错。这里必须退回内部 tool id 前缀，
+        // 并让展示名也能区分。
+        let member = |id: &str, tool_id: &str| PoolMember {
+            id: id.into(),
+            account_id: format!("acc-{id}"),
+            tool_id: tool_id.into(),
+            label: format!("{tool_id} 主号"),
+            uid_masked: "u".into(),
+            supported_models: vec![format!("{tool_id}/deepseek-v3")],
+            tier: MemberTier::T1Primary,
+            channel: UpstreamChannel::ApiKey,
+            enabled: true,
+            priority: 1,
+            quota_percent: 80,
+            quota_text: "".into(),
+            quota_sort_value: 80.0,
+            cooldown_until_ms: None,
+            is_active_on_client: Some(false),
+            account_status: Some("active".into()),
+            code_arts_mode: None,
+            last_latency_ms: Some(400),
+        };
+        let pool = AccountPool {
+            id: "pool-api".into(),
+            slug: "api".into(),
+            name: "API 池".into(),
+            description: "".into(),
+            scene_tag: "Agent".into(),
+            enabled: true,
+            strategy: PoolStrategy::Order,
+            affinity_mode: AffinityMode::AutoCache,
+            skip_active_client_account: false,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: true,
+            fallback_api_key_enabled: true,
+            model_policies: vec![
+                PoolModelPolicy {
+                    model_id: "api_custom_a/deepseek-v3".into(),
+                    enabled: true,
+                    fallback_model_id: None,
+                    claude_alias_id: None,
+                    default_thinking: None,
+                },
+                PoolModelPolicy {
+                    model_id: "api_custom_b/deepseek-v3".into(),
+                    enabled: true,
+                    fallback_model_id: None,
+                    claude_alias_id: None,
+                    default_thinking: None,
+                },
+            ],
+            members: vec![member("m1", "api_custom_a"), member("m2", "api_custom_b")],
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: "".into(),
+        };
+
+        let exposed = compute_ingress_exposed_models_with(
+            Some(TargetAgentId::Opencode),
+            &["pool-api".to_string()],
+            None,
+            &[pool],
+            1000,
+            &|_| "同名厂商".to_string(),
+        );
+        assert_eq!(exposed.len(), 2);
+        let mut ids: Vec<&str> = exposed.iter().map(|m| m.wire_model_id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            vec!["api_custom_a/deepseek-v3", "api_custom_b/deepseek-v3"]
+        );
+        assert_ne!(exposed[0].display_name, exposed[1].display_name);
+        assert!(exposed.iter().all(|m| m.collision));
     }
 
     #[test]

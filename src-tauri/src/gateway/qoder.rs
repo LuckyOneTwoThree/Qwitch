@@ -6,12 +6,12 @@
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use super::io_frames::{read_bounded_response_text, send_with_head_timeout};
 use super::ir::{declared_tool_names, tool_calls_disabled, IrRequest};
 use super::reasoning::plan_thinking;
 use super::{
     declared_tool_name, extract_bearer_and_base_url, priv_streaming_enabled, privstream,
-    read_bounded_response_text, send_with_head_timeout, synthetic_response, textcalls,
-    validate_custom_base_url,
+    synthetic_response, textcalls, validate_custom_base_url,
 };
 use crate::domain::{CredentialEnvelope, CredentialPayload, PoolMember, WireProtocolKind};
 

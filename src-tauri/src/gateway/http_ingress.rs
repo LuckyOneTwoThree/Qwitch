@@ -12,6 +12,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::net::TcpStream;
 use uuid::Uuid;
 
+use super::io_frames::{read_bounded_response_text, write_http_response};
 use super::ir::{
     declared_tool_names, parse_anthropic_messages_request, parse_openai_chat_request,
     parse_openai_responses_request, to_anthropic_messages_response, to_anthropic_messages_sse,
@@ -34,10 +35,9 @@ use super::upstream_send::send_upstream_stream;
 use super::urlguard::is_valid_loopback_host;
 use super::{
     cool_unusable_account, forward_codex_own_signin_request, infer_trace_tool_id, log_db_result,
-    now_local_hms, priv_streaming_enabled, rate_limit_cooldown_secs, read_bounded_response_text,
-    record_session_affinity, resolve_codex_own_auth, resolve_target_pool_and_model,
-    scoped_affinity_session_key, spawn_auth_patch_sink, unmatched_model_body, write_http_response,
-    GatewayRuntime, COOLDOWN_GRACE_MS,
+    now_local_hms, priv_streaming_enabled, rate_limit_cooldown_secs, record_session_affinity,
+    resolve_codex_own_auth, resolve_target_pool_and_model, scoped_affinity_session_key,
+    spawn_auth_patch_sink, unmatched_model_body, GatewayRuntime, COOLDOWN_GRACE_MS,
 };
 use super::{reasoning, textguard};
 use crate::adapter::ToolAdapter;

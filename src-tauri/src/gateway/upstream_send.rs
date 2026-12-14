@@ -7,6 +7,10 @@
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::extract_bearer_and_base_url;
+use super::io_frames::{
+    format_reqwest_error_chain, send_with_head_timeout, SSE_RESPONSE_HEAD_TIMEOUT,
+};
 use super::ir::{
     to_upstream_anthropic_body, to_upstream_openai_chat_body, to_upstream_openai_responses_body,
     IrRequest,
@@ -14,10 +18,6 @@ use super::ir::{
 use super::reasoning::plan_thinking;
 use super::urlguard::{
     is_denied_custom_header, validate_custom_base_url, validate_custom_base_url_with_lan,
-};
-use super::{
-    extract_bearer_and_base_url, format_reqwest_error_chain, send_with_head_timeout,
-    SSE_RESPONSE_HEAD_TIMEOUT,
 };
 use crate::adapter::common::{limited_redirect_streaming_http_client, streaming_http_client};
 use crate::domain::{

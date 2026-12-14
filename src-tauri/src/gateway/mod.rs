@@ -2,12 +2,14 @@ mod body_rewrite;
 #[path = "../providers/doubaowork/protocol.rs"]
 pub(crate) mod doubao;
 mod http_ingress;
+mod io_frames;
 pub mod ir;
 mod privstream;
 mod qoder;
 mod reasoning;
 mod relay;
 pub mod scheduler;
+mod sse_frames;
 pub(crate) mod textcalls;
 pub(crate) mod textguard;
 mod trae;
@@ -35,17 +37,21 @@ use crate::domain::{
 use crate::storage::QwitchDatabase;
 
 use http_ingress::handle_http_connection;
+pub(crate) use io_frames::{format_reqwest_error_chain, read_bounded_response_text};
+use io_frames::{
+    read_bounded_response_bytes, write_client_frame, write_http_response, MAX_UPSTREAM_BODY,
+    SSE_IDLE_TIMEOUT_MESSAGE, SSE_RELAY_IDLE_TIMEOUT,
+};
 pub(crate) use qoder::send_qoder_stream;
-use relay::{sse_error_frame_message, StreamUsage};
 use scheduler::select_candidates_for_request_with_context;
+use sse_frames::{sse_keepalive_frame, update_sse_frame_boundary, SSE_CLIENT_KEEPALIVE_INTERVAL};
 pub(crate) use trae::send_trae_stream;
 pub(crate) use upstream_call::{
     call_minimax_buffered, call_standard_http_buffered, call_workbuddy_buffered,
     send_workbuddy_stream,
 };
 use upstream_classify::{
-    account_unusable_recovery_ms, redact_upstream_body, ACCOUNT_UNUSABLE_COOLDOWN_MAX_MS,
-    ACCOUNT_UNUSABLE_COOLDOWN_MS,
+    account_unusable_recovery_ms, ACCOUNT_UNUSABLE_COOLDOWN_MAX_MS, ACCOUNT_UNUSABLE_COOLDOWN_MS,
 };
 pub(crate) use upstream_classify::{first_sse_error_frame, redact_secrets};
 pub(crate) use upstream_send::{
@@ -1179,26 +1185,6 @@ fn record_session_affinity(
     }
 }
 
-async fn write_http_response(
-    stream: &mut TcpStream,
-    status: &str,
-    content_type: &str,
-    body: &[u8],
-    extra_headers: &[(&str, &str)],
-) -> std::io::Result<()> {
-    let mut head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        body.len()
-    );
-    for (k, v) in extra_headers {
-        head.push_str(&format!("{k}: {v}\r\n"));
-    }
-    head.push_str("\r\n");
-    // 头与正文都必须限时写：慢读/挂起客户端会让 write_all 永久阻塞并一直占着并发 permit。
-    write_client_frame(stream, head.as_bytes()).await?;
-    write_client_frame(stream, body).await
-}
-
 /// 解释「请求的模型没有任何号池能接」的原因，产出可操作提示。
 ///
 /// 默认文案 "No active pool matches requested model" 对用户毫无指导意义。真实场景里
@@ -1589,6 +1575,8 @@ async fn forward_codex_own_signin_request(
     Ok((status_code, resp_len))
 }
 
+/// 解析账号的上游 base_url / token / 额外请求头（统一校验 base_url）。
+#[allow(clippy::type_complexity)]
 fn extract_bearer_and_base_url(
     env: &CredentialEnvelope,
 ) -> (Option<String>, Option<String>, Vec<(&'static str, String)>) {
@@ -1671,187 +1659,6 @@ fn extract_bearer_and_base_url(
 }
 
 const WORKBUDDY_DEFAULT_SYSTEM: &str = "You are a helpful assistant.";
-
-/// 解析账号的上游 base_url / token / 额外请求头（统一校验 base_url）。
-#[allow(clippy::type_complexity)]
-const MAX_UPSTREAM_BODY: u64 = 64 * 1024 * 1024;
-const SSE_RELAY_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
-/// 下游 SSE 保活帧间隔：防止长思考或工具参数攒块期间，客户端因长时间零字节输出而主动断连。
-const SSE_CLIENT_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
-
-/// 按目标客户端协议生成 SSE 保活帧（Anthropic 使用标准 `event: ping`，其余使用 SSE 注释帧）。
-fn sse_keepalive_frame(protocol: WireProtocolKind) -> &'static [u8] {
-    match protocol {
-        WireProtocolKind::AnthropicMessages => b"event: ping\ndata: {\"type\":\"ping\"}\n\n",
-        _ => b": keep-alive\n\n",
-    }
-}
-
-/// 维护裸分片透传流的最后 4 字节，判断是否正处于 SSE 帧边界（空流、`\n\n` 或 `\r\n\r\n`）。
-fn update_sse_frame_boundary(tail: &mut Vec<u8>, chunk: &[u8]) -> bool {
-    if chunk.len() >= 4 {
-        tail.clear();
-        tail.extend_from_slice(&chunk[chunk.len() - 4..]);
-    } else {
-        tail.extend_from_slice(chunk);
-        if tail.len() > 4 {
-            let drop_n = tail.len() - 4;
-            tail.drain(..drop_n);
-        }
-    }
-    tail.is_empty() || tail.ends_with(b"\n\n") || tail.ends_with(b"\r\n\r\n")
-}
-/// 等待上游返回 HTTP 响应头的超时（流式客户端不设总超时，建连后若上游一直不回响应头需兜底）。
-pub(crate) const SSE_RESPONSE_HEAD_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_secs(180);
-/// 空闲超时提示文案：与 [`SSE_RELAY_IDLE_TIMEOUT`] 绑定，避免改超时常量时文案仍是旧值。
-const SSE_IDLE_TIMEOUT_MESSAGE: &str = "Upstream sent no data for 180 seconds; stream interrupted";
-const MAX_SSE_LINE_BUF_BYTES: usize = 8 * 1024 * 1024;
-
-/// 展开 `reqwest::Error` 的 `source()` 链并脱敏截断，避免 `error decoding response body`
-/// 掩盖底层的 `unexpected EOF` / `connection reset` / `timed out` / `RST_STREAM` 原因。
-pub(crate) fn format_reqwest_error_chain(err: reqwest::Error) -> String {
-    use std::error::Error;
-    let err = err.without_url();
-    let mut parts = vec![err.to_string()];
-    let mut cur = err.source();
-    while let Some(src) = cur {
-        let msg = src.to_string();
-        if !msg.trim().is_empty() && parts.last().is_none_or(|prev| prev != &msg) {
-            parts.push(msg);
-        }
-        cur = src.source();
-    }
-    redact_upstream_body(&parts.join(": "), 320)
-}
-
-/// 为不设总超时的流式请求加上响应头等待超时（180s）。
-pub(crate) async fn send_with_head_timeout(
-    req: reqwest::RequestBuilder,
-    label: &str,
-) -> Result<reqwest::Response, String> {
-    match tokio::time::timeout(SSE_RESPONSE_HEAD_TIMEOUT, req.send()).await {
-        Ok(Ok(resp)) => Ok(resp),
-        Ok(Err(e)) => {
-            let detail = format_reqwest_error_chain(e);
-            if label.is_empty() {
-                Err(format!("ERR_GATEWAY_UPSTREAM_REQUEST_FAILED|{detail}"))
-            } else {
-                Err(format!(
-                    "ERR_GATEWAY_UPSTREAM_REQUEST_FAILED|{label} / {detail}"
-                ))
-            }
-        }
-        Err(_) => {
-            if label.is_empty() {
-                Err("ERR_GATEWAY_UPSTREAM_HEADER_TIMEOUT_180".to_string())
-            } else {
-                Err(format!("ERR_GATEWAY_UPSTREAM_HEADER_TIMEOUT_180|{label}"))
-            }
-        }
-    }
-}
-/// 向客户端写一帧的写超时：慢读/挂起客户端（TCP 窗口为 0）会让 write_all 永久阻塞，
-/// 从而一直持有连接信号量 permit；128 个这类连接即可耗尽并发额度导致新连接 503。
-/// 超时即丢弃该连接（I/O 错误返回，连接任务结束并释放 permit）。
-const CLIENT_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// 带超时地向客户端写入一整块并 flush。超时返回 TimedOut I/O 错误，供调用方终止连接释放资源。
-async fn write_client_frame(stream: &mut TcpStream, bytes: &[u8]) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-    match tokio::time::timeout(CLIENT_WRITE_TIMEOUT, async {
-        stream.write_all(bytes).await?;
-        stream.flush().await
-    })
-    .await
-    {
-        Ok(r) => r,
-        Err(_) => Err(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            "Write to client timed out (likely a slow or stalled connection); connection closed",
-        )),
-    }
-}
-
-async fn read_bounded_response_bytes(
-    mut resp: reqwest::Response,
-    max_bytes: u64,
-    idle_timeout: std::time::Duration,
-    label: &str,
-) -> Result<Vec<u8>, String> {
-    if resp.content_length().is_some_and(|len| len > max_bytes) {
-        return Err(format!(
-            "Upstream response body from {label} exceeded {} MB and was rejected",
-            max_bytes / (1024 * 1024)
-        ));
-    }
-    let mut bytes = Vec::new();
-    loop {
-        match tokio::time::timeout(idle_timeout, resp.chunk()).await {
-            Ok(Ok(Some(chunk))) => {
-                if (bytes.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
-                    return Err(format!(
-                        "Upstream response body from {label} exceeded {} MB and was rejected",
-                        max_bytes / (1024 * 1024)
-                    ));
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            Ok(Ok(None)) => break,
-            Ok(Err(e)) => {
-                return Err(format!(
-                    "Failed to read response from {label}: {}",
-                    format_reqwest_error_chain(e)
-                ))
-            }
-            Err(_) => return Err(format!("Timed out reading response from {label}")),
-        }
-    }
-    Ok(bytes)
-}
-
-pub(super) async fn read_bounded_response_text(
-    mut resp: reqwest::Response,
-    label: &str,
-) -> Result<String, String> {
-    if resp
-        .content_length()
-        .is_some_and(|len| len > MAX_UPSTREAM_BODY)
-    {
-        return Err(format!(
-            "Upstream response body from {label} exceeded {} MB and was rejected",
-            MAX_UPSTREAM_BODY / (1024 * 1024)
-        ));
-    }
-    let mut bytes = Vec::new();
-    loop {
-        match tokio::time::timeout(SSE_RELAY_IDLE_TIMEOUT, resp.chunk()).await {
-            Ok(Ok(Some(chunk))) => {
-                if bytes.len() as u64 + chunk.len() as u64 > MAX_UPSTREAM_BODY {
-                    return Err(format!(
-                        "Upstream response body from {label} exceeded {} MB and was rejected",
-                        MAX_UPSTREAM_BODY / (1024 * 1024)
-                    ));
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            Ok(Ok(None)) => break,
-            Ok(Err(e)) => {
-                return Err(format!(
-                    "Failed to read response from {label}: {}",
-                    format_reqwest_error_chain(e)
-                ))
-            }
-            Err(_) => {
-                return Err(format!(
-                    "Timed out reading response from {label} ({}s)",
-                    SSE_RELAY_IDLE_TIMEOUT.as_secs()
-                ))
-            }
-        }
-    }
-    Ok(String::from_utf8_lossy(&bytes).to_string())
-}
 
 /// Trae 的 `llm_utils_chat` 请求体。
 ///
@@ -2028,28 +1835,6 @@ fn declared_tool_name(tool_names: &[String], name: &str) -> String {
         .unwrap_or_else(|| name.to_string())
 }
 
-async fn write_sse_head(stream: &mut TcpStream) -> std::io::Result<()> {
-    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n";
-    write_client_frame(stream, head.as_bytes()).await
-}
-
-async fn write_sse_frame(
-    stream: &mut TcpStream,
-    event: Option<&str>,
-    data: &str,
-) -> std::io::Result<()> {
-    let mut out = String::new();
-    if let Some(ev) = event {
-        out.push_str("event: ");
-        out.push_str(ev);
-        out.push('\n');
-    }
-    out.push_str("data: ");
-    out.push_str(data);
-    out.push_str("\n\n");
-    write_client_frame(stream, out.as_bytes()).await
-}
-
 fn map_finish_openai_to_anthropic(fr: &str) -> &'static str {
     match fr {
         "length" => "max_tokens",
@@ -2066,224 +1851,6 @@ fn map_stop_anthropic_to_openai(stop: &str) -> &'static str {
     }
 }
 
-fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|w| w == needle)
-}
-
-/// 从一帧里取用量。只有帧内出现 `usage` 字样才解析，避免热路径上逐帧 JSON 解析。
-fn usage_of_frame(frame: &[u8], protocol: WireProtocolKind) -> Option<StreamUsage> {
-    if !bytes_contain(frame, b"usage") {
-        return None;
-    }
-    let text = std::str::from_utf8(frame).ok()?;
-    let payload = text
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("data:"))?
-        .trim();
-    let v: Value = serde_json::from_str(payload).ok()?;
-    ir::extract_usage_from_value(&v, protocol).map(StreamUsage::from)
-}
-
-/// 快速判断当前 SSE 帧是否携带实际生成增量（文本 / 思考 / 工具参数），用于精确打点首字与末字时刻。
-fn frame_has_token_delta(frame: &[u8], protocol: WireProtocolKind) -> bool {
-    if !bytes_contain(frame, b"delta") {
-        return false;
-    }
-    let Ok(text) = std::str::from_utf8(frame) else {
-        return false;
-    };
-    let Some(payload) = text
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("data:"))
-        .map(str::trim)
-    else {
-        return false;
-    };
-    if payload.is_empty() || payload == "[DONE]" {
-        return false;
-    }
-    let Ok(v) = serde_json::from_str::<Value>(payload) else {
-        return false;
-    };
-    match protocol {
-        WireProtocolKind::OpenaiChat => {
-            let Some(delta) = v.pointer("/choices/0/delta") else {
-                return false;
-            };
-            if ["content", "reasoning_content", "reasoning"]
-                .iter()
-                .any(|k| {
-                    delta
-                        .get(k)
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.is_empty())
-                })
-            {
-                return true;
-            }
-            delta
-                .get("tool_calls")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| {
-                    arr.iter().any(|item| {
-                        item.pointer("/function/name")
-                            .and_then(Value::as_str)
-                            .is_some_and(|s| !s.is_empty())
-                            || item
-                                .pointer("/function/arguments")
-                                .and_then(Value::as_str)
-                                .is_some_and(|s| !s.is_empty())
-                    })
-                })
-        }
-        WireProtocolKind::AnthropicMessages => {
-            if v.get("type").and_then(Value::as_str) != Some("content_block_delta") {
-                return false;
-            }
-            let Some(delta) = v.get("delta") else {
-                return false;
-            };
-            ["text", "thinking", "partial_json"].iter().any(|k| {
-                delta
-                    .get(k)
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !s.is_empty())
-            })
-        }
-        WireProtocolKind::OpenaiResponses => {
-            v.get("type")
-                .and_then(Value::as_str)
-                .is_some_and(|t| t.ends_with(".delta"))
-                && v.get("delta")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !s.is_empty())
-        }
-    }
-}
-
-/// 切出下一个完整 SSE 帧（以空行为界，兼容 `\r\n`）。
-fn take_sse_frame(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
-    let mut i = 0;
-    while i < buf.len() {
-        if buf[i] == b'\n' {
-            if buf.get(i + 1) == Some(&b'\n') {
-                return Some(buf.drain(..i + 2).collect());
-            }
-            if buf.get(i + 1) == Some(&b'\r') && buf.get(i + 2) == Some(&b'\n') {
-                return Some(buf.drain(..i + 3).collect());
-            }
-        }
-        i += 1;
-    }
-    None
-}
-
-/// 构造「上游流中断」的终止帧。
-///
-/// OpenAI Chat 分支**不再**补 `data: [DONE]`：`[DONE]` 是正常收尾信号，跟在 error 后面
-/// 会让部分客户端忽略错误、把截断内容当完整回合落库。中断语义统一为「只发 error，
-/// 随后由连接关闭终止」。
-///
-/// Responses 分支必须给 `response.failed`：Responses 客户端只认自己协议里的失败事件，
-/// 收到 OpenAI Chat 形状的 `data: {"error":{...}}` 会当成未知事件忽略，
-/// 于是流以「没有 response.completed」结束——客户端表现为挂起或一句无信息量的报错。
-fn stream_interrupt_frame(protocol: WireProtocolKind, model: &str, msg: &str) -> String {
-    match protocol {
-        WireProtocolKind::AnthropicMessages => format!(
-            "event: error\ndata: {}\n\n",
-            json!({
-                "type": "error",
-                "error": { "type": "api_error", "message": msg }
-            })
-        ),
-        WireProtocolKind::OpenaiResponses => format!(
-            "event: response.failed\ndata: {}\n\n",
-            json!({
-                "type": "response.failed",
-                "response": {
-                    "id": format!("resp_{}", &Uuid::new_v4().simple().to_string()[..12]),
-                    "object": "response",
-                    "status": "failed",
-                    "model": model,
-                    "error": { "code": "upstream_stream_interrupted", "message": msg }
-                }
-            })
-        ),
-        _ => format!(
-            "data: {}\n\n",
-            json!({
-                "error": { "message": msg, "type": "stream_interrupted" }
-            })
-        ),
-    }
-}
-
-/// 构造「上游以错误帧回报失败」时的终止帧。
-///
-/// 与 [`stream_interrupt_frame`] 的区别：中断是「传输断了」，上游错误是「上游明确说失败」。
-/// 两者的 OpenAI 形状都是 `data: {"error":{...}}`，但错误类型要区分开——
-/// 客户端据此判断「可重试」还是「本轮彻底失败」。
-fn upstream_error_frame(protocol: WireProtocolKind, model: &str, msg: &str) -> String {
-    match protocol {
-        WireProtocolKind::AnthropicMessages => format!(
-            "event: error\ndata: {}\n\n",
-            json!({
-                "type": "error",
-                "error": { "type": "api_error", "message": msg }
-            })
-        ),
-        WireProtocolKind::OpenaiResponses => format!(
-            "event: response.failed\ndata: {}\n\n",
-            json!({
-                "type": "response.failed",
-                "response": {
-                    "id": format!("resp_{}", &Uuid::new_v4().simple().to_string()[..12]),
-                    "object": "response",
-                    "status": "failed",
-                    "model": model,
-                    "error": { "code": "upstream_error", "message": msg }
-                }
-            })
-        ),
-        _ => format!(
-            "data: {}\n\n",
-            json!({
-                "error": { "message": msg, "type": "api_error" }
-            })
-        ),
-    }
-}
-
-/// 识别「上游以 HTTP 200 + SSE 错误帧回报失败」。
-///
-/// 同协议透传路径此前把错误帧原样丢给客户端：OpenAI 形状的客户端收到的是
-/// Anthropic 形状的 `event: error`（`{"type":"error","error":{...}}`），
-/// 多数客户端只认 `data:` 里的 `choices`/`error`，于是表现为「成功但内容为空」——
-/// 客户端不重试、网关还把这一轮记成 success，观测页完全看不到错误。
-/// 真机实证：LobsterAI 账号被上游限流时返回的正是这种帧，网关轨迹记的是「成功」。
-///
-/// 跨协议的四个 relay 已经用 [`sse_error_frame_message`] 处理过同一类帧，
-/// 这里把同协议透传补齐，口径保持一致。
-fn upstream_error_frame_message(frame: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(frame).ok()?;
-    for line in text.lines() {
-        let Some(data) = line.trim().strip_prefix("data:") else {
-            continue;
-        };
-        let data = data.trim();
-        if data.is_empty() || data == "[DONE]" {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(data) else {
-            continue;
-        };
-        if let Some(msg) = sse_error_frame_message(&v) {
-            return Some(msg);
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2298,8 +1865,11 @@ mod tests {
     use crate::gateway::ir::{to_openai_chat_sse, IrRequest};
     use crate::gateway::qoder::{qoder_first_error, qoder_sse_to_openai};
     use crate::gateway::relay::{
-        drain_openai_events_to_anthropic, openai_frame_tool_calls, tool_call_id_or_index,
-        OpenAiToAnthropicState, Utf8SseDecoder,
+        drain_openai_events_to_anthropic, openai_frame_tool_calls, sse_error_frame_message,
+        tool_call_id_or_index, OpenAiToAnthropicState, Utf8SseDecoder,
+    };
+    use crate::gateway::sse_frames::{
+        frame_has_token_delta, stream_interrupt_frame, upstream_error_frame_message,
     };
     use crate::gateway::trae::{
         build_trae_body, build_trae_body_with_route, merge_trae_arguments, merge_trae_native_calls,
@@ -2310,7 +1880,7 @@ mod tests {
     use crate::gateway::upstream_classify::{
         auth_expired_reason, is_account_unusable_message, is_auth_expired_response,
         is_concurrency_limit_response, is_doubao_moderation_block, is_transient_transport_error,
-        normalize_success_body_error,
+        normalize_success_body_error, redact_upstream_body,
     };
     use crate::gateway::urlguard::validate_custom_base_url_with_lan;
     use tokio::io::AsyncReadExt;

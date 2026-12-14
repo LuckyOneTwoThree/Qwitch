@@ -7,14 +7,14 @@
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use super::io_frames::{read_bounded_response_text, send_with_head_timeout};
 use super::ir::{
     declared_tool_names, to_upstream_openai_chat_body, tool_calls_disabled, IrRequest,
 };
 use super::{
     declared_tool_name, extract_bearer_and_base_url, is_complete_json, merge_tool_arguments,
-    priv_streaming_enabled, privstream, read_bounded_response_text, reasoning,
-    send_with_head_timeout, stable_session_uuid, synthetic_response, textcalls,
-    validate_custom_base_url,
+    priv_streaming_enabled, privstream, reasoning, stable_session_uuid, synthetic_response,
+    textcalls, validate_custom_base_url,
 };
 use crate::domain::{resolve_trae_route_meta, CredentialEnvelope, PoolMember, TraeRouteMeta};
 

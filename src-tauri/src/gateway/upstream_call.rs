@@ -11,6 +11,10 @@ use uuid::Uuid;
 use super::body_rewrite::{
     is_workbuddy_channel_blocked, move_system_to_user_for_workbuddy, sanitize_workbuddy_chat_body,
 };
+use super::io_frames::{
+    format_reqwest_error_chain, read_bounded_response_text, send_with_head_timeout,
+    write_client_frame, MAX_UPSTREAM_BODY, SSE_IDLE_TIMEOUT_MESSAGE, SSE_RELAY_IDLE_TIMEOUT,
+};
 use super::ir::{
     self, parse_openai_responses_json, parse_openai_responses_sse, to_upstream_anthropic_body,
     to_upstream_openai_chat_body, to_upstream_openai_responses_body, IrRequest, IrResponse,
@@ -18,18 +22,17 @@ use super::ir::{
 };
 use super::reasoning::plan_thinking;
 use super::relay::{openai_frame_tool_calls, StreamOutcome, StreamTiming, StreamUsage};
+use super::sse_frames::{
+    frame_has_token_delta, sse_keepalive_frame, stream_interrupt_frame, take_sse_frame,
+    upstream_error_frame, upstream_error_frame_message, usage_of_frame, MAX_SSE_LINE_BUF_BYTES,
+    SSE_CLIENT_KEEPALIVE_INTERVAL,
+};
 use super::upstream_send::{
     apply_standard_http_auth, resolve_standard_http_auth, resolve_upstream_auth_with_default,
     standard_http_fallback_allowed, StandardHttpOptions,
 };
 use super::urlguard::is_denied_custom_header;
-use super::{
-    anthropic_tool_input_seed, format_reqwest_error_chain, frame_has_token_delta,
-    merge_tool_arguments, read_bounded_response_text, send_with_head_timeout, sse_keepalive_frame,
-    stream_interrupt_frame, take_sse_frame, upstream_error_frame, upstream_error_frame_message,
-    usage_of_frame, write_client_frame, MAX_SSE_LINE_BUF_BYTES, MAX_UPSTREAM_BODY,
-    SSE_CLIENT_KEEPALIVE_INTERVAL, SSE_IDLE_TIMEOUT_MESSAGE, SSE_RELAY_IDLE_TIMEOUT,
-};
+use super::{anthropic_tool_input_seed, merge_tool_arguments};
 use super::{textcalls, textguard};
 use crate::adapter::common::{
     limited_redirect_long_running_http_client, long_running_http_client, streaming_http_client,

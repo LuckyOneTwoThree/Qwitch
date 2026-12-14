@@ -1250,7 +1250,7 @@ mod tests {
             {
                 s.reasoning.push_str(r);
             }
-            for (_idx, id, name, args) in super::super::openai_frame_tool_calls(&v) {
+            for (_idx, id, name, args) in super::super::relay::openai_frame_tool_calls(&v) {
                 // 调用 id 是每次新生成的随机值，比较时只保留「有没有 id」
                 s.calls.push((
                     if id.is_empty() { "" } else { "<id>" }.to_string(),

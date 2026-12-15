@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 598 个错误码。
+共 613 个错误码。
 
 ## account
 
@@ -51,8 +51,11 @@
 | `api_asset_missing_base_url` | API 资产缺少 Base URL | The API asset is missing its Base URL. |
 | `api_asset_missing_key` | API 资产缺少有效密钥 | The API asset has no usable key. |
 | `api_key_add_failed` | 添加 API Key 失败：{detail} | Failed to add the API key: {detail} |
+| `api_key_duplicate` | 该厂商下已存在相同的 API Key，请勿重复添加 | This vendor already has an identical API key |
 | `api_key_empty` | API Key 不能为空 | API Key cannot be empty. |
 | `api_key_update_failed` | 更新 API Key 失败：{detail} | Failed to update the API key: {detail} |
+| `api_key_update_unsupported` | 仅 API 资产 Key 支持此更新接口 | Only API-asset keys support this update endpoint |
+| `api_member_tier_locked` | 按量计费 API Key 已强制锁定在 T3 兜底档，防止误抢免费订阅流量 | Pay-as-you-go API keys are locked to the T3 fallback tier so they cannot consume free subscription quota |
 | `api_model_catalog_save_failed` | 保存 API 模型目录失败：{detail} | Failed to save the API model catalog: {detail} |
 | `api_model_list_serialize_failed` | 序列化模型列表失败：{detail} | Failed to serialize the model list: {detail} |
 | `api_provider_base_url_empty` | Base URL 不能为空 | Base URL cannot be empty. |
@@ -182,6 +185,7 @@
 | `codearts_missing_secret_key` | CodeArts 凭据缺少 secret_key | CodeArts credentials are missing secret_key. |
 | `codearts_missing_security_token` | CodeArts 凭据缺少 security_token | CodeArts credentials are missing security_token. |
 | `codearts_missing_session_field` | CodeArts 凭据缺少 session 字段 | CodeArts credentials are missing the session field. |
+| `codearts_oauth_isolation_required` | 仅「码道 CodeArts」账号需要签发独立 OAuth 隔离授权 | Only CodeArts accounts require an isolated OAuth authorization |
 | `codearts_parse_context_failed` | 解析 CodeArts 响应失败：{detail} | Failed to parse the CodeArts response: {detail} |
 | `codearts_parse_failed` | CodeArts 凭据结构解析失败：{detail} | Failed to parse the CodeArts credential structure: {detail} |
 | `codearts_session_missing_access_key` | CodeArts 会话缺少 accessKey | The CodeArts session is missing accessKey. |
@@ -213,6 +217,12 @@
 | Key | zh-CN | en |
 |---|---|---|
 | `config_path_symlink` | 配置路径包含符号链接：{detail} | The config path contains a symbolic link: {detail} |
+
+## cookie
+
+| Key | zh-CN | en |
+|---|---|---|
+| `cookie_credential_no_oauth_isolation` | Cookie 凭据不支持切换为独立 OAuth 隔离 | Cookie credentials cannot be switched to isolated OAuth |
 
 ## copilot
 
@@ -431,6 +441,12 @@
 |---|---|---|
 | `manifest_invalid` | manifest.json 无效、为符号链接或体积超过 256KB | manifest.json is invalid, is a symbolic link, or exceeds 256 KB |
 
+## member
+
+| Key | zh-CN | en |
+|---|---|---|
+| `member_needs_model` | 每个账号成员至少需保留 1 个服务模型；若不再需要请移出该账号 | Each account member needs at least one service model; remove the member if it is no longer needed |
+
 ## migration
 
 | Key | zh-CN | en |
@@ -518,6 +534,7 @@
 | `model_catalog_missing_token` | 凭据缺少可用的访问令牌：{detail} | The credential has no usable access token: {detail} |
 | `model_catalog_parse_failed` | 解析模型目录失败：{detail} | Failed to parse the model catalog: {detail} |
 | `model_catalog_request_failed` | 请求模型目录失败：{detail} | Failed to request the model catalog: {detail} |
+| `model_catalog_source_rejected` | 拒绝写入非权威来源的模型目录（source 必须为 live / client） | Refused to store a model catalog from a non-authoritative source (source must be live or client) |
 | `model_catalog_unsupported` | 工具 {detail} 暂不支持实时模型目录探测 | Tool {detail} does not support live model catalog discovery yet |
 | `model_infer_http_client_failed` | 构造推理探测 HTTP 客户端失败：{detail} | Failed to build the inference probe HTTP client: {detail} |
 | `model_probe_http_client_failed` | 构造模型探测 HTTP 客户端失败：{detail} | Failed to build the model probe HTTP client: {detail} |
@@ -561,7 +578,10 @@
 
 | Key | zh-CN | en |
 |---|---|---|
+| `plan_default_undeletable` | 默认方案不可删除 | The default plan cannot be deleted |
 | `plan_empty_no_models` | 当前方案没有任何已启用的模型，无需修复漂移；请先在方案里启用模型 | This plan has no enabled models; nothing to repair. Enable models in the plan first. |
+| `plan_last_remaining` | 至少需保留 1 个方案 | At least one plan must remain |
+| `plan_name_required` | 方案名称不能为空 | Plan name is required |
 
 ## platform
 
@@ -667,6 +687,7 @@
 | Key | zh-CN | en |
 |---|---|---|
 | `pool_model_cache_write_failed` | 写入模型缓存失败：{detail} | Failed to write the model cache: {detail} |
+| `pool_needs_active_member` | 号池至少需要 1 个有效可用账号成员 | A pool needs at least one usable account member |
 | `pool_not_found` | 找不到号池 {detail} | Pool not found: {detail} |
 | `pool_probe_cache_task_failed` | 写入探测缓存任务失败：{detail} | Failed to write the probe cache task: {detail} |
 
@@ -738,11 +759,15 @@
 | Key | zh-CN | en |
 |---|---|---|
 | `storage_account_note_empty` | 账号备注不能为空 | The account note cannot be empty. |
+| `storage_crypto` | 凭据加解密失败：{detail} | Credential encryption failed: {detail} |
 | `storage_key_fingerprint_replace_failed` | 替换密钥指纹文件失败：{detail} | Failed to replace the key fingerprint file: {detail} |
 | `storage_migration_backup_copy_failed` | 迁移前备份数据库失败：{detail} | Failed to back up the database before migration: {detail} |
 | `storage_migration_backup_db_failed` | 创建迁移备份库失败：{detail} | Failed to create the migration backup database: {detail} |
 | `storage_migration_backup_file_failed` | 创建迁移备份文件失败：{detail} | Failed to create the migration backup file: {detail} |
 | `storage_migration_backup_init_failed` | 迁移前备份初始化失败：{detail} | Failed to initialize the pre-migration backup: {detail} |
+| `storage_not_found` | 记录不存在：{detail} | Record not found: {detail} |
+| `storage_serde` | 数据格式解析失败：{detail} | Failed to parse stored data: {detail} |
+| `storage_sqlite` | 数据库操作失败：{detail} | Database operation failed: {detail} |
 
 ## switch
 

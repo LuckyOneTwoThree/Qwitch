@@ -556,7 +556,7 @@ export const errMessages = {
   "err.external_unusual_file": "The external plugin folder contains an unusual file: {detail}",
   "err.plugin_line_too_long": "A single line of plugin output exceeds {detail} bytes",
   "err.invalid_agent_id": "Invalid Agent ID: {detail}",
-  "err.client_path_outside_trusted": "The client path is outside the trusted install directories: {detail}. Install the client under one of the allowed roots (on Windows the default is usually %LOCALAPPDATA%\\\\Programs), or move it under your home directory and try again",
+  "err.client_path_outside_trusted": "The client path is outside the trusted install directories: {detail}. Install the client under your user home directory, %LOCALAPPDATA%\\\\Programs, or a Program Files / Program Files (x86) directory on any fixed drive, then try again",
   "err.authpatch_token_only": "authPatch only accepts token credentials",
   "err.authpatch_tool_mismatch": "authPatch account tool mismatch ({detail})",
   "err.gateway_stopped_during_start": "The gateway was stopped while starting",

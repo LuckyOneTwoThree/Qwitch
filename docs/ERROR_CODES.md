@@ -162,7 +162,7 @@
 | `client_path_invalid` | 工具 {detail} 的自定义客户端路径不存在或不是绝对路径 | The custom client path for {detail} does not exist or is not absolute |
 | `client_path_must_be_app` | 客户端路径必须是 .app bundle：{detail} | The client path must be a .app bundle: {detail} |
 | `client_path_must_be_exe` | 客户端路径必须是 .exe：{detail} | The client path must be an .exe: {detail} |
-| `client_path_outside_trusted` | 客户端路径不在受信任的安装目录内：{detail}。请把客户端安装到允许的根目录之一（Windows 默认位置通常是 %LOCALAPPDATA%\\\\Programs），或移动到用户主目录后重试 | The client path is outside the trusted install directories: {detail}. Install the client under one of the allowed roots (on Windows the default is usually %LOCALAPPDATA%\\\\Programs), or move it under your home directory and try again |
+| `client_path_outside_trusted` | 客户端路径不在受信任的安装目录内：{detail}。请将客户端安装在用户主目录、%LOCALAPPDATA%\\\\Programs，或任一固定磁盘的 Program Files / Program Files (x86) 目录下后重试 | The client path is outside the trusted install directories: {detail}. Install the client under your user home directory, %LOCALAPPDATA%\\\\Programs, or a Program Files / Program Files (x86) directory on any fixed drive, then try again |
 | `client_path_override_unsupported` | 当前操作系统暂不支持客户端路径覆盖 | Overriding the client path is not supported on this OS yet |
 | `client_path_unavailable` | 自定义客户端路径不可用：{detail} | The custom client path is unavailable: {detail} |
 | `client_restart_task_interrupted` | 重启客户端任务异常中断：{detail} | Client restart task was interrupted: {detail} |

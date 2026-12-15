@@ -556,7 +556,7 @@ export const errMessages = {
   "err.external_unusual_file": "外部插件目录包含非常规文件：{detail}",
   "err.plugin_line_too_long": "插件单行输出超过 {detail} 字节上限",
   "err.invalid_agent_id": "无效的 Agent ID：{detail}",
-  "err.client_path_outside_trusted": "客户端路径不在受信任的安装目录内：{detail}。请把客户端安装到允许的根目录之一（Windows 默认位置通常是 %LOCALAPPDATA%\\\\Programs），或移动到用户主目录后重试",
+  "err.client_path_outside_trusted": "客户端路径不在受信任的安装目录内：{detail}。请将客户端安装在用户主目录、%LOCALAPPDATA%\\\\Programs，或任一固定磁盘的 Program Files / Program Files (x86) 目录下后重试",
   "err.authpatch_token_only": "authPatch 仅支持 Token 凭据",
   "err.authpatch_tool_mismatch": "authPatch 账号工具不匹配（{detail}）",
   "err.gateway_stopped_during_start": "网关在启动过程中被停止",

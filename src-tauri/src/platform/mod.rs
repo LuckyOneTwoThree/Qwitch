@@ -300,6 +300,44 @@ pub struct ClientSpec {
     pub win_folder_names: &'static [&'static str],
 }
 
+/// 把盘符展开为 `<盘符>:\Program Files` 与 `<盘符>:\Program Files (x86)` 信任根。
+///
+/// 盘符来源与目录存在性由调用方注入：Windows 传固定盘与真实 `is_dir()`，
+/// 单测可在任意平台验证展开规则。非 Windows 构建只在单测中调用。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn extra_program_files_roots<I, F>(drive_letters: I, dir_exists: F) -> Vec<PathBuf>
+where
+    I: IntoIterator<Item = char>,
+    F: Fn(&Path) -> bool,
+{
+    let mut roots = Vec::new();
+    for letter in drive_letters {
+        for folder in ["Program Files", "Program Files (x86)"] {
+            let root = PathBuf::from(format!("{letter}:\\{folder}"));
+            if dir_exists(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    roots
+}
+
+/// 判断盘符是否为固定本地磁盘（`GetDriveTypeW == DRIVE_FIXED`）。
+///
+/// 刻意排除可移动盘（U 盘 / 移动硬盘）与网络盘：FAT32/exFAT 上的 `Program Files`
+/// 不继承管理员独占 ACL，普通用户可写，放行即绕过「目录可信」的前提。
+#[cfg(target_os = "windows")]
+fn is_fixed_drive(letter: char) -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
+    }
+    const DRIVE_FIXED: u32 = 3;
+    let mut root: Vec<u16> = format!("{letter}:\\").encode_utf16().collect();
+    root.push(0);
+    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
+}
+
 /// 校验「将被启动的客户端可执行文件」是否可信。
 ///
 /// 背景：`custom_client_paths` 允许用户覆盖客户端路径，历史实现只校验
@@ -311,7 +349,8 @@ pub struct ClientSpec {
 /// 1. 名称必须匹配该工具的官方客户端名（`ClientSpec` 的 app/exe 白名单）；
 /// 2. macOS 必须是 `.app` bundle，且其 `Contents/MacOS/<name>` 存在；
 /// 3. 父目录必须位于受信任的安装位置（`/Applications`、`~/Applications`、
-///    `%LOCALAPPDATA%\Programs`、`%ProgramFiles%`）或用户主目录之下。
+///    `%LOCALAPPDATA%\Programs`、任一固定磁盘上的 `Program Files` /
+///    `Program Files (x86)`）或用户主目录之下。
 ///
 /// 说明：此处**不做**代码签名校验（本项目暂不做 Apple 签名），因此它挡的是
 /// 「指向系统二进制的劫持」，不是「用户主目录内被植入的恶意同名程序」。
@@ -411,6 +450,14 @@ pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<()
         if let Some(pf86) = std::env::var_os("ProgramFiles(x86)") {
             allowed_roots.push(PathBuf::from(pf86));
         }
+        // 环境变量只指向系统盘的默认位置；装到非系统盘（如 `E:\Program Files (x86)`）
+        // 是 Windows 上的常见做法。这里补上所有固定磁盘上的 `Program Files` /
+        // `Program Files (x86)`：这些目录默认 ACL 仅管理员可写，与系统盘白名单
+        // 同级安全，不放宽「指向用户可写目录即执行」的防护。
+        allowed_roots.extend(extra_program_files_roots(
+            ('A'..='Z').filter(|letter| is_fixed_drive(*letter)),
+            |path| path.is_dir(),
+        ));
     }
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         allowed_roots.push(PathBuf::from(home));
@@ -3194,6 +3241,30 @@ disabled services = {
 mod client_executable_validation_tests {
     use super::validate_client_executable;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn extra_program_files_roots_expand_fixed_drives_and_skip_missing_dirs() {
+        use super::extra_program_files_roots;
+        // 模拟 C 盘只有 Program Files、E 盘两个目录都在（issue #2 的安装形态）
+        let roots = extra_program_files_roots(['C', 'E'], |path| {
+            matches!(
+                path.to_str(),
+                Some("C:\\Program Files")
+                    | Some("E:\\Program Files")
+                    | Some("E:\\Program Files (x86)")
+            )
+        });
+        assert_eq!(
+            roots,
+            vec![
+                PathBuf::from("C:\\Program Files"),
+                PathBuf::from("E:\\Program Files"),
+                PathBuf::from("E:\\Program Files (x86)"),
+            ]
+        );
+        // 没有任何盘符命中时不应凭空产生信任根
+        assert!(extra_program_files_roots(['Z'], |_| false).is_empty());
+    }
 
     #[test]
     fn rejects_paths_outside_trusted_install_roots_and_wrong_names() {

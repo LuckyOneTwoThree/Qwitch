@@ -556,7 +556,7 @@ export const errMessages = {
   "err.external_unusual_file": "外部外掛目錄包含非常規檔案：{detail}",
   "err.plugin_line_too_long": "外掛單行輸出超過 {detail} 位元組上限",
   "err.invalid_agent_id": "無效的 Agent ID：{detail}",
-  "err.client_path_outside_trusted": "用戶端路徑不在受信任的安裝目錄內：{detail}。請把用戶端安裝到允許的根目錄之一（Windows 預設位置通常是 %LOCALAPPDATA%\\\\Programs），或移動到使用者主目錄後重試",
+  "err.client_path_outside_trusted": "用戶端路徑不在受信任的安裝目錄內：{detail}。請將用戶端安裝在使用者主目錄、%LOCALAPPDATA%\\\\Programs，或任一固定磁碟的 Program Files / Program Files (x86) 目錄下後重試",
   "err.authpatch_token_only": "authPatch 僅支援 Token 憑證",
   "err.authpatch_tool_mismatch": "authPatch 帳號工具不符（{detail}）",
   "err.gateway_stopped_during_start": "閘道在啟動過程中被停止",

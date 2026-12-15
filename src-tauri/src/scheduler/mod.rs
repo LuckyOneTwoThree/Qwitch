@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 use crate::adapter::{AdapterError, ToolAdapter};
 use crate::domain::{AccountStatus, ClaimStatus, UnifiedErrorCode};
@@ -172,8 +172,24 @@ pub trait ClientSwitcher: Send + Sync {
 /// 既无退避也放大了失败面。连续阈值能在「偶发抖动」与「平台整体不可用」之间区分。
 const CONSECUTIVE_NETWORK_ERROR_BREAKER: u32 = 3;
 
+pub struct ExclusiveQueueGuard {
+    _backup_write: OwnedRwLockWriteGuard<()>,
+}
+
+pub struct BatchQueueGuard {
+    _backup_read: OwnedRwLockReadGuard<()>,
+    _batch: OwnedMutexGuard<()>,
+}
+
+pub struct ToolQueueGuard {
+    _backup_read: OwnedRwLockReadGuard<()>,
+    _tool: OwnedMutexGuard<()>,
+}
+
 pub struct AntiRiskScheduler {
-    queue_lock: Arc<Mutex<()>>,
+    backup_gate: Arc<RwLock<()>>,
+    batch_lock: Arc<Mutex<()>>,
+    tool_locks: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// 与网关共享的按账号凭据刷新单飞锁（lib.rs 启动时注入；测试构造保持 None）。
     /// 批量签到/查额在刷新凭据前必须持有它：轮换型 refreshToken（如 MiniMax/码道）
     /// 被两个路径并发消费时，后到者收 invalid_grant，账号会被误标为过期并冻结。
@@ -237,7 +253,9 @@ fn switches_left_account(account_ids: &[String], restore_id: &str) -> bool {
 impl AntiRiskScheduler {
     pub fn new() -> Self {
         Self {
-            queue_lock: Arc::new(Mutex::new(())),
+            backup_gate: Arc::new(RwLock::new(())),
+            batch_lock: Arc::new(Mutex::new(())),
+            tool_locks: std::sync::Mutex::new(HashMap::new()),
             refresh_gate: std::sync::OnceLock::new(),
         }
     }
@@ -247,13 +265,53 @@ impl AntiRiskScheduler {
         let _ = self.refresh_gate.set(gate);
     }
 
-    /// 单队列串行锁。批量调用方必须先 try_lock_owned 成功（重入即拒绝），
-    /// 单账号请求用 lock_owned 排队等待，保证所有平台请求严格串行。
-    pub fn queue_lock(&self) -> Arc<Mutex<()>> {
-        Arc::clone(&self.queue_lock)
+    fn tool_lock(&self, tool_id: &str) -> Arc<Mutex<()>> {
+        let mut map = self.tool_locks.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            map.entry(tool_id.to_string())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
     }
 
-    /// 调用方必须已持有 queue_lock（见 queue_lock()）
+    /// 备份导出/导入独占闸门：等待所有在途工具操作与批量任务退出后独占。
+    /// 锁序：`backup_gate` -> `batch_lock` -> `tool_lock(tool_id)` -> `refresh_lock` -> `backup_rwlock`。
+    pub async fn acquire_exclusive_guard(&self) -> ExclusiveQueueGuard {
+        let _backup_write = Arc::clone(&self.backup_gate).write_owned().await;
+        ExclusiveQueueGuard { _backup_write }
+    }
+
+    /// 批量任务队列锁（非阻塞重入拒绝）：持有期间允许其他工具的单账号交互请求并发，
+    /// 同工具操作由 `tool_lock(tool_id)` 串行化，备份导出/导入由 `backup_gate` 互斥。
+    pub fn try_acquire_batch_guard(&self) -> Option<BatchQueueGuard> {
+        let _backup_read = Arc::clone(&self.backup_gate).try_read_owned().ok()?;
+        let _batch = Arc::clone(&self.batch_lock).try_lock_owned().ok()?;
+        Some(BatchQueueGuard {
+            _backup_read,
+            _batch,
+        })
+    }
+
+    /// 单工具阻塞队列锁：与同工具批量单账号执行、切号、导入补查串行，不阻塞跨工具操作。
+    pub async fn acquire_tool_guard(&self, tool_id: &str) -> ToolQueueGuard {
+        let _backup_read = Arc::clone(&self.backup_gate).read_owned().await;
+        let _tool = self.tool_lock(tool_id).lock_owned().await;
+        ToolQueueGuard {
+            _backup_read,
+            _tool,
+        }
+    }
+
+    /// 单工具非阻塞队列锁（切号使用）：同工具或备份占用时立即返回 None。
+    pub fn try_acquire_tool_guard(&self, tool_id: &str) -> Option<ToolQueueGuard> {
+        let _backup_read = Arc::clone(&self.backup_gate).try_read_owned().ok()?;
+        let _tool = self.tool_lock(tool_id).try_lock_owned().ok()?;
+        Some(ToolQueueGuard {
+            _backup_read,
+            _tool,
+        })
+    }
+
+    /// 调用方必须已持有 `BatchQueueGuard`（见 `try_acquire_batch_guard()`）
     pub async fn run_daily_claim_batch(
         &self,
         app: &AppHandle,
@@ -399,6 +457,7 @@ impl AntiRiskScheduler {
                 if crate::commands::is_migration_frozen(db) {
                     break;
                 }
+                let _tool_guard = self.tool_lock(&summary.tool_id).lock_owned().await;
                 let _backup_read_guard = match self
                     .refresh_gate
                     .get()
@@ -537,214 +596,223 @@ impl AntiRiskScheduler {
                 outcome: None,
             });
 
-            // 1. 幂等前置校验：先查状态再决定是否领取（Fail-Closed）
-            let quota = match adapter.inspect_quota(&cred).await {
-                Ok(q) => {
-                    // 请求成功即打断该工具的连续失败链
-                    reset_tool_breaker_counter(&summary.tool_id, &mut consecutive_network_errors);
-                    let _ = db.save_quota_snapshot(&summary.id, &q);
-                    q
-                }
-                Err(err) => {
-                    failed_count += 1;
-                    let code = handle_adapter_failure(
-                        db,
-                        &summary.id,
-                        &summary.tool_id,
-                        &summary.label,
-                        "claim",
-                        err,
-                    );
-                    update_tool_breaker(
-                        code,
-                        &summary.tool_id,
-                        &mut risk_broken_tools,
-                        &mut consecutive_network_errors,
-                    );
-                    sink.emit_account_updated(&summary.id);
-                    continue;
-                }
-            };
+            {
+                let _tool_guard = self.tool_lock(&summary.tool_id).lock_owned().await;
 
-            match quota.claim_status {
-                ClaimStatus::Claimed => {
-                    skipped_count += 1;
-                    let _ = db.append_action_log_keyed(
-                        Some(&summary.id),
-                        &summary.tool_id,
-                        "claim",
-                        "skipped",
-                        None,
-                        &format!("{} 今日已领取，幂等校验自动跳过", summary.label),
-                        Some("log.msg.claim.skippedAlreadyClaimed"),
-                        Some(&crate::storage::log_params(&[("label", &summary.label)])),
-                    );
-                }
-                ClaimStatus::Unsupported => {
-                    skipped_count += 1;
-                    let _ = db.append_action_log_keyed(
-                        Some(&summary.id),
-                        &summary.tool_id,
-                        "claim",
-                        "skipped",
-                        None,
-                        &format!("{} 当前无可用签到活动，已自动跳过", summary.label),
-                        Some("log.msg.claim.skippedNoCampaign"),
-                        Some(&crate::storage::log_params(&[("label", &summary.label)])),
-                    );
-                }
-                ClaimStatus::Unknown => {
-                    skipped_count += 1;
-                    let _ = db.append_action_log_keyed(
-                        Some(&summary.id),
-                        &summary.tool_id,
-                        "claim",
-                        "skipped",
-                        None,
-                        &format!("{} 签到状态未知，为防重复请求已跳过", summary.label),
-                        Some("log.msg.claim.skippedUnknownStatus"),
-                        Some(&crate::storage::log_params(&[("label", &summary.label)])),
-                    );
-                }
-                ClaimStatus::Available => {
-                    sink.emit_batch_progress(BatchProgressEvent {
-                        action: "claim".into(),
-                        running: true,
-                        total,
-                        completed: idx,
-                        current_label: Some(summary.label.clone()),
-                        phase: "claiming".into(),
-                        jitter_seconds: None,
-                        summary_text: None,
-                        summary: None,
-                        outcome: None,
-                    });
+                // 1. 幂等前置校验：先查状态再决定是否领取（Fail-Closed）
+                let quota = match adapter.inspect_quota(&cred).await {
+                    Ok(q) => {
+                        // 请求成功即打断该工具的连续失败链
+                        reset_tool_breaker_counter(
+                            &summary.tool_id,
+                            &mut consecutive_network_errors,
+                        );
+                        let _ = db.save_quota_snapshot(&summary.id, &q);
+                        q
+                    }
+                    Err(err) => {
+                        failed_count += 1;
+                        let code = handle_adapter_failure(
+                            db,
+                            &summary.id,
+                            &summary.tool_id,
+                            &summary.label,
+                            "claim",
+                            err,
+                        );
+                        update_tool_breaker(
+                            code,
+                            &summary.tool_id,
+                            &mut risk_broken_tools,
+                            &mut consecutive_network_errors,
+                        );
+                        sink.emit_account_updated(&summary.id);
+                        continue;
+                    }
+                };
 
-                    // 2. 执行手动领取（复用前置快照，避免适配器重复查状态）。
-                    //    外部插件默认无签到权限，必须先显式授权。
-                    let claim_result = match crate::plugins::authorize_external_write(
-                        db.as_ref(),
-                        Some(&summary.id),
-                        &summary.tool_id,
-                        adapter.manifest().is_builtin,
-                        crate::plugins::PluginCapability::DailyClaim,
-                    ) {
-                        Ok(()) => adapter.claim_daily(&cred, Some(&quota)).await,
-                        Err((code, message)) => Err(AdapterError::Unified { code, message }),
-                    };
-                    match claim_result {
-                        Ok(res) => {
-                            reset_tool_breaker_counter(
-                                &summary.tool_id,
-                                &mut consecutive_network_errors,
-                            );
-                            let is_confirmed_claimed = res
-                                .updated_quota
-                                .as_ref()
-                                .is_some_and(|q| q.claim_status == ClaimStatus::Claimed);
-                            let had_updated_quota = res.updated_quota.is_some();
-                            if let Some(updated_q) = res.updated_quota.as_ref() {
-                                let _ = db.save_quota_snapshot(&summary.id, updated_q);
-                            }
-                            if res.claimed {
-                                claimed_count += 1;
-                                // 部分适配器的领取结果不带新额度快照：领取后立即补一次
-                                // 查额并落库，让卡片水位马上反映领取结果，而不是等下一次
-                                // 手动/自动刷新（用户感知「跟没领一样」的根源）。
-                                if !had_updated_quota
-                                    && adapter.manifest().capabilities.supports_quota_query
-                                {
-                                    if let Ok(snapshot) = adapter.inspect_quota(&cred).await {
-                                        let _ = db.save_quota_snapshot(&summary.id, &snapshot);
-                                    }
+                match quota.claim_status {
+                    ClaimStatus::Claimed => {
+                        skipped_count += 1;
+                        let _ = db.append_action_log_keyed(
+                            Some(&summary.id),
+                            &summary.tool_id,
+                            "claim",
+                            "skipped",
+                            None,
+                            &format!("{} 今日已领取，幂等校验自动跳过", summary.label),
+                            Some("log.msg.claim.skippedAlreadyClaimed"),
+                            Some(&crate::storage::log_params(&[("label", &summary.label)])),
+                        );
+                    }
+                    ClaimStatus::Unsupported => {
+                        skipped_count += 1;
+                        let _ = db.append_action_log_keyed(
+                            Some(&summary.id),
+                            &summary.tool_id,
+                            "claim",
+                            "skipped",
+                            None,
+                            &format!("{} 当前无可用签到活动，已自动跳过", summary.label),
+                            Some("log.msg.claim.skippedNoCampaign"),
+                            Some(&crate::storage::log_params(&[("label", &summary.label)])),
+                        );
+                    }
+                    ClaimStatus::Unknown => {
+                        skipped_count += 1;
+                        let _ = db.append_action_log_keyed(
+                            Some(&summary.id),
+                            &summary.tool_id,
+                            "claim",
+                            "skipped",
+                            None,
+                            &format!("{} 签到状态未知，为防重复请求已跳过", summary.label),
+                            Some("log.msg.claim.skippedUnknownStatus"),
+                            Some(&crate::storage::log_params(&[("label", &summary.label)])),
+                        );
+                    }
+                    ClaimStatus::Available => {
+                        sink.emit_batch_progress(BatchProgressEvent {
+                            action: "claim".into(),
+                            running: true,
+                            total,
+                            completed: idx,
+                            current_label: Some(summary.label.clone()),
+                            phase: "claiming".into(),
+                            jitter_seconds: None,
+                            summary_text: None,
+                            summary: None,
+                            outcome: None,
+                        });
+
+                        // 2. 执行手动领取（复用前置快照，避免适配器重复查状态）。
+                        //    外部插件默认无签到权限，必须先显式授权。
+                        let claim_result = match crate::plugins::authorize_external_write(
+                            db.as_ref(),
+                            Some(&summary.id),
+                            &summary.tool_id,
+                            adapter.manifest().is_builtin,
+                            crate::plugins::PluginCapability::DailyClaim,
+                        ) {
+                            Ok(()) => adapter.claim_daily(&cred, Some(&quota)).await,
+                            Err((code, message)) => Err(AdapterError::Unified { code, message }),
+                        };
+                        match claim_result {
+                            Ok(res) => {
+                                reset_tool_breaker_counter(
+                                    &summary.tool_id,
+                                    &mut consecutive_network_errors,
+                                );
+                                let is_confirmed_claimed = res
+                                    .updated_quota
+                                    .as_ref()
+                                    .is_some_and(|q| q.claim_status == ClaimStatus::Claimed);
+                                let had_updated_quota = res.updated_quota.is_some();
+                                if let Some(updated_q) = res.updated_quota.as_ref() {
+                                    let _ = db.save_quota_snapshot(&summary.id, updated_q);
                                 }
+                                if res.claimed {
+                                    claimed_count += 1;
+                                    // 部分适配器的领取结果不带新额度快照：领取后立即补一次
+                                    // 查额并落库，让卡片水位马上反映领取结果，而不是等下一次
+                                    // 手动/自动刷新（用户感知「跟没领一样」的根源）。
+                                    if !had_updated_quota
+                                        && adapter.manifest().capabilities.supports_quota_query
+                                    {
+                                        if let Ok(snapshot) = adapter.inspect_quota(&cred).await {
+                                            let _ = db.save_quota_snapshot(&summary.id, &snapshot);
+                                        }
+                                    }
+                                    if let (Some(scope), Some(marker_key)) =
+                                        (device_scope.as_ref(), device_marker_key.as_deref())
+                                    {
+                                        device_limit_reached.insert(scope.clone(), ());
+                                        remember_device_claim_limit(db, marker_key);
+                                    }
+                                    let _ = db.mark_account_claimed(
+                                        &summary.id,
+                                        &Utc::now().to_rfc3339(),
+                                    );
+                                    let (key, params) = claim_log_keying(&res, &summary);
+                                    let _ = db.append_action_log_keyed(
+                                        Some(&summary.id),
+                                        &summary.tool_id,
+                                        "claim",
+                                        "success",
+                                        None,
+                                        &format!(
+                                            "{} ({}) {}",
+                                            summary.label, summary.uid_masked, res.reward_summary
+                                        ),
+                                        key,
+                                        params.as_deref(),
+                                    );
+                                } else {
+                                    skipped_count += 1;
+                                    if is_confirmed_claimed
+                                        && !summary
+                                            .last_claimed_at
+                                            .as_deref()
+                                            .is_some_and(crate::storage::is_today_cst)
+                                    {
+                                        let _ = db.mark_account_claimed(
+                                            &summary.id,
+                                            &Utc::now().to_rfc3339(),
+                                        );
+                                    }
+                                    let (key, params) = claim_log_keying(&res, &summary);
+                                    let _ = db.append_action_log_keyed(
+                                        Some(&summary.id),
+                                        &summary.tool_id,
+                                        "claim",
+                                        "skipped",
+                                        None,
+                                        &format!("{} {}", summary.label, res.reward_summary),
+                                        key,
+                                        params.as_deref(),
+                                    );
+                                }
+                            }
+                            Err(crate::adapter::AdapterError::Unified {
+                                code: UnifiedErrorCode::DeviceDailyLimitReached,
+                                message,
+                            }) => {
+                                skipped_count += 1;
+                                device_limit_skipped_count += 1;
                                 if let (Some(scope), Some(marker_key)) =
                                     (device_scope.as_ref(), device_marker_key.as_deref())
                                 {
                                     device_limit_reached.insert(scope.clone(), ());
                                     remember_device_claim_limit(db, marker_key);
                                 }
-                                let _ =
-                                    db.mark_account_claimed(&summary.id, &Utc::now().to_rfc3339());
-                                let (key, params) = claim_log_keying(&res, &summary);
-                                let _ = db.append_action_log_keyed(
-                                    Some(&summary.id),
-                                    &summary.tool_id,
-                                    "claim",
-                                    "success",
-                                    None,
-                                    &format!(
-                                        "{} ({}) {}",
-                                        summary.label, summary.uid_masked, res.reward_summary
-                                    ),
-                                    key,
-                                    params.as_deref(),
-                                );
-                            } else {
-                                skipped_count += 1;
-                                if is_confirmed_claimed
-                                    && !summary
-                                        .last_claimed_at
-                                        .as_deref()
-                                        .is_some_and(crate::storage::is_today_cst)
-                                {
-                                    let _ = db.mark_account_claimed(
-                                        &summary.id,
-                                        &Utc::now().to_rfc3339(),
-                                    );
-                                }
-                                let (key, params) = claim_log_keying(&res, &summary);
                                 let _ = db.append_action_log_keyed(
                                     Some(&summary.id),
                                     &summary.tool_id,
                                     "claim",
                                     "skipped",
-                                    None,
-                                    &format!("{} {}", summary.label, res.reward_summary),
-                                    key,
-                                    params.as_deref(),
+                                    Some(&UnifiedErrorCode::DeviceDailyLimitReached),
+                                    &format!("{}：{message}", summary.label),
+                                    Some("log.msg.claim.skippedDeviceDaily"),
+                                    Some(&crate::storage::log_params(&[("label", &summary.label)])),
                                 );
                             }
-                        }
-                        Err(crate::adapter::AdapterError::Unified {
-                            code: UnifiedErrorCode::DeviceDailyLimitReached,
-                            message,
-                        }) => {
-                            skipped_count += 1;
-                            device_limit_skipped_count += 1;
-                            if let (Some(scope), Some(marker_key)) =
-                                (device_scope.as_ref(), device_marker_key.as_deref())
-                            {
-                                device_limit_reached.insert(scope.clone(), ());
-                                remember_device_claim_limit(db, marker_key);
+                            Err(err) => {
+                                failed_count += 1;
+                                let code = handle_adapter_failure(
+                                    db,
+                                    &summary.id,
+                                    &summary.tool_id,
+                                    &summary.label,
+                                    "claim",
+                                    err,
+                                );
+                                update_tool_breaker(
+                                    code,
+                                    &summary.tool_id,
+                                    &mut risk_broken_tools,
+                                    &mut consecutive_network_errors,
+                                );
                             }
-                            let _ = db.append_action_log_keyed(
-                                Some(&summary.id),
-                                &summary.tool_id,
-                                "claim",
-                                "skipped",
-                                Some(&UnifiedErrorCode::DeviceDailyLimitReached),
-                                &format!("{}：{message}", summary.label),
-                                Some("log.msg.claim.skippedDeviceDaily"),
-                                Some(&crate::storage::log_params(&[("label", &summary.label)])),
-                            );
-                        }
-                        Err(err) => {
-                            failed_count += 1;
-                            let code = handle_adapter_failure(
-                                db,
-                                &summary.id,
-                                &summary.tool_id,
-                                &summary.label,
-                                "claim",
-                                err,
-                            );
-                            update_tool_breaker(
-                                code,
-                                &summary.tool_id,
-                                &mut risk_broken_tools,
-                                &mut consecutive_network_errors,
-                            );
                         }
                     }
                 }
@@ -833,8 +901,8 @@ impl AntiRiskScheduler {
     /// 领取（该标志为 false），因此内置工具当前都不进入本引擎，它只服务声明需要
     /// 冷切的外部插件。下方针对豆包写的 3s/6s 重试与设备级跳过也随之只对外部插件生效。
     ///
-    /// 调用方必须已持有 queue_lock（见 queue_lock()），本函数内部**不再**获取队列锁，
-    /// 但每个账号切换时会短暂持有切号哨兵（由 `switcher` 实现负责）。
+    /// 调用方必须已持有 `BatchQueueGuard`（见 `try_acquire_batch_guard()`），本函数内部**不再**获取批量队列锁，
+    /// 但每个账号切换与领取期间会持有对应工具的 `tool_lock`，并在抖动睡眠前释放；每个账号切换时也会短暂持有切号哨兵（由 `switcher` 实现负责）。
     #[allow(clippy::too_many_arguments)]
     pub async fn run_daily_claim_switch_batch_with_sink<S, W>(
         &self,
@@ -1024,6 +1092,8 @@ impl AntiRiskScheduler {
                 continue;
             }
 
+            let _tool_guard = self.tool_lock(&summary.tool_id).lock_owned().await;
+
             if !already_active {
                 sink.emit_batch_progress(BatchProgressEvent {
                     action: "claim".into(),
@@ -1202,6 +1272,8 @@ impl AntiRiskScheduler {
                 }
             }
 
+            drop(_tool_guard);
+
             // 账号间抖动，避免密集切号时序过于规律。
             if idx + 1 < total {
                 let min_ms = jitter.min_ms;
@@ -1251,6 +1323,7 @@ impl AntiRiskScheduler {
                         outcome: None,
                     });
                 }
+                let _tool_guard = self.tool_lock(tool_id).lock_owned().await;
                 let _ = switcher.switch_to(restore_id).await;
             }
         }
@@ -1299,7 +1372,7 @@ impl AntiRiskScheduler {
         Ok(())
     }
 
-    /// 调用方必须已持有 queue_lock（见 queue_lock()）
+    /// 调用方必须已持有 `BatchQueueGuard`（见 `try_acquire_batch_guard()`）
     pub async fn run_quota_refresh_batch(
         &self,
         app: &AppHandle,
@@ -1408,6 +1481,7 @@ impl AntiRiskScheduler {
             // 请求前按需刷新 OAuth 凭据（如 MiniMax accessToken）。
             // 同 claim 批量：与网关 401 刷新、保活循环共用按账号单飞锁（refresh_gate），
             // 防止轮换型 refreshToken 被并发双消费导致账号误标过期。
+            let _tool_guard = self.tool_lock(&summary.tool_id).lock_owned().await;
             let cred = {
                 if crate::commands::is_migration_frozen(db) {
                     break;
@@ -1541,6 +1615,8 @@ impl AntiRiskScheduler {
                     );
                 }
             }
+
+            drop(_tool_guard);
 
             sink.emit_account_updated(&summary.id);
 
@@ -2459,12 +2535,44 @@ mod tests {
     async fn queue_lock_rejects_concurrent_reentry() {
         let scheduler = AntiRiskScheduler::new();
         let guard = scheduler
-            .queue_lock()
-            .try_lock_owned()
-            .expect("first lock succeeds");
-        assert!(scheduler.queue_lock().try_lock_owned().is_err());
+            .try_acquire_batch_guard()
+            .expect("first batch lock succeeds");
+        assert!(scheduler.try_acquire_batch_guard().is_none());
         drop(guard);
-        assert!(scheduler.queue_lock().try_lock_owned().is_ok());
+        assert!(scheduler.try_acquire_batch_guard().is_some());
+    }
+
+    #[tokio::test]
+    async fn tool_locks_isolate_different_tools_and_serialize_same_tool() {
+        let scheduler = AntiRiskScheduler::new();
+        let _batch_guard = scheduler
+            .try_acquire_batch_guard()
+            .expect("batch guard succeeds");
+        let trae_guard = scheduler
+            .try_acquire_tool_guard("trae_cn")
+            .expect("trae_cn tool lock succeeds");
+
+        // 同工具必须互斥
+        assert!(scheduler.try_acquire_tool_guard("trae_cn").is_none());
+        // 不同工具即使在批量运行期间也可并发操作
+        let codex_guard = scheduler
+            .try_acquire_tool_guard("codex")
+            .expect("codex tool lock must not be blocked by trae_cn");
+        drop(codex_guard);
+
+        drop(trae_guard);
+        assert!(scheduler.try_acquire_tool_guard("trae_cn").is_some());
+    }
+
+    #[tokio::test]
+    async fn exclusive_guard_blocks_batch_and_tool_guards() {
+        let scheduler = AntiRiskScheduler::new();
+        let exclusive = scheduler.acquire_exclusive_guard().await;
+        assert!(scheduler.try_acquire_batch_guard().is_none());
+        assert!(scheduler.try_acquire_tool_guard("trae_cn").is_none());
+        drop(exclusive);
+        assert!(scheduler.try_acquire_batch_guard().is_some());
+        assert!(scheduler.try_acquire_tool_guard("trae_cn").is_some());
     }
 
     /// 可回放的冷切号替身：记录切换顺序、可注入指定账号切换失败。

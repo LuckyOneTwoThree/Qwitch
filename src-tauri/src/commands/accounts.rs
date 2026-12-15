@@ -464,8 +464,14 @@ pub async fn refresh_account_quota(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<QuotaSnapshot, String> {
-    // 先取队列锁再读数据库凭据，避免批量任务刚轮换刷新令牌后此处拿到过期副本
-    let _queue_guard = state.scheduler.queue_lock().lock_owned().await;
+    // 先取工具级队列锁再读数据库凭据，避免同工具批量任务刚轮换刷新令牌后此处拿到过期副本，
+    // 同时不阻塞其他工具的交互操作或被跨工具批量抖动拖住
+    let tool_id = state
+        .db
+        .get_account_summary(&account_id)
+        .map_err(|e| e.to_string())?
+        .tool_id;
+    let _queue_guard = state.scheduler.acquire_tool_guard(&tool_id).await;
 
     let (summary, cred) = state
         .db
@@ -867,9 +873,8 @@ pub async fn refresh_quota_batch(
     let scheduler = Arc::clone(&state.scheduler);
     // 重入即拒绝：快速双击/双窗口并发不再排队覆盖进度
     let guard = scheduler
-        .queue_lock()
-        .try_lock_owned()
-        .map_err(|_| "ERR_BATCH_IN_PROGRESS".to_string())?;
+        .try_acquire_batch_guard()
+        .ok_or_else(|| "ERR_BATCH_IN_PROGRESS".to_string())?;
 
     // 与领取一致：拿到锁后立即广播启动，避免前端二次点击穿透
     let _ = app.emit(
@@ -985,9 +990,8 @@ pub async fn claim_daily_batch(
     let tray_blur_suppress_until_ms = Arc::clone(&state.tray_blur_suppress_until_ms);
     let gateway = Arc::clone(&state.gateway);
     let guard = scheduler
-        .queue_lock()
-        .try_lock_owned()
-        .map_err(|_| "ERR_BATCH_IN_PROGRESS".to_string())?;
+        .try_acquire_batch_guard()
+        .ok_or_else(|| "ERR_BATCH_IN_PROGRESS".to_string())?;
 
     let total = account_ids.len();
     // 拿到锁后立刻广播「已启动」，再 spawn 后台执行。

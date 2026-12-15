@@ -346,7 +346,7 @@ async fn persist_oauth_envelope(
                 let scheduler_bg = Arc::clone(scheduler);
                 let gateway_bg = Arc::clone(&app.state::<AppState>().gateway);
                 tauri::async_runtime::spawn(async move {
-                    let _guard = scheduler_bg.queue_lock().lock_owned().await;
+                    let _guard = scheduler_bg.acquire_tool_guard(&summary.tool_id).await;
                     record_import_quota_check(
                         &db_bg,
                         &key_bg,

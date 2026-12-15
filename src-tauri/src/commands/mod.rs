@@ -389,7 +389,7 @@ pub(crate) async fn schedule_import_quota_check(
     if !summary.has_api_token || !adapter.manifest().capabilities.supports_quota_query {
         return;
     }
-    if let Ok(guard) = scheduler.queue_lock().try_lock_owned() {
+    if let Some(guard) = scheduler.try_acquire_tool_guard(&summary.tool_id) {
         record_import_quota_check(db, master_key, adapter, summary, cred, gateway).await;
         drop(guard);
         return;
@@ -400,10 +400,11 @@ pub(crate) async fn schedule_import_quota_check(
     let key_bg = *master_key;
     let adapter_bg = Arc::clone(adapter);
     let account_id_bg = summary.id.clone();
+    let tool_id_bg = summary.tool_id.clone();
     let scheduler_bg = Arc::clone(scheduler);
     let gateway_bg = Arc::clone(gateway);
     tokio::spawn(async move {
-        let _guard = scheduler_bg.queue_lock().lock_owned().await;
+        let _guard = scheduler_bg.acquire_tool_guard(&tool_id_bg).await;
         let Ok((latest_summary, latest_cred)) =
             db_bg.get_account_credential(&key_bg, &account_id_bg)
         else {

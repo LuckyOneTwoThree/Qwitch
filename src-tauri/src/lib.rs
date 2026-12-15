@@ -818,7 +818,7 @@ pub fn run() {
                         if frozen || switching_ar.load(std::sync::atomic::Ordering::SeqCst) {
                             continue;
                         }
-                        let Ok(guard) = scheduler_ar.queue_lock().try_lock_owned() else {
+                        let Some(guard) = scheduler_ar.try_acquire_batch_guard() else {
                             continue;
                         };
                         let adapters = crate::plugins::global_tool_adapters().unwrap_or_default();

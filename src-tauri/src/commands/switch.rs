@@ -113,11 +113,15 @@ pub async fn switch_desktop_account(
     force_kill: bool,
 ) -> Result<SwitchDesktopAccountResult, String> {
     let _switch_guard = SwitchFlagGuard::try_acquire(Arc::clone(&state.switching_in_progress))?;
+    let tool_id = state
+        .db
+        .get_account_summary(&account_id)
+        .map_err(|e| e.to_string())?
+        .tool_id;
     let _queue_guard = state
         .scheduler
-        .queue_lock()
-        .try_lock_owned()
-        .map_err(|_| "ERR_SWITCH_BATCH_BUSY".to_string())?;
+        .try_acquire_tool_guard(&tool_id)
+        .ok_or_else(|| "ERR_SWITCH_BATCH_BUSY".to_string())?;
 
     let adapters = super::tool_adapter_map(&state);
     perform_switch_core(

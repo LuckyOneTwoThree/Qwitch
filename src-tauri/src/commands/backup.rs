@@ -108,7 +108,7 @@ pub async fn export_encrypted_backup(
     }
 
     let (payload, prev_frozen) = {
-        let _queue_guard = state.scheduler.queue_lock().lock_owned().await;
+        let _queue_guard = state.scheduler.acquire_exclusive_guard().await;
         let _backup_write_guard =
             tokio::time::timeout(BACKUP_LOCK_WAIT_TIMEOUT, state.backup_rwlock.write())
                 .await
@@ -252,8 +252,8 @@ pub async fn apply_encrypted_backup(
         let _ = app.emit("qwitch://pool-workspace-updated", ());
     }
 
-    // 锁序与批量任务一致：先 queue_lock 再 backup_rwlock（见 export 中注释）
-    let _queue_guard = state.scheduler.queue_lock().lock_owned().await;
+    // 锁序与批量任务一致：先 backup_gate 写闸门再 backup_rwlock（见 export 中注释）
+    let _queue_guard = state.scheduler.acquire_exclusive_guard().await;
     let _backup_write_guard =
         tokio::time::timeout(BACKUP_LOCK_WAIT_TIMEOUT, state.backup_rwlock.write())
             .await

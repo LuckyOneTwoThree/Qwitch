@@ -729,7 +729,7 @@ pub(crate) fn trae_request_builder(ctx: &TraeRetryCtx, body: &Value) -> reqwest:
         .header("x-ide-version-code", "20260917")
         .header("x-ide-version-type", "stable")
         .header("x-device-type", "windows")
-        .header("os-version", "Windows 10")
+        .header("x-os-version", "Windows 10")
         .header("x-system-type", "Windows")
         .header("x-device-cpu", "AMD")
         .header("x-request-id", Uuid::new_v4().to_string())
@@ -1274,11 +1274,16 @@ pub(super) fn merge_trae_native_calls(acc: &mut Vec<TraeNativeCall>, frames: &[V
             None
         } else {
             acc.iter().position(|c| c.id == id)
-        };
-        let slot = slot
-            .or_else(|| index.and_then(|i| acc.iter().position(|c| c.index == Some(i))))
-            // 既无 id 也无 index 的纯参片段：归给最后一条还没写完的调用
-            .or_else(|| acc.iter().rposition(|c| !is_complete_json(&c.arguments)));
+        }
+        .or_else(|| index.and_then(|i| acc.iter().position(|c| c.index == Some(i))))
+        // 仅当既无 id 也无 index 时，才按纯参片段归给最后一条还没写完的调用
+        .or_else(|| {
+            if id.is_empty() && index.is_none() {
+                acc.iter().rposition(|c| !is_complete_json(&c.arguments))
+            } else {
+                None
+            }
+        });
         let Some(at) = slot else {
             if name.is_empty() {
                 continue; // 首片（带名字的那片）丢了，无从归属
@@ -1363,4 +1368,27 @@ pub(super) fn tokens_of_trae(u: &Value) -> Option<Value> {
         out["completion_tokens_details"] = json!({ "reasoning_tokens": reasoning });
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_trae_native_calls_keeps_parallel_calls_separate_while_first_json_incomplete() {
+        let mut acc: Vec<TraeNativeCall> = Vec::new();
+        let frames = vec![
+            json!({ "index": 0, "id": "call_1", "name": "read_file", "arguments": "{\"path\":" }),
+            json!({ "index": 1, "id": "call_2", "name": "list_dir", "arguments": "{\"dir\":\"src\"}" }),
+            json!({ "index": 0, "id": "call_1", "arguments": "\"a.rs\"}" }),
+        ];
+        merge_trae_native_calls(&mut acc, &frames);
+        assert_eq!(acc.len(), 2);
+        assert_eq!(acc[0].id, "call_1");
+        assert_eq!(acc[0].name, "read_file");
+        assert_eq!(acc[0].arguments, "{\"path\":\"a.rs\"}");
+        assert_eq!(acc[1].id, "call_2");
+        assert_eq!(acc[1].name, "list_dir");
+        assert_eq!(acc[1].arguments, "{\"dir\":\"src\"}");
+    }
 }

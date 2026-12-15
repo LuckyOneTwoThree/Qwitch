@@ -414,7 +414,11 @@ pub(crate) async fn send_workbuddy_stream(
         {
             continue;
         }
-        return Err(format!("WorkBuddy upstream returned HTTP {code}: {text}"));
+        return Ok(crate::gateway::synthetic_response(
+            reqwest::StatusCode::BAD_REQUEST,
+            "application/json",
+            text.into_bytes(),
+        ));
     }
     unreachable!()
 }

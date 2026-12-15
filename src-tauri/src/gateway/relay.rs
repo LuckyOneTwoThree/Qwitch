@@ -1043,7 +1043,11 @@ pub(super) async fn responses_finish(
             st.finish_reason.clone().unwrap_or_else(|| "stop".into())
         },
         usage: IrUsage {
-            input_tokens: st.usage.input.saturating_add(st.usage.cache_read),
+            input_tokens: st
+                .usage
+                .input
+                .saturating_add(st.usage.cache_read)
+                .saturating_add(st.usage.cache_write),
             output_tokens: st.usage.output,
             ..Default::default()
         },

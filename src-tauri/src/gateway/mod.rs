@@ -87,6 +87,8 @@ pub struct GatewayRuntime {
     refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// 路由快照缓存（号池 + Agent 绑定），避免每个请求都查 SQLite 并逐账号解密凭据
     routing_snapshot: Mutex<Option<RoutingSnapshotCache>>,
+    /// 路由快照代际号：防止失效发生在 in-flight db_call 期间时被旧快照回写覆盖
+    routing_snapshot_gen: std::sync::atomic::AtomicU64,
     /// P0-A 备份/导入全局读写闸门：所有凭据刷新路径持读锁，导出/导入持写锁。
     backup_rwlock: std::sync::OnceLock<Arc<tokio::sync::RwLock<()>>>,
 }
@@ -178,8 +180,28 @@ async fn persist_egress_auth_patch(
     tool_id: &str,
     patch: &Value,
 ) -> Result<bool, String> {
+    if db_call(db, |db| {
+        Ok::<_, String>(crate::commands::is_migration_frozen(db))
+    })
+    .await
+    .unwrap_or(false)
+    {
+        return Ok(false);
+    }
+    let _backup_read_guard = match runtime.backup_rwlock() {
+        Some(rw) => Some(rw.read().await),
+        None => None,
+    };
     let lock = runtime.refresh_lock_for(account_id);
     let _guard = lock.lock().await;
+    if db_call(db, |db| {
+        Ok::<_, String>(crate::commands::is_migration_frozen(db))
+    })
+    .await
+    .unwrap_or(false)
+    {
+        return Ok(false);
+    }
     let key = *master_key;
     let id = account_id.to_string();
     let (summary, mut env) = db_call(db, move |db| db.get_account_credential(&key, &id))
@@ -258,6 +280,7 @@ impl GatewayRuntime {
             lifecycle_gen: std::sync::atomic::AtomicU64::new(0),
             refresh_locks: Mutex::new(HashMap::new()),
             routing_snapshot: Mutex::new(None),
+            routing_snapshot_gen: std::sync::atomic::AtomicU64::new(0),
             backup_rwlock: std::sync::OnceLock::new(),
         }
     }
@@ -463,7 +486,7 @@ impl GatewayRuntime {
         String,
     > {
         let now = chrono::Utc::now().timestamp_millis();
-        {
+        let gen_before = {
             let g = self
                 .routing_snapshot
                 .lock()
@@ -473,7 +496,9 @@ impl GatewayRuntime {
                     return Ok((cache.pools.clone(), cache.bindings.clone()));
                 }
             }
-        }
+            self.routing_snapshot_gen
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
         let (pools, bindings) = db_call(db, move |db| {
             let pools = db.list_pools(&master_key, &cooldowns)?;
             let bindings = db.get_stored_agent_bindings()?;
@@ -484,20 +509,29 @@ impl GatewayRuntime {
             .routing_snapshot
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        *g = Some(RoutingSnapshotCache {
-            fetched_at_ms: now,
-            pools: pools.clone(),
-            bindings: bindings.clone(),
-        });
+        if self
+            .routing_snapshot_gen
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == gen_before
+        {
+            *g = Some(RoutingSnapshotCache {
+                fetched_at_ms: now,
+                pools: pools.clone(),
+                bindings: bindings.clone(),
+            });
+        }
         Ok((pools, bindings))
     }
 
     /// 号池 / Agent 绑定发生变更后主动清空快照缓存。
     pub fn invalidate_routing_snapshot(&self) {
-        *self
+        let mut g = self
             .routing_snapshot
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
+            .unwrap_or_else(|e| e.into_inner());
+        self.routing_snapshot_gen
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *g = None;
     }
 
     pub fn set_port(&self, port: u16) -> Result<(), String> {
@@ -654,7 +688,9 @@ impl GatewayRuntime {
         let (tx, mut rx) = oneshot::channel::<()>();
 
         const MAX_GATEWAY_CONCURRENT_CONNS: usize = 128;
+        const MAX_GATEWAY_OVERFLOW_WAITERS: usize = 64;
         let conn_sem = Arc::new(tokio::sync::Semaphore::new(MAX_GATEWAY_CONCURRENT_CONNS));
+        let overflow_sem = Arc::new(tokio::sync::Semaphore::new(MAX_GATEWAY_OVERFLOW_WAITERS));
         let runtime = Arc::clone(self);
         let handle = tokio::spawn(async move {
             loop {
@@ -667,16 +703,19 @@ impl GatewayRuntime {
                             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                             continue;
                         };
-                        // 并发额度满了先短暂排队（吸收 Agent 的突发并发），仍拿不到再回
-                        // 503 + Retry-After，让客户端知道该重试而不是当成硬失败。
-                        let permit = match tokio::time::timeout(
-                            std::time::Duration::from_secs(2),
-                            conn_sem.clone().acquire_owned(),
-                        )
-                        .await
-                        {
-                            Ok(Ok(permit)) => permit,
-                            _ => {
+                        let rt = Arc::clone(&runtime);
+                        let db_c = Arc::clone(&db);
+                        let ad_c = Arc::clone(&_adapters);
+                        if let Ok(permit) = conn_sem.clone().try_acquire_owned() {
+                            tokio::spawn(async move {
+                                let _permit = permit;
+                                let _ = handle_http_connection(stream, rt, db_c, master_key, ad_c).await;
+                            });
+                            continue;
+                        }
+                        // 并发满载时把排队与 503 回写放进独立任务，避免阻塞 accept 循环与停服信号。
+                        let Ok(waiter_permit) = overflow_sem.clone().try_acquire_owned() else {
+                            tokio::spawn(async move {
                                 let _ = tokio::time::timeout(
                                     std::time::Duration::from_secs(1),
                                     write_http_response(
@@ -688,13 +727,35 @@ impl GatewayRuntime {
                                     ),
                                 )
                                 .await;
-                                continue;
-                            }
+                            });
+                            continue;
                         };
-                        let rt = Arc::clone(&runtime);
-                        let db_c = Arc::clone(&db);
-                        let ad_c = Arc::clone(&_adapters);
+                        let conn_sem_c = Arc::clone(&conn_sem);
                         tokio::spawn(async move {
+                            let _waiter = waiter_permit;
+                            let permit = match tokio::time::timeout(
+                                std::time::Duration::from_secs(2),
+                                conn_sem_c.acquire_owned(),
+                            )
+                            .await
+                            {
+                                Ok(Ok(permit)) => permit,
+                                _ => {
+                                    let _ = tokio::time::timeout(
+                                        std::time::Duration::from_secs(1),
+                                        write_http_response(
+                                            &mut stream,
+                                            "503 Service Unavailable",
+                                            "application/json",
+                                            br#"{"error":"Gateway connection limit reached"}"#,
+                                            &[("Retry-After", "1")],
+                                        ),
+                                    )
+                                    .await;
+                                    return;
+                                }
+                            };
+                            drop(_waiter);
                             let _permit = permit;
                             let _ = handle_http_connection(stream, rt, db_c, master_key, ad_c).await;
                         });

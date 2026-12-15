@@ -558,7 +558,7 @@ pub(super) fn qoder_sse_to_openai(raw: &str, model: &str, tool_names: &[String])
                     "tool_calls".into(),
                     json!([{
                         "index": 0, "id": id, "type": "function",
-                        "function": { "name": declared_tool_name(tool_names, name), "arguments": "" },
+                        "function": { "name": declared_tool_name(tool_names, name), "arguments": args },
                     }]),
                 );
             }

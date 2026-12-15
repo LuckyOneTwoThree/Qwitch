@@ -1,5 +1,9 @@
 import React from "react";
 import { useI18n } from "../../i18n";
+import {
+  localizeCompatIssue,
+  shouldDiscloseCompatIssue,
+} from "../../domain/compatIssue";
 import type { CompatibilityReport } from "../../types/plugin";
 
 export const CompatibilityBadge = React.memo(function CompatibilityBadge({
@@ -34,20 +38,13 @@ export const CompatibilityBadge = React.memo(function CompatibilityBadge({
         : t("compat.incompatible");
 
   const issueLines = report.issues
-    .filter(
-      (i) =>
-        i.severity !== "auto_shaped" ||
-        i.code.startsWith("OPTIONAL_") ||
-        i.code === "REASONING_SIGNATURE_STRIPPED" ||
-        // 跨协议工具末尾整块是 Codex 等跨协议入口的常态形态，
-        // 不展示的话用户只看到「协议兼容」却不知道工具调用是整块到达的。
-        i.code === "CROSS_PROTOCOL_TOOL_BLOCKED" ||
-        // 出口上游自身「读全量再转换」时正文会成块到达，
-        // 同样需要在徽标上如实说明，避免「协议兼容」被误读成「逐块流式」。
-        // （逐帧转换开启时后端不再出这条，这里只是放行应急回滚后的披露。）
-        i.code === "UPSTREAM_BUFFERS_RESPONSE"
-    )
-    .map((i) => `• ${i.title}: ${i.detail}`);
+    .filter(shouldDiscloseCompatIssue)
+    .map((i) => {
+      const text = localizeCompatIssue(i);
+      const head = `• ${text.title}: ${text.detail}`;
+      // 有处置建议的 code 才追加一行，避免工具提示变成纯抱怨。
+      return text.suggestion ? `${head}\n  → ${text.suggestion}` : head;
+    });
   if (report.autoShapers.length > 0) {
     issueLines.push(t("compat.autoAdapted", { list: report.autoShapers.join(", ") }));
   }

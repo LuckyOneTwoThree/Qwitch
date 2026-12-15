@@ -1,8 +1,27 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::domain::WireProtocolKind;
 use crate::plugins::manifest::{EgressProfile, IngressProfile, ModelIdPolicy, SystemPromptPolicy};
+
+/// `WireProtocolKind` 的 wire slug：与 serde 的 snake_case 序列化、
+/// 以及前端 `WIRE_PROTOCOL_META` 的键保持同一套字面量。
+fn wire_protocol_slug(kind: WireProtocolKind) -> &'static str {
+    match kind {
+        WireProtocolKind::OpenaiChat => "openai_chat",
+        WireProtocolKind::AnthropicMessages => "anthropic_messages",
+        WireProtocolKind::OpenaiResponses => "openai_responses",
+    }
+}
+
+/// 用逗号拼接一组协议 slug，交给前端按当前语种渲染成展示名。
+fn wire_protocol_slugs(kinds: &[WireProtocolKind]) -> String {
+    kinds
+        .iter()
+        .map(|kind| wire_protocol_slug(*kind))
+        .collect::<Vec<_>>()
+        .join(",")
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -46,6 +65,10 @@ pub struct CompatibilityIssue {
     pub detail: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<String>,
+    /// 语言无关的渲染参数（如入口/出口协议 slug）：
+    /// `title` / `detail` / `suggestion` 只作为词典未命中时的回落原文。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,6 +260,7 @@ impl CompatibilityEngine {
             issues.push(CompatibilityIssue {
                 severity: IssueSeverity::Blocker,
                 code: "CLIENT_NO_CUSTOM_ENDPOINT".into(),
+                params: None,
                 title: "入口客户端不支持自定义网关地址".into(),
                 detail: "该入口插件声明无法覆盖 Base URL，无法将请求路由到 Qwitch 本地网关。"
                     .into(),
@@ -285,11 +309,15 @@ impl CompatibilityEngine {
                 severity: IssueSeverity::Blocker,
                 code: "NO_PROTOCOL_BRIDGE".into(),
                 title: "缺少协议桥接路径".into(),
-                detail: format!(
-                    "入口协议 {:?} 与出口协议 {:?} 之间没有可用的内核 IR 转换路径。",
-                    ingress.wire_protocols, egress.wire_protocols
-                ),
+                detail: "入口协议与出口协议之间没有可用的内核 IR 转换路径。".into(),
                 suggestion: Some("请升级 Qwitch 内核或更换支持兼容协议的出口/入口插件。".into()),
+                params: Some(BTreeMap::from([
+                    (
+                        "ingress".into(),
+                        wire_protocol_slugs(&ingress.wire_protocols),
+                    ),
+                    ("egress".into(), wire_protocol_slugs(&egress.wire_protocols)),
+                ])),
             });
             return CompatibilityReport {
                 level: CompatibilityLevel::Incompatible,
@@ -309,6 +337,7 @@ impl CompatibilityEngine {
             issues.push(CompatibilityIssue {
                 severity: IssueSeverity::Blocker,
                 code: "MISSING_TOOLS".into(),
+                params: None,
                 title: "出口不支持 Function Calling (tools)".into(),
                 detail: "该入口 Agent 依赖工具调用驱动编码工作流，但目标出口未提供 tools 能力。"
                     .into(),
@@ -319,6 +348,7 @@ impl CompatibilityEngine {
             issues.push(CompatibilityIssue {
                 severity: IssueSeverity::Blocker,
                 code: "MISSING_VISION".into(),
+                params: None,
                 title: "出口不支持多模态图像输入".into(),
                 detail: "该入口强制要求图像理解能力，但目标出口未提供 vision 能力。".into(),
                 suggestion: Some("请选择支持视觉输入的模型或出口。".into()),
@@ -328,6 +358,7 @@ impl CompatibilityEngine {
             issues.push(CompatibilityIssue {
                 severity: IssueSeverity::Blocker,
                 code: "MISSING_THINKING".into(),
+                params: None,
                 title: "出口不支持推理思考输出".into(),
                 detail: "该入口强制要求思考链输出，但目标出口不支持 thinking。".into(),
                 suggestion: None,
@@ -341,6 +372,7 @@ impl CompatibilityEngine {
                     title: "出口流式能力声明冲突".into(),
                     detail: "出口声明必须流式但流式能力不可用。".into(),
                     suggestion: None,
+                    params: None,
                 });
             } else {
                 issues.push(CompatibilityIssue {
@@ -350,6 +382,7 @@ impl CompatibilityEngine {
                     detail: "目标出口仅支持非流式响应，网关将自动等待完整响应后合成为 SSE 流。"
                         .into(),
                     suggestion: None,
+                    params: None,
                 });
             }
         }
@@ -387,6 +420,7 @@ impl CompatibilityEngine {
             issues.push(CompatibilityIssue {
                 severity: IssueSeverity::Warning,
                 code: "BUFFERED_TEXT_STREAM".into(),
+                params: None,
                 title: "跨协议文本未增量下发".into(),
                 detail: "该组合当前走整段缓冲：网关会等上游完整响应返回后再一次性转换下发，客户端拿不到逐块输出，首字延迟等于整轮生成耗时。".into(),
                 suggestion: Some(
@@ -398,6 +432,7 @@ impl CompatibilityEngine {
             issues.push(CompatibilityIssue {
                 severity: IssueSeverity::AutoShaped,
                 code: "CROSS_PROTOCOL_TOOL_BLOCKED".into(),
+                params: None,
                 title: "跨协议工具调用末尾整块给出".into(),
                 detail: "入口与出口协议不同，工具调用无法逐帧映射，将在正文之后以整块 function_call 下发。正文仍逐块流出，不影响正常使用。".into(),
                 suggestion: None,
@@ -412,6 +447,7 @@ impl CompatibilityEngine {
             issues.push(CompatibilityIssue {
                 severity: IssueSeverity::AutoShaped,
                 code: "UPSTREAM_BUFFERS_RESPONSE".into(),
+                params: None,
                 title: "该出口上游为读全量再转换".into(),
                 detail: "该出口的上游使用私有 SSE 格式，网关必须先把整段上游响应读完再转换成标准 chunk，因此正文会成块到达，而不是逐块流式。这是出口自身的能力边界，与入口协议无关。".into(),
                 suggestion: Some(
@@ -426,6 +462,7 @@ impl CompatibilityEngine {
             issues.push(CompatibilityIssue {
                 severity: IssueSeverity::AutoShaped,
                 code: "REASONING_SIGNATURE_STRIPPED".into(),
+                params: None,
                 title: "思考签名无法跨协议透传".into(),
                 detail: "跨协议调度时，加密思考签名将被安全剥离并降级为纯文本思考。".into(),
                 suggestion: None,
@@ -435,6 +472,7 @@ impl CompatibilityEngine {
             issues.push(CompatibilityIssue {
                 severity: IssueSeverity::AutoShaped,
                 code: "OPTIONAL_VISION_UNSUPPORTED".into(),
+                params: None,
                 title: "不支持图片输入（可选增强项）".into(),
                 detail: "目标出口暂未开放多模态视觉能力，纯文本与工具调用不受影响。".into(),
                 suggestion: None,
@@ -444,6 +482,7 @@ impl CompatibilityEngine {
             issues.push(CompatibilityIssue {
                 severity: IssueSeverity::AutoShaped,
                 code: "OPTIONAL_THINKING_UNSUPPORTED".into(),
+                params: None,
                 title: "不支持思考链输出（可选增强项）".into(),
                 detail: "目标出口不返回独立思考过程，仅输出正文与工具调用。".into(),
                 suggestion: None,
@@ -453,6 +492,7 @@ impl CompatibilityEngine {
             issues.push(CompatibilityIssue {
                 severity: IssueSeverity::AutoShaped,
                 code: "OPTIONAL_COMPACT_UNSUPPORTED".into(),
+                params: None,
                 title: "不支持上下文远程压缩端点（可选增强项）".into(),
                 detail: "目标出口不提供 /responses/compact，长上下文压缩将依赖客户端本地策略。"
                     .into(),
@@ -463,6 +503,7 @@ impl CompatibilityEngine {
             issues.push(CompatibilityIssue {
                 severity: IssueSeverity::Warning,
                 code: "SYSTEM_PROMPT_BLOCKED_BY_UPSTREAM".into(),
+                params: None,
                 title: "探针检测到系统提示词易触发上游风控".into(),
                 detail: "实测显示上游对该 Agent 特征的系统提示词存在拦截风险，网关将尝试自动洗脱。"
                     .into(),
@@ -479,6 +520,7 @@ impl CompatibilityEngine {
                 title: title.to_string(),
                 detail: detail.to_string(),
                 suggestion: None,
+                params: None,
             });
         };
 
@@ -648,7 +690,48 @@ mod tests {
             runtime_responses_incremental(),
         );
         assert_eq!(report.level, CompatibilityLevel::Incompatible);
-        assert!(report.issues.iter().any(|i| i.code == "NO_PROTOCOL_BRIDGE"));
+        let issue = report
+            .issues
+            .iter()
+            .find(|i| i.code == "NO_PROTOCOL_BRIDGE")
+            .expect("blocker issue");
+        // 协议名不进中文 detail，而是走语言无关的 params，交给前端词典渲染。
+        let params = issue.params.as_ref().expect("params");
+        assert_eq!(
+            params.get("ingress").map(String::as_str),
+            Some("openai_chat")
+        );
+        assert_eq!(
+            params.get("egress").map(String::as_str),
+            Some("openai_responses")
+        );
+        assert!(!issue.detail.contains("OpenaiChat"));
+    }
+
+    #[test]
+    fn every_issue_param_is_non_empty_and_lowercase_slug() {
+        // 所有构造点默认 params: None；只有需要语言无关参数的 code 才带 params。
+        let report = CompatibilityEngine::evaluate(
+            &qoder_ingress(),
+            &codex_sub_egress(),
+            None,
+            &BridgeMatrix::default_kernel(),
+            runtime_responses_incremental(),
+        );
+        for issue in &report.issues {
+            for (name, value) in issue.params.iter().flatten() {
+                assert!(!value.is_empty(), "{} 参数 {} 为空", issue.code, name);
+                assert!(
+                    value
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || ",_".contains(c)),
+                    "{} 参数 {} 必须是 wire slug，实际 {}",
+                    issue.code,
+                    name,
+                    value
+                );
+            }
+        }
     }
 
     #[test]

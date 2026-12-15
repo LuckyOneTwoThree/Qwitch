@@ -27,6 +27,7 @@ import { backupMessages } from "./zh-TW/backup";
 import { usageMessages } from "./zh-TW/usage";
 import { onboardingMessages } from "./zh-TW/onboarding";
 import { miscMessages } from "./zh-TW/misc";
+import { compatMessages } from "./zh-TW/compat";
 
 // 显式标注 MessageDictionary：键缺失/多余仍由类型系统兜底。
 export const zhTW: MessageDictionary = {
@@ -56,4 +57,5 @@ export const zhTW: MessageDictionary = {
   ...usageMessages,
   ...onboardingMessages,
   ...miscMessages,
+  ...compatMessages,
 };

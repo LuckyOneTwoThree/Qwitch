@@ -268,10 +268,11 @@ pub enum ProbeStatus {
 
 pub struct CompatibilityIssue {
     pub severity: IssueSeverity, // Blocker | Warning | AutoShaped
-    pub code: String,            // 如 "NO_PROTOCOL_BRIDGE", "MISSING_TOOLS", "BUFFERED_TOOL_STREAM"
-    pub title: String,
+    pub code: String,            // 稳定码，如 "NO_PROTOCOL_BRIDGE", "MISSING_TOOLS", "BUFFERED_TOOL_STREAM"
+    pub title: String,           // 词典未命中时的回落原文（中文）
     pub detail: String,
     pub suggestion: Option<String>,
+    pub params: Option<BTreeMap<String, String>>, // 语言无关渲染参数（如协议 wire slug）
 }
 
 pub struct CompatibilityReport {
@@ -284,6 +285,8 @@ pub struct CompatibilityReport {
     pub probe_status: ProbeStatus,
 }
 ```
+
+**诊断文案走词典，不走后端。** `code` 是唯一稳定契约：前端 `src/domain/compatIssue.ts` 按 `compat.issue.<code>.{title,detail,suggestion}` 查词典渲染，未登记的 code（未来新增、或外部插件自造）回落后端原文，绝不显示裸键。需要带入动态值的 code 不许把值拼进中文串，而是放进 `params`（语言无关 slug），由前端换成当前语种词汇——`NO_PROTOCOL_BRIDGE` 的入口/出口协议即此范式。`src/domain/compatIssue.test.ts` 直接读 Rust 源码里的 code 清单，校验每个 code 都有三语 title/detail。
 
 ### 5.2 内核 `BridgeMatrix`（协议转换能力表）
 

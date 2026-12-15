@@ -27,6 +27,7 @@ import { backupMessages } from "./en/backup";
 import { usageMessages } from "./en/usage";
 import { onboardingMessages } from "./en/onboarding";
 import { miscMessages } from "./en/misc";
+import { compatMessages } from "./en/compat";
 
 // 显式标注 MessageDictionary：键缺失/多余仍由类型系统兜底。
 export const en: MessageDictionary = {
@@ -56,4 +57,5 @@ export const en: MessageDictionary = {
   ...usageMessages,
   ...onboardingMessages,
   ...miscMessages,
+  ...compatMessages,
 };

@@ -91,6 +91,8 @@ export interface CompatibilityIssue {
   title: string;
   detail: string;
   suggestion?: string;
+  /** 语言无关的渲染参数（如协议 slug），供词典插值；缺省表示该 code 不需要参数。 */
+  params?: Record<string, string>;
 }
 
 export interface CompatibilityReport {

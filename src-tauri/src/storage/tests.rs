@@ -1,5 +1,7 @@
 use super::*;
-use crate::domain::CredentialPayload;
+use crate::domain::{
+    CredentialPayload, RoutingTraceItem, RoutingTraceStatus, TargetAgentId, WireProtocolKind,
+};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use std::collections::HashMap;
 
@@ -2268,4 +2270,72 @@ fn poisoned_connection_lock_is_recovered_instead_of_bricking_storage() {
     );
     db.set_setting("probe", "2")
         .expect("poisoned lock recovered on write");
+}
+
+/// 观测契约一：等锁要能被量到。
+///
+/// 存储层是单 `Mutex<Connection>`，读写串行。拆「写连接 + 读连接组」是结构性
+/// 改造，代价很高——先有数字再决定。这个用例证明：锁被别的线程持住时，
+/// 等锁时长确实会进 `contended` / `slow` 桶，且 `max_us` 如实反映最坏等待。
+#[test]
+fn lock_wait_observation_flags_contention() {
+    let db = QwitchDatabase::open(&temp_db_path("lockwait")).expect("open db");
+    db.reset_lock_wait_stats();
+
+    std::thread::scope(|scope| {
+        let holder = scope.spawn(|| {
+            db.hold_connection_lock_for_test(std::time::Duration::from_millis(80));
+        });
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        db.set_setting("probe", "1").expect("write while held");
+        holder.join().expect("holder thread");
+    });
+
+    let snap = db.lock_wait_snapshot();
+    assert!(snap.slow >= 1, "应记录到一次 >50ms 的等锁，实际 {snap:?}");
+    assert!(snap.max_us >= 50_000, "max_us 应反映最坏等待：{snap:?}");
+}
+
+/// 观测契约二：一次请求收尾的「轨迹 + 用量」写入只取一次连接锁。
+///
+/// 把写放大钉在当前水平：将来若把 trace/usage 改成批量提交，这个数字应当下调，
+/// 而不是在无人察觉的情况下变多。
+#[test]
+fn trace_and_usage_write_acquires_lock_once() {
+    let db = QwitchDatabase::open(&temp_db_path("writeamp")).expect("open db");
+    let trace = RoutingTraceItem {
+        id: "tr-writeamp".into(),
+        timestamp: "10:00:00".into(),
+        agent_id: TargetAgentId::Opencode,
+        pool_id: "pool-1".into(),
+        pool_name: "池".into(),
+        incoming_protocol: WireProtocolKind::OpenaiChat,
+        upstream_protocol: WireProtocolKind::OpenaiChat,
+        requested_model: "m".into(),
+        final_account_label: "A".into(),
+        final_account_id: "acc-1".into(),
+        final_tool_id: "trae_cn".into(),
+        final_model: "m".into(),
+        status: RoutingTraceStatus::Success,
+        cache_affinity_hit: false,
+        ttft_ms: 12,
+        total_tokens: 8,
+        input_tokens: 5,
+        output_tokens: 3,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        duration_ms: 20,
+        usage_source: crate::domain::UsageSource::Measured,
+        attempts: Vec::new(),
+    };
+
+    db.reset_lock_wait_stats();
+    db.append_and_finalize_routing_trace(&trace)
+        .expect("write trace + usage");
+    assert_eq!(
+        db.lock_wait_snapshot().acquisitions,
+        1,
+        "轨迹与用量必须在同一个事务、同一次取锁内写完"
+    );
 }

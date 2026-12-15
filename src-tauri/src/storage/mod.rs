@@ -81,6 +81,59 @@ fn exec_add_column(conn: &rusqlite::Connection, sql: &str) -> Result<(), Storage
 pub struct QwitchDatabase {
     conn: Mutex<Connection>,
     db_path: std::path::PathBuf,
+    lock_wait: LockWaitStats,
+}
+
+/// 连接锁等待的观测值（原子累加，不额外取锁）。
+///
+/// 存储层是单 `Mutex<Connection>`：读写串行。要不要把它拆成「写连接 + 读连接组」
+/// 属于结构性改造，代价很高，因此先用数字说话——只有等锁确实在拖慢请求时，
+/// 才值得付那份复杂度。`contended` 统计「等过 >1ms 的次数」，
+/// `slow` 统计「等过 >50ms 的次数」（用户能感知的门槛）。
+#[derive(Debug, Default)]
+pub struct LockWaitStats {
+    acquisitions: std::sync::atomic::AtomicU64,
+    contended: std::sync::atomic::AtomicU64,
+    slow: std::sync::atomic::AtomicU64,
+    total_us: std::sync::atomic::AtomicU64,
+    max_us: std::sync::atomic::AtomicU64,
+}
+
+/// `lock_wait_snapshot` 的返回值：给诊断界面 / 测试读取的一份拷贝。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockWaitSnapshot {
+    pub acquisitions: u64,
+    pub contended: u64,
+    pub slow: u64,
+    pub total_us: u64,
+    pub max_us: u64,
+}
+
+impl LockWaitStats {
+    fn record(&self, wait: std::time::Duration) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let us = wait.as_micros() as u64;
+        self.acquisitions.fetch_add(1, Relaxed);
+        self.total_us.fetch_add(us, Relaxed);
+        if us >= 1_000 {
+            self.contended.fetch_add(1, Relaxed);
+        }
+        if us >= 50_000 {
+            self.slow.fetch_add(1, Relaxed);
+        }
+        self.max_us.fetch_max(us, Relaxed);
+    }
+
+    fn snapshot(&self) -> LockWaitSnapshot {
+        use std::sync::atomic::Ordering::Relaxed;
+        LockWaitSnapshot {
+            acquisitions: self.acquisitions.load(Relaxed),
+            contended: self.contended.load(Relaxed),
+            slow: self.slow.load(Relaxed),
+            total_us: self.total_us.load(Relaxed),
+            max_us: self.max_us.load(Relaxed),
+        }
+    }
 }
 
 /// 默认展示名：优先官方昵称，其次脱敏邮箱/手机号/UID，绝不落明文 PII
@@ -137,10 +190,29 @@ impl QwitchDatabase {
     /// 反过来，把中毒当成永久错误会让之后**每一次**存储调用都失败——
     /// 用户侧表现就是「整个应用突然什么都读不出来，只能重启」。
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(|poisoned| {
+        let started = std::time::Instant::now();
+        let guard = self.conn.lock().unwrap_or_else(|poisoned| {
             eprintln!("[storage] 连接锁曾中毒，已接管连接继续使用");
             poisoned.into_inner()
-        })
+        });
+        self.lock_wait.record(started.elapsed());
+        guard
+    }
+
+    /// 连接锁等待的累计观测（只读快照）。
+    pub fn lock_wait_snapshot(&self) -> LockWaitSnapshot {
+        self.lock_wait.snapshot()
+    }
+
+    /// 清空观测值：测试与「从此刻开始观察」的场景用。
+    #[cfg(test)]
+    pub fn reset_lock_wait_stats(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.lock_wait.acquisitions.store(0, Relaxed);
+        self.lock_wait.contended.store(0, Relaxed);
+        self.lock_wait.slow.store(0, Relaxed);
+        self.lock_wait.total_us.store(0, Relaxed);
+        self.lock_wait.max_us.store(0, Relaxed);
     }
 
     /// 测试用：持住连接锁一段时间，模拟备份 / 迁移这类长操作。
@@ -160,6 +232,7 @@ impl QwitchDatabase {
         let db = Self {
             conn: Mutex::new(conn),
             db_path: db_path.to_path_buf(),
+            lock_wait: LockWaitStats::default(),
         };
         db.guard_schema_version_and_snapshot()?;
         db.init_schema()?;

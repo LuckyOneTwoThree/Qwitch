@@ -230,6 +230,13 @@ pub struct ClaudeCliOAuthSession {
     pub callback_port: Option<u16>,
 }
 
+impl Drop for ClaudeCliOAuthSession {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+        ClaudeSubAdapter::cleanup_isolated_dir(&self.config_dir);
+    }
+}
+
 fn extract_loopback_callback_port(auth_url: &str) -> Option<u16> {
     let parsed = reqwest::Url::parse(auth_url).ok()?;
     let redirect = parsed
@@ -301,7 +308,8 @@ impl ClaudeSubAdapter {
             .env("BROWSER", &opener_path)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
 
         let mut child = cmd.spawn().map_err(|e| {
             Self::cleanup_isolated_dir(&config_dir);

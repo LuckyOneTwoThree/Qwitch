@@ -1024,7 +1024,11 @@ pub async fn claim_daily_batch(
             let mut seen = std::collections::HashSet::new();
             for id in &account_ids {
                 if let Ok(s) = db.get_account_summary(id) {
-                    if seen.insert(s.tool_id.clone()) {
+                    let needs_switch = adapters
+                        .get(&s.tool_id)
+                        .map(|a| a.manifest().capabilities.claim_requires_client_switch)
+                        .unwrap_or(false);
+                    if needs_switch && seen.insert(s.tool_id.clone()) {
                         if let Ok(Some(active_id)) = db.get_active_account_id(&s.tool_id) {
                             list.push((s.tool_id, active_id));
                         }

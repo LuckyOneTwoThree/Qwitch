@@ -626,6 +626,26 @@ fn migration_warning_line(locale: ResolvedLocale, warning: &MigrationWarning) ->
     }
 }
 
+pub fn oauth_window_title(locale: ResolvedLocale, tool_name: &str) -> String {
+    match locale {
+        ResolvedLocale::ZhCn => format!("Qwitch 内置授权登录 - {tool_name}"),
+        ResolvedLocale::ZhTw => format!("Qwitch 內建授權登入 - {tool_name}"),
+        ResolvedLocale::En => format!("Qwitch OAuth Sign-In - {tool_name}"),
+    }
+}
+
+pub fn oauth_copilot_window_title(
+    locale: ResolvedLocale,
+    tool_name: &str,
+    user_code: &str,
+) -> String {
+    match locale {
+        ResolvedLocale::ZhCn => format!("Qwitch 内置授权登录 - {tool_name}（设备码: {user_code}）"),
+        ResolvedLocale::ZhTw => format!("Qwitch 內建授權登入 - {tool_name}（裝置碼: {user_code}）"),
+        ResolvedLocale::En => format!("Qwitch OAuth Sign-In - {tool_name} (Code: {user_code})"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1595,6 +1595,36 @@ fn auto_fallback_label_gets_structured_key_and_custom_alias_clears_it() {
     assert!(aliased.label_key.is_none());
     assert!(aliased.label_params.is_none());
 
+    // update_account_label 与 sync_account_profile 同样必须清除旧的 autoLabel 元数据
+    let mut env2 = token_envelope("");
+    env2.tool_id = "workbuddy".into();
+    env2.uid.clear();
+    env2.display_name = None;
+    env2.display_email = None;
+    let created2 = db.upsert_account(&key, None, &env2).expect("insert 2");
+    assert_eq!(created2.label_key.as_deref(), Some("account.autoLabel"));
+
+    let updated = db
+        .sync_account_profile(&key, &created2.id, Some("SyncedNick"), None)
+        .expect("sync profile");
+    assert!(updated);
+    let after_sync = db.get_account_summary(&created2.id).expect("summary 2");
+    assert_eq!(after_sync.label, "SyncedNick");
+    assert!(after_sync.label_key.is_none());
+
+    let mut env3 = token_envelope("");
+    env3.tool_id = "trae_cn".into();
+    env3.uid.clear();
+    env3.display_name = None;
+    env3.display_email = None;
+    let created3 = db.upsert_account(&key, None, &env3).expect("insert 3");
+    assert_eq!(created3.label_key.as_deref(), Some("account.autoLabel"));
+    let relabeled = db
+        .update_account_label(&created3.id, "ManualLabel")
+        .expect("update_account_label");
+    assert_eq!(relabeled.label, "ManualLabel");
+    assert!(relabeled.label_key.is_none());
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

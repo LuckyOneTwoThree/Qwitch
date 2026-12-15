@@ -1039,11 +1039,11 @@ impl NativePlatformHost {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let output = match run_command_with_timeout(ps_cmd, Duration::from_secs(5)) {
-            Ok(out) => out,
-            // 受限环境（沙箱 / TCC 拒绝执行 ps）下 `ps` 会直接失败。
+            Ok(out) if out.status.success() => out,
+            // 受限环境（沙箱 / TCC 拒绝执行 ps 或 ps 非零退出）下退回 pgrep -fl。
             // `pgrep -fl` 输出的「pid + 完整命令行」与 `ps -axo pid=,command=`
             // 同构，可直接复用同一套主/辅助进程判定。
-            Err(_) => {
+            _ => {
                 let mut fallback = Command::new("pgrep");
                 fallback.args(["-fl", &bundle_needle]);
                 return match run_command_with_timeout(fallback, Duration::from_secs(5)) {
@@ -1123,6 +1123,10 @@ impl NativePlatformHost {
                             "ERR_PLATFORM_PROCESS_CHECK_FAILED|{exe} / {e}"
                         ))
                     })?;
+                if !output.status.success() {
+                    states.push(RunningState::Unknown);
+                    continue;
+                }
                 let stdout = String::from_utf8_lossy(&output.stdout).to_lowercase();
                 let target_quoted = format!("\"{}\"", exe.to_lowercase());
                 states.push(if stdout.contains(&target_quoted) {
@@ -1701,28 +1705,31 @@ impl PlatformHost for NativePlatformHost {
             // ps 可用：一次快照判定全部工具（快照里没有命中即「未运行」，
             // 这是确定结论，不需要退化成 Unknown）
             if let Ok(output) = run_command_with_timeout(cmd, Duration::from_secs(5)) {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let mut out = HashMap::new();
-                for tool_id in tool_ids {
-                    let (primary_names, proc_names) = self.resolve_target_process_names(tool_id);
-                    let mut states = Vec::with_capacity(primary_names.len() + proc_names.len());
-                    for app in &primary_names {
-                        states.push(if Self::parse_macos_ps_has_main_process(&stdout, app) {
-                            RunningState::Running
-                        } else {
-                            RunningState::Stopped
-                        });
+                if output.status.success() {
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    let mut out = HashMap::new();
+                    for tool_id in tool_ids {
+                        let (primary_names, proc_names) =
+                            self.resolve_target_process_names(tool_id);
+                        let mut states = Vec::with_capacity(primary_names.len() + proc_names.len());
+                        for app in &primary_names {
+                            states.push(if Self::parse_macos_ps_has_main_process(&stdout, app) {
+                                RunningState::Running
+                            } else {
+                                RunningState::Stopped
+                            });
+                        }
+                        for proc_name in &proc_names {
+                            states.push(if Self::parse_macos_ps_has_proc(&stdout, proc_name) {
+                                RunningState::Running
+                            } else {
+                                RunningState::Stopped
+                            });
+                        }
+                        out.insert(tool_id.clone(), aggregate_running_states(states));
                     }
-                    for proc_name in &proc_names {
-                        states.push(if Self::parse_macos_ps_has_proc(&stdout, proc_name) {
-                            RunningState::Running
-                        } else {
-                            RunningState::Stopped
-                        });
-                    }
-                    out.insert(tool_id.clone(), aggregate_running_states(states));
+                    return Ok(out);
                 }
-                return Ok(out);
             }
             // ps 不可用（沙箱 / TCC）：退回逐工具探测，语义与单账号一致（含 Unknown）
             let mut out = HashMap::new();
@@ -1738,6 +1745,13 @@ impl PlatformHost for NativePlatformHost {
             hide_console_std(&mut cmd);
             cmd.args(["/FO", "CSV", "/NH"]);
             let output = run_command_with_timeout(cmd, Duration::from_secs(5))?;
+            if !output.status.success() {
+                let mut out = HashMap::new();
+                for tool_id in tool_ids {
+                    out.insert(tool_id.clone(), RunningState::Unknown);
+                }
+                return Ok(out);
+            }
             let stdout = String::from_utf8_lossy(&output.stdout).to_lowercase();
             let mut out = HashMap::new();
             for tool_id in tool_ids {

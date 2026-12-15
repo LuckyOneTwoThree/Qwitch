@@ -101,7 +101,13 @@ pub async fn export_encrypted_backup(
     //    反序先取 write 锁会与之互相等待（tokio RwLock 写优先 → 死锁）。
     //    write 锁必须带超时：网关 401 刷新在 read guard 内做网络请求（可达数十秒，
     //    多账号并发时更久），无限等待会让导出按钮看起来永久卡死且无任何反馈。
-    let payload = {
+    // 若勾选「导出后冻结旧机」，必须在快照前先停服并在持写锁期间置位冻结，
+    // 防止 PBKDF2 加密与写盘窗口内保活/自动刷新/401 刷新消费刚打进备份的一次性 Refresh Token。
+    if freeze_after_export {
+        state.gateway.stop_server_and_wait().await;
+    }
+
+    let (payload, prev_frozen) = {
         let _queue_guard = state.scheduler.queue_lock().lock_owned().await;
         let _backup_write_guard =
             tokio::time::timeout(BACKUP_LOCK_WAIT_TIMEOUT, state.backup_rwlock.write())
@@ -110,8 +116,14 @@ pub async fn export_encrypted_backup(
         if state.switching_in_progress.load(Ordering::SeqCst) {
             return Err(BackupError::Busy.to_string());
         }
-        db.build_backup_payload(&master_key, mode, include_large_snapshots)
-            .map_err(|e| e.to_string())?
+        let prev_frozen = is_migration_frozen(&db);
+        let payload = db
+            .build_backup_payload(&master_key, mode, include_large_snapshots)
+            .map_err(|e| e.to_string())?;
+        if freeze_after_export {
+            set_migration_frozen(&db, true).map_err(|e| e.to_string())?;
+        }
+        (payload, prev_frozen)
     };
 
     let needs_reauth_labels: Vec<String> = payload
@@ -126,7 +138,7 @@ pub async fn export_encrypted_backup(
 
     // 2. 在 blocking 线程池执行压缩、PBKDF2 派生、AES-GCM 加密与 fsync 原子写盘
     let write_path = target_path.clone();
-    let file_size_bytes = tokio::task::spawn_blocking(move || -> Result<u64, String> {
+    let write_res = tokio::task::spawn_blocking(move || -> Result<u64, String> {
         let (bytes, _header) = encode_encrypted_backup_bytes(
             &master_key,
             mode,
@@ -139,12 +151,26 @@ pub async fn export_encrypted_backup(
         Ok(bytes.len() as u64)
     })
     .await
-    .map_err(|e| format!("ERR_BACKUP_TASK_FAILED|{e}"))??;
+    .map_err(|e| format!("ERR_BACKUP_TASK_FAILED|{e}"));
 
-    // 3. 落盘成功后，按用户选项冻结旧机防双机互踢
+    let file_size_bytes = match write_res {
+        Ok(Ok(size)) => size,
+        Ok(Err(e)) => {
+            if freeze_after_export {
+                let _ = set_migration_frozen(&state.db, prev_frozen);
+            }
+            return Err(e);
+        }
+        Err(e) => {
+            if freeze_after_export {
+                let _ = set_migration_frozen(&state.db, prev_frozen);
+            }
+            return Err(e);
+        }
+    };
+
+    // 3. 落盘成功后，广播冻结状态变更（写锁释放前已完成冻结落库）
     let frozen = if freeze_after_export {
-        state.gateway.stop_server();
-        set_migration_frozen(&state.db, true).map_err(|e| e.to_string())?;
         let _ = app.emit("qwitch://migration-freeze-changed", true);
         let _ = app.emit("qwitch://pool-workspace-updated", ());
         true

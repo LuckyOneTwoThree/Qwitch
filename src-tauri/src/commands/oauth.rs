@@ -617,13 +617,14 @@ pub async fn start_webview_oauth(
         | OAuthMode::ClaudeCliAuth { .. } => String::new(),
     };
 
+    let locale = crate::i18n::resolve_locale(&super::load_app_settings(&state.db).locale);
     let window_title = match &mode {
-        OAuthMode::CopilotDevicePoll { auth } => format!(
-            "Qwitch 内置授权登录 - {}（设备码: {}）",
-            adapter.manifest().name,
-            auth.user_code
+        OAuthMode::CopilotDevicePoll { auth } => crate::i18n::oauth_copilot_window_title(
+            locale,
+            &adapter.manifest().name,
+            &auth.user_code,
         ),
-        _ => format!("ERR_OAUTH_WINDOW_TITLE|{}", adapter.manifest().name),
+        _ => crate::i18n::oauth_window_title(locale, &adapter.manifest().name),
     };
 
     let blank_url: tauri::Url = "about:blank"
@@ -1382,6 +1383,16 @@ pub async fn start_webview_oauth(
                         .map(|(_, v)| v.into_owned())
                         .filter(|s| !s.trim().is_empty());
 
+                    if state_param != flow.state {
+                        let body = "<!doctype html><meta charset=\"utf-8\"><p>授权回调状态无效，请返回重试。</p>";
+                        let resp = format!(
+                            "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        continue;
+                    }
+
                     if let Some(err_msg) = err_param {
                         let body = "<!doctype html><meta charset=\"utf-8\"><p>授权未完成，可关闭窗口并重试。</p>";
                         let resp = format!(
@@ -1399,7 +1410,7 @@ pub async fn start_webview_oauth(
                         break;
                     }
 
-                    if state_param != flow.state || code_param.is_none() {
+                    if code_param.is_none() {
                         let body = "<!doctype html><meta charset=\"utf-8\"><p>授权回调状态无效，请返回重试。</p>";
                         let resp = format!(
                             "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

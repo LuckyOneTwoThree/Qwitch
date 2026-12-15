@@ -1084,6 +1084,22 @@ pub fn is_gateway_port_available_for_import(port: u16, current_gateway_port: u16
     TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
+fn backup_account_uid_hash(
+    master_key: &[u8; 32],
+    tool_id: &str,
+    envelope: &CredentialEnvelope,
+) -> String {
+    if is_api_provider_tool_id(tool_id) {
+        if let CredentialPayload::Token { access_token, .. } = &envelope.payload {
+            let trimmed = access_token.trim();
+            if !trimmed.is_empty() {
+                return crypto::compute_uid_hash_hmac(master_key, tool_id, trimmed);
+            }
+        }
+    }
+    crypto::compute_uid_hash_hmac(master_key, tool_id, &envelope.uid)
+}
+
 impl QwitchDatabase {
     /// 从当前数据库读取 11 类数据并按备份模式构建 `BackupPayload`。
     pub fn build_backup_payload(
@@ -1499,8 +1515,7 @@ impl QwitchDatabase {
         let mut cold_switch_rebind_accounts = Vec::new();
 
         for acc in &payload.accounts {
-            let new_uid_hash =
-                crypto::compute_uid_hash_hmac(master_key, &acc.tool_id, &acc.envelope.uid);
+            let new_uid_hash = backup_account_uid_hash(master_key, &acc.tool_id, &acc.envelope);
             if existing_accounts.contains(&(acc.tool_id.clone(), new_uid_hash)) {
                 conflict_accounts_count += 1;
             } else {
@@ -1757,7 +1772,7 @@ impl QwitchDatabase {
         let mut cold_switch_rebind_accounts = Vec::new();
 
         for acc in &payload.accounts {
-            let sanitized = if force_cross_machine {
+            let mut sanitized = if force_cross_machine {
                 sanitize_credential_for_cross_machine(&acc.tool_id, &acc.envelope, &acc.status)
             } else {
                 SanitizedCredential {
@@ -1769,7 +1784,10 @@ impl QwitchDatabase {
             };
 
             let new_uid_hash =
-                crypto::compute_uid_hash_hmac(master_key, &acc.tool_id, &sanitized.envelope.uid);
+                backup_account_uid_hash(master_key, &acc.tool_id, &sanitized.envelope);
+            if is_api_provider_tool_id(&acc.tool_id) {
+                sanitized.envelope.uid = new_uid_hash.clone();
+            }
             let existing_id: Option<String> = tx
                 .query_row(
                     "SELECT id FROM accounts WHERE tool_id = ?1 AND uid_hash = ?2",
@@ -1795,7 +1813,7 @@ impl QwitchDatabase {
                              status = ?6, has_local_snapshot = ?7, has_api_token = ?8,
                              device_id_masked = ?9, device_type = ?10, encrypted_credential = ?11,
                              last_claimed_at = ?12, credential_expires_at = ?13, renewal_mode = ?14,
-                             updated_at = ?15
+                             updated_at = ?15, label_key = NULL, label_params_json = NULL
                          WHERE id = ?1",
                         params![
                             eid,
@@ -2931,5 +2949,119 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&src_dir);
         let _ = std::fs::remove_dir_all(&dst_dir);
+    }
+
+    #[test]
+    fn api_provider_key_backup_avoids_double_hash_on_same_and_cross_machine() {
+        let dir_src = std::env::temp_dir().join(format!("qwitch_bk_api_src_{}", Uuid::new_v4()));
+        let dir_dst = std::env::temp_dir().join(format!("qwitch_bk_api_dst_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir_src).unwrap();
+        std::fs::create_dir_all(&dir_dst).unwrap();
+        let src_db = QwitchDatabase::open(&dir_src.join("qwitch.db")).unwrap();
+        let dst_db = QwitchDatabase::open(&dir_dst.join("qwitch.db")).unwrap();
+        let src_key = [0x31u8; 32];
+        let dst_key = [0x42u8; 32];
+
+        let raw_key = "sk-test-api-provider-key-12345";
+        let provider = src_db
+            .upsert_api_provider(
+                &src_key,
+                crate::domain::SaveApiProviderInput {
+                    id: None,
+                    preset_id: None,
+                    name: "Custom OpenAI".into(),
+                    base_url: "https://api.example.com/v1".into(),
+                    wire_protocol: crate::domain::WireProtocolKind::OpenaiChat,
+                    auth_scheme: crate::domain::ApiAuthScheme::Bearer,
+                    auth_header_name: None,
+                    extra_headers: HashMap::new(),
+                    models_path: None,
+                    manual_models: Vec::new(),
+                    allow_lan_http: false,
+                    accent_color: None,
+                    icon: None,
+                    enabled: Some(true),
+                    initial_api_key: Some(raw_key.into()),
+                    initial_key_label: Some("Primary Key".into()),
+                },
+            )
+            .unwrap();
+        let created = src_db.list_accounts(Some(&provider.id)).unwrap().remove(0);
+
+        let payload = src_db
+            .build_backup_payload(&src_key, BackupMode::Migration, false)
+            .unwrap();
+        let (_bytes, header) = encode_encrypted_backup_bytes(
+            &src_key,
+            BackupMode::Migration,
+            false,
+            "SecretPass!99",
+            &payload,
+        )
+        .unwrap();
+
+        // 同机恢复预览必须识别为冲突，且 Skip/Overwrite 不得重复建号
+        let same_preview = src_db
+            .preview_backup_payload(&src_key, &header, &payload, 8187)
+            .unwrap();
+        assert_eq!(same_preview.conflict_accounts_count, 1);
+        assert_eq!(same_preview.new_accounts_count, 0);
+
+        let same_skip = src_db
+            .apply_backup_payload(
+                &dir_src,
+                &src_key,
+                &header,
+                &payload,
+                BackupConflictStrategy::Skip,
+                8187,
+            )
+            .unwrap();
+        assert_eq!(same_skip.skipped_accounts, 1);
+        assert_eq!(same_skip.imported_accounts, 0);
+        assert_eq!(src_db.list_accounts(None).unwrap().len(), 1);
+
+        let same_overwrite = src_db
+            .apply_backup_payload(
+                &dir_src,
+                &src_key,
+                &header,
+                &payload,
+                BackupConflictStrategy::Overwrite,
+                8187,
+            )
+            .unwrap();
+        assert_eq!(same_overwrite.overwritten_accounts, 1);
+        assert_eq!(same_overwrite.imported_accounts, 0);
+        assert_eq!(src_db.list_accounts(None).unwrap().len(), 1);
+        assert_eq!(src_db.list_accounts(None).unwrap()[0].id, created.id);
+
+        // 跨机导入后 uid_hash 必须与新机 add_api_provider_key 的计算一致（可拦截重复 Key）
+        let cross_res = dst_db
+            .apply_backup_payload(
+                &dir_dst,
+                &dst_key,
+                &header,
+                &payload,
+                BackupConflictStrategy::Overwrite,
+                8187,
+            )
+            .unwrap();
+        assert_eq!(cross_res.imported_accounts, 1);
+
+        let dup_err = dst_db
+            .add_api_provider_key(
+                &dst_key,
+                crate::domain::AddApiProviderKeyInput {
+                    provider_id: provider.id.clone(),
+                    label: Some("Dup".into()),
+                    api_key: raw_key.into(),
+                },
+            )
+            .unwrap_err();
+        assert!(dup_err.to_string().contains("ERR_API_KEY_DUPLICATE"));
+
+        let _ = std::fs::remove_dir_all(&dir_src);
+        let _ = std::fs::remove_dir_all(&dir_dst);
     }
 }

@@ -1149,6 +1149,9 @@ impl QwitchDatabase {
         };
         let account_name = (!new_default.is_empty()).then_some(new_default);
 
+        let (label_key, label_params) =
+            auto_label_meta(&effective_label, &merged.tool_id, label_was_auto);
+
         let status_sql = if incoming_has_token {
             "CASE WHEN status = 'disabled' THEN 'disabled' ELSE 'active' END"
         } else {
@@ -1161,8 +1164,9 @@ impl QwitchDatabase {
                  encrypted_credential = ?6,
                  has_local_snapshot = ?7, has_api_token = ?8,
                  device_id_masked = ?9, device_type = ?10,
-                 credential_expires_at = ?11, renewal_mode = ?12, updated_at = ?13
-             WHERE id = ?14"
+                 credential_expires_at = ?11, renewal_mode = ?12, updated_at = ?13,
+                 label_key = ?14, label_params_json = ?15
+             WHERE id = ?16"
         );
         conn.execute(
             &update_sql,
@@ -1180,6 +1184,8 @@ impl QwitchDatabase {
                 cred_expires_at,
                 renewal_mode,
                 now,
+                label_key,
+                label_params,
                 account_id
             ],
         )?;
@@ -1258,16 +1264,21 @@ impl QwitchDatabase {
         let email_masked = updated_env.display_email.as_deref().map(crypto::mask_email);
         let now = Utc::now().to_rfc3339();
 
+        let (label_key, label_params) = auto_label_meta(&effective_label, &tool_id, label_was_auto);
+
         conn.execute(
             "UPDATE accounts
-             SET label = ?1, account_name = ?2, email_masked = ?3, encrypted_credential = ?4, updated_at = ?5
-             WHERE id = ?6",
+             SET label = ?1, account_name = ?2, email_masked = ?3, encrypted_credential = ?4,
+                 updated_at = ?5, label_key = ?6, label_params_json = ?7
+             WHERE id = ?8",
             params![
                 effective_label,
                 account_name,
                 email_masked,
                 encrypted_cred,
                 now,
+                label_key,
+                label_params,
                 account_id
             ],
         )?;
@@ -2078,7 +2089,7 @@ impl QwitchDatabase {
             let conn = self.conn();
             let now = Utc::now().to_rfc3339();
             let affected = conn.execute(
-                "UPDATE accounts SET label = ?1, updated_at = ?2 WHERE id = ?3",
+                "UPDATE accounts SET label = ?1, label_key = NULL, label_params_json = NULL, updated_at = ?2 WHERE id = ?3",
                 params![trimmed, now, account_id],
             )?;
             if affected == 0 {

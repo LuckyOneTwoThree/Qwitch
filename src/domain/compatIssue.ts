@@ -1,5 +1,5 @@
 import { t, type MessageKey, type ResolvedLocale } from "../i18n";
-import { WIRE_PROTOCOL_META } from "../data/mockPoolData";
+import { WIRE_PROTOCOL_META } from "./poolDomain";
 import type { CompatibilityIssue } from "../types/plugin";
 
 /**

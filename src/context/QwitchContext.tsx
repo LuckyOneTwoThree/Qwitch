@@ -38,12 +38,6 @@ interface QwitchContextValue {
   isInitializing: boolean;
   adapters: AdapterManifest[];
   accounts: AccountSummary[];
-  logs: ActionLogItem[];
-  logScope: "active" | "archived";
-  setLogScope: (scope: "active" | "archived") => void;
-  logStats: ActionLogStats;
-  hasMoreLogs: boolean;
-  loadMoreLogs: () => Promise<void>;
   theme: "light" | "dark";
   toggleTheme: () => void;
   appSettings: AppSettings;
@@ -96,19 +90,6 @@ interface QwitchContextValue {
   launchToolClient: (toolId: string) => Promise<void>;
   captureLocalSession: (accountId: string) => Promise<boolean>;
   deleteAccount: (accountId: string) => Promise<void>;
-  archiveLogs: (
-    request: ActionLogCleanupRequest,
-    feedbackLabel?: string | ((count: number) => string)
-  ) => Promise<number | null>;
-  unarchiveLogs: (
-    request: ActionLogCleanupRequest,
-    feedbackLabel?: string | ((count: number) => string)
-  ) => Promise<number | null>;
-  deleteLogs: (
-    request: ActionLogCleanupRequest,
-    feedbackLabel?: string | ((count: number) => string)
-  ) => Promise<number | null>;
-  exportLogs: (scope?: LogScope, archiveAfterExport?: boolean) => Promise<void>;
   quitApp: () => Promise<void>;
   cstDayKey: string;
   resetSettingsDrafts: () => void;
@@ -123,6 +104,35 @@ interface QwitchContextValue {
 }
 
 const QwitchContext = createContext<QwitchContextValue | null>(null);
+
+/**
+ * 日志域 Context：logs、分页、归档/清理/导出操作。
+ *
+ * 独立出 QwitchContext，避免日志追加/翻页时触发账号卡片、设置页、托盘等无关组件重渲染。
+ */
+export interface LogContextValue {
+  logs: ActionLogItem[];
+  logScope: "active" | "archived";
+  setLogScope: (scope: "active" | "archived") => void;
+  logStats: ActionLogStats;
+  hasMoreLogs: boolean;
+  loadMoreLogs: () => Promise<void>;
+  archiveLogs: (
+    request: ActionLogCleanupRequest,
+    feedbackLabel?: string | ((count: number) => string)
+  ) => Promise<number | null>;
+  unarchiveLogs: (
+    request: ActionLogCleanupRequest,
+    feedbackLabel?: string | ((count: number) => string)
+  ) => Promise<number | null>;
+  deleteLogs: (
+    request: ActionLogCleanupRequest,
+    feedbackLabel?: string | ((count: number) => string)
+  ) => Promise<number | null>;
+  exportLogs: (scope?: LogScope, archiveAfterExport?: boolean) => Promise<void>;
+}
+
+const LogContext = createContext<LogContextValue | null>(null);
 
 /**
  * 高频反馈域：toast、批量进度、切号弹窗、更新状态。
@@ -297,12 +307,6 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       isInitializing,
       adapters,
       accounts,
-      logs,
-      logScope,
-      setLogScope,
-      logStats,
-      hasMoreLogs,
-      loadMoreLogs,
       theme,
       toggleTheme,
       appSettings,
@@ -337,10 +341,6 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       launchToolClient,
       captureLocalSession,
       deleteAccount,
-      archiveLogs,
-      unarchiveLogs,
-      deleteLogs,
-      exportLogs,
       quitApp,
       cstDayKey,
       resetSettingsDrafts,
@@ -358,12 +358,6 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       isInitializing,
       adapters,
       accounts,
-      logs,
-      logScope,
-      setLogScope,
-      logStats,
-      hasMoreLogs,
-      loadMoreLogs,
       theme,
       toggleTheme,
       appSettings,
@@ -398,10 +392,6 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       launchToolClient,
       captureLocalSession,
       deleteAccount,
-      archiveLogs,
-      unarchiveLogs,
-      deleteLogs,
-      exportLogs,
       quitApp,
       cstDayKey,
       resetSettingsDrafts,
@@ -413,6 +403,33 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       addApiProviderKey,
       updateApiProviderKey,
       saveApiProviderModels,
+    ]
+  );
+
+  const logValue = useMemo<LogContextValue>(
+    () => ({
+      logs,
+      logScope,
+      setLogScope,
+      logStats,
+      hasMoreLogs,
+      loadMoreLogs,
+      archiveLogs,
+      unarchiveLogs,
+      deleteLogs,
+      exportLogs,
+    }),
+    [
+      logs,
+      logScope,
+      setLogScope,
+      logStats,
+      hasMoreLogs,
+      loadMoreLogs,
+      archiveLogs,
+      unarchiveLogs,
+      deleteLogs,
+      exportLogs,
     ]
   );
 
@@ -449,7 +466,9 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <QwitchContext.Provider value={contextValue}>
-      <FeedbackContext.Provider value={feedbackValue}>{children}</FeedbackContext.Provider>
+      <LogContext.Provider value={logValue}>
+        <FeedbackContext.Provider value={feedbackValue}>{children}</FeedbackContext.Provider>
+      </LogContext.Provider>
     </QwitchContext.Provider>
   );
 }
@@ -458,6 +477,16 @@ export function useQwitch() {
   const ctx = useContext(QwitchContext);
   if (!ctx) throw new Error("useQwitch must be used within QwitchProvider");
   return ctx;
+}
+
+export function useLogs() {
+  const ctx = useContext(LogContext);
+  if (!ctx) throw new Error("useLogs must be used within QwitchProvider");
+  return ctx;
+}
+
+export function useOptionalLogs() {
+  return useContext(LogContext);
 }
 
 export function useFeedback() {

@@ -35,9 +35,11 @@ import type {
 } from "../types/pool";
 import {
   AVAILABLE_UPSTREAM_CANDIDATES,
-  INITIAL_GATEWAY_STATE,
   INITIAL_POOLS,
   INITIAL_ROUTING_TRACES,
+} from "../data/mockPoolData";
+import {
+  INITIAL_GATEWAY_STATE,
   UPSTREAM_MODEL_OPTIONS,
   buildAgentConfigSnippets,
   computeAgentExposedModels,
@@ -48,7 +50,7 @@ import {
   splitScopedModelId,
   syncPoolModelPolicies,
   type CatalogModelEntry,
-} from "../data/mockPoolData";
+} from "../domain/poolDomain";
 
 import {
   applyToolModelPlanToPool,

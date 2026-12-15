@@ -15,7 +15,7 @@ import {
   ChevronDown,
   ChevronUp,
 } from "lucide-react";
-import { useQwitch } from "../../context/QwitchContext";
+import { useLogs, useQwitch } from "../../context/QwitchContext";
 import { ToolBrandIcon } from "../../components/ToolBrandIcon";
 import { OverflowMenu } from "../../components/ui/OverflowMenu";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
@@ -94,7 +94,8 @@ export function LogsToolbar({
   toggleSelectAllVisibleLogs,
 }: LogsToolbarProps) {
   const { t, resolvedLocale } = useI18n();
-  const { adapters, logStats, logScope, setLogScope, archiveLogs, unarchiveLogs, deleteLogs, exportLogs } = useQwitch();
+  const { adapters } = useQwitch();
+  const { logStats, logScope, setLogScope, archiveLogs, unarchiveLogs, deleteLogs, exportLogs } = useLogs();
   const visibleTools = useMemo(
     () => getVisibleTools(adapters, resolvedLocale),
     [adapters, resolvedLocale]
@@ -479,7 +480,8 @@ export function LogsPanel({
   toggleSelectLog,
 }: LogsPanelProps) {
   const { t, formatDateTime, formatTime, resolvedLocale } = useI18n();
-  const { adapters, logs, logScope, logStats, hasMoreLogs, loadMoreLogs, archiveLogs, unarchiveLogs, deleteLogs } = useQwitch();
+  const { adapters } = useQwitch();
+  const { logs, logScope, logStats, hasMoreLogs, loadMoreLogs, archiveLogs, unarchiveLogs, deleteLogs } = useLogs();
   const [loadingMoreLogs, setLoadingMoreLogs] = useState(false);
   const [expandedLogIds, setExpandedLogIds] = useState<Set<number>>(() => new Set());
   const selectedLogIdSet = useMemo(() => new Set(selectedLogIds), [selectedLogIds]);

@@ -1,4 +1,4 @@
-import { resolveMemberTierShortLabel } from "../data/mockPoolData";
+import { resolveMemberTierShortLabel } from "./poolDomain";
 import { t } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
 import type { MemberTier } from "../types/pool";

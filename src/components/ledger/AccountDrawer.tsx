@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import type { AccountSummary, AuthMethod } from "../../types/qwitch";
-import { useFeedback, useQwitch } from "../../context/QwitchContext";
+import { useFeedback, useLogs, useQwitch } from "../../context/QwitchContext";
 import { ToolBrandIcon } from "../ToolBrandIcon";
 import { OverflowMenu } from "../ui/OverflowMenu";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
@@ -174,7 +174,6 @@ export function AccountDrawer({
 }) {
   const {
     adapters,
-    logs,
     refreshAccountQuota,
     claimDailyBatch,
     requestColdSwitch,
@@ -184,6 +183,7 @@ export function AccountDrawer({
     renameAccount,
     recoverAccount,
   } = useQwitch();
+  const { logs } = useLogs();
   const { batchProgress } = useFeedback();
 
   const { t } = useI18n();

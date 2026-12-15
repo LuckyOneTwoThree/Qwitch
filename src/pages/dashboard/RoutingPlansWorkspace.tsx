@@ -30,7 +30,7 @@ import {
 import {
   formatScopedModelId,
   splitScopedModelId,
-} from "../../data/mockPoolData";
+} from "../../domain/poolDomain";
 import type { AccountPool, AgentBinding, PoolStrategy, TargetAgentId } from "../../types/pool";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../../components/AgentBrandIcon";
 import {

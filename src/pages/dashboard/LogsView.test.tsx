@@ -6,6 +6,8 @@ import type { ActionLogItem } from "../../types/qwitch";
 vi.mock("../../context/QwitchContext", () => ({
   useQwitch: () => ({
     adapters: [],
+  }),
+  useLogs: () => ({
     logs: [],
     logScope: "active",
     logStats: {

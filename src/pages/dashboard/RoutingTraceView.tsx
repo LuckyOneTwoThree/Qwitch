@@ -29,7 +29,7 @@ import {
   WIRE_PROTOCOL_META,
   resolveMemberTierShortLabel,
   splitScopedModelId,
-} from "../../data/mockPoolData";
+} from "../../domain/poolDomain";
 import { localizeRoutingText } from "../../domain/routingText";
 import { formatModelIdForDisplay, getToolBrandMeta, getToolDisplayOrder } from "../../domain/toolRegistry";
 import type { RoutingTraceItem, TargetAgentId } from "../../types/pool";

@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { QwitchLogo } from "../../components/ToolBrandIcon";
 import { Tooltip } from "../../components/ui/Tooltip";
+import { useOptionalLogs } from "../../context/QwitchContext";
 import { useI18n } from "../../i18n";
 import type { GatewayRuntimeState } from "../../types/pool";
 import type { NavSection } from "./types";
@@ -47,7 +48,7 @@ export interface DashboardSidebarProps {
   agentBindingCount: number;
   driftedAgentCount: number;
   traceCount: number;
-  activeLogCount: number;
+  activeLogCount?: number;
 
   gateway: GatewayRuntimeState;
   gatewayBusy: boolean;
@@ -114,6 +115,8 @@ export function DashboardSidebar({
   onNavigateSettings,
 }: DashboardSidebarProps) {
   const { t } = useI18n();
+  const optionalLogs = useOptionalLogs();
+  const resolvedActiveLogCount = activeLogCount ?? optionalLogs?.logStats.activeCount ?? 0;
 
   return (
     <aside
@@ -413,7 +416,7 @@ export function DashboardSidebar({
             disabled={!collapsed}
             side="right"
             content={t("dashboard.navLogs")}
-            subtitle={`${activeLogCount}`}
+            subtitle={`${resolvedActiveLogCount}`}
           >
             <button
               type="button"
@@ -439,7 +442,7 @@ export function DashboardSidebar({
                         : "text-zinc-400 dark:text-zinc-500"
                     }`}
                   >
-                    {activeLogCount}
+                    {resolvedActiveLogCount}
                   </span>
                 </>
               )}

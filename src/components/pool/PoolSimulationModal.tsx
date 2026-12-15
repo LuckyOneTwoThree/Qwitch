@@ -18,7 +18,7 @@ import {
   WIRE_PROTOCOL_META,
   computePoolServingAccounts,
   resolveMemberTierShortLabel,
-} from "../../data/mockPoolData";
+} from "../../domain/poolDomain";
 import type {
   RoutingTraceItem,
   RunPoolSimulationInput,

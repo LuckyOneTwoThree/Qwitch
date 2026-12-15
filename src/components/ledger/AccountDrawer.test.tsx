@@ -5,9 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MOCK_ADAPTERS } from "../../data/mockStore";
 import type { AccountSummary } from "../../types/qwitch";
 
-const h = vi.hoisted(() => ({ useQwitch: vi.fn(), useFeedback: vi.fn() }));
+const h = vi.hoisted(() => ({ useQwitch: vi.fn(), useLogs: vi.fn(), useFeedback: vi.fn() }));
 vi.mock("../../context/QwitchContext", () => ({
   useQwitch: h.useQwitch,
+  useLogs: h.useLogs,
   useFeedback: h.useFeedback,
 }));
 
@@ -52,7 +53,6 @@ beforeEach(() => {
   onClose = vi.fn();
   h.useQwitch.mockReturnValue({
     adapters: MOCK_ADAPTERS,
-    logs: [],
     refreshAccountQuota: vi.fn(),
     claimDailyBatch: vi.fn(),
     requestColdSwitch: vi.fn(),
@@ -62,6 +62,7 @@ beforeEach(() => {
     renameAccount: vi.fn(),
     recoverAccount: vi.fn(),
   });
+  h.useLogs.mockReturnValue({ logs: [] });
   h.useFeedback.mockReturnValue({ batchProgress: null });
 });
 

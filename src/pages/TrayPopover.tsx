@@ -31,7 +31,7 @@ import {
 } from "../domain/selectors";
 import { isSnapshotStale } from "../domain/time";
 import { resolveRunningState } from "../domain/clientStatus";
-import { computeAgentExposedModels } from "../data/mockPoolData";
+import { computeAgentExposedModels } from "../domain/poolDomain";
 import { BatchClaimBanner } from "../components/BatchClaimBanner";
 import { ColdSwitchModal } from "../components/ColdSwitchModal";
 import { AccountStatusBadge, ClaimStatusBadge } from "../components/StatusBadge";

@@ -22,7 +22,7 @@ import {
   Sun,
   UserRound,
 } from "lucide-react";
-import { useFeedback, useQwitch } from "../context/QwitchContext";
+import { useFeedback, useLogs, useQwitch } from "../context/QwitchContext";
 import { AccountDrawer } from "../components/ledger/AccountDrawer";
 import { CommandPalette, type CommandItem } from "../components/CommandPalette";
 import {
@@ -176,9 +176,6 @@ export function Dashboard({
     isTauriRuntime,
     accounts,
     apiProviders = [],
-    logs,
-    logScope,
-    logStats,
     adapters,
     refreshAllQuotas,
     claimDailyBatch,
@@ -194,6 +191,7 @@ export function Dashboard({
     toggleTheme,
     quitApp,
   } = useQwitch();
+  const { logs, logScope, logStats } = useLogs();
   const { batchProgress, updateInfo, showToast } = useFeedback();
 
   // 更新动作统一走 hook（安装 / 打开下载页），避免三处入口各自实现导致分叉

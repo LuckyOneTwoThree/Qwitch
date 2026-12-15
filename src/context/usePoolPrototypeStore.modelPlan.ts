@@ -4,7 +4,7 @@ import {
   formatScopedModelId,
   splitScopedModelId,
   syncPoolModelPolicies,
-} from "../data/mockPoolData";
+} from "../domain/poolDomain";
 
 export type PendingModelWrite = {
   kind?: "agent" | "plan";

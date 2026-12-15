@@ -191,6 +191,20 @@ fn auto_label_meta(label: &str, tool_id: &str, is_auto: bool) -> (Option<String>
     }
 }
 
+/// 在 Tokio 阻塞池中执行一次同步存储调用，避免等锁占用 async worker 线程。
+pub async fn db_call<T, E, F>(db: &std::sync::Arc<QwitchDatabase>, f: F) -> Result<T, String>
+where
+    F: FnOnce(&QwitchDatabase) -> Result<T, E> + Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+    T: Send + 'static,
+{
+    let db = std::sync::Arc::clone(db);
+    tokio::task::spawn_blocking(move || f(&db))
+        .await
+        .map_err(|e| format!("Storage task exited abnormally: {e}"))?
+        .map_err(|e| e.to_string())
+}
+
 impl QwitchDatabase {
     /// 取连接锁；锁中毒时直接接管内部值继续使用。
     ///

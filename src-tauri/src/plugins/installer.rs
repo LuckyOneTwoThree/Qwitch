@@ -194,6 +194,29 @@ fn maybe_unwrap_single_root(staging_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn check_installed_slug_collision(data_dir: &Path, plugin_id: &str) -> Result<(), String> {
+    let plugins_dir = plugins_root_dir(data_dir);
+    let Ok(entries) = std::fs::read_dir(&plugins_dir) else {
+        return Ok(());
+    };
+    let normalized = plugin_id.replace('_', "-");
+    for entry in entries.flatten() {
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let Some(existing_id) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if existing_id.starts_with('.') {
+            continue;
+        }
+        if existing_id != plugin_id && existing_id.replace('_', "-") == normalized {
+            return Err(format!("ERR_PLUGIN_ID_TOKEN_CONFLICT|{plugin_id}"));
+        }
+    }
+    Ok(())
+}
+
 pub fn stage_zip_plugin(
     zip_path: &Path,
     data_dir: &Path,
@@ -297,6 +320,7 @@ pub fn stage_zip_plugin(
 
         // 防线 5：完整清单与哈希校验
         let (manifest, content_hash) = validate_plugin_dir(&staging_dir)?;
+        check_installed_slug_collision(data_dir, &manifest.id)?;
         let overrides_builtin = builtin_ids.contains(&manifest.id);
         Ok(StagedPlugin {
             manifest,
@@ -334,6 +358,7 @@ pub fn stage_json_plugin(
         std::fs::write(staging_dir.join("manifest.json"), &bytes)
             .map_err(|e| format!("ERR_PLUGIN_STAGING_MANIFEST_WRITE_FAILED|{e}"))?;
         let (validated, content_hash) = validate_plugin_dir(&staging_dir)?;
+        check_installed_slug_collision(data_dir, &validated.id)?;
         let overrides_builtin = builtin_ids.contains(&validated.id);
         Ok(StagedPlugin {
             manifest: validated,
@@ -404,6 +429,7 @@ pub fn stage_dir_plugin(
         let mut total = 0u64;
         copy_dir_bounded(src_dir, &staging_dir, 0, &mut count, &mut total)?;
         let (manifest, content_hash) = validate_plugin_dir(&staging_dir)?;
+        check_installed_slug_collision(data_dir, &manifest.id)?;
         let overrides_builtin = builtin_ids.contains(&manifest.id);
         Ok(StagedPlugin {
             manifest,
@@ -420,6 +446,10 @@ pub fn stage_dir_plugin(
 }
 
 pub fn commit_staged_plugin(staged: StagedPlugin, data_dir: &Path) -> Result<PathBuf, String> {
+    if let Err(err) = check_installed_slug_collision(data_dir, &staged.manifest.id) {
+        let _ = std::fs::remove_dir_all(&staged.staging_dir);
+        return Err(err);
+    }
     let actual = adapter_content_hash(&staged.staging_dir)?;
     if !actual.eq_ignore_ascii_case(&staged.content_hash) {
         let _ = std::fs::remove_dir_all(&staged.staging_dir);
@@ -710,7 +740,29 @@ mod tests {
         .unwrap();
         let staged = stage_json_plugin(&decl_path, &root, &builtins).unwrap();
         assert_eq!(staged.manifest.id, "my_agent");
-        discard_staged_plugin(&staged);
+        commit_staged_plugin(staged, &root).unwrap();
+
+        // 同 ID 升级允许
+        let upgrade_staged = stage_json_plugin(&decl_path, &root, &builtins).unwrap();
+        discard_staged_plugin(&upgrade_staged);
+
+        // 外部插件之间归一化 slug 冲突（my-agent vs my_agent）必须拦截
+        let peer_conflict_path = root.join("peer_conflict.json");
+        std::fs::write(
+            &peer_conflict_path,
+            serde_json::json!({
+                "schemaVersion": 2,
+                "id": "my-agent",
+                "name": "Peer Conflict",
+                "version": "0.1.0",
+                "kind": "ingress",
+                "transport": "declarative"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let peer_err = stage_json_plugin(&peer_conflict_path, &root, &builtins).unwrap_err();
+        assert!(peer_err.contains("ERR_PLUGIN_ID_TOKEN_CONFLICT"));
 
         let sub_path = root.join("sub.json");
         std::fs::write(

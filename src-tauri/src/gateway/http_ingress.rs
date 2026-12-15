@@ -209,6 +209,7 @@ pub(super) async fn handle_http_connection(
 
     let mut headers: HashMap<String, String> = HashMap::new();
     let mut content_len: usize = 0;
+    let mut seen_content_length = false;
     let mut header_bytes = request_line.len();
     loop {
         let mut line = String::new();
@@ -248,6 +249,17 @@ pub(super) async fn handle_http_connection(
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim().to_string();
             if key == "content-length" {
+                if seen_content_length {
+                    return write_http_response(
+                        stream_from_reader(reader),
+                        "400 Bad Request",
+                        "application/json",
+                        br#"{"error":"Duplicate Content-Length"}"#,
+                        &[],
+                    )
+                    .await;
+                }
+                seen_content_length = true;
                 let Ok(parsed) = val.parse::<usize>() else {
                     return write_http_response(
                         stream_from_reader(reader),

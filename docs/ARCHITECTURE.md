@@ -83,7 +83,7 @@ Rust 后端通过统一的平台宿主接口屏蔽操作系统差异：
 | 3b 插件底座 | `src-tauri/src/plugins/` | `registry.rs`（单一快照发布）、`declarative.rs` + `manifest.rs`（声明式 v2）、`installer.rs`（导入/卸载）、`ingress/` 与 `egress/`、`permissions.rs`、`order.rs` |
 | 4 存储与平台 | `src-tauri/src/storage/`、`platform/` | 加密 SQLite（`storage/mod.rs` 建表）、钥匙串、平台原语 |
 
-`providers/mod.rs::ALL` 是厂商注册顺序的唯一真相（当前 10 个），同时决定界面展示顺序与插件 manifest 汇总顺序；`adapter/` 只保留跨厂商共性（trait、外部适配器桥、安全存储），不再承载单个厂商实现。
+`providers/mod.rs::ALL` 是厂商注册顺序的唯一真相（完整清单以该数组为准），同时决定界面展示顺序与插件 manifest 汇总顺序；`adapter/` 只保留跨厂商共性（trait、外部适配器桥、安全存储），不再承载单个厂商实现。
 
 ### 3.2 路由方案取代 Agent 专属池
 

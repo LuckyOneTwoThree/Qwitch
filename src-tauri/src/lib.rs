@@ -508,8 +508,13 @@ pub fn run() {
                     let retry_backoff = std::time::Duration::from_secs(6 * 3600);
                     let retry_backoff_transient = std::time::Duration::from_secs(10 * 60);
                     loop {
-                        if !commands::is_migration_frozen(&db_ka) {
-                        if let Ok(accounts) = db_ka.list_accounts(None) {
+                        let frozen = crate::storage::db_call(&db_ka, |db| {
+                            Ok::<_, String>(commands::is_migration_frozen(db))
+                        })
+                        .await
+                        .unwrap_or(false);
+                        if !frozen {
+                        if let Ok(accounts) = crate::storage::db_call(&db_ka, |db| db.list_accounts(None)).await {
                             // 对账清理：账号删除后其退避条目永久残留（慢性泄漏）。
                             // 每轮巡检开始时按当前账号列表修剪，只保留仍存在的账号。
                             let live_ids: std::collections::HashSet<&str> =
@@ -518,7 +523,12 @@ pub fn run() {
                                 .retain(|id, _| live_ids.contains(id.as_str()));
                             let now_inst = std::time::Instant::now();
                             for acc in accounts {
-                                if commands::is_migration_frozen(&db_ka) {
+                                if crate::storage::db_call(&db_ka, |db| {
+                                    Ok::<_, String>(commands::is_migration_frozen(db))
+                                })
+                                .await
+                                .unwrap_or(false)
+                                {
                                     break;
                                 }
                                 if matches!(
@@ -569,10 +579,14 @@ pub fn run() {
                                     failed_until.remove(&acc.id);
                                     // 回吸到客户端自刷新的新凭据，同样意味着账号已恢复可用
                                     if acc.status == domain::AccountStatus::Expired {
-                                        let _ = db_ka.update_account_status(
-                                            &acc.id,
-                                            domain::AccountStatus::Active,
-                                        );
+                                        let id_c = acc.id.clone();
+                                        let _ = crate::storage::db_call(&db_ka, move |db| {
+                                            db.update_account_status(
+                                                &id_c,
+                                                domain::AccountStatus::Active,
+                                            )
+                                        })
+                                        .await;
                                     }
                                     let _ = app_ka.emit("qwitch://account-updated", &acc.id);
                                     let _ = app_ka.emit("qwitch://logs-updated", ());
@@ -581,8 +595,12 @@ pub fn run() {
                                     continue;
                                 }
 
+                                let acc_id_c = acc.id.clone();
                                 let Ok((summary, cred)) =
-                                    db_ka.get_account_credential(&master_key_ka, &acc.id)
+                                    crate::storage::db_call(&db_ka, move |db| {
+                                        db.get_account_credential(&master_key_ka, &acc_id_c)
+                                    })
+                                    .await
                                 else {
                                     continue;
                                 };
@@ -592,42 +610,51 @@ pub fn run() {
                                         // 刷新成功但落库失败时，内存用的是新令牌、库里还是旧的；
                                         // 若上游已轮换 refreshToken，下次刷新会直接失败（账号永久失效），
                                         // 所以失败必须留痕，不能静默丢弃。
-                                        match db_ka.bind_account_credential(
-                                            &master_key_ka,
-                                            &acc.id,
-                                            None,
-                                            &updated,
-                                        ) {
+                                        let acc_id_c = acc.id.clone();
+                                        let updated_c = updated.clone();
+                                        match crate::storage::db_call(&db_ka, move |db| {
+                                            db.bind_account_credential(
+                                                &master_key_ka,
+                                                &acc_id_c,
+                                                None,
+                                                &updated_c,
+                                            )
+                                        })
+                                        .await
+                                        {
                                             Ok(_) => {
-                                                let _ = db_ka.append_action_log_keyed(
-                                                    Some(&acc.id),
-                                                    &summary.tool_id,
-                                                    "keepalive",
-                                                    "success",
-                                                    None,
-                                                    &format!(
-                                                        "后台已自动续期 {} 的登录态",
-                                                        summary.label
-                                                    ),
-                                                    Some("log.msg.keepalive.renewed"),
-                                                    Some(&crate::storage::log_params(&[
-                                                        ("label", &summary.label),
-                                                    ])),
-                                                );
+                                                let acc_id_l = acc.id.clone();
+                                                let tid_l = summary.tool_id.clone();
+                                                let lbl_l = summary.label.clone();
+                                                let _ = crate::storage::db_call(&db_ka, move |db| {
+                                                    db.append_action_log_keyed(
+                                                        Some(&acc_id_l),
+                                                        &tid_l,
+                                                        "keepalive",
+                                                        "success",
+                                                        None,
+                                                        &format!("后台已自动续期 {} 的登录态", lbl_l),
+                                                        Some("log.msg.keepalive.renewed"),
+                                                        Some(&crate::storage::log_params(&[(
+                                                            "label", &lbl_l,
+                                                        )])),
+                                                    )
+                                                })
+                                                .await;
                                                 let _ = app_ka
                                                     .emit("qwitch://account-updated", &acc.id);
                                                 let _ = app_ka.emit("qwitch://logs-updated", ());
-                                                // 续期成功即说明凭据已恢复可用。此前若因一次刷新
-                                                // 失败（含并发消费 refresh_token 导致的 invalid_grant）
-                                                // 被标记为 Expired，这里必须清掉——否则凭据明明已经
-                                                // 有效，界面却一直显示「凭据过期」并引导用户重新授权。
                                                 if summary.status
                                                     == domain::AccountStatus::Expired
                                                 {
-                                                    let _ = db_ka.update_account_status(
-                                                        &acc.id,
-                                                        domain::AccountStatus::Active,
-                                                    );
+                                                    let acc_id_s = acc.id.clone();
+                                                    let _ = crate::storage::db_call(&db_ka, move |db| {
+                                                        db.update_account_status(
+                                                            &acc_id_s,
+                                                            domain::AccountStatus::Active,
+                                                        )
+                                                    })
+                                                    .await;
                                                     let _ = app_ka
                                                         .emit("qwitch://account-updated", &acc.id);
                                                 }
@@ -637,24 +664,31 @@ pub fn run() {
                                                     "Qwitch 账号 {} 后台续期后的凭据落库失败（重启后会回退旧令牌）: {e}",
                                                     acc.id
                                                 );
-                                                let _ = db_ka.append_action_log_keyed(
-                                                    Some(&acc.id),
-                                                    &summary.tool_id,
-                                                    "keepalive",
-                                                    "failed",
-                                                    Some(
-                                                        &domain::UnifiedErrorCode::InternalError,
-                                                    ),
-                                                    &format!(
-                                                        "{} 后台续期后的凭据落库失败（重启后会回退旧令牌）：{e}",
-                                                        summary.label
-                                                    ),
-                                                    Some("log.msg.keepalive.rebindFailed"),
-                                                    Some(&crate::storage::log_params(&[
-                                                        ("label", &summary.label),
-                                                        ("detail", &e.to_string()),
-                                                    ])),
-                                                );
+                                                let acc_id_l = acc.id.clone();
+                                                let tid_l = summary.tool_id.clone();
+                                                let lbl_l = summary.label.clone();
+                                                let e = e.to_string();
+                                                let _ = crate::storage::db_call(&db_ka, move |db| {
+                                                    db.append_action_log_keyed(
+                                                        Some(&acc_id_l),
+                                                        &tid_l,
+                                                        "keepalive",
+                                                        "failed",
+                                                        Some(
+                                                            &domain::UnifiedErrorCode::InternalError,
+                                                        ),
+                                                        &format!(
+                                                            "{} 后台续期后的凭据落库失败（重启后会回退旧令牌）：{e}",
+                                                            lbl_l
+                                                        ),
+                                                        Some("log.msg.keepalive.rebindFailed"),
+                                                        Some(&crate::storage::log_params(&[
+                                                            ("label", &lbl_l),
+                                                            ("detail", &e),
+                                                        ])),
+                                                    )
+                                                })
+                                                .await;
                                             }
                                         }
                                     }
@@ -668,27 +702,32 @@ pub fn run() {
                                         failed_until
                                             .insert(acc.id.clone(), now_inst + retry_backoff);
                                         if summary.status != domain::AccountStatus::Expired {
-                                            let _ = db_ka.update_account_status(
-                                                &acc.id,
-                                                domain::AccountStatus::Expired,
-                                            );
-                                            let _ = db_ka.append_action_log_keyed(
-                                                Some(&acc.id),
-                                                &summary.tool_id,
-                                                "keepalive",
-                                                "failed",
-                                                Some(&domain::UnifiedErrorCode::AuthExpired),
-                                                &format!(
-                                                    "{} 后台保活检测到凭据已失效：{message}",
-                                                    summary.label
-                                                ),
-                                                // 失败行接键：zh/tw 原文（含 adapter 详情），
-                                                // en 按「动作 + 错误码摘要」。
-                                                Some("log.msg.operationFailed"),
-                                                Some(&crate::storage::log_params(&[
-                                                    ("label", &summary.label),
-                                                ])),
-                                            );
+                                            let acc_id_s = acc.id.clone();
+                                            let tid_l = summary.tool_id.clone();
+                                            let lbl_l = summary.label.clone();
+                                            let message = message.clone();
+                                            let _ = crate::storage::db_call(&db_ka, move |db| {
+                                                let _ = db.update_account_status(
+                                                    &acc_id_s,
+                                                    domain::AccountStatus::Expired,
+                                                );
+                                                db.append_action_log_keyed(
+                                                    Some(&acc_id_s),
+                                                    &tid_l,
+                                                    "keepalive",
+                                                    "failed",
+                                                    Some(&domain::UnifiedErrorCode::AuthExpired),
+                                                    &format!(
+                                                        "{} 后台保活检测到凭据已失效：{message}",
+                                                        lbl_l
+                                                    ),
+                                                    Some("log.msg.operationFailed"),
+                                                    Some(&crate::storage::log_params(&[(
+                                                        "label", &lbl_l,
+                                                    )])),
+                                                )
+                                            })
+                                            .await;
                                             let _ =
                                                 app_ka.emit("qwitch://account-updated", &acc.id);
                                             let _ = app_ka.emit("qwitch://logs-updated", ());
@@ -757,7 +796,11 @@ pub fn run() {
                     let mut last_run_at = std::time::Instant::now();
                     loop {
                         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                        let settings = commands::load_app_settings(&db_ar);
+                        let settings = crate::storage::db_call(&db_ar, |db| {
+                            Ok::<_, String>(commands::load_app_settings(db))
+                        })
+                        .await
+                        .unwrap_or_default();
                         let mins = settings.auto_refresh_interval_minutes;
                         if mins == 0 {
                             last_run_at = std::time::Instant::now();
@@ -767,29 +810,33 @@ pub fn run() {
                         if last_run_at.elapsed() < interval {
                             continue;
                         }
-                        if commands::is_migration_frozen(&db_ar)
-                            || switching_ar.load(std::sync::atomic::Ordering::SeqCst)
-                        {
+                        let frozen = crate::storage::db_call(&db_ar, |db| {
+                            Ok::<_, String>(commands::is_migration_frozen(db))
+                        })
+                        .await
+                        .unwrap_or(false);
+                        if frozen || switching_ar.load(std::sync::atomic::Ordering::SeqCst) {
                             continue;
                         }
                         let Ok(guard) = scheduler_ar.queue_lock().try_lock_owned() else {
                             continue;
                         };
                         let adapters = crate::plugins::global_tool_adapters().unwrap_or_default();
-                        let account_ids: Vec<String> = db_ar
-                            .list_accounts(None)
-                            .unwrap_or_default()
-                            .into_iter()
-                            .filter(|acc| {
-                                acc.status == domain::AccountStatus::Active
-                                    && acc.has_api_token
-                                    && !domain::is_api_provider_tool_id(&acc.tool_id)
-                                    && adapters
-                                        .get(&acc.tool_id)
-                                        .is_some_and(|ad| ad.manifest().capabilities.supports_quota_query)
-                            })
-                            .map(|acc| acc.id)
-                            .collect();
+                        let account_ids: Vec<String> =
+                            crate::storage::db_call(&db_ar, |db| db.list_accounts(None))
+                                .await
+                                .unwrap_or_default()
+                                .into_iter()
+                                .filter(|acc| {
+                                    acc.status == domain::AccountStatus::Active
+                                        && acc.has_api_token
+                                        && !domain::is_api_provider_tool_id(&acc.tool_id)
+                                        && adapters
+                                            .get(&acc.tool_id)
+                                            .is_some_and(|ad| ad.manifest().capabilities.supports_quota_query)
+                                })
+                                .map(|acc| acc.id)
+                                .collect();
                         last_run_at = std::time::Instant::now();
 
                         if !account_ids.is_empty() {

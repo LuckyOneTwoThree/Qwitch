@@ -116,13 +116,18 @@ pub async fn export_encrypted_backup(
         if state.switching_in_progress.load(Ordering::SeqCst) {
             return Err(BackupError::Busy.to_string());
         }
-        let prev_frozen = is_migration_frozen(&db);
-        let payload = db
-            .build_backup_payload(&master_key, mode, include_large_snapshots)
-            .map_err(|e| e.to_string())?;
-        if freeze_after_export {
-            set_migration_frozen(&db, true).map_err(|e| e.to_string())?;
-        }
+        let db_snap = Arc::clone(&db);
+        let (prev_frozen, payload) = crate::storage::db_call(&db_snap, move |db| {
+            let prev_frozen = is_migration_frozen(db);
+            let payload = db
+                .build_backup_payload(&master_key, mode, include_large_snapshots)
+                .map_err(|e| e.to_string())?;
+            if freeze_after_export {
+                set_migration_frozen(db, true).map_err(|e| e.to_string())?;
+            }
+            Ok::<_, String>((prev_frozen, payload))
+        })
+        .await?;
         (payload, prev_frozen)
     };
 
@@ -297,13 +302,13 @@ pub async fn apply_encrypted_backup(
     })?;
 
     // 提交后内存态水合与同步
-    if let Ok(providers) = state.db.list_api_providers() {
+    if let Ok(providers) = crate::storage::db_call(&state.db, |db| db.list_api_providers()).await {
         if let Ok(mut reg) = state.plugins.write() {
             reg.sync_api_providers(&providers);
             crate::plugins::sync_global_registry_snapshot(&reg);
         }
     }
-    let _ = state.db.hydrate_live_model_registries();
+    let _ = crate::storage::db_call(&state.db, |db| db.hydrate_live_model_registries()).await;
     let _ = state.gateway.set_port(result.effective_gateway_port);
     state
         .close_to_tray_cached

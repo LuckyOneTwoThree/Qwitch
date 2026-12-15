@@ -1,5 +1,9 @@
 // err 域文案（key 前缀 "err."）。
 export const errMessages = {
+  "err.storage_sqlite": "数据库操作失败：{detail}",
+  "err.storage_crypto": "凭据加解密失败：{detail}",
+  "err.storage_serde": "数据格式解析失败：{detail}",
+  "err.storage_not_found": "记录不存在：{detail}",
   // ---- Backend error codes（错误码协议 ERR_CODE|detail，见 src/i18n/backendErrors.ts） ----
   "err.logs_read_task_failed": "读取日志任务失败：{detail}",
   "err.logs_stats_task_failed": "日志统计任务失败",

@@ -50,15 +50,24 @@ fn incoming_codearts_isolated(envelope: &CredentialEnvelope) -> bool {
     }
 }
 
+/// 存储层错误。
+///
+/// 面向客户端的四种「技术性失败」直接以「错误码 + `|` + 明细」的形式进入
+/// `Display`（具体码见各变体的 `#[error]` 字符串）：命令层一律
+/// `map_err(|e| e.to_string())`，所以改这一处就能让全部命令
+/// 一次性带上错误码，前端按码渲染当前语种文案，把原始技术细节放进 `{detail}`。
+/// `Validation` 例外——它的内容要么已经是 `ERR_*` 业务码，要么是就地写的中文
+/// 校验提示（属存量文案，按 `docs/I18N_GUIDE.md` 的迁移规则逐步收敛），
+/// 再套一层码只会让码里套码。
 #[derive(Debug, Error)]
 pub enum StorageError {
-    #[error("SQLite error: {0}")]
+    #[error("ERR_STORAGE_SQLITE|{0}")]
     Sqlite(#[from] rusqlite::Error),
-    #[error("Crypto error: {0}")]
+    #[error("ERR_STORAGE_CRYPTO|{0}")]
     Crypto(String),
-    #[error("Serialization error: {0}")]
+    #[error("ERR_STORAGE_SERDE|{0}")]
     Serde(#[from] serde_json::Error),
-    #[error("Record not found: {0}")]
+    #[error("ERR_STORAGE_NOT_FOUND|{0}")]
     NotFound(String),
     #[error("{0}")]
     Validation(String),

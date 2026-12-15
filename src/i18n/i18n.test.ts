@@ -385,4 +385,19 @@ describe("i18n dictionaries & engine", () => {
       }
     });
   });
+
+  it("storage 错误码按当前语种渲染，明细保留在句尾", () => {
+    setGlobalLocale("en", false);
+    expect(localizeBackendError("ERR_STORAGE_SQLITE|database is locked")).toBe(
+      "Database operation failed: database is locked"
+    );
+    expect(localizeBackendError("ERR_STORAGE_NOT_FOUND|pool-1")).toBe(
+      "Record not found: pool-1"
+    );
+
+    setGlobalLocale("zh-CN", false);
+    expect(localizeBackendError("ERR_STORAGE_SQLITE|database is locked")).toBe(
+      "数据库操作失败：database is locked"
+    );
+  });
 });

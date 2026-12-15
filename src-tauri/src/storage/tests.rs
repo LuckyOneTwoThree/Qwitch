@@ -2339,3 +2339,21 @@ fn trace_and_usage_write_acquires_lock_once() {
         "轨迹与用量必须在同一个事务、同一次取锁内写完"
     );
 }
+
+/// 存储错误进入 `Display` 时就带码：命令层统一 `map_err(|e| e.to_string())`，
+/// 因此这一处决定了几十个命令返回给前端的字符串形态。前端按码渲染当前语种文案，
+/// 原始技术细节留在 `|` 之后，供排障与日志使用。
+#[test]
+fn storage_errors_carry_wire_codes() {
+    assert!(StorageError::NotFound("pool-1".into())
+        .to_string()
+        .starts_with("ERR_STORAGE_NOT_FOUND|"));
+    assert!(StorageError::Crypto("boom".into())
+        .to_string()
+        .starts_with("ERR_STORAGE_CRYPTO|"));
+    // Validation 例外：内容要么已是业务码，要么是就地写的中文校验提示，不再套码。
+    assert_eq!(
+        StorageError::Validation("方案名称不能为空".into()).to_string(),
+        "方案名称不能为空"
+    );
+}

@@ -1,5 +1,9 @@
 // err 域文案（key 前缀 "err."）。
 export const errMessages = {
+  "err.storage_sqlite": "Database operation failed: {detail}",
+  "err.storage_crypto": "Credential encryption failed: {detail}",
+  "err.storage_serde": "Failed to parse stored data: {detail}",
+  "err.storage_not_found": "Record not found: {detail}",
   // ---- Backend error codes（错误码协议 ERR_CODE|detail，见 src/i18n/backendErrors.ts） ----
   "err.logs_read_task_failed": "Failed to read logs: {detail}",
   "err.logs_stats_task_failed": "Failed to compute log stats",

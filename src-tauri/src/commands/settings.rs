@@ -218,8 +218,10 @@ pub async fn request_client_path_trust(
     let locale = crate::i18n::resolve_locale(&settings.locale);
     let display = crate::plugins::global_plugin_display_name(&tool).unwrap_or_else(|| tool.clone());
     let hash_preview: String = fingerprint.chars().take(12).collect();
+    // Windows 的 canonicalize 带 `\\?\` 扩展长度前缀，仅用于内部比较；弹窗展示剥离。
+    let display_path = canonical.strip_prefix(r"\\?\").unwrap_or(&canonical);
     let (title, detail) =
-        crate::i18n::client_path_trust_dialog(locale, &display, &canonical, &hash_preview);
+        crate::i18n::client_path_trust_dialog(locale, &display, display_path, &hash_preview);
 
     // 原生模态对话框必须在主线程执行（与 request_plugin_trust 同一理由：
     // Windows 上 AsyncMessageDialog 会失去对主窗口的模态性）。

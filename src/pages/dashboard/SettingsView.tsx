@@ -313,6 +313,11 @@ export interface SettingsViewProps {
   onOpenOnboarding?: () => void;
 }
 
+/** Windows `canonicalize` 返回 `\\?\` 扩展长度前缀，仅用于内部比较，展示时剥掉。 */
+function displayClientPath(path: string): string {
+  return path.replace(/^\\\\\?\\/, "");
+}
+
 export function SettingsView({
   autoStartDescription,
   externalPlugins,
@@ -1404,9 +1409,9 @@ export function SettingsView({
                             </span>
                             <div
                               className="truncate font-mono text-zinc-500 dark:text-zinc-400"
-                              title={trustedPath}
+                              title={displayClientPath(trustedPath)}
                             >
-                              {trustedPath}
+                              {displayClientPath(trustedPath)}
                             </div>
                           </div>
                           <button

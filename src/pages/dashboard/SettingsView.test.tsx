@@ -197,15 +197,18 @@ describe("SettingsView", () => {
   it("lists trusted custom install paths and lets the user remove trust", async () => {
     const trae = MOCK_ADAPTERS.find((a) => a.capabilities.supportsClientSwitch)!;
     const trustedPath = "D:\\Apps\\Trae\\Trae.exe";
+    // 模拟 Windows canonicalize 输出的 `\\?\` 扩展长度前缀：内部存储保留，展示时剥离
+    const canonicalPath = `\\\\?\\${trustedPath}`;
     settings = {
       ...settings,
       customClientPaths: { [trae.id]: trustedPath },
-      trustedClientPaths: { [trae.id]: trustedPath },
+      trustedClientPaths: { [trae.id]: canonicalPath },
     };
     const props = renderView({ pathDrafts: { [trae.id]: trustedPath } });
     await openTab(/客户端环境/, "本机客户端环境探测与路径覆盖");
     expect(screen.getByText("已信任的自定义安装路径")).toBeTruthy();
     expect(screen.getByText(trustedPath)).toBeTruthy();
+    expect(screen.queryByText(canonicalPath)).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: `移除 ${trae.name} 的已信任路径` }));
     await waitFor(() =>

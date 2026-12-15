@@ -527,24 +527,12 @@ pub fn is_trusted_client_path(tool_id: &str, canonical: &Path) -> bool {
 
 /// 计算客户端可执行文件的 SHA-256（小写 hex），用于把用户确认绑定到当时的文件内容。
 ///
-/// macOS 的 `executable` 是 `.app` 目录，取 `Contents/MacOS` 下第一个主二进制；
-/// Windows 直接哈希 `.exe`。分块流式读取，避免大客户端一次性载入内存。
+/// macOS 的 `executable` 是 `.app` 目录，取 `Contents/MacOS` 下无扩展名的主二进制
+/// （优先与 bundle 同名的主程序，否则按文件名排序取第一个）；Windows 直接哈希 `.exe`。
+/// 分块流式读取，避免大客户端一次性载入内存。
 pub fn client_executable_fingerprint(executable: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
-    let target = if executable.is_dir() {
-        let macos_dir = executable.join("Contents/MacOS");
-        std::fs::read_dir(&macos_dir)
-            .ok()
-            .and_then(|entries| {
-                entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .find(|p| p.is_file() && p.extension().is_none())
-            })
-            .ok_or_else(|| format!("ERR_CLIENT_BUNDLE_MISSING_EXE|{}", macos_dir.display()))?
-    } else {
-        executable.to_path_buf()
-    };
+    let target = client_fingerprint_target(executable)?;
     let file = std::fs::File::open(&target)
         .map_err(|e| format!("ERR_CLIENT_PATH_HASH_FAILED|{} / {e}", target.display()))?;
     let mut reader = std::io::BufReader::new(file);
@@ -559,6 +547,45 @@ pub fn client_executable_fingerprint(executable: &Path) -> Result<String, String
         hasher.update(&buf[..n]);
     }
     Ok(hex::encode(hasher.finalize()))
+}
+
+/// 选出用于指纹的主二进制文件。
+///
+/// `.app/Contents/MacOS` 下可能有多个可执行文件（主程序 + 辅助二进制），而
+/// `read_dir` 的返回顺序不保证稳定：必须做确定性选择，否则「确认信任」与「保存」
+/// 两次计算可能落到不同文件，误报文件已变更（`ERR_CLIENT_PATH_TRUST_CHANGED`）。
+fn client_fingerprint_target(executable: &Path) -> Result<PathBuf, String> {
+    if !executable.is_dir() {
+        return Ok(executable.to_path_buf());
+    }
+    let macos_dir = executable.join("Contents/MacOS");
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(&macos_dir)
+        .map_err(|e| {
+            format!(
+                "ERR_CLIENT_BUNDLE_MISSING_EXE|{} / {e}",
+                macos_dir.display()
+            )
+        })?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && path.extension().is_none())
+        .collect();
+    if candidates.is_empty() {
+        return Err(format!(
+            "ERR_CLIENT_BUNDLE_MISSING_EXE|{}",
+            macos_dir.display()
+        ));
+    }
+    candidates.sort();
+    if let Some(stem) = executable.file_stem() {
+        if let Some(main) = candidates
+            .iter()
+            .find(|path| path.file_name() == Some(stem))
+        {
+            return Ok(main.clone());
+        }
+    }
+    Ok(candidates.remove(0))
 }
 
 /// 校验「将被启动的客户端可执行文件」是否可信。
@@ -3411,6 +3438,26 @@ mod client_executable_validation_tests {
         );
         std::fs::write(&file, b"tampered").unwrap();
         assert_ne!(client_executable_fingerprint(&file).unwrap(), hash);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fingerprint_prefers_main_binary_inside_app_bundle_deterministically() {
+        use super::client_executable_fingerprint;
+        let dir = std::env::temp_dir().join(format!("qwitch_bundle_{}", uuid::Uuid::new_v4()));
+        let bundle = dir.join("WorkBuddy.app");
+        let macos = bundle.join("Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::write(macos.join("WorkBuddy"), b"main-binary").unwrap();
+        // 名称排序在前的辅助二进制不应被误选
+        std::fs::write(macos.join("aaa-helper"), b"helper-binary").unwrap();
+        let expected = {
+            use sha2::{Digest, Sha256};
+            hex::encode(Sha256::digest(b"main-binary"))
+        };
+        for _ in 0..3 {
+            assert_eq!(client_executable_fingerprint(&bundle).unwrap(), expected);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]

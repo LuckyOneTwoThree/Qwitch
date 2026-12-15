@@ -239,6 +239,7 @@ pub fn run() {
             }
             let startup_settings = commands::load_app_settings(&db);
             platform::sync_custom_client_paths(&startup_settings.custom_client_paths);
+            platform::sync_trusted_client_paths(&startup_settings.trusted_client_paths);
             let _ = db.apply_log_retention(
                 startup_settings.log_archive_after_days,
                 startup_settings.log_max_active_count,
@@ -456,6 +457,9 @@ pub fn run() {
                 last_reconcile_ms: Arc::new(AtomicU64::new(0)),
                 tray_blur_suppress_until_ms: Arc::new(AtomicU64::new(0)),
                 plugin_trust_tickets: Arc::new(std::sync::Mutex::new(
+                    std::collections::HashMap::new(),
+                )),
+                client_path_trust_tickets: Arc::new(std::sync::Mutex::new(
                     std::collections::HashMap::new(),
                 )),
             };
@@ -1222,6 +1226,7 @@ pub fn run() {
             commands::list_adapters,
             commands::list_external_adapters,
             commands::request_plugin_trust,
+            commands::request_client_path_trust,
             commands::list_plugins_cmd,
             commands::toggle_plugin_cmd,
             commands::add_plugin_cmd,

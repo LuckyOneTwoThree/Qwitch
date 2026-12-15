@@ -16,6 +16,7 @@ fn main() {
         "list_adapters",
         "list_external_adapters",
         "request_plugin_trust",
+        "request_client_path_trust",
         "list_plugins_cmd",
         "toggle_plugin_cmd",
         "add_plugin_cmd",

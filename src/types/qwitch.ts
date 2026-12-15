@@ -138,6 +138,7 @@ export interface AppSettings {
   theme: "light" | "dark" | "system";
   locale?: "system" | "zh-CN" | "zh-TW" | "en";
   customClientPaths: Record<string, string>;
+  trustedClientPaths?: Record<string, string>;
   logArchiveAfterDays?: number;
   logMaxActiveCount?: number;
   closeToTray?: boolean;

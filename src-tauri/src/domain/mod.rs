@@ -165,6 +165,12 @@ pub struct AppSettingsDto {
     pub locale: String,
     #[serde(default)]
     pub custom_client_paths: HashMap<String, String>,
+    /// 经原生确认弹窗批准的自定义客户端路径：`tool_id -> 规范化后的可执行文件路径`。
+    ///
+    /// 仅由后端按 `custom_client_paths` 新增/变更推导写入（见 `save_app_settings`），
+    /// 前端传入值被忽略；不随备份导出/导入迁移。
+    #[serde(default)]
+    pub trusted_client_paths: HashMap<String, String>,
     #[serde(default = "default_log_archive_after_days")]
     pub log_archive_after_days: u32,
     #[serde(default = "default_log_max_active_count")]
@@ -207,6 +213,7 @@ impl Default for AppSettingsDto {
             theme: "system".to_string(),
             locale: default_locale(),
             custom_client_paths: HashMap::new(),
+            trusted_client_paths: HashMap::new(),
             log_archive_after_days: default_log_archive_after_days(),
             log_max_active_count: default_log_max_active_count(),
             close_to_tray: true,

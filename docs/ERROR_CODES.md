@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 612 个错误码。
+共 620 个错误码。
 
 ## account
 
@@ -158,13 +158,21 @@
 |---|---|---|
 | `client_bundle_missing_exe` | 客户端 bundle 内缺少可执行文件：{detail} | The client bundle is missing its executable: {detail} |
 | `client_filename_unsupported` | 客户端可执行文件名不受支持：{detail} | Unsupported client executable name: {detail} |
+| `client_path_hash_failed` | 无法读取客户端可执行文件进行校验：{detail} | Could not read the client executable for verification: {detail} |
 | `client_path_illegal` | 客户端路径非法：{detail} | Illegal client path: {detail} |
 | `client_path_invalid` | 工具 {detail} 的自定义客户端路径不存在或不是绝对路径 | The custom client path for {detail} does not exist or is not absolute |
 | `client_path_must_be_app` | 客户端路径必须是 .app bundle：{detail} | The client path must be a .app bundle: {detail} |
 | `client_path_must_be_exe` | 客户端路径必须是 .exe：{detail} | The client path must be an .exe: {detail} |
 | `client_path_outside_trusted` | 客户端路径不在受信任的安装目录内：{detail}。请将客户端安装在用户主目录、%LOCALAPPDATA%\\\\Programs，或任一固定磁盘的 Program Files / Program Files (x86) 目录下后重试 | The client path is outside the trusted install directories: {detail}. Install the client under your user home directory, %LOCALAPPDATA%\\\\Programs, or a Program Files / Program Files (x86) directory on any fixed drive, then try again |
 | `client_path_override_unsupported` | 当前操作系统暂不支持客户端路径覆盖 | Overriding the client path is not supported on this OS yet |
+| `client_path_trust_changed` | 自定义客户端路径 {detail} 在确认后发生变化，请重新确认 | Custom client path {detail} changed after confirmation; please confirm again |
+| `client_path_trust_required` | 自定义客户端路径 {detail} 不在默认安装位置内，需要先在系统弹窗中确认信任 | Custom client path {detail} is outside the default install locations; confirm trust in the system dialog first |
+| `client_path_trust_store_unavailable` | 无法校验自定义客户端路径的信任确认，请重启后重试 | Could not verify trust confirmation for the custom client path; restart and try again |
+| `client_path_trust_ticket_invalid` | 自定义客户端路径 {detail} 的信任确认票据无效，请重新确认 | The trust ticket for custom client path {detail} is invalid; please confirm again |
+| `client_path_trust_ticket_missing` | 自定义客户端路径 {detail} 缺少信任确认记录，请重新保存并在系统弹窗中确认 | Custom client path {detail} has no trust confirmation on record; save again and confirm in the system dialog |
+| `client_path_trust_timeout` | 自定义客户端路径 {detail} 的信任确认已超时，请重新确认 | Trust confirmation for custom client path {detail} timed out; please confirm again |
 | `client_path_unavailable` | 自定义客户端路径不可用：{detail} | The custom client path is unavailable: {detail} |
+| `client_path_unsupported_tool` | 工具 {detail} 不支持配置自定义客户端路径 | Tool {detail} does not support a custom client path |
 | `client_restart_task_interrupted` | 重启客户端任务异常中断：{detail} | Client restart task was interrupted: {detail} |
 | `client_status_probe_failed` | 探测客户端状态失败：{detail} | Failed to probe the client status: {detail} |
 

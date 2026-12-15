@@ -214,6 +214,36 @@ export function useSettingsStore({
               }
             }
 
+            // 自定义客户端路径信任：不在默认安装位置内的新增/变更路径必须先经
+            // 后端原生对话框确认并取得一次性票据（白名单内的路径后端直接返回空串）。
+            const trustedClientPathTickets: Record<string, string> = {};
+            const prevPaths = previous.customClientPaths ?? {};
+            const changedClientPathTools = Object.keys(payload.customClientPaths ?? {}).filter(
+              (tool) => {
+                const nextPath = (payload.customClientPaths[tool] ?? "").trim();
+                const prevPath = (prevPaths[tool] ?? "").trim();
+                return nextPath !== "" && nextPath !== prevPath;
+              }
+            );
+            for (const tool of changedClientPathTools) {
+              try {
+                const ticket = await invoke<string>("request_client_path_trust", {
+                  toolId: tool,
+                  path: payload.customClientPaths[tool] ?? "",
+                });
+                if (ticket) trustedClientPathTickets[tool] = ticket;
+              } catch (err) {
+                showToast(
+                  t("toast.clientPathTrustDenied", {
+                    tool,
+                    err: localizeBackendError(String(err)),
+                  }),
+                  "warning"
+                );
+                return false;
+              }
+            }
+
             setAppSettings(payload);
             appSettingsRef.current = payload;
             setTheme(resolveTheme(payload.theme));
@@ -234,6 +264,7 @@ export function useSettingsStore({
               const saved = await invoke<AppSettings>("save_app_settings", {
                 settings: payload,
                 trustedAdapterTickets,
+                trustedClientPathTickets,
               });
               if (touchesJitter) jitterDirtyRef.current = false;
               if (touchesRetention) logRetentionDirtyRef.current = false;

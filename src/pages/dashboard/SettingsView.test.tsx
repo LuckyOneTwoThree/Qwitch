@@ -194,6 +194,28 @@ describe("SettingsView", () => {
     expect(refreshClientStatuses).not.toHaveBeenCalled();
   });
 
+  it("lists trusted custom install paths and lets the user remove trust", async () => {
+    const trae = MOCK_ADAPTERS.find((a) => a.capabilities.supportsClientSwitch)!;
+    const trustedPath = "D:\\Apps\\Trae\\Trae.exe";
+    settings = {
+      ...settings,
+      customClientPaths: { [trae.id]: trustedPath },
+      trustedClientPaths: { [trae.id]: trustedPath },
+    };
+    const props = renderView({ pathDrafts: { [trae.id]: trustedPath } });
+    await openTab(/客户端环境/, "本机客户端环境探测与路径覆盖");
+    expect(screen.getByText("已信任的自定义安装路径")).toBeTruthy();
+    expect(screen.getByText(trustedPath)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: `移除 ${trae.name} 的已信任路径` }));
+    await waitFor(() =>
+      expect(saveAppSettings).toHaveBeenCalledWith({ customClientPaths: {} })
+    );
+    expect(props.setPathDrafts).toHaveBeenCalledWith({});
+    expect(props.setPathDraftsDirty).toHaveBeenCalledWith(false);
+    expect(refreshClientStatuses).toHaveBeenCalled();
+  });
+
   it("pins content hashes when saving plugin trust and blocks reserved plugins", async () => {
     tauri = true;
     const plugins: ExternalAdapterInfo[] = [

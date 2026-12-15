@@ -210,4 +210,139 @@ describe("useSettingsStore", () => {
       })
     );
   });
+
+  it("自定义客户端路径变更时先申请原生信任票据，再随保存提交", async () => {
+    const showToast = vi.fn();
+    const pendingAutoClaimRef = { current: false };
+
+    const { result } = renderHook(() =>
+      useSettingsStore({
+        isTauriRuntime: true,
+        showToast,
+        pendingAutoClaimRef,
+      })
+    );
+
+    act(() => {
+      result.current.applyIncomingSettings({ customClientPaths: {} }, true);
+    });
+
+    const customPath = "D:\\Apps\\WorkBuddy\\WorkBuddy.exe";
+    h.invoke.mockImplementation(async (cmd: string, args?: { settings?: AppSettings }) => {
+      if (cmd === "request_client_path_trust") {
+        return "ticket-path-1";
+      }
+      if (cmd === "save_app_settings") {
+        return args?.settings;
+      }
+      return null;
+    });
+
+    let ok = false;
+    await act(async () => {
+      ok = await result.current.saveAppSettings({
+        customClientPaths: { workbuddy: customPath },
+      });
+    });
+
+    expect(ok).toBe(true);
+    expect(h.invoke).toHaveBeenNthCalledWith(1, "request_client_path_trust", {
+      toolId: "workbuddy",
+      path: customPath,
+    });
+    expect(h.invoke).toHaveBeenNthCalledWith(
+      2,
+      "save_app_settings",
+      expect.objectContaining({
+        trustedClientPathTickets: { workbuddy: "ticket-path-1" },
+      })
+    );
+  });
+
+  it("白名单内的客户端路径返回空票据时不提交信任项", async () => {
+    const showToast = vi.fn();
+    const pendingAutoClaimRef = { current: false };
+
+    const { result } = renderHook(() =>
+      useSettingsStore({
+        isTauriRuntime: true,
+        showToast,
+        pendingAutoClaimRef,
+      })
+    );
+
+    act(() => {
+      result.current.applyIncomingSettings({ customClientPaths: {} }, true);
+    });
+
+    const customPath = "C:\\Program Files\\WorkBuddy\\WorkBuddy.exe";
+    h.invoke.mockImplementation(async (cmd: string, args?: { settings?: AppSettings }) => {
+      if (cmd === "request_client_path_trust") {
+        return "";
+      }
+      if (cmd === "save_app_settings") {
+        return args?.settings;
+      }
+      return null;
+    });
+
+    let ok = false;
+    await act(async () => {
+      ok = await result.current.saveAppSettings({
+        customClientPaths: { workbuddy: customPath },
+      });
+    });
+
+    expect(ok).toBe(true);
+    expect(h.invoke).toHaveBeenNthCalledWith(1, "request_client_path_trust", {
+      toolId: "workbuddy",
+      path: customPath,
+    });
+    expect(h.invoke).toHaveBeenNthCalledWith(
+      2,
+      "save_app_settings",
+      expect.objectContaining({ trustedClientPathTickets: {} })
+    );
+  });
+
+  it("取消客户端路径信任弹窗时不保存且前端状态未被脏化", async () => {
+    const showToast = vi.fn();
+    const pendingAutoClaimRef = { current: false };
+
+    const { result } = renderHook(() =>
+      useSettingsStore({
+        isTauriRuntime: true,
+        showToast,
+        pendingAutoClaimRef,
+      })
+    );
+
+    act(() => {
+      result.current.applyIncomingSettings({ customClientPaths: {} }, true);
+    });
+
+    const customPath = "D:\\Apps\\WorkBuddy\\WorkBuddy.exe";
+    h.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "request_client_path_trust") {
+        throw new Error("已取消：未信任该客户端路径");
+      }
+      return null;
+    });
+
+    let ok = true;
+    await act(async () => {
+      ok = await result.current.saveAppSettings({
+        customClientPaths: { workbuddy: customPath },
+      });
+    });
+
+    expect(ok).toBe(false);
+    expect(result.current.appSettings.customClientPaths).toEqual({});
+    expect(result.current.appSettingsRef.current.customClientPaths).toEqual({});
+    expect(h.invoke).not.toHaveBeenCalledWith("save_app_settings", expect.anything());
+    expect(showToast).toHaveBeenCalledWith(
+      expect.stringContaining("未获得信任确认"),
+      "warning"
+    );
+  });
 });

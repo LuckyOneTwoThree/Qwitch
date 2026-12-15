@@ -411,6 +411,13 @@ export function SettingsView({
     if (savedKeys.length !== draftKeys.length) return true;
     return draftKeys.some((key) => (saved[key] ?? "") !== (draft[key] ?? ""));
   }, [appSettings.customClientPaths, pathDrafts]);
+  const trustedPathEntries = useMemo(
+    () =>
+      Object.entries(appSettings.trustedClientPaths ?? {}).filter(([, trustedPath]) =>
+        Boolean(trustedPath?.trim())
+      ),
+    [appSettings.trustedClientPaths]
+  );
   const runningDesktopAgents = useMemo(
     () =>
       agentBindings.filter((b) => b.requiresRestartOnGatewayChange === true && b.running),
@@ -1377,6 +1384,64 @@ export function SettingsView({
                       );
                     })}
                 </div>
+                {trustedPathEntries.length > 0 && (
+                  <div className="mt-3 space-y-1.5 rounded-control border border-amber-500/20 bg-amber-500/5 px-3 py-2.5 dark:border-amber-400/20 dark:bg-amber-400/5">
+                    <div className="text-label-xs font-medium text-zinc-700 dark:text-zinc-200">
+                      {t("settings.clients.trustedPathsTitle")}
+                    </div>
+                    <p className="text-label-xs text-zinc-500 dark:text-zinc-400">
+                      {t("settings.clients.trustedPathsDesc")}
+                    </p>
+                    <ul className="space-y-1">
+                      {trustedPathEntries.map(([tool, trustedPath]) => (
+                        <li
+                          key={tool}
+                          className="flex items-center justify-between gap-2 text-label-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <span className="text-zinc-700 dark:text-zinc-200">
+                              {getToolBrandMeta(tool, adapters).name}
+                            </span>
+                            <div
+                              className="truncate font-mono text-zinc-500 dark:text-zinc-400"
+                              title={trustedPath}
+                            >
+                              {trustedPath}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={savingKey === "paths"}
+                            onClick={async () => {
+                              const { [tool]: _removed, ...rest } = pathDrafts;
+                              const nextDrafts = { ...rest };
+                              setSavingKey("paths");
+                              try {
+                                const ok = await saveAppSettings({
+                                  customClientPaths: nextDrafts,
+                                });
+                                if (ok) {
+                                  setPathDrafts(nextDrafts);
+                                  setPathDraftsDirty(false);
+                                  await refreshClientStatuses();
+                                  markSaved("paths");
+                                }
+                              } finally {
+                                setSavingKey(null);
+                              }
+                            }}
+                            aria-label={t("settings.clients.trustedPathRemoveAria", {
+                              name: getToolBrandMeta(tool, adapters).name,
+                            })}
+                            className="btn btn-xs btn-ghost shrink-0 text-zinc-500 hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400"
+                          >
+                            {t("settings.clients.trustedPathRemove")}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </SettingsCard>
             </section>
           </div>

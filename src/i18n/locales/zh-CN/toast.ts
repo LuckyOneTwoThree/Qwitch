@@ -2,6 +2,7 @@
 export const toastMessages = {
   // ---- Store Toasts ----
   "toast.pluginTrustDenied": "插件 {id} 未获得信任确认：{err}",
+  "toast.clientPathTrustDenied": "客户端路径 {tool} 未获得信任确认：{err}",
   "toast.settingsSaved": "设置已保存",
   "toast.settingsSaveFailed": "保存设置失败：{err}",
   "toast.updateOpenUrlFailed": "打开下载页失败：{err}",

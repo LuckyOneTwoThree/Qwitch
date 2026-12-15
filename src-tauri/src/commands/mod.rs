@@ -138,6 +138,10 @@ pub(crate) fn resolve_client_executable(
 /// 外部插件信任的一次性挑战票据存储类型：`adapter_id -> (ticket, content_hash, issued_at_ms)`。
 pub type PluginTrustTicketMap = HashMap<String, (String, String, u64)>;
 
+/// 自定义客户端路径信任的一次性挑战票据存储类型：
+/// `tool_id -> (ticket, 审批时绑定的「规范化路径 + 文件指纹」, issued_at_ms)`。
+pub type ClientPathTrustTicketMap = HashMap<String, (String, String, u64)>;
+
 pub struct AppState {
     pub db: Arc<QwitchDatabase>,
     pub master_key: [u8; 32],
@@ -168,6 +172,12 @@ pub struct AppState {
     /// 流程：前端请求 → 后端弹原生确认框 → 用户确认后签发与当时哈希绑定的短时效票据 →
     /// 前端携带票据保存设置。票据一次性消费且校验哈希未被偷换。
     pub plugin_trust_tickets: Arc<std::sync::Mutex<PluginTrustTicketMap>>,
+    /// 自定义客户端路径信任的一次性挑战票据：`tool_id -> (challenge, 审批时 (规范化路径 + 文件指纹) 绑定值, 签发时间 ms)`。
+    ///
+    /// 与插件信任同构：不在目录白名单内的自定义路径必须先经原生确认弹窗，
+    /// 前端携带票据保存设置；后端校验绑定值未被偷换并一次性消费后，
+    /// 才把规范化路径写入 `trusted_client_paths`。
+    pub client_path_trust_tickets: Arc<std::sync::Mutex<ClientPathTrustTicketMap>>,
 }
 
 /// 从插件快照读取账号适配器。
@@ -232,6 +242,64 @@ pub fn consume_plugin_trust_ticket(
     }
     // 一次性消费
     map.remove(adapter_id);
+    Ok(())
+}
+
+/// 自定义客户端路径信任票据有效期（毫秒）。与插件信任一致：从确认到保存通常数秒内完成。
+pub const CLIENT_PATH_TRUST_TICKET_TTL_MS: u64 = 120_000;
+
+/// 票据绑定值的唯一构造口径：规范化路径 + 文件 SHA-256 指纹。
+///
+/// 签发（`request_client_path_trust`）与消费（`save_app_settings`）必须调用同一个
+/// 函数，避免两处拼接格式漂移导致票据永远无法匹配。
+pub fn client_path_trust_binding(canonical_path: &str, fingerprint: &str) -> String {
+    format!("{canonical_path}\n{fingerprint}")
+}
+
+/// 签发自定义客户端路径信任票据（覆盖该工具此前的未消费票据）。
+pub fn issue_client_path_trust_ticket(
+    store: &std::sync::Mutex<ClientPathTrustTicketMap>,
+    tool_id: &str,
+    binding: &str,
+) -> String {
+    let ticket = uuid::Uuid::new_v4().to_string();
+    if let Ok(mut map) = store.lock() {
+        map.insert(
+            tool_id.to_string(),
+            (ticket.clone(), binding.to_string(), now_ms()),
+        );
+    }
+    ticket
+}
+
+/// 校验并消费自定义客户端路径信任票据。
+///
+/// 票据必须匹配、审批时绑定的路径与指纹未被偷换、未过期，且仅能使用一次。
+pub fn consume_client_path_trust_ticket(
+    store: &std::sync::Mutex<ClientPathTrustTicketMap>,
+    tool_id: &str,
+    ticket: &str,
+    expected_binding: &str,
+) -> Result<(), String> {
+    let mut map = store
+        .lock()
+        .map_err(|_| "ERR_CLIENT_PATH_TRUST_STORE_UNAVAILABLE".to_string())?;
+    let Some((expected, approved_binding, issued_at)) = map.get(tool_id).cloned() else {
+        return Err(format!("ERR_CLIENT_PATH_TRUST_TICKET_MISSING|{tool_id}"));
+    };
+    if expected != ticket.trim() {
+        return Err(format!("ERR_CLIENT_PATH_TRUST_TICKET_INVALID|{tool_id}"));
+    }
+    if approved_binding != expected_binding.trim() {
+        map.remove(tool_id);
+        return Err(format!("ERR_CLIENT_PATH_TRUST_CHANGED|{tool_id}"));
+    }
+    if now_ms().saturating_sub(issued_at) > CLIENT_PATH_TRUST_TICKET_TTL_MS {
+        map.remove(tool_id);
+        return Err(format!("ERR_CLIENT_PATH_TRUST_TIMEOUT|{tool_id}"));
+    }
+    // 一次性消费
+    map.remove(tool_id);
     Ok(())
 }
 

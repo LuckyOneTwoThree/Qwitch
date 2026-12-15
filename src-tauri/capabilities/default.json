@@ -21,6 +21,7 @@
     "allow-list-adapters",
     "allow-list-external-adapters",
     "allow-request-plugin-trust",
+    "allow-request-client-path-trust",
     "allow-list-plugins-cmd",
     "allow-toggle-plugin-cmd",
     "allow-add-plugin-cmd",

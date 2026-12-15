@@ -338,23 +338,13 @@ fn is_fixed_drive(letter: char) -> bool {
     unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
 }
 
-/// 校验「将被启动的客户端可执行文件」是否可信。
+/// 校验可执行文件的名称与形态是否符合该工具的官方客户端。
 ///
-/// 背景：`custom_client_paths` 允许用户覆盖客户端路径，历史实现只校验
-/// 「绝对路径且存在」，随后该路径被 `launch_client` 直接 `Command::new(...)`
-/// 执行。这使一次渲染进程污染即可升级为任意代码执行（写入 `/bin/sh` 之类的
-/// 路径再触发启动）。
-///
-/// 本函数不改变「自定义路径」这一合法能力，只在真正启动前复核三点：
-/// 1. 名称必须匹配该工具的官方客户端名（`ClientSpec` 的 app/exe 白名单）；
-/// 2. macOS 必须是 `.app` bundle，且其 `Contents/MacOS/<name>` 存在；
-/// 3. 父目录必须位于受信任的安装位置（`/Applications`、`~/Applications`、
-///    `%LOCALAPPDATA%\Programs`、任一固定磁盘上的 `Program Files` /
-///    `Program Files (x86)`）或用户主目录之下。
-///
-/// 说明：此处**不做**代码签名校验（本项目暂不做 Apple 签名），因此它挡的是
-/// 「指向系统二进制的劫持」，不是「用户主目录内被植入的恶意同名程序」。
-pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<(), String> {
+/// 只做「名称白名单 + 可执行形态（macOS `.app` bundle / Windows `.exe`）」校验，
+/// **不**校验所在目录。目录是否可信由 [`validate_client_executable`] 结合受信任
+/// 安装根目录与用户显式信任列表判断；保存自定义路径时需要先单独调用本函数，
+/// 再决定是否要求用户确认信任。
+pub fn validate_client_executable_shape(tool_id: &str, executable: &Path) -> Result<(), String> {
     let spec =
         client_spec(tool_id).ok_or_else(|| format!("ERR_PLATFORM_UNKNOWN_TOOL|{tool_id}"))?;
 
@@ -424,13 +414,21 @@ pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<()
         return Err("ERR_CLIENT_PATH_OVERRIDE_UNSUPPORTED".to_string());
     }
 
-    // 目录白名单：仅允许受信任的安装位置或用户主目录之下
-    let canonical = std::fs::canonicalize(executable).map_err(|e| {
+    Ok(())
+}
+
+/// 规范化客户端可执行文件路径（解析符号链接、Windows 短路径等）。
+pub fn canonical_client_executable(executable: &Path) -> Result<PathBuf, String> {
+    std::fs::canonicalize(executable).map_err(|e| {
         format!(
             "ERR_PLATFORM_CLIENT_PATH_RESOLVE_FAILED|{} / {e}",
             executable.display()
         )
-    })?;
+    })
+}
+
+/// 无需用户确认的受信任安装根目录（目录白名单）。
+pub fn trusted_install_roots() -> Vec<PathBuf> {
     let mut allowed_roots: Vec<PathBuf> = Vec::new();
     #[cfg(target_os = "macos")]
     {
@@ -462,30 +460,153 @@ pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<()
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         allowed_roots.push(PathBuf::from(home));
     }
+    allowed_roots
+}
 
-    if allowed_roots.is_empty() {
+/// 已规范化的可执行文件路径是否位于某个受信任安装根目录内。
+///
+/// 根目录列表为空时返回 `ERR_TRUSTED_INSTALL_DIR_UNKNOWN`（无法判断即拒绝）。
+pub fn is_within_trusted_install_roots(canonical: &Path) -> Result<bool, String> {
+    let roots = trusted_install_roots();
+    if roots.is_empty() {
         return Err("ERR_TRUSTED_INSTALL_DIR_UNKNOWN".into());
     }
-    if !allowed_roots.iter().any(|root| {
+    Ok(roots.iter().any(|root| {
         std::fs::canonicalize(root)
             .map(|r| canonical.starts_with(&r))
             .unwrap_or(false)
-    }) {
-        // 保留白名单（这是防「设置里写入任意二进制即可执行」的关键约束），但把
-        // 可操作指引写清楚：Windows 上装到 D:\Software 之类会命中这里，而 macOS
-        // 上 /Applications 几乎天然覆盖，所以文案必须显式告诉用户该放哪里。
-        return Err(format!(
-            "ERR_CLIENT_PATH_OUTSIDE_TRUSTED|{} ({})",
-            canonical.display(),
-            allowed_roots
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join("、")
-        ));
-    }
+    }))
+}
 
-    Ok(())
+/// 纯函数：工具在信任表中登记的规范化路径与目标路径完全一致即视为命中。
+fn trusted_path_matches(
+    trusted: &std::collections::HashMap<String, String>,
+    tool_id: &str,
+    canonical: &Path,
+) -> bool {
+    let Some(approved) = trusted.get(tool_id) else {
+        return false;
+    };
+    let approved = approved.trim();
+    if approved.is_empty() {
+        return false;
+    }
+    Path::new(approved) == canonical
+}
+
+/// 用户显式信任的自定义客户端路径缓存：`tool_id -> 规范化后的可执行文件路径`。
+///
+/// 与 `custom_client_paths` 缓存分开存放：前者是用户原始输入，本缓存是经原生确认
+/// 弹窗（`request_client_path_trust`）批准后的规范化路径。默认空；不随备份迁移。
+static TRUSTED_CLIENT_PATHS_CACHE: std::sync::OnceLock<
+    std::sync::RwLock<Option<std::collections::HashMap<String, String>>>,
+> = std::sync::OnceLock::new();
+
+fn trusted_client_paths_cache(
+) -> &'static std::sync::RwLock<Option<std::collections::HashMap<String, String>>> {
+    TRUSTED_CLIENT_PATHS_CACHE.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+/// 同步内存中的「已信任自定义客户端路径」缓存（启动与保存设置后调用）。
+pub fn sync_trusted_client_paths(paths: &std::collections::HashMap<String, String>) {
+    if let Ok(mut guard) = trusted_client_paths_cache().write() {
+        *guard = Some(paths.clone());
+    }
+}
+
+/// 判断已规范化的可执行文件路径是否命中用户显式信任的路径。
+pub fn is_trusted_client_path(tool_id: &str, canonical: &Path) -> bool {
+    let Ok(guard) = trusted_client_paths_cache().read() else {
+        return false;
+    };
+    let Some(trusted) = guard.as_ref() else {
+        return false;
+    };
+    trusted_path_matches(trusted, tool_id, canonical)
+}
+
+/// 计算客户端可执行文件的 SHA-256（小写 hex），用于把用户确认绑定到当时的文件内容。
+///
+/// macOS 的 `executable` 是 `.app` 目录，取 `Contents/MacOS` 下第一个主二进制；
+/// Windows 直接哈希 `.exe`。分块流式读取，避免大客户端一次性载入内存。
+pub fn client_executable_fingerprint(executable: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let target = if executable.is_dir() {
+        let macos_dir = executable.join("Contents/MacOS");
+        std::fs::read_dir(&macos_dir)
+            .ok()
+            .and_then(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .find(|p| p.is_file() && p.extension().is_none())
+            })
+            .ok_or_else(|| format!("ERR_CLIENT_BUNDLE_MISSING_EXE|{}", macos_dir.display()))?
+    } else {
+        executable.to_path_buf()
+    };
+    let file = std::fs::File::open(&target)
+        .map_err(|e| format!("ERR_CLIENT_PATH_HASH_FAILED|{} / {e}", target.display()))?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = std::io::Read::read(&mut reader, &mut buf)
+            .map_err(|e| format!("ERR_CLIENT_PATH_HASH_FAILED|{} / {e}", target.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// 校验「将被启动的客户端可执行文件」是否可信。
+///
+/// 背景：`custom_client_paths` 允许用户覆盖客户端路径，历史实现只校验
+/// 「绝对路径且存在」，随后该路径被 `launch_client` 直接 `Command::new(...)`
+/// 执行。这使一次渲染进程污染即可升级为任意代码执行（写入 `/bin/sh` 之类的
+/// 路径再触发启动）。
+///
+/// 本函数不改变「自定义路径」这一合法能力，只在真正启动前复核三点：
+/// 1. 名称必须匹配该工具的官方客户端名（`ClientSpec` 的 app/exe 白名单）；
+/// 2. macOS 必须是 `.app` bundle，且其 `Contents/MacOS/<name>` 存在；
+/// 3. 路径必须位于受信任的安装位置（`/Applications`、`~/Applications`、
+///    `%LOCALAPPDATA%\Programs`、任一固定磁盘上的 `Program Files` /
+///    `Program Files (x86)`）或用户主目录之下，**或**命中用户显式信任的自定义
+///    路径（经原生确认弹窗批准，见 `request_client_path_trust`，保存在 settings
+///    的 `trusted_client_paths`）。
+///
+/// 说明：此处**不做**代码签名校验（本项目暂不做 Apple 签名），因此它挡的是
+/// 「指向系统二进制的劫持」，不是「用户主目录内被植入的恶意同名程序」。
+pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<(), String> {
+    validate_client_executable_shape(tool_id, executable)?;
+
+    let canonical = canonical_client_executable(executable)?;
+    let allowed_roots = trusted_install_roots();
+    if allowed_roots.is_empty() {
+        return Err("ERR_TRUSTED_INSTALL_DIR_UNKNOWN".into());
+    }
+    let within_trusted_root = allowed_roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|r| canonical.starts_with(&r))
+            .unwrap_or(false)
+    });
+    if within_trusted_root || is_trusted_client_path(tool_id, &canonical) {
+        return Ok(());
+    }
+    // 保留白名单（这是防「设置里写入任意二进制即可执行」的关键约束），但把
+    // 可操作指引写清楚：Windows 上装到 D:\Software 之类会命中这里，而 macOS
+    // 上 /Applications 几乎天然覆盖，所以文案必须显式告诉用户该放哪里。
+    Err(format!(
+        "ERR_CLIENT_PATH_OUTSIDE_TRUSTED|{} ({})",
+        canonical.display(),
+        allowed_roots
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("、")
+    ))
 }
 
 pub fn client_spec(tool_id: &str) -> Option<ClientSpec> {
@@ -3240,8 +3361,58 @@ disabled services = {
 #[cfg(test)]
 mod client_executable_validation_tests {
     use super::validate_client_executable;
+    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
 
+    #[test]
+    fn trusted_path_matches_requires_exact_canonical_path_per_tool() {
+        use super::trusted_path_matches;
+        let mut map = HashMap::new();
+        map.insert(
+            "workbuddy".to_string(),
+            "E:\\Apps\\WorkBuddy\\WorkBuddy.exe".to_string(),
+        );
+        assert!(trusted_path_matches(
+            &map,
+            "workbuddy",
+            Path::new("E:\\Apps\\WorkBuddy\\WorkBuddy.exe")
+        ));
+        // 工具不匹配、路径不匹配都不算命中
+        assert!(!trusted_path_matches(
+            &map,
+            "trae_cn",
+            Path::new("E:\\Apps\\WorkBuddy\\WorkBuddy.exe")
+        ));
+        assert!(!trusted_path_matches(
+            &map,
+            "workbuddy",
+            Path::new("E:\\Apps\\WorkBuddy2\\WorkBuddy.exe")
+        ));
+        // 空白条目不构成信任
+        map.insert("qoder_cn".to_string(), "   ".to_string());
+        assert!(!trusted_path_matches(
+            &map,
+            "qoder_cn",
+            Path::new("/Applications/Qoder.app")
+        ));
+    }
+
+    #[test]
+    fn fingerprint_hashes_file_contents_and_detects_replacement() {
+        use super::client_executable_fingerprint;
+        let dir = std::env::temp_dir().join(format!("qwitch_fp_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("WorkBuddy.exe");
+        std::fs::write(&file, b"hello").unwrap();
+        let hash = client_executable_fingerprint(&file).unwrap();
+        assert_eq!(
+            hash,
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        std::fs::write(&file, b"tampered").unwrap();
+        assert_ne!(client_executable_fingerprint(&file).unwrap(), hash);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn extra_program_files_roots_expand_fixed_drives_and_skip_missing_dirs() {
         use super::extra_program_files_roots;

@@ -330,6 +330,49 @@ pub fn plugin_trust_cancelled(locale: ResolvedLocale) -> &'static str {
     }
 }
 
+/// 自定义客户端路径信任确认对话框的标题与正文。
+pub fn client_path_trust_dialog(
+    locale: ResolvedLocale,
+    display: &str,
+    canonical_path: &str,
+    hash_preview: &str,
+) -> (String, String) {
+    match locale {
+        ResolvedLocale::ZhCn => (
+            "确认信任自定义客户端路径".to_string(),
+            format!(
+                "客户端：{display}\n路径：{canonical_path}\n文件校验：{hash_preview}…\n\n\
+                 该路径不在默认安装位置内。确认后，Qwitch 将在冷切、重启客户端时启动该文件。\n\n\
+                 仅在你确认该文件来源可信、且所在目录未被他人可写时继续。"
+            ),
+        ),
+        ResolvedLocale::ZhTw => (
+            "確認信任自訂用戶端路徑".to_string(),
+            format!(
+                "用戶端：{display}\n路徑：{canonical_path}\n檔案校驗：{hash_preview}…\n\n\
+                 此路徑不在預設安裝位置內。確認後，Qwitch 將在冷切、重新啟動用戶端時啟動該檔案。\n\n\
+                 僅在你確認該檔案來源可信、且所在目錄未被他人可寫時繼續。"
+            ),
+        ),
+        ResolvedLocale::En => (
+            "Trust custom client path".to_string(),
+            format!(
+                "Client: {display}\nPath: {canonical_path}\nFile checksum: {hash_preview}…\n\n\
+                 This path is outside the default install locations. After you confirm, Qwitch will launch this file when switching or restarting the client.\n\n\
+                 Continue only if you trust this file and the directory is not writable by other users."
+            ),
+        ),
+    }
+}
+
+pub fn client_path_trust_cancelled(locale: ResolvedLocale) -> &'static str {
+    match locale {
+        ResolvedLocale::ZhCn => "已取消：未信任该客户端路径",
+        ResolvedLocale::ZhTw => "已取消：未信任該用戶端路徑",
+        ResolvedLocale::En => "Cancelled: client path trust was not granted",
+    }
+}
+
 /// 外部插件安装/覆盖确认对话框的标题与正文。
 #[allow(clippy::too_many_arguments)]
 pub fn plugin_install_dialog(
@@ -707,6 +750,27 @@ mod tests {
                 );
             }
             assert!(!plugin_trust_cancelled(locale).trim().is_empty());
+            assert!(!client_path_trust_cancelled(locale).trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn client_path_trust_dialog_embeds_path_and_checksum_in_every_locale() {
+        for locale in [
+            ResolvedLocale::ZhCn,
+            ResolvedLocale::ZhTw,
+            ResolvedLocale::En,
+        ] {
+            let (title, detail) = client_path_trust_dialog(
+                locale,
+                "WorkBuddy",
+                r"D:\Apps\WorkBuddy\WorkBuddy.exe",
+                "abcdef123456",
+            );
+            assert!(!title.trim().is_empty());
+            assert!(detail.contains("WorkBuddy"));
+            assert!(detail.contains(r"D:\Apps\WorkBuddy\WorkBuddy.exe"));
+            assert!(detail.contains("abcdef123456"));
         }
     }
 

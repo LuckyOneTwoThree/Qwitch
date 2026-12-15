@@ -37,9 +37,11 @@ npm run verify:all                    # 一次跑完下面两段（前端 + Rust
 等价于分开执行：
 
 ```bash
-npm run verify                        # lint + i18n + UI + 文档审计 + 单测 + 构建
+npm run verify                        # lint + i18n + UI + 文档审计 + 错误码文档 + 单测 + 构建
 npm run verify:rust                   # cargo fmt --check + clippy -D warnings + cargo test
 ```
+
+改了词典就会改错误码文档：`npm run docs:i18n` 重新生成 `docs/ERROR_CODES.md` 并把它加进暂存区，`npm run verify` 会校验这一步没漏。
 
 `npm run audit:docs` 会检查：Markdown 相对链接、正文里写死的仓库路径、文档是否在 `docs/INDEX.md` 登记、以及正文是否出现易变数字（命令数 / Agent 数 / schema 版本等）。
 

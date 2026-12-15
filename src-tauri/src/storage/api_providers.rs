@@ -124,7 +124,7 @@ fn build_provider_extra(provider: &ApiProviderRecord) -> HashMap<String, String>
 
 impl QwitchDatabase {
     pub fn list_api_providers(&self) -> Result<Vec<ApiProviderRecord>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, name, preset_id, base_url, wire_protocol, auth_scheme,
                     auth_header_name, extra_headers_json, models_path, manual_models_json,
@@ -140,7 +140,7 @@ impl QwitchDatabase {
     }
 
     pub fn get_api_provider(&self, id: &str) -> Result<Option<ApiProviderRecord>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.query_row(
             "SELECT id, name, preset_id, base_url, wire_protocol, auth_scheme,
                     auth_header_name, extra_headers_json, models_path, manual_models_json,
@@ -254,7 +254,7 @@ impl QwitchDatabase {
             .filter(|s| !s.is_empty());
 
         {
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             conn.execute(
                 "INSERT INTO api_providers (
                     id, name, preset_id, base_url, wire_protocol, auth_scheme,
@@ -330,7 +330,7 @@ impl QwitchDatabase {
 
     pub fn set_api_provider_enabled(&self, id: &str, enabled: bool) -> Result<(), StorageError> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let changed = conn.execute(
             "UPDATE api_providers SET enabled = ?1, updated_at = ?2 WHERE id = ?3",
             params![if enabled { 1 } else { 0 }, now, id],
@@ -357,7 +357,7 @@ impl QwitchDatabase {
             .collect();
         let json = serde_json::to_string(&clean)?;
         {
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             let changed = conn.execute(
                 "UPDATE api_providers SET manual_models_json = ?1, updated_at = ?2 WHERE id = ?3",
                 params![json, now, id],
@@ -379,7 +379,7 @@ impl QwitchDatabase {
     ) -> Result<(), StorageError> {
         let now = Utc::now().to_rfc3339();
         let status = if ok { "ok" } else { "failed" };
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "UPDATE api_providers
              SET last_test_status = ?1,
@@ -394,7 +394,7 @@ impl QwitchDatabase {
     }
 
     pub fn delete_api_provider(&self, id: &str) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         tx.execute(
             "DELETE FROM account_discovered_models WHERE tool_id = ?1",
@@ -427,7 +427,7 @@ impl QwitchDatabase {
         let now = Utc::now().to_rfc3339();
         let extra = build_provider_extra(&provider);
 
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         // 账号、模型缓存与号池成员必须同进同退：否则中途失败会留下「Key 已入库但不参与
         // 调度」的半成品，用户以为加成功了，实际永远拿不到它。
         let tx = conn.unchecked_transaction()?;
@@ -593,7 +593,7 @@ impl QwitchDatabase {
 
         if let Some(ref key_val) = new_key {
             let new_uid_hash = crypto::compute_uid_hash_hmac(master_key, &summary.tool_id, key_val);
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             let dup: Option<String> = conn
                 .query_row(
                     "SELECT id FROM accounts WHERE tool_id = ?1 AND uid_hash = ?2 AND id != ?3",
@@ -614,7 +614,7 @@ impl QwitchDatabase {
             let aad = crypto::credential_aad(&summary.tool_id, &summary.id);
             let encrypted = crypto::encrypt_credential(master_key, &aad, &env)?;
             let masked = mask_api_key(key_val);
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             conn.execute(
                 "UPDATE accounts
                  SET uid_hash = ?1,
@@ -628,7 +628,7 @@ impl QwitchDatabase {
         }
 
         if let Some(lbl) = new_label {
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             conn.execute(
                 "UPDATE accounts SET label = ?1, account_name = ?1, updated_at = ?2 WHERE id = ?3",
                 params![lbl, now, summary.id],
@@ -656,7 +656,7 @@ impl QwitchDatabase {
             }
             let aad = crypto::credential_aad(&acc.tool_id, &acc.id);
             let encrypted = crypto::encrypt_credential(master_key, &aad, &env)?;
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             conn.execute(
                 "UPDATE accounts SET encrypted_credential = ?1 WHERE id = ?2",
                 params![encrypted, acc.id],
@@ -699,7 +699,7 @@ impl QwitchDatabase {
                 }
             }
             let is_anthropic = {
-                let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+                let conn = self.conn();
                 conn.query_row(
                     "SELECT models_json FROM account_discovered_models WHERE account_id = ?1",
                     params![&acc.id],
@@ -770,7 +770,7 @@ impl QwitchDatabase {
                 "openai_chat"
             };
             let scheme = if *is_anthropic { "x_api_key" } else { "bearer" };
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             conn.execute(
                 "INSERT INTO api_providers (
                     id, name, preset_id, base_url, wire_protocol, auth_scheme,
@@ -808,7 +808,7 @@ impl QwitchDatabase {
             };
             let new_aad = crypto::credential_aad(&provider_id, &item.account_id);
             let encrypted = crypto::encrypt_credential(master_key, &new_aad, &item.env)?;
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             conn.execute(
                 "UPDATE accounts
                  SET tool_id = ?1, uid_hash = ?2, encrypted_credential = ?3, updated_at = ?4

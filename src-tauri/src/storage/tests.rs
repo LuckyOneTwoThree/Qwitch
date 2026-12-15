@@ -2240,3 +2240,32 @@ fn schema_snapshots_are_pruned_to_keep_limit() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 锁中毒不能让存储层「永久变砖」。
+///
+/// 现实触发路径：某个持有连接锁的路径 panic（第三方 crate、断言、OOM 边界上的
+/// 代码都可能在持锁时炸）。一旦把中毒当成永久错误，之后每一次读写都返回
+/// LockPoisoned，用户只能重启应用。SQLite 连接本身没有半提交状态，直接接管
+/// 内部值是更合理的处置。
+#[test]
+fn poisoned_connection_lock_is_recovered_instead_of_bricking_storage() {
+    let db = QwitchDatabase::open(&temp_db_path("poison")).expect("open db");
+    db.set_setting("probe", "1").expect("warmup write");
+
+    std::thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            let _guard = db.conn.lock().expect("hold lock");
+            panic!("模拟持锁期间 panic");
+        });
+        assert!(handle.join().is_err(), "子线程应 panic");
+    });
+    assert!(db.conn.lock().is_err(), "锁应处于中毒状态");
+
+    // 关键断言：中毒之后存储层照常可用。
+    assert_eq!(
+        db.get_setting("probe").expect("poisoned lock recovered"),
+        Some("1".to_string())
+    );
+    db.set_setting("probe", "2")
+        .expect("poisoned lock recovered on write");
+}

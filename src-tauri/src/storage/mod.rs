@@ -62,8 +62,6 @@ pub enum StorageError {
     NotFound(String),
     #[error("{0}")]
     Validation(String),
-    #[error("Internal lock poisoned")]
-    LockPoisoned,
 }
 
 /// 幂等添加列：仅吞掉「列已存在」错误，其余真实错误向上传播。
@@ -132,6 +130,19 @@ fn auto_label_meta(label: &str, tool_id: &str, is_auto: bool) -> (Option<String>
 }
 
 impl QwitchDatabase {
+    /// 取连接锁；锁中毒时直接接管内部值继续使用。
+    ///
+    /// 中毒只说明「此前有代码在持锁时 panic 过」，SQLite 本身不会留下半提交状态：
+    /// 单条语句要么已提交要么未提交，`Transaction` 在栈展开时也会回滚。
+    /// 反过来，把中毒当成永久错误会让之后**每一次**存储调用都失败——
+    /// 用户侧表现就是「整个应用突然什么都读不出来，只能重启」。
+    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|poisoned| {
+            eprintln!("[storage] 连接锁曾中毒，已接管连接继续使用");
+            poisoned.into_inner()
+        })
+    }
+
     /// 测试用：持住连接锁一段时间，模拟备份 / 迁移这类长操作。
     ///
     /// 只在测试构建里存在，用于验证「等锁的调用方不会占住 tokio worker」。
@@ -175,7 +186,7 @@ impl QwitchDatabase {
     /// 快照失败只告警不阻断：`init_schema` 全是幂等建表/加列，快照是兜底而非前置条件，
     /// 为它把应用变成不可用得不偿失。
     fn guard_schema_version_and_snapshot(&self) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version > SCHEMA_VERSION {
             return Err(StorageError::Validation(format!(
@@ -256,7 +267,7 @@ impl QwitchDatabase {
     /// 只在 `init_schema` 成功之后调用：中途失败时版本号保持落后，下次启动会重新
     /// 走「快照 + 幂等补齐」，不会把半迁移状态误标成已完成。
     fn stamp_schema_version(&self) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         // PRAGMA 不支持参数绑定；SCHEMA_VERSION 是编译期整数常量，没有注入面。
         conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         Ok(())
@@ -266,9 +277,7 @@ impl QwitchDatabase {
     ///
     /// 由调用方按周期或事件驱动触发；失败不影响业务（返回 bool 供日志）。
     pub fn checkpoint_wal_passive(&self) -> bool {
-        let Ok(conn) = self.conn.lock() else {
-            return false;
-        };
+        let conn = self.conn();
         conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);")
             .is_ok()
     }
@@ -276,15 +285,13 @@ impl QwitchDatabase {
     /// 退出前 TRUNCATE checkpoint：把 WAL 内容全部合并回主库并清空 -wal，
     /// 让下次启动直接读主库，也避免残留的 -wal 长期占用磁盘。
     pub fn checkpoint_wal_truncate(&self) -> bool {
-        let Ok(conn) = self.conn.lock() else {
-            return false;
-        };
+        let conn = self.conn();
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
             .is_ok()
     }
 
     fn init_schema(&self) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute_batch(
             "
             PRAGMA foreign_keys = ON;
@@ -673,7 +680,7 @@ impl QwitchDatabase {
         let now = Utc::now().to_rfc3339();
         let uid_hash = crypto::compute_uid_hash_hmac(master_key, &envelope.tool_id, &envelope.uid);
 
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         // 账号写入与新号自动入池必须在同一事务里：账号行已 INSERT 而池成员行
         // 还没写完时崩溃，新号会一直缺席已配置的号池（下次导入同号走 UPDATE 分支
         // 不会重试入池）。查询/合并可以先于事务进行（只读），事务从首个写入前开启。
@@ -955,7 +962,7 @@ impl QwitchDatabase {
         incoming: &CredentialEnvelope,
     ) -> Result<AccountSummary, StorageError> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
 
         let existing: Option<(String, String, Vec<u8>)> = conn
             .query_row(
@@ -1121,7 +1128,7 @@ impl QwitchDatabase {
             return Ok(false);
         }
 
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let existing: Option<(String, String, Vec<u8>)> = conn
             .query_row(
                 "SELECT tool_id, label, encrypted_credential FROM accounts WHERE id = ?1",
@@ -1187,7 +1194,7 @@ impl QwitchDatabase {
 
     /// 为历史上尚未记录 `account_name` 的账号回填平台原始用户名。
     pub fn backfill_account_names(&self, master_key: &[u8; 32]) -> Result<usize, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, tool_id, encrypted_credential FROM accounts WHERE account_name IS NULL",
         )?;
@@ -1225,7 +1232,7 @@ impl QwitchDatabase {
         alias: &str,
     ) -> Result<AccountSummary, StorageError> {
         {
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             let existing: Option<(String, Vec<u8>)> = conn
                 .query_row(
                     "SELECT tool_id, encrypted_credential FROM accounts WHERE id = ?1",
@@ -1262,7 +1269,7 @@ impl QwitchDatabase {
     pub fn get_account_summary(&self, account_id: &str) -> Result<AccountSummary, StorageError> {
         // 查询收敛在独立作用域（同 list_accounts，避免与 apply 阶段的自锁死）。
         let summary = {
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             let mut stmt = conn.prepare(
                 "SELECT a.id, a.tool_id, a.label, a.uid_masked, a.email_masked, a.status,
                     a.is_active_on_client, a.has_local_snapshot, a.has_api_token,
@@ -1291,7 +1298,7 @@ impl QwitchDatabase {
         tool_id: Option<&str>,
     ) -> Result<Vec<AccountSummary>, StorageError> {
         let results = {
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             let mut results: Vec<AccountSummary> = Vec::new();
 
             if let Some(tid) = tool_id {
@@ -1411,7 +1418,7 @@ impl QwitchDatabase {
         tool_id: &str,
         uid: &str,
     ) -> Result<Option<(String, String)>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let uid_hash = crypto::compute_uid_hash_hmac(master_key, tool_id, uid);
         let found = conn
             .query_row(
@@ -1430,7 +1437,7 @@ impl QwitchDatabase {
     ) -> Result<(AccountSummary, CredentialEnvelope), StorageError> {
         let summary = self.get_account_summary(account_id)?;
         let blob: Vec<u8> = {
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             conn.query_row(
                 "SELECT encrypted_credential FROM accounts WHERE id = ?1",
                 params![account_id],
@@ -1471,7 +1478,7 @@ impl QwitchDatabase {
         }
 
         let updates: Vec<(String, String)> = {
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             let mut stmt =
                 conn.prepare("SELECT id, tool_id, uid_hash, encrypted_credential FROM accounts")?;
             let rows = stmt
@@ -1505,7 +1512,7 @@ impl QwitchDatabase {
         };
 
         if !updates.is_empty() {
-            let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let mut conn = self.conn();
             let tx = conn.transaction()?;
             {
                 let mut upd = tx.prepare("UPDATE accounts SET uid_hash = ?1 WHERE id = ?2")?;
@@ -1545,7 +1552,7 @@ impl QwitchDatabase {
         }
 
         let (updates, failed_ids): (Vec<(String, Vec<u8>)>, Vec<String>) = {
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             let mut stmt =
                 conn.prepare("SELECT id, tool_id, encrypted_credential FROM accounts")?;
             let rows = stmt
@@ -1580,7 +1587,7 @@ impl QwitchDatabase {
         };
 
         if !updates.is_empty() {
-            let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let mut conn = self.conn();
             let tx = conn.transaction()?;
             {
                 let mut upd =
@@ -1612,7 +1619,7 @@ impl QwitchDatabase {
         }
 
         let (account_updates, log_updates) = {
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             let mut acc_stmt =
                 conn.prepare("SELECT id, tool_id, label, encrypted_credential FROM accounts")?;
             let acc_rows = acc_stmt
@@ -1693,7 +1700,7 @@ impl QwitchDatabase {
             }
             // 改用 SQLite 在线 Backup API 生成一致性快照（含 WAL 状态），
             // 避免 WAL 模式下直接 fs::copy 主库文件造成快照不一致/丢 WAL 页。
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             let backup_res = (|| -> Result<(), StorageError> {
                 let mut dest = Connection::open(&backup).map_err(|e| {
@@ -1722,7 +1729,7 @@ impl QwitchDatabase {
 
         // 单事务原子提交数据迁移与完成标记；若事务失败会自动回滚，清理临时备份避免遗留未脱敏数据
         let tx_res: Result<(), StorageError> = (|| {
-            let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let mut conn = self.conn();
             let tx = conn.transaction()?;
             for (id, new_label) in account_updates {
                 tx.execute(
@@ -1761,7 +1768,7 @@ impl QwitchDatabase {
         }
 
         let updates = {
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             let mut updates = Vec::new();
             let mut last_id = 0i64;
             let mut stmt = conn.prepare(
@@ -1787,7 +1794,7 @@ impl QwitchDatabase {
             updates
         };
 
-        let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut conn = self.conn();
         let tx = conn.transaction()?;
         for (id, sanitized) in updates {
             tx.execute(
@@ -1813,7 +1820,7 @@ impl QwitchDatabase {
         &self,
         limit: usize,
     ) -> Result<Vec<crypto::AadBlob>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let lim = limit.max(1) as i64;
         let mut stmt = conn.prepare(
             "SELECT id, tool_id, encrypted_credential FROM accounts ORDER BY updated_at DESC, rowid DESC LIMIT ?1",
@@ -1961,7 +1968,7 @@ impl QwitchDatabase {
         account_id: &str,
         status: AccountStatus,
     ) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let now = Utc::now().to_rfc3339();
         let status_str = serialize_account_status(&status);
         let affected = conn.execute(
@@ -1986,7 +1993,7 @@ impl QwitchDatabase {
             ));
         }
         {
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             let now = Utc::now().to_rfc3339();
             let affected = conn.execute(
                 "UPDATE accounts SET label = ?1, updated_at = ?2 WHERE id = ?3",
@@ -2004,7 +2011,7 @@ impl QwitchDatabase {
         account_id: &str,
         claimed_at: &str,
     ) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let now = Utc::now().to_rfc3339();
         conn.execute(
             "UPDATE accounts SET last_claimed_at = ?1, updated_at = ?2 WHERE id = ?3",
@@ -2018,7 +2025,7 @@ impl QwitchDatabase {
         tool_id: &str,
         active_account_id: &str,
     ) -> Result<(), StorageError> {
-        let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut conn = self.conn();
         let tx = conn.transaction()?;
         tx.execute(
             "UPDATE accounts SET is_active_on_client = 0 WHERE tool_id = ?1",
@@ -2037,7 +2044,7 @@ impl QwitchDatabase {
 
     /// 清除某工具下所有账号的“本机使用中”标记（当本机当前登录账号不在库中时使用）
     pub fn clear_active_on_client(&self, tool_id: &str) -> Result<usize, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let affected = conn.execute(
             "UPDATE accounts SET is_active_on_client = 0 WHERE tool_id = ?1 AND is_active_on_client != 0",
             params![tool_id],
@@ -2047,7 +2054,7 @@ impl QwitchDatabase {
 
     /// 查询某工具当前被标记为“本机使用中”的账号 ID
     pub fn get_active_account_id(&self, tool_id: &str) -> Result<Option<String>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.query_row(
             "SELECT id FROM accounts WHERE tool_id = ?1 AND is_active_on_client != 0 LIMIT 1",
             params![tool_id],
@@ -2058,7 +2065,7 @@ impl QwitchDatabase {
     }
 
     pub fn delete_account(&self, account_id: &str) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         // `account_discovered_models` 没有外键（历史表结构），不显式清会留下孤儿行：
         // 一是白占空间，二是新增同厂商 Key 时会被「继承模型缓存」的查询捞到，
@@ -2090,7 +2097,7 @@ impl QwitchDatabase {
         &self,
         tool_ids: &[String],
     ) -> Result<Vec<String>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let mut ids = Vec::new();
         {
@@ -2119,7 +2126,7 @@ impl QwitchDatabase {
 
     /// 清理某工具的全部账号模型缓存（历史孤儿无外键，清理已移除插件时必须显式删除）。
     pub fn delete_discovered_models_for_tool(&self, tool_id: &str) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "DELETE FROM account_discovered_models WHERE tool_id = ?1",
             params![tool_id],
@@ -2132,7 +2139,7 @@ impl QwitchDatabase {
         account_id: &str,
         snapshot: &QuotaSnapshot,
     ) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let id = Uuid::new_v4().to_string();
         let claim_str = serialize_claim_status(&snapshot.claim_status);
         let buckets_json = serde_json::to_string(&snapshot.buckets)?;

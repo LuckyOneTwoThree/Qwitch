@@ -6,7 +6,7 @@ use rusqlite::params;
 
 impl QwitchDatabase {
     pub fn get_setting(&self, key: &str) -> Result<Option<String>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let val = conn
             .query_row(
                 "SELECT value_json FROM app_settings WHERE key = ?1",
@@ -18,7 +18,7 @@ impl QwitchDatabase {
     }
 
     pub fn set_setting(&self, key: &str, value_json: &str) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let now = Utc::now().to_rfc3339();
         conn.execute(
             "INSERT INTO app_settings (key, value_json, updated_at)
@@ -34,7 +34,7 @@ impl QwitchDatabase {
     where
         F: FnOnce(Option<&str>) -> Result<Option<String>, StorageError>,
     {
-        let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut conn = self.conn();
         let tx = conn.transaction()?;
         let current: Option<String> = tx
             .query_row(

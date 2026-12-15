@@ -138,6 +138,7 @@ pub enum IrPart {
 
 - **绝不复用 `AntiRiskScheduler.queue_lock`**：现有的 `AntiRiskScheduler` 是单队列 + 1.5~3.5s 随机抖动的串行防风控队列（见 [scheduler/mod.rs](../src-tauri/src/scheduler/mod.rs)）。网关长连接 SSE 推理必须并发异步执行，不能被批量签到/查额阻塞，也不能反过来阻塞查额。
 - **共享 `RefreshSingleFlight`**：按 `account_id` 粒度建立内存级异步单飞表 `DashMap<AccountId, Arc<Mutex<()>>>`（或 `tokio::sync::Notify` 广播结果），确保「网关并发请求」与「用户手动刷新额度」同一时刻不会对同一账号发出两次 `refresh_credential`。
+- **锁中毒不封库**：`QwitchDatabase::conn` 在 `Mutex<Connection>` 中毒时直接接管内部值继续用并打一行日志，而不是把中毒升级成永久错误——SQLite 单条语句没有半提交状态，`Transaction` 也会在栈展开时回滚；若按错误处理，一次持锁 panic 之后每次读写都会失败，用户只能重启。回归用例见 `storage::tests::poisoned_connection_lock_is_recovered_instead_of_bricking_storage`。
 - **存储层同步锁不占 worker**：`QwitchDatabase` 内部是一把同步 `Mutex<Connection>`（WAL 下写本来就串行）。网关请求路径上的每一次存储调用——路由快照、候选凭据读取、轨迹 / 统计 / 操作日志写入、账号状态更新、刷新凭据回写——都经 [db_blocking.rs](../src-tauri/src/gateway/db_blocking.rs) 放进 `spawn_blocking`：备份、迁移、批量写入持锁期间，等锁的请求落在阻塞池，worker 始终可调度，正在转发的 SSE 流不会被一起冻住。存储层仍是单连接串行，这一层只保证「等锁不占 worker」；命令层同样通过阻塞池执行存储调用。回归用例见 `gateway::tests::held_db_lock_does_not_freeze_the_runtime`。
 
 ### 3.4 外部插件子进程桥（`src-tauri/src/plugins/subprocess.rs`）

@@ -45,7 +45,7 @@ pub struct StoredCapabilityProbe {
 
 impl QwitchDatabase {
     pub fn list_plugin_states(&self) -> Result<Vec<StoredPluginState>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT plugin_id, kind, source, enabled, added, pinned_hash, overrides_builtin, migrated_from_v1, permissions, installed_at, updated_at
              FROM plugin_states
@@ -74,7 +74,7 @@ impl QwitchDatabase {
     }
 
     pub fn upsert_plugin_state(&self, state: &StoredPluginState) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "INSERT INTO plugin_states
              (plugin_id, kind, source, enabled, added, pinned_hash, overrides_builtin, migrated_from_v1, permissions, installed_at, updated_at)
@@ -117,7 +117,7 @@ impl QwitchDatabase {
         &self,
         plugin_id: &str,
     ) -> Result<Vec<PluginCapability>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let raw: Option<String> = conn
             .query_row(
                 "SELECT permissions FROM plugin_states WHERE plugin_id = ?1",
@@ -138,7 +138,7 @@ impl QwitchDatabase {
     ) -> Result<(), StorageError> {
         let now = Utc::now().to_rfc3339();
         let raw = serde_json::to_string(permissions).unwrap_or_else(|_| "[]".to_string());
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let changed = conn.execute(
             "UPDATE plugin_states SET permissions = ?1, updated_at = ?2 WHERE plugin_id = ?3",
             params![raw, now, plugin_id],
@@ -160,7 +160,7 @@ impl QwitchDatabase {
         enabled: bool,
     ) -> Result<(), StorageError> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "INSERT INTO plugin_states
              (plugin_id, kind, source, enabled, pinned_hash, overrides_builtin, migrated_from_v1, installed_at, updated_at)
@@ -182,7 +182,7 @@ impl QwitchDatabase {
         added: bool,
     ) -> Result<(), StorageError> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "INSERT INTO plugin_states
              (plugin_id, kind, source, enabled, added, pinned_hash, overrides_builtin, migrated_from_v1, installed_at, updated_at)
@@ -197,7 +197,7 @@ impl QwitchDatabase {
     }
 
     pub fn delete_plugin_state(&self, plugin_id: &str) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "DELETE FROM plugin_states WHERE plugin_id = ?1",
             params![plugin_id],
@@ -216,7 +216,7 @@ impl QwitchDatabase {
         enabled: bool,
     ) -> Result<(), StorageError> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "INSERT INTO plugin_builtin_restore (plugin_id, added, enabled, saved_at)
              VALUES (?1, ?2, ?3, ?4)
@@ -239,7 +239,7 @@ impl QwitchDatabase {
         &self,
         plugin_id: &str,
     ) -> Result<Option<(bool, bool)>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let state = tx
             .query_row(
@@ -258,7 +258,7 @@ impl QwitchDatabase {
 
     /// 读取某个方向（egress / ingress）的用户排序；未保存过时返回空数组。
     pub fn list_plugin_orders(&self, direction: &str) -> Result<Vec<String>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT plugin_id FROM plugin_orders WHERE direction = ?1 ORDER BY position ASC",
         )?;
@@ -272,7 +272,7 @@ impl QwitchDatabase {
 
     /// 删除插件在两个方向上的排序记录（移除/卸载后避免留下孤儿数据）。
     pub fn delete_plugin_orders_for(&self, plugin_id: &str) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "DELETE FROM plugin_orders WHERE plugin_id = ?1",
             params![plugin_id],
@@ -286,7 +286,7 @@ impl QwitchDatabase {
         direction: &str,
         ordered_ids: &[String],
     ) -> Result<(), StorageError> {
-        let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut conn = self.conn();
         let tx = conn.transaction()?;
         tx.execute(
             "DELETE FROM plugin_orders WHERE direction = ?1",
@@ -308,7 +308,7 @@ impl QwitchDatabase {
 
     /// 清除某个方向的用户排序，恢复内置默认顺序。
     pub fn clear_plugin_orders(&self, direction: &str) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "DELETE FROM plugin_orders WHERE direction = ?1",
             params![direction],
@@ -321,7 +321,7 @@ impl QwitchDatabase {
         egress_plugin_id: &str,
         model_id: &str,
     ) -> Result<Option<StoredCapabilityProbe>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.query_row(
             "SELECT egress_plugin_id, model_id, probe_json, verified_at, error_summary
              FROM plugin_capability_probes
@@ -345,7 +345,7 @@ impl QwitchDatabase {
         &self,
         egress_plugin_id: Option<&str>,
     ) -> Result<Vec<StoredCapabilityProbe>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let mut out = Vec::new();
         if let Some(pid) = egress_plugin_id {
             let mut stmt = conn.prepare(
@@ -392,7 +392,7 @@ impl QwitchDatabase {
         &self,
         probe: &StoredCapabilityProbe,
     ) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "INSERT INTO plugin_capability_probes
              (egress_plugin_id, model_id, probe_json, verified_at, error_summary)
@@ -417,7 +417,7 @@ impl QwitchDatabase {
         egress_plugin_id: &str,
         model_id: &str,
     ) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "DELETE FROM plugin_capability_probes WHERE egress_plugin_id = ?1 AND model_id = ?2",
             params![egress_plugin_id, model_id],
@@ -430,7 +430,7 @@ impl QwitchDatabase {
         &self,
         egress_plugin_id: &str,
     ) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "DELETE FROM plugin_capability_probes WHERE egress_plugin_id = ?1",
             params![egress_plugin_id],

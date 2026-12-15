@@ -320,7 +320,7 @@ impl QwitchDatabase {
         let aad = crypto::credential_aad(&summary.tool_id, account_id);
         let blob = crypto::encrypt_credential(master_key, &aad, &env)?;
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "UPDATE accounts SET encrypted_credential = ?1, is_active_on_client = 0, updated_at = ?2 WHERE id = ?3",
             params![blob, now, account_id],
@@ -351,7 +351,7 @@ impl QwitchDatabase {
         }
         let now = Utc::now().to_rfc3339();
         let json = serde_json::to_string(models)?;
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "INSERT INTO account_discovered_models (account_id, tool_id, models_json, updated_at)
              VALUES (?1, ?2, ?3, ?4)
@@ -378,7 +378,7 @@ impl QwitchDatabase {
         }
         let now = Utc::now().to_rfc3339();
         let json = serde_json::to_string(&models)?;
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "INSERT INTO account_discovered_models (account_id, tool_id, models_json, updated_at)
              VALUES (?1, ?2, ?3, ?4)
@@ -393,7 +393,7 @@ impl QwitchDatabase {
 
     /// 清空某账号的模型缓存（实时或人工），回到工具级兜底目录。
     pub fn clear_account_models(&self, account_id: &str) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "DELETE FROM account_discovered_models WHERE account_id = ?1",
             params![account_id],
@@ -405,7 +405,7 @@ impl QwitchDatabase {
     /// 注册到进程内 `LIVE_WIRE_IDS` / `LIVE_MODEL_LIMITS` / `LIVE_UPSTREAM_MODEL_NAMES`，
     /// 避免开机自启或托盘直启网关时 Trae `@max` 等路由元信息在打开 UI 前缺失。
     pub fn hydrate_live_model_registries(&self) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT a.tool_id, m.models_json
              FROM account_discovered_models m
@@ -439,7 +439,7 @@ impl QwitchDatabase {
     pub fn load_cached_models_map(
         &self,
     ) -> Result<HashMap<String, Vec<UpstreamModelOption>>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT m.account_id, a.tool_id, m.models_json, m.updated_at
              FROM account_discovered_models m
@@ -620,7 +620,7 @@ impl QwitchDatabase {
             .map(|c| (c.account_id.clone(), c))
             .collect();
 
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let mut pool_stmt = conn.prepare(
             "SELECT id, slug, name, description, scene_tag, strategy, affinity_mode,
                     skip_active_client_account, cooldown_seconds, auto_refresh_on_401,
@@ -864,7 +864,7 @@ impl QwitchDatabase {
             ));
         }
 
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let slug_exists: bool = conn
             .query_row(
                 "SELECT 1 FROM account_pools WHERE slug = ?1",
@@ -966,7 +966,7 @@ impl QwitchDatabase {
     #[allow(clippy::type_complexity)]
     pub fn update_pool(&self, pool_id: &str, patch: &UpdatePoolPatch) -> Result<(), StorageError> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let current: Option<(String, String, String, String, i64, i64, i64, i64, i64)> = conn
             .query_row(
                 "SELECT name, description, strategy, affinity_mode, skip_active_client_account,
@@ -1031,7 +1031,7 @@ impl QwitchDatabase {
     /// 确保内置「默认方案」（`pool-default`）存在；若不存在则自动创建。
     pub fn ensure_default_plan(&self, master_key: &[u8; 32]) -> Result<String, StorageError> {
         {
-            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let conn = self.conn();
             let exists: bool = conn
                 .query_row(
                     "SELECT 1 FROM account_pools WHERE id = ?1",
@@ -1046,7 +1046,7 @@ impl QwitchDatabase {
         }
         let candidates = self.list_upstream_candidates(master_key)?;
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let slug_in_use: bool = conn
             .query_row(
                 "SELECT 1 FROM account_pools WHERE slug = 'default'",
@@ -1206,7 +1206,7 @@ impl QwitchDatabase {
             });
         }
 
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let slug_exists: bool = conn
             .query_row(
                 "SELECT 1 FROM account_pools WHERE slug = ?1",
@@ -1390,7 +1390,7 @@ impl QwitchDatabase {
         // 整段迁移必须原子：新建方案 / 改写绑定 / 删除旧池要么全成，要么全不成。
         // 此前是三段独立事务 + 逐条 upsert_agent_binding，中途崩溃会留下「新方案已建、
         // 旧池仍在」的半成品，下次启动再跑一遍就会重复造方案。这里合并成单个事务。
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
 
         for group in &ordered_groups {
@@ -1617,7 +1617,7 @@ impl QwitchDatabase {
         if pool_id == DEFAULT_PLAN_ID {
             return Err(StorageError::Validation("默认方案不可删除".into()));
         }
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let total_pools: i64 =
             conn.query_row("SELECT COUNT(*) FROM account_pools", [], |r| r.get(0))?;
         if total_pools <= 1 {
@@ -1632,7 +1632,7 @@ impl QwitchDatabase {
 
     pub fn toggle_pool_enabled(&self, pool_id: &str) -> Result<bool, StorageError> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let current: Option<i64> = conn
             .query_row(
                 "SELECT enabled FROM account_pools WHERE id = ?1",
@@ -1657,7 +1657,7 @@ impl QwitchDatabase {
         member_id: &str,
         direction: &str,
     ) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id FROM pool_members WHERE pool_id = ?1 ORDER BY priority ASC, id ASC",
         )?;
@@ -1690,7 +1690,7 @@ impl QwitchDatabase {
     }
 
     pub fn toggle_pool_member(&self, pool_id: &str, member_id: &str) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let current: Option<i64> = conn
             .query_row(
                 "SELECT enabled FROM pool_members WHERE id = ?1 AND pool_id = ?2",
@@ -1780,7 +1780,7 @@ impl QwitchDatabase {
         member_id: &str,
         model_id: &str,
     ) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let row: Option<(String, String)> = conn
             .query_row(
                 "SELECT pm.supported_models_json, a.tool_id
@@ -1828,7 +1828,7 @@ impl QwitchDatabase {
         member_id: &str,
         tier: MemberTier,
     ) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let tool_id: Option<String> = conn
             .query_row(
                 "SELECT a.tool_id FROM pool_members pm
@@ -1858,7 +1858,7 @@ impl QwitchDatabase {
         pool_id: &str,
         model_id: &str,
     ) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let current: Option<i64> = conn
             .query_row(
                 "SELECT enabled FROM pool_model_policies WHERE pool_id = ?1 AND model_id = ?2",
@@ -1892,7 +1892,7 @@ impl QwitchDatabase {
         model_id: &str,
         default_thinking: Option<&str>,
     ) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let affected = conn.execute(
             "UPDATE pool_model_policies SET default_thinking = ?1 WHERE pool_id = ?2 AND model_id = ?3",
             params![default_thinking, pool_id, model_id],
@@ -1914,7 +1914,7 @@ impl QwitchDatabase {
         model_id: &str,
         fallback_model_id: Option<&str>,
     ) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let affected = conn.execute(
             "UPDATE pool_model_policies SET fallback_model_id = ?1 WHERE pool_id = ?2 AND model_id = ?3",
             params![fallback_model_id, pool_id, model_id],
@@ -1942,7 +1942,7 @@ impl QwitchDatabase {
         agent_id: &AgentId,
     ) -> Result<(), StorageError> {
         let dedicated_id = format!("pool-agent-{}", agent_id.as_str());
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         tx.execute(
             "UPDATE pool_members SET supported_models_json = '[]' WHERE pool_id = ?1",
@@ -2160,7 +2160,7 @@ impl QwitchDatabase {
         }
 
         let slug = agent_id.as_str().to_string();
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let slug_in_use: bool = conn
             .query_row(
                 "SELECT 1 FROM account_pools WHERE slug = ?1 AND id != ?2",
@@ -2298,7 +2298,7 @@ impl QwitchDatabase {
             .collect();
         let models_json = serde_json::to_string(&scoped_models)?;
 
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let max_prio: i64 = tx.query_row(
             "SELECT COALESCE(MAX(priority), 0) FROM pool_members WHERE pool_id = ?1",
@@ -2365,7 +2365,7 @@ impl QwitchDatabase {
             )));
         }
 
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let exists: bool = conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM account_pools WHERE id = ?1)",
@@ -2425,7 +2425,7 @@ impl QwitchDatabase {
     /// 清理「已解绑但仍残留旧模型」的 Agent 专属池，以及不可路由工具 `doubaowork` 的残留策略，
     /// 避免重新为该 Agent 勾选 1 个工具的模型时，把休眠池里其他工具的旧模型一并带出。
     pub fn cleanup_unbound_dedicated_pools(&self) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
 
         let mut stmt = tx.prepare("SELECT id FROM account_pools WHERE id LIKE 'pool-agent-%'")?;
@@ -2488,7 +2488,7 @@ impl QwitchDatabase {
 
         let candidates = self.list_upstream_candidates(master_key)?;
         let enabled_set: HashSet<&str> = enabled_account_ids.iter().map(String::as_str).collect();
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
 
         let mut stmt = conn.prepare(
             "SELECT pm.id, pm.account_id, a.tool_id, pm.priority
@@ -2615,7 +2615,7 @@ impl QwitchDatabase {
             .map(|c| (c.account_id.clone(), c))
             .collect();
 
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let max_prio: i64 = tx.query_row(
             "SELECT COALESCE(MAX(priority), 0) FROM pool_members WHERE pool_id = ?1",
@@ -2688,7 +2688,7 @@ impl QwitchDatabase {
     }
 
     pub fn remove_pool_member(&self, pool_id: &str, member_id: &str) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let affected = tx.execute(
             "DELETE FROM pool_members WHERE id = ?1 AND pool_id = ?2",
@@ -2737,7 +2737,7 @@ impl QwitchDatabase {
             .with_timezone(&cst_offset())
             .format("%Y-%m-%d")
             .to_string();
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let row: Option<(i64, i64, i64, Option<String>)> = conn
             .query_row(
                 "SELECT today_requests, today_failovers, cache_hit_rate, stats_date FROM account_pools WHERE id = ?1",
@@ -2774,7 +2774,7 @@ impl QwitchDatabase {
     }
 
     pub fn get_stored_agent_bindings(&self) -> Result<Vec<StoredAgentBinding>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT agent_id, mounted_pool_ids_json, default_model_key, options_json, status, last_hit_at
              FROM agent_bindings",
@@ -2813,7 +2813,7 @@ impl QwitchDatabase {
 
     pub fn upsert_agent_binding(&self, binding: &StoredAgentBinding) -> Result<(), StorageError> {
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "INSERT INTO agent_bindings (
                 agent_id, mounted_pool_ids_json, default_model_key, binding_token_hash,
@@ -2848,7 +2848,7 @@ impl QwitchDatabase {
         original_existed: bool,
         original_content: Option<&[u8]>,
     ) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         // 首次备份后不再覆盖原值 Stash，确保多次切换后仍能还原最初始配置
         let already: bool = conn
             .query_row(
@@ -2885,7 +2885,7 @@ impl QwitchDatabase {
         master_key: &[u8; 32],
         agent_id: &str,
     ) -> Result<Vec<RestoredStashFile>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT file_path, original_existed, original_content_encrypted
              FROM agent_config_stashes WHERE agent_id = ?1",
@@ -2920,7 +2920,7 @@ impl QwitchDatabase {
     }
 
     pub fn delete_agent_stashes(&self, agent_id: &str) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "DELETE FROM agent_config_stashes WHERE agent_id = ?1",
             params![agent_id],
@@ -2929,7 +2929,7 @@ impl QwitchDatabase {
     }
 
     pub fn append_routing_trace(&self, trace: &RoutingTraceItem) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         Self::insert_routing_trace_conn(&conn, trace)
     }
 
@@ -3001,7 +3001,7 @@ impl QwitchDatabase {
         trace_id: &str,
         total_tokens: u64,
     ) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "UPDATE gateway_request_logs SET total_tokens = ?1 WHERE trace_id = ?2",
             params![total_tokens as i64, trace_id],
@@ -3023,7 +3023,7 @@ impl QwitchDatabase {
             RoutingTraceStatus::FailoverSuccess => "failover_success",
             RoutingTraceStatus::Failed => "failed",
         };
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         conn.execute(
             "UPDATE gateway_request_logs SET status = ?1, attempts_json = ?2 WHERE trace_id = ?3",
             params![status_str, attempts_json_for_storage(attempts)?, trace_id],
@@ -3051,7 +3051,7 @@ impl QwitchDatabase {
     }
 
     pub fn list_routing_traces(&self, limit: usize) -> Result<Vec<RoutingTraceItem>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT trace_id, created_at, agent_id, pool_id, pool_name,
                     incoming_protocol, upstream_protocol, requested_model,

@@ -638,7 +638,7 @@ impl QwitchDatabase {
             RoutingTraceStatus::FailoverSuccess => "failover_success",
             RoutingTraceStatus::Failed => "failed",
         };
-        let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(atts) = attempts {
             let att_json = crate::storage::pools::attempts_json_for_storage(atts)?;
@@ -718,7 +718,7 @@ impl QwitchDatabase {
         &self,
         trace: &RoutingTraceItem,
     ) -> Result<(), StorageError> {
-        let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::insert_routing_trace_conn(&tx, trace)?;
         let today = beijing_today();
@@ -878,7 +878,7 @@ impl QwitchDatabase {
             HashMap::new()
         };
 
-        let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         let deleted_daily_rows = tx.execute(
@@ -966,7 +966,7 @@ impl QwitchDatabase {
             .to_string();
         let today_str = today_bj.format("%Y-%m-%d").to_string();
 
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
 
         // 现存账号 / 号池名称映射（用于判断 deleted 与展示最新改名）
         let mut live_accounts: HashMap<String, String> = HashMap::new();
@@ -1510,7 +1510,7 @@ impl QwitchDatabase {
             .format("%Y-%m-%d")
             .to_string();
 
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT date, tool_id, account_label, pool_name, agent_id, model,
                     request_count, success_count, failover_count, failed_count,

@@ -67,7 +67,7 @@ impl QwitchDatabase {
         message_key: Option<&str>,
         message_params: Option<&str>,
     ) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let now = Utc::now().to_rfc3339();
         let err_str = error_code.map(serialize_error_code);
         let message_sanitized = crypto::sanitize_log_message(message_sanitized);
@@ -98,7 +98,7 @@ impl QwitchDatabase {
         offset: u32,
         before_id: Option<i64>,
     ) -> Result<Vec<ActionLogItem>, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let mut clauses: Vec<&'static str> = Vec::new();
         match scope {
             LogScope::Active => clauses.push("archived_at IS NULL"),
@@ -160,7 +160,7 @@ impl QwitchDatabase {
     }
 
     pub fn get_action_log_stats(&self) -> Result<ActionLogStats, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let stats = conn.query_row(
             // 用 COUNT(*) + WHERE 替代单条 SUM(CASE...)：每种子查询都能命中
             // idx_logs_archived_status(archived_at, result_status) 做覆盖扫描，
@@ -229,7 +229,7 @@ impl QwitchDatabase {
         max_age_days: u32,
         max_active_count: u32,
     ) -> Result<usize, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let now = Utc::now();
         let now_str = now.to_rfc3339();
@@ -286,7 +286,7 @@ impl QwitchDatabase {
             }
         }
 
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
         let mut params: Vec<Value> = Vec::new();
         if let Some(p) = leading_param {
             params.push(p);

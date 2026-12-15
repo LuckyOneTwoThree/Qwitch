@@ -1092,7 +1092,7 @@ impl QwitchDatabase {
         mode: BackupMode,
         include_large_snapshots: bool,
     ) -> Result<BackupPayload, BackupError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
 
         // 1. api_providers
         let mut api_stmt = conn.prepare(
@@ -1481,7 +1481,7 @@ impl QwitchDatabase {
             header.backup_mode == BackupMode::DisasterRecovery && !is_same_machine;
         let force_cross_machine = header.backup_mode == BackupMode::Migration || !is_same_machine;
 
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let conn = self.conn();
 
         let mut existing_accounts: HashSet<(String, String)> = HashSet::new();
         {
@@ -1626,7 +1626,7 @@ impl QwitchDatabase {
             header.backup_mode == BackupMode::DisasterRecovery && !is_same_machine;
         let force_cross_machine = header.backup_mode == BackupMode::Migration || !is_same_machine;
 
-        let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut conn = self.conn();
 
         // 1. 目标库非空时生成热备回滚文件 qwitch.db.pre-import.bak
         let existing_total: i64 = conn.query_row(

@@ -803,14 +803,27 @@ impl IngressPlugin for DeclarativeIngressPlugin {
         let stashes = db
             .get_agent_stashes(master_key, &self.id)
             .map_err(|e| e.to_string())?;
-        for item in &stashes {
-            let p = PathBuf::from(&item.file_path);
-            if item.original_existed {
-                if let Some(bytes) = &item.original_content {
-                    write_private_file_atomic(&p, bytes).map_err(|e| e.to_string())?;
+        if stashes.is_empty() {
+            if let Ok(target) = self.target_path(base_dir_override) {
+                if let Ok(raw) = std::fs::read_to_string(&target) {
+                    if !raw.trim().is_empty() {
+                        let keys: Vec<String> = self.spec.patch.set_keys.keys().cloned().collect();
+                        let patched = remove_jsonc_keys_preserving_comments(&raw, &keys)?;
+                        write_private_file_atomic(&target, patched.as_bytes())
+                            .map_err(|e| e.to_string())?;
+                    }
                 }
-            } else {
-                let _ = std::fs::remove_file(&p);
+            }
+        } else {
+            for item in &stashes {
+                let p = PathBuf::from(&item.file_path);
+                if item.original_existed {
+                    if let Some(bytes) = &item.original_content {
+                        write_private_file_atomic(&p, bytes).map_err(|e| e.to_string())?;
+                    }
+                } else {
+                    let _ = std::fs::remove_file(&p);
+                }
             }
         }
         let _ = db.delete_agent_stashes(&self.id);

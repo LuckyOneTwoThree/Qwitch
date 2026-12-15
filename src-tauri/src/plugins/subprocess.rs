@@ -1111,7 +1111,7 @@ impl SubprocessPluginHost {
                                 }
                             }
                         }
-                        return Ok((status, headers, reader, pending));
+                        return Ok((status, headers, reader, pending, false));
                     }
                     Some("chunk") => {
                         if let Some(b64) = ev.get("dataBase64").and_then(Value::as_str) {
@@ -1133,14 +1133,14 @@ impl SubprocessPluginHost {
                         return Err(msg.to_string());
                     }
                     // 插件可能直接以 done 收尾（例如空回复），此时没有 head，按默认 200 处理
-                    Some("done") => return Ok((status, headers, reader, pending)),
+                    Some("done") => return Ok((status, headers, reader, pending, true)),
                     _ => {}
                 }
             }
         })
         .await;
 
-        let (status, headers, mut reader, pending) = match head {
+        let (status, headers, mut reader, pending, saw_done) = match head {
             Ok(Ok(v)) => v,
             Ok(Err(e)) => {
                 let _ = child.start_kill();
@@ -1175,6 +1175,16 @@ impl SubprocessPluginHost {
                     let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
                     return;
                 }
+            }
+            if saw_done {
+                if tokio::time::timeout(Duration::from_secs(2), child.wait())
+                    .await
+                    .is_err()
+                {
+                    let _ = child.start_kill();
+                    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                }
+                return;
             }
             const SUBPROCESS_STREAM_LINE_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
             loop {

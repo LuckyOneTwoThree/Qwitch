@@ -396,6 +396,8 @@ impl BuiltinAgentLogic for CodexDesktopPlugin {
             for line in curr.lines() {
                 let t = line.trim();
                 if !t.starts_with("model_provider = \"qwitch\"")
+                    && !t.starts_with("model = ")
+                    && !t.starts_with("model=")
                     && !t.starts_with("model_catalog_json =")
                     && !t.starts_with("model_catalog_json=")
                 {

@@ -2015,10 +2015,9 @@ fn terminate_windows_process(exe_name: &str) {
 /// 只能依赖进程自身的可执行文件路径；因此**仅在客户端正在运行时**才能完成重启。
 /// 若取不到路径或拉起失败，返回 `Err` 以免前端误以为已重启生效。
 #[cfg(target_os = "windows")]
-pub(crate) fn restart_windows_app(
-    agent_id: TargetAgentId,
+pub(crate) fn restart_windows_exes(
     exe_names: &[&'static str],
-    claude_isolated: bool,
+    extra_args: &[String],
 ) -> Result<(), String> {
     let snap = process_snapshot();
     let Some(exe_name) = exe_names.iter().copied().find(|exe| {
@@ -2049,15 +2048,28 @@ pub(crate) fn restart_windows_app(
     let mut cmd = Command::new(path);
     cmd.env_remove("ELECTRON_RUN_AS_NODE")
         .env_remove("NODE_OPTIONS");
-    if agent_id == TargetAgentId::ClaudeDesktop && claude_isolated {
-        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-            let isolated_dir = PathBuf::from(local_app_data).join("Claude-Qwitch-3p");
-            cmd.arg(format!("--user-data-dir={}", isolated_dir.display()));
-        }
+    for arg in extra_args {
+        cmd.arg(arg);
     }
     cmd.spawn()
         .map_err(|e| format!("重新启动 {exe_name} 失败: {e}"))?;
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn restart_windows_app(
+    agent_id: TargetAgentId,
+    exe_names: &[&'static str],
+    claude_isolated: bool,
+) -> Result<(), String> {
+    let mut extra_args = Vec::new();
+    if agent_id == TargetAgentId::ClaudeDesktop && claude_isolated {
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            let isolated_dir = PathBuf::from(local_app_data).join("Claude-Qwitch-3p");
+            extra_args.push(format!("--user-data-dir={}", isolated_dir.display()));
+        }
+    }
+    restart_windows_exes(exe_names, &extra_args)
 }
 
 pub fn restart_agent_process(

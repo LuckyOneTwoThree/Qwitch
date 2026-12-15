@@ -412,7 +412,39 @@ fn find_macos_keychain_password(service: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
+fn macos_claude_keychain_services() -> Vec<String> {
+    let mut services = Vec::new();
+    let dir_svc =
+        claude_dir_keychain_service(&crate::providers::claude_sub::paths::claude_config_dir());
+    services.push(dir_svc);
+    let legacy = "Claude Code-credentials".to_string();
+    if !services.contains(&legacy) {
+        services.push(legacy);
+    }
+    services
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_claude_keychain_fast() -> Option<String> {
+    let account = std::env::var("USER").unwrap_or_else(|_| "default".to_string());
+    for svc in macos_claude_keychain_services() {
+        if let Ok(entry) = keyring::Entry::new(&svc, &account) {
+            if let Ok(pw) = entry.get_password() {
+                let trimmed = pw.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
 fn read_macos_claude_keychain() -> Option<String> {
+    if let Some(raw) = read_macos_claude_keychain_fast() {
+        return Some(raw);
+    }
     if let Some(raw) = find_macos_keychain_password("Claude Code-credentials") {
         return Some(raw);
     }
@@ -480,18 +512,42 @@ fn build_credentials_json_bytes(cred: &CredentialEnvelope) -> Result<Vec<u8>, Ad
 #[cfg(target_os = "macos")]
 fn write_macos_claude_keychain(raw_json: &str) {
     let account = std::env::var("USER").unwrap_or_else(|_| "default".to_string());
-    let mut cmd = std::process::Command::new("security");
-    cmd.args([
-        "add-generic-password",
-        "-U",
-        "-s",
-        "Claude Code-credentials",
-        "-a",
-        &account,
-        "-w",
-        raw_json,
-    ]);
-    let _ = crate::platform::run_command_with_timeout(cmd, std::time::Duration::from_secs(5));
+    for svc in macos_claude_keychain_services() {
+        if let Ok(entry) = keyring::Entry::new(&svc, &account) {
+            let _ = entry.set_password(raw_json);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn snapshot_macos_claude_keychain() -> Vec<(String, Option<String>)> {
+    let account = std::env::var("USER").unwrap_or_else(|_| "default".to_string());
+    macos_claude_keychain_services()
+        .into_iter()
+        .map(|svc| {
+            let prev = keyring::Entry::new(&svc, &account)
+                .ok()
+                .and_then(|e| e.get_password().ok());
+            (svc, prev)
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn restore_macos_claude_keychain(entries: &[(String, Option<String>)]) {
+    let account = std::env::var("USER").unwrap_or_else(|_| "default".to_string());
+    for (svc, prev) in entries {
+        if let Ok(entry) = keyring::Entry::new(svc, &account) {
+            match prev {
+                Some(pw) => {
+                    let _ = entry.set_password(pw);
+                }
+                None => {
+                    let _ = entry.delete_credential();
+                }
+            }
+        }
+    }
 }
 
 fn read_local_claude_profile_identity() -> (Option<String>, Option<String>) {
@@ -545,7 +601,7 @@ impl ToolAdapter for ClaudeSubAdapter {
     fn detect_local_active_uid(&self, _host: &dyn PlatformHost) -> Option<String> {
         let raw = std::fs::read_to_string(claude_credentials_path()).ok();
         #[cfg(target_os = "macos")]
-        let raw = raw.or_else(read_macos_claude_keychain);
+        let raw = raw.or_else(read_macos_claude_keychain_fast);
         let raw = raw?;
         let mut env = parse_claude_credentials_json(&raw).ok()?;
         enrich_local_identity(&mut env);
@@ -699,7 +755,30 @@ impl ToolAdapter for ClaudeSubAdapter {
         _host: &dyn PlatformHost,
     ) -> Result<SessionBackup, AdapterError> {
         let paths: Vec<PathBuf> = vec![claude_credentials_path()];
-        backup_files(&paths)
+        let backup = backup_files(&paths)?;
+        #[cfg(target_os = "macos")]
+        let backup = {
+            let kc = snapshot_macos_claude_keychain();
+            backup.with_opaque(serde_json::json!({ "macos_keychain": kc }))
+        };
+        Ok(backup)
+    }
+
+    async fn restore_session(
+        &self,
+        _host: &dyn PlatformHost,
+        backup: &SessionBackup,
+    ) -> Result<(), AdapterError> {
+        let res = crate::adapter::restore_files(backup);
+        #[cfg(target_os = "macos")]
+        if let Some(entries) = backup
+            .opaque_payload()
+            .and_then(|v| v.get("macos_keychain"))
+            .and_then(|v| serde_json::from_value::<Vec<(String, Option<String>)>>(v.clone()).ok())
+        {
+            restore_macos_claude_keychain(&entries);
+        }
+        res
     }
 
     async fn apply_session(

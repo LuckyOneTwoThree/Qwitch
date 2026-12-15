@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use chrono::Utc;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use tokio::sync::RwLock;
@@ -12,6 +13,7 @@ use super::adapter::exchange_copilot_token;
 
 #[derive(Clone)]
 struct CachedCopilotToken {
+    oauth_fingerprint: [u8; 32],
     token: String,
     expires_at_secs: i64,
     api_base: String,
@@ -21,6 +23,15 @@ static TOKEN_CACHE: OnceLock<RwLock<HashMap<String, CachedCopilotToken>>> = Once
 
 fn token_cache() -> &'static RwLock<HashMap<String, CachedCopilotToken>> {
     TOKEN_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn token_fingerprint(oauth_token: &str) -> [u8; 32] {
+    Sha256::digest(oauth_token.as_bytes()).into()
+}
+
+pub(crate) async fn invalidate_copilot_token_cache(account_id: &str) {
+    let mut guard = token_cache().write().await;
+    guard.remove(account_id);
 }
 
 pub struct GithubCopilotEgress;
@@ -38,11 +49,12 @@ async fn resolve_copilot_cred(
         _ => return Err("ERR_COPILOT_INVALID_CREDENTIAL".into()),
     };
 
+    let oauth_fp = token_fingerprint(&oauth_token);
     let now = Utc::now().timestamp();
     {
         let guard = token_cache().read().await;
         if let Some(cached) = guard.get(&member.account_id) {
-            if cached.expires_at_secs - now > 60 {
+            if cached.oauth_fingerprint == oauth_fp && cached.expires_at_secs - now > 60 {
                 let mut cloned = cred.clone();
                 if let CredentialPayload::Token { access_token, .. } = &mut cloned.payload {
                     *access_token = cached.token.clone();
@@ -58,6 +70,7 @@ async fn resolve_copilot_cred(
         guard.insert(
             member.account_id.clone(),
             CachedCopilotToken {
+                oauth_fingerprint: oauth_fp,
                 token: short_token.clone(),
                 expires_at_secs,
                 api_base: api_base.clone(),
@@ -105,7 +118,7 @@ impl EgressTransport for GithubCopilotEgress {
     ) -> Result<reqwest::Response, String> {
         let (copilot_cred, endpoint) = resolve_copilot_cred(member, cred).await?;
         let headers = copilot_headers();
-        crate::gateway::send_standard_http_stream(
+        let resp = crate::gateway::send_standard_http_stream(
             member,
             &copilot_cred,
             ir_req,
@@ -119,7 +132,11 @@ impl EgressTransport for GithubCopilotEgress {
                 allow_lan_http: false,
             },
         )
-        .await
+        .await?;
+        if matches!(resp.status().as_u16(), 401 | 403) {
+            invalidate_copilot_token_cache(&member.account_id).await;
+        }
+        Ok(resp)
     }
 
     async fn call_buffered(
@@ -131,7 +148,7 @@ impl EgressTransport for GithubCopilotEgress {
     ) -> Result<(u16, String), String> {
         let (copilot_cred, endpoint) = resolve_copilot_cred(member, cred).await?;
         let headers = copilot_headers();
-        crate::gateway::call_standard_http_buffered(
+        let (status, body) = crate::gateway::call_standard_http_buffered(
             member,
             &copilot_cred,
             ir_req,
@@ -145,6 +162,10 @@ impl EgressTransport for GithubCopilotEgress {
                 allow_lan_http: false,
             },
         )
-        .await
+        .await?;
+        if matches!(status, 401 | 403) {
+            invalidate_copilot_token_cache(&member.account_id).await;
+        }
+        Ok((status, body))
     }
 }

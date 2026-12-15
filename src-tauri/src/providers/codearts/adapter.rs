@@ -1417,7 +1417,7 @@ impl CodeArtsAdapter {
                 !cred.uid.trim().is_empty() && !CredentialEnvelope::is_fallback_uid(&cred.uid);
             let incoming_real = !incoming.uid.trim().is_empty()
                 && !CredentialEnvelope::is_fallback_uid(&incoming.uid);
-            if stored_real && incoming_real && cred.uid != incoming.uid {
+            if !stored_real || !incoming_real || cred.uid != incoming.uid {
                 return Ok(None);
             }
             let (old_tok, old_exp) = match &cred.payload {

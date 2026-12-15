@@ -166,10 +166,15 @@ impl MiniMaxCodePlugin {
         let qwitch_block = Self::build_qwitch_block(exposed, base_url, token);
 
         if let Some(idx) = lines.iter().position(|l| {
+            if l.starts_with(' ') || l.starts_with('\t') {
+                return false;
+            }
             let t = l.trim();
-            !l.starts_with(' ')
-                && !l.starts_with('\t')
-                && (t == "custom_provider:" || t == "custom_provider: {}")
+            let Some(rest) = t.strip_prefix("custom_provider:") else {
+                return false;
+            };
+            let val = rest.split('#').next().unwrap_or("").trim();
+            val.is_empty() || val == "{}" || val == "null" || val == "~"
         }) {
             lines[idx] = "custom_provider:".to_string();
             let block_lines: Vec<String> = qwitch_block.lines().map(str::to_string).collect();
@@ -583,14 +588,25 @@ impl IngressPlugin for MiniMaxCodePlugin {
         let stashes = db
             .get_agent_stashes(master_key, AGENT_ID)
             .map_err(|e| e.to_string())?;
-        for item in &stashes {
-            let p = PathBuf::from(&item.file_path);
-            if item.original_existed {
-                if let Some(bytes) = &item.original_content {
-                    write_private_file_atomic(&p, bytes).map_err(|e| e.to_string())?;
+        if stashes.is_empty() {
+            let (config_path, _) = Self::resolve_config_path(base_dir_override);
+            if let Ok(raw) = std::fs::read_to_string(&config_path) {
+                if !raw.trim().is_empty() {
+                    let stripped = Self::strip_qwitch_from_minimax_yaml(&raw);
+                    write_private_file_atomic(&config_path, stripped.as_bytes())
+                        .map_err(|e| e.to_string())?;
                 }
-            } else {
-                let _ = std::fs::remove_file(&p);
+            }
+        } else {
+            for item in &stashes {
+                let p = PathBuf::from(&item.file_path);
+                if item.original_existed {
+                    if let Some(bytes) = &item.original_content {
+                        write_private_file_atomic(&p, bytes).map_err(|e| e.to_string())?;
+                    }
+                } else {
+                    let _ = std::fs::remove_file(&p);
+                }
             }
         }
         let _ = db.delete_agent_stashes(AGENT_ID);
@@ -620,6 +636,10 @@ impl IngressPlugin for MiniMaxCodePlugin {
                     "/Applications/MiniMax Code.app",
                 );
             }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            super::common::restart_windows_exes(&["MiniMax Code.exe"], &[])?;
         }
         Ok(AGENT_ID.into())
     }

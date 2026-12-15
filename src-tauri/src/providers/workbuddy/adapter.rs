@@ -1280,18 +1280,16 @@ impl WorkBuddyAdapter {
                             if let Some(auth_obj) =
                                 sess.get_mut("auth").and_then(|v| v.as_object_mut())
                             {
-                                if auth_obj.get("accessToken").is_some_and(|v| v.is_string()) {
-                                    auth_obj.insert(
-                                        "accessToken".into(),
-                                        Value::String(access_token.clone()),
-                                    );
-                                }
-                                if auth_obj.get("refreshToken").is_some_and(|v| v.is_string()) {
-                                    auth_obj.insert(
-                                        "refreshToken".into(),
-                                        Value::String(new_refresh.clone()),
-                                    );
-                                }
+                                // 无论旧值是明文还是 $wbEncrypted: 1 对象，刷新后都必须写回新令牌，
+                                // 否则后续冷切桌面端会写回已作废的旧 refreshToken。
+                                auth_obj.insert(
+                                    "accessToken".into(),
+                                    Value::String(access_token.clone()),
+                                );
+                                auth_obj.insert(
+                                    "refreshToken".into(),
+                                    Value::String(new_refresh.clone()),
+                                );
                                 if let Ok(bytes) = serde_json::to_vec(&sess) {
                                     files.insert(AUTH_FILENAME.to_string(), BASE64.encode(bytes));
                                 }

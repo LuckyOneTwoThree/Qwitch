@@ -39,15 +39,18 @@ pub fn validate_plugin_dir(dir: &Path) -> Result<(PluginManifest, String), Strin
     if !is_valid_plugin_id(&manifest.id) {
         return Err(format!("ERR_PLUGIN_ID_ILLEGAL|{}", manifest.id));
     }
-    // 外部插件 ID 归一化（`_` → `-`）后不得与内置 Agent 的绑定令牌 slug 相同：
-    // 令牌按 slug 生成，`claude-desktop` 与内置 `claude_desktop` 会得到同一令牌，
-    // 网关会把该外部入口识别成内置 Agent（无绑定时默认全池），绕过「外部入口必须
-    // 显式挂载」的跨池隔离。精确覆盖内置 ID（下划线形式）属于合法覆盖，不受影响。
-    if crate::domain::TargetAgentId::from_id(&manifest.id).is_none() {
+    // 外部插件 ID 归一化（`_` → `-`）后不得与任何内置 Agent 的绑定令牌 slug 相同：
+    // 令牌按 slug 生成，`claude-desktop` / `claude-code` / `minimax-code` 与内置 ID
+    // 会得到同一令牌，网关会把该外部入口识别成内置 Agent，绕过「外部入口必须显式挂载」
+    // 的跨池隔离。精确覆盖内置 ID（下划线形式）属于合法覆盖，不受影响。
+    let builtin_ids: Vec<String> = crate::plugins::ingress::create_builtin_ingress_plugins()
+        .into_keys()
+        .collect();
+    if !builtin_ids.iter().any(|id| id == &manifest.id) {
         let normalized = manifest.id.replace('_', "-");
-        if crate::domain::TargetAgentId::all()
+        if builtin_ids
             .iter()
-            .any(|agent| agent.as_str().replace('_', "-") == normalized)
+            .any(|id| id.replace('_', "-") == normalized)
         {
             return Err(format!("ERR_PLUGIN_ID_TOKEN_CONFLICT|{}", manifest.id));
         }
@@ -725,6 +728,28 @@ mod tests {
         )
         .unwrap();
         assert!(stage_json_plugin(&sub_path, &root, &builtins).is_err());
+
+        for conflicting in ["claude-code", "minimax-code"] {
+            let conflict_path = root.join(format!("{conflicting}.json"));
+            std::fs::write(
+                &conflict_path,
+                serde_json::json!({
+                    "schemaVersion": 2,
+                    "id": conflicting,
+                    "name": "Conflict",
+                    "version": "0.1.0",
+                    "kind": "ingress",
+                    "transport": "declarative"
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let err = stage_json_plugin(&conflict_path, &root, &builtins).unwrap_err();
+            assert!(
+                err.contains("ERR_PLUGIN_ID_TOKEN_CONFLICT"),
+                "expected ERR_PLUGIN_ID_TOKEN_CONFLICT for {conflicting}, got: {err}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

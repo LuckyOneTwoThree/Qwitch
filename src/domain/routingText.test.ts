@@ -35,4 +35,12 @@ describe("localizeRoutingText", () => {
   it("普通文本（含账号标签）原样返回", () => {
     expect(localizeRoutingText("主力号")).toBe("主力号");
   });
+
+  it("嵌套在原因文本里的带数字 ERR_GATEWAY_* 码也能被本地化", () => {
+    setGlobalLocale("en", false);
+    const rendered = localizeRoutingText("detail: ERR_GATEWAY_REFRESH_401 | ERR_GATEWAY_FAILOVER_429|t1_primary / 15");
+    expect(rendered).not.toContain("ERR_GATEWAY_REFRESH_401");
+    expect(rendered).not.toContain("ERR_GATEWAY_FAILOVER_429");
+    expect(rendered).toContain("T1 primary");
+  });
 });

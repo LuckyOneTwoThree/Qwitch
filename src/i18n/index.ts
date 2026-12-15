@@ -310,12 +310,6 @@ function createBoundHelpers(loc: ResolvedLocale): BoundI18nHelpers {
   };
 }
 
-const HELPERS_BY_LOCALE: Record<ResolvedLocale, BoundI18nHelpers> = {
-  "zh-CN": createBoundHelpers("zh-CN"),
-  "zh-TW": createBoundHelpers("zh-TW"),
-  en: createBoundHelpers("en"),
-};
-
 export interface UseI18nResult extends BoundI18nHelpers {
   locale: LocalePreference;
   resolvedLocale: ResolvedLocale;
@@ -344,14 +338,16 @@ export function useI18n(): UseI18nResult {
     ResolvedLocale,
     string,
   ];
-  const cacheKey = `${locale}|${resolvedLocale}`;
+  // 缓存键必须包含词典就位状态：未加载时按 zh-CN 回落渲染，语言包到位后需产出新引用，
+  // 否则 `useMemo(..., [t])` / `useMemo(..., [resolvedLocale])` 会永久停在回落文案。
+  const loadedFlag = isLocaleLoaded(resolvedLocale) ? "1" : "0";
+  const cacheKey = `${locale}|${resolvedLocale}|${loadedFlag}`;
   let cached = RESULT_CACHE.get(cacheKey);
   if (!cached) {
-    const helpers = HELPERS_BY_LOCALE[resolvedLocale];
     cached = {
       locale,
       resolvedLocale,
-      ...helpers,
+      ...createBoundHelpers(resolvedLocale),
     };
     RESULT_CACHE.set(cacheKey, cached);
   }

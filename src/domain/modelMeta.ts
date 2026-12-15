@@ -68,7 +68,10 @@ function getEffectiveMaxContext(opt: ModelSpecInput): number | undefined {
   return opt.contextWindow;
 }
 
-export function formatModelSpec(opt: ModelSpecInput): string | null {
+export function formatModelSpec(
+  opt: ModelSpecInput,
+  locale?: ResolvedLocale
+): string | null {
   const tiers = opt.contextWindowTiers;
   const maxCtx = getEffectiveMaxContext(opt);
   const out =
@@ -87,16 +90,16 @@ export function formatModelSpec(opt: ModelSpecInput): string | null {
     if (labels.length > 0) {
       const ctxLabels = labels.join(" / ");
       return out
-        ? t("model.spec.tierContextOutput", { labels: ctxLabels, out })
-        : t("model.spec.tierContext", { labels: ctxLabels });
+        ? t("model.spec.tierContextOutput", { labels: ctxLabels, out }, locale)
+        : t("model.spec.tierContext", { labels: ctxLabels }, locale);
     }
   }
 
   const ctx = formatTokenCount(opt.contextWindow);
   if (!ctx) return null;
   return out
-    ? t("model.spec.contextOutput", { ctx, out })
-    : t("model.spec.context", { ctx });
+    ? t("model.spec.contextOutput", { ctx, out }, locale)
+    : t("model.spec.context", { ctx }, locale);
 }
 
 /**
@@ -113,7 +116,7 @@ export function formatModelSpecTitle(
   opt: ModelSpecInput,
   locale?: ResolvedLocale
 ): string | undefined {
-  const spec = formatModelSpec(opt);
+  const spec = formatModelSpec(opt, locale);
   if (!spec) return undefined;
 
   const tiers = opt.contextWindowTiers;
@@ -129,16 +132,16 @@ export function formatModelSpecTitle(
   }
 
   if (opt.contextSource === "meta") {
-    return `${spec}${t("model.spec.sourceMeta")}`;
+    return `${spec}${t("model.spec.sourceMeta", undefined, locale)}`;
   }
   if (opt.contextSource === "live") {
-    return `${spec}${t("model.spec.sourceLive")}`;
+    return `${spec}${t("model.spec.sourceLive", undefined, locale)}`;
   }
   if (opt.contextSource === "manual") {
-    return `${spec}${t("model.spec.sourceManual")}`;
+    return `${spec}${t("model.spec.sourceManual", undefined, locale)}`;
   }
   if (opt.contextSource === "preset") {
-    return `${spec}${t("model.spec.sourcePreset")}`;
+    return `${spec}${t("model.spec.sourcePreset", undefined, locale)}`;
   }
   return spec;
 }

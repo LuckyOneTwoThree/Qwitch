@@ -46,6 +46,13 @@ describe("模型规格格式化", () => {
     expect(
       formatModelSpecTitle({ contextWindow: 1_000_000, contextSource: "meta" })
     ).toContain("models.dev 理论上限");
+    const singleEn = formatModelSpecTitle(
+      { contextWindow: 1_000_000, maxOutputTokens: 131_072, contextSource: "meta" },
+      "en"
+    );
+    expect(singleEn).toContain("context");
+    expect(singleEn).toContain("models.dev");
+    expect(singleEn).not.toMatch(/[\u4e00-\u9fff]/);
 
     // 档位标签按 key 查词典：英文界面不得漏出后端历史行里的中文 label
     const en = formatModelSpecTitle(opt, "en");

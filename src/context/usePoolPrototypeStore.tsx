@@ -1313,8 +1313,16 @@ export function PoolPrototypeProvider({
       for (const key of Array.from(pendingModelWritesRef.current.keys())) {
         if (key.startsWith(planPrefix)) {
           pendingModelWritesRef.current.delete(key);
+        }
+      }
+      for (const key of Array.from(modelWriteGenRef.current.keys())) {
+        if (key.startsWith(planPrefix)) {
           modelWriteGenRef.current.set(key, (modelWriteGenRef.current.get(key) ?? 0) + 1);
         }
+      }
+      if (pendingModelWritesRef.current.size === 0 && modelWriteTimerRef.current !== null) {
+        window.clearTimeout(modelWriteTimerRef.current);
+        modelWriteTimerRef.current = null;
       }
       const target = pools.find((p) => p.id === poolId);
       const remainingPools = pools.filter((p) => p.id !== poolId);
@@ -1345,7 +1353,10 @@ export function PoolPrototypeProvider({
       if (target) {
         notify(t("pool.toast.poolDeleted", { name: target.name }), "warning");
       }
-      void syncWorkspaceCommand("delete_account_pool", { poolId });
+      const inflight = modelFlushPromiseRef.current;
+      void (inflight ? inflight.catch(() => undefined) : Promise.resolve()).then(() =>
+        syncWorkspaceCommand("delete_account_pool", { poolId })
+      );
     },
     [notify, pools, selectedPoolId, syncWorkspaceCommand]
   );const applyAccountPresetModels = useCallback(
@@ -2660,11 +2671,15 @@ export function PoolPrototypeProvider({
       const targetPool = poolsRef.current.find((p) => p.id === poolId);
       if (!targetPool) return;
 
-      // 取消该方案在 250ms 防抖队列中尚未提交的模型写入，防止旧写入回放覆盖清空结果
+      // 取消该方案在 250ms 防抖队列及在途刷新中的模型写入，防止旧写入回放覆盖清空结果
       const keyPrefix = `plan:${poolId}:`;
       for (const key of Array.from(pendingModelWritesRef.current.keys())) {
         if (key.startsWith(keyPrefix)) {
           pendingModelWritesRef.current.delete(key);
+        }
+      }
+      for (const key of Array.from(modelWriteGenRef.current.keys())) {
+        if (key.startsWith(keyPrefix)) {
           modelWriteGenRef.current.set(key, (modelWriteGenRef.current.get(key) ?? 0) + 1);
         }
       }
@@ -2736,7 +2751,10 @@ export function PoolPrototypeProvider({
         "success"
       );
 
-      void syncWorkspaceCommand("clear_plan_config_cmd", { poolId, scope });
+      const inflight = modelFlushPromiseRef.current;
+      void (inflight ? inflight.catch(() => undefined) : Promise.resolve()).then(() =>
+        syncWorkspaceCommand("clear_plan_config_cmd", { poolId, scope })
+      );
     },
     [notify, syncWorkspaceCommand]
   );

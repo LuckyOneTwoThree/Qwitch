@@ -17,8 +17,8 @@ export function localizeRoutingText(raw: string): string {
     .split(" | ")
     .map((segment) => localizeBackendError(segment.trim()))
     .join(" | ");
-  // 兼容嵌套码（如 401 原因里再嵌一个 ERR_GATEWAY_* 码）
-  const rendered = bySegment.replace(/ERR_GATEWAY_[A-Z_]+(?:\|[^|]+)?/g, (token) =>
+  // 兼容嵌套码（如 401 原因里再嵌一个 ERR_GATEWAY_* 码，含带数字的码名）
+  const rendered = bySegment.replace(/ERR_GATEWAY_[A-Z0-9_]+(?:\|[^|]+)?/g, (token) =>
     localizeBackendError(token)
   );
   return rendered.replace(TIER_SLUG, (slug) =>

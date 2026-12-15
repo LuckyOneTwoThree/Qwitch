@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { act, renderHook } from "@testing-library/react";
+import { useMemo } from "react";
+import { describe, expect, it, vi } from "vitest";
 import indexSource from "./index.ts?raw";
 import { ensureLocaleLoaded, isLocaleLoaded, t } from "./index";
 
@@ -17,5 +20,30 @@ describe("词典按语种加载", () => {
     await ensureLocaleLoaded("en");
     expect(isLocaleLoaded("en")).toBe(true);
     expect(t("common.save", undefined, "en")).toMatch(/[A-Za-z]/);
+  });
+
+  it("语言包异步就位后 useI18n() 返回新的 t 引用，使 useMemo 重新计算", async () => {
+    vi.resetModules();
+    const freshI18n = await import("./index");
+    expect(freshI18n.isLocaleLoaded("en")).toBe(false);
+
+    const { result } = renderHook(() => {
+      const { t: translate } = freshI18n.useI18n();
+      const memoized = useMemo(() => translate("common.save"), [translate]);
+      return { translate, memoized };
+    });
+
+    const firstT = result.current.translate;
+    act(() => {
+      freshI18n.setGlobalLocale("en", false);
+    });
+    const loadingT = result.current.translate;
+    await act(async () => {
+      await freshI18n.ensureLocaleLoaded("en");
+    });
+
+    expect(result.current.translate).not.toBe(firstT);
+    expect(result.current.translate).not.toBe(loadingT);
+    expect(result.current.memoized).toMatch(/[A-Za-z]/);
   });
 });

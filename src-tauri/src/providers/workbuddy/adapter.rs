@@ -27,6 +27,7 @@ use crate::platform::PlatformHost;
 const DEFAULT_ENDPOINT: &str = "https://copilot.tencent.com";
 const WEB_AUTH_ORIGIN: &str = "https://www.workbuddy.cn";
 const AUTH_FILENAME: &str = "workbuddy-desktop.info";
+const LOGOUT_MARKER_FILENAME: &str = "workbuddy-desktop.info.logged-out";
 const DECRYPTED_TOKEN_FILE: &str = "decrypted_token.txt";
 /// accessToken 距离过期不足 10 分钟时提前续期
 const REFRESH_SKEW_MS: i64 = 10 * 60 * 1000;
@@ -1334,6 +1335,9 @@ impl ToolAdapter for WorkBuddyAdapter {
 
     fn detect_local_active_uid(&self, host: &dyn PlatformHost) -> Option<String> {
         let auth_dir = host.client_config_dir("workbuddy").ok()?;
+        if auth_dir.join(LOGOUT_MARKER_FILENAME).exists() {
+            return None;
+        }
         let bytes = std::fs::read(auth_dir.join(AUTH_FILENAME)).ok()?;
         let sess = Self::parse_session_json(&bytes).ok()?;
         let uid = sess
@@ -2082,6 +2086,18 @@ impl ToolAdapter for WorkBuddyAdapter {
         };
 
         crate::adapter::write_private_file_atomic(&target, &bytes)?;
+        let logout_marker = auth_dir.join(LOGOUT_MARKER_FILENAME);
+        if let Err(e) = std::fs::remove_file(&logout_marker) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(AdapterError::Unified {
+                    code: UnifiedErrorCode::InternalError,
+                    message: format!(
+                        "ERR_SWITCH_SESSION_CLEANUP_FAILED|{} / {e}",
+                        logout_marker.display()
+                    ),
+                });
+            }
+        }
 
         Ok(())
     }
@@ -2096,7 +2112,10 @@ impl ToolAdapter for WorkBuddyAdapter {
                 code: UnifiedErrorCode::InternalError,
                 message: e.to_string(),
             })?;
-        crate::adapter::backup_files(&[auth_dir.join(AUTH_FILENAME)])
+        crate::adapter::backup_files(&[
+            auth_dir.join(AUTH_FILENAME),
+            auth_dir.join(LOGOUT_MARKER_FILENAME),
+        ])
     }
 }
 
@@ -2524,5 +2543,60 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn logout_marker_is_respected_cleared_on_apply_and_restored_on_rollback() {
+        let adapter = WorkBuddyAdapter::new();
+        let dir =
+            std::env::temp_dir().join(format!("qwitch_wb_logout_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = TempDirHost { root: dir.clone() };
+
+        let prev_sess = serde_json::json!({
+            "account": { "uid": "old_uid" },
+            "auth": { "accessToken": "old-tok" }
+        });
+        std::fs::write(
+            dir.join(AUTH_FILENAME),
+            serde_json::to_vec(&prev_sess).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir.join(LOGOUT_MARKER_FILENAME), b"2026-12-15T00:00:00Z").unwrap();
+
+        assert_eq!(adapter.detect_local_active_uid(&host), None);
+
+        let backup = adapter.backup_session(&host).await.expect("backup");
+        let target_cred = CredentialEnvelope {
+            tool_id: "workbuddy".to_string(),
+            uid: "target_uid".to_string(),
+            display_name: Some("TargetUser".to_string()),
+            display_email: None,
+            payload: CredentialPayload::Token {
+                access_token: "target-tok".to_string(),
+                refresh_token: None,
+                expires_at: None,
+                extra: HashMap::new(),
+            },
+        };
+        adapter
+            .apply_session(&host, &target_cred)
+            .await
+            .expect("apply_session");
+
+        assert!(!dir.join(LOGOUT_MARKER_FILENAME).exists());
+        assert_eq!(
+            adapter.detect_local_active_uid(&host).as_deref(),
+            Some("target_uid")
+        );
+
+        adapter
+            .restore_session(&host, &backup)
+            .await
+            .expect("restore_session");
+        assert!(dir.join(LOGOUT_MARKER_FILENAME).exists());
+        assert_eq!(adapter.detect_local_active_uid(&host), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

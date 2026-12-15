@@ -1049,25 +1049,54 @@ pub async fn claim_daily_batch(
         };
 
         let outcome = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(async {
-            // 按「是否需要冷切桌面端」分流：豆包等签到绑定本机在登账号的工具，
-            // 必须串行冷切后领取；其余纯网络工具沿用现有并发批处理。
+            // 按「是否需要冷切桌面端」分流，并在各自组内按用户设置的 egress 插件顺序排序
+            // （未自定义时沿用 providers::ALL 默认顺序，同工具内保持原有账号顺序）：
+            // 豆包等签到绑定本机在登账号的工具必须串行冷切后领取；其余纯网络工具沿用并发批处理。
             let (switch_ids, network_ids): (Vec<String>, Vec<String>) = {
-                let mut switch_ids = Vec::new();
-                let mut network_ids = Vec::new();
+                let mut switch_entries: Vec<(String, String)> = Vec::new();
+                let mut network_entries: Vec<(String, String)> = Vec::new();
                 for id in &account_ids {
-                    let needs_switch = db
+                    let (tool_id, needs_switch) = db
                         .get_account_summary(id)
                         .ok()
-                        .and_then(|s| adapters.get(&s.tool_id).cloned())
-                        .map(|a| a.manifest().capabilities.claim_requires_client_switch)
-                        .unwrap_or(false);
+                        .map(|s| {
+                            let sw = adapters
+                                .get(&s.tool_id)
+                                .map(|a| a.manifest().capabilities.claim_requires_client_switch)
+                                .unwrap_or(false);
+                            (s.tool_id, sw)
+                        })
+                        .unwrap_or_else(|| (String::new(), false));
                     if needs_switch {
-                        switch_ids.push(id.clone());
+                        switch_entries.push((id.clone(), tool_id));
                     } else {
-                        network_ids.push(id.clone());
+                        network_entries.push((id.clone(), tool_id));
                     }
                 }
-                (switch_ids, network_ids)
+                let mut default_egress_ids: Vec<String> = crate::providers::all()
+                    .iter()
+                    .map(|p| p.id.to_string())
+                    .collect();
+                let mut extra_ids: Vec<String> = adapters
+                    .keys()
+                    .filter(|id| !default_egress_ids.iter().any(|d| d == *id))
+                    .cloned()
+                    .collect();
+                extra_ids.sort();
+                default_egress_ids.extend(extra_ids);
+                let stored_egress_order = db.list_plugin_orders("egress").unwrap_or_default();
+                (
+                    sort_claim_entries_by_egress_order(
+                        switch_entries,
+                        &default_egress_ids,
+                        &stored_egress_order,
+                    ),
+                    sort_claim_entries_by_egress_order(
+                        network_entries,
+                        &default_egress_ids,
+                        &stored_egress_order,
+                    ),
+                )
             };
 
             struct ChainedClaimSink<'a>(&'a AppHandle);
@@ -1171,6 +1200,23 @@ pub async fn claim_daily_batch(
     Ok(())
 }
 
+fn sort_claim_entries_by_egress_order(
+    mut entries: Vec<(String, String)>,
+    default_egress_ids: &[String],
+    stored_egress_order: &[String],
+) -> Vec<String> {
+    let rank_map = crate::plugins::order::order_index(default_egress_ids, stored_egress_order);
+    entries.sort_by_key(|(_, tool_id)| {
+        let canonical = crate::providers::canonical_id(tool_id);
+        rank_map
+            .get(canonical)
+            .or_else(|| rank_map.get(tool_id.as_str()))
+            .copied()
+            .unwrap_or(u32::MAX)
+    });
+    entries.into_iter().map(|(id, _)| id).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1231,5 +1277,44 @@ mod tests {
         );
 
         let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn claim_entries_follow_egress_order_and_keep_within_tool_order() {
+        let default_ids: Vec<String> = crate::providers::all()
+            .iter()
+            .map(|p| p.id.to_string())
+            .chain(["ext_plugin".to_string()])
+            .collect();
+
+        let entries = vec![
+            ("c1".into(), "codearts".into()),
+            ("w1".into(), "workbuddy".into()),
+            ("w2".into(), "workbuddy".into()),
+            ("t1".into(), "trae_cn".into()),
+            ("q1".into(), "qoder".into()),
+            ("e1".into(), "ext_plugin".into()),
+            ("u1".into(), "unknown_tool".into()),
+        ];
+
+        // 1. 未自定义排序时：按 providers::ALL（trae_cn -> workbuddy -> qoder_cn -> ... -> codearts -> ext_plugin）
+        let default_sorted = sort_claim_entries_by_egress_order(entries.clone(), &default_ids, &[]);
+        assert_eq!(
+            default_sorted,
+            vec!["t1", "w1", "w2", "q1", "c1", "e1", "u1"]
+        );
+
+        // 2. 自定义 egress 排序时：按用户排序优先，同工具内保持原序，别名映射至规范厂商位次，未知工具排末尾
+        let stored = vec![
+            "workbuddy".into(),
+            "ext_plugin".into(),
+            "qoder_cn".into(),
+            "trae_cn".into(),
+        ];
+        let custom_sorted = sort_claim_entries_by_egress_order(entries, &default_ids, &stored);
+        assert_eq!(
+            custom_sorted,
+            vec!["w1", "w2", "e1", "q1", "t1", "c1", "u1"]
+        );
     }
 }

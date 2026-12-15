@@ -5,7 +5,7 @@
 // 存量登记在册，只许减少；新增必须走 ERR_* 码 / 原生词典 / 前端词典。
 //
 // 允许类别（与 docs/I18N_GUIDE.md §3 的例外一致）：
-//   1. 测试代码：#[cfg(test)] 项、*_tests.rs / tests.rs、probe_support.rs；
+//   1. 测试代码：#[cfg(test)] 项、*_tests.rs / tests.rs、`tests/` 目录、probe_support.rs；
 //   2. 内部日志：eprintln! / println! / log:: / tracing:: 等宏的实参；
 //   3. 原生层词典：src-tauri/src/i18n.rs（托盘菜单 / 信任对话框的三语文案）；
 //   4. 解析关键字：与上游原文做 contains / starts_with / == 等比较或替换的字面量。
@@ -50,7 +50,10 @@ const MATCH_TOKENS = [
   "regex::",
 ];
 
-const isTestFile = (name) => /(^|_)tests?\.rs$/.test(name);
+// 测试文件判定：`*_tests.rs` / `tests.rs`，以及 `.../tests/` 目录下的任意文件
+// （测试体量够大时会按主题拆成 `tests/<topic>.rs`，它们同属测试代码）。
+const isTestFile = (rel) =>
+  /(^|_)tests?\.rs$/.test(path.basename(rel)) || /(^|\/)tests\//.test(rel);
 
 function collect(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -209,7 +212,7 @@ for (const file of files) {
   const source = fs.readFileSync(file, "utf8");
   const { masked, literals } = scan(source);
   const regions = testRegions(masked);
-  const fileIsTest = isTestFile(path.basename(file)) || path.basename(file) === "probe_support.rs";
+  const fileIsTest = isTestFile(rel) || path.basename(file) === "probe_support.rs";
   for (const lit of literals) {
     if (!CJK.test(lit.text)) continue;
     if (fileIsTest || inRegions(regions, lit.start)) {

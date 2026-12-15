@@ -56,7 +56,7 @@ ERR_<CODE>|<detail>     // | 后是技术细节
 
 `scripts/rust-i18n-audit.mjs` 扫描 `src-tauri/src` 的中文字面量，允许类别只有四类：
 
-1. 测试代码（`#[cfg(test)]` 项、`*_tests.rs` / `tests.rs`、`probe_support.rs`）；
+1. 测试代码（`#[cfg(test)]` 项、`*_tests.rs` / `tests.rs`、`tests/` 目录下的主题文件、`probe_support.rs`）；
 2. 日志宏实参（`eprintln!` / `println!` / `log::` / `tracing!` 等）；
 3. 原生层词典 `src-tauri/src/i18n.rs`（托盘菜单 / 信任对话框）；
 4. 与上游原文做比较或替换的解析关键字（`.contains(` / `.starts_with(` / `==` 等）。

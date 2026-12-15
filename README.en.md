@@ -31,8 +31,8 @@ Accounts, credentials, usage metrics, and logs stay on your machine—encrypted 
 </details>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/dashboard-dark.png?v=2">
-  <img src="docs/assets/screenshots/dashboard-light.png?v=2" width="900" alt="Qwitch main window: account quotas, daily check-in status, and desktop account switching">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/dashboard-dark.png?v=3">
+  <img src="docs/assets/screenshots/dashboard-light.png?v=3" width="900" alt="Qwitch main window: account quotas, daily check-in status, and desktop account switching">
 </picture>
 
 <p align="center"><sub>Main window · Account quotas and daily check-in overview (follows system light/dark theme)</sub></p>
@@ -118,8 +118,8 @@ Desktop switching is transactional: stop client → encrypt & back up current se
 - Changing the gateway port offers one-click restart for running wired Agents (uninstalled clients hide the restart button).
 
 <p align="center">
-  <img src="docs/assets/screenshots/agents-dark.png?v=2" alt="Agent wiring and pool scheduling: Agent list on the left, subscription selector and model toggles on the right" />
-  <br><sub>Agent wiring &amp; scheduling · Model plans can be copied or synced across subscriptions</sub>
+  <img src="docs/assets/screenshots/agents-dark.png?v=3" alt="Agent wiring: Agent list on the left, bound routing schemes, model selection, and config drift repair on the right" />
+  <br><sub>Agent wiring &amp; scheduling · Left: Agent list; right: scheme workspace (one scheme shareable by multiple Agents), with model selection and config drift repair</sub>
 </p>
 
 ### Plugin Extensions (V2 Architecture)
@@ -146,8 +146,8 @@ The Routing view also embeds a **Gateway Usage & Performance Dashboard**:
 Built-in connectivity probes—direct pass, injected 429, injected 401 refresh, and consecutive same-session bursts—let you verify cooldown failover and cache affinity. For deep debugging, set `QWITCH_TRACE_TRAE_RAW` locally to dump raw upstream event streams (contains full conversation payloads; temporary local use only).
 
 <p align="center">
-  <img src="docs/assets/screenshots/routing-dark.png?v=2" alt="Routing observability: request list, KPI bar, and hop-by-hop decision timeline" />
-  <br><sub>Routing observability · Request ledger, hop-by-hop timeline, and gateway usage &amp; performance dashboard</sub>
+  <img src="docs/assets/screenshots/routing-dark.png?v=3" alt="Routing observability: success &amp; failover overview, request ledger, and per-request hop-by-hop decision timeline" />
+  <br><sub>Routing observability · Success / failover overview, request ledger, and hop-by-hop timeline (incl. 429 cooldown switching); usage &amp; performance dashboard lives in the "Usage &amp; Performance" tab</sub>
 </p>
 
 ### Encrypted Backup & Cross-Machine Migration
@@ -167,15 +167,15 @@ Closing the main window minimizes to the system tray by default. Left-click open
 
 | Accounts & Check-in (Light) | Accounts & Check-in (Dark) | Agent Wiring (Dark) |
 | :---: | :---: | :---: |
-| <img src="docs/assets/screenshots/tray-light.png?v=2" width="240" alt="Tray Accounts & Check-in Light" /> | <img src="docs/assets/screenshots/tray-dark.png?v=2" width="240" alt="Tray Accounts & Check-in Dark" /> | <img src="docs/assets/screenshots/tray-agents-dark.png?v=2" width="240" alt="Tray Agent Wiring Dark" /> |
+| <img src="docs/assets/screenshots/tray-light.png?v=3" width="240" alt="Tray Accounts & Check-in Light" /> | <img src="docs/assets/screenshots/tray-dark.png?v=3" width="240" alt="Tray Accounts & Check-in Dark" /> | <img src="docs/assets/screenshots/tray-agents-dark.png?v=3" width="240" alt="Tray Agent Wiring Dark" /> |
 
 ### Settings & Environment
 
 Organized into 5 tabs (**General**, **Automation**, **Client Environment**, **Plugins**, **About & Updates**) with clear instant-effect vs. explicit-save badges: language (Simplified Chinese / Traditional Chinese / English / Follow System—covering UI, 604 structured backend error codes, audit logs, native tray menu, and OS dialogs), theme, close behavior, launch at login, encrypted backup & migration, gateway port, auto-refresh, auto check-in (dedicated Danger Zone confirmation), log retention, custom client paths, Plugin Center, and updates. Changing the gateway port checks port availability first and syncs all wired Agents.
 
 <p align="center">
-  <img src="docs/assets/screenshots/settings-dark.png?v=2" alt="Settings & Environment: theme, language, gateway port, port check, and client paths" />
-  <br><sub>Settings &amp; Environment · Five sections, with backup &amp; migration, port conflict checks, and Plugin Center</sub>
+  <img src="docs/assets/screenshots/settings-dark.png?v=3" alt="Settings & Environment: General & Appearance section with theme, language, and close-window behavior" />
+  <br><sub>Settings &amp; Environment · Five sections (General, Automation, Client Environment, Plugins, About &amp; Updates); shown: General &amp; Appearance</sub>
 </p>
 
 <details>
@@ -237,7 +237,7 @@ Notes:
 <details>
 <summary>API Assets view: Provider directory + details (dark)</summary>
 
-<img src="docs/assets/screenshots/api-assets-dark.png?v=2" alt="API Assets view: provider directory on the left, keys, models, and endpoints on the right" />
+<img src="docs/assets/screenshots/api-assets-dark.png?v=3" alt="API Assets view: provider directory on the left, keys, models, and endpoints on the right" />
 
 </details>
 
@@ -444,7 +444,7 @@ Every backend IPC command is declared in `lib.rs` (`generate_handler!`) and expl
 
 ## Current Limitations
 
-- UI screenshots are from an earlier browser mock preview using sample accounts and quotas; refreshed screenshots for newer views (Onboarding, Usage Dashboard, Backup & Migration, and newly added tools/Agents) are pending a follow-up pass.
+- UI screenshots are from the current version's browser mock preview; accounts, quotas, and routing data are all sample data. Interactive flows such as first-run onboarding and backup &amp; migration are not captured separately.
 - macOS and Windows installers are unsigned; first launch requires manual approval.
 - Cross-protocol incremental streaming for OpenAI Responses is **on by default** (so Codex Desktop receives the body chunk by chunk instead of one buffered dump at the end); set `QWITCH_GATEWAY_RESPONSES_STREAMING=0` to temporarily fall back to buffered mode.
 - The private SSE upstreams of Trae CN / Qoder CN are likewise **converted frame by frame by default**: the gateway turns upstream events into standard chunks as they arrive, so the body streams incrementally. Set `QWITCH_GATEWAY_PRIV_STREAMING=0` to temporarily fall back to buffered mode if the upstream protocol changes.

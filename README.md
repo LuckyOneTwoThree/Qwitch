@@ -33,8 +33,8 @@
 </details>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/dashboard-dark.png?v=2">
-  <img src="docs/assets/screenshots/dashboard-light.png?v=2" width="900" alt="Qwitch 主窗口：账号额度、签到状态与桌面登录切换">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/dashboard-dark.png?v=3">
+  <img src="docs/assets/screenshots/dashboard-light.png?v=3" width="900" alt="Qwitch 主窗口：账号额度、签到状态与桌面登录切换">
 </picture>
 
 <p align="center"><sub>主窗口 · 账号额度与签到总览（跟随系统明暗主题）</sub></p>
@@ -120,8 +120,8 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 - 修改网关端口后可一键重启正在运行的客户端；未安装的客户端不显示重启按钮。
 
 <p align="center">
-  <img src="docs/assets/screenshots/agents-dark.png?v=2" alt="Agent 接入与号池调度：左侧 Agent 列表，右侧订阅工具下拉与模型勾选" />
-  <br><sub>Agent 接入与号池调度 · 模型方案可按订阅复制 / 同步</sub>
+  <img src="docs/assets/screenshots/agents-dark.png?v=3" alt="Agent 接入与调度：左侧 Agent 列表，右侧绑定调度方案、模型勾选与配置漂移修复" />
+  <br><sub>Agent 接入与调度 · 左侧 Agent 列表，右侧方案工作区（一份方案可被多个 Agent 共用），含模型勾选与配置漂移修复</sub>
 </p>
 
 ### 插件扩展（V2 架构）
@@ -148,8 +148,8 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 内置连通性测试：正常直连、注入 429、注入 401 刷新、同会话连续发包，用来确认冷却跳过与缓存亲和。排障可设 `QWITCH_TRACE_TRAE_RAW` 落上游原始事件流（含完整对话，仅本地临时开启）。
 
 <p align="center">
-  <img src="docs/assets/screenshots/routing-dark.png?v=2" alt="路由观测：请求列表、KPI 统计与单条请求的决策链路" />
-  <br><sub>路由观测 · 请求明细、每一跳决策链路与网关用量性能看板</sub>
+  <img src="docs/assets/screenshots/routing-dark.png?v=3" alt="路由观测：成功率与 Failover 概览、请求流水列表与单条请求的逐跳决策链路" />
+  <br><sub>路由观测 · 成功率 / Failover 概览、请求流水与每一跳决策链路（含 429 冷却切换）；用量与性能看板在「用量与性能」页签</sub>
 </p>
 
 ### 加密备份与跨机迁移
@@ -169,15 +169,15 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 
 | 账号与签到（浅色） | 账号与签到（深色） | Agent 接入（深色） |
 | :---: | :---: | :---: |
-| <img src="docs/assets/screenshots/tray-light.png?v=2" width="240" alt="托盘账号与签到 浅色" /> | <img src="docs/assets/screenshots/tray-dark.png?v=2" width="240" alt="托盘账号与签到 深色" /> | <img src="docs/assets/screenshots/tray-agents-dark.png?v=2" width="240" alt="托盘 Agent 接入 深色" /> |
+| <img src="docs/assets/screenshots/tray-light.png?v=3" width="240" alt="托盘账号与签到 浅色" /> | <img src="docs/assets/screenshots/tray-dark.png?v=3" width="240" alt="托盘账号与签到 深色" /> | <img src="docs/assets/screenshots/tray-agents-dark.png?v=3" width="240" alt="托盘 Agent 接入 深色" /> |
 
 ### 设置与环境
 
 设置页按 5 个分区组织（常规 / 自动化 / 客户端环境 / 插件中心 / 关于与更新），清晰区分「即时生效」与「需保存生效」项：语言（简中 / 繁中 / English / 跟随系统，全链路覆盖界面、604 条后端错误码、审计日志、托盘与系统弹窗）、主题、关闭窗口行为、开机自启、加密备份与迁移、网关端口、自动刷新、自动签到（独立危险操作区二次确认）、日志保留、客户端路径、插件中心与版本更新。改端口会先检测占用，成功后同步所有已挂载 Agent。
 
 <p align="center">
-  <img src="docs/assets/screenshots/settings-dark.png?v=2" alt="设置与环境：主题、语言、网关端口、占用检测与客户端路径" />
-  <br><sub>设置与环境 · 五个分区，包含备份迁移、端口占用检测与插件中心</sub>
+  <img src="docs/assets/screenshots/settings-dark.png?v=3" alt="设置与环境：常规与外观分区，主题、外观、语言与关闭窗口行为" />
+  <br><sub>设置与环境 · 五个分区（常规与外观、自动化、客户端环境、插件中心、关于与更新），图示为「常规与外观」</sub>
 </p>
 
 <details>
@@ -239,7 +239,7 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 <details>
 <summary>API 资产页：厂商目录 + 详情（深色）</summary>
 
-<img src="docs/assets/screenshots/api-assets-dark.png?v=2" alt="API 资产页：左侧厂商目录，右侧当前厂商的 Key、模型与端点配置" />
+<img src="docs/assets/screenshots/api-assets-dark.png?v=3" alt="API 资产页：左侧厂商目录，右侧当前厂商的 Key、模型与端点配置" />
 
 </details>
 
@@ -455,7 +455,7 @@ Qwitch/
 
 ## 当前限制
 
-- 文中界面截图取自早期版本的浏览器 Mock 预览，账号与额度均为示例数据，部分新界面（首次引导、用量看板、备份迁移、新增工具/Agent）截图待后续同步。
+- 文中界面截图取自当前版本的浏览器 Mock 预览，账号、额度与路由数据均为示例数据；首次引导、备份迁移等交互流程未单独截图。
 - macOS / Windows 安装包均未签名，首次打开需手动放行。
 - OpenAI Responses 的跨协议增量流式**默认开启**（Codex 桌面版因此能逐块收到正文，而不是等整轮生成完再一次性下发）；需要临时退回整段缓冲时设置 `QWITCH_GATEWAY_RESPONSES_STREAMING=0`。
 - Trae CN / Qoder CN 的私有 SSE 上游同样**默认逐帧转换**：网关边收上游事件边转成标准 chunk，正文按增量下发。上游协议变动时可设 `QWITCH_GATEWAY_PRIV_STREAMING=0` 临时退回整段缓冲。

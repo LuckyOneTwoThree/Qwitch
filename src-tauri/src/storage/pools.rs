@@ -295,7 +295,7 @@ impl QwitchDatabase {
         let (summary, mut env) = self.get_account_credential(master_key, account_id)?;
         if summary.tool_id != "codearts" {
             return Err(StorageError::Validation(
-                "仅「码道 CodeArts」账号需要签发独立 OAuth 隔离授权".into(),
+                "ERR_CODEARTS_OAUTH_ISOLATION_REQUIRED".into(),
             ));
         }
         match &mut env.payload {
@@ -312,7 +312,7 @@ impl QwitchDatabase {
             }
             CredentialPayload::Cookies { .. } => {
                 return Err(StorageError::Validation(
-                    "Cookie 凭据不支持切换为独立 OAuth 隔离".into(),
+                    "ERR_COOKIE_CREDENTIAL_NO_OAUTH_ISOLATION".into(),
                 ));
             }
         }
@@ -346,7 +346,7 @@ impl QwitchDatabase {
             .all(|m| matches!(m.source.as_str(), "live" | "client"))
         {
             return Err(StorageError::Validation(
-                "拒绝写入非权威来源的模型目录（source 必须为 live / client）".into(),
+                "ERR_MODEL_CATALOG_SOURCE_REJECTED".into(),
             ));
         }
         let now = Utc::now().to_rfc3339();
@@ -860,7 +860,7 @@ impl QwitchDatabase {
 
         if built_members.is_empty() {
             return Err(StorageError::Validation(
-                "号池至少需要 1 个有效可用账号成员".into(),
+                "ERR_POOL_NEEDS_ACTIVE_MEMBER".into(),
             ));
         }
 
@@ -1107,7 +1107,7 @@ impl QwitchDatabase {
     ) -> Result<AccountPool, StorageError> {
         let trimmed_name = name.trim();
         if trimmed_name.is_empty() {
-            return Err(StorageError::Validation("方案名称不能为空".into()));
+            return Err(StorageError::Validation("ERR_PLAN_NAME_REQUIRED".into()));
         }
         let candidates = self.list_upstream_candidates(master_key)?;
         let source_pool = match source_pool_id.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1615,13 +1615,15 @@ impl QwitchDatabase {
 
     pub fn delete_pool(&self, pool_id: &str) -> Result<(), StorageError> {
         if pool_id == DEFAULT_PLAN_ID {
-            return Err(StorageError::Validation("默认方案不可删除".into()));
+            return Err(StorageError::Validation(
+                "ERR_PLAN_DEFAULT_UNDELETABLE".into(),
+            ));
         }
         let conn = self.conn();
         let total_pools: i64 =
             conn.query_row("SELECT COUNT(*) FROM account_pools", [], |r| r.get(0))?;
         if total_pools <= 1 {
-            return Err(StorageError::Validation("至少需保留 1 个方案".into()));
+            return Err(StorageError::Validation("ERR_PLAN_LAST_REMAINING".into()));
         }
         let affected = conn.execute("DELETE FROM account_pools WHERE id = ?1", params![pool_id])?;
         if affected == 0 {
@@ -1804,9 +1806,7 @@ impl QwitchDatabase {
             .collect();
         if let Some(pos) = models.iter().position(|m| m == &norm_id) {
             if models.len() <= 1 {
-                return Err(StorageError::Validation(
-                    "每个账号成员至少需保留 1 个服务模型；若不再需要请移出该账号".into(),
-                ));
+                return Err(StorageError::Validation("ERR_MEMBER_NEEDS_MODEL".into()));
             }
             models.remove(pos);
         } else {
@@ -1843,7 +1843,7 @@ impl QwitchDatabase {
         };
         if tid == "custom_api_key" && tier != MemberTier::T3Fallback {
             return Err(StorageError::Validation(
-                "按量计费 API Key 已强制锁定在 T3 兜底档，防止误抢免费订阅流量".into(),
+                "ERR_API_MEMBER_TIER_LOCKED".into(),
             ));
         }
         conn.execute(
@@ -3312,7 +3312,10 @@ mod tests {
         let err = db
             .update_pool_member_tier(&pool_id, &legacy_member.id, MemberTier::T1Primary)
             .expect_err("旧按量 Key 不应允许设为 T1");
-        assert!(format!("{err:?}").contains("T3"), "{err:?}");
+        assert!(
+            format!("{err:?}").contains("ERR_API_MEMBER_TIER_LOCKED"),
+            "{err:?}"
+        );
 
         let api_member = pool
             .members

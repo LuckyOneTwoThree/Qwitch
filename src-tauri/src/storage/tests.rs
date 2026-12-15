@@ -2353,7 +2353,7 @@ fn storage_errors_carry_wire_codes() {
         .starts_with("ERR_STORAGE_CRYPTO|"));
     // Validation 例外：内容要么已是业务码，要么是就地写的中文校验提示，不再套码。
     assert_eq!(
-        StorageError::Validation("方案名称不能为空".into()).to_string(),
-        "方案名称不能为空"
+        StorageError::Validation("ERR_PLAN_NAME_REQUIRED".into()).to_string(),
+        "ERR_PLAN_NAME_REQUIRED"
     );
 }

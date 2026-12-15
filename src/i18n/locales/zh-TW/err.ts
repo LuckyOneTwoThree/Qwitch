@@ -1,5 +1,16 @@
 // err 域文案（key 前缀 "err."）。
 export const errMessages = {
+  "err.api_key_duplicate": "該廠商下已存在相同的 API Key，請勿重複新增",
+  "err.api_key_update_unsupported": "僅 API 資產 Key 支援此更新介面",
+  "err.codearts_oauth_isolation_required": "僅「碼道 CodeArts」帳號需要簽發獨立 OAuth 隔離授權",
+  "err.cookie_credential_no_oauth_isolation": "Cookie 憑證不支援切換為獨立 OAuth 隔離",
+  "err.model_catalog_source_rejected": "拒絕寫入非權威來源的模型目錄（source 必須為 live / client）",
+  "err.pool_needs_active_member": "號池至少需要 1 個有效可用帳號成員",
+  "err.plan_name_required": "方案名稱不能為空",
+  "err.plan_default_undeletable": "預設方案不可刪除",
+  "err.plan_last_remaining": "至少需保留 1 個方案",
+  "err.member_needs_model": "每個帳號成員至少需保留 1 個服務模型；若不再需要請移出該帳號",
+  "err.api_member_tier_locked": "按量計費 API Key 已強制鎖定在 T3 備援檔，防止誤搶免費訂閱流量",
   "err.storage_sqlite": "資料庫操作失敗：{detail}",
   "err.storage_crypto": "憑證加解密失敗：{detail}",
   "err.storage_serde": "資料格式解析失敗：{detail}",

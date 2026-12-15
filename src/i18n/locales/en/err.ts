@@ -1,5 +1,16 @@
 // err 域文案（key 前缀 "err."）。
 export const errMessages = {
+  "err.api_key_duplicate": "This vendor already has an identical API key",
+  "err.api_key_update_unsupported": "Only API-asset keys support this update endpoint",
+  "err.codearts_oauth_isolation_required": "Only CodeArts accounts require an isolated OAuth authorization",
+  "err.cookie_credential_no_oauth_isolation": "Cookie credentials cannot be switched to isolated OAuth",
+  "err.model_catalog_source_rejected": "Refused to store a model catalog from a non-authoritative source (source must be live or client)",
+  "err.pool_needs_active_member": "A pool needs at least one usable account member",
+  "err.plan_name_required": "Plan name is required",
+  "err.plan_default_undeletable": "The default plan cannot be deleted",
+  "err.plan_last_remaining": "At least one plan must remain",
+  "err.member_needs_model": "Each account member needs at least one service model; remove the member if it is no longer needed",
+  "err.api_member_tier_locked": "Pay-as-you-go API keys are locked to the T3 fallback tier so they cannot consume free subscription quota",
   "err.storage_sqlite": "Database operation failed: {detail}",
   "err.storage_crypto": "Credential encryption failed: {detail}",
   "err.storage_serde": "Failed to parse stored data: {detail}",

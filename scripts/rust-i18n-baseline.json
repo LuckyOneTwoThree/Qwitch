@@ -861,11 +861,8 @@
     ],
     "src-tauri/src/storage/api_providers.rs": [
       "API 厂商 ID 必须以 api_ 开头: {explicit_id}",
-      "仅 API 资产 Key 支持此更新接口",
       "自定义 API",
-      "自定义 API {suffix}",
-      "该厂商下已存在相同的 API Key",
-      "该厂商下已存在相同的 API Key，请勿重复添加"
+      "自定义 API {suffix}"
     ],
     "src-tauri/src/storage/crypto.rs": [
       "HMAC-SHA256 接受任意长度密钥"
@@ -907,22 +904,13 @@
       "API 密钥",
       "Claude 桌面版",
       "Codex 桌面版",
-      "Cookie 凭据不支持切换为独立 OAuth 隔离",
-      "仅「码道 CodeArts」账号需要签发独立 OAuth 隔离授权",
       "剩余 {:.0} {}",
-      "号池至少需要 1 个有效可用账号成员",
       "尚未刷新额度",
       "工具 {tool_id} 暂无内置推荐目录",
-      "拒绝写入非权威来源的模型目录（source 必须为 live / client）",
-      "按量计费 API Key 已强制锁定在 T3 兜底档，防止误抢免费订阅流量",
-      "方案名称不能为空",
-      "每个账号成员至少需保留 1 个服务模型；若不再需要请移出该账号",
       "直接为 {agent_name} 配置订阅工具、开放模型与同工具主备调度",
       "自定义方案",
-      "至少需保留 1 个方案",
       "适用于多数 Agent 的通用账号与模型策略方案",
-      "默认方案",
-      "默认方案不可删除"
+      "默认方案"
     ],
     "src-tauri/src/update.rs": [
       "最新版本 {} 没有适用于本平台的安装包",

@@ -440,9 +440,7 @@ impl QwitchDatabase {
             .optional()?;
 
         if existing_id.is_some() {
-            return Err(StorageError::Validation(
-                "该厂商下已存在相同的 API Key，请勿重复添加".into(),
-            ));
+            return Err(StorageError::Validation("ERR_API_KEY_DUPLICATE".into()));
         }
 
         let existing_count: i64 = tx.query_row(
@@ -574,7 +572,7 @@ impl QwitchDatabase {
         let (summary, mut env) = self.get_account_credential(master_key, &input.account_id)?;
         if !is_api_provider_tool_id(&summary.tool_id) {
             return Err(StorageError::Validation(
-                "仅 API 资产 Key 支持此更新接口".into(),
+                "ERR_API_KEY_UPDATE_UNSUPPORTED".into(),
             ));
         }
         let now = Utc::now().to_rfc3339();
@@ -602,9 +600,7 @@ impl QwitchDatabase {
                 )
                 .optional()?;
             if dup.is_some() {
-                return Err(StorageError::Validation(
-                    "该厂商下已存在相同的 API Key".into(),
-                ));
+                return Err(StorageError::Validation("ERR_API_KEY_DUPLICATE".into()));
             }
             drop(conn);
             env.uid = new_uid_hash.clone();

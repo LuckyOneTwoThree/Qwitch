@@ -51,7 +51,8 @@ ERR_<CODE>|<detail>     // | 后是技术细节
 - 统一错误码 `ERR_UNIFIED_*` 走 `unifiedErrors.ts`，不要重复加词典键。
 - 内部日志、解析关键字、测试夹具、持久化标签（如自动账号名）不纳入 UI 文案迁移。
 - detail 里不要拼中文成品串：需要展示的枚举值给语言无关 slug（如 `t1_primary`），由前端查词典渲染。
-- 存储层错误在 `Display` 里就带码（SQLite / 加解密 / 反序列化 / 记录不存在四种），因为命令层统一 `map_err(|e| e.to_string())` —— 改这一处即可覆盖几十个命令；`Validation` 例外，它的内容要么已是业务码、要么是就地写的中文校验提示（属存量文案，按本节规则逐步收敛），再套码只会码里套码。
+- 存储层错误在 `Display` 里就带码（SQLite / 加解密 / 反序列化 / 记录不存在四种），因为命令层统一 `map_err(|e| e.to_string())` —— 改这一处即可覆盖几十个命令。
+- `StorageError::Validation` 承载的是**用户可见的校验结论**，所以它的内容必须是业务码（如 `ERR_PLAN_NAME_REQUIRED`），原始中文提示一律迁到三语词典的 `err.<code>`；`Validation` 自身不加 `ERR_STORAGE_*` 前缀，否则码里套码。判定标准很简单：这句话如果会出现在界面上，它就是文案而不是日志。
 
 ### Rust 侧硬编码中文
 

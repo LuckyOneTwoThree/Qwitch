@@ -2314,7 +2314,7 @@ fn lock_wait_observation_flags_contention() {
 
     std::thread::scope(|scope| {
         let holder = scope.spawn(|| {
-            db.hold_connection_lock_for_test(std::time::Duration::from_millis(80));
+            db.hold_connection_lock_for_test(std::time::Duration::from_millis(180));
         });
         std::thread::sleep(std::time::Duration::from_millis(10));
         db.set_setting("probe", "1").expect("write while held");

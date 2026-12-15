@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 613 个错误码。
+共 612 个错误码。
 
 ## account
 
@@ -559,7 +559,6 @@
 | `oauth_url_parse_failed` | URL 解析失败：{detail} | Failed to parse the URL: {detail} |
 | `oauth_webview_unsupported` | 工具 {detail} 暂不支持内置 WebView 授权 | Tool {detail} does not support built-in WebView authorization yet |
 | `oauth_window_open_failed` | 打开内置授权窗口失败：{detail} | Failed to open the built-in authorization window: {detail} |
-| `oauth_window_title` | Qwitch 内置授权登录 - {detail} | Qwitch built-in authorization - {detail} |
 
 ## opencode
 

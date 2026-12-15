@@ -372,7 +372,6 @@ export const errMessages = {
   "err.oauth_trae_callback_port_failed": "获取 Trae 回调端口失败：{detail}",
   "err.oauth_codex_callback_listen_failed": "启动 Codex 本地回调监听失败：{detail}",
   "err.oauth_url_parse_failed": "URL 解析失败：{detail}",
-  "err.oauth_window_title": "Qwitch 内置授权登录 - {detail}",
   "err.oauth_blank_auth_url_failed": "构造空白授权初始地址失败：{detail}",
   "err.oauth_window_open_failed": "打开内置授权窗口失败：{detail}",
   "err.oauth_claude_login_incomplete": "claude auth login 未完成（状态：{detail}）",

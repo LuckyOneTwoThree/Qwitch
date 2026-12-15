@@ -372,7 +372,6 @@ export const errMessages = {
   "err.oauth_trae_callback_port_failed": "Failed to get the Trae callback port: {detail}",
   "err.oauth_codex_callback_listen_failed": "Failed to start the local Codex callback listener: {detail}",
   "err.oauth_url_parse_failed": "Failed to parse the URL: {detail}",
-  "err.oauth_window_title": "Qwitch built-in authorization - {detail}",
   "err.oauth_blank_auth_url_failed": "Failed to build the blank authorization start URL: {detail}",
   "err.oauth_window_open_failed": "Failed to open the built-in authorization window: {detail}",
   "err.oauth_claude_login_incomplete": "claude auth login did not complete (status: {detail}).",

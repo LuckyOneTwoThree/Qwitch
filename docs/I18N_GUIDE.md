@@ -12,6 +12,11 @@ Qwitch 支持 `zh-CN`、`zh-TW`、`en` 三种语言。所有用户可见文案�
 | 错误码渲染 | `src/i18n/backendErrors.ts` |
 | 统一错误码 | `src/i18n/unifiedErrors.ts` |
 
+词典按语种加载：`zh-CN` 既是基准词典又是缺键回落源，随首屏加载；`zh-TW` / `en`
+走 `import()` 按需拉取（`src/i18n/index.ts` 的 `ensureLocaleLoaded`），首屏因此不必
+解析三份词典。`t()` 保持同步签名——语种未就位时回落简中，语言包到位后版本号变化
+会让 `useI18n` 的订阅者重渲。单测由 `src/i18n/testSetup.ts` 预加载三份词典。
+
 词典按 `key` 的一级前缀拆成域文件（`err` / `agents` / `pool` / `dashboard` / `settings` …），
 键少的域并入同名语种的 `misc.ts`。新增文案时改对应的域文件即可，**汇总入口**
 （`zh-CN.ts` 等）必须登记该域文件，否则文案不生效——`npm run audit:i18n` 会检查这一点。

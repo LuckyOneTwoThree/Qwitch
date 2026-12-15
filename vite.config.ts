@@ -68,6 +68,9 @@ export default defineConfig(async () => ({
     // 组件测试通过文件级 `// @vitest-environment jsdom` 声明环境，
     // 默认保持 node，避免纯函数测试承担 jsdom 启动开销
     environment: "node",
+    // 词典按语种动态加载（首屏只带当前语种）：单测里 t() 要能同步拿到任意语种，
+    // 由该 setup 在每个测试文件启动前把三份词典预加载进缓存
+    setupFiles: ["src/i18n/testSetup.ts"],
     restoreMocks: true,
   },
 }));

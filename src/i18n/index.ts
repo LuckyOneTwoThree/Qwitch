@@ -1,7 +1,5 @@
 import { useSyncExternalStore } from "react";
 import { zhCN, type MessageDictionary, type MessageKey } from "./locales/zh-CN";
-import { zhTW } from "./locales/zh-TW";
-import { en } from "./locales/en";
 import type { LocalePreference, ResolvedLocale, TranslationVars } from "./types";
 
 export type { LocalePreference, ResolvedLocale, TranslationVars } from "./types";
@@ -9,11 +7,53 @@ export type { MessageKey, MessageDictionary } from "./locales/zh-CN";
 
 export const LOCALE_STORAGE_KEY = "qwitch.locale";
 
-const DICTIONARIES: Record<ResolvedLocale, MessageDictionary> = {
+/**
+ * 词典按语种加载。
+ *
+ * 三份词典各约 190 kB（源码），全量静态引入会让首屏（含托盘窗口）多解析两份用不到
+ * 的语言。zh-CN 既是基准词典、又是缺键回落源，始终随首屏加载；zh-TW / en 改为
+ * 动态 import，切换语言或系统语言变化时按需拉取。
+ *
+ * `t()` 保持同步签名：语种未就位时回落到 zh-CN，语言包到位后通知订阅者重渲。
+ */
+const LAZY_DICTIONARIES = {
+  "zh-TW": () => import("./locales/zh-TW").then((m) => m.zhTW),
+  en: () => import("./locales/en").then((m) => m.en),
+} satisfies Record<Exclude<ResolvedLocale, "zh-CN">, () => Promise<MessageDictionary>>;
+
+const LOADED: Partial<Record<ResolvedLocale, MessageDictionary>> = {
   "zh-CN": zhCN,
-  "zh-TW": zhTW,
-  en,
 };
+
+const LOADING = new Map<ResolvedLocale, Promise<void>>();
+
+/** 预加载某个语种的词典；重复调用复用同一个 Promise。 */
+export function ensureLocaleLoaded(locale: ResolvedLocale): Promise<void> {
+  if (LOADED[locale]) return Promise.resolve();
+  const inflight = LOADING.get(locale);
+  if (inflight) return inflight;
+  const loader = LAZY_DICTIONARIES[locale as Exclude<ResolvedLocale, "zh-CN">];
+  if (!loader) return Promise.resolve();
+  const task = loader()
+    .then((dict) => {
+      LOADED[locale] = dict;
+      LOADING.delete(locale);
+      // 语言包迟到：订阅者先按 zh-CN 回落渲染过一帧，到位后补一次重渲。
+      localeVersion += 1;
+      notifyListeners();
+    })
+    .catch((err: unknown) => {
+      LOADING.delete(locale);
+      console.error(`[Qwitch] 语言包加载失败（${locale}），暂时回落到简中:`, err);
+    });
+  LOADING.set(locale, task);
+  return task;
+}
+
+/** 词典是否已就位（供测试与语言包迟到场景判断）。 */
+export function isLocaleLoaded(locale: ResolvedLocale): boolean {
+  return LOADED[locale] !== undefined;
+}
 
 export function normalizeLocalePreference(raw: unknown): LocalePreference {
   if (raw === "zh-CN" || raw === "zh-TW" || raw === "en" || raw === "system") {
@@ -82,6 +122,18 @@ applyHtmlLang(currentResolved);
 
 const listeners = new Set<() => void>();
 
+/**
+ * 语言包版本号。
+ *
+ * `useI18n` 的订阅快照里带上它：切语言时偏好立刻变、词典可能是几百毫秒后才到，
+ * 只有版本号变化才能让「包到了」这一事件触发重渲，否则界面会停在回落语种。
+ */
+let localeVersion = 0;
+
+function notifyListeners(): void {
+  for (const listener of listeners) listener();
+}
+
 /** 偏好为 system 时，跟随操作系统/浏览器语言变化即时刷新。 */
 function refreshSystemLocale(): void {
   if (currentPreference !== "system") return;
@@ -89,7 +141,8 @@ function refreshSystemLocale(): void {
   if (next === currentResolved) return;
   currentResolved = next;
   applyHtmlLang(next);
-  for (const listener of listeners) listener();
+  void ensureLocaleLoaded(next);
+  notifyListeners();
 }
 
 if (
@@ -121,11 +174,9 @@ export function setGlobalLocale(pref: LocalePreference, persist = true): void {
     }
   }
   applyHtmlLang(nextResolved);
-  if (changed) {
-    for (const listener of listeners) {
-      listener();
-    }
-  }
+  // 语言包可能在首帧之后才到位：先按偏好切换、同步通知一次，包到了再补一次重渲。
+  void ensureLocaleLoaded(nextResolved);
+  if (changed) notifyListeners();
 }
 
 export function subscribeLocale(listener: () => void): () => void {
@@ -150,7 +201,7 @@ export function formatMessage(
 
 export function t(key: MessageKey, vars?: TranslationVars, localeOverride?: ResolvedLocale): string {
   const loc = localeOverride ?? currentResolved;
-  const dict = DICTIONARIES[loc] ?? zhCN;
+  const dict = LOADED[loc] ?? zhCN;
   const raw = dict[key] ?? zhCN[key] ?? key;
   return formatMessage(raw, vars);
 }
@@ -166,7 +217,7 @@ export function tn(
   localeOverride?: ResolvedLocale
 ): string {
   const loc = localeOverride ?? currentResolved;
-  const dict = DICTIONARIES[loc] ?? zhCN;
+  const dict = LOADED[loc] ?? zhCN;
   let rule = "other";
   try {
     rule = new Intl.PluralRules(loc).select(count);
@@ -272,17 +323,27 @@ export interface UseI18nResult extends BoundI18nHelpers {
 
 const RESULT_CACHE = new Map<string, UseI18nResult>();
 
+/**
+ * 订阅快照：偏好 + 解析后的语种 + 语言包版本。
+ *
+ * 三者拼成一个字符串，React 用它的相等性判断是否重渲——语言包迟到时版本号变化
+ * 同样会触发重渲，界面不会停在回落语种。
+ */
+function getLocaleSnapshot(): string {
+  return `${currentPreference}|${currentResolved}|${localeVersion}`;
+}
+
 export function useI18n(): UseI18nResult {
-  const locale = useSyncExternalStore(
+  const snapshot = useSyncExternalStore(
     subscribeLocale,
-    getLocalePreference,
-    getLocalePreference
+    getLocaleSnapshot,
+    getLocaleSnapshot
   );
-  const resolvedLocale = useSyncExternalStore(
-    subscribeLocale,
-    getResolvedLocale,
-    getResolvedLocale
-  );
+  const [locale, resolvedLocale] = snapshot.split("|") as [
+    LocalePreference,
+    ResolvedLocale,
+    string,
+  ];
   const cacheKey = `${locale}|${resolvedLocale}`;
   let cached = RESULT_CACHE.get(cacheKey);
   if (!cached) {

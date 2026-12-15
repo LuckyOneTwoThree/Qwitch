@@ -4,6 +4,7 @@ import App from "./App";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { getMockPlugins } from "./data/mockStoreLoader";
 import { loadPluginCatalog } from "./domain/pluginCatalog";
+import { ensureLocaleLoaded, getResolvedLocale } from "./i18n";
 import "./index.css";
 
 // ErrorBoundary 只能兜住 React 渲染期异常；异步任务、事件回调与原生 Promise
@@ -25,6 +26,8 @@ installGlobalErrorHandlers();
 async function bootstrap() {
   const isTauriRuntime = "__TAURI_INTERNALS__" in window;
   await loadPluginCatalog(isTauriRuntime ? undefined : getMockPlugins());
+  // 语言包按语种加载：当前语种到位后再渲染，避免首帧闪回简中。
+  await ensureLocaleLoaded(getResolvedLocale());
   ReactDOM.createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
       <ErrorBoundary>

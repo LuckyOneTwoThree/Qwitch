@@ -40,7 +40,7 @@ export const onboardingMessages = {
   "onboarding.ingressSubtitle": "勾選你日常使用的用戶端，Qwitch 會保留其原有設定並寫入隔離的本機閘道端點。",
   "onboarding.detectedBadge": "本機已偵測到",
   "onboarding.pluginCenterNote": "還需要 Zed、Qoder IDE 或自訂社群外掛？完成引導後可在「設定 → 外掛中心」匯入宣告式或外部外掛。",
-  "onboarding.skip": "暫時跳過",
+  "onboarding.skip": "略過引導",
   "onboarding.summaryCount": "已選 {egress} 個訂閱 · {ingress} 個 Agent",
   "onboarding.back": "上一步",
   "onboarding.continue": "下一步",
@@ -64,5 +64,5 @@ export const onboardingMessages = {
   "onboarding.topologyHint": "勾選結果會即時反映在這裡",
   "onboarding.narrowSummaryTitle": "目前選擇",
   "onboarding.narrowSummaryToggle": "查看選擇",
-  "onboarding.skipHint": "「暫時跳過」會保留預設設定，之後可在「設定 → 外掛中心」重新挑選。",
+  "onboarding.skipHint": "「略過引導」會保留預設設定，之後不會再自動彈出；需要時可隨時在「設定 → 外掛中心」重新執行。",
 } as const;

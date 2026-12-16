@@ -95,8 +95,10 @@ export interface PoolPrototypeContextValue {
   gateway: GatewayRuntimeState;
   pools: AccountPool[];
   candidates: UpstreamAccountCandidate[];
-  /** 号池工作区是否已经取到过一次快照：区分「还在读」与「确实是空的」 */
+  /** 号池工作区是否已经结束首次读取（读取失败也会置 true，用于解除骨架态） */
   isWorkspaceReady: boolean;
+  /** 是否成功取到过至少一份工作区快照：区分「读取失败导致的空」与「真实的空」 */
+  hasWorkspaceSnapshot: boolean;
   agentBindings: AgentBinding[];
   traces: RoutingTraceItem[];
   isRefreshingModels: boolean;
@@ -367,6 +369,7 @@ const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
   pools: [],
   candidates: [],
   isWorkspaceReady: false,
+  hasWorkspaceSnapshot: false,
   agentBindings: [],
   traces: [],
   isRefreshingModels: false,
@@ -593,6 +596,7 @@ export function PoolPrototypeProvider({
     showMock ? INITIAL_ROUTING_TRACES : []
   );
   const [isWorkspaceReady, setIsWorkspaceReady] = useState<boolean>(showMock);
+  const [hasWorkspaceSnapshot, setHasWorkspaceSnapshot] = useState<boolean>(showMock);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [isRefreshingModels, setIsRefreshingModels] = useState<boolean>(false);
   const sessionAffinityRef = useRef<Record<string, string>>({});
@@ -682,6 +686,7 @@ export function PoolPrototypeProvider({
     setRawBindings(ws.agentBindings);
     setTraces(ws.traces);
     setIsWorkspaceReady(true);
+    setHasWorkspaceSnapshot(true);
     setSelectedPoolId((prev) =>
       ws.pools.some((p) => p.id === prev) ? prev : (ws.pools[0]?.id ?? "")
     );
@@ -2945,6 +2950,7 @@ export function PoolPrototypeProvider({
       pools,
       candidates,
       isWorkspaceReady,
+      hasWorkspaceSnapshot,
       agentBindings,
       traces,
       isRefreshingModels,
@@ -2999,6 +3005,7 @@ export function PoolPrototypeProvider({
       pools,
       candidates,
       isWorkspaceReady,
+      hasWorkspaceSnapshot,
       agentBindings,
       traces,
       isRefreshingModels,

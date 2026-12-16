@@ -106,6 +106,8 @@ export function useAccountStore({
   pendingAutoClaimRef,
 }: UseAccountStoreDeps) {
   const [isInitializing, setIsInitializing] = useState<boolean>(isTauriRuntime);
+  /** 是否成功取到过账号快照：读取失败时的空集合不能当作「确实没有账号」 */
+  const [hasAccountSnapshot, setHasAccountSnapshot] = useState<boolean>(!isTauriRuntime);
   // 经 loader 取值：生产构建下 getMock* 恒返回空集合，不会出现假账号
   const [adapters, setAdapters] = useState<AdapterManifest[]>(() =>
     isTauriRuntime ? [] : getMockAdapters()
@@ -301,6 +303,7 @@ export function useAccountStore({
       }
       setAdapters(adList);
       setAccounts(accList);
+      setHasAccountSnapshot(true);
       commitSnapshot(logList, stats, seq, scope);
       // 设置只在首次加载时应用；后续后台同步不得覆盖用户未保存的草稿
       // （远端真实变更经 settings-updated 事件单独下发）
@@ -1914,6 +1917,7 @@ export function useAccountStore({
 
   return {
     isInitializing,
+    hasAccountSnapshot,
     adapters,
     accounts,
     clientStatuses,

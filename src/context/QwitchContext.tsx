@@ -36,6 +36,10 @@ import type {
 interface QwitchContextValue {
   isTauriRuntime: boolean;
   isInitializing: boolean;
+  /** 账号快照是否成功读取过（失败时的空列表不可用于引导判定） */
+  hasAccountSnapshot: boolean;
+  /** API 厂商快照是否成功读取过 */
+  hasApiProviderSnapshot: boolean;
   adapters: AdapterManifest[];
   accounts: AccountSummary[];
   theme: "light" | "dark";
@@ -253,6 +257,7 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
   });
   const {
     isInitializing,
+    hasAccountSnapshot,
     adapters,
     accounts,
     clientStatuses,
@@ -287,6 +292,7 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
 
   const {
     apiProviders,
+    hasApiProviderSnapshot,
     saveApiProvider,
     deleteApiProvider,
     toggleApiProvider,
@@ -305,6 +311,8 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
     () => ({
       isTauriRuntime,
       isInitializing,
+      hasAccountSnapshot,
+      hasApiProviderSnapshot,
       adapters,
       accounts,
       theme,
@@ -356,6 +364,8 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
     [
       isTauriRuntime,
       isInitializing,
+      hasAccountSnapshot,
+      hasApiProviderSnapshot,
       adapters,
       accounts,
       theme,

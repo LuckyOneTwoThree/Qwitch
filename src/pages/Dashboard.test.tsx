@@ -16,6 +16,7 @@ const ctxValue = vi.hoisted(() => ({ current: null as Record<string, unknown> | 
 const poolStateOverride = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
 const onboardingAutoOpenOverride = vi.hoisted(() => ({
   fn: null as ((args: { hasAccounts: boolean; hasBoundAgents: boolean }) => boolean) | null,
+  completed: null as (() => boolean) | null,
 }));
 vi.mock("../context/QwitchContext", () => ({
   useQwitch: () => ctxValue.current,
@@ -26,6 +27,8 @@ vi.mock("../context/QwitchContext", () => ({
 }));
 const baseCtx: Record<string, unknown> = {
   isInitializing: false,
+  hasAccountSnapshot: true,
+  hasApiProviderSnapshot: true,
   isTauriRuntime: false,
   accounts: INITIAL_ACCOUNTS,
   apiProviders: [],
@@ -66,6 +69,10 @@ vi.mock("../components/onboarding/onboardingPresets", async (importOriginal) => 
       onboardingAutoOpenOverride.fn
         ? onboardingAutoOpenOverride.fn(args)
         : actual.shouldAutoOpenOnboarding(args),
+    isOnboardingCompleted: (bypassTestGuard?: boolean) =>
+      onboardingAutoOpenOverride.completed
+        ? onboardingAutoOpenOverride.completed()
+        : actual.isOnboardingCompleted(bypassTestGuard),
   };
 });
 vi.mock("../components/onboarding/OnboardingWizard", () => ({
@@ -95,11 +102,13 @@ vi.mock("./dashboard/SettingsView", () => ({
 }));
 
 import { Dashboard } from "./Dashboard";
+import { ONBOARDING_STORAGE_KEY } from "../components/onboarding/onboardingPresets";
 
 beforeEach(() => {
   ctxValue.current = { ...baseCtx };
   poolStateOverride.current = null;
   onboardingAutoOpenOverride.fn = null;
+  onboardingAutoOpenOverride.completed = null;
   // 视图偏好会落盘，用例之间必须隔离，否则前一个用例切到「分组」会污染后一个
   localStorage.clear();
   // jsdom 未实现 Element.scrollTo
@@ -430,7 +439,11 @@ describe("Dashboard onboarding cold-start race", () => {
       !hasAccounts && !hasBoundAgents;
 
     ctxValue.current = { ...baseCtx, isTauriRuntime: true, isInitializing: false, accounts: [] };
-    poolStateOverride.current = { isWorkspaceReady: false, agentBindings: [] };
+    poolStateOverride.current = {
+      isWorkspaceReady: false,
+      hasWorkspaceSnapshot: false,
+      agentBindings: [],
+    };
 
     const { rerender } = render(<Dashboard />);
     // isWorkspaceReady 尚未就绪时既不提前弹引导，也不提前锁死判定
@@ -438,6 +451,7 @@ describe("Dashboard onboarding cold-start race", () => {
 
     poolStateOverride.current = {
       isWorkspaceReady: true,
+      hasWorkspaceSnapshot: true,
       agentBindings: [
         {
           agentId: "claude_code",
@@ -475,6 +489,7 @@ describe("Dashboard onboarding cold-start race", () => {
     };
     poolStateOverride.current = {
       isWorkspaceReady: true,
+      hasWorkspaceSnapshot: true,
       agentBindings: [
         {
           agentId: "claude_code",
@@ -495,5 +510,58 @@ describe("Dashboard onboarding cold-start race", () => {
 
     render(<Dashboard />);
     expect(screen.queryByTestId("onboarding-wizard")).toBeNull();
+  });
+
+  it("读取失败的快照不触发引导判定，重试成功后才弹出向导", () => {
+    onboardingAutoOpenOverride.fn = () => true;
+    ctxValue.current = {
+      ...baseCtx,
+      isTauriRuntime: true,
+      isInitializing: false,
+      accounts: [],
+      apiProviders: [],
+      hasAccountSnapshot: false,
+      hasApiProviderSnapshot: true,
+    };
+    poolStateOverride.current = {
+      isWorkspaceReady: true,
+      hasWorkspaceSnapshot: false,
+      agentBindings: [],
+    };
+
+    const { rerender } = render(<Dashboard />);
+    expect(screen.queryByTestId("onboarding-wizard")).toBeNull();
+
+    ctxValue.current = { ...ctxValue.current, hasAccountSnapshot: true };
+    poolStateOverride.current = {
+      isWorkspaceReady: true,
+      hasWorkspaceSnapshot: true,
+      agentBindings: [],
+    };
+    rerender(<Dashboard />);
+    expect(screen.getByTestId("onboarding-wizard")).toBeTruthy();
+  });
+
+  it("读取失败的快照不会给存量用户写入完成标记，读取成功后才补写", () => {
+    onboardingAutoOpenOverride.completed = () => false;
+    ctxValue.current = {
+      ...baseCtx,
+      isTauriRuntime: true,
+      isInitializing: false,
+      hasAccountSnapshot: false,
+      hasApiProviderSnapshot: true,
+    };
+    poolStateOverride.current = {
+      isWorkspaceReady: true,
+      hasWorkspaceSnapshot: true,
+      agentBindings: [],
+    };
+
+    const { rerender } = render(<Dashboard />);
+    expect(window.localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBeNull();
+
+    ctxValue.current = { ...ctxValue.current, hasAccountSnapshot: true };
+    rerender(<Dashboard />);
+    expect(window.localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("1");
   });
 });

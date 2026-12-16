@@ -175,7 +175,7 @@ describe("OnboardingWizard", () => {
       expect(screen.getByText(WELCOME_TITLE)).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /Skip for now/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Skip setup/i }));
     expect(onSkip).toHaveBeenCalledTimes(1);
     expect(onComplete).not.toHaveBeenCalled();
     expect(h.invoke).not.toHaveBeenCalledWith("add_plugin_cmd", expect.anything());

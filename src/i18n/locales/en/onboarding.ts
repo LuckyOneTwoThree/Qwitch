@@ -40,7 +40,7 @@ export const onboardingMessages = {
   "onboarding.ingressSubtitle": "Choose the clients you use. Qwitch preserves existing settings and writes an isolated local gateway endpoint.",
   "onboarding.detectedBadge": "Detected locally",
   "onboarding.pluginCenterNote": "Want Zed Editor, Qoder IDE, or custom community plugins? Import declarative or external plugins anytime in Settings -> Plugin Center.",
-  "onboarding.skip": "Skip for now",
+  "onboarding.skip": "Skip setup",
   "onboarding.summaryCount": "{egress} subscriptions · {ingress} Agents",
   "onboarding.back": "Back",
   "onboarding.continue": "Continue",
@@ -64,5 +64,5 @@ export const onboardingMessages = {
   "onboarding.topologyHint": "Your picks appear here live",
   "onboarding.narrowSummaryTitle": "Current selection",
   "onboarding.narrowSummaryToggle": "Review selection",
-  "onboarding.skipHint": "Skipping keeps the defaults — you can pick again later in Settings → Plugin Center.",
+  "onboarding.skipHint": "Skipping keeps the defaults and won't prompt again on startup. You can re-run setup anytime in Settings → Plugin Center.",
 } as const;

@@ -174,6 +174,8 @@ export function Dashboard({
   const { t, resolvedLocale } = useI18n();
   const {
     isInitializing,
+    hasAccountSnapshot,
+    hasApiProviderSnapshot,
     isTauriRuntime,
     accounts,
     apiProviders = [],
@@ -207,6 +209,7 @@ export function Dashboard({
     gateway,
     agentBindings,
     isWorkspaceReady,
+    hasWorkspaceSnapshot,
     traces,
     toggleGateway,
     gatewayBusy,
@@ -285,6 +288,12 @@ export function Dashboard({
 
   useEffect(() => {
     if (isInitializing || !isWorkspaceReady || onboardingCheckedRef.current) return;
+    // 读取失败时各快照会以空集合结束加载；此时绝不能据此判定「新用户」并写入完成标记。
+    // 先放行渲染，保留判定机会，等重试成功拿到真实快照后再决定。
+    if (!hasAccountSnapshot || !hasApiProviderSnapshot || !hasWorkspaceSnapshot) {
+      setOnboardingResolved(true);
+      return;
+    }
     onboardingCheckedRef.current = true;
     const hasAccounts = accounts.length > 0 || apiProviders.length > 0;
     const hasBoundAgents = agentBindings.some((b) => b.status !== "unbound");
@@ -295,7 +304,16 @@ export function Dashboard({
       markOnboardingCompleted();
     }
     setOnboardingResolved(true);
-  }, [isInitializing, isWorkspaceReady, accounts.length, apiProviders.length, agentBindings]);
+  }, [
+    isInitializing,
+    isWorkspaceReady,
+    hasAccountSnapshot,
+    hasApiProviderSnapshot,
+    hasWorkspaceSnapshot,
+    accounts.length,
+    apiProviders.length,
+    agentBindings,
+  ]);
 
   const detectedAgentIds = useMemo(
     () => new Set(agentBindings.filter((b) => b.installed).map((b) => b.agentId)),
@@ -1362,7 +1380,9 @@ export function Dashboard({
     setStatusFilter((prev) => (prev === filter ? "all" : filter));
   }, []);
 
-  if (!onboardingResolved && (isInitializing || !isWorkspaceReady)) {
+  // 引导判定完成前不渲染工作台：否则就绪当帧会先把工作台画出来，
+  // 随后 effect 才切到向导，造成一帧闪烁。
+  if (!onboardingResolved) {
     return <div className="h-full w-full bg-[var(--surface-canvas)]" aria-busy="true" />;
   }
 

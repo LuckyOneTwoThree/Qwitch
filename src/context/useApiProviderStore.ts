@@ -59,6 +59,8 @@ export function useApiProviderStore({
     return initial;
   });
   const requestSeqRef = useRef(0);
+  /** 是否成功取到过 API 厂商快照：读取失败时的空列表不能当作「确实没有 API 厂商」 */
+  const [hasApiProviderSnapshot, setHasApiProviderSnapshot] = useState<boolean>(!isTauriRuntime);
   const lastSyncedRef = useRef<ApiProviderRecord[] | null>(null);
   if (lastSyncedRef.current !== apiProviders) {
     syncApiProviderBrandRegistry(apiProviders);
@@ -73,6 +75,7 @@ export function useApiProviderStore({
       if (seq !== requestSeqRef.current) return;
       syncApiProviderBrandRegistry(list);
       setApiProviders(list);
+      setHasApiProviderSnapshot(true);
     } catch (err) {
       console.warn("[Qwitch] list_api_providers_cmd failed:", err);
     }
@@ -289,6 +292,7 @@ export function useApiProviderStore({
 
   return {
     apiProviders,
+    hasApiProviderSnapshot,
     refreshApiProviders,
     saveApiProvider,
     deleteApiProvider,

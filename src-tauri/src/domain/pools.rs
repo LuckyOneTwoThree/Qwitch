@@ -1211,7 +1211,7 @@ pub fn infer_model_family(model_id: &str) -> String {
         "Qwen".into()
     } else if lower.contains("doubao") || lower.contains("seed") {
         "Doubao".into()
-    } else if lower.contains("hy") || lower.contains("hunyuan") || lower.contains("bunny") {
+    } else if lower.starts_with("hy") || lower.contains("hunyuan") || lower.contains("bunny") {
         "Hunyuan".into()
     } else if lower.contains("step") || lower == "jmodel" {
         "Step".into()
@@ -2071,6 +2071,11 @@ mod tests {
             .find(|m| m.id == "gemini-3.8-flash")
             .unwrap();
         assert_eq!(gemini.family, "Gemini");
+        // 名称里含 "hy" 的 Gemini 不能被误判成混元。
+        assert_eq!(infer_model_family("gemini-4-hydrogen"), "Gemini");
+        assert_eq!(infer_model_family("hy4flash-free"), "Hunyuan");
+        assert_eq!(infer_model_family("space-bunny"), "Hunyuan");
+        assert_eq!(infer_model_family("hunyuan-turbos-latest"), "Hunyuan");
     }
 
     #[test]

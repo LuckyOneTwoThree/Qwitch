@@ -218,4 +218,43 @@ describe("模型目录探测结果的如实反馈", () => {
     // 自动探测静默：不产生任何 toast
     expect(result.current.isRefreshingModels).toBe(false);
   });
+
+  it("Tauri 冷启动快照未返回前不暴露 Mock agentBindings", async () => {
+    let resolveWorkspace!: (val: typeof EMPTY_WORKSPACE) => void;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "get_pool_workspace_state") {
+        return new Promise<typeof EMPTY_WORKSPACE>((resolve) => {
+          resolveWorkspace = resolve;
+        });
+      }
+      if (cmd === "ensure_upstream_models_cmd") {
+        return Promise.resolve({
+          probedCount: 0,
+          skippedCount: 0,
+          liveCount: 0,
+          fallbackCount: 0,
+          failedCount: 0,
+        });
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const { result } = renderHook(() => usePoolPrototype(), {
+      wrapper: createWrapper(),
+    });
+
+    expect(result.current.isWorkspaceReady).toBe(false);
+    expect(result.current.agentBindings).toEqual([]);
+
+    await waitFor(() => {
+      expect(resolveWorkspace).toBeTypeOf("function");
+    });
+
+    await act(async () => {
+      resolveWorkspace(EMPTY_WORKSPACE);
+    });
+    await waitFor(() => {
+      expect(result.current.isWorkspaceReady).toBe(true);
+    });
+  });
 });

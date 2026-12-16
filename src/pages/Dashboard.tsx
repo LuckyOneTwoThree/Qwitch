@@ -37,6 +37,7 @@ import { BatchClaimBanner } from "../components/BatchClaimBanner";
 import { ColdSwitchModal } from "../components/ColdSwitchModal";
 import { OnboardingWizard } from "../components/onboarding/OnboardingWizard";
 import {
+  isOnboardingCompleted,
   markOnboardingCompleted,
   shouldAutoOpenOnboarding,
 } from "../components/onboarding/onboardingPresets";
@@ -205,6 +206,7 @@ export function Dashboard({
   const {
     gateway,
     agentBindings,
+    isWorkspaceReady,
     traces,
     toggleGateway,
     gatewayBusy,
@@ -223,6 +225,9 @@ export function Dashboard({
   const [importBackupOpen, setImportBackupOpen] = useState(false);
   const backupRestoredRef = useRef(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingResolved, setOnboardingResolved] = useState(
+    () => !isTauriRuntime || isOnboardingCompleted()
+  );
   const [onboardingExiting, setOnboardingExiting] = useState(false);
   const [workspaceRevealing, setWorkspaceRevealing] = useState(false);
   const onboardingCheckedRef = useRef(false);
@@ -279,14 +284,18 @@ export function Dashboard({
   }, []);
 
   useEffect(() => {
-    if (isInitializing || onboardingCheckedRef.current) return;
+    if (isInitializing || !isWorkspaceReady || onboardingCheckedRef.current) return;
     onboardingCheckedRef.current = true;
-    const hasAccounts = accounts.length > 0;
+    const hasAccounts = accounts.length > 0 || apiProviders.length > 0;
     const hasBoundAgents = agentBindings.some((b) => b.status !== "unbound");
     if (shouldAutoOpenOnboarding({ hasAccounts, hasBoundAgents })) {
       setOnboardingOpen(true);
+    } else if ((hasAccounts || hasBoundAgents) && !isOnboardingCompleted()) {
+      // 已有存量数据的老用户升级后，落盘完成标记，避免下次启动再等待 workspace 判定
+      markOnboardingCompleted();
     }
-  }, [isInitializing, accounts.length, agentBindings]);
+    setOnboardingResolved(true);
+  }, [isInitializing, isWorkspaceReady, accounts.length, apiProviders.length, agentBindings]);
 
   const detectedAgentIds = useMemo(
     () => new Set(agentBindings.filter((b) => b.installed).map((b) => b.agentId)),
@@ -1352,6 +1361,10 @@ export function Dashboard({
   const handleToggleStatusFilter = useCallback((filter: Exclude<AccountFilter, "all">) => {
     setStatusFilter((prev) => (prev === filter ? "all" : filter));
   }, []);
+
+  if (!onboardingResolved && (isInitializing || !isWorkspaceReady)) {
+    return <div className="h-full w-full bg-[var(--surface-canvas)]" aria-busy="true" />;
+  }
 
   /* 引导页 → 工作台的转场采用「顺序交接」而非「叠层淡出」：
      引导页实例全程只挂载一次（此前退场时会再渲染一份全新实例，

@@ -13,6 +13,10 @@ const launchToolClient = vi.fn().mockResolvedValue(undefined);
 
 // 稳定引用：Dashboard 的 effect 依赖这些值，每次渲染返回新对象会造成无限循环
 const ctxValue = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
+const poolStateOverride = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
+const onboardingAutoOpenOverride = vi.hoisted(() => ({
+  fn: null as ((args: { hasAccounts: boolean; hasBoundAgents: boolean }) => boolean) | null,
+}));
 vi.mock("../context/QwitchContext", () => ({
   useQwitch: () => ctxValue.current,
   useLogs: () => ctxValue.current,
@@ -44,6 +48,34 @@ const baseCtx: Record<string, unknown> = {
   quitApp: vi.fn(),
 };
 ctxValue.current = { ...baseCtx };
+vi.mock("../context/usePoolPrototypeStore", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../context/usePoolPrototypeStore")>();
+  return {
+    ...actual,
+    usePoolPrototype: () => {
+      const base = actual.usePoolPrototype();
+      return poolStateOverride.current ? { ...base, ...poolStateOverride.current } : base;
+    },
+  };
+});
+vi.mock("../components/onboarding/onboardingPresets", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../components/onboarding/onboardingPresets")>();
+  return {
+    ...actual,
+    shouldAutoOpenOnboarding: (args: { hasAccounts: boolean; hasBoundAgents: boolean }) =>
+      onboardingAutoOpenOverride.fn
+        ? onboardingAutoOpenOverride.fn(args)
+        : actual.shouldAutoOpenOnboarding(args),
+  };
+});
+vi.mock("../components/onboarding/OnboardingWizard", () => ({
+  OnboardingWizard: ({ detectedAgentIds }: { detectedAgentIds: Set<string> }) => (
+    <div
+      data-testid="onboarding-wizard"
+      data-detected={Array.from(detectedAgentIds).sort().join(",")}
+    />
+  ),
+}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../components/AccountCard", () => ({ AccountCard: () => null }));
 vi.mock("../components/BatchClaimBanner", () => ({ BatchClaimBanner: () => null }));
@@ -66,6 +98,8 @@ import { Dashboard } from "./Dashboard";
 
 beforeEach(() => {
   ctxValue.current = { ...baseCtx };
+  poolStateOverride.current = null;
+  onboardingAutoOpenOverride.fn = null;
   // 视图偏好会落盘，用例之间必须隔离，否则前一个用例切到「分组」会污染后一个
   localStorage.clear();
   // jsdom 未实现 Element.scrollTo
@@ -387,5 +421,79 @@ describe("Dashboard 指标口径自洽", () => {
     expect(header).toBeTruthy();
     const refreshBtn = within(header!).getByRole("button", { name: "刷新全部" });
     expect(refreshBtn.textContent?.trim()).toBe("");
+  });
+});
+
+describe("Dashboard onboarding cold-start race", () => {
+  it("waits for isWorkspaceReady before deciding onboarding and preserves detectedAgentIds", () => {
+    onboardingAutoOpenOverride.fn = ({ hasAccounts, hasBoundAgents }) =>
+      !hasAccounts && !hasBoundAgents;
+
+    ctxValue.current = { ...baseCtx, isTauriRuntime: true, isInitializing: false, accounts: [] };
+    poolStateOverride.current = { isWorkspaceReady: false, agentBindings: [] };
+
+    const { rerender } = render(<Dashboard />);
+    // isWorkspaceReady 尚未就绪时既不提前弹引导，也不提前锁死判定
+    expect(screen.queryByTestId("onboarding-wizard")).toBeNull();
+
+    poolStateOverride.current = {
+      isWorkspaceReady: true,
+      agentBindings: [
+        {
+          agentId: "claude_code",
+          name: "Claude Code",
+          subtitle: "",
+          protocol: "anthropic_messages",
+          configPath: "~/.claude.json",
+          installed: true,
+          running: false,
+          status: "unbound",
+          mountedPoolIds: [],
+          defaultModelKey: null,
+          beforeSnippet: "",
+          afterSnippet: "",
+        },
+      ],
+    };
+
+    rerender(<Dashboard />);
+    const wizard = screen.getByTestId("onboarding-wizard");
+    expect(wizard).toBeTruthy();
+    expect(wizard.getAttribute("data-detected")).toBe("claude_code");
+  });
+
+  it("does not open onboarding when workspace has bound agents or existing API providers", () => {
+    onboardingAutoOpenOverride.fn = ({ hasAccounts, hasBoundAgents }) =>
+      !hasAccounts && !hasBoundAgents;
+
+    ctxValue.current = {
+      ...baseCtx,
+      isTauriRuntime: true,
+      isInitializing: false,
+      accounts: [],
+      apiProviders: [{ id: "api-1" }],
+    };
+    poolStateOverride.current = {
+      isWorkspaceReady: true,
+      agentBindings: [
+        {
+          agentId: "claude_code",
+          name: "Claude Code",
+          subtitle: "",
+          protocol: "anthropic_messages",
+          configPath: "~/.claude.json",
+          installed: true,
+          running: false,
+          status: "unbound",
+          mountedPoolIds: [],
+          defaultModelKey: null,
+          beforeSnippet: "",
+          afterSnippet: "",
+        },
+      ],
+    };
+
+    render(<Dashboard />);
+    expect(screen.queryByTestId("onboarding-wizard")).toBeNull();
   });
 });

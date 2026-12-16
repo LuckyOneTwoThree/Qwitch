@@ -383,7 +383,7 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
             "hermes",
             "Hermes Agent",
             "Nous Hermes Agent · ~/.hermes/config.yaml providers.qwitch",
-            "/icons/hermes.svg",
+            "/icons/agent-hermes.png",
             IngressProfile {
                 wire_protocols: vec![WireProtocolKind::OpenaiChat],
                 requires: IngressRequires {

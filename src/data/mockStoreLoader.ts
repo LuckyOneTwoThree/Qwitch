@@ -49,7 +49,7 @@ const PREVIEW_PLUGINS: PluginCatalogEntry[] = [
   { id: "claude_desktop", name: "Claude 桌面版", kind: "ingress", source: "builtin", order: 11, brand: { shortTagline: "", icon: "/icons/agent-claude.png" } },
   { id: "mimo", name: "MiMo Code", kind: "ingress", source: "builtin", order: 12, brand: { shortTagline: "", icon: "/icons/agent-mimo.png" } },
   { id: "zcode", name: "ZCode", kind: "ingress", source: "builtin", order: 13, brand: { shortTagline: "", icon: "/icons/agent-zcode.png" } },
-  { id: "hermes", name: "Hermes Agent", kind: "ingress", source: "builtin", order: 14, brand: { shortTagline: "", icon: "/icons/hermes.svg" } },
+  { id: "hermes", name: "Hermes Agent", kind: "ingress", source: "builtin", order: 14, brand: { shortTagline: "", icon: "/icons/agent-hermes.png" } },
 ];
 
 export function getMockAccounts(): AccountSummary[] {

@@ -35,7 +35,7 @@ const ISOLATED_OAUTH_MARKER_FILE: &str = "isolated_oauth.json";
 ///  2. **降级保护**：版本高于本构建时拒绝打开，避免旧代码写坏新结构的数据；
 ///  3. **未来有序迁移的锚点**：新增表结构/索引/启动期数据迁移时 +1，并在此登记
 ///     对应步骤，不要再只靠「CREATE IF NOT EXISTS + 幂等加列」堆叠。
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 /// 升级前快照最多保留几份（按修改时间淘汰更旧的）。
 const SCHEMA_SNAPSHOT_KEEP: usize = 3;
 /// 快照文件名前缀，便于扫描与淘汰。
@@ -388,6 +388,7 @@ impl QwitchDatabase {
 
     fn init_schema(&self) -> Result<(), StorageError> {
         let conn = self.conn();
+        let prior_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         conn.execute_batch(
             "
             PRAGMA foreign_keys = ON;
@@ -764,6 +765,20 @@ impl QwitchDatabase {
                 OR key LIKE 'daily_claim_device_limit:doubaowork:%'",
             [],
         );
+        if prior_version < 2 {
+            // v2：缓存命中率只统计上游确实返回缓存分项的请求。
+            // 旧版把「已计量且有输入」都算作可统计，Trae 等不返回缓存分项的上游
+            // 会被展示成真实 0% 命中并触发低命中告警；历史聚合没有逐请求标记，
+            // 对整行缓存读/写均为 0 的记录清零 eligibility，让面板显示不可计算。
+            conn.execute(
+                "UPDATE gateway_usage_daily
+                 SET cache_eligible_count = 0
+                 WHERE cache_eligible_count > 0
+                   AND cache_read_tokens = 0
+                   AND cache_write_tokens = 0",
+                [],
+            )?;
+        }
         Ok(())
     }
 

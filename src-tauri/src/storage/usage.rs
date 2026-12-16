@@ -106,6 +106,8 @@ pub struct UsageKpiSummary {
     pub failed_count: u64,
     pub measured_count: u64,
     pub measured_coverage_pct: u8,
+    /// 上游实际返回了缓存分项的已计量请求数；为 0 时命中率不可计算。
+    pub cache_eligible_count: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
@@ -150,6 +152,7 @@ pub struct UsageBreakdownRow {
     pub failover_count: u64,
     pub failed_count: u64,
     pub measured_count: u64,
+    pub cache_eligible_count: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
@@ -360,6 +363,8 @@ pub(crate) fn backfill_usage_daily_from_logs(conn: &Connection) -> Result<(), St
                 cache_write_tokens,
                 reasoning_tokens,
                 source,
+                // 历史流水没有缓存分项可用标记，回填时沿用旧的「有输入即可统计」口径。
+                true,
             )?;
         }
     }
@@ -394,6 +399,7 @@ pub(crate) fn record_usage_daily_conn(
     cache_write_tokens: u64,
     reasoning_tokens: u64,
     usage_source: UsageSource,
+    cache_reported: bool,
 ) -> Result<(), StorageError> {
     let now = Utc::now().to_rfc3339();
     let is_success = status != RoutingTraceStatus::Failed;
@@ -401,7 +407,7 @@ pub(crate) fn record_usage_daily_conn(
     let is_failed = status == RoutingTraceStatus::Failed;
     let is_measured = usage_source == UsageSource::Measured;
     let total_input = input_tokens + cache_read_tokens + cache_write_tokens;
-    let cache_eligible = is_measured && total_input > 0;
+    let cache_eligible = is_measured && cache_reported && total_input > 0;
     let (measured_in, measured_out, measured_cr, measured_cw, measured_reas) = if is_measured {
         (
             input_tokens,
@@ -531,6 +537,7 @@ struct AggBucket {
     failover_count: u64,
     failed_count: u64,
     measured_count: u64,
+    cache_eligible_count: u64,
     input_tokens: u64,
     output_tokens: u64,
     cache_read_tokens: u64,
@@ -580,6 +587,7 @@ impl AggBucket {
             failover_count: self.failover_count,
             failed_count: self.failed_count,
             measured_count: self.measured_count,
+            cache_eligible_count: self.cache_eligible_count,
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             cache_read_tokens: self.cache_read_tokens,
@@ -708,6 +716,7 @@ impl QwitchDatabase {
             cache_write_tokens,
             reasoning_tokens,
             usage_source,
+            trace.cache_reported,
         )?;
         tx.commit()?;
         Ok(())
@@ -741,6 +750,7 @@ impl QwitchDatabase {
             trace.cache_write_tokens,
             trace.reasoning_tokens,
             trace.usage_source,
+            trace.cache_reported,
         )?;
         tx.commit()?;
         Ok(())
@@ -1068,7 +1078,8 @@ impl QwitchDatabase {
             "SELECT date, tool_id, account_id, pool_id, agent_id, model,
                     account_label, pool_name,
                     request_count, success_count, failover_count, failed_count,
-                    measured_count, input_tokens, output_tokens, cache_read_tokens,
+                    measured_count, cache_eligible_count,
+                    input_tokens, output_tokens, cache_read_tokens,
                     cache_write_tokens, reasoning_tokens,
                     ttft_sum_ms, ttft_count, ttft_hist_json,
                     gen_output_tokens, gen_duration_ms, estimated_tokens
@@ -1101,10 +1112,11 @@ impl QwitchDatabase {
                     r.get::<_, i64>(17)?.max(0) as u64,
                     r.get::<_, i64>(18)?.max(0) as u64,
                     r.get::<_, i64>(19)?.max(0) as u64,
-                    r.get::<_, String>(20)?,
-                    r.get::<_, i64>(21)?.max(0) as u64,
+                    r.get::<_, i64>(20)?.max(0) as u64,
+                    r.get::<_, String>(21)?,
                     r.get::<_, i64>(22)?.max(0) as u64,
                     r.get::<_, i64>(23)?.max(0) as u64,
+                    r.get::<_, i64>(24)?.max(0) as u64,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1114,6 +1126,7 @@ impl QwitchDatabase {
         let mut failover_count = 0u64;
         let mut failed_count = 0u64;
         let mut measured_count = 0u64;
+        let mut cache_eligible_count = 0u64;
         let mut total_in = 0u64;
         let mut total_out = 0u64;
         let mut total_cr = 0u64;
@@ -1148,6 +1161,7 @@ impl QwitchDatabase {
             fo,
             fail,
             meas,
+            ce,
             inp,
             outp,
             cr,
@@ -1167,6 +1181,7 @@ impl QwitchDatabase {
             failover_count += fo;
             failed_count += fail;
             measured_count += meas;
+            cache_eligible_count += ce;
             total_in += inp;
             total_out += outp;
             total_cr += cr;
@@ -1257,6 +1272,7 @@ impl QwitchDatabase {
                     b.failover_count += fo;
                     b.failed_count += fail;
                     b.measured_count += meas;
+                    b.cache_eligible_count += ce;
                     b.input_tokens += inp;
                     b.output_tokens += outp;
                     b.cache_read_tokens += cr;
@@ -1470,6 +1486,7 @@ impl QwitchDatabase {
                 failed_count,
                 measured_count,
                 measured_coverage_pct,
+                cache_eligible_count,
                 input_tokens: total_in,
                 output_tokens: total_out,
                 cache_read_tokens: total_cr,
@@ -1681,6 +1698,7 @@ mod tests {
             reasoning_tokens: 0,
             duration_ms: 0,
             usage_source: UsageSource::Unmeasured,
+            cache_reported: true,
             attempts: vec![RoutingAttempt {
                 account_label: "TempAcc".into(),
                 tool_id: "trae_cn".into(),
@@ -1715,6 +1733,8 @@ mod tests {
         assert_eq!(ov.kpi.total_requests, 1);
         assert_eq!(ov.kpi.total_tokens, 1100);
         assert_eq!(ov.kpi.cache_hit_rate_pct, 80); // 800 / (200 + 800) = 80%
+        assert_eq!(ov.kpi.cache_eligible_count, 1);
+        assert_eq!(ov.by_account[0].cache_eligible_count, 1);
         assert_eq!(ov.kpi.avg_output_tps, 50); // 100 * 1000 / (2400 - 400) = 50
         assert!(!ov.by_account[0].deleted);
 
@@ -1728,6 +1748,47 @@ mod tests {
         assert!(ov2.by_account[0].deleted);
         assert_eq!(ov2.by_account[0].label, "TempAcc");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_cache_fields_are_not_counted_as_cache_eligible() {
+        let (db, _key, dir) = temp_db("cache_eligible_unknown");
+        let trace = RoutingTraceItem {
+            id: "tr-trae-no-cache".into(),
+            timestamp: "10:00:00".into(),
+            agent_id: TargetAgentId::Opencode,
+            pool_id: "p1".into(),
+            pool_name: "P1".into(),
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            upstream_protocol: WireProtocolKind::OpenaiChat,
+            requested_model: "deepseek-v4".into(),
+            final_account_label: "Trae".into(),
+            final_account_id: "a1".into(),
+            final_tool_id: "trae_cn".into(),
+            final_model: "deepseek-v4".into(),
+            status: RoutingTraceStatus::Success,
+            cache_affinity_hit: false,
+            ttft_ms: 100,
+            total_tokens: 1005,
+            input_tokens: 1000,
+            output_tokens: 5,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            duration_ms: 500,
+            usage_source: UsageSource::Measured,
+            cache_reported: false,
+            attempts: vec![],
+        };
+        db.append_and_finalize_routing_trace(&trace).unwrap();
+
+        let ov = db
+            .query_gateway_usage_overview(7, None, None, None)
+            .unwrap();
+        assert_eq!(ov.kpi.measured_count, 1);
+        assert_eq!(ov.kpi.cache_eligible_count, 0);
+        assert_eq!(ov.by_tool[0].cache_eligible_count, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1758,6 +1819,7 @@ mod tests {
             reasoning_tokens: 0,
             duration_ms: 1300,
             usage_source: UsageSource::Measured,
+            cache_reported: true,
             attempts: vec![],
         };
         db.append_and_finalize_routing_trace(&trace).unwrap();
@@ -1794,6 +1856,7 @@ mod tests {
             reasoning_tokens: 0,
             duration_ms: 1000,
             usage_source: UsageSource::Estimated,
+            cache_reported: false,
             attempts: vec![],
         };
         db.append_and_finalize_routing_trace(&trace).unwrap();
@@ -1858,6 +1921,7 @@ mod tests {
             reasoning_tokens: 0,
             duration_ms: 0,
             usage_source: UsageSource::Estimated,
+            cache_reported: false,
             attempts: vec![],
         };
         db.append_and_finalize_routing_trace(&legacy_trace).unwrap();
@@ -1871,6 +1935,7 @@ mod tests {
             output_tokens: 50,
             duration_ms: 1200,
             usage_source: UsageSource::Measured,
+            cache_reported: true,
             ..legacy_trace
         };
         db.append_and_finalize_routing_trace(&new_trace).unwrap();
@@ -1929,6 +1994,7 @@ mod tests {
             reasoning_tokens: 0,
             duration_ms: 0,
             usage_source: UsageSource::Unmeasured,
+            cache_reported: false,
             attempts: vec![],
         };
 
@@ -2025,6 +2091,7 @@ mod tests {
             0,
             0,
             UsageSource::Measured,
+            true,
         )
         .unwrap();
     }

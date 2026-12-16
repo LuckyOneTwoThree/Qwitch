@@ -14,6 +14,8 @@ export interface UsageKpiSummary {
   failedCount: number;
   measuredCount: number;
   measuredCoveragePct: number;
+  /** 上游实际返回缓存分项的请求数；缺失时回退 measuredCount 兼容旧数据 */
+  cacheEligibleCount?: number;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -50,6 +52,7 @@ export interface UsageBreakdownRow {
   failoverCount: number;
   failedCount: number;
   measuredCount: number;
+  cacheEligibleCount?: number;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;

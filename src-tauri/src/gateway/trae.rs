@@ -1319,27 +1319,31 @@ pub(super) fn merge_trae_arguments(accumulated: &mut String, next: &str) {
 
 pub(super) fn tokens_of_trae(u: &Value) -> Option<Value> {
     // Trae 不同模型/版本给的是 prompt/completion，也可能是 input/output
-    let num = |keys: &[&str]| {
-        keys.iter()
-            .find_map(|k| u.get(*k).and_then(Value::as_u64))
-            .unwrap_or(0)
+    let num_opt = |keys: &[&str]| -> Option<u64> {
+        keys.iter().find_map(|k| u.get(*k).and_then(Value::as_u64))
     };
-    let prompt = num(&[
+    let ptr_opt = |ptrs: &[&str]| -> Option<u64> {
+        ptrs.iter()
+            .find_map(|p| u.pointer(p).and_then(Value::as_u64))
+    };
+    let prompt = num_opt(&[
         "prompt_tokens",
         "input_tokens",
         "promptTokens",
         "inputTokens",
-    ]);
-    let completion = num(&[
+    ])
+    .unwrap_or(0);
+    let completion = num_opt(&[
         "completion_tokens",
         "output_tokens",
         "completionTokens",
         "outputTokens",
-    ]);
+    ])
+    .unwrap_or(0);
     if prompt == 0 && completion == 0 {
         return None;
     }
-    let total = num(&["total_tokens", "totalTokens"]);
+    let total = num_opt(&["total_tokens", "totalTokens"]).unwrap_or(0);
     let total = if total == 0 {
         prompt + completion
     } else {
@@ -1350,22 +1354,41 @@ pub(super) fn tokens_of_trae(u: &Value) -> Option<Value> {
         "completion_tokens": completion,
         "total_tokens": total,
     });
-    let cache_read = num(&[
+    // 缓存字段只要上游出现过就原样透传（哪怕值为 0），让下游区分
+    // 「实测 0 命中」与「上游未返回缓存分项」。
+    let cache_read_opt = num_opt(&[
         "cache_read_input_tokens",
         "cached_tokens",
         "cacheReadInputTokens",
-    ]);
-    if cache_read > 0 {
+        "cache_read_tokens",
+        "prompt_cache_hit_tokens",
+    ])
+    .or_else(|| {
+        ptr_opt(&[
+            "/prompt_tokens_details/cached_tokens",
+            "/input_tokens_details/cached_tokens",
+        ])
+    });
+    if let Some(cache_read) = cache_read_opt {
         out["cache_read_input_tokens"] = json!(cache_read);
         out["prompt_tokens_details"] = json!({ "cached_tokens": cache_read });
     }
-    let cache_write = num(&["cache_creation_input_tokens", "cacheCreationInputTokens"]);
-    if cache_write > 0 {
+    if let Some(cache_write) = num_opt(&[
+        "cache_creation_input_tokens",
+        "cacheCreationInputTokens",
+        "cache_write_tokens",
+    ]) {
         out["cache_creation_input_tokens"] = json!(cache_write);
     }
-    let reasoning = num(&["reasoning_tokens", "reasoningTokens"]);
-    if reasoning > 0 {
-        out["completion_tokens_details"] = json!({ "reasoning_tokens": reasoning });
+    if let Some(reasoning) = num_opt(&["reasoning_tokens", "reasoningTokens"]).or_else(|| {
+        ptr_opt(&[
+            "/completion_tokens_details/reasoning_tokens",
+            "/output_tokens_details/reasoning_tokens",
+        ])
+    }) {
+        if reasoning > 0 {
+            out["completion_tokens_details"] = json!({ "reasoning_tokens": reasoning });
+        }
     }
     Some(out)
 }
@@ -1373,6 +1396,38 @@ pub(super) fn tokens_of_trae(u: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tokens_of_trae_preserves_cache_presence_and_aliases() {
+        let absent = tokens_of_trae(&json!({
+            "prompt_tokens": 100,
+            "completion_tokens": 5
+        }))
+        .unwrap();
+        assert!(absent.get("cache_read_input_tokens").is_none());
+
+        let zero = tokens_of_trae(&json!({
+            "prompt_tokens": 100,
+            "completion_tokens": 5,
+            "prompt_cache_hit_tokens": 0
+        }))
+        .unwrap();
+        assert_eq!(zero["cache_read_input_tokens"], json!(0));
+        let usage = super::super::ir::extract_usage_from_value(
+            &json!({ "usage": zero }),
+            crate::domain::WireProtocolKind::OpenaiChat,
+        )
+        .unwrap();
+        assert!(usage.cache_reported);
+
+        let nested = tokens_of_trae(&json!({
+            "prompt_tokens": 100,
+            "completion_tokens": 5,
+            "prompt_tokens_details": { "cached_tokens": 40 }
+        }))
+        .unwrap();
+        assert_eq!(nested["cache_read_input_tokens"], json!(40));
+    }
 
     #[test]
     fn merge_trae_native_calls_keeps_parallel_calls_separate_while_first_json_incomplete() {

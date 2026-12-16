@@ -18,6 +18,7 @@ export const usageMessages = {
   "usage.kpiCacheHit": "真實快取命中率",
   "usage.kpiCoverage": "實測覆蓋率 {pct}%（{measured}/{total} 次請求）",
   "usage.kpiCoverageNone": "本批上游不回傳 Token 分項，無法計算命中率",
+  "usage.kpiCacheUnavailable": "上游未回傳快取命中分項，無法計算命中率",
   "usage.kpiLowCacheHint": "提示快取命中率偏低，可檢查號池親和或系統提示詞穩定性",
   "usage.kpiLatency": "首字延遲",
   "usage.kpiLatencySub": "吐字速度 {tps}",

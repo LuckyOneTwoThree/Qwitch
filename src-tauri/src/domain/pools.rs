@@ -646,6 +646,9 @@ pub struct RoutingTraceItem {
     pub duration_ms: u64,
     #[serde(default)]
     pub usage_source: UsageSource,
+    /// 上游是否返回过缓存分项（不暴露给前端，仅用于用量账本统计口径）。
+    #[serde(default, skip_serializing)]
+    pub cache_reported: bool,
     pub attempts: Vec<RoutingAttempt>,
 }
 

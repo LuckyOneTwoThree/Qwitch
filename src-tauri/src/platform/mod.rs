@@ -344,6 +344,50 @@ fn is_fixed_drive(letter: char) -> bool {
 /// **不**校验所在目录。目录是否可信由 [`validate_client_executable`] 结合受信任
 /// 安装根目录与用户显式信任列表判断；保存自定义路径时需要先单独调用本函数，
 /// 再决定是否要求用户确认信任。
+/// 把用户填写的自定义路径归一成真正的客户端可执行路径。
+///
+/// Windows 上官方安装器常把主程序放在 `%LOCALAPPDATA%\<产品>\Application\<exe>`，
+/// 用户很容易直接选中或粘贴 `Application` 目录；这里在目录内按白名单 exe 名解析，
+/// 避免把合法国路径误判成「可执行文件名不受支持」。macOS 同样兼容选中包含 `.app`
+/// 的上级目录；非白名单文件保持原样交给后续校验拒绝。
+pub fn resolve_client_executable_candidate(tool_id: &str, path: &Path) -> PathBuf {
+    if path.is_file() || !path.is_dir() {
+        return path.to_path_buf();
+    }
+    let Some(spec) = client_spec(tool_id) else {
+        return path.to_path_buf();
+    };
+    #[cfg(target_os = "macos")]
+    {
+        if path.extension().and_then(|e| e.to_str()) != Some("app") {
+            for app_name in spec.mac_app_names {
+                let candidate = path.join(app_name);
+                if candidate.is_dir() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut dirs = vec![path.to_path_buf()];
+        let application = path.join("Application");
+        if application.is_dir() {
+            dirs.push(application);
+        }
+        for dir in dirs {
+            for exe_name in spec.win_exe_names {
+                let candidate = dir.join(exe_name);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    let _ = spec;
+    path.to_path_buf()
+}
+
 pub fn validate_client_executable_shape(tool_id: &str, executable: &Path) -> Result<(), String> {
     let spec =
         client_spec(tool_id).ok_or_else(|| format!("ERR_PLATFORM_UNKNOWN_TOOL|{tool_id}"))?;
@@ -673,6 +717,38 @@ impl RunningState {
 }
 
 /// 客户端进程探测结果的聚合（多工具批量探测用）。
+/// Windows 客户端候选可执行文件路径。
+///
+/// 除传统的 `%LOCALAPPDATA%\Programs\<产品>\<exe>` 与 Program Files 安装外，
+/// 豆包工作等字节系桌面端使用 `%LOCALAPPDATA%\<产品>\Application\<exe>`；
+/// 目录顺序即探测优先级，提取成纯函数便于在非 Windows 平台单测。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_client_candidates(
+    spec: &ClientSpec,
+    local_app_data: Option<&Path>,
+    program_roots: &[PathBuf],
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(local) = local_app_data {
+        for folder in spec.win_folder_names {
+            for exe in spec.win_exe_names {
+                out.push(local.join("Programs").join(folder).join(exe));
+                out.push(local.join(folder).join("Application").join(exe));
+                out.push(local.join(folder).join(exe));
+            }
+        }
+    }
+    for root in program_roots {
+        for folder in spec.win_folder_names {
+            for exe in spec.win_exe_names {
+                out.push(root.join(folder).join(exe));
+                out.push(root.join(folder).join("Application").join(exe));
+            }
+        }
+    }
+    out
+}
+
 fn aggregate_running_states(states: impl IntoIterator<Item = RunningState>) -> RunningState {
     let mut unknown = false;
     for state in states {
@@ -859,7 +935,7 @@ impl NativePlatformHost {
                     .get(tool_id)
                     .map(|s| s.trim())
                     .filter(|s| !s.is_empty())?;
-                let path = PathBuf::from(raw);
+                let path = resolve_client_executable_candidate(tool_id, Path::new(raw));
                 return (path.exists() && validate_client_executable(tool_id, &path).is_ok())
                     .then_some(path);
             }
@@ -889,7 +965,7 @@ impl NativePlatformHost {
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())?;
-        let path = PathBuf::from(raw);
+        let path = resolve_client_executable_candidate(tool_id, Path::new(raw));
         if path.exists() && validate_client_executable(tool_id, &path).is_ok() {
             Some(path)
         } else {
@@ -1847,27 +1923,17 @@ impl PlatformHost for NativePlatformHost {
 
         #[cfg(target_os = "windows")]
         {
-            let mut bases = Vec::new();
-            if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-                bases.push(local.join("Programs"));
-            }
+            let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+            let mut program_roots = Vec::new();
             if let Some(pf) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
-                bases.push(pf);
+                program_roots.push(pf);
             }
             if let Some(pf86) = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from) {
-                bases.push(pf86);
+                program_roots.push(pf86);
             }
-            for base in bases {
-                for folder in spec.win_folder_names {
-                    for exe in spec.win_exe_names {
-                        let candidate = base.join(folder).join(exe);
-                        if candidate.is_file() {
-                            return Some(candidate);
-                        }
-                    }
-                }
-            }
-            None
+            windows_client_candidates(&spec, local.as_deref(), &program_roots)
+                .into_iter()
+                .find(|candidate| candidate.is_file())
         }
 
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -3482,6 +3548,57 @@ mod client_executable_validation_tests {
         );
         // 没有任何盘符命中时不应凭空产生信任根
         assert!(extra_program_files_roots(['Z'], |_| false).is_empty());
+    }
+
+    #[test]
+    fn windows_candidates_cover_local_appdata_application_layout() {
+        use super::{client_spec, windows_client_candidates};
+        let spec = client_spec("doubaowork").expect("doubaowork client spec");
+        let local = PathBuf::from("C:/Users/demo/AppData/Local");
+        let program_roots = vec![PathBuf::from("C:/Program Files")];
+        let candidates = windows_client_candidates(&spec, Some(&local), &program_roots);
+        assert!(
+            candidates.contains(
+                &local
+                    .join("DoubaoWork")
+                    .join("Application")
+                    .join("DoubaoWork.exe")
+            ),
+            "必须覆盖 %LOCALAPPDATA%\\DoubaoWork\\Application\\DoubaoWork.exe，实际: {candidates:?}"
+        );
+        assert!(
+            candidates.contains(
+                &local
+                    .join("Programs")
+                    .join("DoubaoWork")
+                    .join("DoubaoWork.exe")
+            ),
+            "传统的 LOCALAPPDATA\\Programs 布局不能丢"
+        );
+        assert!(candidates.contains(
+            &PathBuf::from("C:/Program Files")
+                .join("DoubaoWork")
+                .join("DoubaoWork.exe")
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn resolve_candidate_accepts_parent_folder_containing_app_bundle() {
+        use super::resolve_client_executable_candidate;
+        let dir = std::env::temp_dir().join(format!("qwitch_resolve_{}", uuid::Uuid::new_v4()));
+        let app = dir.join("WorkBuddy AI.app");
+        std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        std::fs::write(app.join("Contents/MacOS/Electron"), b"#!/bin/sh\n").unwrap();
+        assert_eq!(
+            resolve_client_executable_candidate("workbuddy_ai", &dir),
+            app
+        );
+        assert_eq!(
+            resolve_client_executable_candidate("workbuddy_ai", &app),
+            app
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -18,6 +18,7 @@ export const usageMessages = {
   "usage.kpiCacheHit": "真实缓存命中率",
   "usage.kpiCoverage": "实测覆盖率 {pct}%（{measured}/{total} 次请求）",
   "usage.kpiCoverageNone": "本批上游不返回 Token 分项，无法计算命中率",
+  "usage.kpiCacheUnavailable": "上游未返回缓存命中分项，无法计算命中率",
   "usage.kpiLowCacheHint": "提示缓存命中率偏低，可检查号池亲和或系统提示词稳定性",
   "usage.kpiLatency": "首字延迟",
   "usage.kpiLatencySub": "吐字速度 {tps}",

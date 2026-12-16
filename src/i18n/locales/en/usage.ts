@@ -18,6 +18,7 @@ export const usageMessages = {
   "usage.kpiCacheHit": "True Cache Hit Rate",
   "usage.kpiCoverage": "Measured coverage {pct}% ({measured}/{total} reqs)",
   "usage.kpiCoverageNone": "These upstreams do not report token breakdown, so the hit rate cannot be computed",
+  "usage.kpiCacheUnavailable": "The upstream did not report cache token details, so the hit rate cannot be computed",
   "usage.kpiLowCacheHint": "Low cache hit rate; check pool affinity or system prompt stability",
   "usage.kpiLatency": "Time to first token",
   "usage.kpiLatencySub": "Output speed {tps}",

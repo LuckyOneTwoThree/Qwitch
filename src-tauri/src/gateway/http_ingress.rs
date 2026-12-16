@@ -658,6 +658,7 @@ pub(super) async fn handle_http_connection(
                                     reasoning_tokens: 0,
                                     duration_ms: latency_ms,
                                     usage_source: crate::domain::UsageSource::Estimated,
+                                    cache_reported: false,
                                     attempts: vec![RoutingAttempt {
                                         account_label: "Codex 自有登录态".into(),
                                         tool_id: "codex".into(),
@@ -873,6 +874,7 @@ pub(super) async fn handle_http_connection(
             reasoning_tokens: 0,
             duration_ms: 0,
             usage_source: crate::domain::UsageSource::Unmeasured,
+            cache_reported: false,
             attempts,
         };
         let trace_for_db = trace.clone();
@@ -1133,6 +1135,7 @@ pub(super) async fn handle_http_connection(
                                 reasoning_tokens: 0,
                                 duration_ms: 0,
                                 usage_source: crate::domain::UsageSource::Unmeasured,
+                                cache_reported: false,
                                 // 留一份给流结束后的中断回填用（中断时要把原因追加到最后一次尝试上）
                                 attempts: attempts.clone(),
                             };
@@ -1232,7 +1235,8 @@ pub(super) async fn handle_http_connection(
                                     } else {
                                         trace.status
                                     };
-                                    let trace_for_db = trace.clone();
+                                    let mut trace_for_db = trace.clone();
+                                    trace_for_db.cache_reported = outcome.usage.cache_reported;
                                     let attempts_for_db = if outcome.interrupted.is_some() {
                                         Some(attempts.clone())
                                     } else {
@@ -1968,6 +1972,7 @@ pub(super) async fn handle_http_connection(
             reasoning_tokens: 0,
             duration_ms: t_start.elapsed().as_millis() as u64,
             usage_source: crate::domain::UsageSource::Unmeasured,
+            cache_reported: false,
             attempts,
         };
         let trace_for_db = trace.clone();
@@ -2122,6 +2127,7 @@ pub(super) async fn handle_http_connection(
         } else {
             crate::domain::UsageSource::Unmeasured
         },
+        cache_reported: ir_resp.usage.cache_reported,
         attempts,
     };
     let trace_for_db = trace.clone();

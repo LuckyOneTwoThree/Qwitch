@@ -3104,6 +3104,7 @@ impl QwitchDatabase {
                     usage_source: crate::domain::UsageSource::from_str_lossy(
                         &r.get::<_, String>(22)?,
                     ),
+                    cache_reported: false,
                     attempts,
                 })
             })?
@@ -3870,6 +3871,7 @@ mod tests {
             reasoning_tokens: 0,
             duration_ms: 0,
             usage_source: crate::domain::UsageSource::Unmeasured,
+            cache_reported: false,
             attempts: vec![RoutingAttempt {
                 account_label: "A".into(),
                 tool_id: "trae_cn".into(),

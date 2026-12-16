@@ -121,7 +121,10 @@ pub(crate) fn resolve_client_executable(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
     {
-        let p = PathBuf::from(custom);
+        let p = crate::platform::resolve_client_executable_candidate(
+            tool_id,
+            std::path::Path::new(custom),
+        );
         if p.exists() && crate::platform::validate_client_executable(tool_id, &p).is_ok() {
             return Some(p);
         }

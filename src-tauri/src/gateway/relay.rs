@@ -1440,6 +1440,7 @@ pub(crate) struct StreamUsage {
     pub cache_write: u64,
     pub reasoning: u64,
     pub measured: bool,
+    pub cache_reported: bool,
 }
 
 impl From<IrUsage> for StreamUsage {
@@ -1451,6 +1452,7 @@ impl From<IrUsage> for StreamUsage {
             cache_write: u.cache_write_tokens,
             reasoning: u.reasoning_tokens,
             measured: u.measured,
+            cache_reported: u.cache_reported,
         }
     }
 }
@@ -1470,6 +1472,7 @@ impl StreamUsage {
         self.cache_write = self.cache_write.max(other.cache_write);
         self.reasoning = self.reasoning.max(other.reasoning);
         self.measured |= other.measured;
+        self.cache_reported |= other.cache_reported;
     }
 }
 

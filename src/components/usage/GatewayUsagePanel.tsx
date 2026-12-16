@@ -387,6 +387,7 @@ export function GatewayUsagePanel({
   };
 
   const kpi = overview?.kpi;
+  const cacheEligibleCount = kpi?.cacheEligibleCount ?? kpi?.measuredCount ?? 0;
   const trend = useMemo(() => overview?.trend ?? [], [overview?.trend]);
 
   /**
@@ -638,7 +639,10 @@ export function GatewayUsagePanel({
                 <>
                   {t("usage.kpiTokensBreakdown", {
                     input: formatCompact(kpi?.inputTokens ?? 0),
-                    cacheRead: formatCompact(kpi?.cacheReadTokens ?? 0),
+                    cacheRead:
+                      cacheEligibleCount > 0
+                        ? formatCompact(kpi?.cacheReadTokens ?? 0)
+                        : "—",
                     output: formatCompact(kpi?.outputTokens ?? 0),
                   })}
                   {(kpi?.reasoningTokens ?? 0) > 0 &&
@@ -653,22 +657,26 @@ export function GatewayUsagePanel({
               label={t("usage.kpiCacheHit")}
               icon={<Activity className="h-3.5 w-3.5 text-viz-cache" aria-hidden="true" />}
               display={
-                (kpi?.measuredCount ?? 0) > 0 ? `${kpi?.cacheHitRatePct ?? 0}%` : "—"
+                cacheEligibleCount > 0 ? `${kpi?.cacheHitRatePct ?? 0}%` : "—"
               }
               hint={
-                (kpi?.measuredCount ?? 0) > 0
+                cacheEligibleCount > 0
                   ? t("usage.kpiCoverage", {
                       pct: kpi?.measuredCoveragePct ?? 0,
                       measured: formatNumber(kpi?.measuredCount ?? 0),
                       total: formatNumber(kpi?.totalRequests ?? 0),
                     })
-                  : t("usage.kpiCoverageNone")
+                  : (kpi?.measuredCount ?? 0) > 0
+                    ? t("usage.kpiCacheUnavailable")
+                    : t("usage.kpiCoverageNone")
               }
               hintTone={
-                kpi && kpi.measuredCount >= 5 && kpi.cacheHitRatePct < 20 ? "warn" : "neutral"
+                kpi && cacheEligibleCount >= 5 && kpi.cacheHitRatePct < 20
+                  ? "warn"
+                  : "neutral"
               }
             >
-              {kpi && kpi.measuredCount >= 5 && kpi.cacheHitRatePct < 20 && (
+              {kpi && cacheEligibleCount >= 5 && kpi.cacheHitRatePct < 20 && (
                 <span className="inline-flex items-center gap-1 text-amber-800 dark:text-amber-300">
                   <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span>{t("usage.kpiLowCacheHint")}</span>

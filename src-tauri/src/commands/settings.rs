@@ -158,13 +158,17 @@ enum ClientPathTrustStatus {
 /// 非法路径 → `ERR_CLIENT_PATH_INVALID`；名称/形态不符合 → `ERR_CLIENT_PATH_UNAVAILABLE`
 /// 包裹 `validate_client_executable_shape` 的具体原因。
 fn inspect_client_path_trust(tool: &str, raw_path: &str) -> Result<ClientPathTrustStatus, String> {
-    let p = std::path::Path::new(raw_path);
-    if !p.is_absolute() || !p.exists() {
+    let raw = std::path::Path::new(raw_path);
+    if !raw.is_absolute() {
         return Err(format!("ERR_CLIENT_PATH_INVALID|{tool}: {raw_path}"));
     }
-    crate::platform::validate_client_executable_shape(tool, p)
+    let p = crate::platform::resolve_client_executable_candidate(tool, raw);
+    if !p.exists() {
+        return Err(format!("ERR_CLIENT_PATH_INVALID|{tool}: {raw_path}"));
+    }
+    crate::platform::validate_client_executable_shape(tool, &p)
         .map_err(|e| format!("ERR_CLIENT_PATH_UNAVAILABLE|{tool} / {e}"))?;
-    let canonical = crate::platform::canonical_client_executable(p)
+    let canonical = crate::platform::canonical_client_executable(&p)
         .map_err(|e| format!("ERR_CLIENT_PATH_UNAVAILABLE|{tool} / {e}"))?;
     if crate::platform::is_within_trusted_install_roots(&canonical)
         .map_err(|e| format!("ERR_CLIENT_PATH_UNAVAILABLE|{tool} / {e}"))?

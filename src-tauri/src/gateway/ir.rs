@@ -168,6 +168,11 @@ pub struct IrUsage {
     pub cache_write_tokens: u64,
     pub reasoning_tokens: u64,
     pub measured: bool,
+    /// 上游用量载荷里是否真的出现了缓存分项字段（值可以为 0）。
+    ///
+    /// 用来区分「实测 0% 命中」与「上游根本没报缓存明细」：Trae 等上游只返回
+    /// prompt/completion 时，把 0 当成真实命中率会误报低命中告警。
+    pub cache_reported: bool,
 }
 
 /// 从任意上游 JSON 载荷提取并按协议归一化为互斥用量分量：
@@ -187,6 +192,12 @@ pub(crate) fn extract_usage_from_value(v: &Value, protocol: WireProtocolKind) ->
         return None;
     }
     let num = |ptr: &str| usage_obj.pointer(ptr).and_then(Value::as_u64).unwrap_or(0);
+    let present = |ptr: &str| usage_obj.pointer(ptr).and_then(Value::as_u64).is_some();
+    let cache_reported = present("/cache_read_input_tokens")
+        || present("/cache_creation_input_tokens")
+        || present("/input_tokens_details/cached_tokens")
+        || present("/prompt_tokens_details/cached_tokens")
+        || present("/prompt_cache_hit_tokens");
 
     let (input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens) =
         match protocol {
@@ -240,6 +251,7 @@ pub(crate) fn extract_usage_from_value(v: &Value, protocol: WireProtocolKind) ->
         cache_write_tokens,
         reasoning_tokens,
         measured: true,
+        cache_reported,
     })
 }
 
@@ -3030,6 +3042,26 @@ mod tests {
         assert_eq!(ir_from_sse.text, "Done.");
         assert_eq!(ir_from_sse.tool_calls.len(), 1);
         assert_eq!(ir_from_sse.tool_calls[0].1, "bash");
+    }
+
+    #[test]
+    fn cache_reported_distinguishes_zero_report_from_absent_field() {
+        let without = extract_usage_auto(&json!({
+            "usage": { "prompt_tokens": 100, "completion_tokens": 5 }
+        }))
+        .unwrap();
+        assert!(!without.cache_reported);
+
+        let zero = extract_usage_auto(&json!({
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 5,
+                "prompt_tokens_details": { "cached_tokens": 0 }
+            }
+        }))
+        .unwrap();
+        assert!(zero.cache_reported);
+        assert_eq!(zero.cache_read_tokens, 0);
     }
 
     #[test]

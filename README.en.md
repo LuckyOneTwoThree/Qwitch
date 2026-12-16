@@ -52,7 +52,7 @@ Qwitch brings multi-tool account assets, a local multi-protocol gateway, and Age
 
 - **Local Vault**: Accounts, AES-256-GCM encrypted credentials, quota snapshots, usage metrics, and action logs live in local SQLite; the master key prefers your OS keychain, with encrypted full-asset backup and cross-machine migration.
 - **Local Gateway**: Listens only on `127.0.0.1:8187` (off by default), translates bidirectionally between OpenAI Chat, OpenAI Responses, and Anthropic Messages with long-stream keepalive, and routes via per-tool pools with per-agent tokens—never silently substituting tools or swapping models.
-- **Agent Wiring**: Writes config transactionally for 8 built-in desktop/CLI Agents (Claude Code CLI, Codex CLI & Desktop, OpenCode, Claude Desktop, DeepSeek Harness, MiMo Code, MiniMax Code, ZCode) plus declarative plugins (e.g. Zed, Qoder) with encrypted backups, post-write self-checks, and clean restore.
+- **Agent Wiring**: Writes config transactionally for built-in desktop/CLI Agents (Claude Code CLI, Codex CLI & Desktop, OpenCode, Claude Desktop, DeepSeek Harness, MiMo Code, MiniMax Code, ZCode, Hermes Agent) plus declarative plugins (e.g. Zed, Qoder) with encrypted backups, post-write self-checks, and clean restore.
 - **Plugin Architecture V2**: Built-in subscription tools and built-in Agents share one manifest and compatibility engine and can be added, disabled, removed, or reordered in the Plugin Center; external plugins (directory / `.zip` / declarative `.json`) stay disabled by default.
 
 Built for people juggling multiple AI tools, accounts, or desktop/CLI Agents. If you only use one account in one official client, it won't add much. Qwitch intentionally does not do cloud sync, team sharing, remote gateways, or bulk registration, and never bypasses platform billing or limits.
@@ -112,7 +112,7 @@ Desktop switching is transactional: stop client → encrypt & back up current se
 
 - **Model plans**: Select models per tool, set defaults and priority order, and copy/sync plans across subscriptions.
 - **Live model catalog**: Automatically probes upstream models (live + local cache), labels sources, filters by Selected / Low-cost / Flagship, and propagates tiered context windows to Agent configs.
-- **Safe writes**: Shows diffs and encrypts backups before editing; supports drift detection, one-click repair, clean unbind/restore, and force cleanup (stripping invalid Claude `deploymentMode`, cleaning dangling DSH defaults, writing version-appropriate OpenCode `provider`/`providers`, and preserving existing Claude Code env/permissions and MiniMax Code YAML anchors).
+- **Safe writes**: Shows diffs and encrypts backups before editing; supports drift detection, one-click repair, clean unbind/restore, and force cleanup (stripping invalid Claude `deploymentMode`, cleaning dangling DSH defaults, writing version-appropriate OpenCode `provider`/`providers`, preserving existing Claude Code env/permissions and MiniMax Code YAML anchors; Hermes Agent restores surgically by removing only `providers.qwitch` while keeping other providers, comments, and later user edits).
 - **Restart tracking**: Captures running PIDs on write and automatically clears "Restart required" once the client restarts.
 - **Compatibility badges**: Every tool displays Compatible / Degraded / Incompatible at a glance.
 - Changing the gateway port offers one-click restart for running wired Agents (uninstalled clients hide the restart button).
@@ -244,7 +244,7 @@ Notes:
 
 ### Wired Agents
 
-Qwitch writes configuration directly for **8 built-in desktop / CLI Agents**, ships declarative plugins in [`qwitch-plugins/`](qwitch-plugins/) (such as Zed and Qoder), and exposes quick-copy presets for popular IDE extensions.
+Qwitch writes configuration directly for built-in desktop / CLI Agents, ships declarative plugins in [`qwitch-plugins/`](qwitch-plugins/) (such as Zed and Qoder), and exposes quick-copy presets for popular IDE extensions.
 
 | Agent | Protocol | What Qwitch Writes |
 | --- | --- | --- |
@@ -256,6 +256,7 @@ Qwitch writes configuration directly for **8 built-in desktop / CLI Agents**, sh
 | **MiMo Code** | OpenAI Chat | Writes `~/.config/mimocode/mimocode.jsonc`; takes effect after restart. |
 | **MiniMax Code (mcode CLI)** | OpenAI Chat | Patches managed `custom_provider.qwitch` block and `defaultModel` in `~/.minimax/config.yaml` (or `$MINIMAX_HOME/config.yaml`), preserving existing providers and YAML anchors; takes effect after restart. |
 | **ZCode** | Anthropic Messages | Writes `~/.zcode/v2/config.json` and `provider_config.json`; takes effect after restart. |
+| **Hermes Agent** | OpenAI Chat | Writes `providers.qwitch` and the primary `model` route in `~/.hermes/config.yaml` (or `$HERMES_HOME/config.yaml`) and syncs existing named profile configs, preserving comments, other providers, and `_config_version`; takes effect after restart. |
 | **Zed / Qoder (Declarative Plugins)** | OpenAI Chat | Available in [`qwitch-plugins/ingress/`](qwitch-plugins/ingress/) to wire Zed (`language_models.openai_compatible.qwitch`) or Qoder without modifying Qwitch core. |
 | **Generic Endpoint** | OpenAI / Anthropic | One-click copy tabs for **Shell Env**, **Cline / Roo / Kilo**, and **Cursor / Windsurf**. |
 
@@ -276,6 +277,7 @@ Need to wire another OpenAI/Anthropic-compatible IDE or CLI? You can add a decla
 | MiMo Code | `~/.config/mimocode/mimocode.jsonc` |
 | MiniMax Code | `~/.minimax/config.yaml` (or `$MINIMAX_HOME/config.yaml`) |
 | ZCode | `~/.zcode/v2/config.json` + `~/.zcode/v2/provider_config.json` |
+| Hermes Agent | `~/.hermes/config.yaml` (or `$HERMES_HOME/config.yaml`) + `profiles/*/config.yaml` |
 
 </details>
 
@@ -347,7 +349,7 @@ At least one legacy migration step (salted credential fingerprints, AAD cipherte
 <details>
 <summary><b>How do already-open Agents pick up a gateway port change?</b></summary>
 
-When you change the port, Qwitch checks availability, restarts the gateway, and rewrites all wired Agent configs. Clients that load configs on startup (Claude Desktop, Codex, MiMo Code, ZCode) can be batch-restarted under **Settings → Client Environment** or individually restarted in **Agent Wiring**; Claude Code CLI picks up the new port on its next invocation.
+When you change the port, Qwitch checks availability, restarts the gateway, and rewrites all wired Agent configs. Clients that load configs on startup (Claude Desktop, Codex, MiMo Code, ZCode, Hermes Agent) can be batch-restarted under **Settings → Client Environment** or individually restarted in **Agent Wiring**; Claude Code CLI picks up the new port on its next invocation.
 
 </details>
 

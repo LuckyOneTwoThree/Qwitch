@@ -916,6 +916,23 @@ export function buildAgentConfigSnippets(
         )}`,
       };
     }
+    case "hermes": {
+      const modelsYaml =
+        exposed.length > 0
+          ? exposed
+              .map(
+                (m) =>
+                  `      "${m.wireModelId}":\n        context_length: 200000`
+              )
+              .join("\n")
+          : "    models: {}";
+      return {
+        beforeSnippet: `# ~/.hermes/config.yaml\nmodel:\n  provider: nous\n  default: old-model`,
+        afterSnippet: `# ~/.hermes/config.yaml\nproviders:\n  qwitch:\n    name: Qwitch\n    base_url: "${baseUrl}/v1"\n    api_key: "qwitch-bind-hermes"\n    api_mode: chat_completions\n    discover_models: false\n${
+          exposed.length > 0 ? `    models:\n${modelsYaml}` : modelsYaml
+        }\nmodel:\n  provider: qwitch\n  default: "${fallbackWireModel}"`,
+      };
+    }
     default: {
       return {
         beforeSnippet: `// ${agentId} 原始配置`,
@@ -1029,6 +1046,21 @@ export function createInitialAgentBindings(
       running: true,
       requiresRestartOnGatewayChange: true,
       version: "ZCode",
+      status: "unbound",
+      mountedPoolIds: [],
+      defaultModelKey: null,
+      options: {},
+    },
+    {
+      agentId: "hermes",
+      name: "Hermes Agent",
+      subtitle: "Nous Hermes Agent · ~/.hermes/config.yaml providers.qwitch",
+      protocol: "openai_chat",
+      configPath: "~/.hermes/config.yaml",
+      installed: true,
+      running: false,
+      requiresRestartOnGatewayChange: true,
+      version: "1.0.4",
       status: "unbound",
       mountedPoolIds: [],
       defaultModelKey: null,

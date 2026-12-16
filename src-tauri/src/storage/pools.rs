@@ -1987,6 +1987,7 @@ impl QwitchDatabase {
             TargetAgentId::CodexDesktop => "Codex 桌面版",
             TargetAgentId::Mimo => "MiMo Code",
             TargetAgentId::Zcode => "ZCode",
+            TargetAgentId::Hermes => "Hermes Agent",
         }
     }
 
@@ -3468,6 +3469,7 @@ mod tests {
             (TargetAgentId::Opencode, "opencode"),
             (TargetAgentId::Mimo, "mimo"),
             (TargetAgentId::Zcode, "zcode"),
+            (TargetAgentId::Hermes, "hermes"),
         ];
         let path = "/tmp/qwitch/phase0/config.json";
         for (agent, raw_id) in cases {

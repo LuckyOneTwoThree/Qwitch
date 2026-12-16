@@ -367,7 +367,7 @@ const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
   pools: [],
   candidates: [],
   isWorkspaceReady: false,
-  agentBindings: createInitialAgentBindings([], INITIAL_GATEWAY_STATE),
+  agentBindings: [],
   traces: [],
   isRefreshingModels: false,
   refreshWorkspace: async () => false,
@@ -451,6 +451,7 @@ function getAgentIncomingProtocol(agentId: TargetAgentId): WireProtocolKind {
     case "dsh":
     case "opencode":
     case "mimo":
+    case "hermes":
       return "openai_chat";
     case "zcode":
       return "anthropic_messages";
@@ -586,7 +587,7 @@ export function PoolPrototypeProvider({
   const [rawBindings, setRawBindings] = useState<AgentBinding[]>(() =>
     showMock
       ? createInitialAgentBindings(INITIAL_POOLS, INITIAL_GATEWAY_STATE)
-      : createInitialAgentBindings([], INITIAL_GATEWAY_STATE)
+      : []
   );
   const [traces, setTraces] = useState<RoutingTraceItem[]>(() =>
     showMock ? INITIAL_ROUTING_TRACES : []

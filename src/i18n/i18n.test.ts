@@ -168,6 +168,7 @@ describe("i18n dictionaries & engine", () => {
       "claude_code",
       "minimax_code",
       "zcode",
+      "hermes",
     ];
     // 这些插件的 manifest 名本身是中文，缺 name 键会让英文界面直接显示中文品牌名；
     // 其余插件 manifest 名已是英文（Trae CN / WorkBuddy …），可不补 name。

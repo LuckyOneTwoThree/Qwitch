@@ -301,6 +301,7 @@ pub enum TargetAgentId {
     Opencode,
     Mimo,
     Zcode,
+    Hermes,
 }
 
 impl TargetAgentId {
@@ -312,6 +313,7 @@ impl TargetAgentId {
             Self::Opencode => "opencode",
             Self::Mimo => "mimo",
             Self::Zcode => "zcode",
+            Self::Hermes => "hermes",
         }
     }
 
@@ -323,11 +325,12 @@ impl TargetAgentId {
             "opencode" => Some(Self::Opencode),
             "mimo" => Some(Self::Mimo),
             "zcode" => Some(Self::Zcode),
+            "hermes" => Some(Self::Hermes),
             _ => None,
         }
     }
 
-    pub fn all() -> [Self; 6] {
+    pub fn all() -> [Self; 7] {
         [
             Self::Dsh,
             Self::Opencode,
@@ -335,6 +338,7 @@ impl TargetAgentId {
             Self::ClaudeDesktop,
             Self::Mimo,
             Self::Zcode,
+            Self::Hermes,
         ]
     }
 }

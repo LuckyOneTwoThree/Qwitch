@@ -70,6 +70,7 @@ const AGENTS_WITH_COMPAT_OPTIONS = new Set([
   "opencode",
   "mimo",
   "zcode",
+  "hermes",
 ]);
 
 function readAgentRailCollapsed(): boolean {
@@ -1473,6 +1474,18 @@ Custom Model ID: ${effectiveCustomWire}`;
                       {t("agents.ui.written")} <code>config.json</code>
                       {t("agents.ui.managedNodesOnly")} <code>provider.qwitch</code>
                       {t("agents.ui.restartDesktopToApply")}
+                    </span>
+                  )}
+
+                  {activeBinding.agentId === "hermes" && (
+                    <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+                      {t("agents.ui.written")} <code>~/.hermes/config.yaml</code>
+                      {t("agents.ui.managedNodesOnly")} <code>providers.qwitch</code>
+                      {t("agents.ui.restartDesktopToApply")}
+                      <span className="basis-full text-label-xs text-zinc-500 dark:text-zinc-400">
+                        {t("agents.ui.hermesProfilesHint")}
+                      </span>
                     </span>
                   )}
                 </div>

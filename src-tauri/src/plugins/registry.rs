@@ -379,6 +379,30 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
                 declarative_wiring: None,
             },
         ),
+        ingress_manifest(
+            "hermes",
+            "Hermes Agent",
+            "Nous Hermes Agent · ~/.hermes/config.yaml providers.qwitch",
+            "/icons/hermes.svg",
+            IngressProfile {
+                wire_protocols: vec![WireProtocolKind::OpenaiChat],
+                requires: IngressRequires {
+                    streaming: true,
+                    tools: true,
+                    vision: false,
+                    thinking: false,
+                },
+                optional: IngressOptional {
+                    vision: true,
+                    thinking: true,
+                    tool_choice: true,
+                    count_tokens: false,
+                    compact: false,
+                },
+                quirks: IngressQuirks::default(),
+                declarative_wiring: None,
+            },
+        ),
     ]
 }
 

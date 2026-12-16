@@ -50,7 +50,7 @@ v0.8.0 基线的逐条痛点审计、量化体量与 Phase 分期排期已完成
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **内置入口插件清单**以 `src-tauri/src/plugins/ingress/mod.rs` 的 `create_builtin_ingress_plugins()` 为准，当前注册 `claude_code`、`claude_desktop`、`codex_desktop`、`dsh`、`minimax_code`、`mimo`、`opencode`、`zcode`。
+- **内置入口插件清单**以 `src-tauri/src/plugins/ingress/mod.rs` 的 `create_builtin_ingress_plugins()` 为准，当前注册 `claude_code`、`claude_desktop`、`codex_desktop`、`dsh`、`hermes`、`minimax_code`、`mimo`、`opencode`、`zcode`。
 - **内置出口厂商清单与顺序**以 `src-tauri/src/providers/mod.rs` 的 `ALL` 为准；每个厂商一个自包含目录 `src-tauri/src/providers/<tool_id>/`，对外示例插件在 `qwitch-plugins/`。
 
 ### 2.1 不可妥协的 4 条内核铁律

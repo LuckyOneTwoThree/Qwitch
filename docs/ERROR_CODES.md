@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 620 个错误码。
+共 636 个错误码。
 
 ## account
 
@@ -389,6 +389,27 @@
 | `gateway_upstream_header_timeout_180` | 上游响应头超时（180s） | Upstream response headers timed out (180s). |
 | `gateway_upstream_request_failed` | 上游请求失败：{detail} | Upstream request failed: {detail} |
 | `gateway_upstream_unreachable` | 上游请求未到达或传输失败：{detail} | Upstream request never arrived or transport failed: {detail} |
+
+## hermes
+
+| Key | zh-CN | en |
+|---|---|---|
+| `hermes_api_mode_invalid` | Hermes providers.qwitch.api_mode 必须为 chat_completions | Hermes providers.qwitch.api_mode must be chat_completions. |
+| `hermes_base_url_invalid` | Hermes providers.qwitch.base_url 无效或缺少 /v1 后缀 | Hermes providers.qwitch.base_url is invalid or missing the /v1 suffix. |
+| `hermes_config_backend_unsupported` | 检测到 HERMES_CONFIG_BACKEND 指定了非 file 配置后端，Qwitch 不会改写远程托管配置 | HERMES_CONFIG_BACKEND selects a non-file config backend; Qwitch will not rewrite remotely managed config. |
+| `hermes_config_drift` | 检测到 Hermes Agent 配置未同步 Qwitch provider（端口/令牌/模型路由不一致），请重新同步接入设置 | Hermes Agent config is not in sync with the Qwitch provider (port, token, or model route mismatch). Re-sync the agent wiring. |
+| `hermes_config_path_missing` | Hermes Agent 主配置路径缺失 | The Hermes Agent primary config path is missing. |
+| `hermes_io` | 读写 Hermes 配置失败：{detail} | Failed to read or write the Hermes config: {detail} |
+| `hermes_managed` | 检测到 Hermes 处于包管理器托管模式（HERMES_MANAGED 或 .managed），无法写入配置 | Hermes is managed by a package manager (HERMES_MANAGED or .managed); config cannot be written. |
+| `hermes_managed_config` | 检测到托管配置已接管 model/providers，Qwitch 不会覆盖管理员策略 | A managed config already controls model/providers; Qwitch will not override administrator policy. |
+| `hermes_manual_restart` | 当前平台不支持自动重启 Hermes Agent，请手动重启客户端 | This platform does not support restarting Hermes Agent automatically. Restart the client manually. |
+| `hermes_model_default_missing` | Hermes model.default 缺失 | Hermes model.default is missing. |
+| `hermes_model_provider_not_qwitch` | Hermes model.provider 未指向 qwitch | Hermes model.provider does not point to qwitch. |
+| `hermes_non_utf8` | Hermes 配置文件不是有效的 UTF-8 文本，无法安全写入 | The Hermes config is not valid UTF-8 text and cannot be written safely. |
+| `hermes_provider_block_missing` | Hermes config.yaml 缺少 providers.qwitch | Hermes config.yaml is missing providers.qwitch. |
+| `hermes_restart_required` | Hermes Agent 仅在启动时读取 config.yaml，请重启 Hermes Agent 后生效 | Hermes Agent reads config.yaml only at startup; restart Hermes Agent to apply the change. |
+| `hermes_token_missing` | Hermes providers.qwitch.api_key 缺失 | Hermes providers.qwitch.api_key is missing. |
+| `hermes_yaml_unsafe` | Hermes 配置包含锚点/别名或非映射结构，无法安全写入；请先手动整理 config.yaml | Hermes config contains anchors, aliases, or a non-mapping structure and cannot be edited safely. Fix config.yaml manually first. |
 
 ## import
 

@@ -1,0 +1,20 @@
+=== BEFORE ===
+# ~/.hermes/config.yaml
+model:
+  provider: nous
+  default: old-model
+=== AFTER ===
+# ~/.hermes/config.yaml
+providers:
+  qwitch:
+    name: Qwitch
+    base_url: "http://127.0.0.1:18425/v1"
+    api_key: "qwitch-bind-phase0-FIXED"
+    api_mode: chat_completions
+    discover_models: false
+    models:
+      "pool-phase0/deepseek-v4-pro":
+        context_length: 1048576
+model:
+  provider: qwitch
+  default: "pool-phase0/deepseek-v4-pro"

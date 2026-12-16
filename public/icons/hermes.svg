@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Hermes Agent">
+  <rect width="64" height="64" rx="14" fill="#111827"/>
+  <path d="M20 47V18h6v11h12V18h6v29h-6V35H26v12z" fill="#f9fafb"/>
+  <path d="M12 22c6-2 10-6 12-12 2 6 4 9 8 11-5 1-9 3-12 6-2-2-5-4-8-5z" fill="#f59e0b"/>
+  <path d="M52 22c-6-2-10-6-12-12-2 6-4 9-8 11 5 1 9 3 12 6 2-2 5-4 8-5z" fill="#f59e0b" opacity=".7"/>
+</svg>

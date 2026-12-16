@@ -269,6 +269,19 @@ pub enum IrPart {
   4. 改模型清单或网关端口后需重启客户端生效；macOS 上插件会重启 `/Applications/MiniMax Code.app`。
   5. 安装探测以 `mcode` CLI、`~/.minimax` 目录或 App 包为准。
 
+### 5.9 Hermes Agent (`hermes`)
+- **配置文件**：
+  - 根目录解析：优先 `HERMES_HOME`（若指向 `<root>/profiles/<name>`，则 `<name>` 为主 profile，配置写到该 profile 目录）；否则 macOS/Linux 为 `~/.hermes` + `HERMES_DATA_DIR_SUFFIX`，Windows 为 `%LOCALAPPDATA%\hermes` + 同名后缀。
+  - 主配置：主目录下 `config.yaml`；命名 profile 配置：根目录 `profiles/*/config.yaml`（仅同步已存在的 profile，不新建 profile 目录）。
+- **接入协议**：OpenAI Chat Completions（`http://127.0.0.1:<port>/v1`）。
+- **写入内容**：
+  - 在 `providers.qwitch` 下写入 `name: Qwitch`、`base_url`、`api_key`（每 Agent 绑定令牌）、`api_mode: chat_completions`、`discover_models: false` 与暴露模型清单；仅在模型有已知上下文窗口（> 0）时写入 `context_length`，否则写 `{}`；不写 `reasoning_efforts`，不改动 `agent.reasoning_effort`。
+  - 主配置额外写入 `model.provider: qwitch` 与 `model.default: "<默认 wire 模型>"`（标量；既有的 dict 形式 `default` 会被归一化为标量），保留 `model.*` 其它键、其它顶层键（含 Hermes 自身保存时追加的 `_config_version`）、注释与 CRLF 换行风格。
+  - 命名 profile 只追加 `providers.qwitch`，不修改其 `model` 块；因此之后新建的 profile 需要重新同步一次接入才能生效。
+- **无损还原**：解绑 / 漂移修复采用外科式还原：只从当前配置删除 `providers.qwitch`；若当前 `model.provider` 仍指向 `qwitch` / `custom:qwitch`，才从加密 Stash 还原原来的 `model.provider` 与 `model.default`；用户已切到其它 provider 时保留当前 `model` 块。其它 provider、注释与用户在绑定后的其它编辑全部保留；原文件不存在时，清理后仅剩空壳才删除文件。
+- **安全边界**：行级 YAML 改写遇到锚点 / 别名、非映射 `providers`、非空内联映射等无法安全编辑的结构会直接拒绝并报 `ERR_HERMES_YAML_UNSAFE`，绝不覆盖用户配置。检测到 `HERMES_CONFIG_BACKEND` 为非 `file` 后端、`HERMES_MANAGED` / `<root>/.managed` 托管标记，或托管配置（`HERMES_MANAGED_DIR` / `/etc/hermes`）已接管 `model` / `providers` 时拒绝写入。
+- **漂移与重启**：漂移检测会重新解析路径，要求所有配置文件的 `providers.qwitch` 端口与绑定令牌一致，且主配置的 `model.provider` 指向 Qwitch、`model.default` 非空。修改端口后不自动重启；显式重启动作在 macOS 上重启 `/Applications/Hermes Agent.app`，其它平台提示手动重启客户端。版本探测读取 macOS App 包 `Info.plist` 的 `CFBundleShortVersionString`，轮询期间不执行 `hermes --version`。
+
 ---
 
 ## 6. SQLite Schema 与 IPC 契约

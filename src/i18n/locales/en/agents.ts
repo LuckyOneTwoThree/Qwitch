@@ -342,6 +342,7 @@ export const agentsMessages = {
   "agents.ui.opencodeConfigFormatSuffix": ")",
   "agents.ui.managedNodesOnly": " (managed nodes only",
   "agents.ui.restartDesktopToApply": " nodes); applies after the desktop app restarts",
+  "agents.ui.hermesProfilesHint": "Only existing named profile configs are synced; profiles created later need the wiring re-applied.",
   "agents.ui.envVarHint": "Pick a connected model to generate environment variables; requests follow this Agent's same-tool primary/backup order",
   "agents.ui.exportEnvModelAria": "Select the target model for exported environment variables",
   "agents.ui.envCopied": "Environment variables copied",

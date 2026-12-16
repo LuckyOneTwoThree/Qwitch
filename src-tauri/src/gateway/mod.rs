@@ -1039,9 +1039,10 @@ impl GatewayRuntime {
         let incoming_protocol = match input.agent_id {
             TargetAgentId::CodexDesktop => WireProtocolKind::OpenaiResponses,
             TargetAgentId::ClaudeDesktop => WireProtocolKind::AnthropicMessages,
-            TargetAgentId::Dsh | TargetAgentId::Opencode | TargetAgentId::Mimo => {
-                WireProtocolKind::OpenaiChat
-            }
+            TargetAgentId::Dsh
+            | TargetAgentId::Opencode
+            | TargetAgentId::Mimo
+            | TargetAgentId::Hermes => WireProtocolKind::OpenaiChat,
             TargetAgentId::Zcode => WireProtocolKind::AnthropicMessages,
         };
         let upstream_protocol = final_member

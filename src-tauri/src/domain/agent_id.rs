@@ -26,20 +26,22 @@ pub enum BuiltinAgentId {
     Opencode,
     Mimo,
     Zcode,
+    Hermes,
 }
 
 impl BuiltinAgentId {
     /// 与 [`TargetAgentId::all`] 完全相同的顺序。
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Dsh,
         Self::Opencode,
         Self::CodexDesktop,
         Self::ClaudeDesktop,
         Self::Mimo,
         Self::Zcode,
+        Self::Hermes,
     ];
 
-    pub fn all() -> [Self; 6] {
+    pub fn all() -> [Self; 7] {
         Self::ALL
     }
 
@@ -51,6 +53,7 @@ impl BuiltinAgentId {
             Self::Opencode => "opencode",
             Self::Mimo => "mimo",
             Self::Zcode => "zcode",
+            Self::Hermes => "hermes",
         }
     }
 
@@ -62,6 +65,7 @@ impl BuiltinAgentId {
             "opencode" => Some(Self::Opencode),
             "mimo" => Some(Self::Mimo),
             "zcode" => Some(Self::Zcode),
+            "hermes" => Some(Self::Hermes),
             _ => None,
         }
     }
@@ -76,6 +80,7 @@ impl From<TargetAgentId> for BuiltinAgentId {
             TargetAgentId::Opencode => Self::Opencode,
             TargetAgentId::Mimo => Self::Mimo,
             TargetAgentId::Zcode => Self::Zcode,
+            TargetAgentId::Hermes => Self::Hermes,
         }
     }
 }
@@ -89,6 +94,7 @@ impl From<BuiltinAgentId> for TargetAgentId {
             BuiltinAgentId::Opencode => Self::Opencode,
             BuiltinAgentId::Mimo => Self::Mimo,
             BuiltinAgentId::Zcode => Self::Zcode,
+            BuiltinAgentId::Hermes => Self::Hermes,
         }
     }
 }

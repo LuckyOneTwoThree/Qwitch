@@ -4,7 +4,14 @@ export type AffinityMode = "auto_cache" | "session" | "turn" | "off";
 
 export type UpstreamChannel = "rust_native" | "opencode_bridge" | "api_key";
 
-export type BuiltinAgentId = "codex_desktop" | "claude_desktop" | "dsh" | "opencode" | "mimo" | "zcode";
+export type BuiltinAgentId =
+  | "codex_desktop"
+  | "claude_desktop"
+  | "dsh"
+  | "opencode"
+  | "mimo"
+  | "zcode"
+  | "hermes";
 export type TargetAgentId = BuiltinAgentId | (string & {});
 
 /**

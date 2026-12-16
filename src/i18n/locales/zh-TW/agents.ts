@@ -342,6 +342,7 @@ export const agentsMessages = {
   "agents.ui.opencodeConfigFormatSuffix": "）",
   "agents.ui.managedNodesOnly": "（僅託管",
   "agents.ui.restartDesktopToApply": "節點），桌面端重新啟動後生效",
+  "agents.ui.hermesProfilesHint": "僅同步已存在的命名 profile 設定；之後新建的 profile 需要重新同步一次接入。",
   "agents.ui.envVarHint": "選擇已接入的模型後直接產生環境變數，請求將自動按目前 Agent 的同工具主備順位路由",
   "agents.ui.exportEnvModelAria": "選擇匯出環境變數的目標模型",
   "agents.ui.envCopied": "已複製環境變數",

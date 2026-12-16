@@ -10,6 +10,8 @@ pub(crate) mod claude_desktop;
 pub(crate) mod codex_desktop;
 pub(crate) mod common;
 pub(crate) mod dsh;
+pub(crate) mod hermes;
+pub(crate) mod hermes_config;
 pub(crate) mod mimo;
 pub(crate) mod minimax_code;
 pub(crate) mod opencode;
@@ -108,6 +110,7 @@ pub fn create_builtin_ingress_plugins() -> HashMap<String, Arc<dyn IngressPlugin
         Arc::new(mimo::MimoPlugin),
         Arc::new(minimax_code::MiniMaxCodePlugin),
         Arc::new(zcode::ZcodePlugin),
+        Arc::new(hermes::HermesPlugin),
     ];
     plugins
         .into_iter()
@@ -121,7 +124,7 @@ mod tests {
     use crate::domain::TargetAgentId;
 
     #[test]
-    fn registers_all_eight_builtin_ingress_plugins() {
+    fn registers_all_builtin_ingress_plugins() {
         let map = create_builtin_ingress_plugins();
         for id in [
             "claude_code",
@@ -132,6 +135,7 @@ mod tests {
             "mimo",
             "minimax_code",
             "zcode",
+            "hermes",
         ] {
             assert!(map.contains_key(id), "missing builtin ingress plugin {id}");
             assert_eq!(map[id].id(), id);

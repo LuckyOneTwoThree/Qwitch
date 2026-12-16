@@ -24,6 +24,7 @@ export const INTERNATIONAL_INGRESS_IDS: readonly string[] = [
   "codex_desktop",
   "opencode",
   "claude_desktop",
+  "hermes",
 ];
 
 export const CHINA_INGRESS_IDS: readonly string[] = [

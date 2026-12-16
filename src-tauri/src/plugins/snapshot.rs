@@ -249,7 +249,7 @@ mod tests {
         let snapshot = registry.build_snapshot(1);
 
         assert_eq!(snapshot.generation, 1);
-        assert_eq!(snapshot.records.len(), 19);
+        assert_eq!(snapshot.records.len(), 20);
         for id in [
             "trae_cn",
             "workbuddy",
@@ -273,6 +273,7 @@ mod tests {
             "opencode",
             "mimo",
             "zcode",
+            "hermes",
         ] {
             assert!(snapshot.ingress_plugins.contains_key(id), "missing {id}");
         }

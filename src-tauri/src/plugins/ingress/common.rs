@@ -15,6 +15,7 @@ use crate::storage::QwitchDatabase;
 use super::claude_desktop::ClaudeDesktopPlugin;
 use super::codex_desktop::CodexDesktopPlugin;
 use super::dsh::DshPlugin;
+use super::hermes::HermesPlugin;
 use super::mimo::MimoPlugin;
 use super::opencode::OpencodePlugin;
 use super::zcode::ZcodePlugin;
@@ -125,6 +126,7 @@ fn agent_slug(agent_id: TargetAgentId) -> &'static str {
         TargetAgentId::Opencode => "opencode",
         TargetAgentId::Mimo => "mimo",
         TargetAgentId::Zcode => "zcode",
+        TargetAgentId::Hermes => "hermes",
     }
 }
 
@@ -179,6 +181,7 @@ pub fn agent_id_from_token(token: &str) -> Option<TargetAgentId> {
         TargetAgentId::Opencode,
         TargetAgentId::Mimo,
         TargetAgentId::Zcode,
+        TargetAgentId::Hermes,
     ] {
         if ct_eq(token, &agent_token(agent)) {
             return Some(agent);
@@ -191,6 +194,7 @@ pub fn agent_id_from_token(token: &str) -> Option<TargetAgentId> {
             "qwitch-bind-codex-desktop" => Some(TargetAgentId::CodexDesktop),
             "qwitch-bind-dsh" => Some(TargetAgentId::Dsh),
             "qwitch-bind-opencode" => Some(TargetAgentId::Opencode),
+            "qwitch-bind-hermes" => Some(TargetAgentId::Hermes),
             _ => None,
         };
     }
@@ -431,6 +435,7 @@ fn builtin(agent_id: TargetAgentId) -> &'static dyn BuiltinAgentLogic {
     static OPENCODE: OpencodePlugin = OpencodePlugin;
     static MIMO: MimoPlugin = MimoPlugin;
     static ZCODE: ZcodePlugin = ZcodePlugin;
+    static HERMES: HermesPlugin = HermesPlugin;
     match agent_id {
         TargetAgentId::ClaudeDesktop => &CLAUDE,
         TargetAgentId::CodexDesktop => &CODEX,
@@ -438,6 +443,7 @@ fn builtin(agent_id: TargetAgentId) -> &'static dyn BuiltinAgentLogic {
         TargetAgentId::Opencode => &OPENCODE,
         TargetAgentId::Mimo => &MIMO,
         TargetAgentId::Zcode => &ZCODE,
+        TargetAgentId::Hermes => &HERMES,
     }
 }
 

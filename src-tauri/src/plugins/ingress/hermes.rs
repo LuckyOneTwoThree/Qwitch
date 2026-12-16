@@ -71,6 +71,7 @@ fn display_path(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn extract_plist_string(plist: &str, key: &str) -> Option<String> {
     let marker = format!("<key>{key}</key>");
     let idx = plist.find(&marker)?;

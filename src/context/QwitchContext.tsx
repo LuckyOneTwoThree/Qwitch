@@ -40,6 +40,10 @@ interface QwitchContextValue {
   hasAccountSnapshot: boolean;
   /** API 厂商快照是否成功读取过 */
   hasApiProviderSnapshot: boolean;
+  /** 重新拉取账号/适配器/日志/设置快照（启动期读取失败后的引导判定重试使用） */
+  refreshAccounts: () => Promise<boolean>;
+  /** 重新拉取 API 厂商快照 */
+  refreshApiProviders: () => Promise<void>;
   adapters: AdapterManifest[];
   accounts: AccountSummary[];
   theme: "light" | "dark";
@@ -293,6 +297,7 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
   const {
     apiProviders,
     hasApiProviderSnapshot,
+    refreshApiProviders,
     saveApiProvider,
     deleteApiProvider,
     toggleApiProvider,
@@ -313,6 +318,8 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       isInitializing,
       hasAccountSnapshot,
       hasApiProviderSnapshot,
+      refreshAccounts,
+      refreshApiProviders,
       adapters,
       accounts,
       theme,
@@ -366,6 +373,8 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
       isInitializing,
       hasAccountSnapshot,
       hasApiProviderSnapshot,
+      refreshAccounts,
+      refreshApiProviders,
       adapters,
       accounts,
       theme,

@@ -1,6 +1,13 @@
 import type { PluginItemDto } from "../../types/plugin";
 
+/**
+ * 完成标记的存储键。
+ *
+ * 键名保留历史 `.v1` 后缀以兼容存量用户，值存的是「已完成到的引导版本号」。
+ * 升级引导版本时只递增 ONBOARDING_VERSION，不要换键，否则老用户记录会被当成按未完成处理。
+ */
 export const ONBOARDING_STORAGE_KEY = "qwitch.onboarding.completed.v1";
+export const ONBOARDING_VERSION = 1;
 
 export const INTERNATIONAL_EGRESS_IDS: readonly string[] = [
   "codex_sub",
@@ -44,27 +51,48 @@ function isTestMode(): boolean {
   }
 }
 
-export function isOnboardingCompleted(bypassTestGuard = false): boolean {
-  if (!bypassTestGuard && isTestMode()) {
-    return true;
-  }
+function readStoredOnboardingVersion(): number | null {
   if (typeof window === "undefined") {
-    return false;
+    return null;
   }
   try {
-    return window.localStorage.getItem(ONBOARDING_STORAGE_KEY) === "1";
+    const raw = window.localStorage.getItem(ONBOARDING_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
-export function markOnboardingCompleted(): void {
+export function getOnboardingCompletedVersion(bypassTestGuard = false): number | null {
+  if (!bypassTestGuard && isTestMode()) {
+    return ONBOARDING_VERSION;
+  }
+  return readStoredOnboardingVersion();
+}
+
+export function isOnboardingCompleted(bypassTestGuard = false): boolean {
+  const completedVersion = getOnboardingCompletedVersion(bypassTestGuard);
+  return completedVersion !== null && completedVersion >= ONBOARDING_VERSION;
+}
+
+export function markOnboardingCompleted(version = ONBOARDING_VERSION): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(ONBOARDING_STORAGE_KEY, "1");
+    window.localStorage.setItem(ONBOARDING_STORAGE_KEY, String(version));
   } catch {
     // ignore storage quota / privacy mode errors
   }
+}
+
+/**
+ * 存量老用户（引导功能引入前就已有数据）的补标策略：
+ * 只在基线版本（v1）且从未有过任何完成记录时静默补写。未来升级引导版本时不静默打标，
+ * 避免老用户被自动跳过新引导。
+ */
+export function shouldBackfillLegacyOnboarding(): boolean {
+  return ONBOARDING_VERSION === 1 && readStoredOnboardingVersion() === null;
 }
 
 export function shouldAutoOpenOnboarding(args: {
@@ -75,7 +103,13 @@ export function shouldAutoOpenOnboarding(args: {
   const inTest = args.isTestEnv ?? isTestMode();
   if (inTest) return false;
   if (isOnboardingCompleted(true)) return false;
-  return !args.hasAccounts && !args.hasBoundAgents;
+  const previousVersion = readStoredOnboardingVersion();
+  if (previousVersion === null) {
+    // 从未完成过任何版本：只有空工作区的新用户才自动进入引导
+    return !args.hasAccounts && !args.hasBoundAgents;
+  }
+  // 完成过旧版本引导：新版本引导对存量用户也展示一次
+  return true;
 }
 
 export function isInternationalEgress(id: string): boolean {

@@ -40,6 +40,7 @@ import {
   isOnboardingCompleted,
   markOnboardingCompleted,
   shouldAutoOpenOnboarding,
+  shouldBackfillLegacyOnboarding,
 } from "../components/onboarding/onboardingPresets";
 import { ImportAccountModal } from "../components/ImportAccountModal";
 import { ImportBackupModal } from "../components/backup/ImportBackupModal";
@@ -166,6 +167,9 @@ export function writeStoredSidebarCollapsed(collapsed: boolean): void {
   }
 }
 
+/** 启动期快照读取失败后的自动重试间隔（依次重试，全部失败后放弃本次自动引导判定）。 */
+const ONBOARDING_SNAPSHOT_RETRY_DELAYS_MS = [250, 900];
+
 export function Dashboard({
   externalNavTarget = null,
 }: {
@@ -176,6 +180,8 @@ export function Dashboard({
     isInitializing,
     hasAccountSnapshot,
     hasApiProviderSnapshot,
+    refreshAccounts,
+    refreshApiProviders,
     isTauriRuntime,
     accounts,
     apiProviders = [],
@@ -210,11 +216,14 @@ export function Dashboard({
     agentBindings,
     isWorkspaceReady,
     hasWorkspaceSnapshot,
+    refreshWorkspace,
     traces,
     toggleGateway,
     gatewayBusy,
     ensureUpstreamModels,
   } = usePoolPrototype();
+  // 订阅插件目录：启停/排序变化后工具列表与引导判定立即重算，而不是等适配器重新拉取。
+  const pluginCatalog = usePluginCatalog();
 
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -236,7 +245,18 @@ export function Dashboard({
   const onboardingCheckedRef = useRef(false);
   const onboardingExitTimerRef = useRef<number | null>(null);
   const workspaceRevealTimerRef = useRef<number | null>(null);
-
+  const onboardingRetryTimerRef = useRef<number | null>(null);
+  const [onboardingAttempt, setOnboardingAttempt] = useState(0);
+  const onboardingSnapshotFlagsRef = useRef({
+    hasAccountSnapshot,
+    hasApiProviderSnapshot,
+    hasWorkspaceSnapshot,
+  });
+  onboardingSnapshotFlagsRef.current = {
+    hasAccountSnapshot,
+    hasApiProviderSnapshot,
+    hasWorkspaceSnapshot,
+  };
   useEffect(() => {
     return () => {
       if (onboardingExitTimerRef.current !== null) {
@@ -244,6 +264,10 @@ export function Dashboard({
       }
       if (workspaceRevealTimerRef.current !== null) {
         window.clearTimeout(workspaceRevealTimerRef.current);
+      }
+      if (onboardingRetryTimerRef.current !== null) {
+        window.clearTimeout(onboardingRetryTimerRef.current);
+        onboardingRetryTimerRef.current = null;
       }
     };
   }, []);
@@ -288,19 +312,59 @@ export function Dashboard({
 
   useEffect(() => {
     if (isInitializing || !isWorkspaceReady || onboardingCheckedRef.current) return;
-    // 读取失败时各快照会以空集合结束加载；此时绝不能据此判定「新用户」并写入完成标记。
-    // 先放行渲染，保留判定机会，等重试成功拿到真实快照后再决定。
-    if (!hasAccountSnapshot || !hasApiProviderSnapshot || !hasWorkspaceSnapshot) {
+
+    const reliable = hasAccountSnapshot && hasApiProviderSnapshot && hasWorkspaceSnapshot;
+    if (!reliable) {
+      // 读取失败时的空集合不能当作「新用户」判定依据，更不能据此写入完成标记。
+      // 启动期在短窗口内自动重试缺失的快照，期间保持空白等待，避免工作台闪一下再被向导打断。
+      if (onboardingAttempt < ONBOARDING_SNAPSHOT_RETRY_DELAYS_MS.length) {
+        if (onboardingRetryTimerRef.current !== null) return;
+        const delay = ONBOARDING_SNAPSHOT_RETRY_DELAYS_MS[onboardingAttempt];
+        onboardingRetryTimerRef.current = window.setTimeout(() => {
+          onboardingRetryTimerRef.current = null;
+          const flags = onboardingSnapshotFlagsRef.current;
+          const tasks: Array<Promise<unknown>> = [];
+          if (!flags.hasAccountSnapshot) tasks.push(refreshAccounts());
+          if (!flags.hasApiProviderSnapshot) tasks.push(refreshApiProviders());
+          if (!flags.hasWorkspaceSnapshot) tasks.push(refreshWorkspace());
+          void Promise.allSettled(tasks).then(() => {
+            setOnboardingAttempt((n) => n + 1);
+          });
+        }, delay);
+        return;
+      }
+      // 重试耗尽：放行工作区，本次会话不再自动弹引导，也不写完成标记。
+      onboardingCheckedRef.current = true;
       setOnboardingResolved(true);
       return;
+    }
+
+    if (onboardingRetryTimerRef.current !== null) {
+      window.clearTimeout(onboardingRetryTimerRef.current);
+      onboardingRetryTimerRef.current = null;
     }
     onboardingCheckedRef.current = true;
     const hasAccounts = accounts.length > 0 || apiProviders.length > 0;
     const hasBoundAgents = agentBindings.some((b) => b.status !== "unbound");
-    if (shouldAutoOpenOnboarding({ hasAccounts, hasBoundAgents })) {
+    // 插件已有用户自定义状态（移除/停用内置插件或安装过外部插件）也视为存量用户；
+    // 全新安装时内置插件默认全部 added/enabled，不会命中。
+    const hasConfiguredPlugins = pluginCatalog.some(
+      (p) => p.source === "external" || p.added === false || p.enabled === false
+    );
+    if (
+      shouldAutoOpenOnboarding({
+        hasAccounts: hasAccounts || hasConfiguredPlugins,
+        hasBoundAgents,
+      })
+    ) {
       setOnboardingOpen(true);
-    } else if ((hasAccounts || hasBoundAgents) && !isOnboardingCompleted()) {
-      // 已有存量数据的老用户升级后，落盘完成标记，避免下次启动再等待 workspace 判定
+    } else if (
+      (hasAccounts || hasBoundAgents || hasConfiguredPlugins) &&
+      !isOnboardingCompleted() &&
+      shouldBackfillLegacyOnboarding()
+    ) {
+      // 引导功能引入前就有数据的老用户：补写基线完成标记，避免下次启动再等待 workspace 判定。
+      // 未来升级引导版本时不静默打标，让新引导能对存量用户展示。
       markOnboardingCompleted();
     }
     setOnboardingResolved(true);
@@ -310,9 +374,14 @@ export function Dashboard({
     hasAccountSnapshot,
     hasApiProviderSnapshot,
     hasWorkspaceSnapshot,
+    onboardingAttempt,
     accounts.length,
     apiProviders.length,
     agentBindings,
+    pluginCatalog,
+    refreshAccounts,
+    refreshApiProviders,
+    refreshWorkspace,
   ]);
 
   const detectedAgentIds = useMemo(
@@ -482,8 +551,6 @@ export function Dashboard({
 
   const [confirmLogAction, setConfirmLogAction] = useState<ConfirmLogAction | null>(null);
 
-  // 订阅插件目录：启停/排序变化后工具列表立即重算，而不是等适配器重新拉取。
-  const pluginCatalog = usePluginCatalog();
   // 移除（added=false）的插件不再出现在订阅资产页；停用仍保留账号展示。
   const installedAccounts = useMemo(() => {
     void pluginCatalog;

@@ -4,7 +4,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { getResolvedLocale, setGlobalLocale } from "../../i18n";
 import type { PluginItemDto } from "../../types/plugin";
 import { OnboardingWizard } from "./OnboardingWizard";
-import { ONBOARDING_STORAGE_KEY } from "./onboardingPresets";
+import {
+  ONBOARDING_STORAGE_KEY,
+  isOnboardingCompleted,
+  markOnboardingCompleted,
+  shouldBackfillLegacyOnboarding,
+} from "./onboardingPresets";
 
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -155,6 +160,66 @@ describe("OnboardingWizard", () => {
       purgeData: false,
     });
     expect(window.localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("1");
+  });
+
+  it("中途失败时按逆序回滚已生效的插件变更，且不写完成标记", async () => {
+    const onComplete = vi.fn();
+    const onSkip = vi.fn();
+    const onToast = vi.fn();
+    h.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "list_plugins_cmd") return MOCK_PLUGINS;
+      if (cmd === "remove_plugin_cmd" && args?.pluginId === "trae_cn") {
+        throw new Error("ERR_PLUGIN_REMOVE_FAILED");
+      }
+      return MOCK_PLUGINS;
+    });
+
+    render(
+      <OnboardingWizard
+        open
+        isTauriRuntime
+        detectedAgentIds={new Set(["claude_code"])}
+        onComplete={onComplete}
+        onSkip={onSkip}
+        onToast={onToast}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(WELCOME_TITLE)).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Select your AI subscriptions")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Select coding Agents to wire")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Finish Setup/i }));
+
+    await waitFor(() => {
+      expect(h.invoke).toHaveBeenCalledWith("remove_plugin_cmd", {
+        pluginId: "codex_sub",
+        purgeData: false,
+      });
+    });
+    expect(h.invoke).toHaveBeenCalledWith("remove_plugin_cmd", {
+      pluginId: "github_copilot",
+      purgeData: false,
+    });
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(onToast).toHaveBeenCalledWith(expect.any(String), "error");
+    expect(window.localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBeNull();
+  });
+
+  it("完成标记按版本号存储，存量补标仅在从未有记录时生效", () => {
+    expect(isOnboardingCompleted(true)).toBe(false);
+    expect(shouldBackfillLegacyOnboarding()).toBe(true);
+    markOnboardingCompleted();
+    expect(window.localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("1");
+    expect(isOnboardingCompleted(true)).toBe(true);
+    expect(shouldBackfillLegacyOnboarding()).toBe(false);
   });
 
   it("skips without mutating plugins", async () => {

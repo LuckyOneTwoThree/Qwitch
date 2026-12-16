@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { computeMockLogStats } from "../context/logStateUtils";
 import { normalizeAppSettings } from "../context/settingsUtils";
@@ -29,6 +29,8 @@ const baseCtx: Record<string, unknown> = {
   isInitializing: false,
   hasAccountSnapshot: true,
   hasApiProviderSnapshot: true,
+  refreshAccounts: vi.fn().mockResolvedValue(true),
+  refreshApiProviders: vi.fn().mockResolvedValue(undefined),
   isTauriRuntime: false,
   accounts: INITIAL_ACCOUNTS,
   apiProviders: [],
@@ -103,12 +105,14 @@ vi.mock("./dashboard/SettingsView", () => ({
 
 import { Dashboard } from "./Dashboard";
 import { ONBOARDING_STORAGE_KEY } from "../components/onboarding/onboardingPresets";
+import { setPluginCatalog } from "../domain/pluginCatalog";
 
 beforeEach(() => {
   ctxValue.current = { ...baseCtx };
   poolStateOverride.current = null;
   onboardingAutoOpenOverride.fn = null;
   onboardingAutoOpenOverride.completed = null;
+  setPluginCatalog([]);
   // 视图偏好会落盘，用例之间必须隔离，否则前一个用例切到「分组」会污染后一个
   localStorage.clear();
   // jsdom 未实现 Element.scrollTo
@@ -562,6 +566,89 @@ describe("Dashboard onboarding cold-start race", () => {
 
     ctxValue.current = { ...ctxValue.current, hasAccountSnapshot: true };
     rerender(<Dashboard />);
+    expect(window.localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("1");
+  });
+
+  it("启动期快照读取失败会短暂自动重试，耗尽后放行工作区且不弹引导、不写标记", async () => {
+    vi.useFakeTimers();
+    try {
+      onboardingAutoOpenOverride.completed = () => false;
+      onboardingAutoOpenOverride.fn = () => true;
+      const refreshAccounts = vi.fn().mockResolvedValue(false);
+      const refreshApiProviders = vi.fn().mockResolvedValue(undefined);
+      const refreshWorkspace = vi.fn().mockResolvedValue(false);
+      ctxValue.current = {
+        ...baseCtx,
+        isTauriRuntime: true,
+        isInitializing: false,
+        accounts: [],
+        apiProviders: [],
+        hasAccountSnapshot: false,
+        hasApiProviderSnapshot: true,
+        refreshAccounts,
+        refreshApiProviders,
+      };
+      poolStateOverride.current = {
+        isWorkspaceReady: true,
+        hasWorkspaceSnapshot: true,
+        agentBindings: [],
+        refreshWorkspace,
+      };
+
+      render(<Dashboard />);
+      expect(screen.queryByTestId("onboarding-wizard")).toBeNull();
+      expect(refreshAccounts).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(refreshAccounts).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(900);
+      });
+      expect(refreshAccounts).toHaveBeenCalledTimes(2);
+
+      // 重试耗尽：放行工作区，不自动弹引导，也不写入完成标记
+      expect(screen.queryByTestId("onboarding-wizard")).toBeNull();
+      expect(screen.getByRole("navigation", { name: "主功能导航" })).toBeTruthy();
+      expect(window.localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("插件已有用户自定义状态时视为存量用户，不弹引导并补写完成标记", () => {
+    onboardingAutoOpenOverride.completed = () => false;
+    onboardingAutoOpenOverride.fn = ({ hasAccounts, hasBoundAgents }) =>
+      !hasAccounts && !hasBoundAgents;
+    setPluginCatalog([
+      {
+        id: "trae_cn",
+        name: "Trae",
+        kind: "egress",
+        source: "builtin",
+        enabled: false,
+        added: true,
+        order: 1,
+        brand: { shortTagline: "" },
+      },
+    ]);
+    ctxValue.current = {
+      ...baseCtx,
+      isTauriRuntime: true,
+      isInitializing: false,
+      accounts: [],
+      apiProviders: [],
+    };
+    poolStateOverride.current = {
+      isWorkspaceReady: true,
+      hasWorkspaceSnapshot: true,
+      agentBindings: [],
+    };
+
+    render(<Dashboard />);
+    expect(screen.queryByTestId("onboarding-wizard")).toBeNull();
     expect(window.localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("1");
   });
 });

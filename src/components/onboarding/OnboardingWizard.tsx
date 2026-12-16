@@ -624,6 +624,8 @@ export function OnboardingWizard({
 
   const handleFinish = useCallback(async () => {
     setSaving(true);
+    // 记录已生效的插件变更及其逆操作；中途失败时按逆序回滚，避免留下半套启用状态。
+    const rollbackOps: Array<() => Promise<unknown>> = [];
     try {
       const desired = new Set<string>([...selectedEgress, ...selectedIngress]);
       if (isTauriRuntime) {
@@ -634,10 +636,21 @@ export function OnboardingWizard({
           const shouldBeActive = desired.has(p.id);
           if (shouldBeActive && !currentlyActive) {
             latest = await invoke<PluginItemDto[]>("add_plugin_cmd", { pluginId: p.id });
+            rollbackOps.push(async () => {
+              if (p.added) {
+                // 原本是「已添加但停用」：add_plugin_cmd 会把 enabled 也置 true，回滚需恢复停用。
+                await invoke("toggle_plugin_cmd", { pluginId: p.id, enabled: false });
+              } else {
+                await invoke("remove_plugin_cmd", { pluginId: p.id, purgeData: false });
+              }
+            });
           } else if (!shouldBeActive && currentlyActive) {
             latest = await invoke<PluginItemDto[]>("remove_plugin_cmd", {
               pluginId: p.id,
               purgeData: false,
+            });
+            rollbackOps.push(async () => {
+              await invoke("add_plugin_cmd", { pluginId: p.id });
             });
           }
         }
@@ -659,6 +672,22 @@ export function OnboardingWizard({
       onToast?.(t("onboarding.toastSaved"), "success");
       onComplete();
     } catch (err) {
+      for (let i = rollbackOps.length - 1; i >= 0; i -= 1) {
+        try {
+          await rollbackOps[i]();
+        } catch {
+          // 回滚尽力而为；单步失败不阻断其余回滚，最终仍从后端回读真实状态
+        }
+      }
+      if (rollbackOps.length > 0 && isTauriRuntime) {
+        try {
+          const refreshed = await invoke<PluginItemDto[]>("list_plugins_cmd");
+          setPlugins(refreshed);
+          setPluginCatalog(refreshed);
+        } catch {
+          // 回读失败时保持现状，错误提示照常展示
+        }
+      }
       const message = localizeBackendError(err instanceof Error ? err.message : String(err));
       onToast?.(message, "error");
     } finally {

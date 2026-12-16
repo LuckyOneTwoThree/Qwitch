@@ -54,6 +54,7 @@ pub const ROTATING_RT_TOOLS: &[&str] = &[
     "minimax_code_cn",
     "lobsterai",
     "workbuddy",
+    "workbuddy_ai",
     "codearts",
 ];
 
@@ -856,7 +857,7 @@ pub fn sanitize_credential_for_cross_machine(
                 cold_switch_needs_rebind: false,
             }
         }
-        "minimax_code_cn" | "workbuddy" | "lobsterai" => {
+        "minimax_code_cn" | "workbuddy" | "workbuddy_ai" | "lobsterai" => {
             let mut next = envelope.clone();
             let mut has_token = false;
             match &envelope.payload {
@@ -869,10 +870,13 @@ pub fn sanitize_credential_for_cross_machine(
                         let exp = decode_snapshot_text(files, "decrypted_expires_at.txt")
                             .and_then(|s| parse_expires_at(&s));
                         let mut extra = HashMap::new();
-                        if tool_id == "workbuddy" {
-                            if let Some(info_raw) =
-                                decode_snapshot_text(files, "workbuddy-desktop.info")
-                            {
+                        if tool_id == "workbuddy" || tool_id == "workbuddy_ai" {
+                            let auth_filename = if tool_id == "workbuddy_ai" {
+                                "workbuddy-desktop-ai.info"
+                            } else {
+                                "workbuddy-desktop.info"
+                            };
+                            if let Some(info_raw) = decode_snapshot_text(files, auth_filename) {
                                 if let Ok(info_json) =
                                     serde_json::from_str::<serde_json::Value>(&info_raw)
                                 {

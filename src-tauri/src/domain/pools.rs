@@ -1224,6 +1224,10 @@ pub fn infer_model_family(model_id: &str) -> String {
         || lower.starts_with("o4")
     {
         "GPT".into()
+    } else if lower.contains("grok") {
+        "Grok".into()
+    } else if lower.contains("gemini") {
+        "Gemini".into()
     } else {
         "Other".into()
     }
@@ -2027,6 +2031,43 @@ mod tests {
         let wb_defaults = default_models_for_tool("workbuddy");
         assert!(wb_defaults.contains(&"deepseek-v4-pro".to_string()));
         assert!(!wb_defaults.contains(&"claude-sonnet-4.6".to_string()));
+    }
+
+    #[test]
+    fn workbuddy_ai_keeps_wire_model_id_identity_and_international_catalog() {
+        // 国际版不能沿用国行的 kimi-k3 -> kimi-k3-1 重写。
+        assert_eq!(
+            resolve_vendor_wire_model_id("workbuddy_ai", "kimi-k3"),
+            "kimi-k3"
+        );
+        assert_eq!(
+            resolve_vendor_wire_model_id("workbuddy_ai", "gpt-6.3-astra"),
+            "gpt-6.3-astra"
+        );
+        assert_eq!(
+            resolve_vendor_wire_model_id("workbuddy", "kimi-k3"),
+            "kimi-k3-1"
+        );
+
+        let defaults = default_model_options_for_tool("workbuddy_ai");
+        assert_eq!(defaults.len(), 31);
+        let sg = defaults
+            .iter()
+            .find(|m| m.id == "deepseek-v4.1-flash-sg")
+            .unwrap();
+        assert_eq!(sg.credit_multiplier, Some(0.11));
+        assert_eq!(sg.family, "DeepSeek");
+        let free = defaults.iter().find(|m| m.id == "hy4flash-free").unwrap();
+        assert!(free.is_free);
+        let gpt = defaults.iter().find(|m| m.id == "gpt-6.3-astra").unwrap();
+        assert_eq!(gpt.family, "GPT");
+        let grok = defaults.iter().find(|m| m.id == "grok-4.7").unwrap();
+        assert_eq!(grok.family, "Grok");
+        let gemini = defaults
+            .iter()
+            .find(|m| m.id == "gemini-3.8-flash")
+            .unwrap();
+        assert_eq!(gemini.family, "Gemini");
     }
 
     #[test]

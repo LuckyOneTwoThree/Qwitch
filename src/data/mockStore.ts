@@ -51,6 +51,20 @@ export const MOCK_ADAPTERS: AdapterManifest[] = import.meta.env.DEV
     },
   },
   {
+    id: "workbuddy_ai",
+    name: "WorkBuddy AI",
+    version: "0.1.0",
+    isBuiltin: true,
+    capabilities: {
+      authMethods: ["local_import", "webview_oauth", "token_paste"],
+      supportsQuotaQuery: true,
+      supportsDailyClaim: true,
+      supportsClientSwitch: true,
+      claimRequiresClientSwitch: false,
+      supportsMultiInstance: false,
+    },
+  },
+  {
     id: "qoder_cn",
     name: "Qoder CN",
     version: "0.1.0",
@@ -459,6 +473,30 @@ export const INITIAL_ACCOUNTS: AccountSummary[] = import.meta.env.DEV
       ],
     },
     updatedAt: cstTimestamp(0, 9, 50),
+  },
+  {
+    id: "acc-wb-ai-1",
+    toolId: "workbuddy_ai",
+    label: "WorkBuddy AI · 主号",
+    uidMasked: "wa_6b2c****4f",
+    status: "active",
+    isActiveOnClient: false,
+    latestQuota: {
+      planName: "Plus",
+      claimStatus: "available",
+      fetchedAt: cstTimestamp(0, 10, 0),
+      buckets: [
+        {
+          key: "credits",
+          label: "可用积分",
+          used: 200,
+          total: 1500,
+          remaining: 1300,
+          unit: "积分",
+        },
+      ],
+    },
+    updatedAt: cstTimestamp(0, 10, 0),
   },
 ]
   : [];

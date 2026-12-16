@@ -95,7 +95,7 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 ### 本地网关与号池
 
 - **三协议互转**：OpenAI Chat / Responses / Anthropic Messages，支持流式、多模态视觉与工具调用。
-- **10 个内置订阅工具**：全部走 Rust 原生上游协议，不经过第三方桥接（Claude Pro/Max 默认合规模式不入池代理）。
+- **11 个内置订阅工具**：全部走 Rust 原生上游协议，不经过第三方桥接（Claude Pro/Max 默认合规模式不入池代理）。
 - **号池**：同工具多账号按主备顺序、剩余额度或轮询选择；同一会话优先留在同一账号，复用上游 Prompt Cache。
 - **故障转移**：429 冷却换号、401 单飞刷新凭据并写回加密库、502/503 透传上游错误摘要；可配置通用 API Key 兜底。
 - **长流稳定与企业网络**：所有流式上游禁用总超时，启用 TCP keepalive 与 180 秒首包/空闲超时，并每 15 秒向下游发送 SSE 保活帧（Anthropic `event: ping` / OpenAI `: keep-alive`）；自动展开底层断链错误链并脱敏凭据；支持 `SSL_CERT_FILE` / `CURL_CA_BUNDLE` 自定义企业 CA 证书。
@@ -221,6 +221,7 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 | **Claude Pro / Max（合规模式）** | 5h / 7d 滑动窗口额度 | 隔离临时目录 `claude auth login` / 本机凭据或 macOS Keychain / Token | 支持（本地 Claude Code 凭据，切前只读回吸） | 限制（合规模式：默认不入池代理） |
 | **Trae CN** | 额度与套餐；每日签到 Credits | 内置网页登录 / 本机读取 / Token | 支持 | 支持 |
 | **WorkBuddy** | 签到状态；每日签到与积分领取 | 内置登录 / 本机凭据 / Token | 支持 | 支持 |
+| **WorkBuddy AI（国际版）** | 签到状态；每日签到与积分领取 | 内置登录 / 本机凭据 / Token | 支持 | 支持 |
 | **Qoder CN** | 活动 Credits；一键领取 | 本机读取 / 内置 OAuth（PKCE）授权 / PAT | 支持 | 支持 |
 | **MiniMax Code CN** | 积分水位；每日签到 | 本机读取 / 内置设备码授权 / Token | 支持 | 支持 |
 | **LobsterAI（有道龙虾）** | 积分水位；每日签到 | 内置 OAuth 授权 / 本机读取 / Token | 支持 | 支持 |
@@ -230,7 +231,7 @@ Qwitch 把多工具账号资产、本地多协议网关与 Agent 配置接入收
 
 说明：
 
-- 10 个内置订阅工具均以 **Rust 原生协议**实现，并在插件中心与 Agent 接入统一走插件清单，可按需启停或裁剪。
+- 11 个内置订阅工具均以 **Rust 原生协议**实现，并在插件中心与 Agent 接入统一走插件清单，可按需启停或裁剪。
 - **Claude Pro / Max（合规模式）**：为尊重 Anthropic 消费级服务条款并降低封号风险，`claude_sub` 刻意限制为 5h/7d 额度监控与本地 Claude Code 凭据切换，不开放跨工具 OAuth 网关代理。
 - **豆包工作**：原生 HTTP/SSE 上游，支持流式 / 非流式与临时会话清理；切号需先「关联本机」（保存整份 profile 快照），只写 Cookie 不足以进入登录态。
 - **码道 CodeArts**：华为云签名上游，支持 `USER_LOGIN` 每日签到；本机只读凭据可直接参与调度且不消耗一次性 `refreshToken`；macOS 支持双向切号并自动回吸轮换令牌。
@@ -413,7 +414,7 @@ Qwitch/
 ├─ src-tauri/                # Rust 后端
 │  └─ src/
 │     ├─ commands/           # Tauri IPC 命令（accounts / api_providers / plugins / pools / backup / usage / oauth / settings ...）
-│     ├─ providers/          # 10 个内置订阅工具统一封装（manifest / adapter / egress / discoverer / paths）
+│     ├─ providers/          # 11 个内置订阅工具统一封装（manifest / adapter / egress / discoverer / paths）
 │     ├─ gateway/            # 本地多协议网关（ir.rs 三协议 IR / scheduler.rs / textcalls.rs / 长流保活）
 │     ├─ plugins/            # 插件架构 V2：清单 / 注册表 / 兼容引擎 / 安装器 / subprocess & daemon 宿主
 │     ├─ agent_wiring/       # 内置 Agent 挂载门面（实现位于 plugins/ingress，按需探测、事务写入、备份还原与漂移检测）

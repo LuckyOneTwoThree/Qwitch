@@ -411,7 +411,13 @@ impl CredentialEnvelope {
             }
         } else if matches!(
             self.tool_id.as_str(),
-            "minimax_code_cn" | "lobsterai" | "workbuddy" | "qoder_cn" | "trae_cn" | "trae"
+            "minimax_code_cn"
+                | "lobsterai"
+                | "workbuddy"
+                | "workbuddy_ai"
+                | "qoder_cn"
+                | "trae_cn"
+                | "trae"
         ) && has_rt
         {
             "auto_refresh"

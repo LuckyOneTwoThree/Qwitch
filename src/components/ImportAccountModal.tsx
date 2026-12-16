@@ -683,7 +683,7 @@ export function ImportAccountModal({
                   : t("import.hintLocalGeneric")
               : method === "webview_oauth"
                 ? t("import.hintOauth")
-                : toolId === "workbuddy"
+                : toolId === "workbuddy" || toolId === "workbuddy_ai"
                   ? t("import.hintPasteWorkbuddy")
                   : toolId === "doubaowork"
                     ? t("import.hintPasteDoubao")

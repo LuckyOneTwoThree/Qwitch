@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 pub mod discoverer;
+pub mod edition;
 pub mod egress;
 pub mod manifest;
 pub mod paths;

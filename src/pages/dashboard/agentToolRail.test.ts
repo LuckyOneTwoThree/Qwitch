@@ -30,6 +30,7 @@ afterEach(() => setPluginCatalog([]));
 const TOOL_ORDER = [
   "trae_cn",
   "workbuddy",
+  "workbuddy_ai",
   "qoder_cn",
   "minimax_code_cn",
   "lobsterai",

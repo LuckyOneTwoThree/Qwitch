@@ -2393,6 +2393,7 @@ fn normalize_daily_claim_status_on_date(
         "trae"
             | "trae_cn"
             | "workbuddy"
+            | "workbuddy_ai"
             | "minimax_code_cn"
             | "lobsterai"
             | "doubaowork"

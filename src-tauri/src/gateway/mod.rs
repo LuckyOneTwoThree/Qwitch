@@ -1127,12 +1127,17 @@ fn extract_bearer_and_base_url(
                 .cloned()
                 .filter(|s| !s.trim().is_empty());
             let mut headers = Vec::new();
-            if env.tool_id == "workbuddy" {
+            if env.tool_id == "workbuddy" || env.tool_id == "workbuddy_ai" {
+                let default_domain = if env.tool_id == "workbuddy_ai" {
+                    "www.workbuddy.ai"
+                } else {
+                    "copilot.tencent.com"
+                };
                 let domain = extra
                     .get("domain")
                     .cloned()
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "copilot.tencent.com".into());
+                    .unwrap_or_else(|| default_domain.into());
                 headers.push((
                     "User-Agent",
                     "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0".into(),

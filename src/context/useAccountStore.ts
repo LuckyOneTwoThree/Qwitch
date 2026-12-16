@@ -227,7 +227,9 @@ export function useAccountStore({
               ? "/Applications/Trae CN.app"
               : tid === "workbuddy"
                 ? "/Applications/WorkBuddy.app"
-                : tid === "minimax_code_cn"
+                : tid === "workbuddy_ai"
+                  ? "/Applications/WorkBuddy AI.app"
+                  : tid === "minimax_code_cn"
                   ? "/Applications/MiniMax.app"
                   : tid === "lobsterai"
                     ? "/Applications/LobsterAI.app"
@@ -235,9 +237,11 @@ export function useAccountStore({
                       ? "/Applications/DoubaoWork.app"
                       : "/Applications/Qoder.app",
           configDir:
-            tid === "minimax_code_cn"
-              ? "~/.minimax"
-              : tid === "lobsterai"
+            tid === "workbuddy_ai"
+              ? "~/.workbuddy-ai/auth"
+              : tid === "minimax_code_cn"
+                ? "~/.minimax"
+                : tid === "lobsterai"
                 ? "~/Library/Application Support/LobsterAI"
                 : tid === "doubaowork"
                   ? "~/Library/Application Support/DoubaoWork"
@@ -1357,6 +1361,7 @@ export function useAccountStore({
       const supportsClaim =
         toolId === "trae_cn" ||
         toolId === "workbuddy" ||
+        toolId === "workbuddy_ai" ||
         toolId === "qoder_cn" ||
         toolId === "minimax_code_cn" ||
         toolId === "lobsterai" ||

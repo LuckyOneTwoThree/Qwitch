@@ -93,7 +93,7 @@ Desktop switching is transactional: stop client → encrypt & back up current se
 ### Local Gateway & Account Pools
 
 - **3-protocol translation**: OpenAI Chat, OpenAI Responses, and Anthropic Messages—with streaming, vision, and tool calls.
-- **10 built-in subscription tools**: All talk to upstreams via native Rust protocols with no third-party bridge (with strict compliance boundaries on Claude Pro/Max).
+- **11 built-in subscription tools**: All talk to upstreams via native Rust protocols with no third-party bridge (with strict compliance boundaries on Claude Pro/Max).
 - **Account pools**: Select accounts within the same tool by priority, remaining quota, or round-robin; session affinity keeps ongoing conversations on the same account to preserve upstream Prompt Cache.
 - **Failover**: 429 triggers cooldown & account switch; 401 runs single-flight credential refresh and persists back to the encrypted vault; 502/503 surfaces upstream error summaries; optional API Key fallback.
 - **Long-stream stability & enterprise TLS**: Streaming upstreams disable total request timeouts, use TCP keepalive plus 180s response-header/idle timeouts, and emit 15s downstream SSE keepalive frames (Anthropic `event: ping` / OpenAI `: keep-alive`). Underlying disconnect error chains are expanded and redacted automatically, and custom corporate CA certificates are supported via `SSL_CERT_FILE` / `CURL_CA_BUNDLE`.
@@ -210,7 +210,7 @@ Batch operations run strictly serially with randomized jitter: 401 marks expired
 
 ### Subscription Accounts & API Assets
 
-Upstreams come in two flavors: **10 built-in subscription tools** (3 international + 7 China-edition), plus standalone **API Assets**—**43 provider presets** (international direct / aggregators / custom local endpoints / coding plans / China direct), supporting any OpenAI / Anthropic / Responses-compatible endpoint and multi-key pools per provider. The API Assets view uses a master-detail layout with search, categories, batch key import, and per-key connectivity probing.
+Upstreams come in two flavors: **11 built-in subscription tools** (4 international + 7 China-edition), plus standalone **API Assets**—**43 provider presets** (international direct / aggregators / custom local endpoints / coding plans / China direct), supporting any OpenAI / Anthropic / Responses-compatible endpoint and multi-key pools per provider. The API Assets view uses a master-detail layout with search, categories, batch key import, and per-key connectivity probing.
 
 | Tool | Quotas & Check-in | Import Methods | Account Switch | Account Pool |
 | --- | --- | --- | --- | --- |
@@ -219,6 +219,7 @@ Upstreams come in two flavors: **10 built-in subscription tools** (3 internation
 | **Claude Pro / Max (Compliance Mode)** | 5h / 7d rolling window quotas | Delegated isolated `claude auth login` / Local `~/.claude/.credentials.json` or macOS Keychain / Token | Supported (local Claude Code credentials, read-only disk reclaim) | Restricted (compliance mode: no cross-tool OAuth proxy) |
 | **Trae CN** | Quotas & plan; daily check-in Credits | Embedded web login / Local read / Token | Supported | Supported |
 | **WorkBuddy** | Check-in status; daily check-in & points | Embedded login / Local credentials / Token | Supported | Supported |
+| **WorkBuddy AI (Global)** | Check-in status; daily check-in & points | Embedded login / Local credentials / Token | Supported | Supported |
 | **Qoder CN** | Campaign Credits; one-click claim | Local read / Embedded OAuth (PKCE) / PAT | Supported | Supported |
 | **MiniMax Code CN** | Point balance; daily check-in | Local read / Device-code OAuth / Token | Supported | Supported |
 | **LobsterAI (有道龙虾)** | Point balance; daily check-in | Embedded OAuth / Local read / Token | Supported | Supported |
@@ -228,7 +229,7 @@ Upstreams come in two flavors: **10 built-in subscription tools** (3 internation
 
 Notes:
 
-- All 10 built-in subscription tools talk to upstreams via **native Rust protocols**; both tools and Agent integrations run through unified plugin manifests toggleable in the Plugin Center.
+- All 11 built-in subscription tools talk to upstreams via **native Rust protocols**; both tools and Agent integrations run through unified plugin manifests toggleable in the Plugin Center.
 - **Claude Pro / Max (Compliance Mode)**: To respect Anthropic Consumer Terms of Service and prevent account bans, `claude_sub` is intentionally restricted to 5h/7d quota monitoring and safe local Claude Code account switching—cross-tool OAuth proxying is disabled by default.
 - **Doubao Work**: Native HTTP/SSE upstream with streaming/non-streaming support and temporary conversation cleanup. Desktop switching requires associating the local profile first (saving a full profile snapshot); writing cookies alone is not enough.
 - **CodeArts**: Huawei Cloud signed upstream supporting `USER_LOGIN` daily check-in. Local read-only credentials participate in pool scheduling without consuming single-use `refreshToken`s; macOS supports two-way switching and captures rotated tokens automatically.
@@ -404,7 +405,7 @@ Qwitch/
 ├─ src-tauri/                # Rust backend
 │  └─ src/
 │     ├─ commands/           # Tauri IPC commands (accounts / api_providers / plugins / pools / backup / usage / oauth / settings ...)
-│     ├─ providers/          # 10 built-in subscription providers (manifest / adapter / egress / discoverer / paths)
+│     ├─ providers/          # 11 built-in subscription providers (manifest / adapter / egress / discoverer / paths)
 │     ├─ gateway/            # Local multi-protocol gateway (ir.rs 3-protocol IR / scheduler.rs / textcalls.rs / keepalive)
 │     ├─ plugins/            # Plugin architecture V2: manifest / registry / compat engine / installer / subprocess & daemon host
 │     ├─ agent_wiring/       # Facade for built-in Agent wiring (implemented in plugins/ingress): discovery, transactional writes, backup/restore & drift checks

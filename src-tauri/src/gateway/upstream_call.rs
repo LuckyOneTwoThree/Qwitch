@@ -362,8 +362,13 @@ pub(crate) async fn send_workbuddy_stream(
     upstream_model: &str,
 ) -> Result<reqwest::Response, String> {
     let client = streaming_http_client();
+    let default_base = if member.tool_id == "workbuddy_ai" {
+        "https://www.workbuddy.ai"
+    } else {
+        "https://copilot.tencent.com"
+    };
     let (base_url, token, extra_headers) =
-        resolve_upstream_auth_with_default(member, cred, "https://copilot.tencent.com")?;
+        resolve_upstream_auth_with_default(member, cred, default_base)?;
     let (_, bare_upstream_model) = crate::domain::split_scoped_model_id(upstream_model);
     let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare_upstream_model);
     let max_output =
@@ -430,8 +435,13 @@ pub(crate) async fn call_workbuddy_buffered(
     upstream_model: &str,
 ) -> Result<(u16, String), String> {
     let client = long_running_http_client();
+    let default_base = if member.tool_id == "workbuddy_ai" {
+        "https://www.workbuddy.ai"
+    } else {
+        "https://copilot.tencent.com"
+    };
     let (base_url, token, extra_headers) =
-        resolve_upstream_auth_with_default(member, cred, "https://copilot.tencent.com")?;
+        resolve_upstream_auth_with_default(member, cred, default_base)?;
     let (_, bare_upstream_model) = crate::domain::split_scoped_model_id(upstream_model);
     let wire_model = resolve_vendor_wire_model_id(&member.tool_id, bare_upstream_model);
     let max_output =

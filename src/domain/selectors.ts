@@ -30,6 +30,7 @@ export function getEffectiveClaimStatus(acc: AccountSummary): ClaimStatus {
     acc.toolId === "trae_cn" ||
     acc.toolId === "trae" ||
     acc.toolId === "workbuddy" ||
+    acc.toolId === "workbuddy_ai" ||
     acc.toolId === "minimax_code_cn" ||
     acc.toolId === "lobsterai" ||
     acc.toolId === "doubaowork" ||

@@ -58,6 +58,7 @@ describe("getEffectiveClaimStatus", () => {
   it("每日重置型工具今日已领时覆盖服务端缓存的 Available", () => {
     for (const toolId of [
       "workbuddy",
+      "workbuddy_ai",
       "minimax_code_cn",
       "lobsterai",
       "doubaowork",

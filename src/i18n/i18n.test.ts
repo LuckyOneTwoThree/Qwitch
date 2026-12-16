@@ -151,6 +151,7 @@ describe("i18n dictionaries & engine", () => {
     const BUILTIN_PLUGIN_IDS = [
       "trae_cn",
       "workbuddy",
+      "workbuddy_ai",
       "qoder_cn",
       "minimax_code_cn",
       "lobsterai",

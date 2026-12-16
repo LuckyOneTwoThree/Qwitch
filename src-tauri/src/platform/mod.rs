@@ -3513,6 +3513,7 @@ mod client_executable_validation_tests {
         let cases: &[(&str, &str)] = &[
             ("trae_cn", "/Applications/Trae CN.app"),
             ("workbuddy", "/Applications/WorkBuddy.app"),
+            ("workbuddy_ai", "/Applications/WorkBuddy AI.app"),
             ("qoder_cn", "/Applications/Qoder CN.app"),
             ("minimax_code_cn", "/Applications/MiniMax Code.app"),
             ("lobsterai", "/Applications/LobsterAI.app"),

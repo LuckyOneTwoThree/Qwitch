@@ -162,6 +162,7 @@ pub fn builtin_default_manifests() -> Vec<PluginManifest> {
         // --- 7 Builtin Egress Plugins ---
         (crate::providers::trae_cn::PROVIDER.manifest)(),
         (crate::providers::workbuddy::PROVIDER.manifest)(),
+        (crate::providers::workbuddy_ai::PROVIDER.manifest)(),
         (crate::providers::qoder_cn::PROVIDER.manifest)(),
         (crate::providers::minimax_code_cn::PROVIDER.manifest)(),
         (crate::providers::lobsterai::PROVIDER.manifest)(),

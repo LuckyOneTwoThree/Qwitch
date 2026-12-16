@@ -4,6 +4,7 @@ import { INITIAL_ACCOUNTS, MOCK_ADAPTERS } from "./mockStore";
 const BUILTIN_TOOL_IDS = [
   "trae_cn",
   "workbuddy",
+  "workbuddy_ai",
   "qoder_cn",
   "minimax_code_cn",
   "lobsterai",

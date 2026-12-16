@@ -755,6 +755,9 @@
     "src-tauri/src/providers/trae_cn/manifest.rs": [
       "字节 AI IDE（国内版）"
     ],
+    "src-tauri/src/providers/workbuddy_ai/manifest.rs": [
+      "腾讯 WorkBuddy 国际版桌面协作助手"
+    ],
     "src-tauri/src/providers/workbuddy/adapter.rs": [
       "JSON 中缺少 token/accessToken 字段",
       "Token 包含非法请求头字符",
@@ -795,7 +798,7 @@
       "可用积分",
       "序列化 WorkBuddy 会话失败: {e}",
       "快照 Base64 解码失败: {e}",
-      "快照中缺少 workbuddy-desktop.info",
+      "快照中缺少 {}",
       "快照解码失败: {e}",
       "成功领取 {c} 积分",
       "无法启动 WorkBuddy 运行时解密凭据: {e}",

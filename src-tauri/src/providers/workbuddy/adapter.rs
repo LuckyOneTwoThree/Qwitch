@@ -23,12 +23,13 @@ use crate::domain::{
     UnifiedErrorCode,
 };
 use crate::platform::PlatformHost;
+use crate::providers::workbuddy::edition::WorkBuddyEdition;
 
-const DEFAULT_ENDPOINT: &str = "https://copilot.tencent.com";
-const WEB_AUTH_ORIGIN: &str = "https://www.workbuddy.cn";
-const AUTH_FILENAME: &str = "workbuddy-desktop.info";
-const LOGOUT_MARKER_FILENAME: &str = "workbuddy-desktop.info.logged-out";
 const DECRYPTED_TOKEN_FILE: &str = "decrypted_token.txt";
+#[cfg(test)]
+const AUTH_FILENAME: &str = "workbuddy-desktop.info";
+#[cfg(test)]
+const LOGOUT_MARKER_FILENAME: &str = "workbuddy-desktop.info.logged-out";
 /// accessToken 距离过期不足 10 分钟时提前续期
 const REFRESH_SKEW_MS: i64 = 10 * 60 * 1000;
 
@@ -140,6 +141,7 @@ fn decode_jwt_claims(token: &str) -> Option<Value> {
 
 pub struct WorkBuddyAdapter {
     manifest: AdapterManifest,
+    edition: WorkBuddyEdition,
     http: reqwest::Client,
     /// 注入的平台宿主。为 None 时回退到 `NativePlatformHost`。
     ///
@@ -162,7 +164,12 @@ struct WorkBuddyRefreshContext {
 impl WorkBuddyAdapter {
     /// 注入平台宿主（用于多实例 profile 等隔离场景）。
     pub fn with_host(host: Arc<dyn PlatformHost>) -> Self {
-        let mut adapter = Self::new();
+        Self::with_edition_and_host(WorkBuddyEdition::CN, host)
+    }
+
+    /// 按版本参数构造并注入平台宿主。
+    pub fn with_edition_and_host(edition: WorkBuddyEdition, host: Arc<dyn PlatformHost>) -> Self {
+        let mut adapter = Self::with_edition(edition);
         adapter.host = Some(host);
         adapter
     }
@@ -181,16 +188,17 @@ impl WorkBuddyAdapter {
             .unwrap_or_else(|| Arc::new(crate::platform::NativePlatformHost))
     }
 
-    pub fn new() -> Self {
+    pub fn with_edition(edition: WorkBuddyEdition) -> Self {
         let http = shared_http_client().clone();
 
         Self {
             host: None,
             #[cfg(test)]
             api_base_override: None,
+            edition,
             manifest: AdapterManifest {
-                id: "workbuddy".to_string(),
-                name: "WorkBuddy".to_string(),
+                id: edition.tool_id.to_string(),
+                name: edition.display_name.to_string(),
                 version: "0.1.0".to_string(),
                 is_builtin: true,
                 capabilities: AdapterCapabilities {
@@ -208,6 +216,10 @@ impl WorkBuddyAdapter {
             },
             http,
         }
+    }
+
+    pub fn new() -> Self {
+        Self::with_edition(WorkBuddyEdition::CN)
     }
 
     fn parse_session_json(raw_bytes: &[u8]) -> Result<Value, AdapterError> {
@@ -230,8 +242,11 @@ impl WorkBuddyAdapter {
         Ok(val)
     }
 
-    fn resolve_runtime_binary(host: &dyn PlatformHost) -> Option<PathBuf> {
-        let detected = host.detect_client_executable("workbuddy")?;
+    fn resolve_runtime_binary(
+        edition: WorkBuddyEdition,
+        host: &dyn PlatformHost,
+    ) -> Option<PathBuf> {
+        let detected = host.detect_client_executable(edition.tool_id)?;
         #[cfg(target_os = "macos")]
         {
             if detected.extension().and_then(|e| e.to_str()) == Some("app") || detected.is_dir() {
@@ -243,7 +258,7 @@ impl WorkBuddyAdapter {
                 // 替换/植入的文件）当作 Electron 运行时执行，并经由 stdin 喂入
                 // 明文凭据。该兜底已移除：解析失败一律返回 None，由调用方报
                 // CLIENT_NOT_FOUND 并提示用户在设置中修正客户端路径。
-                for name in ["WorkBuddy", "Electron"] {
+                for name in edition.runtime_binary_names {
                     let candidate = macos_dir.join(name);
                     if candidate.is_file() {
                         return Some(candidate);
@@ -260,6 +275,13 @@ impl WorkBuddyAdapter {
     }
 
     pub fn validate_endpoint(raw_url: &str) -> Result<String, AdapterError> {
+        Self::validate_endpoint_for(WorkBuddyEdition::CN, raw_url)
+    }
+
+    pub fn validate_endpoint_for(
+        edition: WorkBuddyEdition,
+        raw_url: &str,
+    ) -> Result<String, AdapterError> {
         let trimmed = raw_url.trim();
         let parsed = reqwest::Url::parse(trimmed).map_err(|_| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
@@ -279,12 +301,7 @@ impl WorkBuddyAdapter {
             });
         }
         let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-        let allowed = host == "copilot.tencent.com"
-            || host == "www.workbuddy.cn"
-            || host == "workbuddy.cn"
-            || host.ends_with(".workbuddy.cn")
-            || host.ends_with(".copilot.tencent.com");
-        if !allowed {
+        if !edition.host_allowed(&host) {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::InvalidCredential,
                 message: "WorkBuddy 端点不在受信任的官方 HTTPS 白名单内".into(),
@@ -461,6 +478,7 @@ impl WorkBuddyAdapter {
     }
 
     fn format_display_identity(
+        edition: WorkBuddyEdition,
         nickname: Option<&str>,
         phone: Option<&str>,
         email: Option<&str>,
@@ -471,12 +489,14 @@ impl WorkBuddyAdapter {
 
         let display_name = match (clean_nick, clean_phone) {
             (Some(n), Some(p)) if n.chars().count() <= 1 || n == "~" => Some(format!(
-                "WorkBuddy ({})",
+                "{} ({})",
+                edition.display_name,
                 crate::storage::crypto::mask_phone(p)
             )),
             (Some(n), _) => Some(n.to_string()),
             (None, Some(p)) => Some(format!(
-                "WorkBuddy ({})",
+                "{} ({})",
+                edition.display_name,
                 crate::storage::crypto::mask_phone(p)
             )),
             (None, None) => None,
@@ -488,9 +508,19 @@ impl WorkBuddyAdapter {
     }
 
     pub async fn create_oauth_session() -> Result<(String, String), String> {
-        let http = shared_http_client();
+        Self::create_oauth_session_for(WorkBuddyEdition::CN).await
+    }
 
-        let url = format!("{WEB_AUTH_ORIGIN}/v2/plugin/auth/state?platform=workbuddy");
+    pub async fn create_oauth_session_for(
+        edition: WorkBuddyEdition,
+    ) -> Result<(String, String), String> {
+        let http = shared_http_client();
+        let web_auth_origin = edition.web_auth_origin;
+
+        let url = format!(
+            "{web_auth_origin}/v2/plugin/auth/state?platform={}",
+            edition.oauth_platform
+        );
         let resp = http
             .post(&url)
             .header(ACCEPT, "application/json")
@@ -528,7 +558,12 @@ impl WorkBuddyAdapter {
             .and_then(|v| v.as_str())
             .filter(|s| !s.trim().is_empty())
             .map(|s| s.to_string())
-            .unwrap_or_else(|| format!("{WEB_AUTH_ORIGIN}/login?platform=workbuddy&state={state}"));
+            .unwrap_or_else(|| {
+                format!(
+                    "{web_auth_origin}/login?platform={}&state={state}",
+                    edition.oauth_platform
+                )
+            });
 
         Ok((state, auth_url))
     }
@@ -536,10 +571,18 @@ impl WorkBuddyAdapter {
     pub async fn poll_oauth_result(
         state_token: &str,
     ) -> Result<Option<CredentialEnvelope>, String> {
+        Self::poll_oauth_result_for(WorkBuddyEdition::CN, state_token).await
+    }
+
+    pub async fn poll_oauth_result_for(
+        edition: WorkBuddyEdition,
+        state_token: &str,
+    ) -> Result<Option<CredentialEnvelope>, String> {
         let http = shared_http_client();
+        let web_auth_origin = edition.web_auth_origin;
 
         let token_url = reqwest::Url::parse_with_params(
-            &format!("{WEB_AUTH_ORIGIN}/v2/plugin/auth/token"),
+            &format!("{web_auth_origin}/v2/plugin/auth/token"),
             &[("state", state_token)],
         )
         .map_err(|e| format!("构造 WorkBuddy Token 轮询 URL 失败: {e}"))?;
@@ -583,7 +626,7 @@ impl WorkBuddyAdapter {
 
         let mut account_val = Value::Null;
         let acc_url = reqwest::Url::parse_with_params(
-            &format!("{WEB_AUTH_ORIGIN}/v2/plugin/login/account"),
+            &format!("{web_auth_origin}/v2/plugin/login/account"),
             &[("state", state_token)],
         )
         .map_err(|e| format!("构造 WorkBuddy 账号查询 URL 失败: {e}"))?;
@@ -621,7 +664,7 @@ impl WorkBuddyAdapter {
         if account_val.is_null() {
             // 兜底仅允许唯一账号列表；多账号场景禁止取第一个以免绑定错账号
             if let Ok(cons_resp) = http
-                .get(format!("{WEB_AUTH_ORIGIN}/console/accounts"))
+                .get(format!("{web_auth_origin}{}", edition.accounts_path))
                 .header(ACCEPT, "application/json")
                 .header(USER_AGENT, "WorkBuddy")
                 .header(AUTHORIZATION, format!("Bearer {access_token}"))
@@ -665,12 +708,17 @@ impl WorkBuddyAdapter {
             .or_else(|| account_val.get("phone_number"))
             .and_then(|v| v.as_str());
         let email = account_val.get("email").and_then(|v| v.as_str());
-        let (display_name, display_email) = Self::format_display_identity(nick, phone, email);
+        let (display_name, display_email) =
+            Self::format_display_identity(edition, nick, phone, email);
 
         let mut auth_json = token_obj.clone();
         if let Some(obj) = auth_json.as_object_mut() {
             obj.entry("endpoint".to_string())
-                .or_insert_with(|| Value::String(DEFAULT_ENDPOINT.to_string()));
+                .or_insert_with(|| Value::String(edition.default_endpoint.to_string()));
+            if edition.tool_id == "workbuddy_ai" {
+                obj.entry("domain".to_string())
+                    .or_insert_with(|| Value::String(edition.default_domain.to_string()));
+            }
         }
 
         let session_obj = serde_json::json!({
@@ -683,7 +731,7 @@ impl WorkBuddyAdapter {
             .map_err(|e| format!("序列化 WorkBuddy 会话失败: {e}"))?;
 
         let mut files = HashMap::new();
-        files.insert(AUTH_FILENAME.to_string(), BASE64.encode(sess_bytes));
+        files.insert(edition.auth_filename.to_string(), BASE64.encode(sess_bytes));
         files.insert(
             DECRYPTED_TOKEN_FILE.to_string(),
             BASE64.encode(access_token.as_bytes()),
@@ -700,7 +748,7 @@ impl WorkBuddyAdapter {
         }
 
         Ok(Some(CredentialEnvelope {
-            tool_id: "workbuddy".to_string(),
+            tool_id: edition.tool_id.to_string(),
             uid,
             display_name,
             display_email,
@@ -709,17 +757,19 @@ impl WorkBuddyAdapter {
     }
 
     async fn extract_api_context(
+        edition: WorkBuddyEdition,
         cred: &CredentialEnvelope,
         host: Option<&dyn PlatformHost>,
     ) -> Result<(String, String, HeaderMap), AdapterError> {
         match &cred.payload {
             CredentialPayload::LocalSnapshot { files } => {
-                let b64 = files
-                    .get(AUTH_FILENAME)
-                    .ok_or_else(|| AdapterError::Unified {
-                        code: UnifiedErrorCode::InvalidCredential,
-                        message: "快照中缺少 workbuddy-desktop.info".into(),
-                    })?;
+                let b64 =
+                    files
+                        .get(edition.auth_filename)
+                        .ok_or_else(|| AdapterError::Unified {
+                            code: UnifiedErrorCode::InvalidCredential,
+                            message: format!("快照中缺少 {}", edition.auth_filename),
+                        })?;
                 let raw = BASE64.decode(b64).map_err(|e| AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
                     message: format!("快照 Base64 解码失败: {e}"),
@@ -733,8 +783,8 @@ impl WorkBuddyAdapter {
                     .pointer("/auth/endpoint")
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(DEFAULT_ENDPOINT);
-                let endpoint = Self::validate_endpoint(raw_endpoint)?;
+                    .unwrap_or(edition.default_endpoint);
+                let endpoint = Self::validate_endpoint_for(edition, raw_endpoint)?;
 
                 let cached_plain_token = files
                     .get(DECRYPTED_TOKEN_FILE)
@@ -753,11 +803,12 @@ impl WorkBuddyAdapter {
                         code: UnifiedErrorCode::InvalidCredential,
                         message: "加密凭据需要本机 WorkBuddy 运行时解密".into(),
                     })?;
-                    let bin =
-                        Self::resolve_runtime_binary(h).ok_or_else(|| AdapterError::Unified {
+                    let bin = Self::resolve_runtime_binary(edition, h).ok_or_else(|| {
+                        AdapterError::Unified {
                             code: UnifiedErrorCode::ClientNotFound,
                             message: "未找到本机 WorkBuddy 客户端，无法解密 sym-v1 凭据".into(),
-                        })?;
+                        }
+                    })?;
                     Self::decrypt_sym_v1(&bin, token_val).await?
                 } else {
                     return Err(AdapterError::Unified {
@@ -766,12 +817,19 @@ impl WorkBuddyAdapter {
                     });
                 };
 
+                let session_domain = sess
+                    .pointer("/auth/domain")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        (edition.tool_id == "workbuddy_ai").then_some(edition.default_domain)
+                    });
                 let headers = Self::build_headers(
                     &access_token,
                     &uid,
                     sess.pointer("/account/enterpriseId")
                         .and_then(|v| v.as_str()),
-                    sess.pointer("/auth/domain").and_then(|v| v.as_str()),
+                    session_domain,
                 )?;
                 Ok((endpoint, uid, headers))
             }
@@ -784,13 +842,20 @@ impl WorkBuddyAdapter {
                     .get("endpoint")
                     .map(|s| s.as_str())
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(DEFAULT_ENDPOINT);
-                let endpoint = Self::validate_endpoint(raw_endpoint)?;
+                    .unwrap_or(edition.default_endpoint);
+                let endpoint = Self::validate_endpoint_for(edition, raw_endpoint)?;
+                let token_domain = extra
+                    .get("domain")
+                    .map(|s| s.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        (edition.tool_id == "workbuddy_ai").then_some(edition.default_domain)
+                    });
                 let headers = Self::build_headers(
                     access_token,
                     &cred.uid,
                     extra.get("enterprise_id").map(|s| s.as_str()),
-                    extra.get("domain").map(|s| s.as_str()),
+                    token_domain,
                 )?;
                 Ok((endpoint, cred.uid.clone(), headers))
             }
@@ -1034,7 +1099,10 @@ impl WorkBuddyAdapter {
         })
     }
 
-    fn extract_refresh_context(cred: &CredentialEnvelope) -> Option<WorkBuddyRefreshContext> {
+    fn extract_refresh_context(
+        edition: WorkBuddyEdition,
+        cred: &CredentialEnvelope,
+    ) -> Option<WorkBuddyRefreshContext> {
         match &cred.payload {
             CredentialPayload::Token {
                 access_token,
@@ -1050,9 +1118,9 @@ impl WorkBuddyAdapter {
                     .get("endpoint")
                     .map(String::as_str)
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(DEFAULT_ENDPOINT);
-                let endpoint =
-                    Self::validate_endpoint(raw_ep).unwrap_or_else(|_| DEFAULT_ENDPOINT.into());
+                    .unwrap_or(edition.default_endpoint);
+                let endpoint = Self::validate_endpoint_for(edition, raw_ep)
+                    .unwrap_or_else(|_| edition.default_endpoint.into());
                 let domain = extra
                     .get("domain")
                     .map(|s| s.trim().to_string())
@@ -1062,7 +1130,7 @@ impl WorkBuddyAdapter {
                             .ok()
                             .and_then(|u| u.host_str().map(str::to_string))
                     })
-                    .unwrap_or_else(|| "copilot.tencent.com".to_string());
+                    .unwrap_or_else(|| edition.default_domain.to_string());
                 let exp_ms = expires_at
                     .map(|e| {
                         if e < 10_000_000_000 {
@@ -1098,16 +1166,16 @@ impl WorkBuddyAdapter {
                     .and_then(|tok| decode_jwt_claims(tok.trim()))
                     .and_then(|c| Self::jwt_exp_ms(&c));
                 let sess = files
-                    .get(AUTH_FILENAME)
+                    .get(edition.auth_filename)
                     .and_then(|b64| BASE64.decode(b64).ok())
                     .and_then(|raw| Self::parse_session_json(&raw).ok());
                 let raw_ep = sess
                     .as_ref()
                     .and_then(|s| s.pointer("/auth/endpoint").and_then(|v| v.as_str()))
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(DEFAULT_ENDPOINT);
-                let endpoint =
-                    Self::validate_endpoint(raw_ep).unwrap_or_else(|_| DEFAULT_ENDPOINT.into());
+                    .unwrap_or(edition.default_endpoint);
+                let endpoint = Self::validate_endpoint_for(edition, raw_ep)
+                    .unwrap_or_else(|_| edition.default_endpoint.into());
                 let domain = sess
                     .as_ref()
                     .and_then(|s| s.pointer("/auth/domain").and_then(|v| v.as_str()))
@@ -1118,7 +1186,7 @@ impl WorkBuddyAdapter {
                             .ok()
                             .and_then(|u| u.host_str().map(str::to_string))
                     })
-                    .unwrap_or_else(|| "copilot.tencent.com".to_string());
+                    .unwrap_or_else(|| edition.default_domain.to_string());
                 let enterprise_id = sess
                     .as_ref()
                     .and_then(|s| s.pointer("/account/enterpriseId").and_then(|v| v.as_str()))
@@ -1147,7 +1215,7 @@ impl WorkBuddyAdapter {
             expires_at_ms: exp_ms,
             domain,
             enterprise_id,
-        }) = Self::extract_refresh_context(cred)
+        }) = Self::extract_refresh_context(self.edition, cred)
         else {
             return Ok(None);
         };
@@ -1274,7 +1342,7 @@ impl WorkBuddyAdapter {
                     "decrypted_refresh_token.txt".to_string(),
                     BASE64.encode(new_refresh.as_bytes()),
                 );
-                if let Some(b64) = files.get(AUTH_FILENAME).cloned() {
+                if let Some(b64) = files.get(self.edition.auth_filename).cloned() {
                     if let Ok(raw) = BASE64.decode(b64) {
                         if let Ok(mut sess) = Self::parse_session_json(&raw) {
                             if let Some(auth_obj) =
@@ -1291,7 +1359,10 @@ impl WorkBuddyAdapter {
                                     Value::String(new_refresh.clone()),
                                 );
                                 if let Ok(bytes) = serde_json::to_vec(&sess) {
-                                    files.insert(AUTH_FILENAME.to_string(), BASE64.encode(bytes));
+                                    files.insert(
+                                        self.edition.auth_filename.to_string(),
+                                        BASE64.encode(bytes),
+                                    );
                                 }
                             }
                         }
@@ -1332,11 +1403,11 @@ impl ToolAdapter for WorkBuddyAdapter {
     }
 
     fn detect_local_active_uid(&self, host: &dyn PlatformHost) -> Option<String> {
-        let auth_dir = host.client_config_dir("workbuddy").ok()?;
-        if auth_dir.join(LOGOUT_MARKER_FILENAME).exists() {
+        let auth_dir = host.client_config_dir(self.edition.tool_id).ok()?;
+        if auth_dir.join(self.edition.logout_marker_filename).exists() {
             return None;
         }
-        let bytes = std::fs::read(auth_dir.join(AUTH_FILENAME)).ok()?;
+        let bytes = std::fs::read(auth_dir.join(self.edition.auth_filename)).ok()?;
         let sess = Self::parse_session_json(&bytes).ok()?;
         let uid = sess
             .pointer("/account/uid")
@@ -1352,13 +1423,13 @@ impl ToolAdapter for WorkBuddyAdapter {
         &self,
         host: &dyn PlatformHost,
     ) -> Result<CredentialEnvelope, AdapterError> {
-        let auth_dir = host
-            .client_config_dir("workbuddy")
-            .map_err(|e| AdapterError::Unified {
-                code: UnifiedErrorCode::InternalError,
-                message: e.to_string(),
-            })?;
-        let auth_file = auth_dir.join(AUTH_FILENAME);
+        let auth_dir =
+            host.client_config_dir(self.edition.tool_id)
+                .map_err(|e| AdapterError::Unified {
+                    code: UnifiedErrorCode::InternalError,
+                    message: e.to_string(),
+                })?;
+        let auth_file = auth_dir.join(self.edition.auth_filename);
         if !auth_file.is_file() {
             return Err(AdapterError::Unified {
                 code: UnifiedErrorCode::ClientNotFound,
@@ -1396,10 +1467,13 @@ impl ToolAdapter for WorkBuddyAdapter {
             })?;
 
         let mut files = HashMap::new();
-        files.insert(AUTH_FILENAME.to_string(), BASE64.encode(&bytes));
+        files.insert(
+            self.edition.auth_filename.to_string(),
+            BASE64.encode(&bytes),
+        );
 
         let mut decrypted_fields = HashMap::new();
-        if let Some(bin) = Self::resolve_runtime_binary(host) {
+        if let Some(bin) = Self::resolve_runtime_binary(self.edition, host) {
             let mut req_fields = serde_json::Map::new();
             if let Some(v) = sess.pointer("/auth/accessToken") {
                 req_fields.insert("accessToken".to_string(), v.clone());
@@ -1471,10 +1545,11 @@ impl ToolAdapter for WorkBuddyAdapter {
             .map(String::as_str)
             .or_else(|| sess.pointer("/account/email").and_then(|v| v.as_str()));
 
-        let (name, email) = Self::format_display_identity(plain_nick, plain_phone, plain_email);
+        let (name, email) =
+            Self::format_display_identity(self.edition, plain_nick, plain_phone, plain_email);
 
         Ok(CredentialEnvelope {
-            tool_id: "workbuddy".to_string(),
+            tool_id: self.edition.tool_id.to_string(),
             uid,
             display_name: name,
             display_email: email,
@@ -1513,10 +1588,14 @@ impl ToolAdapter for WorkBuddyAdapter {
                     .or_else(|| sess.pointer("/account/phone_number"))
                     .and_then(|v| v.as_str());
                 let email = sess.pointer("/account/email").and_then(|v| v.as_str());
-                let (name, masked_contact) = Self::format_display_identity(nick, phone, email);
+                let (name, masked_contact) =
+                    Self::format_display_identity(self.edition, nick, phone, email);
 
                 let mut files = HashMap::new();
-                files.insert(AUTH_FILENAME.to_string(), BASE64.encode(trimmed.as_bytes()));
+                files.insert(
+                    self.edition.auth_filename.to_string(),
+                    BASE64.encode(trimmed.as_bytes()),
+                );
                 if let Some(tok) = sess
                     .pointer("/auth/accessToken")
                     .and_then(|v| v.as_str())
@@ -1540,7 +1619,7 @@ impl ToolAdapter for WorkBuddyAdapter {
                     );
                 }
                 return Ok(CredentialEnvelope {
-                    tool_id: "workbuddy".to_string(),
+                    tool_id: self.edition.tool_id.to_string(),
                     uid,
                     display_name: name,
                     display_email: masked_contact,
@@ -1577,7 +1656,10 @@ impl ToolAdapter for WorkBuddyAdapter {
                     })
                 })
                 .unwrap_or_else(|| {
-                    crate::adapter::common::hash_fallback_uid("wb_oauth", token.as_bytes())
+                    crate::adapter::common::hash_fallback_uid(
+                        self.edition.fallback_uid_oauth_prefix,
+                        token.as_bytes(),
+                    )
                 });
             let email = val
                 .get("email")
@@ -1629,6 +1711,11 @@ impl ToolAdapter for WorkBuddyAdapter {
                 .filter(|s| !s.is_empty())
             {
                 extra.insert("domain".to_string(), dom.to_string());
+            } else if self.edition.tool_id == "workbuddy_ai" {
+                extra.insert(
+                    "domain".to_string(),
+                    self.edition.default_domain.to_string(),
+                );
             }
             if let Some(ep) = val
                 .get("endpoint")
@@ -1636,10 +1723,13 @@ impl ToolAdapter for WorkBuddyAdapter {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                extra.insert("endpoint".to_string(), Self::validate_endpoint(ep)?);
+                extra.insert(
+                    "endpoint".to_string(),
+                    Self::validate_endpoint_for(self.edition, ep)?,
+                );
             }
             return Ok(CredentialEnvelope {
-                tool_id: "workbuddy".to_string(),
+                tool_id: self.edition.tool_id.to_string(),
                 uid,
                 display_name: name,
                 display_email: email,
@@ -1698,7 +1788,10 @@ impl ToolAdapter for WorkBuddyAdapter {
         #[cfg(not(test))]
         let fallback_acc: Option<Value> = if jwt_uid.is_none() {
             match shared_http_client()
-                .get(format!("{WEB_AUTH_ORIGIN}/console/accounts"))
+                .get(format!(
+                    "{}{}",
+                    self.edition.web_auth_origin, self.edition.accounts_path
+                ))
                 .timeout(Duration::from_secs(3))
                 .header(ACCEPT, "application/json")
                 .header(USER_AGENT, "WorkBuddy")
@@ -1759,11 +1852,20 @@ impl ToolAdapter for WorkBuddyAdapter {
         }) {
             extra.insert("enterprise_id".to_string(), ent);
         }
+        if self.edition.tool_id == "workbuddy_ai" {
+            extra.insert(
+                "domain".to_string(),
+                self.edition.default_domain.to_string(),
+            );
+        }
 
         Ok(CredentialEnvelope {
-            tool_id: "workbuddy".to_string(),
+            tool_id: self.edition.tool_id.to_string(),
             uid: uid.unwrap_or_else(|| {
-                crate::adapter::common::hash_fallback_uid("wb_manual", clean_token.as_bytes())
+                crate::adapter::common::hash_fallback_uid(
+                    self.edition.fallback_uid_manual_prefix,
+                    clean_token.as_bytes(),
+                )
             }),
             display_name: name,
             display_email: email,
@@ -1781,7 +1883,8 @@ impl ToolAdapter for WorkBuddyAdapter {
         cred: &CredentialEnvelope,
     ) -> Result<QuotaSnapshot, AdapterError> {
         let host = self.host_or_native();
-        let (endpoint, _uid, headers) = Self::extract_api_context(cred, Some(&*host)).await?;
+        let (endpoint, _uid, headers) =
+            Self::extract_api_context(self.edition, cred, Some(&*host)).await?;
         self.fetch_quota_and_checkin(&endpoint, &headers).await
     }
 
@@ -1791,7 +1894,8 @@ impl ToolAdapter for WorkBuddyAdapter {
         precheck: Option<&QuotaSnapshot>,
     ) -> Result<ClaimResult, AdapterError> {
         let host = self.host_or_native();
-        let (endpoint, _uid, headers) = Self::extract_api_context(cred, Some(&*host)).await?;
+        let (endpoint, _uid, headers) =
+            Self::extract_api_context(self.edition, cred, Some(&*host)).await?;
 
         // 复用调度器前置快照，避免重复查状态
         let current = match precheck {
@@ -1942,10 +2046,12 @@ impl ToolAdapter for WorkBuddyAdapter {
         &self,
         cred: &CredentialEnvelope,
     ) -> Option<(Option<String>, Option<String>)> {
-        let (endpoint, uid, headers) = Self::extract_api_context(cred, None).await.ok()?;
+        let (endpoint, uid, headers) = Self::extract_api_context(self.edition, cred, None)
+            .await
+            .ok()?;
         let resp = self
             .http
-            .get(format!("{endpoint}/console/accounts"))
+            .get(format!("{endpoint}{}", self.edition.accounts_path))
             .headers(headers)
             .send()
             .await
@@ -1976,7 +2082,8 @@ impl ToolAdapter for WorkBuddyAdapter {
             .or_else(|| target.get("phone_number"))
             .and_then(|v| v.as_str());
         let email = target.get("email").and_then(|v| v.as_str());
-        let (display_name, display_email) = Self::format_display_identity(nick, phone, email);
+        let (display_name, display_email) =
+            Self::format_display_identity(self.edition, nick, phone, email);
         (display_name.is_some() || display_email.is_some()).then_some((display_name, display_email))
     }
 
@@ -1985,26 +2092,27 @@ impl ToolAdapter for WorkBuddyAdapter {
         host: &dyn PlatformHost,
         cred: &CredentialEnvelope,
     ) -> Result<(), AdapterError> {
-        let auth_dir = host
-            .client_config_dir("workbuddy")
-            .map_err(|e| AdapterError::Unified {
-                code: UnifiedErrorCode::InternalError,
-                message: e.to_string(),
-            })?;
+        let auth_dir =
+            host.client_config_dir(self.edition.tool_id)
+                .map_err(|e| AdapterError::Unified {
+                    code: UnifiedErrorCode::InternalError,
+                    message: e.to_string(),
+                })?;
         std::fs::create_dir_all(&auth_dir).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
             message: format!("创建 WorkBuddy 配置目录失败: {e}"),
         })?;
-        let target = auth_dir.join(AUTH_FILENAME);
+        let target = auth_dir.join(self.edition.auth_filename);
 
         let bytes: Vec<u8> = match &cred.payload {
             CredentialPayload::LocalSnapshot { files } => {
-                let b64 = files
-                    .get(AUTH_FILENAME)
-                    .ok_or_else(|| AdapterError::Unified {
-                        code: UnifiedErrorCode::InvalidCredential,
-                        message: "快照中缺少 workbuddy-desktop.info".into(),
-                    })?;
+                let b64 =
+                    files
+                        .get(self.edition.auth_filename)
+                        .ok_or_else(|| AdapterError::Unified {
+                            code: UnifiedErrorCode::InvalidCredential,
+                            message: format!("快照中缺少 {}", self.edition.auth_filename),
+                        })?;
                 BASE64.decode(b64).map_err(|e| AdapterError::Unified {
                     code: UnifiedErrorCode::InvalidCredential,
                     message: format!("快照解码失败: {e}"),
@@ -2020,8 +2128,8 @@ impl ToolAdapter for WorkBuddyAdapter {
                     .get("endpoint")
                     .map(|s| s.as_str())
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(DEFAULT_ENDPOINT);
-                let endpoint = Self::validate_endpoint(raw_endpoint)?;
+                    .unwrap_or(self.edition.default_endpoint);
+                let endpoint = Self::validate_endpoint_for(self.edition, raw_endpoint)?;
 
                 // 不得原地修改上一账号的 workbuddy-desktop.info，必须全新构建目标账号会话，
                 // 避免残留旧账号的 enterpriseId / refreshToken / accounts 导致串号
@@ -2084,7 +2192,7 @@ impl ToolAdapter for WorkBuddyAdapter {
         };
 
         crate::adapter::write_private_file_atomic(&target, &bytes)?;
-        let logout_marker = auth_dir.join(LOGOUT_MARKER_FILENAME);
+        let logout_marker = auth_dir.join(self.edition.logout_marker_filename);
         if let Err(e) = std::fs::remove_file(&logout_marker) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 return Err(AdapterError::Unified {
@@ -2104,15 +2212,15 @@ impl ToolAdapter for WorkBuddyAdapter {
         &self,
         host: &dyn PlatformHost,
     ) -> Result<crate::adapter::SessionBackup, AdapterError> {
-        let auth_dir = host
-            .client_config_dir("workbuddy")
-            .map_err(|e| AdapterError::Unified {
-                code: UnifiedErrorCode::InternalError,
-                message: e.to_string(),
-            })?;
+        let auth_dir =
+            host.client_config_dir(self.edition.tool_id)
+                .map_err(|e| AdapterError::Unified {
+                    code: UnifiedErrorCode::InternalError,
+                    message: e.to_string(),
+                })?;
         crate::adapter::backup_files(&[
-            auth_dir.join(AUTH_FILENAME),
-            auth_dir.join(LOGOUT_MARKER_FILENAME),
+            auth_dir.join(self.edition.auth_filename),
+            auth_dir.join(self.edition.logout_marker_filename),
         ])
     }
 }
@@ -2120,6 +2228,32 @@ impl ToolAdapter for WorkBuddyAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workbuddy_ai_edition_uses_international_endpoints_and_auth_files() {
+        let adapter = WorkBuddyAdapter::with_edition(WorkBuddyEdition::AI);
+        assert_eq!(adapter.manifest().id, "workbuddy_ai");
+        assert_eq!(adapter.manifest().name, "WorkBuddy AI");
+        assert_eq!(
+            WorkBuddyAdapter::validate_endpoint_for(
+                WorkBuddyEdition::AI,
+                "https://www.workbuddy.ai/"
+            )
+            .unwrap(),
+            "https://www.workbuddy.ai"
+        );
+        assert!(WorkBuddyAdapter::validate_endpoint_for(
+            WorkBuddyEdition::AI,
+            "https://copilot.tencent.com"
+        )
+        .is_err());
+        assert!(WorkBuddyAdapter::validate_endpoint_for(
+            WorkBuddyEdition::AI,
+            "https://www.workbuddy.cn"
+        )
+        .is_err());
+        assert!(WorkBuddyAdapter::validate_endpoint("https://www.workbuddy.ai").is_err());
+    }
 
     #[test]
     fn validate_endpoint_allows_official_https_and_rejects_untrusted() {

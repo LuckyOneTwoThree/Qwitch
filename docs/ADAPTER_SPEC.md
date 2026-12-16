@@ -1,6 +1,6 @@
 # Qwitch 内置适配器存储路径与接口参考规范
 
-> 本文档归档首批接入工具（**Trae / Trae CN**、**WorkBuddy**、**Qoder / Qoder CN**）在 macOS 与 Windows 上的本地会话存储路径、凭据加密格式、服务端接口及冷切换要点。
+> 本文档归档首批接入工具（**Trae / Trae CN**、**WorkBuddy / WorkBuddy AI**、**Qoder / Qoder CN**）在 macOS 与 Windows 上的本地会话存储路径、凭据加密格式、服务端接口及冷切换要点。
 >
 > **实现状态（2026-12-12 对齐 `providers/mod.rs`）**：内置厂商清单与顺序一律以 `src-tauri/src/providers/mod.rs` 的 `ALL` 为准（含 `trae_cn`、`workbuddy`、`qoder_cn`、`minimax_code_cn`、`lobsterai`、`doubaowork`、`codearts` 等国内出口，以及 `codex_sub`、`github_copilot`、`claude_sub` 等海外订阅出口）。每个厂商对应一个自包含目录 `src-tauri/src/providers/<tool_id>/`（`adapter.rs` 采集与切号、`discoverer.rs` 模型发现、`egress.rs` 出口能力、`manifest.rs` 插件清单、`paths.rs` 本机路径）。`providers/mod.rs::ALL` 是注册顺序的唯一真相，同时决定展示顺序与插件 manifest 汇总顺序。Trae/Qoder 国际版条目为格式参考归档，尚未注册实现；`trae` / `qoder` 等历史 ID 被保留为别名，禁止外部插件冒名。
 
@@ -13,6 +13,7 @@
 | **Trae** | `%APPDATA%\Trae\User\globalStorage\storage.json` | `~/Library/Application Support/Trae/User/globalStorage/storage.json` | Key 为 `iCubeAuthInfo://icube.cloudide`（[trae-local-api](https://github.com/ZedeX/trae-local-api/blob/main/CRACK_TUTORIAL.md)）。SG 国际版为明文 JSON（含 `token`、`refreshToken`、`expiredAt`、`userId`） |
 | **Trae CN** | `%APPDATA%\Trae CN\User\globalStorage\storage.json` | `~/Library/Application Support/Trae CN/User/globalStorage/storage.json` | 同 Key `iCubeAuthInfo://icube.cloudide`，CN 版为 Base64 编码的 `"tc"` 自定义加密串（[trae-local-api](https://github.com/ZedeX/trae-local-api/blob/main/CRACK_TUTORIAL.md)） |
 | **WorkBuddy** | `%USERPROFILE%\.workbuddy\auth\workbuddy-desktop.info`（5.13.1+；旧版 `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\workbuddy-desktop.info`；支持 `WORKBUDDY_CONFIG_DIR`） | `~/.workbuddy/auth/workbuddy-desktop.info`（5.13.1+；旧版 `~/Library/Application Support/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info`；支持 `WORKBUDDY_CONFIG_DIR`） | JSON 含 `account.uid` 与 `auth.accessToken`（[workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin/blob/main/signin.py)）。新版 `accessToken` 为 `$wbEncrypted: 1`（`sym-v1` AES-256-GCM 信封） |
+| **WorkBuddy AI（国际版）** | `%USERPROFILE%\.workbuddy-ai\auth\workbuddy-desktop-ai.info`（旧版 `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\workbuddy-desktop-ai.info`；支持 `WORKBUDDY_AI_CONFIG_DIR`） | `~/.workbuddy-ai/auth/workbuddy-desktop-ai.info`（旧版 `~/Library/Application Support/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop-ai.info`；支持 `WORKBUDDY_AI_CONFIG_DIR`） | 与国行同构 JSON（`account.uid` + `auth.accessToken` 的 `$wbEncrypted: 1` `sym-v1` 信封）；登出/迁移标记为同名 `.logged-out` / `.migrated` |
 | **Qoder CN** | `%APPDATA%\com.qodercn.app*\auth.v1.dat`（含同目录 `Local State`、`auth.machine-id`） | `~/Library/Application Support/com.qodercn.app*` | `auth.v1.dat` 为 Chromium `v10` + AES-256-GCM 密文；Windows 端使用 `Local State` 中的 DPAPI `os_crypt.encrypted_key` 解密（[qoder_signin.py](https://github.com/88lin/workbuddy-auto-signin/blob/main/qoder_signin.py)） |
 
 ---
@@ -34,6 +35,15 @@
   * WorkBuddy 客户端刷新 Token 时可能短暂独占 `workbuddy-desktop.info`，读取需做短暂重试（如 3 次）。
   * `sym-v1` 加密信封绑定客户端原生模块 `electron_browser_workbuddy_storage`，冷切换直接原样备份/写回 `workbuddy-desktop.info` 字节即可；如需调用签到接口解密 `sym-v1`，可通过 `ELECTRON_RUN_AS_NODE=1` 调用本机客户端运行时解密。
   * WorkBuddy 5.13.1+ 将认证目录从 `CodeBuddyExtension/Data/Public/auth/` 迁移至 `~/.workbuddy/auth/`（可由 `WORKBUDDY_CONFIG_DIR` 覆盖）并留下 `workbuddy-desktop.info.migrated`；若用户曾主动登出则会存在同目录的 `workbuddy-desktop.info.logged-out`，冷切换写盘时需一并清理该标记（并在回滚时恢复）。
+
+#### WorkBuddy AI（国际版，`workbuddy_ai`）
+* **版本差异收口**：与国行共用 `providers/workbuddy/adapter.rs` 的解密、查额、签到、刷新、切号实现，全部版本差异集中在 `providers/workbuddy/edition.rs` 的 `WorkBuddyEdition`（`CN` / `AI`）；国际版客户端目录为 `providers/workbuddy_ai/`（manifest、egress、discoverer、paths）。
+* **默认服务端点**：`https://www.workbuddy.ai`（端点白名单仅允许 `www.workbuddy.ai` / `workbuddy.ai` / `*.workbuddy.ai`）。
+* **必带请求头**：`Authorization: Bearer <accessToken>`、`X-User-Id: <uid>`、`X-Domain: www.workbuddy.ai`、`User-Agent: WorkBuddy`（企业版附带 `X-Enterprise-Id`、`X-Tenant-Id`）。
+* **核心接口**：与国行同路径（签到状态 `POST /v2/billing/meter/checkin-activity-status`、每日签到 `POST /v2/billing/meter/daily-checkin`、额度汇总 `/billing/meter/get-user-resource-summary`、模型目录 `GET /v3/config`、对话 `POST /v2/chat/completions`、刷新 `/v2/plugin/auth/token/refresh`）；仅 OAuth 平台参数（`platform=workbuddy-ai`）与账号兜底接口（`/v2/plugin/accounts`，国行为 `/console/accounts`）不同。
+* **模型目录与 wire ID**：`/v3/config` 的 `credits` 为字符串倍率（如 `x0.15` / `x1.33 credits`），解析口径见 `storage/model_discovery.rs`；模型 wire ID 与目录 ID 恒等，**不得**沿用国行的 `kimi-k3 -> kimi-k3-1` 重写；非对话模型按 `type` 字段过滤。
+* **客户端与路径**：macOS 应用名为 `WorkBuddy AI.app`（主可执行文件同样包含 `Electron`）；认证目录优先 `~/.workbuddy-ai/auth`（支持 `WORKBUDDY_AI_CONFIG_DIR`），无状态时回退旧 `CodeBuddyExtension/Data/Public/auth`，认证文件名固定为 `workbuddy-desktop-ai.info`。
+* **解密**：与国行相同，`sym-v1` 信封通过 `ELECTRON_RUN_AS_NODE=1` 调用本机 `WorkBuddy AI.app` 运行时（`electron_browser_workbuddy_storage.loggerGet()`）解密。
 
 ### 2.3 Qoder / Qoder CN
 * **默认服务端点**：`https://openapi.qoder.com.cn`，活动按 UTC+8 每天 10:00 刷新（[qoder_signin.py](https://github.com/88lin/workbuddy-auto-signin/blob/main/qoder_signin.py)）。

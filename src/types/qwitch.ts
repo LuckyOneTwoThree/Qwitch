@@ -2,6 +2,7 @@ export type BuiltinToolId =
   | "trae"
   | "trae_cn"
   | "workbuddy"
+  | "workbuddy_ai"
   | "qoder"
   | "qoder_cn"
   | "minimax_code_cn"

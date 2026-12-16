@@ -6,6 +6,7 @@ export const INTERNATIONAL_EGRESS_IDS: readonly string[] = [
   "codex_sub",
   "github_copilot",
   "claude_sub",
+  "workbuddy_ai",
 ];
 
 export const CHINA_EGRESS_IDS: readonly string[] = [

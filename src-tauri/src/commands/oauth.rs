@@ -12,6 +12,7 @@ use crate::adapter::{
 };
 use crate::domain::UnifiedErrorCode;
 use crate::platform::PlatformHost;
+use crate::providers::workbuddy::edition::WorkBuddyEdition;
 use crate::scheduler::AntiRiskScheduler;
 use crate::storage::QwitchDatabase;
 
@@ -91,6 +92,17 @@ fn allowed_oauth_hosts(tool_id: &str) -> &'static [&'static str] {
             "wechat.com",
             "microsoftonline.com",
             "okta.com",
+        ],
+        "workbuddy_ai" => &[
+            "workbuddy.ai",
+            "codebuddy.ai",
+            "tencent.com",
+            "tencentid.com",
+            "qcloud.com",
+            "gtimg.com",
+            "qq.com",
+            "weixin.qq.com",
+            "work.weixin.qq.com",
         ],
         "qoder_cn" => &[
             "qoder.cn",
@@ -439,6 +451,7 @@ pub async fn start_webview_oauth(
         DoubaoCookiePoll,
         WorkBuddyPoll {
             state_token: String,
+            edition: WorkBuddyEdition,
         },
         QoderPkcePoll {
             nonce: String,
@@ -488,9 +501,21 @@ pub async fn start_webview_oauth(
             "https://www.doubao.com/chat/".to_string(),
             OAuthMode::DoubaoCookiePoll,
         ),
-        "workbuddy" => {
-            let (state_token, auth_url) = WorkBuddyAdapter::create_oauth_session().await?;
-            (auth_url, OAuthMode::WorkBuddyPoll { state_token })
+        "workbuddy" | "workbuddy_ai" => {
+            let edition = if tool_id == "workbuddy_ai" {
+                WorkBuddyEdition::AI
+            } else {
+                WorkBuddyEdition::CN
+            };
+            let (state_token, auth_url) =
+                WorkBuddyAdapter::create_oauth_session_for(edition).await?;
+            (
+                auth_url,
+                OAuthMode::WorkBuddyPoll {
+                    state_token,
+                    edition,
+                },
+            )
         }
         "qoder_cn" => {
             let (auth_url, nonce, verifier, machine_id) =
@@ -1080,7 +1105,10 @@ pub async fn start_webview_oauth(
                 }
             });
         }
-        OAuthMode::WorkBuddyPoll { state_token } => {
+        OAuthMode::WorkBuddyPoll {
+            state_token,
+            edition,
+        } => {
             tauri::async_runtime::spawn(async move {
                 let mut consecutive_errors = 0u32;
                 let mut finished = false;
@@ -1092,7 +1120,7 @@ pub async fn start_webview_oauth(
                         finished = true;
                         break;
                     }
-                    match WorkBuddyAdapter::poll_oauth_result(&state_token).await {
+                    match WorkBuddyAdapter::poll_oauth_result_for(edition, &state_token).await {
                         Ok(Some(envelope)) => {
                             finished = true;
                             persist_oauth_envelope(
@@ -1949,6 +1977,34 @@ mod tests {
         assert!(!is_valid_oauth_uid("null"));
         assert!(!is_valid_oauth_uid("0"));
         assert!(!is_valid_oauth_uid("guest"));
+    }
+
+    #[test]
+    fn workbuddy_ai_oauth_hosts_allow_international_login_and_block_cn() {
+        let hosts = allowed_oauth_hosts("workbuddy_ai");
+        for url in [
+            "https://www.workbuddy.ai/login/",
+            "https://download.codebuddy.ai/client",
+            "https://open.weixin.qq.com/connect/oauth2/authorize",
+            "https://login.work.weixin.qq.com/x",
+            "https://oauth2.account.tencent.com/x",
+            "https://foo.tencentid.com/x",
+            "https://turing.captcha.qcloud.com/x",
+            "https://global.captcha.gtimg.com/x",
+        ] {
+            assert!(
+                is_allowed_oauth_url(&url.parse().unwrap(), hosts),
+                "{url} should be allowed"
+            );
+        }
+        assert!(!is_allowed_oauth_url(
+            &"https://evil-workbuddy.ai/login".parse().unwrap(),
+            hosts
+        ));
+        assert!(!is_allowed_oauth_url(
+            &"https://www.workbuddy.cn/login".parse().unwrap(),
+            hosts
+        ));
     }
 
     #[test]

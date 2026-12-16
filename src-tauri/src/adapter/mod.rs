@@ -19,6 +19,8 @@ pub mod safe_storage;
 pub mod trae;
 #[path = "../providers/workbuddy/adapter.rs"]
 pub mod workbuddy;
+#[path = "../providers/workbuddy_ai/adapter.rs"]
+pub mod workbuddy_ai;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -625,6 +627,7 @@ pub const RESERVED_ADAPTER_IDS: &[&str] = &[
     "qoder",
     "trae_cn",
     "workbuddy",
+    "workbuddy_ai",
     "qoder_cn",
     "minimax_code_cn",
     "lobsterai",

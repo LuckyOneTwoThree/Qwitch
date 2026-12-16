@@ -60,7 +60,7 @@ pub fn plan_thinking(
         }
         // WorkBuddy / 龙虾的 chat 接口直接认 OpenAI 风格的 reasoning_effort；
         // 未配置 thinking profile 的模型正是靠这个字段工作（Magpie 实测）。
-        "workbuddy" | "lobsterai" => {
+        "workbuddy" | "workbuddy_ai" | "lobsterai" => {
             let mut plan = ThinkingPlan::default();
             match mode {
                 ThinkingMode::Effort(effort) => {
@@ -404,7 +404,7 @@ mod tests {
 
     #[test]
     fn workbuddy_and_lobster_send_reasoning_effort() {
-        for tool in ["workbuddy", "lobsterai"] {
+        for tool in ["workbuddy", "workbuddy_ai", "lobsterai"] {
             let plan = plan_thinking(
                 Some(ThinkingMode::Effort(ReasoningEffort::High)),
                 tool,

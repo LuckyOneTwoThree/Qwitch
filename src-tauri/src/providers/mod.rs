@@ -13,6 +13,7 @@ pub mod minimax_code_cn;
 pub mod qoder_cn;
 pub mod trae_cn;
 pub mod workbuddy;
+pub mod workbuddy_ai;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -60,9 +61,10 @@ pub struct PathSpec {
 }
 
 /// 按稳定的展示/探测顺序排列，注册表 manifest 汇总也依赖此顺序。
-pub const ALL: [Provider; 10] = [
+pub const ALL: [Provider; 11] = [
     trae_cn::PROVIDER,
     workbuddy::PROVIDER,
+    workbuddy_ai::PROVIDER,
     qoder_cn::PROVIDER,
     minimax_code_cn::PROVIDER,
     lobsterai::PROVIDER,
@@ -170,6 +172,7 @@ mod tests {
                 "qoder_cn",
                 "trae_cn",
                 "workbuddy",
+                "workbuddy_ai",
             ]
         );
 

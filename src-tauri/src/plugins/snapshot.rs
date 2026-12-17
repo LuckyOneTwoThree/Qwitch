@@ -95,6 +95,15 @@ pub fn publish_registry_snapshot(registry: &PluginRegistry) -> u64 {
     generation
 }
 
+/// 测试专用：替换全局快照并返回旧快照，供用例在结束时精确还原。
+#[cfg(test)]
+pub(crate) fn swap_global_snapshot(
+    snapshot: Option<Arc<RegistrySnapshot>>,
+) -> Option<Arc<RegistrySnapshot>> {
+    let mut guard = GLOBAL_SNAPSHOT.write().unwrap_or_else(|e| e.into_inner());
+    std::mem::replace(&mut *guard, snapshot)
+}
+
 pub fn global_registry_snapshot() -> Option<Arc<RegistrySnapshot>> {
     GLOBAL_SNAPSHOT
         .read()
@@ -300,17 +309,39 @@ mod tests {
 
     #[test]
     fn publish_replaces_snapshot_and_tracks_disabled_plugins() {
+        // 全局快照是进程级共享状态：只停用本用例新建的测试专用插件并走守卫发布，
+        // 结束后还原，避免并行网关/引导测试读到「trae_cn 被停用」的临时状态。
         let mut registry = PluginRegistry::new_with_builtins();
-        registry.set_enabled("trae_cn", false).expect("disable");
+        let mut manifest = crate::plugins::registry::builtin_default_manifests()
+            .into_iter()
+            .find(|m| m.id == "trae_cn")
+            .expect("builtin trae manifest");
+        manifest.id = "snapshot_publish_test".into();
+        manifest.transport = crate::plugins::manifest::PluginTransport::Declarative;
+        registry
+            .register_external(
+                manifest,
+                "h-snap-test".into(),
+                std::path::PathBuf::from("/tmp"),
+                true,
+            )
+            .expect("register test plugin");
+        registry
+            .set_enabled("snapshot_publish_test", false)
+            .expect("disable test plugin");
 
-        let generation = publish_registry_snapshot(&registry);
+        let before = global_registry_snapshot()
+            .map(|snapshot| snapshot.generation)
+            .unwrap_or(0);
+        let _guard = crate::plugins::registry::GlobalRegistryTestGuard::lock_and_publish(&registry);
         let snapshot = global_registry_snapshot().expect("snapshot");
-        assert!(snapshot.generation >= generation);
-        assert!(snapshot.disabled.contains("trae_cn"));
-        assert!(!snapshot.is_enabled("trae_cn"));
+        assert!(snapshot.generation > before);
+        assert!(snapshot.disabled.contains("snapshot_publish_test"));
+        assert!(!snapshot.is_enabled("snapshot_publish_test"));
+        assert!(snapshot.is_enabled("trae_cn"));
         assert!(snapshot.is_enabled("workbuddy"));
-        assert!(global_tool_adapter("trae_cn").is_none());
-        assert!(global_model_discoverer("trae_cn").is_none());
+        assert!(global_tool_adapter("snapshot_publish_test").is_none());
+        assert!(global_model_discoverer("snapshot_publish_test").is_none());
     }
 
     fn token_payload(extra: &[(&str, &str)]) -> crate::domain::CredentialPayload {

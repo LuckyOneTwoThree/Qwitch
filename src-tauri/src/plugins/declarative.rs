@@ -1774,7 +1774,10 @@ mod tests {
             .register_external(manifest, "hash".into(), root.clone(), true)
             .expect("register external ingress");
         registry.register_ingress_plugin(plugin);
-        crate::plugins::sync_global_registry_snapshot(&registry);
+        // 全局快照与其它测试共享：走守卫串行发布并在用例结束时精确还原，
+        // 避免并行用例互相覆盖快照导致 list_ingress_agent_ids 断言偶发失败。
+        let _global_guard =
+            crate::plugins::registry::GlobalRegistryTestGuard::lock_and_publish(&registry);
 
         let agent_id = AgentId::new("qoder_ide").unwrap();
         let pools: Vec<AccountPool> = Vec::new();

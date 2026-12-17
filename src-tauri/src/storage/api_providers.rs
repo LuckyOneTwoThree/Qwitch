@@ -912,7 +912,8 @@ mod tests {
         let mut reg = PluginRegistry::new_with_builtins();
         let all = db.list_api_providers().unwrap();
         reg.sync_api_providers(&all);
-        crate::plugins::sync_global_registry_snapshot(&reg);
+        let _global_guard =
+            crate::plugins::registry::GlobalRegistryTestGuard::lock_and_publish(&reg);
         assert!(reg.get_egress_transport("api_deepseek").is_some());
         assert_eq!(
             upstream_model_protocol("api_deepseek", "claude-3-5-sonnet"),

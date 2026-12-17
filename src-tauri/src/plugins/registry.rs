@@ -107,6 +107,53 @@ struct GlobalRegistryView {
 
 static GLOBAL_REGISTRY_VIEW: RwLock<Option<Arc<GlobalRegistryView>>> = RwLock::new(None);
 
+/// 测试用：串行化会发布全局注册表快照的用例，避免并发测试读到临时状态。
+#[cfg(test)]
+pub(crate) static GLOBAL_REGISTRY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 测试用全局注册表守卫：独占发布权、发布 `registry`，Drop 时精确还原旧状态。
+///
+/// 全局快照是进程级单例；并行测试若直接发布「停用了 trae_cn」之类临时状态，
+/// 其它测试（如网关选号检查 `global_is_plugin_enabled`）会瞬间读到并误判为无可用账号。
+/// 统一经本守卫发布：写入者互斥，且临时快照只停用自己注册的测试专用插件，
+/// 不会影响真实内置插件；测试结束恢复原值，不把状态泄漏给后续用例。
+#[cfg(test)]
+pub(crate) struct GlobalRegistryTestGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    previous_view: Option<Arc<GlobalRegistryView>>,
+    previous_snapshot: Option<Arc<super::snapshot::RegistrySnapshot>>,
+}
+
+#[cfg(test)]
+impl GlobalRegistryTestGuard {
+    pub(crate) fn lock_and_publish(registry: &PluginRegistry) -> Self {
+        let lock = GLOBAL_REGISTRY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let previous_view = GLOBAL_REGISTRY_VIEW
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let previous_snapshot = super::snapshot::swap_global_snapshot(None);
+        sync_global_registry_snapshot(registry);
+        Self {
+            _lock: lock,
+            previous_view,
+            previous_snapshot,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for GlobalRegistryTestGuard {
+    fn drop(&mut self) {
+        *GLOBAL_REGISTRY_VIEW
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = self.previous_view.clone();
+        let _ = super::snapshot::swap_global_snapshot(self.previous_snapshot.clone());
+    }
+}
+
 fn global_registry_view() -> Option<Arc<GlobalRegistryView>> {
     GLOBAL_REGISTRY_VIEW
         .read()
@@ -1333,26 +1380,43 @@ mod tests {
 
     #[test]
     fn sync_global_registry_snapshot_publishes_snapshot() {
+        // 只停用本用例新建的测试专用插件，绝不改动 trae_cn 等真实内置插件：
+        // 全局快照是进程级共享状态，停用真实内置会让并行网关测试误判「无可用账号」。
         let mut registry = PluginRegistry::new_with_builtins();
-        registry.register_tool_adapter("trae_cn", Arc::new(StubAdapter::new("trae_cn")));
+        let mut manifest = builtin_default_manifests()
+            .into_iter()
+            .find(|m| m.id == "trae_cn")
+            .expect("builtin trae manifest");
+        manifest.id = "snapshot_toggle_test".into();
+        manifest.transport = PluginTransport::Declarative;
         registry
-            .set_enabled("trae_cn", false)
-            .expect("disable trae");
+            .register_external(manifest, "h-snapshot".into(), PathBuf::from("/tmp"), true)
+            .expect("register test egress");
+        registry.register_tool_adapter(
+            "snapshot_toggle_test",
+            Arc::new(StubAdapter::new("snapshot_toggle_test")),
+        );
+        registry
+            .set_enabled("snapshot_toggle_test", false)
+            .expect("disable test plugin");
 
         let before = crate::plugins::global_registry_snapshot()
             .map(|snapshot| snapshot.generation)
             .unwrap_or(0);
-        sync_global_registry_snapshot(&registry);
+        let _guard = GlobalRegistryTestGuard::lock_and_publish(&registry);
 
         let snapshot = crate::plugins::global_registry_snapshot().expect("published snapshot");
         assert!(snapshot.generation > before);
-        assert!(snapshot.disabled.contains("trae_cn"));
-        assert!(snapshot.tool_adapters.contains_key("trae_cn"));
+        assert!(snapshot.disabled.contains("snapshot_toggle_test"));
+        assert!(snapshot.tool_adapters.contains_key("snapshot_toggle_test"));
+        assert!(!snapshot.disabled.contains("trae_cn"));
         // 批量读路径使用的整体视图同样来自快照。
         let adapters = crate::plugins::global_tool_adapters().expect("global adapter map");
-        assert!(adapters.contains_key("trae_cn"));
-        // 禁用后，新建模的按能力查询必须返回 None。
-        assert!(crate::plugins::global_tool_adapter("trae_cn").is_none());
+        assert!(adapters.contains_key("snapshot_toggle_test"));
+        // 禁用后，新建模的按能力查询必须返回 None；未被本用例触碰的真实内置插件
+        // 在发布期间仍必须保持可用（不得因测试误停用而影响并行网关用例）。
+        assert!(crate::plugins::global_tool_adapter("snapshot_toggle_test").is_none());
+        assert!(crate::plugins::global_is_plugin_enabled("trae_cn"));
     }
 
     #[test]
@@ -1404,7 +1468,7 @@ mod tests {
         manifest.transport = PluginTransport::Declarative;
         reg.register_external(manifest, "h3".into(), PathBuf::from("/tmp"), true)
             .expect("register external egress");
-        sync_global_registry_snapshot(&reg);
+        let _guard = GlobalRegistryTestGuard::lock_and_publish(&reg);
 
         reg.set_enabled("ext_disabled_test", false)
             .expect("disable external egress");

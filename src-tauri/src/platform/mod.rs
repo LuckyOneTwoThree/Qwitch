@@ -3867,9 +3867,9 @@ mod client_executable_validation_tests {
         let real_target = dir.join("arbitrary_dir");
         let _ = std::fs::create_dir_all(real_target.join("Contents/MacOS"));
         let _ = std::fs::write(real_target.join("Contents/MacOS/Trae CN"), b"#!/bin/sh\n");
-        let link_app = dir.join("Trae CN.app");
         #[cfg(unix)]
         {
+            let link_app = dir.join("Trae CN.app");
             std::os::unix::fs::symlink(&real_target, &link_app).expect("create symlink");
             assert!(
                 validate_client_executable("trae_cn", &link_app).is_err(),

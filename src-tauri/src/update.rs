@@ -3,6 +3,7 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use semver::Version;
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "windows")]
 use sha2::{Digest, Sha256};
 
 const REPO: &str = "LuckyOneTwoThree/Qwitch";
@@ -526,17 +527,6 @@ async fn verify_checksum_digest(
         return Err("ERR_UPDATE_SHA256_MISMATCH".into());
     }
     Ok(())
-}
-
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-async fn verify_checksum(
-    client: &reqwest::Client,
-    checksums_url: &str,
-    file_name: &str,
-    bytes: &[u8],
-) -> Result<(), String> {
-    let actual = hex::encode(Sha256::digest(bytes));
-    verify_checksum_digest(client, checksums_url, file_name, &actual).await
 }
 
 /// 清理上次自动更新遗留的临时安装包。

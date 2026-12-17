@@ -4815,13 +4815,15 @@ mod client_executable_validation_tests {
         std::fs::write(dir.join("other-tool.exe"), b"").unwrap();
         std::fs::write(dir.join("notes.txt"), b"").unwrap();
         let alias_dir = dir.clone();
+        // 目标路径统一用 `/` 作为分隔符：Windows 与 Unix 的 Path 都按分隔符解析，
+        // 若在测试里写反斜杠，macOS 上反斜杠只是普通文件名字符，file_name() 会取不到 exe 名。
         let found = find_windows_store_alias(&alias_dir, &["Claude.exe"], |alias| {
             match alias.file_name().and_then(|n| n.to_str()) {
                 Some("claude-desktop.exe") => Some(PathBuf::from(
-                    r"C:\Program Files\WindowsApps\Claude_pkg\app\Claude.exe",
+                    "C:/Program Files/WindowsApps/Claude_pkg/app/Claude.exe",
                 )),
                 Some("other-tool.exe") => Some(PathBuf::from(
-                    r"C:\Program Files\WindowsApps\Other_pkg\app\Other.exe",
+                    "C:/Program Files/WindowsApps/Other_pkg/app/Other.exe",
                 )),
                 _ => None,
             }

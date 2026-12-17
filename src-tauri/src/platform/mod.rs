@@ -1335,6 +1335,85 @@ pub fn sync_custom_client_paths(paths: &std::collections::HashMap<String, String
 pub struct NativePlatformHost;
 
 impl NativePlatformHost {
+    fn detect_installed_client_executable(&self, tool_id: &str) -> Option<PathBuf> {
+        let spec = client_spec(tool_id)?;
+
+        #[cfg(target_os = "macos")]
+        {
+            let mut roots = vec![PathBuf::from("/Applications")];
+            if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+                roots.push(home.join("Applications"));
+            }
+            for root in roots {
+                for app_name in spec.mac_app_names {
+                    let bundle = root.join(app_name);
+                    if bundle.is_dir() {
+                        return Some(bundle);
+                    }
+                }
+            }
+            None
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+            let mut program_roots = Vec::new();
+            if let Some(pf) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
+                program_roots.push(pf);
+            }
+            if let Some(pf86) = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from) {
+                program_roots.push(pf86);
+            }
+            // 与受信任安装根目录保持一致：非系统盘的 Program Files 也参与自动探测，
+            // 避免「自定义路径信任根已放行、自动探测却找不到」的同类漂移。
+            for extra in extra_program_files_roots(
+                ('A'..='Z').filter(|letter| is_fixed_drive(*letter)),
+                |path| path.is_dir(),
+            ) {
+                if !program_roots.contains(&extra) {
+                    program_roots.push(extra);
+                }
+            }
+            if let Some(direct) = windows_client_candidates(&spec, local.as_deref(), &program_roots)
+                .into_iter()
+                .find(|candidate| candidate.is_file())
+            {
+                return Some(direct);
+            }
+            for folder in spec.win_folder_names {
+                if let Some(ref l) = local {
+                    for base in [l.join("Programs").join(folder), l.join(folder)] {
+                        if base.is_dir() {
+                            if let Some(found) =
+                                find_windows_executable_in_dir(&base, spec.win_exe_names)
+                            {
+                                return Some(found);
+                            }
+                        }
+                    }
+                }
+                for root in &program_roots {
+                    let base = root.join(folder);
+                    if base.is_dir() {
+                        if let Some(found) =
+                            find_windows_executable_in_dir(&base, spec.win_exe_names)
+                        {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+            detect_windows_client_from_registry(&spec)
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = spec;
+            None
+        }
+    }
+
     fn read_custom_client_path(&self, tool_id: &str) -> Option<PathBuf> {
         if let Ok(guard) = custom_paths_cache().read() {
             if let Some(map) = guard.as_ref() {
@@ -2324,84 +2403,16 @@ impl PlatformHost for NativePlatformHost {
 
     fn detect_client_executable(&self, tool_id: &str) -> Option<PathBuf> {
         if let Some(custom) = self.read_custom_client_path(tool_id) {
-            return Some(custom);
+            return validate_client_executable(tool_id, &custom)
+                .ok()
+                .map(|_| custom);
         }
-        let spec = client_spec(tool_id)?;
-
-        #[cfg(target_os = "macos")]
-        {
-            let mut roots = vec![PathBuf::from("/Applications")];
-            if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-                roots.push(home.join("Applications"));
-            }
-            for root in roots {
-                for app_name in spec.mac_app_names {
-                    let bundle = root.join(app_name);
-                    if bundle.is_dir() {
-                        return Some(bundle);
-                    }
-                }
-            }
-            None
-        }
-
-        #[cfg(target_os = "windows")]
-        {
-            let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-            let mut program_roots = Vec::new();
-            if let Some(pf) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
-                program_roots.push(pf);
-            }
-            if let Some(pf86) = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from) {
-                program_roots.push(pf86);
-            }
-            // 与受信任安装根目录保持一致：非系统盘的 Program Files 也参与自动探测，
-            // 避免「自定义路径信任根已放行、自动探测却找不到」的同类漂移。
-            for extra in extra_program_files_roots(
-                ('A'..='Z').filter(|letter| is_fixed_drive(*letter)),
-                |path| path.is_dir(),
-            ) {
-                if !program_roots.contains(&extra) {
-                    program_roots.push(extra);
-                }
-            }
-            if let Some(direct) = windows_client_candidates(&spec, local.as_deref(), &program_roots)
-                .into_iter()
-                .find(|candidate| candidate.is_file())
-            {
-                return Some(direct);
-            }
-            for folder in spec.win_folder_names {
-                if let Some(ref l) = local {
-                    for base in [l.join("Programs").join(folder), l.join(folder)] {
-                        if base.is_dir() {
-                            if let Some(found) =
-                                find_windows_executable_in_dir(&base, spec.win_exe_names)
-                            {
-                                return Some(found);
-                            }
-                        }
-                    }
-                }
-                for root in &program_roots {
-                    let base = root.join(folder);
-                    if base.is_dir() {
-                        if let Some(found) =
-                            find_windows_executable_in_dir(&base, spec.win_exe_names)
-                        {
-                            return Some(found);
-                        }
-                    }
-                }
-            }
-            detect_windows_client_from_registry(&spec)
-        }
-
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        {
-            let _ = spec;
-            None
-        }
+        let detected = self.detect_installed_client_executable(tool_id)?;
+        // 所有探测结果（含 Windows 注册表 App Paths / Uninstall 命中）返回前统一
+        // 过受信任目录与名称白名单校验，避免同名恶意 exe 被后续以 Electron 运行时执行。
+        validate_client_executable(tool_id, &detected)
+            .ok()
+            .map(|_| detected)
     }
 
     fn is_client_running(&self, tool_id: &str) -> Result<bool, HostError> {

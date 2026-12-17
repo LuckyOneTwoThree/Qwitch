@@ -247,10 +247,14 @@ impl WorkBuddyAdapter {
         host: &dyn PlatformHost,
     ) -> Option<PathBuf> {
         let detected = host.detect_client_executable(edition.tool_id)?;
+        // 防御性复核：即使宿主实现未校验（或结果为伪造/自定义路径），
+        // 执行并接收凭据的运行时二进制也必须通过受信任目录与名称白名单校验。
+        crate::platform::validate_client_executable(edition.tool_id, &detected).ok()?;
         #[cfg(target_os = "macos")]
         {
             if detected.extension().and_then(|e| e.to_str()) == Some("app") || detected.is_dir() {
                 let macos_dir = detected.join("Contents/MacOS");
+                let canonical_bundle = std::fs::canonicalize(&detected).ok()?;
                 // 仅接受已知的官方可执行文件名。
                 //
                 // 历史实现在此有「取 Contents/MacOS 下第一个普通文件」的兜底，
@@ -261,7 +265,12 @@ impl WorkBuddyAdapter {
                 for name in edition.runtime_binary_names {
                     let candidate = macos_dir.join(name);
                     if candidate.is_file() {
-                        return Some(candidate);
+                        let Ok(canonical_candidate) = std::fs::canonicalize(&candidate) else {
+                            continue;
+                        };
+                        if canonical_candidate.starts_with(&canonical_bundle) {
+                            return Some(candidate);
+                        }
                     }
                 }
                 return None;

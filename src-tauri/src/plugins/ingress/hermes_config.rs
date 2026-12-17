@@ -1098,38 +1098,122 @@ fn reindent_lines(lines: Vec<String>, from_indent: usize, to_indent: &str) -> Ve
         .collect()
 }
 
-fn replace_or_remove_model_entry(
+fn restore_model_entries(
     section: &mut Section,
-    key: &str,
-    replacement: Option<(Vec<String>, usize)>,
+    provider_replacement: Option<(Vec<String>, usize)>,
+    default_replacement: Option<(Vec<String>, usize)>,
 ) -> Result<(), String> {
+    if section.lines.is_empty() {
+        return Ok(());
+    }
+    let (_, value, comment) = header_parts(section)?;
+    if !value_is_null_or_empty(&value) {
+        // 内联 flow mapping：展开为块式子项后再替换/移除，避免把块式子项直接追加在
+        // `model: {...}` 后面生成非法 YAML。
+        let Some(inner) = inline_flow_mapping(&value) else {
+            return Err("ERR_HERMES_YAML_UNSAFE".into());
+        };
+        let pairs = parse_flow_mapping_pairs(inner)?;
+        let mut body: Vec<String> = Vec::new();
+        let mut seen_provider = false;
+        let mut seen_default = false;
+        for (raw_key, raw_value) in pairs {
+            let key = parse_yaml_scalar(&raw_key);
+            match key.as_str() {
+                "provider" => {
+                    if seen_provider {
+                        continue;
+                    }
+                    seen_provider = true;
+                    if let Some((lines, from_indent)) = &provider_replacement {
+                        body.extend(reindent_lines(lines.clone(), *from_indent, "  "));
+                    }
+                }
+                "default" => {
+                    if seen_default {
+                        continue;
+                    }
+                    seen_default = true;
+                    if let Some((lines, from_indent)) = &default_replacement {
+                        body.extend(reindent_lines(lines.clone(), *from_indent, "  "));
+                    }
+                }
+                _ => {
+                    let key = raw_key.trim();
+                    let value = raw_value.trim();
+                    if value.is_empty() {
+                        body.push(format!("  {key}:"));
+                    } else {
+                        body.push(format!("  {key}: {value}"));
+                    }
+                }
+            }
+        }
+        if let Some((lines, from_indent)) =
+            provider_replacement.as_ref().filter(|_| !seen_provider)
+        {
+            body.extend(reindent_lines(lines.clone(), *from_indent, "  "));
+        }
+        if let Some((lines, from_indent)) =
+            default_replacement.as_ref().filter(|_| !seen_default)
+        {
+            body.extend(reindent_lines(lines.clone(), *from_indent, "  "));
+        }
+        if body.is_empty() {
+            section.lines.clear();
+        } else {
+            let mut lines = vec![format_header("model", comment.as_deref())];
+            lines.extend(body);
+            section.lines = lines;
+        }
+        return Ok(());
+    }
+
     let mut body = section.lines[1..].to_vec();
     let Some((child_indent, child_indent_str)) = detect_child_indent(&body) else {
-        if let Some((lines, from_indent)) = replacement {
-            let lines = reindent_lines(lines, from_indent, "  ");
-            section.lines.extend(lines);
+        // 空块 / 仅注释块：没有既有子项缩进，替换条目统一按两空格缩进追加。
+        let mut added = false;
+        if let Some((lines, from_indent)) = &provider_replacement {
+            body.extend(reindent_lines(lines.clone(), *from_indent, "  "));
+            added = true;
+        }
+        if let Some((lines, from_indent)) = &default_replacement {
+            body.extend(reindent_lines(lines.clone(), *from_indent, "  "));
+            added = true;
+        }
+        if added {
+            let mut lines = vec![section.lines[0].clone()];
+            lines.extend(body);
+            section.lines = lines;
         }
         return Ok(());
     };
-    let entries = child_entries(&body, child_indent)?;
-    let mut matched: Vec<&ChildEntry> = entries.iter().filter(|e| e.key == key).collect();
-    matched.sort_by_key(|e| e.start);
-    if let Some(first) = matched.first() {
-        for extra in matched.iter().skip(1).rev() {
-            body.drain(extra.start..extra.end);
-        }
-        match replacement {
-            Some((lines, from_indent)) => {
-                let lines = reindent_lines(lines, from_indent, &child_indent_str);
-                body.splice(first.start..first.end, lines);
+    for (key, replacement) in [
+        ("provider", provider_replacement),
+        ("default", default_replacement),
+    ] {
+        let entries = child_entries(&body, child_indent)?;
+        let mut matched: Vec<&ChildEntry> = entries.iter().filter(|e| e.key == key).collect();
+        matched.sort_by_key(|e| e.start);
+        if let Some(first) = matched.first() {
+            let start = first.start;
+            let end = first.end;
+            for extra in matched.iter().skip(1).rev() {
+                body.drain(extra.start..extra.end);
             }
-            None => {
-                body.drain(first.start..first.end);
+            match &replacement {
+                Some((lines, from_indent)) => {
+                    let lines = reindent_lines(lines.clone(), *from_indent, &child_indent_str);
+                    body.splice(start..end, lines);
+                }
+                None => {
+                    body.drain(start..end);
+                }
             }
+        } else if let Some((lines, from_indent)) = &replacement {
+            let lines = reindent_lines(lines.clone(), *from_indent, &child_indent_str);
+            insert_at_end_before_trailing_blanks(&mut body, lines);
         }
-    } else if let Some((lines, from_indent)) = replacement {
-        let lines = reindent_lines(lines, from_indent, &child_indent_str);
-        insert_at_end_before_trailing_blanks(&mut body, lines);
     }
     let remaining_entries = child_entries(&body, child_indent)?;
     if remaining_entries.is_empty() && body.iter().all(|line| is_blank_or_comment(line)) {
@@ -1166,8 +1250,7 @@ fn restore_model_block(raw_current: &str, original: Option<&str>) -> Result<Stri
     let provider_replacement = original.and_then(|o| extract_model_entry(o, "provider"));
     let default_replacement = original.and_then(|o| extract_model_entry(o, "default"));
 
-    replace_or_remove_model_entry(&mut sections[idx], "provider", provider_replacement)?;
-    replace_or_remove_model_entry(&mut sections[idx], "default", default_replacement)?;
+    restore_model_entries(&mut sections[idx], provider_replacement, default_replacement)?;
 
     doc.lines = render_sections(sections);
     Ok(doc.render())
@@ -1451,5 +1534,56 @@ mod tests {
         let out_flow = strip_qwitch_and_restore_model(cur, Some(flow_orig)).expect("flow");
         assert!(out_flow.contains("provider: nous"));
         assert!(out_flow.contains("default: \"old-model\""));
+    }
+
+    #[test]
+    fn restore_handles_single_entry_block_without_panicking() {
+        let cur =
+            "providers:\n  qwitch:\n    name: Qwitch\nmodel:\n  provider: qwitch\n";
+
+        let out = strip_qwitch_and_restore_model(cur, None).expect("remove single entry");
+        assert!(!out.contains("qwitch"), "{out}");
+        assert!(!out.contains("provider:"), "{out}");
+        assert!(!out.contains("model:"), "{out}");
+
+        // 原配置只有 default（无 provider）：第一项移除后不能把后续恢复越界 panic
+        let out = strip_qwitch_and_restore_model(cur, Some("model: claude-3-5-sonnet\n"))
+            .expect("restore default");
+        assert!(out.contains("model:\n  default: claude-3-5-sonnet"), "{out}");
+        assert!(!out.contains("provider: qwitch"), "{out}");
+    }
+
+    #[test]
+    fn restore_handles_comment_only_remaining_block() {
+        let cur = "providers:\n  qwitch:\n    name: Qwitch\nmodel:\n  provider: qwitch\n  # keep\n";
+        let out = strip_qwitch_and_restore_model(cur, None).expect("comment only");
+        assert!(out.contains("# keep"), "{out}");
+        assert!(!out.contains("provider: qwitch"), "{out}");
+
+        let out = strip_qwitch_and_restore_model(cur, Some("model:\n  default: old\n"))
+            .expect("restore into comment block");
+        assert!(out.contains("model:"), "{out}");
+        assert!(out.contains("# keep"), "{out}");
+        assert!(out.contains("default: old"), "{out}");
+        assert!(!out.contains("provider: qwitch"), "{out}");
+    }
+
+    #[test]
+    fn restore_expands_inline_flow_model_mapping_into_block_entries() {
+        let cur = "providers:\n  qwitch:\n    name: Qwitch\nmodel: {provider: qwitch, default: \"workbuddy/m1\", base_url: https://example.com/v1}\n";
+        let orig = "model:\n  provider: nous\n  default: old\n";
+        let out = strip_qwitch_and_restore_model(cur, Some(orig)).expect("flow current");
+        assert!(out.contains("model:\n"), "{out}");
+        assert!(out.contains("  provider: nous"), "{out}");
+        assert!(out.contains("  default: old"), "{out}");
+        assert!(out.contains("  base_url: https://example.com/v1"), "{out}");
+        assert!(!out.contains("provider: qwitch"), "{out}");
+        assert!(!out.contains("model: {"), "{out}");
+
+        // flow 里只有 provider 且原配置为空：整块清理且不残留非法缩进
+        let minimal = "providers:\n  qwitch:\n    name: Qwitch\nmodel: {provider: qwitch}\n";
+        let out = strip_qwitch_and_restore_model(minimal, None).expect("minimal flow");
+        assert!(!out.contains("qwitch"), "{out}");
+        assert!(!out.contains("model:"), "{out}");
     }
 }

@@ -196,6 +196,46 @@ impl QwitchDatabase {
         Ok(())
     }
 
+    /// 外部同 ID 覆盖插件卸载/回滚后，按内置插件重建状态行。
+    ///
+    /// 覆盖安装复用了同一个 `plugin_id` 主键，仅改 `added/enabled` 会残留外部
+    /// 记录的 `source` / `pinned_hash` / `overrides_builtin` / `permissions`；
+    /// 之后重装同哈希外部插件时 `upsert_plugin_state` 会因哈希相同保留旧授权，
+    /// 导致新代码静默继承高危写权限。这里显式清理这些字段并恢复内置来源。
+    pub fn restore_builtin_plugin_state(
+        &self,
+        plugin_id: &str,
+        kind: &str,
+        added: bool,
+        enabled: bool,
+    ) -> Result<(), StorageError> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO plugin_states
+             (plugin_id, kind, source, enabled, added, pinned_hash, overrides_builtin, migrated_from_v1, permissions, installed_at, updated_at)
+             VALUES (?1, ?2, 'builtin', ?3, ?4, NULL, 0, 0, '[]', ?5, ?5)
+             ON CONFLICT(plugin_id) DO UPDATE SET
+               kind = excluded.kind,
+               source = 'builtin',
+               enabled = excluded.enabled,
+               added = excluded.added,
+               pinned_hash = NULL,
+               overrides_builtin = 0,
+               migrated_from_v1 = 0,
+               permissions = '[]',
+               updated_at = excluded.updated_at",
+            params![
+                plugin_id,
+                kind,
+                if enabled { 1 } else { 0 },
+                if added { 1 } else { 0 },
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_plugin_state(&self, plugin_id: &str) -> Result<(), StorageError> {
         let conn = self.conn();
         conn.execute(
@@ -617,6 +657,67 @@ mod tests {
             db.list_plugin_orders("ingress").unwrap(),
             vec!["dsh".to_string(), "opencode".to_string()]
         );
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn restore_builtin_plugin_state_clears_external_source_hash_and_permissions() {
+        let path = std::env::temp_dir().join(format!(
+            "qwitch_plugin_restore_db_{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let db = QwitchDatabase::open(&path).unwrap();
+        let now = "2026-12-17T00:00:00Z";
+        db.upsert_plugin_state(&StoredPluginState {
+            plugin_id: "trae_cn".into(),
+            kind: "egress".into(),
+            source: "external".into(),
+            enabled: true,
+            added: true,
+            pinned_hash: Some("samehash".into()),
+            overrides_builtin: true,
+            migrated_from_v1: false,
+            permissions: vec![PluginCapability::ClientSwitch, PluginCapability::DailyClaim],
+            installed_at: now.into(),
+            updated_at: now.into(),
+        })
+        .unwrap();
+
+        db.restore_builtin_plugin_state("trae_cn", "egress", true, false)
+            .unwrap();
+
+        let restored = db
+            .list_plugin_states()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.plugin_id == "trae_cn")
+            .unwrap();
+        assert_eq!(restored.source, "builtin");
+        assert_eq!(restored.kind, "egress");
+        assert!(restored.added);
+        assert!(!restored.enabled);
+        assert_eq!(restored.pinned_hash, None);
+        assert!(!restored.overrides_builtin);
+        assert!(restored.permissions.is_empty());
+        assert!(db.plugin_permissions("trae_cn").unwrap().is_empty());
+
+        // 重装同哈希外部插件时不得继承已清理的旧高危权限。
+        db.upsert_plugin_state(&StoredPluginState {
+            plugin_id: "trae_cn".into(),
+            kind: "egress".into(),
+            source: "external".into(),
+            enabled: true,
+            added: true,
+            pinned_hash: Some("samehash".into()),
+            overrides_builtin: true,
+            migrated_from_v1: false,
+            permissions: vec![],
+            installed_at: now.into(),
+            updated_at: now.into(),
+        })
+        .unwrap();
+        assert!(db.plugin_permissions("trae_cn").unwrap().is_empty());
 
         let _ = std::fs::remove_file(&path);
     }

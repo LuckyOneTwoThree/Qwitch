@@ -73,11 +73,15 @@ pub async fn pick_backup_save_path(app: AppHandle) -> Option<String> {
     }
 }
 
-async fn restore_gateway_if_needed(app: &AppHandle, state: &AppState, was_running: bool) {
+async fn restore_gateway_if_needed(
+    app: &AppHandle,
+    state: &AppState,
+    was_running: bool,
+) -> Result<(), String> {
     if !was_running || state.gateway.is_running() {
-        return;
+        return Ok(());
     }
-    let _ = state
+    let res = state
         .gateway
         .start_server(
             Arc::clone(&state.db),
@@ -86,6 +90,7 @@ async fn restore_gateway_if_needed(app: &AppHandle, state: &AppState, was_runnin
         )
         .await;
     let _ = app.emit("qwitch://pool-workspace-updated", ());
+    res.map(|_| ())
 }
 
 #[tauri::command]
@@ -157,7 +162,7 @@ pub async fn export_encrypted_backup(
         Ok(pair) => pair,
         Err(err) => {
             if freeze_after_export {
-                restore_gateway_if_needed(&app, &state, was_gateway_running).await;
+                let _ = restore_gateway_if_needed(&app, &state, was_gateway_running).await;
             }
             return Err(err);
         }
@@ -198,7 +203,7 @@ pub async fn export_encrypted_backup(
                     set_migration_frozen(db, prev_frozen).map_err(|err| err.to_string())
                 })
                 .await;
-                restore_gateway_if_needed(&app, &state, was_gateway_running).await;
+                let _ = restore_gateway_if_needed(&app, &state, was_gateway_running).await;
             }
             return Err(e);
         }
@@ -208,7 +213,7 @@ pub async fn export_encrypted_backup(
                     set_migration_frozen(db, prev_frozen).map_err(|err| err.to_string())
                 })
                 .await;
-                restore_gateway_if_needed(&app, &state, was_gateway_running).await;
+                let _ = restore_gateway_if_needed(&app, &state, was_gateway_running).await;
             }
             return Err(e);
         }
@@ -346,7 +351,7 @@ pub async fn apply_encrypted_backup(
     let result = match apply_res {
         Ok(res) => res,
         Err(err) => {
-            restore_gateway_if_needed(&app, &state, was_gateway_running).await;
+            let _ = restore_gateway_if_needed(&app, &state, was_gateway_running).await;
             let bak = rollback_probe_dir.join("qwitch.db.pre-import.bak");
             if bak.exists() {
                 return Err(format!(
@@ -366,7 +371,9 @@ pub async fn apply_encrypted_backup(
         }
     }
     let _ = crate::storage::db_call(&state.db, |db| db.hydrate_live_model_registries()).await;
-    let _ = state.gateway.set_port(result.effective_gateway_port);
+    if let Err(err) = state.gateway.set_port(result.effective_gateway_port) {
+        eprintln!("[backup] 导入后同步网关端口失败: {err}");
+    }
     state
         .close_to_tray_cached
         .store(result.effective_close_to_tray, Ordering::Relaxed);
@@ -378,6 +385,13 @@ pub async fn apply_encrypted_backup(
     let _ = app.emit("qwitch://api-providers-updated", ());
     let settings = super::load_app_settings(&state.db);
     let _ = app.emit("qwitch://settings-updated", settings);
+
+    // 导入前网关在运行：导入事务提交并同步端口后必须重新拉起，否则会静默停摆。
+    // 启动失败明确上报给调用方（并留日志），不能吞掉错误假装成功。
+    if let Err(err) = restore_gateway_if_needed(&app, &state, was_gateway_running).await {
+        eprintln!("[backup] 导入完成但网关重启失败: {err}");
+        return Err(err);
+    }
 
     Ok(result)
 }

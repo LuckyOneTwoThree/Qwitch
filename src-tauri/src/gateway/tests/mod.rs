@@ -1263,6 +1263,35 @@ fn redact_secrets_never_panics_on_non_ascii_bodies() {
     assert_eq!(redact_secrets("xBearing ok"), "xBearing ok");
 }
 
+/// 回归：`Authorization` 命中 SENSITIVE_KEYS 后，值里的空格被当成分隔符，
+/// 只脱敏了 `Bearer` 而把真实令牌原样留下；Basic 认证同样完全未处理。
+#[test]
+fn redact_secrets_redacts_bearer_and_basic_tokens_after_authorization_key() {
+    let header = "Authorization: Bearer abc123secret";
+    let redacted = redact_secrets(header);
+    assert!(!redacted.contains("abc123secret"), "{redacted}");
+    assert!(redacted.contains("***"), "{redacted}");
+
+    let json = r#"{"Authorization":"Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig","other":"keep"}"#;
+    let redacted = redact_secrets(json);
+    assert!(!redacted.contains("eyJhbGciOiJIUzI1NiJ9.payload.sig"), "{redacted}");
+    assert!(redacted.contains("keep"), "{redacted}");
+
+    let basic = "Authorization: Basic dXNlcjpwYXNz";
+    let redacted = redact_secrets(basic);
+    assert!(!redacted.contains("dXNlcjpwYXNz"), "{redacted}");
+
+    let standalone = "basic dXNlcjpwYXNz";
+    let redacted = redact_secrets(standalone);
+    assert!(!redacted.contains("dXNlcjpwYXNz"), "{redacted}");
+    assert!(redacted.contains("Basic ***"), "{redacted}");
+
+    // 多空格 / 制表符分隔仍应整体脱敏
+    let spaced = "Authorization: Bearer\t  tab-token-123";
+    let redacted = redact_secrets(spaced);
+    assert!(!redacted.contains("tab-token-123"), "{redacted}");
+}
+
 /// 回归：通用 HttpError 分支曾把上游错误体原文塞进 detail——既写进
 /// `gateway_request_logs.attempts_json`，又被当作失败摘要回给客户端。
 #[test]

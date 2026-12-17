@@ -1459,15 +1459,19 @@ pub(super) async fn handle_http_connection(
                                     if let Some(adapter) =
                                         crate::plugins::global_tool_adapter(&cand.tool_id)
                                     {
+                                        // 锁序必须遵守 backup_rwlock -> refresh_lock：先取备份读锁再取
+                                        // 按账号刷新单飞锁，避免导出/导入写锁排队时：
+                                        // 刷新持 refresh_lock 等 backup 读锁、备份等读锁释放、
+                                        // 其他持备份读锁者等 refresh_lock 形成循环。
+                                        let _backup_read_guard = match runtime.backup_rwlock() {
+                                            Some(rw) => Some(rw.read().await),
+                                            None => None,
+                                        };
                                         let lock = runtime.refresh_lock_for(&cand.account_id);
                                         let guard = lock.lock().await;
                                         let prev_json = serde_json::to_value(&cred).ok();
                                         let mut already_refreshed = false;
                                         {
-                                            let _backup_read_guard = match runtime.backup_rwlock() {
-                                                Some(rw) => Some(rw.read().await),
-                                                None => None,
-                                            };
                                             let account_id = cand.account_id.clone();
                                             if let Ok((_, fresh)) = db_call(&db, move |db| {
                                                 db.get_account_credential(&master_key, &account_id)
@@ -1482,6 +1486,7 @@ pub(super) async fn handle_http_connection(
                                         }
                                         if already_refreshed {
                                             drop(guard);
+                                            drop(_backup_read_guard);
                                             attempts.push(RoutingAttempt {
                                                 account_label: cand.label.clone(),
                                                 tool_id: cand.tool_id.clone(),
@@ -1503,14 +1508,12 @@ pub(super) async fn handle_http_connection(
                                             .await;
                                             continue;
                                         }
-                                        // 外部 OAuth 刷新网络请求不持有 backup_rwlock，避免写优先的备份请求被慢网络阻塞
+                                        // 已按锁序持有 backup_rwlock.read() 与 refresh_lock：
+                                        // 外部 OAuth 刷新网络请求期间同样保持两把锁，绝不在持
+                                        // refresh_lock 时再取备份读锁。
                                         let refreshed_res =
                                             adapter.force_refresh_credential(&cred).await;
                                         if let Ok(Some(refreshed)) = refreshed_res {
-                                            let _backup_read_guard = match runtime.backup_rwlock() {
-                                                Some(rw) => Some(rw.read().await),
-                                                None => None,
-                                            };
                                             // 刷新成功但落库失败时，内存用的是新令牌、库里还是旧的。
                                             // 若上游已轮换 refreshToken，重启后下次刷新会直接失败（账号永久失效），
                                             // 所以必须留痕，不能静默丢弃。
@@ -1526,7 +1529,6 @@ pub(super) async fn handle_http_connection(
                                             })
                                             .await
                                             .err();
-                                            drop(_backup_read_guard);
                                             if let Some(e) = &bind_err {
                                                 eprintln!(
                                                 "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
@@ -1552,6 +1554,7 @@ pub(super) async fn handle_http_connection(
                                             }
                                             cred = refreshed;
                                             drop(guard);
+                                            drop(_backup_read_guard);
                                             attempts.push(RoutingAttempt {
                                             account_label: cand.label.clone(),
                                             tool_id: cand.tool_id.clone(),
@@ -1705,15 +1708,16 @@ pub(super) async fn handle_http_connection(
                     {
                         did_auth_refresh = true;
                         if let Some(adapter) = crate::plugins::global_tool_adapter(&cand.tool_id) {
+                            // 锁序：先 backup_rwlock.read() 再 refresh_lock（与批量任务/备份一致）。
+                            let _backup_read_guard = match runtime.backup_rwlock() {
+                                Some(rw) => Some(rw.read().await),
+                                None => None,
+                            };
                             let lock = runtime.refresh_lock_for(&cand.account_id);
                             let guard = lock.lock().await;
                             let prev_json = serde_json::to_value(&cred).ok();
                             let mut already_refreshed = false;
                             {
-                                let _backup_read_guard = match runtime.backup_rwlock() {
-                                    Some(rw) => Some(rw.read().await),
-                                    None => None,
-                                };
                                 let account_id = cand.account_id.clone();
                                 if let Ok((_, fresh)) = db_call(&db, move |db| {
                                     db.get_account_credential(&master_key, &account_id)
@@ -1728,6 +1732,7 @@ pub(super) async fn handle_http_connection(
                             }
                             if already_refreshed {
                                 drop(guard);
+                                drop(_backup_read_guard);
                                 attempts.push(RoutingAttempt {
                                     account_label: cand.label.clone(),
                                     tool_id: cand.tool_id.clone(),
@@ -1742,10 +1747,6 @@ pub(super) async fn handle_http_connection(
                             if let Ok(Some(refreshed)) =
                                 adapter.force_refresh_credential(&cred).await
                             {
-                                let _backup_read_guard = match runtime.backup_rwlock() {
-                                    Some(rw) => Some(rw.read().await),
-                                    None => None,
-                                };
                                 // 同上：落库失败必须留痕，否则上游轮换 refreshToken 后账号会永久失效。
                                 let account_id = cand.account_id.clone();
                                 let refreshed_for_db = refreshed.clone();
@@ -1759,7 +1760,6 @@ pub(super) async fn handle_http_connection(
                                 })
                                 .await
                                 .err();
-                                drop(_backup_read_guard);
                                 if let Some(e) = &bind_err {
                                     eprintln!(
                                     "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
@@ -1785,6 +1785,7 @@ pub(super) async fn handle_http_connection(
                                 }
                                 cred = refreshed;
                                 drop(guard);
+                                drop(_backup_read_guard);
                                 attempts.push(RoutingAttempt {
                                     account_label: cand.label.clone(),
                                     tool_id: cand.tool_id.clone(),

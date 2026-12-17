@@ -800,10 +800,9 @@ fn rollback_failed_external_install(
         };
         match (restore, restored_builtin_kind.as_deref()) {
             (Some((added, enabled)), Some(kind)) => {
-                let _ = state.db.set_plugin_added(plugin_id, kind, "builtin", added);
                 let _ = state
                     .db
-                    .set_plugin_enabled(plugin_id, kind, "builtin", enabled);
+                    .restore_builtin_plugin_state(plugin_id, kind, added, enabled);
             }
             _ => {
                 let _ = state.db.delete_plugin_state(plugin_id);
@@ -1178,13 +1177,13 @@ pub async fn remove_external_plugin_cmd(
         if restored_builtin {
             if let Some((added, enabled)) = restore_state {
                 // 持久化恢复后的状态，否则重启时内置插件会回跳到默认「启用」。
+                // 必须按内置插件重建整行：清理外部来源标记、固定哈希、覆盖标记与
+                // 已授予权限，避免残留高危权限被后续同哈希外部重装继承。
                 let kind = restored_kind.as_deref().unwrap_or("egress");
-                db.set_plugin_added(&plugin_id, kind, "builtin", added)
-                    .map_err(|e| e.to_string())?;
-                db.set_plugin_enabled(&plugin_id, kind, "builtin", enabled)
+                db.restore_builtin_plugin_state(&plugin_id, kind, added, enabled)
                     .map_err(|e| e.to_string())?;
             } else {
-                let _ = db.delete_plugin_state(&plugin_id);
+                db.delete_plugin_state(&plugin_id).map_err(|e| e.to_string())?;
             }
         } else {
             db.delete_plugin_state(&plugin_id)

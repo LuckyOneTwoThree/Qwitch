@@ -30,6 +30,18 @@ use platform::{NativePlatformHost, PlatformHost};
 use scheduler::AntiRiskScheduler;
 use storage::QwitchDatabase;
 
+/// 启动期迁移判断：持久化的 `app.settings` JSON 是否缺少网关端口字段。
+///
+/// `AppSettingsDto` 使用 `#[serde(rename_all = "camelCase")]`，实际落盘键是
+/// `gatewayPort`；历史实现检查 `"gateway_port"` 导致条件恒真，每次启动都重写
+/// 所有 Agent 配置。这里按 JSON 结构检查字段是否存在。
+fn settings_missing_gateway_port(json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|value| value.as_object().map(|obj| !obj.contains_key("gatewayPort")))
+        .unwrap_or(false)
+}
+
 /// `tauri dev` 运行的是裸可执行文件，没有 .app bundle 图标，
 /// 运行时把 Qwitch 官方图标写入 NSApplication，避免程序坞显示通用 exec 图标。
 /// 仅限 debug 构建生效：Release `.app` 包已内嵌全出血 `icon.icns`，不能在运行时用旧圆角 `icon.png` 覆盖。
@@ -382,10 +394,10 @@ pub fn run() {
                 .get_setting(commands::SETTINGS_KEY)
                 .ok()
                 .flatten()
-                .is_some_and(|json| !json.contains("\"gateway_port\""));
+                .is_some_and(|json| settings_missing_gateway_port(&json));
             if legacy_settings_without_port {
                 // wiring 重写与「标记迁移完成」必须同成败：任一环节失败都不能写回
-                // settings，否则下次启动因 settings 已含 gateway_port 不再重试，
+                // settings，否则下次启动因 settings 已含 gatewayPort 不再重试，
                 // Agent 配里永远留着旧端口 18425。
                 let pools = db.list_pools(&master_key, &gateway_runtime.cooldown_snapshot());
                 let bindings = db.get_stored_agent_bindings();
@@ -1428,5 +1440,20 @@ pub fn run() {
                 .show();
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settings_missing_gateway_port;
+
+    #[test]
+    fn legacy_port_migration_detects_camel_case_gateway_port() {
+        assert!(settings_missing_gateway_port(r#"{"theme":"dark"}"#));
+        assert!(!settings_missing_gateway_port(
+            r#"{"theme":"dark","gatewayPort":8187}"#
+        ));
+        assert!(!settings_missing_gateway_port(r#"{"gatewayPort":18425}"#));
+        assert!(!settings_missing_gateway_port("not json"));
     }
 }

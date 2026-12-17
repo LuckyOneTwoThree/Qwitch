@@ -271,6 +271,30 @@ pub(crate) fn redact_secrets(input: &str) -> String {
                 b'"' | b'\'' | b'&' | b',' | b'}' | b']' | b';' | b'<' | b'>'
             )
     }
+    /// 匹配 `Bearer` / `Basic` 认证方案（大小写不敏感），返回规范化方案名与令牌起始位置。
+    fn match_auth_scheme(input: &str, start: usize) -> Option<(&'static str, usize)> {
+        let rest = input.get(start..)?;
+        let bytes = input.as_bytes();
+        for (scheme, canonical) in [("bearer", "Bearer"), ("basic", "Basic")] {
+            if starts_with_ci(rest, scheme) {
+                let mut j = start + scheme.len();
+                if bytes.get(j).is_some_and(|b| b.is_ascii_whitespace()) {
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    return Some((canonical, j));
+                }
+            }
+        }
+        None
+    }
+    /// 从令牌起始位置跳到分隔符，返回令牌结束位置。
+    fn skip_token(bytes: &[u8], mut j: usize) -> usize {
+        while j < bytes.len() && !is_value_delimiter(bytes[j]) {
+            j += 1;
+        }
+        j
+    }
 
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
@@ -279,21 +303,20 @@ pub(crate) fn redact_secrets(input: &str) -> String {
         let rest = &input[i..];
         // 词边界：避免把 `mytoken=...` 里的 token 半截当敏感键
         let boundary = i == 0 || !is_ident_byte(bytes[i - 1]);
-        // Bearer <token>
+        // Bearer <token> / Basic <token>
         // 必须走 `starts_with_ci`（内部按 `as_bytes().get(..len)` 比较）：直接对 `&str`
         // 下标切片 `rest[..7]` 会在第 7 字节落在多字节字符中间时 panic
         // （如 "认证失败：凭据已过期"，第 7 字节是 '失' 的第 2 个字节）。上游中文鉴权
         // 错误体极常见，这条一旦 panic 就是连接任务直接 unwinding、既不 failover 也不落观测。
-        if boundary && starts_with_ci(rest, "bearer ") {
-            out.push_str("Bearer ***");
-            let mut j = i + 7;
-            while j < bytes.len() && !is_value_delimiter(bytes[j]) {
-                j += 1;
+        if boundary {
+            if let Some((scheme, token_start)) = match_auth_scheme(input, i) {
+                out.push_str(scheme);
+                out.push_str(" ***");
+                i = skip_token(bytes, token_start);
+                continue;
             }
-            i = j;
-            continue;
         }
-        // key=value / "key":"value" / Authorization: Bearer ...（后两者交给上面的 Bearer 分支）
+        // key=value / "key":"value" / Authorization: Bearer ... / Authorization: Basic ...
         if boundary {
             if let Some(key) = SENSITIVE_KEYS.iter().find(|k| starts_with_ci(rest, k)) {
                 let mut j = i + key.len();
@@ -313,10 +336,16 @@ pub(crate) fn redact_secrets(input: &str) -> String {
                     if bytes.get(j) == Some(&b'"') {
                         j += 1;
                     }
-                    let value_start = j;
-                    while j < bytes.len() && !is_value_delimiter(bytes[j]) {
-                        j += 1;
+                    // 敏感键的值若是 Bearer/Basic 认证头，必须连同 scheme 后的整段令牌
+                    // 一起脱敏；否则空格会被当作分隔符，只抹掉 Bearer 而泄漏真实令牌。
+                    if let Some((scheme, token_start)) = match_auth_scheme(input, j) {
+                        out.push_str(scheme);
+                        out.push_str(" ***");
+                        i = skip_token(bytes, token_start);
+                        continue;
                     }
+                    let value_start = j;
+                    j = skip_token(bytes, j);
                     if j > value_start {
                         out.push_str("***");
                         i = j;

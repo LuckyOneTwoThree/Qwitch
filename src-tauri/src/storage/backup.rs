@@ -1090,6 +1090,86 @@ pub fn is_gateway_port_available_for_import(port: u16, current_gateway_port: u16
     TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
+/// 合并同主键的 `gateway_usage_daily` 行。
+///
+/// 计数器语义：所有 `*_count` / `*_tokens` / `ttft_sum_ms` / `gen_duration_ms` 均为
+/// 该日该维度下的单调累计值，`ttft_hist_json` 为各延迟桶的累计计数数组。
+/// - 同机（`same_machine = true`）：备份与本地是同一份历史的快照，按 `updated_at`
+///   取新，避免旧备份把本地已累计的计数整体回退，也避免同机重复累加。
+/// - 异机：两边代表不同机器上的独立请求，按字段累加计数并逐桶累加直方图，
+///   展示名优先取非空值，`updated_at` 取较新者。
+fn merge_usage_daily_record(
+    local: &BackupUsageDailyRecord,
+    incoming: &BackupUsageDailyRecord,
+    same_machine: bool,
+) -> BackupUsageDailyRecord {
+    if same_machine {
+        return if incoming.updated_at > local.updated_at {
+            incoming.clone()
+        } else {
+            local.clone()
+        };
+    }
+    let mut hist = crate::storage::usage::parse_hist(&local.ttft_hist_json);
+    let incoming_hist = crate::storage::usage::parse_hist(&incoming.ttft_hist_json);
+    crate::storage::usage::merge_hist(&mut hist, &incoming_hist);
+    BackupUsageDailyRecord {
+        date: local.date.clone(),
+        tool_id: local.tool_id.clone(),
+        account_id: local.account_id.clone(),
+        pool_id: local.pool_id.clone(),
+        agent_id: local.agent_id.clone(),
+        model: local.model.clone(),
+        account_label: if incoming.account_label.is_empty() {
+            local.account_label.clone()
+        } else {
+            incoming.account_label.clone()
+        },
+        pool_name: if incoming.pool_name.is_empty() {
+            local.pool_name.clone()
+        } else {
+            incoming.pool_name.clone()
+        },
+        request_count: local.request_count.saturating_add(incoming.request_count),
+        success_count: local.success_count.saturating_add(incoming.success_count),
+        failover_count: local.failover_count.saturating_add(incoming.failover_count),
+        failed_count: local.failed_count.saturating_add(incoming.failed_count),
+        measured_count: local.measured_count.saturating_add(incoming.measured_count),
+        cache_eligible_count: local
+            .cache_eligible_count
+            .saturating_add(incoming.cache_eligible_count),
+        input_tokens: local.input_tokens.saturating_add(incoming.input_tokens),
+        output_tokens: local.output_tokens.saturating_add(incoming.output_tokens),
+        cache_read_tokens: local
+            .cache_read_tokens
+            .saturating_add(incoming.cache_read_tokens),
+        cache_write_tokens: local
+            .cache_write_tokens
+            .saturating_add(incoming.cache_write_tokens),
+        reasoning_tokens: local
+            .reasoning_tokens
+            .saturating_add(incoming.reasoning_tokens),
+        ttft_sum_ms: local.ttft_sum_ms.saturating_add(incoming.ttft_sum_ms),
+        ttft_count: local.ttft_count.saturating_add(incoming.ttft_count),
+        ttft_hist_json: serde_json::to_string(&hist.to_vec())
+            .unwrap_or_else(|_| "[]".to_string()),
+        gen_output_tokens: local
+            .gen_output_tokens
+            .saturating_add(incoming.gen_output_tokens),
+        gen_duration_ms: local
+            .gen_duration_ms
+            .saturating_add(incoming.gen_duration_ms),
+        estimated_tokens: local
+            .estimated_tokens
+            .saturating_add(incoming.estimated_tokens),
+        updated_at: if incoming.updated_at > local.updated_at {
+            incoming.updated_at.clone()
+        } else {
+            local.updated_at.clone()
+        },
+    }
+}
+
 fn backup_account_uid_hash(
     master_key: &[u8; 32],
     tool_id: &str,
@@ -2153,7 +2233,7 @@ impl QwitchDatabase {
             }
         }
 
-        // H. agent_bindings（重写 mounted_pool_ids_json；异机清空 binding_token_hash 并置为 unbound）
+        // H. agent_bindings（重写 mounted_pool_ids_json；异机才清空 binding_token_hash 并置为 unbound）
         for ab in &payload.agent_bindings {
             let mapped_pools: Vec<String> = ab
                 .mounted_pool_ids
@@ -2161,16 +2241,28 @@ impl QwitchDatabase {
                 .filter_map(|pid| pool_id_map.get(pid).cloned())
                 .collect();
             let pools_json = serde_json::to_string(&mapped_pools)?;
-            let exists: Option<String> = tx
+            let existing: Option<(String, String, Option<String>, Option<String>)> = tx
                 .query_row(
-                    "SELECT agent_id FROM agent_bindings WHERE agent_id = ?1",
+                    "SELECT status, binding_token_hash, last_hit_at, last_checked_at
+                     FROM agent_bindings WHERE agent_id = ?1",
                     params![ab.agent_id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
-            if exists.is_some() && strategy == BackupConflictStrategy::Skip {
+            if existing.is_some() && strategy == BackupConflictStrategy::Skip {
                 continue;
             }
+            let (status, binding_token_hash, last_hit_at, last_checked_at) =
+                match existing.as_ref() {
+                    // 同机导入：保留绑定状态、令牌哈希与命中时间，仅更新号池映射/选项。
+                    Some((status, hash, hit_at, checked_at)) if !force_cross_machine => (
+                        status.clone(),
+                        hash.clone(),
+                        hit_at.clone(),
+                        checked_at.clone(),
+                    ),
+                    _ => ("unbound".to_string(), String::new(), None, None),
+                };
             let mapped_default_model_key = ab.default_model_key.as_ref().map(|k| {
                 if let Some((old_pid, model_id)) = k.split_once("::") {
                     if let Some(new_pid) = pool_id_map.get(old_pid) {
@@ -2183,19 +2275,23 @@ impl QwitchDatabase {
                 "INSERT OR REPLACE INTO agent_bindings (
                     agent_id, mounted_pool_ids_json, default_model_key, binding_token_hash,
                     options_json, status, last_hit_at, last_checked_at, updated_at
-                 ) VALUES (?1, ?2, ?3, '', ?4, 'unbound', NULL, NULL, ?5)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     ab.agent_id,
                     pools_json,
                     mapped_default_model_key,
+                    binding_token_hash,
                     ab.options_json,
+                    status,
+                    last_hit_at,
+                    last_checked_at,
                     ab.updated_at,
                 ],
             )?;
         }
 
-        // I. plugin_states (仅 builtin) & plugin_orders
         // 先落 gateway_usage_daily (最近 90 天汇总，保留历史账本)
+        // 与本地历史合并而不是 REPLACE / IGNORE：同键按更新时间取新，异机按字段累加。
         for u in &payload.gateway_usage_daily {
             let mapped_acc = account_id_map
                 .get(&u.account_id)
@@ -2205,7 +2301,90 @@ impl QwitchDatabase {
                 .get(&u.pool_id)
                 .cloned()
                 .unwrap_or_else(|| u.pool_id.clone());
-            let sql = if strategy == BackupConflictStrategy::Overwrite {
+            let incoming = BackupUsageDailyRecord {
+                date: u.date.clone(),
+                tool_id: u.tool_id.clone(),
+                account_id: mapped_acc,
+                pool_id: mapped_pool,
+                agent_id: u.agent_id.clone(),
+                model: u.model.clone(),
+                account_label: u.account_label.clone(),
+                pool_name: u.pool_name.clone(),
+                request_count: u.request_count,
+                success_count: u.success_count,
+                failover_count: u.failover_count,
+                failed_count: u.failed_count,
+                measured_count: u.measured_count,
+                cache_eligible_count: u.cache_eligible_count,
+                input_tokens: u.input_tokens,
+                output_tokens: u.output_tokens,
+                cache_read_tokens: u.cache_read_tokens,
+                cache_write_tokens: u.cache_write_tokens,
+                reasoning_tokens: u.reasoning_tokens,
+                ttft_sum_ms: u.ttft_sum_ms,
+                ttft_count: u.ttft_count,
+                ttft_hist_json: u.ttft_hist_json.clone(),
+                gen_output_tokens: u.gen_output_tokens,
+                gen_duration_ms: u.gen_duration_ms,
+                estimated_tokens: u.estimated_tokens,
+                updated_at: u.updated_at.clone(),
+            };
+            let existing: Option<BackupUsageDailyRecord> = tx
+                .query_row(
+                    "SELECT date, tool_id, account_id, pool_id, agent_id, model,
+                            account_label, pool_name,
+                            request_count, success_count, failover_count, failed_count,
+                            measured_count, cache_eligible_count,
+                            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                            ttft_sum_ms, ttft_count, ttft_hist_json,
+                            gen_output_tokens, gen_duration_ms, estimated_tokens, updated_at
+                     FROM gateway_usage_daily
+                     WHERE date = ?1 AND tool_id = ?2 AND account_id = ?3
+                       AND pool_id = ?4 AND agent_id = ?5 AND model = ?6",
+                    params![
+                        incoming.date,
+                        incoming.tool_id,
+                        incoming.account_id,
+                        incoming.pool_id,
+                        incoming.agent_id,
+                        incoming.model,
+                    ],
+                    |r| {
+                        Ok(BackupUsageDailyRecord {
+                            date: r.get(0)?,
+                            tool_id: r.get(1)?,
+                            account_id: r.get(2)?,
+                            pool_id: r.get(3)?,
+                            agent_id: r.get(4)?,
+                            model: r.get(5)?,
+                            account_label: r.get(6)?,
+                            pool_name: r.get(7)?,
+                            request_count: r.get(8)?,
+                            success_count: r.get(9)?,
+                            failover_count: r.get(10)?,
+                            failed_count: r.get(11)?,
+                            measured_count: r.get(12)?,
+                            cache_eligible_count: r.get(13)?,
+                            input_tokens: r.get(14)?,
+                            output_tokens: r.get(15)?,
+                            cache_read_tokens: r.get(16)?,
+                            cache_write_tokens: r.get(17)?,
+                            reasoning_tokens: r.get(18)?,
+                            ttft_sum_ms: r.get(19)?,
+                            ttft_count: r.get(20)?,
+                            ttft_hist_json: r.get(21)?,
+                            gen_output_tokens: r.get(22)?,
+                            gen_duration_ms: r.get(23)?,
+                            estimated_tokens: r.get(24)?,
+                            updated_at: r.get(25)?,
+                        })
+                    },
+                )
+                .optional()?;
+            let merged = existing
+                .map(|local| merge_usage_daily_record(&local, &incoming, is_same_machine))
+                .unwrap_or(incoming);
+            tx.execute(
                 "INSERT OR REPLACE INTO gateway_usage_daily (
                     date, tool_id, account_id, pool_id, agent_id, model,
                     account_label, pool_name,
@@ -2214,47 +2393,34 @@ impl QwitchDatabase {
                     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
                     ttft_sum_ms, ttft_count, ttft_hist_json,
                     gen_output_tokens, gen_duration_ms, estimated_tokens, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)"
-            } else {
-                "INSERT OR IGNORE INTO gateway_usage_daily (
-                    date, tool_id, account_id, pool_id, agent_id, model,
-                    account_label, pool_name,
-                    request_count, success_count, failover_count, failed_count,
-                    measured_count, cache_eligible_count,
-                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
-                    ttft_sum_ms, ttft_count, ttft_hist_json,
-                    gen_output_tokens, gen_duration_ms, estimated_tokens, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)"
-            };
-            tx.execute(
-                sql,
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
                 params![
-                    u.date,
-                    u.tool_id,
-                    mapped_acc,
-                    mapped_pool,
-                    u.agent_id,
-                    u.model,
-                    u.account_label,
-                    u.pool_name,
-                    u.request_count,
-                    u.success_count,
-                    u.failover_count,
-                    u.failed_count,
-                    u.measured_count,
-                    u.cache_eligible_count,
-                    u.input_tokens,
-                    u.output_tokens,
-                    u.cache_read_tokens,
-                    u.cache_write_tokens,
-                    u.reasoning_tokens,
-                    u.ttft_sum_ms,
-                    u.ttft_count,
-                    u.ttft_hist_json,
-                    u.gen_output_tokens,
-                    u.gen_duration_ms,
-                    u.estimated_tokens,
-                    u.updated_at,
+                    merged.date,
+                    merged.tool_id,
+                    merged.account_id,
+                    merged.pool_id,
+                    merged.agent_id,
+                    merged.model,
+                    merged.account_label,
+                    merged.pool_name,
+                    merged.request_count,
+                    merged.success_count,
+                    merged.failover_count,
+                    merged.failed_count,
+                    merged.measured_count,
+                    merged.cache_eligible_count,
+                    merged.input_tokens,
+                    merged.output_tokens,
+                    merged.cache_read_tokens,
+                    merged.cache_write_tokens,
+                    merged.reasoning_tokens,
+                    merged.ttft_sum_ms,
+                    merged.ttft_count,
+                    merged.ttft_hist_json,
+                    merged.gen_output_tokens,
+                    merged.gen_duration_ms,
+                    merged.estimated_tokens,
+                    merged.updated_at,
                 ],
             )?;
         }
@@ -3081,5 +3247,376 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir_src);
         let _ = std::fs::remove_dir_all(&dir_dst);
+    }
+
+    fn test_backup_header(source_key: &[u8; 32], mode: BackupMode) -> BackupHeader {
+        BackupHeader {
+            format_version: BACKUP_FORMAT_VERSION,
+            app_version: "test".into(),
+            schema_version: BACKUP_PAYLOAD_SCHEMA_VERSION,
+            backup_mode: mode,
+            includes_large_snapshots: false,
+            created_at: Utc::now().to_rfc3339(),
+            source_os: current_os_name(),
+            source_machine_hash: source_machine_hash(source_key),
+            kdf: BackupKdfHeader {
+                algorithm: "pbkdf2-hmac-sha256".into(),
+                iterations: PBKDF2_ITERATIONS_MIN,
+                salt_b64: String::new(),
+            },
+            cipher: BackupCipherHeader {
+                algorithm: "aes-256-gcm".into(),
+                nonce_b64: String::new(),
+            },
+            compression: "deflate".into(),
+            counts: BackupCounts::default(),
+        }
+    }
+
+    fn usage_record(
+        date: &str,
+        request_count: i64,
+        hist: &str,
+        updated_at: &str,
+        label: &str,
+    ) -> BackupUsageDailyRecord {
+        BackupUsageDailyRecord {
+            date: date.into(),
+            tool_id: "trae_cn".into(),
+            account_id: "acc-usage".into(),
+            pool_id: "pool-usage".into(),
+            agent_id: "agent-usage".into(),
+            model: "m1".into(),
+            account_label: label.into(),
+            pool_name: "Pool".into(),
+            request_count,
+            success_count: request_count,
+            failover_count: 0,
+            failed_count: 0,
+            measured_count: request_count,
+            cache_eligible_count: 0,
+            input_tokens: request_count * 10,
+            output_tokens: request_count,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            ttft_sum_ms: request_count * 100,
+            ttft_count: request_count,
+            ttft_hist_json: hist.into(),
+            gen_output_tokens: 0,
+            gen_duration_ms: 0,
+            estimated_tokens: 0,
+            updated_at: updated_at.into(),
+        }
+    }
+
+    fn insert_usage_row(db: &QwitchDatabase, row: &BackupUsageDailyRecord) {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO gateway_usage_daily (
+                date, tool_id, account_id, pool_id, agent_id, model,
+                account_label, pool_name,
+                request_count, success_count, failover_count, failed_count,
+                measured_count, cache_eligible_count,
+                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                ttft_sum_ms, ttft_count, ttft_hist_json,
+                gen_output_tokens, gen_duration_ms, estimated_tokens, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+            params![
+                row.date,
+                row.tool_id,
+                row.account_id,
+                row.pool_id,
+                row.agent_id,
+                row.model,
+                row.account_label,
+                row.pool_name,
+                row.request_count,
+                row.success_count,
+                row.failover_count,
+                row.failed_count,
+                row.measured_count,
+                row.cache_eligible_count,
+                row.input_tokens,
+                row.output_tokens,
+                row.cache_read_tokens,
+                row.cache_write_tokens,
+                row.reasoning_tokens,
+                row.ttft_sum_ms,
+                row.ttft_count,
+                row.ttft_hist_json,
+                row.gen_output_tokens,
+                row.gen_duration_ms,
+                row.estimated_tokens,
+                row.updated_at,
+            ],
+        )
+        .unwrap();
+    }
+
+    fn read_usage_row(db: &QwitchDatabase, date: &str) -> Option<BackupUsageDailyRecord> {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT date, tool_id, account_id, pool_id, agent_id, model,
+                    account_label, pool_name,
+                    request_count, success_count, failover_count, failed_count,
+                    measured_count, cache_eligible_count,
+                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                    ttft_sum_ms, ttft_count, ttft_hist_json,
+                    gen_output_tokens, gen_duration_ms, estimated_tokens, updated_at
+             FROM gateway_usage_daily WHERE date = ?1
+               AND tool_id = 'trae_cn' AND account_id = 'acc-usage' AND pool_id = 'pool-usage'
+               AND agent_id = 'agent-usage' AND model = 'm1'",
+            params![date],
+            |r| {
+                Ok(BackupUsageDailyRecord {
+                    date: r.get(0)?,
+                    tool_id: r.get(1)?,
+                    account_id: r.get(2)?,
+                    pool_id: r.get(3)?,
+                    agent_id: r.get(4)?,
+                    model: r.get(5)?,
+                    account_label: r.get(6)?,
+                    pool_name: r.get(7)?,
+                    request_count: r.get(8)?,
+                    success_count: r.get(9)?,
+                    failover_count: r.get(10)?,
+                    failed_count: r.get(11)?,
+                    measured_count: r.get(12)?,
+                    cache_eligible_count: r.get(13)?,
+                    input_tokens: r.get(14)?,
+                    output_tokens: r.get(15)?,
+                    cache_read_tokens: r.get(16)?,
+                    cache_write_tokens: r.get(17)?,
+                    reasoning_tokens: r.get(18)?,
+                    ttft_sum_ms: r.get(19)?,
+                    ttft_count: r.get(20)?,
+                    ttft_hist_json: r.get(21)?,
+                    gen_output_tokens: r.get(22)?,
+                    gen_duration_ms: r.get(23)?,
+                    estimated_tokens: r.get(24)?,
+                    updated_at: r.get(25)?,
+                })
+            },
+        )
+        .optional()
+        .unwrap()
+    }
+
+    #[test]
+    fn same_machine_usage_import_merges_by_updated_at_without_rollback_or_drop() {
+        let dir = temp_dir("usage-same-machine");
+        let db = QwitchDatabase::open(&dir.join("qwitch.db")).unwrap();
+        let mk = [0x55u8; 32];
+
+        // 本地已有更新快照：10 次请求
+        insert_usage_row(
+            &db,
+            &usage_record(
+                "2026-12-16",
+                10,
+                "[2,0,0,0,0,0,0,0,0,0]",
+                "2026-12-16T10:00:00Z",
+                "local",
+            ),
+        );
+        // 备份里同键是更旧快照（5 次）+ 另一天的独有行（3 次）
+        let payload = BackupPayload {
+            gateway_usage_daily: vec![
+                usage_record(
+                    "2026-12-16",
+                    5,
+                    "[1,0,0,0,0,0,0,0,0,0]",
+                    "2026-12-16T09:00:00Z",
+                    "backup-old",
+                ),
+                usage_record(
+                    "2026-12-15",
+                    3,
+                    "[0,1,0,0,0,0,0,0,0,0]",
+                    "2026-12-15T09:00:00Z",
+                    "backup-only",
+                ),
+            ],
+            ..Default::default()
+        };
+        let header = test_backup_header(&mk, BackupMode::DisasterRecovery);
+        db.apply_backup_payload(
+            &dir,
+            &mk,
+            &header,
+            &payload,
+            BackupConflictStrategy::Overwrite,
+            8187,
+        )
+        .unwrap();
+        let kept = read_usage_row(&db, "2026-12-16").unwrap();
+        assert_eq!(kept.request_count, 10, "旧备份不得把本地计数回退");
+        assert_eq!(kept.account_label, "local");
+        assert_eq!(kept.ttft_hist_json, "[2,0,0,0,0,0,0,0,0,0]");
+        let inserted = read_usage_row(&db, "2026-12-15").unwrap();
+        assert_eq!(inserted.request_count, 3, "备份独有行必须落库");
+
+        // 备份是更新快照时，即使 Skip 策略也应合并取新而非丢弃
+        let newer = BackupPayload {
+            gateway_usage_daily: vec![usage_record(
+                "2026-12-16",
+                12,
+                "[5,0,0,0,0,0,0,0,0,0]",
+                "2026-12-16T11:00:00Z",
+                "backup-new",
+            )],
+            ..Default::default()
+        };
+        db.apply_backup_payload(
+            &dir,
+            &mk,
+            &header,
+            &newer,
+            BackupConflictStrategy::Skip,
+            8187,
+        )
+        .unwrap();
+        let merged = read_usage_row(&db, "2026-12-16").unwrap();
+        assert_eq!(merged.request_count, 12);
+        assert_eq!(merged.account_label, "backup-new");
+        assert_eq!(merged.ttft_hist_json, "[5,0,0,0,0,0,0,0,0,0]");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cross_machine_usage_import_accumulates_counters_and_histogram() {
+        let dir = temp_dir("usage-cross-machine");
+        let db = QwitchDatabase::open(&dir.join("qwitch.db")).unwrap();
+        let local_key = [0x55u8; 32];
+        let source_key = [0x66u8; 32];
+        insert_usage_row(
+            &db,
+            &usage_record(
+                "2026-12-16",
+                4,
+                "[1,0,0,0,0,0,0,0,0,0]",
+                "2026-12-16T10:00:00Z",
+                "local",
+            ),
+        );
+        let payload = BackupPayload {
+            gateway_usage_daily: vec![usage_record(
+                "2026-12-16",
+                6,
+                "[0,2,0,0,0,0,0,0,0,0]",
+                "2026-12-16T12:00:00Z",
+                "source",
+            )],
+            ..Default::default()
+        };
+        let header = test_backup_header(&source_key, BackupMode::DisasterRecovery);
+        db.apply_backup_payload(
+            &dir,
+            &local_key,
+            &header,
+            &payload,
+            BackupConflictStrategy::Overwrite,
+            8187,
+        )
+        .unwrap();
+        let merged = read_usage_row(&db, "2026-12-16").unwrap();
+        assert_eq!(merged.request_count, 10);
+        assert_eq!(merged.input_tokens, 100);
+        assert_eq!(merged.ttft_hist_json, "[1,2,0,0,0,0,0,0,0,0]");
+        assert_eq!(merged.updated_at, "2026-12-16T12:00:00Z");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_machine_agent_bindings_preserve_status_hash_and_timestamps() {
+        let dir = temp_dir("bindings-same-machine");
+        let db = QwitchDatabase::open(&dir.join("qwitch.db")).unwrap();
+        let mk = [0x55u8; 32];
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO agent_bindings (
+                    agent_id, mounted_pool_ids_json, default_model_key, binding_token_hash,
+                    options_json, status, last_hit_at, last_checked_at, updated_at
+                 ) VALUES ('codex_desktop', '[\"old-pool\"]', 'old-pool::gpt-5', 'tok-hash',
+                           '{\"a\":1}', 'bound', '2026-12-16T08:00:00Z', '2026-12-16T09:00:00Z',
+                           '2026-12-16T09:00:00Z')",
+                [],
+            )
+            .unwrap();
+        }
+        let payload = BackupPayload {
+            agent_bindings: vec![BackupAgentBindingRecord {
+                agent_id: "codex_desktop".into(),
+                mounted_pool_ids: vec!["old-pool".into()],
+                default_model_key: Some("old-pool::gpt-5.4".into()),
+                options_json: "{\"b\":2}".into(),
+                updated_at: "2026-12-17T00:00:00Z".into(),
+            }],
+            ..Default::default()
+        };
+        let same_header = test_backup_header(&mk, BackupMode::DisasterRecovery);
+        db.apply_backup_payload(
+            &dir,
+            &mk,
+            &same_header,
+            &payload,
+            BackupConflictStrategy::Overwrite,
+            8187,
+        )
+        .unwrap();
+        let (status, hash, hit, checked, options): (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+        ) = {
+            let conn = db.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT status, binding_token_hash, last_hit_at, last_checked_at, options_json
+                 FROM agent_bindings WHERE agent_id = 'codex_desktop'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(status, "bound");
+        assert_eq!(hash, "tok-hash");
+        assert_eq!(hit.as_deref(), Some("2026-12-16T08:00:00Z"));
+        assert_eq!(checked.as_deref(), Some("2026-12-16T09:00:00Z"));
+        assert_eq!(options, "{\"b\":2}");
+
+        // 异机导入仍应清空令牌哈希与绑定状态
+        let cross_key = [0x77u8; 32];
+        let cross_header = test_backup_header(&cross_key, BackupMode::DisasterRecovery);
+        db.apply_backup_payload(
+            &dir,
+            &mk,
+            &cross_header,
+            &payload,
+            BackupConflictStrategy::Overwrite,
+            8187,
+        )
+        .unwrap();
+        let (status, hash, hit, checked): (String, String, Option<String>, Option<String>) = {
+            let conn = db.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT status, binding_token_hash, last_hit_at, last_checked_at
+                 FROM agent_bindings WHERE agent_id = 'codex_desktop'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(status, "unbound");
+        assert_eq!(hash, "");
+        assert_eq!(hit, None);
+        assert_eq!(checked, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

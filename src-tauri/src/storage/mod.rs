@@ -9,7 +9,7 @@ pub mod pools;
 mod settings;
 pub mod usage;
 
-use chrono::{DateTime, Duration, FixedOffset, NaiveDate, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use rusqlite::{params, types::Value, Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::Mutex;

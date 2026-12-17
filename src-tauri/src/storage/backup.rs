@@ -1151,8 +1151,7 @@ fn merge_usage_daily_record(
             .saturating_add(incoming.reasoning_tokens),
         ttft_sum_ms: local.ttft_sum_ms.saturating_add(incoming.ttft_sum_ms),
         ttft_count: local.ttft_count.saturating_add(incoming.ttft_count),
-        ttft_hist_json: serde_json::to_string(&hist.to_vec())
-            .unwrap_or_else(|_| "[]".to_string()),
+        ttft_hist_json: serde_json::to_string(&hist.to_vec()).unwrap_or_else(|_| "[]".to_string()),
         gen_output_tokens: local
             .gen_output_tokens
             .saturating_add(incoming.gen_output_tokens),
@@ -2252,17 +2251,17 @@ impl QwitchDatabase {
             if existing.is_some() && strategy == BackupConflictStrategy::Skip {
                 continue;
             }
-            let (status, binding_token_hash, last_hit_at, last_checked_at) =
-                match existing.as_ref() {
-                    // 同机导入：保留绑定状态、令牌哈希与命中时间，仅更新号池映射/选项。
-                    Some((status, hash, hit_at, checked_at)) if !force_cross_machine => (
-                        status.clone(),
-                        hash.clone(),
-                        hit_at.clone(),
-                        checked_at.clone(),
-                    ),
-                    _ => ("unbound".to_string(), String::new(), None, None),
-                };
+            let (status, binding_token_hash, last_hit_at, last_checked_at) = match existing.as_ref()
+            {
+                // 同机导入：保留绑定状态、令牌哈希与命中时间，仅更新号池映射/选项。
+                Some((status, hash, hit_at, checked_at)) if !force_cross_machine => (
+                    status.clone(),
+                    hash.clone(),
+                    hit_at.clone(),
+                    checked_at.clone(),
+                ),
+                _ => ("unbound".to_string(), String::new(), None, None),
+            };
             let mapped_default_model_key = ab.default_model_key.as_ref().map(|k| {
                 if let Some((old_pid, model_id)) = k.split_once("::") {
                     if let Some(new_pid) = pool_id_map.get(old_pid) {
@@ -3257,7 +3256,7 @@ mod tests {
             backup_mode: mode,
             includes_large_snapshots: false,
             created_at: Utc::now().to_rfc3339(),
-            source_os: current_os_name(),
+            source_os: current_os_name().to_string(),
             source_machine_hash: source_machine_hash(source_key),
             kdf: BackupKdfHeader {
                 algorithm: "pbkdf2-hmac-sha256".into(),

@@ -2,6 +2,7 @@
 //! 通过独立 `impl QwitchDatabase` 块拆分，字段/存储结构仍在 `storage::mod` 定义。
 
 use super::*;
+use chrono::Duration;
 use rusqlite::{params, params_from_iter};
 
 /// 把日志渲染参数序列化成 JSON 串（与前端 `messageKey` 配套）。

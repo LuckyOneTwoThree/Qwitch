@@ -1149,14 +1149,11 @@ fn restore_model_entries(
                 }
             }
         }
-        if let Some((lines, from_indent)) =
-            provider_replacement.as_ref().filter(|_| !seen_provider)
+        if let Some((lines, from_indent)) = provider_replacement.as_ref().filter(|_| !seen_provider)
         {
             body.extend(reindent_lines(lines.clone(), *from_indent, "  "));
         }
-        if let Some((lines, from_indent)) =
-            default_replacement.as_ref().filter(|_| !seen_default)
-        {
+        if let Some((lines, from_indent)) = default_replacement.as_ref().filter(|_| !seen_default) {
             body.extend(reindent_lines(lines.clone(), *from_indent, "  "));
         }
         if body.is_empty() {
@@ -1250,7 +1247,11 @@ fn restore_model_block(raw_current: &str, original: Option<&str>) -> Result<Stri
     let provider_replacement = original.and_then(|o| extract_model_entry(o, "provider"));
     let default_replacement = original.and_then(|o| extract_model_entry(o, "default"));
 
-    restore_model_entries(&mut sections[idx], provider_replacement, default_replacement)?;
+    restore_model_entries(
+        &mut sections[idx],
+        provider_replacement,
+        default_replacement,
+    )?;
 
     doc.lines = render_sections(sections);
     Ok(doc.render())
@@ -1538,8 +1539,7 @@ mod tests {
 
     #[test]
     fn restore_handles_single_entry_block_without_panicking() {
-        let cur =
-            "providers:\n  qwitch:\n    name: Qwitch\nmodel:\n  provider: qwitch\n";
+        let cur = "providers:\n  qwitch:\n    name: Qwitch\nmodel:\n  provider: qwitch\n";
 
         let out = strip_qwitch_and_restore_model(cur, None).expect("remove single entry");
         assert!(!out.contains("qwitch"), "{out}");
@@ -1549,7 +1549,10 @@ mod tests {
         // 原配置只有 default（无 provider）：第一项移除后不能把后续恢复越界 panic
         let out = strip_qwitch_and_restore_model(cur, Some("model: claude-3-5-sonnet\n"))
             .expect("restore default");
-        assert!(out.contains("model:\n  default: claude-3-5-sonnet"), "{out}");
+        assert!(
+            out.contains("model:\n  default: claude-3-5-sonnet"),
+            "{out}"
+        );
         assert!(!out.contains("provider: qwitch"), "{out}");
     }
 

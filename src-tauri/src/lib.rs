@@ -38,7 +38,11 @@ use storage::QwitchDatabase;
 fn settings_missing_gateway_port(json: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(json)
         .ok()
-        .and_then(|value| value.as_object().map(|obj| !obj.contains_key("gatewayPort")))
+        .and_then(|value| {
+            value
+                .as_object()
+                .map(|obj| !obj.contains_key("gatewayPort"))
+        })
         .unwrap_or(false)
 }
 

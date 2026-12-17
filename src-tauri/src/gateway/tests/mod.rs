@@ -1274,7 +1274,10 @@ fn redact_secrets_redacts_bearer_and_basic_tokens_after_authorization_key() {
 
     let json = r#"{"Authorization":"Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig","other":"keep"}"#;
     let redacted = redact_secrets(json);
-    assert!(!redacted.contains("eyJhbGciOiJIUzI1NiJ9.payload.sig"), "{redacted}");
+    assert!(
+        !redacted.contains("eyJhbGciOiJIUzI1NiJ9.payload.sig"),
+        "{redacted}"
+    );
     assert!(redacted.contains("keep"), "{redacted}");
 
     let basic = "Authorization: Basic dXNlcjpwYXNz";

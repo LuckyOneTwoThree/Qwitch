@@ -1183,7 +1183,8 @@ pub async fn remove_external_plugin_cmd(
                 db.restore_builtin_plugin_state(&plugin_id, kind, added, enabled)
                     .map_err(|e| e.to_string())?;
             } else {
-                db.delete_plugin_state(&plugin_id).map_err(|e| e.to_string())?;
+                db.delete_plugin_state(&plugin_id)
+                    .map_err(|e| e.to_string())?;
             }
         } else {
             db.delete_plugin_state(&plugin_id)

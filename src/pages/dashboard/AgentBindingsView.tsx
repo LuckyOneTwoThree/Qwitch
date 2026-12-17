@@ -394,10 +394,28 @@ Custom Model ID: ${effectiveCustomWire}`;
         ? customEndpointCursor
         : customEndpointEnv;
 
-  const copyText = (id: string, text: string) => {
-    void navigator.clipboard?.writeText(text);
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const copyText = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard?.writeText(text);
+    } catch {
+      return;
+    }
     setCopiedId(id);
-    window.setTimeout(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
       setCopiedId((prev) => (prev === id ? null : prev));
     }, 1800);
   };

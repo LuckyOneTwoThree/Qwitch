@@ -49,6 +49,7 @@ function normalizeEntry(entry: PluginCatalogEntry | PluginItemDto): PluginCatalo
 const listeners = new Set<() => void>();
 
 let catalog: PluginCatalogEntry[] = [];
+let hasCatalogSnapshot = false;
 let loadPromise: Promise<void> | null = null;
 
 function isTauriRuntime(): boolean {
@@ -59,7 +60,12 @@ function publish(next: ReadonlyArray<PluginCatalogEntry | PluginItemDto>): void 
   catalog = next
     .map(normalizeEntry)
     .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+  hasCatalogSnapshot = true;
   for (const listener of listeners) listener();
+}
+
+export function hasPluginCatalogSnapshot(): boolean {
+  return hasCatalogSnapshot;
 }
 
 export function getPluginCatalog(): PluginCatalogEntry[] {
@@ -156,4 +162,12 @@ export function reloadPluginCatalog(): Promise<void> {
 
 export function usePluginCatalog(): PluginCatalogEntry[] {
   return useSyncExternalStore(subscribePluginCatalog, getPluginCatalog, getPluginCatalog);
+}
+
+export function useHasPluginCatalogSnapshot(): boolean {
+  return useSyncExternalStore(
+    subscribePluginCatalog,
+    hasPluginCatalogSnapshot,
+    hasPluginCatalogSnapshot
+  );
 }

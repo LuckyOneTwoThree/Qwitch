@@ -330,7 +330,10 @@ impl QwitchDatabase {
                 Self::prune_schema_snapshots(self.db_path.parent());
             }
             Err(e) => {
-                eprintln!("Qwitch 数据库升级前快照失败（继续启动，但失去回退点）: {e}");
+                crate::runtime_log::error(
+                    "storage",
+                    &format!("pre-upgrade schema snapshot failed: {e}"),
+                );
                 let _ = std::fs::remove_file(&snapshot);
             }
         }

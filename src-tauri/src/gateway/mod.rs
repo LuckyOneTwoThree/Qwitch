@@ -633,10 +633,7 @@ impl GatewayRuntime {
         }
         let sk = session_key.unwrap_or("default");
         let k1 = format!("{}::{}::{}", pool.id, requested_model, sk);
-        let fb = pool
-            .model_policies
-            .iter()
-            .find(|p| p.model_id == requested_model)
+        let fb = scheduler::find_model_policy(pool, requested_model)
             .and_then(|p| p.fallback_model_id.as_deref());
         let k2 = fb.map(|m| format!("{}::{}::{}", pool.id, m, sk));
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());

@@ -5,15 +5,25 @@
 
 pub(super) fn is_valid_loopback_host(host: &str) -> bool {
     let trimmed = host.trim();
-    let bare = if let Some(rest) = trimmed.strip_prefix('[') {
-        match rest.find(']') {
-            Some(end) => &rest[..end],
-            None => return false,
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        let Some((bare, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if bare != "::1" {
+            return false;
         }
-    } else {
-        trimmed.split(':').next().unwrap_or("")
+        return match after {
+            "" => true,
+            _ => after
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.parse::<u16>().is_ok()),
+        };
+    }
+    let (bare, port_ok) = match trimmed.split_once(':') {
+        Some((h, p)) => (h, !p.is_empty() && p.parse::<u16>().is_ok()),
+        None => (trimmed, true),
     };
-    bare == "127.0.0.1" || bare == "::1" || bare.eq_ignore_ascii_case("localhost")
+    port_ok && (bare == "127.0.0.1" || bare.eq_ignore_ascii_case("localhost"))
 }
 
 /// 精确解析 http(s) URL 的主机名（处理端口 / userinfo / IPv6 方括号），
@@ -112,4 +122,45 @@ pub(crate) fn is_denied_custom_header(name: &str) -> bool {
             | "connection"
             | "content-type"
     )
+}
+
+pub(crate) fn is_denied_custom_header_for(name: &str, auth_header_name: Option<&str>) -> bool {
+    is_denied_custom_header(name)
+        || auth_header_name
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+            .is_some_and(|ah| ah.eq_ignore_ascii_case(name.trim()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_host_validation_rejects_trailing_junk_and_bad_ports() {
+        assert!(is_valid_loopback_host("127.0.0.1"));
+        assert!(is_valid_loopback_host("127.0.0.1:8187"));
+        assert!(is_valid_loopback_host("localhost:8187"));
+        assert!(is_valid_loopback_host("LOCALHOST"));
+        assert!(is_valid_loopback_host("[::1]"));
+        assert!(is_valid_loopback_host("[::1]:8187"));
+
+        assert!(!is_valid_loopback_host("[::1]evil.com"));
+        assert!(!is_valid_loopback_host("[127.0.0.1]"));
+        assert!(!is_valid_loopback_host("localhost:abc:evil"));
+        assert!(!is_valid_loopback_host("127.0.0.1:"));
+        assert!(!is_valid_loopback_host("evil.com:8187"));
+    }
+
+    #[test]
+    fn custom_header_denylist_blocks_dynamic_auth_header_case_insensitively() {
+        assert!(is_denied_custom_header_for(
+            "x-api-token",
+            Some("X-Api-Token")
+        ));
+        assert!(!is_denied_custom_header_for(
+            "x-custom-trace",
+            Some("X-Api-Token")
+        ));
+    }
 }

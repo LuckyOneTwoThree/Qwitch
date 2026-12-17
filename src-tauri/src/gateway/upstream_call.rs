@@ -31,7 +31,7 @@ use super::upstream_send::{
     apply_standard_http_auth, resolve_standard_http_auth, resolve_upstream_auth_with_default,
     standard_http_fallback_allowed, StandardHttpOptions,
 };
-use super::urlguard::is_denied_custom_header;
+use super::urlguard::is_denied_custom_header_for;
 use super::{anthropic_tool_input_seed, merge_tool_arguments};
 use super::{textcalls, textguard};
 use crate::adapter::common::{
@@ -278,17 +278,21 @@ pub(crate) async fn call_standard_http_buffered(
     let mut req = client.post(&url).json(&body);
     req = apply_standard_http_auth(req, protocol, &token, &opts);
     for (k, v) in opts.plugin_headers {
-        if !k.trim().is_empty() && !v.trim().is_empty() && !is_denied_custom_header(k) {
+        if !k.trim().is_empty()
+            && !v.trim().is_empty()
+            && !is_denied_custom_header_for(k, opts.auth_header_name)
+        {
             req = req.header(k.as_str(), v.as_str());
         }
     }
     // 厂商级 extra_headers（plugin_headers）与凭据级 extra_headers_json 可能是
     // 同一份配置（两路下发）：同名头去重，避免 reqwest append 语义出现重复值
     for (k, v) in &cred_extra_headers {
-        if opts
-            .plugin_headers
-            .iter()
-            .any(|(pk, _)| pk.eq_ignore_ascii_case(k))
+        if is_denied_custom_header_for(k, opts.auth_header_name)
+            || opts
+                .plugin_headers
+                .iter()
+                .any(|(pk, _)| pk.eq_ignore_ascii_case(k))
         {
             continue;
         }

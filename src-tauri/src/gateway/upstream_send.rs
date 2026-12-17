@@ -17,7 +17,8 @@ use super::ir::{
 };
 use super::reasoning::plan_thinking;
 use super::urlguard::{
-    is_denied_custom_header, validate_custom_base_url, validate_custom_base_url_with_lan,
+    is_denied_custom_header, is_denied_custom_header_for, validate_custom_base_url,
+    validate_custom_base_url_with_lan,
 };
 use crate::adapter::common::{limited_redirect_streaming_http_client, streaming_http_client};
 use crate::domain::{
@@ -241,17 +242,21 @@ pub(crate) async fn send_standard_http_stream(
         .header("Accept", "text/event-stream");
     req = apply_standard_http_auth(req, protocol, &token, &opts);
     for (k, v) in opts.plugin_headers {
-        if !k.trim().is_empty() && !v.trim().is_empty() && !is_denied_custom_header(k) {
+        if !k.trim().is_empty()
+            && !v.trim().is_empty()
+            && !is_denied_custom_header_for(k, opts.auth_header_name)
+        {
             req = req.header(k.as_str(), v.as_str());
         }
     }
     // 厂商级 extra_headers（plugin_headers）与凭据级 extra_headers_json 可能是
     // 同一份配置（两路下发）：同名头去重，避免 reqwest append 语义出现重复值
     for (k, v) in &cred_extra_headers {
-        if opts
-            .plugin_headers
-            .iter()
-            .any(|(pk, _)| pk.eq_ignore_ascii_case(k))
+        if is_denied_custom_header_for(k, opts.auth_header_name)
+            || opts
+                .plugin_headers
+                .iter()
+                .any(|(pk, _)| pk.eq_ignore_ascii_case(k))
         {
             continue;
         }

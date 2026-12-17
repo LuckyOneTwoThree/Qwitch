@@ -489,11 +489,11 @@ pub async fn check_app_update() -> Result<AppUpdateInfo, String> {
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-async fn verify_checksum(
+async fn verify_checksum_digest(
     client: &reqwest::Client,
     checksums_url: &str,
     file_name: &str,
-    bytes: &[u8],
+    actual_hex: &str,
 ) -> Result<(), String> {
     let url = validate_official_repo_url(checksums_url)?;
     let response = client
@@ -522,11 +522,21 @@ async fn verify_checksum(
         .map_err(|e| format!("ERR_UPDATE_CHECKSUM_NOT_UTF8|{e}"))?;
     let expected = parse_checksum(&text, file_name)
         .ok_or_else(|| "ERR_UPDATE_CHECKSUM_RECORD_MISSING".to_string())?;
-    let actual = hex::encode(Sha256::digest(bytes));
-    if !actual.eq_ignore_ascii_case(&expected) {
+    if !actual_hex.eq_ignore_ascii_case(&expected) {
         return Err("ERR_UPDATE_SHA256_MISMATCH".into());
     }
     Ok(())
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+async fn verify_checksum(
+    client: &reqwest::Client,
+    checksums_url: &str,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let actual = hex::encode(Sha256::digest(bytes));
+    verify_checksum_digest(client, checksums_url, file_name, &actual).await
 }
 
 /// 清理上次自动更新遗留的临时安装包。
@@ -621,24 +631,6 @@ pub async fn download_and_install_update(
             }
         }
         validate_github_url(response.url().as_str())?;
-        let cap = response
-            .content_length()
-            .and_then(|len| usize::try_from(len).ok())
-            .unwrap_or(0)
-            .min(MAX_DOWNLOAD_BYTES as usize);
-        let mut bytes = Vec::with_capacity(cap);
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| format!("ERR_UPDATE_INSTALLER_READ_FAILED|{e}"))?
-        {
-            if (bytes.len() as u64).saturating_add(chunk.len() as u64) > MAX_DOWNLOAD_BYTES {
-                return Err("ERR_UPDATE_SIZE_ABNORMAL".into());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-
-        verify_checksum(&client, &checksums_url, &file_name, &bytes).await?;
 
         // 临时安装包名做字符白名单净化：`file_name` 来自更新元数据，保留扩展名（安装器可能依赖），
         // 其余字符一律替换为 `_`；UAC 提权兜底直接走 Win32 ShellExecuteW("runas")。
@@ -657,16 +649,53 @@ pub async fn download_and_install_update(
         } else {
             safe_name
         };
-        clean_stale_update_files();
+        let _ = tokio::task::spawn_blocking(clean_stale_update_files).await;
         let path = std::env::temp_dir().join(format!(
             "qwitch-update-{}-{safe_name}",
             uuid::Uuid::new_v4()
         ));
-        let path_write = path.clone();
-        tokio::task::spawn_blocking(move || std::fs::write(&path_write, &bytes))
+
+        use tokio::io::AsyncWriteExt;
+        let mut file = tokio::fs::File::create(&path)
             .await
-            .map_err(|e| format!("ERR_UPDATE_TEMP_TASK_FAILED|{e}"))?
             .map_err(|e| format!("ERR_UPDATE_TEMP_WRITE_FAILED|{e}"))?;
+        let mut hasher = Sha256::new();
+        let mut total_bytes: u64 = 0;
+        while let Some(chunk) = match response.chunk().await {
+            Ok(c) => c,
+            Err(e) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&path).await;
+                return Err(format!("ERR_UPDATE_INSTALLER_READ_FAILED|{e}"));
+            }
+        } {
+            total_bytes = total_bytes.saturating_add(chunk.len() as u64);
+            if total_bytes > MAX_DOWNLOAD_BYTES {
+                drop(file);
+                let _ = tokio::fs::remove_file(&path).await;
+                return Err("ERR_UPDATE_SIZE_ABNORMAL".into());
+            }
+            hasher.update(&chunk);
+            if let Err(e) = file.write_all(&chunk).await {
+                drop(file);
+                let _ = tokio::fs::remove_file(&path).await;
+                return Err(format!("ERR_UPDATE_TEMP_WRITE_FAILED|{e}"));
+            }
+        }
+        if let Err(e) = file.flush().await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err(format!("ERR_UPDATE_TEMP_WRITE_FAILED|{e}"));
+        }
+        drop(file);
+
+        let actual_hex = hex::encode(hasher.finalize());
+        if let Err(err) =
+            verify_checksum_digest(&client, &checksums_url, &file_name, &actual_hex).await
+        {
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err(err);
+        }
 
         let spawn_result = tokio::process::Command::new(&path).spawn();
         if let Err(e) = spawn_result {

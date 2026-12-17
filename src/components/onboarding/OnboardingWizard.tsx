@@ -68,14 +68,15 @@ export interface OnboardingWizardProps {
   onComplete: () => void;
   onSkip: () => void;
   onToast?: (message: string, tone?: "success" | "error" | "warning" | "info") => void;
+  gatewayAddr?: string;
 }
 
 type WizardStep = 0 | 1 | 2;
 type EgressFilter = "all" | "global" | "china";
 type Translate = (key: MessageKey, vars?: TranslationVars) => string;
 
-/** 本机网关地址：拓扑栏与窄屏摘要条共用同一份文案来源。 */
-const GATEWAY_ADDR = "127.0.0.1:8187";
+/** 本机网关地址默认兜底：实际运行时由工作区 gateway 状态注入。 */
+const DEFAULT_GATEWAY_ADDR = "127.0.0.1:8187";
 
 
 function protocolLabel(protocol?: string): string {
@@ -248,6 +249,7 @@ function TopologyRail({
   selectedIngress,
   detectedAgentIds,
   activeStep = 0,
+  gatewayAddr = DEFAULT_GATEWAY_ADDR,
 }: {
   t: Translate;
   egressPlugins: PluginItemDto[];
@@ -256,6 +258,7 @@ function TopologyRail({
   selectedIngress: ReadonlySet<string>;
   detectedAgentIds: ReadonlySet<string>;
   activeStep?: WizardStep;
+  gatewayAddr?: string;
 }) {
   const selectedEgressList = egressPlugins.filter((p) => selectedEgress.has(p.id));
   const selectedIngressList = ingressPlugins.filter((p) => selectedIngress.has(p.id));
@@ -267,7 +270,7 @@ function TopologyRail({
           {t("onboarding.topologyTitle")}
         </span>
         <span className="shrink-0 rounded-full bg-emerald-500/12 px-2 py-0.5 font-mono text-[10.5px] font-medium text-emerald-700 dark:bg-emerald-500/18 dark:text-emerald-300">
-          {GATEWAY_ADDR}
+          {gatewayAddr}
         </span>
       </div>
       <p className="mt-1 text-label-xs text-zinc-500 dark:text-zinc-400">
@@ -416,6 +419,7 @@ export function OnboardingWizard({
   onComplete,
   onSkip,
   onToast,
+  gatewayAddr = DEFAULT_GATEWAY_ADDR,
 }: OnboardingWizardProps) {
   const { t } = useI18n();
   const locale = getResolvedLocale();
@@ -1672,6 +1676,7 @@ export function OnboardingWizard({
               selectedIngress={selectedIngress}
               detectedAgentIds={detectedAgentIds}
               activeStep={visualStep}
+              gatewayAddr={gatewayAddr}
             />
           </aside>
         </main>
@@ -1684,7 +1689,7 @@ export function OnboardingWizard({
             <div className="flex min-w-0 items-center gap-2">
               <span className="eyebrow shrink-0">{t("onboarding.narrowSummaryTitle")}</span>
               <span className="shrink-0 rounded-md border border-zinc-200/80 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 dark:border-white/[0.08] dark:text-zinc-300">
-                {GATEWAY_ADDR}
+                {gatewayAddr}
               </span>
               <span
                 role="img"

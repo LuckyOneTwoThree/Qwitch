@@ -346,8 +346,16 @@ pub(super) async fn handle_http_connection(
     let auth_token = headers
         .get("authorization")
         .and_then(|s| {
-            s.strip_prefix("Bearer ")
-                .or_else(|| s.strip_prefix("bearer "))
+            let trimmed = s.trim_start();
+            let idx = trimmed.find(char::is_whitespace)?;
+            let (scheme, rest) = trimmed.split_at(idx);
+            if scheme.eq_ignore_ascii_case("bearer") {
+                let tok = rest.trim();
+                if !tok.is_empty() {
+                    return Some(tok);
+                }
+            }
+            None
         })
         .or_else(|| headers.get("x-api-key").map(String::as_str))
         .unwrap_or("");
@@ -849,6 +857,12 @@ pub(super) async fn handle_http_connection(
                 tokio::time::sleep(std::time::Duration::from_millis(wait_ms + 60 + jitter_ms))
                     .await;
                 let cooldowns_after = runtime.cooldown_snapshot();
+                let now_after = chrono::Utc::now().timestamp_millis();
+                for m in &mut pool.members {
+                    if cooldowns_after.get(&m.account_id).copied().unwrap_or(0) <= now_after {
+                        m.cooldown_until_ms = None;
+                    }
+                }
                 let running_clients_after = runtime.running_clients_for_pool(&pool).await;
                 plan = select_candidates_for_request_with_context(
                     &pool,
@@ -856,7 +870,7 @@ pub(super) async fn handle_http_connection(
                     Some(&affinity_session_key),
                     &cooldowns_after,
                     &affinity_snap,
-                    chrono::Utc::now().timestamp_millis(),
+                    now_after,
                     Some(&req_features),
                     Some(&running_clients_after),
                 );

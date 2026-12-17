@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   CheckCircle2,
@@ -127,6 +127,15 @@ export function ApiAssetsView({
   const [providerSearch, setProviderSearch] = useState("");
   const [expandedModelInputIds, setExpandedModelInputIds] = useState<Set<string>>(() => new Set());
   const [copiedEndpointId, setCopiedEndpointId] = useState<string | null>(null);
+  const copyEndpointTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copyEndpointTimerRef.current !== null) {
+        window.clearTimeout(copyEndpointTimerRef.current);
+        copyEndpointTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // 单厂商下手动模型维护：按 provider id 分桶存储，避免「全部厂商」视图下
   // 多个输入框共享同一 state 导致互相串扰
@@ -715,10 +724,18 @@ export function ApiAssetsView({
                       <span className="truncate font-mono text-zinc-700 dark:text-zinc-300">{endpointPreview}</span>
                       <button
                         type="button"
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(endpointPreview);
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard?.writeText(endpointPreview);
+                          } catch {
+                            return;
+                          }
                           setCopiedEndpointId(provider.id);
-                          window.setTimeout(() => {
+                          if (copyEndpointTimerRef.current !== null) {
+                            window.clearTimeout(copyEndpointTimerRef.current);
+                          }
+                          copyEndpointTimerRef.current = window.setTimeout(() => {
+                            copyEndpointTimerRef.current = null;
                             setCopiedEndpointId((prev) => (prev === provider.id ? null : prev));
                           }, 1500);
                         }}

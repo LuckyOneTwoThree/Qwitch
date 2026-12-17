@@ -50,7 +50,12 @@ import { useSlidingIndicator } from "../components/ui/useSlidingIndicator";
 import { ToolBrandIcon } from "../components/ToolBrandIcon";
 import { WindowsWindowControls } from "../components/WindowsWindowControls";
 import { useUpdateActions } from "../context/useUpdateActions";
-import { getPluginById, usePluginCatalog } from "../domain/pluginCatalog";
+import {
+  getPluginById,
+  reloadPluginCatalog,
+  useHasPluginCatalogSnapshot,
+  usePluginCatalog,
+} from "../domain/pluginCatalog";
 import { getToolBrandMeta, getVisibleTools } from "../domain/toolRegistry";
 import { resolveRunningState } from "../domain/clientStatus";
 import {
@@ -224,6 +229,7 @@ export function Dashboard({
   } = usePoolPrototype();
   // 订阅插件目录：启停/排序变化后工具列表与引导判定立即重算，而不是等适配器重新拉取。
   const pluginCatalog = usePluginCatalog();
+  const hasPluginCatalog = useHasPluginCatalogSnapshot();
 
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -313,7 +319,9 @@ export function Dashboard({
   useEffect(() => {
     if (isInitializing || !isWorkspaceReady || onboardingCheckedRef.current) return;
 
-    const reliable = hasAccountSnapshot && hasApiProviderSnapshot && hasWorkspaceSnapshot;
+    const hasCatalog = !isTauriRuntime || hasPluginCatalog;
+    const reliable =
+      hasAccountSnapshot && hasApiProviderSnapshot && hasWorkspaceSnapshot && hasCatalog;
     if (!reliable) {
       // 读取失败时的空集合不能当作「新用户」判定依据，更不能据此写入完成标记。
       // 启动期在短窗口内自动重试缺失的快照，期间保持空白等待，避免工作台闪一下再被向导打断。
@@ -327,6 +335,7 @@ export function Dashboard({
           if (!flags.hasAccountSnapshot) tasks.push(refreshAccounts());
           if (!flags.hasApiProviderSnapshot) tasks.push(refreshApiProviders());
           if (!flags.hasWorkspaceSnapshot) tasks.push(refreshWorkspace());
+          if (!hasCatalog) tasks.push(reloadPluginCatalog());
           void Promise.allSettled(tasks).then(() => {
             setOnboardingAttempt((n) => n + 1);
           });
@@ -374,6 +383,8 @@ export function Dashboard({
     hasAccountSnapshot,
     hasApiProviderSnapshot,
     hasWorkspaceSnapshot,
+    hasPluginCatalog,
+    isTauriRuntime,
     onboardingAttempt,
     accounts.length,
     apiProviders.length,
@@ -1476,6 +1487,7 @@ export function Dashboard({
           onComplete={handleCloseOnboarding}
           onSkip={handleCloseOnboarding}
           onToast={showToast}
+          gatewayAddr={`${gateway.host}:${gateway.port}`}
         />
         <ImportBackupModal
           open={importBackupOpen}

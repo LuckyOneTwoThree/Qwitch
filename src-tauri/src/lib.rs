@@ -7,6 +7,7 @@ pub mod i18n;
 pub mod platform;
 pub mod plugins;
 pub mod providers;
+pub mod runtime_log;
 pub mod scheduler;
 pub mod storage;
 pub mod update;
@@ -160,6 +161,7 @@ pub fn run() {
             let data_dir = host
                 .qwitch_data_dir()
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
+            runtime_log::init(&data_dir);
             // 先开库（SQLite 本身不加密），取得指纹/多条密文样本后再选主密钥，
             // 确保单条密文损坏或孤儿 key_id 场景下不会误判或误删正确密钥
             let db = Arc::new(
@@ -200,26 +202,26 @@ pub fn run() {
             // 启动，避免把可用性问题放大为不可用），并在日志中留下可追溯记录。
             let mut migration_warnings: Vec<i18n::MigrationWarning> = Vec::new();
             if let Err(e) = db.migrate_uid_hash(&master_key) {
-                eprintln!("Qwitch uid_hash 加密指纹迁移失败: {e}");
+                runtime_log::error("startup", &format!("uid_hash migration failed: {e}"));
                 migration_warnings.push(i18n::MigrationWarning::CredentialSaltUpgrade(e.to_string()));
             }
             if let Err(e) = db.migrate_credential_aad(&master_key) {
-                eprintln!("Qwitch 凭据 AAD 绑定迁移失败: {e}");
+                runtime_log::error("startup", &format!("credential AAD migration failed: {e}"));
                 migration_warnings.push(i18n::MigrationWarning::CredentialAadUpgrade(e.to_string()));
             }
             // 已升级但仍有行停留在旧格式（AAD 可被绕过）时同样告警
             let legacy_aad_ids = db.legacy_aad_account_ids();
             if !legacy_aad_ids.is_empty() {
-                eprintln!(
-                    "Qwitch 有 {} 个账号的凭据仍为无 AAD 的旧格式（跨账号密文替换防护未生效）",
-                    legacy_aad_ids.len()
+                runtime_log::warn(
+                    "startup",
+                    &format!("{} account(s) remain on legacy non-AAD format", legacy_aad_ids.len()),
                 );
                 migration_warnings.push(i18n::MigrationWarning::LegacyAadRows(
                     legacy_aad_ids.len(),
                 ));
             }
             if let Err(e) = db.migrate_legacy_pii(&master_key) {
-                eprintln!("Qwitch 历史 PII 迁移失败: {e}");
+                runtime_log::error("startup", &format!("legacy PII migration failed: {e}"));
                 migration_warnings.push(i18n::MigrationWarning::LegacyPiiRedaction(e.to_string()));
             }
             let _ = db.backfill_account_names(&master_key);
@@ -679,9 +681,12 @@ pub fn run() {
                                                 }
                                             }
                                             Err(e) => {
-                                                eprintln!(
-                                                    "Qwitch 账号 {} 后台续期后的凭据落库失败（重启后会回退旧令牌）: {e}",
-                                                    acc.id
+                                                runtime_log::error(
+                                                    "keepalive",
+                                                    &format!(
+                                                        "persist refreshed credential failed for {}: {e}",
+                                                        acc.id
+                                                    ),
                                                 );
                                                 let acc_id_l = acc.id.clone();
                                                 let tid_l = summary.tool_id.clone();

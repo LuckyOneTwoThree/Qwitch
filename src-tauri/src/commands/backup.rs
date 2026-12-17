@@ -410,3 +410,54 @@ pub async fn resume_after_migration_freeze(
     let _ = app.emit("qwitch://migration-freeze-changed", false);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_backup_extension_appends_suffix_once_and_trims_whitespace() {
+        assert_eq!(ensure_backup_extension("/tmp/a"), "/tmp/a.qwitch-backup");
+        assert_eq!(
+            ensure_backup_extension("  /tmp/a  "),
+            "/tmp/a.qwitch-backup"
+        );
+        assert_eq!(
+            ensure_backup_extension("/tmp/a.qwitch-backup"),
+            "/tmp/a.qwitch-backup"
+        );
+    }
+
+    #[test]
+    fn read_backup_file_bounded_rejects_empty_and_oversized_and_reads_normal() {
+        let dir = std::env::temp_dir().join(format!("qwitch-cmd-backup-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 空文件：按魔数缺失拒绝
+        let empty = dir.join("empty.qwitch-backup");
+        std::fs::write(&empty, b"").unwrap();
+        let err = read_backup_file_bounded(&empty).unwrap_err();
+        assert!(err.contains("ERR_BACKUP_INVALID_MAGIC"), "{err}");
+
+        // 正常文件：原样读回
+        let ok_file = dir.join("ok.qwitch-backup");
+        std::fs::write(&ok_file, b"hello").unwrap();
+        assert_eq!(read_backup_file_bounded(&ok_file).unwrap(), b"hello");
+
+        // 超过上限：拒绝（稀疏文件，不实际占用磁盘）
+        let big = dir.join("big.qwitch-backup");
+        let max_file_len = (LARGE_SNAPSHOT_MAX_CIPHER_BYTES
+            + crate::storage::backup::MAX_HEADER_BYTES
+            + 64) as u64;
+        let file = std::fs::File::create(&big).unwrap();
+        file.set_len(max_file_len + 1).unwrap();
+        let err = read_backup_file_bounded(&big).unwrap_err();
+        assert!(err.contains("ERR_BACKUP_PAYLOAD_TOO_LARGE"), "{err}");
+
+        // 不存在的文件：IO 错误
+        let err = read_backup_file_bounded(&dir.join("missing.qwitch-backup")).unwrap_err();
+        assert!(err.contains("ERR_BACKUP_IO"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

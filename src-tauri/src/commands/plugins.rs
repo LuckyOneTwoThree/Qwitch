@@ -1251,3 +1251,104 @@ pub async fn remove_external_plugin_cmd(
     .await
     .map_err(|e| format!("ERR_PLUGIN_BACKGROUND_TASK_FAILED|{e}"))?
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{AgentBindingOptions, AgentId};
+    use crate::storage::pools::StoredAgentBinding;
+
+    fn binding(
+        agent_id: &str,
+        mounted_pool_ids: Vec<String>,
+        status: AgentBindingStatus,
+    ) -> StoredAgentBinding {
+        StoredAgentBinding {
+            agent_id: AgentId::new(agent_id).expect("valid agent id"),
+            mounted_pool_ids,
+            default_model_key: None,
+            options: AgentBindingOptions::default(),
+            status,
+            last_hit_at: None,
+        }
+    }
+
+    #[test]
+    fn plugin_direction_normalization_rejects_unknown_direction() {
+        assert_eq!(normalize_plugin_direction("egress").unwrap(), "egress");
+        assert_eq!(normalize_plugin_direction("ingress").unwrap(), "ingress");
+        let err = normalize_plugin_direction("hybrid").unwrap_err();
+        assert!(
+            err.starts_with("ERR_PLUGIN_DIRECTION_UNKNOWN|hybrid"),
+            "{err}"
+        );
+        assert!(normalize_plugin_direction("").is_err());
+    }
+
+    #[test]
+    fn plugin_kind_and_source_wire_names_stay_stable() {
+        assert_eq!(kind_to_str(PluginKind::Egress), "egress");
+        assert_eq!(kind_to_str(PluginKind::Ingress), "ingress");
+        assert_eq!(kind_to_str(PluginKind::Hybrid), "hybrid");
+        assert_eq!(source_to_str(PluginSource::Builtin), "builtin");
+        assert_eq!(source_to_str(PluginSource::External), "external");
+    }
+
+    #[test]
+    fn binding_needs_unbind_tracks_mounted_pools_and_non_unbound_status() {
+        let dir = std::env::temp_dir().join(format!("qwitch-cmd-plugins-{}", uuid::Uuid::new_v4()));
+        let db = QwitchDatabase::open(&dir.join("qwitch.db")).expect("open temp db");
+        // 无绑定记录：无需还原
+        assert!(!binding_needs_unbind(&db, "claude_desktop").unwrap());
+
+        // 已绑定且挂载方案：需要先还原
+        db.upsert_agent_binding(&binding(
+            "claude_desktop",
+            vec!["pool-1".to_string()],
+            AgentBindingStatus::Bound,
+        ))
+        .unwrap();
+        assert!(binding_needs_unbind(&db, "claude_desktop").unwrap());
+
+        // 未挂载任何方案且状态为 Unbound：无需还原
+        db.upsert_agent_binding(&binding(
+            "opencode",
+            Vec::new(),
+            AgentBindingStatus::Unbound,
+        ))
+        .unwrap();
+        assert!(!binding_needs_unbind(&db, "opencode").unwrap());
+
+        // 未挂载方案但状态非 Unbound（如 drifted）：仍需先还原，避免留下半挂载配置
+        db.upsert_agent_binding(&binding(
+            "codex_desktop",
+            Vec::new(),
+            AgentBindingStatus::Drifted,
+        ))
+        .unwrap();
+        assert!(binding_needs_unbind(&db, "codex_desktop").unwrap());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_external_ingress_plugin_rejects_hybrid_and_ignores_egress() {
+        let egress: PluginManifest = serde_json::from_str(
+            r#"{"schemaVersion":2,"id":"demo_egress","name":"Demo","version":"1.0.0","kind":"egress","transport":"declarative"}"#,
+        )
+        .unwrap();
+        assert!(build_external_ingress_plugin(&egress).unwrap().is_none());
+
+        let hybrid: PluginManifest = serde_json::from_str(
+            r#"{"schemaVersion":2,"id":"demo_hybrid","name":"Demo","version":"1.0.0","kind":"hybrid","transport":"declarative"}"#,
+        )
+        .unwrap();
+        let err = build_external_ingress_plugin(&hybrid)
+            .err()
+            .expect("hybrid 入口插件必须被拒绝");
+        assert!(
+            err.starts_with("ERR_PLUGIN_HYBRID_UNSUPPORTED|demo_hybrid"),
+            "{err}"
+        );
+    }
+}

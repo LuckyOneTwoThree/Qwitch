@@ -1295,6 +1295,7 @@ fn windows_apps_alias_dir(local_app_data: &Path) -> PathBuf {
     local_app_data.join("Microsoft").join("WindowsApps")
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn normalize_windows_path_text(path: &Path) -> String {
     path.to_string_lossy()
         .replace('/', "\\")

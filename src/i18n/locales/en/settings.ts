@@ -70,6 +70,7 @@ export const settingsMessages = {
   "settings.clients.notDetected": "Install path not detected",
   "settings.clients.detectedApp": "Detected App:",
   "settings.clients.untrustedDetectedHint": "Found outside default install locations. Confirm trust to enable:",
+  "settings.clients.untrustedPendingTrust": "Awaiting trust confirmation",
   "settings.clients.trustAndUseBtn": "Trust & Enable",
   "settings.clients.sessionDir": "Session Dir:",
   "settings.clients.unknown": "Unknown",

@@ -1332,11 +1332,19 @@ export function SettingsView({
                             <div className="grid grid-cols-1 gap-1.5 text-label-xs text-zinc-500 @md:grid-cols-2 dark:text-zinc-400">
                               <div
                                 className="truncate"
-                                title={status?.executablePath ?? t("settings.clients.notDetected")}
+                                title={
+                                  status?.executablePath ??
+                                  (status?.detectedUntrustedPath
+                                    ? t("settings.clients.untrustedPendingTrust")
+                                    : t("settings.clients.notDetected"))
+                                }
                               >
                                 <span>{t("settings.clients.detectedApp")}</span>
                                 <span className="font-mono text-zinc-800 dark:text-zinc-200">
-                                  {status?.executablePath ?? t("settings.clients.notDetected")}
+                                  {status?.executablePath ??
+                                    (status?.detectedUntrustedPath
+                                      ? t("settings.clients.untrustedPendingTrust")
+                                      : t("settings.clients.notDetected"))}
                                 </span>
                               </div>
                               <div

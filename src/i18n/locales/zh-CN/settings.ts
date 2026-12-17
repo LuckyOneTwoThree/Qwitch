@@ -70,6 +70,7 @@ export const settingsMessages = {
   "settings.clients.notDetected": "未检测到安装路径",
   "settings.clients.detectedApp": "探测应用：",
   "settings.clients.untrustedDetectedHint": "已发现非默认目录的安装路径，确认信任后启用：",
+  "settings.clients.untrustedPendingTrust": "待确认信任",
   "settings.clients.trustAndUseBtn": "信任并启用",
   "settings.clients.sessionDir": "会话目录：",
   "settings.clients.unknown": "未知",

@@ -70,6 +70,7 @@ export const settingsMessages = {
   "settings.clients.notDetected": "未偵測到安裝路徑",
   "settings.clients.detectedApp": "探測應用：",
   "settings.clients.untrustedDetectedHint": "已發現非預設目錄的安裝路徑，確認信任後啟用：",
+  "settings.clients.untrustedPendingTrust": "待確認信任",
   "settings.clients.trustAndUseBtn": "信任並啟用",
   "settings.clients.sessionDir": "工作階段目錄：",
   "settings.clients.unknown": "未知",

@@ -11,6 +11,11 @@ on:
       - ".github/workflows/plugins-ci.yml"
   workflow_dispatch:
 
+# 同一分支连续推送插件改动时，取消旧运行，避免旧 run 占用 runner
+concurrency:
+  group: plugins-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   validate-and-package:
     name: Validate & package manifests
@@ -19,11 +24,11 @@ jobs:
       run:
         working-directory: qwitch-plugins
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: "22"
 
       - name: Validate manifests
         run: node scripts/validate-manifests.mjs
@@ -32,7 +37,7 @@ jobs:
         run: node scripts/package-plugins.mjs
 
       - name: Upload packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: qwitch-plugins-dist
           path: qwitch-plugins/dist/

@@ -16,6 +16,7 @@
     "docs:i18n": "node scripts/i18n-error-docs.mjs",
     "verify": "npm run lint && npm run audit:i18n && npm run audit:ui && npm run audit:docs && npm run docs:i18n:check && npm run test && npm run build",
     "verify:rust": "cd src-tauri && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --all-targets",
+    "verify:audit": "npm audit --omit=dev --audit-level=high && cargo audit --file src-tauri/Cargo.lock --ignore RUSTSEC-2024-0429",
     "verify:all": "npm run verify && npm run verify:rust",
     "docs:i18n:check": "node scripts/i18n-error-docs.mjs && (git diff --quiet docs/ERROR_CODES.md || (echo '[i18n] docs/ERROR_CODES.md 与词典不一致：脚本已重新生成，请 git add 该文件（暂存后本检查即通过）' && exit 1))"
   },

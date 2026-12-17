@@ -13,14 +13,20 @@ on:
         description: "Release tag name (e.g. v0.2.4)"
         required: true
 
+# 发版不可被取消；所有发版共用同一组串行排队（macOS 并发额度只有 1，
+# 两个 tag 同时发版会互相抢 runner），由后一次覆盖前一次的产物发布
+concurrency:
+  group: release-${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "npm"
@@ -134,10 +140,10 @@ jobs:
       CARGO_PROFILE_RELEASE_STRIP: "true"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "npm"
@@ -210,7 +216,7 @@ jobs:
           ls -lh dist-release-arm64/
 
       - name: Upload macOS arm64 artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-macos-arm64
           path: dist-release-arm64/*
@@ -253,7 +259,7 @@ jobs:
           ls -lh dist-release-x64/
 
       - name: Upload macOS x64 artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-macos-x64
           path: dist-release-x64/*
@@ -268,10 +274,10 @@ jobs:
       CARGO_PROFILE_RELEASE_STRIP: "true"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "npm"
@@ -315,7 +321,7 @@ jobs:
           ls -lh dist-release/
 
       - name: Upload Windows x64 artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-windows-x64
           path: dist-release/*
@@ -327,7 +333,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -359,7 +365,7 @@ jobs:
           cat changelog-section.md
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: release-assets

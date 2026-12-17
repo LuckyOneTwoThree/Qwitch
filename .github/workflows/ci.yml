@@ -9,7 +9,53 @@ on:
 permissions:
   contents: read
 
+# 同一分支/PR 上新的推送会取消仍在排队或运行中的旧 CI：
+# 该账号 macOS 并发额度只有 1，旧 run 不取消会长期占着 runner，
+# 表现为后一次推送的 macOS job 排队十几分钟甚至被取消。
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  # 与平台无关的前端门禁统一在 Linux 上跑一次，避免 macOS/Windows 各重复一遍：
+  # macOS 额度紧张，Windows 上重复跑只会拉长反馈时间。
+  frontend:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Audit production dependencies
+        # 与 release.yml 同口径：只卡 high/critical，低危传递依赖告警不拦门禁
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Frontend lint
+        run: npm run lint
+
+      - name: i18n & UI audits
+        run: npm run audit:i18n && npm run audit:ui
+
+      - name: Docs audit
+        run: npm run audit:docs
+
+      - name: Error code docs are up to date
+        run: npm run docs:i18n:check
+
+      - name: Frontend tests
+        run: npm test
+
+      - name: Build frontend
+        run: npm run build
+
   check:
     strategy:
       fail-fast: false
@@ -19,10 +65,10 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "npm"
@@ -39,27 +85,6 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm ci
-
-      - name: Audit production dependencies
-        run: npm audit --omit=dev
-
-      - name: Build frontend
-        run: npm run build
-
-      - name: Frontend lint
-        run: npm run lint
-
-      - name: i18n & UI audits
-        run: npm run audit:i18n && npm run audit:ui
-
-      - name: Docs audit
-        run: npm run audit:docs
-
-      - name: Error code docs are up to date
-        run: npm run docs:i18n && git diff --exit-code docs/ERROR_CODES.md
-
-      - name: Frontend tests
-        run: npm test
 
       - name: Shell script syntax check
         if: runner.os != 'Windows'
@@ -85,7 +110,7 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Shell script syntax check
         run: bash -n scripts/*.sh

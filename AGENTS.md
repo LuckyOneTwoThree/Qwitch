@@ -39,7 +39,10 @@ npm run verify:all                    # 一次跑完下面两段（前端 + Rust
 ```bash
 npm run verify                        # lint + i18n + UI + 文档审计 + 错误码文档 + 单测 + 构建
 npm run verify:rust                   # cargo fmt --check + clippy -D warnings + cargo test
+npm run verify:audit                  # npm audit（high/critical）+ cargo audit（需本机已装 cargo-audit）
 ```
+
+CI 的分工：前端门禁（lint / 审计 / 单测 / 构建）只在 Linux 上跑一次；Rust 门禁（fmt / clippy / test）与 Tauri 构建冒烟在 macOS 与 Windows 上各跑一次。`verify:audit` 对应 CI 的 `audit` job，需本机已安装 `cargo-audit`。
 
 改了词典就会改错误码文档：`npm run docs:i18n` 重新生成 `docs/ERROR_CODES.md` 并把它加进暂存区，`npm run verify` 会校验这一步没漏。
 

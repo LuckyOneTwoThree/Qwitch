@@ -435,7 +435,9 @@ pub(super) async fn relay_openai_chat_to_anthropic(
         // Anthropic 客户端：以 error 事件终止本轮，不伪造 message_delta/message_stop。
         // 但上游中断前已解析出的工具调用必须补发（否则整轮工具调用作废），
         // 只发 tool_use 的 block 帧、不发正常收尾。
-        let tools = st.tools.clone();
+        let mut tools = st.tools.clone();
+        tools.sort_by_key(|e| e.0);
+        tools.retain(|(_, _, name, _)| !name.trim().is_empty());
         for (_oi, id, name, args) in &tools {
             let bi = st.next_block;
             st.next_block += 1;
@@ -469,7 +471,9 @@ pub(super) async fn relay_openai_chat_to_anthropic(
         .await?;
         return Ok(StreamOutcome::aborted(st.usage, err).with_timing(st.timing));
     }
-    let tools = st.tools.clone();
+    let mut tools = st.tools.clone();
+    tools.sort_by_key(|e| e.0);
+    tools.retain(|(_, _, name, _)| !name.trim().is_empty());
     for (idx, (_oi, id, name, args)) in tools.iter().enumerate() {
         let id = if id.is_empty() {
             format!("call_{idx}")
@@ -721,7 +725,9 @@ pub(super) async fn relay_anthropic_to_openai_chat(
     if let Some(err) = upstream_interrupted {
         // OpenAI Chat 客户端：以兼容的 error 块终止，不伪造 finish_reason 正常收尾。
         // 但中断前已解析出的工具调用必须先补发（finish_reason 仍保持 null，交由后续 error 终止）。
-        let tools = st.tools.clone();
+        let mut tools = st.tools.clone();
+        tools.sort_by_key(|e| e.0);
+        tools.retain(|(_, _, name, _)| !name.trim().is_empty());
         for (i, (_bi, tid, name, args)) in tools.iter().enumerate() {
             let tid = tool_call_id_or_index(tid, i);
             let first = json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{"tool_calls":[{"index":i,"id":tid,"type":"function","function":{"name":name,"arguments":""}}]},"finish_reason":null}]});
@@ -741,7 +747,9 @@ pub(super) async fn relay_anthropic_to_openai_chat(
         // 信号，跟在 error 后面会让部分客户端把截断内容当完整回合落历史。
         return Ok(StreamOutcome::aborted(st.usage, err).with_timing(st.timing));
     }
-    let tools = st.tools.clone();
+    let mut tools = st.tools.clone();
+    tools.sort_by_key(|e| e.0);
+    tools.retain(|(_, _, name, _)| !name.trim().is_empty());
     for (i, (_bi, tid, name, args)) in tools.iter().enumerate() {
         let tid = tool_call_id_or_index(tid, i);
         let first = json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{"tool_calls":[{"index":i,"id":tid,"type":"function","function":{"name":name,"arguments":""}}]},"finish_reason":null}]});
@@ -957,6 +965,9 @@ pub(super) async fn responses_emit_tools(
 ) -> std::io::Result<()> {
     st.tools.sort_by_key(|e| e.0);
     for (i, (_idx, call_id, name, args)) in st.tools.iter().enumerate() {
+        if name.trim().is_empty() {
+            continue;
+        }
         // 上游部分兼容层只回参数、不回 id：空 call_id 会让客户端工具调用无法配对。
         let call_id = tool_call_id_or_index(call_id, i);
         let fc_id = format!("fc_{i}_{}", st.resp_id);
@@ -1043,12 +1054,11 @@ pub(super) async fn responses_finish(
             st.finish_reason.clone().unwrap_or_else(|| "stop".into())
         },
         usage: IrUsage {
-            input_tokens: st
-                .usage
-                .input
-                .saturating_add(st.usage.cache_read)
-                .saturating_add(st.usage.cache_write),
+            input_tokens: st.usage.input,
             output_tokens: st.usage.output,
+            cache_read_tokens: st.usage.cache_read,
+            cache_write_tokens: st.usage.cache_write,
+            reasoning_tokens: st.usage.reasoning,
             ..Default::default()
         },
     };

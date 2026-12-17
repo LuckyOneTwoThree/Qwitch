@@ -40,6 +40,18 @@ pub fn egress() -> Arc<dyn EgressTransport> {
     Arc::new(GithubCopilotEgress)
 }
 
+fn exchange_lock_for(account_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::OnceLock::new();
+    let map_lock = LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let mut map = map_lock.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        map.entry(account_id.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+
 async fn resolve_copilot_cred(
     member: &PoolMember,
     cred: &CredentialEnvelope,
@@ -50,16 +62,36 @@ async fn resolve_copilot_cred(
     };
 
     let oauth_fp = token_fingerprint(&oauth_token);
-    let now = Utc::now().timestamp();
-    {
-        let guard = token_cache().read().await;
-        if let Some(cached) = guard.get(&member.account_id) {
+    let check_cache =
+        |cached: &CachedCopilotToken, now: i64| -> Option<(CredentialEnvelope, String)> {
             if cached.oauth_fingerprint == oauth_fp && cached.expires_at_secs - now > 60 {
                 let mut cloned = cred.clone();
                 if let CredentialPayload::Token { access_token, .. } = &mut cloned.payload {
                     *access_token = cached.token.clone();
                 }
-                return Ok((cloned, format!("{}/chat/completions#", cached.api_base)));
+                return Some((cloned, format!("{}/chat/completions#", cached.api_base)));
+            }
+            None
+        };
+
+    let now = Utc::now().timestamp();
+    {
+        let guard = token_cache().read().await;
+        if let Some(cached) = guard.get(&member.account_id) {
+            if let Some(hit) = check_cache(cached, now) {
+                return Ok(hit);
+            }
+        }
+    }
+
+    let lock = exchange_lock_for(&member.account_id);
+    let _singleflight = lock.lock().await;
+    let now_after = Utc::now().timestamp();
+    {
+        let guard = token_cache().read().await;
+        if let Some(cached) = guard.get(&member.account_id) {
+            if let Some(hit) = check_cache(cached, now_after) {
+                return Ok(hit);
             }
         }
     }

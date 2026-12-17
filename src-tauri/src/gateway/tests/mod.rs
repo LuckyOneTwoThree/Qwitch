@@ -5132,3 +5132,56 @@ fn frame_has_token_delta_detects_content_across_protocols() {
         WireProtocolKind::OpenaiResponses
     ));
 }
+
+#[tokio::test]
+async fn http_ingress_rejects_duplicate_host_and_te_cl_conflict_with_400() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let dir = std::env::temp_dir().join(format!("qwitch-gw-hdr-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Arc::new(QwitchDatabase::open(&dir.join("qwitch.db")).unwrap());
+    let runtime = Arc::new(GatewayRuntime::new());
+    let adapters = Arc::new(HashMap::new());
+    let token = crate::agent_wiring::agent_token(TargetAgentId::Opencode);
+
+    for raw_req in [
+        format!(
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:8187\r\nHost: 127.0.0.1:8187\r\nAuthorization: Bearer {token}\r\nContent-Length: 2\r\n\r\n{{}}"
+        ),
+        format!(
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:8187\r\nAuthorization: Bearer {token}\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n0\r\n\r\n"
+        ),
+        format!(
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:8187\r\nAuthorization: Bearer {token}\r\nTransfer-Encoding: chunked\r\n\r\nZZZZ\r\n\r\n"
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let rt_c = Arc::clone(&runtime);
+        let db_c = Arc::clone(&db);
+        let ad_c = Arc::clone(&adapters);
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _ = super::http_ingress::handle_http_connection(
+                stream,
+                rt_c,
+                db_c,
+                [0u8; 32],
+                ad_c,
+            )
+            .await;
+        });
+
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(raw_req.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        let _ = client.read_to_end(&mut resp).await;
+        let resp_str = String::from_utf8_lossy(&resp);
+        assert!(
+            resp_str.starts_with("HTTP/1.1 400 Bad Request"),
+            "expected 400 Bad Request, got: {resp_str}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

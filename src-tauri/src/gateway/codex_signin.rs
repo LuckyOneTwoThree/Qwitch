@@ -195,9 +195,10 @@ pub(super) async fn forward_codex_own_signin_request(
                         "type": "error",
                         "error": { "type": "api_error", "message": SSE_IDLE_TIMEOUT_MESSAGE }
                     });
+                    let prefix = if at_frame_boundary { "" } else { "\n\n" };
                     let _ = write_client_frame(
                         stream,
-                        format!("event: error\ndata: {frame}\n\n").as_bytes(),
+                        format!("{prefix}event: error\ndata: {frame}\n\n").as_bytes(),
                     )
                     .await;
                     break;
@@ -214,7 +215,17 @@ pub(super) async fn forward_codex_own_signin_request(
                         idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
                         total = total.saturating_add(chunk.len());
                         if total as u64 > MAX_UPSTREAM_BODY {
-                            break;
+                            let frame = json!({
+                                "type": "error",
+                                "error": { "type": "api_error", "message": "Upstream stream exceeded maximum allowed size" }
+                            });
+                            let prefix = if at_frame_boundary { "" } else { "\n\n" };
+                            let _ = write_client_frame(
+                                stream,
+                                format!("{prefix}event: error\ndata: {frame}\n\n").as_bytes(),
+                            )
+                            .await;
+                            return Err("ERR_GATEWAY_CODEX_UPSTREAM_FAILED|stream exceeded maximum allowed size".to_string());
                         }
                         if write_client_frame(stream, &chunk).await.is_err() {
                             break;
@@ -227,9 +238,10 @@ pub(super) async fn forward_codex_own_signin_request(
                             "type": "error",
                             "error": { "type": "api_error", "message": format!("Upstream stream interrupted: {}", format_reqwest_error_chain(e)) }
                         });
+                        let prefix = if at_frame_boundary { "" } else { "\n\n" };
                         let _ = write_client_frame(
                             stream,
-                            format!("event: error\ndata: {frame}\n\n").as_bytes(),
+                            format!("{prefix}event: error\ndata: {frame}\n\n").as_bytes(),
                         )
                         .await;
                         break;

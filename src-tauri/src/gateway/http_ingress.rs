@@ -138,12 +138,12 @@ pub(super) async fn read_chunked_body(
         let size_str = size_line.trim().split(';').next().unwrap_or("").trim();
         if size_str.is_empty() {
             return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
+                std::io::ErrorKind::InvalidInput,
                 "empty chunk size",
             ));
         }
         let size = usize::from_str_radix(size_str, 16).map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid chunk size")
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid chunk size")
         })?;
         if size == 0 {
             break;
@@ -210,6 +210,9 @@ pub(super) async fn handle_http_connection(
     let mut headers: HashMap<String, String> = HashMap::new();
     let mut content_len: usize = 0;
     let mut seen_content_length = false;
+    let mut seen_host = false;
+    let mut seen_transfer_encoding = false;
+    let mut sec_fetch_cross_site = false;
     let mut header_bytes = request_line.len();
     loop {
         let mut line = String::new();
@@ -246,9 +249,36 @@ pub(super) async fn handle_http_connection(
             break;
         }
         if let Some((k, v)) = trimmed.split_once(':') {
+            // 仅在此处解析单条 header；TE+CL 冲突在循环结束后统一拒为 400。
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim().to_string();
-            if key == "content-length" {
+            if key == "host" {
+                if seen_host {
+                    return write_http_response(
+                        stream_from_reader(reader),
+                        "400 Bad Request",
+                        "application/json",
+                        br#"{"error":"Duplicate Host header"}"#,
+                        &[],
+                    )
+                    .await;
+                }
+                seen_host = true;
+            } else if key == "transfer-encoding" {
+                if seen_transfer_encoding {
+                    return write_http_response(
+                        stream_from_reader(reader),
+                        "400 Bad Request",
+                        "application/json",
+                        br#"{"error":"Duplicate Transfer-Encoding header"}"#,
+                        &[],
+                    )
+                    .await;
+                }
+                seen_transfer_encoding = true;
+            } else if key == "sec-fetch-site" && val.eq_ignore_ascii_case("cross-site") {
+                sec_fetch_cross_site = true;
+            } else if key == "content-length" {
                 if seen_content_length {
                     return write_http_response(
                         stream_from_reader(reader),
@@ -276,6 +306,17 @@ pub(super) async fn handle_http_connection(
         }
     }
 
+    if seen_transfer_encoding && seen_content_length {
+        return write_http_response(
+            stream_from_reader(reader),
+            "400 Bad Request",
+            "application/json",
+            br#"{"error":"Conflicting Transfer-Encoding and Content-Length"}"#,
+            &[],
+        )
+        .await;
+    }
+
     // 环回安全校验：防 DNS Rebinding 与浏览器跨站注入
     let host_hdr = headers.get("host").map(String::as_str).unwrap_or("");
     if !is_valid_loopback_host(host_hdr) {
@@ -289,10 +330,7 @@ pub(super) async fn handle_http_connection(
         .await;
     }
     let has_browser_origin = headers.contains_key("origin");
-    let cross_site = headers
-        .get("sec-fetch-site")
-        .is_some_and(|s| s.eq_ignore_ascii_case("cross-site"));
-    if has_browser_origin || cross_site {
+    if has_browser_origin || sec_fetch_cross_site {
         return write_http_response(
             stream_from_reader(reader),
             "403 Forbidden",
@@ -355,6 +393,16 @@ pub(super) async fn handle_http_connection(
     let body_bytes: Vec<u8> = if is_chunked {
         match read_chunked_body(&mut reader).await {
             Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+                return write_http_response(
+                    stream_from_reader(reader),
+                    "400 Bad Request",
+                    "application/json",
+                    br#"{"error":"Malformed chunked body"}"#,
+                    &[],
+                )
+                .await;
+            }
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
                 return write_http_response(
                     stream_from_reader(reader),
@@ -457,7 +505,7 @@ pub(super) async fn handle_http_connection(
             .filter(|p| ids.iter().any(|id| id == &p.id))
             .cloned()
             .collect(),
-        None => pools.clone(),
+        None => pools.to_vec(),
     };
 
     if method == "GET" && path == "/v1/models" {
@@ -1397,28 +1445,29 @@ pub(super) async fn handle_http_connection(
                                     if let Some(adapter) =
                                         crate::plugins::global_tool_adapter(&cand.tool_id)
                                     {
-                                        let _backup_read_guard = match runtime.backup_rwlock() {
-                                            Some(rw) => Some(rw.read().await),
-                                            None => None,
-                                        };
                                         let lock = runtime.refresh_lock_for(&cand.account_id);
                                         let guard = lock.lock().await;
                                         let prev_json = serde_json::to_value(&cred).ok();
                                         let mut already_refreshed = false;
-                                        let account_id = cand.account_id.clone();
-                                        if let Ok((_, fresh)) = db_call(&db, move |db| {
-                                            db.get_account_credential(&master_key, &account_id)
-                                        })
-                                        .await
                                         {
-                                            if serde_json::to_value(&fresh).ok() != prev_json {
-                                                cred = fresh;
-                                                already_refreshed = true;
+                                            let _backup_read_guard = match runtime.backup_rwlock() {
+                                                Some(rw) => Some(rw.read().await),
+                                                None => None,
+                                            };
+                                            let account_id = cand.account_id.clone();
+                                            if let Ok((_, fresh)) = db_call(&db, move |db| {
+                                                db.get_account_credential(&master_key, &account_id)
+                                            })
+                                            .await
+                                            {
+                                                if serde_json::to_value(&fresh).ok() != prev_json {
+                                                    cred = fresh;
+                                                    already_refreshed = true;
+                                                }
                                             }
                                         }
                                         if already_refreshed {
                                             drop(guard);
-                                            drop(_backup_read_guard);
                                             attempts.push(RoutingAttempt {
                                                 account_label: cand.label.clone(),
                                                 tool_id: cand.tool_id.clone(),
@@ -1440,9 +1489,14 @@ pub(super) async fn handle_http_connection(
                                             .await;
                                             continue;
                                         }
+                                        // 外部 OAuth 刷新网络请求不持有 backup_rwlock，避免写优先的备份请求被慢网络阻塞
                                         let refreshed_res =
                                             adapter.force_refresh_credential(&cred).await;
                                         if let Ok(Some(refreshed)) = refreshed_res {
+                                            let _backup_read_guard = match runtime.backup_rwlock() {
+                                                Some(rw) => Some(rw.read().await),
+                                                None => None,
+                                            };
                                             // 刷新成功但落库失败时，内存用的是新令牌、库里还是旧的。
                                             // 若上游已轮换 refreshToken，重启后下次刷新会直接失败（账号永久失效），
                                             // 所以必须留痕，不能静默丢弃。
@@ -1458,6 +1512,7 @@ pub(super) async fn handle_http_connection(
                                             })
                                             .await
                                             .err();
+                                            drop(_backup_read_guard);
                                             if let Some(e) = &bind_err {
                                                 eprintln!(
                                                 "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
@@ -1483,7 +1538,6 @@ pub(super) async fn handle_http_connection(
                                             }
                                             cred = refreshed;
                                             drop(guard);
-                                            drop(_backup_read_guard);
                                             attempts.push(RoutingAttempt {
                                             account_label: cand.label.clone(),
                                             tool_id: cand.tool_id.clone(),
@@ -1515,7 +1569,7 @@ pub(super) async fn handle_http_connection(
                                 }
                                 let account_id = cand.account_id.clone();
                                 let _ = db_call(&db, move |db| {
-                                    db.update_account_status(
+                                    db.update_account_status_if_not_disabled(
                                         &account_id,
                                         crate::domain::AccountStatus::Expired,
                                     )
@@ -1536,6 +1590,24 @@ pub(super) async fn handle_http_connection(
                                     ),
                                 });
                                 break;
+                            } else if moderation_retries < 1
+                                && is_doubao_moderation_block(code, &body_txt)
+                            {
+                                moderation_retries += 1;
+                                let jitter =
+                                    u64::from(cand.label.as_bytes().first().copied().unwrap_or(0))
+                                        % 700;
+                                tokio::time::sleep(std::time::Duration::from_millis(1500 + jitter))
+                                    .await;
+                                stream_res = send_upstream_stream(
+                                    cand,
+                                    &cred,
+                                    &ir_req,
+                                    &plan.effective_model,
+                                    Some(&auth_patch_tx),
+                                )
+                                .await;
+                                continue;
                             } else {
                                 attempts.push(RoutingAttempt {
                                     account_label: cand.label.clone(),
@@ -1590,178 +1662,151 @@ pub(super) async fn handle_http_connection(
                 cand.account_id.clone(),
                 cand.tool_id.clone(),
             );
-            let mut res = call_upstream_member(
-                cand,
-                &cred,
-                &ir_req,
-                &plan.effective_model,
-                Some(&auth_patch_tx),
-            )
-            .await;
-            // 先还原 2xx 错误体，再判「是否需要单飞刷新」——顺序反了就会漏掉
-            // 「HTTP 200 + 鉴权错误体」这种上游（见 normalize_success_body_error 注释）。
-            normalize_success_body_error(&mut res);
+            let mut did_auth_refresh = false;
+            let mut transient_retried = false;
+            let res = loop {
+                let mut attempt_res = call_upstream_member(
+                    cand,
+                    &cred,
+                    &ir_req,
+                    &plan.effective_model,
+                    Some(&auth_patch_tx),
+                )
+                .await;
+                // 先还原 2xx 错误体，再判「是否需要单飞刷新」——顺序反了就会漏掉
+                // 「HTTP 200 + 鉴权错误体」这种上游（见 normalize_success_body_error 注释）。
+                normalize_success_body_error(&mut attempt_res);
 
-            if let Ok((code, ref body_txt)) = res {
-                if is_auth_expired_response(code, body_txt)
-                    && pool.auto_refresh_on_401
-                    && !crate::domain::is_api_provider_tool_id(&cand.tool_id)
-                    && cand.tool_id != "custom_api_key"
-                    && !db_call(&db, |db| {
-                        Ok::<_, String>(crate::commands::is_migration_frozen(db))
-                    })
-                    .await
-                    .unwrap_or(false)
-                {
-                    if let Some(adapter) = crate::plugins::global_tool_adapter(&cand.tool_id) {
-                        let _backup_read_guard = match runtime.backup_rwlock() {
-                            Some(rw) => Some(rw.read().await),
-                            None => None,
-                        };
-                        let lock = runtime.refresh_lock_for(&cand.account_id);
-                        let guard = lock.lock().await;
-                        let prev_json = serde_json::to_value(&cred).ok();
-                        let mut already_refreshed = false;
-                        let account_id = cand.account_id.clone();
-                        if let Ok((_, fresh)) = db_call(&db, move |db| {
-                            db.get_account_credential(&master_key, &account_id)
+                if let Ok((code, ref body_txt)) = attempt_res {
+                    if !did_auth_refresh
+                        && is_auth_expired_response(code, body_txt)
+                        && pool.auto_refresh_on_401
+                        && !crate::domain::is_api_provider_tool_id(&cand.tool_id)
+                        && cand.tool_id != "custom_api_key"
+                        && !db_call(&db, |db| {
+                            Ok::<_, String>(crate::commands::is_migration_frozen(db))
                         })
                         .await
-                        {
-                            if serde_json::to_value(&fresh).ok() != prev_json {
-                                cred = fresh;
-                                already_refreshed = true;
-                            }
-                        }
-                        if already_refreshed {
-                            drop(guard);
-                            drop(_backup_read_guard);
-                            attempts.push(RoutingAttempt {
-                                account_label: cand.label.clone(),
-                                tool_id: cand.tool_id.clone(),
-                                model: plan.effective_model.clone(),
-                                tier: Some(cand.tier),
-                                outcome: RoutingAttemptOutcome::Refreshed401,
-                                latency_ms: t_hop.elapsed().as_millis() as u64,
-                                detail: "ERR_GATEWAY_AUTH_REUSE".into(),
-                            });
-                            res = call_upstream_member(
-                                cand,
-                                &cred,
-                                &ir_req,
-                                &plan.effective_model,
-                                Some(&auth_patch_tx),
-                            )
-                            .await;
-                            normalize_success_body_error(&mut res);
-                        } else if let Ok(Some(refreshed)) =
-                            adapter.force_refresh_credential(&cred).await
-                        {
-                            // 同上：落库失败必须留痕，否则上游轮换 refreshToken 后账号会永久失效。
-                            let account_id = cand.account_id.clone();
-                            let refreshed_for_db = refreshed.clone();
-                            let bind_err = db_call(&db, move |db| {
-                                db.bind_account_credential(
-                                    &master_key,
-                                    &account_id,
-                                    None,
-                                    &refreshed_for_db,
-                                )
-                            })
-                            .await
-                            .err();
-                            if let Some(e) = &bind_err {
-                                eprintln!(
-                                "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
-                                cand.account_id
-                            );
+                        .unwrap_or(false)
+                    {
+                        did_auth_refresh = true;
+                        if let Some(adapter) = crate::plugins::global_tool_adapter(&cand.tool_id) {
+                            let lock = runtime.refresh_lock_for(&cand.account_id);
+                            let guard = lock.lock().await;
+                            let prev_json = serde_json::to_value(&cred).ok();
+                            let mut already_refreshed = false;
+                            {
+                                let _backup_read_guard = match runtime.backup_rwlock() {
+                                    Some(rw) => Some(rw.read().await),
+                                    None => None,
+                                };
                                 let account_id = cand.account_id.clone();
-                                let tool_id = cand.tool_id.clone();
-                                let detail = format!(
-                                    "{} 刷新后的凭据落库失败（本次请求已用新令牌，重启后会回退旧令牌）：{e}",
-                                    cand.label
-                                );
-                                db_best_effort(&db, "append_action_log", move |db| {
-                                    db.append_action_log(
-                                        Some(&account_id),
-                                        &tool_id,
-                                        "gateway_refresh",
-                                        "failed",
-                                        Some(&crate::domain::UnifiedErrorCode::InternalError),
-                                        &detail,
+                                if let Ok((_, fresh)) = db_call(&db, move |db| {
+                                    db.get_account_credential(&master_key, &account_id)
+                                })
+                                .await
+                                {
+                                    if serde_json::to_value(&fresh).ok() != prev_json {
+                                        cred = fresh;
+                                        already_refreshed = true;
+                                    }
+                                }
+                            }
+                            if already_refreshed {
+                                drop(guard);
+                                attempts.push(RoutingAttempt {
+                                    account_label: cand.label.clone(),
+                                    tool_id: cand.tool_id.clone(),
+                                    model: plan.effective_model.clone(),
+                                    tier: Some(cand.tier),
+                                    outcome: RoutingAttemptOutcome::Refreshed401,
+                                    latency_ms: t_hop.elapsed().as_millis() as u64,
+                                    detail: "ERR_GATEWAY_AUTH_REUSE".into(),
+                                });
+                                continue;
+                            }
+                            if let Ok(Some(refreshed)) =
+                                adapter.force_refresh_credential(&cred).await
+                            {
+                                let _backup_read_guard = match runtime.backup_rwlock() {
+                                    Some(rw) => Some(rw.read().await),
+                                    None => None,
+                                };
+                                // 同上：落库失败必须留痕，否则上游轮换 refreshToken 后账号会永久失效。
+                                let account_id = cand.account_id.clone();
+                                let refreshed_for_db = refreshed.clone();
+                                let bind_err = db_call(&db, move |db| {
+                                    db.bind_account_credential(
+                                        &master_key,
+                                        &account_id,
+                                        None,
+                                        &refreshed_for_db,
                                     )
                                 })
-                                .await;
+                                .await
+                                .err();
+                                drop(_backup_read_guard);
+                                if let Some(e) = &bind_err {
+                                    eprintln!(
+                                    "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
+                                    cand.account_id
+                                );
+                                    let account_id = cand.account_id.clone();
+                                    let tool_id = cand.tool_id.clone();
+                                    let detail = format!(
+                                        "{} 刷新后的凭据落库失败（本次请求已用新令牌，重启后会回退旧令牌）：{e}",
+                                        cand.label
+                                    );
+                                    db_best_effort(&db, "append_action_log", move |db| {
+                                        db.append_action_log(
+                                            Some(&account_id),
+                                            &tool_id,
+                                            "gateway_refresh",
+                                            "failed",
+                                            Some(&crate::domain::UnifiedErrorCode::InternalError),
+                                            &detail,
+                                        )
+                                    })
+                                    .await;
+                                }
+                                cred = refreshed;
+                                drop(guard);
+                                attempts.push(RoutingAttempt {
+                                    account_label: cand.label.clone(),
+                                    tool_id: cand.tool_id.clone(),
+                                    model: plan.effective_model.clone(),
+                                    tier: Some(cand.tier),
+                                    outcome: RoutingAttemptOutcome::Refreshed401,
+                                    latency_ms: t_hop.elapsed().as_millis() as u64,
+                                    detail: if bind_err.is_some() {
+                                        "401 单飞强制刷新凭据成功，但回写加密库失败（已留痕）"
+                                            .into()
+                                    } else {
+                                        "401 单飞强制刷新凭据并回写加密库".into()
+                                    },
+                                });
+                                continue;
                             }
-                            cred = refreshed;
-                            drop(guard);
-                            drop(_backup_read_guard);
-                            attempts.push(RoutingAttempt {
-                                account_label: cand.label.clone(),
-                                tool_id: cand.tool_id.clone(),
-                                model: plan.effective_model.clone(),
-                                tier: Some(cand.tier),
-                                outcome: RoutingAttemptOutcome::Refreshed401,
-                                latency_ms: t_hop.elapsed().as_millis() as u64,
-                                detail: if bind_err.is_some() {
-                                    "401 单飞强制刷新凭据成功，但回写加密库失败（已留痕）".into()
-                                } else {
-                                    "401 单飞强制刷新凭据并回写加密库".into()
-                                },
-                            });
-                            res = call_upstream_member(
-                                cand,
-                                &cred,
-                                &ir_req,
-                                &plan.effective_model,
-                                Some(&auth_patch_tx),
-                            )
-                            .await;
-                            normalize_success_body_error(&mut res);
                         }
                     }
-                }
-            }
 
-            if let Err(e) = &res {
-                if is_transient_transport_error(e) {
-                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                    res = call_upstream_member(
-                        cand,
-                        &cred,
-                        &ir_req,
-                        &plan.effective_model,
-                        Some(&auth_patch_tx),
-                    )
-                    .await;
-                    normalize_success_body_error(&mut res);
+                    if moderation_retries < 1 && is_doubao_moderation_block(code, body_txt) {
+                        moderation_retries += 1;
+                        let jitter =
+                            u64::from(cand.label.as_bytes().first().copied().unwrap_or(0)) % 700;
+                        tokio::time::sleep(std::time::Duration::from_millis(1500 + jitter)).await;
+                        continue;
+                    }
+                } else if let Err(e) = &attempt_res {
+                    if !transient_retried && is_transient_transport_error(e) {
+                        transient_retried = true;
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        continue;
+                    }
                 }
-            }
 
-            // 豆包侧是**概率性**内容审核：同一账号、同一句话原样重发往往直接通过
-            // （真机证据：第一次被拦、重发通过）。先在同一账号上补一次重试，
-            // 再交给号池换号——否则单账号池会被一次误判直接判死。
-            // 重试预算按请求计（不是按候选计）：N 个候选全被拦时不至于打 2N 次上游。
-            if let Ok((code, body_txt)) = &res {
-                if moderation_retries < 1 && is_doubao_moderation_block(*code, body_txt) {
-                    moderation_retries += 1;
-                    // 间隔不能太短：上游对「同账号 + 同内容」的审核结论有短期缓存，
-                    // 400ms 内原样重发大概率再撞同一条判定。1.5s + 抖动既跨过一个典型
-                    // 判定窗口，又不让并发请求在同一时刻集体重放。
-                    let jitter =
-                        u64::from(cand.label.as_bytes().first().copied().unwrap_or(0)) % 700;
-                    tokio::time::sleep(std::time::Duration::from_millis(1500 + jitter)).await;
-                    res = call_upstream_member(
-                        cand,
-                        &cred,
-                        &ir_req,
-                        &plan.effective_model,
-                        Some(&auth_patch_tx),
-                    )
-                    .await;
-                    normalize_success_body_error(&mut res);
-                }
-            }
+                break attempt_res;
+            };
 
             match res {
                 Ok((code, body_txt)) if (200..300).contains(&code) => {
@@ -1843,7 +1888,10 @@ pub(super) async fn handle_http_connection(
                     // 永久性鉴权失败（401 / 华为云 APIG.0301）：标记当前账号过期后继续 Failover 下一健康备号。
                     let account_id = cand.account_id.clone();
                     let _ = db_call(&db, move |db| {
-                        db.update_account_status(&account_id, crate::domain::AccountStatus::Expired)
+                        db.update_account_status_if_not_disabled(
+                            &account_id,
+                            crate::domain::AccountStatus::Expired,
+                        )
                     })
                     .await;
                     runtime.invalidate_routing_snapshot();

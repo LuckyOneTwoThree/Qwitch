@@ -341,6 +341,7 @@ pub fn parse_gh_hosts_yml(raw: &str) -> Option<CredentialEnvelope> {
 
 fn read_gh_cli_token() -> Option<CredentialEnvelope> {
     let mut cmd = std::process::Command::new("gh");
+    crate::platform::hide_console_std(&mut cmd);
     cmd.args(["auth", "token", "--hostname", "github.com"]);
     let output =
         crate::platform::run_command_with_timeout(cmd, std::time::Duration::from_secs(5)).ok()?;

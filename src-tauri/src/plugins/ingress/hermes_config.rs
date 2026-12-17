@@ -1058,6 +1058,17 @@ fn extract_model_entry(raw: &str, key: &str) -> Option<(Vec<String>, usize)> {
         .find(|s| s.key.as_deref() == Some("model"))?;
     let (_, value, _) = header_parts(section).ok()?;
     if !value_is_null_or_empty(&value) {
+        if let Some(inner) = inline_flow_mapping(&value) {
+            if let Ok(pairs) = parse_flow_mapping_pairs(inner) {
+                if let Some((_, val)) = pairs.into_iter().find(|(k, _)| k == key) {
+                    return Some((vec![format!("  {key}: {val}")], 2));
+                }
+            }
+            return None;
+        }
+        if key == "default" {
+            return Some((vec![format!("  default: {value}")], 2));
+        }
         return None;
     }
     let body = section.lines[1..].to_vec();
@@ -1425,5 +1436,20 @@ mod tests {
         assert!(is_empty_shell("\n\n---\n"));
         assert!(is_empty_shell("{}\n"));
         assert!(!is_empty_shell("# comment\n"));
+    }
+
+    #[test]
+    fn restore_preserves_scalar_and_inline_flow_model_syntax() {
+        let cur = "providers:\n  qwitch:\n    name: Qwitch\nmodel:\n  provider: qwitch\n  default: \"workbuddy/m1\"\n";
+
+        let scalar_orig = "model: claude-3-5-sonnet\n";
+        let out_scalar = strip_qwitch_and_restore_model(cur, Some(scalar_orig)).expect("scalar");
+        assert!(out_scalar.contains("default: claude-3-5-sonnet"));
+        assert!(!out_scalar.contains("provider: qwitch"));
+
+        let flow_orig = "model: {provider: nous, default: \"old-model\"}\n";
+        let out_flow = strip_qwitch_and_restore_model(cur, Some(flow_orig)).expect("flow");
+        assert!(out_flow.contains("provider: nous"));
+        assert!(out_flow.contains("default: \"old-model\""));
     }
 }

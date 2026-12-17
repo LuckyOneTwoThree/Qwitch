@@ -1515,6 +1515,8 @@ impl ToolAdapter for WorkBuddyAdapter {
         }
         if let Some(rt) = decrypted_fields
             .get("refreshToken")
+            .map(String::as_str)
+            .or_else(|| sess.pointer("/auth/refreshToken").and_then(|v| v.as_str()))
             .filter(|s| !s.trim().is_empty())
         {
             files.insert(

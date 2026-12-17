@@ -99,11 +99,17 @@ pub fn parse_claude_credentials_json(raw: &str) -> Result<CredentialEnvelope, Ad
     let sub_type = non_empty_str(oauth.get("subscriptionType"));
     let rate_tier = non_empty_str(oauth.get("rateLimitTier"));
 
-    let uid = hash_uid(refresh_token.as_deref().unwrap_or(&access_token));
+    let explicit_uid = non_empty_str(doc.get("qwitchAccountUid"));
+    let uid = explicit_uid
+        .clone()
+        .unwrap_or_else(|| hash_uid(refresh_token.as_deref().unwrap_or(&access_token)));
     let display_name = sub_type.clone().or_else(|| rate_tier.clone());
 
     let mut extra = HashMap::new();
     extra.insert("raw_credentials_json".to_string(), trimmed.to_string());
+    if let Some(eu) = explicit_uid {
+        extra.insert("qwitch_account_uid".to_string(), eu);
+    }
     if let Some(sub) = sub_type {
         extra.insert("subscription_type".to_string(), sub);
     }
@@ -486,6 +492,15 @@ fn build_credentials_json_bytes(cred: &CredentialEnvelope) -> Result<Vec<u8>, Ad
             .get("raw_credentials_json")
             .filter(|s| !s.trim().is_empty())
         {
+            if let Ok(mut doc) = serde_json::from_str::<Value>(raw) {
+                if let Some(obj) = doc.as_object_mut() {
+                    obj.insert("qwitchAccountUid".into(), Value::String(cred.uid.clone()));
+                    return serde_json::to_vec_pretty(&doc).map_err(|e| AdapterError::Unified {
+                        code: UnifiedErrorCode::InternalError,
+                        message: e.to_string(),
+                    });
+                }
+            }
             return Ok(raw.as_bytes().to_vec());
         }
         let mut oauth = serde_json::Map::new();
@@ -496,7 +511,10 @@ fn build_credentials_json_bytes(cred: &CredentialEnvelope) -> Result<Vec<u8>, Ad
         if let Some(exp) = expires_at {
             oauth.insert("expiresAt".into(), json!(exp));
         }
-        let doc = json!({ "claudeAiOauth": Value::Object(oauth) });
+        let doc = json!({
+            "qwitchAccountUid": cred.uid,
+            "claudeAiOauth": Value::Object(oauth),
+        });
         serde_json::to_vec_pretty(&doc).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
             message: e.to_string(),
@@ -510,13 +528,24 @@ fn build_credentials_json_bytes(cred: &CredentialEnvelope) -> Result<Vec<u8>, Ad
 }
 
 #[cfg(target_os = "macos")]
-fn write_macos_claude_keychain(raw_json: &str) {
+fn write_macos_claude_keychain(raw_json: &str) -> Result<(), AdapterError> {
     let account = std::env::var("USER").unwrap_or_else(|_| "default".to_string());
-    for svc in macos_claude_keychain_services() {
-        if let Ok(entry) = keyring::Entry::new(&svc, &account) {
-            let _ = entry.set_password(raw_json);
+    let services = macos_claude_keychain_services();
+    for (idx, svc) in services.iter().enumerate() {
+        let entry = keyring::Entry::new(svc, &account).map_err(|e| AdapterError::Unified {
+            code: UnifiedErrorCode::InternalError,
+            message: format!("Keychain entry init failed ({svc}): {e}"),
+        })?;
+        if let Err(e) = entry.set_password(raw_json) {
+            if idx == 0 {
+                return Err(AdapterError::Unified {
+                    code: UnifiedErrorCode::InternalError,
+                    message: format!("Keychain write failed ({svc}): {e}"),
+                });
+            }
         }
     }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -550,15 +579,21 @@ fn restore_macos_claude_keychain(entries: &[(String, Option<String>)]) {
     }
 }
 
-fn read_local_claude_profile_identity() -> (Option<String>, Option<String>) {
+fn claude_profile_json_paths() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     let home = crate::plugins::ingress::common::home_dir();
     if !home.as_os_str().is_empty() {
         candidates.push(home.join(".claude.json"));
     }
-    candidates.push(crate::providers::claude_sub::paths::claude_config_dir().join(".claude.json"));
+    let cfg_profile = crate::providers::claude_sub::paths::claude_config_dir().join(".claude.json");
+    if !candidates.contains(&cfg_profile) {
+        candidates.push(cfg_profile);
+    }
+    candidates
+}
 
-    for path in candidates {
+fn read_local_claude_profile_identity() -> (Option<String>, Option<String>) {
+    for path in claude_profile_json_paths() {
         let Ok(raw) = std::fs::read_to_string(&path) else {
             continue;
         };
@@ -577,7 +612,70 @@ fn read_local_claude_profile_identity() -> (Option<String>, Option<String>) {
     (None, None)
 }
 
+fn sync_local_claude_profile_identity(cred: &CredentialEnvelope) -> Result<(), AdapterError> {
+    let uuid = cred
+        .uid
+        .strip_prefix("claude-")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let email = cred
+        .display_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    for path in claude_profile_json_paths() {
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(mut doc) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(root) = doc.as_object_mut() else {
+            continue;
+        };
+        if uuid.is_none() && email.is_none() {
+            root.remove("oauthAccount");
+        } else {
+            let mut oauth = root
+                .get("oauthAccount")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            if let Some(u) = uuid {
+                oauth.insert("accountUuid".into(), Value::String(u.to_string()));
+            } else {
+                oauth.remove("accountUuid");
+            }
+            if let Some(em) = email {
+                oauth.insert("emailAddress".into(), Value::String(em.to_string()));
+            } else {
+                oauth.remove("emailAddress");
+            }
+            root.insert("oauthAccount".into(), Value::Object(oauth));
+        }
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| AdapterError::Unified {
+            code: UnifiedErrorCode::InternalError,
+            message: e.to_string(),
+        })?;
+        write_private_file_atomic(&path, &bytes)?;
+    }
+    Ok(())
+}
+
+fn has_explicit_qwitch_uid(env: &CredentialEnvelope) -> bool {
+    matches!(
+        &env.payload,
+        CredentialPayload::Token { extra, .. } if extra.contains_key("qwitch_account_uid")
+    )
+}
+
 fn enrich_local_identity(env: &mut CredentialEnvelope) {
+    // 若凭据文件已携带 Qwitch 写入的账号 UID，绝不用可能滞后的 ~/.claude.json 覆写它，
+    // 防止切号后把 B 账号的 token 误归属到 A 账号。
+    if has_explicit_qwitch_uid(env) {
+        return;
+    }
     let (uuid, email) = read_local_claude_profile_identity();
     if let Some(u) = uuid {
         env.uid = format!("claude-{u}");
@@ -590,6 +688,14 @@ fn enrich_local_identity(env: &mut CredentialEnvelope) {
             env.display_name = Some(em);
         }
     }
+}
+
+fn is_same_local_claude_account(cred: &CredentialEnvelope, disk_env: &CredentialEnvelope) -> bool {
+    if has_explicit_qwitch_uid(disk_env) {
+        return disk_env.uid == cred.uid;
+    }
+    disk_env.uid == cred.uid
+        || (cred.display_email.is_some() && disk_env.display_email == cred.display_email)
 }
 
 #[async_trait]
@@ -754,7 +860,12 @@ impl ToolAdapter for ClaudeSubAdapter {
         &self,
         _host: &dyn PlatformHost,
     ) -> Result<SessionBackup, AdapterError> {
-        let paths: Vec<PathBuf> = vec![claude_credentials_path()];
+        let mut paths: Vec<PathBuf> = vec![claude_credentials_path()];
+        for profile in claude_profile_json_paths() {
+            if profile.exists() && !paths.contains(&profile) {
+                paths.push(profile);
+            }
+        }
         let backup = backup_files(&paths)?;
         #[cfg(target_os = "macos")]
         let backup = {
@@ -789,7 +900,8 @@ impl ToolAdapter for ClaudeSubAdapter {
         let bytes = build_credentials_json_bytes(cred)?;
         write_private_file_atomic(&claude_credentials_path(), &bytes)?;
         #[cfg(target_os = "macos")]
-        write_macos_claude_keychain(&String::from_utf8_lossy(&bytes));
+        write_macos_claude_keychain(&String::from_utf8_lossy(&bytes))?;
+        sync_local_claude_profile_identity(cred)?;
         Ok(())
     }
 }
@@ -833,9 +945,7 @@ impl ClaudeSubAdapter {
         };
         enrich_local_identity(&mut disk_env);
 
-        let same_account = disk_env.uid == cred.uid
-            || (cred.display_email.is_some() && disk_env.display_email == cred.display_email);
-        if !same_account {
+        if !is_same_local_claude_account(cred, &disk_env) {
             return Ok(None);
         }
 
@@ -919,5 +1029,41 @@ mod tests {
         let content = std::fs::read_to_string(&cred_file).expect("read");
         assert!(content.contains("orig"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_qwitch_uid_prevents_cross_account_contamination() {
+        let cred_a = CredentialEnvelope {
+            tool_id: TOOL_ID.to_string(),
+            uid: "claude-account-a".to_string(),
+            display_name: Some("A".to_string()),
+            display_email: Some("a@example.com".to_string()),
+            payload: CredentialPayload::Token {
+                access_token: "token-a".to_string(),
+                refresh_token: Some("rt-a".to_string()),
+                expires_at: Some(1_900_000_000_000),
+                extra: HashMap::new(),
+            },
+        };
+        let cred_b = CredentialEnvelope {
+            tool_id: TOOL_ID.to_string(),
+            uid: "claude-account-b".to_string(),
+            display_name: Some("B".to_string()),
+            display_email: Some("b@example.com".to_string()),
+            payload: CredentialPayload::Token {
+                access_token: "token-b".to_string(),
+                refresh_token: Some("rt-b".to_string()),
+                expires_at: Some(1_900_000_000_000),
+                extra: HashMap::new(),
+            },
+        };
+
+        let bytes_b = build_credentials_json_bytes(&cred_b).expect("build b");
+        let mut parsed_b =
+            parse_claude_credentials_json(&String::from_utf8_lossy(&bytes_b)).expect("parse b");
+        enrich_local_identity(&mut parsed_b);
+        assert_eq!(parsed_b.uid, "claude-account-b");
+        assert!(!is_same_local_claude_account(&cred_a, &parsed_b));
+        assert!(is_same_local_claude_account(&cred_b, &parsed_b));
     }
 }

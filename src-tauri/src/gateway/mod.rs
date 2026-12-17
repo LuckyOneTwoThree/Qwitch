@@ -96,8 +96,8 @@ pub struct GatewayRuntime {
 /// 路由快照缓存条目；TTL 很短，仅用于吸收同一波并发请求的重复读取。
 struct RoutingSnapshotCache {
     fetched_at_ms: i64,
-    pools: Vec<AccountPool>,
-    bindings: Vec<crate::storage::pools::StoredAgentBinding>,
+    pools: Arc<Vec<AccountPool>>,
+    bindings: Arc<Vec<crate::storage::pools::StoredAgentBinding>>,
 }
 
 const ROUTING_SNAPSHOT_TTL_MS: i64 = 1_500;
@@ -480,8 +480,8 @@ impl GatewayRuntime {
         cooldowns: HashMap<String, i64>,
     ) -> Result<
         (
-            Vec<AccountPool>,
-            Vec<crate::storage::pools::StoredAgentBinding>,
+            Arc<Vec<AccountPool>>,
+            Arc<Vec<crate::storage::pools::StoredAgentBinding>>,
         ),
         String,
     > {
@@ -493,7 +493,7 @@ impl GatewayRuntime {
                 .unwrap_or_else(|e| e.into_inner());
             if let Some(cache) = g.as_ref() {
                 if now.saturating_sub(cache.fetched_at_ms) < ROUTING_SNAPSHOT_TTL_MS {
-                    return Ok((cache.pools.clone(), cache.bindings.clone()));
+                    return Ok((Arc::clone(&cache.pools), Arc::clone(&cache.bindings)));
                 }
             }
             self.routing_snapshot_gen
@@ -505,6 +505,8 @@ impl GatewayRuntime {
             Ok::<_, crate::storage::StorageError>((pools, bindings))
         })
         .await?;
+        let pools = Arc::new(pools);
+        let bindings = Arc::new(bindings);
         let mut g = self
             .routing_snapshot
             .lock()
@@ -516,8 +518,8 @@ impl GatewayRuntime {
         {
             *g = Some(RoutingSnapshotCache {
                 fetched_at_ms: now,
-                pools: pools.clone(),
-                bindings: bindings.clone(),
+                pools: Arc::clone(&pools),
+                bindings: Arc::clone(&bindings),
             });
         }
         Ok((pools, bindings))

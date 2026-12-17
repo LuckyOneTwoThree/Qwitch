@@ -1642,7 +1642,15 @@ pub fn apply_agent_wiring(
     let base_url = format!("http://{host}:{port}");
     let token = agent_token(agent_id);
 
-    // 将整套多文件写入包成一次逻辑事务：任一文件失败即按 stash 回滚已写文件，
+    // 写盘前拍内存「操作前快照」：失败时回滚到本次写入前的磁盘状态，
+    // 绝不用首次绑定时的陈旧 DB stash 覆写，避免抹除用户期间手动新增的配置。
+    let pre_op_snapshot: Vec<(PathBuf, Option<Vec<u8>>)> = paths
+        .files
+        .iter()
+        .map(|p| (p.clone(), std::fs::read(p).ok()))
+        .collect();
+
+    // 将整套多文件写入包成一次逻辑事务：任一文件失败即按操作前快照回滚已写文件，
     // 避免留下“半新半旧”的 Agent 配置。
     let write_result: Result<(), String> = (|| {
         {
@@ -1655,20 +1663,18 @@ pub fn apply_agent_wiring(
             };
             plugin.write_config(&paths, &mut ctx)?;
         }
-        // 落盘自检：写成功 ≠ 写对了。校验不过就按 stash 回滚，别留一份上游读不了的配置。
+        // 落盘自检：写成功 ≠ 写对了。校验不过就按操作前快照回滚，别留一份上游读不了的配置。
         plugin.verify_written(&paths, &clean_opts)?;
         Ok(())
     })();
     if let Err(e) = write_result {
-        if let Ok(stashes) = db.get_agent_stashes(master_key, agent_id.as_str()) {
-            for item in &stashes {
-                let p = PathBuf::from(&item.file_path);
-                if item.original_existed {
-                    if let Some(bytes) = &item.original_content {
-                        let _ = write_private_file_atomic(&p, bytes);
-                    }
-                } else {
-                    let _ = std::fs::remove_file(&p);
+        for (p, prev_bytes) in &pre_op_snapshot {
+            match prev_bytes {
+                Some(bytes) => {
+                    let _ = write_private_file_atomic(p, bytes);
+                }
+                None => {
+                    let _ = std::fs::remove_file(p);
                 }
             }
         }

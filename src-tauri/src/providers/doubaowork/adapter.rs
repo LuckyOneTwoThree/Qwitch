@@ -888,6 +888,7 @@ impl DoubaoWorkAdapter {
             code: UnifiedErrorCode::InternalError,
             message: format!("读取豆包工作 Cookies 库失败: {e}"),
         })?;
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(2000));
 
         let mut stmt = conn
             .prepare(

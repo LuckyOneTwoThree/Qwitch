@@ -1089,16 +1089,34 @@ impl QoderStreamWriter {
         out
     }
 
-    /// 中断收尾：补发已解析出的正文，但不伪造收尾帧。
+    /// 中断收尾：补发已解析出的正文与工具调用，但不伪造收尾帧。
     pub(crate) fn settle_aborted(&mut self) -> Vec<u8> {
         let native_present = self.saw_native;
-        let (text, _calls) = self.hold.finish(native_present);
+        let (text, calls) = self.hold.finish(native_present);
         let mut out = Vec::new();
         if !text.is_empty() {
             out.extend(
                 self.chunks
                     .frame(json!({ "content": text }), Value::Null, None),
             );
+        }
+        if !native_present && !calls.is_empty() {
+            for (i, call) in calls.iter().enumerate() {
+                let call_id = format!("call_{}", &Uuid::new_v4().simple().to_string()[..12]);
+                out.extend(self.chunks.frame(
+                    json!({ "tool_calls": [{
+                        "index": i, "id": call_id, "type": "function",
+                        "function": { "name": call.name, "arguments": "" }}]}),
+                    Value::Null,
+                    None,
+                ));
+                out.extend(self.chunks.frame(
+                    json!({ "tool_calls": [{
+                        "index": i, "function": { "arguments": call.arguments }}]}),
+                    Value::Null,
+                    None,
+                ));
+            }
         }
         out
     }
@@ -1524,5 +1542,29 @@ mod tests {
         assert!(first.contains("\"a\":1"), "{first}");
         let second = reader.pop_block().unwrap();
         assert!(second.contains("\"b\":2"), "{second}");
+    }
+
+    #[test]
+    fn qoder_settle_aborted_flushes_parsed_tool_calls() {
+        let mut writer = QoderStreamWriter::new("gpt-5", vec!["bash".to_string()]);
+        let inner = json!({
+            "choices": [{
+                "delta": {
+                    "content": "<tool_call>{\"name\":\"bash\",\"arguments\":{\"cmd\":\"ls\"}}</tool_call>"
+                }
+            }]
+        })
+        .to_string();
+        let block = format!("data: {}\n\n", json!({ "body": inner }));
+        let _ = writer.on_block(&block);
+        let aborted = String::from_utf8_lossy(&writer.settle_aborted()).to_string();
+        assert!(
+            aborted.contains("\"tool_calls\"") && aborted.contains("\"bash\""),
+            "中断收尾必须补发已解析的工具调用：{aborted}"
+        );
+        assert!(
+            !aborted.contains("[DONE]"),
+            "中断收尾不能伪造 [DONE]：{aborted}"
+        );
     }
 }

@@ -129,6 +129,72 @@ impl ClaudeCodePlugin {
         Ok(out)
     }
 
+    fn restore_qwitch_env_keys_surgically(
+        cur_raw: &str,
+        orig_bytes: Option<&[u8]>,
+    ) -> Option<Option<Vec<u8>>> {
+        const QWITCH_ENV_KEYS: [&str; 3] = [
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_MODEL",
+        ];
+        let mut cur_doc: Value = serde_json::from_str(cur_raw).ok()?;
+        let cur_obj = cur_doc.as_object_mut()?;
+        let orig_doc: Option<Value> = orig_bytes
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(|s| serde_json::from_str(s).ok());
+        let orig_obj = orig_doc.as_ref().and_then(Value::as_object);
+
+        // 仅当用户绑定后向文件添加了新键（顶层或 env 内），才走精准键级合并；
+        // 否则按 stash 原样恢复，完整保留原文件空白与注释风格。
+        let has_external_additions = cur_obj.keys().any(|k| {
+            k != "env" && orig_obj.is_none_or(|o| !o.contains_key(k) || o.get(k) != cur_obj.get(k))
+        }) || cur_obj
+            .get("env")
+            .and_then(Value::as_object)
+            .is_some_and(|env_map| {
+                let orig_env = orig_obj
+                    .and_then(|o| o.get("env"))
+                    .and_then(Value::as_object);
+                env_map.iter().any(|(k, v)| {
+                    !QWITCH_ENV_KEYS.contains(&k.as_str())
+                        && orig_env.is_none_or(|oe| oe.get(k) != Some(v))
+                })
+            });
+        if !has_external_additions {
+            return None;
+        }
+
+        let orig_env = orig_obj
+            .and_then(|o| o.get("env"))
+            .and_then(Value::as_object);
+        let remove_env =
+            if let Some(env_obj) = cur_obj.get_mut("env").and_then(Value::as_object_mut) {
+                for key in QWITCH_ENV_KEYS {
+                    match orig_env.and_then(|oe| oe.get(key)) {
+                        Some(orig_val) => {
+                            env_obj.insert(key.to_string(), orig_val.clone());
+                        }
+                        None => {
+                            env_obj.remove(key);
+                        }
+                    }
+                }
+                env_obj.is_empty()
+            } else {
+                false
+            };
+        if remove_env {
+            cur_obj.remove("env");
+        }
+        if orig_bytes.is_none() && cur_obj.is_empty() {
+            return Some(None);
+        }
+        let mut out = serde_json::to_string_pretty(&cur_doc).ok()?;
+        out.push('\n');
+        Some(Some(out.into_bytes()))
+    }
+
     fn verify_written_file(path: &Path, expected_port: u16) -> Result<(), String> {
         let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let doc: Value = serde_json::from_str(&raw)
@@ -456,6 +522,26 @@ impl IngressPlugin for ClaudeCodePlugin {
         } else {
             for item in &stashes {
                 let p = PathBuf::from(&item.file_path);
+                let orig_opt = if item.original_existed {
+                    item.original_content.as_deref()
+                } else {
+                    None
+                };
+                if let Ok(cur_raw) = std::fs::read_to_string(&p) {
+                    if let Some(merged) =
+                        Self::restore_qwitch_env_keys_surgically(&cur_raw, orig_opt)
+                    {
+                        match merged {
+                            Some(bytes) => {
+                                write_private_file_atomic(&p, &bytes).map_err(|e| e.to_string())?;
+                            }
+                            None => {
+                                let _ = std::fs::remove_file(&p);
+                            }
+                        }
+                        continue;
+                    }
+                }
                 if item.original_existed {
                     if let Some(bytes) = &item.original_content {
                         write_private_file_atomic(&p, bytes).map_err(|e| e.to_string())?;
@@ -740,5 +826,67 @@ mod tests {
         assert!(after["env"].get("ANTHROPIC_BASE_URL").is_none());
         assert!(after["env"].get("ANTHROPIC_AUTH_TOKEN").is_none());
         assert!(after["env"].get("ANTHROPIC_MODEL").is_none());
+    }
+
+    #[test]
+    fn unbind_preserves_external_user_edits_added_after_binding() {
+        let (dir, db, master) = test_db();
+        let claude_dir = dir.path().join("claude");
+        std::fs::create_dir_all(&claude_dir).expect("mkdir");
+        let settings_path = claude_dir.join("settings.json");
+        std::fs::write(
+            &settings_path,
+            r#"{"env":{"ANTHROPIC_BASE_URL":"https://api.anthropic.com","KEEP":"1"}}"#,
+        )
+        .expect("write");
+
+        let pools = vec![test_pool()];
+        let plugin = ClaudeCodePlugin;
+        plugin
+            .apply_wiring(
+                &db,
+                &master,
+                &["pool-1".into()],
+                None,
+                &AgentBindingOptions::default(),
+                &pools,
+                "127.0.0.1",
+                8187,
+                false,
+                Some(dir.path()),
+            )
+            .expect("apply");
+
+        // 模拟用户在绑定后手动新增 hooks 与自定义 env
+        let mut doc: Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings_path).expect("read"))
+                .expect("json");
+        doc["hooks"] = serde_json::json!({ "PreToolUse": [{ "matcher": "Bash" }] });
+        doc["env"]["USER_ADDED_VAR"] = serde_json::json!("custom");
+        std::fs::write(&settings_path, serde_json::to_string_pretty(&doc).unwrap())
+            .expect("write user edits");
+
+        plugin
+            .unbind_and_restore(
+                &db,
+                &master,
+                &pools,
+                "127.0.0.1",
+                8187,
+                false,
+                Some(dir.path()),
+            )
+            .expect("unbind");
+
+        let after: Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings_path).expect("read"))
+                .expect("json");
+        assert_eq!(after["hooks"]["PreToolUse"][0]["matcher"], "Bash");
+        assert_eq!(after["env"]["USER_ADDED_VAR"], "custom");
+        assert_eq!(
+            after["env"]["ANTHROPIC_BASE_URL"],
+            "https://api.anthropic.com"
+        );
+        assert!(after["env"].get("ANTHROPIC_AUTH_TOKEN").is_none());
     }
 }

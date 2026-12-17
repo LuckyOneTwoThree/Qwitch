@@ -1821,6 +1821,80 @@ pub fn parse_openai_responses_sse(raw: &str, model: &str) -> Option<IrResponse> 
     })
 }
 
+fn openai_inclusive_input_tokens(usage: &IrUsage) -> u64 {
+    usage
+        .input_tokens
+        .saturating_add(usage.cache_read_tokens)
+        .saturating_add(usage.cache_write_tokens)
+}
+
+fn build_openai_chat_usage(usage: &IrUsage) -> Value {
+    let total_in = openai_inclusive_input_tokens(usage);
+    let mut obj = serde_json::Map::new();
+    obj.insert("prompt_tokens".into(), json!(total_in));
+    obj.insert("completion_tokens".into(), json!(usage.output_tokens));
+    obj.insert(
+        "total_tokens".into(),
+        json!(total_in.saturating_add(usage.output_tokens)),
+    );
+    if usage.cache_read_tokens > 0 {
+        obj.insert(
+            "prompt_tokens_details".into(),
+            json!({ "cached_tokens": usage.cache_read_tokens }),
+        );
+    }
+    if usage.reasoning_tokens > 0 {
+        obj.insert(
+            "completion_tokens_details".into(),
+            json!({ "reasoning_tokens": usage.reasoning_tokens }),
+        );
+    }
+    Value::Object(obj)
+}
+
+fn build_openai_responses_usage(usage: &IrUsage) -> Value {
+    let total_in = openai_inclusive_input_tokens(usage);
+    let mut obj = serde_json::Map::new();
+    obj.insert("input_tokens".into(), json!(total_in));
+    obj.insert("output_tokens".into(), json!(usage.output_tokens));
+    obj.insert(
+        "total_tokens".into(),
+        json!(total_in.saturating_add(usage.output_tokens)),
+    );
+    if usage.cache_read_tokens > 0 {
+        obj.insert(
+            "input_tokens_details".into(),
+            json!({ "cached_tokens": usage.cache_read_tokens }),
+        );
+    }
+    if usage.reasoning_tokens > 0 {
+        obj.insert(
+            "output_tokens_details".into(),
+            json!({ "reasoning_tokens": usage.reasoning_tokens }),
+        );
+    }
+    Value::Object(obj)
+}
+
+fn build_anthropic_usage(usage: &IrUsage, output_tokens: u64) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("input_tokens".into(), json!(usage.input_tokens));
+    obj.insert("output_tokens".into(), json!(output_tokens));
+    if usage.cache_read_tokens > 0 {
+        obj.insert(
+            "cache_read_input_tokens".into(),
+            json!(usage.cache_read_tokens),
+        );
+    }
+    if usage.cache_write_tokens > 0 {
+        obj.insert(
+            "cache_creation_input_tokens".into(),
+            json!(usage.cache_write_tokens),
+        );
+    }
+    Value::Object(obj)
+}
+
 pub fn to_openai_chat_response(resp: &IrResponse) -> Value {
     let has_tools = !resp.tool_calls.is_empty();
     let content = if resp.text.is_empty() && has_tools {
@@ -1868,11 +1942,7 @@ pub fn to_openai_chat_response(resp: &IrResponse) -> Value {
             "message": Value::Object(message),
             "finish_reason": finish_reason
         }],
-        "usage": {
-            "prompt_tokens": resp.usage.input_tokens,
-            "completion_tokens": resp.usage.output_tokens,
-            "total_tokens": resp.usage.input_tokens + resp.usage.output_tokens
-        }
+        "usage": build_openai_chat_usage(&resp.usage)
     })
 }
 
@@ -1899,10 +1969,7 @@ pub fn to_anthropic_messages_response(resp: &IrResponse) -> Value {
         "model": resp.model,
         "content": content,
         "stop_reason": stop_reason,
-        "usage": {
-            "input_tokens": resp.usage.input_tokens,
-            "output_tokens": resp.usage.output_tokens
-        }
+        "usage": build_anthropic_usage(&resp.usage, resp.usage.output_tokens)
     })
 }
 
@@ -1960,14 +2027,7 @@ pub fn to_openai_responses_response(resp: &IrResponse) -> Value {
     }
     obj.insert("model".into(), json!(resp.model));
     obj.insert("output".into(), json!(output));
-    obj.insert(
-        "usage".into(),
-        json!({
-            "input_tokens": resp.usage.input_tokens,
-            "output_tokens": resp.usage.output_tokens,
-            "total_tokens": resp.usage.input_tokens + resp.usage.output_tokens
-        }),
-    );
+    obj.insert("usage".into(), build_openai_responses_usage(&resp.usage));
     Value::Object(obj)
 }
 
@@ -2067,11 +2127,7 @@ pub fn to_openai_chat_sse(resp: &IrResponse) -> String {
             "delta": {},
             "finish_reason": finish_reason
         }],
-        "usage": {
-            "prompt_tokens": resp.usage.input_tokens,
-            "completion_tokens": resp.usage.output_tokens,
-            "total_tokens": resp.usage.input_tokens + resp.usage.output_tokens
-        }
+        "usage": build_openai_chat_usage(&resp.usage)
     });
     out.push_str(&format!("data: {final_chunk}\n\ndata: [DONE]\n\n"));
     out
@@ -2095,7 +2151,7 @@ pub fn to_anthropic_messages_sse(resp: &IrResponse) -> String {
             "role": "assistant",
             "model": resp.model,
             "content": [],
-            "usage": { "input_tokens": resp.usage.input_tokens, "output_tokens": 0 }
+            "usage": build_anthropic_usage(&resp.usage, 0)
         }
     });
     push_named_sse(&mut out, "message_start", start);
@@ -3165,5 +3221,62 @@ mod tests {
         assert_eq!(streamed["stream_options"]["include_usage"], json!(true));
         let non_streamed = to_upstream_openai_chat_body(&ir, "gpt-5", false, None);
         assert!(non_streamed.get("stream_options").is_none());
+    }
+
+    #[test]
+    fn buffered_serializers_preserve_prompt_cache_and_reasoning_usage() {
+        let resp = IrResponse {
+            id: "r1".into(),
+            model: "gpt-5".into(),
+            text: "ok".into(),
+            thinking: None,
+            tool_calls: Vec::new(),
+            finish_reason: "stop".into(),
+            usage: IrUsage {
+                input_tokens: 200,
+                output_tokens: 50,
+                cache_read_tokens: 800,
+                cache_write_tokens: 100,
+                reasoning_tokens: 20,
+                ..Default::default()
+            },
+        };
+
+        let chat = to_openai_chat_response(&resp);
+        assert_eq!(chat["usage"]["prompt_tokens"], json!(1100));
+        assert_eq!(chat["usage"]["total_tokens"], json!(1150));
+        assert_eq!(
+            chat["usage"]["prompt_tokens_details"]["cached_tokens"],
+            json!(800)
+        );
+        assert_eq!(
+            chat["usage"]["completion_tokens_details"]["reasoning_tokens"],
+            json!(20)
+        );
+
+        let responses = to_openai_responses_response(&resp);
+        assert_eq!(responses["usage"]["input_tokens"], json!(1100));
+        assert_eq!(responses["usage"]["total_tokens"], json!(1150));
+        assert_eq!(
+            responses["usage"]["input_tokens_details"]["cached_tokens"],
+            json!(800)
+        );
+        assert_eq!(
+            responses["usage"]["output_tokens_details"]["reasoning_tokens"],
+            json!(20)
+        );
+
+        let anth = to_anthropic_messages_response(&resp);
+        assert_eq!(anth["usage"]["input_tokens"], json!(200));
+        assert_eq!(anth["usage"]["cache_read_input_tokens"], json!(800));
+        assert_eq!(anth["usage"]["cache_creation_input_tokens"], json!(100));
+
+        let chat_sse = to_openai_chat_sse(&resp);
+        assert!(chat_sse.contains("\"prompt_tokens\":1100"));
+        assert!(chat_sse.contains("\"cached_tokens\":800"));
+
+        let anth_sse = to_anthropic_messages_sse(&resp);
+        assert!(anth_sse.contains("\"cache_read_input_tokens\":800"));
+        assert!(anth_sse.contains("\"cache_creation_input_tokens\":100"));
     }
 }

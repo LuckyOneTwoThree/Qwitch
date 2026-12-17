@@ -1188,22 +1188,23 @@ impl SubprocessPluginHost {
             }
             const SUBPROCESS_STREAM_LINE_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
             loop {
-                let line_res = match tokio::time::timeout(
-                    SUBPROCESS_STREAM_LINE_IDLE_TIMEOUT,
-                    read_bounded_line(&mut reader, MAX_SUBPROCESS_LINE_BYTES),
-                )
-                .await
-                {
-                    Ok(res) => res,
-                    Err(_) => {
-                        let _ = tx
-                            .send(Err(std::io::Error::new(
-                                std::io::ErrorKind::TimedOut,
-                                "外部插件流式输出空闲超时",
-                            )))
-                            .await;
-                        break;
-                    }
+                let line_res = tokio::select! {
+                    _ = tx.closed() => break,
+                    timed = tokio::time::timeout(
+                        SUBPROCESS_STREAM_LINE_IDLE_TIMEOUT,
+                        read_bounded_line(&mut reader, MAX_SUBPROCESS_LINE_BYTES),
+                    ) => match timed {
+                        Ok(res) => res,
+                        Err(_) => {
+                            let _ = tx
+                                .send(Err(std::io::Error::new(
+                                    std::io::ErrorKind::TimedOut,
+                                    "外部插件流式输出空闲超时",
+                                )))
+                                .await;
+                            break;
+                        }
+                    },
                 };
                 match line_res {
                     Ok(Some(line)) => {
@@ -1279,19 +1280,23 @@ impl SubprocessPluginHost {
         let body_stream = futures_util::stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|item| (item, rx))
         });
-        let content_type = headers.get("content-type").cloned().unwrap_or_else(|| {
-            if stream {
-                "text/event-stream; charset=utf-8".to_string()
-            } else {
-                "application/json".to_string()
-            }
-        });
+        let fallback_ct = if stream {
+            "text/event-stream; charset=utf-8"
+        } else {
+            "application/json"
+        };
+        let raw_ct = headers
+            .get("content-type")
+            .map(String::as_str)
+            .unwrap_or(fallback_ct);
+        let ct_header = http::HeaderValue::from_str(raw_ct)
+            .unwrap_or_else(|_| http::HeaderValue::from_static(fallback_ct));
         let http_resp = http::Response::builder()
             .status(
                 reqwest::StatusCode::from_u16(status)
                     .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR),
             )
-            .header("content-type", content_type)
+            .header(http::header::CONTENT_TYPE, ct_header)
             .header("cache-control", "no-cache")
             .body(reqwest::Body::wrap_stream(body_stream))
             .map_err(|e| format!("构造插件流式响应失败: {e}"))?;
@@ -1465,8 +1470,14 @@ impl SubprocessPluginHost {
         let mut pre_head_chunks: std::collections::VecDeque<Vec<u8>> =
             std::collections::VecDeque::new();
         let mut pre_head_bytes = 0usize;
+        let deadline = tokio::time::Instant::now() + head_timeout;
         loop {
-            let frame = call.next_frame(head_timeout).await?;
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                call.finish();
+                return Err("plugin daemon head timeout".to_string());
+            }
+            let frame = call.next_frame(remaining).await?;
             if let Some(err) = frame.get("error") {
                 let msg = err
                     .get("message")
@@ -1665,8 +1676,14 @@ impl SubprocessPluginHost {
         );
         let mut status = 502u16;
         let mut body_bytes = Vec::new();
+        let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let frame = call.next_frame(timeout).await?;
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                call.finish();
+                return Err("plugin daemon call timeout".to_string());
+            }
+            let frame = call.next_frame(remaining).await?;
             if let Some(err) = frame.get("error") {
                 call.finish();
                 let msg = err

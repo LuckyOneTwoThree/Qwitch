@@ -32,6 +32,23 @@ const syncThemeStorage = (nextTheme: "light" | "dark" | "system") => {
   }
 };
 
+function normalizeClientPathClient(raw: string): string {
+  const stripNoise = (s: string) =>
+    s.replace(
+      /^[\s\uFEFF\u200B-\u200F\u202A-\u202E\u2066-\u2069]+|[\s\uFEFF\u200B-\u200F\u202A-\u202E\u2066-\u2069]+$/g,
+      ""
+    );
+  const trimmed = stripNoise(raw);
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return stripNoise(trimmed.slice(1, -1));
+  }
+  return trimmed;
+}
+
 interface UseSettingsStoreArgs {
   isTauriRuntime: boolean;
   showToast: (message: string, tone?: "success" | "error" | "warning" | "info") => void;
@@ -216,16 +233,24 @@ export function useSettingsStore({
 
             // 自定义客户端路径信任：不在默认安装位置内的新增/变更路径必须先经
             // 后端原生对话框确认并取得一次性票据（白名单内的路径后端直接返回空串）。
+            // 若本次显式保存了 customClientPaths 且路径文本未变，也一并做校验以便在
+            // 客户端更新导致指纹变化或旧版升级缺失指纹时可点击「保存路径」重签恢复。
             const trustedClientPathTickets: Record<string, string> = {};
             const prevPaths = previous.customClientPaths ?? {};
-            const changedClientPathTools = Object.keys(payload.customClientPaths ?? {}).filter(
-              (tool) => {
-                const nextPath = (payload.customClientPaths[tool] ?? "").trim();
-                const prevPath = (prevPaths[tool] ?? "").trim();
-                return nextPath !== "" && nextPath !== prevPath;
-              }
-            );
-            for (const tool of changedClientPathTools) {
+            const clientPathKeys = Object.keys(payload.customClientPaths ?? {});
+            const changedClientPathTools = clientPathKeys.filter((tool) => {
+              const nextPath = normalizeClientPathClient(payload.customClientPaths[tool] ?? "");
+              const prevPath = normalizeClientPathClient(prevPaths[tool] ?? "");
+              return nextPath !== "" && nextPath !== prevPath;
+            });
+            const toolsToVerify =
+              "customClientPaths" in next && changedClientPathTools.length === 0
+                ? clientPathKeys.filter(
+                    (tool) =>
+                      normalizeClientPathClient(payload.customClientPaths[tool] ?? "") !== ""
+                  )
+                : changedClientPathTools;
+            for (const tool of toolsToVerify) {
               try {
                 const ticket = await invoke<string>("request_client_path_trust", {
                   toolId: tool,

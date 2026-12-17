@@ -363,17 +363,150 @@ fn is_fixed_drive(letter: char) -> bool {
 /// 用户很容易直接选中或粘贴 `Application` 目录；这里在目录内按白名单 exe 名解析，
 /// 避免把合法国路径误判成「可执行文件名不受支持」。macOS 同样兼容选中包含 `.app`
 /// 的上级目录；非白名单文件保持原样交给后续校验拒绝。
+fn trim_client_path_noise(s: &str) -> &str {
+    s.trim_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '\u{feff}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+    })
+}
+
 /// 归一化用户输入的自定义客户端路径。
 ///
-/// Windows 资源管理器「复制文件地址」会在路径两侧附带双引号；用户直接粘贴时
-/// 必须剥掉，否则会被 `is_absolute()` 或目录解析误判。
+/// Windows 资源管理器「复制文件地址」会在路径两侧附带双引号，属性页会附带
+/// `\u{202a}` 等不可见方向控制符，PowerShell 常见单引号；统一剥除后再校验。
 pub fn normalize_client_path(raw: &str) -> &str {
-    let trimmed = raw.trim();
-    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-        trimmed[1..trimmed.len() - 1].trim()
+    let trimmed = trim_client_path_noise(raw);
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trim_client_path_noise(&trimmed[1..trimmed.len() - 1])
     } else {
         trimmed
     }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn is_ignored_win_subdir(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "user data"
+            | "cache"
+            | "code cache"
+            | "gpucache"
+            | "temp"
+            | "logs"
+            | "locales"
+            | "resources"
+    )
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn match_exe_in_single_dir(dir: &Path, exe_names: &[&str]) -> Option<PathBuf> {
+    let entries: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().collect();
+    for exe_name in exe_names {
+        if let Some(found) = entries.iter().find(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .map(|n| n.eq_ignore_ascii_case(exe_name))
+                .unwrap_or(false)
+                && entry.path().is_file()
+        }) {
+            return Some(found.path());
+        }
+    }
+    None
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn sorted_child_dirs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let p = entry.path();
+            if !p.is_dir() {
+                return None;
+            }
+            let name = entry.file_name();
+            if name.to_str().map(is_ignored_win_subdir).unwrap_or(false) {
+                return None;
+            }
+            Some(p)
+        })
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+/// 在 Windows 安装目录内按层级解析官方可执行文件（限一层业务子目录，避开用户数据与缓存目录）。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn find_windows_executable_in_dir(root: &Path, exe_names: &[&str]) -> Option<PathBuf> {
+    let app_dir = root.join("Application");
+    let direct_dirs = [
+        root.to_path_buf(),
+        app_dir.clone(),
+        root.join("app"),
+        app_dir.join("app"),
+    ];
+    for dir in &direct_dirs {
+        if dir.is_dir() {
+            if let Some(found) = match_exe_in_single_dir(dir, exe_names) {
+                return Some(found);
+            }
+        }
+    }
+    for parent in [root, app_dir.as_path()] {
+        if !parent.is_dir() {
+            continue;
+        }
+        for sub in sorted_child_dirs(parent) {
+            if let Some(found) = match_exe_in_single_dir(&sub, exe_names) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn collect_dir_exe_names(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for probe in [dir.to_path_buf(), dir.join("Application")] {
+        let Ok(entries) = std::fs::read_dir(&probe) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            if p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("exe"))
+                .unwrap_or(false)
+            {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    let s = name.to_string();
+                    if !found.contains(&s) {
+                        found.push(s);
+                    }
+                }
+            }
+        }
+    }
+    found.sort();
+    found.truncate(3);
+    found
 }
 
 pub fn resolve_client_executable_candidate(tool_id: &str, path: &Path) -> PathBuf {
@@ -396,18 +529,8 @@ pub fn resolve_client_executable_candidate(tool_id: &str, path: &Path) -> PathBu
     }
     #[cfg(target_os = "windows")]
     {
-        let mut dirs = vec![path.to_path_buf()];
-        let application = path.join("Application");
-        if application.is_dir() {
-            dirs.push(application);
-        }
-        for dir in dirs {
-            for exe_name in spec.win_exe_names {
-                let candidate = dir.join(exe_name);
-                if candidate.is_file() {
-                    return candidate;
-                }
-            }
+        if let Some(found) = find_windows_executable_in_dir(path, spec.win_exe_names) {
+            return found;
         }
     }
     let _ = spec;
@@ -460,8 +583,18 @@ pub fn validate_client_executable_shape(tool_id: &str, executable: &Path) -> Res
             .iter()
             .any(|n| n.eq_ignore_ascii_case(file_name));
         if !name_ok {
+            let found_hint = if executable.is_dir() {
+                let found = collect_dir_exe_names(executable);
+                if found.is_empty() {
+                    String::new()
+                } else {
+                    format!("; found: {}", found.join(", "))
+                }
+            } else {
+                String::new()
+            };
             return Err(format!(
-                "ERR_CLIENT_FILENAME_UNSUPPORTED|{file_name} ({tool_id}: {})",
+                "ERR_CLIENT_FILENAME_UNSUPPORTED|{file_name} ({tool_id}: {}{found_hint})",
                 spec.win_exe_names.join(" / ")
             ));
         }
@@ -507,17 +640,38 @@ pub fn canonical_client_executable(executable: &Path) -> Result<PathBuf, String>
 fn windows_local_product_install_roots(local_app_data: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     for provider in crate::providers::all() {
-        let Some(spec) = (provider.paths.client_spec)(provider.id) else {
-            continue;
-        };
-        for folder in spec.win_folder_names {
-            let root = local_app_data.join(folder);
-            if !roots.contains(&root) {
-                roots.push(root);
+        for id in std::iter::once(&provider.id).chain(provider.aliases.iter()) {
+            let Some(spec) = (provider.paths.client_spec)(id) else {
+                continue;
+            };
+            for folder in spec.win_folder_names {
+                let root = local_app_data.join(folder);
+                if !roots.contains(&root) {
+                    roots.push(root);
+                }
             }
         }
     }
     roots
+}
+
+fn path_contains_untrusted_data_segment(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    parent.components().any(|comp| {
+        let std::path::Component::Normal(seg) = comp else {
+            return false;
+        };
+        seg.to_str()
+            .map(|s| {
+                matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "user data" | "cache" | "code cache" | "gpucache" | "temp"
+                )
+            })
+            .unwrap_or(false)
+    })
 }
 
 /// 无需用户确认的受信任安装根目录（目录白名单）。
@@ -564,6 +718,9 @@ pub fn is_within_trusted_install_roots(canonical: &Path) -> Result<bool, String>
     let roots = trusted_install_roots();
     if roots.is_empty() {
         return Err("ERR_TRUSTED_INSTALL_DIR_UNKNOWN".into());
+    }
+    if path_contains_untrusted_data_segment(canonical) {
+        return Ok(false);
     }
     Ok(roots.iter().any(|root| {
         std::fs::canonicalize(root)
@@ -797,11 +954,12 @@ pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<()
     if allowed_roots.is_empty() {
         return Err("ERR_TRUSTED_INSTALL_DIR_UNKNOWN".into());
     }
-    let within_trusted_root = allowed_roots.iter().any(|root| {
-        std::fs::canonicalize(root)
-            .map(|r| canonical.starts_with(&r))
-            .unwrap_or(false)
-    });
+    let within_trusted_root = !path_contains_untrusted_data_segment(&canonical)
+        && allowed_roots.iter().any(|root| {
+            std::fs::canonicalize(root)
+                .map(|r| canonical.starts_with(&r))
+                .unwrap_or(false)
+        });
     if within_trusted_root {
         return Ok(());
     }
@@ -888,6 +1046,13 @@ fn windows_client_candidates(
         for folder in spec.win_folder_names {
             for exe in spec.win_exe_names {
                 out.push(local.join("Programs").join(folder).join(exe));
+                out.push(
+                    local
+                        .join("Programs")
+                        .join(folder)
+                        .join("Application")
+                        .join(exe),
+                );
                 out.push(local.join(folder).join("Application").join(exe));
                 out.push(local.join(folder).join(exe));
             }
@@ -902,6 +1067,93 @@ fn windows_client_candidates(
         }
     }
     out
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn parse_windows_registry_exe_hint(raw: &str, exe_names: &[&str]) -> Option<PathBuf> {
+    let mut cleaned = normalize_client_path(raw);
+    if let Some((prefix, suffix)) = cleaned.rsplit_once(',') {
+        let idx = suffix.trim();
+        if !idx.is_empty()
+            && idx
+                .trim_start_matches('-')
+                .chars()
+                .all(|c| c.is_ascii_digit())
+        {
+            cleaned = normalize_client_path(prefix);
+        }
+    }
+    if cleaned.is_empty() {
+        return None;
+    }
+    let file_name = cleaned.rsplit(['\\', '/']).next()?;
+    exe_names
+        .iter()
+        .any(|expected| file_name.eq_ignore_ascii_case(expected))
+        .then(|| PathBuf::from(cleaned))
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows_client_from_registry(spec: &ClientSpec) -> Option<PathBuf> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
+    use winreg::RegKey;
+
+    let hives = [
+        RegKey::predef(HKEY_CURRENT_USER),
+        RegKey::predef(HKEY_LOCAL_MACHINE),
+    ];
+
+    for hive in &hives {
+        for exe in spec.win_exe_names {
+            let subkey = format!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{exe}");
+            if let Ok(key) = hive.open_subkey_with_flags(&subkey, KEY_READ) {
+                if let Ok(val) = key.get_value::<String, _>("") {
+                    if let Some(p) = parse_windows_registry_exe_hint(&val, spec.win_exe_names) {
+                        if p.is_file() {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let uninstall_paths = [
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+    ];
+    for hive in &hives {
+        for uninstall_path in &uninstall_paths {
+            let Ok(uninstall_key) = hive.open_subkey_with_flags(uninstall_path, KEY_READ) else {
+                continue;
+            };
+            for sub_name in uninstall_key.enum_keys().flatten() {
+                let Ok(app_key) = uninstall_key.open_subkey_with_flags(&sub_name, KEY_READ) else {
+                    continue;
+                };
+                if let Ok(icon) = app_key.get_value::<String, _>("DisplayIcon") {
+                    if let Some(p) = parse_windows_registry_exe_hint(&icon, spec.win_exe_names) {
+                        if p.is_file() {
+                            return Some(p);
+                        }
+                    }
+                }
+                if let Ok(loc) = app_key.get_value::<String, _>("InstallLocation") {
+                    let loc = normalize_client_path(&loc);
+                    if !loc.is_empty() {
+                        let dir = Path::new(loc);
+                        if dir.is_dir() {
+                            if let Some(p) = find_windows_executable_in_dir(dir, spec.win_exe_names)
+                            {
+                                return Some(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn aggregate_running_states(states: impl IntoIterator<Item = RunningState>) -> RunningState {
@@ -2113,9 +2365,36 @@ impl PlatformHost for NativePlatformHost {
                     program_roots.push(extra);
                 }
             }
-            windows_client_candidates(&spec, local.as_deref(), &program_roots)
+            if let Some(direct) = windows_client_candidates(&spec, local.as_deref(), &program_roots)
                 .into_iter()
                 .find(|candidate| candidate.is_file())
+            {
+                return Some(direct);
+            }
+            for folder in spec.win_folder_names {
+                if let Some(ref l) = local {
+                    for base in [l.join("Programs").join(folder), l.join(folder)] {
+                        if base.is_dir() {
+                            if let Some(found) =
+                                find_windows_executable_in_dir(&base, spec.win_exe_names)
+                            {
+                                return Some(found);
+                            }
+                        }
+                    }
+                }
+                for root in &program_roots {
+                    let base = root.join(folder);
+                    if base.is_dir() {
+                        if let Some(found) =
+                            find_windows_executable_in_dir(&base, spec.win_exe_names)
+                        {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+            detect_windows_client_from_registry(&spec)
         }
 
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -3788,10 +4067,101 @@ mod client_executable_validation_tests {
             "C:\\Users\\demo\\DoubaoWork\\Application"
         );
         assert_eq!(
+            normalize_client_path("\u{202a}C:\\Users\\demo\\DoubaoWork\u{feff}"),
+            "C:\\Users\\demo\\DoubaoWork"
+        );
+        assert_eq!(
+            normalize_client_path("  '\u{202a}D:\\Apps\\DoubaoWork\\Application'  "),
+            "D:\\Apps\\DoubaoWork\\Application"
+        );
+        assert_eq!(
             normalize_client_path("C:\\Users\\demo\\DoubaoWork"),
             "C:\\Users\\demo\\DoubaoWork"
         );
         assert_eq!(normalize_client_path("\"\"  "), "");
+    }
+
+    #[test]
+    fn find_windows_executable_in_dir_covers_nested_app_and_version_dirs() {
+        use super::find_windows_executable_in_dir;
+        let base = std::env::temp_dir().join(format!("qwitch_win_find_{}", uuid::Uuid::new_v4()));
+
+        let root_exe = base.join("case1/DoubaoWork.exe");
+        std::fs::create_dir_all(root_exe.parent().unwrap()).unwrap();
+        std::fs::write(&root_exe, b"exe").unwrap();
+        assert_eq!(
+            find_windows_executable_in_dir(&base.join("case1"), &["DoubaoWork.exe"]),
+            Some(root_exe)
+        );
+
+        let app_exe = base.join("case2/Application/DoubaoWork.exe");
+        std::fs::create_dir_all(app_exe.parent().unwrap()).unwrap();
+        std::fs::write(&app_exe, b"exe").unwrap();
+        assert_eq!(
+            find_windows_executable_in_dir(&base.join("case2"), &["DoubaoWork.exe"]),
+            Some(app_exe)
+        );
+
+        let nested_app_exe = base.join("case3/Application/app/DoubaoWork.exe");
+        std::fs::create_dir_all(nested_app_exe.parent().unwrap()).unwrap();
+        std::fs::write(&nested_app_exe, b"exe").unwrap();
+        assert_eq!(
+            find_windows_executable_in_dir(&base.join("case3"), &["DoubaoWork.exe"]),
+            Some(nested_app_exe)
+        );
+
+        let ver_exe = base.join("case4/Application/2.37.19/DoubaoWork.exe");
+        std::fs::create_dir_all(ver_exe.parent().unwrap()).unwrap();
+        std::fs::write(&ver_exe, b"exe").unwrap();
+        assert_eq!(
+            find_windows_executable_in_dir(&base.join("case4"), &["DoubaoWork.exe"]),
+            Some(ver_exe)
+        );
+
+        let user_data_exe = base.join("case5/User Data/DoubaoWork.exe");
+        std::fs::create_dir_all(user_data_exe.parent().unwrap()).unwrap();
+        std::fs::write(&user_data_exe, b"exe").unwrap();
+        assert_eq!(
+            find_windows_executable_in_dir(&base.join("case5"), &["DoubaoWork.exe"]),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parse_windows_registry_exe_hint_strips_quotes_and_icon_index() {
+        use super::parse_windows_registry_exe_hint;
+        assert_eq!(
+            parse_windows_registry_exe_hint(
+                "\"C:\\Apps\\DoubaoWork\\Application\\DoubaoWork.exe\",0",
+                &["DoubaoWork.exe"]
+            ),
+            Some(PathBuf::from(
+                "C:\\Apps\\DoubaoWork\\Application\\DoubaoWork.exe"
+            ))
+        );
+        assert_eq!(
+            parse_windows_registry_exe_hint(
+                "\"C:\\Apps\\Other\\Other.exe\",0",
+                &["DoubaoWork.exe"]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn path_contains_untrusted_data_segment_blocks_user_data_and_cache() {
+        use super::path_contains_untrusted_data_segment;
+        assert!(path_contains_untrusted_data_segment(Path::new(
+            "C:/Users/demo/AppData/Local/DoubaoWork/User Data/DoubaoWork.exe"
+        )));
+        assert!(path_contains_untrusted_data_segment(Path::new(
+            "C:/Users/demo/AppData/Local/DoubaoWork/Cache/DoubaoWork.exe"
+        )));
+        assert!(!path_contains_untrusted_data_segment(Path::new(
+            "C:/Users/demo/AppData/Local/DoubaoWork/Application/DoubaoWork.exe"
+        )));
     }
 
     #[test]

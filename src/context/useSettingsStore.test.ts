@@ -345,4 +345,52 @@ describe("useSettingsStore", () => {
       "warning"
     );
   });
+
+  it("显式保存未改文本的自定义路径时仍会触发重签校验，防止指纹变更后死锁", async () => {
+    const showToast = vi.fn();
+    const pendingAutoClaimRef = { current: false };
+
+    const { result } = renderHook(() =>
+      useSettingsStore({
+        isTauriRuntime: true,
+        showToast,
+        pendingAutoClaimRef,
+      })
+    );
+
+    const customPath = "D:\\Apps\\WorkBuddy\\WorkBuddy.exe";
+    act(() => {
+      result.current.applyIncomingSettings({ customClientPaths: { workbuddy: customPath } }, true);
+    });
+
+    h.invoke.mockImplementation(async (cmd: string, args?: { settings?: AppSettings }) => {
+      if (cmd === "request_client_path_trust") {
+        return "ticket-resign-1";
+      }
+      if (cmd === "save_app_settings") {
+        return args?.settings;
+      }
+      return null;
+    });
+
+    let ok = false;
+    await act(async () => {
+      ok = await result.current.saveAppSettings({
+        customClientPaths: { workbuddy: customPath },
+      });
+    });
+
+    expect(ok).toBe(true);
+    expect(h.invoke).toHaveBeenNthCalledWith(1, "request_client_path_trust", {
+      toolId: "workbuddy",
+      path: customPath,
+    });
+    expect(h.invoke).toHaveBeenNthCalledWith(
+      2,
+      "save_app_settings",
+      expect.objectContaining({
+        trustedClientPathTickets: { workbuddy: "ticket-resign-1" },
+      })
+    );
+  });
 });

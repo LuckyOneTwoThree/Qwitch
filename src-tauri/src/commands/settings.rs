@@ -222,6 +222,17 @@ pub async fn request_client_path_trust(
     };
 
     let settings = load_app_settings(&state.db);
+    if settings.trusted_client_paths.get(&tool).map(|s| s.trim()) == Some(canonical.as_str())
+        && settings
+            .trusted_client_path_hashes
+            .get(&tool)
+            .map(|h| h.trim().eq_ignore_ascii_case(&fingerprint))
+            .unwrap_or(false)
+    {
+        // 已是当前可信路径且内容指纹未变：无需重复弹窗，直接放行。
+        return Ok(String::new());
+    }
+
     let locale = crate::i18n::resolve_locale(&settings.locale);
     let display = crate::plugins::global_plugin_display_name(&tool).unwrap_or_else(|| tool.clone());
     let hash_preview: String = fingerprint.chars().take(12).collect();
@@ -460,12 +471,17 @@ fn resolve_trusted_client_paths(
         if trimmed.is_empty() {
             continue;
         }
-        // 仅校验本次新增/修改的路径；历史失效路径不阻塞无关设置保存
-        if previous
-            .custom_client_paths
-            .get(tool)
-            .map(|p| crate::platform::normalize_client_path(p))
-            == Some(trimmed)
+        let has_fresh_ticket = tickets
+            .and_then(|m| m.get(tool))
+            .map(|t| !t.trim().is_empty())
+            .unwrap_or(false);
+        // 仅校验本次新增/修改的路径（或前端携带了新签发重签票据的路径）；历史失效路径不阻塞无关设置保存
+        if !has_fresh_ticket
+            && previous
+                .custom_client_paths
+                .get(tool)
+                .map(|p| crate::platform::normalize_client_path(p))
+                == Some(trimmed)
         {
             if let Some(existing) = previous.trusted_client_paths.get(tool) {
                 if !existing.trim().is_empty() {
@@ -1420,6 +1436,38 @@ mod client_path_trust_tests {
         assert!(
             consume_client_path_trust_ticket(&store, "workbuddy", &ticket, &binding).is_err(),
             "票据必须一次性，重放应被拒绝"
+        );
+    }
+
+    #[test]
+    fn unchanged_path_with_fresh_ticket_updates_hash_instead_of_deadlocking() {
+        let store: Mutex<ClientPathTrustTicketMap> = Mutex::new(HashMap::new());
+        let mut previous = previous_with(CANONICAL, Some(CANONICAL));
+        previous
+            .trusted_client_path_hashes
+            .insert("workbuddy".to_string(), "fp_old".to_string());
+        let requested = HashMap::from([("workbuddy".to_string(), CANONICAL.to_string())]);
+        let ticket = issue_client_path_trust_ticket(
+            &store,
+            "workbuddy",
+            &client_path_trust_binding(CANONICAL, "fp_new"),
+        );
+        let tickets = HashMap::from([("workbuddy".to_string(), ticket)]);
+        let (resolved, resolved_hashes) =
+            resolve_trusted_client_paths(&previous, &requested, Some(&tickets), &store, |_, _| {
+                Ok(ClientPathTrustStatus::NeedsTrust {
+                    canonical: CANONICAL.into(),
+                    fingerprint: "fp_new".into(),
+                })
+            })
+            .unwrap();
+        assert_eq!(
+            resolved.get("workbuddy").map(String::as_str),
+            Some(CANONICAL)
+        );
+        assert_eq!(
+            resolved_hashes.get("workbuddy").map(String::as_str),
+            Some("fp_new")
         );
     }
 }

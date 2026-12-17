@@ -394,7 +394,7 @@ pub(crate) async fn record_import_quota_check(
                 _ => None,
             };
             if let Some(status) = status {
-                let _ = db.update_account_status(&summary.id, status);
+                let _ = db.update_account_status_if_not_disabled(&summary.id, status);
             }
             let _ = db.append_action_log_keyed(
                 Some(&summary.id),
@@ -416,7 +416,8 @@ pub(crate) async fn record_import_quota_check(
                 summary.status,
                 AccountStatus::Expired | AccountStatus::RiskPaused
             ) {
-                let _ = db.update_account_status(&summary.id, AccountStatus::Active);
+                let _ =
+                    db.update_account_status_if_not_disabled(&summary.id, AccountStatus::Active);
             }
             let _ = db.save_quota_snapshot(&summary.id, &snapshot);
         }
@@ -429,7 +430,7 @@ pub(crate) async fn record_import_quota_check(
                 _ => None,
             };
             if let Some(status) = status {
-                let _ = db.update_account_status(&summary.id, status);
+                let _ = db.update_account_status_if_not_disabled(&summary.id, status);
             }
             let _ = db.append_action_log_keyed(
                 Some(&summary.id),

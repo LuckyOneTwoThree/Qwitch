@@ -170,6 +170,8 @@ fn inspect_client_path_trust(tool: &str, raw_path: &str) -> Result<ClientPathTru
         .map_err(|e| format!("ERR_CLIENT_PATH_UNAVAILABLE|{tool} / {e}"))?;
     let canonical = crate::platform::canonical_client_executable(&p)
         .map_err(|e| format!("ERR_CLIENT_PATH_UNAVAILABLE|{tool} / {e}"))?;
+    crate::platform::validate_client_executable_shape(tool, &canonical)
+        .map_err(|e| format!("ERR_CLIENT_PATH_UNAVAILABLE|{tool} / {e}"))?;
     if crate::platform::is_within_trusted_install_roots(&canonical)
         .map_err(|e| format!("ERR_CLIENT_PATH_UNAVAILABLE|{tool} / {e}"))?
     {
@@ -438,14 +440,17 @@ fn resolve_trusted_adapters_and_hashes(
 /// - 新路径在白名单外：必须携带该工具的一次性票据，校验「规范化路径 + 文件指纹」
 ///   绑定并消费后才写入规范化路径；
 /// - 已清空/移除的路径：对应信任项自然消失。
+type TrustedClientPathMaps = (HashMap<String, String>, HashMap<String, String>);
+
 fn resolve_trusted_client_paths(
     previous: &AppSettingsDto,
     requested_paths: &HashMap<String, String>,
     tickets: Option<&HashMap<String, String>>,
     ticket_store: &std::sync::Mutex<super::ClientPathTrustTicketMap>,
     inspect: impl Fn(&str, &str) -> Result<ClientPathTrustStatus, String>,
-) -> Result<HashMap<String, String>, String> {
+) -> Result<TrustedClientPathMaps, String> {
     let mut resolved: HashMap<String, String> = HashMap::new();
+    let mut resolved_hashes: HashMap<String, String> = HashMap::new();
     // (tool, ticket, binding)
     let mut pending_tickets: Vec<(String, String, String)> = Vec::new();
 
@@ -459,6 +464,11 @@ fn resolve_trusted_client_paths(
             if let Some(existing) = previous.trusted_client_paths.get(tool) {
                 if !existing.trim().is_empty() {
                     resolved.insert(tool.clone(), existing.clone());
+                    if let Some(hash) = previous.trusted_client_path_hashes.get(tool) {
+                        if !hash.trim().is_empty() {
+                            resolved_hashes.insert(tool.clone(), hash.clone());
+                        }
+                    }
                 }
             }
             continue;
@@ -477,6 +487,7 @@ fn resolve_trusted_client_paths(
                 let binding = super::client_path_trust_binding(&canonical, &fingerprint);
                 pending_tickets.push((tool.clone(), ticket.to_string(), binding));
                 resolved.insert(tool.clone(), canonical);
+                resolved_hashes.insert(tool.clone(), fingerprint);
             }
         }
     }
@@ -487,7 +498,7 @@ fn resolve_trusted_client_paths(
         super::consume_client_path_trust_ticket(ticket_store, &tool, &ticket, &binding)?;
     }
 
-    Ok(resolved)
+    Ok((resolved, resolved_hashes))
 }
 
 #[tauri::command]
@@ -518,18 +529,15 @@ pub async fn save_app_settings(
         settings.gateway_port = previous.gateway_port.max(1024);
         // 自定义客户端路径：结构校验 + 白名单/用户显式信任判定（需票据的路径在
         // resolve 内校验并消费票据）；trusted_client_paths 完全由后端重算。
-        settings.trusted_client_paths = resolve_trusted_client_paths(
+        let (resolved_client_paths, resolved_client_hashes) = resolve_trusted_client_paths(
             &previous,
             &settings.custom_client_paths,
             trusted_client_path_tickets.as_ref(),
             &client_path_tickets_store,
             inspect_client_path_trust,
         )?;
-        // 仅当“开机自启”发生变化时才重新配置，避免每次保存设置都触碰系统注册/或误报错
-        if settings.launch_at_login != previous.launch_at_login {
-            host.set_launch_at_login(settings.launch_at_login)?;
-        }
-
+        settings.trusted_client_paths = resolved_client_paths;
+        settings.trusted_client_path_hashes = resolved_client_hashes;
         // 外部插件信任与内容哈希固定：规范化 trusted_adapters，并在首次信任或内容变更重签时强制票据校验
         let mut disk_hashes = HashMap::new();
         let has_non_empty_trusted = settings
@@ -557,6 +565,8 @@ pub async fn save_app_settings(
         // 运行时探测字段不落盘，仅在返回与广播时按真实系统状态填充
         settings.launch_at_login_warning = None;
 
+        let prev_launch_at_login = previous.launch_at_login;
+        let next_launch_at_login = settings.launch_at_login;
         db.update_json_setting(SETTINGS_KEY, |raw| {
             let latest_prev = raw
                 .and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
@@ -567,6 +577,21 @@ pub async fn save_app_settings(
             Ok(Some(json))
         })
         .map_err(|e| e.to_string())?;
+
+        // 仅当全部校验与 DB 落库成功后，才触碰 OS 开机自启配置；
+        // 若 OS 配置失败，回滚 DB 内的 `launch_at_login` 以保持状态一致。
+        if next_launch_at_login != prev_launch_at_login {
+            if let Err(err) = host.set_launch_at_login(next_launch_at_login) {
+                let _ = db.update_json_setting(SETTINGS_KEY, |raw| {
+                    let mut cur = raw
+                        .and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
+                        .unwrap_or_else(|| settings.clone());
+                    cur.launch_at_login = prev_launch_at_login;
+                    Ok(Some(serde_json::to_string(&cur)?))
+                });
+                return Err(err);
+            }
+        }
         close_to_tray_cached.store(settings.close_to_tray, std::sync::atomic::Ordering::Relaxed);
         let resolved_locale = crate::i18n::resolve_locale(&settings.locale);
         settings.launch_at_login_warning = crate::i18n::localize_launch_at_login_warning(
@@ -575,6 +600,7 @@ pub async fn save_app_settings(
         );
         crate::platform::sync_custom_client_paths(&settings.custom_client_paths);
         crate::platform::sync_trusted_client_paths(&settings.trusted_client_paths);
+        crate::platform::sync_trusted_client_path_hashes(&settings.trusted_client_path_hashes);
         let _ = db.apply_log_retention(
             settings.log_archive_after_days,
             settings.log_max_active_count,
@@ -730,7 +756,10 @@ pub async fn reconcile_active_accounts(
         if trimmed.is_empty() || crate::domain::CredentialEnvelope::is_fallback_uid(trimmed) {
             continue;
         }
-        if state.switching_in_progress.load(Ordering::SeqCst) {
+        let _backup_read_guard = state.backup_rwlock.read().await;
+        if state.switching_in_progress.load(Ordering::SeqCst)
+            || super::is_migration_frozen(&state.db)
+        {
             return Ok(());
         }
         let current_active = state.db.get_active_account_id(&tool_id).ok().flatten();
@@ -774,7 +803,10 @@ pub async fn reconcile_active_accounts(
 
     // 客户端明确登出的工具：清掉遗留的「本机使用中」，让「关联本机 / 切至桌面端」重新出现
     for tool_id in logged_out {
-        if state.switching_in_progress.load(Ordering::SeqCst) {
+        let _backup_read_guard = state.backup_rwlock.read().await;
+        if state.switching_in_progress.load(Ordering::SeqCst)
+            || super::is_migration_frozen(&state.db)
+        {
             return Ok(());
         }
         if let Ok(cleared) = state.db.clear_active_on_client(&tool_id) {
@@ -1238,6 +1270,9 @@ mod client_path_trust_tests {
             settings
                 .trusted_client_paths
                 .insert("workbuddy".into(), trusted_path.into());
+            settings
+                .trusted_client_path_hashes
+                .insert("workbuddy".into(), "fp_v1".into());
         }
         settings
     }
@@ -1257,11 +1292,13 @@ mod client_path_trust_tests {
             "workbuddy".to_string(),
             "C:\\Program Files\\WorkBuddy\\WorkBuddy.exe".to_string(),
         )]);
-        let resolved = resolve_trusted_client_paths(&previous, &requested, None, &store, |_, _| {
-            Ok(ClientPathTrustStatus::TrustedRoot)
-        })
-        .unwrap();
+        let (resolved, resolved_hashes) =
+            resolve_trusted_client_paths(&previous, &requested, None, &store, |_, _| {
+                Ok(ClientPathTrustStatus::TrustedRoot)
+            })
+            .unwrap();
         assert!(resolved.is_empty(), "白名单内路径不应留下信任条目");
+        assert!(resolved_hashes.is_empty());
     }
 
     #[test]
@@ -1284,7 +1321,7 @@ mod client_path_trust_tests {
             &client_path_trust_binding(CANONICAL, "fp_v1"),
         );
         let tickets = HashMap::from([("workbuddy".to_string(), ticket)]);
-        let resolved =
+        let (resolved, resolved_hashes) =
             resolve_trusted_client_paths(&previous, &requested, Some(&tickets), &store, |_, _| {
                 Ok(needs_trust())
             })
@@ -1293,10 +1330,14 @@ mod client_path_trust_tests {
             resolved.get("workbuddy").map(String::as_str),
             Some(CANONICAL)
         );
+        assert_eq!(
+            resolved_hashes.get("workbuddy").map(String::as_str),
+            Some("fp_v1")
+        );
 
-        // 路径未变更的后续保存：沿用已信任条目，不重新检查、不要求票据
+        // 路径未变更的后续保存：沿用已信任条目与哈希，不重新检查、不要求票据
         let previous_saved = previous_with(CANONICAL, Some(CANONICAL));
-        let resolved_again =
+        let (resolved_again, resolved_hashes_again) =
             resolve_trusted_client_paths(&previous_saved, &requested, None, &store, |_, _| {
                 panic!("未变更的自定义路径不应重新校验或要求弹窗")
             })
@@ -1304,6 +1345,10 @@ mod client_path_trust_tests {
         assert_eq!(
             resolved_again.get("workbuddy").map(String::as_str),
             Some(CANONICAL)
+        );
+        assert_eq!(
+            resolved_hashes_again.get("workbuddy").map(String::as_str),
+            Some("fp_v1")
         );
     }
 
@@ -1342,11 +1387,13 @@ mod client_path_trust_tests {
         let store: Mutex<ClientPathTrustTicketMap> = Mutex::new(HashMap::new());
         let previous = previous_with(CANONICAL, Some(CANONICAL));
         let requested = HashMap::from([("workbuddy".to_string(), "   ".to_string())]);
-        let resolved = resolve_trusted_client_paths(&previous, &requested, None, &store, |_, _| {
-            panic!("空路径不应触发校验")
-        })
-        .unwrap();
+        let (resolved, resolved_hashes) =
+            resolve_trusted_client_paths(&previous, &requested, None, &store, |_, _| {
+                panic!("空路径不应触发校验")
+            })
+            .unwrap();
         assert!(resolved.is_empty());
+        assert!(resolved_hashes.is_empty());
     }
 
     #[test]

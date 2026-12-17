@@ -2388,3 +2388,50 @@ fn storage_errors_carry_wire_codes() {
         "ERR_PLAN_NAME_REQUIRED"
     );
 }
+
+#[test]
+fn update_account_status_if_not_disabled_preserves_manual_disabled() {
+    let dir = temp_data_dir("disabled_guard");
+    let key = [21u8; 32];
+    let db = QwitchDatabase::open(&dir.join("qwitch.db")).expect("open");
+
+    let disabled_acc = db
+        .upsert_account(&key, Some("停用号"), &token_envelope("u_dis"))
+        .expect("insert disabled");
+    db.update_account_status(&disabled_acc.id, AccountStatus::Disabled)
+        .expect("mark disabled");
+
+    assert!(
+        !db.update_account_status_if_not_disabled(&disabled_acc.id, AccountStatus::Expired)
+            .expect("guard expired"),
+        "disabled 账号不应被改写为 expired"
+    );
+    assert!(
+        !db.update_account_status_if_not_disabled(&disabled_acc.id, AccountStatus::RiskPaused)
+            .expect("guard risk"),
+        "disabled 账号不应被改写为 risk_paused"
+    );
+    assert_eq!(
+        db.get_account_summary(&disabled_acc.id)
+            .expect("summary")
+            .status,
+        AccountStatus::Disabled
+    );
+
+    let active_acc = db
+        .upsert_account(&key, Some("正常号"), &token_envelope("u_act"))
+        .expect("insert active");
+    assert!(
+        db.update_account_status_if_not_disabled(&active_acc.id, AccountStatus::Expired)
+            .expect("mark active expired"),
+        "active 账号应正常更新为 expired"
+    );
+    assert_eq!(
+        db.get_account_summary(&active_acc.id)
+            .expect("summary")
+            .status,
+        AccountStatus::Expired
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

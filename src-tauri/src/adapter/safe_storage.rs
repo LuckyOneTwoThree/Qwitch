@@ -56,7 +56,7 @@ pub(crate) fn macos_safe_storage_password(app_name: &str) -> Result<String, Adap
         // 授权弹窗要留出用户输入密码的时间；超时即强杀，绝不让线程无限等待
         const LOOKUP_TIMEOUT: Duration = Duration::from_secs(15);
         let service = format!("{app_name} Safe Storage");
-        let mut cmd = Command::new("security");
+        let mut cmd = Command::new("/usr/bin/security");
         cmd.args([
             "find-generic-password",
             "-s",
@@ -121,17 +121,17 @@ pub(crate) fn decrypt_safe_storage(
         });
     }
 
-    let mut key = [0u8; SAFE_STORAGE_KEY_LEN];
+    let mut key = zeroize::Zeroizing::new([0u8; SAFE_STORAGE_KEY_LEN]);
     pbkdf2_hmac_sha1(
         password.as_bytes(),
         SAFE_STORAGE_SALT,
         SAFE_STORAGE_ITERATIONS,
-        &mut key,
+        &mut *key,
     );
 
     type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
-    let mut buf = body.to_vec();
-    let plain = Aes128CbcDec::new(&key.into(), &SAFE_STORAGE_IV.into())
+    let mut buf = zeroize::Zeroizing::new(body.to_vec());
+    let plain = Aes128CbcDec::new((&*key).into(), &SAFE_STORAGE_IV.into())
         .decrypt_padded_mut::<Pkcs7>(&mut buf)
         .map_err(|_| AdapterError::Unified {
             code: UnifiedErrorCode::InvalidCredential,
@@ -155,16 +155,16 @@ pub(crate) fn encrypt_safe_storage(
         });
     }
 
-    let mut key = [0u8; SAFE_STORAGE_KEY_LEN];
+    let mut key = zeroize::Zeroizing::new([0u8; SAFE_STORAGE_KEY_LEN]);
     pbkdf2_hmac_sha1(
         password.as_bytes(),
         SAFE_STORAGE_SALT,
         SAFE_STORAGE_ITERATIONS,
-        &mut key,
+        &mut *key,
     );
 
     type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;
-    let cipher = Aes128CbcEnc::new(&key.into(), &SAFE_STORAGE_IV.into());
+    let cipher = Aes128CbcEnc::new((&*key).into(), &SAFE_STORAGE_IV.into());
     let mut out = cipher.encrypt_padded_vec_mut::<Pkcs7>(plain);
 
     let mut envelope = Vec::with_capacity(out.len() + 3);

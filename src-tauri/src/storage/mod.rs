@@ -252,6 +252,7 @@ impl QwitchDatabase {
             std::fs::create_dir_all(parent).map_err(|e| StorageError::Crypto(e.to_string()))?;
         }
         let conn = Connection::open(db_path)?;
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
         let db = Self {
             conn: Mutex::new(conn),
             db_path: db_path.to_path_buf(),
@@ -309,17 +310,23 @@ impl QwitchDatabase {
             "{SCHEMA_SNAPSHOT_PREFIX}{version}-{stamp}-{}.db",
             &unique[..8]
         ));
-        // VACUUM INTO 的目标必须尚不存在；路径里的单引号按 SQL 字面量转义。
-        let escaped = snapshot.to_string_lossy().replace('\'', "''");
-        match conn.execute_batch(&format!("VACUUM INTO '{escaped}'")) {
+        // 先以 0o600 预创建空文件再用 SQLite Backup API 拷贝，消除 VACUUM INTO 的 0o644 全局可读窗口。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let _ = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&snapshot);
+        }
+        let backup_res = (|| -> Result<(), rusqlite::Error> {
+            let mut dst = Connection::open(&snapshot)?;
+            let backup = rusqlite::backup::Backup::new(&conn, &mut dst)?;
+            backup.run_to_completion(256, std::time::Duration::from_millis(10), None)
+        })();
+        match backup_res {
             Ok(()) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    // 快照含凭据密文与用量账本，权限必须与主库一致
-                    let _ =
-                        std::fs::set_permissions(&snapshot, std::fs::Permissions::from_mode(0o600));
-                }
                 Self::prune_schema_snapshots(self.db_path.parent());
             }
             Err(e) => {
@@ -2101,6 +2108,22 @@ impl QwitchDatabase {
             return Err(StorageError::NotFound(account_id.to_string()));
         }
         Ok(())
+    }
+
+    /// 非用户显式操作（探测/保活/网关/调度失败）写状态时，绝不覆写手动 `disabled` 账号。
+    pub fn update_account_status_if_not_disabled(
+        &self,
+        account_id: &str,
+        status: AccountStatus,
+    ) -> Result<bool, StorageError> {
+        let conn = self.conn();
+        let now = Utc::now().to_rfc3339();
+        let status_str = serialize_account_status(&status);
+        let affected = conn.execute(
+            "UPDATE accounts SET status = ?1, updated_at = ?2 WHERE id = ?3 AND status != 'disabled'",
+            params![status_str, now, account_id],
+        )?;
+        Ok(affected > 0)
     }
 
     pub fn update_account_label(

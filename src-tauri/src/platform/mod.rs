@@ -149,6 +149,16 @@ fn escape_pgrep_regex(input: &str) -> String {
     out
 }
 
+#[cfg(target_os = "macos")]
+fn apply_mac_user_filter(cmd: &mut tokio::process::Command) {
+    if let Ok(user) = std::env::var("USER") {
+        let trimmed = user.trim();
+        if !trimmed.is_empty() {
+            cmd.args(["-u", trimmed]);
+        }
+    }
+}
+
 /// 等待并（必要时）强制结束某 app 的全部辅助进程（Renderer/GPU/utility 等）。
 /// 用于切号：主进程退出后仍残留的 helper 会占用单实例锁/用户数据，导致重启秒退。
 #[cfg(target_os = "macos")]
@@ -157,11 +167,13 @@ async fn cleanup_bundle_leftovers(app_names: &[String], extra_ms: u64) {
         let needle = format!("/{}/Contents/", escape_pgrep_regex(app_name));
         let deadline = Instant::now() + Duration::from_millis(extra_ms);
         loop {
-            let running = tokio::process::Command::new("pgrep")
+            let mut pgrep_cmd = tokio::process::Command::new("pgrep");
+            apply_mac_user_filter(&mut pgrep_cmd);
+            pgrep_cmd
                 .args(["-f", &needle])
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
+                .stderr(Stdio::null());
+            let running = wait_status_with_timeout(pgrep_cmd, Duration::from_secs(3))
                 .await
                 .map(|s| s.success())
                 .unwrap_or(false);
@@ -169,12 +181,13 @@ async fn cleanup_bundle_leftovers(app_names: &[String], extra_ms: u64) {
                 break;
             }
             if Instant::now() >= deadline {
-                let _ = tokio::process::Command::new("pkill")
+                let mut pkill_cmd = tokio::process::Command::new("pkill");
+                apply_mac_user_filter(&mut pkill_cmd);
+                pkill_cmd
                     .args(["-KILL", "-f", &needle])
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .await;
+                    .stderr(Stdio::null());
+                let _ = wait_status_with_timeout(pkill_cmd, Duration::from_secs(5)).await;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -501,9 +514,6 @@ pub fn trusted_install_roots() -> Vec<PathBuf> {
             |path| path.is_dir(),
         ));
     }
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-        allowed_roots.push(PathBuf::from(home));
-    }
     allowed_roots
 }
 
@@ -546,15 +556,31 @@ static TRUSTED_CLIENT_PATHS_CACHE: std::sync::OnceLock<
     std::sync::RwLock<Option<std::collections::HashMap<String, String>>>,
 > = std::sync::OnceLock::new();
 
+static TRUSTED_CLIENT_PATH_HASHES_CACHE: std::sync::OnceLock<
+    std::sync::RwLock<Option<std::collections::HashMap<String, String>>>,
+> = std::sync::OnceLock::new();
+
 fn trusted_client_paths_cache(
 ) -> &'static std::sync::RwLock<Option<std::collections::HashMap<String, String>>> {
     TRUSTED_CLIENT_PATHS_CACHE.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+fn trusted_client_path_hashes_cache(
+) -> &'static std::sync::RwLock<Option<std::collections::HashMap<String, String>>> {
+    TRUSTED_CLIENT_PATH_HASHES_CACHE.get_or_init(|| std::sync::RwLock::new(None))
 }
 
 /// 同步内存中的「已信任自定义客户端路径」缓存（启动与保存设置后调用）。
 pub fn sync_trusted_client_paths(paths: &std::collections::HashMap<String, String>) {
     if let Ok(mut guard) = trusted_client_paths_cache().write() {
         *guard = Some(paths.clone());
+    }
+}
+
+/// 同步内存中的「已信任自定义客户端路径指纹」缓存（启动与保存设置后调用）。
+pub fn sync_trusted_client_path_hashes(hashes: &std::collections::HashMap<String, String>) {
+    if let Ok(mut guard) = trusted_client_path_hashes_cache().write() {
+        *guard = Some(hashes.clone());
     }
 }
 
@@ -567,6 +593,17 @@ pub fn is_trusted_client_path(tool_id: &str, canonical: &Path) -> bool {
         return false;
     };
     trusted_path_matches(trusted, tool_id, canonical)
+}
+
+fn trusted_client_path_hash(tool_id: &str) -> Option<String> {
+    let Ok(guard) = trusted_client_path_hashes_cache().read() else {
+        return None;
+    };
+    guard
+        .as_ref()?
+        .get(tool_id)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// 计算客户端可执行文件的 SHA-256（小写 hex），用于把用户确认绑定到当时的文件内容。
@@ -598,11 +635,72 @@ pub fn client_executable_fingerprint(executable: &Path) -> Result<String, String
 /// `.app/Contents/MacOS` 下可能有多个可执行文件（主程序 + 辅助二进制），而
 /// `read_dir` 的返回顺序不保证稳定：必须做确定性选择，否则「确认信任」与「保存」
 /// 两次计算可能落到不同文件，误报文件已变更（`ERR_CLIENT_PATH_TRUST_CHANGED`）。
+fn parse_xml_plist_bundle_executable(raw: &str) -> Option<String> {
+    let key_idx = raw.find("<key>CFBundleExecutable</key>")?;
+    let after_key = &raw[key_idx + "<key>CFBundleExecutable</key>".len()..];
+    let str_start = after_key.find("<string>")? + "<string>".len();
+    let rest = &after_key[str_start..];
+    let str_end = rest.find("</string>")?;
+    let val = rest[..str_end].trim();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val.to_string())
+    }
+}
+
+fn read_bundle_executable_name(info_plist: &Path) -> Option<String> {
+    let bytes = std::fs::read(info_plist).ok()?;
+    if !bytes.starts_with(b"bplist") {
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            if let Some(name) = parse_xml_plist_bundle_executable(text) {
+                return Some(name);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(output) = std::process::Command::new("/usr/bin/plutil")
+            .args(["-extract", "CFBundleExecutable", "raw", "-o", "-"])
+            .arg(info_plist)
+            .output()
+        {
+            if output.status.success() {
+                let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn client_fingerprint_target(executable: &Path) -> Result<PathBuf, String> {
     if !executable.is_dir() {
         return Ok(executable.to_path_buf());
     }
     let macos_dir = executable.join("Contents/MacOS");
+    let info_plist = executable.join("Contents/Info.plist");
+    if info_plist.is_file() {
+        if let Some(exe_name) = read_bundle_executable_name(&info_plist) {
+            if !exe_name.contains('/')
+                && !exe_name.contains('\\')
+                && !exe_name.contains("..")
+                && !exe_name.contains('\0')
+            {
+                let candidate = macos_dir.join(&exe_name);
+                if let (Ok(canon_dir), Ok(canon_exe)) = (
+                    std::fs::canonicalize(&macos_dir),
+                    std::fs::canonicalize(&candidate),
+                ) {
+                    if canon_exe.starts_with(&canon_dir) && canon_exe.is_file() {
+                        return Ok(canon_exe);
+                    }
+                }
+            }
+        }
+    }
     let mut candidates: Vec<PathBuf> = std::fs::read_dir(&macos_dir)
         .map_err(|e| {
             format!(
@@ -644,16 +742,17 @@ fn client_fingerprint_target(executable: &Path) -> Result<PathBuf, String> {
 /// 2. macOS 必须是 `.app` bundle，且其 `Contents/MacOS/<name>` 存在；
 /// 3. 路径必须位于受信任的安装位置（`/Applications`、`~/Applications`、
 ///    `%LOCALAPPDATA%\Programs`、任一固定磁盘上的 `Program Files` /
-///    `Program Files (x86)`）或用户主目录之下，**或**命中用户显式信任的自定义
-///    路径（经原生确认弹窗批准，见 `request_client_path_trust`，保存在 settings
-///    的 `trusted_client_paths`）。
+///    `Program Files (x86)`），**或**命中用户显式信任的自定义路径（经原生确认
+///    弹窗批准，见 `request_client_path_trust`，保存在 settings 的
+///    `trusted_client_paths` 并复核 `trusted_client_path_hashes`）。
 ///
 /// 说明：此处**不做**代码签名校验（本项目暂不做 Apple 签名），因此它挡的是
-/// 「指向系统二进制的劫持」，不是「用户主目录内被植入的恶意同名程序」。
+/// 「指向系统二进制的劫持」与「未经确认的任意目录执行」。
 pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<(), String> {
     validate_client_executable_shape(tool_id, executable)?;
 
     let canonical = canonical_client_executable(executable)?;
+    validate_client_executable_shape(tool_id, &canonical)?;
     let allowed_roots = trusted_install_roots();
     if allowed_roots.is_empty() {
         return Err("ERR_TRUSTED_INSTALL_DIR_UNKNOWN".into());
@@ -663,7 +762,23 @@ pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<()
             .map(|r| canonical.starts_with(&r))
             .unwrap_or(false)
     });
-    if within_trusted_root || is_trusted_client_path(tool_id, &canonical) {
+    if within_trusted_root {
+        return Ok(());
+    }
+    if is_trusted_client_path(tool_id, &canonical) {
+        let Some(expected_hash) = trusted_client_path_hash(tool_id) else {
+            return Err(format!(
+                "ERR_CLIENT_PATH_TRUST_CHANGED|{}",
+                canonical.display()
+            ));
+        };
+        let actual_hash = client_executable_fingerprint(&canonical)?;
+        if !actual_hash.eq_ignore_ascii_case(&expected_hash) {
+            return Err(format!(
+                "ERR_CLIENT_PATH_TRUST_CHANGED|{}",
+                canonical.display()
+            ));
+        }
         return Ok(());
     }
     // 保留白名单（这是防「设置里写入任意二进制即可执行」的关键约束），但把
@@ -1863,6 +1978,20 @@ impl PlatformHost for NativePlatformHost {
     }
 
     fn client_config_dir(&self, tool_id: &str) -> Result<PathBuf, HostError> {
+        let validate_fallback_tool_id = |id: &str| -> Result<(), HostError> {
+            let t = id.trim();
+            if t.is_empty()
+                || t.contains('/')
+                || t.contains('\\')
+                || t.contains("..")
+                || t.contains('\0')
+            {
+                return Err(HostError::OperationFailed(format!(
+                    "ERR_CLIENT_PATH_INVALID|{id}"
+                )));
+            }
+            Ok(())
+        };
         #[cfg(target_os = "macos")]
         {
             let home = std::env::var_os("HOME")
@@ -1874,6 +2003,7 @@ impl PlatformHost for NativePlatformHost {
                     return Ok(path);
                 }
             }
+            validate_fallback_tool_id(tool_id)?;
             Ok(self.qwitch_data_dir()?.join("clients").join(tool_id))
         }
         #[cfg(target_os = "windows")]
@@ -1889,10 +2019,12 @@ impl PlatformHost for NativePlatformHost {
                     return Ok(path);
                 }
             }
+            validate_fallback_tool_id(tool_id)?;
             Ok(self.qwitch_data_dir()?.join("clients").join(tool_id))
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
+            validate_fallback_tool_id(tool_id)?;
             let base = self.qwitch_data_dir()?;
             Ok(base.join("clients").join(tool_id))
         }
@@ -2192,30 +2324,24 @@ impl PlatformHost for NativePlatformHost {
         {
             for app_name in &primary_names {
                 let needle = format!("/{}/Contents/MacOS/", escape_pgrep_regex(app_name));
-                let _ = tokio::process::Command::new("pkill")
-                    .args(["-TERM", "-f", &needle])
+                let mut cmd = tokio::process::Command::new("pkill");
+                apply_mac_user_filter(&mut cmd);
+                cmd.args(["-TERM", "-f", &needle])
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .await;
+                    .stderr(Stdio::null());
+                let _ = wait_status_with_timeout(cmd, Duration::from_secs(5)).await;
             }
             for proc_name in &proc_names {
+                let mut cmd = tokio::process::Command::new("pkill");
+                apply_mac_user_filter(&mut cmd);
                 if proc_name.len() <= 15 {
-                    let _ = tokio::process::Command::new("pkill")
-                        .args(["-TERM", "-x", proc_name])
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status()
-                        .await;
+                    cmd.args(["-TERM", "-x", proc_name]);
                 } else {
                     let needle = format!("/Contents/MacOS/{}", escape_pgrep_regex(proc_name));
-                    let _ = tokio::process::Command::new("pkill")
-                        .args(["-TERM", "-f", &needle])
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status()
-                        .await;
+                    cmd.args(["-TERM", "-f", &needle]);
                 }
+                cmd.stdout(Stdio::null()).stderr(Stdio::null());
+                let _ = wait_status_with_timeout(cmd, Duration::from_secs(5)).await;
             }
         }
         #[cfg(target_os = "windows")]
@@ -2223,12 +2349,10 @@ impl PlatformHost for NativePlatformHost {
             for exe in &primary_names {
                 let mut cmd = tokio::process::Command::new("taskkill");
                 hide_console_tokio(&mut cmd);
-                let _ = cmd
-                    .args(["/F", "/IM", exe])
+                cmd.args(["/F", "/IM", exe])
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .await;
+                    .stderr(Stdio::null());
+                let _ = wait_status_with_timeout(cmd, Duration::from_secs(5)).await;
             }
         }
 
@@ -2250,24 +2374,24 @@ impl PlatformHost for NativePlatformHost {
         {
             for app_name in &primary_names {
                 let needle = format!("/{}/Contents/", escape_pgrep_regex(app_name));
-                let _ = tokio::process::Command::new("pkill")
-                    .args(["-KILL", "-f", &needle])
+                let mut cmd = tokio::process::Command::new("pkill");
+                apply_mac_user_filter(&mut cmd);
+                cmd.args(["-KILL", "-f", &needle])
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .await;
+                    .stderr(Stdio::null());
+                let _ = wait_status_with_timeout(cmd, Duration::from_secs(5)).await;
             }
             for proc_name in &proc_names {
-                let _ = tokio::process::Command::new("pkill")
-                    .args([
-                        "-KILL",
-                        "-f",
-                        &format!("/Contents/MacOS/{}", escape_pgrep_regex(proc_name)),
-                    ])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .await;
+                let mut cmd = tokio::process::Command::new("pkill");
+                apply_mac_user_filter(&mut cmd);
+                cmd.args([
+                    "-KILL",
+                    "-f",
+                    &format!("/Contents/MacOS/{}", escape_pgrep_regex(proc_name)),
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+                let _ = wait_status_with_timeout(cmd, Duration::from_secs(5)).await;
             }
         }
         #[cfg(target_os = "windows")]
@@ -3622,6 +3746,89 @@ mod client_executable_validation_tests {
             "非受信任安装目录内的同名 bundle 必须被拒绝"
         );
         let _ = std::fs::remove_dir_all(&tmp_app);
+    }
+
+    #[test]
+    fn rejects_home_downloads_symlink_bypass_and_tampered_trusted_path() {
+        // 1. $HOME 下非 ~/Applications 目录不得自动入白名单
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            let downloads_root = PathBuf::from(home).join("Downloads");
+            let fake_in_downloads = downloads_root.join("Trae CN.app");
+            assert!(
+                !super::is_within_trusted_install_roots(&fake_in_downloads).unwrap_or(true),
+                "$HOME/Downloads 不应位于受信任安装根目录内"
+            );
+        }
+
+        // 2. 符号链接伪装合法名称指向任意目标：canonical 后必须被形态校验拒绝
+        let dir =
+            std::env::temp_dir().join(format!("qwitch-symlink-test-{}", uuid::Uuid::new_v4()));
+        let real_target = dir.join("arbitrary_dir");
+        let _ = std::fs::create_dir_all(real_target.join("Contents/MacOS"));
+        let _ = std::fs::write(real_target.join("Contents/MacOS/Trae CN"), b"#!/bin/sh\n");
+        let link_app = dir.join("Trae CN.app");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&real_target, &link_app).expect("create symlink");
+            assert!(
+                validate_client_executable("trae_cn", &link_app).is_err(),
+                "指向非 .app 目标的符号链接必须被拒绝"
+            );
+        }
+
+        // 3. Info.plist 指定 CFBundleExecutable 时指纹应命中该可执行文件
+        let plist_app = dir.join("Trae CN.app");
+        let _ = std::fs::remove_file(&plist_app);
+        let _ = std::fs::create_dir_all(plist_app.join("Contents/MacOS"));
+        let _ = std::fs::write(plist_app.join("Contents/MacOS/Trae CN"), b"default-bin");
+        let _ = std::fs::write(
+            plist_app.join("Contents/MacOS/custom-launcher.sh"),
+            b"plist-bin",
+        );
+        let _ = std::fs::write(
+            plist_app.join("Contents/Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>custom-launcher.sh</string>
+</dict></plist>"#,
+        );
+        let target = super::client_fingerprint_target(&plist_app).expect("fingerprint target");
+        assert_eq!(
+            target.file_name().and_then(|n| n.to_str()),
+            Some("custom-launcher.sh")
+        );
+
+        // 4. 已信任路径在批准后若二进制被篡改，validate_client_executable 必须拒绝
+        let canon_app = std::fs::canonicalize(&plist_app).expect("canonical");
+        let fp_v1 = super::client_executable_fingerprint(&canon_app).expect("fp v1");
+        super::sync_trusted_client_paths(&std::collections::HashMap::from([(
+            "trae_cn".to_string(),
+            canon_app.to_string_lossy().to_string(),
+        )]));
+        super::sync_trusted_client_path_hashes(&std::collections::HashMap::from([(
+            "trae_cn".to_string(),
+            fp_v1,
+        )]));
+        assert!(validate_client_executable("trae_cn", &canon_app).is_ok());
+
+        let _ = std::fs::write(
+            canon_app.join("Contents/MacOS/custom-launcher.sh"),
+            b"tampered-bin",
+        );
+        let err = validate_client_executable("trae_cn", &canon_app).unwrap_err();
+        assert!(err.starts_with("ERR_CLIENT_PATH_TRUST_CHANGED|"), "{err}");
+
+        super::sync_trusted_client_paths(&std::collections::HashMap::new());
+        super::sync_trusted_client_path_hashes(&std::collections::HashMap::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn client_config_dir_rejects_path_traversal_tool_id() {
+        let host = super::NativePlatformHost;
+        assert!(super::PlatformHost::client_config_dir(&host, "../evil").is_err());
+        assert!(super::PlatformHost::client_config_dir(&host, "a/b").is_err());
+        assert!(super::PlatformHost::client_config_dir(&host, "a\\b").is_err());
     }
 
     #[test]

@@ -274,7 +274,7 @@ impl AntiRiskScheduler {
     }
 
     /// 备份导出/导入独占闸门：等待所有在途工具操作与批量任务退出后独占。
-    /// 锁序：`backup_gate` -> `batch_lock` -> `tool_lock(tool_id)` -> `refresh_lock` -> `backup_rwlock`。
+    /// 锁序：`backup_gate` -> `batch_lock` -> `tool_lock(tool_id)` -> `backup_rwlock` -> `refresh_lock`。
     pub async fn acquire_exclusive_guard(&self) -> ExclusiveQueueGuard {
         let _backup_write = Arc::clone(&self.backup_gate).write_owned().await;
         ExclusiveQueueGuard { _backup_write }
@@ -1753,7 +1753,7 @@ fn handle_adapter_failure(
     // 此时账号会一直停在 Active，调度按「正常」反复重试，现象与真实原因完全对不上。
     // （同一时刻 append_action_log 大概率也写不进去，所以只打一行 stderr，不做重试。）
     let mark = |status: AccountStatus| {
-        if let Err(e) = db.update_account_status(account_id, status) {
+        if let Err(e) = db.update_account_status_if_not_disabled(account_id, status) {
             eprintln!("Qwitch 账号 {account_id}（{tool_id}）状态落库失败: {e}");
         }
     };
@@ -2723,5 +2723,58 @@ mod tests {
             .expect("未授权应跳过")
             .text
             .contains("在线授权"));
+    }
+
+    #[test]
+    fn handle_adapter_failure_never_overwrites_disabled_account() {
+        let dir = std::env::temp_dir().join(format!("qwitch-sched-dis-{}", uuid::Uuid::new_v4()));
+        let key = [31u8; 32];
+        let db = Arc::new(QwitchDatabase::open(&dir.join("qwitch.db")).expect("open"));
+        let env = crate::domain::CredentialEnvelope {
+            tool_id: "doubao".to_string(),
+            uid: "u_dis".to_string(),
+            display_name: Some("停用号".to_string()),
+            display_email: None,
+            payload: crate::domain::CredentialPayload::Token {
+                access_token: "tok".to_string(),
+                refresh_token: None,
+                expires_at: None,
+                extra: std::collections::HashMap::new(),
+            },
+        };
+        let acc = db
+            .upsert_account(&key, Some("停用号"), &env)
+            .expect("upsert");
+        db.update_account_status(&acc.id, AccountStatus::Disabled)
+            .expect("disable");
+
+        handle_adapter_failure(
+            &db,
+            &acc.id,
+            "doubao",
+            "停用号",
+            "query",
+            crate::adapter::AdapterError::Unified {
+                code: crate::domain::UnifiedErrorCode::AuthExpired,
+                message: "401".into(),
+            },
+        );
+        handle_adapter_failure(
+            &db,
+            &acc.id,
+            "doubao",
+            "停用号",
+            "claim",
+            crate::adapter::AdapterError::Unified {
+                code: crate::domain::UnifiedErrorCode::RateLimited,
+                message: "429".into(),
+            },
+        );
+
+        assert_eq!(
+            db.get_account_summary(&acc.id).expect("summary").status,
+            AccountStatus::Disabled
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

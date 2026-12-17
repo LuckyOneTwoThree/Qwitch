@@ -53,7 +53,8 @@ pub fn long_running_http_client() -> &'static reqwest::Client {
                 .timeout(Duration::from_secs(600))
                 .connect_timeout(Duration::from_secs(15))
                 .tcp_keepalive(Duration::from_secs(30))
-                .pool_idle_timeout(Duration::from_secs(30)),
+                .pool_idle_timeout(Duration::from_secs(30))
+                .redirect(same_host_redirect_policy()),
         )
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
@@ -74,7 +75,8 @@ pub fn streaming_http_client() -> &'static reqwest::Client {
                 .tcp_keepalive(Duration::from_secs(30))
                 .tcp_keepalive_interval(Duration::from_secs(15))
                 .tcp_keepalive_retries(3)
-                .pool_idle_timeout(Duration::from_secs(30)),
+                .pool_idle_timeout(Duration::from_secs(30))
+                .redirect(same_host_redirect_policy()),
         )
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
@@ -629,5 +631,41 @@ mod http_mapping_integration_tests {
         let local_a = reqwest::Url::parse("http://127.0.0.1:8080/v1").unwrap();
         let local_b = reqwest::Url::parse("http://127.0.0.1:9090/v1").unwrap();
         assert!(!super::is_safe_same_host_redirect(&local_a, &local_b));
+    }
+
+    #[tokio::test]
+    async fn gateway_clients_reject_cross_port_redirect_and_do_not_leak_custom_headers() {
+        let target = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/leak"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("leaked"))
+            .expect(0)
+            .mount(&target)
+            .await;
+
+        let origin = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/start"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("Location", format!("{}/leak", target.uri())),
+            )
+            .mount(&origin)
+            .await;
+
+        for client in [
+            super::long_running_http_client(),
+            super::streaming_http_client(),
+        ] {
+            let res = client
+                .get(format!("{}/start", origin.uri()))
+                .header("x-api-key", "secret-token")
+                .send()
+                .await;
+            assert!(
+                res.is_err(),
+                "跨端口/跨主机重定向必须被阻止，避免泄漏自定义认证头"
+            );
+        }
     }
 }

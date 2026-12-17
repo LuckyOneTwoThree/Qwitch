@@ -1075,6 +1075,7 @@ fn strip_large_snapshot_for_disaster_recovery(
 fn sanitize_settings_for_export(mut settings: AppSettingsDto) -> AppSettingsDto {
     settings.custom_client_paths.clear();
     settings.trusted_client_paths.clear();
+    settings.trusted_client_path_hashes.clear();
     settings.trusted_adapters.clear();
     settings.trusted_adapter_hashes.clear();
     settings.launch_at_login = false;
@@ -2337,6 +2338,7 @@ impl QwitchDatabase {
                 let mut merged = incoming.clone();
                 merged.custom_client_paths = current_settings.custom_client_paths;
                 merged.trusted_client_paths = current_settings.trusted_client_paths;
+                merged.trusted_client_path_hashes = current_settings.trusted_client_path_hashes;
                 merged.trusted_adapters = current_settings.trusted_adapters;
                 merged.trusted_adapter_hashes = current_settings.trusted_adapter_hashes;
                 merged.launch_at_login = current_settings.launch_at_login;

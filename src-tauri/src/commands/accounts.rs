@@ -530,14 +530,15 @@ pub async fn refresh_account_quota(
                 if matches!(code, UnifiedErrorCode::AuthExpired) {
                     let _ = state
                         .db
-                        .update_account_status(&summary.id, AccountStatus::Expired);
+                        .update_account_status_if_not_disabled(&summary.id, AccountStatus::Expired);
                 } else if matches!(
                     code,
                     UnifiedErrorCode::RiskTriggered | UnifiedErrorCode::RateLimited
                 ) {
-                    let _ = state
-                        .db
-                        .update_account_status(&summary.id, AccountStatus::RiskPaused);
+                    let _ = state.db.update_account_status_if_not_disabled(
+                        &summary.id,
+                        AccountStatus::RiskPaused,
+                    );
                 }
                 let _ = state.db.append_action_log_keyed(
                     Some(&summary.id),
@@ -618,7 +619,7 @@ pub async fn refresh_account_quota(
             ) {
                 let _ = state
                     .db
-                    .update_account_status(&summary.id, AccountStatus::Active);
+                    .update_account_status_if_not_disabled(&summary.id, AccountStatus::Active);
             }
             let _ = state.db.append_action_log_keyed(
                 Some(&summary.id),
@@ -644,14 +645,14 @@ pub async fn refresh_account_quota(
             if matches!(code, UnifiedErrorCode::AuthExpired) {
                 let _ = state
                     .db
-                    .update_account_status(&summary.id, AccountStatus::Expired);
+                    .update_account_status_if_not_disabled(&summary.id, AccountStatus::Expired);
             } else if matches!(
                 code,
                 UnifiedErrorCode::RiskTriggered | UnifiedErrorCode::RateLimited
             ) {
                 let _ = state
                     .db
-                    .update_account_status(&summary.id, AccountStatus::RiskPaused);
+                    .update_account_status_if_not_disabled(&summary.id, AccountStatus::RiskPaused);
             }
             let _ = state.db.append_action_log_keyed(
                 Some(&summary.id),

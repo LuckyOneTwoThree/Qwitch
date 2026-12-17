@@ -240,6 +240,7 @@ pub fn run() {
             let startup_settings = commands::load_app_settings(&db);
             platform::sync_custom_client_paths(&startup_settings.custom_client_paths);
             platform::sync_trusted_client_paths(&startup_settings.trusted_client_paths);
+            platform::sync_trusted_client_path_hashes(&startup_settings.trusted_client_path_hashes);
             let _ = db.apply_log_retention(
                 startup_settings.log_archive_after_days,
                 startup_settings.log_max_active_count,
@@ -475,12 +476,26 @@ pub fn run() {
                     None => return Err("ERR_APP_STATE_NOT_READY".into()),
                 };
                 tauri::async_runtime::spawn(async move {
+                    let mut ticks: u64 = 0;
                     loop {
                         tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+                        ticks = ticks.saturating_add(1);
                         let db_iter = Arc::clone(&db_bg);
                         let _ =
                             tokio::task::spawn_blocking(move || db_iter.checkpoint_wal_passive())
                                 .await;
+                        // 每 24 小时（288 * 300s）执行一次操作日志归档清理，防止常驻托盘无限膨胀
+                        if ticks.is_multiple_of(288) {
+                            let db_ret = Arc::clone(&db_bg);
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let s = commands::load_app_settings(&db_ret);
+                                let _ = db_ret.apply_log_retention(
+                                    s.log_archive_after_days,
+                                    s.log_max_active_count,
+                                );
+                            })
+                            .await;
+                        }
                     }
                 });
             }
@@ -585,7 +600,7 @@ pub fn run() {
                                     if acc.status == domain::AccountStatus::Expired {
                                         let id_c = acc.id.clone();
                                         let _ = crate::storage::db_call(&db_ka, move |db| {
-                                            db.update_account_status(
+                                            db.update_account_status_if_not_disabled(
                                                 &id_c,
                                                 domain::AccountStatus::Active,
                                             )
@@ -653,7 +668,7 @@ pub fn run() {
                                                 {
                                                     let acc_id_s = acc.id.clone();
                                                     let _ = crate::storage::db_call(&db_ka, move |db| {
-                                                        db.update_account_status(
+                                                        db.update_account_status_if_not_disabled(
                                                             &acc_id_s,
                                                             domain::AccountStatus::Active,
                                                         )
@@ -711,7 +726,7 @@ pub fn run() {
                                             let lbl_l = summary.label.clone();
                                             let message = message.clone();
                                             let _ = crate::storage::db_call(&db_ka, move |db| {
-                                                let _ = db.update_account_status(
+                                                let _ = db.update_account_status_if_not_disabled(
                                                     &acc_id_s,
                                                     domain::AccountStatus::Expired,
                                                 );
@@ -1158,7 +1173,7 @@ pub fn run() {
                             if let Some(state) = app_handle.try_state::<AppState>() {
                                 if state.gateway.is_running() {
                                     state.gateway.stop_server_and_wait().await;
-                                } else {
+                                } else if !commands::is_migration_frozen(&state.db) {
                                     let _ = state
                                         .gateway
                                         .start_server(

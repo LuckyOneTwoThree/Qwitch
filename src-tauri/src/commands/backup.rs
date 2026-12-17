@@ -73,6 +73,21 @@ pub async fn pick_backup_save_path(app: AppHandle) -> Option<String> {
     }
 }
 
+async fn restore_gateway_if_needed(app: &AppHandle, state: &AppState, was_running: bool) {
+    if !was_running || state.gateway.is_running() {
+        return;
+    }
+    let _ = state
+        .gateway
+        .start_server(
+            Arc::clone(&state.db),
+            state.master_key,
+            crate::plugins::global_tool_adapters().unwrap_or_default(),
+        )
+        .await;
+    let _ = app.emit("qwitch://pool-workspace-updated", ());
+}
+
 #[tauri::command]
 pub async fn export_encrypted_backup(
     app: AppHandle,
@@ -103,12 +118,18 @@ pub async fn export_encrypted_backup(
     //    多账号并发时更久），无限等待会让导出按钮看起来永久卡死且无任何反馈。
     // 若勾选「导出后冻结旧机」，必须在快照前先停服并在持写锁期间置位冻结，
     // 防止 PBKDF2 加密与写盘窗口内保活/自动刷新/401 刷新消费刚打进备份的一次性 Refresh Token。
-    if freeze_after_export {
+    let was_gateway_running = state.gateway.is_running();
+    if freeze_after_export && was_gateway_running {
         state.gateway.stop_server_and_wait().await;
     }
 
-    let (payload, prev_frozen) = {
-        let _queue_guard = state.scheduler.acquire_exclusive_guard().await;
+    let snapshot_res: Result<(crate::storage::backup::BackupPayload, bool), String> = async {
+        let _queue_guard = tokio::time::timeout(
+            BACKUP_LOCK_WAIT_TIMEOUT,
+            state.scheduler.acquire_exclusive_guard(),
+        )
+        .await
+        .map_err(|_| BackupError::LockTimeout.to_string())?;
         let _backup_write_guard =
             tokio::time::timeout(BACKUP_LOCK_WAIT_TIMEOUT, state.backup_rwlock.write())
                 .await
@@ -128,7 +149,18 @@ pub async fn export_encrypted_backup(
             Ok::<_, String>((prev_frozen, payload))
         })
         .await?;
-        (payload, prev_frozen)
+        Ok((payload, prev_frozen))
+    }
+    .await;
+
+    let (payload, prev_frozen) = match snapshot_res {
+        Ok(pair) => pair,
+        Err(err) => {
+            if freeze_after_export {
+                restore_gateway_if_needed(&app, &state, was_gateway_running).await;
+            }
+            return Err(err);
+        }
     };
 
     let needs_reauth_labels: Vec<String> = payload
@@ -163,12 +195,14 @@ pub async fn export_encrypted_backup(
         Ok(Err(e)) => {
             if freeze_after_export {
                 let _ = set_migration_frozen(&state.db, prev_frozen);
+                restore_gateway_if_needed(&app, &state, was_gateway_running).await;
             }
             return Err(e);
         }
         Err(e) => {
             if freeze_after_export {
                 let _ = set_migration_frozen(&state.db, prev_frozen);
+                restore_gateway_if_needed(&app, &state, was_gateway_running).await;
             }
             return Err(e);
         }
@@ -244,7 +278,18 @@ pub async fn apply_encrypted_backup(
         return Err(BackupError::Busy.to_string());
     }
 
-    if state.gateway.is_running() {
+    let path = PathBuf::from(file_path.trim());
+    // 先在阻塞线程池读取并解密校验备份文件，再停服与获取排他锁：
+    // 口令错误或文件损坏时绝不停止正在运行的网关，也不持排他锁跑 600k PBKDF2。
+    let (header, payload) = tokio::task::spawn_blocking(move || {
+        let raw = read_backup_file_bounded(&path)?;
+        decode_encrypted_backup_bytes(&raw, pass.as_str()).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("ERR_BACKUP_TASK_FAILED|{e}"))??;
+
+    let was_gateway_running = state.gateway.is_running();
+    if was_gateway_running {
         // 与 pools.rs 的池重建同款：等 accept 循环与已接受连接排空（上限 3s）。
         // 只发同步停止信号的话，in-flight 流式请求仍持旧凭据，可能在导入事务
         // 进行中/结束后继续写 routing trace 或对已替换账号 bind 凭据。
@@ -252,54 +297,58 @@ pub async fn apply_encrypted_backup(
         let _ = app.emit("qwitch://pool-workspace-updated", ());
     }
 
-    // 锁序与批量任务一致：先 backup_gate 写闸门再 backup_rwlock（见 export 中注释）
-    let _queue_guard = state.scheduler.acquire_exclusive_guard().await;
-    let _backup_write_guard =
-        tokio::time::timeout(BACKUP_LOCK_WAIT_TIMEOUT, state.backup_rwlock.write())
-            .await
-            .map_err(|_| BackupError::LockTimeout.to_string())?;
-    if state.switching_in_progress.load(Ordering::SeqCst) {
-        return Err(BackupError::Busy.to_string());
-    }
-
-    let path = PathBuf::from(file_path.trim());
     let db = Arc::clone(&state.db);
     let data_dir = state.host.qwitch_data_dir().map_err(|e| e.to_string())?;
     let rollback_probe_dir = data_dir.clone();
     let master_key = state.master_key;
     let current_port = state.gateway.runtime_state().port;
 
-    let result = tokio::task::spawn_blocking(move || -> Result<ApplyBackupResult, String> {
-        let raw = read_backup_file_bounded(&path)?;
-        let (header, payload) =
-            decode_encrypted_backup_bytes(&raw, pass.as_str()).map_err(|e| e.to_string())?;
-        db.apply_backup_payload(
-            &data_dir,
-            &master_key,
-            &header,
-            &payload,
-            conflict_strategy,
-            current_port,
+    let apply_res: Result<ApplyBackupResult, String> = async {
+        // 锁序与批量任务一致：先 backup_gate 写闸门再 backup_rwlock（见 export 中注释）
+        let _queue_guard = tokio::time::timeout(
+            BACKUP_LOCK_WAIT_TIMEOUT,
+            state.scheduler.acquire_exclusive_guard(),
         )
-        .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| format!("ERR_BACKUP_TASK_FAILED|{e}"))?;
-
-    // 导入失败时把回滚点的存在性带回给 UI：库目录下的 qwitch.db.pre-import.bak
-    // 是导入事务开始前的完整快照，事务回滚后它不会被清理（作为人工恢复的凭证）。
-    // 不附带这个信息的话，用户面对半失败状态无从得知数据有恢复路径。
-    let result = result.map_err(|err| {
-        let bak = rollback_probe_dir.join("qwitch.db.pre-import.bak");
-        if bak.exists() {
-            format!(
-                "{err}|ERR_BACKUP_IMPORT_ROLLBACK_AVAILABLE|{}",
-                bak.display()
-            )
-        } else {
-            err
+        .await
+        .map_err(|_| BackupError::LockTimeout.to_string())?;
+        let _backup_write_guard =
+            tokio::time::timeout(BACKUP_LOCK_WAIT_TIMEOUT, state.backup_rwlock.write())
+                .await
+                .map_err(|_| BackupError::LockTimeout.to_string())?;
+        if state.switching_in_progress.load(Ordering::SeqCst) {
+            return Err(BackupError::Busy.to_string());
         }
-    })?;
+
+        tokio::task::spawn_blocking(move || -> Result<ApplyBackupResult, String> {
+            db.apply_backup_payload(
+                &data_dir,
+                &master_key,
+                &header,
+                &payload,
+                conflict_strategy,
+                current_port,
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| format!("ERR_BACKUP_TASK_FAILED|{e}"))?
+    }
+    .await;
+
+    let result = match apply_res {
+        Ok(res) => res,
+        Err(err) => {
+            restore_gateway_if_needed(&app, &state, was_gateway_running).await;
+            let bak = rollback_probe_dir.join("qwitch.db.pre-import.bak");
+            if bak.exists() {
+                return Err(format!(
+                    "{err}|ERR_BACKUP_IMPORT_ROLLBACK_AVAILABLE|{}",
+                    bak.display()
+                ));
+            }
+            return Err(err);
+        }
+    };
 
     // 提交后内存态水合与同步
     if let Ok(providers) = crate::storage::db_call(&state.db, |db| db.list_api_providers()).await {

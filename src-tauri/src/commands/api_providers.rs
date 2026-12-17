@@ -273,7 +273,9 @@ pub async fn test_api_provider_cmd(
                 result.credential_rejected,
                 result.http_status,
             ) {
-                let _ = state.db.update_account_status(aid, next_status);
+                let _ = state
+                    .db
+                    .update_account_status_if_not_disabled(aid, next_status);
             }
         }
         if result.ok && !result.discovered_models.is_empty() {

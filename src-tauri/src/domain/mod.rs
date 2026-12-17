@@ -171,6 +171,8 @@ pub struct AppSettingsDto {
     /// 前端传入值被忽略；不随备份导出/导入迁移。
     #[serde(default)]
     pub trusted_client_paths: HashMap<String, String>,
+    #[serde(default)]
+    pub trusted_client_path_hashes: HashMap<String, String>,
     #[serde(default = "default_log_archive_after_days")]
     pub log_archive_after_days: u32,
     #[serde(default = "default_log_max_active_count")]
@@ -214,6 +216,7 @@ impl Default for AppSettingsDto {
             locale: default_locale(),
             custom_client_paths: HashMap::new(),
             trusted_client_paths: HashMap::new(),
+            trusted_client_path_hashes: HashMap::new(),
             log_archive_after_days: default_log_archive_after_days(),
             log_max_active_count: default_log_max_active_count(),
             close_to_tray: true,

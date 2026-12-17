@@ -310,6 +310,12 @@ pub struct ClientSpec {
     /// 客户端弹「AI 引擎网关启动失败」）。
     pub mac_sidecar_process_names: &'static [&'static str],
     pub win_exe_names: &'static [&'static str],
+    /// Windows 运行期主进程名（可执行入口名之外的真正常驻进程名）。
+    ///
+    /// 例如 WorkBuddy 的安装入口是 `WorkBuddy.exe`（启动器），它拉起并常驻的
+    /// 实际主进程是 `WorkBuddy-app.exe`；只看入口名会把「运行中」误判为「未运行」。
+    /// 空切片表示与 `win_exe_names` 相同。
+    pub win_process_names: &'static [&'static str],
     pub win_folder_names: &'static [&'static str],
 }
 
@@ -581,7 +587,8 @@ pub fn validate_client_executable_shape(tool_id: &str, executable: &Path) -> Res
         let name_ok = spec
             .win_exe_names
             .iter()
-            .any(|n| n.eq_ignore_ascii_case(file_name));
+            .any(|n| n.eq_ignore_ascii_case(file_name))
+            || windows_store_alias_target_supported(executable, spec.win_exe_names);
         if !name_ok {
             let found_hint = if executable.is_dir() {
                 let found = collect_dir_exe_names(executable);
@@ -622,6 +629,14 @@ pub fn validate_client_executable_shape(tool_id: &str, executable: &Path) -> Res
 
 /// 规范化客户端可执行文件路径（解析符号链接、Windows 短路径等）。
 pub fn canonical_client_executable(executable: &Path) -> Result<PathBuf, String> {
+    // Windows 应用执行别名是 0 字节 APPEXECLINK 重解析点，canonicalize 无法稳定
+    // 解析其目标（目标在受 ACL 保护的 WindowsApps 版本化目录内，且会随商店更新
+    // 失效）。别名本身即稳定的可执行入口，信任校验由 validate_client_executable
+    // 通过解析重解析点目标完成。
+    #[cfg(target_os = "windows")]
+    if is_windows_app_exec_alias(executable) {
+        return Ok(executable.to_path_buf());
+    }
     std::fs::canonicalize(executable).map_err(|e| {
         format!(
             "ERR_PLATFORM_CLIENT_PATH_RESOLVE_FAILED|{} / {e}",
@@ -950,6 +965,15 @@ pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<()
 
     let canonical = canonical_client_executable(executable)?;
     validate_client_executable_shape(tool_id, &canonical)?;
+    // Store/MSIX 打包应用的「应用执行别名」：别名本身位于用户可写的 WindowsApps
+    // 别名目录，只有解析重解析点确认目标 exe 位于 `Program Files\WindowsApps` 且
+    // 文件名在白名单内时才放行（普通文件或指向别处的伪造别名一律拒绝）。
+    #[cfg(target_os = "windows")]
+    if let Some(spec) = client_spec(tool_id) {
+        if windows_store_alias_target_supported(&canonical, spec.win_exe_names) {
+            return Ok(());
+        }
+    }
     let allowed_roots = trusted_install_roots();
     if allowed_roots.is_empty() {
         return Err("ERR_TRUSTED_INSTALL_DIR_UNKNOWN".into());
@@ -1156,6 +1180,332 @@ fn detect_windows_client_from_registry(spec: &ClientSpec) -> Option<PathBuf> {
     None
 }
 
+/// Windows「应用执行别名」（App Execution Alias）重解析标签。
+///
+/// Store/MSIX 打包应用（新版 Claude Desktop、ChatGPT/Codex 桌面端等）的真实 exe
+/// 位于 `C:\Program Files\WindowsApps\<包名+版本>\app\*.exe`，普通用户无法枚举
+/// 该目录；系统在 `%LOCALAPPDATA%\Microsoft\WindowsApps\` 下为它建立 0 字节别名
+/// 重解析点。只有解析 `IO_REPARSE_TAG_APPEXECLINK` 才能拿到真实目标。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+const IO_REPARSE_TAG_APPEXECLINK: u32 = 0x8000_001B;
+
+/// 从 `FSCTL_GET_REPARSE_POINT` 返回的缓冲区中解析 APPEXECLINK 的目标 exe 绝对路径。
+///
+/// 纯函数：数据区由若干 UTF-16LE NUL 结尾字段组成（版本号后依次为包族名、
+/// 入口点、目标可执行文件路径等）。按 NUL 分段后取第一个形如 `<盘符>:\...\*.exe`
+/// 的字段，避免依赖不同 Windows 版本间字段顺序的细微差异。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn parse_app_exec_link_target(buf: &[u8]) -> Option<PathBuf> {
+    if buf.len() < 8 {
+        return None;
+    }
+    let tag = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    if tag != IO_REPARSE_TAG_APPEXECLINK {
+        return None;
+    }
+    let units: Vec<u16> = buf[8..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| u16::from_le_bytes(*chunk))
+        .collect();
+    for segment in units.split(|unit| *unit == 0) {
+        if segment.is_empty() {
+            continue;
+        }
+        let text = String::from_utf16_lossy(segment);
+        let looks_like_exe_path = text.len() > 3
+            && text.get(1..2) == Some(":")
+            && text.contains("\\")
+            && text.to_ascii_lowercase().ends_with(".exe");
+        if looks_like_exe_path {
+            return Some(PathBuf::from(text));
+        }
+    }
+    None
+}
+
+/// 读取任意 NTFS 重解析点的原始数据（`FSCTL_GET_REPARSE_POINT`）。
+#[cfg(target_os = "windows")]
+fn read_windows_reparse_data(path: &Path) -> Option<Vec<u8>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn DeviceIoControl(
+            h_device: *mut std::ffi::c_void,
+            io_control_code: u32,
+            in_buffer: *const std::ffi::c_void,
+            in_buffer_size: u32,
+            out_buffer: *mut std::ffi::c_void,
+            out_buffer_size: u32,
+            bytes_returned: *mut u32,
+            overlapped: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00A8;
+    /// `FILE_FLAG_OPEN_REPARSE_POINT`：直接打开重解析点本身而不是跟随它。
+    /// APPEXECLINK 别名若按普通文件打开会失败（os error 1920 / ERROR_CANT_ACCESS_FILE）。
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let mut buf = vec![0u8; 16 * 1024];
+    let mut returned: u32 = 0;
+    // SAFETY: file 是有效句柄；in_buffer 为 NULL 且 in_buffer_size 为 0 是该 IOCTL 的
+    // 合法入参；out_buffer 指向 buf 且长度与分配一致；overlapped 为 NULL 表示同步
+    // 调用，kernel32 返回前不会保留指针。
+    let ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle().cast(),
+            FSCTL_GET_REPARSE_POINT,
+            std::ptr::null(),
+            0,
+            buf.as_mut_ptr().cast(),
+            buf.len() as u32,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 || returned == 0 || returned as usize > buf.len() {
+        return None;
+    }
+    buf.truncate(returned as usize);
+    Some(buf)
+}
+
+/// 路径是否为 Windows 应用执行别名（APPEXECLINK 重解析点）。
+#[cfg(target_os = "windows")]
+fn is_windows_app_exec_alias(path: &Path) -> bool {
+    read_windows_reparse_data(path)
+        .map(|data| {
+            data.len() >= 4
+                && u32::from_le_bytes([data[0], data[1], data[2], data[3]])
+                    == IO_REPARSE_TAG_APPEXECLINK
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_apps_alias_dir(local_app_data: &Path) -> PathBuf {
+    local_app_data.join("Microsoft").join("WindowsApps")
+}
+
+fn normalize_windows_path_text(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+/// 路径相等比较（Windows 大小写不敏感、`/` 与 `\` 等价、忽略末尾分隔符）。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_path_eq_ci(left: &Path, right: &Path) -> bool {
+    normalize_windows_path_text(left) == normalize_windows_path_text(right)
+}
+
+/// `child` 是否位于 `root` 目录之下（Windows 大小写不敏感，要求路径段边界匹配）。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_path_starts_with_ci(child: &Path, root: &Path) -> bool {
+    let child_text = normalize_windows_path_text(child);
+    let root_text = normalize_windows_path_text(root);
+    if root_text.is_empty() {
+        return false;
+    }
+    child_text == root_text || child_text.starts_with(&format!("{root_text}\\"))
+}
+
+/// 在应用执行别名目录中查找目标 exe 命中该工具白名单的别名。
+///
+/// `resolve_target` 注入别名重解析点解析逻辑（生产环境走 APPEXECLINK 解析，
+/// 单测可注入假映射验证筛选与排序）。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn find_windows_store_alias<F>(
+    alias_dir: &Path,
+    exe_names: &[&str],
+    resolve_target: F,
+) -> Option<PathBuf>
+where
+    F: Fn(&Path) -> Option<PathBuf>,
+{
+    let entries = std::fs::read_dir(alias_dir).ok()?;
+    let mut matches: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let is_exe = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("exe"))
+                .unwrap_or(false);
+            if !is_exe {
+                return None;
+            }
+            let target = resolve_target(&path)?;
+            let name = target.file_name()?.to_str()?;
+            exe_names
+                .iter()
+                .any(|expected| expected.eq_ignore_ascii_case(name))
+                .then_some(path)
+        })
+        .collect();
+    matches.sort();
+    matches.into_iter().next()
+}
+
+#[cfg(target_os = "windows")]
+fn windows_app_exec_alias_target(alias: &Path) -> Option<PathBuf> {
+    read_windows_reparse_data(alias).and_then(|data| parse_app_exec_link_target(&data))
+}
+
+#[cfg(target_os = "windows")]
+fn find_windows_store_alias_in_dir(alias_dir: &Path, exe_names: &[&str]) -> Option<PathBuf> {
+    find_windows_store_alias(alias_dir, exe_names, windows_app_exec_alias_target)
+}
+
+/// 校验「应用执行别名」是否可信：本身必须位于系统 `%LOCALAPPDATA%\Microsoft\WindowsApps`，
+/// 且 APPEXECLINK 目标 exe 位于 `%ProgramFiles%\WindowsApps`（管理员/包安装受保护目录）
+/// 并命中该工具的官方 exe 名白名单。
+#[cfg(target_os = "windows")]
+fn windows_store_alias_target_supported(alias: &Path, exe_names: &[&str]) -> bool {
+    let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
+        return false;
+    };
+    let Some(parent) = alias.parent() else {
+        return false;
+    };
+    if !windows_path_eq_ci(parent, &windows_apps_alias_dir(&local)) {
+        return false;
+    }
+    let Some(target) = windows_app_exec_alias_target(alias) else {
+        return false;
+    };
+    let Some(program_files) = std::env::var_os("ProgramFiles").map(PathBuf::from) else {
+        return false;
+    };
+    if !windows_path_starts_with_ci(&target, &program_files.join("WindowsApps")) {
+        return false;
+    }
+    target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|name| {
+            exe_names
+                .iter()
+                .any(|expected| expected.eq_ignore_ascii_case(name))
+        })
+        .unwrap_or(false)
+}
+
+/// 通过当前运行中的进程反查客户端真实安装路径。
+///
+/// 覆盖绿色解压版、自定义安装目录且未写注册表的场景；只接受 exe 名命中该工具
+/// 白名单的进程。结果仍需经 `validate_client_executable` 复核。
+#[cfg(target_os = "windows")]
+fn detect_windows_client_from_running_process(spec: &ClientSpec) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, th32_process_id: u32) -> *mut std::ffi::c_void;
+        fn Process32FirstW(snapshot: *mut std::ffi::c_void, entry: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snapshot: *mut std::ffi::c_void, entry: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(
+            desired_access: u32,
+            inherit_handle: i32,
+            process_id: u32,
+        ) -> *mut std::ffi::c_void;
+        fn QueryFullProcessImageNameW(
+            process: *mut std::ffi::c_void,
+            flags: u32,
+            exe_name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const INVALID_HANDLE_VALUE: *mut std::ffi::c_void = -1isize as *mut std::ffi::c_void;
+
+    // SAFETY: 句柄均按 Win32 约定检查无效值并在用后关闭；输出缓冲区长度先按 u16
+    // 元素个数传入，返回后按实际写入长度截取。
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry: ProcessEntry32W = std::mem::zeroed();
+        entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+        let mut found: Option<PathBuf> = None;
+        if Process32FirstW(snapshot, &mut entry) != 0 {
+            loop {
+                let name_len = entry
+                    .sz_exe_file
+                    .iter()
+                    .position(|unit| *unit == 0)
+                    .unwrap_or(entry.sz_exe_file.len());
+                let exe_name = OsString::from_wide(&entry.sz_exe_file[..name_len])
+                    .to_string_lossy()
+                    .into_owned();
+                let matched = spec
+                    .win_exe_names
+                    .iter()
+                    .any(|expected| expected.eq_ignore_ascii_case(&exe_name));
+                if matched {
+                    let process =
+                        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32_process_id);
+                    if !process.is_null() {
+                        let mut path_buf = [0u16; 1024];
+                        let mut path_len = path_buf.len() as u32;
+                        if QueryFullProcessImageNameW(
+                            process,
+                            0,
+                            path_buf.as_mut_ptr(),
+                            &mut path_len,
+                        ) != 0
+                        {
+                            let image =
+                                PathBuf::from(OsString::from_wide(&path_buf[..path_len as usize]));
+                            if image.is_file() {
+                                found = Some(image);
+                            }
+                        }
+                        CloseHandle(process);
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                if Process32NextW(snapshot, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snapshot);
+        found
+    }
+}
+
 fn aggregate_running_states(states: impl IntoIterator<Item = RunningState>) -> RunningState {
     let mut unknown = false;
     for state in states {
@@ -1177,6 +1527,16 @@ pub trait PlatformHost: Send + Sync {
     fn qwitch_data_dir(&self) -> Result<PathBuf, HostError>;
     fn client_config_dir(&self, tool_id: &str) -> Result<PathBuf, HostError>;
     fn detect_client_executable(&self, tool_id: &str) -> Option<PathBuf>;
+    /// 一次自动发现扫描同时给出：`(已通过校验的可执行路径, 发现但尚未授信的候选路径)`。
+    ///
+    /// 候选路径用于界面提示「已找到，确认信任后启用」（非默认目录安装的合法客户端
+    /// 不会被静默判成「未检测到」），未确认信任前不会被执行。
+    fn resolve_detected_client_paths(&self, tool_id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
+        match self.detect_client_executable(tool_id) {
+            Some(path) => (Some(path), None),
+            None => (None, None),
+        }
+    }
     fn is_client_running(&self, tool_id: &str) -> Result<bool, HostError>;
     /// 三态版本：`Unknown` 表示探测手段不可用，调用方应如实告知用户。
     ///
@@ -1270,6 +1630,10 @@ impl PlatformHost for ScopedPlatformHost {
 
     fn detect_client_executable(&self, tool_id: &str) -> Option<PathBuf> {
         self.inner.detect_client_executable(tool_id)
+    }
+
+    fn resolve_detected_client_paths(&self, tool_id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
+        self.inner.resolve_detected_client_paths(tool_id)
     }
 
     fn is_client_running(&self, tool_id: &str) -> Result<bool, HostError> {
@@ -1404,6 +1768,17 @@ impl NativePlatformHost {
                     }
                 }
             }
+            // Store/MSIX 打包版：真实 exe 藏在不可枚举的 WindowsApps 包目录里，
+            // 通过 `%LOCALAPPDATA%\Microsoft\WindowsApps` 的应用执行别名发现。
+            if let Some(alias) = local.as_deref().and_then(|dir| {
+                find_windows_store_alias_in_dir(&windows_apps_alias_dir(dir), spec.win_exe_names)
+            }) {
+                return Some(alias);
+            }
+            // 自定义目录 / 绿色版：从运行中的客户端进程反查真实 exe 路径。
+            if let Some(running) = detect_windows_client_from_running_process(&spec) {
+                return Some(running);
+            }
             detect_windows_client_from_registry(&spec)
         }
 
@@ -1473,6 +1848,14 @@ impl NativePlatformHost {
             }
             for e in spec.win_exe_names {
                 win_exes.push((*e).to_string());
+            }
+            for p in spec.win_process_names {
+                if !win_exes
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(p))
+                {
+                    win_exes.push((*p).to_string());
+                }
             }
         }
 
@@ -2413,6 +2796,29 @@ impl PlatformHost for NativePlatformHost {
         validate_client_executable(tool_id, &detected)
             .ok()
             .map(|_| detected)
+    }
+
+    fn resolve_detected_client_paths(&self, tool_id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
+        if let Some(custom) = self.read_custom_client_path(tool_id) {
+            let trusted = validate_client_executable(tool_id, &custom).is_ok();
+            return if trusted {
+                (Some(custom), None)
+            } else {
+                (None, None)
+            };
+        }
+        let Some(candidate) = self.detect_installed_client_executable(tool_id) else {
+            return (None, None);
+        };
+        if validate_client_executable(tool_id, &candidate).is_ok() {
+            (Some(candidate), None)
+        } else if validate_client_executable_shape(tool_id, &candidate).is_ok() {
+            // 形态合法（官方 exe 名 / 应用执行别名）但位于受信任安装根之外：
+            // 仅作为待用户确认信任的候选返回，不视为可用路径。
+            (None, Some(candidate))
+        } else {
+            (None, None)
+        }
     }
 
     fn is_client_running(&self, tool_id: &str) -> Result<bool, HostError> {
@@ -4363,6 +4769,96 @@ mod client_executable_validation_tests {
         if checked == 0 {
             eprintln!("跳过：本机未安装任何受支持客户端");
         }
+    }
+
+    #[test]
+    fn parse_app_exec_link_target_extracts_windowsapps_exe_path() {
+        use super::{parse_app_exec_link_target, IO_REPARSE_TAG_APPEXECLINK};
+
+        let expected =
+            r"C:\Program Files\WindowsApps\Claude_4.16336.0.0_x64__pzs8sxrjxfjjc\app\Claude.exe";
+        let mut data = Vec::new();
+        data.extend_from_slice(&IO_REPARSE_TAG_APPEXECLINK.to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+        data.extend_from_slice(&3u32.to_le_bytes());
+        for field in [
+            "Claude_pzs8sxrjxfjjc",
+            "Claude_pzs8sxrjxfjjc!Claude",
+            expected,
+            "0",
+        ] {
+            for unit in field.encode_utf16() {
+                data.extend_from_slice(&unit.to_le_bytes());
+            }
+            data.extend_from_slice(&0u16.to_le_bytes());
+        }
+        assert_eq!(
+            parse_app_exec_link_target(&data),
+            Some(PathBuf::from(expected))
+        );
+
+        // 非 APPEXECLINK 标签（如普通符号链接 0xA000000C）不得解析
+        let mut symlink_like = data.clone();
+        symlink_like[..4].copy_from_slice(&0xA000_000Cu32.to_le_bytes());
+        assert_eq!(parse_app_exec_link_target(&symlink_like), None);
+        assert_eq!(parse_app_exec_link_target(&[0u8; 4]), None);
+    }
+
+    #[test]
+    fn find_windows_store_alias_matches_resolved_target_exe_name() {
+        use super::find_windows_store_alias;
+        let dir = std::env::temp_dir().join(format!("qwitch_alias_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("claude-desktop.exe"), b"").unwrap();
+        std::fs::write(dir.join("other-tool.exe"), b"").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"").unwrap();
+        let alias_dir = dir.clone();
+        let found = find_windows_store_alias(&alias_dir, &["Claude.exe"], |alias| {
+            match alias.file_name().and_then(|n| n.to_str()) {
+                Some("claude-desktop.exe") => Some(PathBuf::from(
+                    r"C:\Program Files\WindowsApps\Claude_pkg\app\Claude.exe",
+                )),
+                Some("other-tool.exe") => Some(PathBuf::from(
+                    r"C:\Program Files\WindowsApps\Other_pkg\app\Other.exe",
+                )),
+                _ => None,
+            }
+        });
+        assert_eq!(found, Some(dir.join("claude-desktop.exe")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_path_prefix_compare_is_case_and_separator_insensitive() {
+        use super::{windows_path_eq_ci, windows_path_starts_with_ci};
+        assert!(windows_path_eq_ci(
+            Path::new(r"C:\Users\Demo\AppData\Local\Microsoft\WindowsApps"),
+            Path::new("c:/users/demo/appdata/local/Microsoft/WindowsApps/"),
+        ));
+        assert!(windows_path_starts_with_ci(
+            Path::new(r"C:\Program Files\WindowsApps\Claude_pkg\app\Claude.exe"),
+            Path::new(r"c:\program files\windowsapps"),
+        ));
+        // 必须按路径段边界匹配：WindowsApps2 不属于 WindowsApps 之下
+        assert!(!windows_path_starts_with_ci(
+            Path::new(r"C:\Program Files\WindowsApps2\Evil.exe"),
+            Path::new(r"C:\Program Files\WindowsApps"),
+        ));
+    }
+
+    #[test]
+    fn workbuddy_process_names_cover_launcher_runtime_split() {
+        use super::client_spec;
+        let spec = client_spec("workbuddy").expect("workbuddy spec");
+        assert!(spec
+            .win_exe_names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("WorkBuddy.exe")));
+        assert!(spec
+            .win_process_names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("WorkBuddy-app.exe")));
     }
 }
 

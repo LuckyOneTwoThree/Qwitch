@@ -8,6 +8,7 @@ pub fn client_spec(tool_id: &str) -> Option<ClientSpec> {
         mac_app_names: &["DoubaoWork.app"],
         mac_process_names: &["DoubaoWork", "DoubaoWork Browser"],
         win_exe_names: &["DoubaoWork.exe"],
+        win_process_names: &[],
         win_folder_names: &["DoubaoWork"],
         mac_sidecar_process_names: &[],
     })

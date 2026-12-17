@@ -100,6 +100,8 @@ export interface AccountSummary {
 export interface ClientHostStatus {
   toolId: ToolId;
   executablePath?: string;
+  /** 自动发现但尚未通过信任校验的候选 exe（如安装在非默认目录），仅用于界面提示 */
+  detectedUntrustedPath?: string;
   configDir?: string;
   isRunning: boolean;
   /** 三态探测结果：探测手段不可用（ps/pgrep 均被拦截）时为 unknown。

@@ -69,6 +69,8 @@ export const settingsMessages = {
   "settings.clients.runningUnknown": "無法確認",
   "settings.clients.notDetected": "未偵測到安裝路徑",
   "settings.clients.detectedApp": "探測應用：",
+  "settings.clients.untrustedDetectedHint": "已發現非預設目錄的安裝路徑，確認信任後啟用：",
+  "settings.clients.trustAndUseBtn": "信任並啟用",
   "settings.clients.sessionDir": "工作階段目錄：",
   "settings.clients.unknown": "未知",
   "settings.clients.customPathAria": "{name} 自訂用戶端路徑",

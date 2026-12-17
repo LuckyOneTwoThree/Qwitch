@@ -46,6 +46,7 @@ pub fn client_spec(tool_id: &str) -> Option<ClientSpec> {
         // 国际版历史/不同构建的安装目录与可执行文件名不统一：
         // 实际机器上存在 `WorkBuddyAI\WorkBuddyAI.exe` 与 `WorkBuddy AI\WorkBuddy AI.exe` 两种布局。
         win_exe_names: &["WorkBuddy AI.exe", "WorkBuddyAI.exe"],
+        win_process_names: &[],
         win_folder_names: &["WorkBuddy AI", "WorkBuddyAI"],
         mac_sidecar_process_names: &[],
     })

@@ -16,13 +16,16 @@ use crate::domain::{
 use crate::platform::PlatformHost;
 use crate::storage::QwitchDatabase;
 
-use super::{load_app_settings, resolve_client_executable, AppState, SETTINGS_KEY};
+use super::{load_app_settings, resolve_client_status_paths, AppState, SETTINGS_KEY};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientHostStatus {
     pub tool_id: String,
     pub executable_path: Option<String>,
+    /// 自动发现但尚未通过信任校验的候选 exe（如安装在 `D:\Apps\...` 等非默认目录）。
+    /// 前端只用作「已找到，确认信任后启用」提示；未确认前不会被执行。
+    pub detected_untrusted_path: Option<String>,
     pub config_dir: Option<String>,
     /// 兼容字段：`Unknown` 按「在运行」处理（切号/终止需要保守口径）。
     /// UI 判断展示文案请用 `running_state`。
@@ -650,8 +653,11 @@ pub async fn detect_client_status(
     let settings = load_app_settings(&state.db);
     let host = Arc::clone(&state.host);
     tokio::task::spawn_blocking(move || {
-        let executable_path = resolve_client_executable(host.as_ref(), &settings, &tool_id)
-            .map(|p| p.to_string_lossy().to_string());
+        let (executable_path, detected_untrusted_path) =
+            resolve_client_status_paths(host.as_ref(), &settings, &tool_id);
+        let executable_path = executable_path.map(|p| p.to_string_lossy().to_string());
+        let detected_untrusted_path =
+            detected_untrusted_path.map(|p| p.to_string_lossy().to_string());
         let config_dir = host
             .client_config_dir(&tool_id)
             .ok()
@@ -663,6 +669,7 @@ pub async fn detect_client_status(
         Ok(ClientHostStatus {
             tool_id,
             executable_path,
+            detected_untrusted_path,
             config_dir,
             is_running: running_state.is_running_conservative(),
             running_state,
@@ -690,8 +697,11 @@ pub async fn detect_client_status_batch(
         Ok(tool_ids
             .into_iter()
             .map(|tool_id| {
-                let executable_path = resolve_client_executable(host.as_ref(), &settings, &tool_id)
-                    .map(|p| p.to_string_lossy().to_string());
+                let (executable_path, detected_untrusted_path) =
+                    resolve_client_status_paths(host.as_ref(), &settings, &tool_id);
+                let executable_path = executable_path.map(|p| p.to_string_lossy().to_string());
+                let detected_untrusted_path =
+                    detected_untrusted_path.map(|p| p.to_string_lossy().to_string());
                 let config_dir = host
                     .client_config_dir(&tool_id)
                     .ok()
@@ -703,6 +713,7 @@ pub async fn detect_client_status_batch(
                 ClientHostStatus {
                     tool_id,
                     executable_path,
+                    detected_untrusted_path,
                     config_dir,
                     is_running: running_state.is_running_conservative(),
                     running_state,

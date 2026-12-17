@@ -1350,6 +1350,49 @@ export function SettingsView({
                               </div>
                             </div>
 
+                            {!status?.executablePath && status?.detectedUntrustedPath && (
+                              <div className="flex flex-wrap items-center gap-2 rounded-inner border border-amber-500/25 bg-amber-500/5 px-2.5 py-1.5 text-label-xs">
+                                <span className="shrink-0 text-zinc-600 dark:text-zinc-300">
+                                  {t("settings.clients.untrustedDetectedHint")}
+                                </span>
+                                <code
+                                  className="min-w-0 flex-1 truncate font-mono text-zinc-800 dark:text-zinc-200"
+                                  title={status.detectedUntrustedPath}
+                                >
+                                  {status.detectedUntrustedPath}
+                                </code>
+                                <button
+                                  type="button"
+                                  disabled={savingKey === "paths"}
+                                  onClick={async () => {
+                                    const untrustedPath = status.detectedUntrustedPath;
+                                    if (!untrustedPath) return;
+                                    const nextDrafts = {
+                                      ...pathDrafts,
+                                      [ad.id]: untrustedPath,
+                                    };
+                                    setSavingKey("paths");
+                                    try {
+                                      const ok = await saveAppSettings({
+                                        customClientPaths: nextDrafts,
+                                      });
+                                      if (ok) {
+                                        setPathDrafts(nextDrafts);
+                                        setPathDraftsDirty(false);
+                                        await refreshClientStatuses();
+                                        markSaved("paths");
+                                      }
+                                    } finally {
+                                      setSavingKey(null);
+                                    }
+                                  }}
+                                  className="btn btn-xs btn-primary shrink-0 whitespace-nowrap"
+                                >
+                                  {t("settings.clients.trustAndUseBtn")}
+                                </button>
+                              </div>
+                            )}
+
                             {Boolean(pathDrafts[ad.id]?.trim()) || expandedPathIds.has(ad.id) ? (
                               <input
                                 type="text"

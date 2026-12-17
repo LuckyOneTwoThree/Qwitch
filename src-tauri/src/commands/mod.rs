@@ -138,6 +138,32 @@ pub(crate) fn resolve_client_executable(
     }
 }
 
+/// 状态查询用：返回 `(已校验可用的可执行路径, 已发现但待确认信任的候选路径)`。
+///
+/// 自定义路径优先且需通过与启动前相同的完整校验；否则只做一次自动发现扫描，
+/// 同时区分「可信可用」与「已找到但不在受信任安装根内（待确认）」。
+pub(crate) fn resolve_client_status_paths(
+    host: &dyn PlatformHost,
+    settings: &AppSettingsDto,
+    tool_id: &str,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    if let Some(custom) = settings
+        .custom_client_paths
+        .get(tool_id)
+        .map(|s| crate::platform::normalize_client_path(s))
+        .filter(|s| !s.is_empty())
+    {
+        let p = crate::platform::resolve_client_executable_candidate(
+            tool_id,
+            std::path::Path::new(custom),
+        );
+        if p.exists() && crate::platform::validate_client_executable(tool_id, &p).is_ok() {
+            return (Some(p), None);
+        }
+    }
+    host.resolve_detected_client_paths(tool_id)
+}
+
 /// 外部插件信任的一次性挑战票据存储类型：`adapter_id -> (ticket, content_hash, issued_at_ms)`。
 pub type PluginTrustTicketMap = HashMap<String, (String, String, u64)>;
 

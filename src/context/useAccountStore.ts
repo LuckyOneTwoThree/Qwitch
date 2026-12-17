@@ -217,6 +217,7 @@ export function useAccountStore({
               cur.isRunning !== status.isRunning ||
               cur.runningState !== status.runningState ||
               cur.executablePath !== status.executablePath ||
+              cur.detectedUntrustedPath !== status.detectedUntrustedPath ||
               cur.configDir !== status.configDir
             ) {
               changed = true;

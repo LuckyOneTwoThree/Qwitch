@@ -8,6 +8,7 @@ pub fn client_spec(tool_id: &str) -> Option<ClientSpec> {
         mac_app_names: &["LobsterAI.app"],
         mac_process_names: &["LobsterAI"],
         win_exe_names: &["LobsterAI.exe"],
+        win_process_names: &[],
         win_folder_names: &["LobsterAI"],
         mac_sidecar_process_names: &["openclaw-gateway"],
     })

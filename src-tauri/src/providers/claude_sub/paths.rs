@@ -22,6 +22,7 @@ pub fn client_spec(tool_id: &str) -> Option<ClientSpec> {
         mac_app_names: &["Claude.app"],
         mac_process_names: &["Claude"],
         win_exe_names: &["Claude.exe"],
+        win_process_names: &[],
         win_folder_names: &["Claude"],
         mac_sidecar_process_names: &[],
     })

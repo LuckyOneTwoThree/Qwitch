@@ -44,6 +44,7 @@ pub fn client_spec(tool_id: &str) -> Option<ClientSpec> {
         mac_app_names: &["WorkBuddy.app"],
         mac_process_names: &["WorkBuddy"],
         win_exe_names: &["WorkBuddy.exe"],
+        win_process_names: &["WorkBuddy-app.exe"],
         win_folder_names: &["WorkBuddy"],
         mac_sidecar_process_names: &[],
     })

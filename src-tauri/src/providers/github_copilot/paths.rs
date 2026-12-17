@@ -55,6 +55,7 @@ pub fn client_spec(tool_id: &str) -> Option<ClientSpec> {
         mac_app_names: &["Visual Studio Code.app"],
         mac_process_names: &["Code Helper"],
         win_exe_names: &["Code.exe"],
+        win_process_names: &[],
         win_folder_names: &["github-copilot"],
         mac_sidecar_process_names: &[],
     })

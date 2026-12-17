@@ -22,6 +22,7 @@ pub fn client_spec(tool_id: &str) -> Option<ClientSpec> {
         mac_app_names: &["Codex.app", "ChatGPT.app"],
         mac_process_names: &["Codex", "ChatGPT"],
         win_exe_names: &["Codex.exe", "ChatGPT.exe"],
+        win_process_names: &[],
         win_folder_names: &["Codex", "ChatGPT"],
         mac_sidecar_process_names: &[],
     })

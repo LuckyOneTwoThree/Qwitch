@@ -971,30 +971,10 @@ export function PoolPrototypeProvider({
     [flushModelWrites]
   );
 
-  const cancelPendingModelWrites = useCallback((agentId?: TargetAgentId, toolId?: string) => {
-    if (agentId) {
-      const prefix = toolId ? `${agentId}:${toolId}` : `${agentId}:`;
-      for (const key of Array.from(pendingModelWritesRef.current.keys())) {
-        if (toolId ? key === prefix : key.startsWith(prefix)) {
-          pendingModelWritesRef.current.delete(key);
-          modelWriteGenRef.current.set(key, (modelWriteGenRef.current.get(key) ?? 0) + 1);
-        }
-      }
-      if (toolId) {
-        modelWriteGenRef.current.set(prefix, (modelWriteGenRef.current.get(prefix) ?? 0) + 1);
-      } else {
-        for (const key of Array.from(modelWriteGenRef.current.keys())) {
-          if (key.startsWith(prefix)) {
-            modelWriteGenRef.current.set(key, (modelWriteGenRef.current.get(key) ?? 0) + 1);
-          }
-        }
-      }
-      if (pendingModelWritesRef.current.size === 0 && modelWriteTimerRef.current !== null) {
-        window.clearTimeout(modelWriteTimerRef.current);
-        modelWriteTimerRef.current = null;
-      }
-      return;
-    }
+  // 清空全部尚未落盘的模型写入并作废它们的代际号。
+  // 注意：pending 写入统一是 plan 维度（键为 `plan:<poolId>:<toolId>`，见 queueModelWrite），
+  // 不存在按 agent 取消的语义——解绑/改绑/清空 Agent 接线都不会改方案模型列表，无需取消。
+  const cancelPendingModelWrites = useCallback(() => {
     const allKeys = new Set([
       ...pendingModelWritesRef.current.keys(),
       ...modelWriteGenRef.current.keys(),
@@ -1595,9 +1575,8 @@ export function PoolPrototypeProvider({
       void syncWorkspaceCommand("set_agent_default_model_cmd", { agentId, modelKey });
     },
     [notify, syncWorkspaceCommand]
-  );const unbindAgent = useCallback(
+  );  const unbindAgent = useCallback(
     (agentId: TargetAgentId) => {
-      cancelPendingModelWrites(agentId);
       // 解绑 Agent 绝不清空所引用的方案，确保共享方案与其他 Agent 不受影响。
       setRawBindings((prev) =>
         prev.map((b) => {
@@ -1621,7 +1600,7 @@ export function PoolPrototypeProvider({
       );
       void syncWorkspaceCommand("unbind_agent_cmd", { agentId });
     },
-    [cancelPendingModelWrites, notify, rawBindings, syncWorkspaceCommand]
+    [notify, rawBindings, syncWorkspaceCommand]
   );
 
   const bindAgentToPlan = useCallback(
@@ -1630,7 +1609,6 @@ export function PoolPrototypeProvider({
       poolId: string | null,
       defaultModelKey?: string | null
     ) => {
-      cancelPendingModelWrites(agentId);
       const targetId = poolId?.trim() || null;
       if (!targetId) {
         unbindAgent(agentId);
@@ -1698,7 +1676,7 @@ export function PoolPrototypeProvider({
         defaultModelKey: defaultModelKey ?? null,
       });
     },
-    [cancelPendingModelWrites, notify, syncWorkspaceCommand, unbindAgent]
+    [notify, syncWorkspaceCommand, unbindAgent]
   );
 
   const createRoutingPlan = useCallback(
@@ -1843,7 +1821,6 @@ export function PoolPrototypeProvider({
   const clearAgentWiring = useCallback(
     (agentId: TargetAgentId, mode: "restore" | "force") => {
       if (!isTauriRuntime) return;
-      cancelPendingModelWrites(agentId);
       void (async () => {
         const seq = ++opSeqRef.current;
         try {
@@ -1866,7 +1843,7 @@ export function PoolPrototypeProvider({
         }
       })();
     },
-    [applyWorkspaceState, cancelPendingModelWrites, isTauriRuntime, notify]
+    [applyWorkspaceState, isTauriRuntime, notify]
   );
 
   const clearAllAgentWiring = useCallback(

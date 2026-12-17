@@ -430,6 +430,8 @@ export function OnboardingWizard({
   const visualStep: WizardStep = pendingStep ?? step;
   const [plugins, setPlugins] = useState<PluginItemDto[]>([]);
   const [loadingPlugins, setLoadingPlugins] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [loadRetryNonce, setLoadRetryNonce] = useState(0);
   const [saving, setSaving] = useState(false);
   const [egressFilter, setEgressFilter] = useState<EgressFilter>("all");
   const [activePreset, setActivePreset] = useState<OnboardingPresetId>(() =>
@@ -568,6 +570,7 @@ export function OnboardingWizard({
 
     const hydrate = async () => {
       setLoadingPlugins(true);
+      setLoadError(false);
       try {
         let loaded: PluginItemDto[] = [];
         if (isTauriRuntime) {
@@ -605,7 +608,10 @@ export function OnboardingWizard({
           getResolvedLocale() === "en" ? "global" : "china";
         applyPreset(initialPreset, egressList, ingressList);
       } catch {
-        // Fallback silently
+        if (!cancelled) {
+          setPlugins([]);
+          setLoadError(true);
+        }
       } finally {
         if (!cancelled) setLoadingPlugins(false);
       }
@@ -615,7 +621,10 @@ export function OnboardingWizard({
     return () => {
       cancelled = true;
     };
-  }, [open, isTauriRuntime, applyPreset]);
+  }, [open, isTauriRuntime, applyPreset, loadRetryNonce]);
+
+  const cannotProceed =
+    loadingPlugins || loadError || (isTauriRuntime && plugins.length === 0);
 
   const handleSkip = useCallback(() => {
     markOnboardingCompleted();
@@ -623,6 +632,7 @@ export function OnboardingWizard({
   }, [onSkip]);
 
   const handleFinish = useCallback(async () => {
+    if (saving || cannotProceed) return;
     setSaving(true);
     // 记录已生效的插件变更及其逆操作；中途失败时按逆序回滚，避免留下半套启用状态。
     const rollbackOps: Array<() => Promise<unknown>> = [];
@@ -693,7 +703,7 @@ export function OnboardingWizard({
     } finally {
       setSaving(false);
     }
-  }, [selectedEgress, selectedIngress, isTauriRuntime, plugins, onToast, t, onComplete]);
+  }, [saving, cannotProceed, selectedEgress, selectedIngress, isTauriRuntime, plugins, onToast, t, onComplete]);
 
   /* -------------------------------------------------------------------------
    * 步骤切换编排
@@ -938,6 +948,7 @@ export function OnboardingWizard({
         }
       } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
         e.preventDefault();
+        if (cannotProceed) return;
         if (step < 2) {
           gotoStep((step + 1) as WizardStep);
         } else if (!saving) {
@@ -947,7 +958,7 @@ export function OnboardingWizard({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, suspendShortcuts, step, saving, handleFinish, gotoStep, onToast, t]);
+  }, [open, suspendShortcuts, step, saving, cannotProceed, handleFinish, gotoStep, onToast, t]);
 
   const tabListRef = useRef<HTMLDivElement>(null);
   const roving = useRovingTablist(
@@ -1776,10 +1787,23 @@ export function OnboardingWizard({
             aria-hidden="true"
             className="hidden h-3.5 w-px bg-zinc-200/80 sm:inline-block dark:bg-white/[0.08]"
           />
-          {escHint && (
-            <p role="status" aria-live="polite" className="hint-text truncate">
-              {t("onboarding.skipHint")}
-            </p>
+          {loadError ? (
+            <div className="flex items-center gap-2 text-xs text-rose-600 dark:text-rose-400" role="alert">
+              <span>{t("onboarding.loadFailed")}</span>
+              <button
+                type="button"
+                onClick={() => setLoadRetryNonce((n) => n + 1)}
+                className="btn btn-xs btn-secondary"
+              >
+                {t("onboarding.retry")}
+              </button>
+            </div>
+          ) : (
+            escHint && (
+              <p role="status" aria-live="polite" className="hint-text truncate">
+                {t("onboarding.skipHint")}
+              </p>
+            )
           )}
           <span className="hidden text-label-xs tabular-nums text-zinc-500 sm:inline dark:text-zinc-400">
             {t("onboarding.summaryCount", {
@@ -1805,6 +1829,7 @@ export function OnboardingWizard({
             <button
               type="button"
               onClick={() => gotoStep(Math.min(2, visualStep + 1) as WizardStep)}
+              disabled={cannotProceed}
               className="group btn btn-sm btn-primary gap-1.5 px-4 transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98]"
             >
               {t("onboarding.continue")}
@@ -1817,7 +1842,7 @@ export function OnboardingWizard({
             <button
               type="button"
               onClick={() => void handleFinish()}
-              disabled={saving}
+              disabled={saving || cannotProceed}
               className="btn btn-sm btn-primary gap-1.5 px-4"
             >
               {saving ? (

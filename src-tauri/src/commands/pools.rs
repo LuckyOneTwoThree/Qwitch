@@ -411,6 +411,7 @@ struct ProbeRun {
 async fn probe_account_models(
     state: &AppState,
     account_id: Option<&str>,
+    tool_id: Option<&str>,
     stale_only: bool,
 ) -> ProbeRun {
     let Ok(target_accounts) = state.db.list_accounts(None) else {
@@ -432,6 +433,11 @@ async fn probe_account_models(
         }
         if let Some(fid) = account_id {
             if acc.id != fid {
+                continue;
+            }
+        }
+        if let Some(tid) = tool_id {
+            if acc.tool_id != tid {
                 continue;
             }
         }
@@ -519,7 +525,7 @@ pub async fn refresh_upstream_models_cmd(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let run = probe_account_models(&state, filter_id, false).await;
+    let run = probe_account_models(&state, filter_id, None, false).await;
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
@@ -554,12 +560,14 @@ pub async fn ensure_upstream_models_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     account_id: Option<String>,
+    tool_id: Option<String>,
 ) -> Result<EnsureUpstreamModelsResult, String> {
     let filter_id = account_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let run = probe_account_models(&state, filter_id, true).await;
+    let tool_filter = tool_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let run = probe_account_models(&state, filter_id, tool_filter, true).await;
     let probed_count = run.results.len();
     let db = Arc::clone(&state.db);
     let (live_count, fallback_count, failed_count, _items) =
@@ -581,11 +589,17 @@ pub async fn ensure_upstream_models_cmd(
     })
 }
 
+fn gateway_control_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 #[tauri::command]
 pub async fn toggle_gateway_server(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<PoolWorkspaceState, String> {
+    let _ctrl_guard = gateway_control_lock().lock().await;
     if state.gateway.is_running() {
         state.gateway.stop_server_and_wait().await;
     } else {
@@ -683,6 +697,7 @@ pub async fn update_gateway_port_cmd(
     state: State<'_, AppState>,
     port: u16,
 ) -> Result<PoolWorkspaceState, String> {
+    let _ctrl_guard = gateway_control_lock().lock().await;
     if port < 1024 {
         return Err("ERR_PORT_TOO_LOW".into());
     }
@@ -777,15 +792,18 @@ pub async fn update_gateway_port_cmd(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    let (sync_errors, ws) = run_gated_pool_blocking(move || {
-        // 先持久化已生效的端口，避免后续单个 Agent 写入失败导致运行时端口与持久化配置失步
-        let _ = db.update_json_setting(SETTINGS_KEY, |raw| {
-            let mut settings = raw
-                .and_then(|j| serde_json::from_str::<crate::domain::AppSettingsDto>(j).ok())
-                .unwrap_or_default();
+    let persist_res = run_gated_pool_blocking(move || {
+        // 先持久化已生效的端口，避免后续单个 Agent 写入失败导致运行时端口与持久化配置失步；
+        // 若既有设置 JSON 解析失败，显式报错而非用默认值覆盖用户配置。
+        db.update_json_setting(SETTINGS_KEY, |raw| {
+            let mut settings = match raw {
+                Some(j) => serde_json::from_str::<crate::domain::AppSettingsDto>(j)?,
+                None => crate::domain::AppSettingsDto::default(),
+            };
             settings.gateway_port = port;
             Ok(Some(serde_json::to_string(&settings)?))
-        });
+        })
+        .map_err(|e| e.to_string())?;
         // 重新同步已挂载 Agent 配置端口（单个失败不中断其余 Agent，并汇总回报）
         let ws = build_workspace_state(&db, &master_key, &gateway)?;
         let mut sync_errors: Vec<String> = Vec::new();
@@ -814,7 +832,29 @@ pub async fn update_gateway_port_cmd(
         let ws = build_workspace_state(&db, &master_key, &gateway)?;
         Ok((sync_errors, ws))
     })
-    .await?;
+    .await;
+    let (sync_errors, ws) = match persist_res {
+        Ok(res) => res,
+        Err(err) => {
+            if old_port != port {
+                if state.gateway.is_running() {
+                    state.gateway.stop_server_and_wait().await;
+                }
+                let _ = state.gateway.set_port(old_port);
+                if was_running {
+                    let _ = state
+                        .gateway
+                        .start_server(
+                            Arc::clone(&state.db),
+                            state.master_key,
+                            super::tool_adapter_map(&state),
+                        )
+                        .await;
+                }
+            }
+            return Err(err);
+        }
+    };
     emit_workspace_updated(&app);
     if !sync_errors.is_empty() {
         return Err(format!(

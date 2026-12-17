@@ -537,4 +537,42 @@ describe("OnboardingWizard", () => {
     expect(screen.getByText("Select your AI subscriptions")).toBeTruthy();
     expect(screen.queryByText(WELCOME_TITLE)).toBeNull();
   });
+
+  it("disables Continue and allows Retry when list_plugins_cmd rejects", async () => {
+    let fail = true;
+    h.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "list_plugins_cmd") {
+        if (fail) return Promise.reject(new Error("boom"));
+        return Promise.resolve(MOCK_PLUGINS);
+      }
+      return Promise.resolve([]);
+    });
+
+    const onComplete = vi.fn();
+    render(
+      <OnboardingWizard
+        open
+        isTauriRuntime
+        detectedAgentIds={new Set()}
+        onComplete={onComplete}
+        onSkip={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toBeTruthy();
+    });
+    const continueBtn = screen.getByRole("button", { name: /Continue/i }) as HTMLButtonElement;
+    expect(continueBtn.disabled).toBe(true);
+    expect(onComplete).not.toHaveBeenCalled();
+
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: /Retry/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect((screen.getByRole("button", { name: /Continue/i }) as HTMLButtonElement).disabled).toBe(
+        false
+      );
+    });
+  });
 });

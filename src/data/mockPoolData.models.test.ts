@@ -10,6 +10,7 @@ import {
   splitScopedModelId,
 } from "./mockPoolData";
 import { syncApiProviderBrandRegistry } from "../domain/toolRegistry";
+import { getPluginCatalog, setPluginCatalog } from "../domain/pluginCatalog";
 import type { AccountPool, AgentExposedModel, UpstreamAccountCandidate } from "../types/pool";
 
 function makePool(): AccountPool {
@@ -330,5 +331,42 @@ describe("对外模型 ID 与后端网关口径一致", () => {
     ]);
     expect(new Set(exposed.map((m) => m.displayName)).size).toBe(2);
     expect(exposed.every((m) => m.collision)).toBe(true);
+  });
+
+  it("splitScopedModelId 与 formatScopedModelId 正确识别 codex_sub/github_copilot/claude_sub/trae 及外部 egress 插件", () => {
+    for (const [toolId, bare] of [
+      ["codex_sub", "gpt-5.4"],
+      ["github_copilot", "gpt-4o"],
+      ["claude_sub", "claude-sonnet-4-6"],
+      ["trae", "claude-3-7-sonnet"],
+    ] as const) {
+      const scoped = `${toolId}/${bare}`;
+      expect(splitScopedModelId(scoped)).toEqual({ toolId, modelId: bare });
+      expect(formatScopedModelId(toolId, scoped)).toBe(scoped);
+    }
+
+    const prevCatalog = getPluginCatalog();
+    try {
+      setPluginCatalog([
+        {
+          id: "ext_custom_egress",
+          name: "Custom Egress",
+          kind: "egress",
+          source: "external",
+          enabled: true,
+          order: 100,
+          brand: { shortTagline: "Custom" },
+        },
+      ]);
+      expect(splitScopedModelId("ext_custom_egress/my-model")).toEqual({
+        toolId: "ext_custom_egress",
+        modelId: "my-model",
+      });
+      expect(formatScopedModelId("ext_custom_egress", "ext_custom_egress/my-model")).toBe(
+        "ext_custom_egress/my-model"
+      );
+    } finally {
+      setPluginCatalog(prevCatalog);
+    }
   });
 });

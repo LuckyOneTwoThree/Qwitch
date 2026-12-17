@@ -517,7 +517,7 @@ export function RoutingPlansWorkspace({
   useEffect(() => {
     if (!activeToolId) return;
     if (!isToolGatewayRoutable(activeToolId)) return;
-    void ensureUpstreamModels(activeToolId);
+    void ensureUpstreamModels({ toolId: activeToolId });
   }, [activeToolId, ensureUpstreamModels]);
 
   const boundAgents = useMemo(
@@ -625,9 +625,13 @@ export function RoutingPlansWorkspace({
 
   const handleApplyPreset = async () => {
     if (!activeToolId || applyingPreset) return;
+    const targetAccountIds = activeToolAccounts.map((a) => a.accountId);
+    if (targetAccountIds.length === 0) return;
     setApplyingPreset(true);
     try {
-      await applyAccountPresetModels(activeToolId);
+      for (const accountId of targetAccountIds) {
+        await applyAccountPresetModels(accountId);
+      }
     } finally {
       setApplyingPreset(false);
     }

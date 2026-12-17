@@ -8,7 +8,10 @@ export type BuiltinToolId =
   | "minimax_code_cn"
   | "lobsterai"
   | "doubaowork"
-  | "codearts";
+  | "codearts"
+  | "codex_sub"
+  | "github_copilot"
+  | "claude_sub";
 export type ToolId = BuiltinToolId | (string & {});
 
 export type AuthMethod = "webview_oauth" | "local_import" | "token_paste";
@@ -140,6 +143,7 @@ export interface AppSettings {
   locale?: "system" | "zh-CN" | "zh-TW" | "en";
   customClientPaths: Record<string, string>;
   trustedClientPaths?: Record<string, string>;
+  trustedClientPathHashes?: Record<string, string>;
   logArchiveAfterDays?: number;
   logMaxActiveCount?: number;
   closeToTray?: boolean;

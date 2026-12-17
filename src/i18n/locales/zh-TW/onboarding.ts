@@ -65,4 +65,6 @@ export const onboardingMessages = {
   "onboarding.narrowSummaryTitle": "目前選擇",
   "onboarding.narrowSummaryToggle": "查看選擇",
   "onboarding.skipHint": "「略過引導」會保留預設設定，之後不會再自動彈出；需要時可隨時在「設定 → 外掛中心」重新執行。",
+  "onboarding.loadFailed": "外掛程式清單載入失敗，請重試",
+  "onboarding.retry": "重試",
 } as const;

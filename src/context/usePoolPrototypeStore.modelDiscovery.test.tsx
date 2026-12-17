@@ -257,4 +257,63 @@ describe("模型目录探测结果的如实反馈", () => {
       expect(result.current.isWorkspaceReady).toBe(true);
     });
   });
+
+  it("ensureUpstreamModels 支持按 toolId 过滤探测且 applyAccountPresetModels 返回完整 Promise", async () => {
+    let resolvePreset!: (val: typeof EMPTY_WORKSPACE) => void;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "get_pool_workspace_state") {
+        return Promise.resolve(EMPTY_WORKSPACE);
+      }
+      if (cmd === "ensure_upstream_models_cmd") {
+        return Promise.resolve({
+          probedCount: 1,
+          skippedCount: 0,
+          liveCount: 1,
+          fallbackCount: 0,
+          failedCount: 0,
+        });
+      }
+      if (cmd === "apply_account_preset_models_cmd") {
+        return new Promise<typeof EMPTY_WORKSPACE>((resolve) => {
+          resolvePreset = resolve;
+        });
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const { result } = renderHook(() => usePoolPrototype(), {
+      wrapper: createWrapper(),
+    });
+    await waitFor(() => {
+      expect(result.current.isWorkspaceReady).toBe(true);
+    });
+
+    await act(async () => {
+      await result.current.ensureUpstreamModels({ toolId: "codearts" });
+    });
+
+    expect(invokeMock).toHaveBeenCalledWith("ensure_upstream_models_cmd", {
+      accountId: null,
+      toolId: "codearts",
+    });
+
+    let settled = false;
+    let pendingPromise!: Promise<void>;
+    act(() => {
+      pendingPromise = result.current.applyAccountPresetModels("acc-1").then(() => {
+        settled = true;
+      });
+    });
+
+    await waitFor(() => {
+      expect(resolvePreset).toBeTypeOf("function");
+    });
+    expect(settled).toBe(false);
+
+    await act(async () => {
+      resolvePreset(EMPTY_WORKSPACE);
+      await pendingPromise;
+    });
+    expect(settled).toBe(true);
+  });
 });

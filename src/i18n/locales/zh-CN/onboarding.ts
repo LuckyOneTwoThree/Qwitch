@@ -65,4 +65,6 @@ export const onboardingMessages = {
   "onboarding.narrowSummaryTitle": "当前选择",
   "onboarding.narrowSummaryToggle": "查看选择",
   "onboarding.skipHint": "「跳过引导」会保留默认配置，之后不会再自动弹出；需要时可随时在「设置 → 插件中心」重新运行。",
+  "onboarding.loadFailed": "插件列表加载失败，请重试",
+  "onboarding.retry": "重试",
 } as const;

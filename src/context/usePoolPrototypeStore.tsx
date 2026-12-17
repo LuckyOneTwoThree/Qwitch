@@ -105,7 +105,9 @@ export interface PoolPrototypeContextValue {
   refreshWorkspace: () => Promise<boolean>;
   refreshUpstreamModels: (accountId?: string) => Promise<void>;
   /** TTL 感知的自动探测：只探测缓存已过期/缺失的账号，静默失败 */
-  ensureUpstreamModels: (accountId?: string) => Promise<void>;
+  ensureUpstreamModels: (
+    opts?: string | { accountId?: string; toolId?: string }
+  ) => Promise<void>;
   toggleGateway: () => Promise<void>;
   gatewayBusy: boolean;
   updateGatewayPort: (port: number) => Promise<{
@@ -127,7 +129,7 @@ export interface PoolPrototypeContextValue {
   deletePool: (poolId: string) => void;
   /** 人工维护某账号的模型目录（无实时探测能力的工具使用；传空数组即清空） */
   /** 一键套用该工具的内置推荐目录（source = preset，明确区别于实时探测） */
-  applyAccountPresetModels: (accountId: string) => void;
+  applyAccountPresetModels: (accountId: string) => Promise<void>;
   updateAgentMountedPools: (
     agentId: TargetAgentId,
     mountedPoolIds: string[],
@@ -387,7 +389,7 @@ const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
   restartRunningDesktopAgents: async () => ({ restarted: [], failed: [], count: 0 }),
   toggleProxySimulation: () => {},
   deletePool: () => {},
-  applyAccountPresetModels: () => {},
+  applyAccountPresetModels: async () => {},
   updateAgentMountedPools: () => {},
   setAgentDefaultModel: () => {},
   unbindAgent: () => {},
@@ -449,6 +451,7 @@ function getAgentIncomingProtocol(agentId: TargetAgentId): WireProtocolKind {
   switch (agentId) {
     case "codex_desktop":
       return "openai_responses";
+    case "claude_code":
     case "claude_desktop":
       return "anthropic_messages";
     case "dsh":
@@ -764,9 +767,11 @@ export function PoolPrototypeProvider({
    * 探测结果通过 `qwitch://pool-workspace-updated` 事件回流刷新。
    */
   const ensureUpstreamModels = useCallback(
-    async (accountId?: string) => {
+    async (opts?: string | { accountId?: string; toolId?: string }) => {
       if (!isTauriRuntime) return;
-      const key = accountId ?? "__all__";
+      const accountId = typeof opts === "string" ? opts : opts?.accountId;
+      const toolId = typeof opts === "object" && opts !== null ? opts.toolId : undefined;
+      const key = accountId ? `acc:${accountId}` : toolId ? `tool:${toolId}` : "__all__";
       const existing = ensureInFlightRef.current.get(key);
       if (existing) {
         return existing;
@@ -776,7 +781,7 @@ export function PoolPrototypeProvider({
           const { invoke } = await import("@tauri-apps/api/core");
           await invoke<EnsureUpstreamModelsResult>(
             "ensure_upstream_models_cmd",
-            { accountId: accountId ?? null }
+            { accountId: accountId ?? null, toolId: toolId ?? null }
           );
           // 探测完成且有更新时，后端会主动 emit `qwitch://pool-workspace-updated` 事件回流。
         } catch (err) {
@@ -1367,34 +1372,36 @@ export function PoolPrototypeProvider({
       );
     },
     [notify, pools, selectedPoolId, syncWorkspaceCommand]
-  );const applyAccountPresetModels = useCallback(
-    (accountId: string) => {
+  );
+
+  const applyAccountPresetModels = useCallback(
+    async (accountId: string): Promise<void> => {
       if (!isTauriRuntime) {
         notify(t("pool.toast.previewNoPreset"), "info");
         return;
       }
-      void (async () => {
-        const seq = ++opSeqRef.current;
-        try {
-          const { invoke } = await import("@tauri-apps/api/core");
-          const ws = await invoke<PoolWorkspaceState>("apply_account_preset_models_cmd", {
-            accountId,
-          });
-          if (seq >= appliedSeqRef.current) {
-            appliedSeqRef.current = seq;
-            selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
-            applyWorkspaceState(ws);
-          }
-          const count =
-            ws.candidates.find((c) => c.accountId === accountId)?.modelOptions?.length ?? 0;
-          notify(t("pool.toast.presetApplied", { count }), "success");
-        } catch (err) {
-          notify(
-            t("pool.toast.presetFailed", { err: localizeBackendError(err instanceof Error ? err.message : String(err)) }),
-            "error"
-          );
+      const seq = ++opSeqRef.current;
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const ws = await invoke<PoolWorkspaceState>("apply_account_preset_models_cmd", {
+          accountId,
+        });
+        if (seq >= appliedSeqRef.current) {
+          appliedSeqRef.current = seq;
+          selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
+          applyWorkspaceState(ws);
         }
-      })();
+        const count =
+          ws.candidates.find((c) => c.accountId === accountId)?.modelOptions?.length ?? 0;
+        notify(t("pool.toast.presetApplied", { count }), "success");
+      } catch (err) {
+        notify(
+          t("pool.toast.presetFailed", {
+            err: localizeBackendError(err instanceof Error ? err.message : String(err)),
+          }),
+          "error"
+        );
+      }
     },
     [applyWorkspaceState, isTauriRuntime, notify]
   );
@@ -2566,7 +2573,11 @@ export function PoolPrototypeProvider({
         );
         const needsRestart = b.running && b.requiresRestartOnGatewayChange === true;
         const nextStatus =
-          exposed.length === 0 ? "unbound" : resolveBindingStatusAfterModelChange(b);
+          exposed.length === 0
+            ? b.mountedPoolIds.length > 0
+              ? "paused_empty_plan"
+              : "unbound"
+            : resolveBindingStatusAfterModelChange(b);
         return {
           ...b,
           defaultModelKey: validDefault,
@@ -2736,7 +2747,11 @@ export function PoolPrototypeProvider({
           updatedPools
         );
         const nextStatus =
-          exposed.length === 0 ? "unbound" : resolveBindingStatusAfterModelChange(b);
+          exposed.length === 0
+            ? b.mountedPoolIds.length > 0
+              ? "paused_empty_plan"
+              : "unbound"
+            : resolveBindingStatusAfterModelChange(b);
         return {
           ...b,
           defaultModelKey: exposed.length === 0 ? null : validDefault,

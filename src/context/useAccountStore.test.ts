@@ -590,4 +590,54 @@ describe("useAccountStore", () => {
       expect.anything()
     );
   });
+
+  it("detect_client_status_batch 失败时按 unknown 保守回退为运行中", async () => {
+    const { deps } = makeDeps({ isTauriRuntime: true });
+    h.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "detect_client_status_batch") {
+        throw new Error("probe timeout");
+      }
+      if (cmd === "list_adapters") {
+        return [
+          {
+            id: "trae_cn",
+            name: "Trae CN",
+            version: "1.0.0",
+            isBuiltin: true,
+            capabilities: {
+              authMethods: ["local_import"],
+              supportsQuotaQuery: true,
+              supportsDailyClaim: false,
+              supportsClientSwitch: true,
+              claimRequiresClientSwitch: true,
+              supportsMultiInstance: false,
+            },
+          },
+        ];
+      }
+      if (cmd === "list_accounts") return [];
+      if (cmd === "get_action_logs") return [];
+      if (cmd === "get_action_log_stats") {
+        return { activeCount: 0, archivedCount: 0, failedActiveCount: 0, noiseActiveCount: 0 };
+      }
+      if (cmd === "get_app_settings") return DEFAULT_SETTINGS;
+      return null;
+    });
+
+    const { result } = renderHook(() => useAccountStore(deps));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await result.current.refreshClientStatuses(["trae_cn"]);
+    });
+
+    expect(result.current.clientStatuses.trae_cn).toEqual({
+      toolId: "trae_cn",
+      isRunning: true,
+      runningState: "unknown",
+    });
+  });
 });

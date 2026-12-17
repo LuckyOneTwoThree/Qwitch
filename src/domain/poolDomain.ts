@@ -14,6 +14,7 @@ import type {
   UpstreamModelOption,
   WireProtocolKind,
 } from "../types/pool";
+import { getPluginById } from "./pluginCatalog";
 import { getExposedVendorName, getToolDisplayOrder } from "./toolRegistry";
 
 /**
@@ -291,6 +292,9 @@ export const TOOL_DEFAULT_CHANNEL: Record<string, UpstreamChannel> = {
   lobsterai: "opencode_bridge",
   doubaowork: "opencode_bridge",
   codearts: "opencode_bridge",
+  codex_sub: "opencode_bridge",
+  github_copilot: "opencode_bridge",
+  claude_sub: "rust_native",
   custom_api_key: "api_key",
 };
 
@@ -301,11 +305,23 @@ export const SCOPED_TOOL_IDS = new Set([
   "qoder_cn",
   "qoder",
   "trae_cn",
+  "trae",
   "lobsterai",
   "doubaowork",
   "codearts",
+  "codex_sub",
+  "github_copilot",
+  "claude_sub",
   "custom_api_key",
 ]);
+
+function isRegisteredScopedEgress(prefix: string): boolean {
+  if (SCOPED_TOOL_IDS.has(prefix) || isApiProviderToolId(prefix)) {
+    return true;
+  }
+  const plugin = getPluginById(prefix);
+  return Boolean(plugin && (plugin.kind === "egress" || plugin.kind === "hybrid"));
+}
 
 export function splitScopedModelId(raw: string): {
   toolId: string | null;
@@ -316,7 +332,7 @@ export function splitScopedModelId(raw: string): {
   if (slashIdx > 0) {
     const prefix = trimmed.slice(0, slashIdx);
     const rest = trimmed.slice(slashIdx + 1).trim();
-    if ((SCOPED_TOOL_IDS.has(prefix) || isApiProviderToolId(prefix)) && rest.length > 0) {
+    if (isRegisteredScopedEgress(prefix) && rest.length > 0) {
       return { toolId: prefix, modelId: rest };
     }
   }

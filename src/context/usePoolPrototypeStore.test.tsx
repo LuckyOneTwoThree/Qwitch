@@ -425,7 +425,7 @@ describe("Direct plan-level model & account scheduling methods", () => {
       expect(afterPromote[0].accountId).toBe(secondAccId);
     }
 
-    // Clearing all models on the custom plan marks bound agents as unbound status
+    // Clearing all models on the custom plan marks bound agents as paused_empty_plan status
     act(() => {
       result.current.clearPlanToolModels(newPlanId, "codearts");
     });
@@ -433,7 +433,7 @@ describe("Direct plan-level model & account scheduling methods", () => {
     const codexBinding = result.current.agentBindings.find(
       (b) => b.agentId === "codex_desktop"
     );
-    expect(codexBinding?.status).toBe("unbound");
+    expect(codexBinding?.status).toBe("paused_empty_plan");
   });
 
   it("clearPlanConfig supports models-only and full config reset while preserving plan and bindings", async () => {
@@ -485,7 +485,7 @@ describe("Direct plan-level model & account scheduling methods", () => {
     );
     expect(codexAfterModels?.mountedPoolIds).toContain(planId);
     expect(codexAfterModels?.defaultModelKey).toBeNull();
-    expect(codexAfterModels?.status).toBe("unbound");
+    expect(codexAfterModels?.status).toBe("paused_empty_plan");
 
     // 2) scope = "all": clears models AND resets strategy/cooldown/member enabled flags while keeping plan & binding
     act(() => {

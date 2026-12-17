@@ -65,4 +65,6 @@ export const onboardingMessages = {
   "onboarding.narrowSummaryTitle": "Current selection",
   "onboarding.narrowSummaryToggle": "Review selection",
   "onboarding.skipHint": "Skipping keeps the defaults and won't prompt again on startup. You can re-run setup anytime in Settings → Plugin Center.",
+  "onboarding.loadFailed": "Failed to load plugins. Please retry.",
+  "onboarding.retry": "Retry",
 } as const;

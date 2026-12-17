@@ -136,6 +136,13 @@ export function useAccountStore({
   const batchRunningRef = useRef(Boolean(batchProgress?.running));
   batchRunningRef.current = Boolean(batchProgress?.running);
   const batchLaunchLockRef = useRef(false);
+  const batchLaunchLockTimerRef = useRef<number | null>(null);
+  const clearBatchLaunchLockTimer = useCallback(() => {
+    if (batchLaunchLockTimerRef.current !== null) {
+      window.clearTimeout(batchLaunchLockTimerRef.current);
+      batchLaunchLockTimerRef.current = null;
+    }
+  }, []);
   const coldSwitchDetectSeqRef = useRef(0);
   const coldSwitchSubmittingRef = useRef(false);
   const coldSwitchDoneTimerRef = useRef<number | null>(null);
@@ -182,28 +189,33 @@ export function useAccountStore({
       if (isTauriRuntime) {
         // 批量命令只做一次进程快照，避免对每个工具各 spawn 一次 ps/pgrep
         let statuses: ClientHostStatus[] = [];
+        let batchFailed = false;
         try {
           statuses = await invoke<ClientHostStatus[]>("detect_client_status_batch", {
             toolIds: targets,
           });
         } catch {
+          batchFailed = true;
           statuses = [];
         }
         const byId = new Map(statuses.map((status) => [status.toolId, status]));
-        const entries = targets.map(
-          (tid) =>
-            [
-              tid,
-              byId.get(tid) ?? ({ toolId: tid, isRunning: false } as ClientHostStatus),
-            ] as const
-        );
         setClientStatuses((prev) => {
+          const nextEntries = targets.map((tid) => {
+            const found = byId.get(tid);
+            if (found) return [tid, found] as const;
+            if (batchFailed && prev[tid]) return [tid, prev[tid]] as const;
+            return [
+              tid,
+              { toolId: tid, isRunning: true, runningState: "unknown" } as ClientHostStatus,
+            ] as const;
+          });
           let changed = false;
-          for (const [tid, status] of entries) {
+          for (const [tid, status] of nextEntries) {
             const cur = prev[tid];
             if (
               !cur ||
               cur.isRunning !== status.isRunning ||
+              cur.runningState !== status.runningState ||
               cur.executablePath !== status.executablePath ||
               cur.configDir !== status.configDir
             ) {
@@ -214,7 +226,7 @@ export function useAccountStore({
           if (!changed) return prev;
           return {
             ...prev,
-            ...Object.fromEntries(entries),
+            ...Object.fromEntries(nextEntries),
           };
         });
         return;
@@ -458,6 +470,7 @@ export function useAccountStore({
       setBatchProgress(payload);
       // 自动领取的启动锁由这里接管释放：首条进度事件即证明批量已被
       // batchProgress.running 守卫接管，launch 锁使命完成。
+      clearBatchLaunchLockTimer();
       batchLaunchLockRef.current = false;
       if (!payload.running) {
         scheduleSync();
@@ -557,7 +570,8 @@ export function useAccountStore({
 
     if (!isTrayWindow) {
       register<unknown>("qwitch://logs-updated", () => {
-        if (logsDebounceTimerRef.current !== null) {
+        clearBatchLaunchLockTimer();
+      if (logsDebounceTimerRef.current !== null) {
           window.clearTimeout(logsDebounceTimerRef.current);
         }
         logsDebounceTimerRef.current = window.setTimeout(() => {
@@ -587,6 +601,7 @@ export function useAccountStore({
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps -- 省略的均为 useRef/useState setter，引用恒定（见文件头说明）
       pendingAccountIdsRef.current.clear();
+      clearBatchLaunchLockTimer();
       if (logsDebounceTimerRef.current !== null) {
         window.clearTimeout(logsDebounceTimerRef.current);
         logsDebounceTimerRef.current = null;
@@ -1766,11 +1781,14 @@ export function useAccountStore({
         // （见 register("qwitch://batch-progress") 处）。若此刻立即释放，
         // 进度事件未回前的空窗内「一键领取」双守卫都放行，会与后台批量并发重入。
         // 兜底：后端队列忙时会拒绝且不发任何事件，10s 后强制放行防锁死。
-        window.setTimeout(() => {
+        clearBatchLaunchLockTimer();
+        batchLaunchLockTimerRef.current = window.setTimeout(() => {
+          batchLaunchLockTimerRef.current = null;
           batchLaunchLockRef.current = false;
         }, 10_000);
       } catch {
         // background automation errors should not crash UI
+        clearBatchLaunchLockTimer();
         batchLaunchLockRef.current = false;
       }
       return;
@@ -1783,7 +1801,7 @@ export function useAccountStore({
     } catch {
       // background automation errors should not crash UI
     }
-  }, [claimDailyBatch, isTauriRuntime, isTrayWindow]);
+  }, [claimDailyBatch, clearBatchLaunchLockTimer, isTauriRuntime, isTrayWindow]);
 
   const refreshAllQuotasRef = useRef(refreshAllQuotas);
   refreshAllQuotasRef.current = refreshAllQuotas;

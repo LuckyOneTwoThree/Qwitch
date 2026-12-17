@@ -813,6 +813,7 @@ export function Dashboard({
 
   // 全局桌面快捷键：Cmd/Ctrl+K 命令面板，/ 聚焦列表搜索，Cmd/Ctrl+, 打开设置，Cmd/Ctrl+1~5 切换主工作区
   useEffect(() => {
+    if (!onboardingResolved || onboardingOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       // 只拦模态层：账号详情抽屉是非模态检视面板，开着时仍应能用 ⌘K
       if (document.querySelector('[role="alertdialog"], [role="dialog"][aria-modal="true"]')) return;
@@ -867,7 +868,7 @@ export function Dashboard({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [onboardingResolved, onboardingOpen]);
 
   // 只有 macOS 走 `titleBarStyle: "Overlay"`（见 tauri.conf.json），窗口没有原生标题栏，
   // 因此需要为左上角红绿灯按钮预留高度并自绘拖拽区。Windows / Linux 仍是原生装饰，

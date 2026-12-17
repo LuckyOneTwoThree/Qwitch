@@ -6,10 +6,12 @@ export type UpstreamChannel = "rust_native" | "opencode_bridge" | "api_key";
 
 export type BuiltinAgentId =
   | "codex_desktop"
+  | "claude_code"
   | "claude_desktop"
   | "dsh"
   | "opencode"
   | "mimo"
+  | "minimax_code"
   | "zcode"
   | "hermes";
 export type TargetAgentId = BuiltinAgentId | (string & {});

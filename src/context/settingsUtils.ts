@@ -8,6 +8,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   locale: "system",
   customClientPaths: {},
   trustedClientPaths: {},
+  trustedClientPathHashes: {},
   logArchiveAfterDays: 14,
   logMaxActiveCount: 200,
   closeToTray: true,
@@ -56,6 +57,8 @@ export function normalizeAppSettings(
         : normalizeLocalePreference(fallback.locale ?? "system"),
     customClientPaths: raw?.customClientPaths ?? fallback.customClientPaths,
     trustedClientPaths: raw?.trustedClientPaths ?? fallback.trustedClientPaths ?? {},
+    trustedClientPathHashes:
+      raw?.trustedClientPathHashes ?? fallback.trustedClientPathHashes ?? {},
     logArchiveAfterDays: sanitizeNonNegativeInt(
       raw?.logArchiveAfterDays,
       fallback.logArchiveAfterDays ?? 14

@@ -3878,46 +3878,71 @@ mod client_executable_validation_tests {
         }
 
         // 3. Info.plist 指定 CFBundleExecutable 时指纹应命中该可执行文件
-        let plist_app = dir.join("Trae CN.app");
-        let _ = std::fs::remove_file(&plist_app);
-        let _ = std::fs::create_dir_all(plist_app.join("Contents/MacOS"));
-        let _ = std::fs::write(plist_app.join("Contents/MacOS/Trae CN"), b"default-bin");
-        let _ = std::fs::write(
-            plist_app.join("Contents/MacOS/custom-launcher.sh"),
-            b"plist-bin",
-        );
-        let _ = std::fs::write(
-            plist_app.join("Contents/Info.plist"),
-            r#"<?xml version="1.0" encoding="UTF-8"?>
+        #[cfg(target_os = "macos")]
+        {
+            let plist_app = dir.join("Trae CN.app");
+            let _ = std::fs::remove_file(&plist_app);
+            let _ = std::fs::create_dir_all(plist_app.join("Contents/MacOS"));
+            let _ = std::fs::write(plist_app.join("Contents/MacOS/Trae CN"), b"default-bin");
+            let _ = std::fs::write(
+                plist_app.join("Contents/MacOS/custom-launcher.sh"),
+                b"plist-bin",
+            );
+            let _ = std::fs::write(
+                plist_app.join("Contents/Info.plist"),
+                r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>custom-launcher.sh</string>
 </dict></plist>"#,
-        );
-        let target = super::client_fingerprint_target(&plist_app).expect("fingerprint target");
-        assert_eq!(
-            target.file_name().and_then(|n| n.to_str()),
-            Some("custom-launcher.sh")
-        );
+            );
+            let target = super::client_fingerprint_target(&plist_app).expect("fingerprint target");
+            assert_eq!(
+                target.file_name().and_then(|n| n.to_str()),
+                Some("custom-launcher.sh")
+            );
 
-        // 4. 已信任路径在批准后若二进制被篡改，validate_client_executable 必须拒绝
-        let canon_app = std::fs::canonicalize(&plist_app).expect("canonical");
-        let fp_v1 = super::client_executable_fingerprint(&canon_app).expect("fp v1");
-        super::sync_trusted_client_paths(&std::collections::HashMap::from([(
-            "trae_cn".to_string(),
-            canon_app.to_string_lossy().to_string(),
-        )]));
-        super::sync_trusted_client_path_hashes(&std::collections::HashMap::from([(
-            "trae_cn".to_string(),
-            fp_v1,
-        )]));
-        assert!(validate_client_executable("trae_cn", &canon_app).is_ok());
+            // 4. 已信任路径在批准后若二进制被篡改，validate_client_executable 必须拒绝
+            let canon_app = std::fs::canonicalize(&plist_app).expect("canonical");
+            let fp_v1 = super::client_executable_fingerprint(&canon_app).expect("fp v1");
+            super::sync_trusted_client_paths(&std::collections::HashMap::from([(
+                "trae_cn".to_string(),
+                canon_app.to_string_lossy().to_string(),
+            )]));
+            super::sync_trusted_client_path_hashes(&std::collections::HashMap::from([(
+                "trae_cn".to_string(),
+                fp_v1,
+            )]));
+            assert!(validate_client_executable("trae_cn", &canon_app).is_ok());
 
-        let _ = std::fs::write(
-            canon_app.join("Contents/MacOS/custom-launcher.sh"),
-            b"tampered-bin",
-        );
-        let err = validate_client_executable("trae_cn", &canon_app).unwrap_err();
-        assert!(err.starts_with("ERR_CLIENT_PATH_TRUST_CHANGED|"), "{err}");
+            let _ = std::fs::write(
+                canon_app.join("Contents/MacOS/custom-launcher.sh"),
+                b"tampered-bin",
+            );
+            let err = validate_client_executable("trae_cn", &canon_app).unwrap_err();
+            assert!(err.starts_with("ERR_CLIENT_PATH_TRUST_CHANGED|"), "{err}");
+        }
+
+        // Windows 上同样验证「已信任路径被篡改后拒绝」
+        #[cfg(target_os = "windows")]
+        {
+            let exe = dir.join("Trae CN.exe");
+            std::fs::write(&exe, b"v1").expect("write fake exe");
+            let canon_exe = std::fs::canonicalize(&exe).expect("canonical");
+            let fp_v1 = super::client_executable_fingerprint(&canon_exe).expect("fp v1");
+            super::sync_trusted_client_paths(&std::collections::HashMap::from([(
+                "trae_cn".to_string(),
+                canon_exe.to_string_lossy().to_string(),
+            )]));
+            super::sync_trusted_client_path_hashes(&std::collections::HashMap::from([(
+                "trae_cn".to_string(),
+                fp_v1,
+            )]));
+            assert!(validate_client_executable("trae_cn", &canon_exe).is_ok());
+
+            std::fs::write(&canon_exe, b"tampered").expect("tamper fake exe");
+            let err = validate_client_executable("trae_cn", &canon_exe).unwrap_err();
+            assert!(err.starts_with("ERR_CLIENT_PATH_TRUST_CHANGED|"), "{err}");
+        }
 
         super::sync_trusted_client_paths(&std::collections::HashMap::new());
         super::sync_trusted_client_path_hashes(&std::collections::HashMap::new());

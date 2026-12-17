@@ -6,9 +6,8 @@ import {
   Loader2,
   PlugZap,
   ShieldAlert,
-  X,
 } from "lucide-react";
-import { Modal } from "../ui/Modal";
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "../ui/Modal";
 import { SelectMenu } from "../ui/SelectMenu";
 import { ApiProviderIcon } from "../ApiProviderIcon";
 import { useFeedback, useQwitch } from "../../context/QwitchContext";
@@ -285,36 +284,23 @@ export function ApiProviderModal({
       flush
       maxWidthClass="max-w-2xl"
     >
-      <div className="flex max-h-[85vh] flex-col">
-        <div className="flex shrink-0 items-center justify-between border-b border-zinc-200/70 px-5 py-3.5 dark:border-white/[0.08]">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl tone-brand">
-              <KeyRound className="h-4 w-4" aria-hidden="true" />
-            </div>
-            <div>
-              <h2 id={titleId} className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
-                {editingProvider
-                  ? t("api.modalTitleEdit", { name: editingProvider.name })
-                  : t("api.modalTitleNew")}
-              </h2>
-              <p className="text-label-xs text-zinc-500 dark:text-zinc-400">
-                {t("api.modalSubtitle")}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={onClose}
-            aria-label={t("common.close")}
-            className="btn btn-icon btn-ghost disabled:opacity-50"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
+      <ModalHeader
+        id={titleId}
+        title={
+          editingProvider
+            ? t("api.modalTitleEdit", { name: editingProvider.name })
+            : t("api.modalTitleNew")
+        }
+        description={t("api.modalSubtitle")}
+        icon={<KeyRound className="h-4 w-4" aria-hidden="true" />}
+        iconTone="brand"
+        onClose={onClose}
+        closeDisabled={saving}
+        closeLabel={t("common.close")}
+      />
 
-        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-          <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
+      <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+        <ModalBody className="space-y-3.5">
             {!editingProvider && (
               <div>
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -565,24 +551,23 @@ export function ApiProviderModal({
                 {t("api.testConnBtn")}
               </button>
             </div>
-          </div>
+          </ModalBody>
 
-          <div className="flex shrink-0 items-center justify-end gap-2 border-t border-zinc-200/70 bg-white px-5 py-3 dark:border-white/[0.08] dark:bg-[#141519]">
+          <ModalFooter>
             <button
               type="button"
               disabled={saving}
               onClick={onClose}
-              className="btn btn-sm btn-secondary disabled:opacity-50"
+              className="btn btn-md btn-secondary disabled:opacity-50"
             >
               {t("common.cancel")}
             </button>
-            <button type="submit" disabled={saving} className="btn btn-sm btn-primary gap-1.5">
+            <button type="submit" disabled={saving} className="btn btn-md btn-primary gap-1.5">
               {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
               {editingProvider ? t("api.saveConfigBtn") : t("api.addProviderBtn")}
             </button>
-          </div>
+          </ModalFooter>
         </form>
-      </div>
     </Modal>
   );
 }

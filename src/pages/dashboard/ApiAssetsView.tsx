@@ -35,7 +35,7 @@ import type { AccountSummary } from "../../types/qwitch";
 import { ApiProviderModal } from "../../components/api/ApiProviderModal";
 import { ApiProviderIcon } from "../../components/ApiProviderIcon";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
-import { Modal } from "../../components/ui/Modal";
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "../../components/ui/Modal";
 import { getResolvedLocale, useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
 
@@ -744,7 +744,7 @@ export function ApiAssetsView({
                         className="ml-0.5 shrink-0 rounded p-0.5 text-zinc-400 transition hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
                       >
                         {copiedEndpointId === provider.id ? (
-                          <Check className="h-3 w-3 text-emerald-500" aria-hidden="true" />
+                          <Check className="qwt-check-pop h-3 w-3 text-emerald-500" aria-hidden="true" />
                         ) : (
                           <Copy className="h-3 w-3" aria-hidden="true" />
                         )}
@@ -1056,15 +1056,21 @@ export function ApiAssetsView({
         maxWidthClass="max-w-md"
       >
         {keyModal && (
-          <form onSubmit={handleSubmitKeyModal}>
-            <div className="border-b border-zinc-200/70 px-5 py-3.5 dark:border-white/[0.08]">
-              <h3 id="api-key-modal-title" className="section-title">
-                {keyModal.mode === "add"
+          <form onSubmit={handleSubmitKeyModal} className="flex min-h-0 flex-1 flex-col">
+            <ModalHeader
+              id="api-key-modal-title"
+              title={
+                keyModal.mode === "add"
                   ? `${t("api.addKeyBtn")} · ${keyModal.provider.name}`
-                  : `${t("common.edit")} · ${keyModal.account?.label}`}
-              </h3>
-            </div>
-            <div className="space-y-3 px-5 py-4">
+                  : `${t("common.edit")} · ${keyModal.account?.label}`
+              }
+              icon={<KeyRound className="h-4 w-4" aria-hidden="true" />}
+              iconTone="brand"
+              onClose={() => setKeyModal(null)}
+              closeDisabled={keySaving}
+              closeLabel={t("common.close")}
+            />
+            <ModalBody className="space-y-3">
               <div>
                 <label
                   htmlFor="qwitch-api-key-alias"
@@ -1136,24 +1142,24 @@ export function ApiAssetsView({
                   </div>
                 )}
               </div>
-            </div>
-            <div className="flex justify-end gap-2 border-t border-zinc-200/70 px-5 py-3 dark:border-white/[0.08]">
+            </ModalBody>
+            <ModalFooter>
               <button
                 type="button"
                 disabled={keySaving}
                 onClick={() => setKeyModal(null)}
-                className="btn btn-sm btn-secondary"
+                className="btn btn-md btn-secondary"
               >
                 {t("common.cancel")}
               </button>
-              <button type="submit" disabled={keySaving} className="btn btn-sm btn-primary">
+              <button type="submit" disabled={keySaving} className="btn btn-md btn-primary">
                 {keySaving
                   ? t("common.saving")
                   : keyModal.mode === "add"
                     ? t("api.confirmAddKey")
                     : t("common.save")}
               </button>
-            </div>
+            </ModalFooter>
           </form>
         )}
       </Modal>

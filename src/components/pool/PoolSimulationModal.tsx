@@ -9,9 +9,8 @@ import {
   RotateCcw,
   ShieldAlert,
   Sparkles,
-  X,
 } from "lucide-react";
-import { Modal } from "../ui/Modal";
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "../ui/Modal";
 import { useCooldownBoundaryMs, usePoolPrototype } from "../../context/usePoolPrototypeStore";
 import {
   MEMBER_TIER_META,
@@ -185,26 +184,17 @@ export function PoolSimulationModal({
 
   return (
     <Modal open={open} onClose={onClose} labelledBy={titleId} flush maxWidthClass="max-w-2xl">
-      <div className="flex items-start justify-between gap-3 border-b border-zinc-200 px-5 py-4 dark:border-zinc-800">
-        <div>
-          <h2 id={titleId} className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-            {t("sim.title")}
-          </h2>
-          <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-            {t("sim.subtitle", { host: gateway.host, port: gateway.port })}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={t("sim.closeAria")}
-          className="btn btn-icon btn-ghost"
-        >
-          <X className="h-4 w-4" aria-hidden="true" />
-        </button>
-      </div>
+      <ModalHeader
+        id={titleId}
+        title={t("sim.title")}
+        description={t("sim.subtitle", { host: gateway.host, port: gateway.port })}
+        icon={<Play className="h-4 w-4" aria-hidden="true" />}
+        iconTone="brand"
+        onClose={onClose}
+        closeLabel={t("sim.closeAria")}
+      />
 
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+      <ModalBody className="space-y-4">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
@@ -218,12 +208,9 @@ export function PoolSimulationModal({
                     key={b.agentId}
                     type="button"
                     aria-pressed={active}
+                    data-selected={active ? "true" : undefined}
                     onClick={() => setAgentId(b.agentId)}
-                    className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 text-left transition ${
-                      active
-                        ? "border-brand-500 bg-brand-50/70 ring-1 ring-brand-500/20 dark:border-brand-400/60 dark:bg-brand-500/10"
-                        : "border-zinc-200 bg-white hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900/60"
-                    }`}
+                    className="choice-card flex items-center gap-2 px-2.5 py-2"
                   >
                     <AgentBrandIcon agentId={b.agentId} size="xs" />
                     <span className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
@@ -509,53 +496,53 @@ export function PoolSimulationModal({
               </div>
             </section>
           )}
-        </div>
+      </ModalBody>
 
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-zinc-200 bg-zinc-50/70 px-5 py-3 dark:border-zinc-800 dark:bg-zinc-900/70">
-          <div className="flex items-center gap-1.5">
-            {resultTrace && onOpenRoutingView && (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenRoutingView();
-                }}
-                className="btn btn-sm btn-ghost gap-1 text-brand-700 dark:text-brand-300"
-              >
-                {t("sim.goRoutingView")}
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={onClose} className="btn btn-md btn-secondary">
-              {t("common.close")}
-            </button>
-            {resultTrace && (
-              <button
-                type="button"
-                onClick={() => {
-                  setFailureMode("none");
-                  void executeSimulation("none");
-                }}
-                disabled={!activePool || !effectiveModelId}
-                className="btn btn-md btn-brand-soft gap-1.5"
-              >
-                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                {t("sim.sendAnotherTurn")}
-              </button>
-            )}
+      <ModalFooter
+        className="flex-wrap"
+        leading={
+          resultTrace && onOpenRoutingView ? (
             <button
               type="button"
-              onClick={() => void executeSimulation()}
-              disabled={!activePool || !effectiveModelId}
-              className="btn btn-md btn-primary gap-1.5"
+              onClick={() => {
+                onClose();
+                onOpenRoutingView();
+              }}
+              className="btn btn-sm btn-ghost gap-1 text-brand-700 dark:text-brand-300"
             >
-              <Play className="h-3.5 w-3.5" aria-hidden="true" />
-              {t("sim.sendRequest")}
+              {t("sim.goRoutingView")}
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
-          </div>
-        </div>
+          ) : undefined
+        }
+      >
+        <button type="button" onClick={onClose} className="btn btn-md btn-secondary">
+          {t("common.close")}
+        </button>
+        {resultTrace && (
+          <button
+            type="button"
+            onClick={() => {
+              setFailureMode("none");
+              void executeSimulation("none");
+            }}
+            disabled={!activePool || !effectiveModelId}
+            className="btn btn-md btn-brand-soft gap-1.5"
+          >
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("sim.sendAnotherTurn")}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => void executeSimulation()}
+          disabled={!activePool || !effectiveModelId}
+          className="btn btn-md btn-primary gap-1.5"
+        >
+          <Play className="h-3.5 w-3.5" aria-hidden="true" />
+          {t("sim.sendRequest")}
+        </button>
+      </ModalFooter>
     </Modal>
   );
 }

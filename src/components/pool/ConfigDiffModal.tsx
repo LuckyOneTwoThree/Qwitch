@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
-import { AlertTriangle, FileDiff, Layers, Loader2, ShieldCheck, Star, X } from "lucide-react";
-import { Modal } from "../ui/Modal";
+import { AlertTriangle, FileDiff, Layers, Loader2, ShieldCheck, Star } from "lucide-react";
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "../ui/Modal";
 import type { AgentBinding } from "../../types/pool";
 import { AgentBrandIcon } from "../AgentBrandIcon";
 import { getAgentDisplayName } from "../../domain/toolRegistry";
@@ -79,30 +79,22 @@ export function ConfigDiffModal({
       flush
       maxWidthClass="max-w-3xl"
     >
-      <div className="flex items-start justify-between gap-3 border-b border-zinc-200 px-5 py-4 dark:border-zinc-800">
-        <div className="flex items-center gap-2.5">
-          <AgentBrandIcon agentId={binding.agentId} size="sm" />
-          <div>
-            <h2 id={titleId} className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-              {title}
-            </h2>
-            <p className="mt-0.5 font-mono text-label-xs text-zinc-500 dark:text-zinc-400">
-              {t("configDiff.targetPath", { path: binding.configPath })}
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          disabled={confirming}
-          onClick={onClose}
-          aria-label={t("configDiff.closeAria")}
-          className="btn btn-icon btn-ghost"
-        >
-          <X className="h-4 w-4" aria-hidden="true" />
-        </button>
-      </div>
+      <ModalHeader
+        id={titleId}
+        title={title}
+        description={
+          <span className="font-mono text-label-xs">
+            {t("configDiff.targetPath", { path: binding.configPath })}
+          </span>
+        }
+        icon={<AgentBrandIcon agentId={binding.agentId} size="sm" />}
+        iconTone="raw"
+        onClose={onClose}
+        closeDisabled={confirming}
+        closeLabel={t("configDiff.closeAria")}
+      />
 
-      <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
+      <ModalBody className="space-y-3.5">
         {targetSummary && !isUnbind && (
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200/80 bg-zinc-50/80 px-3 py-2 text-xs dark:border-zinc-800 dark:bg-zinc-900/60">
             <span className="inline-flex items-center gap-1 font-medium text-zinc-700 dark:text-zinc-300">
@@ -171,9 +163,9 @@ export function ConfigDiffModal({
             </pre>
           </div>
         </div>
-      </div>
+      </ModalBody>
 
-      <div className="flex shrink-0 items-center justify-end gap-2 border-t border-zinc-200 bg-zinc-50/70 px-5 py-3 dark:border-zinc-800 dark:bg-zinc-900/70">
+      <ModalFooter>
         <button
           type="button"
           disabled={confirming}
@@ -197,7 +189,7 @@ export function ConfigDiffModal({
                 : t("configDiff.confirmWrite")}
           </button>
         )}
-      </div>
+      </ModalFooter>
     </Modal>
   );
 }

@@ -10,13 +10,13 @@ import {
   KeyRound,
   Loader2,
   Puzzle,
-  X,
+  UserPlus,
 } from "lucide-react";
 import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { getVisibleTools } from "../domain/toolRegistry";
 import { usePluginCatalog } from "../domain/pluginCatalog";
 import { ToolBrandIcon } from "./ToolBrandIcon";
-import { Modal } from "./ui/Modal";
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "./ui/Modal";
 import { useI18n } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
 import type { AccountSummary, AuthMethod, ProfileInspectResult, ToolId } from "../types/qwitch";
@@ -345,38 +345,28 @@ export function ImportAccountModal({
       onClose={onClose}
       labelledBy={titleId}
       disableClose={submitting}
-      maxWidthClass="max-w-lg"
+      flush
+      maxWidthClass="max-w-xl"
     >
-      <form onSubmit={handleSubmit} className="flex max-h-[calc(100vh-5rem)] flex-col">
-        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-zinc-100 pb-3 dark:border-zinc-800">
-          <div>
-            <h3 id={titleId} className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              {targetAccount
-                ? t("import.titleUpdate", { label: targetAccount.label })
-                : t("import.titleNew")}
-            </h3>
-            <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
-              {targetAccount
-                ? t("import.subtitleUpdate")
-                : t("import.subtitleNew")}
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={onClose}
-            aria-label={t("import.closeAria")}
-            className="btn btn-icon btn-ghost shrink-0"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
+      <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+        <ModalHeader
+          id={titleId}
+          title={
+            targetAccount
+              ? t("import.titleUpdate", { label: targetAccount.label })
+              : t("import.titleNew")
+          }
+          description={targetAccount ? t("import.subtitleUpdate") : t("import.subtitleNew")}
+          icon={<UserPlus className="h-4 w-4" aria-hidden="true" />}
+          iconTone="brand"
+          onClose={onClose}
+          closeDisabled={submitting}
+          closeLabel={t("import.closeAria")}
+        />
 
-        <div className="mt-4 min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
-          <div>
-            <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-              {t("import.targetTool")}
-            </span>
+        <ModalBody className="space-y-4">
+          <div className="modal-section">
+            <span className="eyebrow mb-2 block">{t("import.targetTool")}</span>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {visibleTools.map((tool) => {
                 const active = toolId === tool.id;
@@ -385,6 +375,7 @@ export function ImportAccountModal({
                     key={tool.id}
                     type="button"
                     aria-pressed={active}
+                    data-selected={active ? "true" : undefined}
                     disabled={Boolean(targetAccount)}
                     onClick={() => {
                       setToolId(tool.id);
@@ -393,12 +384,12 @@ export function ImportAccountModal({
                         setMethod(nextMethods[0] ?? "local_import");
                       }
                     }}
-                    className={`flex items-center gap-2.5 rounded-xl border p-2.5 text-left transition ${
+                    className={`choice-card flex items-center gap-2.5 p-2.5 ${
                       targetAccount && !active
-                        ? "cursor-not-allowed border-zinc-100 bg-zinc-50 text-zinc-400 dark:border-zinc-800/60 dark:bg-zinc-900/40 dark:text-zinc-500"
+                        ? "cursor-not-allowed opacity-50"
                         : active
-                          ? "border-brand-700 bg-brand-50 text-brand-900 ring-1 ring-brand-700/15 dark:border-brand-300 dark:bg-brand-500/15 dark:text-brand-100 dark:ring-brand-300/15"
-                          : "border-zinc-200 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800/60"
+                          ? "text-brand-900 dark:text-brand-100"
+                          : "text-zinc-700 dark:text-zinc-200"
                     }`}
                   >
                     <ToolBrandIcon toolId={tool.id} size="sm" decorative />
@@ -689,9 +680,9 @@ export function ImportAccountModal({
                     ? t("import.hintPasteDoubao")
                     : t("import.hintPasteGeneric")}
           </div>
-        </div>
+        </ModalBody>
 
-        <div className="mt-4 flex shrink-0 justify-end gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-800">
+        <ModalFooter>
           <button
             type="button"
             disabled={submitting}
@@ -719,7 +710,7 @@ export function ImportAccountModal({
                 ? t("import.submitUpdate")
                 : t("import.submitImport")}
           </button>
-        </div>
+        </ModalFooter>
       </form>
     </Modal>
   );

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowUpRight, Download, Loader2, Sparkles, X } from "lucide-react";
 import { useFeedback, useQwitch } from "../context/QwitchContext";
+import { isDemoUpdateEnabled } from "../context/useAppUpdate";
 import { useUpdateActions } from "../context/useUpdateActions";
 import { useI18n } from "../i18n";
 
@@ -38,60 +39,75 @@ export function UpdateBanner({
     primaryLabel,
   } = useUpdateActions();
 
-  // 仅在有新版本时出现；浏览器预览模式不提示
-  if (!isTauriRuntime || !info?.updateAvailable || dismissed) return null;
+  // 仅在有新版本时出现；浏览器预览模式除非显式传入 ?demoUpdate=1 否则不提示
+  if ((!isTauriRuntime && !isDemoUpdateEnabled()) || !info?.updateAvailable || dismissed) {
+    return null;
+  }
 
   const canAutoInstall = info.canAutoInstall && Boolean(info.assetUrl);
 
   return (
     <div
       role="status"
-      className="flex flex-wrap items-center gap-2 rounded-xl border border-brand-500/25 tone-brand px-3 py-2 text-xs dark:border-brand-400/25"
+      className="surface-card qwt-rail-active flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
     >
-      <Sparkles className="h-3.5 w-3.5 shrink-0 text-brand-600 dark:text-brand-300" aria-hidden="true" />
-      <span className="min-w-0 flex-1 leading-snug">
-        {t("update.found")}{" "}
-        <span className="font-mono font-semibold">v{info.latestVersion}</span>
-        <span className="text-brand-800/75 dark:text-brand-200/75">
-          {" "}
-          · {t("update.current")} v{info.currentVersion}
+      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        <span
+          aria-hidden="true"
+          className="qwt-cut-tr tone-brand flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-inner)]"
+          style={{ "--qwt-cut": "6px" } as React.CSSProperties}
+        >
+          <Sparkles className="h-3.5 w-3.5" />
         </span>
-      </span>
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug text-zinc-800 dark:text-zinc-100">
+          <span className="font-medium">{t("update.found")}</span>
+          <span className="badge badge-brand font-mono font-semibold">v{info.latestVersion}</span>
+          <span className="text-label-xs text-zinc-500 dark:text-zinc-400">
+            · {t("update.current")} v{info.currentVersion}
+          </span>
+        </span>
+      </div>
 
-      <button
-        type="button"
-        disabled={installing}
-        onClick={() => void runPrimaryAction()}
-        title={primaryLabel}
-        aria-label={primaryLabel}
-        className="btn btn-xs btn-primary shrink-0 gap-1 whitespace-nowrap"
-      >
-        {installing ? (
-          <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
-        ) : (
-          <Download className="h-3 w-3 shrink-0" aria-hidden="true" />
-        )}
-        {installing ? t("update.installing") : canAutoInstall ? t("update.installNow") : t("update.download")}
-      </button>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="btn btn-xs btn-ghost shrink-0 gap-1 whitespace-nowrap text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100"
+        >
+          {t("update.details")}
+          <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+        </button>
 
-      <button
-        type="button"
-        onClick={onOpenSettings}
-        className="btn btn-xs btn-secondary shrink-0 gap-1 whitespace-nowrap"
-      >
-        {t("update.details")}
-        <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
-      </button>
+        <button
+          type="button"
+          disabled={installing}
+          onClick={() => void runPrimaryAction()}
+          title={primaryLabel}
+          aria-label={primaryLabel}
+          className="btn btn-xs btn-primary shrink-0 gap-1 whitespace-nowrap"
+        >
+          {installing ? (
+            <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+          ) : (
+            <Download className="h-3 w-3 shrink-0" aria-hidden="true" />
+          )}
+          {installing
+            ? t("update.installing")
+            : canAutoInstall
+              ? t("update.installNow")
+              : t("update.download")}
+        </button>
 
-      <button
-        type="button"
-        onClick={handleDismiss}
-        title={t("update.dismissTitle")}
-        aria-label={t("update.dismissAria")}
-        className="shrink-0 rounded-md p-1 text-brand-800/75 transition hover:bg-brand-500/10 hover:text-brand-950 dark:text-brand-200/75 dark:hover:text-brand-50"
-      >
-        <X className="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
+        <button
+          type="button"
+          onClick={handleDismiss}
+          title={t("update.dismissTitle")}
+          aria-label={t("update.dismissAria")}
+          className="btn btn-icon btn-ghost h-6 w-6 min-h-0 min-w-0 shrink-0 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
     </div>
   );
 }

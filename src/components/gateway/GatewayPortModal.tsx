@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
-import { CheckCircle2, Loader2, X, XCircle } from "lucide-react";
-import { Modal } from "../ui/Modal";
+import { CheckCircle2, Loader2, Plug, XCircle } from "lucide-react";
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "../ui/Modal";
 import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
 import { useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
@@ -92,91 +92,94 @@ export function GatewayPortModal({ open, onClose }: { open: boolean; onClose: ()
       onClose={onClose}
       disableClose={applying}
       labelledBy={titleId}
+      flush
       maxWidthClass="max-w-md"
     >
       <form
+        className="flex min-h-0 flex-1 flex-col"
         onSubmit={(e) => {
           e.preventDefault();
           void apply();
         }}
       >
-        <div className="flex items-start justify-between gap-3">
-          <h2 id={titleId} className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-            {t("gatewayPort.title")}
-          </h2>
-          <button
-            type="button"
-            disabled={applying}
-            onClick={onClose}
-            aria-label={t("gatewayPort.closeAria")}
-            className="btn btn-icon btn-ghost shrink-0"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
-        <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
-          {t("gatewayPort.descPrefix")} <code>127.0.0.1</code>{t("gatewayPort.descMid")} <b>1024–65535</b>{t("gatewayPort.descSuffix")}
-        </p>
+        <ModalHeader
+          id={titleId}
+          title={t("gatewayPort.title")}
+          description={
+            <>
+              {t("gatewayPort.descPrefix")} <code>127.0.0.1</code>
+              {t("gatewayPort.descMid")} <b>1024–65535</b>
+              {t("gatewayPort.descSuffix")}
+            </>
+          }
+          icon={<Plug className="h-4 w-4" aria-hidden="true" />}
+          iconTone="brand"
+          onClose={onClose}
+          closeDisabled={applying}
+          closeLabel={t("gatewayPort.closeAria")}
+        />
 
-        <div className="mt-4">
-          <label
-            htmlFor={`${titleId}-port`}
-            className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300"
-          >
-            {t("gatewayPort.portLabel")}
-          </label>
-          <div className="flex items-center gap-2">
-            <input
-              id={`${titleId}-port`}
-              type="number"
-              min={1024}
-              max={65535}
-              disabled={busy}
-              aria-invalid={result ? !result.available : undefined}
-              aria-describedby={result ? resultId : undefined}
-              value={port}
-              onChange={(e) => {
-                setPort(e.target.value);
-                setResult(null);
-              }}
-              className="field-input w-40 font-mono text-sm"
-            />
-            <button
-              type="button"
-              onClick={() => void runCheck()}
-              disabled={busy}
-              aria-busy={checking}
-              className="btn btn-sm btn-secondary gap-1"
+        <ModalBody className="space-y-3">
+          <div className="modal-section">
+            <label
+              htmlFor={`${titleId}-port`}
+              className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300"
             >
-              {checking ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
-              {checking ? t("gatewayPort.checking") : t("gatewayPort.checkBtn")}
-            </button>
+              {t("gatewayPort.portLabel")}
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                id={`${titleId}-port`}
+                type="number"
+                min={1024}
+                max={65535}
+                disabled={busy}
+                aria-invalid={result ? !result.available : undefined}
+                aria-describedby={result ? resultId : undefined}
+                value={port}
+                onChange={(e) => {
+                  setPort(e.target.value);
+                  setResult(null);
+                }}
+                className="field-input w-40 font-mono text-sm"
+              />
+              <button
+                type="button"
+                onClick={() => void runCheck()}
+                disabled={busy}
+                aria-busy={checking}
+                className="btn btn-sm btn-secondary gap-1"
+              >
+                {checking ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
+                {checking ? t("gatewayPort.checking") : t("gatewayPort.checkBtn")}
+              </button>
+            </div>
           </div>
-        </div>
 
-        {result && (
-          <div
-            id={resultId}
-            role={result.available ? "status" : "alert"}
-            className={`mt-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
-              result.available
-                ? "border-emerald-500/30 tone-success"
-                : "border-rose-500/30 tone-danger"
-            }`}
-          >
-            {result.available ? (
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            ) : (
-              <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            )}
-            <span>
-              {result.message}
-              {result.inUseBySelf ? t("gatewayPort.inUseBySelf") : ""}
-            </span>
-          </div>
-        )}
+          {result && (
+            <div
+              id={resultId}
+              role={result.available ? "status" : "alert"}
+              className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
+                result.available
+                  ? "border-emerald-500/30 tone-success"
+                  : "border-rose-500/30 tone-danger"
+              }`}
+            >
+              {result.available ? (
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                {result.message}
+                {result.inUseBySelf ? t("gatewayPort.inUseBySelf") : ""}
+              </span>
+            </div>
+          )}
+        </ModalBody>
 
-        <div className="mt-5 flex justify-end gap-2">
+        <ModalFooter>
           <button
             type="button"
             disabled={applying}
@@ -195,7 +198,7 @@ export function GatewayPortModal({ open, onClose }: { open: boolean; onClose: ()
             {applying ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
             {applying ? t("gatewayPort.applying") : t("gatewayPort.applyBtn")}
           </button>
-        </div>
+        </ModalFooter>
       </form>
     </Modal>
   );

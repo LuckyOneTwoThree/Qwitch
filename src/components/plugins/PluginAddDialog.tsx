@@ -9,7 +9,6 @@ import {
   PackagePlus,
   Search,
   Trash2,
-  X,
 } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { getBuiltinCopy } from "../../domain/toolRegistry";
@@ -25,7 +24,7 @@ function pluginCopy(plugin: { id: string; name: string; brand?: { shortTagline?:
 import type { PluginItemDto } from "../../types/plugin";
 import { AgentBrandIcon, type AgentIconKind } from "../AgentBrandIcon";
 import { ToolBrandIcon } from "../ToolBrandIcon";
-import { Modal } from "../ui/Modal";
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "../ui/Modal";
 import { PluginKindBadge } from "./PluginKindBadge";
 
 type KindFilter = "all" | "egress" | "ingress";
@@ -212,41 +211,15 @@ export function PluginAddDialog({
       maxWidthClass="max-w-2xl"
       flush
     >
-      {/* 标题栏：左侧用一枚「45° 错位切口」的品牌方块把图标与标题连成一体。
-          这是品牌形态语言里语义成立的位置：模态框标题栏是把当前上下文
-          「接到某个动作上」的地方，所以允许出现一处错位互锁的切口。
-          全站只此一处系统性品牌赌注，其余位置只用品牌色，不叠形态。 */}
-      <div className="flex items-start justify-between gap-3 border-b border-zinc-200/80 px-5 py-4 dark:border-white/[0.08]">
-        <div className="flex min-w-0 items-start gap-3">
-          <span
-            aria-hidden="true"
-            className="qwt-cut-tr mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center bg-brand-600 text-white dark:bg-brand-400 dark:text-zinc-950"
-            style={{ "--qwt-cut": "8px" } as React.CSSProperties}
-          >
-            <PackagePlus className="h-4 w-4" />
-          </span>
-          <div className="min-w-0">
-            <h3
-              id="plugin-add-title"
-              className="section-title tracking-[-0.02em]"
-            >
-              {t("plugins.addDialogTitle")}
-            </h3>
-            <p className="mt-1 text-meta text-zinc-600 dark:text-zinc-400">
-              {t("plugins.addDialogDesc")}
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={close}
-          className="btn btn-icon btn-ghost shrink-0"
-          aria-label={t("confirm.closeAria")}
-          title={t("confirm.closeAria")}
-        >
-          <X className="h-4 w-4" aria-hidden="true" />
-        </button>
-      </div>
+      <ModalHeader
+        id="plugin-add-title"
+        title={t("plugins.addDialogTitle")}
+        description={t("plugins.addDialogDesc")}
+        icon={<PackagePlus className="h-4 w-4" aria-hidden="true" />}
+        iconTone="brand"
+        onClose={close}
+        closeLabel={t("confirm.closeAria")}
+      />
 
       <div className="space-y-2.5 border-b border-zinc-200/80 px-5 py-3 dark:border-white/[0.08]">
         <div className="relative">
@@ -313,7 +286,7 @@ export function PluginAddDialog({
         </div>
       </div>
 
-      <div className="max-h-[360px] overflow-y-auto">
+      <ModalBody className="max-h-[360px] p-0">
         {baseAvailable.length === 0 ? (
           <p className="px-5 py-10 text-center text-meta text-zinc-500 dark:text-zinc-400">
             {t("plugins.noAvailable")}
@@ -363,50 +336,52 @@ export function PluginAddDialog({
             {visiblePlugins.map(renderPluginRow)}
           </ul>
         )}
-      </div>
+      </ModalBody>
 
       {/* 底部操作区：左侧是「另一个入口」（导入本地包），右侧是本模态的唯一主操作。
           取消与添加并排且添加在最后，视线自然落在主操作上。 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200/80 bg-zinc-50/60 px-5 py-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onImportFile}
-            disabled={installing}
-            className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap disabled:opacity-50"
-          >
-            {installing ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <PackagePlus className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            {t("plugins.importFile")}
-          </button>
-          <button
-            type="button"
-            onClick={onImportFolder}
-            disabled={installing}
-            className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap disabled:opacity-50"
-          >
-            <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
-            {t("plugins.importFolder")}
-          </button>
-        </div>
-        <div className="flex items-center gap-2">
-          <button type="button" onClick={close} className="btn btn-sm btn-secondary">
-            {t("common.cancel")}
-          </button>
-          <button
-            type="button"
-            onClick={() => void confirm()}
-            disabled={selected.size === 0 || busy}
-            className="btn btn-sm btn-primary gap-1.5 disabled:opacity-50"
-          >
-            {selected.size > 0 && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
-            {t("plugins.addSelected", { count: selected.size })}
-          </button>
-        </div>
-      </div>
+      <ModalFooter
+        className="flex-wrap"
+        leading={
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onImportFile}
+              disabled={installing}
+              className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap disabled:opacity-50"
+            >
+              {installing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <PackagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {t("plugins.importFile")}
+            </button>
+            <button
+              type="button"
+              onClick={onImportFolder}
+              disabled={installing}
+              className="btn btn-sm btn-secondary gap-1.5 whitespace-nowrap disabled:opacity-50"
+            >
+              <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("plugins.importFolder")}
+            </button>
+          </div>
+        }
+      >
+        <button type="button" onClick={close} className="btn btn-md btn-secondary">
+          {t("common.cancel")}
+        </button>
+        <button
+          type="button"
+          onClick={() => void confirm()}
+          disabled={selected.size === 0 || busy}
+          className="btn btn-md btn-primary gap-1.5 disabled:opacity-50"
+        >
+          {selected.size > 0 && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
+          {t("plugins.addSelected", { count: selected.size })}
+        </button>
+      </ModalFooter>
     </Modal>
   );
 }

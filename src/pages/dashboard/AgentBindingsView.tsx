@@ -5,7 +5,6 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
-  ChevronUp,
   FileCode2,
   Layers,
   PanelLeftClose,
@@ -619,11 +618,13 @@ Custom Model ID: ${effectiveCustomWire}`;
               type="button"
               disabled={detectingAgents}
               onClick={() => void detectAgentEnvironment()}
-              className="btn btn-xs btn-ghost px-2"
+              className="group btn btn-xs btn-ghost px-2"
               aria-label={t("agents.ui.redetectEnv")}
             >
               <RefreshCw
-                className={`h-3.5 w-3.5 ${detectingAgents ? "animate-spin" : ""}`}
+                className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                  detectingAgents ? "animate-spin" : "group-hover:rotate-[24deg]"
+                }`}
                 aria-hidden="true"
               />
             </button>
@@ -1521,7 +1522,7 @@ Custom Model ID: ${effectiveCustomWire}`;
                       className="btn btn-xs btn-secondary gap-1.5"
                     >
                       {copiedId === "customEnv" ? (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                        <CheckCircle2 className="qwt-check-pop h-3.5 w-3.5 text-emerald-500" />
                       ) : (
                         <Terminal className="h-3.5 w-3.5" />
                       )}
@@ -1535,11 +1536,12 @@ Custom Model ID: ${effectiveCustomWire}`;
                       onClick={() => setCustomEndpointExpanded((prev) => !prev)}
                       className="btn btn-xs btn-ghost px-1.5 text-zinc-500"
                     >
-                      {customEndpointExpanded ? (
-                        <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                      ) : (
-                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                          customEndpointExpanded ? "rotate-180" : ""
+                        }`}
+                        aria-hidden="true"
+                      />
                     </button>
                   </div>
                 </div>

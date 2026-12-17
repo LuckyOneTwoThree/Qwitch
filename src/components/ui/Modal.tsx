@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { X } from "lucide-react";
 import { usePresence } from "./usePresence";
 
 const FOCUSABLE_SELECTOR =
@@ -24,6 +25,7 @@ export function Modal({
   flush = false,
   initialFocusRef,
   maxWidthClass = "max-w-md",
+  tone = "default",
   children,
 }: {
   open: boolean;
@@ -35,6 +37,7 @@ export function Modal({
   flush?: boolean;
   initialFocusRef?: React.RefObject<HTMLElement | null>;
   maxWidthClass?: string;
+  tone?: "default" | "brand" | "warn" | "danger";
   children: React.ReactNode;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -157,9 +160,8 @@ export function Modal({
         aria-labelledby={labelledBy}
         aria-describedby={describedBy}
         tabIndex={-1}
-        // 面板层级：1px 描边（而不是第二层阴影）+ shadow-float，
-        // 让「浮起」这件事只由一层阴影表达，避免出现双重描边的廉价感。
-        className={`w-full ${maxWidthClass} max-h-[calc(100vh-2rem)] rounded-2xl bg-white shadow-float ring-1 ring-black/[0.06] outline-none dark:bg-[#141519] dark:ring-white/[0.08] ${
+        data-tone={tone !== "default" ? tone : undefined}
+        className={`modal-surface w-full ${maxWidthClass} max-h-[calc(100vh-2rem)] rounded-2xl outline-none ${
           isClosing ? "animate-pop-out" : "animate-pop"
         } ${
           flush ? "flex flex-col overflow-hidden p-0" : "overflow-y-auto p-5"
@@ -171,4 +173,113 @@ export function Modal({
   );
 
   return typeof document !== "undefined" ? createPortal(content, document.body) : content;
+}
+
+export function ModalHeader({
+  id,
+  title,
+  description,
+  descriptionId,
+  icon,
+  iconTone = "neutral",
+  onClose,
+  closeDisabled = false,
+  closeLabel,
+  compact = false,
+  className = "",
+}: {
+  id: string;
+  title: React.ReactNode;
+  description?: React.ReactNode;
+  descriptionId?: string;
+  icon?: React.ReactNode;
+  iconTone?: "neutral" | "brand" | "danger" | "warn" | "info" | "raw";
+  onClose?: () => void;
+  closeDisabled?: boolean;
+  closeLabel?: string;
+  compact?: boolean;
+  className?: string;
+}) {
+  const iconToneClass =
+    iconTone === "brand"
+      ? "qwt-cut-tr tone-brand"
+      : iconTone === "danger"
+        ? "tone-danger"
+        : iconTone === "warn"
+          ? "tone-warn"
+          : iconTone === "info"
+            ? "tone-info"
+            : "";
+
+  return (
+    <div className={`modal-header ${compact ? "modal-header-compact" : ""} ${className}`}>
+      <div className="flex min-w-0 flex-1 items-start gap-3">
+        {icon &&
+          (iconTone === "raw" ? (
+            <div className="mt-0.5 shrink-0">{icon}</div>
+          ) : (
+            <div
+              className={`modal-header-icon mt-0.5 ${iconToneClass}`}
+              style={
+                iconTone === "brand"
+                  ? ({ "--qwt-cut": "7px" } as React.CSSProperties)
+                  : undefined
+              }
+            >
+              {icon}
+            </div>
+          ))}
+        <div className="min-w-0 flex-1">
+          <h2 id={id} className="modal-header-title">
+            {title}
+          </h2>
+          {description && (
+            <p id={descriptionId} className="modal-header-desc">
+              {description}
+            </p>
+          )}
+        </div>
+      </div>
+      {onClose && (
+        <button
+          type="button"
+          onClick={onClose}
+          disabled={closeDisabled}
+          aria-label={closeLabel}
+          className="btn btn-icon btn-ghost -mr-1.5 -mt-1 shrink-0"
+        >
+          <X className="h-4 w-4" aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function ModalBody({
+  children,
+  className = "",
+}: {
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return <div className={`modal-body ${className}`}>{children}</div>;
+}
+
+export function ModalFooter({
+  leading,
+  children,
+  className = "",
+}: {
+  leading?: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <div
+      className={`modal-footer ${leading ? "justify-between" : "justify-end"} ${className}`}
+    >
+      {leading && <div className="min-w-0 flex-1">{leading}</div>}
+      <div className="flex shrink-0 items-center gap-2">{children}</div>
+    </div>
+  );
 }

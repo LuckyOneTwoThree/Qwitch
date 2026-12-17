@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { CheckCircle2, ExternalLink, Loader2, X } from "lucide-react";
+import { CheckCircle2, ExternalLink, Loader2 } from "lucide-react";
 import { useQwitch } from "../context/QwitchContext";
 import { ToolBrandIcon } from "./ToolBrandIcon";
-import { Modal } from "./ui/Modal";
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "./ui/Modal";
 import { useI18n } from "../i18n";
 import { accountDisplayLabel } from "../domain/accountLabel";
 import { localizeBackendError } from "../i18n/backendErrors";
@@ -156,58 +156,44 @@ export function DoubaoManualClaimModal({
       onClose={onClose}
       labelledBy={titleId}
       disableClose={isBusy}
+      flush
       maxWidthClass="max-w-md"
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <ToolBrandIcon toolId={account.toolId} size="md" decorative />
-          <div className="min-w-0">
-            <h3
-              id={titleId}
-              className="text-sm font-semibold text-zinc-900 dark:text-zinc-100"
-            >
-              {t("claim.manual.title")}
-            </h3>
-            <p className="mt-0.5 truncate text-xs text-zinc-600 dark:text-zinc-400">
-              {displayLabel} · {account.uidMasked}
-            </p>
-          </div>
-        </div>
-        {!isBusy && (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t("common.close")}
-            className="btn btn-icon btn-ghost shrink-0"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
-        )}
-      </div>
+      <ModalHeader
+        id={titleId}
+        title={t("claim.manual.title")}
+        description={`${displayLabel} · ${account.uidMasked}`}
+        icon={<ToolBrandIcon toolId={account.toolId} size="md" decorative />}
+        iconTone="raw"
+        onClose={!isBusy ? onClose : undefined}
+        closeLabel={t("common.close")}
+      />
 
       {phase === "intro" && (
         <>
-          {initialMessage && (
-            <div className="mt-4 rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
-              {initialMessage}
-            </div>
-          )}
-          <p className="mt-3 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-            {t("claim.manual.desc")}
-          </p>
-          <ol className="mt-3 space-y-2 text-xs text-zinc-700 dark:text-zinc-300">
-            {(["claim.manual.step1", "claim.manual.step2", "claim.manual.step3"] as const).map(
-              (key, idx) => (
-                <li key={key} className="flex items-start gap-2">
-                  <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-label-xs font-semibold text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
-                    {idx + 1}
-                  </span>
-                  <span>{t(key)}</span>
-                </li>
-              )
+          <ModalBody className="space-y-3">
+            {initialMessage && (
+              <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
+                {initialMessage}
+              </div>
             )}
-          </ol>
-          <div className="mt-5 flex justify-end gap-2">
+            <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+              {t("claim.manual.desc")}
+            </p>
+            <ol className="space-y-2 text-xs text-zinc-700 dark:text-zinc-300">
+              {(["claim.manual.step1", "claim.manual.step2", "claim.manual.step3"] as const).map(
+                (key, idx) => (
+                  <li key={key} className="flex items-start gap-2">
+                    <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-label-xs font-semibold text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
+                      {idx + 1}
+                    </span>
+                    <span>{t(key)}</span>
+                  </li>
+                )
+              )}
+            </ol>
+          </ModalBody>
+          <ModalFooter>
             <button
               type="button"
               onClick={onClose}
@@ -223,53 +209,59 @@ export function DoubaoManualClaimModal({
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
               {t("claim.manual.open")}
             </button>
-          </div>
+          </ModalFooter>
         </>
       )}
 
       {phase === "switching" && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="mt-5 flex items-center gap-2 rounded-xl bg-zinc-50 p-4 text-xs font-medium text-zinc-700 dark:bg-zinc-800/70 dark:text-zinc-200"
-        >
-          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-zinc-500" aria-hidden="true" />
-          <span>{t("claim.manual.switching")}</span>
-        </div>
-      )}
-
-      {isWaiting && (
-        <div className="mt-5 space-y-3 rounded-xl bg-zinc-50 p-4 dark:bg-zinc-800/70">
-          {/* 纯 HTTP 失败的服务端原因必须在这里也显示：在登账号是直接进 waiting 的，
-              只在 intro 里渲染会把「为什么没领成功」整个丢掉。 */}
-          {initialMessage && (
-            <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
-              {initialMessage}
-            </div>
-          )}
+        <ModalBody>
           <div
             role="status"
             aria-live="polite"
-            className="flex items-center gap-2 text-xs font-medium text-zinc-800 dark:text-zinc-100"
+            className="modal-section flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-200"
           >
             <Loader2 className="h-4 w-4 shrink-0 animate-spin text-zinc-500" aria-hidden="true" />
-            <span>
-              {clientOpened ? t("claim.manual.waitingTitle") : t("claim.manual.waitingTitleNoOpen")}
-            </span>
+            <span>{t("claim.manual.switching")}</span>
           </div>
-          <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-            {secondsLeft > 0
-              ? t("claim.manual.waitingHint", { seconds: secondsLeft })
-              : t("claim.manual.timeoutHint")}
-          </p>
-          <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-            {t("claim.manual.whereHint")}
-          </p>
-          <div className="flex flex-wrap justify-end gap-2">
+        </ModalBody>
+      )}
+
+      {isWaiting && (
+        <>
+          <ModalBody className="space-y-3">
+            {/* 纯 HTTP 失败的服务端原因必须在这里也显示：在登账号是直接进 waiting 的，
+                只在 intro 里渲染会把「为什么没领成功」整个丢掉。 */}
+            {initialMessage && (
+              <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
+                {initialMessage}
+              </div>
+            )}
+            <div className="modal-section space-y-2.5">
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-2 text-xs font-medium text-zinc-800 dark:text-zinc-100"
+              >
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-zinc-500" aria-hidden="true" />
+                <span>
+                  {clientOpened ? t("claim.manual.waitingTitle") : t("claim.manual.waitingTitleNoOpen")}
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                {secondsLeft > 0
+                  ? t("claim.manual.waitingHint", { seconds: secondsLeft })
+                  : t("claim.manual.timeoutHint")}
+              </p>
+              <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                {t("claim.manual.whereHint")}
+              </p>
+            </div>
+          </ModalBody>
+          <ModalFooter className="flex-wrap">
             <button
               type="button"
               onClick={onClose}
-              className="btn btn-sm btn-secondary shrink-0 whitespace-nowrap"
+              className="btn btn-md btn-secondary shrink-0 whitespace-nowrap"
             >
               {t("claim.manual.close")}
             </button>
@@ -279,7 +271,7 @@ export function DoubaoManualClaimModal({
               type="button"
               disabled={checking}
               onClick={() => void handleOpenClient()}
-              className="btn btn-sm btn-secondary shrink-0 gap-1.5 whitespace-nowrap disabled:opacity-45"
+              className="btn btn-md btn-secondary shrink-0 gap-1.5 whitespace-nowrap disabled:opacity-45"
             >
               <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               {clientOpened ? t("claim.manual.reopen") : t("claim.manual.open")}
@@ -288,7 +280,7 @@ export function DoubaoManualClaimModal({
               type="button"
               disabled={checking}
               onClick={() => void runVerify()}
-              className="btn btn-sm btn-primary shrink-0 gap-1.5 whitespace-nowrap disabled:opacity-45"
+              className="btn btn-md btn-primary shrink-0 gap-1.5 whitespace-nowrap disabled:opacity-45"
             >
               {checking ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -297,57 +289,65 @@ export function DoubaoManualClaimModal({
               )}
               {checking ? t("claim.manual.verifying") : t("claim.manual.verifyNow")}
             </button>
-          </div>
-        </div>
+          </ModalFooter>
+        </>
       )}
 
       {phase === "done" && (
-        <div className="mt-5 space-y-3 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-4">
-          <div
-            role="status"
-            aria-live="polite"
-            className="flex items-center gap-2 text-sm font-semibold text-emerald-800 dark:text-emerald-300"
-          >
-            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{t("claim.manual.doneTitle")}</span>
-          </div>
-          <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-            {t("claim.manual.doneHint")}
-          </p>
-          <div className="flex justify-end">
-            <button type="button" onClick={onClose} className="btn btn-sm btn-primary">
+        <>
+          <ModalBody>
+            <div className="space-y-2 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-4">
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-2 text-sm font-semibold text-emerald-800 dark:text-emerald-300"
+              >
+                <CheckCircle2 className="qwt-check-pop h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{t("claim.manual.doneTitle")}</span>
+              </div>
+              <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                {t("claim.manual.doneHint")}
+              </p>
+            </div>
+          </ModalBody>
+          <ModalFooter>
+            <button type="button" onClick={onClose} className="btn btn-md btn-primary">
               {t("common.done")}
             </button>
-          </div>
-        </div>
+          </ModalFooter>
+        </>
       )}
 
       {phase === "error" && (
-        <div className="mt-5 space-y-3 rounded-xl border border-rose-500/25 bg-rose-500/5 p-4">
-          <div
-            role="alert"
-            className="text-sm font-semibold text-rose-800 dark:text-rose-300"
-          >
-            {t("claim.manual.failedTitle")}
-          </div>
-          <p className="text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">{error}</p>
-          <div className="flex justify-end gap-2">
+        <>
+          <ModalBody>
+            <div className="space-y-2 rounded-xl border border-rose-500/25 bg-rose-500/5 p-4">
+              <div
+                role="alert"
+                className="text-sm font-semibold text-rose-800 dark:text-rose-300"
+              >
+                {t("claim.manual.failedTitle")}
+              </div>
+              <p className="text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">{error}</p>
+            </div>
+          </ModalBody>
+          <ModalFooter>
             <button
               type="button"
               onClick={onClose}
-              className="btn btn-sm btn-secondary shrink-0 whitespace-nowrap"
+              className="btn btn-md btn-secondary shrink-0 whitespace-nowrap"
             >
               {t("claim.manual.close")}
             </button>
             <button
               type="button"
               onClick={() => void handleOpenClient()}
-              className="btn btn-sm btn-primary shrink-0 whitespace-nowrap"
+              className="btn btn-md btn-primary shrink-0 whitespace-nowrap"
             >
               {t("claim.manual.retry")}
             </button>
-          </div>
-        </div>
+          </ModalFooter>
+        </>
       )}
     </Modal>
   );

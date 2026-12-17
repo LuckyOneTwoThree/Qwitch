@@ -274,12 +274,12 @@ function SortablePluginRow({
             })}
             disabled={busy}
             onClick={() => onToggle(plugin)}
-            className={`relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
+            className={`group relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
               plugin.enabled ? "bg-brand-600" : "bg-zinc-300 dark:bg-zinc-600"
             }`}
           >
             <span
-              className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow-xs transition-transform duration-150 ease-[var(--ease-soft)] ${
+              className={`absolute top-0.5 left-0.5 h-4 w-4 origin-center rounded-full bg-white shadow-xs transition-transform duration-200 ease-[var(--ease-spring)] group-active:scale-x-[1.12] ${
                 plugin.enabled ? "translate-x-4" : "translate-x-0"
               }`}
             />

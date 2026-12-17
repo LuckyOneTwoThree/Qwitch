@@ -684,7 +684,7 @@ export const AccountCard = React.memo(function AccountCard({
                                         ? "low"
                                         : undefined
                               }
-                              style={{ width: `${pct}%` }}
+                              style={{ transform: `scaleX(${Math.max(0, Math.min(100, pct)) / 100})` }}
                             />
                           </div>
                         )}
@@ -847,10 +847,12 @@ export const AccountCard = React.memo(function AccountCard({
                   onClick={() => void handleRefresh()}
                   disabled={refreshing || isDisabled || isBatchRunning || !canQuery}
                   title={isDisabled ? t("card.switchDisabledTitle") : t("card.refreshQuota")}
-                  className="btn btn-sm btn-ghost gap-1 whitespace-nowrap text-zinc-600 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-45 dark:text-zinc-300 dark:hover:text-zinc-100"
+                  className="group btn btn-sm btn-ghost gap-1 whitespace-nowrap text-zinc-600 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-45 dark:text-zinc-300 dark:hover:text-zinc-100"
                 >
                   <RefreshCw
-                    className={`h-3.5 w-3.5 shrink-0 ${refreshing ? "animate-spin" : ""}`}
+                    className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
+                      refreshing ? "animate-spin" : "group-hover:rotate-[24deg]"
+                    }`}
                     aria-hidden="true"
                   />
                   {t("card.query")}
@@ -966,7 +968,7 @@ export const AccountCard = React.memo(function AccountCard({
               // 楔形故意不做 overflow 裁剪：图腾的「错位」感正来自楔形
               // 偏移出圆核之外。
               <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-label-xs font-medium text-brand-700 dark:text-brand-300">
-                <span className="qwt-node h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="qwt-node qwt-check-pop h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 {t("card.mountedOnClient")}
               </span>
             ) : (

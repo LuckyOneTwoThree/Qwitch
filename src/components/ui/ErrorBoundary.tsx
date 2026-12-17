@@ -102,7 +102,7 @@ export class ErrorBoundary extends React.Component<
                 className="btn btn-md btn-ghost"
               >
                 {this.state.copied ? (
-                  <Check className="h-3.5 w-3.5 text-brand-600" aria-hidden="true" />
+                  <Check className="qwt-check-pop h-3.5 w-3.5 text-brand-600" aria-hidden="true" />
                 ) : (
                   <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                 )}

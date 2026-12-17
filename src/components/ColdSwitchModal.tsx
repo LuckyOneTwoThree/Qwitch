@@ -1,9 +1,9 @@
 import { useId } from "react";
-import { CheckCircle2, Loader2, X } from "lucide-react";
+import { CheckCircle2, Loader2 } from "lucide-react";
 import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { getToolBrandMeta } from "../domain/toolRegistry";
 import { ToolBrandIcon } from "./ToolBrandIcon";
-import { Modal } from "./ui/Modal";
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "./ui/Modal";
 import { useI18n } from "../i18n";
 import { accountDisplayLabel } from "../domain/accountLabel";
 
@@ -47,48 +47,40 @@ export function ColdSwitchModal() {
       onClose={cancelColdSwitch}
       labelledBy={titleId}
       disableClose={isProcessing && !isDone}
+      flush
       maxWidthClass="max-w-md"
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <ToolBrandIcon toolId={switchDialog.account.toolId} size="md" decorative />
-          <div className="min-w-0">
-            <h3 id={titleId} className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              {t("switch.title", { brand: brand.name })}
-            </h3>
-            <p className="mt-0.5 truncate text-xs text-zinc-600 dark:text-zinc-400">
-              {t("switch.target", { label: accountDisplayLabel(switchDialog.account, t, adapters), uid: switchDialog.account.uidMasked })}
-            </p>
-          </div>
-        </div>
-        {(!isProcessing || isDone) && (
-          <button
-            type="button"
-            onClick={cancelColdSwitch}
-            aria-label={t("switch.closeAria")}
-            className="btn btn-icon btn-ghost shrink-0"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
-        )}
-      </div>
+      <ModalHeader
+        id={titleId}
+        title={t("switch.title", { brand: brand.name })}
+        description={t("switch.target", {
+          label: accountDisplayLabel(switchDialog.account, t, adapters),
+          uid: switchDialog.account.uidMasked,
+        })}
+        icon={<ToolBrandIcon toolId={switchDialog.account.toolId} size="md" decorative />}
+        iconTone="raw"
+        onClose={!isProcessing || isDone ? cancelColdSwitch : undefined}
+        closeLabel={t("switch.closeAria")}
+      />
 
       {!isProcessing ? (
         <>
-          {switchDialog.isClientRunning !== false ? (
-            <div className="mt-4 rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
-              {t("switch.runningWarn", { brand: brand.name })}
-              <strong className="mt-1 block font-medium text-amber-700 dark:text-amber-400">
-                {t("switch.runningWarnBold")}
-              </strong>
-            </div>
-          ) : (
-            <div className="mt-4 rounded-xl border border-zinc-200 bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-700 dark:border-zinc-800 dark:bg-zinc-800/60 dark:text-zinc-300">
-              {t("switch.notRunningInfo", { brand: brand.name })}
-            </div>
-          )}
+          <ModalBody>
+            {switchDialog.isClientRunning !== false ? (
+              <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
+                {t("switch.runningWarn", { brand: brand.name })}
+                <strong className="mt-1 block font-medium text-amber-700 dark:text-amber-400">
+                  {t("switch.runningWarnBold")}
+                </strong>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-700 dark:border-zinc-800 dark:bg-zinc-800/60 dark:text-zinc-300">
+                {t("switch.notRunningInfo", { brand: brand.name })}
+              </div>
+            )}
+          </ModalBody>
 
-          <div className="mt-5 flex justify-end gap-2">
+          <ModalFooter>
             <button
               type="button"
               onClick={cancelColdSwitch}
@@ -101,13 +93,17 @@ export function ColdSwitchModal() {
               onClick={() => void confirmColdSwitch()}
               className="btn btn-md btn-primary shrink-0 whitespace-nowrap"
             >
-              {switchDialog.isClientRunning !== false ? t("switch.confirmKill") : t("switch.confirmLaunch")}
+              {switchDialog.isClientRunning !== false
+                ? t("switch.confirmKill")
+                : t("switch.confirmLaunch")}
             </button>
-          </div>
+          </ModalFooter>
         </>
       ) : (
-        <div className="mt-5 space-y-3 rounded-xl bg-zinc-50 p-4 dark:bg-zinc-800/70">
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <>
+          <ModalBody>
+            <div className="modal-section space-y-3">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             {SWITCH_STEPS.map((st, idx) => {
               const skipped = st.key === "closing" && switchDialog.isClientRunning === false;
               const done = !skipped && (currentRank > idx || isDone);
@@ -148,19 +144,23 @@ export function ColdSwitchModal() {
               ) : (
                 <Loader2 className="h-4 w-4 shrink-0 animate-spin text-zinc-500" aria-hidden="true" />
               )}
-              <span>{t(STEP_TEXT_KEY[switchDialog.phase] ?? "switch.phase.done")}</span>
+                <span>{t(STEP_TEXT_KEY[switchDialog.phase] ?? "switch.phase.done")}</span>
+              </div>
             </div>
-            {isDone && (
+          </div>
+          </ModalBody>
+          {isDone && (
+            <ModalFooter>
               <button
                 type="button"
                 onClick={cancelColdSwitch}
-                className="btn btn-xs btn-primary shrink-0"
+                className="btn btn-md btn-primary shrink-0"
               >
                 {t("common.done")}
               </button>
-            )}
-          </div>
-        </div>
+            </ModalFooter>
+          )}
+        </>
       )}
     </Modal>
   );

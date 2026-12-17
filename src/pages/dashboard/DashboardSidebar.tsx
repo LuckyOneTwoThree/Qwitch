@@ -539,25 +539,24 @@ export function DashboardSidebar({
               <Tooltip
                 side="right"
                 content={`${t("dashboard.updateAvailableShort")} v${updateVersion}`}
-                statusDotClass="bg-amber-500"
+                statusDotClass="bg-brand-500"
               >
                 <button
                   type="button"
                   onClick={onRunUpdatePrimaryAction}
                   disabled={updateInstalling}
                   aria-label={updatePrimaryLabel}
-                  className="relative mx-auto flex h-9 w-9 items-center justify-center rounded-xl tone-brand tone-interactive ring-1 ring-brand-500/25 transition disabled:opacity-60 dark:ring-brand-400/30"
+                  className="relative mx-auto flex h-9 w-9 items-center justify-center rounded-xl tone-brand tone-interactive transition disabled:opacity-60"
                 >
                   {updateInstalling ? (
                     <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   ) : (
                     <Download className="h-4 w-4" aria-hidden="true" />
                   )}
-                  {/* 折叠态没有文字说明，用一个琥珀点明确提示"有新版本" */}
                   {!updateInstalling && (
                     <span
                       aria-hidden="true"
-                      className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-amber-500 ring-2 ring-white dark:ring-[#111216]"
+                      className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-brand-500 ring-2 ring-white dark:ring-[#111216]"
                     />
                   )}
                 </button>
@@ -639,14 +638,18 @@ export function DashboardSidebar({
 
             {/* 精简版本与加密库底栏 */}
             {updateAvailable ? (
-              <div className="rounded-xl border border-brand-500/30 bg-brand-500/[0.06] p-2 text-label-xs dark:border-brand-400/25 dark:bg-brand-400/[0.08]">
+              <div className="surface-card qwt-rail-active px-2.5 py-2 text-label-xs">
                 <div className="flex items-center justify-between gap-1.5">
                   <button
                     type="button"
                     onClick={onNavigateSettings}
-                    className="truncate font-medium text-brand-800 hover:underline dark:text-brand-200"
+                    className="flex min-w-0 items-center gap-1.5 text-left font-medium text-zinc-800 transition-colors hover:text-brand-700 dark:text-zinc-200 dark:hover:text-brand-300"
                   >
-                    {t("dashboard.updateAvailableShort")}
+                    <span
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand-500 dark:bg-brand-400"
+                    />
+                    <span className="truncate">{t("dashboard.updateAvailableShort")}</span>
                   </button>
                   <button
                     type="button"
@@ -654,7 +657,7 @@ export function DashboardSidebar({
                     disabled={updateInstalling}
                     title={updatePrimaryLabel}
                     aria-label={updatePrimaryLabel}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-brand-700 px-1.5 py-0.5 font-mono text-label-xs font-semibold text-white transition hover:bg-brand-800 disabled:opacity-60 dark:bg-brand-400 dark:text-zinc-950"
+                    className="btn btn-xs btn-brand-soft shrink-0 gap-1 px-2 py-0.5 font-mono font-semibold disabled:opacity-60"
                   >
                     {updateInstalling ? (
                       <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />

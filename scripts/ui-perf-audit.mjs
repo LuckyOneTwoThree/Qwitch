@@ -60,12 +60,6 @@ const ALLOW = [
     match: /transition-\[padding\]/,
     why: "批量操作栏让开侧栏宽度，只影响这一个 fixed 元素",
   },
-  {
-    rule: "R4",
-    file: "src/index.css",
-    match: /transition:\s*width\s*0\.4s/,
-    why: ".meter-fill：水位条填充是 overflow:hidden 轨道内的一个 6px 小盒，宽度过渡不牵动外部布局",
-  },
 ];
 
 const RULES = [

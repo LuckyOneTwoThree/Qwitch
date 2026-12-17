@@ -13,7 +13,6 @@ import {
   CheckSquare,
   Square,
   ChevronDown,
-  ChevronUp,
 } from "lucide-react";
 import { useLogs, useQwitch } from "../../context/QwitchContext";
 import { ToolBrandIcon } from "../../components/ToolBrandIcon";
@@ -786,7 +785,9 @@ const LogRow = memo(function LogRow({
         )}
         {isExpandable && (
           <span aria-hidden="true" className="shrink-0 text-zinc-400 dark:text-zinc-500">
-            {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            <ChevronDown
+              className={`h-3.5 w-3.5 transition-transform duration-150 ${expanded ? "rotate-180" : ""}`}
+            />
           </span>
         )}
       </div>

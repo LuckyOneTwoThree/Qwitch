@@ -7,9 +7,8 @@ import {
   Info,
   ShieldAlert,
   Upload,
-  X,
 } from "lucide-react";
-import { Modal } from "../ui/Modal";
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "../ui/Modal";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
@@ -211,86 +210,80 @@ export function ImportBackupModal({
       onClose={resetAndClose}
       labelledBy="import-backup-title"
       disableClose={busy}
+      flush
       maxWidthClass="max-w-lg"
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-card bg-brand-500/12 text-brand-700 dark:bg-brand-400/15 dark:text-brand-300">
-            <Upload className="h-5 w-5" aria-hidden="true" />
-          </div>
-          <div>
-            <h2 id="import-backup-title" className="section-title">
-              {t("backup.importTitle")}
-            </h2>
-          </div>
-        </div>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={resetAndClose}
-          className="btn btn-icon btn-ghost -mr-1 -mt-1"
-          aria-label={t("common.close")}
-        >
-          <X className="h-4 w-4" />
-        </button>
-      </div>
-
-      <Stepper
-        current={step}
-        onStepClick={(target) => {
-          if (target === "file") {
-            setPreview(null);
-            setDoneResult(null);
-          } else if (target === "preview" && preview) {
-            setDoneResult(null);
-          }
-        }}
+      <ModalHeader
+        id="import-backup-title"
+        title={t("backup.importTitle")}
+        icon={<Upload className="h-4 w-4" aria-hidden="true" />}
+        iconTone="brand"
+        onClose={resetAndClose}
+        closeDisabled={busy}
+        closeLabel={t("common.close")}
       />
 
+      <div className="border-b border-zinc-200/70 px-5 py-2.5 dark:border-white/[0.07]">
+        <Stepper
+          current={step}
+          onStepClick={(target) => {
+            if (target === "file") {
+              setPreview(null);
+              setDoneResult(null);
+            } else if (target === "preview" && preview) {
+              setDoneResult(null);
+            }
+          }}
+        />
+      </div>
+
       {doneResult ? (
-        <div className="mt-4 space-y-3">
-          <NoticeCard tone="info" icon={<CheckCircle2 className="h-4 w-4" aria-hidden="true" />}>
-            <div className="font-semibold">{t("backup.importDoneTitle")}</div>
-            <p className="mt-1">
-              {t("backup.importDoneSummary", {
-                imported: doneResult.importedAccounts,
-                overwritten: doneResult.overwrittenAccounts,
-                skipped: doneResult.skippedAccounts,
-                api: doneResult.importedApiProviders,
-                pools: doneResult.importedPools,
-              })}
-            </p>
-            {doneResult.rollbackBackupPath && (
-              <p className="mt-1 text-[11px] opacity-80">
-                {t("backup.rollbackPathNote", { path: doneResult.rollbackBackupPath })}
+        <>
+          <ModalBody className="space-y-3">
+            <NoticeCard tone="info" icon={<CheckCircle2 className="h-4 w-4" aria-hidden="true" />}>
+              <div className="font-semibold">{t("backup.importDoneTitle")}</div>
+              <p className="mt-1">
+                {t("backup.importDoneSummary", {
+                  imported: doneResult.importedAccounts,
+                  overwritten: doneResult.overwrittenAccounts,
+                  skipped: doneResult.skippedAccounts,
+                  api: doneResult.importedApiProviders,
+                  pools: doneResult.importedPools,
+                })}
               </p>
+              {doneResult.rollbackBackupPath && (
+                <p className="mt-1 text-[11px] opacity-80">
+                  {t("backup.rollbackPathNote", { path: doneResult.rollbackBackupPath })}
+                </p>
+              )}
+            </NoticeCard>
+
+            {doneResult.needsReauthAccounts.length > 0 && (
+              <NoticeCard tone="warn" icon={<AlertTriangle className="h-4 w-4" aria-hidden="true" />}>
+                {t("backup.needsReauthNote", {
+                  labels: doneResult.needsReauthAccounts.map((a) => a.label).join(", "),
+                })}
+              </NoticeCard>
             )}
-          </NoticeCard>
 
-          {doneResult.needsReauthAccounts.length > 0 && (
-            <NoticeCard tone="warn" icon={<AlertTriangle className="h-4 w-4" aria-hidden="true" />}>
-              {t("backup.needsReauthNote", {
-                labels: doneResult.needsReauthAccounts.map((a) => a.label).join(", "),
-              })}
-            </NoticeCard>
-          )}
+            {doneResult.externalPluginHints.length > 0 && (
+              <NoticeCard tone="neutral" icon={<Info className="h-4 w-4" aria-hidden="true" />}>
+                {t("backup.externalPluginsNote", {
+                  plugins: doneResult.externalPluginHints.join(", "),
+                })}
+              </NoticeCard>
+            )}
+          </ModalBody>
 
-          {doneResult.externalPluginHints.length > 0 && (
-            <NoticeCard tone="neutral" icon={<Info className="h-4 w-4" aria-hidden="true" />}>
-              {t("backup.externalPluginsNote", {
-                plugins: doneResult.externalPluginHints.join(", "),
-              })}
-            </NoticeCard>
-          )}
-
-          <div className="flex justify-end pt-1">
-            <button type="button" onClick={resetAndClose} className="btn btn-sm btn-primary">
+          <ModalFooter>
+            <button type="button" onClick={resetAndClose} className="btn btn-md btn-primary">
               {t("common.done")}
             </button>
-          </div>
-        </div>
+          </ModalFooter>
+        </>
       ) : !preview ? (
-        <form onSubmit={handlePreview} className="mt-4 space-y-4">
+        <form onSubmit={handlePreview} className="flex min-h-0 flex-1 flex-col">
+          <ModalBody className="space-y-4">
           <div>
             <label
               htmlFor="import-backup-file"
@@ -342,21 +335,24 @@ export function ImportBackupModal({
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-1">
-            <button type="button" disabled={busy} onClick={resetAndClose} className="btn btn-sm btn-secondary">
+          </ModalBody>
+
+          <ModalFooter>
+            <button type="button" disabled={busy} onClick={resetAndClose} className="btn btn-md btn-secondary">
               {t("common.cancel")}
             </button>
             <button
               type="submit"
               disabled={busy || !filePath.trim() || !passphrase}
-              className="btn btn-sm btn-primary"
+              className="btn btn-md btn-primary"
             >
               {busy ? t("backup.previewing") : t("backup.importPreviewBtn")}
             </button>
-          </div>
+          </ModalFooter>
         </form>
       ) : (
-        <div className="mt-4 space-y-3">
+        <>
+          <ModalBody className="space-y-3">
           {/* 摘要层：把散落的统计收成一组可扫读的指标 */}
           <div className="rounded-card border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-700 dark:bg-zinc-800/40">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -466,13 +462,14 @@ export function ImportBackupModal({
               {error}
             </div>
           )}
+          </ModalBody>
 
-          <div className="flex justify-end gap-2 pt-1">
+          <ModalFooter>
             <button
               type="button"
               disabled={busy}
               onClick={() => setPreview(null)}
-              className="btn btn-sm btn-secondary"
+              className="btn btn-md btn-secondary"
             >
               {t("backup.backBtn")}
             </button>
@@ -482,14 +479,14 @@ export function ImportBackupModal({
               onClick={() => void handleApply()}
               className={
                 strategy === "overwrite" && preview.conflictAccountsCount > 0
-                  ? "btn btn-sm btn-warn"
-                  : "btn btn-sm btn-primary"
+                  ? "btn btn-md btn-warn"
+                  : "btn btn-md btn-primary"
               }
             >
               {busy ? t("backup.applying") : t("backup.importApplyBtn")}
             </button>
-          </div>
-        </div>
+          </ModalFooter>
+        </>
       )}
     </Modal>
   );

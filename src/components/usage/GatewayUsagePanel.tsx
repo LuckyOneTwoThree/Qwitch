@@ -4,7 +4,6 @@ import {
   Activity,
   AlertTriangle,
   Bot,
-  ChevronDown,
   ChevronRight,
   Download,
   Gauge,
@@ -13,9 +12,8 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
-  X,
 } from "lucide-react";
-import { Modal } from "../ui/Modal";
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "../ui/Modal";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { SelectMenu } from "../ui/SelectMenu";
 import { StatCard } from "../ui/StatCard";
@@ -852,29 +850,21 @@ export function GatewayUsagePanel({
         onClose={() => (savingPricing ? undefined : setPricingOpen(false))}
         labelledBy="api-pricing-modal-title"
         disableClose={savingPricing}
+        flush
         maxWidthClass="max-w-lg"
       >
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 id="api-pricing-modal-title" className="section-title">
-              {t("usage.pricingTitle")}
-            </h2>
-            <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-              {t("usage.pricingDesc")}
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={savingPricing}
-            onClick={() => setPricingOpen(false)}
-            className="btn btn-icon btn-ghost -mr-1 -mt-1"
-            aria-label={t("common.close")}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+        <ModalHeader
+          id="api-pricing-modal-title"
+          title={t("usage.pricingTitle")}
+          description={t("usage.pricingDesc")}
+          icon={<SlidersHorizontal className="h-4 w-4" aria-hidden="true" />}
+          iconTone="brand"
+          onClose={() => setPricingOpen(false)}
+          closeDisabled={savingPricing}
+          closeLabel={t("common.close")}
+        />
 
-        <div className="mt-4 max-h-[26rem] space-y-3 overflow-y-auto pr-1">
+        <ModalBody className="space-y-3">
           {apiOptions.length === 0 ? (
             <EmptyState
               icon={<SlidersHorizontal className="h-4 w-4" aria-hidden="true" />}
@@ -913,11 +903,12 @@ export function GatewayUsagePanel({
                     aria-expanded={historyExpanded}
                     className="flex w-full items-center gap-1 rounded-control px-1 py-1 text-left text-[11px] font-medium text-zinc-500 transition hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-200"
                   >
-                    {historyExpanded ? (
-                      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
+                    <ChevronRight
+                      className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                        historyExpanded ? "rotate-90" : ""
+                      }`}
+                      aria-hidden="true"
+                    />
                     {t("usage.pricingHistoryGroup", { count: historyOptions.length })}
                   </button>
                   {historyExpanded &&
@@ -938,14 +929,14 @@ export function GatewayUsagePanel({
               )}
             </>
           )}
-        </div>
+        </ModalBody>
 
-        <div className="mt-4 flex justify-end gap-2">
+        <ModalFooter>
           <button
             type="button"
             disabled={savingPricing}
             onClick={() => setPricingOpen(false)}
-            className="btn btn-sm btn-secondary"
+            className="btn btn-md btn-secondary"
           >
             {t("common.cancel")}
           </button>
@@ -953,11 +944,11 @@ export function GatewayUsagePanel({
             type="button"
             disabled={savingPricing || !pricingLoaded}
             onClick={() => void handleSavePricing()}
-            className="btn btn-sm btn-primary"
+            className="btn btn-md btn-primary"
           >
             {savingPricing ? t("common.saving") : t("common.save")}
           </button>
-        </div>
+        </ModalFooter>
       </Modal>
 
       {/* 移除一条参考单价：只影响本地配置，不动历史用量 */}
@@ -979,29 +970,22 @@ export function GatewayUsagePanel({
         onClose={() => (purgeBusy ? undefined : setPurgeOpen(false))}
         labelledBy="usage-purge-modal-title"
         disableClose={purgeBusy}
+        flush
+        tone="danger"
         maxWidthClass="max-w-lg"
       >
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 id="usage-purge-modal-title" className="section-title">
-              {t("usage.purgeTitle")}
-            </h2>
-            <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-              {t("usage.purgeDesc")}
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={purgeBusy}
-            onClick={() => setPurgeOpen(false)}
-            className="btn btn-icon btn-ghost -mr-1 -mt-1"
-            aria-label={t("common.close")}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+        <ModalHeader
+          id="usage-purge-modal-title"
+          title={t("usage.purgeTitle")}
+          description={t("usage.purgeDesc")}
+          icon={<Trash2 className="h-4 w-4" aria-hidden="true" />}
+          iconTone="danger"
+          onClose={() => setPurgeOpen(false)}
+          closeDisabled={purgeBusy}
+          closeLabel={t("common.close")}
+        />
 
-        <div className="mt-4 space-y-3">
+        <ModalBody className="space-y-3">
           <div>
             <div className="mb-1.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
               {t("usage.purgeRangeLabel")}
@@ -1058,23 +1042,27 @@ export function GatewayUsagePanel({
           <p className="rounded-card tone-danger px-2.5 py-2 text-[11px] leading-relaxed">
             {t("usage.purgeIrreversible")}
           </p>
-        </div>
+        </ModalBody>
 
-        <div className="mt-4 flex flex-wrap justify-end gap-2">
-          <button
-            type="button"
-            disabled={purgeBusy}
-            onClick={() => void handleExportCsv()}
-            className="btn btn-sm btn-secondary mr-auto gap-1.5"
-          >
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            {t("usage.purgeExportFirst")}
-          </button>
+        <ModalFooter
+          className="flex-wrap"
+          leading={
+            <button
+              type="button"
+              disabled={purgeBusy}
+              onClick={() => void handleExportCsv()}
+              className="btn btn-sm btn-secondary gap-1.5"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("usage.purgeExportFirst")}
+            </button>
+          }
+        >
           <button
             type="button"
             disabled={purgeBusy}
             onClick={() => setPurgeOpen(false)}
-            className="btn btn-sm btn-secondary"
+            className="btn btn-md btn-secondary"
           >
             {t("common.cancel")}
           </button>
@@ -1082,12 +1070,12 @@ export function GatewayUsagePanel({
             type="button"
             disabled={purgeBusy}
             onClick={() => void handlePurge()}
-            className="btn btn-sm btn-danger gap-1.5"
+            className="btn btn-md btn-danger gap-1.5"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             {purgeBusy ? t("common.processing") : t("usage.purgeConfirm")}
           </button>
-        </div>
+        </ModalFooter>
       </Modal>
     </div>
   );

@@ -159,7 +159,7 @@ export function AccountsToolbar({
                       top: 2,
                       bottom: 2,
                       "--slide-w": `${viewModeIndicator.width}px`,
-                      "--slide-x": `${viewModeIndicator.left - 2}px`,
+                      "--slide-x": `${viewModeIndicator.left}px`,
                     } as React.CSSProperties
                   }
                 />

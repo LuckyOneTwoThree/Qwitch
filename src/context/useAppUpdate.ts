@@ -5,9 +5,34 @@ import { localizeBackendError } from "../i18n/backendErrors";
 
 const UPDATE_CHECK_CACHE_MS = 10 * 60_000;
 
+export function isDemoUpdateEnabled(): boolean {
+  if (!import.meta.env.DEV || typeof window === "undefined") return false;
+  return new URLSearchParams(window.location.search).get("demoUpdate") === "1";
+}
+
+const DEMO_UPDATE_INFO: AppUpdateInfo = {
+  updateAvailable: true,
+  currentVersion: typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "0.12.1",
+  latestVersion: "0.13.0",
+  platformLabel: "macOS (Apple Silicon)",
+  platformLabelIsCurrent: false,
+  strategy: "macos_dmg",
+  canAutoInstall: false,
+  assetName: "Qwitch_0.13.0_aarch64.dmg",
+  assetUrl: "https://github.com/LuckyOneTwoThree/Qwitch/releases/tag/v0.13.0",
+  assetSize: 18_400_000,
+  publishedAt: "2026-12-17T08:00:00Z",
+  releaseUrl: "https://github.com/LuckyOneTwoThree/Qwitch/releases/tag/v0.13.0",
+  releaseNotes:
+    "- Unified modal & tray popover surfaces\n- Zero-jank micro-animations for Windows WebView2",
+  hint: "",
+};
+
 /** 软件更新检查：10 分钟缓存 + 并发合并 + 静默模式。 */
 export function useAppUpdate(isTauriRuntime: boolean) {
-  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(() =>
+    isDemoUpdateEnabled() ? DEMO_UPDATE_INFO : null
+  );
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const updateInfoRef = useRef<AppUpdateInfo | null>(null);

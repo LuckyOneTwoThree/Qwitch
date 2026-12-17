@@ -1532,7 +1532,7 @@ export function RoutingPlansWorkspace({
                                                 ? "low"
                                                 : undefined
                                         }
-                                        style={{ width: `${quotaPct}%` }}
+                                        style={{ transform: `scaleX(${Math.max(0, Math.min(100, quotaPct)) / 100})` }}
                                       />
                                     </div>
                                   )}

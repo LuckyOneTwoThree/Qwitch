@@ -384,6 +384,9 @@ export function RoutingTraceView({
   const [usageRefreshToken, setUsageRefreshToken] = useState(0);
   const [copiedTraceId, setCopiedTraceId] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const seenTraceIdsRef = useRef<Set<string> | null>(null);
+  const [arrivedIds, setArrivedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const arriveTimerRef = useRef<number | null>(null);
 
   /**
    * 子视图切换的过渡。
@@ -416,8 +419,37 @@ export function RoutingTraceView({
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
+      if (arriveTimerRef.current !== null) {
+        window.clearTimeout(arriveTimerRef.current);
+      }
     };
   }, []);
+
+  useEffect(() => {
+    if (traces.length === 0) return;
+    const seen = seenTraceIdsRef.current;
+    if (seen === null) {
+      seenTraceIdsRef.current = new Set(traces.map((t) => t.id));
+      return;
+    }
+    const newlyArrived: string[] = [];
+    for (const trace of traces) {
+      if (!seen.has(trace.id)) {
+        newlyArrived.push(trace.id);
+      }
+      seen.add(trace.id);
+    }
+    if (newlyArrived.length >= 1 && newlyArrived.length <= 3) {
+      setArrivedIds(new Set(newlyArrived));
+      if (arriveTimerRef.current !== null) {
+        window.clearTimeout(arriveTimerRef.current);
+      }
+      arriveTimerRef.current = window.setTimeout(() => {
+        arriveTimerRef.current = null;
+        setArrivedIds(new Set());
+      }, 950);
+    }
+  }, [traces]);
 
   const copyTraceSummary = (trace: RoutingTraceItem) => {
     const lines = [
@@ -675,10 +707,15 @@ export function RoutingTraceView({
               setUsageRefreshToken((n) => n + 1);
               void Promise.resolve(refreshWorkspace?.()).finally(() => setRefreshing(false));
             }}
-            className="btn btn-xs btn-secondary gap-1 whitespace-nowrap"
+            className="group btn btn-xs btn-secondary gap-1 whitespace-nowrap"
             title={t("common.refresh")}
           >
-            <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} aria-hidden="true" />
+            <RefreshCw
+              className={`h-3 w-3 transition-transform duration-200 ${
+                refreshing ? "animate-spin" : "group-hover:rotate-[24deg]"
+              }`}
+              aria-hidden="true"
+            />
             {refreshing ? t("routing.refreshing") : t("common.refresh")}
           </button>
         </div>
@@ -837,9 +874,11 @@ export function RoutingTraceView({
                 className={
                   isSelected
                     ? "qwt-rail-active relative bg-brand-500/[0.05] dark:bg-brand-500/[0.08]"
-                    : trace.status === "failed"
-                      ? "border-l-2 border-l-rose-500/70 bg-rose-500/[0.03] dark:border-l-rose-400/70"
-                      : ""
+                    : `${arrivedIds.has(trace.id) ? "qwt-row-arrive " : ""}${
+                        trace.status === "failed"
+                          ? "border-l-2 border-l-rose-500/70 bg-rose-500/[0.03] dark:border-l-rose-400/70"
+                          : ""
+                      }`.trim()
                 }
               >
                 <button
@@ -994,7 +1033,7 @@ export function RoutingTraceView({
                         className="btn btn-xs btn-ghost gap-1"
                       >
                         {copiedTraceId === selectedTrace.id ? (
-                          <Check className="h-3 w-3 text-emerald-500" aria-hidden="true" />
+                          <Check className="qwt-check-pop h-3 w-3 text-emerald-500" aria-hidden="true" />
                         ) : (
                           <Copy className="h-3 w-3" aria-hidden="true" />
                         )}

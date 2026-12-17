@@ -9,6 +9,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useFeedback, useQwitch } from "../context/QwitchContext";
+import { isDemoUpdateEnabled } from "../context/useAppUpdate";
 import { useUpdateActions } from "../context/useUpdateActions";
 import { formatDateTime, useI18n } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
@@ -100,18 +101,21 @@ export function UpdateCard() {
           type="button"
           disabled={checking || installing}
           onClick={() => void runCheck(true)}
-          className="btn btn-sm btn-secondary shrink-0 gap-1"
+          className="group btn btn-sm btn-secondary shrink-0 gap-1"
         >
           {checking ? (
             <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
           ) : (
-            <RefreshCw className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <RefreshCw
+              className="h-3 w-3 shrink-0 transition-transform duration-200 group-hover:rotate-[24deg]"
+              aria-hidden="true"
+            />
           )}
           {checking ? t("update.checking") : t("update.check")}
         </button>
       </div>
 
-      {!isTauriRuntime && (
+      {!isTauriRuntime && !isDemoUpdateEnabled() && (
         <p className="mt-3 rounded-xl bg-zinc-50 p-3 text-xs text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-300">
           {t("update.previewNotice")}
         </p>
@@ -131,20 +135,29 @@ export function UpdateCard() {
       )}
 
       {info?.updateAvailable && (
-        <div className="mt-4 space-y-3">
-          <div className="flex flex-wrap items-center gap-2 text-label-xs text-zinc-500 dark:text-zinc-400">
-            <span className="badge badge-neutral">{platformLabel}</span>
-            {info.assetName && (
-              <span className="truncate font-mono" title={info.assetName}>
-                {info.assetName}
+        <div className="modal-section mt-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-label-xs text-zinc-500 dark:text-zinc-400">
+              <span className="badge badge-brand font-mono font-semibold">
+                v{info.latestVersion}
+              </span>
+              <span className="badge badge-neutral">{platformLabel}</span>
+              {info.assetName && (
+                <span className="truncate font-mono" title={info.assetName}>
+                  {info.assetName}
+                </span>
+              )}
+              {assetSize && <span className="tabular-nums">{assetSize}</span>}
+            </div>
+            {publishedAt && (
+              <span className="text-label-xs text-zinc-400 dark:text-zinc-500">
+                {t("update.publishedAt", { time: publishedAt })}
               </span>
             )}
-            {assetSize && <span>{assetSize}</span>}
-            {publishedAt && <span>{t("update.publishedAt", { time: publishedAt })}</span>}
           </div>
 
           {notes && (
-            <div className="max-h-40 overflow-auto whitespace-pre-wrap rounded-xl bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-300">
+            <div className="max-h-40 overflow-auto whitespace-pre-wrap rounded-xl border border-zinc-200/70 bg-white px-3.5 py-2.5 text-xs leading-relaxed text-zinc-600 dark:border-white/[0.06] dark:bg-[var(--surface-card)] dark:text-zinc-300">
               {notes}
             </div>
           )}
@@ -156,7 +169,7 @@ export function UpdateCard() {
                   type="button"
                   disabled={installing}
                   onClick={() => void runPrimaryAction()}
-                  className="btn btn-sm btn-primary shrink-0 gap-1.5"
+                  className="btn btn-md btn-primary shrink-0 gap-1.5"
                 >
                   {installing ? (
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
@@ -178,7 +191,7 @@ export function UpdateCard() {
                 disabled={!info.assetUrl}
                 title={!info.assetUrl ? t("update.noMatchedAsset") : undefined}
                 onClick={() => void openDownloadPage(info.assetUrl)}
-                className="btn btn-sm btn-primary shrink-0 gap-1.5"
+                className="btn btn-md btn-primary shrink-0 gap-1.5"
               >
                 <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 {t("update.downloadInstaller", { platform: platformLabel })}
@@ -187,14 +200,14 @@ export function UpdateCard() {
             <button
               type="button"
               onClick={() => void openDownloadPage(info.releaseUrl)}
-              className="btn btn-sm btn-secondary shrink-0 gap-1"
+              className="btn btn-md btn-secondary shrink-0 gap-1"
             >
               <ArrowUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               {t("update.viewRelease")}
             </button>
           </div>
 
-          <p className="rounded-xl bg-amber-500/5 p-3 text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
+          <p className="rounded-xl border border-zinc-200/70 bg-white/70 px-3 py-2 text-xs leading-relaxed text-zinc-600 dark:border-white/[0.06] dark:bg-white/[0.02] dark:text-zinc-300">
             {strategyHint || localizeBackendError(info.hint)}
           </p>
 

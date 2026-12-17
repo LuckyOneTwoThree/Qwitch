@@ -21,6 +21,7 @@ import {
 import { useFeedback, useQwitch } from "../context/QwitchContext";
 import { isApiProviderToolId } from "../types/apiProvider";
 import { usePoolPrototype } from "../context/usePoolPrototypeStore";
+import { isDemoUpdateEnabled } from "../context/useAppUpdate";
 import { useUpdateActions } from "../context/useUpdateActions";
 import { getToolBrandMeta, getVisibleTools } from "../domain/toolRegistry";
 import { getPluginById, usePluginCatalog } from "../domain/pluginCatalog";
@@ -412,15 +413,14 @@ export function TrayPopover({
     }
 
     return (
-      <button
-        type="button"
-        disabled
-        className="btn btn-md min-w-0 flex-1 shrink-0 gap-1.5 whitespace-nowrap bg-zinc-900/[0.05] text-zinc-500 dark:bg-white/[0.06] dark:text-zinc-400"
+      <div
+        role="status"
+        className="min-w-0 flex-1 truncate px-1 text-label-xs text-zinc-500 dark:text-zinc-400"
       >
         {globalStats.unclaimedAuthMissingCount > 0
           ? t("tray.authNeededBtn", { count: globalStats.unclaimedAuthMissingCount })
           : t("tray.noClaimableBtn")}
-      </button>
+      </div>
     );
   };
 
@@ -430,55 +430,7 @@ export function TrayPopover({
     // 详见 src/index.css 中 .tray-panel 的约束说明。
     <div className="tray-panel flex h-full w-full flex-col overflow-hidden text-zinc-900 dark:text-zinc-100">
       {/* 顶部栏 */}
-      {/* 更新条带：仅在确实有新版本时出现。
-          设计要点：
-          - 动作使用**纯图标按钮**（与 header 的刷新/主题按钮同构），避免在
-            384px 宽度下与文字标签争抢空间；
-          - 整条可点击，主行为是「获取更新」（Windows 应用内安装 / macOS 打开
-            下载页），右侧箭头按钮引导至主面板查看完整更新说明；
-          - 不再提供「检查更新」入口：无更新时该入口只会得到「已是最新」，
-            属于噪音；手动检查保留在主面板设置页。 */}
-      {isTauriRuntime && updateInfo?.updateAvailable && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-brand-500/20 bg-brand-500/[0.07] px-3.5 py-1.5 dark:border-brand-400/20 dark:bg-brand-400/[0.09]">
-          <Sparkles
-            className="h-3.5 w-3.5 shrink-0 text-brand-600 dark:text-brand-300"
-            aria-hidden="true"
-          />
-          <span className="min-w-0 flex-1 truncate text-label-xs leading-snug text-brand-900 dark:text-brand-100">
-            {t("update.found")}{" "}
-            <span className="font-mono font-semibold">v{updateInfo.latestVersion}</span>
-          </span>
-
-          <button
-            type="button"
-            disabled={updateInstalling}
-            onClick={() => void runUpdatePrimaryAction()}
-            title={updatePrimaryLabel}
-            aria-label={updatePrimaryLabel}
-            className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-brand-700 text-white transition hover:bg-brand-800 disabled:opacity-60 dark:bg-brand-400 dark:text-zinc-950 dark:hover:bg-brand-300"
-          >
-            {updateInstalling ? (
-              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-            ) : (
-              <Download className="h-3 w-3" aria-hidden="true" />
-            )}
-          </button>
-
-          {onOpenMain && (
-            <button
-              type="button"
-              onClick={() => onOpenMain({ nav: "settings", settingsTab: "about" })}
-              title={t("tray.updateDetailsAria")}
-              aria-label={t("tray.updateDetailsAria")}
-              className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-brand-700 transition hover:bg-brand-500/15 dark:text-brand-200"
-            >
-              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      )}
-
-      <header className="shrink-0 border-b border-zinc-200/80 bg-white/90 px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900/90">
+      <header className="shrink-0 border-b border-zinc-200/70 bg-[var(--surface-card)] px-3.5 py-2.5 dark:border-white/[0.07] dark:bg-[var(--surface-sidebar)]">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <QwitchLogo size="sm" />
@@ -500,10 +452,12 @@ export function TrayPopover({
                 disabled={detectingAgents}
                 title={t("tray.redetectAria")}
                 aria-label={t("tray.redetectAria")}
-                className="btn btn-icon btn-secondary disabled:opacity-45"
+                className="group btn btn-icon btn-ghost disabled:opacity-45"
               >
                 <RefreshCw
-                  className={`h-3.5 w-3.5 ${detectingAgents ? "animate-spin" : ""}`}
+                  className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                    detectingAgents ? "animate-spin" : "group-hover:rotate-[24deg]"
+                  }`}
                   aria-hidden="true"
                 />
               </button>
@@ -514,11 +468,13 @@ export function TrayPopover({
                 disabled={isBusy || accounts.length === 0}
                 title={t("dashboard.refreshAll")}
                 aria-label={t("dashboard.refreshAll")}
-                className="btn btn-icon btn-secondary disabled:opacity-45"
+                className="group btn btn-icon btn-ghost disabled:opacity-45"
               >
                 <RefreshCw
-                  className={`h-3.5 w-3.5 ${
-                    isBusy && batchProgress?.action === "refresh" ? "animate-spin" : ""
+                  className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                    isBusy && batchProgress?.action === "refresh"
+                      ? "animate-spin"
+                      : "group-hover:rotate-[24deg]"
                   }`}
                   aria-hidden="true"
                 />
@@ -530,7 +486,7 @@ export function TrayPopover({
               onClick={toggleTheme}
               title={t("common.toggleTheme")}
               aria-label={t("common.toggleThemeAria")}
-              className="btn btn-icon btn-secondary"
+              className="btn btn-icon btn-ghost"
             >
               {theme === "dark" ? (
                 <Sun className="h-3.5 w-3.5" aria-hidden="true" />
@@ -542,7 +498,7 @@ export function TrayPopover({
             <button
               type="button"
               onClick={() => onOpenMain?.()}
-              className="btn btn-xs btn-secondary shrink-0 gap-1 whitespace-nowrap"
+              className="btn btn-xs btn-secondary ml-0.5 shrink-0 gap-1 whitespace-nowrap"
             >
               {t("tray.mainPanel")}
               <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -560,13 +516,13 @@ export function TrayPopover({
           {trayTabIndicator.ready && (
             <span
               aria-hidden="true"
-              className="slide-indicator qwt-cut-tr rounded-lg bg-white shadow-2xs dark:bg-zinc-700"
+              className="slide-indicator rounded-[10px] bg-white shadow-2xs dark:bg-zinc-700"
               style={
                 {
                   top: 2,
                   bottom: 2,
                   "--slide-w": `${trayTabIndicator.width}px`,
-                  "--slide-x": `${trayTabIndicator.left - 2}px`,
+                  "--slide-x": `${trayTabIndicator.left}px`,
                 } as React.CSSProperties
               }
             />
@@ -635,7 +591,7 @@ export function TrayPopover({
               type="button"
               aria-pressed={resolvedToolFilter === "all"}
               onClick={() => setToolFilter("all")}
-              className={`chip chip-outline ${resolvedToolFilter === "all" ? "chip-active" : ""}`}
+              className={`chip ${resolvedToolFilter === "all" ? "chip-active" : ""}`}
             >
               {t("common.all")}
               <span className="tabular-nums opacity-80">{accounts.length}</span>
@@ -648,7 +604,7 @@ export function TrayPopover({
                   type="button"
                   aria-pressed={selected}
                   onClick={() => setToolFilter(g.id)}
-                  className={`chip chip-outline ${selected ? "chip-active" : ""}`}
+                  className={`chip ${selected ? "chip-active" : ""}`}
                 >
                   <ToolBrandIcon toolId={g.id} size="xs" decorative />
                   <span>{g.name}</span>
@@ -660,6 +616,49 @@ export function TrayPopover({
         )}
       </header>
 
+      {/* 更新提示条带：置于顶栏之下，不挤压品牌顶栏与圆角 */}
+      {(isTauriRuntime || isDemoUpdateEnabled()) && updateInfo?.updateAvailable && (
+        <div className="qwt-rail-active flex shrink-0 items-center gap-2 border-b border-zinc-200/70 bg-[var(--surface-card)] px-3.5 py-2 dark:border-white/[0.07] dark:bg-[var(--surface-elevated)]">
+          <Sparkles
+            className="h-3.5 w-3.5 shrink-0 text-brand-600 dark:text-brand-400"
+            aria-hidden="true"
+          />
+          <span className="flex min-w-0 flex-1 items-center gap-1.5 text-label-xs leading-snug text-zinc-700 dark:text-zinc-200">
+            <span className="truncate">{t("update.found")}</span>
+            <span className="badge badge-brand font-mono font-semibold">
+              v{updateInfo.latestVersion}
+            </span>
+          </span>
+
+          <button
+            type="button"
+            disabled={updateInstalling}
+            onClick={() => void runUpdatePrimaryAction()}
+            title={updatePrimaryLabel}
+            aria-label={updatePrimaryLabel}
+            className="btn btn-icon btn-brand-soft h-6 w-6 min-h-0 min-w-0 shrink-0 disabled:opacity-60"
+          >
+            {updateInstalling ? (
+              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+            ) : (
+              <Download className="h-3 w-3" aria-hidden="true" />
+            )}
+          </button>
+
+          {onOpenMain && (
+            <button
+              type="button"
+              onClick={() => onOpenMain({ nav: "settings", settingsTab: "about" })}
+              title={t("tray.updateDetailsAria")}
+              aria-label={t("tray.updateDetailsAria")}
+              className="btn btn-icon btn-ghost h-6 w-6 min-h-0 min-w-0 shrink-0"
+            >
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* 账号 / Agent 接入滚动画布
           mask-fade-b-lg：渐隐高度对齐底部操作栏，让最后一张卡片自然隐入，
           而非被底栏硬切一半。
@@ -670,12 +669,12 @@ export function TrayPopover({
       <div
         role="tabpanel"
         aria-label={trayTab === "pools" ? t("tray.tabAgents") : t("tray.tabAccounts")}
-        className="mask-fade-b-lg min-h-0 flex-1 space-y-2.5 overflow-y-auto scroll-smooth p-3 pb-8"
+        className="mask-fade-b-lg min-h-0 flex-1 overflow-y-auto scroll-smooth p-3 pb-8"
       >
         {trayTab === "pools" ? (
-          <div className="space-y-2.5">
-            {/* 本地网关控制条 + 环境重探 */}
-            <div className="surface-card flex items-center justify-between gap-2 px-3 py-2">
+          <div key="pools" className="qwt-fade-in space-y-2.5">
+            {/* 本地网关控制条：微点阵仪器状态带 */}
+            <div className="qwt-dot-grid flex items-center justify-between gap-2 rounded-card border border-zinc-200/70 bg-[var(--surface-card)] px-3 py-2 dark:border-white/[0.07]">
               <div
                 className="flex min-w-0 items-center gap-2 text-xs"
                 title={t("tray.gatewayAddress", {
@@ -797,11 +796,11 @@ export function TrayPopover({
                   return (
                     <div
                       key={b.agentId}
-                      className="surface-card flex items-center justify-between gap-2 px-2.5 py-2"
+                      className="flex items-center justify-between gap-2 rounded-card border border-zinc-200/60 bg-white/60 px-2.5 py-1.5 dark:border-white/[0.06] dark:bg-white/[0.02]"
                     >
                       <div className="flex min-w-0 items-center gap-1.5">
                         <AgentBrandIcon agentId={b.agentId} size="xs" />
-                        <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        <span className="truncate text-xs font-medium text-zinc-700 dark:text-zinc-200">
                           {b.name}
                         </span>
                         <span
@@ -823,7 +822,7 @@ export function TrayPopover({
                       <button
                         type="button"
                         onClick={() => onOpenMain?.({ nav: "agents", agentId: b.agentId })}
-                        className="btn btn-xs btn-secondary shrink-0"
+                        className="btn btn-xs btn-ghost shrink-0 text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100"
                       >
                         {t("tray.bind")}
                       </button>
@@ -831,47 +830,45 @@ export function TrayPopover({
                   );
                 }
 
+                const boundPlan = pools.find((p) => p.id === b.mountedPoolIds[0]);
+
                 return (
-                  <div key={b.agentId} className="surface-card space-y-1.5 p-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <AgentBrandIcon agentId={b.agentId} size="xs" />
-                        <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                          {b.name}
-                        </span>
-                        {b.running && (
-                          <span
-                            title={t("tray.running")}
-                            className="h-1.5 w-1.5 shrink-0 rounded-full dot-success"
-                          />
-                        )}
-                        {(() => {
-                          const boundPlan = pools.find((p) => p.id === b.mountedPoolIds[0]);
-                          return boundPlan ? (
+                  <div key={b.agentId} className="surface-card space-y-2 p-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <AgentBrandIcon agentId={b.agentId} size="xs" />
+                          <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                            {b.name}
+                          </span>
+                          {b.running && (
                             <span
-                              title={`${boundPlan.name} · ${tn("tray.modelCount", exposed.length)}`}
-                              className="badge badge-info max-w-[104px] shrink-0 truncate"
-                            >
-                              {boundPlan.name}
+                              title={t("tray.running")}
+                              className="h-1.5 w-1.5 shrink-0 rounded-full dot-success"
+                            />
+                          )}
+                          {b.status === "drifted" && (
+                            <span className="badge badge-warn shrink-0">
+                              <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
+                              {t("tray.drifted")}
                             </span>
-                          ) : null;
-                        })()}
-                        <span
-                          title={tn("tray.modelCount", exposed.length)}
-                          className="shrink-0 font-mono text-[10px] tabular-nums text-zinc-500 dark:text-zinc-400"
-                        >
-                          {exposed.length}m
-                        </span>
-                        {b.status === "drifted" && (
-                          <span className="badge badge-warn shrink-0">
-                            <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
-                            {t("tray.drifted")}
-                          </span>
-                        )}
-                        {b.status === "needs_restart" && (
-                          <span className="badge badge-info shrink-0">
-                            {t("tray.needsRestart")}
-                          </span>
+                          )}
+                          {b.status === "needs_restart" && (
+                            <span className="badge badge-info shrink-0">
+                              {t("tray.needsRestart")}
+                            </span>
+                          )}
+                        </div>
+                        {boundPlan && (
+                          <div
+                            title={`${boundPlan.name} · ${tn("tray.modelCount", exposed.length)}`}
+                            className="mt-0.5 flex items-center gap-1.5 pl-5 text-label-xs text-zinc-500 dark:text-zinc-400"
+                          >
+                            <span className="truncate">{boundPlan.name}</span>
+                            <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-80">
+                              · {exposed.length}m
+                            </span>
+                          </div>
                         )}
                       </div>
 
@@ -905,7 +902,7 @@ export function TrayPopover({
                       ) : null}
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1">
                       <SelectMenu
                         value={selectedVal}
                         disabled={exposed.length === 0}
@@ -932,7 +929,7 @@ export function TrayPopover({
                         type="button"
                         onClick={() => onOpenMain?.({ nav: "agents", agentId: b.agentId })}
                         aria-label={t("tray.configureAgentAria", { name: b.name })}
-                        className="btn btn-icon btn-secondary shrink-0"
+                        className="btn btn-icon btn-ghost shrink-0"
                       >
                         <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
                       </button>
@@ -954,7 +951,7 @@ export function TrayPopover({
                           type="button"
                           onClick={() => setConfirmUnbindAgentId(b.agentId)}
                           aria-label={t("tray.unbindAgentAria", { name: b.name })}
-                          className="btn btn-icon btn-secondary shrink-0 hover:border-rose-500/40 hover:text-rose-600 dark:hover:text-rose-400"
+                          className="btn btn-icon btn-ghost shrink-0 hover:text-rose-600 dark:hover:text-rose-400"
                         >
                           <Unlink className="h-3 w-3" aria-hidden="true" />
                         </button>
@@ -984,7 +981,7 @@ export function TrayPopover({
             )}
           </div>
         ) : (
-          <>
+          <div key="accounts" className="qwt-fade-in space-y-2.5">
             <BatchClaimBanner compact />
 
         {isInitializing ? (
@@ -1093,36 +1090,31 @@ export function TrayPopover({
                       return (
                         <div
                           key={acc.id}
-                          className={`surface-card surface-interactive p-2.5 ${
+                          className={`surface-card surface-interactive px-3 py-2.5 ${
                             acc.isActiveOnClient
-                              ? "border-emerald-500/45 ring-1 ring-emerald-500/15 dark:border-emerald-400/35"
+                              ? "qwt-rail-active bg-brand-500/[0.03] dark:bg-brand-400/[0.05]"
                               : isDisabled
                                 ? "opacity-75"
                                 : ""
                           }`}
                         >
+                          {/* 主行：账号标识 + 状态徽标 + 单行快捷操作 */}
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex min-w-0 items-center gap-1.5">
-                              {acc.isActiveOnClient && (
-                                <span
-                                  title={t("tray.localMountedAccount")}
-                                  className="h-2 w-2 shrink-0 rounded-full dot-success"
-                                />
-                              )}
                               <span
-                                title={accountDisplayLabel(acc, t, adapters)}
+                                title={`${accountDisplayLabel(acc, t, adapters)} · ${acc.uidMasked}`}
                                 className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100"
                               >
                                 {accountDisplayLabel(acc, t, adapters)}
                               </span>
                               {acc.latestQuota?.planName && (
-                                <span className="shrink-0 text-label-xs font-medium text-zinc-500 dark:text-zinc-400">
+                                <span className="shrink-0 text-label-xs text-zinc-500 dark:text-zinc-400">
                                   · {acc.latestQuota.planName}
                                 </span>
                               )}
                             </div>
 
-                            <div className="flex shrink-0 items-center gap-1">
+                            <div className="flex shrink-0 items-center gap-1.5">
                               {acc.status !== "active" || missingApiToken || missingLocal ? (
                                 <AccountStatusBadge
                                   status={acc.status}
@@ -1132,97 +1124,7 @@ export function TrayPopover({
                               ) : (
                                 supportsClaim && <ClaimStatusBadge status={effectiveClaim} />
                               )}
-                            </div>
-                          </div>
 
-                          {/* 额度水位条 */}
-                          {!missingApiToken && firstBucket ? (
-                            <div className="mt-2">
-                              <div className="flex items-center justify-between gap-2 text-label-xs">
-                                <span className="flex min-w-0 items-center gap-1">
-                                  <span className="truncate text-zinc-600 dark:text-zinc-400">
-                                    {firstBucket.label}
-                                  </span>
-                                  {pct !== null && !isQoderClaimed && !isQoderClaimBucket && (
-                                    <span className="shrink-0 font-semibold text-zinc-800 tabular-nums dark:text-zinc-200">
-                                      {t("card.remainingPct", { pct })}
-                                    </span>
-                                  )}
-                                </span>
-                                <span className="flex shrink-0 items-center gap-1">
-                                  {quotaStale && (
-                                    <span
-                                      className="badge badge-warn"
-                                      title={t("card.staleTitle")}
-                                    >
-                                      {t("tray.stale")}
-                                    </span>
-                                  )}
-                                  <span className="shrink-0 font-medium tabular-nums text-zinc-800 dark:text-zinc-200">
-                                    {isQoderClaimBucket || firstBucket.hasTotal === false ? (
-                                      <>
-                                        {formatCompactQuota(firstBucket.remaining)}{" "}
-                                        {firstBucket.unit}
-                                      </>
-                                    ) : firstBucket.unit === "%" ? (
-                                      <>{formatCompactQuota(firstBucket.remaining)}%</>
-                                    ) : (
-                                      <>
-                                        {formatCompactQuota(firstBucket.remaining)} /{" "}
-                                        {formatCompactQuota(firstBucket.total)} {firstBucket.unit}
-                                      </>
-                                    )}
-                                  </span>
-                                </span>
-                              </div>
-                              {pct !== null && (
-                                <div
-                                  role="progressbar"
-                                  aria-label={`${accountDisplayLabel(acc, t, adapters)} ${firstBucket.label}`}
-                                  aria-valuenow={pct}
-                                  aria-valuemin={0}
-                                  aria-valuemax={100}
-                                  className="meter mt-1"
-                                >
-                                  <div
-                                    className="meter-fill"
-                                    data-tone={
-                                      isQoderClaimed
-                                        ? "success"
-                                        : pct <= 15
-                                          ? "critical"
-                                          : pct <= 35
-                                            ? "low"
-                                            : undefined
-                                    }
-                                    style={{ width: `${pct}%` }}
-                                  />
-                                </div>
-                              )}
-                            </div>
-                          ) : missingApiToken ? (
-                            <div className="mt-1.5 flex items-center justify-between gap-2 text-label-xs text-amber-800 dark:text-amber-300">
-                              <span className="truncate">{t("tray.missingTokenHint")}</span>
-                              {onOpenMain && (
-                                <button
-                                  type="button"
-                                  onClick={() => onOpenMain({ nav: acc.toolId })}
-                                  className="inline-flex shrink-0 items-center gap-0.5 font-medium underline underline-offset-2 transition hover:text-amber-950 dark:hover:text-amber-200"
-                                >
-                                  {t("tray.goAuth")}
-                                  <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
-                                </button>
-                              )}
-                            </div>
-                          ) : null}
-
-                          {/* 底部操作行 */}
-                          <div className="mt-2 flex items-center justify-between gap-2 border-t border-zinc-200/70 pt-1.5 dark:border-zinc-800/70">
-                            <span className="truncate font-mono text-label-xs text-zinc-500 dark:text-zinc-400">
-                              {acc.uidMasked}
-                            </span>
-
-                            <div className="flex shrink-0 items-center gap-1.5">
                               {canInlineClaim && (
                                 <button
                                   type="button"
@@ -1252,8 +1154,8 @@ export function TrayPopover({
                                   {t("tray.unlinkedLocal")}
                                 </span>
                               ) : acc.isActiveOnClient ? (
-                                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-label-xs font-medium text-emerald-700 dark:text-emerald-300">
-                                  <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-label-xs font-medium text-brand-700 dark:text-brand-300">
+                                  <span className="qwt-node qwt-check-pop h-3 w-3 shrink-0" aria-hidden="true" />
                                   {t("tray.inUse")}
                                 </span>
                               ) : (
@@ -1275,6 +1177,87 @@ export function TrayPopover({
                               )}
                             </div>
                           </div>
+
+                          {/* 额度水位条 */}
+                          {!missingApiToken && firstBucket ? (
+                            <div className="mt-2">
+                              <div className="flex items-center justify-between gap-2 text-label-xs">
+                                <span className="flex min-w-0 items-center gap-1">
+                                  <span className="truncate text-zinc-500 dark:text-zinc-400">
+                                    {firstBucket.label}
+                                  </span>
+                                  {quotaStale && (
+                                    <span
+                                      className="badge badge-warn"
+                                      title={t("card.staleTitle")}
+                                    >
+                                      {t("tray.stale")}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="flex shrink-0 items-center gap-1.5 font-medium tabular-nums text-zinc-700 dark:text-zinc-300">
+                                  <span>
+                                    {isQoderClaimBucket || firstBucket.hasTotal === false ? (
+                                      <>
+                                        {formatCompactQuota(firstBucket.remaining)}{" "}
+                                        {firstBucket.unit}
+                                      </>
+                                    ) : firstBucket.unit === "%" ? (
+                                      <>{formatCompactQuota(firstBucket.remaining)}%</>
+                                    ) : (
+                                      <>
+                                        {formatCompactQuota(firstBucket.remaining)} /{" "}
+                                        {formatCompactQuota(firstBucket.total)} {firstBucket.unit}
+                                      </>
+                                    )}
+                                  </span>
+                                  {pct !== null && !isQoderClaimed && !isQoderClaimBucket && (
+                                    <span className="text-zinc-900 dark:text-zinc-100">
+                                      {t("card.remainingPct", { pct })}
+                                    </span>
+                                  )}
+                                </span>
+                              </div>
+                              {pct !== null && (
+                                <div
+                                  role="progressbar"
+                                  aria-label={`${accountDisplayLabel(acc, t, adapters)} ${firstBucket.label}`}
+                                  aria-valuenow={pct}
+                                  aria-valuemin={0}
+                                  aria-valuemax={100}
+                                  className="meter meter-sm mt-1"
+                                >
+                                  <div
+                                    className="meter-fill"
+                                    data-tone={
+                                      isQoderClaimed
+                                        ? "success"
+                                        : pct <= 15
+                                          ? "critical"
+                                          : pct <= 35
+                                            ? "low"
+                                            : undefined
+                                    }
+                                    style={{ transform: `scaleX(${Math.max(0, Math.min(100, pct)) / 100})` }}
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          ) : missingApiToken ? (
+                            <div className="mt-1.5 flex items-center justify-between gap-2 text-label-xs text-amber-800 dark:text-amber-300">
+                              <span className="truncate">{t("tray.missingTokenHint")}</span>
+                              {onOpenMain && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenMain({ nav: acc.toolId })}
+                                  className="inline-flex shrink-0 items-center gap-0.5 font-medium underline underline-offset-2 transition hover:text-amber-950 dark:hover:text-amber-200"
+                                >
+                                  {t("tray.goAuth")}
+                                  <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
+                          ) : null}
                         </div>
                       );
                     })}
@@ -1299,14 +1282,14 @@ export function TrayPopover({
             )}
           </>
         )}
-          </>
+          </div>
         )}
       </div>
 
       {/* 底部智能操作栏
           底色保持完全不透明、不使用 backdrop-filter：托盘窗口是 transparent 的，
           半透明 + backdrop 会渲染出不可控的色块（详见 index.css 的 .tray-panel 注释）。 */}
-      <footer className="flex shrink-0 items-center gap-2 border-t border-zinc-200/60 bg-white px-3.5 py-2.5 dark:border-white/[0.06] dark:bg-[var(--surface-sidebar)]">
+      <footer className="flex shrink-0 items-center gap-2 border-t border-zinc-200/70 bg-[var(--surface-card)] px-3.5 py-2.5 dark:border-white/[0.07] dark:bg-[var(--surface-sidebar)]">
         {trayTab === "pools" ? (
           <button
             type="button"
@@ -1344,7 +1327,7 @@ export function TrayPopover({
               }
             }}
             aria-label={t("tray.quitAria")}
-            className="btn btn-md btn-secondary shrink-0 gap-1 whitespace-nowrap"
+            className="btn btn-md btn-ghost shrink-0 gap-1 whitespace-nowrap text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
           >
             <Power className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             {t("tray.quit")}

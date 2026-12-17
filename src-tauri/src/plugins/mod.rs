@@ -181,7 +181,8 @@ mod e2e_tests {
         std::fs::create_dir_all(&tmp).unwrap();
 
         // 走真实安装路径：暂存 → 校验 → 落盘到 data_dir/plugins/<id>。
-        for rel in ["ingress/qoder", "egress/codex-sub"] {
+        // 遍历仓库内全部样例：漏掉某个样例会让它的 schema 漂移逃过 Rust 侧校验。
+        for rel in ["ingress/qoder", "egress/codex-sub", "ingress/zed"] {
             let staged = stage_dir_plugin(&plugin_repo.join(rel), &tmp, &HashSet::new()).unwrap();
             let committed = commit_staged_plugin(staged, &tmp).unwrap();
             assert!(
@@ -198,6 +199,7 @@ mod e2e_tests {
             .collect();
         assert!(ids.contains("qoder_ingress"), "应发现 qoder_ingress");
         assert!(ids.contains("codex_sub"), "应发现 codex_sub");
+        assert!(ids.contains("zed_ingress"), "应发现 zed_ingress");
 
         // 注册到全新注册表：不重新编译即可出现在启用列表并提供 profile。
         let mut reg = PluginRegistry::new_with_builtins();
@@ -206,6 +208,7 @@ mod e2e_tests {
         }
         assert!(reg.ingress_profile("qoder_ingress").is_some());
         assert!(reg.egress_profile("codex_sub").is_some());
+        assert!(reg.ingress_profile("zed_ingress").is_some());
         assert!(reg
             .list_enabled_ingress()
             .iter()

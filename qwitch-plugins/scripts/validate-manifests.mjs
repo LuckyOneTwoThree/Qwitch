@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
  *
  * 与 Rust 侧 `plugins::installer::validate_plugin_dir` 保持同一套硬约束：
  * - ID 必须是 `^[a-z0-9][a-z0-9_-]{0,63}$`；
- * - schemaVersion 为 2；
+ * - schemaVersion 必须与 Rust 常量 `plugins::MANIFEST_SCHEMA_VERSION` 一致；
  * - external 插件不得声明 `transport: builtin`；
  * - subprocess 必须声明 entry，且只允许受控解释器 / 插件目录内脚本；
  * - `minQwitchVersion` 必须是合法 semver；
@@ -28,6 +28,30 @@ const AUTH_METHODS = new Set(["webview_oauth", "local_import", "token_paste"]);
 const PLATFORMS = new Set(["macos", "windows", "linux"]);
 const ALLOWED_ENTRY_INTERPRETERS = new Set(["python3", "python", "node", "deno", "bun", "ruby"]);
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+
+/**
+ * 期望的 manifest schema 版本：以主仓 Rust 常量 `plugins::MANIFEST_SCHEMA_VERSION`
+ * 为唯一真相源，避免 Rust 升级 schema 后本脚本仍按旧版本放行。
+ * 插件仓库脱离主仓单独分发（找不到 Rust 源）时回退到基线值并告警。
+ */
+function readRustManifestSchemaVersion() {
+  const rustSource = resolve(ROOT, "..", "src-tauri", "src", "plugins", "mod.rs");
+  if (!existsSync(rustSource)) return { version: null, error: null };
+  const source = readFileSync(rustSource, "utf8");
+  const match = source.match(/pub const MANIFEST_SCHEMA_VERSION:\s*u32\s*=\s*(\d+)\s*;/);
+  if (!match) {
+    return {
+      version: null,
+      error: `无法从 ${rustSource} 解析 MANIFEST_SCHEMA_VERSION；若常量已重命名或移除，请同步更新本脚本`,
+    };
+  }
+  return { version: Number(match[1]), error: null };
+}
+const RUST_SCHEMA = readRustManifestSchemaVersion();
+const EXPECTED_SCHEMA_VERSION = RUST_SCHEMA.version ?? 2;
+if (RUST_SCHEMA.version === null && !RUST_SCHEMA.error) {
+  console.warn(`[warn] 未找到主仓 Rust 源码，schemaVersion 校验回退为 ${EXPECTED_SCHEMA_VERSION}`);
+}
 
 function toPosix(path) {
   return path.split(sep).join("/");
@@ -215,7 +239,11 @@ function validateManifest(pluginDir, relDir, errors) {
     return null;
   }
 
-  if (manifest.schemaVersion !== 2) fail(`schemaVersion 必须为 2，实际为 ${manifest.schemaVersion}`);
+  if (manifest.schemaVersion !== EXPECTED_SCHEMA_VERSION) {
+    fail(
+      `schemaVersion 必须为 ${EXPECTED_SCHEMA_VERSION}（与 Rust MANIFEST_SCHEMA_VERSION 一致），实际为 ${manifest.schemaVersion}`
+    );
+  }
   if (!isNonEmptyString(manifest.id) || !PLUGIN_ID.test(manifest.id)) {
     fail(`非法插件 ID: ${manifest.id}`);
   }
@@ -347,6 +375,7 @@ function validateRegistry(plugins, errors) {
 
 export function validateAll() {
   const errors = [];
+  if (RUST_SCHEMA.error) errors.push(RUST_SCHEMA.error);
   const pluginDirs = discoverPluginDirs();
   if (pluginDirs.length === 0) {
     errors.push("未发现任何插件目录（ingress/* 或 egress/*）");

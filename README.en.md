@@ -92,6 +92,7 @@ Desktop switching is transactional: stop client → encrypt & back up current se
 
 ### Local Gateway & Account Pools
 
+- **Routing plans (shared schemes)**: Pools are organized as **routing plans**—each plan bundles member tiers (primary / backup / fallback), model policies (enabled models, default and fallback models), and scheduling strategy (session affinity, cooldown, auto-refresh on 401, skip-active-account, and more). A plan can be shared by multiple Agents: each Agent binds to a plan, and rebinding or unbinding only affects that Agent—never the plan itself or other Agents.
 - **3-protocol translation**: OpenAI Chat, OpenAI Responses, and Anthropic Messages—with streaming, vision, and tool calls.
 - **11 built-in subscription tools**: All talk to upstreams via native Rust protocols with no third-party bridge (with strict compliance boundaries on Claude Pro/Max).
 - **Account pools**: Select accounts within the same tool by priority, remaining quota, or round-robin; session affinity keeps ongoing conversations on the same account to preserve upstream Prompt Cache.

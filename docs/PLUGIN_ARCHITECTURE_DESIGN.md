@@ -74,6 +74,8 @@ OpenCode/Magpie 的 npm 插件生态仅解决「获取 Token + 拦截 `fetch` �
 
 ### 3.1 决策 A：外部插件导入与卸载协议（支持目录 + `.zip` 压缩包 + 单文件 `.json`）
 
+**落地状态**：已落地。实现见 `src-tauri/src/plugins/installer.rs`（三轨导入、staging 与安全校验）、`src-tauri/src/commands/plugins.rs`（原生确认与信任票据）、`src-tauri/src/plugins/registry.rs`（注册与启用状态）。
+
 主仓已内置 `zip`（deflate）与 `rfd`（文件选择），**无需新增第三方依赖**即可直接落地三轨导入（依赖版本以 `src-tauri/Cargo.toml` 为准）：
 - **目录导入**：直接选择已解压的插件目录（适合开发者本地调试）。
 - **`.zip` 压缩包导入**：面向普通用户分发可执行（Layer 1）或带图标资源的插件包。
@@ -91,6 +93,8 @@ OpenCode/Magpie 的 npm 插件生态仅解决「获取 Token + 拦截 `fetch` �
    - 启动时自动兼容扫描旧目录 `<data_dir>/adapters/` 并提示/平滑迁移至 `<data_dir>/plugins/`。
 
 ### 3.2 决策 B：默认内置插件的生命周期（逻辑停用/隐藏 + 外部同 ID 热覆盖 + 一键恢复内置）
+
+**落地状态**：已落地。实现见 `src-tauri/src/plugins/registry.rs`（外部同 ID 热覆盖与恢复内置）、`src-tauri/src/commands/plugins.rs`（启停、覆盖快照与卸载还原）、`src-tauri/src/storage/plugins.rs`（`plugin_states` 持久化）。
 
 - **为什么不对默认插件做物理文件删除**：内置默认插件的代码逻辑编译在 Qwitch 主二进制内，若将默认插件强行拆成磁盘外部脚本，不仅会破坏 macOS 应用签名公证、引发 Windows 杀软对释放脚本的误报，还会导致主版本升级时难以同步内置修复。
 - **统一的插件管理体验**：

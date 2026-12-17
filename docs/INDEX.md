@@ -80,8 +80,12 @@
 - ~~README 的 Claude 桌面版配置路径写法含糊~~：补全为 `~/Library/Application Support/...`。
 - ~~`POOL_GATEWAY_PRD_UX.md` 与现状冲突~~：两条产品原则并入 `POOL_GATEWAY_DESIGN.md` §1.3，原文归档。
 
+**已完成（2026-12-17）**
+
+- ~~`docs/CORE_DESIGN.md` 手写 IPC 命令表~~：已收敛为 §5 真相源索引，不再手抄命令清单。
+- ~~`docs/PLUGIN_ARCHITECTURE_DESIGN.md` 决策 A/B 未标注状态~~：两节均已补「落地状态」标注。
+- ~~`README.md` / `README.en.md` 缺「路由方案（共享方案）」系统说明~~：中英均已补。
+
 **待办**
 
-1. `docs/CORE_DESIGN.md`：手写 IPC 命令表只覆盖一小部分注册命令。改为「完整清单以 `src-tauri/src/lib.rs` 的 `generate_handler!` 为准」，表格降级为核心分组；并补观测与插件相关表的职责说明。
-2. `docs/PLUGIN_ARCHITECTURE_DESIGN.md`：决策 A（导入/卸载协议）与决策 B（内置插件生命周期）均已落地，需逐节标注状态，否则读者无法区分设计与现状。
-3. `README.md` / `README.en.md`：尚无「路由方案（共享方案）」概念的系统说明，只有零散提及；补一小节并中英同步。
+当前无。新增或改名文档时请同步本索引。

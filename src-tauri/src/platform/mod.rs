@@ -363,6 +363,19 @@ fn is_fixed_drive(letter: char) -> bool {
 /// 用户很容易直接选中或粘贴 `Application` 目录；这里在目录内按白名单 exe 名解析，
 /// 避免把合法国路径误判成「可执行文件名不受支持」。macOS 同样兼容选中包含 `.app`
 /// 的上级目录；非白名单文件保持原样交给后续校验拒绝。
+/// 归一化用户输入的自定义客户端路径。
+///
+/// Windows 资源管理器「复制文件地址」会在路径两侧附带双引号；用户直接粘贴时
+/// 必须剥掉，否则会被 `is_absolute()` 或目录解析误判。
+pub fn normalize_client_path(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        trimmed[1..trimmed.len() - 1].trim()
+    } else {
+        trimmed
+    }
+}
+
 pub fn resolve_client_executable_candidate(tool_id: &str, path: &Path) -> PathBuf {
     if path.is_file() || !path.is_dir() {
         return path.to_path_buf();
@@ -484,6 +497,29 @@ pub fn canonical_client_executable(executable: &Path) -> Result<PathBuf, String>
     })
 }
 
+/// `%LOCALAPPDATA%` 下各已知产品的默认安装根目录。
+///
+/// 豆包工作等字节系桌面端默认安装到 `%LOCALAPPDATA%\<产品>\Application\<exe>`；
+/// 若信任目录里不包含 `<产品>` 目录，自动探测和自定义路径即便解析成功，也会在
+/// 复核阶段被当成「非受信任安装目录」而丢弃。产品目录名直接取自各厂商
+/// `ClientSpec`，与自动探测候选保持同一真相源。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_local_product_install_roots(local_app_data: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for provider in crate::providers::all() {
+        let Some(spec) = (provider.paths.client_spec)(provider.id) else {
+            continue;
+        };
+        for folder in spec.win_folder_names {
+            let root = local_app_data.join(folder);
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    roots
+}
+
 /// 无需用户确认的受信任安装根目录（目录白名单）。
 pub fn trusted_install_roots() -> Vec<PathBuf> {
     let mut allowed_roots: Vec<PathBuf> = Vec::new();
@@ -497,7 +533,11 @@ pub fn trusted_install_roots() -> Vec<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            allowed_roots.push(PathBuf::from(&local).join("Programs"));
+            let local = PathBuf::from(&local);
+            allowed_roots.push(local.join("Programs"));
+            // 豆包工作等桌面端默认安装到 `%LOCALAPPDATA%\<产品>\Application\<exe>`，
+            // 不在这里登记产品目录会导致自动探测到的路径在复核时被丢弃。
+            allowed_roots.extend(windows_local_product_install_roots(&local));
         }
         if let Some(pf) = std::env::var_os("ProgramFiles") {
             allowed_roots.push(PathBuf::from(pf));
@@ -1048,7 +1088,7 @@ impl NativePlatformHost {
             if let Some(map) = guard.as_ref() {
                 let raw = map
                     .get(tool_id)
-                    .map(|s| s.trim())
+                    .map(|s| normalize_client_path(s))
                     .filter(|s| !s.is_empty())?;
                 let path = resolve_client_executable_candidate(tool_id, Path::new(raw));
                 return (path.exists() && validate_client_executable(tool_id, &path).is_ok())
@@ -1078,7 +1118,7 @@ impl NativePlatformHost {
             .get("customClientPaths")
             .and_then(|m| m.get(tool_id))
             .and_then(|v| v.as_str())
-            .map(str::trim)
+            .map(normalize_client_path)
             .filter(|s| !s.is_empty())?;
         let path = resolve_client_executable_candidate(tool_id, Path::new(raw));
         if path.exists() && validate_client_executable(tool_id, &path).is_ok() {
@@ -2062,6 +2102,16 @@ impl PlatformHost for NativePlatformHost {
             }
             if let Some(pf86) = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from) {
                 program_roots.push(pf86);
+            }
+            // 与受信任安装根目录保持一致：非系统盘的 Program Files 也参与自动探测，
+            // 避免「自定义路径信任根已放行、自动探测却找不到」的同类漂移。
+            for extra in extra_program_files_roots(
+                ('A'..='Z').filter(|letter| is_fixed_drive(*letter)),
+                |path| path.is_dir(),
+            ) {
+                if !program_roots.contains(&extra) {
+                    program_roots.push(extra);
+                }
             }
             windows_client_candidates(&spec, local.as_deref(), &program_roots)
                 .into_iter()
@@ -3704,6 +3754,57 @@ mod client_executable_validation_tests {
                 .join("DoubaoWork")
                 .join("DoubaoWork.exe")
         ));
+    }
+
+    #[test]
+    fn workbuddy_ai_candidates_cover_both_shipped_windows_layouts() {
+        use super::{client_spec, windows_client_candidates, windows_local_product_install_roots};
+        let spec = client_spec("workbuddy_ai").expect("workbuddy_ai client spec");
+        let local = PathBuf::from("C:/Users/demo/AppData/Local");
+        let program_roots = vec![PathBuf::from("C:/Program Files")];
+        let candidates = windows_client_candidates(&spec, Some(&local), &program_roots);
+        assert!(candidates.contains(
+            &local
+                .join("Programs")
+                .join("WorkBuddyAI")
+                .join("WorkBuddyAI.exe")
+        ));
+        assert!(candidates.contains(
+            &local
+                .join("Programs")
+                .join("WorkBuddy AI")
+                .join("WorkBuddy AI.exe")
+        ));
+        let roots = windows_local_product_install_roots(&local);
+        assert!(roots.contains(&local.join("WorkBuddyAI")));
+        assert!(roots.contains(&local.join("WorkBuddy AI")));
+    }
+
+    #[test]
+    fn normalize_client_path_strips_windows_copy_as_path_quotes() {
+        use super::normalize_client_path;
+        assert_eq!(
+            normalize_client_path("  \"C:\\Users\\demo\\DoubaoWork\\Application\"  "),
+            "C:\\Users\\demo\\DoubaoWork\\Application"
+        );
+        assert_eq!(
+            normalize_client_path("C:\\Users\\demo\\DoubaoWork"),
+            "C:\\Users\\demo\\DoubaoWork"
+        );
+        assert_eq!(normalize_client_path("\"\"  "), "");
+    }
+
+    #[test]
+    fn local_appdata_product_roots_cover_doubaowork_default_install_layout() {
+        use super::windows_local_product_install_roots;
+        let local = PathBuf::from("C:/Users/demo/AppData/Local");
+        let roots = windows_local_product_install_roots(&local);
+        assert!(
+            roots.contains(&local.join("DoubaoWork")),
+            "必须信任 %LOCALAPPDATA%\\DoubaoWork，否则默认安装会被复核拒绝，实际: {roots:?}"
+        );
+        assert!(roots.contains(&local.join("WorkBuddy")));
+        assert!(roots.contains(&local.join("Trae CN")));
     }
 
     #[cfg(target_os = "macos")]

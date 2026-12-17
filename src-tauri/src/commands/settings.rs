@@ -158,6 +158,7 @@ enum ClientPathTrustStatus {
 /// 非法路径 → `ERR_CLIENT_PATH_INVALID`；名称/形态不符合 → `ERR_CLIENT_PATH_UNAVAILABLE`
 /// 包裹 `validate_client_executable_shape` 的具体原因。
 fn inspect_client_path_trust(tool: &str, raw_path: &str) -> Result<ClientPathTrustStatus, String> {
+    let raw_path = crate::platform::normalize_client_path(raw_path);
     let raw = std::path::Path::new(raw_path);
     if !raw.is_absolute() {
         return Err(format!("ERR_CLIENT_PATH_INVALID|{tool}: {raw_path}"));
@@ -197,7 +198,7 @@ pub async fn request_client_path_trust(
     path: String,
 ) -> Result<String, String> {
     let tool = tool_id.trim().to_string();
-    let raw_path = path.trim().to_string();
+    let raw_path = crate::platform::normalize_client_path(&path).to_string();
     if crate::platform::client_spec(&tool).is_none() {
         return Err(format!("ERR_CLIENT_PATH_UNSUPPORTED_TOOL|{tool}"));
     }
@@ -455,12 +456,17 @@ fn resolve_trusted_client_paths(
     let mut pending_tickets: Vec<(String, String, String)> = Vec::new();
 
     for (tool, raw) in requested_paths {
-        let trimmed = raw.trim();
+        let trimmed = crate::platform::normalize_client_path(raw);
         if trimmed.is_empty() {
             continue;
         }
         // 仅校验本次新增/修改的路径；历史失效路径不阻塞无关设置保存
-        if previous.custom_client_paths.get(tool).map(|p| p.trim()) == Some(trimmed) {
+        if previous
+            .custom_client_paths
+            .get(tool)
+            .map(|p| crate::platform::normalize_client_path(p))
+            == Some(trimmed)
+        {
             if let Some(existing) = previous.trusted_client_paths.get(tool) {
                 if !existing.trim().is_empty() {
                     resolved.insert(tool.clone(), existing.clone());
@@ -529,6 +535,9 @@ pub async fn save_app_settings(
         settings.gateway_port = previous.gateway_port.max(1024);
         // 自定义客户端路径：结构校验 + 白名单/用户显式信任判定（需票据的路径在
         // resolve 内校验并消费票据）；trusted_client_paths 完全由后端重算。
+        for raw in settings.custom_client_paths.values_mut() {
+            *raw = crate::platform::normalize_client_path(raw).to_string();
+        }
         let (resolved_client_paths, resolved_client_hashes) = resolve_trusted_client_paths(
             &previous,
             &settings.custom_client_paths,

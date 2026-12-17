@@ -118,7 +118,7 @@ pub(crate) fn resolve_client_executable(
     if let Some(custom) = settings
         .custom_client_paths
         .get(tool_id)
-        .map(|s| s.trim())
+        .map(|s| crate::platform::normalize_client_path(s))
         .filter(|s| !s.is_empty())
     {
         let p = crate::platform::resolve_client_executable_candidate(

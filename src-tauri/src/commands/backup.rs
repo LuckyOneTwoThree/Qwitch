@@ -194,14 +194,20 @@ pub async fn export_encrypted_backup(
         Ok(Ok(size)) => size,
         Ok(Err(e)) => {
             if freeze_after_export {
-                let _ = set_migration_frozen(&state.db, prev_frozen);
+                let _ = crate::storage::db_call(&state.db, move |db| {
+                    set_migration_frozen(db, prev_frozen).map_err(|err| err.to_string())
+                })
+                .await;
                 restore_gateway_if_needed(&app, &state, was_gateway_running).await;
             }
             return Err(e);
         }
         Err(e) => {
             if freeze_after_export {
-                let _ = set_migration_frozen(&state.db, prev_frozen);
+                let _ = crate::storage::db_call(&state.db, move |db| {
+                    set_migration_frozen(db, prev_frozen).map_err(|err| err.to_string())
+                })
+                .await;
                 restore_gateway_if_needed(&app, &state, was_gateway_running).await;
             }
             return Err(e);
@@ -214,7 +220,9 @@ pub async fn export_encrypted_backup(
         let _ = app.emit("qwitch://pool-workspace-updated", ());
         true
     } else {
-        is_migration_frozen(&state.db)
+        crate::storage::db_call(&state.db, |db| Ok::<_, String>(is_migration_frozen(db)))
+            .await
+            .unwrap_or(false)
     };
 
     Ok(ExportBackupResult {

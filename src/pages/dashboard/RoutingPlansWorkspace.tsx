@@ -24,10 +24,12 @@ import {
 import type { NavSection } from "./types";
 import {
   DEFAULT_PLAN_ID,
+  useCooldownBoundaryMs,
   useCooldownNowMs,
   usePoolPrototype,
 } from "../../context/usePoolPrototypeStore";
 import {
+  countPoolEnabledModels,
   formatScopedModelId,
   splitScopedModelId,
 } from "../../domain/poolDomain";
@@ -75,27 +77,19 @@ function isFlagshipModel(opt: ModelLike) {
   );
 }
 
-function countPoolEnabledModels(pool: AccountPool): number {
-  const enabledPolicies = new Set(
-    pool.modelPolicies.filter((mp) => mp.enabled).map((mp) => mp.modelId)
+function AccountCooldownBadge({ cooldownUntilMs }: { cooldownUntilMs?: number | null }) {
+  const nowMs = useCooldownNowMs();
+  const remainSec =
+    typeof cooldownUntilMs === "number" && cooldownUntilMs > nowMs
+      ? Math.ceil((cooldownUntilMs - nowMs) / 1000)
+      : 0;
+  if (remainSec <= 0) return null;
+  return (
+    <span className="badge badge-danger gap-0.5 font-mono tabular-nums">
+      <Flame className="h-2.5 w-2.5" aria-hidden="true" />
+      {remainSec}s
+    </span>
   );
-  const models = new Set<string>();
-  for (const m of pool.members) {
-    if (!m.enabled) continue;
-    for (const rawMid of m.supportedModels) {
-      const { toolId, modelId } = splitScopedModelId(rawMid);
-      const tid = toolId || m.toolId;
-      const scoped = formatScopedModelId(tid, modelId);
-      if (
-        enabledPolicies.has(rawMid) ||
-        enabledPolicies.has(scoped) ||
-        (!toolId && enabledPolicies.has(modelId))
-      ) {
-        models.add(scoped);
-      }
-    }
-  }
-  return models.size;
 }
 
 function getPoolActiveToolIds(pool: AccountPool): string[] {
@@ -441,7 +435,7 @@ export function RoutingPlansWorkspace({
   onNavigate,
 }: RoutingPlansWorkspaceProps) {
   const { t } = useI18n();
-  const nowMs = useCooldownNowMs();
+  const nowMs = useCooldownBoundaryMs();
   const {
     pools,
     agentBindings,
@@ -1479,10 +1473,6 @@ export function RoutingPlansWorkspace({
                       <div className="grid grid-cols-1 gap-2 @2xl:grid-cols-2">
                         {activeToolAccounts.map((acc, idx) => {
                           const isPrimary = idx === 0;
-                          const cooldownRemainSec =
-                            typeof acc.cooldownUntilMs === "number" && acc.cooldownUntilMs > nowMs
-                              ? Math.ceil((acc.cooldownUntilMs - nowMs) / 1000)
-                              : 0;
                           const quotaStr = localizedQuotaText(acc, t);
                           const orderLabel = String(idx + 1).padStart(2, "0");
                           const quotaPct =
@@ -1523,12 +1513,7 @@ export function RoutingPlansWorkspace({
                                         {t("agents.ui.activeOnClientBadge")}
                                       </span>
                                     )}
-                                    {cooldownRemainSec > 0 && (
-                                      <span className="badge badge-danger gap-0.5 font-mono tabular-nums">
-                                        <Flame className="h-2.5 w-2.5" aria-hidden="true" />
-                                        {cooldownRemainSec}s
-                                      </span>
-                                    )}
+                                    <AccountCooldownBadge cooldownUntilMs={acc.cooldownUntilMs} />
                                   </div>
                                   <div className="mt-1 flex flex-wrap items-center gap-2 text-label-xs text-zinc-500 dark:text-zinc-400">
                                     {acc.uidMasked && <span className="font-mono">{acc.uidMasked}</span>}

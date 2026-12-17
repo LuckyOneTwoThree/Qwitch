@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import {
   Sparkles,
   ScrollText,
@@ -495,14 +495,44 @@ export function LogsPanel({
       : (logStats?.activeCount ?? 0);
   const isFilteredEmpty = filteredLogs.length === 0 && scopeTotal > 0;
 
-  const toggleExpanded = (id: number) => {
+  const toggleExpanded = useCallback((id: number) => {
     setExpandedLogIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  };
+  }, []);
+
+  const handleArchiveOne = useCallback(
+    (id: number) => {
+      void archiveLogs({ scope: "active", ids: [id] });
+    },
+    [archiveLogs]
+  );
+
+  const handleUnarchiveOne = useCallback(
+    (id: number) => {
+      void unarchiveLogs({ scope: "archived", ids: [id] });
+    },
+    [unarchiveLogs]
+  );
+
+  const handleDeleteOne = useCallback(
+    (id: number) => {
+      setConfirmLogAction({
+        label: t("logs.deleteOneConfirmTitle"),
+        detail: t("logs.deleteSelectedConfirmDetail"),
+        danger: true,
+        run: async () => {
+          await deleteLogs({ scope: logScope, ids: [id] });
+        },
+      });
+    },
+    [deleteLogs, logScope, setConfirmLogAction, t]
+  );
+
+  const hasAnySelection = selectedLogIds.length > 0;
 
   return (
       <div data-view-root className="space-y-3">
@@ -557,199 +587,26 @@ export function LogsPanel({
                     </span>
                   </div>
                   <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                    {group.items.map((log) => {
-                      const actionMeta = ACTION_TYPE_META[log.actionType] ?? {
-                        style: "badge-neutral",
-                      };
-                      const actionLabel = getActionTypeLabel(log.actionType);
-                      const resultMeta = LOG_RESULT_META[log.resultStatus] ?? LOG_RESULT_META.skipped;
-                      const resultLabel =
-                        log.resultStatus === "success"
-                          ? t("logs.resultTagSuccess")
-                          : log.resultStatus === "skipped"
-                            ? t("logs.resultTagSkipped")
-                            : t("logs.resultTagFailed");
-                      const toolName = getToolBrandMeta(log.toolId, adapters).name;
-                      const renderedMessage = formatLogMessage(log, resolvedLocale);
-                      const isExpandable = renderedMessage.length > 96;
-                      const isExpanded = isExpandable && expandedLogIds.has(log.id);
-                      const checked = selectedLogIdSet.has(log.id);
-                      const createdDate = new Date(log.createdAt);
-                      const createdFull = formatDateTime(createdDate);
-                      const createdTime = formatTime(createdDate, {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                        second: "2-digit",
-                      });
-                      return (
-                        <div
-                          key={log.id}
-                          data-log-row
-                          className={`group flex flex-col gap-1.5 border-l-2 px-4 py-2.5 transition-colors @2xl:flex-row @2xl:items-center @2xl:gap-3 ${
-                            checked
-                              ? "border-l-brand-500 bg-brand-500/[0.06] dark:border-l-brand-400 dark:bg-brand-400/[0.08]"
-                              : log.resultStatus === "failed"
-                                ? "border-l-rose-500/75 bg-rose-500/[0.025] hover:bg-rose-500/[0.045] dark:border-l-rose-400/75 dark:bg-rose-500/[0.04]"
-                                : "border-l-transparent hover:bg-zinc-50/80 dark:hover:bg-zinc-800/40"
-                          }`}
-                        >
-                          {/* 第一段：时间（等宽定宽）——排障时先对时再读内容 */}
-                          <div className="flex min-w-0 items-center gap-2 @2xl:w-[156px] @2xl:shrink-0">
-                            <button
-                              type="button"
-                              role="checkbox"
-                              aria-checked={checked}
-                              onClick={() => toggleSelectLog(log.id)}
-                              className={`shrink-0 transition active:scale-95 ${
-                                checked || selectedLogIds.length > 0
-                                  ? "opacity-100"
-                                  : "opacity-45 group-hover:opacity-100 focus-visible:opacity-100"
-                              }`}
-                              aria-label={
-                                checked
-                                  ? t("logs.deselectOneAria")
-                                  : t("logs.selectOneAria")
-                              }
-                            >
-                              {checked ? (
-                                <CheckSquare className="h-3.5 w-3.5 text-brand-700 dark:text-brand-300" aria-hidden="true" />
-                              ) : (
-                                <Square className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" aria-hidden="true" />
-                              )}
-                            </button>
-                            <span
-                              title={createdFull}
-                              className="shrink-0 font-mono text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400"
-                            >
-                              {createdTime}
-                            </span>
-                          </div>
-
-                          {/* 第二段：级别 + 操作类型——徽标 + 状态点，颜色之外还有形状可辨 */}
-                          <div className="flex shrink-0 items-center gap-1.5 @2xl:w-[132px]">
-                            <span className={`badge shrink-0 gap-1 ${resultMeta.badge}`}>
-                              <span
-                                aria-hidden="true"
-                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${resultMeta.dot}`}
-                              />
-                              {resultLabel}
-                            </span>
-                            <span className={`badge shrink-0 ${actionMeta.style}`}>
-                              {actionLabel}
-                            </span>
-                          </div>
-
-                          {/* 第三段：来源 + 详情 */}
-                          <div className="flex min-w-0 flex-1 items-center gap-2">
-                            <span className="flex min-w-0 shrink-0 items-center gap-1.5">
-                              <ToolBrandIcon toolId={log.toolId} size="sm" decorative />
-                              <span className="max-w-[9rem] truncate text-meta font-medium text-zinc-600 dark:text-zinc-400">
-                                {toolName}
-                              </span>
-                            </span>
-                            {log.errorCode && (
-                              <span
-                                className={`badge shrink-0 font-mono ${
-                                  log.resultStatus === "failed"
-                                    ? "badge-danger"
-                                    : "badge-neutral"
-                                }`}
-                              >
-                                {log.errorCode}
-                              </span>
-                            )}
-                            {(() => {
-                              if (!isExpandable) {
-                                return (
-                                  <span
-                                    title={renderedMessage}
-                                    className="min-w-0 flex-1 break-words text-meta text-zinc-800 @2xl:truncate dark:text-zinc-200"
-                                  >
-                                    {renderedMessage}
-                                  </span>
-                                );
-                              }
-                              // 长日志：默认截断，点击展开原文；
-                              // aria-expanded 让读屏用户知道这条能不能展开。
-                              return (
-                                <button
-                                  type="button"
-                                  onClick={() => toggleExpanded(log.id)}
-                                  aria-expanded={isExpanded}
-                                  title={renderedMessage}
-                                  className={`min-w-0 flex-1 text-left text-meta text-zinc-800 transition-colors active:opacity-70 dark:text-zinc-200 ${
-                                    isExpanded
-                                      ? "whitespace-pre-wrap break-words"
-                                      : "line-clamp-2 @2xl:truncate"
-                                  }`}
-                                >
-                                  {renderedMessage}
-                                </button>
-                              );
-                            })()}
-                            {isExpandable && (
-                              <span
-                                aria-hidden="true"
-                                className="shrink-0 text-zinc-400 dark:text-zinc-500"
-                              >
-                                {isExpanded ? (
-                                  <ChevronUp className="h-3.5 w-3.5" />
-                                ) : (
-                                  <ChevronDown className="h-3.5 w-3.5" />
-                                )}
-                              </span>
-                            )}
-                          </div>
-
-                          {/* 行内操作：窄窗常驻（无 hover 环境），宽窗悬停/聚焦才显形 */}
-                          <div className="flex shrink-0 items-center justify-end gap-1 opacity-100 transition-opacity @2xl:opacity-0 @2xl:group-hover:opacity-100 @2xl:focus-within:opacity-100">
-                            {logScope === "active" ? (
-                              <button
-                                type="button"
-                                title={t("logs.archiveOneTitle")}
-                                aria-label={t("logs.archiveOneTitle")}
-                                onClick={() =>
-                                  void archiveLogs({ scope: "active", ids: [log.id] })
-                                }
-                                className="btn btn-xs btn-ghost shrink-0 p-1 hover:bg-zinc-200/70 hover:text-zinc-800 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
-                              >
-                                <Archive className="h-3.5 w-3.5" aria-hidden="true" />
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                title={t("logs.restoreOneTitle")}
-                                aria-label={t("logs.restoreOneTitle")}
-                                onClick={() =>
-                                  void unarchiveLogs({ scope: "archived", ids: [log.id] })
-                                }
-                                className="btn btn-xs btn-ghost shrink-0 p-1 hover:bg-zinc-200/70 hover:text-zinc-800 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
-                              >
-                                <ArchiveRestore className="h-3.5 w-3.5" aria-hidden="true" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              title={t("logs.deleteOneTitle")}
-                              aria-label={t("logs.deleteOneTitle")}
-                              onClick={() =>
-                                setConfirmLogAction({
-                                  label: t("logs.deleteOneConfirmTitle"),
-                                  detail: t("logs.deleteSelectedConfirmDetail"),
-                                  danger: true,
-                                  run: async () => {
-                                    await deleteLogs({ scope: logScope, ids: [log.id] });
-                                  },
-                                })
-                              }
-                              className="btn btn-xs btn-ghost shrink-0 p-1 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
+                    {group.items.map((log) => (
+                      <LogRow
+                        key={log.id}
+                        log={log}
+                        checked={selectedLogIdSet.has(log.id)}
+                        isExpanded={expandedLogIds.has(log.id)}
+                        hasAnySelection={hasAnySelection}
+                        logScope={logScope}
+                        adapters={adapters}
+                        resolvedLocale={resolvedLocale}
+                        formatDateTime={formatDateTime}
+                        formatTime={formatTime}
+                        t={t}
+                        onToggleSelect={toggleSelectLog}
+                        onToggleExpanded={toggleExpanded}
+                        onArchiveOne={handleArchiveOne}
+                        onUnarchiveOne={handleUnarchiveOne}
+                        onDeleteOne={handleDeleteOne}
+                      />
+                    ))}
                   </div>
                 </div>
               ))}
@@ -781,3 +638,192 @@ export function LogsPanel({
       </div>
   );
 }
+
+interface LogRowProps {
+  log: ActionLogItem;
+  checked: boolean;
+  isExpanded: boolean;
+  hasAnySelection: boolean;
+  logScope: "active" | "archived";
+  adapters: ReturnType<typeof useQwitch>["adapters"];
+  resolvedLocale: ReturnType<typeof useI18n>["resolvedLocale"];
+  formatDateTime: ReturnType<typeof useI18n>["formatDateTime"];
+  formatTime: ReturnType<typeof useI18n>["formatTime"];
+  t: ReturnType<typeof useI18n>["t"];
+  onToggleSelect: (id: number) => void;
+  onToggleExpanded: (id: number) => void;
+  onArchiveOne: (id: number) => void;
+  onUnarchiveOne: (id: number) => void;
+  onDeleteOne: (id: number) => void;
+}
+
+const LogRow = memo(function LogRow({
+  log,
+  checked,
+  isExpanded,
+  hasAnySelection,
+  logScope,
+  adapters,
+  resolvedLocale,
+  formatDateTime,
+  formatTime,
+  t,
+  onToggleSelect,
+  onToggleExpanded,
+  onArchiveOne,
+  onUnarchiveOne,
+  onDeleteOne,
+}: LogRowProps) {
+  const actionMeta = ACTION_TYPE_META[log.actionType] ?? {
+    style: "badge-neutral",
+  };
+  const actionLabel = getActionTypeLabel(log.actionType);
+  const resultMeta = LOG_RESULT_META[log.resultStatus] ?? LOG_RESULT_META.skipped;
+  const resultLabel =
+    log.resultStatus === "success"
+      ? t("logs.resultTagSuccess")
+      : log.resultStatus === "skipped"
+        ? t("logs.resultTagSkipped")
+        : t("logs.resultTagFailed");
+  const toolName = getToolBrandMeta(log.toolId, adapters).name;
+  const renderedMessage = formatLogMessage(log, resolvedLocale);
+  const isExpandable = renderedMessage.length > 96;
+  const expanded = isExpandable && isExpanded;
+  const createdDate = new Date(log.createdAt);
+  const createdFull = formatDateTime(createdDate);
+  const createdTime = formatTime(createdDate, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+
+  return (
+    <div
+      data-log-row
+      className={`group flex flex-col gap-1.5 border-l-2 px-4 py-2.5 transition-colors @2xl:flex-row @2xl:items-center @2xl:gap-3 ${
+        checked
+          ? "border-l-brand-500 bg-brand-500/[0.06] dark:border-l-brand-400 dark:bg-brand-400/[0.08]"
+          : log.resultStatus === "failed"
+            ? "border-l-rose-500/75 bg-rose-500/[0.025] hover:bg-rose-500/[0.045] dark:border-l-rose-400/75 dark:bg-rose-500/[0.04]"
+            : "border-l-transparent hover:bg-zinc-50/80 dark:hover:bg-zinc-800/40"
+      }`}
+    >
+      {/* 第一段：时间（等宽定宽）——排障时先对时再读内容 */}
+      <div className="flex min-w-0 items-center gap-2 @2xl:w-[156px] @2xl:shrink-0">
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={checked}
+          onClick={() => onToggleSelect(log.id)}
+          className={`shrink-0 transition active:scale-95 ${
+            checked || hasAnySelection
+              ? "opacity-100"
+              : "opacity-45 group-hover:opacity-100 focus-visible:opacity-100"
+          }`}
+          aria-label={checked ? t("logs.deselectOneAria") : t("logs.selectOneAria")}
+        >
+          {checked ? (
+            <CheckSquare className="h-3.5 w-3.5 text-brand-700 dark:text-brand-300" aria-hidden="true" />
+          ) : (
+            <Square className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" aria-hidden="true" />
+          )}
+        </button>
+        <span
+          title={createdFull}
+          className="shrink-0 font-mono text-label-xs tabular-nums text-zinc-500 dark:text-zinc-400"
+        >
+          {createdTime}
+        </span>
+      </div>
+
+      {/* 第二段：级别 + 操作类型——徽标 + 状态点，颜色之外还有形状可辨 */}
+      <div className="flex shrink-0 items-center gap-1.5 @2xl:w-[132px]">
+        <span className={`badge shrink-0 gap-1 ${resultMeta.badge}`}>
+          <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${resultMeta.dot}`} />
+          {resultLabel}
+        </span>
+        <span className={`badge shrink-0 ${actionMeta.style}`}>{actionLabel}</span>
+      </div>
+
+      {/* 第三段：来源 + 详情 */}
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <span className="flex min-w-0 shrink-0 items-center gap-1.5">
+          <ToolBrandIcon toolId={log.toolId} size="sm" decorative />
+          <span className="max-w-[9rem] truncate text-meta font-medium text-zinc-600 dark:text-zinc-400">
+            {toolName}
+          </span>
+        </span>
+        {log.errorCode && (
+          <span
+            className={`badge shrink-0 font-mono ${
+              log.resultStatus === "failed" ? "badge-danger" : "badge-neutral"
+            }`}
+          >
+            {log.errorCode}
+          </span>
+        )}
+        {!isExpandable ? (
+          <span
+            title={renderedMessage}
+            className="min-w-0 flex-1 break-words text-meta text-zinc-800 @2xl:truncate dark:text-zinc-200"
+          >
+            {renderedMessage}
+          </span>
+        ) : (
+          // 长日志：默认截断，点击展开原文；
+          // aria-expanded 让读屏用户知道这条能不能展开。
+          <button
+            type="button"
+            onClick={() => onToggleExpanded(log.id)}
+            aria-expanded={expanded}
+            title={renderedMessage}
+            className={`min-w-0 flex-1 text-left text-meta text-zinc-800 transition-colors active:opacity-70 dark:text-zinc-200 ${
+              expanded ? "whitespace-pre-wrap break-words" : "line-clamp-2 @2xl:truncate"
+            }`}
+          >
+            {renderedMessage}
+          </button>
+        )}
+        {isExpandable && (
+          <span aria-hidden="true" className="shrink-0 text-zinc-400 dark:text-zinc-500">
+            {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          </span>
+        )}
+      </div>
+
+      {/* 行内操作：窄窗常驻（无 hover 环境），宽窗悬停/聚焦才显形 */}
+      <div className="flex shrink-0 items-center justify-end gap-1 opacity-100 transition-opacity @2xl:opacity-0 @2xl:group-hover:opacity-100 @2xl:focus-within:opacity-100">
+        {logScope === "active" ? (
+          <button
+            type="button"
+            title={t("logs.archiveOneTitle")}
+            aria-label={t("logs.archiveOneTitle")}
+            onClick={() => onArchiveOne(log.id)}
+            className="btn btn-xs btn-ghost shrink-0 p-1 hover:bg-zinc-200/70 hover:text-zinc-800 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
+          >
+            <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            title={t("logs.restoreOneTitle")}
+            aria-label={t("logs.restoreOneTitle")}
+            onClick={() => onUnarchiveOne(log.id)}
+            className="btn btn-xs btn-ghost shrink-0 p-1 hover:bg-zinc-200/70 hover:text-zinc-800 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
+          >
+            <ArchiveRestore className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        )}
+        <button
+          type="button"
+          title={t("logs.deleteOneTitle")}
+          aria-label={t("logs.deleteOneTitle")}
+          onClick={() => onDeleteOne(log.id)}
+          className="btn btn-xs btn-ghost shrink-0 p-1 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+        >
+          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+});

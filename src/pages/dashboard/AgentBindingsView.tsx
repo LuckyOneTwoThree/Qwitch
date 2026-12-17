@@ -28,7 +28,7 @@ import type { NavSection } from "./types";
 import { useOptionalQwitch } from "../../context/QwitchContext";
 import {
   DEFAULT_PLAN_ID,
-  useCooldownNowMs,
+  useCooldownBoundaryMs,
   usePoolPrototype,
 } from "../../context/usePoolPrototypeStore";
 import {
@@ -37,7 +37,7 @@ import {
   buildLiveModelLabels,
   computeAgentExposedModels,
   computeExposedModelsByAgent,
-  formatScopedModelId,
+  countPoolEnabledModels,
   groupExposedModelsByVendor,
   splitScopedModelId,
 } from "../../domain/poolDomain";
@@ -101,29 +101,6 @@ function wireModelLabel(wireId: string): { text: string; full: string } {
   return { text: formatModelIdForDisplay(wireId), full: wireId };
 }
 
-function countPoolEnabledModels(pool: AccountPool): number {
-  const enabledPolicies = new Set(
-    pool.modelPolicies.filter((mp) => mp.enabled).map((mp) => mp.modelId)
-  );
-  const models = new Set<string>();
-  for (const m of pool.members) {
-    if (!m.enabled) continue;
-    for (const rawMid of m.supportedModels) {
-      const { toolId, modelId } = splitScopedModelId(rawMid);
-      const tid = toolId || m.toolId;
-      const scoped = formatScopedModelId(tid, modelId);
-      if (
-        enabledPolicies.has(rawMid) ||
-        enabledPolicies.has(scoped) ||
-        (!toolId && enabledPolicies.has(modelId))
-      ) {
-        models.add(scoped);
-      }
-    }
-  }
-  return models.size;
-}
-
 type WorkspaceMode = "agents" | "plans";
 type AgentRailFilter = "all" | "bound" | "attention";
 
@@ -150,7 +127,7 @@ export function AgentBindingsView({
 }) {
   const { t } = useI18n();
   const qwitchCtx = useOptionalQwitch();
-  const nowMs = useCooldownNowMs();
+  const nowMs = useCooldownBoundaryMs();
 
   const {
     gateway,

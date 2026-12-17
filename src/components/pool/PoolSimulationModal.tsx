@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { Modal } from "../ui/Modal";
-import { useCooldownNowMs, usePoolPrototype } from "../../context/usePoolPrototypeStore";
+import { useCooldownBoundaryMs, usePoolPrototype } from "../../context/usePoolPrototypeStore";
 import {
   MEMBER_TIER_META,
   WIRE_PROTOCOL_META,
@@ -50,7 +50,7 @@ export function PoolSimulationModal({
 }) {
   const { t, resolvedLocale } = useI18n();
   const titleId = useId();
-  const nowMs = useCooldownNowMs();
+  const nowMs = useCooldownBoundaryMs();
   const { pools, agentBindings, gateway, runPoolSimulation } = usePoolPrototype();
 
   const [agentId, setAgentId] = useState<TargetAgentId>(

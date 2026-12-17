@@ -414,43 +414,54 @@ async fn probe_account_models(
     tool_id: Option<&str>,
     stale_only: bool,
 ) -> ProbeRun {
-    let Ok(target_accounts) = state.db.list_accounts(None) else {
+    let account_id_filter = account_id.map(str::to_string);
+    let tool_id_filter = tool_id.map(str::to_string);
+    let master_key = state.master_key;
+    let Ok((targets, fresh_skipped, no_credential)) =
+        crate::storage::db_call(&state.db, move |db| {
+            let target_accounts = db.list_accounts(None).map_err(|e| e.to_string())?;
+            let cached = db.load_cached_models_map().unwrap_or_default();
+            let mut targets = Vec::new();
+            let mut fresh_skipped = 0usize;
+            let mut no_credential = 0usize;
+            for acc in target_accounts {
+                // 停用/移除插件的账号不再探测：外部插件会因此拉起子进程或发起上游请求。
+                if !crate::plugins::registry::global_is_plugin_enabled(&acc.tool_id) {
+                    continue;
+                }
+                if let Some(ref fid) = account_id_filter {
+                    if acc.id != *fid {
+                        continue;
+                    }
+                }
+                if let Some(ref tid) = tool_id_filter {
+                    if acc.tool_id != *tid {
+                        continue;
+                    }
+                }
+                if stale_only && cached.contains_key(&acc.id) {
+                    fresh_skipped += 1;
+                    continue;
+                }
+                let Ok((_, cred)) = db.get_account_credential(&master_key, &acc.id) else {
+                    no_credential += 1;
+                    continue;
+                };
+                targets.push((acc.id, acc.tool_id, cred));
+            }
+            Ok::<_, String>((targets, fresh_skipped, no_credential))
+        })
+        .await
+    else {
         return ProbeRun {
             results: Vec::new(),
             fresh_skipped: 0,
             no_credential: 0,
         };
     };
-    let cached = state.db.load_cached_models_map().unwrap_or_default();
 
-    let mut handles = Vec::new();
-    let mut fresh_skipped = 0usize;
-    let mut no_credential = 0usize;
-    for acc in target_accounts {
-        // 停用/移除插件的账号不再探测：外部插件会因此拉起子进程或发起上游请求。
-        if !crate::plugins::registry::global_is_plugin_enabled(&acc.tool_id) {
-            continue;
-        }
-        if let Some(fid) = account_id {
-            if acc.id != fid {
-                continue;
-            }
-        }
-        if let Some(tid) = tool_id {
-            if acc.tool_id != tid {
-                continue;
-            }
-        }
-        if stale_only && cached.contains_key(&acc.id) {
-            fresh_skipped += 1;
-            continue;
-        }
-        let Ok((_, cred)) = state.db.get_account_credential(&state.master_key, &acc.id) else {
-            no_credential += 1;
-            continue;
-        };
-        let aid = acc.id.clone();
-        let tid = acc.tool_id.clone();
+    let mut handles = Vec::with_capacity(targets.len());
+    for (aid, tid, cred) in targets {
         handles.push(tokio::spawn(async move {
             let discovered = crate::storage::model_discovery::probe_models_for_account(&cred).await;
             (aid, tid, discovered)

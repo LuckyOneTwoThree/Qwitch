@@ -1100,3 +1100,27 @@ export function createInitialAgentBindings(
     };
   });
 }
+
+/** 统计号池中当前已启用且至少有一名启用成员支持的去重模型数量。 */
+export function countPoolEnabledModels(pool: AccountPool): number {
+  const enabledPolicies = new Set(
+    pool.modelPolicies.filter((mp) => mp.enabled).map((mp) => mp.modelId)
+  );
+  const models = new Set<string>();
+  for (const m of pool.members) {
+    if (!m.enabled) continue;
+    for (const rawMid of m.supportedModels) {
+      const { toolId, modelId } = splitScopedModelId(rawMid);
+      const tid = toolId || m.toolId;
+      const scoped = formatScopedModelId(tid, modelId);
+      if (
+        enabledPolicies.has(rawMid) ||
+        enabledPolicies.has(scoped) ||
+        (!toolId && enabledPolicies.has(modelId))
+      ) {
+        models.add(scoped);
+      }
+    }
+  }
+  return models.size;
+}

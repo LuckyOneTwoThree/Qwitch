@@ -165,47 +165,82 @@ pub async fn test_api_provider_cmd(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .map(str::to_string)
     {
-        if let Ok(Some(provider)) = state.db.get_api_provider(pid) {
-            fallback_models = provider.manual_models;
-            probe_off_stored_base = !same_base_url(&provider.base_url, &input.base_url);
-        }
-        if let Ok(accounts) = state.db.list_accounts(Some(pid)) {
-            let requested_aid = input
-                .account_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-
-            // 优先匹配显式指定的 accountId；否则跳过 Disabled，选第一把非禁用 Key
-            let target_acc = if let Some(aid) = requested_aid {
-                accounts.iter().find(|a| a.id == aid)
-            } else {
-                accounts
-                    .iter()
-                    .find(|a| a.status != AccountStatus::Disabled)
-                    .or_else(|| accounts.first())
-            };
-
-            for acc in &accounts {
-                provider_account_ids.push(acc.id.clone());
+        let input_base_url = input.base_url.clone();
+        let requested_aid = input
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let master_key = state.master_key;
+        if let Ok((
+            loaded_fallback_models,
+            loaded_probe_off_stored_base,
+            loaded_provider_account_ids,
+            loaded_tested_account_id,
+            loaded_tested_account_status,
+            loaded_fallback_key,
+        )) = crate::storage::db_call(&state.db, move |db| {
+            let mut local_fallback_models = Vec::new();
+            let mut local_probe_off_stored_base = false;
+            if let Ok(Some(provider)) = db.get_api_provider(&pid) {
+                local_fallback_models = provider.manual_models;
+                local_probe_off_stored_base = !same_base_url(&provider.base_url, &input_base_url);
             }
-            if let Some(acc) = target_acc {
-                // 预演路径（表单里的 base_url 与库内不一致）只允许用表单里新填的 Key：
-                // 既不取库内凭据，也不把结果回写到这个账号上。
-                if !probe_off_stored_base {
-                    tested_account_id = Some(acc.id.clone());
-                    tested_account_status = Some(acc.status.clone());
-                    if let Ok((_, env)) =
-                        state.db.get_account_credential(&state.master_key, &acc.id)
-                    {
-                        if let CredentialPayload::Token { access_token, .. } = env.payload {
-                            if !access_token.trim().is_empty() {
-                                fallback_key = Some(access_token);
+            let mut local_provider_account_ids = Vec::new();
+            let mut local_tested_account_id = None;
+            let mut local_tested_account_status = None;
+            let mut local_fallback_key = None;
+            if let Ok(accounts) = db.list_accounts(Some(&pid)) {
+                // 优先匹配显式指定的 accountId；否则跳过 Disabled，选第一把非禁用 Key
+                let target_acc = if let Some(ref aid) = requested_aid {
+                    accounts.iter().find(|a| a.id == *aid)
+                } else {
+                    accounts
+                        .iter()
+                        .find(|a| a.status != AccountStatus::Disabled)
+                        .or_else(|| accounts.first())
+                };
+
+                for acc in &accounts {
+                    local_provider_account_ids.push(acc.id.clone());
+                }
+                if let Some(acc) = target_acc {
+                    // 预演路径（表单里的 base_url 与库内不一致）只允许用表单里新填的 Key：
+                    // 既不取库内凭据，也不把结果回写到这个账号上。
+                    if !local_probe_off_stored_base {
+                        local_tested_account_id = Some(acc.id.clone());
+                        local_tested_account_status = Some(acc.status.clone());
+                        if let Ok((_, env)) = db.get_account_credential(&master_key, &acc.id) {
+                            if let CredentialPayload::Token { access_token, .. } = env.payload {
+                                if !access_token.trim().is_empty() {
+                                    local_fallback_key = Some(access_token);
+                                }
                             }
                         }
                     }
                 }
+            }
+            Ok::<_, String>((
+                local_fallback_models,
+                local_probe_off_stored_base,
+                local_provider_account_ids,
+                local_tested_account_id,
+                local_tested_account_status,
+                local_fallback_key,
+            ))
+        })
+        .await
+        {
+            fallback_models = loaded_fallback_models;
+            probe_off_stored_base = loaded_probe_off_stored_base;
+            provider_account_ids = loaded_provider_account_ids;
+            tested_account_id = loaded_tested_account_id;
+            tested_account_status = loaded_tested_account_status;
+            if loaded_fallback_key.is_some() {
+                fallback_key = loaded_fallback_key;
             }
         }
     }
@@ -259,32 +294,38 @@ pub async fn test_api_provider_cmd(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .map(str::to_string)
     {
-        let _ = state.db.update_api_provider_test_result(
-            pid,
-            result.ok,
-            result.latency_ms,
-            result.error.as_deref(),
-        );
-        if let Some(ref aid) = tested_account_id {
-            if let Some(next_status) = next_account_status_after_probe(
+        let ok = result.ok;
+        let latency_ms = result.latency_ms;
+        let error = result.error.clone();
+        let next_status = tested_account_id.as_ref().and_then(|_| {
+            next_account_status_after_probe(
                 tested_account_status.clone(),
                 result.ok,
                 result.credential_rejected,
                 result.http_status,
-            ) {
-                let _ = state
-                    .db
-                    .update_account_status_if_not_disabled(aid, next_status);
+            )
+        });
+        let discovered_models = if result.ok && !result.discovered_models.is_empty() {
+            Some(result.discovered_models.clone())
+        } else {
+            None
+        };
+        let _ = crate::storage::db_call(&state.db, move |db| {
+            let _ =
+                db.update_api_provider_test_result(pid.as_str(), ok, latency_ms, error.as_deref());
+            if let (Some(aid), Some(status)) = (tested_account_id.as_deref(), next_status) {
+                let _ = db.update_account_status_if_not_disabled(aid, status);
             }
-        }
-        if result.ok && !result.discovered_models.is_empty() {
-            for aid in provider_account_ids {
-                let _ = state
-                    .db
-                    .save_cached_account_models(&aid, pid, &result.discovered_models);
+            if let Some(models) = discovered_models.as_deref() {
+                for aid in &provider_account_ids {
+                    let _ = db.save_cached_account_models(aid, &pid, models);
+                }
             }
-        }
+            Ok::<_, String>(())
+        })
+        .await;
         emit_api_provider_events(&app);
     }
 

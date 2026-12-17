@@ -430,9 +430,130 @@ const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
 
 const PoolPrototypeContext = createContext<PoolPrototypeContextValue | null>(null);
 const CooldownClockContext = createContext<number>(Date.now());
+const CooldownBoundaryContext = createContext<number>(Date.now());
 
 export function useCooldownNowMs(): number {
   return useContext(CooldownClockContext);
+}
+
+/** 只在冷却到期边界刷新（而非每秒跳动），供无需逐秒倒计时的视图订阅。 */
+export function useCooldownBoundaryMs(): number {
+  return useContext(CooldownBoundaryContext);
+}
+
+function CooldownClockProvider({
+  pools,
+  children,
+}: {
+  pools: AccountPool[];
+  children: React.ReactNode;
+}) {
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [boundaryMs, setBoundaryMs] = useState<number>(() => Date.now());
+
+  const nextExpiryMs = useMemo(() => {
+    let earliest: number | null = null;
+    for (const p of pools) {
+      for (const m of p.members) {
+        if (typeof m.cooldownUntilMs === "number" && m.cooldownUntilMs > boundaryMs) {
+          if (earliest === null || m.cooldownUntilMs < earliest) {
+            earliest = m.cooldownUntilMs;
+          }
+        }
+      }
+    }
+    return earliest;
+  }, [pools, boundaryMs]);
+
+  useEffect(() => {
+    if (nextExpiryMs === null) return;
+    let timer: number | null = null;
+    const schedule = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      const delay = Math.max(50, nextExpiryMs - Date.now() + 50);
+      timer = window.setTimeout(() => {
+        setBoundaryMs(Date.now());
+      }, delay);
+    };
+    const syncVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        if (timer !== null) {
+          window.clearTimeout(timer);
+          timer = null;
+        }
+      } else if (Date.now() >= nextExpiryMs) {
+        setBoundaryMs(Date.now());
+      } else {
+        schedule();
+      }
+    };
+    syncVisibility();
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", syncVisibility);
+    }
+    return () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", syncVisibility);
+      }
+    };
+  }, [nextExpiryMs]);
+
+  const hasActiveCooldown = useMemo(
+    () =>
+      pools.some((p) =>
+        p.members.some((m) => typeof m.cooldownUntilMs === "number" && m.cooldownUntilMs > nowMs)
+      ),
+    [pools, nowMs]
+  );
+
+  useEffect(() => {
+    if (!hasActiveCooldown) return;
+    let timer: number | null = null;
+    const startTimer = () => {
+      if (timer !== null) return;
+      timer = window.setInterval(() => {
+        setNowMs(Date.now());
+      }, 1000);
+    };
+    const stopTimer = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+    const syncVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        stopTimer();
+      } else {
+        setNowMs(Date.now());
+        startTimer();
+      }
+    };
+    syncVisibility();
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", syncVisibility);
+    }
+    return () => {
+      stopTimer();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", syncVisibility);
+      }
+    };
+  }, [hasActiveCooldown]);
+
+  return (
+    <CooldownBoundaryContext.Provider value={boundaryMs}>
+      <CooldownClockContext.Provider value={nowMs}>
+        {children}
+      </CooldownClockContext.Provider>
+    </CooldownBoundaryContext.Provider>
+  );
 }
 
 /** 勾选模型的合并窗口：窗口内同一 (agent, tool) 只下发一次写命令 */
@@ -600,7 +721,6 @@ export function PoolPrototypeProvider({
   );
   const [isWorkspaceReady, setIsWorkspaceReady] = useState<boolean>(showMock);
   const [hasWorkspaceSnapshot, setHasWorkspaceSnapshot] = useState<boolean>(showMock);
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [isRefreshingModels, setIsRefreshingModels] = useState<boolean>(false);
   const sessionAffinityRef = useRef<Record<string, string>>({});
   const gatewayRef = useRef<GatewayRuntimeState>(gateway);
@@ -625,49 +745,6 @@ export function PoolPrototypeProvider({
   const appliedSeqRef = useRef(0);
   const ensureInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
   const refreshingModelsRef = useRef(false);
-
-  const hasActiveCooldown = useMemo(
-    () =>
-      pools.some((p) =>
-        p.members.some((m) => typeof m.cooldownUntilMs === "number" && m.cooldownUntilMs > nowMs)
-      ),
-    [pools, nowMs]
-  );
-
-  useEffect(() => {
-    if (!hasActiveCooldown) return;
-    let timer: number | null = null;
-    const startTimer = () => {
-      if (timer !== null) return;
-      timer = window.setInterval(() => {
-        setNowMs(Date.now());
-      }, 1000);
-    };
-    const stopTimer = () => {
-      if (timer !== null) {
-        window.clearInterval(timer);
-        timer = null;
-      }
-    };
-    const syncVisibility = () => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-        stopTimer();
-      } else {
-        setNowMs(Date.now());
-        startTimer();
-      }
-    };
-    syncVisibility();
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", syncVisibility);
-    }
-    return () => {
-      stopTimer();
-      if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", syncVisibility);
-      }
-    };
-  }, [hasActiveCooldown]);
 
   const notify = useCallback(
     (msg: string, tone: ToastTone = "info") => {
@@ -918,10 +995,11 @@ export function PoolPrototypeProvider({
       }
       return;
     }
-    for (const key of Array.from(pendingModelWritesRef.current.keys())) {
-      modelWriteGenRef.current.set(key, (modelWriteGenRef.current.get(key) ?? 0) + 1);
-    }
-    for (const key of Array.from(modelWriteGenRef.current.keys())) {
+    const allKeys = new Set([
+      ...pendingModelWritesRef.current.keys(),
+      ...modelWriteGenRef.current.keys(),
+    ]);
+    for (const key of allKeys) {
       modelWriteGenRef.current.set(key, (modelWriteGenRef.current.get(key) ?? 0) + 1);
     }
     pendingModelWritesRef.current.clear();
@@ -2022,7 +2100,6 @@ export function PoolPrototypeProvider({
   const runPoolSimulation = useCallback(
     async (input: RunPoolSimulationInput): Promise<RunPoolSimulationResult> => {
       const now = Date.now();
-      setNowMs(now);
       const pool = pools.find((p) => p.id === input.poolId) ?? pools[0];
       const incomingProtocol = getAgentIncomingProtocol(input.agentId);
       if (!pool) {
@@ -3073,9 +3150,9 @@ export function PoolPrototypeProvider({
 
   return (
     <PoolPrototypeContext.Provider value={value}>
-      <CooldownClockContext.Provider value={nowMs}>
+      <CooldownClockProvider pools={pools}>
         {children}
-      </CooldownClockContext.Provider>
+      </CooldownClockProvider>
     </PoolPrototypeContext.Provider>
   );
 }

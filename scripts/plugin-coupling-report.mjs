@@ -20,10 +20,14 @@ const LINE_FILES = [
   ["src-tauri/src/providers/trae_cn/mod.rs", "providers/trae_cn/mod.rs"],
   ["src-tauri/src/providers/codearts/mod.rs", "providers/codearts/mod.rs"],
   ["src-tauri/src/providers/workbuddy/mod.rs", "providers/workbuddy/mod.rs"],
+  ["src-tauri/src/providers/workbuddy_ai/mod.rs", "providers/workbuddy_ai/mod.rs"],
   ["src-tauri/src/providers/lobsterai/mod.rs", "providers/lobsterai/mod.rs"],
   ["src-tauri/src/providers/qoder_cn/mod.rs", "providers/qoder_cn/mod.rs"],
   ["src-tauri/src/adapter/qoder_cosy.rs", "adapter/qoder_cosy.rs"],
   ["src-tauri/src/providers/minimax_code_cn/mod.rs", "providers/minimax_code_cn/mod.rs"],
+  ["src-tauri/src/providers/codex_sub/mod.rs", "providers/codex_sub/mod.rs"],
+  ["src-tauri/src/providers/claude_sub/mod.rs", "providers/claude_sub/mod.rs"],
+  ["src-tauri/src/providers/github_copilot/mod.rs", "providers/github_copilot/mod.rs"],
   ["src-tauri/src/adapter/external.rs", "adapter/external.rs"],
   ["src-tauri/src/adapter/mod.rs", "adapter/mod.rs"],
   ["src-tauri/src/adapter/common.rs", "adapter/common.rs"],
@@ -73,9 +77,9 @@ const FRONTEND_FILES = [
 ];
 
 const VENDOR_RE =
-  /"(trae_cn|workbuddy|qoder_cn|minimax_code_cn|lobsterai|doubaowork|codearts)"/g;
+  /"(trae_cn|workbuddy|workbuddy_ai|qoder_cn|minimax_code_cn|lobsterai|doubaowork|codearts|codex_sub|claude_sub|github_copilot)"/g;
 const AGENT_RE =
-  /(codex_desktop|claude_desktop|dsh|opencode|mimo|zcode|trae_cn|workbuddy|qoder_cn|minimax_code_cn|lobsterai|doubaowork|codearts)/g;
+  /(codex_desktop|claude_desktop|dsh|opencode|mimo|zcode|trae_cn|workbuddy|workbuddy_ai|qoder_cn|minimax_code_cn|lobsterai|doubaowork|codearts|codex_sub|claude_sub|github_copilot)/g;
 
 function read(rel) {
   return fs.readFileSync(path.join(ROOT, rel), "utf8");

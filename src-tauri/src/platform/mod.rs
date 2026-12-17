@@ -4328,6 +4328,33 @@ mod client_executable_validation_tests {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
 
+    /// 进程级全局信任缓存会被「已信任路径被篡改」用例改写，而 cargo test 默认并行执行：
+    /// 其他用例同时调用 `validate_client_executable` 时可能读到被改写的表，造成偶发失败。
+    /// 用一把测试内互斥锁串行化所有触达全局缓存的用例，并由 guard 的 Drop 无条件清空，
+    /// 保证断言 panic 时也不会把脏状态留给后续用例。
+    static TRUSTED_CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct TrustedCacheGuard<'a> {
+        _lock: std::sync::MutexGuard<'a, ()>,
+    }
+
+    impl Drop for TrustedCacheGuard<'_> {
+        fn drop(&mut self) {
+            super::sync_trusted_client_paths(&HashMap::new());
+            super::sync_trusted_client_path_hashes(&HashMap::new());
+        }
+    }
+
+    fn lock_trusted_cache() -> TrustedCacheGuard<'static> {
+        let guard = TRUSTED_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // 进入前先清空，隔离上一个用例可能留下的状态
+        super::sync_trusted_client_paths(&HashMap::new());
+        super::sync_trusted_client_path_hashes(&HashMap::new());
+        TrustedCacheGuard { _lock: guard }
+    }
+
     #[test]
     fn trusted_path_matches_requires_exact_canonical_path_per_tool() {
         use super::trusted_path_matches;
@@ -4616,6 +4643,7 @@ mod client_executable_validation_tests {
 
     #[test]
     fn rejects_paths_outside_trusted_install_roots_and_wrong_names() {
+        let _guard = lock_trusted_cache();
         // 指向系统二进制：名称不匹配即拒绝
         assert!(validate_client_executable("trae_cn", Path::new("/bin/sh")).is_err());
         assert!(validate_client_executable("workbuddy", Path::new("/bin/echo")).is_err());
@@ -4625,8 +4653,10 @@ mod client_executable_validation_tests {
             validate_client_executable("not_a_tool", Path::new("/Applications/X.app")).is_err()
         );
 
-        // 名称正确但不在受信任目录：拒绝
-        let tmp_app = std::env::temp_dir().join("Trae CN.app");
+        // 名称正确但不在受信任目录：拒绝（临时目录用唯一名，避免并发/残留目录互相干扰）
+        let tmp_app = std::env::temp_dir()
+            .join(format!("qwitch_untrusted_{}", uuid::Uuid::new_v4()))
+            .join("Trae CN.app");
         let _ = std::fs::create_dir_all(tmp_app.join("Contents/MacOS"));
         let _ = std::fs::write(tmp_app.join("Contents/MacOS/Trae CN"), b"#!/bin/sh\n");
         // /tmp 不在 /Applications、~/Applications 或 HOME 之下（macOS 上 /tmp 是 /private/tmp）
@@ -4639,6 +4669,7 @@ mod client_executable_validation_tests {
 
     #[test]
     fn rejects_home_downloads_symlink_bypass_and_tampered_trusted_path() {
+        let _guard = lock_trusted_cache();
         // 1. $HOME 下非 ~/Applications 目录不得自动入白名单
         if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
             let downloads_root = PathBuf::from(home).join("Downloads");
@@ -4732,8 +4763,6 @@ mod client_executable_validation_tests {
             assert!(err.starts_with("ERR_CLIENT_PATH_TRUST_CHANGED|"), "{err}");
         }
 
-        super::sync_trusted_client_paths(&std::collections::HashMap::new());
-        super::sync_trusted_client_path_hashes(&std::collections::HashMap::new());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4747,6 +4776,7 @@ mod client_executable_validation_tests {
 
     #[test]
     fn accepts_real_installed_clients_when_present() {
+        let _guard = lock_trusted_cache();
         // 白名单不得过严：本机真实安装的客户端必须通过校验
         let cases: &[(&str, &str)] = &[
             ("trae_cn", "/Applications/Trae CN.app"),

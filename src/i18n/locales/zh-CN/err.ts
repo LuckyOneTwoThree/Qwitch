@@ -236,7 +236,6 @@ export const errMessages = {
   "err.update_latest_unconfirmed": "无法确认最新版本，已中止自动安装：{detail}",
   "err.update_installer_download_failed": "下载安装包失败：{detail}",
   "err.update_installer_read_failed": "读取安装包失败：{detail}",
-  "err.update_temp_task_failed": "写入临时安装包任务失败：{detail}",
   "err.update_temp_write_failed": "写入临时安装包失败：{detail}",
   "err.update_open_download_page_failed": "打开下载页失败：{detail}",
   "err.update_hint_windows": "将下载官方安装包并启动安装程序，Qwitch 会退出以便覆盖安装。若出现 SmartScreen 提示，请选择「更多信息 → 仍要运行」。",

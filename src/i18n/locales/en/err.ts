@@ -236,7 +236,6 @@ export const errMessages = {
   "err.update_latest_unconfirmed": "Could not confirm the latest version; auto-install was aborted: {detail}",
   "err.update_installer_download_failed": "Failed to download the installer: {detail}",
   "err.update_installer_read_failed": "Failed to read the installer: {detail}",
-  "err.update_temp_task_failed": "Failed to write the temporary installer task: {detail}",
   "err.update_temp_write_failed": "Failed to write the temporary installer: {detail}",
   "err.update_open_download_page_failed": "Failed to open the download page: {detail}",
   "err.update_hint_windows": "Downloads and launches the official installer, then quits Qwitch to overwrite. If SmartScreen appears, choose More info → Run anyway.",

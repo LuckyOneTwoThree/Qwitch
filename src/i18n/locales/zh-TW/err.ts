@@ -236,7 +236,6 @@ export const errMessages = {
   "err.update_latest_unconfirmed": "無法確認最新版本，已中止自動安裝：{detail}",
   "err.update_installer_download_failed": "下載安裝包失敗：{detail}",
   "err.update_installer_read_failed": "讀取安裝包失敗：{detail}",
-  "err.update_temp_task_failed": "寫入暫存安裝包任務失敗：{detail}",
   "err.update_temp_write_failed": "寫入暫存安裝包失敗：{detail}",
   "err.update_open_download_page_failed": "開啟下載頁失敗：{detail}",
   "err.update_hint_windows": "將下載官方安裝包並啟動安裝程式，Qwitch 會結束以便覆蓋安裝。若出現 SmartScreen 提示，請選擇「更多資訊 → 仍要執行」。",

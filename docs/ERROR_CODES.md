@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 636 个错误码。
+共 635 个错误码。
 
 ## account
 
@@ -899,7 +899,6 @@
 | `update_sha256_mismatch` | 安装包 SHA256 校验失败，已中止自动安装 | Installer SHA256 verification failed; automatic install aborted |
 | `update_sha256sums_missing` | 发布资产缺少 SHA256SUMS.txt，已中止自动安装 | The release has no SHA256SUMS.txt; auto-install was aborted. |
 | `update_size_abnormal` | 安装包体积异常，已中止下载 | Abnormal installer size; download aborted |
-| `update_temp_task_failed` | 写入临时安装包任务失败：{detail} | Failed to write the temporary installer task: {detail} |
 | `update_temp_write_failed` | 写入临时安装包失败：{detail} | Failed to write the temporary installer: {detail} |
 | `update_url_invalid` | 更新地址无效：{detail} | Invalid update URL: {detail} |
 | `update_url_missing_host` | 更新地址缺少主机名 | The update URL is missing a host name. |

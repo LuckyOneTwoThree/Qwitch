@@ -2466,6 +2466,74 @@ mod tests {
     /// 回归（P1-1）：等待账号刷新单飞锁期间若导出/导入置位迁移冻结，
     /// 拿到 backup_rwlock.read() 与 refresh_lock 后必须复查并放弃刷新，
     /// 不得消费一次性 refresh_token。
+    /// 回归（锁序 + 冻结）：导出持有 backup_rwlock 写锁期间刷新在等读锁；
+    /// 等待期间置位冻结并释放写锁后，拿到读锁/refresh_lock 的刷新必须复查冻结并跳过，
+    /// 同时整个流程不得死锁。
+    #[tokio::test]
+    async fn batch_refresh_skips_when_freeze_set_while_waiting_for_backup_write_lock() {
+        let (db_path, db, key) = open_test_db();
+        let a1 = db
+            .upsert_account(&key, Some("a1"), &token_env("tool_f", "u1", "tok"))
+            .unwrap()
+            .id;
+
+        let refresh_calls = Arc::new(AtomicUsize::new(0));
+        let refresh_calls_inner = Arc::clone(&refresh_calls);
+        let mut adapter = MockAdapter::new("tool_f");
+        adapter.refresh_fn = StdMutex::new(Box::new(move |_| {
+            refresh_calls_inner.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        }));
+        let mut adapters: HashMap<String, Arc<dyn ToolAdapter>> = HashMap::new();
+        adapters.insert("tool_f".to_string(), Arc::new(adapter));
+
+        let gateway = Arc::new(crate::gateway::GatewayRuntime::new());
+        let backup_lock = Arc::new(tokio::sync::RwLock::new(()));
+        gateway.set_backup_rwlock(Arc::clone(&backup_lock));
+        let scheduler = Arc::new(AntiRiskScheduler::new());
+        scheduler.set_refresh_gate(Arc::clone(&gateway));
+
+        // 模拟导出持写锁：刷新任务会停在 backup_rwlock.read().await
+        let write_guard = backup_lock.write().await;
+        let scheduler_task = Arc::clone(&scheduler);
+        let db_task = Arc::clone(&db);
+        let adapters_task = adapters.clone();
+        let a1_task = a1.clone();
+        let handle = tokio::spawn(async move {
+            let sink = MockEventSink::default();
+            scheduler_task
+                .run_quota_refresh_batch_with_sink(
+                    &sink,
+                    &db_task,
+                    &key,
+                    &adapters_task,
+                    vec![a1_task],
+                    JitterConfig {
+                        min_ms: 0,
+                        max_ms: 0,
+                    },
+                )
+                .await
+                .unwrap();
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        crate::commands::set_migration_frozen(&db, true).unwrap();
+        drop(write_guard);
+        tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+            .await
+            .expect("等待备份写锁的刷新任务必须在写锁释放后继续完成，不能死锁")
+            .unwrap();
+
+        assert_eq!(
+            refresh_calls.load(Ordering::SeqCst),
+            0,
+            "等待备份写锁期间置位冻结后，拿到读锁时必须复查冻结并跳过 refresh_credential"
+        );
+
+        let _ = std::fs::remove_file(&db_path);
+    }
+
     #[tokio::test]
     async fn batch_refresh_rechecks_migration_freeze_after_acquiring_locks() {
         let (db_path, db, key) = open_test_db();

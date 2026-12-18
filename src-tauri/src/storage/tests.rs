@@ -2358,6 +2358,7 @@ fn trace_and_usage_write_acquires_lock_once() {
         duration_ms: 20,
         usage_source: crate::domain::UsageSource::Measured,
         cache_reported: true,
+        simulated: false,
         attempts: Vec::new(),
     };
 

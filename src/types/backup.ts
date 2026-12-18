@@ -41,6 +41,8 @@ export interface BackupPreviewReport {
   externalPluginHints: string[];
   backupGatewayPort: number | null;
   gatewayPortConflict: boolean;
+  includesLargeSnapshots?: boolean;
+  backupFileSizeBytes?: number;
 }
 
 export interface ApplyBackupResult {

@@ -386,6 +386,18 @@ export function ImportBackupModal({
 
           {/* 提示层：把「要用户做决定/需要注意」的事集中列出 */}
           <div className="space-y-2">
+            {(preview.includesLargeSnapshots ||
+              (preview.backupFileSizeBytes ?? 0) > 64 * 1024 * 1024) && (
+              <NoticeCard tone="warn" icon={<AlertTriangle className="h-4 w-4" aria-hidden="true" />}>
+                {t("backup.largeSnapshotImportWarn", {
+                  size: Math.max(
+                    1,
+                    Math.round((preview.backupFileSizeBytes ?? 0) / (1024 * 1024))
+                  ),
+                })}
+              </NoticeCard>
+            )}
+
             {preview.downgradedToCrossMachine && (
               <NoticeCard tone="warn" icon={<AlertTriangle className="h-4 w-4" aria-hidden="true" />}>
                 {t("backup.downgradedWarn")}

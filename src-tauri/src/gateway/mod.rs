@@ -1097,18 +1097,13 @@ impl GatewayRuntime {
             duration_ms: ttft_ms,
             usage_source: crate::domain::UsageSource::Estimated,
             cache_reported: false,
+            simulated: true,
             attempts,
         };
 
+        // 模拟只写一条可追溯的演练轨迹，不改动号池真实统计（today_requests / failover / 命中率），
+        // 避免演练把观测页与号池指标刷高。
         log_db_result("append_routing_trace", db.append_routing_trace(&trace));
-        log_db_result(
-            "increment_pool_stats",
-            db.increment_pool_stats(
-                &pool.id,
-                status == RoutingTraceStatus::FailoverSuccess,
-                cache_affinity_hit,
-            ),
-        );
 
         Ok(RunPoolSimulationResult {
             trace,

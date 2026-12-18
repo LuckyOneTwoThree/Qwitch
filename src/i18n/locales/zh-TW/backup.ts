@@ -18,6 +18,8 @@ export const backupMessages = {
   "backup.modeDisaster": "同機災備",
   "backup.modeDisasterDesc": "原樣保留本機快照，適合重灌系統前備份或本機防誤刪快照。",
   "backup.includeLargeSnapshots": "包含大體積用戶端快照（如豆包 Chromium Profile，可能超過百 MB）",
+  "backup.largeSnapshotExportHint": "大體積快照會讓備份檔案顯著變大，匯出/匯入時記憶體佔用與耗時都會上升；確認目標機器記憶體充足後再開啟。",
+  "backup.largeSnapshotImportWarn": "該備份包含大體積用戶端快照或體積較大（約 {size} MB），匯入解密時記憶體佔用較高，建議關閉其他佔用記憶體的應用後繼續。",
   "backup.freezeAfterExport": "匯出後凍結舊機，防止雙機同時續期互相踢下線",
   "backup.passphraseLabel": "加密口令（至少 8 位）",
   "backup.passphraseConfirmLabel": "確認口令",

@@ -8,7 +8,7 @@ use tauri::{AppHandle, Emitter, State};
 use zeroize::Zeroizing;
 
 use crate::storage::backup::{
-    decode_encrypted_backup_bytes, encode_encrypted_backup_bytes, write_backup_file_atomic,
+    decode_encrypted_backup_owned, encode_encrypted_backup_bytes, write_backup_file_atomic,
     ApplyBackupResult, BackupConflictStrategy, BackupError, BackupMode, BackupPreviewReport,
     ExportBackupResult, LARGE_SNAPSHOT_MAX_CIPHER_BYTES,
 };
@@ -134,11 +134,20 @@ pub async fn export_encrypted_backup(
             state.scheduler.acquire_exclusive_guard(),
         )
         .await
-        .map_err(|_| BackupError::LockTimeout.to_string())?;
+        .map_err(|_| {
+            crate::runtime_log::warn("backup", "export: wait exclusive scheduler guard timed out");
+            BackupError::LockTimeout.to_string()
+        })?;
         let _backup_write_guard =
             tokio::time::timeout(BACKUP_LOCK_WAIT_TIMEOUT, state.backup_rwlock.write())
                 .await
-                .map_err(|_| BackupError::LockTimeout.to_string())?;
+                .map_err(|_| {
+                    crate::runtime_log::warn(
+                        "backup",
+                        "export: wait backup_rwlock write timed out (in-flight refresh?)",
+                    );
+                    BackupError::LockTimeout.to_string()
+                })?;
         if state.switching_in_progress.load(Ordering::SeqCst) {
             return Err(BackupError::Busy.to_string());
         }
@@ -268,11 +277,15 @@ pub async fn preview_encrypted_backup(
     let current_port = state.gateway.runtime_state().port;
 
     tokio::task::spawn_blocking(move || -> Result<BackupPreviewReport, String> {
+        let file_size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let raw = read_backup_file_bounded(&path)?;
         let (header, payload) =
-            decode_encrypted_backup_bytes(&raw, pass.as_str()).map_err(|e| e.to_string())?;
-        db.preview_backup_payload(&master_key, &header, &payload, current_port)
-            .map_err(|e| e.to_string())
+            decode_encrypted_backup_owned(raw, pass.as_str()).map_err(|e| e.to_string())?;
+        let mut report = db
+            .preview_backup_payload(&master_key, &header, &payload, current_port)
+            .map_err(|e| e.to_string())?;
+        report.backup_file_size_bytes = file_size;
+        Ok(report)
     })
     .await
     .map_err(|e| format!("ERR_BACKUP_TASK_FAILED|{e}"))?
@@ -296,7 +309,7 @@ pub async fn apply_encrypted_backup(
     // 口令错误或文件损坏时绝不停止正在运行的网关，也不持排他锁跑 600k PBKDF2。
     let (header, payload) = tokio::task::spawn_blocking(move || {
         let raw = read_backup_file_bounded(&path)?;
-        decode_encrypted_backup_bytes(&raw, pass.as_str()).map_err(|e| e.to_string())
+        decode_encrypted_backup_owned(raw, pass.as_str()).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("ERR_BACKUP_TASK_FAILED|{e}"))??;
@@ -323,11 +336,20 @@ pub async fn apply_encrypted_backup(
             state.scheduler.acquire_exclusive_guard(),
         )
         .await
-        .map_err(|_| BackupError::LockTimeout.to_string())?;
+        .map_err(|_| {
+            crate::runtime_log::warn("backup", "import: wait exclusive scheduler guard timed out");
+            BackupError::LockTimeout.to_string()
+        })?;
         let _backup_write_guard =
             tokio::time::timeout(BACKUP_LOCK_WAIT_TIMEOUT, state.backup_rwlock.write())
                 .await
-                .map_err(|_| BackupError::LockTimeout.to_string())?;
+                .map_err(|_| {
+                    crate::runtime_log::warn(
+                        "backup",
+                        "import: wait backup_rwlock write timed out (in-flight refresh?)",
+                    );
+                    BackupError::LockTimeout.to_string()
+                })?;
         if state.switching_in_progress.load(Ordering::SeqCst) {
             return Err(BackupError::Busy.to_string());
         }

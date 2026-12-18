@@ -2956,8 +2956,8 @@ impl QwitchDatabase {
                 final_account_id, final_tool_id, final_model, status, cache_affinity_hit,
                 ttft_ms, total_tokens, input_tokens, output_tokens,
                 cache_read_tokens, cache_write_tokens, reasoning_tokens,
-                duration_ms, usage_source, attempts_json, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+                duration_ms, usage_source, attempts_json, created_at, is_simulation
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
             params![
                 trace.id,
                 trace.agent_id.as_str(),
@@ -2982,7 +2982,8 @@ impl QwitchDatabase {
                 trace.duration_ms as i64,
                 trace.usage_source.as_str(),
                 attempts_json_for_storage(&trace.attempts)?,
-                now
+                now,
+                trace.simulated as i64
             ],
         )?;
         static TRACE_INSERT_COUNT: std::sync::atomic::AtomicU64 =
@@ -3065,7 +3066,7 @@ impl QwitchDatabase {
                     cache_affinity_hit, ttft_ms, total_tokens,
                     input_tokens, output_tokens, cache_read_tokens,
                     cache_write_tokens, reasoning_tokens, duration_ms, usage_source,
-                    attempts_json
+                    attempts_json, is_simulation
              FROM gateway_request_logs
              ORDER BY id DESC
              LIMIT ?1",
@@ -3113,6 +3114,7 @@ impl QwitchDatabase {
                         &r.get::<_, String>(22)?,
                     ),
                     cache_reported: false,
+                    simulated: r.get::<_, i64>(24)? != 0,
                     attempts,
                 })
             })?
@@ -3854,6 +3856,60 @@ mod tests {
     /// 回归：流式请求的 trace 先按「成功」落库，上游中断时必须能改记失败并回填 attempts，
     /// 否则观测页会把被截断的请求统计成成功。
     #[test]
+    fn simulated_trace_flag_roundtrips_and_is_excluded_from_usage_backfill() {
+        let (db, _key, dir) = temp_db("simulated-trace");
+        let trace = RoutingTraceItem {
+            id: "tr-sim".into(),
+            timestamp: "10:00:00".into(),
+            agent_id: TargetAgentId::Opencode.into(),
+            pool_id: "pool-1".into(),
+            pool_name: "池".into(),
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            upstream_protocol: WireProtocolKind::OpenaiChat,
+            requested_model: "m".into(),
+            final_account_label: "A".into(),
+            final_account_id: "acc-1".into(),
+            final_tool_id: "trae_cn".into(),
+            final_model: "m".into(),
+            status: RoutingTraceStatus::Success,
+            cache_affinity_hit: false,
+            ttft_ms: 12,
+            total_tokens: 100,
+            input_tokens: 100,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            duration_ms: 100,
+            usage_source: crate::domain::UsageSource::Estimated,
+            cache_reported: false,
+            simulated: true,
+            attempts: vec![],
+        };
+        db.append_routing_trace(&trace).unwrap();
+        let listed = db.list_routing_traces(10).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].simulated, "模拟标记必须往返保留");
+
+        // 清掉回填标记并清空日聚合，再执行一次回填：模拟轨迹不得进入用量账本。
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("DELETE FROM gateway_usage_daily", []).unwrap();
+            conn.execute(
+                "DELETE FROM app_settings WHERE key = 'storage.usage_daily_backfilled'",
+                [],
+            )
+            .unwrap();
+            crate::storage::usage::backfill_usage_daily_from_logs(&conn).unwrap();
+            let daily_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM gateway_usage_daily", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(daily_count, 0, "模拟轨迹不得回填进用量日聚合");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn trace_status_can_be_downgraded_to_failed_after_stream_interruption() {
         let (db, _key, dir) = temp_db("trace-status");
         let trace = RoutingTraceItem {
@@ -3881,6 +3937,7 @@ mod tests {
             duration_ms: 0,
             usage_source: crate::domain::UsageSource::Unmeasured,
             cache_reported: false,
+            simulated: false,
             attempts: vec![RoutingAttempt {
                 account_label: "A".into(),
                 tool_id: "trae_cn".into(),

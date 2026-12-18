@@ -18,6 +18,8 @@ export const backupMessages = {
   "backup.modeDisaster": "Same-Machine Disaster Recovery",
   "backup.modeDisasterDesc": "Preserves local client snapshots as-is for OS reinstall or accidental deletion recovery.",
   "backup.includeLargeSnapshots": "Include large client snapshots (e.g., Doubao Chromium profile, may exceed 100 MB)",
+  "backup.largeSnapshotExportHint": "Large snapshots make the backup file much bigger and increase memory use and time for export/import; enable only when the target machine has enough RAM.",
+  "backup.largeSnapshotImportWarn": "This backup includes large client snapshots or is large (~{size} MB). Decryption during import uses significant memory; close other memory-heavy apps before continuing.",
   "backup.freezeAfterExport": "Freeze this machine after export to prevent rotating-token conflicts",
   "backup.passphraseLabel": "Passphrase (min 8 characters)",
   "backup.passphraseConfirmLabel": "Confirm Passphrase",

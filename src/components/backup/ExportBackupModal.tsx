@@ -188,15 +188,22 @@ export function ExportBackupModal({
             <span>{t("backup.freezeAfterExport")}</span>
           </label>
         ) : (
-          <label className="flex items-start gap-2 rounded-card border border-zinc-200 bg-zinc-50/70 px-3 py-2.5 text-xs text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/40 dark:text-zinc-300">
-            <input
-              type="checkbox"
-              className="mt-0.5 rounded border-zinc-400"
-              checked={includeLargeSnapshots}
-              onChange={(e) => setIncludeLargeSnapshots(e.target.checked)}
-            />
-            <span>{t("backup.includeLargeSnapshots")}</span>
-          </label>
+          <div className="space-y-1.5">
+            <label className="flex items-start gap-2 rounded-card border border-zinc-200 bg-zinc-50/70 px-3 py-2.5 text-xs text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/40 dark:text-zinc-300">
+              <input
+                type="checkbox"
+                className="mt-0.5 rounded border-zinc-400"
+                checked={includeLargeSnapshots}
+                onChange={(e) => setIncludeLargeSnapshots(e.target.checked)}
+              />
+              <span>{t("backup.includeLargeSnapshots")}</span>
+            </label>
+            {includeLargeSnapshots && (
+              <p className="px-1 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
+                {t("backup.largeSnapshotExportHint")}
+              </p>
+            )}
+          </div>
         )}
 
         <div className="space-y-2.5">

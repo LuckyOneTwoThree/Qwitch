@@ -421,6 +421,12 @@ pub struct BackupPreviewReport {
     pub external_plugin_hints: Vec<String>,
     pub backup_gateway_port: Option<u16>,
     pub gateway_port_conflict: bool,
+    /// 备份是否包含大体积客户端快照（用于导入前提示内存/耗时风险）。
+    #[serde(default)]
+    pub includes_large_snapshots: bool,
+    /// 备份文件字节数（由命令层填充，用于导入前提示大文件风险）。
+    #[serde(default)]
+    pub backup_file_size_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -494,6 +500,62 @@ fn max_limits(mode: BackupMode, includes_large_snapshots: bool) -> (usize, usize
     }
 }
 
+/// 带写入总量上限的 writer：边序列化边压缩，避免先把整份 JSON 物化到内存。
+struct BoundedJsonWriter<'a, W: Write> {
+    inner: &'a mut W,
+    written: usize,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl<W: Write> Write for BoundedJsonWriter<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.written.saturating_add(buf.len()) > self.limit {
+            self.exceeded = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "backup payload exceeds limit",
+            ));
+        }
+        let n = self.inner.write(buf)?;
+        self.written += n;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// 带解压总量上限的 reader：超限时返回 `InvalidData`，供上层映射为 PayloadTooLarge。
+struct BoundedReader<R: Read> {
+    inner: R,
+    read: u64,
+    limit: u64,
+}
+
+impl<R: Read> Read for BoundedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.read >= self.limit {
+            let mut probe = [0u8; 1];
+            if self.inner.read(&mut probe)? > 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "decompressed backup payload exceeds limit",
+                ));
+            }
+            return Ok(0);
+        }
+        let remaining = (self.limit - self.read).min(buf.len() as u64) as usize;
+        let n = self.inner.read(&mut buf[..remaining])?;
+        self.read += n as u64;
+        Ok(n)
+    }
+}
+
 /// 将 `BackupPayload` 编码并加密为 `.qwitch-backup` 二进制容器字节。
 pub fn encode_encrypted_backup_bytes(
     master_key: &[u8; 32],
@@ -542,11 +604,28 @@ pub fn encode_encrypted_backup_bytes(
         return Err(BackupError::HeaderTooLarge);
     }
 
-    let payload_json = Zeroizing::new(serde_json::to_vec(payload)?);
+    let (max_cipher, _) = max_limits(mode, includes_large_snapshots);
+    // 边序列化边压缩：不再先物化整份 payload JSON（大快照场景可省下数百 MB 峰值）。
+    // 写入上限取全局解压上限（1GiB），仅防异常构造撑爆内存；模式级 64MiB/1GiB
+    // 约束仍由解码端按 header 强制执行，保持既有 encode/decode 契约不变。
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
-    encoder
-        .write_all(&payload_json)
-        .map_err(|e| BackupError::Io(e.to_string()))?;
+    {
+        let mut writer = BoundedJsonWriter {
+            inner: &mut encoder,
+            written: 0,
+            limit: LARGE_SNAPSHOT_MAX_DECOMPRESSED_BYTES,
+            exceeded: false,
+        };
+        if let Err(e) = serde_json::to_writer(&mut writer, payload) {
+            return if writer.exceeded {
+                Err(BackupError::PayloadTooLarge)
+            } else if e.is_io() {
+                Err(BackupError::Io(e.to_string()))
+            } else {
+                Err(BackupError::Serde(e.to_string()))
+            };
+        }
+    }
     let mut compressed = Zeroizing::new(
         encoder
             .finish()
@@ -568,7 +647,6 @@ pub fn encode_encrypted_backup_bytes(
         .map_err(|_| BackupError::InvalidPassphraseOrCorrupted)?;
     compressed.zeroize();
 
-    let (max_cipher, _) = max_limits(mode, includes_large_snapshots);
     if ciphertext.len() > max_cipher {
         return Err(BackupError::PayloadTooLarge);
     }
@@ -585,8 +663,11 @@ pub fn encode_encrypted_backup_bytes(
 }
 
 /// 解密并校验 `.qwitch-backup` 二进制容器（带 Deflate 压缩炸弹上限保护）。
-pub fn decode_encrypted_backup_bytes(
-    raw: &[u8],
+///
+/// 拥有 `raw` 的版本：解密完成后立即清零原始密文缓冲，再以流式解压 + JSON 反序列化，
+/// 不再同时持有「密文 + 压缩缓冲 + 解压后整份 JSON + payload 结构」四份内存。
+pub fn decode_encrypted_backup_owned(
+    mut raw: Vec<u8>,
     passphrase: &str,
 ) -> Result<(BackupHeader, BackupPayload), BackupError> {
     if raw.len() < BACKUP_MAGIC.len() + 2 + 4 {
@@ -610,11 +691,10 @@ pub fn decode_encrypted_backup_bytes(
     if raw.len() < pos + header_len {
         return Err(BackupError::InvalidHeader("Truncated header".into()));
     }
-    let header_bytes = &raw[pos..pos + header_len];
+    let header_bytes = raw[pos..pos + header_len].to_vec();
     pos += header_len;
-    let ciphertext = &raw[pos..];
 
-    let header: BackupHeader = serde_json::from_slice(header_bytes)
+    let header: BackupHeader = serde_json::from_slice(&header_bytes)
         .map_err(|e| BackupError::InvalidHeader(e.to_string()))?;
     if header.schema_version > BACKUP_PAYLOAD_SCHEMA_VERSION {
         return Err(BackupError::SchemaTooNew);
@@ -637,7 +717,8 @@ pub fn decode_encrypted_backup_bytes(
 
     let (max_cipher, max_decompressed) =
         max_limits(header.backup_mode, header.includes_large_snapshots);
-    if ciphertext.len() > max_cipher {
+    let ciphertext_len = raw.len() - pos;
+    if ciphertext_len > max_cipher {
         return Err(BackupError::PayloadTooLarge);
     }
 
@@ -660,25 +741,41 @@ pub fn decode_encrypted_backup_bytes(
             .decrypt(
                 nonce,
                 Payload {
-                    msg: ciphertext,
-                    aad: header_bytes,
+                    msg: &raw[pos..],
+                    aad: &header_bytes,
                 },
             )
             .map_err(|_| BackupError::InvalidPassphraseOrCorrupted)?,
     );
+    // 解密完成即清零原始密文缓冲，后续流式解压/反序列化不再持有它。
+    raw.zeroize();
 
     let decoder = DeflateDecoder::new(std::io::Cursor::new(compressed.as_slice()));
-    let mut limited = decoder.take((max_decompressed as u64) + 1);
-    let mut decompressed = Zeroizing::new(Vec::new());
-    limited
-        .read_to_end(&mut decompressed)
-        .map_err(|_| BackupError::InvalidPassphraseOrCorrupted)?;
-    if decompressed.len() > max_decompressed {
-        return Err(BackupError::PayloadTooLarge);
-    }
-
-    let payload: BackupPayload = serde_json::from_slice(&decompressed)?;
+    let bounded = BoundedReader {
+        inner: decoder,
+        read: 0,
+        limit: max_decompressed as u64,
+    };
+    let payload: BackupPayload = match serde_json::from_reader(bounded) {
+        Ok(payload) => payload,
+        Err(e) if e.is_io() => {
+            let kind = e.io_error_kind();
+            if kind == Some(std::io::ErrorKind::InvalidData) {
+                return Err(BackupError::PayloadTooLarge);
+            }
+            return Err(BackupError::InvalidPassphraseOrCorrupted);
+        }
+        Err(e) => return Err(BackupError::Serde(e.to_string())),
+    };
     Ok((header, payload))
+}
+
+/// 解密并校验 `.qwitch-backup` 二进制容器（切片版本，兼容既有调用方与测试）。
+pub fn decode_encrypted_backup_bytes(
+    raw: &[u8],
+    passphrase: &str,
+) -> Result<(BackupHeader, BackupPayload), BackupError> {
+    decode_encrypted_backup_owned(raw.to_vec(), passphrase)
 }
 
 /// 原子写备份文件（同目录临时文件 + `sync_all()` + Unix `0o600` + `rename`）。
@@ -1724,6 +1821,8 @@ impl QwitchDatabase {
             external_plugin_hints: payload.external_plugin_hints.clone(),
             backup_gateway_port,
             gateway_port_conflict,
+            includes_large_snapshots: header.includes_large_snapshots,
+            backup_file_size_bytes: 0,
         })
     }
 

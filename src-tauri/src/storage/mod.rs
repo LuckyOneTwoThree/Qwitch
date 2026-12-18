@@ -35,7 +35,7 @@ const ISOLATED_OAUTH_MARKER_FILE: &str = "isolated_oauth.json";
 ///  2. **降级保护**：版本高于本构建时拒绝打开，避免旧代码写坏新结构的数据；
 ///  3. **未来有序迁移的锚点**：新增表结构/索引/启动期数据迁移时 +1，并在此登记
 ///     对应步骤，不要再只靠「CREATE IF NOT EXISTS + 幂等加列」堆叠。
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 /// 升级前快照最多保留几份（按修改时间淘汰更旧的）。
 const SCHEMA_SNAPSHOT_KEEP: usize = 3;
 /// 快照文件名前缀，便于扫描与淘汰。
@@ -723,6 +723,8 @@ impl QwitchDatabase {
             "ALTER TABLE gateway_request_logs ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE gateway_request_logs ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE gateway_request_logs ADD COLUMN usage_source TEXT NOT NULL DEFAULT 'unmeasured'",
+            // v3：标记路由演练轨迹，使其不进入用量账本回填。
+            "ALTER TABLE gateway_request_logs ADD COLUMN is_simulation INTEGER NOT NULL DEFAULT 0",
         ] {
             exec_add_column(&conn, col_sql)?;
         }

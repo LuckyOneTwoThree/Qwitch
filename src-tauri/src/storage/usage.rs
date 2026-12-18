@@ -280,7 +280,8 @@ pub(crate) fn backfill_usage_daily_from_logs(conn: &Connection) -> Result<(), St
                     pool_id, pool_name, agent_id, final_model, status, ttft_ms,
                     total_tokens, input_tokens, output_tokens, cache_read_tokens,
                     cache_write_tokens, reasoning_tokens, duration_ms, usage_source
-             FROM gateway_request_logs",
+             FROM gateway_request_logs
+             WHERE is_simulation = 0",
         )?;
         let rows = stmt
             .query_map([], |r| {
@@ -1699,6 +1700,7 @@ mod tests {
             duration_ms: 0,
             usage_source: UsageSource::Unmeasured,
             cache_reported: true,
+            simulated: false,
             attempts: vec![RoutingAttempt {
                 account_label: "TempAcc".into(),
                 tool_id: "trae_cn".into(),
@@ -1779,6 +1781,7 @@ mod tests {
             duration_ms: 500,
             usage_source: UsageSource::Measured,
             cache_reported: false,
+            simulated: false,
             attempts: vec![],
         };
         db.append_and_finalize_routing_trace(&trace).unwrap();
@@ -1820,6 +1823,7 @@ mod tests {
             duration_ms: 1300,
             usage_source: UsageSource::Measured,
             cache_reported: true,
+            simulated: false,
             attempts: vec![],
         };
         db.append_and_finalize_routing_trace(&trace).unwrap();
@@ -1857,6 +1861,7 @@ mod tests {
             duration_ms: 1000,
             usage_source: UsageSource::Estimated,
             cache_reported: false,
+            simulated: false,
             attempts: vec![],
         };
         db.append_and_finalize_routing_trace(&trace).unwrap();
@@ -1922,6 +1927,7 @@ mod tests {
             duration_ms: 0,
             usage_source: UsageSource::Estimated,
             cache_reported: false,
+            simulated: false,
             attempts: vec![],
         };
         db.append_and_finalize_routing_trace(&legacy_trace).unwrap();
@@ -1995,6 +2001,7 @@ mod tests {
             duration_ms: 0,
             usage_source: UsageSource::Unmeasured,
             cache_reported: false,
+            simulated: false,
             attempts: vec![],
         };
 

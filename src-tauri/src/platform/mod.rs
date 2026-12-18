@@ -854,7 +854,7 @@ pub fn client_executable_fingerprint(executable: &Path) -> Result<String, String
     let cache_key = (target.to_string_lossy().to_string(), meta.len(), mtime_ns);
     {
         if let Ok(guard) = fingerprint_cache_cell().read() {
-            if let Some(entry) = guard.as_ref() {
+            if let Some(entry) = guard.get(&cache_key.0) {
                 if entry.0 == cache_key {
                     return Ok(entry.1.clone());
                 }
@@ -876,23 +876,30 @@ pub fn client_executable_fingerprint(executable: &Path) -> Result<String, String
     }
     let hash = hex::encode(hasher.finalize());
     if let Ok(mut guard) = fingerprint_cache_cell().write() {
-        *guard = Some((cache_key, hash.clone()));
+        // 小容量缓存：多自定义客户端同时轮询时不互相挤出；超出上限淘汰最早插入项。
+        const MAX_FINGERPRINT_CACHE_ENTRIES: usize = 16;
+        if guard.len() >= MAX_FINGERPRINT_CACHE_ENTRIES {
+            if let Some(oldest) = guard.keys().next().cloned() {
+                guard.remove(&oldest);
+            }
+        }
+        guard.insert(cache_key.0.clone(), (cache_key, hash.clone()));
     }
     Ok(hash)
 }
 
-/// 最近一次指纹计算缓存：`((target, len, mtime_ns), sha256)`。
+/// 指纹计算缓存：`target path -> ((target, len, mtime_ns), sha256)`。
 ///
 /// 状态轮询（detect_client_status_batch / tray）会反复校验同一个已信任客户端，
 /// 大型 Electron 可执行文件每次全量读取数百 MB。仅在 (路径, 大小, mtime) 完全一致时
 /// 复用结果，文件被替换/篡改会立刻重算并触发既有 `ERR_CLIENT_PATH_TRUST_CHANGED`。
 type FingerprintCacheKey = (String, u64, u128);
-type FingerprintCacheEntry = Option<(FingerprintCacheKey, String)>;
-static FINGERPRINT_CACHE: std::sync::OnceLock<std::sync::RwLock<FingerprintCacheEntry>> =
+type FingerprintCacheMap = HashMap<String, (FingerprintCacheKey, String)>;
+static FINGERPRINT_CACHE: std::sync::OnceLock<std::sync::RwLock<FingerprintCacheMap>> =
     std::sync::OnceLock::new();
 
-fn fingerprint_cache_cell() -> &'static std::sync::RwLock<FingerprintCacheEntry> {
-    FINGERPRINT_CACHE.get_or_init(|| std::sync::RwLock::new(None))
+fn fingerprint_cache_cell() -> &'static std::sync::RwLock<FingerprintCacheMap> {
+    FINGERPRINT_CACHE.get_or_init(|| std::sync::RwLock::new(HashMap::new()))
 }
 
 /// 选出用于指纹的主二进制文件。

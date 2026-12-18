@@ -984,7 +984,6 @@ impl ClaudeSubAdapter {
         force: bool,
     ) -> Result<Option<CredentialEnvelope>, AdapterError> {
         let CredentialPayload::Token {
-            access_token: cur_at,
             expires_at: cur_exp,
             ..
         } = &cred.payload
@@ -1020,14 +1019,43 @@ impl ClaudeSubAdapter {
             return Ok(None);
         }
 
+        Ok(Self::pick_fresher_claude_candidate(
+            cred,
+            disk_env,
+            Utc::now().timestamp_millis(),
+        ))
+    }
+
+    fn pick_fresher_claude_candidate(
+        cred: &CredentialEnvelope,
+        mut disk_env: CredentialEnvelope,
+        now_ms: i64,
+    ) -> Option<CredentialEnvelope> {
+        let CredentialPayload::Token {
+            access_token: cur_at,
+            expires_at: cur_exp,
+            ..
+        } = &cred.payload
+        else {
+            return None;
+        };
         let CredentialPayload::Token {
             access_token: disk_at,
             expires_at: disk_exp,
             ..
         } = &disk_env.payload
         else {
-            return Ok(None);
+            return None;
         };
+
+        if disk_exp.is_some_and(|d| d <= now_ms + 60_000) {
+            return None;
+        }
+        if let (Some(c), Some(d)) = (*cur_exp, *disk_exp) {
+            if d <= c {
+                return None;
+            }
+        }
 
         let is_fresher = disk_at != cur_at
             || match (*cur_exp, *disk_exp) {
@@ -1036,11 +1064,11 @@ impl ClaudeSubAdapter {
                 _ => false,
             };
         if !is_fresher {
-            return Ok(None);
+            return None;
         }
         // 保留库内既有 UID，避免历史账号裂行
         disk_env.uid = cred.uid.clone();
-        Ok(Some(disk_env))
+        Some(disk_env)
     }
 }
 
@@ -1264,5 +1292,52 @@ mod tests {
             }
             _ => panic!("expected token payload"),
         }
+    }
+
+    #[test]
+    fn claude_reclaim_rejects_expired_or_older_disk_token() {
+        let now_ms = 2_000_000_000_000i64;
+        let cur = CredentialEnvelope {
+            tool_id: TOOL_ID.to_string(),
+            uid: "claude-account-z".to_string(),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::Token {
+                access_token: "cur-fresh".to_string(),
+                refresh_token: Some("rt-cur".to_string()),
+                expires_at: Some(now_ms + 3_600_000),
+                extra: HashMap::new(),
+            },
+        };
+        let expired_disk = CredentialEnvelope {
+            tool_id: TOOL_ID.to_string(),
+            uid: "claude-account-z".to_string(),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::Token {
+                access_token: "disk-old".to_string(),
+                refresh_token: Some("rt-old".to_string()),
+                expires_at: Some(now_ms - 60_000),
+                extra: HashMap::new(),
+            },
+        };
+        let fresher_disk = CredentialEnvelope {
+            tool_id: TOOL_ID.to_string(),
+            uid: "claude-account-z".to_string(),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::Token {
+                access_token: "disk-newer".to_string(),
+                refresh_token: Some("rt-newer".to_string()),
+                expires_at: Some(now_ms + 7_200_000),
+                extra: HashMap::new(),
+            },
+        };
+        assert!(
+            ClaudeSubAdapter::pick_fresher_claude_candidate(&cur, expired_disk, now_ms).is_none()
+        );
+        assert!(
+            ClaudeSubAdapter::pick_fresher_claude_candidate(&cur, fresher_disk, now_ms).is_some()
+        );
     }
 }

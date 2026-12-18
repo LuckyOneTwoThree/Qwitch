@@ -797,6 +797,52 @@ impl QoderAdapter {
         }
     }
 
+    fn token_exp_ms_opt(cred: &CredentialEnvelope) -> Option<i64> {
+        let jwt_exp_ms = |tok: &str| -> Option<i64> {
+            let payload_b64 = tok.trim().split('.').nth(1)?;
+            let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(payload_b64)
+                .or_else(|_| BASE64.decode(payload_b64))
+                .ok()?;
+            let claims: Value = serde_json::from_slice(&decoded).ok()?;
+            let exp = claims.get("exp").and_then(Value::as_i64)?;
+            Some(if exp < 10_000_000_000 {
+                exp.saturating_mul(1000)
+            } else {
+                exp
+            })
+        };
+        match &cred.payload {
+            CredentialPayload::Token {
+                access_token,
+                expires_at,
+                ..
+            } => expires_at
+                .map(|e| {
+                    if e < 10_000_000_000 {
+                        e.saturating_mul(1000)
+                    } else {
+                        e
+                    }
+                })
+                .or_else(|| jwt_exp_ms(access_token)),
+            CredentialPayload::LocalSnapshot { files } => files
+                .get("decrypted_expires_at.txt")
+                .and_then(|b64| BASE64.decode(b64).ok())
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .map(|e| {
+                    if e < 10_000_000_000 {
+                        e.saturating_mul(1000)
+                    } else {
+                        e
+                    }
+                })
+                .or_else(|| Self::extract_access_token_str(cred).and_then(|t| jwt_exp_ms(&t))),
+            _ => None,
+        }
+    }
+
     async fn try_reclaim_fresher_from_disk(
         &self,
         cred: &CredentialEnvelope,
@@ -816,6 +862,17 @@ impl QoderAdapter {
         let new_tok = Self::extract_access_token_str(&incoming)?;
         if cur_tok.as_deref() == Some(new_tok.as_str()) {
             return None;
+        }
+        let now_ms = Utc::now().timestamp_millis();
+        let cur_exp = Self::token_exp_ms_opt(cred);
+        let incoming_exp = Self::token_exp_ms_opt(&incoming);
+        if incoming_exp.is_some_and(|e| e <= now_ms + 60_000) {
+            return None;
+        }
+        if let (Some(c), Some(n)) = (cur_exp, incoming_exp) {
+            if n <= c {
+                return None;
+            }
         }
         Some(cred.merge_from(&incoming))
     }

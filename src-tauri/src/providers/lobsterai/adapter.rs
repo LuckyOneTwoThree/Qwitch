@@ -203,6 +203,25 @@ impl LobsterAiAdapter {
             .map(normalize_epoch_secs)
     }
 
+    fn effective_refresh_skew_secs(token: &str) -> i64 {
+        if let Some(claims) = Self::decode_jwt_claims(token) {
+            let exp = claims
+                .get("exp")
+                .and_then(int_field)
+                .map(normalize_epoch_secs);
+            let iat = claims
+                .get("iat")
+                .and_then(int_field)
+                .map(normalize_epoch_secs);
+            if let (Some(e), Some(i)) = (exp, iat) {
+                if e > i {
+                    return ((e - i) / 3).clamp(60, REFRESH_SKEW_SECS);
+                }
+            }
+        }
+        10 * 60
+    }
+
     fn extract_tokens(cred: &CredentialEnvelope) -> Result<LobsterTokens, AdapterError> {
         match &cred.payload {
             CredentialPayload::Token {
@@ -897,6 +916,21 @@ impl LobsterAiAdapter {
         if incoming_tokens.access_token == cur_access_token {
             return None;
         }
+        let now_secs = Utc::now().timestamp();
+        let cur_exp = Self::extract_tokens(cred)
+            .ok()
+            .and_then(|t| t.expires_at.or_else(|| Self::jwt_exp_secs(&t.access_token)));
+        let incoming_exp = incoming_tokens
+            .expires_at
+            .or_else(|| Self::jwt_exp_secs(&incoming_tokens.access_token));
+        if incoming_exp.is_some_and(|e| e <= now_secs + 60) {
+            return None;
+        }
+        if let (Some(c), Some(n)) = (cur_exp, incoming_exp) {
+            if n <= c {
+                return None;
+            }
+        }
         Some(cred.merge_from(&incoming))
     }
 
@@ -975,7 +1009,8 @@ impl LobsterAiAdapter {
                 .or_else(|| Self::jwt_exp_secs(&tokens.access_token));
             let now_secs = Utc::now().timestamp();
             if let Some(exp) = exp_secs {
-                if exp - now_secs > REFRESH_SKEW_SECS {
+                let skew = Self::effective_refresh_skew_secs(&tokens.access_token);
+                if exp - now_secs > skew {
                     return Ok(None);
                 }
             } else {
@@ -2704,6 +2739,53 @@ mod tests {
         assert_eq!(
             disk_tokens_after["refreshToken"].as_str(),
             Some("rt-rotated-new")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn try_reclaim_ignores_older_or_expired_disk_token() {
+        let root =
+            std::env::temp_dir().join(format!("qwitch_lobster_no_downgrade_{}", Uuid::new_v4()));
+        let host: Arc<dyn PlatformHost> = Arc::new(DummyHost { root: root.clone() });
+        let scoped: Arc<dyn PlatformHost> = Arc::new(ScopedPlatformHost::new(
+            Arc::clone(&host),
+            "lobsterai",
+            root.join("client"),
+        ));
+
+        let now = Utc::now().timestamp();
+        let disk_old_at = make_jwt(serde_json::json!({ "sub": "7002", "exp": now - 600 }));
+        let cur_fresh_at = make_jwt(serde_json::json!({ "sub": "7002", "exp": now + 3600 }));
+        let _ = seed_lobster_sqlite(
+            &root.join("client"),
+            Some(&serde_json::json!({
+                "accessToken": disk_old_at,
+                "refreshToken": "rt-disk-expired"
+            })),
+            Some(&serde_json::json!({
+                "id": 7002,
+                "nickname": "旧盘龙虾"
+            })),
+        );
+        let adapter = LobsterAiAdapter::new().with_host(Arc::clone(&scoped));
+        let cur_cred = LobsterAiAdapter::build_envelope(
+            cur_fresh_at.clone(),
+            Some("rt-db-fresh".into()),
+            Some(&serde_json::json!({ "id": 7002, "nickname": "库新龙虾" })),
+        )
+        .unwrap();
+        assert!(adapter
+            .try_reclaim_fresher_from_disk(&cur_cred, &cur_fresh_at)
+            .await
+            .is_none());
+
+        // 短寿命 JWT 的 skew 会被夹紧在 TTL/3 内，不会每次都触发刷新
+        let short_jwt = make_jwt(serde_json::json!({ "iat": now, "exp": now + 900 }));
+        assert_eq!(
+            LobsterAiAdapter::effective_refresh_skew_secs(&short_jwt),
+            300
         );
 
         let _ = std::fs::remove_dir_all(&root);

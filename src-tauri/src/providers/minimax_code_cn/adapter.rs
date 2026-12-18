@@ -948,6 +948,18 @@ impl MiniMaxAdapter {
         let disk_tokens = Self::pick_auth_record(&auth_json).and_then(Self::tokens_from_record)?;
         let cur_tokens = Self::tokens_from_cred(cred)?;
 
+        let now_ms = Utc::now().timestamp_millis();
+        if disk_tokens
+            .expires_at_ms
+            .is_some_and(|exp| exp <= now_ms + 60_000)
+        {
+            return None;
+        }
+        if let (Some(c), Some(d)) = (cur_tokens.expires_at_ms, disk_tokens.expires_at_ms) {
+            if d <= c {
+                return None;
+            }
+        }
         let is_fresher = disk_tokens.access_token != cur_tokens.access_token
             || disk_tokens.refresh_token != cur_tokens.refresh_token
             || match (cur_tokens.expires_at_ms, disk_tokens.expires_at_ms) {
@@ -956,12 +968,6 @@ impl MiniMaxAdapter {
                 _ => false,
             };
         if !is_fresher {
-            return None;
-        }
-        let now_ms = Utc::now().timestamp_millis();
-        if disk_tokens.expires_at_ms.is_some_and(|exp| exp <= now_ms)
-            && disk_tokens.refresh_token == cur_tokens.refresh_token
-        {
             return None;
         }
 

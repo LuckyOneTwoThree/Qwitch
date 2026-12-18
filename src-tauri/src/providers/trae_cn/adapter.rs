@@ -1375,6 +1375,17 @@ impl TraeAdapter {
         if cur_tok.as_deref() == Some(new_tok.as_str()) {
             return None;
         }
+        let now_secs = Utc::now().timestamp();
+        let cur_exp = Self::token_exp_secs(cred);
+        let incoming_exp = Self::token_exp_secs(&incoming);
+        if incoming_exp.is_some_and(|e| e <= now_secs + 60) {
+            return None;
+        }
+        if let (Some(c), Some(n)) = (cur_exp, incoming_exp) {
+            if n <= c {
+                return None;
+            }
+        }
         Some(cred.merge_from(&incoming))
     }
 
@@ -3943,6 +3954,46 @@ mod tests {
             "写回磁盘后仍必须是客户端刚轮换出的新 refreshToken"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn reclaim_skips_expired_disk_token() {
+        let dir = std::env::temp_dir().join(format!("qwitch_trae_old_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let disk_entry = TraeAdapter::encrypt_tc_string(
+            &serde_json::json!({
+                "token": "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE1MDAwMDAwMDB9.old",
+                "refreshToken": "rt-disk-expired",
+                "userId": "3704729780097880",
+                "account": { "username": "alice" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(STORAGE_JSON),
+            serde_json::json!({ PRIMARY_AUTH_KEY: disk_entry }).to_string(),
+        )
+        .unwrap();
+        let cur_cred = CredentialEnvelope {
+            tool_id: "trae_cn".to_string(),
+            uid: "3704729780097880".to_string(),
+            display_name: Some("alice".to_string()),
+            display_email: None,
+            payload: CredentialPayload::Token {
+                access_token: "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE5MDAwMDAwMDB9.fresh".to_string(),
+                refresh_token: Some("rt-cur".to_string()),
+                expires_at: Some(1_900_000_000),
+                extra: HashMap::new(),
+            },
+        };
+        let host = Arc::new(TestHost(dir.clone()));
+        let adapter = TraeAdapter::with_host(true, host);
+        assert!(adapter
+            .try_reclaim_fresher_from_disk(&cur_cred)
+            .await
+            .is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

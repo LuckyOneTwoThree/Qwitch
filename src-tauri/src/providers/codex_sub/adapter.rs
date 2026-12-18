@@ -197,6 +197,15 @@ impl CodexSubAdapter {
         }
         let cur_parts = token_parts(cred).ok()?;
         let disk_parts = token_parts(&disk_env).ok()?;
+        let now_ms = Utc::now().timestamp_millis();
+        if disk_parts.expires_at.is_some_and(|d| d <= now_ms + 60_000) {
+            return None;
+        }
+        if let (Some(c), Some(d)) = (cur_parts.expires_at, disk_parts.expires_at) {
+            if d <= c {
+                return None;
+            }
+        }
         let is_fresher = disk_parts.access_token != cur_parts.access_token
             || disk_parts.refresh_token != cur_parts.refresh_token
             || match (cur_parts.expires_at, disk_parts.expires_at) {
@@ -862,9 +871,10 @@ mod tests {
         )
         .expect("other");
 
-        let reclaimed = CodexSubAdapter::pick_fresher_codex_candidate(&old_env, new_env)
+        let reclaimed = CodexSubAdapter::pick_fresher_codex_candidate(&old_env, new_env.clone())
             .expect("should reclaim fresher token for same uid");
         assert_eq!(token_parts(&reclaimed).unwrap().refresh_token, Some("rt-2"));
-        assert!(CodexSubAdapter::pick_fresher_codex_candidate(&old_env, other_env).is_none());
+        assert!(CodexSubAdapter::pick_fresher_codex_candidate(&new_env, old_env).is_none());
+        assert!(CodexSubAdapter::pick_fresher_codex_candidate(&new_env, other_env).is_none());
     }
 }

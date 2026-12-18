@@ -826,6 +826,7 @@ pub(super) fn parse_upstream_response_body_raw(body_txt: &str, model: &str) -> I
             reasoning_tokens: sse_usage.reasoning,
             measured: sse_usage.measured,
             cache_reported: sse_usage.cache_reported,
+            cache_unknown: sse_usage.cache_unknown,
         },
     }
 }

@@ -173,6 +173,9 @@ pub struct IrUsage {
     /// 用来区分「实测 0% 命中」与「上游根本没报缓存明细」：Trae 等上游只返回
     /// prompt/completion 时，把 0 当成真实命中率会误报低命中告警。
     pub cache_reported: bool,
+    /// 上游明确表示「本厂商不统计提示缓存」（`magpie_cache_unknown`），
+    /// 该请求的缓存读 0 不是未命中，应从命中率分母中剔除。
+    pub cache_unknown: bool,
 }
 
 /// 从任意上游 JSON 载荷提取并按协议归一化为互斥用量分量：
@@ -198,6 +201,10 @@ pub(crate) fn extract_usage_from_value(v: &Value, protocol: WireProtocolKind) ->
         || present("/input_tokens_details/cached_tokens")
         || present("/prompt_tokens_details/cached_tokens")
         || present("/prompt_cache_hit_tokens");
+    let cache_unknown = usage_obj
+        .get("magpie_cache_unknown")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     let (input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens) =
         match protocol {
@@ -252,6 +259,7 @@ pub(crate) fn extract_usage_from_value(v: &Value, protocol: WireProtocolKind) ->
         reasoning_tokens,
         measured: true,
         cache_reported,
+        cache_unknown,
     })
 }
 
@@ -3118,6 +3126,42 @@ mod tests {
         .unwrap();
         assert!(zero.cache_reported);
         assert_eq!(zero.cache_read_tokens, 0);
+    }
+
+    #[test]
+    fn magpie_cache_unknown_flag_is_extracted_from_chat_and_anthropic_usage() {
+        let chat = extract_usage_auto(&json!({
+            "usage": {
+                "prompt_tokens": 1717,
+                "completion_tokens": 2,
+                "magpie_cache_unknown": true
+            }
+        }))
+        .unwrap();
+        assert!(chat.cache_unknown);
+
+        let anth = extract_usage_from_value(
+            &json!({
+                "usage": {
+                    "input_tokens": 5,
+                    "output_tokens": 1,
+                    "magpie_cache_unknown": true
+                }
+            }),
+            WireProtocolKind::AnthropicMessages,
+        )
+        .unwrap();
+        assert!(anth.cache_unknown);
+
+        let counted = extract_usage_auto(&json!({
+            "usage": {
+                "prompt_tokens": 1717,
+                "completion_tokens": 2,
+                "prompt_tokens_details": { "cached_tokens": 0 }
+            }
+        }))
+        .unwrap();
+        assert!(!counted.cache_unknown);
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub const PROVIDER: Provider = Provider {
     short_name: "Trae CN",
     channel: UpstreamChannel::OpencodeBridge,
     cooldown_cap_secs: None,
+    counts_no_cache: true,
     probe_models: Some(discoverer::probe_models),
     discovery_provider_id: Some("trae-cn"),
     wire_model_id,

@@ -38,7 +38,7 @@ export function formatSuccessRate(success: number, total: number): string | null
   return `${Math.round(rate)}%`;
 }
 
-export type CacheKpiState = "unavailable" | "zero-reported" | "low" | "ok";
+export type CacheKpiState = "unavailable" | "excluded" | "zero-reported" | "low" | "ok";
 
 /**
  * 缓存命中率 KPI 的展示状态。
@@ -46,12 +46,19 @@ export type CacheKpiState = "unavailable" | "zero-reported" | "low" | "ok";
  * 实测 Trae CN、WorkBuddy hy4flash-free 等上游虽然返回了缓存分项字段，但值恒为 0
  * （相同约 19k token 前缀重复请求也不命中）。此时若仍按「命中率 < 20%」告警，会把
  * 「上游不提供提示缓存」误报成用户侧的号池亲和 / 提示词不稳定。
- * 因此只有窗口内出现过任何缓存读写（cache_read > 0 或 cache_write > 0）才认为缓存可用；
- * 否则归为 zero-reported，用中性说明替代低命中告警。
+ *
+ * 后端按 magpie 的 cache_unknown 口径，把这类「上游不统计缓存」的请求计入
+ * cacheUnknownCount 并从 cacheEligibleCount 与命中率分母中剔除：
+ * - 全部已计量请求都被剔除 → excluded（显示「—」并说明剔除数）；
+ * - 仍有可统计请求但缓存读写全为 0 → zero-reported（上游报 0 但未标记不统计）；
+ * - 只有出现过缓存读写且命中率偏低才告警 low。
  */
 export function cacheKpiState(kpi?: UsageKpiSummary | null): CacheKpiState {
-  const eligible = kpi?.cacheEligibleCount ?? kpi?.measuredCount ?? 0;
-  if (!kpi || eligible <= 0) return "unavailable";
+  if (!kpi) return "unavailable";
+  const eligible = kpi.cacheEligibleCount ?? kpi.measuredCount ?? 0;
+  if (eligible <= 0) {
+    return (kpi.cacheUnknownCount ?? 0) > 0 ? "excluded" : "unavailable";
+  }
   const observed = (kpi.cacheReadTokens ?? 0) + (kpi.cacheWriteTokens ?? 0) > 0;
   if (!observed) return "zero-reported";
   return eligible >= 5 && (kpi.cacheHitRatePct ?? 0) < 20 ? "low" : "ok";

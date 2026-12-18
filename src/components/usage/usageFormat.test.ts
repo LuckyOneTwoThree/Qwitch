@@ -33,6 +33,27 @@ describe("cacheKpiState", () => {
     expect(cacheKpiState(kpi({ cacheEligibleCount: 0, measuredCount: 0 }))).toBe("unavailable");
   });
 
+  it("全部已计量请求都因上游不统计缓存被剔除时标记 excluded", () => {
+    // Trae CN / WorkBuddy：cacheUnknownCount = measuredCount，eligible 为 0
+    expect(
+      cacheKpiState(
+        kpi({
+          cacheEligibleCount: 0,
+          cacheUnknownCount: 10,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          cacheHitRatePct: 0,
+        })
+      )
+    ).toBe("excluded");
+    // 只有部分请求被剔除时仍按剩余可统计请求判断
+    expect(
+      cacheKpiState(
+        kpi({ cacheEligibleCount: 5, cacheUnknownCount: 5, cacheReadTokens: 800, cacheHitRatePct: 80 })
+      )
+    ).toBe("ok");
+  });
+
   it("上游返回缓存分项但全为 0 时标记 zero-reported，不触发低命中告警", () => {
     // Trae CN / WorkBuddy hy4flash-free 实测：缓存字段恒为 0
     expect(

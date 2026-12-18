@@ -2956,8 +2956,8 @@ impl QwitchDatabase {
                 final_account_id, final_tool_id, final_model, status, cache_affinity_hit,
                 ttft_ms, total_tokens, input_tokens, output_tokens,
                 cache_read_tokens, cache_write_tokens, reasoning_tokens,
-                duration_ms, usage_source, attempts_json, created_at, is_simulation
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+                duration_ms, usage_source, attempts_json, created_at, is_simulation, cache_unknown
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
             params![
                 trace.id,
                 trace.agent_id.as_str(),
@@ -2983,7 +2983,8 @@ impl QwitchDatabase {
                 trace.usage_source.as_str(),
                 attempts_json_for_storage(&trace.attempts)?,
                 now,
-                trace.simulated as i64
+                trace.simulated as i64,
+                trace.cache_unknown as i64
             ],
         )?;
         static TRACE_INSERT_COUNT: std::sync::atomic::AtomicU64 =
@@ -3066,7 +3067,7 @@ impl QwitchDatabase {
                     cache_affinity_hit, ttft_ms, total_tokens,
                     input_tokens, output_tokens, cache_read_tokens,
                     cache_write_tokens, reasoning_tokens, duration_ms, usage_source,
-                    attempts_json, is_simulation
+                    attempts_json, is_simulation, cache_unknown
              FROM gateway_request_logs
              ORDER BY id DESC
              LIMIT ?1",
@@ -3114,6 +3115,7 @@ impl QwitchDatabase {
                         &r.get::<_, String>(22)?,
                     ),
                     cache_reported: false,
+                    cache_unknown: r.get::<_, i64>(25)? != 0,
                     simulated: r.get::<_, i64>(24)? != 0,
                     attempts,
                 })
@@ -3883,6 +3885,7 @@ mod tests {
             duration_ms: 100,
             usage_source: crate::domain::UsageSource::Estimated,
             cache_reported: false,
+            cache_unknown: false,
             simulated: true,
             attempts: vec![],
         };
@@ -3937,6 +3940,7 @@ mod tests {
             duration_ms: 0,
             usage_source: crate::domain::UsageSource::Unmeasured,
             cache_reported: false,
+            cache_unknown: false,
             simulated: false,
             attempts: vec![RoutingAttempt {
                 account_label: "A".into(),

@@ -2358,6 +2358,7 @@ fn trace_and_usage_write_acquires_lock_once() {
         duration_ms: 20,
         usage_source: crate::domain::UsageSource::Measured,
         cache_reported: true,
+        cache_unknown: false,
         simulated: false,
         attempts: Vec::new(),
     };
@@ -2434,5 +2435,67 @@ fn update_account_status_if_not_disabled_preserves_manual_disabled() {
         AccountStatus::Expired
     );
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// v3 → v4 迁移：历史上 Trae CN / WorkBuddy 缓存读写均为 0 的已计量行归入
+/// cache_unknown 并从命中率分母剔除；其它厂商的历史行不受影响。
+#[test]
+fn schema_v4_migration_marks_uncounted_cache_providers_as_unknown() {
+    let dir = std::env::temp_dir().join(format!("qwitch_schema_v4_{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let db_path = dir.join("qwitch.db");
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+        raw.execute_batch(
+            "CREATE TABLE gateway_usage_daily (
+                date TEXT NOT NULL, tool_id TEXT NOT NULL DEFAULT '',
+                account_id TEXT NOT NULL DEFAULT '', pool_id TEXT NOT NULL DEFAULT '',
+                agent_id TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
+                account_label TEXT NOT NULL DEFAULT '', pool_name TEXT NOT NULL DEFAULT '',
+                request_count INTEGER NOT NULL DEFAULT 0, success_count INTEGER NOT NULL DEFAULT 0,
+                failover_count INTEGER NOT NULL DEFAULT 0, failed_count INTEGER NOT NULL DEFAULT 0,
+                measured_count INTEGER NOT NULL DEFAULT 0, cache_eligible_count INTEGER NOT NULL DEFAULT 0,
+                input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                reasoning_tokens INTEGER NOT NULL DEFAULT 0, ttft_sum_ms INTEGER NOT NULL DEFAULT 0,
+                ttft_count INTEGER NOT NULL DEFAULT 0,
+                ttft_hist_json TEXT NOT NULL DEFAULT '[0,0,0,0,0,0,0,0,0,0]',
+                gen_output_tokens INTEGER NOT NULL DEFAULT 0, gen_duration_ms INTEGER NOT NULL DEFAULT 0,
+                estimated_tokens INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
+                PRIMARY KEY (date, tool_id, account_id, pool_id, agent_id, model)
+             );
+             INSERT INTO gateway_usage_daily
+                (date, tool_id, account_id, pool_id, agent_id, model, request_count, measured_count,
+                 cache_eligible_count, input_tokens, updated_at)
+             VALUES
+                ('2026-12-17', 'trae_cn', 'a1', 'p1', 'zcode', 'm1', 2, 2, 2, 1000, '2026-12-17T00:00:00Z'),
+                ('2026-12-17', 'workbuddy', 'a2', 'p1', 'zcode', 'm2', 1, 1, 1, 500, '2026-12-17T00:00:00Z'),
+                ('2026-12-17', 'claude_sub', 'a3', 'p1', 'zcode', 'm3', 1, 1, 1, 400, '2026-12-17T00:00:00Z'),
+                ('2026-12-17', 'trae_cn', 'a1', 'p1', 'zcode', 'm4', 1, 1, 1, 300, '2026-12-17T00:00:00Z');
+             UPDATE gateway_usage_daily SET cache_read_tokens = 200 WHERE model = 'm4';
+             PRAGMA user_version = 3;",
+        )
+        .expect("seed v3 db");
+    }
+    let db = QwitchDatabase::open(&db_path).expect("upgrade v3 -> v4");
+    let conn = db.conn.lock().expect("lock");
+    let read = |model: &str| -> (i64, i64, i64) {
+        conn.query_row(
+            "SELECT cache_eligible_count, cache_unknown_count, cache_unknown_tokens
+             FROM gateway_usage_daily WHERE model = ?1",
+            [model],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("row")
+    };
+    assert_eq!(read("m1"), (0, 2, 1000));
+    assert_eq!(read("m2"), (0, 1, 500));
+    // 有真实缓存读取的 Trae 行保留可统计
+    assert_eq!(read("m4"), (1, 0, 0));
+    // 其它厂商不受迁移影响
+    assert_eq!(read("m3"), (1, 0, 0));
+    drop(conn);
+    drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }

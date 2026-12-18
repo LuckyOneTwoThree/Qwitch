@@ -387,7 +387,12 @@ export function GatewayUsagePanel({
 
   const kpi = overview?.kpi;
   const cacheEligibleCount = kpi?.cacheEligibleCount ?? kpi?.measuredCount ?? 0;
+  const cacheUnknownCount = kpi?.cacheUnknownCount ?? 0;
   const cacheState = cacheKpiState(kpi);
+  const cacheExcludedHint =
+    cacheUnknownCount > 0
+      ? t("usage.kpiCacheExcluded", { count: formatNumber(cacheUnknownCount) })
+      : null;
   const trend = useMemo(() => overview?.trend ?? [], [overview?.trend]);
 
   /**
@@ -661,22 +666,33 @@ export function GatewayUsagePanel({
               }
               hint={
                 cacheEligibleCount > 0
-                  ? t("usage.kpiCoverage", {
-                      pct: kpi?.measuredCoveragePct ?? 0,
-                      measured: formatNumber(kpi?.measuredCount ?? 0),
-                      total: formatNumber(kpi?.totalRequests ?? 0),
-                    })
-                  : (kpi?.measuredCount ?? 0) > 0
-                    ? t("usage.kpiCacheUnavailable")
-                    : t("usage.kpiCoverageNone")
+                  ? [
+                      t("usage.kpiCoverage", {
+                        pct: kpi?.measuredCoveragePct ?? 0,
+                        measured: formatNumber(kpi?.measuredCount ?? 0),
+                        total: formatNumber(kpi?.totalRequests ?? 0),
+                      }),
+                      cacheExcludedHint,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+                  : cacheExcludedHint
+                    ? cacheExcludedHint
+                    : (kpi?.measuredCount ?? 0) > 0
+                      ? t("usage.kpiCacheUnavailable")
+                      : t("usage.kpiCoverageNone")
               }
               badge={
-                cacheState === "low" || cacheState === "zero-reported" ? (
+                cacheState === "low" ||
+                cacheState === "zero-reported" ||
+                cacheState === "excluded" ? (
                   <Tooltip
                     content={
                       cacheState === "low"
                         ? t("usage.kpiLowCacheHint")
-                        : t("usage.kpiCacheZeroReported")
+                        : cacheState === "excluded"
+                          ? (cacheExcludedHint ?? t("usage.kpiCacheUnavailable"))
+                          : t("usage.kpiCacheZeroReported")
                     }
                     side="top"
                     wrap
@@ -687,7 +703,9 @@ export function GatewayUsagePanel({
                       aria-label={
                         cacheState === "low"
                           ? t("usage.kpiLowCacheHint")
-                          : t("usage.kpiCacheZeroReported")
+                          : cacheState === "excluded"
+                            ? (cacheExcludedHint ?? t("usage.kpiCacheUnavailable"))
+                            : t("usage.kpiCacheZeroReported")
                       }
                       className={`inline-flex h-5 w-5 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-400 ${
                         cacheState === "low"

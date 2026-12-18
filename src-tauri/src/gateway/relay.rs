@@ -1059,7 +1059,9 @@ pub(super) async fn responses_finish(
             cache_read_tokens: st.usage.cache_read,
             cache_write_tokens: st.usage.cache_write,
             reasoning_tokens: st.usage.reasoning,
-            ..Default::default()
+            measured: st.usage.measured,
+            cache_reported: st.usage.cache_reported,
+            cache_unknown: st.usage.cache_unknown,
         },
     };
     let full = to_openai_responses_response(&ir);
@@ -1451,6 +1453,7 @@ pub(crate) struct StreamUsage {
     pub reasoning: u64,
     pub measured: bool,
     pub cache_reported: bool,
+    pub cache_unknown: bool,
 }
 
 impl From<IrUsage> for StreamUsage {
@@ -1463,6 +1466,7 @@ impl From<IrUsage> for StreamUsage {
             reasoning: u.reasoning_tokens,
             measured: u.measured,
             cache_reported: u.cache_reported,
+            cache_unknown: u.cache_unknown,
         }
     }
 }
@@ -1483,6 +1487,7 @@ impl StreamUsage {
         self.reasoning = self.reasoning.max(other.reasoning);
         self.measured |= other.measured;
         self.cache_reported |= other.cache_reported;
+        self.cache_unknown |= other.cache_unknown;
     }
 }
 

@@ -21,6 +21,7 @@ export const usageMessages = {
   "usage.kpiCacheUnavailable": "上游未回傳快取命中分項，無法計算命中率",
   "usage.kpiLowCacheHint": "提示快取命中率偏低，可檢查號池親和或系統提示詞穩定性",
   "usage.kpiCacheZeroReported": "上游回傳的快取分項均為 0，該模型/渠道可能未開啟提示快取",
+  "usage.kpiCacheExcluded": "已剔除 {count} 次未統計快取的請求",
   "usage.kpiLatency": "首字延遲",
   "usage.kpiLatencySub": "吐字速度 {tps}",
   "usage.kpiSlowTooltip": "95% 的請求首字回應快於 {slow}（P95）",

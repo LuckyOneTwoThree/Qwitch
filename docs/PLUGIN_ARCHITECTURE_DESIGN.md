@@ -240,6 +240,8 @@ manifest 的 schema 版本只有一个真相源：`src-tauri/src/plugins/mod.rs`
 | `discover_models` | Rust → Plugin | 传入 `{ credential }`，返回 `UpstreamModelOption[]`（含 `vendorWireId` 与可选模型级能力覆写） |
 | `invoke_stream` | Rust → Plugin | 传入 `{ requestId, credential, protocol, wireModel, body, stream }`；插件按行流式回传：`{ event: "head", status, headers }` → 多个 `{ event: "chunk", dataBase64 }` → 可选 `{ event: "auth_refreshed", authPatch }` → `{ event: "done" }` 或 `{ event: "error", code, message }` |
 | `abort` | Rust → Plugin | 传入 `{ requestId }`，客户端断开或首字节前超时立即中止上游请求，避免浪费额度 |
+
+**用量与缓存口径**：上游返回的 `usage` 载荷由内核统一解析（`gateway/ir.rs`）。当插件/厂商的上游不统计提示缓存时，可在 `usage` 中携带 `magpie_cache_unknown: true`（与 magpie 同名同义）；内核将其记为 `cache_unknown`，从缓存命中率分母中剔除，而不是显示成 0% 命中。内置厂商的同类能力由 `providers/mod.rs` 的 `Provider.counts_no_cache` 声明。
 | `ingress_detect` / `ingress_wire` / `ingress_check_drift` / `ingress_unwire` | Rust → Plugin | 仅非声明式复杂 Ingress 插件（如双开隔离）实现 |
 
 ---

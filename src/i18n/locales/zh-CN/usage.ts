@@ -21,6 +21,7 @@ export const usageMessages = {
   "usage.kpiCacheUnavailable": "上游未返回缓存命中分项，无法计算命中率",
   "usage.kpiLowCacheHint": "提示缓存命中率偏低，可检查号池亲和或系统提示词稳定性",
   "usage.kpiCacheZeroReported": "上游返回的缓存分项均为 0，该模型/渠道可能未开启提示缓存",
+  "usage.kpiCacheExcluded": "已剔除 {count} 次未统计缓存的请求",
   "usage.kpiLatency": "首字延迟",
   "usage.kpiLatencySub": "吐字速度 {tps}",
   "usage.kpiSlowTooltip": "95% 的请求首字响应快于 {slow}（P95）",

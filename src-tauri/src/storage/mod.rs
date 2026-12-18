@@ -35,7 +35,7 @@ const ISOLATED_OAUTH_MARKER_FILE: &str = "isolated_oauth.json";
 ///  2. **降级保护**：版本高于本构建时拒绝打开，避免旧代码写坏新结构的数据；
 ///  3. **未来有序迁移的锚点**：新增表结构/索引/启动期数据迁移时 +1，并在此登记
 ///     对应步骤，不要再只靠「CREATE IF NOT EXISTS + 幂等加列」堆叠。
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 /// 升级前快照最多保留几份（按修改时间淘汰更旧的）。
 const SCHEMA_SNAPSHOT_KEEP: usize = 3;
 /// 快照文件名前缀，便于扫描与淘汰。
@@ -725,6 +725,8 @@ impl QwitchDatabase {
             "ALTER TABLE gateway_request_logs ADD COLUMN usage_source TEXT NOT NULL DEFAULT 'unmeasured'",
             // v3：标记路由演练轨迹，使其不进入用量账本回填。
             "ALTER TABLE gateway_request_logs ADD COLUMN is_simulation INTEGER NOT NULL DEFAULT 0",
+            // v4：上游明确不统计缓存的请求标记（从命中率分母中剔除）。
+            "ALTER TABLE gateway_request_logs ADD COLUMN cache_unknown INTEGER NOT NULL DEFAULT 0",
         ] {
             exec_add_column(&conn, col_sql)?;
         }
@@ -745,6 +747,8 @@ impl QwitchDatabase {
                 failed_count         INTEGER NOT NULL DEFAULT 0,
                 measured_count       INTEGER NOT NULL DEFAULT 0,
                 cache_eligible_count INTEGER NOT NULL DEFAULT 0,
+                cache_unknown_count  INTEGER NOT NULL DEFAULT 0,
+                cache_unknown_tokens INTEGER NOT NULL DEFAULT 0,
                 input_tokens         INTEGER NOT NULL DEFAULT 0,
                 output_tokens        INTEGER NOT NULL DEFAULT 0,
                 cache_read_tokens    INTEGER NOT NULL DEFAULT 0,
@@ -766,6 +770,14 @@ impl QwitchDatabase {
             &conn,
             "ALTER TABLE gateway_usage_daily ADD COLUMN estimated_tokens INTEGER NOT NULL DEFAULT 0",
         )?;
+        exec_add_column(
+            &conn,
+            "ALTER TABLE gateway_usage_daily ADD COLUMN cache_unknown_count INTEGER NOT NULL DEFAULT 0",
+        )?;
+        exec_add_column(
+            &conn,
+            "ALTER TABLE gateway_usage_daily ADD COLUMN cache_unknown_tokens INTEGER NOT NULL DEFAULT 0",
+        )?;
         usage::backfill_usage_daily_from_logs(&conn)?;
         // 豆包「设备每日一次 / 当日被拒」标记已废弃：官方规则是按账号每天一次，
         // 这两类 key（`doubaowork_claim_reject:<id>` 与
@@ -777,6 +789,31 @@ impl QwitchDatabase {
                 OR key LIKE 'daily_claim_device_limit:doubaowork:%'",
             [],
         );
+        if prior_version < 4 {
+            // v4：Trae CN / WorkBuddy 等上游返回的缓存分项恒为 0，属于「不统计缓存」
+            // 而非真实 0% 命中。历史聚合没有逐请求标记：把这类厂商缓存读写均为 0 的
+            // 已计量行整体归入 cache_unknown，并从命中率分母中剔除。
+            conn.execute(
+                "UPDATE gateway_usage_daily
+                 SET cache_unknown_count = measured_count,
+                     cache_unknown_tokens = input_tokens + cache_read_tokens + cache_write_tokens,
+                     cache_eligible_count = 0
+                 WHERE tool_id IN ('trae_cn', 'trae', 'workbuddy', 'workbuddy_ai')
+                   AND measured_count > 0
+                   AND cache_read_tokens = 0
+                   AND cache_write_tokens = 0",
+                [],
+            )?;
+            conn.execute(
+                "UPDATE gateway_request_logs
+                 SET cache_unknown = 1
+                 WHERE final_tool_id IN ('trae_cn', 'trae', 'workbuddy', 'workbuddy_ai')
+                   AND usage_source = 'measured'
+                   AND cache_read_tokens = 0
+                   AND cache_write_tokens = 0",
+                [],
+            )?;
+        }
         if prior_version < 2 {
             // v2：缓存命中率只统计上游确实返回缓存分项的请求。
             // 旧版把「已计量且有输入」都算作可统计，Trae 等不返回缓存分项的上游

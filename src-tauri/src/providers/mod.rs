@@ -44,6 +44,11 @@ pub struct Provider {
     pub channel: UpstreamChannel,
     /// 429 冷却上限（秒）；`None` 表示沿用号池默认值。
     pub cooldown_cap_secs: Option<u64>,
+    /// 该厂商的上游是否从不统计提示缓存（返回的缓存分项恒为 0）。
+    ///
+    /// 命中率口径参考 magpie 的 `CountsNoCache`：此类上游在缓存读/写均为 0 时
+    /// 视为「未统计缓存」而非真实 0% 命中，从命中率分母中剔除。
+    pub counts_no_cache: bool,
     /// 本机 magpie provider 缓存里的厂商 ID。
     pub discovery_provider_id: Option<&'static str>,
     /// 厂商自己的实时模型目录探测入口。
@@ -87,6 +92,25 @@ pub fn find(tool_id: &str) -> Option<&'static Provider> {
 /// 历史别名归一后的规范厂商 ID；未知 ID 原样返回。
 pub fn canonical_id(tool_id: &str) -> &str {
     find(tool_id).map(|p| p.id).unwrap_or(tool_id)
+}
+
+/// 该厂商是否属于「上游不统计提示缓存」的类型（含历史别名）。
+pub fn counts_no_cache(tool_id: &str) -> bool {
+    find(tool_id).is_some_and(|p| p.counts_no_cache)
+}
+
+/// 该次请求的缓存是否应视为「未统计」（不是 0% 未命中）。
+///
+/// 与 magpie 的 `cacheNotCounted` 同口径：上游显式声明不统计缓存（`magpie_cache_unknown`），
+/// 或厂商本身从不统计缓存且本次缓存读写均为 0，才视为 unknown；一旦有缓存读写即按真实数据计。
+pub fn cache_is_unknown(
+    tool_id: &str,
+    explicit_unknown: bool,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
+) -> bool {
+    cache_read_tokens.saturating_add(cache_write_tokens) == 0
+        && (explicit_unknown || counts_no_cache(tool_id))
 }
 
 /// 内置出口插件的统一 manifest 构造器。

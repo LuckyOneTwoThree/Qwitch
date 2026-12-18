@@ -19,6 +19,7 @@ pub const PROVIDER: Provider = Provider {
     short_name: "有道龙虾",
     channel: UpstreamChannel::OpencodeBridge,
     cooldown_cap_secs: None,
+    counts_no_cache: false,
     probe_models: Some(discoverer::probe_models),
     discovery_provider_id: None,
     wire_model_id,

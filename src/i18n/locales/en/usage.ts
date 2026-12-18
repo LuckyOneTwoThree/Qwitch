@@ -21,6 +21,7 @@ export const usageMessages = {
   "usage.kpiCacheUnavailable": "The upstream did not report cache token details, so the hit rate cannot be computed",
   "usage.kpiLowCacheHint": "Low cache hit rate; check pool affinity or system prompt stability",
   "usage.kpiCacheZeroReported": "Upstream reports zero cache tokens; this model/channel may not enable prompt caching",
+  "usage.kpiCacheExcluded": "{count} requests excluded (vendor does not count cache)",
   "usage.kpiLatency": "Time to first token",
   "usage.kpiLatencySub": "Output speed {tps}",
   "usage.kpiSlowTooltip": "95% of requests start responding faster than {slow} (P95)",

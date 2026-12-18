@@ -739,6 +739,7 @@ pub(super) async fn handle_http_connection(
                                     duration_ms: latency_ms,
                                     usage_source: crate::domain::UsageSource::Estimated,
                                     cache_reported: false,
+                                    cache_unknown: false,
                                     simulated: false,
                                     attempts: vec![RoutingAttempt {
                                         account_label: "Codex 自有登录态".into(),
@@ -964,6 +965,7 @@ pub(super) async fn handle_http_connection(
             duration_ms: 0,
             usage_source: crate::domain::UsageSource::Unmeasured,
             cache_reported: false,
+            cache_unknown: false,
             simulated: false,
             attempts,
         };
@@ -1227,6 +1229,7 @@ pub(super) async fn handle_http_connection(
                                 duration_ms: 0,
                                 usage_source: crate::domain::UsageSource::Unmeasured,
                                 cache_reported: false,
+                                cache_unknown: false,
                                 // 留一份给流结束后的中断回填用（中断时要把原因追加到最后一次尝试上）
                                 simulated: false,
                                 attempts: attempts.clone(),
@@ -1329,6 +1332,7 @@ pub(super) async fn handle_http_connection(
                                     };
                                     let mut trace_for_db = trace.clone();
                                     trace_for_db.cache_reported = outcome.usage.cache_reported;
+                                    trace_for_db.cache_unknown = outcome.usage.cache_unknown;
                                     let attempts_for_db = if outcome.interrupted.is_some() {
                                         Some(attempts.clone())
                                     } else {
@@ -2107,6 +2111,7 @@ pub(super) async fn handle_http_connection(
             duration_ms: t_start.elapsed().as_millis() as u64,
             usage_source: crate::domain::UsageSource::Unmeasured,
             cache_reported: false,
+            cache_unknown: false,
             simulated: false,
             attempts,
         };
@@ -2264,6 +2269,7 @@ pub(super) async fn handle_http_connection(
             crate::domain::UsageSource::Unmeasured
         },
         cache_reported: ir_resp.usage.cache_reported,
+        cache_unknown: ir_resp.usage.cache_unknown,
         simulated: false,
         attempts,
     };

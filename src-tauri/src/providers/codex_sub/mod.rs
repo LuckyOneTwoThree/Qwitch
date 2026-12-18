@@ -20,6 +20,7 @@ pub const PROVIDER: Provider = Provider {
     short_name: "Codex",
     channel: UpstreamChannel::RustNative,
     cooldown_cap_secs: None,
+    counts_no_cache: false,
     probe_models: Some(discoverer::probe_models),
     discovery_provider_id: None,
     wire_model_id,

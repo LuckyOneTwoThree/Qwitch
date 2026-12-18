@@ -109,6 +109,22 @@ describe("UsageBreakdownTable", () => {
     expect(rows[1].textContent).toContain("(3)");
   });
 
+  it("全部请求都未统计缓存时显示破折号并带剔除说明", () => {
+    const uncounted: UsageBreakdownRow[] = [
+      {
+        ...ROWS[0],
+        cacheEligibleCount: 0,
+        cacheUnknownCount: 30,
+        cacheHitRatePct: 0,
+      },
+    ];
+    render(<UsageBreakdownTable rows={uncounted} maxTokens={700} />);
+    const cells = screen.getAllByRole("cell");
+    const cacheCell = cells.find((c) => c.textContent?.trim() === "—");
+    expect(cacheCell).toBeTruthy();
+    expect(cacheCell?.getAttribute("title")).toContain("30");
+  });
+
   it("实测样本为 0 时缓存命中率显示破折号而非 0%", () => {
     const noMeasured: UsageBreakdownRow[] = [
       { ...ROWS[0], measuredCount: 0, cacheHitRatePct: 0 },

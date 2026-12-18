@@ -1097,6 +1097,7 @@ impl GatewayRuntime {
             duration_ms: ttft_ms,
             usage_source: crate::domain::UsageSource::Estimated,
             cache_reported: false,
+            cache_unknown: false,
             simulated: true,
             attempts,
         };

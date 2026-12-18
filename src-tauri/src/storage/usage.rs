@@ -108,6 +108,10 @@ pub struct UsageKpiSummary {
     pub measured_coverage_pct: u8,
     /// 上游实际返回了缓存分项的已计量请求数；为 0 时命中率不可计算。
     pub cache_eligible_count: u64,
+    /// 上游不统计提示缓存的已计量请求数（已从命中率分母中剔除）。
+    pub cache_unknown_count: u64,
+    /// 上述未统计缓存请求占用的输入 token 数（已从命中率分母中剔除）。
+    pub cache_unknown_tokens: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
@@ -153,6 +157,8 @@ pub struct UsageBreakdownRow {
     pub failed_count: u64,
     pub measured_count: u64,
     pub cache_eligible_count: u64,
+    pub cache_unknown_count: u64,
+    pub cache_unknown_tokens: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
@@ -279,7 +285,8 @@ pub(crate) fn backfill_usage_daily_from_logs(conn: &Connection) -> Result<(), St
             "SELECT created_at, final_tool_id, final_account_id, final_account_label,
                     pool_id, pool_name, agent_id, final_model, status, ttft_ms,
                     total_tokens, input_tokens, output_tokens, cache_read_tokens,
-                    cache_write_tokens, reasoning_tokens, duration_ms, usage_source
+                    cache_write_tokens, reasoning_tokens, duration_ms, usage_source,
+                    cache_unknown
              FROM gateway_request_logs
              WHERE is_simulation = 0",
         )?;
@@ -304,6 +311,7 @@ pub(crate) fn backfill_usage_daily_from_logs(conn: &Connection) -> Result<(), St
                     r.get::<_, i64>(15)?.max(0) as u64,
                     r.get::<_, i64>(16)?.max(0) as u64,
                     r.get::<_, String>(17)?,
+                    r.get::<_, i64>(18)? != 0,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -327,6 +335,7 @@ pub(crate) fn backfill_usage_daily_from_logs(conn: &Connection) -> Result<(), St
             reasoning_tokens,
             duration_ms,
             usage_source_raw,
+            cache_unknown,
         ) in rows
         {
             let date = beijing_date_from_rfc3339(&created_at);
@@ -366,6 +375,7 @@ pub(crate) fn backfill_usage_daily_from_logs(conn: &Connection) -> Result<(), St
                 source,
                 // 历史流水没有缓存分项可用标记，回填时沿用旧的「有输入即可统计」口径。
                 true,
+                cache_unknown,
             )?;
         }
     }
@@ -401,6 +411,7 @@ pub(crate) fn record_usage_daily_conn(
     reasoning_tokens: u64,
     usage_source: UsageSource,
     cache_reported: bool,
+    cache_unknown: bool,
 ) -> Result<(), StorageError> {
     let now = Utc::now().to_rfc3339();
     let is_success = status != RoutingTraceStatus::Failed;
@@ -408,7 +419,19 @@ pub(crate) fn record_usage_daily_conn(
     let is_failed = status == RoutingTraceStatus::Failed;
     let is_measured = usage_source == UsageSource::Measured;
     let total_input = input_tokens + cache_read_tokens + cache_write_tokens;
-    let cache_eligible = is_measured && cache_reported && total_input > 0;
+    // 上游不统计缓存（显式标记或厂商级 CountsNoCache 且缓存读写均为 0）的请求，
+    // 其缓存读 0 不代表未命中：单列 unknown 并从命中率分母中剔除。
+    let effective_unknown = is_measured
+        && total_input > 0
+        && crate::providers::cache_is_unknown(
+            tool_id,
+            cache_unknown,
+            cache_read_tokens,
+            cache_write_tokens,
+        );
+    let cache_eligible = is_measured && cache_reported && !effective_unknown && total_input > 0;
+    let cache_unknown_count = if effective_unknown { 1u64 } else { 0u64 };
+    let cache_unknown_tokens = if effective_unknown { total_input } else { 0u64 };
     let (measured_in, measured_out, measured_cr, measured_cw, measured_reas) = if is_measured {
         (
             input_tokens,
@@ -467,15 +490,15 @@ pub(crate) fn record_usage_daily_conn(
             date, tool_id, account_id, pool_id, agent_id, model,
             account_label, pool_name,
             request_count, success_count, failover_count, failed_count,
-            measured_count, cache_eligible_count,
+            measured_count, cache_eligible_count, cache_unknown_count, cache_unknown_tokens,
             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
             ttft_sum_ms, ttft_count, ttft_hist_json,
             gen_output_tokens, gen_duration_ms, estimated_tokens, updated_at
          ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-            1, ?9, ?10, ?11, ?12, ?13,
-            ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22, ?23, ?24, ?25
+            1, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+            ?16, ?17, ?18, ?19, ?20,
+            ?21, ?22, ?23, ?24, ?25, ?26, ?27
          )
          ON CONFLICT(date, tool_id, account_id, pool_id, agent_id, model) DO UPDATE SET
             account_label = CASE WHEN excluded.account_label != '' THEN excluded.account_label ELSE gateway_usage_daily.account_label END,
@@ -486,6 +509,8 @@ pub(crate) fn record_usage_daily_conn(
             failed_count = gateway_usage_daily.failed_count + excluded.failed_count,
             measured_count = gateway_usage_daily.measured_count + excluded.measured_count,
             cache_eligible_count = gateway_usage_daily.cache_eligible_count + excluded.cache_eligible_count,
+            cache_unknown_count = gateway_usage_daily.cache_unknown_count + excluded.cache_unknown_count,
+            cache_unknown_tokens = gateway_usage_daily.cache_unknown_tokens + excluded.cache_unknown_tokens,
             input_tokens = gateway_usage_daily.input_tokens + excluded.input_tokens,
             output_tokens = gateway_usage_daily.output_tokens + excluded.output_tokens,
             cache_read_tokens = gateway_usage_daily.cache_read_tokens + excluded.cache_read_tokens,
@@ -512,6 +537,8 @@ pub(crate) fn record_usage_daily_conn(
             is_failed as i64,
             is_measured as i64,
             cache_eligible as i64,
+            cache_unknown_count as i64,
+            cache_unknown_tokens as i64,
             measured_in as i64,
             measured_out as i64,
             measured_cr as i64,
@@ -539,6 +566,8 @@ struct AggBucket {
     failed_count: u64,
     measured_count: u64,
     cache_eligible_count: u64,
+    cache_unknown_count: u64,
+    cache_unknown_tokens: u64,
     input_tokens: u64,
     output_tokens: u64,
     cache_read_tokens: u64,
@@ -562,8 +591,9 @@ impl AggBucket {
             + self.cache_write_tokens
             + self.output_tokens;
         let total_input = self.input_tokens + self.cache_read_tokens + self.cache_write_tokens;
-        let cache_hit_rate_pct = if total_input > 0 {
-            ((self.cache_read_tokens as f64 / total_input as f64) * 100.0).round() as u8
+        let counted_input = total_input.saturating_sub(self.cache_unknown_tokens);
+        let cache_hit_rate_pct = if counted_input > 0 {
+            ((self.cache_read_tokens as f64 / counted_input as f64) * 100.0).round() as u8
         } else {
             0
         };
@@ -589,6 +619,8 @@ impl AggBucket {
             failed_count: self.failed_count,
             measured_count: self.measured_count,
             cache_eligible_count: self.cache_eligible_count,
+            cache_unknown_count: self.cache_unknown_count,
+            cache_unknown_tokens: self.cache_unknown_tokens,
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             cache_read_tokens: self.cache_read_tokens,
@@ -656,7 +688,7 @@ impl QwitchDatabase {
                  SET status = ?1, attempts_json = ?2,
                      total_tokens = ?3, input_tokens = ?4, output_tokens = ?5,
                      cache_read_tokens = ?6, cache_write_tokens = ?7, reasoning_tokens = ?8,
-                     duration_ms = ?9, ttft_ms = ?10, usage_source = ?11
+                     duration_ms = ?9, ttft_ms = ?10, usage_source = ?11, cache_unknown = ?13
                  WHERE trace_id = ?12",
                 params![
                     status_str,
@@ -670,7 +702,8 @@ impl QwitchDatabase {
                     duration_ms as i64,
                     actual_ttft_ms as i64,
                     usage_source.as_str(),
-                    trace.id
+                    trace.id,
+                    trace.cache_unknown as i64
                 ],
             )?;
         } else {
@@ -679,7 +712,7 @@ impl QwitchDatabase {
                  SET status = ?1,
                      total_tokens = ?2, input_tokens = ?3, output_tokens = ?4,
                      cache_read_tokens = ?5, cache_write_tokens = ?6, reasoning_tokens = ?7,
-                     duration_ms = ?8, ttft_ms = ?9, usage_source = ?10
+                     duration_ms = ?8, ttft_ms = ?9, usage_source = ?10, cache_unknown = ?12
                  WHERE trace_id = ?11",
                 params![
                     status_str,
@@ -692,7 +725,8 @@ impl QwitchDatabase {
                     duration_ms as i64,
                     actual_ttft_ms as i64,
                     usage_source.as_str(),
-                    trace.id
+                    trace.id,
+                    trace.cache_unknown as i64
                 ],
             )?;
         }
@@ -718,6 +752,7 @@ impl QwitchDatabase {
             reasoning_tokens,
             usage_source,
             trace.cache_reported,
+            trace.cache_unknown,
         )?;
         tx.commit()?;
         Ok(())
@@ -752,6 +787,7 @@ impl QwitchDatabase {
             trace.reasoning_tokens,
             trace.usage_source,
             trace.cache_reported,
+            trace.cache_unknown,
         )?;
         tx.commit()?;
         Ok(())
@@ -1080,6 +1116,7 @@ impl QwitchDatabase {
                     account_label, pool_name,
                     request_count, success_count, failover_count, failed_count,
                     measured_count, cache_eligible_count,
+                    cache_unknown_count, cache_unknown_tokens,
                     input_tokens, output_tokens, cache_read_tokens,
                     cache_write_tokens, reasoning_tokens,
                     ttft_sum_ms, ttft_count, ttft_hist_json,
@@ -1114,10 +1151,12 @@ impl QwitchDatabase {
                     r.get::<_, i64>(18)?.max(0) as u64,
                     r.get::<_, i64>(19)?.max(0) as u64,
                     r.get::<_, i64>(20)?.max(0) as u64,
-                    r.get::<_, String>(21)?,
+                    r.get::<_, i64>(21)?.max(0) as u64,
                     r.get::<_, i64>(22)?.max(0) as u64,
-                    r.get::<_, i64>(23)?.max(0) as u64,
+                    r.get::<_, String>(23)?,
                     r.get::<_, i64>(24)?.max(0) as u64,
+                    r.get::<_, i64>(25)?.max(0) as u64,
+                    r.get::<_, i64>(26)?.max(0) as u64,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1128,6 +1167,8 @@ impl QwitchDatabase {
         let mut failed_count = 0u64;
         let mut measured_count = 0u64;
         let mut cache_eligible_count = 0u64;
+        let mut cache_unknown_count = 0u64;
+        let mut cache_unknown_tokens = 0u64;
         let mut total_in = 0u64;
         let mut total_out = 0u64;
         let mut total_cr = 0u64;
@@ -1163,6 +1204,8 @@ impl QwitchDatabase {
             fail,
             meas,
             ce,
+            cu_cnt,
+            cu_tok,
             inp,
             outp,
             cr,
@@ -1183,6 +1226,8 @@ impl QwitchDatabase {
             failed_count += fail;
             measured_count += meas;
             cache_eligible_count += ce;
+            cache_unknown_count += cu_cnt;
+            cache_unknown_tokens += cu_tok;
             total_in += inp;
             total_out += outp;
             total_cr += cr;
@@ -1274,6 +1319,8 @@ impl QwitchDatabase {
                     b.failed_count += fail;
                     b.measured_count += meas;
                     b.cache_eligible_count += ce;
+                    b.cache_unknown_count += cu_cnt;
+                    b.cache_unknown_tokens += cu_tok;
                     b.input_tokens += inp;
                     b.output_tokens += outp;
                     b.cache_read_tokens += cr;
@@ -1457,8 +1504,10 @@ impl QwitchDatabase {
 
         let total_tokens = total_in + total_cr + total_cw + total_out;
         let total_input = total_in + total_cr + total_cw;
-        let cache_hit_rate_pct = if total_input > 0 {
-            ((total_cr as f64 / total_input as f64) * 100.0).round() as u8
+        // 命中率分母剔除上游未统计缓存的请求（与 magpie Totals.HitRate 同口径）。
+        let counted_input = total_input.saturating_sub(cache_unknown_tokens);
+        let cache_hit_rate_pct = if counted_input > 0 {
+            ((total_cr as f64 / counted_input as f64) * 100.0).round() as u8
         } else {
             0
         };
@@ -1488,6 +1537,8 @@ impl QwitchDatabase {
                 measured_count,
                 measured_coverage_pct,
                 cache_eligible_count,
+                cache_unknown_count,
+                cache_unknown_tokens,
                 input_tokens: total_in,
                 output_tokens: total_out,
                 cache_read_tokens: total_cr,
@@ -1534,7 +1585,8 @@ impl QwitchDatabase {
                     request_count, success_count, failover_count, failed_count,
                     input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
                     reasoning_tokens, ttft_sum_ms, ttft_count, ttft_hist_json,
-                    gen_output_tokens, gen_duration_ms
+                    gen_output_tokens, gen_duration_ms,
+                    cache_eligible_count, cache_unknown_count, cache_unknown_tokens
              FROM gateway_usage_daily
              WHERE date >= ?1
                AND (?2 IS NULL OR agent_id = ?2)
@@ -1566,6 +1618,9 @@ impl QwitchDatabase {
                 r.get::<_, String>(17)?,
                 r.get::<_, i64>(18)?.max(0) as u64,
                 r.get::<_, i64>(19)?.max(0) as u64,
+                r.get::<_, i64>(20)?.max(0) as u64,
+                r.get::<_, i64>(21)?.max(0) as u64,
+                r.get::<_, i64>(22)?.max(0) as u64,
             ))
         })? {
             let (
@@ -1589,11 +1644,15 @@ impl QwitchDatabase {
                 hist_raw,
                 g_out,
                 g_dur,
+                ce,
+                _cu_cnt,
+                cu_tok,
             ) = row?;
             let total = inp + cr + cw + outp;
             let total_in = inp + cr + cw;
-            let hit_pct = if total_in > 0 {
-                ((cr as f64 / total_in as f64) * 100.0).round() as u64
+            let counted_in = total_in.saturating_sub(cu_tok);
+            let hit_pct = if ce > 0 && counted_in > 0 {
+                ((cr as f64 / counted_in as f64) * 100.0).round() as u64
             } else {
                 0
             };
@@ -1700,6 +1759,7 @@ mod tests {
             duration_ms: 0,
             usage_source: UsageSource::Unmeasured,
             cache_reported: true,
+            cache_unknown: false,
             simulated: false,
             attempts: vec![RoutingAttempt {
                 account_label: "TempAcc".into(),
@@ -1781,6 +1841,7 @@ mod tests {
             duration_ms: 500,
             usage_source: UsageSource::Measured,
             cache_reported: false,
+            cache_unknown: false,
             simulated: false,
             attempts: vec![],
         };
@@ -1792,6 +1853,107 @@ mod tests {
         assert_eq!(ov.kpi.measured_count, 1);
         assert_eq!(ov.kpi.cache_eligible_count, 0);
         assert_eq!(ov.by_tool[0].cache_eligible_count, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn providers_that_never_count_cache_are_excluded_from_hit_rate_denominator() {
+        let (db, _key, dir) = temp_db("cache_unknown_excluded");
+        let make_trace = |id: &str, tool: &str, input: u64, cr: u64, cw: u64| RoutingTraceItem {
+            id: id.into(),
+            timestamp: "10:00:00".into(),
+            agent_id: TargetAgentId::Opencode.into(),
+            pool_id: "p1".into(),
+            pool_name: "P1".into(),
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            upstream_protocol: WireProtocolKind::OpenaiChat,
+            requested_model: "m".into(),
+            final_account_label: "A".into(),
+            final_account_id: "a1".into(),
+            final_tool_id: tool.into(),
+            final_model: "m".into(),
+            status: RoutingTraceStatus::Success,
+            cache_affinity_hit: false,
+            ttft_ms: 100,
+            total_tokens: input + cr + cw + 5,
+            input_tokens: input,
+            output_tokens: 5,
+            cache_read_tokens: cr,
+            cache_write_tokens: cw,
+            reasoning_tokens: 0,
+            duration_ms: 500,
+            usage_source: UsageSource::Measured,
+            cache_reported: true,
+            cache_unknown: false,
+            simulated: false,
+            attempts: vec![],
+        };
+
+        // Trae 的缓存字段恒为 0：应归入 unknown，不进分母。
+        db.append_and_finalize_routing_trace(&make_trace("tr-trae", "trae_cn", 1000, 0, 0))
+            .unwrap();
+        // 真实统计缓存的厂商：80% 命中。
+        db.append_and_finalize_routing_trace(&make_trace("tr-anth", "claude_sub", 200, 800, 0))
+            .unwrap();
+
+        let ov = db
+            .query_gateway_usage_overview(7, None, None, None)
+            .unwrap();
+        assert_eq!(ov.kpi.measured_count, 2);
+        assert_eq!(ov.kpi.cache_eligible_count, 1);
+        assert_eq!(ov.kpi.cache_unknown_count, 1);
+        assert_eq!(ov.kpi.cache_unknown_tokens, 1000);
+        // 命中率 = 800 / (200 + 800) = 80%，不被 Trae 的 1000 稀释成 40%
+        assert_eq!(ov.kpi.cache_hit_rate_pct, 80);
+        let trae_row = ov.by_tool.iter().find(|r| r.key == "trae_cn").unwrap();
+        assert_eq!(trae_row.cache_eligible_count, 0);
+        assert_eq!(trae_row.cache_unknown_count, 1);
+        assert_eq!(trae_row.cache_hit_rate_pct, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_cache_unknown_marks_any_provider_request_as_uncounted() {
+        let (db, _key, dir) = temp_db("cache_unknown_explicit");
+        let trace = RoutingTraceItem {
+            id: "tr-explicit".into(),
+            timestamp: "10:00:00".into(),
+            agent_id: TargetAgentId::Opencode.into(),
+            pool_id: "p1".into(),
+            pool_name: "P1".into(),
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            upstream_protocol: WireProtocolKind::OpenaiChat,
+            requested_model: "m".into(),
+            final_account_label: "A".into(),
+            final_account_id: "a1".into(),
+            final_tool_id: "api_custom".into(),
+            final_model: "m".into(),
+            status: RoutingTraceStatus::Success,
+            cache_affinity_hit: false,
+            ttft_ms: 100,
+            total_tokens: 1005,
+            input_tokens: 1000,
+            output_tokens: 5,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            duration_ms: 500,
+            usage_source: UsageSource::Measured,
+            cache_reported: true,
+            cache_unknown: true,
+            simulated: false,
+            attempts: vec![],
+        };
+        db.append_and_finalize_routing_trace(&trace).unwrap();
+
+        let ov = db
+            .query_gateway_usage_overview(7, None, None, None)
+            .unwrap();
+        assert_eq!(ov.kpi.cache_eligible_count, 0);
+        assert_eq!(ov.kpi.cache_unknown_count, 1);
+        assert_eq!(ov.kpi.cache_unknown_tokens, 1000);
+        // 全部请求都未统计缓存时，命中率没有可计算的分母。
+        assert_eq!(ov.kpi.cache_hit_rate_pct, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1823,6 +1985,7 @@ mod tests {
             duration_ms: 1300,
             usage_source: UsageSource::Measured,
             cache_reported: true,
+            cache_unknown: false,
             simulated: false,
             attempts: vec![],
         };
@@ -1861,6 +2024,7 @@ mod tests {
             duration_ms: 1000,
             usage_source: UsageSource::Estimated,
             cache_reported: false,
+            cache_unknown: false,
             simulated: false,
             attempts: vec![],
         };
@@ -1927,6 +2091,7 @@ mod tests {
             duration_ms: 0,
             usage_source: UsageSource::Estimated,
             cache_reported: false,
+            cache_unknown: false,
             simulated: false,
             attempts: vec![],
         };
@@ -2001,6 +2166,7 @@ mod tests {
             duration_ms: 0,
             usage_source: UsageSource::Unmeasured,
             cache_reported: false,
+            cache_unknown: false,
             simulated: false,
             attempts: vec![],
         };
@@ -2099,6 +2265,7 @@ mod tests {
             0,
             UsageSource::Measured,
             true,
+            false,
         )
         .unwrap();
     }

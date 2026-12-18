@@ -656,6 +656,9 @@ pub struct RoutingTraceItem {
     /// 上游是否返回过缓存分项（不暴露给前端，仅用于用量账本统计口径）。
     #[serde(default, skip_serializing)]
     pub cache_reported: bool,
+    /// 上游是否明确表示不统计提示缓存（不暴露给前端，仅用于用量账本口径）。
+    #[serde(default, skip_serializing)]
+    pub cache_unknown: bool,
     /// 是否为路由演练（模拟）生成的轨迹：仅作展示，不计入用量账本与历史回填。
     #[serde(default)]
     pub simulated: bool,

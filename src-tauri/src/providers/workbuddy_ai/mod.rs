@@ -19,6 +19,7 @@ pub const PROVIDER: Provider = Provider {
     short_name: "WorkBuddy AI",
     channel: UpstreamChannel::OpencodeBridge,
     cooldown_cap_secs: None,
+    counts_no_cache: true,
     probe_models: Some(discoverer::probe_models),
     discovery_provider_id: Some("workbuddy_ai"),
     wire_model_id,

@@ -304,6 +304,8 @@ pub enum IrPart {
 | `agent_config_stashes` | 挂载前的原配置文件加密备份 | 绑定时写；解绑与漂移修复读 |
 | `gateway_request_logs` | 单次请求的路由流水（协议、最终账号与模型、TTFT、token 用量），不存 prompt / response 明文 | 网关写；路由观测读 |
 | `gateway_usage_daily` | 按日 × 工具 × 账号 × 方案 × Agent × 模型的用量聚合与 TTFT 直方图 | 网关写入 + 启动回填；用量面板读 |
+
+> **缓存命中率口径**：与 magpie 的 `cache_unknown` 语义一致——上游明确不统计提示缓存（`magpie_cache_unknown`）或厂商声明 `counts_no_cache` 且缓存读写均为 0 的已计量请求，计入 `cache_unknown_count` / `cache_unknown_tokens` 并从命中率分母中剔除；剩余可统计请求为 0 时前端显示「—」而非 0%。字段与迁移以 `src-tauri/src/storage/mod.rs` 为准。
 | `account_discovered_models` | 账号维度的实时模型缓存 | 模型探测写；UI 与调度读 |
 | `api_providers` | API 资产厂商配置与最近测通结果 | `src-tauri/src/storage/api_providers.rs` 写；命令层与注册表读 |
 | `plugin_states` | 插件启用 / 已添加 / 钉扎哈希 / 覆盖内置 / 权限 | 插件命令写；注册表读 |

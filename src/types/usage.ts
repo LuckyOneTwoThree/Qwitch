@@ -16,6 +16,10 @@ export interface UsageKpiSummary {
   measuredCoveragePct: number;
   /** 上游实际返回缓存分项的请求数；缺失时回退 measuredCount 兼容旧数据 */
   cacheEligibleCount?: number;
+  /** 上游不统计提示缓存、已从命中率分母中剔除的请求数 */
+  cacheUnknownCount?: number;
+  /** 上述被剔除请求占用的输入 token 数 */
+  cacheUnknownTokens?: number;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -53,6 +57,8 @@ export interface UsageBreakdownRow {
   failedCount: number;
   measuredCount: number;
   cacheEligibleCount?: number;
+  cacheUnknownCount?: number;
+  cacheUnknownTokens?: number;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;

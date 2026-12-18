@@ -180,7 +180,18 @@ export function UsageBreakdownTable({
                     </div>
                   )}
                 </td>
-                <td className="num tabular-nums text-zinc-700 dark:text-zinc-300">
+                <td
+                  className="num tabular-nums text-zinc-700 dark:text-zinc-300"
+                  title={
+                    (row.cacheEligibleCount ?? row.measuredCount) > 0
+                      ? undefined
+                      : (row.cacheUnknownCount ?? 0) > 0
+                        ? t("usage.kpiCacheExcluded", {
+                            count: formatNumber(row.cacheUnknownCount ?? 0),
+                          })
+                        : undefined
+                  }
+                >
                   {(row.cacheEligibleCount ?? row.measuredCount) > 0
                     ? `${row.cacheHitRatePct}%`
                     : "—"}

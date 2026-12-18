@@ -252,16 +252,26 @@ pub async fn export_encrypted_backup(
 }
 
 fn read_backup_file_bounded(path: &PathBuf) -> Result<Vec<u8>, String> {
-    let meta = std::fs::metadata(path).map_err(|e| BackupError::Io(e.to_string()).to_string())?;
+    use std::io::Read;
     let max_file_len =
         (LARGE_SNAPSHOT_MAX_CIPHER_BYTES + crate::storage::backup::MAX_HEADER_BYTES + 64) as u64;
+    let file = std::fs::File::open(path).map_err(|e| BackupError::Io(e.to_string()).to_string())?;
+    let meta = file
+        .metadata()
+        .map_err(|e| BackupError::Io(e.to_string()).to_string())?;
     if meta.len() == 0 {
         return Err(BackupError::InvalidMagic.to_string());
     }
-    if meta.len() > max_file_len {
+    // 不信任 stat 与 read 之间的大小：按实际读取字节数截断到上限 +1，超限即拒绝，
+    // 防止文件在检查后被替换/追加导致无界分配。
+    let mut buf = Vec::with_capacity(meta.len().min(4 * 1024 * 1024) as usize);
+    file.take(max_file_len + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| BackupError::Io(e.to_string()).to_string())?;
+    if buf.len() as u64 > max_file_len {
         return Err(BackupError::PayloadTooLarge.to_string());
     }
-    std::fs::read(path).map_err(|e| BackupError::Io(e.to_string()).to_string())
+    Ok(buf)
 }
 
 #[tauri::command]
@@ -324,7 +334,13 @@ pub async fn apply_encrypted_backup(
     }
 
     let db = Arc::clone(&state.db);
-    let data_dir = state.host.qwitch_data_dir().map_err(|e| e.to_string())?;
+    let data_dir = match state.host.qwitch_data_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            let _ = restore_gateway_if_needed(&app, &state, was_gateway_running).await;
+            return Err(e.to_string());
+        }
+    };
     let rollback_probe_dir = data_dir.clone();
     let master_key = state.master_key;
     let current_port = state.gateway.runtime_state().port;
@@ -373,7 +389,14 @@ pub async fn apply_encrypted_backup(
     let result = match apply_res {
         Ok(res) => res,
         Err(err) => {
-            let _ = restore_gateway_if_needed(&app, &state, was_gateway_running).await;
+            if let Err(restart_err) =
+                restore_gateway_if_needed(&app, &state, was_gateway_running).await
+            {
+                crate::runtime_log::error(
+                    "backup",
+                    &format!("import failed and gateway restart also failed: {restart_err}"),
+                );
+            }
             let bak = rollback_probe_dir.join("qwitch.db.pre-import.bak");
             if bak.exists() {
                 return Err(format!(
@@ -390,15 +413,18 @@ pub async fn apply_encrypted_backup(
     //    否则列表/网关调度/路由会一直沿用导入前的旧状态直到重启；
     // 2) API 厂商重建；
     // 3) 发布快照并失效路由快照缓存（导入后的方案/绑定/插件状态均已变化）。
-    let stored_plugin_states = crate::storage::db_call(&state.db, |db| db.list_plugin_states())
-        .await
-        .unwrap_or_default();
-    let providers = crate::storage::db_call(&state.db, |db| db.list_api_providers())
-        .await
-        .unwrap_or_default();
+    let stored_plugin_states =
+        crate::storage::db_call(&state.db, |db| db.list_plugin_states()).await;
+    let providers = crate::storage::db_call(&state.db, |db| db.list_api_providers()).await;
     if let Ok(mut reg) = state.plugins.write() {
-        reg.apply_stored_states(&stored_plugin_states);
-        reg.sync_api_providers(&providers);
+        // 读取失败时跳过对应同步，而不是把空列表喂给 sync_api_providers：
+        // 后者会先清空全部 api_* 记录，一次瞬时读失败会打掉整个 API 资产路由。
+        if let Ok(states) = &stored_plugin_states {
+            reg.apply_stored_states(states);
+        }
+        if let Ok(providers) = &providers {
+            reg.sync_api_providers(providers);
+        }
         crate::plugins::sync_global_registry_snapshot(&reg);
     }
     state.gateway.invalidate_routing_snapshot();

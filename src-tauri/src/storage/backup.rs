@@ -608,16 +608,16 @@ pub fn encode_encrypted_backup_bytes(
         return Err(BackupError::HeaderTooLarge);
     }
 
-    let (max_cipher, _) = max_limits(mode, includes_large_snapshots);
+    let (max_cipher, max_decompressed) = max_limits(mode, includes_large_snapshots);
     // 边序列化边压缩：不再先物化整份 payload JSON（大快照场景可省下数百 MB 峰值）。
-    // 写入上限取全局解压上限（1GiB），仅防异常构造撑爆内存；模式级 64MiB/1GiB
-    // 约束仍由解码端按 header 强制执行，保持既有 encode/decode 契约不变。
+    // 写入上限必须与解码端 `max_limits` 的解压上限一致，否则标准模式导出的
+    // >64MiB JSON 会「导出成功但永远无法导入」。
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
     {
         let mut writer = BoundedJsonWriter {
             inner: &mut encoder,
             written: 0,
-            limit: LARGE_SNAPSHOT_MAX_DECOMPRESSED_BYTES,
+            limit: max_decompressed,
             exceeded: false,
         };
         if let Err(e) = serde_json::to_writer(&mut writer, payload) {
@@ -751,8 +751,9 @@ pub fn decode_encrypted_backup_owned(
             )
             .map_err(|_| BackupError::InvalidPassphraseOrCorrupted)?,
     );
-    // 解密完成即清零原始密文缓冲，后续流式解压/反序列化不再持有它。
+    // 解密完成即清零并释放原始密文缓冲，后续流式解压/反序列化不再持有它。
     raw.zeroize();
+    drop(raw);
 
     let decoder = DeflateDecoder::new(std::io::Cursor::new(compressed.as_slice()));
     let bounded = BoundedReader {
@@ -760,7 +761,10 @@ pub fn decode_encrypted_backup_owned(
         read: 0,
         limit: max_decompressed as u64,
     };
-    let payload: BackupPayload = match serde_json::from_reader(bounded) {
+    // serde_json::from_reader 的 IoRead 每次只读 1 字节；直接喂给 DeflateDecoder
+    // 会让每个字节都触发一次解压调用，大备份导入慢到不可用。必须套 BufReader。
+    let buffered = std::io::BufReader::with_capacity(64 * 1024, bounded);
+    let payload: BackupPayload = match serde_json::from_reader(buffered) {
         Ok(payload) => payload,
         Err(e) if e.is_io() => {
             let kind = e.io_error_kind();
@@ -825,6 +829,13 @@ pub fn write_backup_file_atomic(path: &Path, data: &[u8]) -> Result<(), BackupEr
     if let Err(e) = std::fs::rename(&tmp_path, path) {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(BackupError::Io(e.to_string()));
+    }
+    // rename 只保证目录项变更在内存里；再 fsync 父目录才能在掉电/崩溃后保住新文件名。
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
     }
     Ok(())
 }
@@ -1858,10 +1869,16 @@ impl QwitchDatabase {
         let mut conn = self.conn();
 
         // 1. 目标库非空时生成热备回滚文件 qwitch.db.pre-import.bak
+        // 判定「目标库非空」时不能只看账号/API 厂商/号池：只有设置、插件、
+        // 绑定或用量数据的库同样会被导入改写，必须同样先生成回滚点。
         let existing_total: i64 = conn.query_row(
             "SELECT (SELECT COUNT(*) FROM accounts)
                   + (SELECT COUNT(*) FROM api_providers)
-                  + (SELECT COUNT(*) FROM account_pools)",
+                  + (SELECT COUNT(*) FROM account_pools)
+                  + (SELECT COUNT(*) FROM app_settings)
+                  + (SELECT COUNT(*) FROM plugin_states)
+                  + (SELECT COUNT(*) FROM agent_bindings)
+                  + (SELECT COUNT(*) FROM gateway_usage_daily)",
             [],
             |r| r.get(0),
         )?;
@@ -2343,6 +2360,14 @@ impl QwitchDatabase {
                 )
                 .optional()?
                 .unwrap_or(false);
+            if strategy == BackupConflictStrategy::Overwrite {
+                // Overwrite 语义是「用备份快照替换」：先清掉旧行，否则备份比本地旧时
+                // 界面仍读到更新的本地行，且反复导入会突破快照保留上限。
+                tx.execute(
+                    "DELETE FROM quota_snapshots WHERE account_id = ?1",
+                    params![new_acc_id],
+                )?;
+            }
             if !has_any || strategy == BackupConflictStrategy::Overwrite {
                 let new_qs_id = Uuid::new_v4().to_string();
                 tx.execute(
@@ -2764,22 +2789,58 @@ mod tests {
 
     #[test]
     fn deflate_bomb_is_rejected_before_oom() {
-        // 用内部小上限模拟高压缩比载荷：构造 128 KiB 重复零字节但手工用标准上限？
-        // 这里直接构造 > 64 MiB 零字节流（压缩后仅 ~64 KiB），验证解压阶段立刻返回 PayloadTooLarge。
+        // 编码端现在与解码端共用同一上限，正常路径已造不出超限压缩包；
+        // 这里手工按容器格式构造 > 64 MiB 的压缩炸弹（压缩后仅 ~64 KiB），
+        // 验证解码阶段在展开前就返回 PayloadTooLarge。
         let mk = [9u8; 32];
         let huge_str = "A".repeat(65 * 1024 * 1024);
-        let payload = BackupPayload {
-            external_plugin_hints: vec![huge_str],
-            ..Default::default()
+        let payload_json = format!(r#"{{"external_plugin_hints":["{huge_str}"]}}"#);
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(payload_json.as_bytes()).unwrap();
+        let compressed = encoder.finish().unwrap();
+        assert!(compressed.len() < 1024 * 1024);
+
+        let salt = [1u8; 16];
+        let nonce_bytes = [2u8; 12];
+        let header = BackupHeader {
+            format_version: BACKUP_FORMAT_VERSION,
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            schema_version: BACKUP_PAYLOAD_SCHEMA_VERSION,
+            backup_mode: BackupMode::Migration,
+            includes_large_snapshots: false,
+            created_at: Utc::now().to_rfc3339(),
+            source_os: current_os_name().to_string(),
+            source_machine_hash: source_machine_hash(&mk),
+            kdf: BackupKdfHeader {
+                algorithm: "pbkdf2-hmac-sha256".into(),
+                iterations: PBKDF2_ITERATIONS_MIN,
+                salt_b64: BASE64.encode(salt),
+            },
+            cipher: BackupCipherHeader {
+                algorithm: "aes-256-gcm".into(),
+                nonce_b64: BASE64.encode(nonce_bytes),
+            },
+            compression: "deflate".into(),
+            counts: BackupCounts::default(),
         };
-        let (encoded, _) = encode_encrypted_backup_bytes(
-            &mk,
-            BackupMode::Migration,
-            false,
-            "BombGuard!123",
-            &payload,
-        )
-        .expect("compressed size is tiny (< 100 KiB)");
+        let header_json = serde_json::to_vec(&header).unwrap();
+        let key = derive_key_pbkdf2("BombGuard!123", &salt, header.kdf.iterations).unwrap();
+        let cipher = Aes256Gcm::new_from_slice(key.as_ref()).unwrap();
+        let ciphertext = cipher
+            .encrypt(
+                Nonce::from_slice(&nonce_bytes),
+                Payload {
+                    msg: &compressed,
+                    aad: &header_json,
+                },
+            )
+            .unwrap();
+        let mut encoded = Vec::new();
+        encoded.extend_from_slice(BACKUP_MAGIC);
+        encoded.extend_from_slice(&BACKUP_FORMAT_VERSION.to_be_bytes());
+        encoded.extend_from_slice(&(header_json.len() as u32).to_be_bytes());
+        encoded.extend_from_slice(&header_json);
+        encoded.extend_from_slice(&ciphertext);
         assert!(encoded.len() < 1024 * 1024);
 
         let err = decode_encrypted_backup_bytes(&encoded, "BombGuard!123").unwrap_err();

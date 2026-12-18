@@ -863,8 +863,8 @@ fn client_executable_fingerprint_inner(
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    // 缓存键除大小/mtime 外再带 inode/ctime（Unix）或 file index（Windows）：
-    // 原地改写再还原 mtime 也会刷新 ctime/文件索引，避免旧哈希放行被篡改文件。
+    // 缓存键除大小/mtime 外再带 inode/ctime（Unix）或创建时间/写入时间/属性（Windows）：
+    // 尽量避免原地改写后命中旧缓存；安全敏感的信任校验另由 *_fresh 绕过缓存强制重算。
     #[cfg(unix)]
     let identity: u128 = {
         use std::os::unix::fs::MetadataExt;
@@ -873,7 +873,9 @@ fn client_executable_fingerprint_inner(
     #[cfg(target_os = "windows")]
     let identity: u128 = {
         use std::os::windows::fs::MetadataExt;
-        (meta.file_index().unwrap_or(0) as u128) ^ ((meta.creation_time() as u128) << 64)
+        ((meta.creation_time() as u128) << 64)
+            ^ (meta.last_write_time() as u128)
+            ^ (meta.file_attributes() as u128)
     };
     #[cfg(not(any(unix, target_os = "windows")))]
     let identity: u128 = 0;

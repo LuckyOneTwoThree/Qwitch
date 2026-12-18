@@ -181,7 +181,7 @@ fn inspect_client_path_trust(tool: &str, raw_path: &str) -> Result<ClientPathTru
     {
         return Ok(ClientPathTrustStatus::TrustedRoot);
     }
-    let fingerprint = crate::platform::client_executable_fingerprint(&canonical)?;
+    let fingerprint = crate::platform::client_executable_fingerprint_fresh(&canonical)?;
     Ok(ClientPathTrustStatus::NeedsTrust {
         canonical: canonical.to_string_lossy().to_string(),
         fingerprint,

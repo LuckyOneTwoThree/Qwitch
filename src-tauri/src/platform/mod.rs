@@ -840,6 +840,19 @@ fn trusted_client_path_hash(tool_id: &str) -> Option<String> {
 /// （优先与 bundle 同名的主程序，否则按文件名排序取第一个）；Windows 直接哈希 `.exe`。
 /// 分块流式读取，避免大客户端一次性载入内存。
 pub fn client_executable_fingerprint(executable: &Path) -> Result<String, String> {
+    client_executable_fingerprint_inner(executable, true)
+}
+
+/// 绕过缓存读取重新计算指纹（仍会刷新缓存），用于安全敏感的信任校验，
+/// 防止攻击者保持大小/mtime 不变替换已信任二进制时命中旧缓存。
+pub fn client_executable_fingerprint_fresh(executable: &Path) -> Result<String, String> {
+    client_executable_fingerprint_inner(executable, false)
+}
+
+fn client_executable_fingerprint_inner(
+    executable: &Path,
+    allow_cache_read: bool,
+) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     let target = client_fingerprint_target(executable)?;
     let meta = std::fs::metadata(&target)
@@ -850,8 +863,27 @@ pub fn client_executable_fingerprint(executable: &Path) -> Result<String, String
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let cache_key = (target.to_string_lossy().to_string(), meta.len(), mtime_ns);
-    {
+    // 缓存键除大小/mtime 外再带 inode/ctime（Unix）或 file index（Windows）：
+    // 原地改写再还原 mtime 也会刷新 ctime/文件索引，避免旧哈希放行被篡改文件。
+    #[cfg(unix)]
+    let identity: u128 = {
+        use std::os::unix::fs::MetadataExt;
+        ((meta.ino() as u128) << 64) ^ (meta.ctime() as u128) ^ (meta.ctime_nsec() as u128)
+    };
+    #[cfg(target_os = "windows")]
+    let identity: u128 = {
+        use std::os::windows::fs::MetadataExt;
+        (meta.file_index().unwrap_or(0) as u128) ^ ((meta.creation_time() as u128) << 64)
+    };
+    #[cfg(not(any(unix, target_os = "windows")))]
+    let identity: u128 = 0;
+    let cache_key = (
+        target.to_string_lossy().to_string(),
+        meta.len(),
+        mtime_ns,
+        identity,
+    );
+    if allow_cache_read {
         if let Ok(guard) = fingerprint_cache_cell().read() {
             if let Some(entry) = guard.get(&cache_key.0) {
                 if entry.0 == cache_key {
@@ -892,7 +924,7 @@ pub fn client_executable_fingerprint(executable: &Path) -> Result<String, String
 /// 状态轮询（detect_client_status_batch / tray）会反复校验同一个已信任客户端，
 /// 大型 Electron 可执行文件每次全量读取数百 MB。仅在 (路径, 大小, mtime) 完全一致时
 /// 复用结果，文件被替换/篡改会立刻重算并触发既有 `ERR_CLIENT_PATH_TRUST_CHANGED`。
-type FingerprintCacheKey = (String, u64, u128);
+type FingerprintCacheKey = (String, u64, u128, u128);
 type FingerprintCacheMap = HashMap<String, (FingerprintCacheKey, String)>;
 static FINGERPRINT_CACHE: std::sync::OnceLock<std::sync::RwLock<FingerprintCacheMap>> =
     std::sync::OnceLock::new();
@@ -948,6 +980,14 @@ fn read_bundle_executable_name(info_plist: &Path) -> Option<String> {
 }
 
 fn client_fingerprint_target(executable: &Path) -> Result<PathBuf, String> {
+    #[cfg(target_os = "windows")]
+    if is_windows_app_exec_alias(executable) {
+        // APPEXECLINK 别名按普通文件打开会失败（ERROR_CANT_ACCESS_FILE），
+        // 指纹必须落在重解析点解析出的真实 exe 上。
+        if let Some(target) = windows_app_exec_alias_target(executable) {
+            return Ok(target);
+        }
+    }
     if !executable.is_dir() {
         return Ok(executable.to_path_buf());
     }
@@ -1053,7 +1093,7 @@ pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<()
                 canonical.display()
             ));
         };
-        let actual_hash = client_executable_fingerprint(&canonical)?;
+        let actual_hash = client_executable_fingerprint_fresh(&canonical)?;
         if !actual_hash.eq_ignore_ascii_case(&expected_hash) {
             return Err(format!(
                 "ERR_CLIENT_PATH_TRUST_CHANGED|{}",
@@ -4497,6 +4537,27 @@ mod client_executable_validation_tests {
         std::fs::write(&file, b"x").unwrap();
         assert!(super::client_path_exists(&file));
         assert!(!super::client_path_exists(&dir.join("missing.exe")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 信任校验走 fresh 路径：即便攻击者保持文件大小与 mtime 不变替换内容，
+    /// 也不能命中旧缓存哈希（mtime 被恢复，但 ctime/inode 或 fresh 重算会识破）。
+    #[test]
+    fn fresh_fingerprint_never_trusts_stale_cache_entry() {
+        use super::{client_executable_fingerprint, client_executable_fingerprint_fresh};
+        let dir = std::env::temp_dir().join(format!("qwitch_fp_fresh_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("WorkBuddy.exe");
+        std::fs::write(&file, b"aaaaa").unwrap();
+        let original_mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let hash_v1 = client_executable_fingerprint(&file).unwrap();
+        // 同长度替换内容并把 mtime 还原
+        std::fs::write(&file, b"bbbbb").unwrap();
+        let file_handle = std::fs::File::options().write(true).open(&file).unwrap();
+        file_handle.set_modified(original_mtime).unwrap();
+        drop(file_handle);
+        let fresh = client_executable_fingerprint_fresh(&file).unwrap();
+        assert_ne!(fresh, hash_v1, "fresh 指纹必须识别被替换的内容");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

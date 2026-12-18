@@ -220,7 +220,11 @@ pub(super) fn resolve_target_pool_and_model(
         return Some(found);
     }
     // Hermes Agent 的模型键把 `/` 编码成了别名分隔符（见 `encode_hermes_model_key`），
-    // 精确解析失败时再还原成 wire ID 重试；既有 ID 的解析语义不变。
+    // 精确解析失败时再还原成 wire ID 重试；仅限 Hermes（或调用方未带 Agent 上下文
+    // 的兼容路径），避免其它客户端里恰好含 `::` 的字面模型 ID 被改写成别的策略。
+    if !matches!(agent_id, Some(TargetAgentId::Hermes) | None) {
+        return None;
+    }
     let decoded = crate::domain::decode_hermes_model_key(trimmed_raw)?;
     resolve_target_pool_and_model_exact(pools, agent_id, &decoded)
 }
@@ -409,6 +413,30 @@ mod hermes_alias_tests {
         let msg = diagnose_unmatched_model(&pools, "qoder_cn::deepseek-v4-pro");
         assert!(msg.contains("qoder_cn"), "{msg}");
         assert!(msg.contains("ERR_GATEWAY_POOL_TOOL_NO_ACCOUNT"), "{msg}");
+    }
+
+    #[test]
+    fn hermes_alias_decode_only_applies_to_hermes_or_context_free_calls() {
+        let pools = vec![pool_with_policies(
+            "coding-main",
+            &["workbuddy/deepseek-v4.1-flash"],
+        )];
+        assert!(resolve_target_pool_and_model(
+            &pools,
+            Some(TargetAgentId::Hermes),
+            "workbuddy::deepseek-v4.1-flash"
+        )
+        .is_some());
+        assert!(
+            resolve_target_pool_and_model(&pools, None, "workbuddy::deepseek-v4.1-flash").is_some()
+        );
+        // 其它 Agent 里字面含 `::` 的模型 ID 不得被改写成别的策略
+        assert!(resolve_target_pool_and_model(
+            &pools,
+            Some(TargetAgentId::Opencode),
+            "workbuddy::deepseek-v4.1-flash"
+        )
+        .is_none());
     }
 }
 

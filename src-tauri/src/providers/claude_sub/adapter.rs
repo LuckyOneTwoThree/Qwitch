@@ -97,8 +97,8 @@ pub fn parse_claude_credentials_json(raw: &str) -> Result<CredentialEnvelope, Ad
         .or_else(|| non_empty_str(oauth.get("refresh_token")));
     let expires_at = oauth
         .get("expiresAt")
-        .or_else(|| oauth.get("expires_at"))
-        .and_then(Value::as_i64);
+        .and_then(Value::as_i64)
+        .or_else(|| oauth.get("expires_at").and_then(Value::as_i64));
     let sub_type = non_empty_str(oauth.get("subscriptionType"));
     let rate_tier = non_empty_str(oauth.get("rateLimitTier"));
 
@@ -539,22 +539,24 @@ fn build_credentials_json_bytes(cred: &CredentialEnvelope) -> Result<Vec<u8>, Ad
                         Some(access_token.as_str()),
                         false,
                     );
+                    // payload 没有 refresh_token 时必须同时清掉旧快照里的值，
+                    // 否则已轮换/撤销的旧刷新令牌会被原样写回磁盘与 Keychain。
                     set_token_pair(
                         target,
                         "refreshToken",
                         "refresh_token",
                         refresh_token.as_deref(),
-                        false,
+                        true,
                     );
                     match expires_at {
                         Some(exp) => {
-                            let has_snake = target.contains_key("expires_at")
-                                && !target.contains_key("expiresAt");
-                            target.insert(
-                                if has_snake { "expires_at" } else { "expiresAt" }.into(),
-                                json!(exp),
-                            );
-                            if has_snake && target.contains_key("expiresAt") {
+                            // 两个键都可能存在（旧快照混用 camel/snake），全部覆盖成同一值。
+                            if target.contains_key("expires_at") {
+                                target.insert("expires_at".into(), json!(exp));
+                            }
+                            if target.contains_key("expiresAt")
+                                || !target.contains_key("expires_at")
+                            {
                                 target.insert("expiresAt".into(), json!(exp));
                             }
                         }
@@ -1187,6 +1189,40 @@ mod tests {
         }
         let doc: Value = serde_json::from_slice(&bytes).expect("json");
         assert_eq!(doc["qwitchAccountUid"], json!("claude-account-x"));
+    }
+
+    #[test]
+    fn raw_credentials_json_drops_stale_refresh_when_payload_has_none() {
+        let old_raw = json!({
+            "claudeAiOauth": {
+                "accessToken": "old-access",
+                "refreshToken": "revoked-refresh",
+                "expiresAt": 1000i64,
+                "expires_at": 1000i64
+            }
+        })
+        .to_string();
+        let mut extra = HashMap::new();
+        extra.insert("raw_credentials_json".to_string(), old_raw);
+        let cred = CredentialEnvelope {
+            tool_id: TOOL_ID.to_string(),
+            uid: "claude-account-z".to_string(),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::Token {
+                access_token: "new-access".to_string(),
+                refresh_token: None,
+                expires_at: Some(3_000_000_000_000),
+                extra,
+            },
+        };
+        let bytes = build_credentials_json_bytes(&cred).expect("build");
+        let doc: Value = serde_json::from_slice(&bytes).expect("json");
+        let oauth = &doc["claudeAiOauth"];
+        assert!(oauth.get("refreshToken").is_none());
+        assert!(oauth.get("refresh_token").is_none());
+        assert_eq!(oauth["expiresAt"], json!(3_000_000_000_000i64));
+        assert_eq!(oauth["expires_at"], json!(3_000_000_000_000i64));
     }
 
     /// raw 文档使用根级 snake_case 字段时同样要以 payload 覆盖。

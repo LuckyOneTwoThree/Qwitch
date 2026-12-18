@@ -103,9 +103,21 @@ impl From<BuiltinAgentId> for TargetAgentId {
 ///
 /// 校验规则与插件 ID 一致：非空、≤ 64 字符、ASCII 小写字母或数字开头，
 /// 仅允许小写字母、数字、`-`、`_`，且不含 `..`。
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct AgentId(String);
+
+impl<'de> Deserialize<'de> for AgentId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        // 不再直接接受任意字符串：开放 ID 仍按同一套规则校验，非法值在反序列化
+        // 边界（IPC / 存储读取）即被拒绝，而不是带病进入亲和键与轨迹。
+        let raw = String::deserialize(deserializer)?;
+        AgentId::new(raw).map_err(serde::de::Error::custom)
+    }
+}
 
 impl AgentId {
     pub fn new(raw: impl Into<String>) -> Result<Self, String> {
@@ -246,6 +258,18 @@ mod tests {
         for raw in ["codex_desktop", "qoder_ingress", "cursor", "agent-1"] {
             assert!(AgentId::new(raw).is_ok(), "should accept {raw:?}");
         }
+    }
+
+    #[test]
+    fn deserialize_rejects_invalid_agent_ids() {
+        assert!(serde_json::from_str::<AgentId>(r#""bad/slash""#).is_err());
+        assert!(serde_json::from_str::<AgentId>(r#""UpperCase""#).is_err());
+        assert_eq!(
+            serde_json::from_str::<AgentId>(r#""cursor""#)
+                .unwrap()
+                .as_str(),
+            "cursor"
+        );
     }
 
     #[test]

@@ -2438,8 +2438,9 @@ fn update_account_status_if_not_disabled_preserves_manual_disabled() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// v3 → v4 迁移：历史上 Trae CN / WorkBuddy 缓存读写均为 0 的已计量行归入
-/// cache_unknown 并从命中率分母剔除；其它厂商的历史行不受影响。
+/// v3 → v4 迁移：历史上缓存读写均为 0 的已计量行归入 cache_unknown 并从
+/// 命中率分母剔除（旧表未持久化 cache_reported，零缓存行无法区分真实 0% 命中
+/// 与上游未上报，统一按未统计处理）；有真实缓存读写的行保留可统计。
 #[test]
 fn schema_v4_migration_marks_uncounted_cache_providers_as_unknown() {
     let dir = std::env::temp_dir().join(format!("qwitch_schema_v4_{}", Uuid::new_v4()));
@@ -2493,8 +2494,63 @@ fn schema_v4_migration_marks_uncounted_cache_providers_as_unknown() {
     assert_eq!(read("m2"), (0, 1, 500));
     // 有真实缓存读取的 Trae 行保留可统计
     assert_eq!(read("m4"), (1, 0, 0));
-    // 其它厂商不受迁移影响
-    assert_eq!(read("m3"), (1, 0, 0));
+    // 其它厂商的零缓存历史行同样归入 unknown
+    assert_eq!(read("m3"), (0, 1, 400));
+    drop(conn);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// v1 → v4 迁移顺序回归：旧版把非 Trae 厂商的零缓存行也标成 eligible，
+/// v2 清零 eligibility 后 v4 必须把这些行同样归入 cache_unknown，而不是留下
+/// unknown_tokens=0 继续稀释命中率分母。
+#[test]
+fn schema_v4_migration_from_v1_marks_non_trae_zero_cache_rows_unknown() {
+    let dir = std::env::temp_dir().join(format!("qwitch_schema_v1_v4_{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let db_path = dir.join("qwitch.db");
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw open");
+        raw.execute_batch(
+            "CREATE TABLE gateway_usage_daily (
+                date TEXT NOT NULL, tool_id TEXT NOT NULL DEFAULT '',
+                account_id TEXT NOT NULL DEFAULT '', pool_id TEXT NOT NULL DEFAULT '',
+                agent_id TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
+                account_label TEXT NOT NULL DEFAULT '', pool_name TEXT NOT NULL DEFAULT '',
+                request_count INTEGER NOT NULL DEFAULT 0, success_count INTEGER NOT NULL DEFAULT 0,
+                failover_count INTEGER NOT NULL DEFAULT 0, failed_count INTEGER NOT NULL DEFAULT 0,
+                measured_count INTEGER NOT NULL DEFAULT 0, cache_eligible_count INTEGER NOT NULL DEFAULT 0,
+                input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                reasoning_tokens INTEGER NOT NULL DEFAULT 0, ttft_sum_ms INTEGER NOT NULL DEFAULT 0,
+                ttft_count INTEGER NOT NULL DEFAULT 0,
+                ttft_hist_json TEXT NOT NULL DEFAULT '[0,0,0,0,0,0,0,0,0,0]',
+                gen_output_tokens INTEGER NOT NULL DEFAULT 0, gen_duration_ms INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (date, tool_id, account_id, pool_id, agent_id, model)
+             );
+             INSERT INTO gateway_usage_daily
+                (date, tool_id, account_id, pool_id, agent_id, model, request_count, measured_count,
+                 cache_eligible_count, input_tokens, updated_at)
+             VALUES
+                ('2026-12-17', 'api_custom', 'a1', 'p1', 'opencode', 'm1', 3, 3, 3, 900, '2026-12-17T00:00:00Z');
+             PRAGMA user_version = 1;",
+        )
+        .expect("seed v1 db");
+    }
+    let db = QwitchDatabase::open(&db_path).expect("upgrade v1 -> v4");
+    let conn = db.conn.lock().expect("lock");
+    let (eligible, unknown_count, unknown_tokens): (i64, i64, i64) = conn
+        .query_row(
+            "SELECT cache_eligible_count, cache_unknown_count, cache_unknown_tokens
+             FROM gateway_usage_daily WHERE model = 'm1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("row");
+    assert_eq!(eligible, 0);
+    assert_eq!(unknown_count, 3);
+    assert_eq!(unknown_tokens, 900);
     drop(conn);
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);

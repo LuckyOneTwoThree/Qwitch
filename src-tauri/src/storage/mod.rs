@@ -789,34 +789,6 @@ impl QwitchDatabase {
                 OR key LIKE 'daily_claim_device_limit:doubaowork:%'",
             [],
         );
-        if prior_version < 4 {
-            // v4：Trae CN / WorkBuddy 等上游返回的缓存分项恒为 0，属于「不统计缓存」
-            // 而非真实 0% 命中。历史聚合没有逐请求标记：把这类厂商缓存读写均为 0 的
-            // 已计量行整体归入 cache_unknown，并从命中率分母中剔除。
-            conn.execute(
-                "UPDATE gateway_usage_daily
-                 SET cache_unknown_count = measured_count,
-                     cache_unknown_tokens = input_tokens + cache_read_tokens + cache_write_tokens,
-                     cache_eligible_count = 0
-                 WHERE measured_count > 0
-                   AND (input_tokens + cache_read_tokens + cache_write_tokens) > 0
-                   AND cache_read_tokens = 0
-                   AND cache_write_tokens = 0
-                   AND (cache_eligible_count = 0
-                        OR tool_id IN ('trae_cn', 'trae', 'workbuddy', 'workbuddy_ai'))",
-                [],
-            )?;
-            conn.execute(
-                "UPDATE gateway_request_logs
-                 SET cache_unknown = 1
-                 WHERE final_tool_id IN ('trae_cn', 'trae', 'workbuddy', 'workbuddy_ai')
-                   AND usage_source = 'measured'
-                   AND (input_tokens + cache_read_tokens + cache_write_tokens) > 0
-                   AND cache_read_tokens = 0
-                   AND cache_write_tokens = 0",
-                [],
-            )?;
-        }
         if prior_version < 2 {
             // v2：缓存命中率只统计上游确实返回缓存分项的请求。
             // 旧版把「已计量且有输入」都算作可统计，Trae 等不返回缓存分项的上游
@@ -826,6 +798,32 @@ impl QwitchDatabase {
                 "UPDATE gateway_usage_daily
                  SET cache_eligible_count = 0
                  WHERE cache_eligible_count > 0
+                   AND cache_read_tokens = 0
+                   AND cache_write_tokens = 0",
+                [],
+            )?;
+        }
+        if prior_version < 4 {
+            // v4：缓存读写均为 0 的历史行属于「上游不统计缓存」（Trae CN / WorkBuddy
+            // 等恒 0 上游，以及压根未返回缓存分项的上游），单列 unknown 并从命中率
+            // 分母剔除。必须在 v2 之后执行：v2 已把零缓存行的 eligible 清零，这里
+            // 才能统一接管所有厂商（含 v1 直接升上来的非 Trae 行）。
+            conn.execute(
+                "UPDATE gateway_usage_daily
+                 SET cache_unknown_count = measured_count,
+                     cache_unknown_tokens = input_tokens + cache_read_tokens + cache_write_tokens,
+                     cache_eligible_count = 0
+                 WHERE measured_count > 0
+                   AND (input_tokens + cache_read_tokens + cache_write_tokens) > 0
+                   AND cache_read_tokens = 0
+                   AND cache_write_tokens = 0",
+                [],
+            )?;
+            conn.execute(
+                "UPDATE gateway_request_logs
+                 SET cache_unknown = 1
+                 WHERE usage_source = 'measured'
+                   AND (input_tokens + cache_read_tokens + cache_write_tokens) > 0
                    AND cache_read_tokens = 0
                    AND cache_write_tokens = 0",
                 [],

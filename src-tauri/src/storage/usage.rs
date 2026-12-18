@@ -373,8 +373,9 @@ pub(crate) fn backfill_usage_daily_from_logs(conn: &Connection) -> Result<(), St
                 cache_write_tokens,
                 reasoning_tokens,
                 source,
-                // 历史流水没有缓存分项可用标记，回填时沿用旧的「有输入即可统计」口径。
-                true,
+                // 历史流水没有缓存分项标记：按「未上报缓存分项」处理，零缓存行
+                // 自动归入 cache_unknown，不稀释命中率分母。
+                false,
                 cache_unknown,
             )?;
         }

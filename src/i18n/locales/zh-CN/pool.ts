@@ -2,8 +2,10 @@
 export const poolMessages = {
   // ---- Phase 5: Pool / Agent Wiring Store ----
   "pool.probe.scopeAccount": "该账号",
+  "pool.probe.scopeTool": "该工具",
   "pool.probe.scopeAll": "全部上游账号",
   "pool.probe.noCredentials": "未探测到{scope}的模型目录：账号缺少可用的访问凭据",
+  "pool.probe.noTargets": "未探测到{scope}的模型目录：没有可探测的账号",
   "pool.probe.live": "实时探测成功 {count} 个",
   "pool.probe.client": "从本机客户端读到 {count} 个",
   "pool.probe.cache": "回退本地目录 {count} 个",

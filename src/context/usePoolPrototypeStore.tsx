@@ -103,7 +103,7 @@ export interface PoolPrototypeContextValue {
   traces: RoutingTraceItem[];
   isRefreshingModels: boolean;
   refreshWorkspace: () => Promise<boolean>;
-  refreshUpstreamModels: (accountId?: string) => Promise<void>;
+  refreshUpstreamModels: (opts?: { accountId?: string; toolId?: string }) => Promise<void>;
   /** TTL 感知的自动探测：只探测缓存已过期/缺失的账号，静默失败 */
   ensureUpstreamModels: (
     opts?: string | { accountId?: string; toolId?: string }
@@ -248,6 +248,8 @@ interface RefreshUpstreamModelsResult {
   liveCount: number;
   fallbackCount: number;
   failedCount: number;
+  /** 匹配到但没有可用凭据、无法探测的账号数 */
+  noCredentialCount: number;
   items: UpstreamModelProbeItem[];
 }
 
@@ -270,13 +272,23 @@ interface EnsureUpstreamModelsResult {
  * 的绿色成功提示——回退到静态目录也会被说成「真实模型目录」，
  * 用户据此以为目录已与上游对齐，实际上拿到的是本地兜底表。
  */
-function describeProbeResult(result: RefreshUpstreamModelsResult, accountId?: string): string {
-  const scope = accountId
+function describeProbeResult(
+  result: RefreshUpstreamModelsResult,
+  opts?: { accountId?: string; toolId?: string }
+): string {
+  const scope = opts?.accountId
     ? t("pool.probe.scopeAccount")
-    : t("pool.probe.scopeAll");
+    : opts?.toolId
+      ? t("pool.probe.scopeTool")
+      : t("pool.probe.scopeAll");
   const { probedCount, failedCount, items } = result;
   if (probedCount === 0) {
-    return t("pool.probe.noCredentials", { scope });
+    // 区分「确实有账号但缺少凭据」与「筛选条件下没有可探测的账号」，
+    // 否则传错筛选参数或该工具下没有账号时也会误报成「缺少凭据」。
+    if (result.noCredentialCount > 0) {
+      return t("pool.probe.noCredentials", { scope });
+    }
+    return t("pool.probe.noTargets", { scope });
   }
 
   // 按真实来源分档，避免把「本机客户端目录」说成「实时探测」
@@ -797,7 +809,7 @@ export function PoolPrototypeProvider({
   }, [applyWorkspaceState, isTauriRuntime, notify]);
 
   const refreshUpstreamModels = useCallback(
-    async (accountId?: string) => {
+    async (opts?: { accountId?: string; toolId?: string }) => {
       if (refreshingModelsRef.current) return;
       refreshingModelsRef.current = true;
       setIsRefreshingModels(true);
@@ -810,7 +822,10 @@ export function PoolPrototypeProvider({
         const { invoke } = await import("@tauri-apps/api/core");
         const result = await invoke<RefreshUpstreamModelsResult>(
           "refresh_upstream_models_cmd",
-          { accountId: accountId ?? null }
+          {
+            accountId: opts?.accountId ?? null,
+            toolId: opts?.toolId ?? null,
+          }
         );
         if (seq >= appliedSeqRef.current) {
           appliedSeqRef.current = seq;
@@ -818,7 +833,7 @@ export function PoolPrototypeProvider({
           applyWorkspaceState(result.workspace);
         }
         notify(
-          describeProbeResult(result, accountId),
+          describeProbeResult(result, opts),
           probeTone(result)
         );
       } catch (err) {

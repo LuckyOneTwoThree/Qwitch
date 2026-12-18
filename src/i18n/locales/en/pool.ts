@@ -2,8 +2,10 @@
 export const poolMessages = {
   // ---- Phase 5: Pool / Agent Wiring Store ----
   "pool.probe.scopeAccount": "this account",
+  "pool.probe.scopeTool": "this tool",
   "pool.probe.scopeAll": "all upstream accounts",
   "pool.probe.noCredentials": "No model catalog probed for {scope}: the account lacks usable access credentials",
+  "pool.probe.noTargets": "No model catalog probed for {scope}: no eligible accounts to probe",
   "pool.probe.live": "{count} from live probe",
   "pool.probe.client": "{count} read from the local client",
   "pool.probe.cache": "{count} from local cache",

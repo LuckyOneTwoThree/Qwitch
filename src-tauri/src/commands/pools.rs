@@ -70,6 +70,8 @@ pub struct RefreshUpstreamModelsResult {
     pub live_count: usize,
     pub fallback_count: usize,
     pub failed_count: usize,
+    /// 匹配到但没有可用凭据、无法探测的账号数（用于区分「缺少凭据」与「没有匹配账号」）
+    pub no_credential_count: usize,
     pub items: Vec<UpstreamModelProbeItem>,
 }
 
@@ -531,16 +533,19 @@ pub async fn refresh_upstream_models_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     account_id: Option<String>,
+    tool_id: Option<String>,
 ) -> Result<RefreshUpstreamModelsResult, String> {
     let filter_id = account_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let run = probe_account_models(&state, filter_id, None, false).await;
+    let tool_filter = tool_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let run = probe_account_models(&state, filter_id, tool_filter, false).await;
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
     let probed_count = run.results.len();
+    let no_credential_count = run.no_credential;
     let (live_count, fallback_count, failed_count, items, workspace) =
         run_pool_blocking(move || {
             let (live_count, fallback_count, failed_count, items) =
@@ -557,6 +562,7 @@ pub async fn refresh_upstream_models_cmd(
         live_count,
         fallback_count,
         failed_count,
+        no_credential_count,
         items,
     })
 }

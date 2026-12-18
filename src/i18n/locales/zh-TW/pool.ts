@@ -2,8 +2,10 @@
 export const poolMessages = {
   // ---- Phase 5: Pool / Agent Wiring Store ----
   "pool.probe.scopeAccount": "該帳號",
+  "pool.probe.scopeTool": "該工具",
   "pool.probe.scopeAll": "全部上游帳號",
   "pool.probe.noCredentials": "未探測到{scope}的模型目錄：帳號缺少可用的存取憑證",
+  "pool.probe.noTargets": "未探測到{scope}的模型目錄：沒有可探測的帳號",
   "pool.probe.live": "即時探測成功 {count} 個",
   "pool.probe.client": "從本機客戶端讀到 {count} 個",
   "pool.probe.cache": "回退本機目錄 {count} 個",

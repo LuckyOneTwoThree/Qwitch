@@ -1166,7 +1166,7 @@ export function RoutingPlansWorkspace({
                         <button
                           type="button"
                           disabled={isRefreshingModels}
-                          onClick={() => void refreshUpstreamModels(activeToolId || undefined)}
+                          onClick={() => void refreshUpstreamModels({ toolId: activeToolId || undefined })}
                           className="btn btn-xs btn-secondary gap-1"
                         >
                           <RefreshCw

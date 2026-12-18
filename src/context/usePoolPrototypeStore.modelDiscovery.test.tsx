@@ -316,4 +316,129 @@ describe("模型目录探测结果的如实反馈", () => {
     });
     expect(settled).toBe(true);
   });
+
+  it("按工具刷新时把 toolId 传给后端并按工具范围提示", async () => {
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_pool_workspace_state") return EMPTY_WORKSPACE;
+      if (cmd === "ensure_upstream_models_cmd") {
+        return {
+          probedCount: 0,
+          skippedCount: 0,
+          liveCount: 0,
+          fallbackCount: 0,
+          failedCount: 0,
+        };
+      }
+      if (cmd === "refresh_upstream_models_cmd") {
+        // 回归：调用方传的是工具 ID，后端按 tool_id 过滤；旧实现把它当 account_id 传，
+        // 过滤不到任何账号，每次都弹「该账号缺少可用的访问凭据」。
+        expect(args).toEqual({ accountId: null, toolId: "workbuddy" });
+        return {
+          workspace: EMPTY_WORKSPACE,
+          probedCount: 1,
+          liveCount: 1,
+          fallbackCount: 0,
+          failedCount: 0,
+          noCredentialCount: 0,
+          items: [probeItem()],
+        };
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const onToast = vi.fn();
+    const { result } = renderHook(() => usePoolPrototype(), {
+      wrapper: createWrapper(onToast),
+    });
+
+    await act(async () => {
+      await result.current.refreshUpstreamModels({ toolId: "workbuddy" });
+    });
+
+    const [message, tone] = onToast.mock.calls[0];
+    expect(tone).toBe("success");
+    expect(message).toContain("该工具模型目录");
+  });
+
+  it("没有匹配账号时提示没有可探测账号，而不是缺少凭据", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_pool_workspace_state") return EMPTY_WORKSPACE;
+      if (cmd === "ensure_upstream_models_cmd") {
+        return {
+          probedCount: 0,
+          skippedCount: 0,
+          liveCount: 0,
+          fallbackCount: 0,
+          failedCount: 0,
+        };
+      }
+      if (cmd === "refresh_upstream_models_cmd") {
+        return {
+          workspace: EMPTY_WORKSPACE,
+          probedCount: 0,
+          liveCount: 0,
+          fallbackCount: 0,
+          failedCount: 0,
+          noCredentialCount: 0,
+          items: [],
+        };
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const onToast = vi.fn();
+    const { result } = renderHook(() => usePoolPrototype(), {
+      wrapper: createWrapper(onToast),
+    });
+
+    await act(async () => {
+      await result.current.refreshUpstreamModels({ toolId: "workbuddy" });
+    });
+
+    const [message, tone] = onToast.mock.calls[0];
+    expect(tone).toBe("warning");
+    expect(message).toContain("没有可探测的账号");
+    expect(message).not.toContain("缺少可用的访问凭据");
+  });
+
+  it("匹配到账号但缺少凭据时仍提示缺少可用访问凭据", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_pool_workspace_state") return EMPTY_WORKSPACE;
+      if (cmd === "ensure_upstream_models_cmd") {
+        return {
+          probedCount: 0,
+          skippedCount: 0,
+          liveCount: 0,
+          fallbackCount: 0,
+          failedCount: 0,
+        };
+      }
+      if (cmd === "refresh_upstream_models_cmd") {
+        return {
+          workspace: EMPTY_WORKSPACE,
+          probedCount: 0,
+          liveCount: 0,
+          fallbackCount: 0,
+          failedCount: 0,
+          noCredentialCount: 1,
+          items: [],
+        };
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const onToast = vi.fn();
+    const { result } = renderHook(() => usePoolPrototype(), {
+      wrapper: createWrapper(onToast),
+    });
+
+    await act(async () => {
+      await result.current.refreshUpstreamModels({ accountId: "acc-1" });
+    });
+
+    const [message, tone] = onToast.mock.calls[0];
+    expect(tone).toBe("warning");
+    expect(message).toContain("该账号");
+    expect(message).toContain("缺少可用的访问凭据");
+  });
 });

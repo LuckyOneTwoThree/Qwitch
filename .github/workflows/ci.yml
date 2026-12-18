@@ -82,6 +82,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          shared-key: "qwitch-rust"
 
       - name: Install frontend dependencies
         run: npm ci
@@ -105,7 +106,14 @@ jobs:
       - name: Tauri build (no-bundle smoke check)
         # Validates the full Tauri pipeline (frontend embed + release compile +
         # tauri.conf/capabilities/CSP) without packaging installers or signing.
-        run: npm run tauri build -- --no-bundle
+        # 显式传入宿主 target，使 target/<triple>/release 产物可被 release.yml 直接复用。
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            npm run tauri build -- --no-bundle --target aarch64-apple-darwin
+          else
+            npm run tauri build -- --no-bundle --target x86_64-pc-windows-msvc
+          fi
 
   audit:
     runs-on: ubuntu-latest

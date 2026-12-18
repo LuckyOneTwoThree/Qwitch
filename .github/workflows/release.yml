@@ -132,13 +132,6 @@ jobs:
   build-macos:
     needs: verify
     runs-on: macos-latest
-    # 发布产物吃满编译优化（manifest 里刻意不写，见 src-tauri/Cargo.toml 末尾说明）：
-    # 本机实测主二进制 无优化 30M → 三项全开 19M。作业级 env 对 dev profile 的
-    # fmt/clippy/test 无影响，只作用于 release 产物。
-    env:
-      CARGO_PROFILE_RELEASE_LTO: thin
-      CARGO_PROFILE_RELEASE_STRIP: "true"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
     steps:
       - uses: actions/checkout@v7
 
@@ -158,6 +151,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          shared-key: "qwitch-rust"
+          # tag 缓存无法被后续 tag 读取，保存只会白耗约 50s 和 2.3 GB 缓存配额；由 main 的 CI 保持热缓存即可。
+          save-if: ${{ github.ref_type != 'tag' }}
 
       - name: Install frontend dependencies
         run: npm ci
@@ -178,6 +174,9 @@ jobs:
       # 未启用签名时不声明任何 APPLE_* 环境变量，避免 Tauri bundler 把空串视为非法证书/私钥配置。
       - name: Build arm64 bundles (unsigned / default)
         if: vars.MACOS_SIGNING_ENABLED != 'true'
+        env:
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_STRIP: "true"
         run: npx tauri build --target aarch64-apple-darwin
 
       # 仅当仓库变量 MACOS_SIGNING_ENABLED=true 时注入签名/公证 secrets，作用域严格限定在本步，
@@ -185,6 +184,8 @@ jobs:
       - name: Build arm64 bundles (macOS signed & notarized)
         if: vars.MACOS_SIGNING_ENABLED == 'true'
         env:
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_STRIP: "true"
           # 告诉 build.rs 这是签名构建：签名后钥匙串 ACL 绑定签名身份、覆盖升级不再失效，
           # 主密钥不再需要落 0600 明文镜像（未签名构建保持既有兜底行为）。
           QWITCH_SIGNED: "1"
@@ -222,13 +223,19 @@ jobs:
           path: dist-release-arm64/*
           if-no-files-found: error
 
+      # dist/ 已在上方 arm64 步骤构建完成，此处跳过重复的 beforeBuildCommand
       - name: Build x64 bundles (unsigned / default)
         if: vars.MACOS_SIGNING_ENABLED != 'true'
-        run: npx tauri build --target x86_64-apple-darwin
+        env:
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_STRIP: "true"
+        run: npx tauri build --target x86_64-apple-darwin --config '{"build":{"beforeBuildCommand":""}}'
 
       - name: Build x64 bundles (macOS signed & notarized)
         if: vars.MACOS_SIGNING_ENABLED == 'true'
         env:
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_STRIP: "true"
           # 同 arm64：签名构建不再落主密钥明文镜像
           QWITCH_SIGNED: "1"
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -237,7 +244,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: npx tauri build --target x86_64-apple-darwin
+        run: npx tauri build --target x86_64-apple-darwin --config '{"build":{"beforeBuildCommand":""}}'
 
       - name: Stage x64 artifacts
         shell: bash
@@ -268,11 +275,6 @@ jobs:
   build-windows:
     needs: verify
     runs-on: windows-latest
-    # 同 macOS：发布产物吃满编译优化，dev profile 的门禁步骤不受影响
-    env:
-      CARGO_PROFILE_RELEASE_LTO: thin
-      CARGO_PROFILE_RELEASE_STRIP: "true"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
     steps:
       - uses: actions/checkout@v7
 
@@ -292,6 +294,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          shared-key: "qwitch-rust"
+          # tag 缓存无法被后续 tag 读取，保存只会白耗约 50s 和 2.3 GB 缓存配额；由 main 的 CI 保持热缓存即可。
+          save-if: ${{ github.ref_type != 'tag' }}
 
       - name: Install frontend dependencies
         run: npm ci
@@ -309,6 +314,9 @@ jobs:
         run: cargo test --all-targets --locked
 
       - name: Build Tauri bundles
+        env:
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_STRIP: "true"
         run: npx tauri build --target x86_64-pc-windows-msvc
 
       - name: Stage Windows x64 artifacts

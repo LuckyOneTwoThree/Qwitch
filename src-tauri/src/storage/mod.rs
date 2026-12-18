@@ -798,10 +798,12 @@ impl QwitchDatabase {
                  SET cache_unknown_count = measured_count,
                      cache_unknown_tokens = input_tokens + cache_read_tokens + cache_write_tokens,
                      cache_eligible_count = 0
-                 WHERE tool_id IN ('trae_cn', 'trae', 'workbuddy', 'workbuddy_ai')
-                   AND measured_count > 0
+                 WHERE measured_count > 0
+                   AND (input_tokens + cache_read_tokens + cache_write_tokens) > 0
                    AND cache_read_tokens = 0
-                   AND cache_write_tokens = 0",
+                   AND cache_write_tokens = 0
+                   AND (cache_eligible_count = 0
+                        OR tool_id IN ('trae_cn', 'trae', 'workbuddy', 'workbuddy_ai'))",
                 [],
             )?;
             conn.execute(
@@ -809,6 +811,7 @@ impl QwitchDatabase {
                  SET cache_unknown = 1
                  WHERE final_tool_id IN ('trae_cn', 'trae', 'workbuddy', 'workbuddy_ai')
                    AND usage_source = 'measured'
+                   AND (input_tokens + cache_read_tokens + cache_write_tokens) > 0
                    AND cache_read_tokens = 0
                    AND cache_write_tokens = 0",
                 [],

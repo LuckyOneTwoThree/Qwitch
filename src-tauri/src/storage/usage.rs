@@ -419,16 +419,20 @@ pub(crate) fn record_usage_daily_conn(
     let is_failed = status == RoutingTraceStatus::Failed;
     let is_measured = usage_source == UsageSource::Measured;
     let total_input = input_tokens + cache_read_tokens + cache_write_tokens;
-    // 上游不统计缓存（显式标记或厂商级 CountsNoCache 且缓存读写均为 0）的请求，
-    // 其缓存读 0 不代表未命中：单列 unknown 并从命中率分母中剔除。
+    // 上游不统计缓存（显式标记、厂商级 CountsNoCache、或压根未返回缓存分项）的请求，
+    // 其缓存读 0 不代表未命中：单列 unknown 并从命中率分母中剔除，否则这些请求的
+    // 输入 token 会把混合窗口的命中率稀释成失真值。有真实缓存读写时一律按已统计计。
+    let no_cache_tokens = cache_read_tokens.saturating_add(cache_write_tokens) == 0;
     let effective_unknown = is_measured
         && total_input > 0
-        && crate::providers::cache_is_unknown(
-            tool_id,
-            cache_unknown,
-            cache_read_tokens,
-            cache_write_tokens,
-        );
+        && no_cache_tokens
+        && (!cache_reported
+            || crate::providers::cache_is_unknown(
+                tool_id,
+                cache_unknown,
+                cache_read_tokens,
+                cache_write_tokens,
+            ));
     let cache_eligible = is_measured && cache_reported && !effective_unknown && total_input > 0;
     let cache_unknown_count = if effective_unknown { 1u64 } else { 0u64 };
     let cache_unknown_tokens = if effective_unknown { total_input } else { 0u64 };
@@ -1371,7 +1375,8 @@ impl QwitchDatabase {
                 "SELECT created_at, status, input_tokens, cache_read_tokens,
                         cache_write_tokens, output_tokens, usage_source, total_tokens
                  FROM gateway_request_logs
-                 WHERE (?1 IS NULL OR agent_id = ?1)
+                 WHERE is_simulation = 0
+                   AND (?1 IS NULL OR agent_id = ?1)
                    AND (?2 IS NULL OR pool_id = ?2)
                    AND (?3 IS NULL OR final_tool_id = ?3)
                    AND (?4 IS NULL OR created_at >= ?4)
@@ -1954,6 +1959,60 @@ mod tests {
         assert_eq!(ov.kpi.cache_unknown_tokens, 1000);
         // 全部请求都未统计缓存时，命中率没有可计算的分母。
         assert_eq!(ov.kpi.cache_hit_rate_pct, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn today_hourly_trend_excludes_simulated_traces() {
+        let (db, _key, dir) = temp_db("hourly-sim");
+        let mut trace = RoutingTraceItem {
+            id: "tr-sim-today".into(),
+            timestamp: "10:00:00".into(),
+            agent_id: TargetAgentId::Opencode.into(),
+            pool_id: "p1".into(),
+            pool_name: "P1".into(),
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            upstream_protocol: WireProtocolKind::OpenaiChat,
+            requested_model: "m".into(),
+            final_account_label: "A".into(),
+            final_account_id: "a1".into(),
+            final_tool_id: "trae_cn".into(),
+            final_model: "m".into(),
+            status: RoutingTraceStatus::Success,
+            cache_affinity_hit: false,
+            ttft_ms: 100,
+            total_tokens: 100,
+            input_tokens: 100,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            duration_ms: 100,
+            usage_source: UsageSource::Estimated,
+            cache_reported: false,
+            cache_unknown: false,
+            simulated: true,
+            attempts: vec![],
+        };
+        db.append_routing_trace(&trace).unwrap();
+        let ov = db
+            .query_gateway_usage_overview(1, None, None, None)
+            .unwrap();
+        let total_requests: u64 = ov.trend.iter().map(|b| b.request_count).sum();
+        let total_estimated: u64 = ov.trend.iter().map(|b| b.estimated_tokens).sum();
+        assert_eq!(total_requests, 0, "模拟轨迹不得进入今日趋势");
+        assert_eq!(total_estimated, 0, "模拟轨迹的估算 token 不得进入今日趋势");
+
+        // 真实轨迹仍正常计入
+        trace.id = "tr-real-today".into();
+        trace.simulated = false;
+        trace.usage_source = UsageSource::Measured;
+        db.append_routing_trace(&trace).unwrap();
+        let ov2 = db
+            .query_gateway_usage_overview(1, None, None, None)
+            .unwrap();
+        let total_requests2: u64 = ov2.trend.iter().map(|b| b.request_count).sum();
+        assert_eq!(total_requests2, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

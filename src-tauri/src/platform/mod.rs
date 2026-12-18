@@ -633,15 +633,14 @@ pub fn validate_client_executable_shape(tool_id: &str, executable: &Path) -> Res
 /// 按普通文件访问时可能因 `ERROR_CANT_ACCESS_FILE` 返回 false。此时改以「能否读取
 /// 重解析点数据」作为存在判据，后续仍由 `validate_client_executable` 校验目标与白名单。
 pub fn client_path_exists(path: &Path) -> bool {
-    if path.exists() {
-        return true;
-    }
     #[cfg(target_os = "windows")]
     {
-        return is_windows_app_exec_alias(path);
+        path.exists() || is_windows_app_exec_alias(path)
     }
-    #[allow(unreachable_code)]
-    false
+    #[cfg(not(target_os = "windows"))]
+    {
+        path.exists()
+    }
 }
 
 /// 规范化客户端可执行文件路径（解析符号链接、Windows 短路径等）。

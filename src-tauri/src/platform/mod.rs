@@ -826,6 +826,24 @@ fn trusted_client_path_hash(tool_id: &str) -> Option<String> {
 pub fn client_executable_fingerprint(executable: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     let target = client_fingerprint_target(executable)?;
+    let meta = std::fs::metadata(&target)
+        .map_err(|e| format!("ERR_CLIENT_PATH_HASH_FAILED|{} / {e}", target.display()))?;
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let cache_key = (target.to_string_lossy().to_string(), meta.len(), mtime_ns);
+    {
+        if let Ok(guard) = fingerprint_cache_cell().read() {
+            if let Some(entry) = guard.as_ref() {
+                if entry.0 == cache_key {
+                    return Ok(entry.1.clone());
+                }
+            }
+        }
+    }
     let file = std::fs::File::open(&target)
         .map_err(|e| format!("ERR_CLIENT_PATH_HASH_FAILED|{} / {e}", target.display()))?;
     let mut reader = std::io::BufReader::new(file);
@@ -839,7 +857,25 @@ pub fn client_executable_fingerprint(executable: &Path) -> Result<String, String
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hex::encode(hasher.finalize()))
+    let hash = hex::encode(hasher.finalize());
+    if let Ok(mut guard) = fingerprint_cache_cell().write() {
+        *guard = Some((cache_key, hash.clone()));
+    }
+    Ok(hash)
+}
+
+/// 最近一次指纹计算缓存：`((target, len, mtime_ns), sha256)`。
+///
+/// 状态轮询（detect_client_status_batch / tray）会反复校验同一个已信任客户端，
+/// 大型 Electron 可执行文件每次全量读取数百 MB。仅在 (路径, 大小, mtime) 完全一致时
+/// 复用结果，文件被替换/篡改会立刻重算并触发既有 `ERR_CLIENT_PATH_TRUST_CHANGED`。
+type FingerprintCacheKey = (String, u64, u128);
+type FingerprintCacheEntry = Option<(FingerprintCacheKey, String)>;
+static FINGERPRINT_CACHE: std::sync::OnceLock<std::sync::RwLock<FingerprintCacheEntry>> =
+    std::sync::OnceLock::new();
+
+fn fingerprint_cache_cell() -> &'static std::sync::RwLock<FingerprintCacheEntry> {
+    FINGERPRINT_CACHE.get_or_init(|| std::sync::RwLock::new(None))
 }
 
 /// 选出用于指纹的主二进制文件。
@@ -1701,6 +1737,26 @@ pub struct NativePlatformHost;
 
 impl NativePlatformHost {
     fn detect_installed_client_executable(&self, tool_id: &str) -> Option<PathBuf> {
+        const DETECT_CACHE_TTL: Duration = Duration::from_secs(15);
+        type DetectCache = HashMap<String, (Instant, Option<PathBuf>)>;
+        static DETECT_CACHE: std::sync::OnceLock<std::sync::Mutex<DetectCache>> =
+            std::sync::OnceLock::new();
+        let cache = DETECT_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        if let Ok(guard) = cache.lock() {
+            if let Some((at, cached)) = guard.get(tool_id) {
+                if at.elapsed() < DETECT_CACHE_TTL {
+                    return cached.clone();
+                }
+            }
+        }
+        let result = self.detect_installed_client_executable_uncached(tool_id);
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(tool_id.to_string(), (Instant::now(), result.clone()));
+        }
+        result
+    }
+
+    fn detect_installed_client_executable_uncached(&self, tool_id: &str) -> Option<PathBuf> {
         let spec = client_spec(tool_id)?;
 
         #[cfg(target_os = "macos")]
@@ -4402,6 +4458,25 @@ mod client_executable_validation_tests {
         );
         std::fs::write(&file, b"tampered").unwrap();
         assert_ne!(client_executable_fingerprint(&file).unwrap(), hash);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 回归（P2-6）：指纹缓存必须按 (路径, 大小, mtime) 失效——文件内容被替换后
+    /// 必须立刻重算，不能因缓存继续放行被篡改的二进制。
+    #[test]
+    fn fingerprint_cache_invalidates_when_file_changes() {
+        use super::client_executable_fingerprint;
+        let dir = std::env::temp_dir().join(format!("qwitch_fp_cache_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("WorkBuddy.exe");
+        std::fs::write(&file, b"v1-content").unwrap();
+        let hash_v1 = client_executable_fingerprint(&file).unwrap();
+        // 同内容重复调用命中缓存并保持一致
+        assert_eq!(client_executable_fingerprint(&file).unwrap(), hash_v1);
+        // 内容长度变化（mtime/大小任一变化）必须立即重算
+        std::fs::write(&file, b"v2-content-longer").unwrap();
+        let hash_v2 = client_executable_fingerprint(&file).unwrap();
+        assert_ne!(hash_v2, hash_v1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

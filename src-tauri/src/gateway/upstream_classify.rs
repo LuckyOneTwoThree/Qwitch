@@ -34,7 +34,12 @@ pub(super) fn is_concurrency_limit_response(code: u16, body: &str) -> bool {
         return true;
     }
     let lower = body.to_ascii_lowercase();
-    lower.contains("tm.00001041") || body.contains("并发会话数已达上限")
+    lower.contains("tm.00001041")
+        || body.contains("并发会话数已达上限")
+        // Trae 等上游用 HTTP 400 + code 4011 表达限流（"exceeded the rate limit"），
+        // 必须按限流处理：给账号打冷却并故障转移，否则限流账号会一直被优先打爆。
+        || lower.contains("exceeded the rate limit")
+        || lower.contains("rate limit exceeded")
 }
 
 /// 判定一次上游响应是否为「风控 / 人机验证挑战」——需要把账号冷却一段时间，
@@ -476,6 +481,8 @@ pub(super) fn looks_like_rate_limit_body(body: &str) -> bool {
     let lower = body.to_ascii_lowercase();
     [
         "rate_limit",
+        "exceeded the rate limit",
+        "rate limit exceeded",
         "too many requests",
         "throttl",
         "insufficient_quota",

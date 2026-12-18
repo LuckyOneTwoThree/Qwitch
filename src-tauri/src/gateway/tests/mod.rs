@@ -27,7 +27,8 @@ use crate::gateway::sse_frames::{
 };
 use crate::gateway::trae::{
     build_trae_body, build_trae_body_with_route, merge_trae_arguments, merge_trae_native_calls,
-    trae_first_error, trae_request_builder, trae_sse_to_openai, TraeNativeCall, TraeRetryCtx,
+    trae_error_response, trae_first_error, trae_request_builder, trae_sse_to_openai,
+    TraeNativeCall, TraeRetryCtx,
 };
 use crate::gateway::upstream_call::{call_upstream_member, parse_upstream_response_body};
 use crate::gateway::upstream_classify::error_code_in_success_body;
@@ -4623,6 +4624,21 @@ fn is_concurrency_limit_response_recognizes_codearts_tm_00001041() {
         400,
         r#"{"error_code":"TM.00001041","error_msg":"并发会话数已达上限(3个)，请关闭部分会话后重试。"}"#,
     ));
+}
+
+/// 回归：Trae 限流返回 HTTP 400 + code 4011（"exceeded the rate limit"），
+/// 必须识别为限流（冷却 + 故障转移），不能当普通 HttpError 放过去。
+#[test]
+fn is_concurrency_limit_response_recognizes_trae_4011_rate_limit() {
+    let body = r#"{"error":{"code":"4011","message":"We're sorry, your requests have exceeded the rate limit. Please wait and try again later.","type":"trae_error"}}"#;
+    assert!(is_concurrency_limit_response(400, body));
+    assert_eq!(error_code_in_success_body(body), Some(429));
+    assert_eq!(
+        trae_error_response(200, Some("4011".into()), "rate limited")
+            .status()
+            .as_u16(),
+        429
+    );
 }
 
 #[test]

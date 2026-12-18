@@ -509,7 +509,8 @@ pub(super) async fn send_trae_stream_buffered(
     // 若 HTTP 非 2xx 或首个有效事件是 event:error，则合成一个非 2xx 响应喂给上层的失败分支
     if let Some((code, msg)) = trae_first_error(status.as_u16(), &raw) {
         let http_status = match code.as_deref() {
-            Some("429") | Some("4290") => reqwest::StatusCode::TOO_MANY_REQUESTS,
+            // 4011：Trae 的「requests have exceeded the rate limit」错误码。
+            Some("429") | Some("4290") | Some("4011") => reqwest::StatusCode::TOO_MANY_REQUESTS,
             Some("401") | Some("403") => reqwest::StatusCode::UNAUTHORIZED,
             _ => {
                 if status.is_success() {
@@ -752,7 +753,8 @@ pub(super) fn trae_error_response(
     msg: &str,
 ) -> reqwest::Response {
     let http_status = match code.as_deref() {
-        Some("429") | Some("4290") => reqwest::StatusCode::TOO_MANY_REQUESTS,
+        // 4011：Trae 的「requests have exceeded the rate limit」错误码。
+        Some("429") | Some("4290") | Some("4011") => reqwest::StatusCode::TOO_MANY_REQUESTS,
         Some("401") | Some("403") => reqwest::StatusCode::UNAUTHORIZED,
         _ => {
             if (200..300).contains(&status) {

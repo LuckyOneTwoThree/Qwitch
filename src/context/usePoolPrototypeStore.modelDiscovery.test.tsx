@@ -103,7 +103,7 @@ describe("模型目录探测结果的如实反馈", () => {
     expect(onToast).toHaveBeenCalledTimes(1);
     const [message, tone] = onToast.mock.calls[0];
     expect(tone).toBe("success");
-    expect(message).toContain("实时探测成功 2 个");
+    expect(message).toContain("实时探测成功 2 个账号");
     // 旧实现的无条件成功文案必须消失
     expect(message).not.toContain("已完成全部上游账号真实模型目录探测");
   });
@@ -153,8 +153,8 @@ describe("模型目录探测结果的如实反馈", () => {
 
     const [message, tone] = onToast.mock.calls[0];
     expect(tone).toBe("warning");
-    expect(message).toContain("实时探测成功 1 个");
-    expect(message).toContain("回退内置目录 1 个");
+    expect(message).toContain("实时探测成功 1 个账号");
+    expect(message).toContain("回退内置目录 1 个账号");
     expect(message).toContain("缺少 access token");
   });
 
@@ -200,7 +200,7 @@ describe("模型目录探测结果的如实反馈", () => {
 
     const [message, tone] = onToast.mock.calls[0];
     expect(tone).toBe("error");
-    expect(message).toContain("失败 1 个");
+    expect(message).toContain("失败 1 个账号");
   });
 
   it("启动时自动触发一次 TTL 感知的探测", async () => {
@@ -440,5 +440,78 @@ describe("模型目录探测结果的如实反馈", () => {
     expect(tone).toBe("warning");
     expect(message).toContain("该账号");
     expect(message).toContain("缺少可用的访问凭据");
+  });
+
+  it("提示同时给出账号数与去重后的模型数，避免把账号数误读成模型数", async () => {
+    const modelIds = [
+      "glm-5.3-flash",
+      "deepseek-v4.1-flash-1017",
+      "kimi-k3.1-pro",
+      "kimi-k3",
+    ];
+    const workspace = {
+      ...EMPTY_WORKSPACE,
+      candidates: [1, 2, 3].map((i) => ({
+        accountId: `acc-${i}`,
+        toolId: "codearts",
+        label: `码道-${i}`,
+        uidMasked: "***",
+        channel: "subscription",
+        defaultModels: [],
+        modelOptions: modelIds.map((id) => ({
+          id,
+          displayName: id,
+          vendorWireId: id,
+          family: "x",
+          source: "client",
+        })),
+        defaultTier: "t1_primary",
+        quotaPercent: 0,
+        quotaText: "",
+        accountStatus: "active",
+      })),
+    };
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_pool_workspace_state") return workspace;
+      if (cmd === "ensure_upstream_models_cmd") {
+        return {
+          probedCount: 0,
+          skippedCount: 0,
+          liveCount: 0,
+          fallbackCount: 0,
+          failedCount: 0,
+        };
+      }
+      if (cmd === "refresh_upstream_models_cmd") {
+        return {
+          workspace,
+          probedCount: 3,
+          liveCount: 0,
+          fallbackCount: 0,
+          failedCount: 0,
+          noCredentialCount: 0,
+          items: [
+            probeItem({ accountId: "acc-1", toolId: "codearts", source: "client" }),
+            probeItem({ accountId: "acc-2", toolId: "codearts", source: "client" }),
+            probeItem({ accountId: "acc-3", toolId: "codearts", source: "client" }),
+          ],
+        };
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const onToast = vi.fn();
+    const { result } = renderHook(() => usePoolPrototype(), {
+      wrapper: createWrapper(onToast),
+    });
+
+    await act(async () => {
+      await result.current.refreshUpstreamModels({ toolId: "codearts" });
+    });
+
+    const [message] = onToast.mock.calls[0];
+    expect(message).toContain("该工具模型目录");
+    expect(message).toContain("从本机客户端读到 3 个账号");
+    expect(message).toContain("共 4 个模型");
   });
 });

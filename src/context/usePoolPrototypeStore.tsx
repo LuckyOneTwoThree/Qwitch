@@ -272,6 +272,31 @@ interface EnsureUpstreamModelsResult {
  * 的绿色成功提示——回退到静态目录也会被说成「真实模型目录」，
  * 用户据此以为目录已与上游对齐，实际上拿到的是本地兜底表。
  */
+/**
+ * 统计探测范围内候选账号的模型目录去重总数。
+ *
+ * 探测结果里的 live/client/cache/catalog 计数都是**账号数**（每条 item 对应一个账号），
+ * 模型数要另算：取范围内各候选账号的 modelOptions（或 defaultModels）按「工具 + 模型」
+ * 去重，避免「读到 3 个」被误解成只读到 3 个模型。
+ */
+function countDistinctModelsInScope(
+  workspace: PoolWorkspaceState,
+  opts?: { accountId?: string; toolId?: string }
+): number {
+  const ids = new Set<string>();
+  for (const c of workspace.candidates ?? []) {
+    if (opts?.accountId && c.accountId !== opts.accountId) continue;
+    if (opts?.toolId && c.toolId !== opts.toolId) continue;
+    const options = c.modelOptions ?? [];
+    if (options.length > 0) {
+      for (const m of options) ids.add(`${c.toolId}:${m.id}`);
+    } else {
+      for (const m of c.defaultModels ?? []) ids.add(`${c.toolId}:${m}`);
+    }
+  }
+  return ids.size;
+}
+
 function describeProbeResult(
   result: RefreshUpstreamModelsResult,
   opts?: { accountId?: string; toolId?: string }
@@ -302,6 +327,8 @@ function describeProbeResult(
   if (cacheCount > 0) parts.push(t("pool.probe.cache", { count: cacheCount }));
   if (catalogCount > 0) parts.push(t("pool.probe.catalog", { count: catalogCount }));
   if (failedCount > 0) parts.push(t("pool.probe.failed", { count: failedCount }));
+  const modelTotal = countDistinctModelsInScope(result.workspace, opts);
+  if (modelTotal > 0) parts.push(t("pool.probe.modelTotal", { count: modelTotal }));
 
   const reasons = items
     .filter((i) => i.error)

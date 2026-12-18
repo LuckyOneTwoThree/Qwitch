@@ -130,6 +130,8 @@ export interface PoolPrototypeContextValue {
   /** 人工维护某账号的模型目录（无实时探测能力的工具使用；传空数组即清空） */
   /** 一键套用该工具的内置推荐目录（source = preset，明确区别于实时探测） */
   applyAccountPresetModels: (accountId: string) => Promise<void>;
+  /** 批量套用某工具全部（或指定）账号的内置推荐目录：单次 IPC + 单次工作区快照 + 汇总提示 */
+  applyToolPresetModels: (toolId: string, accountIds?: string[]) => Promise<void>;
   updateAgentMountedPools: (
     agentId: TargetAgentId,
     mountedPoolIds: string[],
@@ -429,6 +431,7 @@ const DEFAULT_FALLBACK_VALUE: PoolPrototypeContextValue = {
   toggleProxySimulation: () => {},
   deletePool: () => {},
   applyAccountPresetModels: async () => {},
+  applyToolPresetModels: async () => {},
   updateAgentMountedPools: () => {},
   setAgentDefaultModel: () => {},
   unbindAgent: () => {},
@@ -1494,6 +1497,51 @@ export function PoolPrototypeProvider({
         const count =
           ws.candidates.find((c) => c.accountId === accountId)?.modelOptions?.length ?? 0;
         notify(t("pool.toast.presetApplied", { count }), "success");
+      } catch (err) {
+        notify(
+          t("pool.toast.presetFailed", {
+            err: localizeBackendError(err instanceof Error ? err.message : String(err)),
+          }),
+          "error"
+        );
+      }
+    },
+    [applyWorkspaceState, isTauriRuntime, notify]
+  );
+
+  const applyToolPresetModels = useCallback(
+    async (toolId: string, accountIds?: string[]): Promise<void> => {
+      if (!isTauriRuntime) {
+        notify(t("pool.toast.previewNoPreset"), "info");
+        return;
+      }
+      const seq = ++opSeqRef.current;
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const ws = await invoke<PoolWorkspaceState>("apply_tool_preset_models_cmd", {
+          toolId,
+          accountIds: accountIds ?? null,
+        });
+        if (seq >= appliedSeqRef.current) {
+          appliedSeqRef.current = seq;
+          selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
+          applyWorkspaceState(ws);
+        }
+        const scope = accountIds
+          ? new Set(accountIds)
+          : null;
+        const appliedCandidates = ws.candidates.filter(
+          (c) => c.toolId === toolId && (!scope || scope.has(c.accountId))
+        );
+        const accountCount = appliedCandidates.length;
+        const modelCount = appliedCandidates.reduce(
+          (sum, c) => sum + (c.modelOptions?.length ?? 0),
+          0
+        );
+        notify(
+          t("pool.toast.presetAppliedBatch", { accounts: accountCount, count: modelCount }),
+          "success"
+        );
       } catch (err) {
         notify(
           t("pool.toast.presetFailed", {
@@ -3076,6 +3124,7 @@ export function PoolPrototypeProvider({
       toggleProxySimulation,
       deletePool,
       applyAccountPresetModels,
+      applyToolPresetModels,
       updateAgentMountedPools,
       setAgentDefaultModel,
       unbindAgent,
@@ -3131,6 +3180,7 @@ export function PoolPrototypeProvider({
       toggleProxySimulation,
       deletePool,
       applyAccountPresetModels,
+      applyToolPresetModels,
       updateAgentMountedPools,
       setAgentDefaultModel,
       unbindAgent,

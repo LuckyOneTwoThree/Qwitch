@@ -442,7 +442,7 @@ export function RoutingPlansWorkspace({
     isRefreshingModels,
     refreshUpstreamModels,
     ensureUpstreamModels,
-    applyAccountPresetModels,
+    applyToolPresetModels,
     bindAgentToPlan,
     getPlanBoundAgents,
     getAgentToolModelOptions,
@@ -623,9 +623,7 @@ export function RoutingPlansWorkspace({
     if (targetAccountIds.length === 0) return;
     setApplyingPreset(true);
     try {
-      for (const accountId of targetAccountIds) {
-        await applyAccountPresetModels(accountId);
-      }
+      await applyToolPresetModels(activeToolId, targetAccountIds);
     } finally {
       setApplyingPreset(false);
     }

@@ -63,6 +63,7 @@ export const poolMessages = {
   "pool.toast.codeartsOauthDone": "已完成码道 CodeArts 独立 OAuth 授权，已与客户端一次性刷新令牌物理隔离，可安全入池",
   "pool.toast.previewNoPreset": "浏览器预览模式不支持套用真实目录，请在桌面端操作",
   "pool.toast.presetApplied": "已套用内置推荐目录（{count} 个模型），如与实际不符可继续修改",
+  "pool.toast.presetAppliedBatch": "已为 {accounts} 个账号套用内置推荐目录（共 {count} 个模型），如与实际不符可继续修改",
   "pool.toast.presetFailed": "套用推荐目录失败：{err}",
   "pool.toast.agentMountRestored": "已将 {name} 还原为原生未挂载状态",
   "pool.toast.agentMountUpdated": "已更新 {name} 挂载配置（共 {count} 个号池）",

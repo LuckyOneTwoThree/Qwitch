@@ -139,6 +139,68 @@ describe("Agent 页高频操作的往返开销", () => {
     expect(commands).not.toContain("get_pool_workspace_state");
   });
 
+  it("批量套用推荐目录只发一次命令并给出一条汇总提示", async () => {
+    const onToast = vi.fn();
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_pool_workspace_state") return EMPTY_WORKSPACE;
+      if (cmd === "detect_agent_running_cmd") return [];
+      if (cmd === "ensure_upstream_models_cmd") {
+        return {
+          probedCount: 0,
+          skippedCount: 0,
+          noCredentialCount: 0,
+          liveCount: 0,
+          fallbackCount: 0,
+          failedCount: 0,
+        };
+      }
+      if (cmd === "apply_tool_preset_models_cmd") {
+        return {
+          ...EMPTY_WORKSPACE,
+          candidates: [
+            {
+              accountId: "acc-1",
+              toolId: "codearts",
+              modelOptions: [{ id: "m1" }, { id: "m2" }],
+            },
+            {
+              accountId: "acc-2",
+              toolId: "codearts",
+              modelOptions: [{ id: "m1" }, { id: "m2" }],
+            },
+            {
+              accountId: "acc-other",
+              toolId: "trae_cn",
+              modelOptions: [{ id: "x" }],
+            },
+          ],
+        };
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const { result } = renderHook(() => usePoolPrototype(), {
+      wrapper: createWrapper(onToast),
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    invokeMock.mockClear();
+    onToast.mockClear();
+
+    await act(async () => {
+      await result.current.applyToolPresetModels("codearts", ["acc-1", "acc-2"]);
+    });
+
+    const presetCalls = invokeMock.mock.calls.filter(
+      ([cmd]) => cmd === "apply_tool_preset_models_cmd"
+    );
+    expect(presetCalls).toHaveLength(1);
+    expect(presetCalls[0]?.[1]).toEqual({ toolId: "codearts", accountIds: ["acc-1", "acc-2"] });
+    expect(onToast).toHaveBeenCalledTimes(1);
+    expect(String(onToast.mock.calls[0]?.[0])).toContain("2");
+  });
+
   it("一键套用推荐目录会调用后端命令，而不是只在前端改状态", async () => {
     const { result } = renderHook(() => usePoolPrototype(), {
       wrapper: createWrapper(),

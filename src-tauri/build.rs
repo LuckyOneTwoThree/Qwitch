@@ -58,6 +58,7 @@ fn main() {
         "get_pool_workspace_state",
         "detect_agent_running_cmd",
         "apply_account_preset_models_cmd",
+        "apply_tool_preset_models_cmd",
         "refresh_upstream_models_cmd",
         "ensure_upstream_models_cmd",
         "toggle_gateway_server",

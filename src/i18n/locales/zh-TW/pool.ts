@@ -63,6 +63,7 @@ export const poolMessages = {
   "pool.toast.codeartsOauthDone": "已完成碼道 CodeArts 獨立 OAuth 授權，已與用戶端一次性重新整理權杖物理隔離，可安全入池",
   "pool.toast.previewNoPreset": "瀏覽器預覽模式不支援套用真實目錄，請在桌面端操作",
   "pool.toast.presetApplied": "已套用內建推薦目錄（{count} 個模型），如與實際不符可繼續修改",
+  "pool.toast.presetAppliedBatch": "已為 {accounts} 個帳號套用內建推薦目錄（共 {count} 個模型），如與實際不符可繼續修改",
   "pool.toast.presetFailed": "套用推薦目錄失敗：{err}",
   "pool.toast.agentMountRestored": "已將 {name} 還原為原生未掛載狀態",
   "pool.toast.agentMountUpdated": "已更新 {name} 掛載設定（共 {count} 個號池）",

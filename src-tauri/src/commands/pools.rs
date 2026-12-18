@@ -412,6 +412,41 @@ pub async fn apply_account_preset_models_cmd(
     Ok(ws)
 }
 
+/// 批量套用某工具全部（或指定）账号的内置推荐目录，一次返回工作区快照。
+///
+/// 前端逐个账号调用单账号命令会触发 N 次 IPC、N 次完整工作区重建与 N 条提示；
+/// 这里合并为单次写入 + 单次快照，返回成功账号数与模型数供前端汇总提示。
+#[tauri::command]
+pub async fn apply_tool_preset_models_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tool_id: String,
+    account_ids: Option<Vec<String>>,
+) -> Result<PoolWorkspaceState, String> {
+    let db = Arc::clone(&state.db);
+    let master_key = state.master_key;
+    let gateway = Arc::clone(&state.gateway);
+    let tool_id_for_query = tool_id.clone();
+    let ws = run_gated_pool_blocking(move || {
+        let accounts = db
+            .list_accounts(Some(&tool_id_for_query))
+            .map_err(|e| e.to_string())?;
+        let allowed: Option<std::collections::HashSet<String>> =
+            account_ids.map(|ids| ids.into_iter().collect::<std::collections::HashSet<_>>());
+        for acc in &accounts {
+            if allowed.as_ref().is_some_and(|set| !set.contains(&acc.id)) {
+                continue;
+            }
+            db.save_preset_account_models(&acc.id, &acc.tool_id)
+                .map_err(|e| e.to_string())?;
+        }
+        build_workspace_state(&db, &master_key, &gateway)
+    })
+    .await?;
+    emit_workspace_updated(&app);
+    Ok(ws)
+}
+
 /// 一轮模型探测的执行摘要。
 struct ProbeRun {
     /// 实际发起探测并拿到结果的账号

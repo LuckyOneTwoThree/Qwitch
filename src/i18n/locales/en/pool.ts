@@ -63,6 +63,7 @@ export const poolMessages = {
   "pool.toast.codeartsOauthDone": "CodeArts isolated OAuth authorized; it is physically isolated from the client's one-time refresh token and safe to add to a pool",
   "pool.toast.previewNoPreset": "Browser preview mode cannot apply the real catalog; use the desktop app",
   "pool.toast.presetApplied": "Applied the built-in recommended catalog ({count} models); edit it if reality differs",
+  "pool.toast.presetAppliedBatch": "Applied the built-in recommended catalog to {accounts} account(s) ({count} models); edit it if reality differs",
   "pool.toast.presetFailed": "Failed to apply the recommended catalog: {err}",
   "pool.toast.agentMountRestored": "Restored {name} to its native unmounted state",
   "pool.toast.agentMountUpdated": "Updated mount configuration for {name} ({count} pools)",

@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Download,
   Gauge,
+  Info,
   Layers,
   ShieldCheck,
   SlidersHorizontal,
@@ -39,7 +40,7 @@ import type {
 } from "../../types/usage";
 import { UsageTrendChart } from "./UsageTrendChart";
 import { UsageBreakdownTable } from "./UsageBreakdownTable";
-import { computeSuccessRate, formatSuccessRate } from "./usageFormat";
+import { cacheKpiState, computeSuccessRate, formatSuccessRate } from "./usageFormat";
 
 type DimensionTab = "account" | "pool" | "agent" | "model" | "tool";
 
@@ -386,6 +387,7 @@ export function GatewayUsagePanel({
 
   const kpi = overview?.kpi;
   const cacheEligibleCount = kpi?.cacheEligibleCount ?? kpi?.measuredCount ?? 0;
+  const cacheState = cacheKpiState(kpi);
   const trend = useMemo(() => overview?.trend ?? [], [overview?.trend]);
 
   /**
@@ -668,16 +670,18 @@ export function GatewayUsagePanel({
                     ? t("usage.kpiCacheUnavailable")
                     : t("usage.kpiCoverageNone")
               }
-              hintTone={
-                kpi && cacheEligibleCount >= 5 && kpi.cacheHitRatePct < 20
-                  ? "warn"
-                  : "neutral"
-              }
+              hintTone={cacheState === "low" ? "warn" : "neutral"}
             >
-              {kpi && cacheEligibleCount >= 5 && kpi.cacheHitRatePct < 20 && (
+              {cacheState === "low" && (
                 <span className="inline-flex items-center gap-1 text-amber-800 dark:text-amber-300">
                   <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span>{t("usage.kpiLowCacheHint")}</span>
+                </span>
+              )}
+              {cacheState === "zero-reported" && (
+                <span className="inline-flex items-center gap-1 text-zinc-500 dark:text-zinc-400">
+                  <Info className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{t("usage.kpiCacheZeroReported")}</span>
                 </span>
               )}
             </StatCard>

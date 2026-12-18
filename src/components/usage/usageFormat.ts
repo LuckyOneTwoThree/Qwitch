@@ -6,6 +6,8 @@
  * 二是历史上出过「同一指标在不同页面算法不同」的问题，集中定义能避免再次分叉。
  */
 
+import type { UsageKpiSummary } from "../../types/usage";
+
 /**
  * 最终成功率。
  *
@@ -34,4 +36,23 @@ export function formatSuccessRate(success: number, total: number): string | null
   if (rate >= 100) return "100%";
   if (Math.round(rate) === 100) return `${rate.toFixed(1)}%`;
   return `${Math.round(rate)}%`;
+}
+
+export type CacheKpiState = "unavailable" | "zero-reported" | "low" | "ok";
+
+/**
+ * 缓存命中率 KPI 的展示状态。
+ *
+ * 实测 Trae CN、WorkBuddy hy4flash-free 等上游虽然返回了缓存分项字段，但值恒为 0
+ * （相同约 19k token 前缀重复请求也不命中）。此时若仍按「命中率 < 20%」告警，会把
+ * 「上游不提供提示缓存」误报成用户侧的号池亲和 / 提示词不稳定。
+ * 因此只有窗口内出现过任何缓存读写（cache_read > 0 或 cache_write > 0）才认为缓存可用；
+ * 否则归为 zero-reported，用中性说明替代低命中告警。
+ */
+export function cacheKpiState(kpi?: UsageKpiSummary | null): CacheKpiState {
+  const eligible = kpi?.cacheEligibleCount ?? kpi?.measuredCount ?? 0;
+  if (!kpi || eligible <= 0) return "unavailable";
+  const observed = (kpi.cacheReadTokens ?? 0) + (kpi.cacheWriteTokens ?? 0) > 0;
+  if (!observed) return "zero-reported";
+  return eligible >= 5 && (kpi.cacheHitRatePct ?? 0) < 20 ? "low" : "ok";
 }

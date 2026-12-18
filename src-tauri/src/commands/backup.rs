@@ -363,13 +363,23 @@ pub async fn apply_encrypted_backup(
         }
     };
 
-    // 提交后内存态水合与同步
-    if let Ok(providers) = crate::storage::db_call(&state.db, |db| db.list_api_providers()).await {
-        if let Ok(mut reg) = state.plugins.write() {
-            reg.sync_api_providers(&providers);
-            crate::plugins::sync_global_registry_snapshot(&reg);
-        }
+    // 提交后内存态水合与同步：
+    // 1) 导入的 plugin_states 覆盖了内置插件的 added/enabled，必须重新应用到内存注册表，
+    //    否则列表/网关调度/路由会一直沿用导入前的旧状态直到重启；
+    // 2) API 厂商重建；
+    // 3) 发布快照并失效路由快照缓存（导入后的方案/绑定/插件状态均已变化）。
+    let stored_plugin_states = crate::storage::db_call(&state.db, |db| db.list_plugin_states())
+        .await
+        .unwrap_or_default();
+    let providers = crate::storage::db_call(&state.db, |db| db.list_api_providers())
+        .await
+        .unwrap_or_default();
+    if let Ok(mut reg) = state.plugins.write() {
+        reg.apply_stored_states(&stored_plugin_states);
+        reg.sync_api_providers(&providers);
+        crate::plugins::sync_global_registry_snapshot(&reg);
     }
+    state.gateway.invalidate_routing_snapshot();
     let _ = crate::storage::db_call(&state.db, |db| db.hydrate_live_model_registries()).await;
     if let Err(err) = state.gateway.set_port(result.effective_gateway_port) {
         eprintln!("[backup] 导入后同步网关端口失败: {err}");

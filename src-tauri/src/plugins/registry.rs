@@ -1384,6 +1384,40 @@ mod tests {
         assert!(snapshot.tool_adapters.contains_key("legacy_ext"));
     }
 
+    /// 回归（P2-1）：备份导入后重新应用 plugin_states 必须立刻改变内存注册表的启用态，
+    /// 使列表与网关调度不再沿用导入前状态。
+    #[test]
+    fn apply_stored_states_updates_enabled_immediately() {
+        let mut registry = PluginRegistry::new_with_builtins();
+        let state = |plugin_id: &str, enabled: bool, added: bool| StoredPluginState {
+            plugin_id: plugin_id.to_string(),
+            kind: "ingress".into(),
+            source: "builtin".into(),
+            enabled,
+            added,
+            pinned_hash: None,
+            overrides_builtin: false,
+            migrated_from_v1: false,
+            permissions: Vec::new(),
+            installed_at: String::new(),
+            updated_at: String::new(),
+        };
+
+        registry.apply_stored_states(&[state("claude_code", false, true)]);
+        let snap = registry.build_snapshot(1);
+        assert!(!snap.is_enabled("claude_code"));
+        assert!(snap.is_enabled("opencode"));
+
+        // 再导入一份把 claude_code 重新启用的状态（模拟覆盖导入）也必须立刻生效
+        registry.apply_stored_states(&[state("claude_code", true, true)]);
+        let snap = registry.build_snapshot(2);
+        assert!(snap.is_enabled("claude_code"));
+        // 移除（added=false）同样视为停用
+        registry.apply_stored_states(&[state("claude_code", true, false)]);
+        let snap = registry.build_snapshot(3);
+        assert!(!snap.is_enabled("claude_code"));
+    }
+
     #[test]
     fn sync_global_registry_snapshot_publishes_snapshot() {
         // 只停用本用例新建的测试专用插件，绝不改动 trae_cn 等真实内置插件：

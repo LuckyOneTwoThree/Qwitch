@@ -1389,6 +1389,34 @@ impl TraeAdapter {
         Some(cred.merge_from(&incoming))
     }
 
+    fn classify_exchange_token_error(code: &str, msg: &str) -> UnifiedErrorCode {
+        let code_norm = code.trim().to_ascii_lowercase();
+        let msg_norm = msg.to_ascii_lowercase();
+        if matches!(code_norm.as_str(), "10101" | "401" | "40100" | "40101")
+            || [
+                "token",
+                "auth",
+                "expired",
+                "grant",
+                "revoked",
+                "unauthorized",
+                "session",
+                "login",
+            ]
+            .iter()
+            .any(|kw| code_norm.contains(kw) || msg_norm.contains(kw))
+        {
+            return UnifiedErrorCode::AuthExpired;
+        }
+        if ["429", "rate", "limit", "throttl", "too many"]
+            .iter()
+            .any(|kw| code_norm.contains(kw) || msg_norm.contains(kw))
+        {
+            return UnifiedErrorCode::RateLimited;
+        }
+        UnifiedErrorCode::NetworkError
+    }
+
     async fn refresh_credential_inner(
         &self,
         cred: &CredentialEnvelope,
@@ -1512,13 +1540,27 @@ impl TraeAdapter {
             .pointer("/ResponseMetadata/Error")
             .filter(|v| !v.is_null())
         {
+            let err_code = err_obj
+                .get("Code")
+                .and_then(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                })
+                .unwrap_or_default();
             let msg = err_obj
                 .get("Message")
                 .and_then(|v| v.as_str())
                 .unwrap_or("ExchangeToken failed");
+            let unified = Self::classify_exchange_token_error(&err_code, msg);
+            let message = if matches!(unified, UnifiedErrorCode::AuthExpired) {
+                format!("Trae 刷新令牌已失效: {msg}")
+            } else {
+                format!("刷新 Trae 登录态失败: {}", msg)
+            };
             return Err(AdapterError::Unified {
-                code: UnifiedErrorCode::AuthExpired,
-                message: format!("Trae 刷新令牌已失效: {msg}"),
+                code: unified,
+                message,
             });
         }
 
@@ -3995,5 +4037,24 @@ mod tests {
             .await
             .is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exchange_token_error_classification_avoids_false_auth_expired() {
+        assert_eq!(
+            TraeAdapter::classify_exchange_token_error("InternalError", "upstream timeout"),
+            UnifiedErrorCode::NetworkError
+        );
+        assert_eq!(
+            TraeAdapter::classify_exchange_token_error("429", "too many requests"),
+            UnifiedErrorCode::RateLimited
+        );
+        assert_eq!(
+            TraeAdapter::classify_exchange_token_error(
+                "10101",
+                "refresh token is not matched to the client"
+            ),
+            UnifiedErrorCode::AuthExpired
+        );
     }
 }

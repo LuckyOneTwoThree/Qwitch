@@ -125,7 +125,9 @@ pub(crate) fn resolve_client_executable(
             tool_id,
             std::path::Path::new(custom),
         );
-        if p.exists() && crate::platform::validate_client_executable(tool_id, &p).is_ok() {
+        if crate::platform::client_path_exists(&p)
+            && crate::platform::validate_client_executable(tool_id, &p).is_ok()
+        {
             return Some(p);
         }
     }
@@ -157,7 +159,9 @@ pub(crate) fn resolve_client_status_paths(
             tool_id,
             std::path::Path::new(custom),
         );
-        if p.exists() && crate::platform::validate_client_executable(tool_id, &p).is_ok() {
+        if crate::platform::client_path_exists(&p)
+            && crate::platform::validate_client_executable(tool_id, &p).is_ok()
+        {
             return (Some(p), None);
         }
     }

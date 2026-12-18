@@ -167,7 +167,7 @@ fn inspect_client_path_trust(tool: &str, raw_path: &str) -> Result<ClientPathTru
         return Err(format!("ERR_CLIENT_PATH_INVALID|{tool}: {raw_path}"));
     }
     let p = crate::platform::resolve_client_executable_candidate(tool, raw);
-    if !p.exists() {
+    if !crate::platform::client_path_exists(&p) {
         return Err(format!("ERR_CLIENT_PATH_INVALID|{tool}: {raw_path}"));
     }
     crate::platform::validate_client_executable_shape(tool, &p)
@@ -484,7 +484,7 @@ pub(crate) fn backfill_legacy_trusted_client_path_hashes(
 ) -> usize {
     let filled = collect_missing_trusted_hashes(settings, |path| {
         let p = std::path::Path::new(path);
-        if !p.exists() {
+        if !crate::platform::client_path_exists(p) {
             return None;
         }
         crate::platform::client_executable_fingerprint(p).ok()

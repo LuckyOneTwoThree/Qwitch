@@ -627,6 +627,23 @@ pub fn validate_client_executable_shape(tool_id: &str, executable: &Path) -> Res
     Ok(())
 }
 
+/// 判断客户端可执行路径是否存在。
+///
+/// Windows Store/MSIX 的「应用执行别名」是 APPEXECLINK 重解析点：`Path::exists()`
+/// 按普通文件访问时可能因 `ERROR_CANT_ACCESS_FILE` 返回 false。此时改以「能否读取
+/// 重解析点数据」作为存在判据，后续仍由 `validate_client_executable` 校验目标与白名单。
+pub fn client_path_exists(path: &Path) -> bool {
+    if path.exists() {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return is_windows_app_exec_alias(path);
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
 /// 规范化客户端可执行文件路径（解析符号链接、Windows 短路径等）。
 pub fn canonical_client_executable(executable: &Path) -> Result<PathBuf, String> {
     // Windows 应用执行别名是 0 字节 APPEXECLINK 重解析点，canonicalize 无法稳定
@@ -1854,8 +1871,9 @@ impl NativePlatformHost {
                     .map(|s| normalize_client_path(s))
                     .filter(|s| !s.is_empty())?;
                 let path = resolve_client_executable_candidate(tool_id, Path::new(raw));
-                return (path.exists() && validate_client_executable(tool_id, &path).is_ok())
-                    .then_some(path);
+                return (client_path_exists(&path)
+                    && validate_client_executable(tool_id, &path).is_ok())
+                .then_some(path);
             }
         }
 
@@ -1884,7 +1902,7 @@ impl NativePlatformHost {
             .map(normalize_client_path)
             .filter(|s| !s.is_empty())?;
         let path = resolve_client_executable_candidate(tool_id, Path::new(raw));
-        if path.exists() && validate_client_executable(tool_id, &path).is_ok() {
+        if client_path_exists(&path) && validate_client_executable(tool_id, &path).is_ok() {
             Some(path)
         } else {
             None
@@ -4463,6 +4481,19 @@ mod client_executable_validation_tests {
 
     /// 回归（P2-6）：指纹缓存必须按 (路径, 大小, mtime) 失效——文件内容被替换后
     /// 必须立刻重算，不能因缓存继续放行被篡改的二进制。
+    /// 回归（P2-9）：普通路径存在判断保持原语义；Windows 别名重解析点由
+    /// `client_path_exists` 额外兜底（Windows 专用分支在 Windows 用例中覆盖）。
+    #[test]
+    fn client_path_exists_accepts_existing_file_and_rejects_missing() {
+        let dir = std::env::temp_dir().join(format!("qwitch_exists_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("WorkBuddy.exe");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(super::client_path_exists(&file));
+        assert!(!super::client_path_exists(&dir.join("missing.exe")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn fingerprint_cache_invalidates_when_file_changes() {
         use super::client_executable_fingerprint;

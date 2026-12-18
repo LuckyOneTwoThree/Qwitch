@@ -806,7 +806,7 @@ mod tests {
         assert!(primary_after.contains("# my config"));
         assert!(primary_after.contains("_config_version: 59"));
         assert!(primary_after.contains("  provider: qwitch"));
-        assert!(primary_after.contains("\"workbuddy/deepseek-v4-pro\""));
+        assert!(primary_after.contains("\"workbuddy::deepseek-v4-pro\""));
         assert!(primary_after.contains("base_url: https://example.com/v1"));
         assert!(primary_after.contains("127.0.0.1:8187/v1"));
         assert!(primary_after.contains(&agent_token(TargetAgentId::Hermes)));
@@ -918,7 +918,7 @@ mod tests {
         after_apply = after_apply
             .replace("  provider: qwitch", "  provider: nous")
             .replace(
-                "  default: \"workbuddy/deepseek-v4-pro\"",
+                "  default: \"workbuddy::deepseek-v4-pro\"",
                 "  default: user-choice",
             );
         std::fs::write(&primary_cfg, after_apply).expect("switch away");

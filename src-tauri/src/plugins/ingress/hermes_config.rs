@@ -7,7 +7,7 @@
 //! - `providers.qwitch` 由本应用拥有，写入时整块替换，还原时仅删除该子块。
 
 use super::common::escape_yaml_double_quoted;
-use crate::domain::AgentExposedModel;
+use crate::domain::{encode_hermes_model_key, AgentExposedModel};
 
 const PROVIDER_ID: &str = "qwitch";
 
@@ -584,7 +584,10 @@ fn provider_entry_lines(
     }
     lines.push(format!("{i2}models:"));
     for m in exposed {
-        let key = format!("{i3}\"{}\":", escape_yaml_double_quoted(&m.wire_model_id));
+        // Hermes 桌面端显示模型名时会裁掉最后一个 `/` 之前的前缀，这里写入编码后的键以保留
+        // 订阅前缀（网关侧解析时还原，见 `encode_hermes_model_key`）。
+        let model_key = encode_hermes_model_key(&m.wire_model_id);
+        let key = format!("{i3}\"{}\":", escape_yaml_double_quoted(&model_key));
         match m.context_window.filter(|&c| c > 0) {
             Some(ctx) => {
                 lines.push(key);
@@ -593,7 +596,7 @@ fn provider_entry_lines(
             None => {
                 lines.push(format!(
                     "{i3}\"{}\": {{}}",
-                    escape_yaml_double_quoted(&m.wire_model_id)
+                    escape_yaml_double_quoted(&model_key)
                 ));
             }
         }
@@ -793,15 +796,16 @@ pub(crate) fn write_hermes_config(
     }
 
     if let Some(default_wire) = model_default {
+        let default_key = encode_hermes_model_key(default_wire);
         if let Some(idx) = sections
             .iter()
             .position(|s| s.key.as_deref() == Some("model"))
         {
-            update_model_section(&mut sections[idx], default_wire)?;
+            update_model_section(&mut sections[idx], &default_key)?;
         } else {
             let lines = vec![
                 format!("  provider: {PROVIDER_ID}"),
-                format!("  default: \"{}\"", escape_yaml_double_quoted(default_wire)),
+                format!("  default: \"{}\"", escape_yaml_double_quoted(&default_key)),
             ];
             append_new_section(&mut sections, "model", lines);
         }
@@ -1315,6 +1319,38 @@ mod tests {
     }
 
     #[test]
+    fn encodes_slash_in_model_keys_so_hermes_keeps_subscription_prefix() {
+        let models = exposed(&[
+            ("workbuddy/deepseek-v4.1-flash", Some(1000000)),
+            ("trae_cn/deepseek-v4.1-flash-1214@max", Some(1000000)),
+            ("workbuddy_ai/deepseek-v4.1-flash", None),
+            ("pool-1/prefix/bare", None),
+            ("pool/a::b", None),
+            ("already::encoded", None),
+            ("bare-model", None),
+        ]);
+        let out = write_hermes_config(
+            "",
+            &models,
+            "http://127.0.0.1:8187/v1",
+            "tok",
+            Some("workbuddy/deepseek-v4.1-flash"),
+        )
+        .expect("write");
+        assert!(out.contains("\"workbuddy::deepseek-v4.1-flash\":"));
+        assert!(out.contains("\"trae_cn::deepseek-v4.1-flash-1214@max\":"));
+        assert!(out.contains("\"workbuddy_ai::deepseek-v4.1-flash\": {}"));
+        assert!(out.contains("\"pool-1::prefix::bare\": {}"));
+        // 含 `::` 的 ID 无法无歧义还原，保持原样
+        assert!(out.contains("\"pool/a::b\": {}"));
+        assert!(out.contains("\"already::encoded\": {}"));
+        assert!(out.contains("\"bare-model\": {}"));
+        assert!(out.contains("default: \"workbuddy::deepseek-v4.1-flash\""));
+        assert!(!out.contains("\"workbuddy/deepseek-v4.1-flash\":"));
+        assert!(!out.contains("default: \"workbuddy/deepseek-v4.1-flash\""));
+    }
+
+    #[test]
     fn writes_canonical_block_into_empty_file() {
         let models = exposed(&[
             ("workbuddy/deepseek-v4-pro", Some(200000)),
@@ -1334,12 +1370,12 @@ mod tests {
         assert!(out.contains("api_mode: chat_completions"));
         assert!(out.contains("discover_models: false"));
         assert!(
-            out.contains("      \"workbuddy/deepseek-v4-pro\":\n        context_length: 200000")
+            out.contains("      \"workbuddy::deepseek-v4-pro\":\n        context_length: 200000")
         );
-        assert!(out.contains("      \"workbuddy/kimi-k3\": {}"));
+        assert!(out.contains("      \"workbuddy::kimi-k3\": {}"));
         assert!(!out.contains("reasoning_efforts"));
         assert!(
-            out.contains("model:\n  provider: qwitch\n  default: \"workbuddy/deepseek-v4-pro\"")
+            out.contains("model:\n  provider: qwitch\n  default: \"workbuddy::deepseek-v4-pro\"")
         );
     }
 
@@ -1362,7 +1398,7 @@ mod tests {
         assert!(first.contains("  after:\n    name: After"));
         assert!(first.contains("  base_url: https://example.com/v1"));
         assert!(first.contains("  provider: qwitch"));
-        assert!(first.contains("  default: \"workbuddy/m1\""));
+        assert!(first.contains("  default: \"workbuddy::m1\""));
         assert!(first.contains("# trailing"));
         // self-save format preserving everything skipped by Hermes
         assert!(first.contains("  # sibling comment"));
@@ -1410,7 +1446,7 @@ mod tests {
         )
         .expect("write");
         assert!(out.contains("  provider: qwitch"));
-        assert!(out.contains("  default: \"workbuddy/m1\""));
+        assert!(out.contains("  default: \"workbuddy::m1\""));
         assert!(out.contains("  other: keep"));
         assert!(!out.contains("old"));
 
@@ -1425,7 +1461,7 @@ mod tests {
         .expect("write");
         assert!(out.contains("model:"));
         assert!(out.contains("  provider: qwitch"));
-        assert!(out.contains("  default: \"workbuddy/m1\""));
+        assert!(out.contains("  default: \"workbuddy::m1\""));
         assert!(out.contains("  other: keep"));
     }
 
@@ -1444,7 +1480,7 @@ mod tests {
         let models = exposed(&[("中文 pool/\"a\"\\b", Some(123))]);
         let out =
             write_hermes_config("", &models, "http://127.0.0.1:9/v1", "tok", None).expect("write");
-        assert!(out.contains("\"中文 pool/\\\"a\\\"\\\\b\":"));
+        assert!(out.contains("\"中文 pool::\\\"a\\\"\\\\b\":"));
         assert!(out.contains("context_length: 123"));
         let removed = remove_qwitch_provider(&out).expect("remove");
         assert!(!removed.contains("qwitch"));

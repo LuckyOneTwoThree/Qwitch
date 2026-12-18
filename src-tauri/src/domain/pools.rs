@@ -845,6 +845,31 @@ pub fn format_scoped_model_id(tool_id: &str, model_id: &str) -> String {
     format!("{tool_id}/{bare}")
 }
 
+/// Hermes Agent 配置里模型键的别名分隔符。
+///
+/// Hermes 桌面端渲染模型名时只保留最后一个 `/` 之后的片段（其前端 `ri()`），
+/// `workbuddy/deepseek-v4.1-flash` 会显示成 `DeepSeek V4.1 Flash`，不同订阅下的同名模型
+/// 完全无法区分。写入 Hermes 配置时把 wire ID 中的 `/` 编码为该分隔符，让显示名保留订阅
+/// 前缀；网关解析模型时再还原。
+pub const HERMES_MODEL_ALIAS_SEPARATOR: &str = "::";
+
+/// 把对外 wire 模型 ID 编码为 Hermes 配置里使用的模型键。
+///
+/// 仅当 ID 含 `/` 且本身不含分隔符时编码，否则原样返回（原样 ID 仍可被网关精确解析）。
+pub fn encode_hermes_model_key(wire_model_id: &str) -> String {
+    if wire_model_id.contains('/') && !wire_model_id.contains(HERMES_MODEL_ALIAS_SEPARATOR) {
+        wire_model_id.replace('/', HERMES_MODEL_ALIAS_SEPARATOR)
+    } else {
+        wire_model_id.to_string()
+    }
+}
+
+/// 把 Hermes 配置里的模型键还原为对外 wire 模型 ID；不含分隔符时返回 `None`。
+pub fn decode_hermes_model_key(raw: &str) -> Option<String> {
+    raw.contains(HERMES_MODEL_ALIAS_SEPARATOR)
+        .then(|| raw.replace(HERMES_MODEL_ALIAS_SEPARATOR, "/"))
+}
+
 pub fn tool_short_display_name(tool_id: &str) -> &'static str {
     if let Some(provider) = crate::providers::find(tool_id) {
         return provider.short_name;

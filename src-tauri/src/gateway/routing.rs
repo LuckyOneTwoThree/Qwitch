@@ -159,6 +159,9 @@ pub(super) fn record_session_affinity(
 /// 勾选。此时若只说「没有匹配的号池」，用户会误以为是账号没加进池子，反复折腾账号。
 pub(super) fn diagnose_unmatched_model(pools: &[AccountPool], raw_model: &str) -> String {
     let trimmed = raw_model.trim();
+    // Hermes 的别名键先还原成 wire ID，提示里的工具/模型才对得上。
+    let decoded = crate::domain::decode_hermes_model_key(trimmed);
+    let trimmed = decoded.as_deref().unwrap_or(trimmed);
     let (tool_id, bare) = crate::domain::split_scoped_model_id(trimmed);
     let Some(tool_id) = tool_id else {
         return format!("ERR_GATEWAY_MODEL_NOT_AVAILABLE|{trimmed}");
@@ -208,6 +211,21 @@ pub(super) fn matches_display_prefixed_model(
 }
 
 pub(super) fn resolve_target_pool_and_model(
+    pools: &[AccountPool],
+    agent_id: Option<TargetAgentId>,
+    raw_model: &str,
+) -> Option<(AccountPool, String)> {
+    let trimmed_raw = raw_model.trim();
+    if let Some(found) = resolve_target_pool_and_model_exact(pools, agent_id, trimmed_raw) {
+        return Some(found);
+    }
+    // Hermes Agent 的模型键把 `/` 编码成了别名分隔符（见 `encode_hermes_model_key`），
+    // 精确解析失败时再还原成 wire ID 重试；既有 ID 的解析语义不变。
+    let decoded = crate::domain::decode_hermes_model_key(trimmed_raw)?;
+    resolve_target_pool_and_model_exact(pools, agent_id, &decoded)
+}
+
+fn resolve_target_pool_and_model_exact(
     pools: &[AccountPool],
     agent_id: Option<TargetAgentId>,
     raw_model: &str,
@@ -290,6 +308,108 @@ pub(super) fn resolve_target_pool_and_model(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod hermes_alias_tests {
+    use super::*;
+    use crate::domain::{AffinityMode, PoolModelPolicy, PoolStrategy};
+
+    fn pool_with_policies(slug: &str, model_ids: &[&str]) -> AccountPool {
+        AccountPool {
+            id: format!("pool-{slug}"),
+            slug: slug.into(),
+            name: "Pool".into(),
+            description: String::new(),
+            scene_tag: String::new(),
+            enabled: true,
+            strategy: PoolStrategy::Order,
+            affinity_mode: AffinityMode::AutoCache,
+            skip_active_client_account: false,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: false,
+            fallback_api_key_enabled: false,
+            model_policies: model_ids
+                .iter()
+                .map(|id| PoolModelPolicy {
+                    model_id: (*id).to_string(),
+                    enabled: true,
+                    fallback_model_id: None,
+                    claude_alias_id: None,
+                    default_thinking: None,
+                })
+                .collect(),
+            members: vec![],
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn resolves_hermes_alias_model_keys_back_to_wire_ids() {
+        let pools = vec![pool_with_policies(
+            "coding-main",
+            &[
+                "workbuddy/deepseek-v4.1-flash",
+                "workbuddy_ai/deepseek-v4.1-flash",
+                "workbuddy/foo::bar",
+            ],
+        )];
+        let (pool, model) = resolve_target_pool_and_model(
+            &pools,
+            Some(TargetAgentId::Hermes),
+            "workbuddy::deepseek-v4.1-flash",
+        )
+        .expect("alias resolves");
+        assert_eq!(pool.slug, "coding-main");
+        assert_eq!(model, "workbuddy/deepseek-v4.1-flash");
+
+        let (_, other) = resolve_target_pool_and_model(
+            &pools,
+            Some(TargetAgentId::Hermes),
+            "workbuddy_ai::deepseek-v4.1-flash",
+        )
+        .expect("sibling subscription alias resolves");
+        assert_eq!(other, "workbuddy_ai/deepseek-v4.1-flash");
+
+        // 原始 wire ID 与本身含 `::` 的 ID 仍按原语义精确解析
+        let (_, wire) = resolve_target_pool_and_model(
+            &pools,
+            Some(TargetAgentId::Hermes),
+            "workbuddy/deepseek-v4.1-flash",
+        )
+        .expect("wire id resolves");
+        assert_eq!(wire, "workbuddy/deepseek-v4.1-flash");
+        let (_, literal) = resolve_target_pool_and_model(
+            &pools,
+            Some(TargetAgentId::Hermes),
+            "workbuddy/foo::bar",
+        )
+        .expect("literal :: id resolves");
+        assert_eq!(literal, "workbuddy/foo::bar");
+    }
+
+    #[test]
+    fn resolves_pool_scoped_hermes_alias_and_decodes_in_diagnostics() {
+        let pools = vec![pool_with_policies(
+            "coding-main",
+            &["workbuddy/deepseek-v4.1-flash"],
+        )];
+        let (pool, model) = resolve_target_pool_and_model(
+            &pools,
+            None,
+            "coding-main::workbuddy::deepseek-v4.1-flash",
+        )
+        .expect("pool scoped alias resolves");
+        assert_eq!(pool.slug, "coding-main");
+        assert_eq!(model, "workbuddy/deepseek-v4.1-flash");
+
+        let msg = diagnose_unmatched_model(&pools, "qoder_cn::deepseek-v4-pro");
+        assert!(msg.contains("qoder_cn"), "{msg}");
+        assert!(msg.contains("ERR_GATEWAY_POOL_TOOL_NO_ACCOUNT"), "{msg}");
+    }
 }
 
 #[cfg(test)]

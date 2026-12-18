@@ -13,8 +13,8 @@ providers:
     api_mode: chat_completions
     discover_models: false
     models:
-      "pool-phase0/deepseek-v4-pro":
+      "pool-phase0::deepseek-v4-pro":
         context_length: 1048576
 model:
   provider: qwitch
-  default: "pool-phase0/deepseek-v4-pro"
+  default: "pool-phase0::deepseek-v4-pro"

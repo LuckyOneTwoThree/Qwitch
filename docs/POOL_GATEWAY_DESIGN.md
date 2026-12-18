@@ -276,7 +276,8 @@ pub enum IrPart {
 - **接入协议**：OpenAI Chat Completions（`http://127.0.0.1:<port>/v1`）。
 - **写入内容**：
   - 在 `providers.qwitch` 下写入 `name: Qwitch`、`base_url`、`api_key`（每 Agent 绑定令牌）、`api_mode: chat_completions`、`discover_models: false` 与暴露模型清单；仅在模型有已知上下文窗口（> 0）时写入 `context_length`，否则写 `{}`；不写 `reasoning_efforts`，不改动 `agent.reasoning_effort`。
-  - 主配置额外写入 `model.provider: qwitch` 与 `model.default: "<默认 wire 模型>"`（标量；既有的 dict 形式 `default` 会被归一化为标量），保留 `model.*` 其它键、其它顶层键（含 Hermes 自身保存时追加的 `_config_version`）、注释与 CRLF 换行风格。
+  - **模型键编码**：Hermes 桌面端渲染模型名时只保留最后一个 `/` 之后的片段，会丢掉订阅前缀；因此写入 Hermes 的模型键把 wire 模型 ID 中的 `/` 编码为 `::`（本身含 `::` 的 ID 保持原样），主配置 `model.default` 使用同一编码；网关在精确解析失败时把 `::` 还原为 `/` 再解析（见 `resolve_target_pool_and_model`），既有 ID 语义不变。
+  - 主配置额外写入 `model.provider: qwitch` 与 `model.default: "<默认模型键>"`（标量；既有的 dict 形式 `default` 会被归一化为标量），保留 `model.*` 其它键、其它顶层键（含 Hermes 自身保存时追加的 `_config_version`）、注释与 CRLF 换行风格。
   - 命名 profile 只追加 `providers.qwitch`，不修改其 `model` 块；因此之后新建的 profile 需要重新同步一次接入才能生效。
 - **无损还原**：解绑 / 漂移修复采用外科式还原：只从当前配置删除 `providers.qwitch`；若当前 `model.provider` 仍指向 `qwitch` / `custom:qwitch`，才从加密 Stash 还原原来的 `model.provider` 与 `model.default`；用户已切到其它 provider 时保留当前 `model` 块。其它 provider、注释与用户在绑定后的其它编辑全部保留；原文件不存在时，清理后仅剩空壳才删除文件。
 - **安全边界**：行级 YAML 改写遇到锚点 / 别名、非映射 `providers`、非空内联映射等无法安全编辑的结构会直接拒绝并报 `ERR_HERMES_YAML_UNSAFE`，绝不覆盖用户配置。检测到 `HERMES_CONFIG_BACKEND` 为非 `file` 后端、`HERMES_MANAGED` / `<root>/.managed` 托管标记，或托管配置（`HERMES_MANAGED_DIR` / `/etc/hermes`）已接管 `model` / `providers` 时拒绝写入。

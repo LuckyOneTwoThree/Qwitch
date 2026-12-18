@@ -17,6 +17,8 @@ export interface TooltipProps {
   side?: "right" | "top" | "bottom";
   delayMs?: number;
   disabled?: boolean;
+  /** 长文案允许换行展示，默认保持单行截断 */
+  wrap?: boolean;
   children: React.ReactElement<Record<string, unknown>>;
 }
 
@@ -32,6 +34,7 @@ export function Tooltip({
   side = "right",
   delayMs = 120,
   disabled = false,
+  wrap = false,
   children,
 }: TooltipProps) {
   const [visible, setVisible] = useState(false);
@@ -214,7 +217,7 @@ export function Tooltip({
       ref={tipRef}
       role="tooltip"
       style={{ top: coords.top, left: coords.left }}
-      className="pointer-events-none fixed z-[110] max-w-[240px] animate-tooltip-in rounded-lg border border-zinc-200/90 bg-zinc-900 px-2.5 py-1.5 text-left text-zinc-50 shadow-float dark:border-white/[0.12] dark:bg-zinc-800"
+      className={`pointer-events-none fixed z-[110] ${wrap ? "max-w-[280px]" : "max-w-[240px]"} animate-tooltip-in rounded-lg border border-zinc-200/90 bg-zinc-900 px-2.5 py-1.5 text-left text-zinc-50 shadow-float dark:border-white/[0.12] dark:bg-zinc-800`}
     >
       <div className="flex items-center gap-1.5">
         {statusDotClass && (
@@ -223,7 +226,11 @@ export function Tooltip({
             className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass}`}
           />
         )}
-        <span className="truncate text-label-xs font-medium leading-tight">{content}</span>
+        <span
+          className={`${wrap ? "whitespace-normal break-words" : "truncate"} text-label-xs font-medium leading-tight`}
+        >
+          {content}
+        </span>
         {shortcut && (
           <kbd className="ml-1 shrink-0 rounded border border-white/15 bg-white/10 px-1 py-0.5 font-mono text-label-xs leading-none text-zinc-300">
             {shortcut}
@@ -231,7 +238,9 @@ export function Tooltip({
         )}
       </div>
       {subtitle && (
-        <div className="mt-0.5 truncate text-label-xs leading-tight text-zinc-400">
+        <div
+          className={`mt-0.5 ${wrap ? "whitespace-normal break-words" : "truncate"} text-label-xs leading-tight text-zinc-400`}
+        >
           {subtitle}
         </div>
       )}

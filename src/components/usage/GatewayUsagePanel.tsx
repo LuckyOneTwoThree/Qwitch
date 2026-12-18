@@ -670,21 +670,41 @@ export function GatewayUsagePanel({
                     ? t("usage.kpiCacheUnavailable")
                     : t("usage.kpiCoverageNone")
               }
-              hintTone={cacheState === "low" ? "warn" : "neutral"}
-            >
-              {cacheState === "low" && (
-                <span className="inline-flex items-center gap-1 text-amber-800 dark:text-amber-300">
-                  <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>{t("usage.kpiLowCacheHint")}</span>
-                </span>
-              )}
-              {cacheState === "zero-reported" && (
-                <span className="inline-flex items-center gap-1 text-zinc-500 dark:text-zinc-400">
-                  <Info className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>{t("usage.kpiCacheZeroReported")}</span>
-                </span>
-              )}
-            </StatCard>
+              badge={
+                cacheState === "low" || cacheState === "zero-reported" ? (
+                  <Tooltip
+                    content={
+                      cacheState === "low"
+                        ? t("usage.kpiLowCacheHint")
+                        : t("usage.kpiCacheZeroReported")
+                    }
+                    side="top"
+                    wrap
+                  >
+                    <span
+                      tabIndex={0}
+                      role="img"
+                      aria-label={
+                        cacheState === "low"
+                          ? t("usage.kpiLowCacheHint")
+                          : t("usage.kpiCacheZeroReported")
+                      }
+                      className={`inline-flex h-5 w-5 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-400 ${
+                        cacheState === "low"
+                          ? "text-amber-600 hover:bg-amber-500/10 dark:text-amber-300"
+                          : "text-zinc-400 hover:bg-zinc-500/10 dark:text-zinc-500"
+                      }`}
+                    >
+                      {cacheState === "low" ? (
+                        <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <Info className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </span>
+                  </Tooltip>
+                ) : null
+              }
+            />
 
             <StatCard
               label={t("usage.kpiLatency")}

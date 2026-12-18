@@ -95,7 +95,10 @@ pub fn parse_claude_credentials_json(raw: &str) -> Result<CredentialEnvelope, Ad
         })?;
     let refresh_token = non_empty_str(oauth.get("refreshToken"))
         .or_else(|| non_empty_str(oauth.get("refresh_token")));
-    let expires_at = oauth.get("expiresAt").and_then(Value::as_i64);
+    let expires_at = oauth
+        .get("expiresAt")
+        .or_else(|| oauth.get("expires_at"))
+        .and_then(Value::as_i64);
     let sub_type = non_empty_str(oauth.get("subscriptionType"));
     let rate_tier = non_empty_str(oauth.get("rateLimitTier"));
 
@@ -494,6 +497,72 @@ fn build_credentials_json_bytes(cred: &CredentialEnvelope) -> Result<Vec<u8>, Ad
         {
             if let Ok(mut doc) = serde_json::from_str::<Value>(raw) {
                 if let Some(obj) = doc.as_object_mut() {
+                    // raw_credentials_json 只是首次导入时的原始文档快照，可能落后于
+                    // payload 中已更新/轮换的令牌（粘贴新 token、OAuth 更新、合并刷新等）。
+                    // 输出前必须以 payload 的 access/refresh/expires 为准覆盖，否则磁盘与
+                    // Keychain 会被旧快照里的过期令牌写回，导致刚更新的账号立刻失效。
+                    let target = match obj.get_mut("claudeAiOauth") {
+                        Some(Value::Object(o)) => o,
+                        _ => obj,
+                    };
+                    let set_token_pair =
+                        |target: &mut serde_json::Map<String, Value>,
+                         camel: &str,
+                         snake: &str,
+                         value: Option<&str>,
+                         remove_if_none: bool| {
+                            let has_camel = target.contains_key(camel);
+                            let has_snake = target.contains_key(snake);
+                            match value {
+                                Some(v) => {
+                                    if has_snake && !has_camel {
+                                        target.insert(snake.into(), Value::String(v.to_string()));
+                                    } else {
+                                        target.insert(camel.into(), Value::String(v.to_string()));
+                                        if has_snake {
+                                            target
+                                                .insert(snake.into(), Value::String(v.to_string()));
+                                        }
+                                    }
+                                }
+                                None if remove_if_none => {
+                                    target.remove(camel);
+                                    target.remove(snake);
+                                }
+                                None => {}
+                            }
+                        };
+                    set_token_pair(
+                        target,
+                        "accessToken",
+                        "access_token",
+                        Some(access_token.as_str()),
+                        false,
+                    );
+                    set_token_pair(
+                        target,
+                        "refreshToken",
+                        "refresh_token",
+                        refresh_token.as_deref(),
+                        false,
+                    );
+                    match expires_at {
+                        Some(exp) => {
+                            let has_snake = target.contains_key("expires_at")
+                                && !target.contains_key("expiresAt");
+                            target.insert(
+                                if has_snake { "expires_at" } else { "expiresAt" }.into(),
+                                json!(exp),
+                            );
+                            if has_snake && target.contains_key("expiresAt") {
+                                target.insert("expiresAt".into(), json!(exp));
+                            }
+                        }
+                        None => {
+                            target.remove("expiresAt");
+                            target.remove("expires_at");
+                        }
+                    }
                     obj.insert("qwitchAccountUid".into(), Value::String(cred.uid.clone()));
                     return serde_json::to_vec_pretty(&doc).map_err(|e| AdapterError::Unified {
                         code: UnifiedErrorCode::InternalError,
@@ -1065,5 +1134,99 @@ mod tests {
         assert_eq!(parsed_b.uid, "claude-account-b");
         assert!(!is_same_local_claude_account(&cred_a, &parsed_b));
         assert!(is_same_local_claude_account(&cred_b, &parsed_b));
+    }
+
+    /// 回归（P2-2）：raw_credentials_json 不得遮蔽 payload 中更新后的令牌字段。
+    /// 粘贴新 token / OAuth 更新 / 合并刷新后写盘，必须落新值而不是旧快照。
+    #[test]
+    fn raw_credentials_json_does_not_shadow_updated_tokens() {
+        let old_raw = json!({
+            "claudeAiOauth": {
+                "accessToken": "old-access",
+                "refreshToken": "old-refresh",
+                "expiresAt": 1000i64,
+                "subscriptionType": "max"
+            }
+        })
+        .to_string();
+        let mut extra = HashMap::new();
+        extra.insert("raw_credentials_json".to_string(), old_raw);
+        let cred = CredentialEnvelope {
+            tool_id: TOOL_ID.to_string(),
+            uid: "claude-account-x".to_string(),
+            display_name: Some("max".to_string()),
+            display_email: None,
+            payload: CredentialPayload::Token {
+                access_token: "new-access".to_string(),
+                refresh_token: Some("new-refresh".to_string()),
+                expires_at: Some(2_000_000_000_000),
+                extra,
+            },
+        };
+
+        let bytes = build_credentials_json_bytes(&cred).expect("build");
+        let parsed = parse_claude_credentials_json(&String::from_utf8_lossy(&bytes))
+            .expect("parse written bytes");
+        match parsed.payload {
+            CredentialPayload::Token {
+                access_token,
+                refresh_token,
+                expires_at,
+                extra,
+            } => {
+                assert_eq!(access_token, "new-access");
+                assert_eq!(refresh_token.as_deref(), Some("new-refresh"));
+                assert_eq!(expires_at, Some(2_000_000_000_000));
+                // 非令牌元数据应保留
+                assert_eq!(
+                    extra.get("subscription_type").map(String::as_str),
+                    Some("max")
+                );
+            }
+            _ => panic!("expected token payload"),
+        }
+        let doc: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(doc["qwitchAccountUid"], json!("claude-account-x"));
+    }
+
+    /// raw 文档使用根级 snake_case 字段时同样要以 payload 覆盖。
+    #[test]
+    fn raw_credentials_json_root_snake_case_is_updated_from_payload() {
+        let old_raw = json!({
+            "access_token": "old-access",
+            "refresh_token": "old-refresh",
+            "expires_at": 1000i64
+        })
+        .to_string();
+        let mut extra = HashMap::new();
+        extra.insert("raw_credentials_json".to_string(), old_raw);
+        let cred = CredentialEnvelope {
+            tool_id: TOOL_ID.to_string(),
+            uid: "claude-account-y".to_string(),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::Token {
+                access_token: "new-access".to_string(),
+                refresh_token: Some("new-refresh".to_string()),
+                expires_at: Some(2_000_000_000_000),
+                extra,
+            },
+        };
+        let bytes = build_credentials_json_bytes(&cred).expect("build");
+        let parsed = parse_claude_credentials_json(&String::from_utf8_lossy(&bytes))
+            .expect("parse written bytes");
+        match parsed.payload {
+            CredentialPayload::Token {
+                access_token,
+                refresh_token,
+                expires_at,
+                ..
+            } => {
+                assert_eq!(access_token, "new-access");
+                assert_eq!(refresh_token.as_deref(), Some("new-refresh"));
+                assert_eq!(expires_at, Some(2_000_000_000_000));
+            }
+            _ => panic!("expected token payload"),
+        }
     }
 }

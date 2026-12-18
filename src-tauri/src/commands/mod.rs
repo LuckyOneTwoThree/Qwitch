@@ -369,6 +369,29 @@ pub(crate) fn is_valid_oauth_uid(uid: &str) -> bool {
     )
 }
 
+fn log_import_rebind_failed(
+    db: &QwitchDatabase,
+    summary: &AccountSummary,
+    e: &dyn std::fmt::Display,
+) {
+    let _ = db.append_action_log_keyed(
+        Some(&summary.id),
+        &summary.tool_id,
+        "query",
+        "failed",
+        Some(&UnifiedErrorCode::InternalError),
+        &format!(
+            "{} 导入后刷新凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）：{e}",
+            summary.label
+        ),
+        Some("log.msg.import.rebindFailed"),
+        Some(&crate::storage::log_params(&[
+            ("label", &summary.label),
+            ("detail", &e.to_string()),
+        ])),
+    );
+}
+
 pub(crate) async fn record_import_quota_check(
     db: &Arc<QwitchDatabase>,
     master_key: &[u8; 32],
@@ -410,22 +433,7 @@ pub(crate) async fn record_import_quota_check(
                     "Qwitch 账号 {} 导入后刷新凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
                     summary.id
                 );
-                let _ = db.append_action_log_keyed(
-                    Some(&summary.id),
-                    &summary.tool_id,
-                    "query",
-                    "failed",
-                    Some(&UnifiedErrorCode::InternalError),
-                    &format!(
-                        "{} 导入后刷新凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）：{e}",
-                        summary.label
-                    ),
-                    Some("log.msg.import.rebindFailed"),
-                    Some(&crate::storage::log_params(&[
-                        ("label", &summary.label),
-                        ("detail", &e.to_string()),
-                    ])),
-                );
+                log_import_rebind_failed(db, summary, &e);
             }
             updated
         }
@@ -455,7 +463,33 @@ pub(crate) async fn record_import_quota_check(
             return;
         }
     };
-    match adapter.inspect_quota(&effective_cred).await {
+    let inspect_result = match adapter.inspect_quota(&effective_cred).await {
+        Err(
+            orig_err @ AdapterError::Unified {
+                code: UnifiedErrorCode::AuthExpired,
+                ..
+            },
+        ) if !is_migration_frozen(db) => {
+            let latest_cred = db
+                .get_account_credential(master_key, &summary.id)
+                .map(|(_, c)| c)
+                .unwrap_or_else(|_| effective_cred.clone());
+            match adapter.force_refresh_credential(&latest_cred).await {
+                Ok(Some(refreshed)) => {
+                    if let Err(e) =
+                        db.bind_account_credential(master_key, &summary.id, None, &refreshed)
+                    {
+                        log_import_rebind_failed(db, summary, &e);
+                    }
+                    adapter.inspect_quota(&refreshed).await
+                }
+                Ok(None) => Err(orig_err),
+                Err(err) => Err(err),
+            }
+        }
+        other => other,
+    };
+    match inspect_result {
         Ok(snapshot) => {
             if matches!(
                 summary.status,

@@ -39,8 +39,8 @@ const KV_ENTERPRISE_CONTEXT: &str = "enterprise_account_context";
 const EXTRA_AUTH_USER_JSON: &str = "auth_user_json";
 const EXTRA_YID: &str = "yid";
 
-/// accessToken 过期前 5 分钟主动刷新，避免查额/签到遇到 401。
-const REFRESH_SKEW_SECS: i64 = 5 * 60;
+/// accessToken 过期前 25 分钟主动刷新（覆盖 20 分钟后台保活巡检周期），避免查额/签到遇到 401。
+const REFRESH_SKEW_SECS: i64 = 25 * 60;
 
 #[derive(Debug, Clone)]
 struct LobsterTokens {
@@ -900,6 +900,62 @@ impl LobsterAiAdapter {
         Some(cred.merge_from(&incoming))
     }
 
+    fn sync_refreshed_to_disk_if_active(&self, updated: &CredentialEnvelope) {
+        if CredentialEnvelope::is_fallback_uid(&updated.uid) {
+            return;
+        }
+        let Some(host) = self.host.as_deref() else {
+            return;
+        };
+        if self.detect_local_active_uid(host).as_deref() != Some(updated.uid.as_str()) {
+            return;
+        }
+        let Ok(tokens) = Self::extract_tokens(updated) else {
+            return;
+        };
+        let Ok(db_path) = Self::db_path(host) else {
+            return;
+        };
+        if !db_path.is_file() {
+            return;
+        }
+        let auth_tokens_json = serde_json::json!({
+            "accessToken": tokens.access_token,
+            "refreshToken": tokens.refresh_token.unwrap_or_default(),
+        })
+        .to_string();
+        let mut conn = match Connection::open(&db_path) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("LobsterAI 刷新后打开本地数据库失败: {e}");
+                return;
+            }
+        };
+        let _ = conn.busy_timeout(Duration::from_millis(2000));
+        let now_ms = Utc::now().timestamp_millis();
+        let tx = match conn.transaction() {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("LobsterAI 刷新后开启回写事务失败: {e}");
+                return;
+            }
+        };
+        if let Err(e) = tx.execute(
+            "INSERT INTO kv (key, value, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET
+               value = excluded.value,
+               updated_at = excluded.updated_at",
+            rusqlite::params![KV_AUTH_TOKENS, auth_tokens_json, now_ms],
+        ) {
+            eprintln!("LobsterAI 刷新后回写 auth_tokens 失败: {e}");
+            return;
+        }
+        if let Err(e) = tx.commit() {
+            eprintln!("LobsterAI 刷新后提交 auth_tokens 事务失败: {e}");
+        }
+    }
+
     async fn refresh_credential_inner(
         &self,
         cred: &CredentialEnvelope,
@@ -956,7 +1012,7 @@ impl LobsterAiAdapter {
         let next_refresh = rotated_refresh.unwrap_or(rt);
         let next_expires_at = Self::jwt_exp_secs(&next_access);
 
-        Ok(Some(CredentialEnvelope {
+        let updated = CredentialEnvelope {
             tool_id: "lobsterai".to_string(),
             uid: cred.uid.clone(),
             display_name: cred.display_name.clone(),
@@ -967,7 +1023,9 @@ impl LobsterAiAdapter {
                 expires_at: next_expires_at,
                 extra: tokens.extra,
             },
-        }))
+        };
+        self.sync_refreshed_to_disk_if_active(&updated);
+        Ok(Some(updated))
     }
 }
 
@@ -2540,5 +2598,114 @@ mod tests {
     fn strip_bearer_prefix_handles_multibyte_utf8_without_panicking() {
         assert_eq!(strip_bearer_prefix("请粘贴令牌内容"), "请粘贴令牌内容");
         assert_eq!(strip_bearer_prefix("Bearer tok_123"), "tok_123");
+    }
+
+    #[tokio::test]
+    async fn refresh_credential_syncs_rotated_tokens_to_disk_only_when_uid_matches() {
+        let root = std::env::temp_dir().join(format!("qwitch_lobster_sync_{}", Uuid::new_v4()));
+        let host: Arc<dyn PlatformHost> = Arc::new(DummyHost { root: root.clone() });
+        let scoped: Arc<dyn PlatformHost> = Arc::new(ScopedPlatformHost::new(
+            Arc::clone(&host),
+            "lobsterai",
+            root.join("client"),
+        ));
+
+        let old_exp = Utc::now().timestamp() + 600; // 10 分钟，处于 25 分钟窗口内
+        let next_exp = Utc::now().timestamp() + 7200;
+        let old_at = make_jwt(serde_json::json!({ "sub": "7001", "exp": old_exp }));
+        let next_at = make_jwt(serde_json::json!({ "sub": "7001", "exp": next_exp }));
+        let db_path = seed_lobster_sqlite(
+            &root.join("client"),
+            Some(&serde_json::json!({
+                "accessToken": old_at,
+                "refreshToken": "rt-disk-old"
+            })),
+            Some(&serde_json::json!({
+                "id": 7001,
+                "nickname": "同号龙虾"
+            })),
+        );
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/auth/refresh"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "data": {
+                    "accessToken": next_at,
+                    "refreshToken": "rt-rotated-new"
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let adapter = LobsterAiAdapter::with_base_url(server.uri()).with_host(Arc::clone(&scoped));
+        let cred_same = LobsterAiAdapter::build_envelope(
+            old_at.clone(),
+            Some("rt-disk-old".into()),
+            Some(&serde_json::json!({ "id": 7001, "nickname": "同号龙虾" })),
+        )
+        .unwrap();
+
+        let refreshed = adapter
+            .refresh_credential(&cred_same)
+            .await
+            .expect("refresh ok")
+            .expect("should refresh within 25m skew");
+        match &refreshed.payload {
+            CredentialPayload::Token {
+                access_token,
+                refresh_token,
+                ..
+            } => {
+                assert_eq!(access_token, &next_at);
+                assert_eq!(refresh_token.as_deref(), Some("rt-rotated-new"));
+            }
+            _ => panic!("expected Token"),
+        }
+
+        // 同 uid：磁盘 auth_tokens 已同步更新，auth_user 保持不变
+        let disk_tokens: Value = serde_json::from_str(
+            &LobsterAiAdapter::read_kv_ro(&db_path, KV_AUTH_TOKENS)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(disk_tokens["accessToken"].as_str(), Some(next_at.as_str()));
+        assert_eq!(disk_tokens["refreshToken"].as_str(), Some("rt-rotated-new"));
+        let disk_user: Value = serde_json::from_str(
+            &LobsterAiAdapter::read_kv_ro(&db_path, KV_AUTH_USER)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(disk_user["id"].as_i64(), Some(7001));
+
+        // 异 uid：刷新后不得覆盖磁盘上 7001 的会话
+        let other_old_at = make_jwt(serde_json::json!({ "sub": "9999", "exp": old_exp }));
+        let cred_other = LobsterAiAdapter::build_envelope(
+            other_old_at,
+            Some("rt-other".into()),
+            Some(&serde_json::json!({ "id": 9999, "nickname": "别号龙虾" })),
+        )
+        .unwrap();
+        let _ = adapter
+            .refresh_credential(&cred_other)
+            .await
+            .expect("other refresh ok")
+            .expect("other should refresh");
+
+        let disk_tokens_after: Value = serde_json::from_str(
+            &LobsterAiAdapter::read_kv_ro(&db_path, KV_AUTH_TOKENS)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            disk_tokens_after["refreshToken"].as_str(),
+            Some("rt-rotated-new")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

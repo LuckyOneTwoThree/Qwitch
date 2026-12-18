@@ -1572,74 +1572,98 @@ pub(super) async fn handle_http_connection(
                                         // refresh_lock 时再取备份读锁。
                                         let refreshed_res =
                                             adapter.force_refresh_credential(&cred).await;
-                                        if let Ok(Some(refreshed)) = refreshed_res {
-                                            // 刷新成功但落库失败时，内存用的是新令牌、库里还是旧的。
-                                            // 若上游已轮换 refreshToken，重启后下次刷新会直接失败（账号永久失效），
-                                            // 所以必须留痕，不能静默丢弃。
-                                            let account_id = cand.account_id.clone();
-                                            let refreshed_for_db = refreshed.clone();
-                                            let bind_err = db_call(&db, move |db| {
-                                                db.bind_account_credential(
-                                                    &master_key,
-                                                    &account_id,
-                                                    None,
-                                                    &refreshed_for_db,
-                                                )
-                                            })
-                                            .await
-                                            .err();
-                                            if let Some(e) = &bind_err {
-                                                eprintln!(
-                                                "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
-                                                cand.account_id
-                                            );
+                                        match refreshed_res {
+                                            Ok(Some(refreshed)) => {
+                                                // 刷新成功但落库失败时，内存用的是新令牌、库里还是旧的。
+                                                // 若上游已轮换 refreshToken，重启后下次刷新会直接失败（账号永久失效），
+                                                // 所以必须留痕，不能静默丢弃。
                                                 let account_id = cand.account_id.clone();
-                                                let tool_id = cand.tool_id.clone();
-                                                let detail = format!(
-                                                    "{} 刷新后的凭据落库失败（本次请求已用新令牌，重启后会回退旧令牌）：{e}",
-                                                    cand.label
-                                                );
-                                                db_best_effort(&db, "append_action_log", move |db| {
-                                                    db.append_action_log(
-                                                        Some(&account_id),
-                                                        &tool_id,
-                                                        "gateway_refresh",
-                                                        "failed",
-                                                        Some(&crate::domain::UnifiedErrorCode::InternalError),
-                                                        &detail,
+                                                let refreshed_for_db = refreshed.clone();
+                                                let bind_err = db_call(&db, move |db| {
+                                                    db.bind_account_credential(
+                                                        &master_key,
+                                                        &account_id,
+                                                        None,
+                                                        &refreshed_for_db,
                                                     )
                                                 })
+                                                .await
+                                                .err();
+                                                if let Some(e) = &bind_err {
+                                                    eprintln!(
+                                                    "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
+                                                    cand.account_id
+                                                );
+                                                    let account_id = cand.account_id.clone();
+                                                    let tool_id = cand.tool_id.clone();
+                                                    let detail = format!(
+                                                        "{} 刷新后的凭据落库失败（本次请求已用新令牌，重启后会回退旧令牌）：{e}",
+                                                        cand.label
+                                                    );
+                                                    db_best_effort(&db, "append_action_log", move |db| {
+                                                        db.append_action_log(
+                                                            Some(&account_id),
+                                                            &tool_id,
+                                                            "gateway_refresh",
+                                                            "failed",
+                                                            Some(&crate::domain::UnifiedErrorCode::InternalError),
+                                                            &detail,
+                                                        )
+                                                    })
+                                                    .await;
+                                                }
+                                                cred = refreshed;
+                                                drop(guard);
+                                                drop(_backup_read_guard);
+                                                attempts.push(RoutingAttempt {
+                                                account_label: cand.label.clone(),
+                                                tool_id: cand.tool_id.clone(),
+                                                model: plan.effective_model.clone(),
+                                                tier: Some(cand.tier),
+                                                outcome: RoutingAttemptOutcome::Refreshed401,
+                                                latency_ms: t_hop.elapsed().as_millis() as u64,
+                                                detail: if bind_err.is_some() {
+                                                    format!(
+                                                        "HTTP {code} 凭据过期单飞刷新成功，但回写加密库失败（已留痕）"
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "HTTP {code} 凭据过期单飞刷新并回写加密库"
+                                                    )
+                                                },
+                                            });
+                                                stream_res = send_upstream_stream(
+                                                    cand,
+                                                    &cred,
+                                                    &ir_req,
+                                                    &plan.effective_model,
+                                                    Some(&auth_patch_tx),
+                                                )
                                                 .await;
+                                                continue;
                                             }
-                                            cred = refreshed;
-                                            drop(guard);
-                                            drop(_backup_read_guard);
-                                            attempts.push(RoutingAttempt {
-                                            account_label: cand.label.clone(),
-                                            tool_id: cand.tool_id.clone(),
-                                            model: plan.effective_model.clone(),
-                                            tier: Some(cand.tier),
-                                            outcome: RoutingAttemptOutcome::Refreshed401,
-                                            latency_ms: t_hop.elapsed().as_millis() as u64,
-                                            detail: if bind_err.is_some() {
-                                                format!(
-                                                    "HTTP {code} 凭据过期单飞刷新成功，但回写加密库失败（已留痕）"
-                                                )
-                                            } else {
-                                                format!(
-                                                    "HTTP {code} 凭据过期单飞刷新并回写加密库"
-                                                )
-                                            },
-                                        });
-                                            stream_res = send_upstream_stream(
-                                                cand,
-                                                &cred,
-                                                &ir_req,
-                                                &plan.effective_model,
-                                                Some(&auth_patch_tx),
-                                            )
-                                            .await;
-                                            continue;
+                                            Err(ref err) if !is_terminal_refresh_error(err) => {
+                                                // 网络抖动/超时/5xx 等瞬时刷新失败不得误标 Expired，只做短冷却并切下一备号。
+                                                drop(guard);
+                                                drop(_backup_read_guard);
+                                                runtime.set_member_cooldown(
+                                                    &cand.account_id,
+                                                    chrono::Utc::now().timestamp_millis() + 30_000,
+                                                );
+                                                attempts.push(RoutingAttempt {
+                                                    account_label: cand.label.clone(),
+                                                    tool_id: cand.tool_id.clone(),
+                                                    model: plan.effective_model.clone(),
+                                                    tier: Some(cand.tier),
+                                                    outcome: RoutingAttemptOutcome::HttpError,
+                                                    latency_ms: t_hop.elapsed().as_millis() as u64,
+                                                    detail: format!(
+                                                        "ERR_GATEWAY_UPSTREAM_UNREACHABLE|HTTP {code} / {err}"
+                                                    ),
+                                                });
+                                                break;
+                                            }
+                                            Ok(None) | Err(_) => {}
                                         }
                                     }
                                 }
@@ -1741,6 +1765,7 @@ pub(super) async fn handle_http_connection(
             let mut did_auth_refresh = false;
             let mut transient_retried = false;
             let mut auth_refresh_skipped_frozen = false;
+            let mut auth_refresh_transient_err: Option<String> = None;
             let res = loop {
                 let mut attempt_res = call_upstream_member(
                     cand,
@@ -1815,63 +1840,72 @@ pub(super) async fn handle_http_connection(
                                 });
                                 continue;
                             }
-                            if let Ok(Some(refreshed)) =
-                                adapter.force_refresh_credential(&cred).await
-                            {
-                                // 同上：落库失败必须留痕，否则上游轮换 refreshToken 后账号会永久失效。
-                                let account_id = cand.account_id.clone();
-                                let refreshed_for_db = refreshed.clone();
-                                let bind_err = db_call(&db, move |db| {
-                                    db.bind_account_credential(
-                                        &master_key,
-                                        &account_id,
-                                        None,
-                                        &refreshed_for_db,
-                                    )
-                                })
-                                .await
-                                .err();
-                                if let Some(e) = &bind_err {
-                                    eprintln!(
-                                    "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
-                                    cand.account_id
-                                );
+                            match adapter.force_refresh_credential(&cred).await {
+                                Ok(Some(refreshed)) => {
+                                    // 同上：落库失败必须留痕，否则上游轮换 refreshToken 后账号会永久失效。
                                     let account_id = cand.account_id.clone();
-                                    let tool_id = cand.tool_id.clone();
-                                    let detail = format!(
-                                        "{} 刷新后的凭据落库失败（本次请求已用新令牌，重启后会回退旧令牌）：{e}",
-                                        cand.label
-                                    );
-                                    db_best_effort(&db, "append_action_log", move |db| {
-                                        db.append_action_log(
-                                            Some(&account_id),
-                                            &tool_id,
-                                            "gateway_refresh",
-                                            "failed",
-                                            Some(&crate::domain::UnifiedErrorCode::InternalError),
-                                            &detail,
+                                    let refreshed_for_db = refreshed.clone();
+                                    let bind_err = db_call(&db, move |db| {
+                                        db.bind_account_credential(
+                                            &master_key,
+                                            &account_id,
+                                            None,
+                                            &refreshed_for_db,
                                         )
                                     })
-                                    .await;
+                                    .await
+                                    .err();
+                                    if let Some(e) = &bind_err {
+                                        eprintln!(
+                                        "Qwitch 账号 {} 刷新后的凭据落库失败（本次内存态已用新令牌，重启后会回退旧令牌）: {e}",
+                                        cand.account_id
+                                    );
+                                        let account_id = cand.account_id.clone();
+                                        let tool_id = cand.tool_id.clone();
+                                        let detail = format!(
+                                            "{} 刷新后的凭据落库失败（本次请求已用新令牌，重启后会回退旧令牌）：{e}",
+                                            cand.label
+                                        );
+                                        db_best_effort(&db, "append_action_log", move |db| {
+                                            db.append_action_log(
+                                                Some(&account_id),
+                                                &tool_id,
+                                                "gateway_refresh",
+                                                "failed",
+                                                Some(
+                                                    &crate::domain::UnifiedErrorCode::InternalError,
+                                                ),
+                                                &detail,
+                                            )
+                                        })
+                                        .await;
+                                    }
+                                    cred = refreshed;
+                                    drop(guard);
+                                    drop(_backup_read_guard);
+                                    attempts.push(RoutingAttempt {
+                                        account_label: cand.label.clone(),
+                                        tool_id: cand.tool_id.clone(),
+                                        model: plan.effective_model.clone(),
+                                        tier: Some(cand.tier),
+                                        outcome: RoutingAttemptOutcome::Refreshed401,
+                                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                                        detail: if bind_err.is_some() {
+                                            "401 单飞强制刷新凭据成功，但回写加密库失败（已留痕）"
+                                                .into()
+                                        } else {
+                                            "401 单飞强制刷新凭据并回写加密库".into()
+                                        },
+                                    });
+                                    continue;
                                 }
-                                cred = refreshed;
-                                drop(guard);
-                                drop(_backup_read_guard);
-                                attempts.push(RoutingAttempt {
-                                    account_label: cand.label.clone(),
-                                    tool_id: cand.tool_id.clone(),
-                                    model: plan.effective_model.clone(),
-                                    tier: Some(cand.tier),
-                                    outcome: RoutingAttemptOutcome::Refreshed401,
-                                    latency_ms: t_hop.elapsed().as_millis() as u64,
-                                    detail: if bind_err.is_some() {
-                                        "401 单飞强制刷新凭据成功，但回写加密库失败（已留痕）"
-                                            .into()
-                                    } else {
-                                        "401 单飞强制刷新凭据并回写加密库".into()
-                                    },
-                                });
-                                continue;
+                                Err(ref err) if !is_terminal_refresh_error(err) => {
+                                    auth_refresh_transient_err = Some(err.to_string());
+                                    drop(guard);
+                                    drop(_backup_read_guard);
+                                    break Ok((code, body_txt.clone()));
+                                }
+                                Ok(None) | Err(_) => {}
                             }
                         }
                     }
@@ -1968,6 +2002,22 @@ pub(super) async fn handle_http_connection(
                         detail: format!(
                             "上游报告账号暂时不可用（HTTP {code}），已置入冷却并切换下一账号"
                         ),
+                    });
+                }
+                Ok((code, _)) if auth_refresh_transient_err.is_some() => {
+                    let err_msg = auth_refresh_transient_err.unwrap_or_default();
+                    runtime.set_member_cooldown(
+                        &cand.account_id,
+                        chrono::Utc::now().timestamp_millis() + 30_000,
+                    );
+                    attempts.push(RoutingAttempt {
+                        account_label: cand.label.clone(),
+                        tool_id: cand.tool_id.clone(),
+                        model: plan.effective_model.clone(),
+                        tier: Some(cand.tier),
+                        outcome: RoutingAttemptOutcome::HttpError,
+                        latency_ms: t_hop.elapsed().as_millis() as u64,
+                        detail: format!("ERR_GATEWAY_UPSTREAM_UNREACHABLE|HTTP {code} / {err_msg}"),
                     });
                 }
                 Ok((code, err_body))
@@ -2318,4 +2368,44 @@ pub(super) async fn handle_http_connection(
 
 pub(super) fn stream_from_reader(reader: BufReader<&mut TcpStream>) -> &mut TcpStream {
     reader.into_inner()
+}
+
+/// 仅当刷新明确返回终态鉴权错误时才应标记账号为 `Expired`；
+/// 网络抖动/超时/5xx 等瞬时错误不得误杀账号状态。
+fn is_terminal_refresh_error(err: &crate::adapter::AdapterError) -> bool {
+    matches!(
+        err,
+        crate::adapter::AdapterError::Unified {
+            code: crate::domain::UnifiedErrorCode::AuthExpired
+                | crate::domain::UnifiedErrorCode::InvalidCredential,
+            ..
+        }
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_terminal_refresh_error;
+    use crate::adapter::AdapterError;
+    use crate::domain::UnifiedErrorCode;
+
+    #[test]
+    fn terminal_refresh_error_only_matches_auth_or_invalid_credential() {
+        assert!(is_terminal_refresh_error(&AdapterError::Unified {
+            code: UnifiedErrorCode::AuthExpired,
+            message: "expired".into(),
+        }));
+        assert!(is_terminal_refresh_error(&AdapterError::Unified {
+            code: UnifiedErrorCode::InvalidCredential,
+            message: "invalid".into(),
+        }));
+        assert!(!is_terminal_refresh_error(&AdapterError::Unified {
+            code: UnifiedErrorCode::NetworkError,
+            message: "timeout".into(),
+        }));
+        assert!(!is_terminal_refresh_error(&AdapterError::Unified {
+            code: UnifiedErrorCode::RateLimited,
+            message: "429".into(),
+        }));
+    }
 }

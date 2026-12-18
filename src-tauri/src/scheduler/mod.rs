@@ -311,6 +311,91 @@ impl AntiRiskScheduler {
         })
     }
 
+    /// 查额遇 `AuthExpired` 时加单飞锁强刷一次凭据并重试（与 `commands/accounts.rs` 同口径），
+    /// 避免 accessToken 提前失效时被后台批量查额/签到直接误标为 `Expired`。
+    async fn inspect_quota_with_auth_retry(
+        &self,
+        db: &QwitchDatabase,
+        master_key: &[u8; 32],
+        adapter: &Arc<dyn ToolAdapter>,
+        summary: &crate::domain::AccountSummary,
+        cred: &mut crate::domain::CredentialEnvelope,
+        action_name: &str,
+    ) -> Result<crate::domain::QuotaSnapshot, crate::adapter::AdapterError> {
+        match adapter.inspect_quota(cred).await {
+            Err(
+                orig_err @ crate::adapter::AdapterError::Unified {
+                    code: UnifiedErrorCode::AuthExpired,
+                    ..
+                },
+            ) => {
+                let refreshed_opt = {
+                    if crate::commands::is_migration_frozen(db) {
+                        return Err(orig_err);
+                    }
+                    let _backup_read_guard = match self
+                        .refresh_gate
+                        .get()
+                        .and_then(|gate| gate.backup_rwlock())
+                    {
+                        Some(rw) => Some(rw.read().await),
+                        None => None,
+                    };
+                    let refresh_gate_lock = self
+                        .refresh_gate
+                        .get()
+                        .map(|gate| gate.refresh_lock_for(&summary.id));
+                    let _refresh_gate_guard = match &refresh_gate_lock {
+                        Some(lock) => Some(lock.lock().await),
+                        None => None,
+                    };
+                    if crate::commands::is_migration_frozen(db) {
+                        return Err(orig_err);
+                    }
+                    let latest_cred = db
+                        .get_account_credential(master_key, &summary.id)
+                        .map(|(_, latest)| latest)
+                        .unwrap_or_else(|_| cred.clone());
+                    match adapter.force_refresh_credential(&latest_cred).await {
+                        Ok(Some(refreshed)) => {
+                            if let Err(e) = db.bind_account_credential(
+                                master_key,
+                                &summary.id,
+                                None,
+                                &refreshed,
+                            ) {
+                                let _ = db.append_action_log_keyed(
+                                    Some(&summary.id),
+                                    &summary.tool_id,
+                                    action_name,
+                                    "failed",
+                                    Some(&UnifiedErrorCode::InternalError),
+                                    &format!(
+                                        "{} 刷新后的凭据落盘失败（后续操作仍将继续）：{e}",
+                                        summary.label
+                                    ),
+                                    Some("log.msg.refreshRebindFailed"),
+                                    Some(&crate::storage::log_params(&[
+                                        ("label", &summary.label),
+                                        ("detail", &e.to_string()),
+                                    ])),
+                                );
+                            }
+                            Some(refreshed)
+                        }
+                        Ok(None) => return Err(orig_err),
+                        Err(err) => return Err(err),
+                    }
+                };
+                if let Some(refreshed) = refreshed_opt {
+                    *cred = refreshed;
+                }
+                adapter.inspect_quota(cred).await
+            }
+            other => other,
+        }
+    }
+
     /// 调用方必须已持有 `BatchQueueGuard`（见 `try_acquire_batch_guard()`）
     pub async fn run_daily_claim_batch(
         &self,
@@ -453,7 +538,7 @@ impl AntiRiskScheduler {
             // 请求前按需刷新 OAuth 凭据（如 MiniMax accessToken），避免过期后整批 401。
             // 必须与网关 401 刷新、20 分钟保活共用同一把按账号单飞锁（refresh_gate）：
             // 轮换型 refreshToken 被并发消费时后到者收 invalid_grant，账号会被误标过期。
-            let cred = {
+            let mut cred = {
                 if crate::commands::is_migration_frozen(db) {
                     break;
                 }
@@ -605,7 +690,12 @@ impl AntiRiskScheduler {
                 let _tool_guard = self.tool_lock(&summary.tool_id).lock_owned().await;
 
                 // 1. 幂等前置校验：先查状态再决定是否领取（Fail-Closed）
-                let quota = match adapter.inspect_quota(&cred).await {
+                let quota = match self
+                    .inspect_quota_with_auth_retry(
+                        db, master_key, adapter, &summary, &mut cred, "claim",
+                    )
+                    .await
+                {
                     Ok(q) => {
                         // 请求成功即打断该工具的连续失败链
                         reset_tool_breaker_counter(
@@ -905,7 +995,6 @@ impl AntiRiskScheduler {
     /// 只有 `claim_requires_client_switch = true` 的工具会走这里；豆包已改为手动两级
     /// 领取（该标志为 false），因此内置工具当前都不进入本引擎，它只服务声明需要
     /// 冷切的外部插件。下方针对豆包写的 3s/6s 重试与设备级跳过也随之只对外部插件生效。
-    ///
     /// 调用方必须已持有 `BatchQueueGuard`（见 `try_acquire_batch_guard()`），本函数内部**不再**获取批量队列锁，
     /// 但每个账号切换与领取期间会持有对应工具的 `tool_lock`，并在抖动睡眠前释放；每个账号切换时也会短暂持有切号哨兵（由 `switcher` 实现负责）。
     #[allow(clippy::too_many_arguments)]
@@ -1487,7 +1576,7 @@ impl AntiRiskScheduler {
             // 同 claim 批量：与网关 401 刷新、保活循环共用按账号单飞锁（refresh_gate），
             // 防止轮换型 refreshToken 被并发双消费导致账号误标过期。
             let _tool_guard = self.tool_lock(&summary.tool_id).lock_owned().await;
-            let cred = {
+            let mut cred = {
                 if crate::commands::is_migration_frozen(db) {
                     break;
                 }
@@ -1577,7 +1666,12 @@ impl AntiRiskScheduler {
                 outcome: None,
             });
 
-            match adapter.inspect_quota(&cred).await {
+            match self
+                .inspect_quota_with_auth_retry(
+                    db, master_key, adapter, &summary, &mut cred, "query",
+                )
+                .await
+            {
                 Ok(snapshot) => {
                     reset_tool_breaker_counter(&summary.tool_id, &mut consecutive_network_errors);
                     refreshed_count += 1;
@@ -2962,6 +3056,167 @@ mod tests {
         assert_eq!(
             db.get_account_summary(&acc.id).expect("summary").status,
             AccountStatus::Disabled
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn inspect_quota_with_auth_retry_recovers_via_force_refresh() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct AuthRetryAdapter {
+            manifest: crate::adapter::AdapterManifest,
+            inspect_calls: AtomicUsize,
+            force_refresh_calls: AtomicUsize,
+        }
+
+        #[async_trait::async_trait]
+        impl ToolAdapter for AuthRetryAdapter {
+            fn manifest(&self) -> &crate::adapter::AdapterManifest {
+                &self.manifest
+            }
+
+            async fn import_from_local(
+                &self,
+                _host: &dyn crate::platform::PlatformHost,
+            ) -> Result<crate::domain::CredentialEnvelope, crate::adapter::AdapterError>
+            {
+                unreachable!()
+            }
+
+            async fn parse_manual_token(
+                &self,
+                _raw_input: &str,
+            ) -> Result<crate::domain::CredentialEnvelope, crate::adapter::AdapterError>
+            {
+                unreachable!()
+            }
+
+            async fn inspect_quota(
+                &self,
+                cred: &crate::domain::CredentialEnvelope,
+            ) -> Result<crate::domain::QuotaSnapshot, crate::adapter::AdapterError> {
+                let n = self.inspect_calls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    return Err(crate::adapter::AdapterError::Unified {
+                        code: UnifiedErrorCode::AuthExpired,
+                        message: "401".into(),
+                    });
+                }
+                match &cred.payload {
+                    crate::domain::CredentialPayload::Token { access_token, .. } => {
+                        assert_eq!(access_token, "tok-refreshed");
+                    }
+                    _ => panic!("expected token"),
+                }
+                Ok(crate::domain::QuotaSnapshot {
+                    plan_name: Some("free".into()),
+                    claim_status: ClaimStatus::Unknown,
+                    buckets: vec![],
+                    fetched_at: Utc::now().to_rfc3339(),
+                })
+            }
+
+            async fn claim_daily(
+                &self,
+                _cred: &crate::domain::CredentialEnvelope,
+                _precheck: Option<&crate::domain::QuotaSnapshot>,
+            ) -> Result<crate::adapter::ClaimResult, crate::adapter::AdapterError> {
+                unreachable!()
+            }
+
+            async fn force_refresh_credential(
+                &self,
+                cred: &crate::domain::CredentialEnvelope,
+            ) -> Result<Option<crate::domain::CredentialEnvelope>, crate::adapter::AdapterError>
+            {
+                self.force_refresh_calls.fetch_add(1, Ordering::SeqCst);
+                let mut next = cred.clone();
+                next.payload = crate::domain::CredentialPayload::Token {
+                    access_token: "tok-refreshed".into(),
+                    refresh_token: Some("rt-2".into()),
+                    expires_at: None,
+                    extra: HashMap::new(),
+                };
+                Ok(Some(next))
+            }
+
+            async fn apply_session(
+                &self,
+                _host: &dyn crate::platform::PlatformHost,
+                _cred: &crate::domain::CredentialEnvelope,
+            ) -> Result<(), crate::adapter::AdapterError> {
+                unreachable!()
+            }
+
+            async fn backup_session(
+                &self,
+                _host: &dyn crate::platform::PlatformHost,
+            ) -> Result<crate::adapter::SessionBackup, crate::adapter::AdapterError> {
+                unreachable!()
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("qwitch-sched-retry-{}", uuid::Uuid::new_v4()));
+        let key = [32u8; 32];
+        let db = Arc::new(QwitchDatabase::open(&dir.join("qwitch.db")).expect("open"));
+        let env = crate::domain::CredentialEnvelope {
+            tool_id: "lobsterai".to_string(),
+            uid: "u_retry".to_string(),
+            display_name: Some("强刷重试号".to_string()),
+            display_email: None,
+            payload: crate::domain::CredentialPayload::Token {
+                access_token: "tok-stale".to_string(),
+                refresh_token: Some("rt-1".to_string()),
+                expires_at: None,
+                extra: HashMap::new(),
+            },
+        };
+        let acc = db
+            .upsert_account(&key, Some("强刷重试号"), &env)
+            .expect("upsert");
+        let summary = db.get_account_summary(&acc.id).expect("summary");
+
+        let adapter_impl = Arc::new(AuthRetryAdapter {
+            manifest: crate::adapter::AdapterManifest {
+                id: "lobsterai".into(),
+                name: "LobsterAI".into(),
+                version: "0.1.0".into(),
+                is_builtin: true,
+                capabilities: crate::adapter::AdapterCapabilities {
+                    auth_methods: vec![crate::domain::AuthMethod::WebviewOauth],
+                    supports_quota_query: true,
+                    supports_daily_claim: false,
+                    supports_client_switch: false,
+                    claim_requires_client_switch: false,
+                    supports_multi_instance: false,
+                },
+            },
+            inspect_calls: AtomicUsize::new(0),
+            force_refresh_calls: AtomicUsize::new(0),
+        });
+        let adapter: Arc<dyn ToolAdapter> = adapter_impl.clone();
+
+        let scheduler = AntiRiskScheduler::new();
+        let mut cred = env;
+        let snap = scheduler
+            .inspect_quota_with_auth_retry(&db, &key, &adapter, &summary, &mut cred, "query")
+            .await
+            .expect("should recover after force refresh");
+        assert_eq!(snap.plan_name.as_deref(), Some("free"));
+        assert_eq!(adapter_impl.inspect_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(adapter_impl.force_refresh_calls.load(Ordering::SeqCst), 1);
+
+        let (_, stored) = db.get_account_credential(&key, &acc.id).expect("stored");
+        match stored.payload {
+            crate::domain::CredentialPayload::Token { access_token, .. } => {
+                assert_eq!(access_token, "tok-refreshed");
+            }
+            _ => panic!("expected token"),
+        }
+        assert_eq!(
+            db.get_account_summary(&acc.id).expect("summary").status,
+            AccountStatus::Active
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

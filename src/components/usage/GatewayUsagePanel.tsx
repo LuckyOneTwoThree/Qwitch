@@ -188,7 +188,7 @@ export function GatewayUsagePanel({
   const { showToast } = useFeedback();
   const qwitchCtx = useOptionalQwitch();
   const apiProviders = useMemo(() => qwitchCtx?.apiProviders ?? [], [qwitchCtx?.apiProviders]);
-  const { agentBindings } = usePoolPrototype();
+  const { agentBindings, refreshWorkspace } = usePoolPrototype();
 
   /** 观测取数请求序号：只让最后一次请求落地。 */
   const overviewSeqRef = useRef(0);
@@ -360,7 +360,12 @@ export function GatewayUsagePanel({
           "success"
         );
       }
-      await fetchOverview();
+      await Promise.all([
+        fetchOverview(),
+        purgeIncludeTraces || result.deletedTraceRows > 0
+          ? Promise.resolve(refreshWorkspace?.())
+          : Promise.resolve(false),
+      ]);
     } catch (err) {
       showToast(localizeBackendError(String(err)), "error");
     } finally {

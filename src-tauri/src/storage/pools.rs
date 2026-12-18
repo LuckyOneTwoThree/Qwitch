@@ -1407,6 +1407,11 @@ impl QwitchDatabase {
                 let first_agent_raw = rep.id.trim_start_matches("pool-agent-");
                 let agent_display = TargetAgentId::from_id(first_agent_raw)
                     .map(Self::builtin_agent_display_name)
+                    .or(match first_agent_raw {
+                        "claude_code" => Some("Claude Code CLI"),
+                        "minimax_code" => Some("MiniMax Code"),
+                        _ => None,
+                    })
                     .unwrap_or(first_agent_raw);
                 let plan_name = if group.len() > 1 {
                     format!("{agent_display} 等方案")
@@ -3068,8 +3073,10 @@ impl QwitchDatabase {
         let rows = stmt
             .query_map(params![limit.max(1) as i64], |r| {
                 let agent_raw: String = r.get(2)?;
+                // 历史数据只含内置 ID；现在保留开放 ID（外部入口与 claude_code /
+                // minimax_code），非法值才回退 opencode，避免被折叠成错误归属。
                 let agent_id =
-                    TargetAgentId::from_id(&agent_raw).unwrap_or(TargetAgentId::Opencode);
+                    AgentId::new(agent_raw).unwrap_or_else(|_| TargetAgentId::Opencode.into());
                 let created_at: String = r.get(1)?;
                 let timestamp = Self::format_beijing_trace_timestamp(&created_at, Utc::now());
                 let status = match r.get::<_, String>(12)?.as_str() {
@@ -3852,7 +3859,7 @@ mod tests {
         let trace = RoutingTraceItem {
             id: "tr-interrupt".into(),
             timestamp: "10:00:00".into(),
-            agent_id: TargetAgentId::Opencode,
+            agent_id: TargetAgentId::Opencode.into(),
             pool_id: "pool-1".into(),
             pool_name: "池".into(),
             incoming_protocol: WireProtocolKind::OpenaiChat,

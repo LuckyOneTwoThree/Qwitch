@@ -3300,10 +3300,12 @@ async fn cross_protocol_parses_crlf_sse_frames() {
 
 #[tokio::test]
 async fn codex_unmatched_model_resolves_own_signin_and_forwards_upstream() {
-    assert!(
-        resolve_target_pool_and_model(&[], Some(TargetAgentId::CodexDesktop), "gpt-6-luna")
-            .is_none()
-    );
+    assert!(resolve_target_pool_and_model(
+        &[],
+        Some(crate::domain::TargetAgentId::CodexDesktop),
+        "gpt-6-luna"
+    )
+    .is_none());
 
     let tmp = std::env::temp_dir().join(format!("qwitch-codex-own-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&tmp).unwrap();
@@ -5174,7 +5176,7 @@ async fn http_ingress_rejects_duplicate_host_and_te_cl_conflict_with_400() {
     let db = Arc::new(QwitchDatabase::open(&dir.join("qwitch.db")).unwrap());
     let runtime = Arc::new(GatewayRuntime::new());
     let adapters = Arc::new(HashMap::new());
-    let token = crate::agent_wiring::agent_token(TargetAgentId::Opencode);
+    let token = crate::agent_wiring::agent_token(crate::domain::TargetAgentId::Opencode);
 
     for raw_req in [
         format!(

@@ -46,7 +46,7 @@ use crate::adapter::ToolAdapter;
 use crate::agent_wiring::{agent_id_from_token, agent_id_str_from_token};
 use crate::domain::{
     compute_ingress_exposed_models, resolve_vendor_wire_model_id, upstream_model_protocol,
-    AccountPool, PoolMember, RoutingAttempt, RoutingAttemptOutcome, RoutingTraceItem,
+    AccountPool, AgentId, PoolMember, RoutingAttempt, RoutingAttemptOutcome, RoutingTraceItem,
     RoutingTraceStatus, TargetAgentId, WireProtocolKind,
 };
 use crate::storage::QwitchDatabase;
@@ -459,6 +459,9 @@ pub(super) async fn handle_http_connection(
 
     // 调用方身份已经在鉴权阶段由绑定令牌唯一确定，不再信任 query、User-Agent
     // 或 actor 头等客户端可伪造的 ambient 信息。
+    // 枚举只用于内置 Agent 的专属语义（Codex 直通、Claude Desktop 别名等）；
+    // 归属、亲和隔离与 trace 一律使用开放的 caller_agent_id，避免 claude_code /
+    // minimax_code 与外部入口被折叠成 None 或错标成 opencode。
     let caller_agent = TargetAgentId::from_id(&caller_agent_id);
 
     let cooldowns = runtime.cooldown_snapshot();
@@ -493,10 +496,14 @@ pub(super) async fn handle_http_connection(
         .iter()
         .find(|b| b.agent_id.as_str() == caller_agent_id.as_str())
         .map(|b| b.mounted_pool_ids.clone());
+    // 内置入口（含 claude_code / minimax_code 这类内置 Ingress 插件）保留无绑定时的
+    // 默认全池行为；只有外部入口在完全没有绑定记录时拒绝。
+    let caller_is_builtin = caller_agent.is_some()
+        || crate::plugins::registry::is_builtin_ingress_plugin(&caller_agent_id);
     let unmounted = mounted_for_caller
         .as_ref()
         .is_some_and(|ids| ids.is_empty())
-        || (mounted_for_caller.is_none() && caller_agent.is_none());
+        || (mounted_for_caller.is_none() && !caller_is_builtin);
     if unmounted {
         return write_http_response(
             stream,
@@ -689,7 +696,7 @@ pub(super) async fn handle_http_connection(
                                 let trace = RoutingTraceItem {
                                     id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
                                     timestamp: now_local_hms(),
-                                    agent_id: TargetAgentId::CodexDesktop,
+                                    agent_id: TargetAgentId::CodexDesktop.into(),
                                     pool_id: "codex-native".into(),
                                     pool_name: "Codex 自有账号直通".into(),
                                     incoming_protocol: ir_req.incoming_protocol,
@@ -806,7 +813,8 @@ pub(super) async fn handle_http_connection(
         r.session = session_key.clone();
         r
     };
-    let affinity_session_key = scoped_affinity_session_key(caller_agent, session_key.as_deref());
+    let affinity_session_key =
+        scoped_affinity_session_key(Some(caller_agent_id.as_str()), session_key.as_deref());
     let affinity_snap =
         runtime.lookup_affinity_subset(&pool, &requested_model, Some(&affinity_session_key));
     let now = chrono::Utc::now().timestamp_millis();
@@ -915,7 +923,8 @@ pub(super) async fn handle_http_connection(
         let trace = RoutingTraceItem {
             id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
             timestamp: now_local_hms(),
-            agent_id: caller_agent.unwrap_or(TargetAgentId::Opencode),
+            agent_id: AgentId::new(caller_agent_id.clone())
+                .unwrap_or_else(|_| AgentId::from(TargetAgentId::Opencode)),
             pool_id: pool.id.clone(),
             pool_name: pool.name.clone(),
             incoming_protocol: ir_req.incoming_protocol,
@@ -1158,7 +1167,8 @@ pub(super) async fn handle_http_connection(
                             let trace = RoutingTraceItem {
                                 id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
                                 timestamp: now_local_hms(),
-                                agent_id: caller_agent.unwrap_or(TargetAgentId::Opencode),
+                                agent_id: AgentId::new(caller_agent_id.clone())
+                                    .unwrap_or_else(|_| AgentId::from(TargetAgentId::Opencode)),
                                 pool_id: pool.id.clone(),
                                 pool_name: pool.name.clone(),
                                 incoming_protocol: ir_req.incoming_protocol,
@@ -2054,7 +2064,8 @@ pub(super) async fn handle_http_connection(
         let trace = RoutingTraceItem {
             id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
             timestamp: now_local_hms(),
-            agent_id: caller_agent.unwrap_or(TargetAgentId::Opencode),
+            agent_id: AgentId::new(caller_agent_id.clone())
+                .unwrap_or_else(|_| AgentId::from(TargetAgentId::Opencode)),
             pool_id: pool.id.clone(),
             pool_name: pool.name.clone(),
             incoming_protocol: ir_req.incoming_protocol,
@@ -2186,7 +2197,8 @@ pub(super) async fn handle_http_connection(
     let trace = RoutingTraceItem {
         id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
         timestamp: now_local_hms(),
-        agent_id: caller_agent.unwrap_or(TargetAgentId::Opencode),
+        agent_id: AgentId::new(caller_agent_id.clone())
+            .unwrap_or_else(|_| AgentId::from(TargetAgentId::Opencode)),
         pool_id: pool.id.clone(),
         pool_name: pool.name.clone(),
         incoming_protocol: ir_req.incoming_protocol,

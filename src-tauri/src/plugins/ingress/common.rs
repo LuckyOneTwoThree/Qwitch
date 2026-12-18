@@ -836,21 +836,21 @@ pub fn reconcile_pending_restarts_with_snapshot(
 /// 从而把全部 `NeedsRestart` 绑定误改写为 `Bound` 并落库。
 pub fn collect_agent_running_states_and_reconcile(
     db: &QwitchDatabase,
-) -> Vec<(TargetAgentId, bool, bool)> {
+) -> Vec<(AgentId, bool, bool)> {
     let snapshot = process_snapshot();
     let cleared = match snapshot.as_deref() {
         Some(s) => reconcile_pending_restarts_with_snapshot(db, s),
         None => Vec::new(),
     };
-    TargetAgentId::all()
+    list_ingress_agent_ids()
         .into_iter()
         .map(|id| {
             (
-                id,
+                id.clone(),
                 snapshot
                     .as_deref()
-                    .is_some_and(|s| agent_running_in_snapshot(id, s)),
-                cleared.iter().any(|agent| agent.as_str() == id.as_str()),
+                    .is_some_and(|s| ingress_running_in_snapshot(&id, s)),
+                cleared.iter().any(|agent| agent == &id),
             )
         })
         .collect()
@@ -862,17 +862,15 @@ pub fn take_process_snapshot() -> Option<String> {
 }
 
 /// 一次性返回所有 Agent 的运行状态，供前端轻量轮询使用（不构建整份工作区快照）。
-pub fn collect_agent_running_states() -> Vec<(TargetAgentId, bool)> {
+pub fn collect_agent_running_states() -> Vec<(AgentId, bool)> {
     let snapshot = process_snapshot();
-    TargetAgentId::all()
+    list_ingress_agent_ids()
         .into_iter()
         .map(|id| {
-            (
-                id,
-                snapshot
-                    .as_deref()
-                    .is_some_and(|s| agent_running_in_snapshot(id, s)),
-            )
+            let running = snapshot
+                .as_deref()
+                .is_some_and(|s| ingress_running_in_snapshot(&id, s));
+            (id, running)
         })
         .collect()
 }

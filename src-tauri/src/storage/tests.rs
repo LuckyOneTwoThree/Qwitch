@@ -2336,7 +2336,7 @@ fn trace_and_usage_write_acquires_lock_once() {
     let trace = RoutingTraceItem {
         id: "tr-writeamp".into(),
         timestamp: "10:00:00".into(),
-        agent_id: TargetAgentId::Opencode,
+        agent_id: TargetAgentId::Opencode.into(),
         pool_id: "pool-1".into(),
         pool_name: "池".into(),
         incoming_protocol: WireProtocolKind::OpenaiChat,

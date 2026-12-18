@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
+use super::agent_id::AgentId;
+
 /// 实时探测得到的 `标准模型 ID -> 上游真实 wire ID` 注册表。
 ///
 /// 背景：上游真实模型 ID 往往是大小写敏感的（如 `DeepSeek-V4-Pro`），
@@ -621,7 +623,8 @@ fn default_price_currency() -> String {
 pub struct RoutingTraceItem {
     pub id: String,
     pub timestamp: String,
-    pub agent_id: TargetAgentId,
+    /// 开放的 Agent 标识（内置与外部入口插件均可记录，不再被折叠成内置枚举）。
+    pub agent_id: AgentId,
     pub pool_id: String,
     pub pool_name: String,
     pub incoming_protocol: WireProtocolKind,
@@ -799,7 +802,8 @@ pub enum SimulationFailureMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunPoolSimulationInput {
-    pub agent_id: TargetAgentId,
+    /// 开放 Agent 标识（含 claude_code / minimax_code 与外部入口插件）。
+    pub agent_id: AgentId,
     pub pool_id: String,
     pub model_id: String,
     pub prompt: String,

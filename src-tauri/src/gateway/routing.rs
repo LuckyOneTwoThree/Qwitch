@@ -119,15 +119,15 @@ pub(super) fn record_affinity_inner(g: &mut GatewayInner, key: String, account_i
 /// 将会话亲和性键按调用方 Agent 隔离，避免多个 Agent 共享同一方案时
 /// 无 session header 的默认会话互相串号。
 pub(super) fn scoped_affinity_session_key(
-    agent: Option<TargetAgentId>,
+    agent: Option<&str>,
     session_key: Option<&str>,
 ) -> String {
     let raw = session_key
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("default");
-    match agent {
-        Some(a) => format!("{}::{}", a.as_str(), raw),
+    match agent.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(a) => format!("{a}::{raw}"),
         None => raw.to_string(),
     }
 }
@@ -415,18 +415,32 @@ mod hermes_alias_tests {
 #[cfg(test)]
 mod affinity_scope_tests {
     use super::scoped_affinity_session_key;
-    use crate::domain::TargetAgentId;
 
     #[test]
     fn shared_plan_isolates_default_sessions_across_agents() {
-        let claude_key = scoped_affinity_session_key(Some(TargetAgentId::ClaudeDesktop), None);
-        let codex_key = scoped_affinity_session_key(Some(TargetAgentId::CodexDesktop), None);
+        let claude_key = scoped_affinity_session_key(Some("claude_desktop"), None);
+        let codex_key = scoped_affinity_session_key(Some("codex_desktop"), None);
         assert_ne!(claude_key, codex_key);
         assert_eq!(claude_key, "claude_desktop::default");
         assert_eq!(codex_key, "codex_desktop::default");
 
-        let explicit = scoped_affinity_session_key(Some(TargetAgentId::Dsh), Some("conv-42"));
+        let explicit = scoped_affinity_session_key(Some("dsh"), Some("conv-42"));
         assert_eq!(explicit, "dsh::conv-42");
         assert_eq!(scoped_affinity_session_key(None, None), "default");
+    }
+
+    /// 回归（P1-2）：内置入口插件 claude_code / minimax_code 与外部入口同样参与亲和隔离，
+    /// 不得退化成无前缀的 `default` 键而与其它入口共享会话亲和。
+    #[test]
+    fn affinity_key_isolates_builtin_ingress_plugins_and_external_agents() {
+        let claude_code = scoped_affinity_session_key(Some("claude_code"), None);
+        let minimax_code = scoped_affinity_session_key(Some("minimax_code"), None);
+        let external = scoped_affinity_session_key(Some("qoder_ingress"), None);
+        assert_eq!(claude_code, "claude_code::default");
+        assert_eq!(minimax_code, "minimax_code::default");
+        assert_eq!(external, "qoder_ingress::default");
+        assert_ne!(claude_code, "default");
+        assert_ne!(claude_code, minimax_code);
+        assert_ne!(minimax_code, external);
     }
 }

@@ -34,7 +34,7 @@ use crate::domain::{
     upstream_model_protocol, AccountPool, CredentialEnvelope, CredentialPayload,
     GatewayRuntimeState, PoolMember, RoutingAttempt, RoutingAttemptOutcome, RoutingTraceItem,
     RoutingTraceStatus, RunPoolSimulationInput, RunPoolSimulationResult, SimulationFailureMode,
-    TargetAgentId, WireProtocolKind,
+    WireProtocolKind,
 };
 use crate::storage::QwitchDatabase;
 
@@ -833,8 +833,10 @@ impl GatewayRuntime {
             input.model_id.clone()
         };
 
-        let affinity_session_key =
-            scoped_affinity_session_key(Some(input.agent_id), input.session_key.as_deref());
+        let affinity_session_key = scoped_affinity_session_key(
+            Some(input.agent_id.as_str()),
+            input.session_key.as_deref(),
+        );
         let affinity_snap =
             self.lookup_affinity_subset(pool, &requested_model, Some(&affinity_session_key));
         let running_clients = self.running_clients_for_pool_sync(pool);
@@ -1035,14 +1037,10 @@ impl GatewayRuntime {
             }
         }
 
-        let incoming_protocol = match input.agent_id {
-            TargetAgentId::CodexDesktop => WireProtocolKind::OpenaiResponses,
-            TargetAgentId::ClaudeDesktop => WireProtocolKind::AnthropicMessages,
-            TargetAgentId::Dsh
-            | TargetAgentId::Opencode
-            | TargetAgentId::Mimo
-            | TargetAgentId::Hermes => WireProtocolKind::OpenaiChat,
-            TargetAgentId::Zcode => WireProtocolKind::AnthropicMessages,
+        let incoming_protocol = match input.agent_id.as_str() {
+            "codex_desktop" => WireProtocolKind::OpenaiResponses,
+            "claude_desktop" | "claude_code" | "zcode" => WireProtocolKind::AnthropicMessages,
+            _ => WireProtocolKind::OpenaiChat,
         };
         let upstream_protocol = final_member
             .as_ref()
@@ -1057,7 +1055,7 @@ impl GatewayRuntime {
         let trace = RoutingTraceItem {
             id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
             timestamp: now_local_hms(),
-            agent_id: input.agent_id,
+            agent_id: input.agent_id.clone(),
             pool_id: pool.id.clone(),
             pool_name: pool.name.clone(),
             incoming_protocol,

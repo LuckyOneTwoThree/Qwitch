@@ -1677,7 +1677,7 @@ mod tests {
         let trace = RoutingTraceItem {
             id: "tr-1".into(),
             timestamp: "10:00:00".into(),
-            agent_id: TargetAgentId::ClaudeDesktop,
+            agent_id: TargetAgentId::ClaudeDesktop.into(),
             pool_id: "pool-1".into(),
             pool_name: "Coding Pool".into(),
             incoming_protocol: WireProtocolKind::AnthropicMessages,
@@ -1757,7 +1757,7 @@ mod tests {
         let trace = RoutingTraceItem {
             id: "tr-trae-no-cache".into(),
             timestamp: "10:00:00".into(),
-            agent_id: TargetAgentId::Opencode,
+            agent_id: TargetAgentId::Opencode.into(),
             pool_id: "p1".into(),
             pool_name: "P1".into(),
             incoming_protocol: WireProtocolKind::OpenaiChat,
@@ -1798,7 +1798,7 @@ mod tests {
         let trace = RoutingTraceItem {
             id: "tr-csv".into(),
             timestamp: "10:00:00".into(),
-            agent_id: TargetAgentId::Opencode,
+            agent_id: TargetAgentId::Opencode.into(),
             pool_id: "p1".into(),
             pool_name: "=CMD()".into(),
             incoming_protocol: WireProtocolKind::OpenaiChat,
@@ -1835,7 +1835,7 @@ mod tests {
         let trace = RoutingTraceItem {
             id: "tr-est".into(),
             timestamp: "10:00:00".into(),
-            agent_id: TargetAgentId::Opencode,
+            agent_id: TargetAgentId::Opencode.into(),
             pool_id: "p1".into(),
             pool_name: "Pool1".into(),
             incoming_protocol: WireProtocolKind::OpenaiChat,
@@ -1900,7 +1900,7 @@ mod tests {
         let legacy_trace = RoutingTraceItem {
             id: "tr-legacy".into(),
             timestamp: "09:00:00".into(),
-            agent_id: TargetAgentId::Opencode,
+            agent_id: TargetAgentId::Opencode.into(),
             pool_id: "p1".into(),
             pool_name: "Pool1".into(),
             incoming_protocol: WireProtocolKind::OpenaiChat,
@@ -1973,7 +1973,7 @@ mod tests {
         let make_trace = |id: &str| RoutingTraceItem {
             id: id.into(),
             timestamp: "11:00:00".into(),
-            agent_id: TargetAgentId::Opencode,
+            agent_id: TargetAgentId::Opencode.into(),
             pool_id: "pool-tps".into(),
             pool_name: "默认".into(),
             incoming_protocol: WireProtocolKind::OpenaiChat,

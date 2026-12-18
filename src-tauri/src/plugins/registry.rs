@@ -1092,6 +1092,12 @@ pub fn global_plugin_display_name(tool_id: &str) -> Option<String> {
     None
 }
 
+/// 是否为内置入口插件（含 `claude_code` / `minimax_code` 这类直接实现 `IngressPlugin`
+/// 而不在 `TargetAgentId` 枚举中的内置入口）。以插件注册表的内置清单为唯一来源。
+pub fn is_builtin_ingress_plugin(plugin_id: &str) -> bool {
+    crate::plugins::ingress::is_builtin_ingress_id(plugin_id)
+}
+
 pub fn global_is_plugin_enabled(plugin_id: &str) -> bool {
     let key = canonical_tool_lookup_key(plugin_id);
     if let Some(view) = global_registry_view() {

@@ -100,6 +100,13 @@ pub trait IngressPlugin: Send + Sync {
     fn restart_client(&self, options: &AgentBindingOptions) -> Result<String, String>;
 }
 
+/// 是否为内置入口插件 ID（以 `create_builtin_ingress_plugins()` 为唯一来源）。
+pub fn is_builtin_ingress_id(agent_id: &str) -> bool {
+    static IDS: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| create_builtin_ingress_plugins().into_keys().collect())
+        .contains(agent_id)
+}
+
 pub fn create_builtin_ingress_plugins() -> HashMap<String, Arc<dyn IngressPlugin>> {
     let plugins: Vec<Arc<dyn IngressPlugin>> = vec![
         Arc::new(claude_code::ClaudeCodePlugin),
@@ -151,5 +158,9 @@ mod tests {
         }
         assert!(map.contains_key("claude_code"));
         assert!(map.contains_key("minimax_code"));
+        assert!(is_builtin_ingress_id("claude_code"));
+        assert!(is_builtin_ingress_id("minimax_code"));
+        assert!(is_builtin_ingress_id("opencode"));
+        assert!(!is_builtin_ingress_id("qoder_ingress"));
     }
 }

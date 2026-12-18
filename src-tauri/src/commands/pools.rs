@@ -94,10 +94,26 @@ fn build_workspace_state(
     master_key: &[u8; 32],
     gateway: &GatewayRuntime,
 ) -> Result<PoolWorkspaceState, String> {
+    build_workspace_state_inner(db, master_key, gateway, true)
+}
+
+/// 构建工作区快照。
+///
+/// `invalidate_routing_snapshot` 仅应在写操作（号池/绑定/插件/账号变更）后置 true；
+/// 纯读取查询传 false，避免频繁轮询反复丢弃网关 1.5s 路由快照缓存，迫使重新解密凭据
+/// 与重建 SQLite 快照。
+fn build_workspace_state_inner(
+    db: &QwitchDatabase,
+    master_key: &[u8; 32],
+    gateway: &GatewayRuntime,
+    invalidate_routing_snapshot: bool,
+) -> Result<PoolWorkspaceState, String> {
     let gw_state = gateway.runtime_state();
-    // 号池 / 绑定变更后工作区快照会被重建，同时让网关侧 TTL 缓存失效，
-    // 避免刚改完配置的请求仍命中 1.5s 内的旧快照。
-    gateway.invalidate_routing_snapshot();
+    if invalidate_routing_snapshot {
+        // 号池 / 绑定变更后工作区快照会被重建，同时让网关侧 TTL 缓存失效，
+        // 避免刚改完配置的请求仍命中 1.5s 内的旧快照。
+        gateway.invalidate_routing_snapshot();
+    }
     let cooldowns = gateway.cooldown_snapshot();
     // 候选账号只构建一次：`list_pools` 内部同样需要它，历史实现会重复构建两遍
     // （每遍都要逐账号解密凭据），是工作区快照的主要成本之一。
@@ -335,7 +351,7 @@ pub async fn get_pool_workspace_state(
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);
-    run_pool_blocking(move || build_workspace_state(&db, &master_key, &gateway)).await
+    run_pool_blocking(move || build_workspace_state_inner(&db, &master_key, &gateway, false)).await
 }
 
 /// 轻量运行状态轮询：只回 6 个 Agent 的 `运行/未运行`。

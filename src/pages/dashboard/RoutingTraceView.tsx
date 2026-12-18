@@ -588,7 +588,8 @@ export function RoutingTraceView({
       userToggledRef.current = false;
     }
     if (filteredTraces.length === 0) {
-      if (selectedId !== null && !userToggledRef.current) setSelectedId(null);
+      userToggledRef.current = false;
+      if (selectedId !== null) setSelectedId(null);
       return;
     }
     const stillVisible = filteredTraces.some((t) => t.id === selectedId);

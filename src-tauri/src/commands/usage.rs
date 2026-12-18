@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
 use tauri::Manager;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 
 use crate::domain::ApiModelPriceEntry;
 use crate::storage::usage::{GatewayUsageOverview, UsagePurgeRequest, UsagePurgeResult};
@@ -72,13 +72,20 @@ pub async fn delete_api_model_pricing_cmd(
 /// 清理观测账本（聚合行 + 可选明细流水 + 可选孤儿单价）。
 #[tauri::command]
 pub async fn purge_gateway_usage_cmd(
+    app: AppHandle,
     state: State<'_, AppState>,
     request: UsagePurgeRequest,
 ) -> Result<UsagePurgeResult, String> {
     let db = Arc::clone(&state.db);
-    tokio::task::spawn_blocking(move || db.purge_gateway_usage(&request).map_err(|e| e.to_string()))
-        .await
-        .map_err(|e| format!("ERR_USAGE_TASK_FAILED|{e}"))?
+    let result = tokio::task::spawn_blocking(move || {
+        db.purge_gateway_usage(&request).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("ERR_USAGE_TASK_FAILED|{e}"))??;
+    if result.deleted_trace_rows > 0 {
+        let _ = app.emit("qwitch://pool-workspace-updated", ());
+    }
+    Ok(result)
 }
 
 #[tauri::command]

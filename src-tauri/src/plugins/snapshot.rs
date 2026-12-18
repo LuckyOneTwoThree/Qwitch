@@ -62,7 +62,10 @@ pub struct RegistrySnapshot {
 
 impl RegistrySnapshot {
     pub fn is_enabled(&self, plugin_id: &str) -> bool {
-        !self.disabled.contains(canonical_id(plugin_id))
+        let canonical = canonical_id(plugin_id);
+        self.records.contains_key(canonical)
+            && !self.disabled.contains(canonical)
+            && self.records.get(canonical).is_some_and(|r| r.added)
     }
 
     pub fn record(&self, plugin_id: &str) -> Option<&PluginRecord> {

@@ -102,6 +102,8 @@ struct GlobalRegistryView {
     egress_profiles: HashMap<String, EgressProfile>,
     egress_transports: HashMap<String, Arc<dyn EgressTransport>>,
     disabled_plugins: HashSet<String>,
+    /// 当前注册表中存在且处于启用态的插件 ID（已规范化）；不在集合中的 ID 视为不可用。
+    enabled_plugins: HashSet<String>,
     display_names: HashMap<String, String>,
 }
 
@@ -501,7 +503,7 @@ impl PluginRegistry {
     pub fn is_enabled(&self, plugin_id: &str) -> bool {
         self.records
             .get(plugin_id)
-            .is_none_or(|r| r.added && r.enabled)
+            .is_some_and(|r| r.added && r.enabled)
     }
 
     pub fn register_egress_transport(&mut self, transport: Arc<dyn EgressTransport>) {
@@ -694,7 +696,7 @@ impl PluginRegistry {
         for rec in self.records.values() {
             let id = &rec.manifest.id;
             display_names.insert(id.clone(), rec.manifest.name.clone());
-            if !rec.enabled {
+            if !rec.enabled || !rec.added {
                 disabled.insert(id.clone());
             }
             if matches!(rec.manifest.kind, PluginKind::Egress | PluginKind::Hybrid) {
@@ -1050,15 +1052,17 @@ pub fn sync_global_registry_snapshot(registry: &PluginRegistry) {
         egress_profiles: HashMap::new(),
         egress_transports: HashMap::new(),
         disabled_plugins: HashSet::new(),
+        enabled_plugins: HashSet::new(),
         display_names: HashMap::new(),
     };
     for rec in registry.records.values() {
         view.display_names
             .insert(rec.manifest.id.clone(), rec.manifest.name.clone());
-        if !rec.enabled {
+        if !rec.enabled || !rec.added {
             view.disabled_plugins.insert(rec.manifest.id.clone());
             continue;
         }
+        view.enabled_plugins.insert(rec.manifest.id.clone());
         if matches!(rec.manifest.kind, PluginKind::Egress | PluginKind::Hybrid) {
             if let Some(profile) = &rec.manifest.egress_profile {
                 view.egress_profiles
@@ -1101,7 +1105,11 @@ pub fn is_builtin_ingress_plugin(plugin_id: &str) -> bool {
 pub fn global_is_plugin_enabled(plugin_id: &str) -> bool {
     let key = canonical_tool_lookup_key(plugin_id);
     if let Some(view) = global_registry_view() {
-        return !view.disabled_plugins.contains(plugin_id) && !view.disabled_plugins.contains(key);
+        // 只认「注册表里存在且启用」的插件；已卸载/从未注册的 ID 不得被视为启用，
+        // 否则孤立账号与候选会继续进入调度与工作区，请求时才发现无可用 transport。
+        return (view.enabled_plugins.contains(plugin_id) || view.enabled_plugins.contains(key))
+            && !view.disabled_plugins.contains(plugin_id)
+            && !view.disabled_plugins.contains(key);
     }
     true
 }
@@ -1382,6 +1390,22 @@ mod tests {
 
         let snapshot = registry.build_snapshot(8);
         assert!(snapshot.tool_adapters.contains_key("legacy_ext"));
+    }
+
+    /// 回归（P2-4）：未注册/已卸载的插件 ID 不得被当成启用，否则孤立账号会继续参与调度。
+    #[test]
+    fn global_is_plugin_enabled_rejects_unregistered_ids() {
+        let mut registry = PluginRegistry::new_with_builtins();
+        registry
+            .set_enabled("claude_code", false)
+            .expect("disable claude_code");
+        let _guard = GlobalRegistryTestGuard::lock_and_publish(&registry);
+        assert!(crate::plugins::global_is_plugin_enabled("trae_cn"));
+        assert!(!crate::plugins::global_is_plugin_enabled("claude_code"));
+        assert!(
+            !crate::plugins::global_is_plugin_enabled("removed_external_plugin"),
+            "未注册的外部插件 ID 不得被当作启用"
+        );
     }
 
     /// 回归（P2-1）：备份导入后重新应用 plugin_states 必须立刻改变内存注册表的启用态，

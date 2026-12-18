@@ -553,6 +553,7 @@ impl CredentialEnvelope {
                 CredentialPayload::Token {
                     access_token,
                     refresh_token,
+                    expires_at,
                     ..
                 },
             ) => {
@@ -565,6 +566,12 @@ impl CredentialEnvelope {
                     files.insert(
                         "decrypted_refresh_token.txt".to_string(),
                         BASE64.encode(rt.as_bytes()),
+                    );
+                }
+                if let Some(exp) = expires_at {
+                    files.insert(
+                        "decrypted_expires_at.txt".to_string(),
+                        BASE64.encode(exp.to_string().as_bytes()),
                     );
                 }
                 CredentialPayload::LocalSnapshot { files }
@@ -909,6 +916,53 @@ mod tests {
                 other => panic!("error code must serialize to a string, got {other:?}"),
             };
             assert_eq!(code.to_string(), serde_str, "Display 与 serde 不一致");
+        }
+    }
+
+    #[test]
+    fn merge_from_token_into_local_snapshot_updates_decrypted_expires_at() {
+        let mut old_files = HashMap::new();
+        old_files.insert("decrypted_token.txt".to_string(), BASE64.encode(b"old-tok"));
+        old_files.insert(
+            "decrypted_expires_at.txt".to_string(),
+            BASE64.encode(b"1700000000"),
+        );
+        let snap = CredentialEnvelope {
+            tool_id: "qoder_cn".into(),
+            uid: "u1".into(),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::LocalSnapshot { files: old_files },
+        };
+        let incoming = CredentialEnvelope {
+            tool_id: "qoder_cn".into(),
+            uid: "u1".into(),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::Token {
+                access_token: "new-tok".into(),
+                refresh_token: Some("new-rt".into()),
+                expires_at: Some(1900000000),
+                extra: HashMap::new(),
+            },
+        };
+        let merged = snap.merge_from(&incoming);
+        match merged.payload {
+            CredentialPayload::LocalSnapshot { files } => {
+                assert_eq!(
+                    BASE64
+                        .decode(files.get("decrypted_token.txt").unwrap())
+                        .unwrap(),
+                    b"new-tok"
+                );
+                assert_eq!(
+                    BASE64
+                        .decode(files.get("decrypted_expires_at.txt").unwrap())
+                        .unwrap(),
+                    b"1900000000"
+                );
+            }
+            _ => panic!("expected LocalSnapshot"),
         }
     }
 }

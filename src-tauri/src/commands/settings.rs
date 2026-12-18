@@ -1035,6 +1035,20 @@ fn credential_expires_at_ms(cred: &CredentialEnvelope) -> Option<i64> {
             .or_else(|| decode_jwt_exp_ms(access_token)),
         CredentialPayload::LocalSnapshot { files } => {
             use base64::engine::general_purpose::STANDARD as BASE64;
+            if let Some(raw_exp) = files.get("decrypted_expires_at.txt") {
+                if let Some(exp) = BASE64
+                    .decode(raw_exp)
+                    .ok()
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+                {
+                    return Some(if exp < 10_000_000_000 {
+                        exp.saturating_mul(1000)
+                    } else {
+                        exp
+                    });
+                }
+            }
             let raw = files.get("decrypted_token.txt")?;
             let bytes = BASE64.decode(raw).ok()?;
             let tok = std::str::from_utf8(&bytes).ok()?;
@@ -1052,6 +1066,36 @@ fn access_token_hint(cred: &CredentialEnvelope) -> Option<String> {
         CredentialPayload::LocalSnapshot { files } => files.get("decrypted_token.txt").cloned(),
         CredentialPayload::Cookies { .. } => None,
     }
+}
+
+fn should_sync_local_credential(
+    status: AccountStatus,
+    stored_exp: Option<i64>,
+    incoming_exp: Option<i64>,
+    stored_tok: Option<&str>,
+    incoming_tok: Option<&str>,
+    now_ms: i64,
+) -> bool {
+    if let Some(new_e) = incoming_exp {
+        // 绝不用已过期或临近过期的磁盘令牌反向覆盖库内有效凭据
+        if new_e <= now_ms + 60_000 {
+            return false;
+        }
+        if let Some(old_e) = stored_exp {
+            return new_e > old_e + 60_000
+                || (status == AccountStatus::Expired && new_e > now_ms + 60_000);
+        }
+        return true;
+    }
+
+    let token_changed = match (stored_tok, incoming_tok) {
+        (Some(old_t), Some(new_t)) => old_t != new_t,
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    token_changed
+        && (status == AccountStatus::Expired
+            || stored_exp.is_none_or(|old_e| old_e <= now_ms + 60_000))
 }
 
 /// 当本机活跃客户端里的凭据比 Qwitch 库中记录更新（或账号已标过期）时，
@@ -1093,7 +1137,7 @@ pub(crate) async fn sync_active_local_credential_if_fresher(
         return false;
     }
 
-    let Ok(mut incoming) = adapter.import_from_local(host.as_ref()).await else {
+    let Ok(incoming) = adapter.import_from_local(host.as_ref()).await else {
         return false;
     };
     let stored_real = !stored_cred.uid.trim().is_empty()
@@ -1105,33 +1149,29 @@ pub(crate) async fn sync_active_local_credential_if_fresher(
     }
 
     let incoming_exp = credential_expires_at_ms(&incoming);
-    let fresher_exp = match (stored_exp, incoming_exp) {
-        (Some(old_e), Some(new_e)) => new_e > old_e + 60_000,
-        (None, Some(_)) => true,
-        _ => false,
-    };
-    let token_changed = match (
-        access_token_hint(&stored_cred),
-        access_token_hint(&incoming),
+    let stored_tok = access_token_hint(&stored_cred);
+    let incoming_tok = access_token_hint(&incoming);
+    if !should_sync_local_credential(
+        summary.status,
+        stored_exp,
+        incoming_exp,
+        stored_tok.as_deref(),
+        incoming_tok.as_deref(),
+        now_ms,
     ) {
-        (Some(old_t), Some(new_t)) => old_t != new_t,
-        (None, Some(_)) => true,
-        _ => false,
-    };
-    let still_valid_for_expired = summary.status == AccountStatus::Expired
-        && incoming_exp.is_some_and(|e| e > now_ms + 60_000);
-    if !fresher_exp && !token_changed && !still_valid_for_expired {
         return false;
     }
+
+    let mut merged = stored_cred.merge_from(&incoming);
 
     // Trae 的「隔离设备 profile」账号设备身份随凭据保存；本机保活同步只应刷新 token，
     // 不能用本机当前设备身份覆盖掉导入的外部设备身份，否则多设备签到会静默失效。
     if matches!(summary.tool_id.as_str(), "trae" | "trae_cn") {
-        preserve_isolated_trae_device_identity(&stored_cred, &mut incoming);
+        preserve_isolated_trae_device_identity(&stored_cred, &mut merged);
     }
 
     if db
-        .bind_account_credential(master_key, account_id, None, &incoming)
+        .bind_account_credential(master_key, account_id, None, &merged)
         .is_ok()
     {
         let _ = db.append_action_log_keyed(
@@ -1586,5 +1626,87 @@ mod client_path_trust_tests {
             resolved_hashes.get("workbuddy").map(String::as_str),
             Some("fp_new")
         );
+    }
+}
+
+#[cfg(test)]
+mod local_sync_tests {
+    use super::*;
+
+    #[test]
+    fn should_sync_local_credential_rejects_expired_or_older_disk_tokens() {
+        let now_ms = 2_000_000_000_000i64;
+        let fresh_exp = now_ms + 30 * 60_000;
+        let fresher_exp = now_ms + 120 * 60_000;
+        let older_exp = now_ms + 10 * 60_000;
+        let expired_exp = now_ms - 60_000;
+
+        // 即使 token 字符串不同，磁盘是已过期或更旧令牌时也绝不回吸
+        assert!(!should_sync_local_credential(
+            AccountStatus::Active,
+            Some(fresh_exp),
+            Some(expired_exp),
+            Some("tok-new"),
+            Some("tok-old"),
+            now_ms,
+        ));
+        assert!(!should_sync_local_credential(
+            AccountStatus::Active,
+            Some(fresh_exp),
+            Some(older_exp),
+            Some("tok-new"),
+            Some("tok-older"),
+            now_ms,
+        ));
+        assert!(!should_sync_local_credential(
+            AccountStatus::Expired,
+            Some(fresh_exp),
+            Some(expired_exp),
+            Some("tok-new"),
+            Some("tok-old"),
+            now_ms,
+        ));
+
+        // 磁盘令牌未过期且更晚过期时允许回吸
+        assert!(should_sync_local_credential(
+            AccountStatus::Active,
+            Some(fresh_exp),
+            Some(fresher_exp),
+            Some("tok-old"),
+            Some("tok-new"),
+            now_ms,
+        ));
+
+        // 磁盘无法解析 exp，但库内尚有效时不允许仅因 token_changed 覆盖
+        assert!(!should_sync_local_credential(
+            AccountStatus::Active,
+            Some(fresh_exp),
+            None,
+            Some("tok-new"),
+            Some("tok-opaque"),
+            now_ms,
+        ));
+    }
+
+    #[test]
+    fn credential_expires_at_ms_reads_decrypted_expires_at_from_snapshot() {
+        use base64::engine::general_purpose::STANDARD as BASE64;
+        let mut files = HashMap::new();
+        files.insert(
+            "decrypted_token.txt".to_string(),
+            BASE64.encode(b"opaque-non-jwt"),
+        );
+        files.insert(
+            "decrypted_expires_at.txt".to_string(),
+            BASE64.encode(b"1800000000"),
+        );
+        let cred = CredentialEnvelope {
+            tool_id: "qoder_cn".into(),
+            uid: "u1".into(),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::LocalSnapshot { files },
+        };
+        assert_eq!(credential_expires_at_ms(&cred), Some(1_800_000_000_000));
     }
 }

@@ -298,9 +298,7 @@ pub(crate) async fn perform_switch_core(
                                 let reclaim_lock = gateway.refresh_lock_for(&outgoing_id);
                                 let _reclaim_guard = reclaim_lock.lock().await;
                                 if super::is_migration_frozen(db) {
-                                    reclaim_failure(
-                                        "码道切号回吸：当前处于换机交接冻结态，已跳过写回".into(),
-                                    );
+                                    reclaim_failure("ERR_MIGRATION_FROZEN".into());
                                     drop(_reclaim_guard);
                                     drop(_backup_read_guard);
                                     return Err("ERR_MIGRATION_FROZEN".into());
@@ -417,9 +415,7 @@ pub(crate) async fn perform_switch_core(
                             let reclaim_lock = gateway.refresh_lock_for(&outgoing_id);
                             let _reclaim_guard = reclaim_lock.lock().await;
                             if super::is_migration_frozen(db) {
-                                reclaim_failure(
-                                    "Trae 切号回吸：当前处于换机交接冻结态，已跳过写回".into(),
-                                );
+                                reclaim_failure("ERR_MIGRATION_FROZEN".into());
                                 drop(_reclaim_guard);
                                 drop(_backup_read_guard);
                                 return Err("ERR_MIGRATION_FROZEN".into());

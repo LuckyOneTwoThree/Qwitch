@@ -1499,7 +1499,7 @@ pub(super) async fn handle_http_connection(
                                                 outcome: RoutingAttemptOutcome::HttpError,
                                                 latency_ms: t_hop.elapsed().as_millis() as u64,
                                                 detail: format!(
-                                                    "HTTP {code} 鉴权失效，但当前处于换机交接冻结态，已跳过凭据刷新"
+                                                    "ERR_MIGRATION_FROZEN|HTTP {code} auth refresh skipped"
                                                 ),
                                             });
                                             break;

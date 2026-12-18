@@ -16,7 +16,7 @@ use crate::providers::workbuddy::edition::WorkBuddyEdition;
 use crate::scheduler::AntiRiskScheduler;
 use crate::storage::QwitchDatabase;
 
-use super::{is_valid_oauth_uid, record_import_quota_check, AppState};
+use super::{is_migration_frozen, is_valid_oauth_uid, record_import_quota_check, AppState};
 
 const POPUP_REDIRECT_JS: &str = r#"
 (function() {
@@ -299,6 +299,12 @@ async fn persist_oauth_envelope(
         return;
     }
 
+    // 换机交接冻结期间禁止写回新凭据（与备份导出/导入的凭据冻结策略一致）。
+    if is_migration_frozen(db) {
+        let _ = app.emit("qwitch://oauth-error", "ERR_MIGRATION_FROZEN");
+        close_window();
+        return;
+    }
     let save_res = if let Some(acc_id) = target_account_id {
         let label_override = (!label.is_empty()).then_some(label);
         db.bind_account_credential(master_key, acc_id, label_override, &envelope_to_save)

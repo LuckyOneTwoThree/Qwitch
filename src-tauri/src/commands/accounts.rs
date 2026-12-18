@@ -466,6 +466,9 @@ pub async fn refresh_account_quota(
 ) -> Result<QuotaSnapshot, String> {
     // 先取工具级队列锁再读数据库凭据，避免同工具批量任务刚轮换刷新令牌后此处拿到过期副本，
     // 同时不阻塞其他工具的交互操作或被跨工具批量抖动拖住
+    if super::is_migration_frozen(&state.db) {
+        return Err("ERR_MIGRATION_FROZEN".into());
+    }
     let tool_id = state
         .db
         .get_account_summary(&account_id)
@@ -494,8 +497,18 @@ pub async fn refresh_account_quota(
     // 后到的一方拿到的一定是 invalid_grant，账号随即被标记过期并冻结 6 小时。
     // 这正是「码道在线凭据老是过期、要反复重新授权」的主要来源。
     let cred = {
+        // 锁序：backup_rwlock.read() -> refresh_lock（与网关 401 刷新/保活/备份一致）。
+        let _backup_read_guard = state.backup_rwlock.read().await;
+        if super::is_migration_frozen(&state.db) {
+            return Err("ERR_MIGRATION_FROZEN".into());
+        }
         let refresh_lock = state.gateway.refresh_lock_for(&summary.id);
         let _refresh_guard = refresh_lock.lock().await;
+        // 拿到 backup_rwlock.read() 与 refresh_lock 后再复查一次冻结态：
+        // 等待锁期间若导出/导入已置位冻结，不得继续消费一次性 refresh_token。
+        if super::is_migration_frozen(&state.db) {
+            return Err("ERR_MIGRATION_FROZEN".into());
+        }
         // 在拿到单飞锁后再重读一次最新凭据，避免并发保活/网关刷新刚轮换过 refresh_token 后拿到旧副本
         let cred = state
             .db
@@ -566,8 +579,16 @@ pub async fn refresh_account_quota(
                 ..
             },
         ) => {
+            // 锁序：backup_rwlock.read() -> refresh_lock；拿到锁后再复查冻结态。
+            let _backup_read_guard = state.backup_rwlock.read().await;
+            if super::is_migration_frozen(&state.db) {
+                return Err("ERR_MIGRATION_FROZEN".into());
+            }
             let lock = state.gateway.refresh_lock_for(&summary.id);
             let _guard = lock.lock().await;
+            if super::is_migration_frozen(&state.db) {
+                return Err("ERR_MIGRATION_FROZEN".into());
+            }
             let latest_cred = state
                 .db
                 .get_account_credential(&state.master_key, &summary.id)

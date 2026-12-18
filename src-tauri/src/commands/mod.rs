@@ -376,8 +376,23 @@ pub(crate) async fn record_import_quota_check(
     if !summary.has_api_token || !adapter.manifest().capabilities.supports_quota_query {
         return;
     }
+    if is_migration_frozen(db) {
+        return;
+    }
+    // 锁序：backup_rwlock.read() -> refresh_lock；拿到锁后再复查冻结态，
+    // 避免等待锁期间导出/导入置位冻结后仍消费一次性 refresh_token。
+    let _backup_read_guard = match gateway.backup_rwlock() {
+        Some(rw) => Some(rw.read().await),
+        None => None,
+    };
+    if is_migration_frozen(db) {
+        return;
+    }
     let refresh_lock = gateway.refresh_lock_for(&summary.id);
     let _refresh_guard = refresh_lock.lock().await;
+    if is_migration_frozen(db) {
+        return;
+    }
     let current_cred = db
         .get_account_credential(master_key, &summary.id)
         .map(|(_, c)| c)

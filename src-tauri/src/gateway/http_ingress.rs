@@ -1469,6 +1469,31 @@ pub(super) async fn handle_http_connection(
                                         };
                                         let lock = runtime.refresh_lock_for(&cand.account_id);
                                         let guard = lock.lock().await;
+                                        // 拿到 backup_rwlock.read() 与 refresh_lock 后再复查一次冻结态：
+                                        // 若在等待锁期间导出/导入已置位冻结，绝不能继续消费一次性 refresh_token。
+                                        if db_call(&db, |db| {
+                                            Ok::<_, String>(crate::commands::is_migration_frozen(
+                                                db,
+                                            ))
+                                        })
+                                        .await
+                                        .unwrap_or(false)
+                                        {
+                                            drop(guard);
+                                            drop(_backup_read_guard);
+                                            attempts.push(RoutingAttempt {
+                                                account_label: cand.label.clone(),
+                                                tool_id: cand.tool_id.clone(),
+                                                model: plan.effective_model.clone(),
+                                                tier: Some(cand.tier),
+                                                outcome: RoutingAttemptOutcome::HttpError,
+                                                latency_ms: t_hop.elapsed().as_millis() as u64,
+                                                detail: format!(
+                                                    "HTTP {code} 鉴权失效，但当前处于换机交接冻结态，已跳过凭据刷新"
+                                                ),
+                                            });
+                                            break;
+                                        }
                                         let prev_json = serde_json::to_value(&cred).ok();
                                         let mut already_refreshed = false;
                                         {
@@ -1681,6 +1706,7 @@ pub(super) async fn handle_http_connection(
             );
             let mut did_auth_refresh = false;
             let mut transient_retried = false;
+            let mut auth_refresh_skipped_frozen = false;
             let res = loop {
                 let mut attempt_res = call_upstream_member(
                     cand,
@@ -1715,6 +1741,17 @@ pub(super) async fn handle_http_connection(
                             };
                             let lock = runtime.refresh_lock_for(&cand.account_id);
                             let guard = lock.lock().await;
+                            // 拿到 backup_rwlock.read() 与 refresh_lock 后再复查一次冻结态：
+                            // 若在等待锁期间导出/导入已置位冻结，绝不能继续消费一次性 refresh_token。
+                            if db_call(&db, |db| {
+                                Ok::<_, String>(crate::commands::is_migration_frozen(db))
+                            })
+                            .await
+                            .unwrap_or(false)
+                            {
+                                auth_refresh_skipped_frozen = true;
+                                break Ok((code, body_txt.clone()));
+                            }
                             let prev_json = serde_json::to_value(&cred).ok();
                             let mut already_refreshed = false;
                             {
@@ -1899,7 +1936,10 @@ pub(super) async fn handle_http_connection(
                         ),
                     });
                 }
-                Ok((code, err_body)) if is_auth_expired_response(code, &err_body) => {
+                Ok((code, err_body))
+                    if is_auth_expired_response(code, &err_body)
+                        && !auth_refresh_skipped_frozen =>
+                {
                     // 永久性鉴权失败（401 / 华为云 APIG.0301）：标记当前账号过期后继续 Failover 下一健康备号。
                     let account_id = cand.account_id.clone();
                     let _ = db_call(&db, move |db| {

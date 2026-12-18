@@ -474,6 +474,11 @@ impl AntiRiskScheduler {
                     Some(lock) => Some(lock.lock().await),
                     None => None,
                 };
+                // 拿到 backup_rwlock.read() 与 refresh_lock 后再复查一次冻结态：
+                // 等待锁期间若导出/导入已置位冻结，不得继续消费一次性 refresh_token。
+                if crate::commands::is_migration_frozen(db) {
+                    break;
+                }
                 // 拿锁后重读最新凭据，防止等锁期间保活/网关刚轮换过 refresh_token
                 let cred = db
                     .get_account_credential(master_key, &summary.id)
@@ -1502,6 +1507,11 @@ impl AntiRiskScheduler {
                     Some(lock) => Some(lock.lock().await),
                     None => None,
                 };
+                // 拿到 backup_rwlock.read() 与 refresh_lock 后再复查一次冻结态：
+                // 等待锁期间若导出/导入已置位冻结，不得继续消费一次性 refresh_token。
+                if crate::commands::is_migration_frozen(db) {
+                    break;
+                }
                 // 拿锁后重读最新凭据，防止等锁期间保活/网关刚轮换过 refresh_token
                 let cred = db
                     .get_account_credential(master_key, &summary.id)
@@ -2448,6 +2458,116 @@ mod tests {
         assert_eq!(
             db.get_account_summary(&a3).unwrap().status,
             AccountStatus::Active
+        );
+
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    /// 回归（P1-1）：等待账号刷新单飞锁期间若导出/导入置位迁移冻结，
+    /// 拿到 backup_rwlock.read() 与 refresh_lock 后必须复查并放弃刷新，
+    /// 不得消费一次性 refresh_token。
+    #[tokio::test]
+    async fn batch_refresh_rechecks_migration_freeze_after_acquiring_locks() {
+        let (db_path, db, key) = open_test_db();
+        let a1 = db
+            .upsert_account(&key, Some("a1"), &token_env("tool_f", "u1", "tok"))
+            .unwrap()
+            .id;
+
+        let refresh_calls = Arc::new(AtomicUsize::new(0));
+        let inspect_calls = Arc::new(AtomicUsize::new(0));
+        let refresh_calls_inner = Arc::clone(&refresh_calls);
+        let inspect_calls_inner = Arc::clone(&inspect_calls);
+
+        let mut adapter = MockAdapter::new("tool_f");
+        adapter.refresh_fn = StdMutex::new(Box::new(move |_| {
+            refresh_calls_inner.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        }));
+        adapter.inspect_fn = StdMutex::new(Box::new(move |_| {
+            inspect_calls_inner.fetch_add(1, Ordering::SeqCst);
+            Ok(snapshot(ClaimStatus::Available))
+        }));
+        let mut adapters: HashMap<String, Arc<dyn ToolAdapter>> = HashMap::new();
+        adapters.insert("tool_f".to_string(), Arc::new(adapter));
+
+        let gateway = Arc::new(crate::gateway::GatewayRuntime::new());
+        gateway.set_backup_rwlock(Arc::new(tokio::sync::RwLock::new(())));
+        let scheduler = Arc::new(AntiRiskScheduler::new());
+        scheduler.set_refresh_gate(Arc::clone(&gateway));
+
+        // 先占住账号单飞锁，模拟另一刷新路径正在执行，让批量任务卡在等锁处。
+        let held_lock = gateway.refresh_lock_for(&a1);
+        let held_guard = held_lock.lock().await;
+
+        let scheduler_task = Arc::clone(&scheduler);
+        let db_task = Arc::clone(&db);
+        let adapters_task = adapters.clone();
+        let a1_task = a1.clone();
+        let handle = tokio::spawn(async move {
+            let sink = MockEventSink::default();
+            scheduler_task
+                .run_quota_refresh_batch_with_sink(
+                    &sink,
+                    &db_task,
+                    &key,
+                    &adapters_task,
+                    vec![a1_task],
+                    JitterConfig {
+                        min_ms: 0,
+                        max_ms: 0,
+                    },
+                )
+                .await
+                .unwrap();
+        });
+
+        // 等批量任务推进到等锁，再置位迁移冻结，最后释放锁。
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        crate::commands::set_migration_frozen(&db, true).unwrap();
+        drop(held_guard);
+        handle.await.unwrap();
+
+        assert_eq!(
+            refresh_calls.load(Ordering::SeqCst),
+            0,
+            "冻结后在锁内复查应跳过 refresh_credential"
+        );
+        assert_eq!(
+            inspect_calls.load(Ordering::SeqCst),
+            0,
+            "冻结后不应继续查额"
+        );
+        // 同一路径：claim 批量也必须跳过刷新。
+        let claim_calls = Arc::new(AtomicUsize::new(0));
+        let claim_calls_inner = Arc::clone(&claim_calls);
+        let mut claim_adapter = MockAdapter::new("tool_f");
+        claim_adapter.refresh_fn = StdMutex::new(Box::new(move |_| {
+            claim_calls_inner.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        }));
+        let mut claim_adapters: HashMap<String, Arc<dyn ToolAdapter>> = HashMap::new();
+        claim_adapters.insert("tool_f".to_string(), Arc::new(claim_adapter));
+        let sink = MockEventSink::default();
+        scheduler
+            .run_daily_claim_batch_with_sink(
+                &sink,
+                &db,
+                &key,
+                &claim_adapters,
+                vec![a1.clone()],
+                JitterConfig {
+                    min_ms: 0,
+                    max_ms: 0,
+                },
+                (0, 0),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            claim_calls.load(Ordering::SeqCst),
+            0,
+            "冻结后 claim 批量不得调用 refresh_credential"
         );
 
         let _ = std::fs::remove_file(&db_path);

@@ -596,6 +596,18 @@ pub fn run() {
                                 let _backup_read_guard = backup_rwlock_ka.read().await;
                                 let lock = gateway_ka.refresh_lock_for(&acc.id);
                                 let _guard = lock.lock().await;
+                                // 拿到 backup_rwlock.read() 与 refresh_lock 后再复查冻结态：
+                                // 等待锁期间若导出/导入已置位冻结，不得继续消费一次性 refresh_token。
+                                if crate::storage::db_call(&db_ka, |db| {
+                                    Ok::<_, String>(commands::is_migration_frozen(db))
+                                })
+                                .await
+                                .unwrap_or(false)
+                                {
+                                    drop(_guard);
+                                    drop(_backup_read_guard);
+                                    break;
+                                }
 
                                 if acc.is_active_on_client
                                     && !switching_ka.load(std::sync::atomic::Ordering::SeqCst)

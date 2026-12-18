@@ -155,6 +155,9 @@ pub(crate) async fn perform_switch_core(
     account_id: &str,
     force_kill: bool,
 ) -> Result<SwitchDesktopAccountResult, String> {
+    if super::is_migration_frozen(db) {
+        return Err("ERR_MIGRATION_FROZEN".into());
+    }
     let (summary, mut cred) = db
         .get_account_credential(master_key, account_id)
         .map_err(|e| e.to_string())?;
@@ -286,8 +289,22 @@ pub(crate) async fn perform_switch_core(
                     match db.find_account_id_by_uid(master_key, "codearts", &outgoing_env.uid) {
                         Ok(Some((outgoing_id, _))) => {
                             if outgoing_id != summary.id {
+                                // 锁序：backup_rwlock.read() -> refresh_lock；拿锁后复查冻结态，
+                                // 冻结期间不写回凭据，避免与备份导入/导出交错。
+                                let _backup_read_guard = match gateway.backup_rwlock() {
+                                    Some(rw) => Some(rw.read().await),
+                                    None => None,
+                                };
                                 let reclaim_lock = gateway.refresh_lock_for(&outgoing_id);
                                 let _reclaim_guard = reclaim_lock.lock().await;
+                                if super::is_migration_frozen(db) {
+                                    reclaim_failure(
+                                        "码道切号回吸：当前处于换机交接冻结态，已跳过写回".into(),
+                                    );
+                                    drop(_reclaim_guard);
+                                    drop(_backup_read_guard);
+                                    return Err("ERR_MIGRATION_FROZEN".into());
+                                }
                                 match db.get_account_credential(master_key, &outgoing_id) {
                                     Ok((_, mut existing_cred)) => {
                                         let is_isolated = match &existing_cred.payload {
@@ -392,8 +409,21 @@ pub(crate) async fn perform_switch_core(
                             // - 目标账号本人（outgoing_id == summary.id）：磁盘上的令牌是客户端
                             //   刚自刷新过的最新一份，比库里更新。若不回吸而直接 apply_session，
                             //   就会用库里的旧 RT 覆盖磁盘上的新 RT，客户端启动即需重新登录。
+                            // 锁序：backup_rwlock.read() -> refresh_lock；拿锁后复查冻结态。
+                            let _backup_read_guard = match gateway.backup_rwlock() {
+                                Some(rw) => Some(rw.read().await),
+                                None => None,
+                            };
                             let reclaim_lock = gateway.refresh_lock_for(&outgoing_id);
                             let _reclaim_guard = reclaim_lock.lock().await;
+                            if super::is_migration_frozen(db) {
+                                reclaim_failure(
+                                    "Trae 切号回吸：当前处于换机交接冻结态，已跳过写回".into(),
+                                );
+                                drop(_reclaim_guard);
+                                drop(_backup_read_guard);
+                                return Err("ERR_MIGRATION_FROZEN".into());
+                            }
                             match db.get_account_credential(master_key, &outgoing_id) {
                                 Ok((_, existing_cred)) => {
                                     // 隔离设备账号：保留库里的 trae_device.json，
@@ -462,13 +492,20 @@ pub(crate) async fn perform_switch_core(
     // 就会造成「库里是新 RT、磁盘是已被消费的旧 RT」的错配，客户端下次启动直接跳重新登录。
     let mut pending_rotate: Option<crate::domain::CredentialEnvelope> = None;
     let _refresh_guard = if !cred_reclaimed_from_disk {
+        // 锁序：backup_rwlock.read() -> refresh_lock；拿锁后再复查冻结态，
+        // 冻结期间不得预刷新消费一次性 refreshToken。
+        let _backup_read_guard = match gateway.backup_rwlock() {
+            Some(rw) => Some(rw.read().await),
+            None => None,
+        };
         let lock = gateway.refresh_lock_for(&summary.id);
         let guard = lock.lock_owned().await;
         // 客户端关闭期间后台保活或网关 401 刷新可能已完成一次性 RT 轮换，必须在锁内重读最新凭据。
         if let Ok((_, latest_cred)) = db.get_account_credential(master_key, &summary.id) {
             cred = latest_cred;
         }
-        if matches!(summary.tool_id.as_str(), "trae" | "trae_cn") {
+        if matches!(summary.tool_id.as_str(), "trae" | "trae_cn") && !super::is_migration_frozen(db)
+        {
             let now_secs = chrono::Utc::now().timestamp();
             let needs_pre_refresh = crate::adapter::trae::TraeAdapter::token_exp_secs(&cred)
                 .is_none_or(|exp| exp - now_secs <= 24 * 3600 + 300);
@@ -481,7 +518,7 @@ pub(crate) async fn perform_switch_core(
                 }
             }
         }
-        Some(guard)
+        Some((guard, _backup_read_guard))
     } else {
         None
     };

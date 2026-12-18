@@ -11,7 +11,7 @@ export const backupMessages = {
   "backup.resumedToast": "Migration freeze cleared; background keepalive resumed",
   "backup.exportTitle": "Export Encrypted Backup",
   "backup.exportSubtitle": "All credentials are protected with PBKDF2-HMAC-SHA256 + AES-256-GCM.",
-  "backup.usageWindowNote": "Gateway usage covers the latest 90 days only; on import it merges with local history instead of overwriting older records.",
+  "backup.usageWindowNote": "Gateway usage covers the latest 90 days only and model reference pricing migrates with the backup; on import usage merges with local history instead of overwriting older records.",
   "backup.modeLabel": "Backup Mode",
   "backup.modeMigration": "Machine Migration (Recommended)",
   "backup.modeMigrationDesc": "Strips OS-bound ciphertexts and preserves portable tokens; freezes this machine after export by default.",

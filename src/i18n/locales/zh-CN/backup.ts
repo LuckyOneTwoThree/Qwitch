@@ -11,7 +11,7 @@ export const backupMessages = {
   "backup.resumedToast": "已解除换机冻结态，本机后台保活已恢复",
   "backup.exportTitle": "导出加密备份",
   "backup.exportSubtitle": "使用 PBKDF2-HMAC-SHA256 + AES-256-GCM 强加密保护所有凭据。",
-  "backup.usageWindowNote": "网关用量汇总只包含最近 90 天；导入时这部分会与本地历史合并，不会覆盖更早的账本。",
+  "backup.usageWindowNote": "网关用量汇总只包含最近 90 天，模型参考单价随备份一并迁移；导入时用量会与本地历史合并，不会覆盖更早的账本。",
   "backup.modeLabel": "备份模式",
   "backup.modeMigration": "换机迁移（推荐）",
   "backup.modeMigrationDesc": "自动剥离本机 OS 绑定密文并保留跨机可用令牌，导出后默认冻结旧机防双机互踢。",

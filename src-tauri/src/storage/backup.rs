@@ -28,8 +28,10 @@ use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::domain::{
-    is_api_provider_tool_id, AppSettingsDto, CredentialEnvelope, CredentialPayload,
+    is_api_provider_tool_id, ApiModelPriceEntry, AppSettingsDto, CredentialEnvelope,
+    CredentialPayload,
 };
+use crate::storage::usage::USAGE_PRICING_SETTING_KEY;
 use crate::storage::{crypto, QwitchDatabase, StorageError};
 
 pub const BACKUP_MAGIC: &[u8; 8] = b"QWBKP\x00\x01\x00";
@@ -369,6 +371,9 @@ pub struct BackupPayload {
     pub external_plugin_hints: Vec<String>,
     #[serde(default)]
     pub gateway_usage_daily: Vec<BackupUsageDailyRecord>,
+    /// 模型参考单价（`usage.api_model_pricing` 设置项），跨机迁移时一并保留。
+    #[serde(default)]
+    pub api_model_pricing: HashMap<String, ApiModelPriceEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1471,6 +1476,17 @@ impl QwitchDatabase {
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
+        // 10.5 api_model_pricing（独立 app_settings 键，不随 app.settings 导出）
+        let api_model_pricing: HashMap<String, ApiModelPriceEntry> = conn
+            .query_row(
+                "SELECT value_json FROM app_settings WHERE key = ?1",
+                params![USAGE_PRICING_SETTING_KEY],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+
         // 11. quota_snapshots (每账号最新一条)
         let mut qs_stmt = conn.prepare(
             "SELECT q.id, q.account_id, q.plan_name, q.claim_status, q.buckets_json, q.fetched_at
@@ -1565,6 +1581,7 @@ impl QwitchDatabase {
             quota_snapshots,
             external_plugin_hints,
             gateway_usage_daily,
+            api_model_pricing,
         })
     }
 
@@ -2520,6 +2537,38 @@ impl QwitchDatabase {
                 )?;
                 effective_settings = merged;
             }
+        }
+
+        // K. api_model_pricing：合并导入的参考单价（与本地已有条目按策略合并，不丢弃本机未冲突条目）
+        if !payload.api_model_pricing.is_empty() {
+            let current_pricing: HashMap<String, ApiModelPriceEntry> = tx
+                .query_row(
+                    "SELECT value_json FROM app_settings WHERE key = ?1",
+                    params![USAGE_PRICING_SETTING_KEY],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            let mut merged_pricing = current_pricing;
+            for (model, entry) in &payload.api_model_pricing {
+                let key = model.trim();
+                if key.is_empty() {
+                    continue;
+                }
+                if strategy == BackupConflictStrategy::Overwrite
+                    || !merged_pricing.contains_key(key)
+                {
+                    merged_pricing.insert(key.to_string(), entry.clone());
+                }
+            }
+            let pricing_json = serde_json::to_string(&merged_pricing)?;
+            tx.execute(
+                "INSERT INTO app_settings (key, value_json, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+                params![USAGE_PRICING_SETTING_KEY, pricing_json, now],
+            )?;
         }
 
         tx.commit()?;
@@ -3480,6 +3529,101 @@ mod tests {
         assert_eq!(merged.request_count, 12);
         assert_eq!(merged.account_label, "backup-new");
         assert_eq!(merged.ttft_hist_json, "[5,0,0,0,0,0,0,0,0,0]");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 回归（P2-3）：模型参考单价（独立 app_settings 键）必须随备份导出并在导入时合并，
+    /// 且不能覆盖本地未冲突的条目（Skip）/ 覆盖同名条目（Overwrite）。
+    #[test]
+    fn backup_roundtrips_and_merges_api_model_pricing() {
+        let dir = temp_dir("pricing");
+        let src = QwitchDatabase::open(&dir.join("src.db")).unwrap();
+        let dst = QwitchDatabase::open(&dir.join("dst.db")).unwrap();
+        let src_key = [0x71u8; 32];
+        let dst_key = [0x72u8; 32];
+
+        let src_pricing = HashMap::from([
+            (
+                "vendor/model-a".to_string(),
+                ApiModelPriceEntry {
+                    input_per_1m: 1.5,
+                    output_per_1m: 3.0,
+                    cache_read_per_1m: Some(0.2),
+                    currency: "USD".into(),
+                },
+            ),
+            (
+                "vendor/model-b".to_string(),
+                ApiModelPriceEntry {
+                    input_per_1m: 2.0,
+                    output_per_1m: 4.0,
+                    cache_read_per_1m: None,
+                    currency: "CNY".into(),
+                },
+            ),
+        ]);
+        src.save_api_model_pricing(&src_pricing).unwrap();
+
+        let dst_pricing = HashMap::from([
+            (
+                "vendor/model-a".to_string(),
+                ApiModelPriceEntry {
+                    input_per_1m: 9.0,
+                    output_per_1m: 9.0,
+                    cache_read_per_1m: None,
+                    currency: "USD".into(),
+                },
+            ),
+            (
+                "vendor/local-only".to_string(),
+                ApiModelPriceEntry {
+                    input_per_1m: 0.5,
+                    output_per_1m: 1.0,
+                    cache_read_per_1m: None,
+                    currency: "USD".into(),
+                },
+            ),
+        ]);
+        dst.save_api_model_pricing(&dst_pricing).unwrap();
+
+        let payload = src
+            .build_backup_payload(&src_key, BackupMode::Migration, false)
+            .unwrap();
+        assert_eq!(payload.api_model_pricing.len(), 2);
+        assert!(payload.api_model_pricing.contains_key("vendor/model-b"));
+
+        let header = test_backup_header(&src_key, BackupMode::Migration);
+
+        // Skip：保留本地同名条目，补入本地缺失条目
+        dst.apply_backup_payload(
+            &dir,
+            &dst_key,
+            &header,
+            &payload,
+            BackupConflictStrategy::Skip,
+            8187,
+        )
+        .unwrap();
+        let after_skip = dst.get_api_model_pricing().unwrap();
+        assert_eq!(after_skip["vendor/model-a"].input_per_1m, 9.0);
+        assert_eq!(after_skip["vendor/model-b"].input_per_1m, 2.0);
+        assert!(after_skip.contains_key("vendor/local-only"));
+
+        // Overwrite：同名条目改为导入值
+        dst.apply_backup_payload(
+            &dir,
+            &dst_key,
+            &header,
+            &payload,
+            BackupConflictStrategy::Overwrite,
+            8187,
+        )
+        .unwrap();
+        let after_overwrite = dst.get_api_model_pricing().unwrap();
+        assert_eq!(after_overwrite["vendor/model-a"].input_per_1m, 1.5);
+        assert_eq!(after_overwrite["vendor/model-b"].currency, "CNY");
+        assert!(after_overwrite.contains_key("vendor/local-only"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

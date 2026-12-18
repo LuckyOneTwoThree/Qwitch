@@ -11,7 +11,7 @@ export const backupMessages = {
   "backup.resumedToast": "已解除換機凍結態，本機背景保活已恢復",
   "backup.exportTitle": "匯出加密備份",
   "backup.exportSubtitle": "使用 PBKDF2-HMAC-SHA256 + AES-256-GCM 強加密保護所有憑證。",
-  "backup.usageWindowNote": "閘道用量彙總只包含最近 90 天；匯入時這部分會與本機歷史合併，不會覆蓋更早的帳本。",
+  "backup.usageWindowNote": "閘道用量彙總只包含最近 90 天，模型參考單價隨備份一併遷移；匯入時用量會與本機歷史合併，不會覆蓋更早的帳本。",
   "backup.modeLabel": "備份模式",
   "backup.modeMigration": "換機遷移（推薦）",
   "backup.modeMigrationDesc": "自動剝離本機 OS 綁定密文並保留跨機可用權杖，匯出後預設凍結舊機防雙機互踢。",

@@ -447,6 +447,81 @@ fn resolve_trusted_adapters_and_hashes(
     Ok((normalized_trusted, resolved_hashes))
 }
 
+/// 计算 `trusted_client_paths` 中缺少内容指纹的条目并补录。
+///
+/// v0.12.0 及更早版本只记录路径、不记录指纹；升级后若直接按新校验逻辑走，
+/// 这些已由用户经原生弹窗确认过的路径会立刻被判为 `ERR_CLIENT_PATH_TRUST_CHANGED`。
+/// 启动时对仍存在且可计算指纹的路径补录一次，保持升级兼容；文件已不存在的条目
+/// 保持缺失（启动校验会按路径不可用处理，等待用户重新配置/确认）。
+fn collect_missing_trusted_hashes(
+    settings: &AppSettingsDto,
+    fingerprint: impl Fn(&str) -> Option<String>,
+) -> HashMap<String, String> {
+    let mut filled = HashMap::new();
+    for (tool, path) in &settings.trusted_client_paths {
+        if settings
+            .trusted_client_path_hashes
+            .get(tool)
+            .is_some_and(|h| !h.trim().is_empty())
+        {
+            continue;
+        }
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(hash) = fingerprint(trimmed).filter(|h| !h.trim().is_empty()) {
+            filled.insert(tool.clone(), hash);
+        }
+    }
+    filled
+}
+
+/// 启动期兼容迁移：为旧版 `trusted_client_paths` 补录内容指纹并落盘。
+pub(crate) fn backfill_legacy_trusted_client_path_hashes(
+    db: &QwitchDatabase,
+    settings: &mut AppSettingsDto,
+) -> usize {
+    let filled = collect_missing_trusted_hashes(settings, |path| {
+        let p = std::path::Path::new(path);
+        if !p.exists() {
+            return None;
+        }
+        crate::platform::client_executable_fingerprint(p).ok()
+    });
+    if filled.is_empty() {
+        return 0;
+    }
+    let filled_for_db = filled.clone();
+    let persisted = db.update_json_setting(SETTINGS_KEY, move |raw| {
+        // 原值缺失或无法解析时不做写入，避免用空设置覆盖可能仍可人工恢复的数据。
+        let Some(mut latest) = raw.and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
+        else {
+            return Ok(None);
+        };
+        for (tool, hash) in &filled_for_db {
+            if !latest
+                .trusted_client_path_hashes
+                .get(tool)
+                .is_some_and(|h| !h.trim().is_empty())
+            {
+                latest
+                    .trusted_client_path_hashes
+                    .insert(tool.clone(), hash.clone());
+            }
+        }
+        Ok(Some(serde_json::to_string(&latest)?))
+    });
+    if persisted.is_ok() {
+        for (tool, hash) in &filled {
+            settings
+                .trusted_client_path_hashes
+                .insert(tool.clone(), hash.clone());
+        }
+    }
+    filled.len()
+}
+
 /// 计算本次保存后应持久化的 `trusted_client_paths`（服务端权威，忽略前端传入值）。
 ///
 /// 按 `custom_client_paths` 的新增/变更推导：
@@ -1430,6 +1505,37 @@ mod client_path_trust_tests {
             .unwrap();
         assert!(resolved.is_empty());
         assert!(resolved_hashes.is_empty());
+    }
+
+    #[test]
+    fn legacy_trusted_paths_without_hash_are_backfilled_once() {
+        let mut settings = AppSettingsDto::default();
+        settings
+            .trusted_client_paths
+            .insert("workbuddy".into(), CANONICAL.into());
+        settings
+            .trusted_client_paths
+            .insert("trae_cn".into(), "D:\\Missing\\Trae.exe".into());
+        settings
+            .trusted_client_paths
+            .insert("qoder_cn".into(), "D:\\Apps\\Qoder.exe".into());
+        settings
+            .trusted_client_path_hashes
+            .insert("qoder_cn".into(), "fp_existing".into());
+
+        let filled = super::collect_missing_trusted_hashes(&settings, |path| {
+            if path == CANONICAL {
+                Some("fp_backfilled".into())
+            } else {
+                None
+            }
+        });
+        assert_eq!(
+            filled.get("workbuddy").map(String::as_str),
+            Some("fp_backfilled")
+        );
+        assert!(!filled.contains_key("trae_cn"), "文件缺失时不伪造指纹");
+        assert!(!filled.contains_key("qoder_cn"), "已有指纹的条目不重复补录");
     }
 
     #[test]

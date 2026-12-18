@@ -255,7 +255,13 @@ pub fn run() {
             if let Err(e) = db.hydrate_live_model_registries() {
                 eprintln!("Qwitch 模型路由元信息预热失败: {e}");
             }
-            let startup_settings = commands::load_app_settings(&db);
+            let mut startup_settings = commands::load_app_settings(&db);
+            // v0.12.0 升级兼容：旧版只记录 trusted_client_paths 而无内容指纹，
+            // 启动时按当前磁盘文件补录一次，避免用户已确认过的自定义路径立即失效。
+            let _ = commands::backfill_legacy_trusted_client_path_hashes(
+                &db,
+                &mut startup_settings,
+            );
             platform::sync_custom_client_paths(&startup_settings.custom_client_paths);
             platform::sync_trusted_client_paths(&startup_settings.trusted_client_paths);
             platform::sync_trusted_client_path_hashes(&startup_settings.trusted_client_path_hashes);

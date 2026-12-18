@@ -513,9 +513,14 @@ async fn probe_account_models(
         };
     };
 
+    // 限制并发探测数：账号很多时避免一次拉起几十个上游请求形成突发流量。
+    const MAX_CONCURRENT_PROBES: usize = 4;
+    let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PROBES));
     let mut handles = Vec::with_capacity(targets.len());
     for (aid, tid, cred) in targets {
+        let permit = std::sync::Arc::clone(&semaphore);
         handles.push(tokio::spawn(async move {
+            let _permit = permit.acquire_owned().await.ok();
             let discovered = crate::storage::model_discovery::probe_models_for_account(&cred).await;
             (aid, tid, discovered)
         }));

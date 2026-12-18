@@ -157,7 +157,9 @@ fn default_log_max_active_count() -> u32 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettingsDto {
+    #[serde(default = "default_jitter_min_ms")]
     pub jitter_min_ms: u64,
+    #[serde(default = "default_jitter_max_ms")]
     pub jitter_max_ms: u64,
     #[serde(default = "default_theme")]
     pub theme: String,
@@ -197,6 +199,14 @@ pub struct AppSettingsDto {
     pub trusted_adapter_hashes: HashMap<String, String>,
     #[serde(default = "default_gateway_port")]
     pub gateway_port: u16,
+}
+
+fn default_jitter_min_ms() -> u64 {
+    1500
+}
+
+fn default_jitter_max_ms() -> u64 {
+    3500
 }
 
 fn default_gateway_port() -> u16 {
@@ -652,6 +662,25 @@ mod tests {
 
     /// v0.6.3 及更早的历史额度快照没有 `hasTotal` 字段，反序列化必须按 true 处理，
     /// 否则老快照会被当成「余额型」，UI 直接不画进度条。
+    /// 回归（P3）：旧设置 JSON 缺少 jitter 字段时必须按默认值解析，不能整份回退 Default
+    /// 导致用户已存的自定义路径/信任配置在下一次保存时被覆盖丢失。
+    #[test]
+    fn legacy_settings_json_without_jitter_keeps_other_fields() {
+        let legacy =
+            r#"{"customClientPaths":{"workbuddy":"/opt/WorkBuddy.app"},"gatewayPort":9999}"#;
+        let parsed: AppSettingsDto = serde_json::from_str(legacy).expect("legacy settings parse");
+        assert_eq!(parsed.jitter_min_ms, 1500);
+        assert_eq!(parsed.jitter_max_ms, 3500);
+        assert_eq!(
+            parsed
+                .custom_client_paths
+                .get("workbuddy")
+                .map(String::as_str),
+            Some("/opt/WorkBuddy.app")
+        );
+        assert_eq!(parsed.gateway_port, 9999);
+    }
+
     #[test]
     fn legacy_quota_bucket_json_defaults_has_total_true() {
         let legacy = r#"{"key":"window_4_0_0","label":"每月额度","used":19.0,

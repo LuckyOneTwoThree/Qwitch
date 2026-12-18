@@ -329,7 +329,11 @@ function describeProbeResult(
   if (cacheCount > 0) parts.push(t("pool.probe.cache", { count: cacheCount }));
   if (catalogCount > 0) parts.push(t("pool.probe.catalog", { count: catalogCount }));
   if (failedCount > 0) parts.push(t("pool.probe.failed", { count: failedCount }));
-  const modelTotal = countDistinctModelsInScope(result.workspace, opts);
+  // 全部探测都失败时，工作区里剩下的只是静态兜底目录；此时报「共 N 个模型」
+  // 会被误解成探测成功，只在至少有一类结果命中时才展示模型总数。
+  const hasAnySuccess =
+    liveCount > 0 || clientCount > 0 || cacheCount > 0 || catalogCount > 0;
+  const modelTotal = hasAnySuccess ? countDistinctModelsInScope(result.workspace, opts) : 0;
   if (modelTotal > 0) parts.push(t("pool.probe.modelTotal", { count: modelTotal }));
 
   const reasons = items

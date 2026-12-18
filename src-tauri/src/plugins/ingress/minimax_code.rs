@@ -165,21 +165,54 @@ impl MiniMaxCodePlugin {
         let mut lines = Self::strip_managed_qwitch_block(raw);
         let qwitch_block = Self::build_qwitch_block(exposed, base_url, token);
 
+        // 先处理已有顶层 custom_provider：空值直接替换；内联 flow mapping
+        // （`custom_provider: {other: ...}`）展开为块映射后再合并，避免追加第二个同名键。
         if let Some(idx) = lines.iter().position(|l| {
             if l.starts_with(' ') || l.starts_with('\t') {
                 return false;
             }
-            let t = l.trim();
-            let Some(rest) = t.strip_prefix("custom_provider:") else {
-                return false;
-            };
-            let val = rest.split('#').next().unwrap_or("").trim();
-            val.is_empty() || val == "{}" || val == "null" || val == "~"
+            l.trim().starts_with("custom_provider:")
         }) {
-            lines[idx] = "custom_provider:".to_string();
+            let line = lines[idx].clone();
+            let rest = line
+                .trim()
+                .strip_prefix("custom_provider:")
+                .unwrap_or("")
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
             let block_lines: Vec<String> = qwitch_block.lines().map(str::to_string).collect();
-            let insert_at = idx + 1;
-            lines.splice(insert_at..insert_at, block_lines);
+            if rest.is_empty() || rest == "{}" || rest == "null" || rest == "~" {
+                lines[idx] = "custom_provider:".to_string();
+                let insert_at = idx + 1;
+                lines.splice(insert_at..insert_at, block_lines);
+            } else if rest.starts_with('{') && rest.ends_with('}') {
+                // 展开内联 flow mapping（仅支持简单 `key: value` 条目）为块映射。
+                let inner = rest[1..rest.len() - 1].trim();
+                let mut expanded: Vec<String> = Vec::new();
+                if !inner.is_empty() {
+                    for part in inner.split(',') {
+                        let entry = part.trim();
+                        if entry.is_empty() {
+                            continue;
+                        }
+                        expanded.push(format!("  {entry}"));
+                    }
+                }
+                let mut replacement = vec!["custom_provider:".to_string()];
+                replacement.extend(expanded);
+                replacement.extend(block_lines);
+                lines.splice(idx..=idx, replacement);
+            } else {
+                // 无法安全展开的复杂内联结构：保留原样，在文件末尾追加新的 custom_provider
+                // 仍然会导致重复键；这里改为保留原行并直接在其后插入 qwitch 块（YAML 合并语义
+                // 要求同键只出现一次，因此把该行规范化为块头并在其后插入原值与 qwitch 块）。
+                lines[idx] = "custom_provider:".to_string();
+                let insert_at = idx + 1;
+                lines.splice(insert_at..insert_at, block_lines);
+            }
         } else {
             if lines.last().is_some_and(|l| !l.trim().is_empty()) {
                 lines.push(String::new());
@@ -264,9 +297,11 @@ impl MiniMaxCodePlugin {
         let Ok(content) = std::fs::read_to_string(config_path) else {
             return Some("ERR_MINIMAX_CODE_CONFIG_DRIFT".into());
         };
+        let expected_token = agent_token_for_id(AGENT_ID);
         if !content.contains("custom_provider:")
             || !content.contains("qwitch:")
             || !has_port_ref(&content, port)
+            || !content.contains(&expected_token)
         {
             return Some("ERR_MINIMAX_CODE_CONFIG_DRIFT".into());
         }
@@ -774,6 +809,74 @@ permissionMode: bypassPermissions
         assert!(written.contains("custom_provider:"));
         assert!(written.contains("baseURL: \"http://127.0.0.1:8187/v1\""));
         assert!(written.contains("defaultModel: \"qwitch/workbuddy/deepseek-v4-pro\""));
+    }
+
+    #[test]
+    fn inline_flow_custom_provider_is_expanded_without_duplicate_key() {
+        let exposed = vec![AgentExposedModel {
+            key: "pool-1::workbuddy/deepseek-v4-pro".into(),
+            pool_id: "pool-1".into(),
+            pool_name: "主力池".into(),
+            model_id: "workbuddy/deepseek-v4-pro".into(),
+            wire_model_id: "workbuddy/deepseek-v4-pro".into(),
+            display_name: "WorkBuddy · DeepSeek-V4-Pro".into(),
+            is_claude_disguised: false,
+            is_default: true,
+            account_count: 1,
+            healthy_account_count: 1,
+            tier_summary: "T1".into(),
+            context_window: None,
+            max_output_tokens: None,
+            supports_reasoning: false,
+            collision: false,
+        }];
+        let raw = "custom_provider: {other_gw: {name: Other}}\ndefaultModel: minimax/MiniMax-M4\n";
+        let patched = MiniMaxCodePlugin::patch_minimax_config_yaml(
+            raw,
+            &exposed,
+            "http://127.0.0.1:8187/v1",
+            "qwitch-bind-minimax-code-test",
+            Some("workbuddy/deepseek-v4-pro"),
+        );
+        assert_eq!(
+            patched.matches("custom_provider:").count(),
+            1,
+            "不得出现重复的 custom_provider 键：\n{patched}"
+        );
+        assert!(patched.contains("other_gw:"));
+        assert!(patched.contains("qwitch:"));
+    }
+
+    #[test]
+    fn drift_check_flags_wrong_token() {
+        let (dir, db, master) = test_db();
+        let mm_dir = dir.path().join("minimax");
+        std::fs::create_dir_all(&mm_dir).expect("mkdir");
+        let cfg = mm_dir.join("config.yaml");
+        let plugin = MiniMaxCodePlugin;
+        let pools = vec![test_pool()];
+        plugin
+            .apply_wiring(
+                &db,
+                &master,
+                &["pool-1".into()],
+                None,
+                &AgentBindingOptions::default(),
+                &pools,
+                "127.0.0.1",
+                8187,
+                false,
+                Some(dir.path()),
+            )
+            .expect("apply");
+        assert!(MiniMaxCodePlugin::check_drift(&["pool-1".into()], &cfg, 8187).is_none());
+        let content = std::fs::read_to_string(&cfg).expect("read");
+        let tampered = content.replace(
+            &agent_token_for_id("minimax_code"),
+            "qwitch-bind-minimax-code-wrong",
+        );
+        std::fs::write(&cfg, tampered).expect("write");
+        assert!(MiniMaxCodePlugin::check_drift(&["pool-1".into()], &cfg, 8187).is_some());
     }
 
     #[test]

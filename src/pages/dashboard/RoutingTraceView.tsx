@@ -439,6 +439,13 @@ export function RoutingTraceView({
       }
       seen.add(trace.id);
     }
+    // 长会话下已见集合会无限增长：超过阈值后按当前列表裁剪，仅保留仍可见的 ID。
+    if (seen.size > 1000) {
+      const currentIds = new Set(traces.map((t) => t.id));
+      for (const id of Array.from(seen)) {
+        if (!currentIds.has(id)) seen.delete(id);
+      }
+    }
     if (newlyArrived.length >= 1 && newlyArrived.length <= 3) {
       setArrivedIds(new Set(newlyArrived));
       if (arriveTimerRef.current !== null) {

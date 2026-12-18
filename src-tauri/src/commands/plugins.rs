@@ -1136,10 +1136,9 @@ pub async fn remove_external_plugin_cmd(
         if let Some(plugin) = ingress {
             unbind_ingress_before_removal(&db, plugin.as_ref(), &master_key, &gateway)?;
         }
-        remove_external_plugin_dir(&data_dir, &plugin_id)?;
-        // 卸载后立即回收该插件的 daemon 进程，不等待空闲超时。
-        crate::plugins::shutdown_daemon_pools(Some(&plugin_id));
-        // 取出覆盖前的内置状态快照；放在后续不可失败步骤之前，避免失败路径提前消费。
+        // 先完成所有可能失败的 DB/注册表步骤，最后再删除插件目录：
+        // 此前先删目录，若后续 take_builtin_restore_state/DB 写入失败，会留下
+        // 「目录已删但注册表与 plugin_states 仍指向外部插件」的不一致状态。
         let restore_state = db
             .take_builtin_restore_state(&plugin_id)
             .map_err(|e| e.to_string())?;
@@ -1193,6 +1192,10 @@ pub async fn remove_external_plugin_cmd(
             let _ = db.delete_plugin_orders_for(&plugin_id);
             let _ = db.delete_capability_probes_for_plugin(&plugin_id);
         }
+        // DB 与注册表均已提交后再删插件目录（唯一不可回滚的步骤放在最后）。
+        remove_external_plugin_dir(&data_dir, &plugin_id)?;
+        // 卸载后立即回收该插件的 daemon 进程，不等待空闲超时。
+        crate::plugins::shutdown_daemon_pools(Some(&plugin_id));
 
         // 用户显式选择「同时删除账号」时才清理；覆盖内置的卸载会恢复内置实现，
         // 账号仍归属恢复后的工具，绝不能删。

@@ -55,6 +55,9 @@ pub(super) const MAX_HEADER_BYTES: usize = 64 * 1024;
 pub(super) const MAX_REQUEST_LINE_BYTES: usize = 8 * 1024;
 pub(super) const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const CONN_READ_TIMEOUT_SECS: u64 = 30;
+/// 整个请求体（含 chunked）读取的总时限：逐次读超时只能防单次静默，
+/// 已鉴权的慢速客户端仍可用极慢分片长期占住连接并发许可。
+pub(super) const BODY_READ_TOTAL_TIMEOUT_SECS: u64 = 120;
 
 pub(super) fn conn_read_timeout() -> std::time::Duration {
     std::time::Duration::from_secs(CONN_READ_TIMEOUT_SECS)
@@ -398,33 +401,41 @@ pub(super) async fn handle_http_connection(
     let is_chunked = headers
         .get("transfer-encoding")
         .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
-    let body_bytes: Vec<u8> = if is_chunked {
-        match read_chunked_body(&mut reader).await {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
-                return write_http_response(
-                    stream_from_reader(reader),
-                    "400 Bad Request",
-                    "application/json",
-                    br#"{"error":"Malformed chunked body"}"#,
-                    &[],
-                )
-                .await;
+    let body_read = async {
+        if is_chunked {
+            read_chunked_body(&mut reader).await
+        } else {
+            if content_len > MAX_BODY_BYTES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "content-length exceeds limit",
+                ));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                return write_http_response(
-                    stream_from_reader(reader),
-                    "413 Payload Too Large",
-                    "application/json",
-                    br#"{"error":"Request body too large"}"#,
-                    &[],
-                )
-                .await;
+            let mut buf = Vec::with_capacity(content_len.min(64 * 1024));
+            if content_len > 0 {
+                read_exact_incremental(&mut reader, &mut buf, content_len).await?;
             }
-            Err(e) => return Err(e),
+            Ok(buf)
         }
-    } else {
-        if content_len > MAX_BODY_BYTES {
+    };
+    let body_bytes: Vec<u8> = match tokio::time::timeout(
+        std::time::Duration::from_secs(BODY_READ_TOTAL_TIMEOUT_SECS),
+        body_read,
+    )
+    .await
+    {
+        Ok(Ok(b)) => b,
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::InvalidInput => {
+            return write_http_response(
+                stream_from_reader(reader),
+                "400 Bad Request",
+                "application/json",
+                br#"{"error":"Malformed chunked body"}"#,
+                &[],
+            )
+            .await;
+        }
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::InvalidData => {
             return write_http_response(
                 stream_from_reader(reader),
                 "413 Payload Too Large",
@@ -434,11 +445,17 @@ pub(super) async fn handle_http_connection(
             )
             .await;
         }
-        let mut buf = Vec::with_capacity(content_len.min(64 * 1024));
-        if content_len > 0 {
-            read_exact_incremental(&mut reader, &mut buf, content_len).await?;
+        Ok(Err(e)) => return Err(e),
+        Err(_) => {
+            return write_http_response(
+                stream_from_reader(reader),
+                "408 Request Timeout",
+                "application/json",
+                br#"{"error":"Request body read timeout"}"#,
+                &[],
+            )
+            .await;
         }
-        buf
     };
     let stream = stream_from_reader(reader);
 

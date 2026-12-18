@@ -814,7 +814,8 @@ impl GatewayRuntime {
         input: &RunPoolSimulationInput,
     ) -> Result<RunPoolSimulationResult, String> {
         let now = chrono::Utc::now().timestamp_millis();
-        let cooldowns = self.cooldown_snapshot();
+        // 模拟只在本地副本上叠加冷却，不写入运行时真实冷却表，避免演练把生产账号打进冷却。
+        let mut cooldowns = self.cooldown_snapshot();
         let pools = db
             .list_pools(master_key, &cooldowns)
             .map_err(|e| e.to_string())?;
@@ -878,8 +879,8 @@ impl GatewayRuntime {
                         let first = &plan.candidates[0];
                         let second = &plan.candidates[1];
                         cooled_member_id = Some(first.id.clone());
-                        self.set_member_cooldown(
-                            &first.account_id,
+                        cooldowns.insert(
+                            first.account_id.clone(),
                             now + (pool.cooldown_seconds as i64) * 1000,
                         );
                         final_member = Some(second.clone());
@@ -913,8 +914,8 @@ impl GatewayRuntime {
                     } else {
                         let only = &plan.candidates[0];
                         cooled_member_id = Some(only.id.clone());
-                        self.set_member_cooldown(
-                            &only.account_id,
+                        cooldowns.insert(
+                            only.account_id.clone(),
                             now + (pool.cooldown_seconds as i64) * 1000,
                         );
                         let fallback_id =
@@ -926,7 +927,7 @@ impl GatewayRuntime {
                                     pool,
                                     fb,
                                     Some(&affinity_session_key),
-                                    &self.cooldown_snapshot(),
+                                    &cooldowns,
                                     &affinity_snap,
                                     now,
                                     None,
@@ -1030,7 +1031,13 @@ impl GatewayRuntime {
         }
 
         if let Some(ref winner) = final_member {
-            if pool.affinity_mode != crate::domain::AffinityMode::Off {
+            // 只在显式提供测试会话键时记录亲和：无 session_key 的模拟会落到 "default"
+            // 键上，污染真实默认会话的亲和记忆。
+            let explicit_session = input
+                .session_key
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            if explicit_session && pool.affinity_mode != crate::domain::AffinityMode::Off {
                 let aff_key = format!("{}::{}::{}", pool.id, effective_model, affinity_session_key);
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 record_affinity_inner(&mut g, aff_key, winner.account_id.clone());

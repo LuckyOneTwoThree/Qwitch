@@ -2,6 +2,12 @@
 import React from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+const invokeHolder = vi.hoisted(() => ({
+  current: vi.fn() as ReturnType<typeof vi.fn>,
+}));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => (invokeHolder.current as (...a: unknown[]) => unknown)(...args),
+}));
 import {
   PoolPrototypeProvider,
   usePoolPrototype,
@@ -58,11 +64,10 @@ describe("模型目录探测结果的如实反馈", () => {
       }
       throw new Error(`unexpected command: ${cmd}`);
     });
-    vi.doMock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
+    invokeHolder.current = invokeMock;
   });
 
   afterEach(() => {
-    vi.doUnmock("@tauri-apps/api/core");
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   });
 

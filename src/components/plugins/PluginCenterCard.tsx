@@ -142,7 +142,7 @@ function SortablePluginRow({
         transform: CSS.Transform.toString(transform),
         transition,
         zIndex: isDragging ? 1 : undefined,
-        willChange: "transform",
+        willChange: isDragging || transform != null ? "transform" : undefined,
       }}
       className={`group transition-[background-color,opacity,box-shadow] ${
         isDragging

@@ -10,6 +10,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 const showToastMock = vi.fn();
 vi.mock("../../context/QwitchContext", () => ({
   useFeedback: () => ({ showToast: showToastMock }),
+  useToastActions: () => ({ showToast: showToastMock }),
 }));
 
 import { ExportBackupModal } from "./ExportBackupModal";

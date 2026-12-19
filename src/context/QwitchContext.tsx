@@ -166,6 +166,14 @@ export interface FeedbackContextValue {
   }) => Promise<AppUpdateInfo | null>;
 }
 
+export interface ToastActionsContextValue {
+  showToast: (message: string, tone?: ToastTone) => void;
+  dismissToast: () => void;
+  pauseToast?: () => void;
+  resumeToast?: () => void;
+}
+
+const ToastActionsContext = createContext<ToastActionsContextValue | null>(null);
 const FeedbackContext = createContext<FeedbackContextValue | null>(null);
 
 const detectTauriRuntime = () =>
@@ -483,10 +491,17 @@ export function QwitchProvider({ children }: { children: React.ReactNode }) {
     ]
   );
 
+  const toastActionsValue = useMemo<ToastActionsContextValue>(
+    () => ({ showToast, dismissToast, pauseToast, resumeToast }),
+    [showToast, dismissToast, pauseToast, resumeToast]
+  );
+
   return (
     <QwitchContext.Provider value={contextValue}>
       <LogContext.Provider value={logValue}>
-        <FeedbackContext.Provider value={feedbackValue}>{children}</FeedbackContext.Provider>
+        <ToastActionsContext.Provider value={toastActionsValue}>
+          <FeedbackContext.Provider value={feedbackValue}>{children}</FeedbackContext.Provider>
+        </ToastActionsContext.Provider>
       </LogContext.Provider>
     </QwitchContext.Provider>
   );
@@ -511,6 +526,12 @@ export function useOptionalLogs() {
 export function useFeedback() {
   const ctx = useContext(FeedbackContext);
   if (!ctx) throw new Error("useFeedback must be used within QwitchProvider");
+  return ctx;
+}
+
+export function useToastActions() {
+  const ctx = useContext(ToastActionsContext);
+  if (!ctx) throw new Error("useToastActions must be used within QwitchProvider");
   return ctx;
 }
 

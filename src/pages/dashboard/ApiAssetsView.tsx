@@ -20,7 +20,7 @@ import {
   X,
   Minus,
 } from "lucide-react";
-import { useFeedback, useQwitch } from "../../context/QwitchContext";
+import { useQwitch, useToastActions } from "../../context/QwitchContext";
 import {
   API_PROVIDER_PRESETS,
   buildUpstreamEndpointPreview,
@@ -82,7 +82,7 @@ export function ApiAssetsView({
     toggleAccountDisabled,
     deleteAccount,
   } = useQwitch();
-  const { showToast } = useFeedback();
+  const { showToast } = useToastActions();
   const { t } = useI18n();
 
   const [providerModalOpen, setProviderModalOpen] = useState(false);

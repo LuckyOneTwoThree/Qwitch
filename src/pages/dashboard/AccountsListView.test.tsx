@@ -10,6 +10,7 @@ const showToast = vi.fn();
 vi.mock("../../context/QwitchContext", () => ({
   useQwitch: () => ({}),
   useFeedback: () => ({ showToast }),
+  useToastActions: () => ({ showToast }),
 }));
 const invoke = vi.fn().mockResolvedValue(undefined);
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => invoke(...args) }));

@@ -25,6 +25,7 @@ vi.mock("../../context/QwitchContext", () => ({
     saveAppSettings,
   }),
   useFeedback: () => ({ showToast }),
+  useToastActions: () => ({ showToast }),
 }));
 vi.mock("../../components/UpdateCard", () => ({ UpdateCard: () => null }));
 

@@ -10,7 +10,7 @@ import {
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "../ui/Modal";
 import { SelectMenu } from "../ui/SelectMenu";
 import { ApiProviderIcon } from "../ApiProviderIcon";
-import { useFeedback, useQwitch } from "../../context/QwitchContext";
+import { useQwitch, useToastActions } from "../../context/QwitchContext";
 import { getResolvedLocale, t, useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
 import {
@@ -64,7 +64,7 @@ export function ApiProviderModal({
   const { t } = useI18n();
   const { apiProviders = [], saveApiProvider, addApiProviderKey, testApiProvider } =
     useQwitch();
-  const { showToast } = useFeedback();
+  const { showToast } = useToastActions();
   const titleId = useId();
 
   const [presetCategory, setPresetCategory] = useState<"all" | ApiProviderPresetCategory>("all");

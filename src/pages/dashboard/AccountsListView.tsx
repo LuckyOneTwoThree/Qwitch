@@ -17,7 +17,7 @@ import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { ToolBrandIcon } from "../../components/ToolBrandIcon";
 import { UpdateBanner } from "../../components/UpdateBanner";
 import type { LedgerSortKey } from "../../components/ledger/ledgerModel";
-import { useFeedback } from "../../context/QwitchContext";
+import { useToastActions } from "../../context/QwitchContext";
 import { resolveRunningState } from "../../domain/clientStatus";
 import type { ToolBrandMeta, VisibleToolEntry } from "../../domain/toolRegistry";
 import { useI18n } from "../../i18n";
@@ -135,7 +135,7 @@ export function AccountsListView({
   isFiltered,
 }: AccountsListViewProps) {
   const { t, tn } = useI18n();
-  const { showToast } = useFeedback();
+  const { showToast } = useToastActions();
   const [confirmResumeFreezeOpen, setConfirmResumeFreezeOpen] = useState(false);
 
   const handleConfirmResumeFreeze = () => {
@@ -388,11 +388,14 @@ export function AccountsListView({
         onSortChange={onLedgerSortChange}
         selectedIds={selectedAccountIds}
         onSelectedIdsChange={onSelectedIdsChange}
-        hiddenSelectedCount={
-          [...selectedAccountIds].filter(
-            (id) => !filteredAccounts.some((a) => a.id === id)
-          ).length
-        }
+        hiddenSelectedCount={(() => {
+          const visibleIds = new Set(filteredAccounts.map((a) => a.id));
+          let hidden = 0;
+          for (const id of selectedAccountIds) {
+            if (!visibleIds.has(id)) hidden += 1;
+          }
+          return hidden;
+        })()}
         onOpenDetail={onOpenDetail}
       />
     ) : nav === "all" && viewMode === "grouped" ? (

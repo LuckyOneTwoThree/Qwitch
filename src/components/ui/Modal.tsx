@@ -136,7 +136,7 @@ export function Modal({
 
   const content = (
     <div
-      className={`fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/40 p-4 backdrop-blur-[2px] dark:bg-black/70 ${
+      className={`fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/45 p-4 dark:bg-black/70 ${
         isClosing ? "pointer-events-none animate-backdrop-out" : "animate-backdrop-in"
       }`}
       onMouseDown={(e) => {

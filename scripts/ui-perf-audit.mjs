@@ -67,7 +67,7 @@ const RULES = [
     id: "R1",
     title: "大面积 backdrop-filter",
     hint: "半透明底色上挂毛玻璃：视觉收益趋零，但 Chromium 每帧都要回读背景并做高斯模糊。改为不透明底色 + 1px 分隔线。",
-    test: (code) => /backdrop-blur-(md|lg|xl|2xl|3xl)\b/.test(code),
+    test: (code) => /backdrop-blur-(md|lg|xl|2xl|3xl)\b|backdrop-blur-\[/.test(code),
   },
   {
     id: "R2",

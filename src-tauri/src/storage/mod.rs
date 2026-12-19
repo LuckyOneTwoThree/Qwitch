@@ -35,7 +35,7 @@ const ISOLATED_OAUTH_MARKER_FILE: &str = "isolated_oauth.json";
 ///  2. **降级保护**：版本高于本构建时拒绝打开，避免旧代码写坏新结构的数据；
 ///  3. **未来有序迁移的锚点**：新增表结构/索引/启动期数据迁移时 +1，并在此登记
 ///     对应步骤，不要再只靠「CREATE IF NOT EXISTS + 幂等加列」堆叠。
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 /// 升级前快照最多保留几份（按修改时间淘汰更旧的）。
 const SCHEMA_SNAPSHOT_KEEP: usize = 3;
 /// 快照文件名前缀，便于扫描与淘汰。
@@ -323,7 +323,7 @@ impl QwitchDatabase {
         let backup_res = (|| -> Result<(), rusqlite::Error> {
             let mut dst = Connection::open(&snapshot)?;
             let backup = rusqlite::backup::Backup::new(&conn, &mut dst)?;
-            backup.run_to_completion(256, std::time::Duration::from_millis(10), None)
+            backup.run_to_completion(1024, std::time::Duration::ZERO, None)
         })();
         match backup_res {
             Ok(()) => {
@@ -692,6 +692,10 @@ impl QwitchDatabase {
             CREATE INDEX IF NOT EXISTS idx_gateway_logs_created ON gateway_request_logs(created_at);
             ",
         )?;
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS idx_gateway_logs_id;
+             CREATE INDEX IF NOT EXISTS idx_gateway_logs_trace_id ON gateway_request_logs(trace_id);",
+        )?;
         exec_add_column(
             &conn,
             "ALTER TABLE account_pools ADD COLUMN stats_date TEXT",
@@ -778,6 +782,30 @@ impl QwitchDatabase {
             &conn,
             "ALTER TABLE gateway_usage_daily ADD COLUMN cache_unknown_tokens INTEGER NOT NULL DEFAULT 0",
         )?;
+        if prior_version < 5 {
+            // 归一化存量 quota_snapshots.fetched_at 为标准 UTC RFC3339（...Z），
+            // 确保去掉 julianday(...) 后字典序仍严格等价于时间序，从而直接命中 idx_quota_account。
+            let non_utc: Vec<(String, String)> = {
+                let mut stmt = conn.prepare(
+                    "SELECT id, fetched_at FROM quota_snapshots WHERE fetched_at NOT LIKE '%Z'",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                rows
+            };
+            for (id, raw) in non_utc {
+                if let Ok(dt) = DateTime::parse_from_rfc3339(&raw) {
+                    let norm = dt
+                        .with_timezone(&Utc)
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                    let _ = conn.execute(
+                        "UPDATE quota_snapshots SET fetched_at = ?1 WHERE id = ?2",
+                        params![norm, id],
+                    );
+                }
+            }
+        }
         usage::backfill_usage_daily_from_logs(&mut conn)?;
         // 豆包「设备每日一次 / 当日被拒」标记已废弃：官方规则是按账号每天一次，
         // 这两类 key（`doubaowork_claim_reject:<id>` 与
@@ -1891,7 +1919,7 @@ impl QwitchDatabase {
                     StorageError::Crypto(format!("ERR_STORAGE_MIGRATION_BACKUP_INIT_FAILED|{e}"))
                 })?;
                 backup_op
-                    .run_to_completion(5, std::time::Duration::from_millis(20), None)
+                    .run_to_completion(1024, std::time::Duration::ZERO, None)
                     .map_err(|e| {
                         StorageError::Crypto(format!(
                             "ERR_STORAGE_MIGRATION_BACKUP_COPY_FAILED|{e}"

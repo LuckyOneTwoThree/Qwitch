@@ -2,6 +2,12 @@
 import React from "react";
 import { cleanup, act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+const invokeHolder = vi.hoisted(() => ({
+  current: vi.fn() as ReturnType<typeof vi.fn>,
+}));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => (invokeHolder.current as (...a: unknown[]) => unknown)(...args),
+}));
 import { PoolPrototypeProvider, usePoolPrototype } from "./usePoolPrototypeStore";
 import { INITIAL_GATEWAY_STATE } from "../data/mockPoolData";
 import type { AccountPool } from "../types/pool";
@@ -64,12 +70,11 @@ describe("Agent 页高频操作的往返开销", () => {
       if (cmd === "apply_account_preset_models_cmd") return EMPTY_WORKSPACE;
       throw new Error(`unexpected command: ${cmd}`);
     });
-    vi.doMock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
+    invokeHolder.current = invokeMock;
   });
 
   afterEach(() => {
     cleanup();
-    vi.doUnmock("@tauri-apps/api/core");
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   });
 

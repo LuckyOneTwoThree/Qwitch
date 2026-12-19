@@ -87,6 +87,8 @@ pub struct GatewayRuntime {
     refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// 路由快照缓存（号池 + Agent 绑定），避免每个请求都查 SQLite 并逐账号解密凭据
     routing_snapshot: Mutex<Option<RoutingSnapshotCache>>,
+    /// 路由快照缓存未命中单飞锁，避免 TTL 到期瞬间 N 并发同时穿透 SQLite 并重复解密凭据
+    routing_snapshot_refresh_lock: tokio::sync::Mutex<()>,
     /// 路由快照代际号：防止失效发生在 in-flight db_call 期间时被旧快照回写覆盖
     routing_snapshot_gen: std::sync::atomic::AtomicU64,
     /// P0-A 备份/导入全局读写闸门：所有凭据刷新路径持读锁，导出/导入持写锁。
@@ -280,6 +282,7 @@ impl GatewayRuntime {
             lifecycle_gen: std::sync::atomic::AtomicU64::new(0),
             refresh_locks: Mutex::new(HashMap::new()),
             routing_snapshot: Mutex::new(None),
+            routing_snapshot_refresh_lock: tokio::sync::Mutex::new(()),
             routing_snapshot_gen: std::sync::atomic::AtomicU64::new(0),
             backup_rwlock: std::sync::OnceLock::new(),
         }
@@ -486,13 +489,27 @@ impl GatewayRuntime {
         String,
     > {
         let now = chrono::Utc::now().timestamp_millis();
-        let gen_before = {
+        {
             let g = self
                 .routing_snapshot
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             if let Some(cache) = g.as_ref() {
                 if now.saturating_sub(cache.fetched_at_ms) < ROUTING_SNAPSHOT_TTL_MS {
+                    return Ok((Arc::clone(&cache.pools), Arc::clone(&cache.bindings)));
+                }
+            }
+        }
+        // 单飞合并：仅允许一个任务穿透 SQLite 刷新快照，其余并发请求等待并复用新快照。
+        let _refresh_guard = self.routing_snapshot_refresh_lock.lock().await;
+        let gen_before = {
+            let now_locked = chrono::Utc::now().timestamp_millis();
+            let g = self
+                .routing_snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(cache) = g.as_ref() {
+                if now_locked.saturating_sub(cache.fetched_at_ms) < ROUTING_SNAPSHOT_TTL_MS {
                     return Ok((Arc::clone(&cache.pools), Arc::clone(&cache.bindings)));
                 }
             }
@@ -505,6 +522,7 @@ impl GatewayRuntime {
             Ok::<_, crate::storage::StorageError>((pools, bindings))
         })
         .await?;
+        let fetched_at_ms = chrono::Utc::now().timestamp_millis();
         let pools = Arc::new(pools);
         let bindings = Arc::new(bindings);
         let mut g = self
@@ -517,7 +535,7 @@ impl GatewayRuntime {
             == gen_before
         {
             *g = Some(RoutingSnapshotCache {
-                fetched_at_ms: now,
+                fetched_at_ms,
                 pools: Arc::clone(&pools),
                 bindings: Arc::clone(&bindings),
             });
@@ -1315,6 +1333,9 @@ fn merge_tool_arguments(accumulated: &mut String, next: &str) {
 /// 参数是否是一个完整的 JSON **对象**（工具参数必然是对象；数组/标量不算全量快照）。
 fn is_complete_json_object(text: &str) -> bool {
     let trimmed = text.trim();
+    if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
+        return false;
+    }
     matches!(serde_json::from_str::<Value>(trimmed), Ok(Value::Object(_)))
 }
 

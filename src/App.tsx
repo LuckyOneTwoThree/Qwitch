@@ -2,16 +2,19 @@ import { Suspense, lazy, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { Monitor, PanelTop, Moon, Sun } from "lucide-react";
-import { QwitchProvider, useFeedback, useQwitch } from "./context/QwitchContext";
+import { QwitchProvider, useQwitch, useToastActions } from "./context/QwitchContext";
 import { PoolPrototypeProvider } from "./context/usePoolPrototypeStore";
-import { TrayPopover } from "./pages/TrayPopover";
 import { ToastViewport } from "./components/ui/ToastViewport";
 import { useI18n } from "./i18n";
 import type { TrayNavigateTarget } from "./types/pool";
 
-// Dashboard 只在主窗口 / 预览模式用到：按需加载，托盘窗口（?view=tray）不必解析整套主界面依赖。
+// Dashboard 只在主窗口 / 预览模式用到，TrayPopover 只在托盘窗口 / 预览切到托盘时用到：
+// 按需加载避免互相解析对方整套依赖。
 const Dashboard = lazy(() =>
   import("./pages/Dashboard").then((m) => ({ default: m.Dashboard }))
+);
+const TrayPopover = lazy(() =>
+  import("./pages/TrayPopover").then((m) => ({ default: m.TrayPopover }))
 );
 
 function PrototypeShell() {
@@ -34,20 +37,22 @@ function PrototypeShell() {
   if (isTauriTrayWindow) {
     return (
       <div className="relative h-screen w-screen bg-transparent p-2 pt-1 pb-2.5">
-        <TrayPopover
-          onOpenMain={(target) => {
-            void (async () => {
-              try {
-                await invoke("show_main_window");
-                if (target?.nav || target?.agentId) {
-                  await emit("qwitch://navigate", target);
+        <Suspense fallback={null}>
+          <TrayPopover
+            onOpenMain={(target) => {
+              void (async () => {
+                try {
+                  await invoke("show_main_window");
+                  if (target?.nav || target?.agentId) {
+                    await emit("qwitch://navigate", target);
+                  }
+                } catch (err) {
+                  console.error("[Qwitch] Failed to open main window from tray:", err);
                 }
-              } catch (err) {
-                console.error("[Qwitch] Failed to open main window from tray:", err);
-              }
-            })();
-          }}
-        />
+              })();
+            }}
+          />
+        </Suspense>
         <ToastViewport compact />
       </div>
     );
@@ -118,12 +123,14 @@ function PrototypeShell() {
       ) : (
         <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto bg-zinc-100 p-8 dark:bg-zinc-950">
           <div className="relative h-[500px] w-[384px] p-2 pt-1 pb-2.5">
-            <TrayPopover
-              onOpenMain={(target) => {
-                if (target) setPreviewNavTarget({ ...target });
-                setPreviewMode("dashboard");
-              }}
-            />
+            <Suspense fallback={<div className="h-full w-full" aria-busy="true" />}>
+              <TrayPopover
+                onOpenMain={(target) => {
+                  if (target) setPreviewNavTarget({ ...target });
+                  setPreviewMode("dashboard");
+                }}
+              />
+            </Suspense>
             <ToastViewport compact contained />
           </div>
         </div>
@@ -133,7 +140,7 @@ function PrototypeShell() {
 }
 
 function AppPoolBridge({ children }: { children: React.ReactNode }) {
-  const { showToast } = useFeedback();
+  const { showToast } = useToastActions();
   return <PoolPrototypeProvider onToast={showToast}>{children}</PoolPrototypeProvider>;
 }
 

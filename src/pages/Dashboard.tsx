@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, lazy, memo, Suspense } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, lazy, memo, Suspense } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ArrowRight,
@@ -803,9 +803,10 @@ export function Dashboard({
     }
   }, [logScope, nav]);
 
+  const deferredLogSearch = useDeferredValue(logSearch);
   const filteredLogs = useMemo(() => {
     if (nav !== "logs") return [];
-    const q = logSearch.trim().toLowerCase();
+    const q = deferredLogSearch.trim().toLowerCase();
     return logs.filter((log) => {
       if (logToolFilter !== "all" && log.toolId !== logToolFilter) return false;
       if (logActionFilter !== "all" && log.actionType !== logActionFilter) return false;
@@ -817,7 +818,7 @@ export function Dashboard({
         .toLowerCase()
         .includes(q);
     });
-  }, [nav, logs, logToolFilter, logActionFilter, logResultFilter, logSearch, adapters]);
+  }, [nav, logs, logToolFilter, logActionFilter, logResultFilter, deferredLogSearch, adapters]);
 
   useEffect(() => {
     if (nav !== "logs") return;

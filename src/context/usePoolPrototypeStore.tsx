@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { t } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
 import { splitModelTierId } from "../domain/modelMeta";
@@ -823,7 +824,6 @@ export function PoolPrototypeProvider({
     if (!isTauriRuntime) return false;
     const seq = ++opSeqRef.current;
     try {
-      const { invoke } = await import("@tauri-apps/api/core");
       const ws = await invoke<PoolWorkspaceState>("get_pool_workspace_state");
       if (seq < appliedSeqRef.current) return false;
       appliedSeqRef.current = seq;
@@ -854,8 +854,7 @@ export function PoolPrototypeProvider({
           return;
         }
         const seq = ++opSeqRef.current;
-        const { invoke } = await import("@tauri-apps/api/core");
-        const result = await invoke<RefreshUpstreamModelsResult>(
+          const result = await invoke<RefreshUpstreamModelsResult>(
           "refresh_upstream_models_cmd",
           {
             accountId: opts?.accountId ?? null,
@@ -905,8 +904,7 @@ export function PoolPrototypeProvider({
       }
       const task = (async () => {
         try {
-          const { invoke } = await import("@tauri-apps/api/core");
-          await invoke<EnsureUpstreamModelsResult>(
+              await invoke<EnsureUpstreamModelsResult>(
             "ensure_upstream_models_cmd",
             { accountId: accountId ?? null, toolId: toolId ?? null }
           );
@@ -929,8 +927,7 @@ export function PoolPrototypeProvider({
       if (!isTauriRuntime) return true;
       const seq = ++opSeqRef.current;
       try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        const ws = await invoke<PoolWorkspaceState>(command, args);
+          const ws = await invoke<PoolWorkspaceState>(command, args);
         if (seq >= appliedSeqRef.current) {
           appliedSeqRef.current = seq;
           // 命令已返回最新快照：随后由本次 emit 触发的事件刷新是纯重复劳动
@@ -1234,7 +1231,6 @@ export function PoolPrototypeProvider({
         return;
       }
       const seq = ++opSeqRef.current;
-      const { invoke } = await import("@tauri-apps/api/core");
       const ws = await invoke<PoolWorkspaceState>("toggle_gateway_server");
       if (seq >= appliedSeqRef.current) {
         appliedSeqRef.current = seq;
@@ -1276,8 +1272,7 @@ export function PoolPrototypeProvider({
       }
       try {
         const seq = ++opSeqRef.current;
-        const { invoke } = await import("@tauri-apps/api/core");
-        const ws = await invoke<PoolWorkspaceState>("update_gateway_port_cmd", { port });
+          const ws = await invoke<PoolWorkspaceState>("update_gateway_port_cmd", { port });
         if (seq >= appliedSeqRef.current) {
           appliedSeqRef.current = seq;
           selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
@@ -1306,8 +1301,7 @@ export function PoolPrototypeProvider({
         return { available: true, inUseBySelf: false, message: t("pool.toast.previewSkipCheck") };
       }
       try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        const res = await invoke<{
+          const res = await invoke<{
           available: boolean;
           inUseBySelf: boolean;
           message: string;
@@ -1346,7 +1340,6 @@ export function PoolPrototypeProvider({
     const restarted: string[] = [];
     const failed: string[] = [];
     try {
-      const { invoke } = await import("@tauri-apps/api/core");
       // 先刷新一次运行态，避免在设置页（无 6s 轮询）按陈旧 running 误判
       let bindings = rawBindingsRef.current;
       try {
@@ -1497,8 +1490,7 @@ export function PoolPrototypeProvider({
       }
       const seq = ++opSeqRef.current;
       try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        const ws = await invoke<PoolWorkspaceState>("apply_account_preset_models_cmd", {
+          const ws = await invoke<PoolWorkspaceState>("apply_account_preset_models_cmd", {
           accountId,
         });
         if (seq >= appliedSeqRef.current) {
@@ -1529,8 +1521,7 @@ export function PoolPrototypeProvider({
       }
       const seq = ++opSeqRef.current;
       try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        const ws = await invoke<PoolWorkspaceState>("apply_tool_preset_models_cmd", {
+          const ws = await invoke<PoolWorkspaceState>("apply_tool_preset_models_cmd", {
           toolId,
           accountIds: accountIds ?? null,
         });
@@ -1801,8 +1792,7 @@ export function PoolPrototypeProvider({
       if (isTauriRuntime) {
         const seq = ++opSeqRef.current;
         try {
-          const { invoke } = await import("@tauri-apps/api/core");
-          const res = await invoke<{
+              const res = await invoke<{
             pool: AccountPool;
             workspace: PoolWorkspaceState;
           }>("create_routing_plan_cmd", {
@@ -1926,8 +1916,7 @@ export function PoolPrototypeProvider({
       void (async () => {
         const seq = ++opSeqRef.current;
         try {
-          const { invoke } = await import("@tauri-apps/api/core");
-          const ws = await invoke<PoolWorkspaceState>("clear_agent_wiring_cmd", {
+              const ws = await invoke<PoolWorkspaceState>("clear_agent_wiring_cmd", {
             agentId,
             mode,
           });
@@ -1955,8 +1944,7 @@ export function PoolPrototypeProvider({
       void (async () => {
         const seq = ++opSeqRef.current;
         try {
-          const { invoke } = await import("@tauri-apps/api/core");
-          const res = await invoke<{
+              const res = await invoke<{
             workspace: PoolWorkspaceState;
             cleared: string[];
             failed: string[];
@@ -2040,8 +2028,7 @@ export function PoolPrototypeProvider({
           return;
         }
         const seq = ++opSeqRef.current;
-        const { invoke } = await import("@tauri-apps/api/core");
-        const ws = await invoke<PoolWorkspaceState>("restart_agent_client_cmd", { agentId });
+          const ws = await invoke<PoolWorkspaceState>("restart_agent_client_cmd", { agentId });
         if (seq >= appliedSeqRef.current) {
           appliedSeqRef.current = seq;
           selfEventGuardRef.current = markSelfEvent(selfEventGuardRef.current, Date.now());
@@ -2117,7 +2104,6 @@ export function PoolPrototypeProvider({
         return;
       }
       const seq = ++opSeqRef.current;
-      const { invoke } = await import("@tauri-apps/api/core");
       // 必须等待后端探测完成再提示，避免「还没探测就说已完成」
       const ws = await invoke<PoolWorkspaceState>("detect_agent_environment_cmd");
       if (seq >= appliedSeqRef.current) {
@@ -2143,8 +2129,7 @@ export function PoolPrototypeProvider({
     if (!isTauriRuntime) return;
     void (async () => {
       try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        // 只取 6 个轻量状态：此前每 6 秒拉一次 200KB 全量快照（含进程探测与磁盘读），
+          // 只取 6 个轻量状态：此前每 6 秒拉一次 200KB 全量快照（含进程探测与磁盘读），
         // 是停留在此页时的周期性卡顿来源。
         const states = await invoke<
           Array<{ agentId: TargetAgentId; running: boolean; clearedPendingRestart?: boolean }>
@@ -2535,8 +2520,7 @@ export function PoolPrototypeProvider({
       // 运行时冷却、disabled 状态与桌面端活跃探测，必须以后端返回为唯一真源；
       // 本地推演只用于浏览器 Mock，且仅在后端命令失败时作为兜底展示。
       try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        const res = await invoke<RunPoolSimulationResult>("run_pool_simulation_cmd", {
+          const res = await invoke<RunPoolSimulationResult>("run_pool_simulation_cmd", {
           input: {
             agentId: input.agentId,
             poolId: input.poolId,

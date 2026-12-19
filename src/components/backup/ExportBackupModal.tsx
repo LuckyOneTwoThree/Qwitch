@@ -4,7 +4,7 @@ import { Check, Copy, Eye, EyeOff, KeyRound, ShieldCheck } from "lucide-react";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "../ui/Modal";
 import { useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
-import { useFeedback } from "../../context/QwitchContext";
+import { useToastActions } from "../../context/QwitchContext";
 import type { BackupMode, ExportBackupResult } from "../../types/backup";
 
 function generateStrongPassphrase(length = 20): string {
@@ -37,7 +37,7 @@ export function ExportBackupModal({
   onSuccess: (result: ExportBackupResult) => void;
 }) {
   const { t } = useI18n();
-  const { showToast } = useFeedback();
+  const { showToast } = useToastActions();
   const [mode, setMode] = useState<BackupMode>("migration");
   const [includeLargeSnapshots, setIncludeLargeSnapshots] = useState(false);
   const [freezeAfterExport, setFreezeAfterExport] = useState(true);

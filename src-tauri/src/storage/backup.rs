@@ -1903,7 +1903,7 @@ impl QwitchDatabase {
             let bak_res = (|| -> Result<(), BackupError> {
                 let mut dest = Connection::open(&bak_path)?;
                 let op = rusqlite::backup::Backup::new(&conn, &mut dest)?;
-                op.run_to_completion(5, std::time::Duration::from_millis(20), None)?;
+                op.run_to_completion(1024, std::time::Duration::ZERO, None)?;
                 Ok(())
             })();
             if let Err(e) = bak_res {

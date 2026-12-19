@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({ useQwitch: vi.fn() }));
 vi.mock("../context/QwitchContext", () => ({
   useQwitch: h.useQwitch,
   useFeedback: h.useQwitch,
+  useToastActions: h.useQwitch,
 }));
 
 import { ImportAccountModal } from "./ImportAccountModal";

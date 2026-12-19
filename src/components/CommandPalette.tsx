@@ -186,7 +186,7 @@ export function CommandPalette({
 
   const content = (
     <div
-      className={`fixed inset-0 z-[60] flex items-start justify-center bg-zinc-950/25 px-4 pt-[12vh] backdrop-blur-[2px] ${
+      className={`fixed inset-0 z-[60] flex items-start justify-center bg-zinc-950/35 px-4 pt-[12vh] ${
         isClosing ? "pointer-events-none animate-backdrop-out" : "animate-backdrop-in"
       }`}
       onMouseDown={(e) => {

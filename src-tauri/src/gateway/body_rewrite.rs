@@ -243,6 +243,19 @@ pub(super) fn insert_comma_in_generic_agent_openers(input: &str) -> String {
 }
 
 pub(super) fn unflag_workbuddy_text(text: &str) -> String {
+    // 快路径：绝大多数用户/工具消息不含任何指纹触发词，跳过 9 遍全串扫描与堆分配。
+    let lower = text.to_ascii_lowercase();
+    let has_trigger = lower.contains("x-anthropic-billing-header")
+        || lower.contains("claude code")
+        || lower.contains("main branch (you will usually use this for prs)")
+        || lower.contains("deepseek harness")
+        || lower.contains("codex")
+        || lower.contains("web gui")
+        || lower.contains("you are a ")
+        || lower.contains("you are an ");
+    if !has_trigger {
+        return text.to_string();
+    }
     let mut s = strip_anthropic_billing_headers(text);
     s = replace_ascii_case_insensitive(
         &s,
@@ -258,11 +271,6 @@ pub(super) fn unflag_workbuddy_text(text: &str) -> String {
         &s,
         "Main branch (you will usually use this for PRs)",
         "Main branch (usually the base for PRs)",
-    );
-    s = replace_ascii_case_insensitive(
-        &s,
-        "You are an AI agent powered by DeepSeek Harness.",
-        "You are an AI agent, powered by DeepSeek Harness.",
     );
     s = replace_ascii_case_insensitive(
         &s,

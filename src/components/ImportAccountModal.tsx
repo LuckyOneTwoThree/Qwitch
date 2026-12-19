@@ -12,7 +12,7 @@ import {
   Puzzle,
   UserPlus,
 } from "lucide-react";
-import { useFeedback, useQwitch } from "../context/QwitchContext";
+import { useQwitch, useToastActions } from "../context/QwitchContext";
 import { getVisibleTools } from "../domain/toolRegistry";
 import { usePluginCatalog } from "../domain/pluginCatalog";
 import { ToolBrandIcon } from "./ToolBrandIcon";
@@ -48,7 +48,7 @@ export function ImportAccountModal({
 }) {
   const { t, resolvedLocale } = useI18n();
   const { adapters, importAccount, pickFolder, pickFile, inspectProfileDir } = useQwitch();
-  const { showToast } = useFeedback();
+  const { showToast } = useToastActions();
   // 订阅插件目录：插件被停用/移除后，弹窗必须立即收起对应工具，而不是等适配器刷新。
   const pluginCatalog = usePluginCatalog();
   const enabledPluginIds = useMemo(

@@ -1060,6 +1060,20 @@ fn client_fingerprint_target(executable: &Path) -> Result<PathBuf, String> {
 /// 说明：此处**不做**代码签名校验（本项目暂不做 Apple 签名），因此它挡的是
 /// 「指向系统二进制的劫持」与「未经确认的任意目录执行」。
 pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<(), String> {
+    validate_client_executable_inner(tool_id, executable, false)
+}
+
+/// 同 [`validate_client_executable`]，但在只读探测/状态轮询路径复用 `FINGERPRINT_CACHE`，
+/// 避免每次轮询重复读取并 SHA-256 哈希数百 MB 的 Electron 二进制。
+pub fn validate_client_executable_cached(tool_id: &str, executable: &Path) -> Result<(), String> {
+    validate_client_executable_inner(tool_id, executable, true)
+}
+
+fn validate_client_executable_inner(
+    tool_id: &str,
+    executable: &Path,
+    use_cache: bool,
+) -> Result<(), String> {
     validate_client_executable_shape(tool_id, executable)?;
 
     let canonical = canonical_client_executable(executable)?;
@@ -1093,7 +1107,11 @@ pub fn validate_client_executable(tool_id: &str, executable: &Path) -> Result<()
                 canonical.display()
             ));
         };
-        let actual_hash = client_executable_fingerprint_fresh(&canonical)?;
+        let actual_hash = if use_cache {
+            client_executable_fingerprint(&canonical)?
+        } else {
+            client_executable_fingerprint_fresh(&canonical)?
+        };
         if !actual_hash.eq_ignore_ascii_case(&expected_hash) {
             return Err(format!(
                 "ERR_CLIENT_PATH_TRUST_CHANGED|{}",
@@ -1926,7 +1944,7 @@ impl NativePlatformHost {
                     .filter(|s| !s.is_empty())?;
                 let path = resolve_client_executable_candidate(tool_id, Path::new(raw));
                 return (client_path_exists(&path)
-                    && validate_client_executable(tool_id, &path).is_ok())
+                    && validate_client_executable_cached(tool_id, &path).is_ok())
                 .then_some(path);
             }
         }
@@ -1956,7 +1974,7 @@ impl NativePlatformHost {
             .map(normalize_client_path)
             .filter(|s| !s.is_empty())?;
         let path = resolve_client_executable_candidate(tool_id, Path::new(raw));
-        if client_path_exists(&path) && validate_client_executable(tool_id, &path).is_ok() {
+        if client_path_exists(&path) && validate_client_executable_cached(tool_id, &path).is_ok() {
             Some(path)
         } else {
             None
@@ -2959,31 +2977,24 @@ impl PlatformHost for NativePlatformHost {
 
     fn detect_client_executable(&self, tool_id: &str) -> Option<PathBuf> {
         if let Some(custom) = self.read_custom_client_path(tool_id) {
-            return validate_client_executable(tool_id, &custom)
-                .ok()
-                .map(|_| custom);
+            return Some(custom);
         }
         let detected = self.detect_installed_client_executable(tool_id)?;
         // 所有探测结果（含 Windows 注册表 App Paths / Uninstall 命中）返回前统一
         // 过受信任目录与名称白名单校验，避免同名恶意 exe 被后续以 Electron 运行时执行。
-        validate_client_executable(tool_id, &detected)
+        validate_client_executable_cached(tool_id, &detected)
             .ok()
             .map(|_| detected)
     }
 
     fn resolve_detected_client_paths(&self, tool_id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
         if let Some(custom) = self.read_custom_client_path(tool_id) {
-            let trusted = validate_client_executable(tool_id, &custom).is_ok();
-            return if trusted {
-                (Some(custom), None)
-            } else {
-                (None, None)
-            };
+            return (Some(custom), None);
         }
         let Some(candidate) = self.detect_installed_client_executable(tool_id) else {
             return (None, None);
         };
-        if validate_client_executable(tool_id, &candidate).is_ok() {
+        if validate_client_executable_cached(tool_id, &candidate).is_ok() {
             (Some(candidate), None)
         } else if validate_client_executable_shape(tool_id, &candidate).is_ok() {
             // 形态合法（官方 exe 名 / 应用执行别名）但位于受信任安装根之外：
@@ -3527,6 +3538,19 @@ impl PlatformHost for NativePlatformHost {
         }
         #[cfg(target_os = "windows")]
         {
+            if let Ok(exe) = std::env::current_exe() {
+                let expected = format!("\"{}\" --autostart", exe.to_string_lossy());
+                let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+                if let Ok(run_key) =
+                    hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+                {
+                    if let Ok(cur) = run_key.get_value::<String, _>("Qwitch") {
+                        if cur == expected {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
             self.set_launch_at_login(true)
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]

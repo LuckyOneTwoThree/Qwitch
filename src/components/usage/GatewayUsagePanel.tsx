@@ -24,7 +24,7 @@ import { Tooltip } from "../ui/Tooltip";
 import { OverflowMenu } from "../ui/OverflowMenu";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { useStaggerEntrance } from "../ui/gsap";
-import { useFeedback, useOptionalQwitch } from "../../context/QwitchContext";
+import { useOptionalQwitch, useToastActions } from "../../context/QwitchContext";
 import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
 import { useI18n } from "../../i18n";
 import { localizeBackendError } from "../../i18n/backendErrors";
@@ -185,7 +185,7 @@ export function GatewayUsagePanel({
   refreshToken?: number;
 }) {
   const { t, formatNumber } = useI18n();
-  const { showToast } = useFeedback();
+  const { showToast } = useToastActions();
   const qwitchCtx = useOptionalQwitch();
   const apiProviders = useMemo(() => qwitchCtx?.apiProviders ?? [], [qwitchCtx?.apiProviders]);
   const { agentBindings, refreshWorkspace } = usePoolPrototype();

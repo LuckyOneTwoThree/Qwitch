@@ -28,7 +28,7 @@ interface UseLogStoreArgs {
  * 保持 `useQwitch()` 返回契约不变。
  */
 export function useLogStore({ isTauriRuntime, showToast }: UseLogStoreArgs) {
-  const [logsState, setLogsState] = useState<ActionLogItem[]>(
+  const [logsState, setLogsState] = useState<ActionLogItem[]>(() =>
     isTauriRuntime ? [] : getMockLogs()
   );
   const [logScope, setLogScope] = useState<"active" | "archived">("active");

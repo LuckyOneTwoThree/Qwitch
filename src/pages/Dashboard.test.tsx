@@ -23,6 +23,7 @@ vi.mock("../context/QwitchContext", () => ({
   useLogs: () => ctxValue.current,
   useOptionalLogs: () => ctxValue.current,
   useFeedback: () => ctxValue.current,
+  useToastActions: () => ctxValue.current,
   useOptionalQwitch: () => ctxValue.current,
 }));
 const baseCtx: Record<string, unknown> = {

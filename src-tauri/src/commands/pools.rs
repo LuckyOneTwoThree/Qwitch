@@ -880,8 +880,10 @@ pub async fn update_gateway_port_cmd(
         // 重新同步已挂载 Agent 配置端口（单个失败不中断其余 Agent，并汇总回报）
         let ws = build_workspace_state(&db, &master_key, &gateway)?;
         let mut sync_errors: Vec<String> = Vec::new();
+        let mut wired_any = false;
         for b in &ws.agent_bindings {
             if !b.mounted_pool_ids.is_empty() {
+                wired_any = true;
                 if let Err(err) = apply_agent_wiring_for(
                     &db,
                     &master_key,
@@ -899,7 +901,7 @@ pub async fn update_gateway_port_cmd(
                 }
             }
         }
-        if !sync_errors.is_empty() {
+        if !wired_any || !sync_errors.is_empty() {
             return Ok((sync_errors, ws));
         }
         let ws = build_workspace_state(&db, &master_key, &gateway)?;

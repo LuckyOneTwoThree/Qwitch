@@ -22,6 +22,7 @@ vi.mock("../../context/QwitchContext", () => ({
     saveApiProvider: vi.fn(),
   }),
   useFeedback: () => ({ showToast: vi.fn() }),
+  useToastActions: () => ({ showToast: vi.fn() }),
 }));
 
 import { ApiAssetsView } from "./ApiAssetsView";

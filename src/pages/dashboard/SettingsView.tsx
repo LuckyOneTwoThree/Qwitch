@@ -53,7 +53,7 @@ const SETTINGS_TAB_IDS: ReadonlyArray<SettingsTabId> = [
   "plugins",
   "about",
 ];
-import { useFeedback, useQwitch } from "../../context/QwitchContext";
+import { useQwitch, useToastActions } from "../../context/QwitchContext";
 import { UpdateCard } from "../../components/UpdateCard";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { usePoolPrototype } from "../../context/usePoolPrototypeStore";
@@ -344,7 +344,7 @@ export function SettingsView({
     refreshClientStatuses,
     saveAppSettings,
   } = useQwitch();
-  const { showToast } = useFeedback();
+  const { showToast } = useToastActions();
   const { t, resolvedLocale } = useI18n();
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab ?? "general");
   // 展示中的面板与选中的标签分离：标签栏立即响应，内容按「先退后进」编排。

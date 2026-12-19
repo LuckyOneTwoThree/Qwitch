@@ -2512,7 +2512,9 @@ impl QwitchDatabase {
 
         let mut tool_member_by_acc: HashMap<String, String> = HashMap::new();
         let mut tool_slots: Vec<i64> = Vec::new();
+        let mut member_prio_by_id: HashMap<String, i64> = HashMap::with_capacity(all_rows.len());
         for (mid, acc_id, tid, prio) in &all_rows {
+            member_prio_by_id.insert(mid.clone(), *prio);
             if tid == tool_id {
                 tool_member_by_acc.insert(acc_id.clone(), mid.clone());
                 tool_slots.push(*prio);
@@ -2559,7 +2561,8 @@ impl QwitchDatabase {
                         next_prio
                     ],
                 )?;
-                tool_member_by_acc.insert(cand.account_id.clone(), mid);
+                tool_member_by_acc.insert(cand.account_id.clone(), mid.clone());
+                member_prio_by_id.insert(mid, next_prio);
                 tool_slots.push(next_prio);
                 next_prio += 1;
             }
@@ -2569,16 +2572,7 @@ impl QwitchDatabase {
         let mut remaining_accs: Vec<(String, i64)> = tool_member_by_acc
             .iter()
             .map(|(aid, mid)| {
-                let prio = tx
-                    .query_row(
-                        "SELECT priority FROM pool_members WHERE id = ?1",
-                        params![mid],
-                        |r| r.get::<_, i64>(0),
-                    )
-                    .optional()
-                    .ok()
-                    .flatten()
-                    .unwrap_or(i64::MAX);
+                let prio = member_prio_by_id.get(mid).copied().unwrap_or(i64::MAX);
                 (aid.clone(), prio)
             })
             .collect();

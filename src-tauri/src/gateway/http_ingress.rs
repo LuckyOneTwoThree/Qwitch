@@ -1144,19 +1144,27 @@ pub(super) async fn handle_http_connection(
             if let Some(kind) = stream_kind {
                 let mut did_auth_refresh = false;
                 let mut transient_retried = false;
-                let auth_patch_tx = spawn_auth_patch_sink(
-                    Arc::clone(&runtime),
-                    Arc::clone(&db),
-                    master_key,
-                    cand.account_id.clone(),
-                    cand.tool_id.clone(),
-                );
+                let uses_subprocess = crate::plugins::snapshot::global_registry_snapshot()
+                    .is_some_and(|snap| {
+                        snap.records.get(cand.tool_id.as_str()).is_some_and(|r| {
+                            r.manifest.transport == crate::plugins::PluginTransport::Subprocess
+                        })
+                    });
+                let auth_patch_tx = uses_subprocess.then(|| {
+                    spawn_auth_patch_sink(
+                        Arc::clone(&runtime),
+                        Arc::clone(&db),
+                        master_key,
+                        cand.account_id.clone(),
+                        cand.tool_id.clone(),
+                    )
+                });
                 let mut stream_res = send_upstream_stream(
                     cand,
                     &cred,
                     &ir_req,
                     &plan.effective_model,
-                    Some(&auth_patch_tx),
+                    auth_patch_tx.as_ref(),
                 )
                 .await;
                 loop {
@@ -1287,22 +1295,12 @@ pub(super) async fn handle_http_connection(
                                 simulated: false,
                                 attempts: attempts.clone(),
                             };
-                            let trace_for_db = trace.clone();
-                            db_best_effort(&db, "append_routing_trace", move |db| {
-                                db.append_routing_trace(&trace_for_db)
-                            })
-                            .await;
                             let pool_id = pool.id.clone();
                             let failover_success =
                                 trace.status == RoutingTraceStatus::FailoverSuccess;
-                            db_best_effort(&db, "increment_pool_stats", move |db| {
-                                db.increment_pool_stats(
-                                    &pool_id,
-                                    failover_success,
-                                    actual_affinity_hit,
-                                )
-                            })
-                            .await;
+                            // 延后到流结束再合并落库（trace + finalization + pool_stats）：
+                            // 1) 从 TTFT 关键路径移除两次串行 SQLite 写锁等待；
+                            // 2) 中断/失败的流不会提前被计入 pool_stats 成功数。
                             let relay_res = match kind {
                                 StreamKind::Passthrough => {
                                     // 带 tools 的 OpenAI Chat 同协议透传要过一遍文本工具调用护栏：
@@ -1424,6 +1422,14 @@ pub(super) async fn handle_http_connection(
                                         outcome.usage.reasoning,
                                     );
                                     db_best_effort(&db, "finalize_routing_trace", move |db| {
+                                        let _ = db.append_routing_trace(&trace_for_db);
+                                        if final_status != RoutingTraceStatus::Failed {
+                                            let _ = db.increment_pool_stats(
+                                                &pool_id,
+                                                failover_success,
+                                                actual_affinity_hit,
+                                            );
+                                        }
                                         db.finalize_routing_trace(
                                             &trace_for_db,
                                             final_status,
@@ -1456,6 +1462,7 @@ pub(super) async fn handle_http_connection(
                                         &db,
                                         "finalize_routing_trace_io_err",
                                         move |db| {
+                                            let _ = db.append_routing_trace(&trace_for_db);
                                             db.finalize_routing_trace(
                                                 &trace_for_db,
                                                 RoutingTraceStatus::Failed,
@@ -1648,7 +1655,7 @@ pub(super) async fn handle_http_connection(
                                                 &cred,
                                                 &ir_req,
                                                 &plan.effective_model,
-                                                Some(&auth_patch_tx),
+                                                auth_patch_tx.as_ref(),
                                             )
                                             .await;
                                             continue;
@@ -1723,7 +1730,7 @@ pub(super) async fn handle_http_connection(
                                                     &cred,
                                                     &ir_req,
                                                     &plan.effective_model,
-                                                    Some(&auth_patch_tx),
+                                                    auth_patch_tx.as_ref(),
                                                 )
                                                 .await;
                                                 continue;
@@ -1790,7 +1797,7 @@ pub(super) async fn handle_http_connection(
                                     &cred,
                                     &ir_req,
                                     &plan.effective_model,
-                                    Some(&auth_patch_tx),
+                                    auth_patch_tx.as_ref(),
                                 )
                                 .await;
                                 continue;
@@ -1820,7 +1827,7 @@ pub(super) async fn handle_http_connection(
                                 &cred,
                                 &ir_req,
                                 &plan.effective_model,
-                                Some(&auth_patch_tx),
+                                auth_patch_tx.as_ref(),
                             )
                             .await;
                             continue;
@@ -1841,13 +1848,21 @@ pub(super) async fn handle_http_connection(
                 }
                 continue;
             }
-            let auth_patch_tx = spawn_auth_patch_sink(
-                Arc::clone(&runtime),
-                Arc::clone(&db),
-                master_key,
-                cand.account_id.clone(),
-                cand.tool_id.clone(),
-            );
+            let uses_subprocess =
+                crate::plugins::snapshot::global_registry_snapshot().is_some_and(|snap| {
+                    snap.records.get(cand.tool_id.as_str()).is_some_and(|r| {
+                        r.manifest.transport == crate::plugins::PluginTransport::Subprocess
+                    })
+                });
+            let auth_patch_tx = uses_subprocess.then(|| {
+                spawn_auth_patch_sink(
+                    Arc::clone(&runtime),
+                    Arc::clone(&db),
+                    master_key,
+                    cand.account_id.clone(),
+                    cand.tool_id.clone(),
+                )
+            });
             let mut did_auth_refresh = false;
             let mut transient_retried = false;
             let mut auth_refresh_skipped_frozen = false;
@@ -1858,7 +1873,7 @@ pub(super) async fn handle_http_connection(
                     &cred,
                     &ir_req,
                     &plan.effective_model,
-                    Some(&auth_patch_tx),
+                    auth_patch_tx.as_ref(),
                 )
                 .await;
                 // 先还原 2xx 错误体，再判「是否需要单飞刷新」——顺序反了就会漏掉

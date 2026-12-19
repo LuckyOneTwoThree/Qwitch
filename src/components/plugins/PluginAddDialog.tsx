@@ -45,7 +45,7 @@ export function PluginAddDialog({
   busy: boolean;
   installing: boolean;
   onClose: () => void;
-  onAdd: (ids: string[]) => void | Promise<void>;
+  onAdd: (ids: string[]) => void | boolean | Promise<void | boolean>;
   onImportFile: () => void;
   onImportFolder: () => void;
   /** 请求清理某「已移除」插件的残留数据（父组件负责二次确认）。 */
@@ -149,8 +149,10 @@ export function PluginAddDialog({
 
   const confirm = async () => {
     if (selected.size === 0 || busy) return;
-    await onAdd(Array.from(selected));
-    close();
+    const result = await onAdd(Array.from(selected));
+    if (result !== false) {
+      close();
+    }
   };
 
   const renderPluginRow = (plugin: PluginItemDto) => {

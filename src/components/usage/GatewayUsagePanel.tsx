@@ -119,8 +119,11 @@ function ApiPricingRow({
             type="number"
             step="0.01"
             min="0"
-            value={entry.inputPer1m || ""}
-            onChange={(e) => onChange({ ...entry, inputPer1m: Number(e.target.value) || 0 })}
+            value={entry.inputPer1m}
+            onChange={(e) => {
+              const raw = Number(e.target.value);
+              onChange({ ...entry, inputPer1m: Number.isFinite(raw) && raw >= 0 ? raw : 0 });
+            }}
             className="field-input mt-1 w-full"
           />
         </label>
@@ -130,8 +133,11 @@ function ApiPricingRow({
             type="number"
             step="0.01"
             min="0"
-            value={entry.outputPer1m || ""}
-            onChange={(e) => onChange({ ...entry, outputPer1m: Number(e.target.value) || 0 })}
+            value={entry.outputPer1m}
+            onChange={(e) => {
+              const raw = Number(e.target.value);
+              onChange({ ...entry, outputPer1m: Number.isFinite(raw) && raw >= 0 ? raw : 0 });
+            }}
             className="field-input mt-1 w-full"
           />
         </label>
@@ -142,12 +148,18 @@ function ApiPricingRow({
             step="0.01"
             min="0"
             value={entry.cacheReadPer1m ?? ""}
-            onChange={(e) =>
+            onChange={(e) => {
+              const rawStr = e.target.value.trim();
+              if (!rawStr) {
+                onChange({ ...entry, cacheReadPer1m: null });
+                return;
+              }
+              const raw = Number(rawStr);
               onChange({
                 ...entry,
-                cacheReadPer1m: e.target.value ? Number(e.target.value) : null,
-              })
-            }
+                cacheReadPer1m: Number.isFinite(raw) && raw >= 0 ? raw : 0,
+              });
+            }}
             className="field-input mt-1 w-full"
           />
         </label>

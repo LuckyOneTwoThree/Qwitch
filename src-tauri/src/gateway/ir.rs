@@ -266,18 +266,18 @@ pub(crate) fn extract_usage_from_value(v: &Value, protocol: WireProtocolKind) ->
 /// 根据响应 JSON 载荷特征自动判别协议后再提取用量，避免将 Anthropic 的
 /// `input_tokens` 误按 OpenAI 口径扣除 `cache_read` 或漏掉 Responses 的 `/response/usage`。
 pub(crate) fn extract_usage_auto(v: &Value) -> Option<IrUsage> {
+    let is_responses = v.pointer("/response/usage").is_some()
+        || v.get("object").and_then(Value::as_str) == Some("response");
     let is_anthropic = v.pointer("/message/usage").is_some()
         || v.get("type").and_then(Value::as_str) == Some("message")
         || v.pointer("/usage/cache_creation_input_tokens").is_some()
-        || (v.pointer("/usage/input_tokens").is_some()
-            && v.pointer("/usage/prompt_tokens").is_none()
-            && v.pointer("/response/usage").is_none());
+        || (!is_responses
+            && v.pointer("/usage/input_tokens").is_some()
+            && v.pointer("/usage/prompt_tokens").is_none());
 
     let protocol = if is_anthropic {
         WireProtocolKind::AnthropicMessages
-    } else if v.pointer("/response/usage").is_some()
-        || v.get("object").and_then(Value::as_str) == Some("response")
-    {
+    } else if is_responses {
         WireProtocolKind::OpenaiResponses
     } else {
         WireProtocolKind::OpenaiChat
@@ -1751,7 +1751,7 @@ pub fn parse_openai_responses_sse(raw: &str, model: &str) -> Option<IrResponse> 
                         .pointer("/item/call_id")
                         .or_else(|| ev.pointer("/item/id"))
                         .and_then(Value::as_str)
-                        .unwrap_or("call_0")
+                        .unwrap_or("")
                         .to_string();
                     let name = ev
                         .pointer("/item/name")
@@ -1762,9 +1762,14 @@ pub fn parse_openai_responses_sse(raw: &str, model: &str) -> Option<IrResponse> 
                         .pointer("/item/arguments")
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty());
-                    let entry = tool_calls_map
-                        .entry(idx)
-                        .or_insert_with(|| (call_id.clone(), name.clone(), "{}".to_string()));
+                    let entry = tool_calls_map.entry(idx).or_insert_with(|| {
+                        let cid = if call_id.is_empty() {
+                            format!("call_{idx}")
+                        } else {
+                            call_id.clone()
+                        };
+                        (cid, name.clone(), "{}".to_string())
+                    });
                     if !call_id.is_empty() {
                         entry.0 = call_id;
                     }
@@ -1991,7 +1996,8 @@ pub fn to_openai_responses_response(resp: &IrResponse) -> Value {
             "summary": [{ "type": "summary_text", "text": thinking }]
         }));
     }
-    if !resp.text.is_empty() || resp.tool_calls.is_empty() {
+    let has_reasoning = resp.thinking.as_deref().is_some_and(|t| !t.is_empty());
+    if !resp.text.is_empty() || (resp.tool_calls.is_empty() && !has_reasoning) {
         output.push(json!({
             "id": format!("msg_{}", resp.id),
             "type": "message",
@@ -2063,7 +2069,8 @@ pub fn to_openai_chat_sse(resp: &IrResponse) -> String {
         }
     }
 
-    if !resp.text.is_empty() || resp.tool_calls.is_empty() {
+    let has_reasoning = resp.thinking.as_deref().is_some_and(|t| !t.is_empty());
+    if !resp.text.is_empty() || (resp.tool_calls.is_empty() && !has_reasoning) {
         let mut delta = serde_json::Map::new();
         if !sent_role {
             delta.insert("role".into(), json!("assistant"));
@@ -2373,7 +2380,8 @@ pub fn to_openai_responses_sse(resp: &IrResponse) -> String {
         );
         output_index += 1;
     }
-    if !resp.text.is_empty() || resp.tool_calls.is_empty() {
+    let has_reasoning = resp.thinking.as_deref().is_some_and(|t| !t.is_empty());
+    if !resp.text.is_empty() || (resp.tool_calls.is_empty() && !has_reasoning) {
         let msg_id = format!("msg_{}", resp.id);
         push_named_sse(
             &mut out,

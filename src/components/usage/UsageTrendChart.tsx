@@ -102,6 +102,7 @@ export function UsageTrendChart({ buckets, loading = false }: UsageTrendChartPro
    * ResizeObserver 只负责挂载之后的增量变化。
    */
   useLayoutEffect(() => {
+    if (loading) return;
     const el = wrapRef.current;
     if (!el) return;
 
@@ -124,7 +125,7 @@ export function UsageTrendChart({ buckets, loading = false }: UsageTrendChartPro
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [loading]);
 
   const maxTotal = useMemo(
     () =>
@@ -185,14 +186,14 @@ export function UsageTrendChart({ buckets, loading = false }: UsageTrendChartPro
         {
           scaleY: 1,
           duration: 0.32,
-          ease: "cubic-bezier(0.22, 1, 0.36, 1)",
+          ease: "power3.out",
           stagger: { amount: 0.12, from: "start" },
           transformOrigin: "bottom",
           clearProps: "transform",
         }
       );
     },
-    { dependencies: [dataSignature], scope: wrapRef }
+    { dependencies: [dataSignature, width > 0], scope: wrapRef }
   );
 
   /** 浮层落点：靠近右缘翻转到鼠标左侧，垂直方向钳制在图表高度内。 */
@@ -417,7 +418,7 @@ export function UsageTrendChart({ buckets, loading = false }: UsageTrendChartPro
                 <span className="h-2 w-2 shrink-0 rounded-xs bg-viz-input" aria-hidden="true" />
                 {t("usage.legendInput")}
               </span>
-              <span>{formatCompact(hovered.inputTokens)}</span>
+              <span>{formatCompact(hovered.inputTokens + hovered.cacheWriteTokens)}</span>
             </div>
             <div className="flex items-center justify-between gap-3">
               <span className="inline-flex items-center gap-1.5">

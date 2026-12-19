@@ -511,7 +511,7 @@ function isAccountClaimableWithAdapter(
     supportsClaim &&
     acc.status === "active" &&
     acc.hasApiToken !== false &&
-    !(claimRequiresSwitch && acc.hasLocalSnapshot === false) &&
+    !(claimRequiresSwitch && acc.hasLocalSnapshot === false && !acc.isActiveOnClient) &&
     !isManualClaimBlockedByMissingSnapshot(acc) &&
     getEffectiveClaimStatus(acc) === "available"
   );

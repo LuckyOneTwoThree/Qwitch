@@ -764,7 +764,30 @@ pub(super) async fn relay_anthropic_to_openai_chat(
     } else {
         "tool_calls".to_string()
     };
-    let final_chunk = json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{},"finish_reason":finish}],"usage":{"prompt_tokens":st.usage.input.saturating_add(st.usage.cache_read).saturating_add(st.usage.cache_write),"completion_tokens":st.usage.output,"total_tokens":st.usage.total()}});
+    let mut usage_obj = serde_json::Map::new();
+    usage_obj.insert(
+        "prompt_tokens".into(),
+        json!(st
+            .usage
+            .input
+            .saturating_add(st.usage.cache_read)
+            .saturating_add(st.usage.cache_write)),
+    );
+    usage_obj.insert("completion_tokens".into(), json!(st.usage.output));
+    usage_obj.insert("total_tokens".into(), json!(st.usage.total()));
+    if st.usage.cache_read > 0 {
+        usage_obj.insert(
+            "prompt_tokens_details".into(),
+            json!({ "cached_tokens": st.usage.cache_read }),
+        );
+    }
+    if st.usage.reasoning > 0 {
+        usage_obj.insert(
+            "completion_tokens_details".into(),
+            json!({ "reasoning_tokens": st.usage.reasoning }),
+        );
+    }
+    let final_chunk = json!({"id":id,"object":"chat.completion.chunk","created":chrono::Utc::now().timestamp(),"model":model,"choices":[{"index":0,"delta":{},"finish_reason":finish}],"usage":Value::Object(usage_obj)});
     write_sse_frame(stream, None, &final_chunk.to_string()).await?;
     write_sse_frame(stream, None, "[DONE]").await?;
     Ok(StreamOutcome::ok(st.usage).with_timing(st.timing))
@@ -1033,6 +1056,18 @@ pub(super) async fn responses_finish(
     let mut output_index = st.next_output_index;
     st.tools.sort_by_key(|e| e.0);
     responses_emit_tools(st, stream, &mut output_index).await?;
+    let valid_tools: Vec<(String, String, String)> = st
+        .tools
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, _, name, _))| !name.trim().is_empty())
+        .map(|(i, (_oi, c, n, a))| (tool_call_id_or_index(c, i), n.clone(), a.clone()))
+        .collect();
+    let finish_reason = if !valid_tools.is_empty() {
+        "tool_calls".into()
+    } else {
+        st.finish_reason.clone().unwrap_or_else(|| "stop".into())
+    };
     let ir = IrResponse {
         id: st.resp_id.clone(),
         model: model.to_string(),
@@ -1042,17 +1077,8 @@ pub(super) async fn responses_finish(
         } else {
             Some(st.reasoning_text.clone())
         },
-        tool_calls: st
-            .tools
-            .iter()
-            .enumerate()
-            .map(|(i, (_oi, c, n, a))| (tool_call_id_or_index(c, i), n.clone(), a.clone()))
-            .collect(),
-        finish_reason: if !st.tools.is_empty() {
-            "tool_calls".into()
-        } else {
-            st.finish_reason.clone().unwrap_or_else(|| "stop".into())
-        },
+        tool_calls: valid_tools,
+        finish_reason,
         usage: IrUsage {
             input_tokens: st.usage.input,
             output_tokens: st.usage.output,
@@ -1486,8 +1512,16 @@ impl StreamUsage {
         self.cache_write = self.cache_write.max(other.cache_write);
         self.reasoning = self.reasoning.max(other.reasoning);
         self.measured |= other.measured;
-        self.cache_reported |= other.cache_reported;
-        self.cache_unknown |= other.cache_unknown;
+        let other_has_known_cache = other.cache_reported && !other.cache_unknown;
+        if other_has_known_cache {
+            self.cache_reported = true;
+            self.cache_unknown = false;
+        } else {
+            self.cache_reported |= other.cache_reported;
+            if !self.cache_reported {
+                self.cache_unknown |= other.cache_unknown;
+            }
+        }
     }
 }
 

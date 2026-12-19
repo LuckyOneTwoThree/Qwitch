@@ -176,6 +176,7 @@ export function CommandPalette({
       e.preventDefault();
       setActive((i) => (filtered.length ? (i - 1 + filtered.length) % filtered.length : 0));
     } else if (e.key === "Enter") {
+      if (e.target instanceof HTMLButtonElement) return;
       if (e.nativeEvent.isComposing) return;
       e.preventDefault();
       runAt(active);

@@ -85,11 +85,12 @@ export function DoubaoManualClaimModal({
 
   const runVerify = useCallback(async (): Promise<boolean> => {
     if (!accountId || checkingRef.current) return false;
+    const startedAccountId = accountId;
     checkingRef.current = true;
     setChecking(true);
     try {
-      const status = await verifyClaimStatus(accountId);
-      if (!aliveRef.current) return false;
+      const status = await verifyClaimStatus(startedAccountId);
+      if (!aliveRef.current || activeAccountIdRef.current !== startedAccountId) return false;
       if (status === "claimed") {
         setPhase("done");
         return true;
@@ -100,7 +101,7 @@ export function DoubaoManualClaimModal({
       return false;
     } finally {
       checkingRef.current = false;
-      if (aliveRef.current) setChecking(false);
+      if (aliveRef.current && activeAccountIdRef.current === startedAccountId) setChecking(false);
     }
   }, [accountId, verifyClaimStatus]);
 
@@ -130,19 +131,12 @@ export function DoubaoManualClaimModal({
     setPhase("switching");
     try {
       await switchAccountForClaim(account.id);
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || activeAccountIdRef.current !== account.id) return;
+      // 切到等待态后自动启动 5s 轮询，无需再叠一个 8s 定时器重复请求。
+      clearVerifyTimer();
       setPhase("waiting");
       setClientOpened(true);
       setSecondsLeft(POLL_WINDOW_MS / 1000);
-      // 给客户端留出启动时间再开始核验，避免一上来就报「未签到」
-      const startedAccountId = account.id;
-      clearVerifyTimer();
-      verifyTimerRef.current = window.setTimeout(() => {
-        verifyTimerRef.current = null;
-        if (aliveRef.current && activeAccountIdRef.current === startedAccountId) {
-          void runVerify();
-        }
-      }, 8000);
     } catch (err) {
       if (!aliveRef.current) return;
       setError(localizeBackendError(String(err)));

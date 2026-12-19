@@ -170,7 +170,7 @@ impl TextCallGuard {
             // 纯收尾帧或仅含 reasoning_content 的帧：扣住时保留 reasoning_content 并剥离正文/finish_reason
             return if self.holding {
                 let has_reasoning = delta
-                    .and_then(|d| d.get("reasoning_content"))
+                    .and_then(|d| d.get("reasoning_content").or_else(|| d.get("reasoning")))
                     .and_then(Value::as_str)
                     .is_some_and(|s| !s.is_empty());
                 let out = if has_reasoning {

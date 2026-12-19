@@ -38,8 +38,8 @@ export const MOTION = {
  * 但 GSAP 需要字符串形式的 cubic-bezier，用 "cubic-bezier(...)" 直接传。
  */
 export const EASE = {
-  soft: "cubic-bezier(0.22, 1, 0.36, 1)",
-  outFast: "cubic-bezier(0.2, 0.8, 0.2, 1)",
+  soft: "power3.out",
+  outFast: "power2.out",
 } as const;
 
 /**

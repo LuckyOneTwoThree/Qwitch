@@ -105,9 +105,8 @@ export function SegmentedControl({
             data-tab-key={option.value}
             tabIndex={tabIndexFor(option.value)}
             onClick={() => {
-              // focusTab 内部会同时做两件事：把焦点移到该项 + 触发 onSelect。
-              // 这里不要再单独调 onChange——否则一次点击会触发两次回调，
-              // 对「切换即写盘」的场景（如主题/语言选择）意味着重复保存。
+              // 已选中项不重复触发 onSelect，避免主题/语言等「切换即写盘」场景无谓落库。
+              if (option.value === value) return;
               focusTab(option.value);
             }}
             className={`relative z-1 inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${sizeClass.item} ${

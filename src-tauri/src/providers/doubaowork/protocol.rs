@@ -2372,6 +2372,14 @@ async fn relay_doubao_stream_from_peeked(
         return;
     }
 
+    let cleanup_now = |cleanup: Option<(reqwest::Client, DoubaoSessionState, String)>,
+                       cid: Option<String>| {
+        if let Some((client, session, cookie)) = cleanup {
+            if let Some(cid) = cid {
+                spawn_cleanup_conversation(client, session, cookie, cid);
+            }
+        }
+    };
     if !peeked.eof && !state.finished {
         // 工具调用场景下正文要憋到整段结束才能判定（见 ContentGate），这段时间可能
         // 长达数十秒到数分钟。用独立任务定期下发 SSE 注释帧保活。
@@ -2398,6 +2406,7 @@ async fn relay_doubao_stream_from_peeked(
             let chunk = tokio::select! {
                 _ = emitter.tx.closed() => {
                     ping_task.abort();
+                    cleanup_now(cleanup, state.conversation_id.clone());
                     return;
                 }
                 res = tokio::time::timeout(STREAM_IDLE_TIMEOUT, resp.chunk()) => match res {
@@ -2409,6 +2418,7 @@ async fn relay_doubao_stream_from_peeked(
                             ))
                             .await;
                         ping_task.abort();
+                        cleanup_now(cleanup, state.conversation_id.clone());
                         return;
                     }
                     Ok(Ok(Some(chunk))) => chunk,
@@ -2418,6 +2428,7 @@ async fn relay_doubao_stream_from_peeked(
                             .fail(&format!("豆包工作流式传输中断：{}", crate::gateway::format_reqwest_error_chain(e)))
                             .await;
                         ping_task.abort();
+                        cleanup_now(cleanup, state.conversation_id.clone());
                         return;
                     }
                 }
@@ -2443,6 +2454,7 @@ async fn relay_doubao_stream_from_peeked(
                     EventOutcome::Stop => finished_here = true,
                     EventOutcome::Failed | EventOutcome::Moderation => {
                         ping_task.abort();
+                        cleanup_now(cleanup, state.conversation_id.clone());
                         return;
                     }
                 }
@@ -2467,16 +2479,15 @@ async fn relay_doubao_stream_from_peeked(
             .await
             {
                 EventOutcome::Continue | EventOutcome::Stop => {}
-                EventOutcome::Failed | EventOutcome::Moderation => return,
+                EventOutcome::Failed | EventOutcome::Moderation => {
+                    cleanup_now(cleanup, state.conversation_id.clone());
+                    return;
+                }
             }
         }
     }
 
-    if let Some((client, session, cookie)) = cleanup {
-        if let Some(cid) = state.conversation_id.clone() {
-            spawn_cleanup_conversation(client, session, cookie, cid);
-        }
-    }
+    cleanup_now(cleanup, state.conversation_id.clone());
 
     finish_doubao_stream(&emitter, gate, guard, &mut flags).await;
 }

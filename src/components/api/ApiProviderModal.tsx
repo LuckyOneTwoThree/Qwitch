@@ -390,7 +390,8 @@ export function ApiProviderModal({
                     label: o.label,
                   }))}
                   ariaLabel={t("api.fieldProtocol")}
-                  className="h-9 w-full justify-between"
+                  height="h-9"
+                  className="w-full justify-between"
                 />
               </div>
             </div>
@@ -430,7 +431,8 @@ export function ApiProviderModal({
                         : o.label,
                   }))}
                   ariaLabel={t("api.fieldAuthScheme")}
-                  className="h-9 w-full justify-between"
+                  height="h-9"
+                  className="w-full justify-between"
                 />
               </div>
 

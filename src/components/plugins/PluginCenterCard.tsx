@@ -563,8 +563,8 @@ export function PluginCenterCard({
       void persistOrder(direction, nextIds);
     };
 
-  const handleAddMany = async (ids: string[]) => {
-    if (ids.length === 0) return;
+  const handleAddMany = async (ids: string[]): Promise<boolean> => {
+    if (ids.length === 0) return true;
     setBusyId("add");
     try {
       let last: PluginItemDto[] | null = null;
@@ -573,11 +573,13 @@ export function PluginCenterCard({
       }
       if (last) applyList(last);
       onToast(t("plugins.addedManyToast", { count: ids.length }), "success");
+      return true;
     } catch (e) {
       onToast(localizeBackendError(String(e)), "error");
       await loadPlugins();
       // 部分 ID 可能已添加成功，必须通知父级刷新账号模拟器等派生数据。
       onPluginsChanged?.();
+      return false;
     } finally {
       setBusyId(null);
     }

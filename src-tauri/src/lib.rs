@@ -646,6 +646,7 @@ pub fn run() {
                                     let _ = app_ka.emit("qwitch://account-updated", &acc.id);
                                     let _ = app_ka.emit("qwitch://logs-updated", ());
                                     drop(_guard);
+                                    drop(_backup_read_guard);
                                     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                                     continue;
                                 }
@@ -757,8 +758,10 @@ pub fn run() {
                                         code: domain::UnifiedErrorCode::AuthExpired,
                                         message,
                                     }) => {
-                                        failed_until
-                                            .insert(acc.id.clone(), now_inst + retry_backoff);
+                                        failed_until.insert(
+                                            acc.id.clone(),
+                                            std::time::Instant::now() + retry_backoff,
+                                        );
                                         if summary.status != domain::AccountStatus::Expired {
                                             let acc_id_s = acc.id.clone();
                                             let tid_l = summary.tool_id.clone();
@@ -800,7 +803,7 @@ pub fn run() {
                                             .is_none_or(|until| now_inst >= *until);
                                         failed_until.insert(
                                             acc.id.clone(),
-                                            now_inst + retry_backoff_transient,
+                                            std::time::Instant::now() + retry_backoff_transient,
                                         );
                                         if newly_backoff {
                                             // 失败行接键：messageSanitized 落 adapter 中文

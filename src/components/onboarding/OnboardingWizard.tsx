@@ -655,13 +655,12 @@ export function OnboardingWizard({
                 // 原本是「已添加但停用」：add_plugin_cmd 会把 enabled 也置 true，回滚需恢复停用。
                 await invoke("toggle_plugin_cmd", { pluginId: p.id, enabled: false });
               } else {
-                await invoke("remove_plugin_cmd", { pluginId: p.id, purgeData: false });
+                await invoke("remove_plugin_cmd", { pluginId: p.id });
               }
             });
           } else if (!shouldBeActive && currentlyActive) {
             latest = await invoke<PluginItemDto[]>("remove_plugin_cmd", {
               pluginId: p.id,
-              purgeData: false,
             });
             rollbackOps.push(async () => {
               await invoke("add_plugin_cmd", { pluginId: p.id });

@@ -227,6 +227,7 @@ export function ImportBackupModal({
         <Stepper
           current={step}
           onStepClick={(target) => {
+            if (doneResult) return;
             if (target === "file") {
               setPreview(null);
               setDoneResult(null);

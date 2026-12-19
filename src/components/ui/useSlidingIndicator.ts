@@ -42,9 +42,6 @@ export function useSlidingIndicator(
       container.querySelector<HTMLElement>('[aria-pressed="true"]');
 
     if (observerRef.current && observedActiveRef.current !== activeEl) {
-      if (observedActiveRef.current) {
-        observerRef.current.unobserve(observedActiveRef.current);
-      }
       if (activeEl) {
         observerRef.current.observe(activeEl);
       }

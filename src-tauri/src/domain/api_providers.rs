@@ -101,7 +101,15 @@ pub fn build_upstream_endpoint(base_url: &str, protocol: WireProtocolKind) -> St
     if let Some(strict) = trimmed.strip_suffix('#') {
         return strict.trim_end_matches('/').to_string();
     }
-    let base = trimmed.trim_end_matches('/');
+    let (base_no_frag, frag_part) = match trimmed.split_once('#') {
+        Some((b, f)) => (b, Some(f)),
+        None => (trimmed, None),
+    };
+    let (base_no_query, query_part) = match base_no_frag.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (base_no_frag, None),
+    };
+    let base = base_no_query.trim_end_matches('/');
     let path_part = base
         .split_once("://")
         .map(|(_, rest)| rest.split_once('/').map(|(_, p)| p).unwrap_or(""))
@@ -115,11 +123,24 @@ pub fn build_upstream_endpoint(base_url: &str, protocol: WireProtocolKind) -> St
         WireProtocolKind::AnthropicMessages => "messages",
         WireProtocolKind::OpenaiResponses => "responses",
     };
-    if has_version {
+    let mut endpoint = if has_version {
         format!("{base}/{suffix}")
     } else {
         format!("{base}/v1/{suffix}")
+    };
+    if let Some(q) = query_part {
+        if !q.is_empty() {
+            endpoint.push('?');
+            endpoint.push_str(q);
+        }
     }
+    if let Some(f) = frag_part {
+        if !f.is_empty() {
+            endpoint.push('#');
+            endpoint.push_str(f);
+        }
+    }
+    endpoint
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]

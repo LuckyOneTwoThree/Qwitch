@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, Eye, EyeOff, KeyRound, ShieldCheck } from "lucide-react";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "../ui/Modal";
@@ -47,6 +47,31 @@ export function ExportBackupModal({
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setPassphrase("");
+      setConfirmPassphrase("");
+      setRevealed(false);
+      setCopied(false);
+      setError(null);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    }
+  }, [open]);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    },
+    []
+  );
 
   const strength = scorePassphrase(passphrase);
   const mismatch = confirmPassphrase.length > 0 && passphrase !== confirmPassphrase;
@@ -58,7 +83,13 @@ export function ExportBackupModal({
       await navigator.clipboard.writeText(passphrase);
       setCopied(true);
       showToast(t("common.copiedToClipboard"), "success");
-      window.setTimeout(() => setCopied(false), 1600);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1600);
     } catch {
       showToast(t("backup.copyFailed"), "error");
     }

@@ -739,7 +739,7 @@ export function ApiAssetsView({
                             setCopiedEndpointId((prev) => (prev === provider.id ? null : prev));
                           }, 1500);
                         }}
-                        title={t("common.copied")}
+                        title={copiedEndpointId === provider.id ? t("common.copied") : t("common.copy")}
                         aria-label={t("api.endpointLabel")}
                         className="ml-0.5 shrink-0 rounded p-0.5 text-zinc-400 transition hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
                       >

@@ -194,8 +194,14 @@ export function sortLedgerAccounts(
     switch (sort) {
       case "quota-asc":
         return byPct(x, y) || x.band - y.band || x.acc.id.localeCompare(y.acc.id);
-      case "quota-desc":
+      case "quota-desc": {
+        const pa = x.quota.pct;
+        const pb = y.quota.pct;
+        // null（未查额/仅余额/按次计费）在升序与降序下都必须沉底，不能随取反浮到 100% 之上。
+        if (pa === null && pb !== null) return 1;
+        if (pa !== null && pb === null) return -1;
         return -byPct(x, y) || x.band - y.band || x.acc.id.localeCompare(y.acc.id);
+      }
       case "recent":
         return y.syncedAt - x.syncedAt || x.band - y.band || x.acc.id.localeCompare(y.acc.id);
       case "name":

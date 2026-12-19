@@ -406,7 +406,7 @@ export function RoutingTraceView({
           opacity: 1,
           y: 0,
           duration: 0.24,
-          ease: "cubic-bezier(0.22, 1, 0.36, 1)",
+          ease: "power3.out",
           clearProps: "transform,opacity",
         }
       );
@@ -692,7 +692,11 @@ export function RoutingTraceView({
 
             <div className="flex items-center gap-1 text-zinc-600 dark:text-zinc-400">
               <Bot className="h-3 w-3 text-brand-500" aria-hidden="true" />
-              <span>{t("routing.boundAgents", { count: agentBindings.length })}</span>
+              <span>
+                {t("routing.boundAgents", {
+                  count: agentBindings.filter((b) => b.mountedPoolIds.length > 0).length,
+                })}
+              </span>
             </div>
           </div>
         )}

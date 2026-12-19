@@ -153,11 +153,9 @@ describe("OnboardingWizard", () => {
     expect(h.invoke).toHaveBeenCalledWith("add_plugin_cmd", { pluginId: "claude_code" });
     expect(h.invoke).toHaveBeenCalledWith("remove_plugin_cmd", {
       pluginId: "trae_cn",
-      purgeData: false,
     });
     expect(h.invoke).toHaveBeenCalledWith("remove_plugin_cmd", {
       pluginId: "dsh",
-      purgeData: false,
     });
     expect(window.localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("1");
   });
@@ -201,12 +199,10 @@ describe("OnboardingWizard", () => {
     await waitFor(() => {
       expect(h.invoke).toHaveBeenCalledWith("remove_plugin_cmd", {
         pluginId: "codex_sub",
-        purgeData: false,
       });
     });
     expect(h.invoke).toHaveBeenCalledWith("remove_plugin_cmd", {
       pluginId: "github_copilot",
-      purgeData: false,
     });
     expect(onComplete).not.toHaveBeenCalled();
     expect(onToast).toHaveBeenCalledWith(expect.any(String), "error");

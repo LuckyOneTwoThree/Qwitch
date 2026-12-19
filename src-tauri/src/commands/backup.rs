@@ -78,6 +78,7 @@ async fn restore_gateway_if_needed(
     state: &AppState,
     was_running: bool,
 ) -> Result<(), String> {
+    let _ctrl_guard = super::pools::gateway_control_lock().lock().await;
     if !was_running || state.gateway.is_running() {
         return Ok(());
     }
@@ -123,10 +124,14 @@ pub async fn export_encrypted_backup(
     //    多账号并发时更久），无限等待会让导出按钮看起来永久卡死且无任何反馈。
     // 若勾选「导出后冻结旧机」，必须在快照前先停服并在持写锁期间置位冻结，
     // 防止 PBKDF2 加密与写盘窗口内保活/自动刷新/401 刷新消费刚打进备份的一次性 Refresh Token。
-    let was_gateway_running = state.gateway.is_running();
-    if freeze_after_export && was_gateway_running {
-        state.gateway.stop_server_and_wait().await;
-    }
+    let was_gateway_running = {
+        let _ctrl_guard = super::pools::gateway_control_lock().lock().await;
+        let running = state.gateway.is_running();
+        if freeze_after_export && running {
+            state.gateway.stop_server_and_wait().await;
+        }
+        running
+    };
 
     let snapshot_res: Result<(crate::storage::backup::BackupPayload, bool), String> = async {
         let _queue_guard = tokio::time::timeout(
@@ -324,14 +329,18 @@ pub async fn apply_encrypted_backup(
     .await
     .map_err(|e| format!("ERR_BACKUP_TASK_FAILED|{e}"))??;
 
-    let was_gateway_running = state.gateway.is_running();
-    if was_gateway_running {
-        // 与 pools.rs 的池重建同款：等 accept 循环与已接受连接排空（上限 3s）。
-        // 只发同步停止信号的话，in-flight 流式请求仍持旧凭据，可能在导入事务
-        // 进行中/结束后继续写 routing trace 或对已替换账号 bind 凭据。
-        state.gateway.stop_server_and_wait().await;
-        let _ = app.emit("qwitch://pool-workspace-updated", ());
-    }
+    let was_gateway_running = {
+        let _ctrl_guard = super::pools::gateway_control_lock().lock().await;
+        let running = state.gateway.is_running();
+        if running {
+            // 与 pools.rs 的池重建同款：等 accept 循环与已接受连接排空（上限 3s）。
+            // 只发同步停止信号的话，in-flight 流式请求仍持旧凭据，可能在导入事务
+            // 进行中/结束后继续写 routing trace 或对已替换账号 bind 凭据。
+            state.gateway.stop_server_and_wait().await;
+            let _ = app.emit("qwitch://pool-workspace-updated", ());
+        }
+        running
+    };
 
     let db = Arc::clone(&state.db);
     let data_dir = match state.host.qwitch_data_dir() {
@@ -442,6 +451,7 @@ pub async fn apply_encrypted_backup(
     let _ = app.emit("qwitch://pool-workspace-updated", ());
     let _ = app.emit("qwitch://api-providers-updated", ());
     let settings = super::load_app_settings(&state.db);
+    crate::refresh_tray_locale(&app, &settings.locale);
     let _ = app.emit("qwitch://settings-updated", settings);
 
     // 导入前网关在运行：导入事务提交并同步端口后必须重新拉起，否则会静默停摆。

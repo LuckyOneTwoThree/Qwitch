@@ -234,18 +234,19 @@ pub(super) fn auth_expired_reason(tool_id: &str, body: &str) -> String {
             return base;
         }
     }
-    let snippet = redact_secrets(&body.chars().take(160).collect::<String>());
-    snippet
+    let raw_snippet: String = body.chars().take(160 + 256).collect();
+    let snippet = redact_secrets(&raw_snippet);
+    snippet.chars().take(160).collect()
 }
 
 /// 上游错误体 → 可直接进 `RoutingAttempt.detail` / 回给客户端的片段。
 ///
 /// `detail` 会随 `attempts_json` 落进 SQLite 并在观测页展示，同一段文本还会被当作
-/// 失败摘要回给客户端，因此上游原文必须先截断再脱敏。之前只有鉴权失效分支走了
-/// `auth_expired_reason`（内部脱敏），通用 `HttpError` 两处直接切了原文。
+/// 失败摘要回给客户端，因此上游原文必须**先脱敏再截断**（对更宽前缀脱敏后再切到 `take`），
+/// 避免 `sk-...` / `eyJ...` 等长密钥正好落在截断边界处因残余长度 < 16 而绕过脱敏。
 pub(super) fn redact_upstream_body(body: &str, take: usize) -> String {
-    let snippet: String = body.chars().take(take).collect();
-    redact_secrets(&snippet)
+    let wide: String = body.chars().take(take.saturating_add(256)).collect();
+    redact_secrets(&wide).chars().take(take).collect()
 }
 
 /// 上游错误体里常回显请求里的凭据（Bearer、access_token、api_key、JWT、sk- 前缀密钥等）。

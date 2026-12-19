@@ -573,6 +573,27 @@ pub async fn download_and_install_update(
 
     #[cfg(target_os = "windows")]
     {
+        static UPDATE_IN_FLIGHT: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        struct InFlightGuard;
+        impl Drop for InFlightGuard {
+            fn drop(&mut self) {
+                UPDATE_IN_FLIGHT.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        if UPDATE_IN_FLIGHT
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .is_err()
+        {
+            return Err("ERR_UPDATE_ALREADY_DOWNLOADING".into());
+        }
+        let _in_flight_guard = InFlightGuard;
+
         let file_name = sanitize_asset_name(&asset_name)?;
         if !file_name.to_ascii_lowercase().ends_with(".exe") {
             return Err("ERR_UPDATE_ASSET_NOT_INSTALLER".into());
@@ -698,16 +719,16 @@ pub async fn download_and_install_update(
                 match elev_res {
                     Ok(Ok(())) => {}
                     Ok(Err(e2)) => {
-                        let _ = std::fs::remove_file(&path);
+                        let _ = tokio::fs::remove_file(&path).await;
                         return Err(format!("ERR_UPDATE_ELEVATED_LAUNCH_FAILED|{e2}"));
                     }
                     Err(e2) => {
-                        let _ = std::fs::remove_file(&path);
+                        let _ = tokio::fs::remove_file(&path).await;
                         return Err(format!("ERR_UPDATE_ELEVATED_LAUNCH_FAILED|{e2}"));
                     }
                 }
             } else {
-                let _ = std::fs::remove_file(&path);
+                let _ = tokio::fs::remove_file(&path).await;
                 return Err(format!("ERR_UPDATE_INSTALLER_LAUNCH_FAILED|{e}"));
             }
         }

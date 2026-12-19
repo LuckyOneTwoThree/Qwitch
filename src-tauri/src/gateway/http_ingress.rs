@@ -55,6 +55,8 @@ pub(super) const MAX_HEADER_BYTES: usize = 64 * 1024;
 pub(super) const MAX_REQUEST_LINE_BYTES: usize = 8 * 1024;
 pub(super) const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const CONN_READ_TIMEOUT_SECS: u64 = 30;
+/// 整个请求头读取阶段的总时限：逐行超时无法防慢速滴灌（Slowloris）占用连接并发许可。
+pub(super) const HEADER_READ_TOTAL_TIMEOUT_SECS: u64 = 30;
 /// 整个请求体（含 chunked）读取的总时限：逐次读超时只能防单次静默，
 /// 已鉴权的慢速客户端仍可用极慢分片长期占住连接并发许可。
 pub(super) const BODY_READ_TOTAL_TIMEOUT_SECS: u64 = 120;
@@ -136,7 +138,10 @@ pub(super) async fn read_chunked_body(
             Err(ReadLineError::Io(e)) => return Err(e),
         };
         if n == 0 {
-            break;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "unexpected eof while reading chunked request body",
+            ));
         }
         let size_str = size_line.trim().split(';').next().unwrap_or("").trim();
         if size_str.is_empty() {
@@ -162,6 +167,12 @@ pub(super) async fn read_chunked_body(
         tokio::time::timeout(conn_read_timeout(), reader.read_exact(&mut crlf))
             .await
             .map_err(|_| conn_timeout_err())??;
+        if crlf != *b"\r\n" {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid chunk terminator",
+            ));
+        }
     }
     Ok(body)
 }
@@ -217,96 +228,118 @@ pub(super) async fn handle_http_connection(
     let mut seen_transfer_encoding = false;
     let mut sec_fetch_cross_site = false;
     let mut header_bytes = request_line.len();
-    loop {
-        let mut line = String::new();
-        let n = match read_line_capped(&mut reader, MAX_HEADER_BYTES, &mut line).await {
-            Ok(n) => n,
-            Err(ReadLineError::TooLong) => {
-                return write_http_response(
-                    stream_from_reader(reader),
-                    "431 Request Header Fields Too Large",
-                    "application/json",
-                    br#"{"error":"Headers too large"}"#,
-                    &[],
-                )
-                .await;
+    let header_err_resp: Option<(&'static str, &'static [u8])> = match tokio::time::timeout(
+        std::time::Duration::from_secs(HEADER_READ_TOTAL_TIMEOUT_SECS),
+        async {
+            loop {
+                let mut line = String::new();
+                let n = match read_line_capped(&mut reader, MAX_HEADER_BYTES, &mut line).await {
+                    Ok(n) => n,
+                    Err(ReadLineError::TooLong) => {
+                        return Ok(Some((
+                            "431 Request Header Fields Too Large",
+                            br#"{"error":"Headers too large"}"#.as_slice(),
+                        )));
+                    }
+                    Err(ReadLineError::Io(e)) => return Err(e),
+                };
+                if n == 0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "unexpected eof while reading request headers",
+                    ));
+                }
+                header_bytes += n;
+                if header_bytes > MAX_HEADER_BYTES {
+                    return Ok(Some((
+                        "431 Request Header Fields Too Large",
+                        br#"{"error":"Headers too large"}"#.as_slice(),
+                    )));
+                }
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = trimmed.split_once(':') {
+                    // 仅在此处解析单条 header；TE+CL 冲突在循环结束后统一拒为 400。
+                    let key = k.trim().to_ascii_lowercase();
+                    let val = v.trim().to_string();
+                    if key == "host" {
+                        if seen_host {
+                            return Ok(Some((
+                                "400 Bad Request",
+                                br#"{"error":"Duplicate Host header"}"#.as_slice(),
+                            )));
+                        }
+                        seen_host = true;
+                    } else if key == "transfer-encoding" {
+                        if seen_transfer_encoding {
+                            return Ok(Some((
+                                "400 Bad Request",
+                                br#"{"error":"Duplicate Transfer-Encoding header"}"#.as_slice(),
+                            )));
+                        }
+                        seen_transfer_encoding = true;
+                    } else if key == "sec-fetch-site" && val.eq_ignore_ascii_case("cross-site") {
+                        sec_fetch_cross_site = true;
+                    } else if key == "content-length" {
+                        if seen_content_length {
+                            return Ok(Some((
+                                "400 Bad Request",
+                                br#"{"error":"Duplicate Content-Length"}"#.as_slice(),
+                            )));
+                        }
+                        seen_content_length = true;
+                        let Ok(parsed) = val.parse::<usize>() else {
+                            return Ok(Some((
+                                "400 Bad Request",
+                                br#"{"error":"Invalid Content-Length"}"#.as_slice(),
+                            )));
+                        };
+                        content_len = parsed;
+                    }
+                    headers.insert(key, val);
+                }
             }
-            Err(ReadLineError::Io(e)) => return Err(e),
-        };
-        if n == 0 {
-            break;
-        }
-        header_bytes += n;
-        if header_bytes > MAX_HEADER_BYTES {
+            Ok::<_, std::io::Error>(None)
+        },
+    )
+    .await
+    {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(e)) => return Err(e),
+        Err(_) => {
             return write_http_response(
                 stream_from_reader(reader),
-                "431 Request Header Fields Too Large",
+                "408 Request Timeout",
                 "application/json",
-                br#"{"error":"Headers too large"}"#,
+                br#"{"error":"Request headers timeout"}"#,
                 &[],
             )
             .await;
         }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            break;
-        }
-        if let Some((k, v)) = trimmed.split_once(':') {
-            // 仅在此处解析单条 header；TE+CL 冲突在循环结束后统一拒为 400。
-            let key = k.trim().to_ascii_lowercase();
-            let val = v.trim().to_string();
-            if key == "host" {
-                if seen_host {
-                    return write_http_response(
-                        stream_from_reader(reader),
-                        "400 Bad Request",
-                        "application/json",
-                        br#"{"error":"Duplicate Host header"}"#,
-                        &[],
-                    )
-                    .await;
-                }
-                seen_host = true;
-            } else if key == "transfer-encoding" {
-                if seen_transfer_encoding {
-                    return write_http_response(
-                        stream_from_reader(reader),
-                        "400 Bad Request",
-                        "application/json",
-                        br#"{"error":"Duplicate Transfer-Encoding header"}"#,
-                        &[],
-                    )
-                    .await;
-                }
-                seen_transfer_encoding = true;
-            } else if key == "sec-fetch-site" && val.eq_ignore_ascii_case("cross-site") {
-                sec_fetch_cross_site = true;
-            } else if key == "content-length" {
-                if seen_content_length {
-                    return write_http_response(
-                        stream_from_reader(reader),
-                        "400 Bad Request",
-                        "application/json",
-                        br#"{"error":"Duplicate Content-Length"}"#,
-                        &[],
-                    )
-                    .await;
-                }
-                seen_content_length = true;
-                let Ok(parsed) = val.parse::<usize>() else {
-                    return write_http_response(
-                        stream_from_reader(reader),
-                        "400 Bad Request",
-                        "application/json",
-                        br#"{"error":"Invalid Content-Length"}"#,
-                        &[],
-                    )
-                    .await;
-                };
-                content_len = parsed;
-            }
-            headers.insert(key, val);
-        }
+    };
+    if let Some((status, body)) = header_err_resp {
+        return write_http_response(
+            stream_from_reader(reader),
+            status,
+            "application/json",
+            body,
+            &[],
+        )
+        .await;
+    }
+
+    // 防环保护：拒绝带有 X-Qwitch-Hop 的递归自调用（例如自定义 API 资产误配成网关自身地址）。
+    if headers.contains_key("x-qwitch-hop") {
+        return write_http_response(
+            stream_from_reader(reader),
+            "508 Loop Detected",
+            "application/json",
+            br#"{"error":"Recursive gateway loop detected"}"#,
+            &[],
+        )
+        .await;
     }
 
     if seen_transfer_encoding && seen_content_length {
@@ -639,6 +672,21 @@ pub(super) async fn handle_http_connection(
         .await;
     }
 
+    if matches!(
+        path.as_str(),
+        "/v1/messages" | "/v1/responses" | "/v1/responses/compact" | "/v1/chat/completions"
+    ) && method != "POST"
+    {
+        return write_http_response(
+            stream,
+            "405 Method Not Allowed",
+            "application/json",
+            br#"{"error":"Method not allowed; use POST"}"#,
+            &[("Allow", "POST")],
+        )
+        .await;
+    }
+
     let body_json: Value = match serde_json::from_slice(&body_bytes) {
         Ok(v) => v,
         Err(_) => {
@@ -695,9 +743,17 @@ pub(super) async fn handle_http_connection(
                 if caller_agent == Some(TargetAgentId::CodexDesktop)
                     && matches!(path.as_str(), "/v1/responses" | "/v1/responses/compact")
                 {
-                    if let Some(own_auth) =
-                        resolve_codex_own_auth(&path, &headers, auth_token, None)
-                    {
+                    if let Some(own_auth) = {
+                        let path_c = path.clone();
+                        let headers_c = headers.clone();
+                        let auth_tok_c = auth_token.to_string();
+                        tokio::task::spawn_blocking(move || {
+                            resolve_codex_own_auth(&path_c, &headers_c, &auth_tok_c, None)
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    } {
                         let t_start = std::time::Instant::now();
                         match forward_codex_own_signin_request(
                             stream,
@@ -859,19 +915,14 @@ pub(super) async fn handle_http_connection(
     // Agent 客户端（Claude Code / Codex / opencode 等）把 5xx 当致命错误直接终止会话，
     // 一次 15s~60s 的冷却会被放大成一条可见报错 + 用户手动重试。把它变成「慢一点但成功」。
     let mut cooldown_retry_after_secs: Option<u64> = None;
-    if plan.candidates.is_empty()
-        && !plan.skipped_attempts.iter().any(|a| {
-            matches!(
-                a.outcome,
-                RoutingAttemptOutcome::SkippedActive | RoutingAttemptOutcome::SkippedIncompatible
-            )
-        })
-    {
-        if let Some(until) = crate::gateway::scheduler::next_available_at(
+    if plan.candidates.is_empty() {
+        if let Some(until) = crate::gateway::scheduler::next_available_at_with_context(
             &pool,
             &plan.effective_model,
             &cooldowns,
             now,
+            req_features.has_tools,
+            Some(&running_clients),
         ) {
             let wait_ms = (until - now).max(0) as u64;
             if wait_ms <= COOLDOWN_GRACE_MS {
@@ -908,11 +959,13 @@ pub(super) async fn handle_http_connection(
                 // 等过一轮仍无候选：把新的恢复时间告诉客户端，避免它盲目重试
                 let now_after = chrono::Utc::now().timestamp_millis();
                 let snapshot = runtime.cooldown_snapshot();
-                if let Some(until) = crate::gateway::scheduler::next_available_at(
+                if let Some(until) = crate::gateway::scheduler::next_available_at_with_context(
                     &pool,
                     &plan.effective_model,
                     &snapshot,
                     now_after,
+                    req_features.has_tools,
+                    Some(&running_clients),
                 ) {
                     cooldown_retry_after_secs =
                         Some(((until - now_after).max(0) as u64).div_ceil(1000).max(1));
@@ -1322,7 +1375,26 @@ pub(super) async fn handle_http_connection(
                                             ));
                                             last.outcome = RoutingAttemptOutcome::HttpError;
                                         }
-                                        if is_account_unusable_message(reason) {
+                                        if is_concurrency_limit_response(200, reason) {
+                                            let is_session_cap = is_session_cap_body(reason);
+                                            let cool_sec = rate_limit_cooldown_secs(
+                                                &pool,
+                                                &cand.tool_id,
+                                                is_session_cap,
+                                            );
+                                            runtime.set_member_cooldown(
+                                                &cand.account_id,
+                                                chrono::Utc::now().timestamp_millis()
+                                                    + (cool_sec as i64) * 1000,
+                                            );
+                                        } else if is_risk_challenge_response(200, reason) {
+                                            let cool_sec = pool.cooldown_seconds.max(60);
+                                            runtime.set_member_cooldown(
+                                                &cand.account_id,
+                                                chrono::Utc::now().timestamp_millis()
+                                                    + (cool_sec as i64) * 1000,
+                                            );
+                                        } else if is_account_unusable_message(reason) {
                                             cool_unusable_account(&runtime, &db, cand, reason)
                                                 .await;
                                         }
@@ -1483,12 +1555,26 @@ pub(super) async fn handle_http_connection(
                                     && pool.auto_refresh_on_401
                                     && !crate::domain::is_api_provider_tool_id(&cand.tool_id)
                                     && cand.tool_id != "custom_api_key"
-                                    && !db_call(&db, |db| {
+                                {
+                                    if db_call(&db, |db| {
                                         Ok::<_, String>(crate::commands::is_migration_frozen(db))
                                     })
                                     .await
                                     .unwrap_or(false)
-                                {
+                                    {
+                                        attempts.push(RoutingAttempt {
+                                            account_label: cand.label.clone(),
+                                            tool_id: cand.tool_id.clone(),
+                                            model: plan.effective_model.clone(),
+                                            tier: Some(cand.tier),
+                                            outcome: RoutingAttemptOutcome::HttpError,
+                                            latency_ms: t_hop.elapsed().as_millis() as u64,
+                                            detail: format!(
+                                                "ERR_MIGRATION_FROZEN|HTTP {code} auth refresh skipped"
+                                            ),
+                                        });
+                                        break;
+                                    }
                                     did_auth_refresh = true;
                                     if let Some(adapter) =
                                         crate::plugins::global_tool_adapter(&cand.tool_id)
@@ -1785,12 +1871,16 @@ pub(super) async fn handle_http_connection(
                         && pool.auto_refresh_on_401
                         && !crate::domain::is_api_provider_tool_id(&cand.tool_id)
                         && cand.tool_id != "custom_api_key"
-                        && !db_call(&db, |db| {
+                    {
+                        if db_call(&db, |db| {
                             Ok::<_, String>(crate::commands::is_migration_frozen(db))
                         })
                         .await
                         .unwrap_or(false)
-                    {
+                        {
+                            auth_refresh_skipped_frozen = true;
+                            break Ok((code, body_txt.clone()));
+                        }
                         did_auth_refresh = true;
                         if let Some(adapter) = crate::plugins::global_tool_adapter(&cand.tool_id) {
                             // 锁序：先 backup_rwlock.read() 再 refresh_lock（与批量任务/备份一致）。

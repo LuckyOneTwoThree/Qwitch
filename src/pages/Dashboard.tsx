@@ -791,10 +791,16 @@ export function Dashboard({
     });
   }, [accounts]);
 
+  const prevLogScopeRef = useRef(logScope);
   useEffect(() => {
     setSelectedLogIds([]);
     setConfirmLogAction(null);
-    mainScrollRef.current?.scrollTo({ top: 0 });
+    if (prevLogScopeRef.current !== logScope) {
+      prevLogScopeRef.current = logScope;
+      if (nav === "logs") {
+        mainScrollRef.current?.scrollTo({ top: 0 });
+      }
+    }
   }, [logScope, nav]);
 
   const filteredLogs = useMemo(() => {

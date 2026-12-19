@@ -239,7 +239,8 @@ pub(crate) async fn send_standard_http_stream(
     let mut req = client
         .post(&url)
         .json(&body)
-        .header("Accept", "text/event-stream");
+        .header("Accept", "text/event-stream")
+        .header("X-Qwitch-Hop", "1");
     req = apply_standard_http_auth(req, protocol, &token, &opts);
     for (k, v) in opts.plugin_headers {
         if !k.trim().is_empty()

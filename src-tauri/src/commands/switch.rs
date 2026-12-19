@@ -301,6 +301,7 @@ pub(crate) async fn perform_switch_core(
                                     reclaim_failure("ERR_MIGRATION_FROZEN".into());
                                     drop(_reclaim_guard);
                                     drop(_backup_read_guard);
+                                    let _ = host.launch_client(&exe, &[]);
                                     return Err("ERR_MIGRATION_FROZEN".into());
                                 }
                                 match db.get_account_credential(master_key, &outgoing_id) {
@@ -418,6 +419,7 @@ pub(crate) async fn perform_switch_core(
                                 reclaim_failure("ERR_MIGRATION_FROZEN".into());
                                 drop(_reclaim_guard);
                                 drop(_backup_read_guard);
+                                let _ = host.launch_client(&exe, &[]);
                                 return Err("ERR_MIGRATION_FROZEN".into());
                             }
                             match db.get_account_credential(master_key, &outgoing_id) {

@@ -250,11 +250,9 @@ async fn stop_mac_sidecar_processes(names: &[&str], budget_ms: u64) {
         let is_alive = || {
             let args = build_args(None);
             async move {
-                tokio::process::Command::new("pgrep")
-                    .args(&args)
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
+                let mut cmd = tokio::process::Command::new("pgrep");
+                cmd.args(&args).stdout(Stdio::null()).stderr(Stdio::null());
+                wait_status_with_timeout(cmd, Duration::from_secs(3))
                     .await
                     .map(|s| s.success())
                     .unwrap_or(false)
@@ -264,22 +262,22 @@ async fn stop_mac_sidecar_processes(names: &[&str], budget_ms: u64) {
             continue;
         }
         let term_args = build_args(Some("-TERM"));
-        let _ = tokio::process::Command::new("pkill")
+        let mut term_cmd = tokio::process::Command::new("pkill");
+        term_cmd
             .args(&term_args)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
+            .stderr(Stdio::null());
+        let _ = wait_status_with_timeout(term_cmd, Duration::from_secs(5)).await;
         let deadline = Instant::now() + Duration::from_millis(budget_ms.max(500));
         while is_alive().await {
             if Instant::now() >= deadline {
                 let kill_args = build_args(Some("-KILL"));
-                let _ = tokio::process::Command::new("pkill")
+                let mut kill_cmd = tokio::process::Command::new("pkill");
+                kill_cmd
                     .args(&kill_args)
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .await;
+                    .stderr(Stdio::null());
+                let _ = wait_status_with_timeout(kill_cmd, Duration::from_secs(5)).await;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1486,13 +1484,21 @@ fn windows_store_alias_target_supported(alias: &Path, exe_names: &[&str]) -> boo
     let Some(target) = windows_app_exec_alias_target(alias) else {
         return false;
     };
+    if target
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
     let Some(program_files) = std::env::var_os("ProgramFiles").map(PathBuf::from) else {
         return false;
     };
-    if !windows_path_starts_with_ci(&target, &program_files.join("WindowsApps")) {
+    let canonical_target = std::fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
+    let target_to_check = strip_windows_verbatim_prefix(&canonical_target);
+    if !windows_path_starts_with_ci(&target_to_check, &program_files.join("WindowsApps")) {
         return false;
     }
-    target
+    target_to_check
         .file_name()
         .and_then(|n| n.to_str())
         .map(|name| {
@@ -2040,6 +2046,12 @@ impl NativePlatformHost {
     fn is_macos_proc_running(proc_name: &str) -> Result<RunningState, HostError> {
         if proc_name.len() <= 15 {
             let mut cmd = Command::new("pgrep");
+            if let Ok(user) = std::env::var("USER") {
+                let u = user.trim();
+                if !u.is_empty() {
+                    cmd.args(["-u", u]);
+                }
+            }
             cmd.args(["-x", proc_name])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
@@ -2054,6 +2066,12 @@ impl NativePlatformHost {
         }
         let needle = format!("/Contents/MacOS/{}", escape_pgrep_regex(proc_name));
         let mut cmd = Command::new("pgrep");
+        if let Ok(user) = std::env::var("USER") {
+            let u = user.trim();
+            if !u.is_empty() {
+                cmd.args(["-u", u]);
+            }
+        }
         cmd.args(["-f", &needle])
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -2067,6 +2085,12 @@ impl NativePlatformHost {
         }
         let prefix: String = proc_name.chars().take(15).collect();
         let mut fallback = Command::new("pgrep");
+        if let Ok(user) = std::env::var("USER") {
+            let u = user.trim();
+            if !u.is_empty() {
+                fallback.args(["-u", u]);
+            }
+        }
         fallback
             .args(["-x", &prefix])
             .stdout(Stdio::piped())
@@ -2254,10 +2278,29 @@ impl NativePlatformHost {
     fn is_macos_bundle_process_present(app_name: &str) -> bool {
         let bundle_needle = format!("/{}/Contents/MacOS/", escape_pgrep_regex(app_name));
         let mut cmd = Command::new("pgrep");
-        cmd.args(["-f", &bundle_needle])
-            .stdout(Stdio::null())
+        if let Ok(user) = std::env::var("USER") {
+            let u = user.trim();
+            if !u.is_empty() {
+                cmd.args(["-u", u]);
+            }
+        }
+        cmd.args(["-af", &bundle_needle])
+            .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        run_command_with_timeout(cmd, Duration::from_secs(5)).is_ok_and(|out| out.status.success())
+        let Ok(out) = run_command_with_timeout(cmd, Duration::from_secs(5)) else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        // 排除浏览器扩展拉起的 native-messaging-host 辅助进程，避免切号启动崩溃时误判存活跳过回滚。
+        String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+            let trimmed = line.trim();
+            !trimmed.is_empty()
+                && !trimmed
+                    .to_ascii_lowercase()
+                    .contains("native-messaging-host")
+        })
     }
 
     /// 判断 Electron 系 macOS 应用的**主进程**是否在运行（三态）。
@@ -2447,11 +2490,18 @@ impl NativePlatformHost {
         std::fs::create_dir_all(dst)?;
         for entry in std::fs::read_dir(src)? {
             let entry = entry?;
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            // 不跟随符号链接，避免迁移目录中存在循环链接导致栈溢出。
+            if ft.is_symlink() {
+                continue;
+            }
             let src_path = entry.path();
             let dst_path = dst.join(entry.file_name());
-            if src_path.is_dir() {
+            if ft.is_dir() {
                 Self::copy_dir_recursive(&src_path, &dst_path)?;
-            } else if src_path.is_file() {
+            } else if ft.is_file() {
                 let _ = std::fs::copy(&src_path, &dst_path);
             }
         }
@@ -3268,12 +3318,10 @@ impl PlatformHost for NativePlatformHost {
             for exe in &primary_names {
                 let mut cmd = tokio::process::Command::new("taskkill");
                 hide_console_tokio(&mut cmd);
-                let _ = cmd
-                    .args(["/F", "/T", "/IM", exe])
+                cmd.args(["/F", "/T", "/IM", exe])
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .await;
+                    .stderr(Stdio::null());
+                let _ = wait_status_with_timeout(cmd, Duration::from_secs(5)).await;
             }
         }
         if wait_until_stopped(&primary_names, &proc_names, 2000).await? {

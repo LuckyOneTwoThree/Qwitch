@@ -397,7 +397,7 @@ impl QwitchDatabase {
     }
 
     fn init_schema(&self) -> Result<(), StorageError> {
-        let conn = self.conn();
+        let mut conn = self.conn();
         let prior_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         conn.execute_batch(
             "
@@ -778,7 +778,7 @@ impl QwitchDatabase {
             &conn,
             "ALTER TABLE gateway_usage_daily ADD COLUMN cache_unknown_tokens INTEGER NOT NULL DEFAULT 0",
         )?;
-        usage::backfill_usage_daily_from_logs(&conn)?;
+        usage::backfill_usage_daily_from_logs(&mut conn)?;
         // 豆包「设备每日一次 / 当日被拒」标记已废弃：官方规则是按账号每天一次，
         // 这两类 key（`doubaowork_claim_reject:<id>` 与
         // `daily_claim_device_limit:doubaowork:*`）不再有任何读取点。
@@ -1228,8 +1228,11 @@ impl QwitchDatabase {
         };
         let account_name = (!new_default.is_empty()).then_some(new_default);
 
-        let (label_key, label_params) =
-            auto_label_meta(&effective_label, &merged.tool_id, label_was_auto);
+        let (label_key, label_params) = auto_label_meta(
+            &effective_label,
+            &merged.tool_id,
+            label_was_auto && label_override.is_none(),
+        );
 
         let status_sql = if incoming_has_token {
             "CASE WHEN status = 'disabled' THEN 'disabled' ELSE 'active' END"
@@ -1649,7 +1652,7 @@ impl QwitchDatabase {
             return Ok(());
         }
 
-        let updates: Vec<(String, String)> = {
+        let (updates, failed_any): (Vec<(String, String)>, bool) = {
             let conn = self.conn();
             let mut stmt =
                 conn.prepare("SELECT id, tool_id, uid_hash, encrypted_credential FROM accounts")?;
@@ -1665,6 +1668,7 @@ impl QwitchDatabase {
                 .collect::<Result<Vec<_>, _>>()?;
 
             let mut updates = Vec::new();
+            let mut failed_any = false;
             for (id, tool_id, stored_hash, blob) in rows {
                 let env = match crypto::decrypt_credential(
                     master_key,
@@ -1672,15 +1676,18 @@ impl QwitchDatabase {
                     &blob,
                 ) {
                     Ok(env) => env,
-                    // 无法解密的密文保持原样，交由主密钥校验/恢复流程处理
-                    Err(_) => continue,
+                    // 无法解密的密文保持原样，且不写完成标记，待恢复/主密钥就绪后重试。
+                    Err(_) => {
+                        failed_any = true;
+                        continue;
+                    }
                 };
                 let new_hash = crypto::compute_uid_hash_hmac(master_key, &tool_id, &env.uid);
                 if stored_hash != new_hash {
                     updates.push((id, new_hash));
                 }
             }
-            updates
+            (updates, failed_any)
         };
 
         if !updates.is_empty() {
@@ -1694,7 +1701,9 @@ impl QwitchDatabase {
             }
             tx.commit()?;
         }
-        self.set_setting(FLAG, ALGO)?;
+        if !failed_any {
+            self.set_setting(FLAG, ALGO)?;
+        }
         Ok(())
     }
 

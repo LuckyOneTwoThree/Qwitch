@@ -694,7 +694,8 @@ impl CodeArtsAdapter {
             }
             return Err(map_http_status(status, context));
         }
-        resp.json::<Value>()
+        let json: Value = resp
+            .json::<Value>()
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
@@ -702,7 +703,57 @@ impl CodeArtsAdapter {
                     "ERR_CODEARTS_PARSE_CONTEXT_FAILED|{context} / {}",
                     e.without_url()
                 ),
-            })
+            })?;
+        // 部分业务接口返回 HTTP 200 但 JSON 内携带失败标记（如 success:false 或非 0/200 业务码）
+        if json.get("success").and_then(Value::as_bool) == Some(false) {
+            let msg = json
+                .get("message")
+                .or_else(|| json.get("msg"))
+                .or_else(|| json.get("error_msg"))
+                .and_then(Value::as_str)
+                .unwrap_or("business error");
+            return Err(AdapterError::Unified {
+                code: UnifiedErrorCode::NetworkError,
+                message: format!("ERR_CODEARTS_BUSINESS_FAILED|{context} / {msg}"),
+            });
+        }
+        if let Some(code_str) = json
+            .get("error_code")
+            .or_else(|| json.get("errorCode"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let lower = code_str.to_ascii_lowercase();
+            let err_code = if lower.contains("apig.0602") || lower.contains("apig.0301") {
+                UnifiedErrorCode::AuthExpired
+            } else {
+                UnifiedErrorCode::NetworkError
+            };
+            let msg = json
+                .get("error_msg")
+                .or_else(|| json.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or(code_str);
+            return Err(AdapterError::Unified {
+                code: err_code,
+                message: format!("ERR_CODEARTS_BUSINESS_FAILED|{context} / {code_str} / {msg}"),
+            });
+        }
+        if let Some(code_num) = json.get("code").and_then(Value::as_i64) {
+            if code_num != 0 && code_num != 200 {
+                let msg = json
+                    .get("message")
+                    .or_else(|| json.get("msg"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("business error");
+                return Err(AdapterError::Unified {
+                    code: UnifiedErrorCode::NetworkError,
+                    message: format!("ERR_CODEARTS_BUSINESS_FAILED|{context} / {code_num} / {msg}"),
+                });
+            }
+        }
+        Ok(json)
     }
 
     /// 发起一次带签名（含 body 哈希）的 POST JSON 请求。
@@ -811,7 +862,8 @@ impl CodeArtsAdapter {
             }
             return Err(map_http_status(status, context));
         }
-        resp.json::<Value>()
+        let json: Value = resp
+            .json::<Value>()
             .await
             .map_err(|e| AdapterError::Unified {
                 code: UnifiedErrorCode::NetworkError,
@@ -819,7 +871,57 @@ impl CodeArtsAdapter {
                     "ERR_CODEARTS_PARSE_CONTEXT_FAILED|{context} / {}",
                     e.without_url()
                 ),
-            })
+            })?;
+        // 部分业务接口返回 HTTP 200 但 JSON 内携带失败标记（如 success:false 或非 0/200 业务码）
+        if json.get("success").and_then(Value::as_bool) == Some(false) {
+            let msg = json
+                .get("message")
+                .or_else(|| json.get("msg"))
+                .or_else(|| json.get("error_msg"))
+                .and_then(Value::as_str)
+                .unwrap_or("business error");
+            return Err(AdapterError::Unified {
+                code: UnifiedErrorCode::NetworkError,
+                message: format!("ERR_CODEARTS_BUSINESS_FAILED|{context} / {msg}"),
+            });
+        }
+        if let Some(code_str) = json
+            .get("error_code")
+            .or_else(|| json.get("errorCode"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let lower = code_str.to_ascii_lowercase();
+            let err_code = if lower.contains("apig.0602") || lower.contains("apig.0301") {
+                UnifiedErrorCode::AuthExpired
+            } else {
+                UnifiedErrorCode::NetworkError
+            };
+            let msg = json
+                .get("error_msg")
+                .or_else(|| json.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or(code_str);
+            return Err(AdapterError::Unified {
+                code: err_code,
+                message: format!("ERR_CODEARTS_BUSINESS_FAILED|{context} / {code_str} / {msg}"),
+            });
+        }
+        if let Some(code_num) = json.get("code").and_then(Value::as_i64) {
+            if code_num != 0 && code_num != 200 {
+                let msg = json
+                    .get("message")
+                    .or_else(|| json.get("msg"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("business error");
+                return Err(AdapterError::Unified {
+                    code: UnifiedErrorCode::NetworkError,
+                    message: format!("ERR_CODEARTS_BUSINESS_FAILED|{context} / {code_num} / {msg}"),
+                });
+            }
+        }
+        Ok(json)
     }
 
     /// 福利/活动接口的公共签名头（`Agent-Type: PromptCenter` + `X-Language: zh-cn`）。
@@ -1513,8 +1615,17 @@ impl CodeArtsAdapter {
             extra.get(EXTRA_DOMAIN_ID).map(String::as_str),
         )?;
         // 记录本次成功续期时刻：expires_at 未知时的节流依据（见上方跳过逻辑）
-        if let crate::domain::CredentialPayload::Token { extra, .. } = &mut updated.payload {
-            extra.insert(EXTRA_LAST_STS_REFRESH_MS.to_string(), now_ms.to_string());
+        // 同时保留原凭据里的 session_snapshot_b64 等切号快照字段，避免续期后丢失桌面切号能力。
+        if let crate::domain::CredentialPayload::Token {
+            extra: new_extra, ..
+        } = &mut updated.payload
+        {
+            if let Some(snap) = extra.get(EXTRA_SESSION_SNAPSHOT) {
+                if !snap.trim().is_empty() {
+                    new_extra.insert(EXTRA_SESSION_SNAPSHOT.to_string(), snap.clone());
+                }
+            }
+            new_extra.insert(EXTRA_LAST_STS_REFRESH_MS.to_string(), now_ms.to_string());
         }
         Ok(Some(updated))
     }

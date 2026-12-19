@@ -782,6 +782,7 @@ export function PoolPrototypeProvider({
   const modelWriteGenRef = useRef<Map<string, number>>(new Map());
   const modelFlushPromiseRef = useRef<Promise<void>>(Promise.resolve());
   const modelWriteTimerRef = useRef<number | null>(null);
+  const scheduleWriteChainRef = useRef<Map<string, Promise<void>>>(new Map());
   // 抑制「本次命令自己触发的重复刷新」，只吞自己那一次事件（见 eventRefreshGuard）
   const selfEventGuardRef = useRef<SelfEventGuard>(EMPTY_GUARD);
   const gatewayBusyRef = useRef(false);
@@ -1009,6 +1010,11 @@ export function PoolPrototypeProvider({
           ? `plan:${write.poolId}:${write.toolId}`
           : `${write.agentId}:${write.toolId}`;
       pendingModelWritesRef.current.set(key, write);
+      // 显式登记代际号键，确保 deletePool / clearPlanConfig 遍历 modelWriteGenRef.keys() 时
+      // 也能作废已经弹出正在 in-flight 的写入。
+      if (!modelWriteGenRef.current.has(key)) {
+        modelWriteGenRef.current.set(key, 0);
+      }
       if (modelWriteTimerRef.current !== null) {
         window.clearTimeout(modelWriteTimerRef.current);
       }
@@ -1102,9 +1108,11 @@ export function PoolPrototypeProvider({
         document.visibilityState === "visible"
       ) {
         trayFlushing = true;
+        // 发起请求前先清脏标记；刷新期间若有新事件到来会再次置位，避免旧响应完成后吞掉新脏标记。
+        trayDirty = false;
         void refreshWorkspace().then((applied) => {
           trayFlushing = false;
-          if (applied) trayDirty = false;
+          if (!applied) trayDirty = true;
         });
       }
     };
@@ -2992,18 +3000,24 @@ export function PoolPrototypeProvider({
         notify(toastMsg, "success");
       }
 
-      void (async () => {
-        await flushModelWrites();
-        await syncWorkspaceCommand("update_plan_tool_schedule_cmd", {
-          poolId,
-          toolId,
-          orderedAccountIds: orderedAccIds,
-          enabledAccountIds: enabledAccIds,
-          strategy: patch?.strategy ?? null,
-          skipActiveClientAccount: patch?.skipActiveClientAccount ?? null,
-          cooldownSeconds: patch?.cooldownSeconds ?? null,
+      const schedKey = `${poolId}:${toolId}`;
+      const prevChain = scheduleWriteChainRef.current.get(schedKey) ?? Promise.resolve();
+      const nextChain = prevChain
+        .catch(() => {})
+        .then(async () => {
+          await flushModelWrites();
+          await syncWorkspaceCommand("update_plan_tool_schedule_cmd", {
+            poolId,
+            toolId,
+            orderedAccountIds: orderedAccIds,
+            enabledAccountIds: enabledAccIds,
+            strategy: patch?.strategy ?? null,
+            skipActiveClientAccount: patch?.skipActiveClientAccount ?? null,
+            cooldownSeconds: patch?.cooldownSeconds ?? null,
+          });
         });
-      })();
+      scheduleWriteChainRef.current.set(schedKey, nextChain);
+      void nextChain;
     },
     [flushModelWrites, materializePoolCandidates, notify, syncWorkspaceCommand]
   );

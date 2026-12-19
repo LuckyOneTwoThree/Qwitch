@@ -275,7 +275,7 @@ pub(crate) async fn call_standard_http_buffered(
             to_upstream_openai_chat_body(ir_req, &wire_model, false, thinking.chat_effort)
         }
     };
-    let mut req = client.post(&url).json(&body);
+    let mut req = client.post(&url).json(&body).header("X-Qwitch-Hop", "1");
     req = apply_standard_http_auth(req, protocol, &token, &opts);
     for (k, v) in opts.plugin_headers {
         if !k.trim().is_empty()

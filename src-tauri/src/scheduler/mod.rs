@@ -356,6 +356,23 @@ impl AntiRiskScheduler {
                         .get_account_credential(master_key, &summary.id)
                         .map(|(_, latest)| latest)
                         .unwrap_or_else(|_| cred.clone());
+                    // 拿锁期间若已有并发任务完成刷新（凭据变化），直接复用新凭据重试查额，
+                    // 避免对轮换型 Refresh Token 发起第二次无效/有害刷新。
+                    let already_refreshed = serde_json::to_value(&latest_cred).ok()
+                        != serde_json::to_value(&*cred).ok();
+                    if already_refreshed {
+                        match adapter.inspect_quota(&latest_cred).await {
+                            Ok(q) => {
+                                *cred = latest_cred;
+                                return Ok(q);
+                            }
+                            Err(AdapterError::Unified {
+                                code: UnifiedErrorCode::AuthExpired,
+                                ..
+                            }) => {}
+                            Err(retry_err) => return Err(retry_err),
+                        }
+                    }
                     match adapter.force_refresh_credential(&latest_cred).await {
                         Ok(Some(refreshed)) => {
                             if let Err(e) = db.bind_account_credential(

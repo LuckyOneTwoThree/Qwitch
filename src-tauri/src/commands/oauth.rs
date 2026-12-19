@@ -1609,11 +1609,21 @@ pub async fn start_webview_oauth(
                         || app_handle.get_webview_window(&win_label).is_none()
                     {
                         let _ = session.child.start_kill();
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(3),
+                            session.child.wait(),
+                        )
+                        .await;
                         ClaudeSubAdapter::cleanup_isolated_dir(&session.config_dir);
                         break;
                     }
                     if tokio::time::Instant::now() >= deadline {
                         let _ = session.child.start_kill();
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(3),
+                            session.child.wait(),
+                        )
+                        .await;
                         ClaudeSubAdapter::cleanup_isolated_dir(&session.config_dir);
                         if flow_seq.load(Ordering::SeqCst) == flow_id {
                             let _ = app_handle.emit(
@@ -1687,6 +1697,11 @@ pub async fn start_webview_oauth(
                         }
                         Err(err) => {
                             let _ = session.child.start_kill();
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_secs(3),
+                                session.child.wait(),
+                            )
+                            .await;
                             ClaudeSubAdapter::cleanup_isolated_dir(&session.config_dir);
                             if flow_seq.load(Ordering::SeqCst) == flow_id {
                                 let _ = app_handle.emit(

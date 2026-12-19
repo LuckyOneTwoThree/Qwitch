@@ -3896,14 +3896,14 @@ mod tests {
 
         // 清掉回填标记并清空日聚合，再执行一次回填：模拟轨迹不得进入用量账本。
         {
-            let conn = db.conn.lock().unwrap();
+            let mut conn = db.conn.lock().unwrap();
             conn.execute("DELETE FROM gateway_usage_daily", []).unwrap();
             conn.execute(
                 "DELETE FROM app_settings WHERE key = 'storage.usage_daily_backfilled'",
                 [],
             )
             .unwrap();
-            crate::storage::usage::backfill_usage_daily_from_logs(&conn).unwrap();
+            crate::storage::usage::backfill_usage_daily_from_logs(&mut conn).unwrap();
             let daily_count: i64 = conn
                 .query_row("SELECT COUNT(*) FROM gateway_usage_daily", [], |r| r.get(0))
                 .unwrap();

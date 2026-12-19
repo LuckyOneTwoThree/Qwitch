@@ -139,12 +139,19 @@ pub fn validate_declarative_config_path(raw: &str) -> Result<(), String> {
     }
     let rest_lower = rest_normalized.to_ascii_lowercase();
     let norm_lower = format!("{}{}", prefix.to_ascii_lowercase(), rest_lower);
+    let is_windows_home_appdata_qwitch = (norm_lower.starts_with("~/")
+        || norm_lower.starts_with("%userprofile%/"))
+        && (rest_lower.starts_with("appdata/roaming/qwitch/")
+            || rest_lower == "appdata/roaming/qwitch"
+            || rest_lower.starts_with("appdata/local/qwitch/")
+            || rest_lower == "appdata/local/qwitch");
     if rest_lower == ".qwitch"
         || rest_lower.starts_with(".qwitch/")
         || rest_lower.contains("/.qwitch/")
         || rest_lower.contains("dev.qwitch.app")
         || rest_lower.contains("application support/qwitch")
         || rest_lower.contains(".local/share/qwitch")
+        || is_windows_home_appdata_qwitch
         || ((norm_lower.starts_with("%appdata%/") || norm_lower.starts_with("%localappdata%/"))
             && (rest_lower == "qwitch" || rest_lower.starts_with("qwitch/")))
     {
@@ -334,8 +341,21 @@ impl DeclarativeIngressPlugin {
         Ok(())
     }
 
+    fn ensure_not_symlink(target: &Path) -> Result<(), String> {
+        if let Ok(meta) = std::fs::symlink_metadata(target) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "ERR_DECLARATIVE_SYMLINK_FORBIDDEN|{}",
+                    target.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn render_patched_value(&self, ctx: &TemplateContext, target: &Path) -> Result<Value, String> {
         self.ensure_supported_format()?;
+        Self::ensure_not_symlink(target)?;
         let mut doc = if target.exists() {
             let raw = std::fs::read_to_string(target).map_err(|e| {
                 format!(
@@ -372,6 +392,7 @@ impl DeclarativeIngressPlugin {
     ) -> Result<PathBuf, String> {
         self.ensure_supported_format()?;
         let target = self.target_path(base_dir_override)?;
+        Self::ensure_not_symlink(&target)?;
         let existing = if target.exists() {
             std::fs::read_to_string(&target).map_err(|e| {
                 format!(
@@ -696,12 +717,21 @@ impl IngressPlugin for DeclarativeIngressPlugin {
         base_dir_override: Option<&Path>,
     ) -> Result<AgentBinding, String> {
         let target = self.target_path(base_dir_override)?;
-        let existed = target.exists();
-        let original = if existed {
-            std::fs::read(&target).ok()
-        } else {
-            None
+        Self::ensure_not_symlink(&target)?;
+        let (existed, original) = match std::fs::read(&target) {
+            Ok(bytes) => (true, Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (false, None),
+            Err(e) => {
+                return Err(format!(
+                    "ERR_DECLARATIVE_CONFIG_READ_FAILED|{} / {e}",
+                    target.display()
+                ))
+            }
         };
+        let had_existing_stash = db
+            .get_agent_stashes(master_key, &self.id)
+            .map(|list| list.iter().any(|s| s.file_path == target.to_string_lossy()))
+            .unwrap_or(false);
         db.save_agent_stash(
             master_key,
             &self.id,
@@ -712,7 +742,12 @@ impl IngressPlugin for DeclarativeIngressPlugin {
         .map_err(|e| e.to_string())?;
 
         let ctx = self.template_context(mounted_pool_ids, default_model_key, all_pools, host, port);
-        self.apply_patch_to_disk(&ctx, base_dir_override)?;
+        if let Err(err) = self.apply_patch_to_disk(&ctx, base_dir_override) {
+            if !had_existing_stash {
+                let _ = db.delete_agent_stashes(&self.id);
+            }
+            return Err(err);
+        }
 
         let snapshot = crate::agent_wiring::take_process_snapshot();
         let running_pids = snapshot

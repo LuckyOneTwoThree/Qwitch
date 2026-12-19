@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 635 个错误码。
+共 640 个错误码。
 
 ## account
 
@@ -181,6 +181,7 @@
 | Key | zh-CN | en |
 |---|---|---|
 | `codearts_auth_signature_expired` | CodeArts 鉴权或签名失效（HTTP {detail}），凭据可能已过期 | CodeArts authentication or signature failed (HTTP {detail}); the credential may have expired. |
+| `codearts_business_failed` | CodeArts 接口返回业务错误：{detail} | CodeArts returned a business error: {detail} |
 | `codearts_catalog_missing` | 码道客户端日志中未找到模型清单（请打开一次客户端后再刷新） | No model list in the CodeArts client log; open the client once, then refresh |
 | `codearts_config_dir_not_found` | 未找到 CodeArts 配置目录：{detail} | Could not find the CodeArts config directory: {detail} |
 | `codearts_context_failed` | CodeArts 请求失败：{detail} | CodeArts request failed: {detail} |
@@ -282,6 +283,7 @@
 | `declarative_path_prefix_required` | 声明式入口配置路径必须以 ~/、%USERPROFILE%/、%APPDATA%/ 或 %LOCALAPPDATA%/ 开头：{detail} | The declarative ingress config path must start with ~/, %USERPROFILE%/, %APPDATA%/ or %LOCALAPPDATA%/: {detail} |
 | `declarative_path_traversal` | 声明式入口配置路径包含非法遍历或绝对段：{detail} | The declarative ingress config path contains an illegal traversal or absolute segment: {detail} |
 | `declarative_path_uncontrolled` | 声明式入口配置路径缺少受控前缀：{detail} | The declarative ingress config path is missing a controlled prefix: {detail} |
+| `declarative_symlink_forbidden` | 拒绝操作符号链接配置路径：{detail} | Refusing to modify a symlinked config path: {detail} |
 | `declarative_target_index_missing` | 声明式入口 {detail} 缺少目标配置文件索引 | Declarative ingress {detail} is missing the target config file index. |
 | `declarative_target_path_canonicalize_failed` | 规范化目标路径失败：{detail} | Failed to canonicalize the target path: {detail} |
 | `declarative_transport_required` | 插件 {detail} 的 transport 不是 declarative | Plugin {detail} does not use the declarative transport |
@@ -860,6 +862,7 @@
 
 | Key | zh-CN | en |
 |---|---|---|
+| `update_already_downloading` | 更新包正在下载中，请勿重复点击 | An update download is already in progress |
 | `update_asset_mismatch` | 已中止：目标安装包与最新版本资产不一致（{detail}） | Aborted: the target asset does not match the latest release asset ({detail}) |
 | `update_asset_name_invalid` | 更新资产名称非法 | The update asset name is invalid |
 | `update_asset_not_installer` | 更新资产不是 Windows 安装程序 | The update asset is not a Windows installer |
@@ -914,6 +917,13 @@
 | `usage_pricing_model_empty` | 模型标识为空，无法删除参考单价 | Model id is empty; cannot delete reference pricing |
 | `usage_purge_bad_range` | 清理时间范围无效：{detail} | Invalid purge date range: {detail} |
 | `usage_task_failed` | 用量统计查询失败：{detail} | Usage query failed: {detail} |
+
+## wiring
+
+| Key | zh-CN | en |
+|---|---|---|
+| `wiring_pre_op_read_failed` | 读取操作前配置失败：{detail} | Failed to read existing config before wiring: {detail} |
+| `wiring_symlink_forbidden` | 拒绝还原符号链接配置路径：{detail} | Refusing to restore a symlinked config path: {detail} |
 
 ## zcode
 

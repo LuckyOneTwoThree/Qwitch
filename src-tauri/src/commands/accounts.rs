@@ -589,11 +589,23 @@ pub async fn refresh_account_quota(
             if super::is_migration_frozen(&state.db) {
                 return Err("ERR_MIGRATION_FROZEN".into());
             }
+            let prev_cred_json = serde_json::to_value(&cred).ok();
             let latest_cred = state
                 .db
                 .get_account_credential(&state.master_key, &summary.id)
                 .map(|(_, c)| c)
                 .unwrap_or(cred);
+            let already_refreshed = serde_json::to_value(&latest_cred).ok() != prev_cred_json;
+            if already_refreshed {
+                match adapter.inspect_quota(&latest_cred).await {
+                    Ok(q) => return Ok(q),
+                    Err(AdapterError::Unified {
+                        code: UnifiedErrorCode::AuthExpired,
+                        ..
+                    }) => {}
+                    Err(retry_err) => return Err(retry_err.to_string()),
+                }
+            }
             match adapter.force_refresh_credential(&latest_cred).await {
                 Ok(Some(refreshed)) => {
                     // 刷新成功但落库失败时，内存用的是新令牌、库里还是旧的。若上游已轮换

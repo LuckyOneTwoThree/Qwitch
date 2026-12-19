@@ -318,6 +318,24 @@ pub fn stage_zip_plugin(
         // 防线 4：智能单层根目录剥离
         maybe_unwrap_single_root(&staging_dir)?;
 
+        // 防线 4.5：剥离后再按真实目录深度复核 MAX_PLUGIN_DEPTH，防止无包装目录的 zip 偷偷夹带第 5 层。
+        let mut verify_depth_stack = vec![(staging_dir.clone(), 0usize)];
+        while let Some((cur, depth)) = verify_depth_stack.pop() {
+            if depth > MAX_PLUGIN_DEPTH {
+                return Err("ERR_PLUGIN_DIR_TOO_DEEP".into());
+            }
+            for e in std::fs::read_dir(&cur)
+                .map_err(|e| format!("ERR_PLUGIN_STAGING_READ_FAILED|{e}"))?
+            {
+                let e = e.map_err(|e| format!("ERR_PLUGIN_STAGING_READ_FAILED|{e}"))?;
+                let meta = std::fs::symlink_metadata(e.path())
+                    .map_err(|e| format!("ERR_PLUGIN_METADATA_READ_FAILED|{e}"))?;
+                if meta.is_dir() && !meta.file_type().is_symlink() {
+                    verify_depth_stack.push((e.path(), depth + 1));
+                }
+            }
+        }
+
         // 防线 5：完整清单与哈希校验
         let (manifest, content_hash) = validate_plugin_dir(&staging_dir)?;
         check_installed_slug_collision(data_dir, &manifest.id)?;

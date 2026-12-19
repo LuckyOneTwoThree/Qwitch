@@ -887,6 +887,9 @@ pub async fn reconcile_active_accounts(
                 if let Some(adapter) = super::tool_adapter(&state, &tool_id) {
                     let lock = state.gateway.refresh_lock_for(&id);
                     let _guard = lock.lock().await;
+                    if state.switching_in_progress.load(Ordering::SeqCst) {
+                        return Ok(());
+                    }
                     if sync_active_local_credential_if_fresher(
                         &state.db,
                         &state.master_key,

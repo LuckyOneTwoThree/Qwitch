@@ -746,11 +746,7 @@ impl QwitchDatabase {
             } else {
                 format!("api_custom_{suffix}")
             };
-            while self
-                .get_api_provider(&candidate)
-                .map(|p| p.is_some())
-                .unwrap_or(true)
-            {
+            while self.get_api_provider(&candidate)?.is_some() {
                 suffix += 1;
                 candidate = format!("api_custom_{suffix}");
             }

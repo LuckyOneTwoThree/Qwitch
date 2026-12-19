@@ -329,7 +329,9 @@ export function useAccountStore({
       showToast(t("toast.accountSyncFailed", { err: localizeBackendError(String(err)) }), "error");
       return false;
     } finally {
-      setIsInitializing(false);
+      if (accountSeq === accountSyncSeqRef.current) {
+        setIsInitializing(false);
+      }
     }
   }, [applyIncomingSettings, commitSnapshot, isTauriRuntime, isTrayWindow, requestSnapshot, showToast]);
 
@@ -434,11 +436,11 @@ export function useAccountStore({
         document.visibilityState === "visible"
       ) {
         trayFlushing = true;
-        // 只有同步真正应用成功才清脏标记：失败时保留标记，下次显示时自动重试，
-        // 否则隐藏期间的状态变化会因为一次失败而永久丢失。
+        // 发起请求前先清脏标记；若刷新期间又有新事件到来会再次置位，避免完成后把新事件吞掉。
+        trayDirty = false;
         void syncFromBackend().then((applied) => {
           trayFlushing = false;
-          if (applied) trayDirty = false;
+          if (!applied) trayDirty = true;
         });
       }
     };
@@ -571,8 +573,7 @@ export function useAccountStore({
 
     if (!isTrayWindow) {
       register<unknown>("qwitch://logs-updated", () => {
-        clearBatchLaunchLockTimer();
-      if (logsDebounceTimerRef.current !== null) {
+        if (logsDebounceTimerRef.current !== null) {
           window.clearTimeout(logsDebounceTimerRef.current);
         }
         logsDebounceTimerRef.current = window.setTimeout(() => {

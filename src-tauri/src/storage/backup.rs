@@ -2370,6 +2370,12 @@ impl QwitchDatabase {
             }
             if !has_any || strategy == BackupConflictStrategy::Overwrite {
                 let new_qs_id = Uuid::new_v4().to_string();
+                let normalized_fetched_at = chrono::DateTime::parse_from_rfc3339(&qs.fetched_at)
+                    .map(|dt| {
+                        dt.with_timezone(&Utc)
+                            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                    })
+                    .unwrap_or_else(|_| qs.fetched_at.clone());
                 tx.execute(
                     "INSERT INTO quota_snapshots (
                         id, account_id, plan_name, claim_status, buckets_json, fetched_at
@@ -2380,7 +2386,7 @@ impl QwitchDatabase {
                         qs.plan_name,
                         qs.claim_status,
                         qs.buckets_json,
-                        qs.fetched_at,
+                        normalized_fetched_at,
                     ],
                 )?;
             }
@@ -2586,20 +2592,23 @@ impl QwitchDatabase {
             )?;
         }
 
-        // I. plugin_states (仅 builtin) & plugin_orders
+        // I. plugin_states (白名单仅 builtin) & plugin_orders
         for ps in &payload.plugin_states {
-            if ps.source == "external" {
+            if ps.source != "builtin" {
                 continue;
             }
-            let exists: Option<String> = tx
+            let existing: Option<(String, String)> = tx
                 .query_row(
-                    "SELECT plugin_id FROM plugin_states WHERE plugin_id = ?1",
+                    "SELECT plugin_id, source FROM plugin_states WHERE plugin_id = ?1",
                     params![ps.plugin_id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            if exists.is_some() && strategy == BackupConflictStrategy::Skip {
-                continue;
+            if let Some((_, existing_source)) = existing {
+                // 不允许备份里的 builtin 记录覆盖本机当前生效的外部插件覆盖项，避免磁盘与 DB 不一致。
+                if existing_source == "external" || strategy == BackupConflictStrategy::Skip {
+                    continue;
+                }
             }
             tx.execute(
                 "INSERT OR REPLACE INTO plugin_states (

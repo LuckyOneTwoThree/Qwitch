@@ -237,7 +237,10 @@ pub fn select_candidates_for_request_with_features(
 }
 
 #[allow(clippy::too_many_arguments)]
-/// 按精确模型 ID 或裸模型名查找模型策略（兼容 `tool_id/model` 与 `model` 两种写法）。
+/// 按精确模型 ID 或无作用域裸模型名查找模型策略（兼容 `tool_id/model` 与无前缀 `model` 两种写法）。
+///
+/// 回退时**只**匹配未带厂商前缀的策略，禁止把 `other_tool/bare` 的禁用或 fallback
+/// 策略泄露到当前厂商同名模型上。
 pub fn find_model_policy<'a>(
     pool: &'a AccountPool,
     model_id: &str,
@@ -246,9 +249,7 @@ pub fn find_model_policy<'a>(
         return Some(exact);
     }
     let (_, bare) = crate::domain::split_scoped_model_id(model_id);
-    pool.model_policies
-        .iter()
-        .find(|p| crate::domain::split_scoped_model_id(&p.model_id).1 == bare)
+    pool.model_policies.iter().find(|p| p.model_id == bare)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -389,6 +390,19 @@ pub fn next_available_at(
     cooldowns: &HashMap<String, i64>,
     now_ms: i64,
 ) -> Option<i64> {
+    next_available_at_with_context(pool, requested_model, cooldowns, now_ms, false, None)
+}
+
+/// 同 [`next_available_at`]，但过滤掉因客户端在线而被防冲突跳过的账号以及不兼容当前
+/// 工具调用能力的账号，避免混合池在其余可用账号均处于冷却时放弃等待/退避。
+pub fn next_available_at_with_context(
+    pool: &AccountPool,
+    requested_model: &str,
+    cooldowns: &HashMap<String, i64>,
+    now_ms: i64,
+    requires_tools: bool,
+    running_clients: Option<&std::collections::HashSet<String>>,
+) -> Option<i64> {
     let policy = find_model_policy(pool, requested_model);
     if policy.is_some_and(|p| !p.enabled) {
         return None;
@@ -412,6 +426,19 @@ pub fn next_available_at(
             continue;
         }
         if !pool.fallback_api_key_enabled && is_fallback_api_key_member(m) {
+            continue;
+        }
+        if pool.skip_active_client_account
+            && m.is_active_on_client.unwrap_or(false)
+            && running_clients.is_some_and(|set| set.contains(&m.tool_id))
+            && !crate::plugins::registry::global_egress_concurrent_with_desktop_client(&m.tool_id)
+        {
+            continue;
+        }
+        if requires_tools
+            && crate::plugins::registry::global_egress_profile(&m.tool_id)
+                .is_some_and(|p| !p.provides.tools)
+        {
             continue;
         }
         let model_matches = targets.iter().any(|t| {

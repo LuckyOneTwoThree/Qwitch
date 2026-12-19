@@ -155,7 +155,12 @@ pub(super) async fn forward_codex_own_signin_request(
     let mut resp = tokio::time::timeout(std::time::Duration::from_secs(120), req.send())
         .await
         .map_err(|_| "ERR_GATEWAY_CODEX_TIMEOUT_120".to_string())?
-        .map_err(|e| format!("ERR_GATEWAY_CODEX_UPSTREAM_FAILED|{e}"))?;
+        .map_err(|e| {
+            format!(
+                "ERR_GATEWAY_CODEX_UPSTREAM_FAILED|{}",
+                format_reqwest_error_chain(e)
+            )
+        })?;
     let status = resp.status();
     let status_code = status.as_u16();
     let status_line = format!(
@@ -225,7 +230,8 @@ pub(super) async fn forward_codex_own_signin_request(
                                 format!("{prefix}event: error\ndata: {frame}\n\n").as_bytes(),
                             )
                             .await;
-                            return Err("ERR_GATEWAY_CODEX_UPSTREAM_FAILED|stream exceeded maximum allowed size".to_string());
+                            // 已发出 HTTP 200 SSE 响应头，绝不能再返回 Err（外层会再写一份 HTTP 502 混入流正文）。
+                            break;
                         }
                         if write_client_frame(stream, &chunk).await.is_err() {
                             break;

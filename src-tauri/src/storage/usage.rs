@@ -266,7 +266,7 @@ pub struct UsagePurgeResult {
 }
 
 /// 首次启动时把已有 `gateway_request_logs` 历史行一次性回填进 `gateway_usage_daily`。
-pub(crate) fn backfill_usage_daily_from_logs(conn: &Connection) -> Result<(), StorageError> {
+pub(crate) fn backfill_usage_daily_from_logs(conn: &mut Connection) -> Result<(), StorageError> {
     let already: Option<String> = conn
         .query_row(
             "SELECT value_json FROM app_settings WHERE key = ?1",
@@ -278,10 +278,11 @@ pub(crate) fn backfill_usage_daily_from_logs(conn: &Connection) -> Result<(), St
         return Ok(());
     }
 
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let daily_count: i64 =
-        conn.query_row("SELECT COUNT(*) FROM gateway_usage_daily", [], |r| r.get(0))?;
+        tx.query_row("SELECT COUNT(*) FROM gateway_usage_daily", [], |r| r.get(0))?;
     if daily_count == 0 {
-        let mut stmt = conn.prepare(
+        let mut stmt = tx.prepare(
             "SELECT created_at, final_tool_id, final_account_id, final_account_label,
                     pool_id, pool_name, agent_id, final_model, status, ttft_ms,
                     total_tokens, input_tokens, output_tokens, cache_read_tokens,
@@ -315,6 +316,7 @@ pub(crate) fn backfill_usage_daily_from_logs(conn: &Connection) -> Result<(), St
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
 
         for (
             created_at,
@@ -355,7 +357,7 @@ pub(crate) fn backfill_usage_daily_from_logs(conn: &Connection) -> Result<(), St
                 input_tokens
             };
             record_usage_daily_conn(
-                conn,
+                &tx,
                 &date,
                 &tool_id,
                 &account_id,
@@ -382,12 +384,13 @@ pub(crate) fn backfill_usage_daily_from_logs(conn: &Connection) -> Result<(), St
     }
 
     let now = Utc::now().to_rfc3339();
-    conn.execute(
+    tx.execute(
         "INSERT INTO app_settings (key, value_json, updated_at)
          VALUES (?1, '\"done\"', ?2)
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
         params![USAGE_DAILY_BACKFILLED_KEY, now],
     )?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -923,15 +926,22 @@ impl QwitchDatabase {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        // 单价在读事务前先取，避免在持锁期间再进 `get_api_model_pricing`（会自锁死）。
-        let pricing_before = if req.include_pricing {
-            self.get_api_model_pricing()?
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // 单价必须在同一写事务内读取，避免并发 save/delete_api_model_pricing 丢失更新。
+        let pricing_before: HashMap<String, ApiModelPriceEntry> = if req.include_pricing {
+            let raw: Option<String> = tx
+                .query_row(
+                    "SELECT value_json FROM app_settings WHERE key = ?1",
+                    params![USAGE_PRICING_SETTING_KEY],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            raw.and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
         } else {
             HashMap::new()
         };
-
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         let deleted_daily_rows = tx.execute(
             "DELETE FROM gateway_usage_daily

@@ -385,6 +385,7 @@ pub async fn toggle_plugin_cmd(
     let db = Arc::clone(&state.db);
     let gateway = Arc::clone(&state.gateway);
     let master_key = state.master_key;
+    let _gate = super::pools::wiring_write_gate().lock().await;
     let dtos = tokio::task::spawn_blocking(move || {
         // API 供应商是账号配置的投影，不是可安装插件；插件中心不得启停它们。
         if crate::domain::is_api_provider_tool_id(&plugin_id) {
@@ -459,6 +460,7 @@ pub async fn add_plugin_cmd(
 ) -> Result<Vec<PluginItemDto>, String> {
     let plugins = Arc::clone(&state.plugins);
     let db = Arc::clone(&state.db);
+    let _gate = super::pools::wiring_write_gate().lock().await;
     let dtos = tokio::task::spawn_blocking(move || {
         let (kind_str, src_str, is_builtin) = {
             let reg = plugins
@@ -513,6 +515,7 @@ pub async fn remove_plugin_cmd(
     let db = Arc::clone(&state.db);
     let gateway = Arc::clone(&state.gateway);
     let master_key = state.master_key;
+    let _gate = super::pools::wiring_write_gate().lock().await;
     let dtos = tokio::task::spawn_blocking(move || {
         let (kind_str, src_str, is_builtin) = {
             let reg = plugins
@@ -934,7 +937,7 @@ pub async fn install_external_plugin_cmd(
     let confirmed = {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let app_c = app.clone();
-        app.run_on_main_thread(move || {
+        if let Err(e) = app.run_on_main_thread(move || {
             let mut dialog = rfd::MessageDialog::new()
                 .set_title(title)
                 .set_description(detail)
@@ -945,10 +948,17 @@ pub async fn install_external_plugin_cmd(
             }
             let res = dialog.show();
             let _ = tx.send(res == rfd::MessageDialogResult::Yes);
-        })
-        .map_err(|e| format!("ERR_PLUGIN_INSTALL_DIALOG_FAILED|{e}"))?;
-        rx.await
-            .map_err(|e| format!("ERR_PLUGIN_INSTALL_CONFIRM_FAILED|{e}"))?
+        }) {
+            discard_staged_plugin(&staged);
+            return Err(format!("ERR_PLUGIN_INSTALL_DIALOG_FAILED|{e}"));
+        }
+        match rx.await {
+            Ok(v) => v,
+            Err(e) => {
+                discard_staged_plugin(&staged);
+                return Err(format!("ERR_PLUGIN_INSTALL_CONFIRM_FAILED|{e}"));
+            }
+        }
     };
     #[cfg(not(target_os = "macos"))]
     let confirmed = {
@@ -1117,6 +1127,7 @@ pub async fn remove_external_plugin_cmd(
     let gateway = Arc::clone(&state.gateway);
     let builtin_adapters = Arc::clone(&state.builtin_adapters);
     let master_key = state.master_key;
+    let _gate = super::pools::wiring_write_gate().lock().await;
     tokio::task::spawn_blocking(move || {
         let mut accounts_purged = false;
         let data_dir = host.qwitch_data_dir().map_err(|e| e.to_string())?;

@@ -329,7 +329,7 @@ where
 /// 最后写入者不再随机。
 static WIRING_WRITE_GATE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
-fn wiring_write_gate() -> &'static tokio::sync::Mutex<()> {
+pub(crate) fn wiring_write_gate() -> &'static tokio::sync::Mutex<()> {
     WIRING_WRITE_GATE.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
@@ -662,7 +662,7 @@ pub async fn ensure_upstream_models_cmd(
     })
 }
 
-fn gateway_control_lock() -> &'static tokio::sync::Mutex<()> {
+pub(crate) fn gateway_control_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }

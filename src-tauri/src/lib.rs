@@ -1210,6 +1210,7 @@ pub fn run() {
                         let app_handle = app.clone();
                         tauri::async_runtime::spawn(async move {
                             if let Some(state) = app_handle.try_state::<AppState>() {
+                                let _ctrl_guard = commands::gateway_control_lock().lock().await;
                                 if state.gateway.is_running() {
                                     state.gateway.stop_server_and_wait().await;
                                 } else if !commands::is_migration_frozen(&state.db) {

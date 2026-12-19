@@ -1640,13 +1640,24 @@ pub fn apply_agent_wiring(
     let base_url = format!("http://{host}:{port}");
     let token = agent_token(agent_id);
 
-    // 写盘前拍内存「操作前快照」：失败时回滚到本次写入前的磁盘状态，
-    // 绝不用首次绑定时的陈旧 DB stash 覆写，避免抹除用户期间手动新增的配置。
-    let pre_op_snapshot: Vec<(PathBuf, Option<Vec<u8>>)> = paths
-        .files
-        .iter()
-        .map(|p| (p.clone(), std::fs::read(p).ok()))
-        .collect();
+    // 写盘前拍内存「操作前快照」：严格区分「文件不存在」与「读取失败」，
+    // 防止权限/占锁错误被误记成 None 而在回滚时 remove_file 删掉用户原有配置文件。
+    let mut pre_op_snapshot: Vec<(PathBuf, Option<Vec<u8>>)> =
+        Vec::with_capacity(paths.files.len());
+    for p in &paths.files {
+        match std::fs::read(p) {
+            Ok(bytes) => pre_op_snapshot.push((p.clone(), Some(bytes))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                pre_op_snapshot.push((p.clone(), None));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "ERR_WIRING_PRE_OP_READ_FAILED|{} / {e}",
+                    p.display()
+                ));
+            }
+        }
+    }
 
     // 将整套多文件写入包成一次逻辑事务：任一文件失败即按操作前快照回滚已写文件，
     // 避免留下“半新半旧”的 Agent 配置。
@@ -1832,6 +1843,11 @@ pub fn unbind_and_restore_agent(
     } else {
         for item in &stashes {
             let p = PathBuf::from(&item.file_path);
+            if let Ok(meta) = std::fs::symlink_metadata(&p) {
+                if meta.file_type().is_symlink() {
+                    return Err(format!("ERR_WIRING_SYMLINK_FORBIDDEN|{}", p.display()));
+                }
+            }
             if plugin.restore_stashed(
                 &p,
                 item.original_existed,

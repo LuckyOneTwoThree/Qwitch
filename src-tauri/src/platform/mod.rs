@@ -1485,6 +1485,20 @@ fn find_windows_store_alias_in_dir(alias_dir: &Path, exe_names: &[&str]) -> Opti
     find_windows_store_alias(alias_dir, exe_names, windows_app_exec_alias_target)
 }
 
+/// 去除 `std::fs::canonicalize` 在 Windows 上附加的 `\\?\` / `\\?\UNC\` 前缀，
+/// 便于与常规 `%ProgramFiles%\WindowsApps` 路径做前缀比对。
+#[cfg(target_os = "windows")]
+fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
 /// 校验「应用执行别名」是否可信：本身必须位于系统 `%LOCALAPPDATA%\Microsoft\WindowsApps`，
 /// 且 APPEXECLINK 目标 exe 位于 `%ProgramFiles%\WindowsApps`（管理员/包安装受保护目录）
 /// 并命中该工具的官方 exe 名白名单。
@@ -3541,14 +3555,12 @@ impl PlatformHost for NativePlatformHost {
             if let Ok(exe) = std::env::current_exe() {
                 let expected = format!("\"{}\" --autostart", exe.to_string_lossy());
                 let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
-                if let Ok(run_key) =
-                    hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
-                {
-                    if let Ok(cur) = run_key.get_value::<String, _>("Qwitch") {
-                        if cur == expected {
-                            return Ok(());
-                        }
-                    }
+                let already_set = hkcu
+                    .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+                    .and_then(|run_key| run_key.get_value::<String, _>("Qwitch"))
+                    .is_ok_and(|cur| cur == expected);
+                if already_set {
+                    return Ok(());
                 }
             }
             self.set_launch_at_login(true)

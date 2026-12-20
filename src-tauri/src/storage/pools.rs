@@ -2730,6 +2730,16 @@ impl QwitchDatabase {
         failover_occurred: bool,
         cache_hit: bool,
     ) -> Result<(), StorageError> {
+        let conn = self.conn();
+        Self::increment_pool_stats_conn(&conn, pool_id, failover_occurred, cache_hit)
+    }
+
+    pub(crate) fn increment_pool_stats_conn(
+        conn: &rusqlite::Connection,
+        pool_id: &str,
+        failover_occurred: bool,
+        cache_hit: bool,
+    ) -> Result<(), StorageError> {
         let now = Utc::now().to_rfc3339();
         // 观测页与「今日签到」都按北京时间展示/判定；统计日界若用 UTC，
         // 每天 00:00–08:00 的请求会被算到前一天，和用户看到的日期对不上。
@@ -2737,7 +2747,6 @@ impl QwitchDatabase {
             .with_timezone(&cst_offset())
             .format("%Y-%m-%d")
             .to_string();
-        let conn = self.conn();
         let row: Option<(i64, i64, i64, Option<String>)> = conn
             .query_row(
                 "SELECT today_requests, today_failovers, cache_hit_rate, stats_date FROM account_pools WHERE id = ?1",

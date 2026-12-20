@@ -347,20 +347,48 @@ impl TraeAdapter {
         Some(resolved)
     }
 
-    /// 从账号快照里取该账号自己的设备身份（多设备方案核心）。
+    /// 从账号快照或 OAuth extra 里取该账号自己的设备身份（多设备方案核心）。
     /// 没有则返回 None，调用方回退到本机整机设备头（保持旧行为）。
     fn device_from_cred(&self, cred: &CredentialEnvelope) -> Option<Arc<TraeDeviceHeaders>> {
-        let CredentialPayload::LocalSnapshot { files } = &cred.payload else {
-            return None;
-        };
-        let b64 = files.get(DEVICE_SNAPSHOT_KEY)?;
-        let bytes = BASE64.decode(b64).ok()?;
-        let identity: TraeDeviceIdentity = serde_json::from_slice(&bytes).ok()?;
-        identity.to_headers().map(Arc::new)
+        match &cred.payload {
+            CredentialPayload::LocalSnapshot { files } => {
+                let b64 = files.get(DEVICE_SNAPSHOT_KEY)?;
+                let bytes = BASE64.decode(b64).ok()?;
+                let identity: TraeDeviceIdentity = serde_json::from_slice(&bytes).ok()?;
+                identity.to_headers().map(Arc::new)
+            }
+            CredentialPayload::Token { extra, .. } => {
+                let device_id = extra
+                    .get("device_id")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())?;
+                let identity = TraeDeviceIdentity {
+                    device_id: device_id.to_string(),
+                    device_brand: extra
+                        .get("device_brand")
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                    device_type: extra
+                        .get("device_type")
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                    os_version: extra
+                        .get("os_version")
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                    app_version: extra
+                        .get("app_version")
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                };
+                identity.to_headers().map(Arc::new)
+            }
+            _ => None,
+        }
     }
 
     /// 供网关 `send_trae_stream` 使用的对话身份：设备 id、uid、app 版本。
-    /// 从账号快照 `trae_device.json` 取 device_id / app_version，从 Cloud-IDE-JWT
+    /// 从账号快照 `trae_device.json` 或 OAuth Token `extra` 取 device_id / app_version，从 Cloud-IDE-JWT
     /// 的 `data.id` 取 uid。任缺失则由调用方回退到默认值。
     pub fn chat_request_identity(cred: &CredentialEnvelope, token: &str) -> TraeChatIdentity {
         let mut id = TraeChatIdentity {
@@ -368,19 +396,38 @@ impl TraeAdapter {
             uid: String::new(),
             app_version: DEFAULT_TRAE_APP_VERSION.to_string(),
         };
-        if let CredentialPayload::LocalSnapshot { files } = &cred.payload {
-            if let Some(b64) = files.get(DEVICE_SNAPSHOT_KEY) {
-                if let Ok(bytes) = BASE64.decode(b64) {
-                    if let Ok(identity) = serde_json::from_slice::<TraeDeviceIdentity>(&bytes) {
-                        id.device_id = identity.device_id.clone();
-                        if let Some(v) = identity.app_version {
-                            if !v.trim().is_empty() {
-                                id.app_version = v;
+        match &cred.payload {
+            CredentialPayload::LocalSnapshot { files } => {
+                if let Some(b64) = files.get(DEVICE_SNAPSHOT_KEY) {
+                    if let Ok(bytes) = BASE64.decode(b64) {
+                        if let Ok(identity) = serde_json::from_slice::<TraeDeviceIdentity>(&bytes) {
+                            id.device_id = identity.device_id.clone();
+                            if let Some(v) = identity.app_version {
+                                if !v.trim().is_empty() {
+                                    id.app_version = v;
+                                }
                             }
                         }
                     }
                 }
             }
+            CredentialPayload::Token { extra, .. } => {
+                if let Some(did) = extra
+                    .get("device_id")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                {
+                    id.device_id = did.to_string();
+                }
+                if let Some(v) = extra
+                    .get("app_version")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                {
+                    id.app_version = v.to_string();
+                }
+            }
+            _ => {}
         }
         if let Some(claims) = Self::extract_jwt_claims(token) {
             if let Some(uid) = claims
@@ -1186,10 +1233,12 @@ impl TraeAdapter {
         refresh_token: Option<&str>,
         expires_at: Option<i64>,
     ) -> Result<Value, AdapterError> {
-        let expires_secs = expires_at.or_else(|| {
-            Self::extract_jwt_claims(access_token)
-                .and_then(|claims| claims.get("exp").and_then(|v| v.as_i64()))
-        });
+        let expires_secs = expires_at
+            .or_else(|| {
+                Self::extract_jwt_claims(access_token)
+                    .and_then(|claims| claims.get("exp").and_then(|v| v.as_i64()))
+            })
+            .map(|n| if n >= 10_000_000_000 { n / 1000 } else { n });
         let expired_at = expires_secs
             .and_then(|secs| DateTime::from_timestamp(secs, 0))
             .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
@@ -1261,10 +1310,12 @@ impl TraeAdapter {
         if let Some(rt) = fresh_refresh {
             obj.insert("refreshToken".to_string(), Value::String(rt.to_string()));
         }
-        let exp_secs = expires_at.or_else(|| {
-            Self::extract_jwt_claims(fresh_token)
-                .and_then(|c| c.get("exp").and_then(|v| v.as_i64()))
-        });
+        let exp_secs = expires_at
+            .or_else(|| {
+                Self::extract_jwt_claims(fresh_token)
+                    .and_then(|c| c.get("exp").and_then(|v| v.as_i64()))
+            })
+            .map(|n| if n >= 10_000_000_000 { n / 1000 } else { n });
         if let Some(dt) = exp_secs.and_then(|secs| DateTime::from_timestamp(secs, 0)) {
             obj.insert(
                 "expiredAt".to_string(),
@@ -1392,27 +1443,32 @@ impl TraeAdapter {
     fn classify_exchange_token_error(code: &str, msg: &str) -> UnifiedErrorCode {
         let code_norm = code.trim().to_ascii_lowercase();
         let msg_norm = msg.to_ascii_lowercase();
-        if matches!(code_norm.as_str(), "10101" | "401" | "40100" | "40101")
-            || [
-                "token",
-                "auth",
-                "expired",
-                "grant",
-                "revoked",
-                "unauthorized",
-                "session",
-                "login",
-            ]
-            .iter()
-            .any(|kw| code_norm.contains(kw) || msg_norm.contains(kw))
-        {
-            return UnifiedErrorCode::AuthExpired;
-        }
+        // 先匹配限流关键词，避免 "token rate limit" 等限流消息被宽泛的 "token" 误判为 AuthExpired。
         if ["429", "rate", "limit", "throttl", "too many"]
             .iter()
             .any(|kw| code_norm.contains(kw) || msg_norm.contains(kw))
         {
             return UnifiedErrorCode::RateLimited;
+        }
+        if matches!(code_norm.as_str(), "10101" | "401" | "40100" | "40101")
+            || [
+                "expired",
+                "revoked",
+                "unauthorized",
+                "invalid_grant",
+                "invalid grant",
+                "invalid token",
+                "invalid_token",
+                "invalid refresh",
+                "login required",
+                "not logged in",
+                "session invalid",
+                "session expired",
+            ]
+            .iter()
+            .any(|kw| code_norm.contains(kw) || msg_norm.contains(kw))
+        {
+            return UnifiedErrorCode::AuthExpired;
         }
         UnifiedErrorCode::NetworkError
     }
@@ -1515,7 +1571,7 @@ impl TraeAdapter {
             })?;
 
         let status = resp.status();
-        if matches!(status.as_u16(), 400 | 401 | 403) {
+        if status.as_u16() == 401 {
             if let Some(reclaimed) = self.try_reclaim_fresher_from_disk(cred).await {
                 return Ok(Some(reclaimed));
             }
@@ -1525,6 +1581,46 @@ impl TraeAdapter {
                 message: format!(
                     "Trae 刷新令牌已失效，请重新登录 ({})",
                     err_text.chars().take(120).collect::<String>()
+                ),
+            });
+        }
+        if matches!(status.as_u16(), 400 | 403) {
+            let err_text = resp.text().await.unwrap_or_default();
+            let parsed_err = serde_json::from_str::<Value>(&err_text).ok();
+            let err_obj = parsed_err
+                .as_ref()
+                .and_then(|v| v.pointer("/ResponseMetadata/Error"))
+                .filter(|v| !v.is_null());
+            let (err_code, err_msg) = if let Some(obj) = err_obj {
+                let code = obj
+                    .get("Code")
+                    .and_then(|v| {
+                        v.as_str()
+                            .map(str::to_string)
+                            .or_else(|| v.as_i64().map(|n| n.to_string()))
+                    })
+                    .unwrap_or_else(|| status.as_str().to_string());
+                let msg = obj
+                    .get("Message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&err_text)
+                    .to_string();
+                (code, msg)
+            } else {
+                (status.as_str().to_string(), err_text.clone())
+            };
+            let classified = Self::classify_exchange_token_error(&err_code, &err_msg);
+            if matches!(classified, UnifiedErrorCode::AuthExpired) {
+                if let Some(reclaimed) = self.try_reclaim_fresher_from_disk(cred).await {
+                    return Ok(Some(reclaimed));
+                }
+            }
+            return Err(AdapterError::Unified {
+                code: classified,
+                message: format!(
+                    "刷新 Trae 登录态失败 (HTTP {}): {}",
+                    status.as_u16(),
+                    err_msg.chars().take(120).collect::<String>()
                 ),
             });
         }
@@ -1854,12 +1950,20 @@ impl TraeAdapter {
                     .pointer("/ResponseMetadata/Error")
                     .filter(|v| !v.is_null())
                 {
+                    let err_code = err_obj
+                        .get("Code")
+                        .and_then(|v| {
+                            v.as_str()
+                                .map(str::to_string)
+                                .or_else(|| v.as_i64().map(|n| n.to_string()))
+                        })
+                        .unwrap_or_default();
                     let msg = err_obj
                         .get("Message")
                         .and_then(|v| v.as_str())
                         .unwrap_or("ExchangeToken failed");
                     return Err(AdapterError::Unified {
-                        code: UnifiedErrorCode::AuthExpired,
+                        code: Self::classify_exchange_token_error(&err_code, msg),
                         message: format!("Trae 授权换取令牌失败: {msg}"),
                     });
                 }
@@ -4056,5 +4160,34 @@ mod tests {
             ),
             UnifiedErrorCode::AuthExpired
         );
+        assert_eq!(
+            TraeAdapter::classify_exchange_token_error("10999", "token rate limit exceeded"),
+            UnifiedErrorCode::RateLimited
+        );
+    }
+
+    #[test]
+    fn token_payload_extra_provides_device_identity() {
+        let mut extra = HashMap::new();
+        extra.insert("device_id".to_string(), "dev-oauth-1".to_string());
+        extra.insert("app_version".to_string(), "2.3.4".to_string());
+        let cred = CredentialEnvelope {
+            tool_id: "trae_cn".to_string(),
+            uid: "u1".to_string(),
+            display_name: None,
+            display_email: None,
+            payload: CredentialPayload::Token {
+                access_token: "tok".to_string(),
+                refresh_token: None,
+                expires_at: None,
+                extra,
+            },
+        };
+        let adapter = TraeAdapter::new(true);
+        let headers = adapter.device_from_cred(&cred).expect("device from extra");
+        assert_eq!(headers.device_id, "dev-oauth-1");
+        let chat_id = TraeAdapter::chat_request_identity(&cred, "tok");
+        assert_eq!(chat_id.device_id, "dev-oauth-1");
+        assert_eq!(chat_id.app_version, "2.3.4");
     }
 }

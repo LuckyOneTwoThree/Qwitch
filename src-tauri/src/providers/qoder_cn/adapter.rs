@@ -770,7 +770,9 @@ impl QoderAdapter {
         }
         if let Some(ei) = body.get("expires_in").and_then(|v| v.as_i64()) {
             if ei > 0 {
-                let delta_ms = if ei > 86_400 * 30 {
+                // expires_in 是相对 TTL（秒）；只有明显处于毫秒级量纲（>= 1e10）时才直接按毫秒处理，
+                // 避免 90 天 / 365 天等长有效期（秒）被误当成毫秒。
+                let delta_ms = if ei >= 10_000_000_000 {
                     ei
                 } else {
                     ei.saturating_mul(1000)
@@ -863,7 +865,7 @@ impl QoderAdapter {
         if cur_tok.as_deref() == Some(new_tok.as_str()) {
             return None;
         }
-        let now_ms = Utc::now().timestamp_millis();
+        let now_ms = chrono::Utc::now().timestamp_millis();
         let cur_exp = Self::token_exp_ms_opt(cred);
         let incoming_exp = Self::token_exp_ms_opt(&incoming);
         if incoming_exp.is_some_and(|e| e <= now_ms + 60_000) {
@@ -930,7 +932,7 @@ impl QoderAdapter {
             _ => return Ok(None),
         };
 
-        let now_ms = Utc::now().timestamp_millis();
+        let now_ms = chrono::Utc::now().timestamp_millis();
         if !force {
             let Some(exp) = expires_at.map(|e| {
                 if e < 10_000_000_000 {
@@ -982,6 +984,24 @@ impl QoderAdapter {
             code: UnifiedErrorCode::NetworkError,
             message: format!("解析 Qoder 刷新响应失败: {e}"),
         })?;
+        if let Some(code) = body.get("code").and_then(|v| v.as_i64()) {
+            if code != 0 {
+                if let Some(err) =
+                    crate::adapter::common::map_business_code(code, "刷新 Qoder 登录态")
+                {
+                    return Err(err);
+                }
+                let msg = body
+                    .get("message")
+                    .or_else(|| body.get("msg"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                return Err(AdapterError::Unified {
+                    code: UnifiedErrorCode::NetworkError,
+                    message: format!("ERR_QODER_REFRESH_BUSINESS_ERROR|{code}: {msg}"),
+                });
+            }
+        }
         let token = body
             .get("token")
             .or_else(|| body.get("device_token"))
@@ -1028,6 +1048,8 @@ impl QoderAdapter {
                         "decrypted_expires_at.txt".to_string(),
                         BASE64.encode(exp.to_string().as_bytes()),
                     );
+                } else {
+                    files.remove("decrypted_expires_at.txt");
                 }
             }
             _ => {}
@@ -2112,5 +2134,19 @@ mod capture_snapshot_tests {
             }
             _ => panic!("expected LocalSnapshot"),
         }
+    }
+
+    #[test]
+    fn parse_token_expiry_ms_treats_large_seconds_ttl_as_seconds() {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let ttl_secs = 86_400_i64 * 90;
+        let parsed = QoderAdapter::parse_token_expiry_ms(&serde_json::json!({
+            "expires_in": ttl_secs
+        }))
+        .expect("expires_in parsed");
+        assert!(
+            parsed >= now_ms + (ttl_secs - 60) * 1000,
+            "90-day TTL in seconds must not be misread as ms: parsed={parsed} now_ms={now_ms}"
+        );
     }
 }

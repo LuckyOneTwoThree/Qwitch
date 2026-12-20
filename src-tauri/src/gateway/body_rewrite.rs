@@ -252,7 +252,8 @@ pub(super) fn unflag_workbuddy_text(text: &str) -> String {
         || lower.contains("codex")
         || lower.contains("web gui")
         || lower.contains("you are a ")
-        || lower.contains("you are an ");
+        || lower.contains("you are an ")
+        || lower.contains("you are the ");
     if !has_trigger {
         return text.to_string();
     }

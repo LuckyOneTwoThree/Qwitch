@@ -801,6 +801,47 @@ impl QwitchDatabase {
         Ok(())
     }
 
+    /// 流式请求延迟落盘：单锁单事务直接以最终状态写入日志、日聚合与池统计，避免中断流先落 Success 再改 Failed。
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_stream_routing_trace(
+        &self,
+        trace: &RoutingTraceItem,
+        pool_stats: Option<(&str, bool, bool)>,
+        gen_duration_ms: u64,
+    ) -> Result<(), StorageError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::insert_routing_trace_conn(&tx, trace)?;
+        if let Some((pool_id, failover_occurred, cache_hit)) = pool_stats {
+            Self::increment_pool_stats_conn(&tx, pool_id, failover_occurred, cache_hit)?;
+        }
+        let today = beijing_today();
+        record_usage_daily_conn(
+            &tx,
+            &today,
+            &trace.final_tool_id,
+            &trace.final_account_id,
+            &trace.pool_id,
+            trace.agent_id.as_str(),
+            &trace.final_model,
+            &trace.final_account_label,
+            &trace.pool_name,
+            trace.status,
+            trace.ttft_ms,
+            gen_duration_ms,
+            trace.input_tokens,
+            trace.output_tokens,
+            trace.cache_read_tokens,
+            trace.cache_write_tokens,
+            trace.reasoning_tokens,
+            trace.usage_source,
+            trace.cache_reported,
+            trace.cache_unknown,
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn get_api_model_pricing(
         &self,
     ) -> Result<HashMap<String, ApiModelPriceEntry>, StorageError> {

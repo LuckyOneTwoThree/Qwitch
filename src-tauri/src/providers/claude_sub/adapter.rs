@@ -95,10 +95,18 @@ pub fn parse_claude_credentials_json(raw: &str) -> Result<CredentialEnvelope, Ad
         })?;
     let refresh_token = non_empty_str(oauth.get("refreshToken"))
         .or_else(|| non_empty_str(oauth.get("refresh_token")));
+    // 统一归一化为毫秒时间戳：部分导出的凭据文件用 Unix 秒（< 1e10），直接与 timestamp_millis() 比较会误判已过期。
     let expires_at = oauth
         .get("expiresAt")
         .and_then(Value::as_i64)
-        .or_else(|| oauth.get("expires_at").and_then(Value::as_i64));
+        .or_else(|| oauth.get("expires_at").and_then(Value::as_i64))
+        .map(|n| {
+            if n > 0 && n < 10_000_000_000 {
+                n.saturating_mul(1000)
+            } else {
+                n
+            }
+        });
     let sub_type = non_empty_str(oauth.get("subscriptionType"));
     let rate_tier = non_empty_str(oauth.get("rateLimitTier"));
 
@@ -683,12 +691,23 @@ fn read_local_claude_profile_identity() -> (Option<String>, Option<String>) {
     (None, None)
 }
 
+fn is_synthetic_claude_uid(uid: &str) -> bool {
+    let Some(suffix) = uid.strip_prefix("claude-") else {
+        return false;
+    };
+    suffix.len() == 16 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn sync_local_claude_profile_identity(cred: &CredentialEnvelope) -> Result<(), AdapterError> {
-    let uuid = cred
-        .uid
-        .strip_prefix("claude-")
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    // 合成回退哈希（claude-<16位hex>）不是官方 accountUuid，绝不能写进 ~/.claude.json 覆盖真实身份。
+    let uuid = if is_synthetic_claude_uid(&cred.uid) {
+        None
+    } else {
+        cred.uid
+            .strip_prefix("claude-")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
     let email = cred
         .display_email
         .as_deref()
@@ -706,25 +725,21 @@ fn sync_local_claude_profile_identity(cred: &CredentialEnvelope) -> Result<(), A
             continue;
         };
         if uuid.is_none() && email.is_none() {
-            root.remove("oauthAccount");
-        } else {
-            let mut oauth = root
-                .get("oauthAccount")
-                .and_then(|v| v.as_object())
-                .cloned()
-                .unwrap_or_default();
-            if let Some(u) = uuid {
-                oauth.insert("accountUuid".into(), Value::String(u.to_string()));
-            } else {
-                oauth.remove("accountUuid");
-            }
-            if let Some(em) = email {
-                oauth.insert("emailAddress".into(), Value::String(em.to_string()));
-            } else {
-                oauth.remove("emailAddress");
-            }
-            root.insert("oauthAccount".into(), Value::Object(oauth));
+            // 无真实身份信息时不要误删现有 ~/.claude.json 身份字段。
+            continue;
         }
+        let mut oauth = root
+            .get("oauthAccount")
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+        if let Some(u) = uuid {
+            oauth.insert("accountUuid".into(), Value::String(u.to_string()));
+        }
+        if let Some(em) = email {
+            oauth.insert("emailAddress".into(), Value::String(em.to_string()));
+        }
+        root.insert("oauthAccount".into(), Value::Object(oauth));
         let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| AdapterError::Unified {
             code: UnifiedErrorCode::InternalError,
             message: e.to_string(),
@@ -1339,5 +1354,21 @@ mod tests {
         assert!(
             ClaudeSubAdapter::pick_fresher_claude_candidate(&cur, fresher_disk, now_ms).is_some()
         );
+    }
+
+    #[test]
+    fn parse_credentials_normalizes_seconds_and_guards_synthetic_uid() {
+        let raw = r#"{"claudeAiOauth":{"accessToken":"tok","expiresAt":1750000000}}"#;
+        let env = parse_claude_credentials_json(raw).expect("parse ok");
+        match env.payload {
+            CredentialPayload::Token { expires_at, .. } => {
+                assert_eq!(expires_at, Some(1_750_000_000_000));
+            }
+            _ => panic!("expected Token"),
+        }
+        assert!(is_synthetic_claude_uid("claude-0123456789abcdef"));
+        assert!(!is_synthetic_claude_uid(
+            "claude-550e8400-e29b-41d4-a716-446655440000"
+        ));
     }
 }

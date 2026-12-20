@@ -641,4 +641,8 @@ export const errMessages = {
   "err.hermes_managed_config": "偵測到託管設定已接管 model/providers，Qwitch 不會覆寫管理員策略",
   "err.hermes_manual_restart": "目前平台不支援自動重啟 Hermes Agent，請手動重啟用戶端",
   "err.hermes_restart_required": "Hermes Agent 僅在啟動時讀取 config.yaml，請重新啟動 Hermes Agent 後生效",
+  "err.plugin_daemon_shutdown": "外掛 daemon 已被關閉",
+  "err.plugin_daemon_acquire_timeout": "等待外掛 daemon 並行槽位逾時",
+  "err.plugin_daemon_backpressure": "外掛 daemon 回應背壓超限，已中止請求",
+  "err.qoder_refresh_business_error": "Qoder 重新整理回應傳回異常業務碼：{detail}",
 } as const;

@@ -1351,7 +1351,7 @@ export function Dashboard({
         ? "agents"
         : nav;
 
-  const { isPaneMounted } = useKeepAliveViews(viewKey, mainScrollRef);
+  const { isPaneMounted } = useKeepAliveViews(viewKey, mainScrollRef, !onboardingOpen);
 
   useViewScene(mainScrollRef, viewKey);
 

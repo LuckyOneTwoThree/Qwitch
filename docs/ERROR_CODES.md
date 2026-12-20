@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 640 个错误码。
+共 644 个错误码。
 
 ## account
 
@@ -636,6 +636,9 @@
 | `plugin_cleanup_failed` | 清理插件数据失败：{detail} | Failed to clean up plugin data: {detail} |
 | `plugin_credential_parse_failed` | 解析插件返回的凭据失败：{detail} | Failed to parse the credentials returned by the plugin: {detail} |
 | `plugin_current_version_read_failed` | 读取当前 Qwitch 版本失败：{detail} | Failed to read the current Qwitch version: {detail} |
+| `plugin_daemon_acquire_timeout` | 等待插件 daemon 并发槽位超时 | Timed out waiting for a plugin daemon concurrency slot. |
+| `plugin_daemon_backpressure` | 插件 daemon 响应背压超限，已中止请求 | Plugin daemon response exceeded backpressure limits and was aborted. |
+| `plugin_daemon_shutdown` | 插件 daemon 已被关闭 | Plugin daemon has been shut down. |
 | `plugin_dir_create_failed` | 创建插件目录失败：{detail} | Failed to create the plugin directory: {detail} |
 | `plugin_dir_delete_failed` | 删除插件目录失败：{detail} | Failed to delete the plugin directory: {detail} |
 | `plugin_dir_iter_failed` | 遍历插件目录失败：{detail} | Failed to iterate the plugin directory: {detail} |
@@ -768,6 +771,7 @@
 
 | Key | zh-CN | en |
 |---|---|---|
+| `qoder_refresh_business_error` | Qoder 刷新响应返回异常业务码：{detail} | Qoder refresh returned an unexpected business code: {detail} |
 | `qoder_rsa_public_key_parse_failed` | 解析 Qoder RSA 公钥失败：{detail} | Failed to parse the Qoder RSA public key: {detail} |
 | `qoder_rsa_wrap_failed` | RSA 包裹 AES 密钥失败：{detail} | Failed to wrap the AES key with RSA: {detail} |
 

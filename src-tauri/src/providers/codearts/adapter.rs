@@ -113,6 +113,11 @@ const CODEARTS_LOGIN_PLUGIN_NAME: &str = "snap_AIIDE";
 const CODEARTS_LOGIN_PLUGIN_VERSION: &str = "5.2.0";
 const CODEARTS_REFRESH_LEAD_MS: i64 = 30 * 60 * 1000;
 
+fn is_codearts_success_error_code(code_str: &str) -> bool {
+    let lower = code_str.trim().to_ascii_lowercase();
+    matches!(lower.as_str(), "0000" | "0" | "200" | "ok")
+}
+
 /// 凭据**硬过期**兜底阈值：只有当本地记录的有效期已经越过「当前时间 + 该容差」时才在
 /// 本地直接拦截（避免发出注定 401 的请求）。
 ///
@@ -722,7 +727,7 @@ impl CodeArtsAdapter {
             .or_else(|| json.get("errorCode"))
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && !is_codearts_success_error_code(s))
         {
             let lower = code_str.to_ascii_lowercase();
             let err_code = if lower.contains("apig.0602") || lower.contains("apig.0301") {
@@ -890,7 +895,7 @@ impl CodeArtsAdapter {
             .or_else(|| json.get("errorCode"))
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && !is_codearts_success_error_code(s))
         {
             let lower = code_str.to_ascii_lowercase();
             let err_code = if lower.contains("apig.0602") || lower.contains("apig.0301") {
@@ -3449,5 +3454,15 @@ mod tests {
         std::fs::write(&enc_file, b"dummy").unwrap();
         assert_eq!(adapter.detect_local_logged_out(&host), None);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn success_error_code_allows_zero_and_ok_values() {
+        for ok in ["0000", "0", "200", "ok", "OK", " 0000 "] {
+            assert!(is_codearts_success_error_code(ok), "{ok} should succeed");
+        }
+        for bad in ["APIG.0301", "APIG.0602", "E001", "500"] {
+            assert!(!is_codearts_success_error_code(bad), "{bad} should fail");
+        }
     }
 }

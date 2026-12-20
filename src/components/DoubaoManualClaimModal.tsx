@@ -138,7 +138,7 @@ export function DoubaoManualClaimModal({
       setClientOpened(true);
       setSecondsLeft(POLL_WINDOW_MS / 1000);
     } catch (err) {
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || activeAccountIdRef.current !== account.id) return;
       setError(localizeBackendError(String(err)));
       setPhase("error");
     }

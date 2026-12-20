@@ -2316,7 +2316,8 @@ impl NativePlatformHost {
                 cmd.args(["-u", u]);
             }
         }
-        cmd.args(["-af", &bundle_needle])
+        // macOS BSD pgrep 的 -a 会输出祖先进程而非命令行；用 -l 才能拿到完整 argv 以过滤 native-messaging-host。
+        cmd.args(["-lf", &bundle_needle])
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let Ok(out) = run_command_with_timeout(cmd, Duration::from_secs(5)) else {

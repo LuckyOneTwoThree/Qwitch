@@ -641,4 +641,8 @@ export const errMessages = {
   "err.hermes_managed_config": "A managed config already controls model/providers; Qwitch will not override administrator policy.",
   "err.hermes_manual_restart": "This platform does not support restarting Hermes Agent automatically. Restart the client manually.",
   "err.hermes_restart_required": "Hermes Agent reads config.yaml only at startup; restart Hermes Agent to apply the change.",
+  "err.plugin_daemon_shutdown": "Plugin daemon has been shut down.",
+  "err.plugin_daemon_acquire_timeout": "Timed out waiting for a plugin daemon concurrency slot.",
+  "err.plugin_daemon_backpressure": "Plugin daemon response exceeded backpressure limits and was aborted.",
+  "err.qoder_refresh_business_error": "Qoder refresh returned an unexpected business code: {detail}",
 } as const;

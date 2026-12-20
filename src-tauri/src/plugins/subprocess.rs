@@ -37,6 +37,10 @@ const MAX_SUBPROCESS_STREAM_BODY: usize = 64 * 1024 * 1024;
 const MAX_SUBPROCESS_LINE_BYTES: usize = 8 * 1024 * 1024;
 /// 增量流式的管道缓冲深度：够吸收插件突发输出，又不至于把整段响应堆在内存里
 const MAX_SUBPROCESS_CHUNKS: usize = 32;
+/// Daemon 模式单请求通道容量：兼顾小分片 SSE 突发与背压上限（另按 64MB 字节上限约束）
+const MAX_DAEMON_PENDING_FRAMES: usize = 256;
+/// Daemon 并发信号量等待上限，避免槽位长期打满时无限挂起
+const DAEMON_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(30);
 /// 完整性校验结果缓存时长：插件目录哈希要遍历并 SHA-256 全部文件，
 /// 每次调用都重算会成为高频热路径开销；短 TTL 让同波请求复用结果。
 const INTEGRITY_CACHE_TTL: Duration = Duration::from_secs(10);
@@ -221,9 +225,15 @@ pub(crate) fn set_daemon_idle_timeout_for_test(timeout: Duration) {
     let _ = DAEMON_IDLE_OVERRIDE.set(timeout);
 }
 
+struct PendingDaemonCall {
+    tx: mpsc::Sender<Value>,
+    overflowed: Arc<AtomicBool>,
+    queued_bytes: Arc<AtomicUsize>,
+}
+
 struct DaemonProcess {
     stdin_tx: mpsc::UnboundedSender<String>,
-    pending: Arc<std::sync::Mutex<HashMap<String, mpsc::UnboundedSender<Value>>>>,
+    pending: Arc<std::sync::Mutex<HashMap<String, PendingDaemonCall>>>,
     in_flight: Arc<AtomicUsize>,
     last_used: Arc<std::sync::Mutex<Instant>>,
     dead: Arc<AtomicBool>,
@@ -307,7 +317,52 @@ pub fn shutdown_daemon_pools(plugin_id: Option<&str>) {
             .filter_map(|key| guard.remove(&key))
             .collect()
     };
-    drop(removed);
+    for pool in removed {
+        let taken = match pool.slot.try_lock() {
+            Ok(mut slot) => Ok(slot.take()),
+            Err(_) => Err(Arc::clone(&pool)),
+        };
+        match taken {
+            Ok(Some(process)) => {
+                process.dead.store(true, Ordering::SeqCst);
+                if let Ok(mut map) = process.pending.lock() {
+                    for (_, entry) in map.drain() {
+                        let _ = entry.tx.try_send(json!({
+                            "event": "error",
+                            "message": "ERR_PLUGIN_DAEMON_SHUTDOWN"
+                        }));
+                    }
+                }
+                let killed = if let Ok(mut child) = process.child.try_lock() {
+                    let _ = child.start_kill();
+                    true
+                } else {
+                    false
+                };
+                if !killed {
+                    tokio::spawn(async move { process.kill().await });
+                }
+            }
+            Ok(None) => {}
+            Err(pool) => {
+                tokio::spawn(async move {
+                    let mut slot = pool.slot.lock().await;
+                    if let Some(process) = slot.take() {
+                        process.dead.store(true, Ordering::SeqCst);
+                        if let Ok(mut map) = process.pending.lock() {
+                            for (_, entry) in map.drain() {
+                                let _ = entry.tx.try_send(json!({
+                                    "event": "error",
+                                    "message": "ERR_PLUGIN_DAEMON_SHUTDOWN"
+                                }));
+                            }
+                        }
+                        process.kill().await;
+                    }
+                });
+            }
+        }
+    }
 }
 
 impl DaemonPool {
@@ -342,17 +397,21 @@ impl DaemonPool {
                 // 池内无进程且没有其他持有者时，把 (plugin_id, pinned_hash) 条目
                 // 从全局表移除并结束 reaper：否则每次升级/卸载都会留下一个
                 // 永不释放的池与一条常驻定时任务。
+                // 将 strong_count 检查移入 daemon_pools 锁内，消除与并发 daemon_pool_for 的竞态。
                 let empty = pool.slot.lock().await.is_none();
-                // POOLS 表 + 本次 upgrade 各持 1 个强引用；大于 2 说明仍有调用方在用。
-                if empty && Arc::strong_count(&pool) <= 2 {
+                if empty {
                     let removed = {
                         let mut guard = daemon_pools().lock().unwrap_or_else(|e| e.into_inner());
-                        match guard.get(&pool.key) {
-                            Some(existing) if Arc::ptr_eq(existing, &pool) => {
-                                guard.remove(&pool.key);
-                                true
+                        if Arc::strong_count(&pool) <= 2 {
+                            match guard.get(&pool.key) {
+                                Some(existing) if Arc::ptr_eq(existing, &pool) => {
+                                    guard.remove(&pool.key);
+                                    true
+                                }
+                                _ => false,
                             }
-                            _ => false,
+                        } else {
+                            false
                         }
                     };
                     if removed {
@@ -380,7 +439,7 @@ impl DaemonPool {
             .take()
             .ok_or_else(|| format!("插件 {} daemon 缺少 stdout", host.manifest.id))?;
 
-        let pending: Arc<std::sync::Mutex<HashMap<String, mpsc::UnboundedSender<Value>>>> =
+        let pending: Arc<std::sync::Mutex<HashMap<String, PendingDaemonCall>>> =
             Arc::new(std::sync::Mutex::new(HashMap::new()));
         let in_flight = Arc::new(AtomicUsize::new(0));
         let last_used = Arc::new(std::sync::Mutex::new(Instant::now()));
@@ -401,8 +460,8 @@ impl DaemonPool {
             writer_dead.store(true, Ordering::SeqCst);
             if let Ok(mut map) = writer_pending.lock() {
                 // 写端断开后必须立刻通知在途请求，否则它们只能等到 120s 超时才失败。
-                for (_, sender) in map.drain() {
-                    let _ = sender.send(json!({
+                for (_, entry) in map.drain() {
+                    let _ = entry.tx.try_send(json!({
                         "event": "error",
                         "message": "插件 daemon 写入失败或已关闭"
                     }));
@@ -413,6 +472,7 @@ impl DaemonPool {
         let reader_dead = Arc::clone(&dead);
         let reader_pending = Arc::clone(&pending);
         let reader_last_used = Arc::clone(&last_used);
+        let reader_stdin_tx = stdin_tx.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             loop {
@@ -432,28 +492,70 @@ impl DaemonPool {
                 let Ok(frame) = serde_json::from_str::<Value>(trimmed) else {
                     continue;
                 };
-                let Some(id) = frame.get("id").and_then(Value::as_str) else {
+                let Some(id) = frame.get("id").and_then(Value::as_str).map(str::to_string) else {
                     continue;
                 };
+                let frame_bytes = trimmed.len();
                 let terminal = matches!(
                     frame.get("event").and_then(Value::as_str),
                     Some("done" | "error")
                 );
-                let sender = reader_pending.lock().ok().and_then(|mut map| {
-                    let sender = map.get(id).cloned();
+                let entry_opt = reader_pending.lock().ok().and_then(|mut map| {
+                    let entry = map.get(id.as_str()).map(|e| {
+                        (
+                            e.tx.clone(),
+                            Arc::clone(&e.overflowed),
+                            Arc::clone(&e.queued_bytes),
+                        )
+                    });
                     if terminal {
-                        map.remove(id);
+                        map.remove(id.as_str());
                     }
-                    sender
+                    entry
                 });
-                if let Some(sender) = sender {
-                    let _ = sender.send(frame);
+                if let Some((sender, overflowed, queued_bytes)) = entry_opt {
+                    let next_bytes =
+                        queued_bytes.fetch_add(frame_bytes, Ordering::SeqCst) + frame_bytes;
+                    if next_bytes > MAX_SUBPROCESS_STREAM_BODY {
+                        overflowed.store(true, Ordering::SeqCst);
+                        if let Ok(mut map) = reader_pending.lock() {
+                            map.remove(id.as_str());
+                        }
+                        let _ = reader_stdin_tx.send(
+                            json!({
+                                "jsonrpc": "2.0",
+                                "method": "abort",
+                                "params": { "id": id }
+                            })
+                            .to_string(),
+                        );
+                        continue;
+                    }
+                    if sender.try_send(frame).is_err() {
+                        // 仅在通道满（背压超限）时记 overflowed 并通知子进程中止，
+                        // 避免接收端已 drop 时误报背压。
+                        queued_bytes.fetch_sub(frame_bytes, Ordering::SeqCst);
+                        if !sender.is_closed() {
+                            overflowed.store(true, Ordering::SeqCst);
+                            if let Ok(mut map) = reader_pending.lock() {
+                                map.remove(id.as_str());
+                            }
+                            let _ = reader_stdin_tx.send(
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "abort",
+                                    "params": { "id": id }
+                                })
+                                .to_string(),
+                            );
+                        }
+                    }
                 }
             }
             reader_dead.store(true, Ordering::SeqCst);
             if let Ok(mut map) = reader_pending.lock() {
-                for (_, sender) in map.drain() {
-                    let _ = sender.send(json!({
+                for (_, entry) in map.drain() {
+                    let _ = entry.tx.try_send(json!({
                         "event": "error",
                         "message": "插件 daemon 进程已退出"
                     }));
@@ -475,10 +577,13 @@ impl DaemonPool {
         &self,
         host: &SubprocessPluginHost,
     ) -> Result<(Arc<DaemonProcess>, OwnedSemaphorePermit), String> {
-        let permit = Arc::clone(&self.permits)
-            .acquire_owned()
-            .await
-            .map_err(|_| "daemon 并发信号量已关闭".to_string())?;
+        let permit = tokio::time::timeout(
+            DAEMON_ACQUIRE_TIMEOUT,
+            Arc::clone(&self.permits).acquire_owned(),
+        )
+        .await
+        .map_err(|_| "ERR_PLUGIN_DAEMON_ACQUIRE_TIMEOUT".to_string())?
+        .map_err(|_| "daemon 并发信号量已关闭".to_string())?;
         let mut slot = self.slot.lock().await;
         if let Some(process) = slot.as_ref() {
             let in_flight = process.in_flight.load(Ordering::SeqCst);
@@ -506,7 +611,9 @@ impl DaemonPool {
 
 struct DaemonCall {
     id: String,
-    rx: mpsc::UnboundedReceiver<Value>,
+    rx: mpsc::Receiver<Value>,
+    overflowed: Arc<AtomicBool>,
+    queued_bytes: Arc<AtomicUsize>,
     process: Arc<DaemonProcess>,
     permit: Option<OwnedSemaphorePermit>,
     finished: bool,
@@ -514,9 +621,36 @@ struct DaemonCall {
 
 impl DaemonCall {
     async fn next_frame(&mut self, timeout: Duration) -> Result<Value, String> {
+        if self.overflowed.load(Ordering::SeqCst) {
+            return Err("ERR_PLUGIN_DAEMON_BACKPRESSURE".to_string());
+        }
         match tokio::time::timeout(timeout, self.rx.recv()).await {
-            Ok(Some(frame)) => Ok(frame),
-            Ok(None) => Err("插件 daemon 未返回响应".to_string()),
+            Ok(Some(frame)) => {
+                // 粗略扣减已消费帧字节，使长流持续消费时不会误触发累计上限。
+                if let Ok(est) = serde_json::to_vec(&frame).map(|v| v.len()) {
+                    let mut cur = self.queued_bytes.load(Ordering::SeqCst);
+                    while self
+                        .queued_bytes
+                        .compare_exchange_weak(
+                            cur,
+                            cur.saturating_sub(est),
+                            Ordering::SeqCst,
+                            Ordering::SeqCst,
+                        )
+                        .is_err()
+                    {
+                        cur = self.queued_bytes.load(Ordering::SeqCst);
+                    }
+                }
+                Ok(frame)
+            }
+            Ok(None) => {
+                if self.overflowed.load(Ordering::SeqCst) {
+                    Err("ERR_PLUGIN_DAEMON_BACKPRESSURE".to_string())
+                } else {
+                    Err("插件 daemon 未返回响应".to_string())
+                }
+            }
             Err(_) => {
                 self.process.send_abort(&self.id);
                 Err("插件 daemon 响应超时".to_string())
@@ -564,7 +698,9 @@ async fn open_daemon_call(
         .and_then(Value::as_str)
         .ok_or_else(|| "daemon 请求缺少 id".to_string())?
         .to_string();
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = mpsc::channel(MAX_DAEMON_PENDING_FRAMES);
+    let overflowed = Arc::new(AtomicBool::new(false));
+    let queued_bytes = Arc::new(AtomicUsize::new(0));
     {
         let mut map = process
             .pending
@@ -574,13 +710,22 @@ async fn open_daemon_call(
         if !process.is_alive() {
             return Err("插件 daemon 已退出".to_string());
         }
-        map.insert(id.clone(), tx);
+        map.insert(
+            id.clone(),
+            PendingDaemonCall {
+                tx,
+                overflowed: Arc::clone(&overflowed),
+                queued_bytes: Arc::clone(&queued_bytes),
+            },
+        );
     }
     process.in_flight.fetch_add(1, Ordering::SeqCst);
     process.touch();
     let call = DaemonCall {
         id,
         rx,
+        overflowed,
+        queued_bytes,
         process,
         permit: Some(permit),
         finished: false,
@@ -792,8 +937,11 @@ impl SubprocessPluginHost {
             if let Some(mut s) = stdin.take() {
                 let mut line = request.to_string().into_bytes();
                 line.push(b'\n');
-                let _ = s.write_all(&line).await;
-                let _ = s.shutdown().await;
+                // 并发写入 stdin，避免大请求体撑满管道缓冲区时与 stdout 读取互相死锁。
+                tokio::spawn(async move {
+                    let _ = s.write_all(&line).await;
+                    let _ = s.shutdown().await;
+                });
             }
             let Some(out) = stdout else {
                 return Err(PluginRpcError::new("插件无标准输出"));
@@ -902,8 +1050,10 @@ impl SubprocessPluginHost {
             if let Some(mut s) = stdin.take() {
                 let mut line = req.to_string().into_bytes();
                 line.push(b'\n');
-                let _ = s.write_all(&line).await;
-                let _ = s.shutdown().await;
+                tokio::spawn(async move {
+                    let _ = s.write_all(&line).await;
+                    let _ = s.shutdown().await;
+                });
             }
             let Some(out) = stdout else {
                 return Err("插件无标准输出".to_string());
@@ -1065,8 +1215,10 @@ impl SubprocessPluginHost {
             if let Some(mut s) = stdin.take() {
                 let mut line = req.to_string().into_bytes();
                 line.push(b'\n');
-                let _ = s.write_all(&line).await;
-                let _ = s.shutdown().await;
+                tokio::spawn(async move {
+                    let _ = s.write_all(&line).await;
+                    let _ = s.shutdown().await;
+                });
             }
             let mut reader = BufReader::new(stdout);
             let mut status: u16 = 200;
@@ -1331,8 +1483,10 @@ impl SubprocessPluginHost {
             if let Some(mut s) = stdin.take() {
                 let mut line = req.to_string().into_bytes();
                 line.push(b'\n');
-                let _ = s.write_all(&line).await;
-                let _ = s.shutdown().await;
+                tokio::spawn(async move {
+                    let _ = s.write_all(&line).await;
+                    let _ = s.shutdown().await;
+                });
             }
             let Some(out) = stdout else {
                 return Err("插件无标准输出".to_string());
@@ -1637,13 +1791,15 @@ impl SubprocessPluginHost {
             },
         );
 
-        let content_type = headers.get("content-type").cloned().unwrap_or_else(|| {
-            if stream {
-                "text/event-stream; charset=utf-8".to_string()
-            } else {
-                "application/json".to_string()
-            }
-        });
+        let fallback_ct = if stream {
+            "text/event-stream; charset=utf-8"
+        } else {
+            "application/json"
+        };
+        let content_type = headers
+            .get("content-type")
+            .and_then(|v| http::HeaderValue::from_str(v).ok())
+            .unwrap_or_else(|| http::HeaderValue::from_static(fallback_ct));
         let http_resp = http::Response::builder()
             .status(
                 reqwest::StatusCode::from_u16(status)
@@ -1698,6 +1854,7 @@ impl SubprocessPluginHost {
                         .get("status")
                         .and_then(Value::as_u64)
                         .and_then(|c| u16::try_from(c).ok())
+                        .filter(|c| (100..=599).contains(c))
                     {
                         status = code;
                     }
@@ -1735,17 +1892,30 @@ impl SubprocessPluginHost {
                         .get("status")
                         .and_then(Value::as_u64)
                         .and_then(|c| u16::try_from(c).ok())
+                        .filter(|c| (100..=599).contains(c))
                     {
                         status = code;
                     }
                     if let Some(text) = frame.get("body").and_then(Value::as_str) {
+                        if body_bytes.len().saturating_add(text.len()) > MAX_SUBPROCESS_STREAM_BODY
+                        {
+                            call.finish();
+                            return Err("外部插件输出超过 64MB 上限".to_string());
+                        }
                         body_bytes.extend_from_slice(text.as_bytes());
                     }
                     break;
                 }
                 _ => {
                     if let Some(result) = frame.get("result") {
-                        body_bytes.extend_from_slice(result.to_string().as_bytes());
+                        let serialized = result.to_string();
+                        if body_bytes.len().saturating_add(serialized.len())
+                            > MAX_SUBPROCESS_STREAM_BODY
+                        {
+                            call.finish();
+                            return Err("外部插件输出超过 64MB 上限".to_string());
+                        }
+                        body_bytes.extend_from_slice(serialized.as_bytes());
                         break;
                     }
                 }

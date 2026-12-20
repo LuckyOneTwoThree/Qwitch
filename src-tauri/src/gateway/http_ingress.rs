@@ -1401,48 +1401,38 @@ pub(super) async fn handle_http_connection(
                                         trace.status
                                     };
                                     let mut trace_for_db = trace.clone();
+                                    trace_for_db.status = final_status;
                                     trace_for_db.cache_reported = outcome.usage.cache_reported;
                                     trace_for_db.cache_unknown = outcome.usage.cache_unknown;
-                                    let attempts_for_db = if outcome.interrupted.is_some() {
-                                        Some(attempts.clone())
-                                    } else {
-                                        None
-                                    };
-                                    let (
-                                        u_input,
-                                        u_output,
-                                        u_cache_read,
-                                        u_cache_write,
-                                        u_reasoning,
-                                    ) = (
-                                        outcome.usage.input,
-                                        outcome.usage.output,
-                                        outcome.usage.cache_read,
-                                        outcome.usage.cache_write,
-                                        outcome.usage.reasoning,
-                                    );
-                                    db_best_effort(&db, "finalize_routing_trace", move |db| {
-                                        let _ = db.append_routing_trace(&trace_for_db);
-                                        if final_status != RoutingTraceStatus::Failed {
-                                            let _ = db.increment_pool_stats(
-                                                &pool_id,
+                                    if outcome.interrupted.is_some() {
+                                        trace_for_db.attempts = attempts.clone();
+                                    }
+                                    trace_for_db.input_tokens = outcome.usage.input;
+                                    trace_for_db.output_tokens = outcome.usage.output;
+                                    trace_for_db.cache_read_tokens = outcome.usage.cache_read;
+                                    trace_for_db.cache_write_tokens = outcome.usage.cache_write;
+                                    trace_for_db.reasoning_tokens = outcome.usage.reasoning;
+                                    trace_for_db.total_tokens = outcome.usage.input
+                                        + outcome.usage.cache_read
+                                        + outcome.usage.cache_write
+                                        + outcome.usage.output;
+                                    trace_for_db.duration_ms = duration_ms;
+                                    trace_for_db.ttft_ms = actual_ttft_ms;
+                                    trace_for_db.usage_source = usage_source;
+                                    db_best_effort(&db, "record_stream_routing_trace", move |db| {
+                                        let stats = if final_status != RoutingTraceStatus::Failed {
+                                            Some((
+                                                pool_id.as_str(),
                                                 failover_success,
                                                 actual_affinity_hit,
-                                            );
-                                        }
-                                        db.finalize_routing_trace(
+                                            ))
+                                        } else {
+                                            None
+                                        };
+                                        db.record_stream_routing_trace(
                                             &trace_for_db,
-                                            final_status,
-                                            attempts_for_db.as_deref(),
-                                            u_input,
-                                            u_output,
-                                            u_cache_read,
-                                            u_cache_write,
-                                            u_reasoning,
-                                            duration_ms,
-                                            actual_ttft_ms,
+                                            stats,
                                             gen_duration_ms,
-                                            usage_source,
                                         )
                                     })
                                     .await;
@@ -1455,28 +1445,23 @@ pub(super) async fn handle_http_connection(
                                         ));
                                         last.outcome = RoutingAttemptOutcome::HttpError;
                                     }
-                                    let trace_for_db = trace.clone();
-                                    let attempts_for_db = attempts.clone();
-                                    let ttft_ms = trace.ttft_ms;
+                                    let mut trace_for_db = trace.clone();
+                                    trace_for_db.status = RoutingTraceStatus::Failed;
+                                    trace_for_db.attempts = attempts.clone();
+                                    trace_for_db.input_tokens = 0;
+                                    trace_for_db.output_tokens = 0;
+                                    trace_for_db.cache_read_tokens = 0;
+                                    trace_for_db.cache_write_tokens = 0;
+                                    trace_for_db.reasoning_tokens = 0;
+                                    trace_for_db.total_tokens = 0;
+                                    trace_for_db.duration_ms = duration_ms;
+                                    trace_for_db.usage_source =
+                                        crate::domain::UsageSource::Unmeasured;
                                     db_best_effort(
                                         &db,
-                                        "finalize_routing_trace_io_err",
+                                        "record_stream_routing_trace_io_err",
                                         move |db| {
-                                            let _ = db.append_routing_trace(&trace_for_db);
-                                            db.finalize_routing_trace(
-                                                &trace_for_db,
-                                                RoutingTraceStatus::Failed,
-                                                Some(attempts_for_db.as_slice()),
-                                                0,
-                                                0,
-                                                0,
-                                                0,
-                                                0,
-                                                duration_ms,
-                                                ttft_ms,
-                                                0,
-                                                crate::domain::UsageSource::Unmeasured,
-                                            )
+                                            db.record_stream_routing_trace(&trace_for_db, None, 0)
                                         },
                                     )
                                     .await;

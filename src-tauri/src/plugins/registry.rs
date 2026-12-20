@@ -1075,13 +1075,13 @@ pub fn sync_global_registry_snapshot(registry: &PluginRegistry) {
         }
     }
     {
+        // 持锁期间一并发布不可变快照，消除新旧视图/快照并发分裂窗口。
         let mut guard = GLOBAL_REGISTRY_VIEW
             .write()
             .unwrap_or_else(|e| e.into_inner());
         *guard = Some(Arc::new(view));
+        super::snapshot::publish_registry_snapshot(registry);
     }
-    // 与旧静态表并行发布不可变快照，读路径在 T1.3 逐步切换。
-    super::snapshot::publish_registry_snapshot(registry);
 }
 
 pub fn global_plugin_display_name(tool_id: &str) -> Option<String> {

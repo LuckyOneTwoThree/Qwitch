@@ -20,9 +20,9 @@ pub const CAPSULE_LABEL: &str = "capsule";
 pub const CAPSULE_DRAWER_LABEL: &str = "capsule-drawer";
 pub const CAPSULE_URL: &str = "index.html?view=capsule";
 pub const DRAWER_CLOSE_ANIM_MS: u64 = 185;
-pub const MACOS_DRAWER_OPEN_MS: f64 = 200.0;
-pub const MACOS_DRAWER_CLOSE_MS: f64 = 150.0;
-pub const MACOS_DRAWER_SLIDE_PT: f64 = 18.0;
+pub const MACOS_DRAWER_OPEN_MS: f64 = 240.0;
+pub const MACOS_DRAWER_CLOSE_MS: f64 = 220.0;
+pub const MACOS_DRAWER_SLIDE_PT: f64 = 22.0;
 
 pub const COLLAPSED_W: f64 = 284.0;
 pub const COLLAPSED_H: f64 = 44.0;
@@ -298,6 +298,7 @@ fn macos_run_window_animation(
     target_frame: objc2_foundation::NSRect,
     target_alpha: f64,
     duration_secs: f64,
+    control_points: (f32, f32, f32, f32),
 ) {
     use objc2::msg_send;
     use objc2::runtime::{AnyClass, AnyObject, MessageReceiver, Sel};
@@ -329,8 +330,7 @@ fn macos_run_window_animation(
             let _: () = msg_send![ctx, setAllowsImplicitAnimation: true];
             if let Some(tf_cls) = AnyClass::get(c"CAMediaTimingFunction") {
                 let sel = Sel::register(c"functionWithControlPoints::::");
-                let tf: *mut AnyObject =
-                    tf_cls.send_message(sel, (0.22_f32, 1.0_f32, 0.36_f32, 1.0_f32));
+                let tf: *mut AnyObject = tf_cls.send_message(sel, control_points);
                 if !tf.is_null() {
                     let _: () = msg_send![ctx, setTimingFunction: tf];
                 }
@@ -364,7 +364,13 @@ fn macos_animate_drawer_close(win: &WebviewWindow, side: u8) -> Option<objc2_fou
         end.origin.x += macos_drawer_slide_offset(side);
         (orig, end)
     };
-    macos_run_window_animation(win, end_frame, 0.0, MACOS_DRAWER_CLOSE_MS / 1000.0);
+    macos_run_window_animation(
+        win,
+        end_frame,
+        0.0,
+        MACOS_DRAWER_CLOSE_MS / 1000.0,
+        (0.4_f32, 0.0_f32, 0.2_f32, 1.0_f32),
+    );
     Some(pre_close_frame)
 }
 
@@ -888,7 +894,13 @@ pub fn set_capsule_mode(
         let _ = handle.hide();
         #[cfg(target_os = "macos")]
         if let Some(frame) = end_frame {
-            macos_run_window_animation(&drawer, frame, 1.0, MACOS_DRAWER_OPEN_MS / 1000.0);
+            macos_run_window_animation(
+                &drawer,
+                frame,
+                1.0,
+                MACOS_DRAWER_OPEN_MS / 1000.0,
+                (0.22_f32, 1.0_f32, 0.36_f32, 1.0_f32),
+            );
         }
 
         let mode_str = "expanded".to_string();

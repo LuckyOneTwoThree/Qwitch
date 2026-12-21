@@ -103,6 +103,20 @@ fn allowed_oauth_hosts(tool_id: &str) -> &'static [&'static str] {
             "qq.com",
             "weixin.qq.com",
             "work.weixin.qq.com",
+            // 国际版登录页的社交登录由 Keycloak iframe 触发整页跳转到第三方 IdP，
+            // 缺了这些域名会在点击 GitHub / Google 等入口时被导航白名单拦截。
+            "github.com",
+            "githubassets.com",
+            "githubusercontent.com",
+            "google.com",
+            "gstatic.com",
+            "googleapis.com",
+            "googleusercontent.com",
+            "apple.com",
+            "icloud.com",
+            "x.com",
+            "twitter.com",
+            "twimg.com",
         ],
         "qoder_cn" => &[
             "qoder.cn",
@@ -2012,6 +2026,11 @@ mod tests {
             "https://foo.tencentid.com/x",
             "https://turing.captcha.qcloud.com/x",
             "https://global.captcha.gtimg.com/x",
+            // 国际版登录页的第三方 IdP 整页跳转
+            "https://github.com/login/oauth/authorize",
+            "https://accounts.google.com/o/oauth2/v2/auth",
+            "https://appleid.apple.com/auth/authorize",
+            "https://x.com/i/oauth2/authorize",
         ] {
             assert!(
                 is_allowed_oauth_url(&url.parse().unwrap(), hosts),
@@ -2024,6 +2043,14 @@ mod tests {
         ));
         assert!(!is_allowed_oauth_url(
             &"https://www.workbuddy.cn/login".parse().unwrap(),
+            hosts
+        ));
+        assert!(!is_allowed_oauth_url(
+            &"https://evil-github.com/login".parse().unwrap(),
+            hosts
+        ));
+        assert!(!is_allowed_oauth_url(
+            &"https://github.com.evil.example/login".parse().unwrap(),
             hosts
         ));
     }

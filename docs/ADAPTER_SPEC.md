@@ -44,6 +44,7 @@
 * **模型目录与 wire ID**：`/v3/config` 的 `credits` 为字符串倍率（如 `x0.15` / `x1.33 credits`），解析口径见 `storage/model_discovery.rs`；模型 wire ID 与目录 ID 恒等，**不得**沿用国行的 `kimi-k3 -> kimi-k3-1` 重写；非对话模型按 `type` 字段过滤。
 * **客户端与路径**：macOS 应用名为 `WorkBuddy AI.app`（主可执行文件同样包含 `Electron`）；认证目录优先 `~/.workbuddy-ai/auth`（支持 `WORKBUDDY_AI_CONFIG_DIR`），无状态时回退旧 `CodeBuddyExtension/Data/Public/auth`，认证文件名固定为 `workbuddy-desktop-ai.info`。
 * **解密**：与国行相同，`sym-v1` 信封通过 `ELECTRON_RUN_AS_NODE=1` 调用本机 `WorkBuddy AI.app` 运行时（`electron_browser_workbuddy_storage.loggerGet()`）解密。
+* **内置网页授权**：登录页内嵌 Keycloak iframe，点击 GitHub / Google / Apple / X 等社交登录入口会整页跳转到对应第三方 IdP；内置授权窗口的导航白名单必须放行这些 IdP 域名（以 `commands/oauth.rs` 的 `allowed_oauth_hosts` 为准），否则跳转被拦截后再次点击会落到 Keycloak 的「页面已过期」错误页。
 
 ### 2.3 Qoder / Qoder CN
 * **默认服务端点**：`https://openapi.qoder.com.cn`，活动按 UTC+8 每天 10:00 刷新（[qoder_signin.py](https://github.com/88lin/workbuddy-auto-signin/blob/main/qoder_signin.py)）。

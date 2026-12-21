@@ -1244,7 +1244,7 @@ pub fn compute_cockpit_snapshot(
                     rt.fallback_agent_speeds
                         .and_then(|m| m.get(&agent_id))
                         .filter(|(_, _, ts_ms)| {
-                            *ts_ms == 0 || now_ms.saturating_sub(*ts_ms) <= AGENT_SPEED_STALE_MS
+                            *ts_ms > 0 && now_ms.saturating_sub(*ts_ms) <= AGENT_SPEED_STALE_MS
                         })
                         .map(|(tps, ttft, _)| (Some(*tps), *ttft))
                 })

@@ -670,11 +670,10 @@ pub(crate) fn gateway_control_lock() -> &'static tokio::sync::Mutex<()> {
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-#[tauri::command]
-pub async fn toggle_gateway_server(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<PoolWorkspaceState, String> {
+pub(crate) async fn toggle_gateway_running(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<bool, String> {
     let _ctrl_guard = gateway_control_lock().lock().await;
     if state.gateway.is_running() {
         state.gateway.stop_server_and_wait().await;
@@ -687,11 +686,20 @@ pub async fn toggle_gateway_server(
             .start_server(
                 Arc::clone(&state.db),
                 state.master_key,
-                super::tool_adapter_map(&state),
+                super::tool_adapter_map(state),
             )
             .await?;
     }
-    emit_workspace_updated(&app);
+    emit_workspace_updated(app);
+    Ok(state.gateway.is_running())
+}
+
+#[tauri::command]
+pub async fn toggle_gateway_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PoolWorkspaceState, String> {
+    toggle_gateway_running(&app, &state).await?;
     let db = Arc::clone(&state.db);
     let master_key = state.master_key;
     let gateway = Arc::clone(&state.gateway);

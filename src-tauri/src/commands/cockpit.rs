@@ -213,6 +213,15 @@ pub async fn capsule_set_exclude_capture(
     Ok(updated)
 }
 
+/// 最小权限启停本地网关（供隔离悬浮驾驶舱窗口调用，不返回完整工作区状态）。
+#[tauri::command]
+pub async fn capsule_toggle_gateway(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    crate::commands::pools::toggle_gateway_running(&app, &state).await
+}
+
 /// 从悬浮胶囊唤起主窗口并导航至指定页面/Agent。
 #[tauri::command]
 pub fn capsule_open_main_target(

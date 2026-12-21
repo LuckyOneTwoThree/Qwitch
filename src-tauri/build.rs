@@ -118,6 +118,7 @@ fn main() {
         "capsule_toggle_visible",
         "capsule_set_exclude_capture",
         "capsule_open_main_target",
+        "capsule_toggle_gateway",
     ];
 
     // 「已签名发布构建」标志：签名版的钥匙串 ACL 绑定签名身份，覆盖升级不会失效，

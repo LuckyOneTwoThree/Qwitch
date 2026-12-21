@@ -846,19 +846,21 @@ impl QwitchDatabase {
     /// 返回 `agent_id -> (tps, ttft_ms, created_at_ms)`。
     pub fn latest_agent_speeds(
         &self,
+        cutoff_iso: &str,
     ) -> Result<crate::gateway::cockpit::AgentSpeedMap, StorageError> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT agent_id, output_tokens, duration_ms, ttft_ms, created_at
              FROM gateway_request_logs
              WHERE is_simulation = 0
+               AND created_at >= ?1
                AND status IN ('success', 'failover_success')
                AND output_tokens >= 8
                AND duration_ms > 0
              ORDER BY id DESC
-             LIMIT 200",
+             LIMIT 1000",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map([cutoff_iso], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?.max(0) as u64,
@@ -873,6 +875,13 @@ impl QwitchDatabase {
             if agent_id.trim().is_empty() || out.contains_key(&agent_id) {
                 continue;
             }
+            let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&created_at) else {
+                continue;
+            };
+            let ts_ms = dt.timestamp_millis();
+            if ts_ms <= 0 {
+                continue;
+            }
             let gen_ms = if duration_ms > ttft_ms.saturating_add(200) {
                 duration_ms - ttft_ms
             } else {
@@ -882,9 +891,6 @@ impl QwitchDatabase {
             else {
                 continue;
             };
-            let ts_ms = chrono::DateTime::parse_from_rfc3339(&created_at)
-                .map(|dt| dt.timestamp_millis())
-                .unwrap_or(0);
             out.insert(agent_id, (tps, (ttft_ms > 0).then_some(ttft_ms), ts_ms));
         }
         Ok(out)
@@ -2744,7 +2750,8 @@ mod tests {
         ))
         .unwrap();
 
-        let speeds = db.latest_agent_speeds().unwrap();
+        let cutoff = (chrono::Utc::now() - chrono::Duration::hours(24)).to_rfc3339();
+        let speeds = db.latest_agent_speeds(&cutoff).unwrap();
         let (oc_tps, oc_ttft, oc_ts) = speeds["opencode"];
         assert_eq!(oc_tps, 80);
         assert_eq!(oc_ttft, Some(800));

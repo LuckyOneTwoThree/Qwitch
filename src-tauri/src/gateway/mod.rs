@@ -1093,7 +1093,6 @@ impl GatewayRuntime {
             .map_err(|e| e.to_string())?;
         let bindings = db.get_stored_agent_bindings().map_err(|e| e.to_string())?;
         let accounts = db.list_accounts(None).map_err(|e| e.to_string())?;
-        let fallback_agent_speeds = db.latest_agent_speeds().unwrap_or_default();
         let settings = crate::commands::load_app_settings(&db);
         let now_ms = chrono::Utc::now().timestamp_millis();
 
@@ -1129,6 +1128,24 @@ impl GatewayRuntime {
                 g.selected_pool_id.clone(),
                 g.selected_agent_id.clone(),
             )
+        };
+        let needs_speed_fallback = bindings.iter().any(|b| {
+            let id = b.agent_id.as_str();
+            !recent_agent_activity.get(id).is_some_and(|a| {
+                a.last_output_tps.is_some()
+                    && a.last_speed_ms.is_some_and(|ts| {
+                        now_ms.saturating_sub(ts) <= cockpit::AGENT_SPEED_STALE_MS
+                    })
+            })
+        });
+        let fallback_agent_speeds = if needs_speed_fallback {
+            let cutoff_dt =
+                chrono::DateTime::from_timestamp_millis(now_ms - cockpit::AGENT_SPEED_STALE_MS)
+                    .unwrap_or_else(chrono::Utc::now);
+            db.latest_agent_speeds(&cutoff_dt.to_rfc3339())
+                .unwrap_or_default()
+        } else {
+            HashMap::new()
         };
         let rt_view = cockpit::CockpitRuntimeView {
             gateway_running,

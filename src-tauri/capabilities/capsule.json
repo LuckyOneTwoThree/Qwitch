@@ -9,9 +9,6 @@
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
-    "core:window:allow-hide",
-    "core:window:allow-set-position",
-    "core:window:allow-set-size",
     "core:event:default",
     "allow-get-app-settings",
     "allow-list-plugins-cmd",
@@ -26,6 +23,6 @@
     "allow-capsule-hide",
     "allow-capsule-set-exclude-capture",
     "allow-capsule-open-main-target",
-    "allow-toggle-gateway-server"
+    "allow-capsule-toggle-gateway"
   ]
 }

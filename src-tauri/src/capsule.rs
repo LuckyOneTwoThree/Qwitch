@@ -66,14 +66,13 @@ impl WorkArea {
     }
 
     pub fn from_monitor(m: &tauri::Monitor) -> Self {
-        let pos = m.position();
-        let size = m.size();
+        let wa = m.work_area();
         Self {
             name: m.name().cloned(),
-            x: pos.x as f64,
-            y: pos.y as f64,
-            width: size.width as f64,
-            height: size.height as f64,
+            x: wa.position.x as f64,
+            y: wa.position.y as f64,
+            width: wa.size.width as f64,
+            height: wa.size.height as f64,
             scale_factor: m.scale_factor().max(0.5),
         }
     }
@@ -127,7 +126,7 @@ fn clamp_position_in_area(area: &WorkArea, x: f64, y: f64, win_w: f64, win_h: f6
 }
 
 /// 校验并钳制已保存的胶囊坐标：
-/// - 若坐标落在任一当前在线显示器内，钳制到该显示器工作区内（保留逻辑 8px 边距）；
+/// - 若坐标落在任一当前在线显示器内，钳制到该显示器工作区内（保留逻辑 6px 边距）；
 /// - 若显示器已断连或坐标不可见，重置到主显示器右下角（右 20px / 底 24px）。
 pub fn clamp_or_reset_position(
     saved: Option<&CapsuleWindowPos>,
@@ -177,7 +176,7 @@ pub fn clamp_or_reset_position(
 /// 四象限锚定缩放计算：
 /// - 窗口中心在显示器右半边时，锚定右边缘（向左展开）；否则锚定左边缘（向右展开）；
 /// - 窗口中心在显示器下半边时，锚定底边缘（向上展开）；否则锚定顶边缘（向下展开）；
-/// - 最终结果钳制在显示器工作区 + 8px 边距内。
+/// - 最终结果钳制在显示器工作区 + 6px 边距内。
 pub fn compute_resized_position(
     cur_x: f64,
     cur_y: f64,
@@ -261,6 +260,7 @@ fn macos_prepare_drawer_open(
     app: &AppHandle,
     win: &WebviewWindow,
     target_pos: Option<(i32, i32)>,
+    area: Option<&WorkArea>,
     scale: f64,
     side: u8,
 ) -> Option<objc2_foundation::NSRect> {
@@ -270,16 +270,19 @@ fn macos_prepare_drawer_open(
     if ptr.is_null() {
         return None;
     }
-    let primary_h_pt = app
+    // AppKit 全局坐标系原点在主屏左下角（单位 pt），与 tao 的物理坐标转换需使用主屏逻辑高度；
+    // 若 primary_monitor() 暂不可用，则退回目标显示器工作区的逻辑高度避免沿用过期帧。
+    let ref_h_pt = app
         .primary_monitor()
         .ok()
         .flatten()
-        .map(|m| m.size().height as f64 / m.scale_factor().max(0.5));
+        .map(|m| m.size().height as f64 / m.scale_factor().max(0.5))
+        .or_else(|| area.map(|a| (a.y + a.height) / a.scale_factor.max(0.5)));
     // SAFETY: Caller runs on the main thread for a live WebviewWindow.
     unsafe {
         let ns_win: &NSWindow = &*(ptr as *const NSWindow);
         let mut end_frame = ns_win.frame();
-        if let (Some((tx, ty)), Some(ph)) = (target_pos, primary_h_pt) {
+        if let (Some((tx, ty)), Some(ph)) = (target_pos, ref_h_pt) {
             let s = scale.max(0.5);
             end_frame.origin.x = tx as f64 / s;
             end_frame.origin.y = ph - (ty as f64 / s) - end_frame.size.height;
@@ -560,17 +563,18 @@ fn bump_close_gen(app: &AppHandle) -> u64 {
         .unwrap_or(0)
 }
 
-fn load_capsule_settings_fallback(app: &AppHandle) -> AppSettingsDto {
-    let Some(state) = app.try_state::<AppState>() else {
-        return AppSettingsDto::default();
-    };
-    state
-        .db
-        .get_setting(SETTINGS_KEY)
-        .ok()
-        .flatten()
-        .and_then(|j| serde_json::from_str::<AppSettingsDto>(&j).ok())
-        .unwrap_or_default()
+fn cached_exclude_capture(app: &AppHandle) -> bool {
+    app.try_state::<AppState>()
+        .map(|s| s.capsule_exclude_capture.load(Ordering::SeqCst))
+        .unwrap_or(false)
+}
+
+fn set_cached_exclude_capture(app: &AppHandle, exclude: bool) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state
+            .capsule_exclude_capture
+            .store(exclude, Ordering::SeqCst);
+    }
 }
 
 fn sync_window_common_props(win: &WebviewWindow, exclude_from_capture: bool) {
@@ -583,7 +587,7 @@ fn sync_window_common_props(win: &WebviewWindow, exclude_from_capture: bool) {
 
 fn build_drawer_window(
     app: &AppHandle,
-    settings: &AppSettingsDto,
+    exclude_from_capture: bool,
     side: u8,
     init_pos: Option<(i32, i32)>,
 ) -> Result<WebviewWindow, String> {
@@ -616,12 +620,13 @@ fn build_drawer_window(
         let _ = drawer.set_position(Position::Physical(PhysicalPosition::new(dx, dy)));
     }
     let _ = drawer.set_focusable(false);
-    sync_window_common_props(&drawer, settings.capsule_exclude_from_capture);
+    sync_window_common_props(&drawer, exclude_from_capture);
     Ok(drawer)
 }
 
 /// 按需创建并预热双窗口（`capsule` 把手窗 + `capsule-drawer` 抽屉窗）；若已存在则同步防护属性并按当前模式显示。
 pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result<(), String> {
+    set_cached_exclude_capture(app, settings.capsule_exclude_from_capture);
     let existing_handle = app.get_webview_window(CAPSULE_LABEL);
     let existing_drawer = app.get_webview_window(CAPSULE_DRAWER_LABEL);
 
@@ -649,7 +654,7 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
                         side,
                     )
                 });
-                build_drawer_window(app, settings, side, init_pos)?
+                build_drawer_window(app, settings.capsule_exclude_from_capture, side, init_pos)?
             }
         };
 
@@ -747,7 +752,12 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
         let _ = drawer.hide();
         sync_window_common_props(&drawer, settings.capsule_exclude_from_capture);
     } else {
-        let _ = build_drawer_window(app, settings, initial_side, drawer_init_pos)?;
+        let _ = build_drawer_window(
+            app,
+            settings.capsule_exclude_from_capture,
+            initial_side,
+            drawer_init_pos,
+        )?;
     }
 
     let _ = handle.show();
@@ -802,6 +812,7 @@ pub fn toggle_capsule_visible(app: &AppHandle, settings: &AppSettingsDto) -> Res
 
 /// 动态更新双窗口防截屏保护标记（无需重建窗口）。
 pub fn apply_capsule_content_protection(app: &AppHandle, exclude: bool) {
+    set_cached_exclude_capture(app, exclude);
     if let Some(handle) = app.get_webview_window(CAPSULE_LABEL) {
         let _ = handle.set_content_protected(exclude);
     }
@@ -820,7 +831,7 @@ pub fn set_capsule_mode(
     let Some(raw_code) = mode_code_from_str(mode) else {
         return Err(format!("ERR_CAPSULE_INVALID_MODE|{mode}"));
     };
-    bump_close_gen(app);
+    let _close_gen = bump_close_gen(app);
     let remembered_side = current_dock_side(app);
     let next_code = if raw_code == MODE_COLLAPSED {
         dock_side_mode_code(remembered_side)
@@ -876,10 +887,7 @@ pub fn set_capsule_mode(
 
         let drawer = match app.get_webview_window(CAPSULE_DRAWER_LABEL) {
             Some(d) => d,
-            None => {
-                let fallback_settings = load_capsule_settings_fallback(app);
-                build_drawer_window(app, &fallback_settings, next_side, target_pos)?
-            }
+            None => build_drawer_window(app, cached_exclude_capture(app), next_side, target_pos)?,
         };
 
         #[cfg(not(target_os = "macos"))]
@@ -887,7 +895,8 @@ pub fn set_capsule_mode(
             let _ = drawer.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
         }
         #[cfg(target_os = "macos")]
-        let end_frame = macos_prepare_drawer_open(app, &drawer, target_pos, scale, next_side);
+        let end_frame =
+            macos_prepare_drawer_open(app, &drawer, target_pos, area.as_ref(), scale, next_side);
         let _ = drawer.set_focusable(true);
         let _ = drawer.show();
         let _ = drawer.set_focus();
@@ -944,7 +953,7 @@ pub fn set_capsule_mode(
     #[cfg(target_os = "macos")]
     if prev_code == MODE_EXPANDED {
         if let Some(drawer) = existing_drawer {
-            let gen = bump_close_gen(app);
+            let gen = _close_gen;
             let pre_close_frame = macos_animate_drawer_close(&drawer, next_side);
             let app_bg = app.clone();
             let close_gen_ref = app
@@ -982,6 +991,8 @@ pub fn set_capsule_mode(
                         if let Some((tx, ty)) = target_pos {
                             let cur_pos = h.outer_position().ok().map(|p| (p.x, p.y));
                             if cur_pos != Some((tx, ty)) {
+                                // 复位把手坐标前刷新抑制窗，避免延迟回调里的 Moved 事件再次触发吸附持久化。
+                                suppress_capsule_blur_and_save(&app_c, RESIZE_SUPPRESS_MS);
                                 let _ = h.set_position(Position::Physical(PhysicalPosition::new(
                                     tx, ty,
                                 )));
@@ -1157,43 +1168,58 @@ pub fn schedule_persist_capsule_position(app: &AppHandle, x: i32, y: i32) {
         if gen_ref.load(Ordering::SeqCst) != gen {
             return;
         }
-        if let Some(win) = app_bg.get_webview_window(CAPSULE_LABEL) {
-            if let Some(area) = find_monitor_area_for_window(&app_bg, &win) {
-                let win_w = win
-                    .outer_size()
-                    .map(|s| s.width as f64)
-                    .unwrap_or(DOCKED_W * area.scale_factor);
-                let side = nearest_dock_side(x as f64, win_w, &area);
-                let app_c = app_bg.clone();
-                let _ = app_bg.run_on_main_thread(move || {
+        let app_c = app_bg.clone();
+        let db_c = std::sync::Arc::clone(&db);
+        let monitor_name_c = monitor_name.clone();
+        let _ = app_bg.run_on_main_thread(move || {
+            if let Some(state) = app_c.try_state::<AppState>() {
+                if state.capsule_pos_save_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                if state.capsule_mode.load(Ordering::SeqCst) == MODE_EXPANDED {
+                    return;
+                }
+                if now_ms() < state.capsule_blur_suppress_until_ms.load(Ordering::SeqCst) {
+                    return;
+                }
+            }
+            if let Some(win) = app_c.get_webview_window(CAPSULE_LABEL) {
+                if let Some(area) = find_monitor_area_for_window(&app_c, &win) {
+                    let win_w = win
+                        .outer_size()
+                        .map(|s| s.width as f64)
+                        .unwrap_or(DOCKED_W * area.scale_factor);
+                    let side = nearest_dock_side(x as f64, win_w, &area);
                     let _ = set_capsule_mode(&app_c, dock_side_mode_str(side), None);
-                });
-                return;
+                    return;
+                }
             }
-        }
-        let edge_docked = Some(
-            if fallback_side == DOCK_SIDE_LEFT {
-                "left"
-            } else {
-                "right"
-            }
-            .to_string(),
-        );
-        let _ = crate::storage::db_call(&db, move |db| {
-            db.update_json_setting(SETTINGS_KEY, move |raw| {
-                let mut settings = raw
-                    .and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
-                    .unwrap_or_default();
-                settings.capsule_position = Some(CapsuleWindowPos {
-                    x,
-                    y,
-                    edge_docked: edge_docked.clone(),
-                    monitor_name: monitor_name.clone(),
-                });
-                Ok(Some(serde_json::to_string(&settings)?))
-            })
-        })
-        .await;
+            let edge_docked = Some(
+                if fallback_side == DOCK_SIDE_LEFT {
+                    "left"
+                } else {
+                    "right"
+                }
+                .to_string(),
+            );
+            tauri::async_runtime::spawn(async move {
+                let _ = crate::storage::db_call(&db_c, move |db| {
+                    db.update_json_setting(SETTINGS_KEY, move |raw| {
+                        let mut settings = raw
+                            .and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
+                            .unwrap_or_default();
+                        settings.capsule_position = Some(CapsuleWindowPos {
+                            x,
+                            y,
+                            edge_docked: edge_docked.clone(),
+                            monitor_name: monitor_name_c.clone(),
+                        });
+                        Ok(Some(serde_json::to_string(&settings)?))
+                    })
+                })
+                .await;
+            });
+        });
     });
 }
 

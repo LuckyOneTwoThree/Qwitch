@@ -67,6 +67,7 @@
     "allow-apply-tool-preset-models-cmd",
     "allow-refresh-upstream-models-cmd",
     "allow-ensure-upstream-models-cmd",
+    "allow-capsule-toggle-gateway",
     "allow-toggle-gateway-server",
     "allow-update-gateway-port-cmd",
     "allow-check-gateway-port-available-cmd",

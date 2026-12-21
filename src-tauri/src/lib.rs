@@ -567,7 +567,9 @@ pub fn run() {
                 emit_pending: Arc::new(AtomicBool::new(false)),
             }));
             let _ = db.prune_quota_alert_dedup(30);
-            let initial_close_to_tray = commands::load_app_settings(&db).close_to_tray;
+            let initial_settings = commands::load_app_settings(&db);
+            let initial_close_to_tray = initial_settings.close_to_tray;
+            let initial_capsule_exclude_capture = initial_settings.capsule_exclude_from_capture;
             let state = AppState {
                 db,
                 master_key,
@@ -594,6 +596,7 @@ pub fn run() {
                 capsule_blur_suppress_until_ms: Arc::new(AtomicU64::new(0)),
                 capsule_pos_save_gen: Arc::new(AtomicU64::new(0)),
                 capsule_close_gen: Arc::new(AtomicU64::new(0)),
+                capsule_exclude_capture: Arc::new(AtomicBool::new(initial_capsule_exclude_capture)),
                 plugin_trust_tickets: Arc::new(std::sync::Mutex::new(
                     std::collections::HashMap::new(),
                 )),
@@ -1545,7 +1548,8 @@ pub fn run() {
             commands::capsule_hide,
             commands::capsule_toggle_visible,
             commands::capsule_set_exclude_capture,
-            commands::capsule_open_main_target
+            commands::capsule_open_main_target,
+            commands::capsule_toggle_gateway
         ])
         .build(tauri::generate_context!());
 

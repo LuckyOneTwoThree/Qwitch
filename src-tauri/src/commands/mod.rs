@@ -209,6 +209,7 @@ pub struct AppState {
     pub capsule_blur_suppress_until_ms: Arc<AtomicU64>,
     pub capsule_pos_save_gen: Arc<AtomicU64>,
     pub capsule_close_gen: Arc<AtomicU64>,
+    pub capsule_exclude_capture: Arc<AtomicBool>,
     /// 外部插件信任的一次性挑战票据：`adapter_id -> (challenge, 审批时 content_hash, 签发时间 ms)`。
     ///
     /// 信任决策不能只凭渲染进程的入参，否则一次前端污染即可自我批准插件加载。

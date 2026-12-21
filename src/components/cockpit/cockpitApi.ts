@@ -35,7 +35,7 @@ export async function cockpitToggleGateway(): Promise<CockpitSnapshot> {
     };
     return mockSnapshot;
   }
-  await invoke("toggle_gateway_server");
+  await invoke<boolean>("capsule_toggle_gateway");
   return cockpitGetSnapshot();
 }
 

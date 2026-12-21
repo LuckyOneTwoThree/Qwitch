@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
   ArrowLeftRight,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   Eye,
   EyeOff,
@@ -11,12 +13,14 @@ import {
   PanelRightClose,
   PauseCircle,
   Play,
+  PlugZap,
   RotateCcw,
   Sparkles,
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
+import { AgentBrandIcon, UpstreamMemberIcon } from "../components/AgentBrandIcon";
 import {
   capsuleHide,
   capsuleOpenMainTarget,
@@ -35,6 +39,7 @@ import type {
   CockpitAlertDto,
   CockpitHealthLevel,
   CockpitSnapshot,
+  ConnectedAgentSummary,
 } from "../types/qwitch";
 
 const HEALTH_DOT_CLASS: Record<CockpitHealthLevel, string> = {
@@ -45,11 +50,37 @@ const HEALTH_DOT_CLASS: Record<CockpitHealthLevel, string> = {
   error: "bg-red-600",
 };
 
+const AGENT_STATUS_BADGE_CLASS: Record<ConnectedAgentSummary["status"], string> = {
+  in_flight:
+    "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300",
+  active: "bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300",
+  paused: "bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300",
+  drifted: "bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300",
+  idle: "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400",
+};
+
+const SCOPED_ACCOUNTS_COLLAPSED_LIMIT = 3;
+
 function formatShortTime(iso?: string | null): string | null {
   if (!iso) return null;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return null;
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function progressBarColor(pct: number): string {
+  if (pct <= 15) return "bg-rose-500";
+  if (pct <= 35) return "bg-amber-500";
+  return "bg-emerald-500";
+}
+
+function compactQuota(text?: string | null): string | null {
+  if (!text) return null;
+  const trimmed = text.trim();
+  if (!trimmed || trimmed === "--") return null;
+  const pctMatch = trimmed.match(/^(\d+%)/);
+  if (pctMatch) return pctMatch[1];
+  return trimmed.length > 12 ? `${trimmed.slice(0, 12)}…` : trimmed;
 }
 
 export interface CapsuleWindowProps {
@@ -75,6 +106,8 @@ export function CapsuleWindow({
   const [excludeCapture, setExcludeCapture] = useState<boolean>(initialExcludeCapture);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [explicitFocus, setExplicitFocus] = useState<string | null>(null);
+  const [showAllAccounts, setShowAllAccounts] = useState(false);
 
   const dragStartRef = useRef<{ x: number; y: number; startedDrag: boolean } | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
@@ -182,6 +215,36 @@ export function CapsuleWindow({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [applyMode, mode]);
 
+  const connectedAgents = useMemo(
+    () => snapshot?.connectedAgents ?? [],
+    [snapshot?.connectedAgents]
+  );
+  const gatewayRunning = snapshot?.gatewayRunning ?? true;
+  const gatewayPort = snapshot?.gatewayPort ?? 8187;
+
+  // 默认聚焦策略：并发在飞 >1 个时落在 "all" 总览；否则聚焦首个活跃/已接入 Agent；不覆盖用户手动选择。
+  const effectiveFocus = useMemo(() => {
+    if (connectedAgents.length === 0) return "none";
+    if (
+      explicitFocus &&
+      (explicitFocus === "all" || connectedAgents.some((a) => a.agentId === explicitFocus))
+    ) {
+      return explicitFocus;
+    }
+    if (connectedAgents.length === 1) return connectedAgents[0].agentId;
+    const liveCount = connectedAgents.filter((a) => a.inFlightCount > 0).length;
+    if (liveCount > 1) return "all";
+    return connectedAgents[0].agentId;
+  }, [connectedAgents, explicitFocus]);
+
+  const focusedAgent = useMemo(
+    () =>
+      effectiveFocus !== "all" && effectiveFocus !== "none"
+        ? (connectedAgents.find((a) => a.agentId === effectiveFocus) ?? null)
+        : null,
+    [connectedAgents, effectiveFocus]
+  );
+
   useEffect(() => {
     if (mode !== "expanded" || !isTauri) return;
     const headerEl = expandedHeaderRef.current;
@@ -193,8 +256,7 @@ export function CapsuleWindow({
       const headerH = headerEl?.offsetHeight ?? 40;
       const errorH = errorEl?.offsetHeight ?? 0;
       const bodyH = bodyEl.scrollHeight;
-      // p-1.5 outer padding = 12px + 2px border safety
-      const desiredH = Math.max(220, Math.min(440, Math.ceil(headerH + errorH + bodyH + 14)));
+      const desiredH = Math.max(220, Math.min(460, Math.ceil(headerH + errorH + bodyH + 14)));
       if (Math.abs(desiredH - lastRequestedHeightRef.current) > 12) {
         lastRequestedHeightRef.current = desiredH;
         void capsuleSetMode("expanded", desiredH).catch(() => {});
@@ -202,7 +264,7 @@ export function CapsuleWindow({
     }, 80);
 
     return () => window.clearTimeout(timer);
-  }, [mode, isTauri, snapshot, errorMsg]);
+  }, [mode, isTauri, snapshot, errorMsg, effectiveFocus, showAllAccounts]);
 
   const runSnapshotAction = useCallback(
     async (key: string, fn: () => Promise<CockpitSnapshot>) => {
@@ -218,6 +280,19 @@ export function CapsuleWindow({
       }
     },
     []
+  );
+
+  const handleSelectAgent = useCallback(
+    (agent: ConnectedAgentSummary) => {
+      setExplicitFocus(agent.agentId);
+      setShowAllAccounts(false);
+      if (agent.activePoolId && agent.activePoolId !== snapshot?.selectedPoolId) {
+        void runSnapshotAction(`plan:${agent.activePoolId}`, () =>
+          cockpitSelectPlan(agent.activePoolId ?? null)
+        );
+      }
+    },
+    [runSnapshotAction, snapshot?.selectedPoolId]
   );
 
   const handleOpenMain = useCallback(
@@ -277,13 +352,69 @@ export function CapsuleWindow({
     }
   };
 
-  const healthLevel: CockpitHealthLevel = snapshot?.healthLevel ?? "idle";
+  const agentStatusLabel = (agent: ConnectedAgentSummary): string => {
+    switch (agent.status) {
+      case "in_flight":
+        return t("cockpit.capsule.agentInFlight", { count: agent.inFlightCount });
+      case "paused":
+        return t("cockpit.capsule.agentPaused");
+      case "drifted":
+        return t("cockpit.capsule.agentDrifted");
+      case "active":
+        return t("cockpit.capsule.agentActive");
+      default:
+        return t("cockpit.capsule.agentIdle");
+    }
+  };
+
+  const healthLevel: CockpitHealthLevel = !gatewayRunning
+    ? "idle"
+    : (snapshot?.healthLevel ?? "idle");
   const dotClass = HEALTH_DOT_CLASS[healthLevel];
   const hasInFlight = (snapshot?.inFlightRequests.length ?? 0) > 0;
+  const pausedCount = snapshot?.pausedAgents.length ?? 0;
   const bottleneck = snapshot?.bottleneck ?? null;
   const resetShort = formatShortTime(bottleneck?.resetAt);
   const fetchedShort = formatShortTime(bottleneck?.fetchedAt);
 
+  // 当前聚焦 Agent 的主卡信息（优先与该 Agent 绑定的方案瓶颈/实测出口对齐）
+  const activePoolId = focusedAgent?.activePoolId ?? snapshot?.selectedPoolId ?? null;
+  const bottleneckMatchesFocus =
+    bottleneck !== null && (!activePoolId || bottleneck.poolId === activePoolId);
+  const heroBottleneck = bottleneckMatchesFocus ? bottleneck : null;
+
+  const scopedAccounts = useMemo(() => {
+    const all = snapshot?.miniAccounts ?? [];
+    const heroId =
+      heroBottleneck?.accountId ?? focusedAgent?.activeAccountId ?? null;
+    const filtered = activePoolId
+      ? all.filter((acc) => !acc.poolIds || acc.poolIds.length === 0 || acc.poolIds.includes(activePoolId))
+      : all;
+    return filtered.filter((acc) => acc.accountId !== heroId);
+  }, [snapshot?.miniAccounts, activePoolId, heroBottleneck?.accountId, focusedAgent?.activeAccountId]);
+
+  const displayedScopedAccounts = showAllAccounts
+    ? scopedAccounts
+    : scopedAccounts.slice(0, SCOPED_ACCOUNTS_COLLAPSED_LIMIT);
+  const hiddenAccountCount = Math.max(
+    0,
+    scopedAccounts.length - SCOPED_ACCOUNTS_COLLAPSED_LIMIT
+  );
+
+  // 过滤当前视角相关的 Override / Alert
+  const visibleOverrides = useMemo(() => {
+    const list = snapshot?.activeOverrides ?? [];
+    if (effectiveFocus === "all" || !activePoolId) return list;
+    return list.filter((ov) => ov.poolId === activePoolId);
+  }, [snapshot?.activeOverrides, effectiveFocus, activePoolId]);
+
+  const visibleAlerts = useMemo(() => {
+    const list = snapshot?.activeAlerts ?? [];
+    if (effectiveFocus === "all" || !activePoolId) return list;
+    return list.filter((a) => !a.poolId || a.poolId === activePoolId);
+  }, [snapshot?.activeAlerts, effectiveFocus, activePoolId]);
+
+  // 贴边竖条态
   if (mode === "docked_left" || mode === "docked_right") {
     const isLeft = mode === "docked_left";
     return (
@@ -326,7 +457,31 @@ export function CapsuleWindow({
     );
   }
 
+  // 收起胶囊态（极简三段式：身份 + 主标签 + 唯一关键数字）
   if (mode === "collapsed") {
+    const liveAgents = connectedAgents.filter((a) => a.inFlightCount > 0);
+    const leadAgent = liveAgents[0] ?? connectedAgents[0] ?? null;
+    const extraCount =
+      liveAgents.length > 1
+        ? liveAgents.length - 1
+        : connectedAgents.length > 1
+          ? connectedAgents.length - 1
+          : 0;
+
+    const pillPrimary = !gatewayRunning
+      ? t("cockpit.capsule.gatewayStopped")
+      : leadAgent
+        ? leadAgent.agentName
+        : bottleneck
+          ? bottleneck.accountLabel
+          : t("cockpit.capsule.idle");
+
+    const pillMetric = !gatewayRunning
+      ? null
+      : pausedCount > 0
+        ? t("cockpit.capsule.pausedCount", { count: pausedCount })
+        : compactQuota(leadAgent?.activeQuotaText ?? bottleneck?.quotaText);
+
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-transparent p-1">
         <div
@@ -342,33 +497,36 @@ export function CapsuleWindow({
               void applyMode("expanded", 360);
             }
           }}
-          className="capsule-surface flex h-[36px] w-full cursor-pointer select-none items-center gap-2 rounded-full px-3 text-xs text-zinc-900 dark:text-zinc-100"
+          className="capsule-surface flex h-[36px] w-full cursor-pointer select-none items-center gap-2 rounded-full pl-2.5 pr-1.5 text-xs text-zinc-900 dark:text-zinc-100"
         >
           <span
-            className={`h-2.5 w-2.5 shrink-0 rounded-full ${dotClass} ${
-              hasInFlight ? "animate-pulse" : ""
+            className={`h-2 w-2 shrink-0 rounded-full ${dotClass} ${
+              hasInFlight && gatewayRunning ? "animate-pulse" : ""
             }`}
             aria-hidden="true"
           />
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            {bottleneck ? (
-              <>
-                <span className="truncate font-medium">{bottleneck.accountLabel}</span>
-                <span className="shrink-0 font-mono text-[11px] font-semibold text-zinc-700 dark:text-zinc-200">
-                  {bottleneck.quotaText}
-                </span>
-                {resetShort && (
-                  <span className="shrink-0 text-[10px] text-zinc-500 dark:text-zinc-400">
-                    {resetShort}
-                  </span>
-                )}
-              </>
-            ) : (
-              <span className="truncate text-zinc-500 dark:text-zinc-400">
-                {t("cockpit.capsule.idle")}
+          {gatewayRunning && leadAgent && (
+            <AgentBrandIcon agentId={leadAgent.agentId} size="xs" />
+          )}
+          <div className="flex min-w-0 flex-1 items-center gap-1">
+            <span className="truncate font-medium">{pillPrimary}</span>
+            {gatewayRunning && extraCount > 0 && (
+              <span className="shrink-0 rounded-full bg-zinc-200/80 px-1.5 py-0 text-[10px] font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                {t("cockpit.capsule.moreCount", { count: extraCount })}
               </span>
             )}
           </div>
+          {pillMetric && (
+            <span
+              className={`shrink-0 font-mono text-[11px] font-semibold ${
+                pausedCount > 0
+                  ? "text-rose-600 dark:text-rose-400"
+                  : "text-zinc-700 dark:text-zinc-200"
+              }`}
+            >
+              {pillMetric}
+            </span>
+          )}
           <button
             type="button"
             aria-label={t("cockpit.capsule.dockRightAria")}
@@ -377,7 +535,7 @@ export function CapsuleWindow({
               e.stopPropagation();
               void applyMode("docked_right");
             }}
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
           >
             <PanelRightClose className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -386,42 +544,27 @@ export function CapsuleWindow({
     );
   }
 
+  // 展开驾驶舱态（清晰三区：顶栏网关状态 + Agent 聚焦栏 + 当前作用域控制面）
   return (
     <div className="h-screen w-screen bg-transparent p-1.5">
       <div className="capsule-surface flex h-full w-full flex-col overflow-hidden rounded-2xl text-xs text-zinc-900 dark:text-zinc-100">
-        {/* Header */}
+        {/* Zone 1: Header (Gateway Status + Window Actions) */}
         <div
           ref={expandedHeaderRef}
-          className="flex shrink-0 items-center justify-between gap-1.5 border-b border-zinc-200/80 px-3 py-2 dark:border-zinc-800"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-200/80 px-3 py-2 dark:border-zinc-800"
         >
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
             <span
-              className={`h-2 w-2 shrink-0 rounded-full ${dotClass} ${
-                hasInFlight ? "animate-pulse" : ""
-              }`}
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                gatewayRunning ? dotClass : "bg-zinc-400 dark:bg-zinc-600"
+              } ${hasInFlight && gatewayRunning ? "animate-pulse" : ""}`}
               aria-hidden="true"
             />
-            {snapshot && snapshot.availablePlans.length > 0 ? (
-              <select
-                aria-label={t("cockpit.capsule.planAria")}
-                value={snapshot.selectedPoolId ?? ""}
-                onChange={(e) =>
-                  void runSnapshotAction("select-plan", () =>
-                    cockpitSelectPlan(e.target.value || null)
-                  )
-                }
-                className="min-w-0 flex-1 truncate rounded-md border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[11px] font-medium text-zinc-800 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
-              >
-                <option value="">{t("cockpit.capsule.allPlans")}</option>
-                {snapshot.availablePlans.map((p) => (
-                  <option key={p.poolId} value={p.poolId}>
-                    {p.poolName}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="truncate font-semibold">{t("cockpit.capsule.title")}</span>
-            )}
+            <span className="truncate font-semibold text-zinc-800 dark:text-zinc-100">
+              {gatewayRunning
+                ? t("cockpit.capsule.gatewayRunning", { port: gatewayPort })
+                : t("cockpit.capsule.gatewayStopped")}
+            </span>
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
@@ -511,10 +654,148 @@ export function CapsuleWindow({
           ref={expandedBodyRef}
           className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3 py-2.5"
         >
-          {/* Active alerts */}
-          {snapshot && snapshot.activeAlerts.length > 0 && (
+          {/* Zone 2: Agent Focus Rail */}
+          {connectedAgents.length > 1 && (
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+              <button
+                type="button"
+                aria-pressed={effectiveFocus === "all"}
+                onClick={() => setExplicitFocus("all")}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition-colors ${
+                  effectiveFocus === "all"
+                    ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                    : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                }`}
+              >
+                {t("cockpit.capsule.allAgents", { count: connectedAgents.length })}
+              </button>
+              {connectedAgents.map((agent) => {
+                const selected = effectiveFocus === agent.agentId;
+                return (
+                  <button
+                    key={agent.agentId}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => handleSelectAgent(agent)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                      selected
+                        ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900"
+                        : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    }`}
+                  >
+                    <AgentBrandIcon agentId={agent.agentId} size="xs" />
+                    <span className="max-w-[84px] truncate">{agent.agentName}</span>
+                    {agent.inFlightCount > 0 ? (
+                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                    ) : agent.paused ? (
+                      <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Zone 3A: Empty State (no connected Agents) */}
+          {connectedAgents.length === 0 && (
+            <div className="space-y-2.5">
+              <div className="rounded-xl border border-dashed border-zinc-200 bg-zinc-50/70 p-3 text-center dark:border-zinc-800 dark:bg-zinc-900/50">
+                <PlugZap
+                  className="mx-auto mb-1.5 h-5 w-5 text-zinc-400 dark:text-zinc-500"
+                  aria-hidden="true"
+                />
+                <div className="font-semibold text-zinc-800 dark:text-zinc-100">
+                  {t("cockpit.capsule.noAgentsTitle")}
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                  {t("cockpit.capsule.noAgentsDesc")}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenMain({ nav: "agents" })}
+                  className="mt-2.5 inline-flex items-center gap-1 rounded-lg bg-zinc-900 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+                >
+                  {t("cockpit.capsule.connectAgentBtn")}
+                </button>
+              </div>
+              {bottleneck && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200/80 bg-white px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <UpstreamMemberIcon toolId={bottleneck.toolId} size="xs" />
+                    <span className="truncate font-medium">{bottleneck.accountLabel}</span>
+                  </div>
+                  <span className="shrink-0 font-mono font-semibold">
+                    {bottleneck.quotaText}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Zone 3B: Single-Agent Identity Bar (when focused) */}
+          {focusedAgent && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200/80 bg-zinc-50/80 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-900/70">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <AgentBrandIcon agentId={focusedAgent.agentId} size="sm" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate font-semibold">{focusedAgent.agentName}</span>
+                    <span
+                      className={`shrink-0 rounded-full px-1.5 py-0 text-[10px] font-medium ${
+                        AGENT_STATUS_BADGE_CLASS[focusedAgent.status]
+                      }`}
+                    >
+                      {agentStatusLabel(focusedAgent)}
+                    </span>
+                  </div>
+                  {focusedAgent.activePoolName && (
+                    <div className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">
+                      {t("cockpit.capsule.planLabel", {
+                        plan: focusedAgent.activePoolName,
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={
+                  busyKey === `${focusedAgent.paused ? "resume" : "pause"}:${focusedAgent.agentId}`
+                }
+                onClick={() =>
+                  void runSnapshotAction(
+                    `${focusedAgent.paused ? "resume" : "pause"}:${focusedAgent.agentId}`,
+                    () =>
+                      focusedAgent.paused
+                        ? cockpitResumeAgent(focusedAgent.agentId)
+                        : cockpitPauseAgent(focusedAgent.agentId)
+                  )
+                }
+                className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
+                  focusedAgent.paused
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                }`}
+              >
+                {focusedAgent.paused ? (
+                  <>
+                    <Play className="h-3 w-3" aria-hidden="true" />
+                    {t("cockpit.banner.resume")}
+                  </>
+                ) : (
+                  <>
+                    <PauseCircle className="h-3 w-3" aria-hidden="true" />
+                    {t("cockpit.capsule.pauseAgent")}
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
+          {/* Priority Alerts */}
+          {visibleAlerts.length > 0 && (
             <div className="space-y-1.5">
-              {snapshot.activeAlerts.slice(0, 2).map((alert) => {
+              {visibleAlerts.slice(0, 2).map((alert) => {
                 const text =
                   alert.kind === "recovery"
                     ? alert.recoveryReason === "window_elapsed"
@@ -561,274 +842,359 @@ export function CapsuleWindow({
             </div>
           )}
 
-          {/* Paused agents */}
-          {snapshot && snapshot.pausedAgents.length > 0 && (
+          {/* Active Manual Overrides */}
+          {visibleOverrides.length > 0 && (
             <div className="space-y-1">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
-                {t("cockpit.capsule.pausedTitle")}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {snapshot.pausedAgents.map((agentId) => (
-                  <button
-                    key={agentId}
-                    type="button"
-                    disabled={busyKey === `resume:${agentId}`}
-                    onClick={() =>
-                      void runSnapshotAction(`resume:${agentId}`, () =>
-                        cockpitResumeAgent(agentId)
-                      )
-                    }
-                    className="inline-flex items-center gap-1 rounded-full border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-200 dark:hover:bg-rose-900/60"
-                  >
-                    <Play className="h-2.5 w-2.5" aria-hidden="true" />
-                    <span>{agentId}</span>
-                    <span className="opacity-80">{t("cockpit.banner.resume")}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* In-flight requests */}
-          {snapshot && snapshot.inFlightRequests.length > 0 && (
-            <div className="space-y-1">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
-                {t("cockpit.capsule.inFlightTitle", {
-                  count: snapshot.inFlightRequests.length,
-                })}
-              </div>
-              <div className="space-y-1">
-                {snapshot.inFlightRequests.map((req) => (
+              {visibleOverrides.map((ov) => {
+                const key = `clear:${ov.poolId}:${ov.modelId}`;
+                return (
                   <div
-                    key={req.requestId}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-zinc-50 px-2 py-1.5 dark:border-zinc-800 dark:bg-zinc-900/70"
+                    key={`${ov.poolId}:${ov.modelId}`}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] text-sky-900 dark:border-sky-900/50 dark:bg-sky-950/40 dark:text-sky-100"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="truncate font-medium">
-                        {req.agentId} · {req.model}
+                        {t("cockpit.banner.overrideLabel", {
+                          model: ov.modelId,
+                          pinned: ov.pinnedAccountLabel,
+                        })}
                       </div>
-                      <div className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">
-                        {req.accountLabel}
-                      </div>
+                      {ov.previousRecovered ? (
+                        <div className="truncate text-[10px] text-emerald-700 dark:text-emerald-300">
+                          {t("cockpit.banner.overrideRecovered", {
+                            previous: ov.previousAccountLabel,
+                          })}
+                        </div>
+                      ) : !ov.effective ? (
+                        <div className="truncate text-[10px] text-amber-700 dark:text-amber-300">
+                          {t("cockpit.banner.overrideIneffective")}
+                        </div>
+                      ) : null}
                     </div>
                     <button
                       type="button"
-                      disabled={busyKey === `pause:${req.agentId}`}
+                      disabled={busyKey === key}
                       onClick={() =>
-                        void runSnapshotAction(`pause:${req.agentId}`, () =>
-                          cockpitPauseAgent(req.agentId)
+                        void runSnapshotAction(key, () =>
+                          cockpitClearOverride({
+                            poolId: ov.poolId,
+                            modelId: ov.modelId,
+                          })
                         )
                       }
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-sky-300 bg-white px-2 py-1 text-[11px] font-medium text-sky-800 hover:bg-sky-100 dark:border-sky-700 dark:bg-zinc-900 dark:text-sky-200"
                     >
-                      <PauseCircle className="h-3 w-3" aria-hidden="true" />
-                      {t("cockpit.capsule.pauseAgent")}
+                      <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                      {t("cockpit.banner.switchBack", {
+                        previous: ov.previousAccountLabel,
+                      })}
                     </button>
                   </div>
-                ))}
-              </div>
+                );
+              })}
             </div>
           )}
 
-          {/* Active manual overrides */}
-          {snapshot && snapshot.activeOverrides.length > 0 && (
-            <div className="space-y-1">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
-                {t("cockpit.capsule.overridesTitle")}
-              </div>
-              <div className="space-y-1">
-                {snapshot.activeOverrides.map((ov) => {
-                  const key = `clear:${ov.poolId}:${ov.modelId}`;
-                  return (
-                    <div
-                      key={`${ov.poolId}:${ov.modelId}`}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1.5 text-[11px] text-sky-900 dark:border-sky-900/50 dark:bg-sky-950/40 dark:text-sky-100"
+          {/* Zone 3C: Multi-Agent Overview ("All" mode) */}
+          {effectiveFocus === "all" && connectedAgents.length > 0 && (
+            <div className="space-y-1.5">
+              {connectedAgents.map((agent) => {
+                const actionKey = `${agent.paused ? "resume" : "pause"}:${agent.agentId}`;
+                return (
+                  <div
+                    key={agent.agentId}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200/80 bg-white p-2.5 transition-colors hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSelectAgent(agent)}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
                     >
+                      <AgentBrandIcon agentId={agent.agentId} size="sm" />
                       <div className="min-w-0 flex-1">
-                        <div className="truncate font-medium">
-                          {t("cockpit.banner.overrideLabel", {
-                            model: ov.modelId,
-                            pinned: ov.pinnedAccountLabel,
-                          })}
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate font-semibold">{agent.agentName}</span>
+                          <span
+                            className={`shrink-0 rounded-full px-1.5 py-0 text-[10px] font-medium ${
+                              AGENT_STATUS_BADGE_CLASS[agent.status]
+                            }`}
+                          >
+                            {agentStatusLabel(agent)}
+                          </span>
                         </div>
-                        {ov.previousRecovered ? (
-                          <div className="truncate text-[10px] text-emerald-700 dark:text-emerald-300">
-                            {t("cockpit.banner.overrideRecovered", {
-                              previous: ov.previousAccountLabel,
-                            })}
-                          </div>
-                        ) : !ov.effective ? (
-                          <div className="truncate text-[10px] text-amber-700 dark:text-amber-300">
-                            {t("cockpit.banner.overrideIneffective")}
-                          </div>
-                        ) : null}
-                      </div>
-                      <button
-                        type="button"
-                        disabled={busyKey === key}
-                        onClick={() =>
-                          void runSnapshotAction(key, () =>
-                            cockpitClearOverride({
-                              poolId: ov.poolId,
-                              modelId: ov.modelId,
-                            })
-                          )
-                        }
-                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-sky-300 bg-white px-2 py-1 text-[11px] font-medium text-sky-800 hover:bg-sky-100 dark:border-sky-700 dark:bg-zinc-900 dark:text-sky-200"
-                      >
-                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                        {t("cockpit.banner.switchBack", {
-                          previous: ov.previousAccountLabel,
-                        })}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Bottleneck account + same-model alternatives */}
-          <div className="space-y-1.5">
-            <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
-              {t("cockpit.capsule.bottleneckTitle")}
-            </div>
-            {bottleneck ? (
-              <div className="space-y-2 rounded-lg border border-zinc-200/80 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/70">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-semibold">{bottleneck.accountLabel}</div>
-                    {bottleneck.bucketLabel && (
-                      <div className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">
-                        {bottleneck.bucketLabel}
-                      </div>
-                    )}
-                  </div>
-                  <span className="shrink-0 font-mono text-xs font-semibold">
-                    {bottleneck.quotaText}
-                  </span>
-                </div>
-                {bottleneck.consecutiveFailures > 0 && (
-                  <div className="text-[10px] font-medium text-rose-600 dark:text-rose-400">
-                    {t("cockpit.capsule.failuresCount", {
-                      count: bottleneck.consecutiveFailures,
-                    })}
-                  </div>
-                )}
-                {(fetchedShort || resetShort) && (
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
-                    {fetchedShort && (
-                      <span>{t("cockpit.banner.fetchedAt", { time: fetchedShort })}</span>
-                    )}
-                    {resetShort && (
-                      <span>{t("cockpit.banner.resetAt", { time: resetShort })}</span>
-                    )}
-                  </div>
-                )}
-                {bottleneck.poolId &&
-                  bottleneck.modelId &&
-                  bottleneck.sameModelAlternatives.length > 0 && (
-                    <div className="space-y-1 border-t border-zinc-200/70 pt-1.5 dark:border-zinc-800">
-                      <div className="text-[10px] text-zinc-500 dark:text-zinc-400">
-                        {t("cockpit.capsule.alternativesTitle")}
-                      </div>
-                      <div className="flex flex-wrap gap-1">
-                        {bottleneck.sameModelAlternatives.map((alt) => {
-                          const key = `switch:${bottleneck.poolId}:${bottleneck.modelId}:${alt.accountId}`;
-                          return (
-                            <button
-                              key={alt.accountId}
-                              type="button"
-                              disabled={busyKey === key}
-                              onClick={() =>
-                                void runSnapshotAction(key, () =>
-                                  cockpitQuickSwitch({
-                                    poolId: bottleneck.poolId!,
-                                    modelId: bottleneck.modelId!,
-                                    targetAccountId: alt.accountId,
-                                    previousAccountId: bottleneck.accountId,
-                                  })
-                                )
-                              }
-                              className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
-                            >
-                              <ArrowLeftRight className="h-2.5 w-2.5" aria-hidden="true" />
-                              <span>{t("cockpit.banner.switchTo", { account: alt.label })}</span>
-                              <span className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
-                                {alt.quotaText}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-              </div>
-            ) : (
-              <div className="rounded-lg border border-dashed border-zinc-200 px-2.5 py-2 text-[11px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-                {t("cockpit.capsule.noBottleneck")}
-              </div>
-            )}
-          </div>
-
-          {/* Mini accounts list */}
-          {snapshot && snapshot.miniAccounts.length > 0 && (
-            <div className="space-y-1">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
-                {t("cockpit.capsule.accountsTitle")}
-              </div>
-              <div className="space-y-1">
-                {snapshot.miniAccounts.map((acc) => {
-                  const showBar = acc.hasTotal && acc.remainingPercent !== null;
-                  const pct = showBar ? Math.max(0, Math.min(100, acc.remainingPercent!)) : 0;
-                  const barColor =
-                    pct <= 15
-                      ? "bg-rose-500"
-                      : pct <= 35
-                        ? "bg-amber-500"
-                        : "bg-emerald-500";
-                  return (
-                    <div
-                      key={acc.accountId}
-                      className="rounded-lg border border-zinc-200/70 bg-white px-2.5 py-1.5 dark:border-zinc-800 dark:bg-zinc-900"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-medium">{acc.label}</span>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {acc.claimStatus === "available" && (
-                            <button
-                              type="button"
-                              onClick={() => void handleOpenMain({ nav: "accounts" })}
-                              className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 hover:bg-amber-200 dark:bg-amber-900/50 dark:text-amber-200 dark:hover:bg-amber-900"
-                            >
-                              <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
-                              {t("cockpit.capsule.claimable")}
-                            </button>
+                        <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+                          {agent.activeToolId && (
+                            <UpstreamMemberIcon toolId={agent.activeToolId} size="xs" />
                           )}
-                          <span className="font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
-                            {acc.quotaText}
+                          <span className="truncate">
+                            {agent.activeAccountLabel ?? agent.activePoolName ?? "--"}
+                            {agent.activeModelId ? ` · ${agent.activeModelId}` : ""}
                           </span>
                         </div>
                       </div>
-                      {showBar && (
+                    </button>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {agent.activeQuotaText && (
+                        <span className="font-mono text-[11px] font-semibold text-zinc-700 dark:text-zinc-200">
+                          {compactQuota(agent.activeQuotaText)}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={
+                          agent.paused
+                            ? t("cockpit.banner.resume")
+                            : t("cockpit.capsule.pauseAgent")
+                        }
+                        title={
+                          agent.paused
+                            ? t("cockpit.banner.resume")
+                            : t("cockpit.capsule.pauseAgent")
+                        }
+                        disabled={busyKey === actionKey}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void runSnapshotAction(actionKey, () =>
+                            agent.paused
+                              ? cockpitResumeAgent(agent.agentId)
+                              : cockpitPauseAgent(agent.agentId)
+                          );
+                        }}
+                        className={`flex h-6 w-6 items-center justify-center rounded-md border transition-colors ${
+                          agent.paused
+                            ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                            : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                        }`}
+                      >
+                        {agent.paused ? (
+                          <Play className="h-3 w-3" aria-hidden="true" />
+                        ) : (
+                          <PauseCircle className="h-3 w-3" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Zone 3D: Single-Agent Hero Route Card + Scoped Accounts */}
+          {focusedAgent && (
+            <>
+              <div className="space-y-2 rounded-xl border border-zinc-200/80 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900">
+                <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                  <span>{t("cockpit.capsule.currentRouteTitle")}</span>
+                  {(focusedAgent.activeModelId ?? heroBottleneck?.modelId) && (
+                    <span className="truncate font-mono normal-case text-zinc-600 dark:text-zinc-300">
+                      {t("cockpit.capsule.modelLabel", {
+                        model: (focusedAgent.activeModelId ?? heroBottleneck?.modelId)!,
+                      })}
+                    </span>
+                  )}
+                </div>
+
+                {heroBottleneck ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <UpstreamMemberIcon toolId={heroBottleneck.toolId} size="sm" />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-semibold">
+                            {heroBottleneck.accountLabel}
+                          </div>
+                          {heroBottleneck.bucketLabel && (
+                            <div className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">
+                              {heroBottleneck.bucketLabel}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <span className="shrink-0 font-mono text-sm font-semibold">
+                        {heroBottleneck.quotaText}
+                      </span>
+                    </div>
+
+                    {heroBottleneck.hasTotal && heroBottleneck.remainingPercent !== null && (
+                      <div
+                        role="progressbar"
+                        aria-valuenow={Math.max(0, Math.min(100, heroBottleneck.remainingPercent!))}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800"
+                      >
                         <div
-                          role="progressbar"
-                          aria-valuenow={pct}
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          className="mt-1 h-1 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800"
-                        >
-                          <div
-                            className={`h-full rounded-full ${barColor}`}
-                            style={{ width: `${pct}%` }}
-                          />
+                          className={`h-full rounded-full ${progressBarColor(
+                            Math.max(0, Math.min(100, heroBottleneck.remainingPercent!))
+                          )}`}
+                          style={{
+                            width: `${Math.max(0, Math.min(100, heroBottleneck.remainingPercent!))}%`,
+                          }}
+                        />
+                      </div>
+                    )}
+
+                    {heroBottleneck.consecutiveFailures > 0 && (
+                      <div className="text-[10px] font-medium text-rose-600 dark:text-rose-400">
+                        {t("cockpit.capsule.failuresCount", {
+                          count: heroBottleneck.consecutiveFailures,
+                        })}
+                      </div>
+                    )}
+
+                    {(fetchedShort || resetShort) && (
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+                        {fetchedShort && (
+                          <span>{t("cockpit.banner.fetchedAt", { time: fetchedShort })}</span>
+                        )}
+                        {resetShort && (
+                          <span>{t("cockpit.banner.resetAt", { time: resetShort })}</span>
+                        )}
+                      </div>
+                    )}
+
+                    {heroBottleneck.poolId &&
+                      heroBottleneck.modelId &&
+                      heroBottleneck.sameModelAlternatives.length > 0 && (
+                        <div className="space-y-1 border-t border-zinc-200/70 pt-2 dark:border-zinc-800">
+                          <div className="text-[10px] text-zinc-500 dark:text-zinc-400">
+                            {t("cockpit.capsule.alternativesTitle")}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {heroBottleneck.sameModelAlternatives.map((alt) => {
+                              const key = `switch:${heroBottleneck.poolId}:${heroBottleneck.modelId}:${alt.accountId}`;
+                              return (
+                                <button
+                                  key={alt.accountId}
+                                  type="button"
+                                  disabled={busyKey === key}
+                                  onClick={() =>
+                                    void runSnapshotAction(key, () =>
+                                      cockpitQuickSwitch({
+                                        poolId: heroBottleneck.poolId!,
+                                        modelId: heroBottleneck.modelId!,
+                                        targetAccountId: alt.accountId,
+                                        previousAccountId: heroBottleneck.accountId,
+                                      })
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2 py-1 text-[11px] font-medium text-zinc-800 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
+                                >
+                                  <UpstreamMemberIcon toolId={alt.toolId} size="xs" />
+                                  <ArrowLeftRight className="h-2.5 w-2.5" aria-hidden="true" />
+                                  <span>{t("cockpit.banner.switchTo", { account: alt.label })}</span>
+                                  <span className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                                    {compactQuota(alt.quotaText) ?? alt.quotaText}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       )}
+                  </>
+                ) : focusedAgent.activeAccountLabel ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      {focusedAgent.activeToolId && (
+                        <UpstreamMemberIcon toolId={focusedAgent.activeToolId} size="sm" />
+                      )}
+                      <span className="truncate font-semibold">
+                        {focusedAgent.activeAccountLabel}
+                      </span>
                     </div>
-                  );
-                })}
+                    <span className="shrink-0 font-mono text-sm font-semibold">
+                      {focusedAgent.activeQuotaText ?? "--"}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    {t("cockpit.capsule.noBottleneck")}
+                  </div>
+                )}
               </div>
-            </div>
+
+              {/* Scoped Plan Accounts */}
+              {scopedAccounts.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                    {t("cockpit.capsule.planAccountsTitle")}
+                  </div>
+                  <div className="space-y-1">
+                    {displayedScopedAccounts.map((acc) => {
+                      const showBar = acc.hasTotal && acc.remainingPercent !== null;
+                      const pct = showBar
+                        ? Math.max(0, Math.min(100, acc.remainingPercent!))
+                        : 0;
+                      return (
+                        <div
+                          key={acc.accountId}
+                          className="rounded-lg border border-zinc-200/70 bg-white px-2.5 py-1.5 dark:border-zinc-800 dark:bg-zinc-900"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <UpstreamMemberIcon toolId={acc.toolId} size="xs" />
+                              <span className="truncate font-medium">{acc.label}</span>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {acc.claimStatus === "available" && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleOpenMain({ nav: "accounts" })}
+                                  className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 hover:bg-amber-200 dark:bg-amber-900/50 dark:text-amber-200 dark:hover:bg-amber-900"
+                                >
+                                  <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
+                                  {t("cockpit.capsule.claimable")}
+                                </button>
+                              )}
+                              <span className="font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
+                                {acc.quotaText}
+                              </span>
+                            </div>
+                          </div>
+                          {showBar && (
+                            <div
+                              role="progressbar"
+                              aria-valuenow={pct}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                              className="mt-1 h-1 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800"
+                            >
+                              <div
+                                className={`h-full rounded-full ${progressBarColor(pct)}`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {hiddenAccountCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllAccounts((prev) => !prev)}
+                      className="flex w-full items-center justify-center gap-1 rounded-lg py-1 text-[11px] font-medium text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                    >
+                      {showAllAccounts ? (
+                        <>
+                          <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                          {t("cockpit.capsule.showLessAccounts")}
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                          {t("cockpit.capsule.showMoreAccounts", {
+                            count: hiddenAccountCount,
+                          })}
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>

@@ -34,9 +34,31 @@ vi.mock("../components/cockpit/cockpitApi", async (orig) => {
   };
 });
 
-function baseSnapshot(): CockpitSnapshot {
+function singleAgentSnapshot(): CockpitSnapshot {
   return {
     healthLevel: "warn",
+    gatewayRunning: true,
+    gatewayPort: 8187,
+    connectedAgents: [
+      {
+        agentId: "claude_code",
+        agentName: "Claude Code",
+        status: "in_flight",
+        paused: false,
+        inFlightCount: 1,
+        mountedPoolIds: ["pool-1"],
+        activePoolId: "pool-1",
+        activePoolName: "Coding",
+        activeModelId: "gpt-5",
+        activeAccountId: "acc-1",
+        activeAccountLabel: "Primary-A1",
+        activeToolId: "trae_cn",
+        activeQuotaText: "18% (18/100)",
+        activeRemainingPercent: 18,
+        activeHasTotal: true,
+        lastActiveMs: Date.now(),
+      },
+    ],
     selectedPoolId: "pool-1",
     availablePlans: [
       {
@@ -95,6 +117,7 @@ function baseSnapshot(): CockpitSnapshot {
       {
         requestId: "req-1",
         agentId: "claude_code",
+        agentName: "Claude Code",
         poolId: "pool-1",
         model: "gpt-5",
         accountId: "acc-1",
@@ -103,7 +126,7 @@ function baseSnapshot(): CockpitSnapshot {
         startedAtMs: Date.now(),
       },
     ],
-    pausedAgents: ["codex_desktop"],
+    pausedAgents: [],
     miniAccounts: [
       {
         accountId: "acc-1",
@@ -115,7 +138,8 @@ function baseSnapshot(): CockpitSnapshot {
         quotaText: "18% (18/100)",
         resetAt: null,
         fetchedAt: null,
-        claimStatus: "available",
+        claimStatus: "claimed",
+        poolIds: ["pool-1"],
       },
       {
         accountId: "acc-lobster",
@@ -127,11 +151,53 @@ function baseSnapshot(): CockpitSnapshot {
         quotaText: "4200 pts",
         resetAt: null,
         fetchedAt: null,
+        claimStatus: "available",
+        poolIds: ["pool-1"],
+      },
+      {
+        accountId: "acc-other-plan",
+        toolId: "trae_cn",
+        label: "OtherPlan-Acc",
+        status: "active",
+        hasTotal: true,
+        remainingPercent: 90,
+        quotaText: "90%",
+        resetAt: null,
+        fetchedAt: null,
         claimStatus: "claimed",
+        poolIds: ["pool-2"],
       },
     ],
     activeAlerts: [],
     generatedAtMs: Date.now(),
+  };
+}
+
+function multiAgentSnapshot(): CockpitSnapshot {
+  const base = singleAgentSnapshot();
+  return {
+    ...base,
+    connectedAgents: [
+      ...base.connectedAgents!,
+      {
+        agentId: "opencode",
+        agentName: "OpenCode",
+        status: "in_flight",
+        paused: false,
+        inFlightCount: 2,
+        mountedPoolIds: ["pool-2"],
+        activePoolId: "pool-2",
+        activePoolName: "Reasoning",
+        activeModelId: "claude-sonnet",
+        activeAccountId: "acc-other-plan",
+        activeAccountLabel: "OtherPlan-Acc",
+        activeToolId: "trae_cn",
+        activeQuotaText: "90%",
+        activeRemainingPercent: 90,
+        activeHasTotal: true,
+        lastActiveMs: Date.now(),
+      },
+    ],
   };
 }
 
@@ -141,19 +207,19 @@ afterEach(() => {
 });
 
 describe("CapsuleWindow", () => {
-  it("renders collapsed pill and expands on click", () => {
+  it("renders collapsed pill with lead agent and compact quota, then expands on click", () => {
     const onModeChange = vi.fn();
     render(
       <CapsuleWindow
-        initialSnapshot={baseSnapshot()}
+        initialSnapshot={singleAgentSnapshot()}
         initialMode="collapsed"
         previewMode
         onModeChange={onModeChange}
       />
     );
 
-    expect(screen.getByText("Primary-A1")).toBeTruthy();
-    expect(screen.getByText("18% (18/100)")).toBeTruthy();
+    expect(screen.getByText("Claude Code")).toBeTruthy();
+    expect(screen.getByText("18%")).toBeTruthy();
 
     fireEvent.pointerDown(screen.getByRole("button", { name: /展开驾驶舱/i }), {
       screenX: 100,
@@ -165,13 +231,60 @@ describe("CapsuleWindow", () => {
     });
 
     expect(onModeChange).toHaveBeenCalledWith("expanded");
-    expect(screen.getByText(/在飞请求/)).toBeTruthy();
+    expect(screen.getByText(/运行中 :8187/)).toBeTruthy();
   });
 
-  it("supports pause, resume, quick switch, and switch back actions", async () => {
-    const snap = baseSnapshot();
-    apiMocks.cockpitPauseAgent.mockResolvedValue({ ...snap, pausedAgents: ["claude_code", "codex_desktop"] });
-    apiMocks.cockpitResumeAgent.mockResolvedValue({ ...snap, pausedAgents: [] });
+  it("shows gateway stopped state cleanly in collapsed and expanded views", () => {
+    const snap = { ...singleAgentSnapshot(), gatewayRunning: false };
+    render(<CapsuleWindow initialSnapshot={snap} initialMode="collapsed" previewMode />);
+    expect(screen.getByText("网关未启动")).toBeTruthy();
+  });
+
+  it("shows empty state CTA when no agents are connected", async () => {
+    const onOpenMainPreview = vi.fn();
+    const snap = { ...singleAgentSnapshot(), connectedAgents: [] };
+    render(
+      <CapsuleWindow
+        initialSnapshot={snap}
+        initialMode="expanded"
+        previewMode
+        onOpenMainPreview={onOpenMainPreview}
+      />
+    );
+
+    expect(screen.getByText("尚未接入 Agent")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "去接入 Agent" }));
+    await waitFor(() => expect(onOpenMainPreview).toHaveBeenCalledWith({ nav: "agents" }));
+  });
+
+  it("defaults to All overview when multiple agents are concurrently in-flight and switches focus on click", async () => {
+    const snap = multiAgentSnapshot();
+    apiMocks.cockpitSelectPlan.mockResolvedValue({ ...snap, selectedPoolId: "pool-2" });
+    render(<CapsuleWindow initialSnapshot={snap} initialMode="expanded" previewMode />);
+
+    expect(screen.getByRole("button", { name: "全部 (2)" }).getAttribute("aria-pressed")).toBe(
+      "true"
+    );
+    expect(screen.getAllByText("Claude Code").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("OpenCode").length).toBeGreaterThanOrEqual(2);
+
+    // Clicking OpenCode chip focuses it and selects its pool
+    fireEvent.click(screen.getAllByRole("button", { name: /OpenCode/ })[0]);
+    await waitFor(() => expect(apiMocks.cockpitSelectPlan).toHaveBeenCalledWith("pool-2"));
+    expect(screen.getByText("当前出口")).toBeTruthy();
+  });
+
+  it("supports pause, resume, quick switch, and switch back actions for focused agent", async () => {
+    const snap = singleAgentSnapshot();
+    const pausedSnap: CockpitSnapshot = {
+      ...snap,
+      pausedAgents: ["claude_code"],
+      connectedAgents: [
+        { ...snap.connectedAgents![0], status: "paused", paused: true, inFlightCount: 0 },
+      ],
+    };
+    apiMocks.cockpitPauseAgent.mockResolvedValue(pausedSnap);
+    apiMocks.cockpitResumeAgent.mockResolvedValue(snap);
     apiMocks.cockpitQuickSwitch.mockResolvedValue(snap);
     apiMocks.cockpitClearOverride.mockResolvedValue({ ...snap, activeOverrides: [] });
 
@@ -180,8 +293,8 @@ describe("CapsuleWindow", () => {
     fireEvent.click(screen.getByRole("button", { name: "暂停" }));
     await waitFor(() => expect(apiMocks.cockpitPauseAgent).toHaveBeenCalledWith("claude_code"));
 
-    fireEvent.click(screen.getByRole("button", { name: /codex_desktop/ }));
-    await waitFor(() => expect(apiMocks.cockpitResumeAgent).toHaveBeenCalledWith("codex_desktop"));
+    fireEvent.click(await screen.findByRole("button", { name: "恢复放行" }));
+    await waitFor(() => expect(apiMocks.cockpitResumeAgent).toHaveBeenCalledWith("claude_code"));
 
     fireEvent.click(screen.getByRole("button", { name: /切到 Backup-A2/ }));
     await waitFor(() =>
@@ -202,32 +315,34 @@ describe("CapsuleWindow", () => {
     );
   });
 
-  it("only shows progress bars for accounts with total quota and opens main accounts for claimable", async () => {
+  it("scopes accounts to focused plan, avoids fake progress bar for balance-only, and opens accounts for claimable", async () => {
     const onOpenMainPreview = vi.fn();
     render(
       <CapsuleWindow
-        initialSnapshot={baseSnapshot()}
+        initialSnapshot={singleAgentSnapshot()}
         initialMode="expanded"
         previewMode
         onOpenMainPreview={onOpenMainPreview}
       />
     );
 
-    // Only acc-1 has total quota; acc-lobster (hasTotal=false) must NOT render a progress bar
+    // Hero account acc-1 has total quota (1 progressbar); balance-only acc-lobster has NO progressbar;
+    // acc-other-plan belongs to pool-2 and must be hidden in pool-1 scope.
     expect(screen.getAllByRole("progressbar")).toHaveLength(1);
     expect(screen.getByText("4200 pts")).toBeTruthy();
+    expect(screen.queryByText("OtherPlan-Acc")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /可领/ }));
     await waitFor(() => expect(onOpenMainPreview).toHaveBeenCalledWith({ nav: "accounts" }));
   });
 
-  it("restores from docked strip on hover after delay and on click", () => {
+  it("restores from docked strip on hover after delay and shows timestamps in hero card", () => {
     vi.useFakeTimers();
     const onModeChange = vi.fn();
     try {
-      render(
+      const { unmount } = render(
         <CapsuleWindow
-          initialSnapshot={baseSnapshot()}
+          initialSnapshot={singleAgentSnapshot()}
           initialMode="docked_right"
           previewMode
           onModeChange={onModeChange}
@@ -238,15 +353,14 @@ describe("CapsuleWindow", () => {
       fireEvent.mouseEnter(strip);
       vi.advanceTimersByTime(260);
       expect(onModeChange).toHaveBeenCalledWith("collapsed");
+      unmount();
     } finally {
       vi.useRealTimers();
     }
-  });
 
-  it("shows fetchedAt and resetAt timestamps in the expanded bottleneck card", () => {
     render(
       <CapsuleWindow
-        initialSnapshot={baseSnapshot()}
+        initialSnapshot={singleAgentSnapshot()}
         initialMode="expanded"
         previewMode
       />

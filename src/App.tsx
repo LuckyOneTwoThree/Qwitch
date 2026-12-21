@@ -7,6 +7,7 @@ import { PoolPrototypeProvider } from "./context/usePoolPrototypeStore";
 import { ToastViewport } from "./components/ui/ToastViewport";
 import { listen } from "@tauri-apps/api/event";
 import { normalizeLocalePreference, setGlobalLocale, useI18n } from "./i18n";
+import { loadPluginCatalog, reloadPluginCatalog } from "./domain/pluginCatalog";
 import type { AppSettings } from "./types/qwitch";
 import type { TrayNavigateTarget } from "./types/pool";
 import type { CapsuleMode } from "./components/cockpit/cockpitApi";
@@ -58,6 +59,7 @@ function CapsuleAppRoot() {
     };
 
     if (isTauri) {
+      void loadPluginCatalog();
       void invoke<AppSettings>("get_app_settings")
         .then((s) => {
           if (!disposed) syncSettings(s);
@@ -66,6 +68,7 @@ function CapsuleAppRoot() {
     }
 
     let unlisten: (() => void) | undefined;
+    let unlistenPlugins: (() => void) | undefined;
     if (isTauri) {
       void listen<AppSettings>("qwitch://settings-updated", (event) => {
         if (!disposed) syncSettings(event.payload);
@@ -73,11 +76,18 @@ function CapsuleAppRoot() {
         if (disposed) fn();
         else unlisten = fn;
       });
+      void listen("qwitch://plugins-updated", () => {
+        if (!disposed) void reloadPluginCatalog();
+      }).then((fn) => {
+        if (disposed) fn();
+        else unlistenPlugins = fn;
+      });
     }
 
     return () => {
       disposed = true;
       unlisten?.();
+      unlistenPlugins?.();
       document.documentElement.classList.remove("capsule-window");
     };
   }, []);
@@ -225,9 +235,9 @@ function PrototypeShell() {
           <div
             className={
               previewCapsuleMode === "expanded"
-                ? "h-[360px] w-[344px]"
+                ? "h-[400px] w-[356px]"
                 : previewCapsuleMode === "collapsed"
-                  ? "h-[44px] w-[272px]"
+                  ? "h-[44px] w-[284px]"
                   : "h-[60px] w-[16px]"
             }
           >

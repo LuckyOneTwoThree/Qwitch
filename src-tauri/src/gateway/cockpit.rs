@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::domain::{
-    AccountPool, AccountStatus, AccountSummary, AppSettingsDto, ClaimStatus, MemberTier,
-    PoolMember, QuotaBucket, QuotaSnapshot,
+    AccountPool, AccountStatus, AccountSummary, AgentBindingStatus, AppSettingsDto, ClaimStatus,
+    MemberTier, PoolMember, QuotaBucket, QuotaSnapshot,
 };
 use crate::gateway::scheduler::collect_same_model_alternatives;
 use crate::scheduler::AntiRiskScheduler;
@@ -25,6 +25,8 @@ pub const FAILURE_DECAY_WINDOW_MS: i64 = 15 * 60 * 1000;
 pub const PASSIVE_REFRESH_COOLDOWN_MS: i64 = 10 * 60 * 1000;
 /// 「最近有流量」计划上下文选择窗口。
 pub const RECENT_TRAFFIC_WINDOW_MS: i64 = 5 * 60 * 1000;
+/// Agent 最近活跃状态窗口（10 分钟内有过请求视为 `active`）。
+pub const AGENT_ACTIVE_WINDOW_MS: i64 = 10 * 60 * 1000;
 /// 内存中保留的未关闭预警上限。
 pub const MAX_ACTIVE_ALERTS: usize = 10;
 
@@ -120,6 +122,8 @@ pub struct ManualRouteOverrideDto {
 pub struct InFlightRequestSummary {
     pub request_id: String,
     pub agent_id: String,
+    #[serde(default)]
+    pub agent_name: String,
     pub pool_id: String,
     pub model: String,
     pub account_id: String,
@@ -141,6 +145,42 @@ pub struct MiniAccountItem {
     pub reset_at: Option<String>,
     pub fetched_at: Option<String>,
     pub claim_status: ClaimStatus,
+    #[serde(default)]
+    pub pool_ids: Vec<String>,
+}
+
+/// 单个接入 Agent 的实时运行与额度摘要（多 Agent 并发 Focus Rail 与总览卡片数据源）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectedAgentSummary {
+    pub agent_id: String,
+    pub agent_name: String,
+    /// `"in_flight" | "paused" | "drifted" | "active" | "idle"`
+    pub status: String,
+    pub paused: bool,
+    pub in_flight_count: usize,
+    pub mounted_pool_ids: Vec<String>,
+    pub active_pool_id: Option<String>,
+    pub active_pool_name: Option<String>,
+    pub active_model_id: Option<String>,
+    pub active_account_id: Option<String>,
+    pub active_account_label: Option<String>,
+    pub active_tool_id: Option<String>,
+    pub active_quota_text: Option<String>,
+    pub active_remaining_percent: Option<u8>,
+    pub active_has_total: bool,
+    pub last_active_ms: Option<i64>,
+}
+
+/// 进程内记录的 Agent 最近活动记录。
+#[derive(Debug, Clone)]
+pub struct AgentActivityRecord {
+    pub pool_id: String,
+    pub model_id: String,
+    pub account_id: String,
+    pub account_label: String,
+    pub tool_id: String,
+    pub last_active_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -173,6 +213,12 @@ pub struct CockpitAlertDto {
 #[serde(rename_all = "camelCase")]
 pub struct CockpitSnapshot {
     pub health_level: CockpitHealthLevel,
+    #[serde(default)]
+    pub gateway_running: bool,
+    #[serde(default)]
+    pub gateway_port: u16,
+    #[serde(default)]
+    pub connected_agents: Vec<ConnectedAgentSummary>,
     pub selected_pool_id: Option<String>,
     pub available_plans: Vec<CockpitPlanOption>,
     pub bottleneck: Option<BottleneckSummary>,
@@ -450,6 +496,8 @@ fn account_health_level(
 
 /// `compute_cockpit_snapshot` 的运行态输入视图。
 pub struct CockpitRuntimeView<'a> {
+    pub gateway_running: bool,
+    pub gateway_port: u16,
     pub cooldowns: &'a HashMap<String, i64>,
     pub manual_overrides: &'a HashMap<(String, String), ManualRouteOverride>,
     pub in_flight: &'a [InFlightRequestSummary],
@@ -457,6 +505,7 @@ pub struct CockpitRuntimeView<'a> {
     pub consecutive_failures: &'a HashMap<String, (u32, i64, String)>,
     pub recent_pool_traffic: &'a HashMap<String, i64>,
     pub recent_model_by_pool: &'a HashMap<String, String>,
+    pub recent_agent_activity: &'a HashMap<String, AgentActivityRecord>,
     pub active_alerts: &'a [CockpitAlertDto],
     pub selected_pool_id: Option<&'a str>,
     pub running_clients: Option<&'a HashSet<String>>,
@@ -789,6 +838,20 @@ pub fn compute_cockpit_snapshot(
     let mut paused_agents: Vec<String> = rt.paused_agents.iter().cloned().collect();
     paused_agents.sort();
 
+    // 构建账号 -> 已启用号池 ID 列表，供胶囊按聚焦 Agent 的方案筛选账号。
+    let mut account_pool_ids: HashMap<&str, Vec<String>> = HashMap::new();
+    for pool in &active_pools {
+        for m in &pool.members {
+            if !m.enabled {
+                continue;
+            }
+            let entry = account_pool_ids.entry(m.account_id.as_str()).or_default();
+            if !entry.iter().any(|id| id == &pool.id) {
+                entry.push(pool.id.clone());
+            }
+        }
+    }
+
     let mini_accounts: Vec<MiniAccountItem> = accounts
         .iter()
         .filter(|a| a.status != AccountStatus::Disabled)
@@ -809,17 +872,268 @@ pub fn compute_cockpit_snapshot(
                     .as_ref()
                     .map(|q| q.claim_status.clone())
                     .unwrap_or(ClaimStatus::Unknown),
+                pool_ids: account_pool_ids
+                    .get(a.id.as_str())
+                    .cloned()
+                    .unwrap_or_default(),
             }
         })
         .collect();
 
+    let in_flight_requests: Vec<InFlightRequestSummary> = rt
+        .in_flight
+        .iter()
+        .map(|r| {
+            let mut copy = r.clone();
+            if copy.agent_name.trim().is_empty() {
+                copy.agent_name = crate::plugins::global_plugin_display_name(&r.agent_id)
+                    .unwrap_or_else(|| r.agent_id.clone());
+            }
+            copy
+        })
+        .collect();
+
+    // 汇总已接入或有运行态活动的 Agent。
+    let pools_by_id: HashMap<&str, &AccountPool> = active_pools
+        .iter()
+        .copied()
+        .map(|p| (p.id.as_str(), p))
+        .collect();
+    let bindings_by_id: HashMap<&str, &StoredAgentBinding> =
+        bindings.iter().map(|b| (b.agent_id.as_str(), b)).collect();
+    let mut agent_id_set: HashSet<String> = HashSet::new();
+    for b in bindings {
+        if !b.mounted_pool_ids.is_empty() {
+            agent_id_set.insert(b.agent_id.as_str().to_string());
+        }
+    }
+    for r in &in_flight_requests {
+        agent_id_set.insert(r.agent_id.clone());
+    }
+    for pid in rt.paused_agents {
+        agent_id_set.insert(pid.clone());
+    }
+
+    let mut connected_agents: Vec<ConnectedAgentSummary> = agent_id_set
+        .into_iter()
+        .map(|agent_id| {
+            let binding = bindings_by_id.get(agent_id.as_str()).copied();
+            let agent_name = crate::plugins::global_plugin_display_name(&agent_id)
+                .unwrap_or_else(|| agent_id.clone());
+            let matching_in_flight: Vec<&InFlightRequestSummary> = in_flight_requests
+                .iter()
+                .filter(|r| r.agent_id == agent_id)
+                .collect();
+            let in_flight_count = matching_in_flight.len();
+            let paused = rt.paused_agents.contains(&agent_id);
+            let activity = rt.recent_agent_activity.get(&agent_id);
+            let binding_hit_ms = binding
+                .and_then(|b| b.last_hit_at.as_deref())
+                .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
+                .map(|dt| dt.timestamp_millis());
+            let last_active_ms = [activity.map(|a| a.last_active_ms), binding_hit_ms]
+                .into_iter()
+                .flatten()
+                .max();
+            let status = if in_flight_count > 0 {
+                "in_flight"
+            } else if paused {
+                "paused"
+            } else if binding.is_some_and(|b| b.status == AgentBindingStatus::Drifted) {
+                "drifted"
+            } else if last_active_ms
+                .is_some_and(|ts| now_ms.saturating_sub(ts) <= AGENT_ACTIVE_WINDOW_MS)
+            {
+                "active"
+            } else {
+                "idle"
+            }
+            .to_string();
+
+            let mounted_pool_ids = binding
+                .map(|b| b.mounted_pool_ids.clone())
+                .unwrap_or_default();
+
+            let active_pool_id = matching_in_flight
+                .first()
+                .map(|r| r.pool_id.clone())
+                .filter(|pid| pools_by_id.contains_key(pid.as_str()))
+                .or_else(|| {
+                    activity
+                        .map(|a| a.pool_id.clone())
+                        .filter(|pid| pools_by_id.contains_key(pid.as_str()))
+                })
+                .or_else(|| {
+                    mounted_pool_ids
+                        .iter()
+                        .find(|pid| pools_by_id.contains_key(pid.as_str()))
+                        .cloned()
+                });
+            let active_pool_name = active_pool_id
+                .as_deref()
+                .and_then(|pid| pools_by_id.get(pid))
+                .map(|p| p.name.clone());
+
+            let active_model_id = matching_in_flight
+                .first()
+                .map(|r| r.model.clone())
+                .filter(|m| !m.trim().is_empty())
+                .or_else(|| {
+                    activity
+                        .map(|a| a.model_id.clone())
+                        .filter(|m| !m.trim().is_empty())
+                })
+                .or_else(|| {
+                    binding
+                        .and_then(|b| b.default_model_key.as_deref())
+                        .map(|key| {
+                            key.split_once("::")
+                                .map(|(_, m)| m)
+                                .unwrap_or(key)
+                                .to_string()
+                        })
+                        .filter(|m| !m.trim().is_empty())
+                });
+
+            let (active_account_id, active_account_label, active_tool_id) = if let Some(req) =
+                matching_in_flight
+                    .first()
+                    .filter(|r| !r.account_id.is_empty())
+            {
+                (
+                    Some(req.account_id.clone()),
+                    Some(req.account_label.clone()),
+                    Some(req.tool_id.clone()),
+                )
+            } else if let Some(act) = activity.filter(|a| !a.account_id.is_empty()) {
+                (
+                    Some(act.account_id.clone()),
+                    Some(act.account_label.clone()),
+                    Some(act.tool_id.clone()),
+                )
+            } else if let Some(pool) = active_pool_id
+                .as_deref()
+                .and_then(|pid| pools_by_id.get(pid))
+                .copied()
+            {
+                let tightest = pool
+                    .members
+                    .iter()
+                    .filter(|m| m.enabled)
+                    .filter(|m| {
+                        !matches!(
+                            m.account_status.as_deref(),
+                            Some("disabled") | Some("expired") | Some("risk_paused")
+                        )
+                    })
+                    .max_by(|a, b| {
+                        let ba = pick_account_bottleneck_bucket(
+                            accounts_by_id
+                                .get(a.account_id.as_str())
+                                .and_then(|acc| acc.latest_quota.as_ref()),
+                        );
+                        let bb = pick_account_bottleneck_bucket(
+                            accounts_by_id
+                                .get(b.account_id.as_str())
+                                .and_then(|acc| acc.latest_quota.as_ref()),
+                        );
+                        let la = account_health_level(
+                            &ba,
+                            effective_failure_count(rt.consecutive_failures, &a.account_id, now_ms),
+                            rt.cooldowns.get(&a.account_id).copied(),
+                            now_ms,
+                            threshold_pct,
+                        );
+                        let lb = account_health_level(
+                            &bb,
+                            effective_failure_count(rt.consecutive_failures, &b.account_id, now_ms),
+                            rt.cooldowns.get(&b.account_id).copied(),
+                            now_ms,
+                            threshold_pct,
+                        );
+                        la.cmp(&lb).then_with(|| {
+                            match (ba.remaining_percent, bb.remaining_percent) {
+                                (Some(pa), Some(pb)) => pb.cmp(&pa),
+                                (Some(_), None) => std::cmp::Ordering::Greater,
+                                (None, Some(_)) => std::cmp::Ordering::Less,
+                                (None, None) => std::cmp::Ordering::Equal,
+                            }
+                        })
+                    });
+                if let Some(m) = tightest {
+                    (
+                        Some(m.account_id.clone()),
+                        Some(m.label.clone()),
+                        Some(m.tool_id.clone()),
+                    )
+                } else {
+                    (None, None, None)
+                }
+            } else {
+                (None, None, None)
+            };
+
+            let (active_quota_text, active_remaining_percent, active_has_total) = active_account_id
+                .as_deref()
+                .and_then(|aid| accounts_by_id.get(aid).copied())
+                .map(|acc| {
+                    let b = pick_account_bottleneck_bucket(acc.latest_quota.as_ref());
+                    (Some(b.quota_text), b.remaining_percent, b.has_total)
+                })
+                .unwrap_or((None, None, false));
+
+            ConnectedAgentSummary {
+                agent_id,
+                agent_name,
+                status,
+                paused,
+                in_flight_count,
+                mounted_pool_ids,
+                active_pool_id,
+                active_pool_name,
+                active_model_id,
+                active_account_id,
+                active_account_label,
+                active_tool_id,
+                active_quota_text,
+                active_remaining_percent,
+                active_has_total,
+                last_active_ms,
+            }
+        })
+        .collect();
+
+    connected_agents.sort_by(|a, b| {
+        let rank = |s: &ConnectedAgentSummary| -> u8 {
+            if s.in_flight_count > 0 {
+                0
+            } else if s.paused {
+                1
+            } else if s.status == "active" {
+                2
+            } else if s.status == "drifted" {
+                3
+            } else {
+                4
+            }
+        };
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| b.in_flight_count.cmp(&a.in_flight_count))
+            .then_with(|| b.last_active_ms.cmp(&a.last_active_ms))
+            .then_with(|| a.agent_name.cmp(&b.agent_name))
+    });
+
     CockpitSnapshot {
         health_level,
+        gateway_running: rt.gateway_running,
+        gateway_port: rt.gateway_port,
+        connected_agents,
         selected_pool_id: selected_pool.map(|p| p.id.clone()),
         available_plans,
         bottleneck,
         active_overrides,
-        in_flight_requests: rt.in_flight.to_vec(),
+        in_flight_requests,
         paused_agents,
         mini_accounts,
         active_alerts: rt.active_alerts.to_vec(),
@@ -1122,8 +1436,11 @@ mod tests {
         let failures = HashMap::new();
         let traffic = HashMap::new();
         let models = HashMap::new();
+        let agent_activity = HashMap::new();
         let paused = HashSet::new();
         let rt = CockpitRuntimeView {
+            gateway_running: true,
+            gateway_port: 8187,
             cooldowns: &cooldowns,
             manual_overrides: &overrides,
             in_flight: &[],
@@ -1131,6 +1448,7 @@ mod tests {
             consecutive_failures: &failures,
             recent_pool_traffic: &traffic,
             recent_model_by_pool: &models,
+            recent_agent_activity: &agent_activity,
             active_alerts: &[],
             selected_pool_id: None,
             running_clients: None,
@@ -1290,6 +1608,7 @@ mod tests {
         let (_g1, rx1) = rt.register_in_flight(InFlightRequestSummary {
             request_id: "r1".into(),
             agent_id: "claude_code".into(),
+            agent_name: "Claude Code".into(),
             pool_id: "p1".into(),
             model: "claude-sonnet".into(),
             account_id: "a1".into(),
@@ -1300,6 +1619,7 @@ mod tests {
         let (_g2, rx2) = rt.register_in_flight(InFlightRequestSummary {
             request_id: "r2".into(),
             agent_id: "opencode".into(),
+            agent_name: "OpenCode".into(),
             pool_id: "p1".into(),
             model: "gpt-5".into(),
             account_id: "a2".into(),
@@ -1316,5 +1636,164 @@ mod tests {
 
         assert!(rt.resume_agent("claude_code"));
         assert!(!rt.is_agent_paused("claude_code"));
+    }
+
+    #[test]
+    fn connected_agents_sorts_in_flight_paused_active_idle_and_populates_pool_ids() {
+        use crate::domain::{AgentBindingOptions, AgentId};
+
+        let now_ms = 1_766_300_000_000_i64;
+        let pool = AccountPool {
+            id: "p1".into(),
+            slug: "coding".into(),
+            name: "Coding".into(),
+            description: String::new(),
+            scene_tag: "coding".into(),
+            enabled: true,
+            strategy: PoolStrategy::Order,
+            affinity_mode: AffinityMode::Session,
+            skip_active_client_account: false,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: true,
+            fallback_api_key_enabled: false,
+            model_policies: Vec::new(),
+            members: vec![PoolMember {
+                id: "m1".into(),
+                account_id: "a1".into(),
+                tool_id: "trae_cn".into(),
+                label: "A1".into(),
+                uid_masked: "u***".into(),
+                supported_models: vec!["gpt-5".into()],
+                tier: MemberTier::T1Primary,
+                channel: crate::domain::UpstreamChannel::RustNative,
+                enabled: true,
+                priority: 0,
+                quota_percent: 65,
+                quota_text: "65%".into(),
+                quota_sort_value: 65.0,
+                cooldown_until_ms: None,
+                is_active_on_client: Some(false),
+                account_status: Some("active".into()),
+                code_arts_mode: None,
+                last_latency_ms: None,
+            }],
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: "2026-12-01T00:00:00Z".into(),
+        };
+        let accounts = vec![make_account(
+            "a1",
+            "trae_cn",
+            "A1",
+            vec![make_bucket("5h", 65.0, 100.0, None, true)],
+        )];
+        let bindings = vec![
+            StoredAgentBinding {
+                agent_id: AgentId::new("idle_agent").unwrap(),
+                mounted_pool_ids: vec!["p1".into()],
+                default_model_key: Some("p1::gpt-5".into()),
+                options: AgentBindingOptions::default(),
+                status: AgentBindingStatus::Bound,
+                last_hit_at: None,
+            },
+            StoredAgentBinding {
+                agent_id: AgentId::new("active_agent").unwrap(),
+                mounted_pool_ids: vec!["p1".into()],
+                default_model_key: Some("p1::gpt-5".into()),
+                options: AgentBindingOptions::default(),
+                status: AgentBindingStatus::Bound,
+                last_hit_at: None,
+            },
+            StoredAgentBinding {
+                agent_id: AgentId::new("paused_agent").unwrap(),
+                mounted_pool_ids: vec!["p1".into()],
+                default_model_key: None,
+                options: AgentBindingOptions::default(),
+                status: AgentBindingStatus::Bound,
+                last_hit_at: None,
+            },
+            StoredAgentBinding {
+                agent_id: AgentId::new("flight_agent").unwrap(),
+                mounted_pool_ids: vec!["p1".into()],
+                default_model_key: None,
+                options: AgentBindingOptions::default(),
+                status: AgentBindingStatus::Bound,
+                last_hit_at: None,
+            },
+        ];
+        let in_flight = vec![InFlightRequestSummary {
+            request_id: "r1".into(),
+            agent_id: "flight_agent".into(),
+            agent_name: "Flight Agent".into(),
+            pool_id: "p1".into(),
+            model: "gpt-5".into(),
+            account_id: "a1".into(),
+            account_label: "A1".into(),
+            tool_id: "trae_cn".into(),
+            started_at_ms: now_ms - 1_000,
+        }];
+        let mut paused = HashSet::new();
+        paused.insert("paused_agent".to_string());
+        let mut activity = HashMap::new();
+        activity.insert(
+            "active_agent".to_string(),
+            AgentActivityRecord {
+                pool_id: "p1".into(),
+                model_id: "gpt-5".into(),
+                account_id: "a1".into(),
+                account_label: "A1".into(),
+                tool_id: "trae_cn".into(),
+                last_active_ms: now_ms - 30_000,
+            },
+        );
+        let cooldowns = HashMap::new();
+        let overrides = HashMap::new();
+        let failures = HashMap::new();
+        let traffic = HashMap::new();
+        let models = HashMap::new();
+        let rt = CockpitRuntimeView {
+            gateway_running: true,
+            gateway_port: 8187,
+            cooldowns: &cooldowns,
+            manual_overrides: &overrides,
+            in_flight: &in_flight,
+            paused_agents: &paused,
+            consecutive_failures: &failures,
+            recent_pool_traffic: &traffic,
+            recent_model_by_pool: &models,
+            recent_agent_activity: &activity,
+            active_alerts: &[],
+            selected_pool_id: None,
+            running_clients: None,
+        };
+        let snap = compute_cockpit_snapshot(
+            &[pool],
+            &bindings,
+            &accounts,
+            &AppSettingsDto::default(),
+            &rt,
+            now_ms,
+        );
+        assert!(snap.gateway_running);
+        assert_eq!(snap.gateway_port, 8187);
+        assert_eq!(snap.mini_accounts[0].pool_ids, vec!["p1".to_string()]);
+        let ids: Vec<&str> = snap
+            .connected_agents
+            .iter()
+            .map(|a| a.agent_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["flight_agent", "paused_agent", "active_agent", "idle_agent"]
+        );
+        assert_eq!(snap.connected_agents[0].status, "in_flight");
+        assert_eq!(snap.connected_agents[1].status, "paused");
+        assert_eq!(snap.connected_agents[2].status, "active");
+        assert_eq!(snap.connected_agents[3].status, "idle");
+        assert_eq!(
+            snap.connected_agents[3].active_model_id.as_deref(),
+            Some("gpt-5")
+        );
     }
 }

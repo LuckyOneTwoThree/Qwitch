@@ -13,6 +13,7 @@
     "core:window:allow-set-size",
     "core:event:default",
     "allow-get-app-settings",
+    "allow-list-plugins-cmd",
     "allow-cockpit-get-snapshot",
     "allow-cockpit-quick-switch",
     "allow-cockpit-clear-override",

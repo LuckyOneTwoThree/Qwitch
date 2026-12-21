@@ -1169,6 +1169,8 @@ pub(super) async fn handle_http_connection(
         runtime.register_in_flight(super::cockpit::InFlightRequestSummary {
             request_id: in_flight_id,
             agent_id: caller_agent_id.clone(),
+            agent_name: crate::plugins::global_plugin_display_name(&caller_agent_id)
+                .unwrap_or_else(|| caller_agent_id.clone()),
             pool_id: pool.id.clone(),
             model: plan.effective_model.clone(),
             account_id: plan
@@ -1600,7 +1602,10 @@ pub(super) async fn handle_http_connection(
                                     .await;
                                     if final_status != RoutingTraceStatus::Failed {
                                         runtime.record_upstream_success(
+                                            &caller_agent_id,
                                             &cand.account_id,
+                                            &cand.label,
+                                            &cand.tool_id,
                                             &pool.id,
                                             &plan.effective_model,
                                         );
@@ -2238,7 +2243,10 @@ pub(super) async fn handle_http_connection(
                         detail: format!("ERR_GATEWAY_ROUTE_OK|{code}"),
                     });
                     runtime.record_upstream_success(
+                        &caller_agent_id,
                         &cand.account_id,
+                        &cand.label,
+                        &cand.tool_id,
                         &pool.id,
                         &plan.effective_model,
                     );

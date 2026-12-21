@@ -79,13 +79,29 @@ impl InFlightGuard {
         tool_id: &str,
     ) {
         {
+            let now_ms = chrono::Utc::now().timestamp_millis();
             let mut g = self.runtime.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut updated_agent = None;
             if let Some(entry) = g.in_flight.get_mut(&self.request_id) {
                 entry.summary.pool_id = pool_id.to_string();
                 entry.summary.model = model.to_string();
                 entry.summary.account_id = account_id.to_string();
                 entry.summary.account_label = account_label.to_string();
                 entry.summary.tool_id = tool_id.to_string();
+                updated_agent = Some(entry.summary.agent_id.clone());
+            }
+            if let Some(agent_id) = updated_agent {
+                g.recent_agent_activity.insert(
+                    agent_id,
+                    cockpit::AgentActivityRecord {
+                        pool_id: pool_id.to_string(),
+                        model_id: model.to_string(),
+                        account_id: account_id.to_string(),
+                        account_label: account_label.to_string(),
+                        tool_id: tool_id.to_string(),
+                        last_active_ms: now_ms,
+                    },
+                );
             }
         }
         self.runtime.notify_cockpit_changed();
@@ -132,6 +148,8 @@ struct GatewayInner {
     recent_pool_traffic: HashMap<String, i64>,
     /// 各号池最近实际服务模型 ID
     recent_model_by_pool: HashMap<String, String>,
+    /// 各接入 Agent 最近活动记录
+    recent_agent_activity: HashMap<String, cockpit::AgentActivityRecord>,
     /// 各账号最近一次被动查额时间戳（ms）
     passive_refresh_last_ms: HashMap<String, i64>,
     /// 未关闭的驾驶舱预警（有界环形上限 `MAX_ACTIVE_ALERTS`）
@@ -348,6 +366,7 @@ impl GatewayRuntime {
                 consecutive_failures: HashMap::new(),
                 recent_pool_traffic: HashMap::new(),
                 recent_model_by_pool: HashMap::new(),
+                recent_agent_activity: HashMap::new(),
                 passive_refresh_last_ms: HashMap::new(),
                 active_alerts: Vec::new(),
                 selected_pool_id: None,
@@ -898,9 +917,23 @@ impl GatewayRuntime {
         let request_id = summary.request_id.clone();
         let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
         {
+            let now_ms = chrono::Utc::now().timestamp_millis();
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if g.paused_agents.contains(&summary.agent_id) {
                 let _ = cancel_tx.send(true);
+            }
+            if !summary.pool_id.is_empty() {
+                g.recent_agent_activity.insert(
+                    summary.agent_id.clone(),
+                    cockpit::AgentActivityRecord {
+                        pool_id: summary.pool_id.clone(),
+                        model_id: summary.model.clone(),
+                        account_id: summary.account_id.clone(),
+                        account_label: summary.account_label.clone(),
+                        tool_id: summary.tool_id.clone(),
+                        last_active_ms: now_ms,
+                    },
+                );
             }
             g.in_flight
                 .insert(request_id.clone(), InFlightEntry { summary, cancel_tx });
@@ -915,7 +948,15 @@ impl GatewayRuntime {
         )
     }
 
-    pub fn record_upstream_success(&self, account_id: &str, pool_id: &str, model_id: &str) {
+    pub fn record_upstream_success(
+        &self,
+        agent_id: &str,
+        account_id: &str,
+        account_label: &str,
+        tool_id: &str,
+        pool_id: &str,
+        model_id: &str,
+    ) {
         let now_ms = chrono::Utc::now().timestamp_millis();
         {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -923,6 +964,19 @@ impl GatewayRuntime {
             g.recent_pool_traffic.insert(pool_id.to_string(), now_ms);
             g.recent_model_by_pool
                 .insert(pool_id.to_string(), model_id.to_string());
+            if !agent_id.trim().is_empty() {
+                g.recent_agent_activity.insert(
+                    agent_id.to_string(),
+                    cockpit::AgentActivityRecord {
+                        pool_id: pool_id.to_string(),
+                        model_id: model_id.to_string(),
+                        account_id: account_id.to_string(),
+                        account_label: account_label.to_string(),
+                        tool_id: tool_id.to_string(),
+                        last_active_ms: now_ms,
+                    },
+                );
+            }
         }
         self.notify_cockpit_changed();
     }
@@ -974,6 +1028,9 @@ impl GatewayRuntime {
         let Some(sink) = self.cockpit_sink.get() else {
             return Ok(cockpit::CockpitSnapshot {
                 health_level: cockpit::CockpitHealthLevel::Idle,
+                gateway_running: self.is_running(),
+                gateway_port: self.port(),
+                connected_agents: Vec::new(),
                 selected_pool_id: None,
                 available_plans: Vec::new(),
                 bottleneck: None,
@@ -998,17 +1055,22 @@ impl GatewayRuntime {
         let now_ms = chrono::Utc::now().timestamp_millis();
 
         let (
+            gateway_running,
+            gateway_port,
             manual_overrides,
             in_flight,
             paused_agents,
             consecutive_failures,
             recent_pool_traffic,
             recent_model_by_pool,
+            recent_agent_activity,
             active_alerts,
             selected_pool_id,
         ) = {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             (
+                g.running,
+                g.port,
                 g.manual_overrides.clone(),
                 g.in_flight
                     .values()
@@ -1018,11 +1080,14 @@ impl GatewayRuntime {
                 g.consecutive_failures.clone(),
                 g.recent_pool_traffic.clone(),
                 g.recent_model_by_pool.clone(),
+                g.recent_agent_activity.clone(),
                 g.active_alerts.clone(),
                 g.selected_pool_id.clone(),
             )
         };
         let rt_view = cockpit::CockpitRuntimeView {
+            gateway_running,
+            gateway_port,
             cooldowns: &cooldowns,
             manual_overrides: &manual_overrides,
             in_flight: &in_flight,
@@ -1030,6 +1095,7 @@ impl GatewayRuntime {
             consecutive_failures: &consecutive_failures,
             recent_pool_traffic: &recent_pool_traffic,
             recent_model_by_pool: &recent_model_by_pool,
+            recent_agent_activity: &recent_agent_activity,
             active_alerts: &active_alerts,
             selected_pool_id: selected_pool_id.as_deref(),
             running_clients: None,
@@ -1490,6 +1556,7 @@ impl GatewayRuntime {
             g.shutdown_tx = Some(tx);
             g.server_task = Some(handle);
         }
+        self.notify_cockpit_changed();
 
         Ok(bound_port)
     }
@@ -1497,11 +1564,14 @@ impl GatewayRuntime {
     pub fn stop_server(&self) {
         self.lifecycle_gen
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.running = false;
-        if let Some(tx) = g.shutdown_tx.take() {
-            let _ = tx.send(());
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.running = false;
+            if let Some(tx) = g.shutdown_tx.take() {
+                let _ = tx.send(());
+            }
         }
+        self.notify_cockpit_changed();
     }
 
     pub async fn stop_server_and_wait(&self) {
@@ -1517,6 +1587,7 @@ impl GatewayRuntime {
             }
             g.server_task.take()
         };
+        self.notify_cockpit_changed();
         if let Some(h) = handle {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(3), h).await;
         }

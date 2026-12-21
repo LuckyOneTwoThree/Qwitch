@@ -19,13 +19,13 @@ use crate::domain::{AppSettingsDto, CapsuleWindowPos};
 pub const CAPSULE_LABEL: &str = "capsule";
 pub const CAPSULE_URL: &str = "index.html?view=capsule";
 
-pub const COLLAPSED_W: f64 = 272.0;
+pub const COLLAPSED_W: f64 = 284.0;
 pub const COLLAPSED_H: f64 = 44.0;
 pub const DOCKED_W: f64 = 16.0;
 pub const DOCKED_H: f64 = 60.0;
-pub const EXPANDED_W: f64 = 344.0;
+pub const EXPANDED_W: f64 = 356.0;
 pub const EXPANDED_MIN_H: f64 = 220.0;
-pub const EXPANDED_MAX_H: f64 = 440.0;
+pub const EXPANDED_MAX_H: f64 = 460.0;
 
 pub const MODE_COLLAPSED: u8 = 0;
 pub const MODE_DOCKED_LEFT: u8 = 1;
@@ -712,10 +712,10 @@ mod tests {
     #[test]
     fn compute_resized_position_clamps_to_work_area_margin() {
         let main = area("Main", 0.0, 0.0, 1920.0, 1080.0, 1.0);
-        let (x, y) = compute_resized_position(1910.0, 1070.0, 16.0, 60.0, 344.0, 440.0, &main);
-        // Should clamp inside [8, 1920 - 344 - 8] and [8, 1080 - 440 - 8]
-        assert!((8..=1920 - 344 - 8).contains(&x));
-        assert!((8..=1080 - 440 - 8).contains(&y));
+        let (x, y) = compute_resized_position(1910.0, 1070.0, 16.0, 60.0, 356.0, 460.0, &main);
+        // Should clamp inside [8, 1920 - 356 - 8] and [8, 1080 - 460 - 8]
+        assert!((8..=1920 - 356 - 8).contains(&x));
+        assert!((8..=1080 - 460 - 8).contains(&y));
     }
 
     #[test]

@@ -203,6 +203,7 @@ export interface ManualRouteOverrideDto {
 export interface InFlightRequestSummary {
   requestId: string;
   agentId: string;
+  agentName?: string;
   poolId: string;
   model: string;
   accountId: string;
@@ -222,6 +223,26 @@ export interface MiniAccountItem {
   resetAt?: string | null;
   fetchedAt?: string | null;
   claimStatus: ClaimStatus;
+  poolIds?: string[];
+}
+
+export interface ConnectedAgentSummary {
+  agentId: string;
+  agentName: string;
+  status: "in_flight" | "paused" | "drifted" | "active" | "idle";
+  paused: boolean;
+  inFlightCount: number;
+  mountedPoolIds: string[];
+  activePoolId?: string | null;
+  activePoolName?: string | null;
+  activeModelId?: string | null;
+  activeAccountId?: string | null;
+  activeAccountLabel?: string | null;
+  activeToolId?: string | null;
+  activeQuotaText?: string | null;
+  activeRemainingPercent?: number | null;
+  activeHasTotal: boolean;
+  lastActiveMs?: number | null;
 }
 
 export interface CockpitAlertDto {
@@ -249,6 +270,9 @@ export interface CockpitAlertDto {
 
 export interface CockpitSnapshot {
   healthLevel: CockpitHealthLevel;
+  gatewayRunning?: boolean;
+  gatewayPort?: number;
+  connectedAgents?: ConnectedAgentSummary[];
   selectedPoolId?: string | null;
   availablePlans: CockpitPlanOption[];
   bottleneck?: BottleneckSummary | null;

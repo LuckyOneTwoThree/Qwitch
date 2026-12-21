@@ -7,6 +7,9 @@ const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in 
 
 let mockSnapshot: CockpitSnapshot = {
   healthLevel: "idle",
+  gatewayRunning: true,
+  gatewayPort: 8187,
+  connectedAgents: [],
   selectedPoolId: null,
   availablePlans: [],
   bottleneck: null,

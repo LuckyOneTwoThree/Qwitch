@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::sync::{Arc, OnceLock};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::agent_wiring::{
     apply_agent_wiring_for, clear_agent_wiring_for, ingress_running_in_snapshot,
@@ -152,6 +152,9 @@ fn build_workspace_state_inner(
 
 fn emit_workspace_updated(app: &AppHandle) {
     let _ = app.emit("qwitch://pool-workspace-updated", ());
+    if let Some(state) = app.try_state::<AppState>() {
+        state.gateway.notify_cockpit_changed();
+    }
 }
 
 /// 解析指定 Agent 当前应操作的方案 ID 与绑定记录：

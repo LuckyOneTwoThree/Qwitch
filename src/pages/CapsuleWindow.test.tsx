@@ -283,9 +283,11 @@ describe("CapsuleWindow", () => {
     expect(screen.getAllByText("Claude Code").length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText("OpenCode").length).toBeGreaterThanOrEqual(2);
 
-    // Clicking OpenCode chip focuses it and selects its pool
+    // Clicking OpenCode chip focuses it and selects its pool + agent context
     fireEvent.click(screen.getAllByRole("button", { name: /OpenCode/ })[0]);
-    await waitFor(() => expect(apiMocks.cockpitSelectPlan).toHaveBeenCalledWith("pool-2"));
+    await waitFor(() =>
+      expect(apiMocks.cockpitSelectPlan).toHaveBeenCalledWith("pool-2", "opencode")
+    );
     expect(screen.getByText("当前出口")).toBeTruthy();
   });
 
@@ -325,11 +327,51 @@ describe("CapsuleWindow", () => {
     );
     expect(await screen.findByText("已切换至 Backup-A2")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: /切回 Primary-A1/ }));
+    fireEvent.click(screen.getByRole("button", { name: "恢复默认" }));
     await waitFor(() =>
       expect(apiMocks.cockpitClearOverride).toHaveBeenCalledWith({
         poolId: "pool-1",
         modelId: "claude-sonnet",
+      })
+    );
+    expect(await screen.findByText("已恢复默认调度规则")).toBeTruthy();
+  });
+
+  it("merges active hero override into hero card with plain-language hint and no duplicate banner", async () => {
+    const base = singleAgentSnapshot();
+    const heroOverrideSnap: CockpitSnapshot = {
+      ...base,
+      activeOverrides: [
+        {
+          poolId: "pool-1",
+          modelId: "gpt-5",
+          pinnedAccountId: "acc-1",
+          pinnedAccountLabel: "Primary-A1",
+          pinnedToolId: "trae_cn",
+          previousAccountId: "acc-2",
+          previousAccountLabel: "Backup-A2",
+          pinnedAtMs: Date.now(),
+          previousRecovered: false,
+          effective: true,
+        },
+      ],
+    };
+    apiMocks.cockpitClearOverride.mockResolvedValue({
+      ...heroOverrideSnap,
+      activeOverrides: [],
+    });
+
+    render(
+      <CapsuleWindow initialSnapshot={heroOverrideSnap} initialMode="expanded" previewMode />
+    );
+
+    expect(screen.getAllByText("临时指定")).toHaveLength(1);
+    expect(screen.getByText(/仅本次运行优先使用/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "恢复默认" }));
+    await waitFor(() =>
+      expect(apiMocks.cockpitClearOverride).toHaveBeenCalledWith({
+        poolId: "pool-1",
+        modelId: "gpt-5",
       })
     );
   });

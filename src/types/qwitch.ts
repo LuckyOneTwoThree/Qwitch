@@ -274,6 +274,7 @@ export interface CockpitSnapshot {
   gatewayPort?: number;
   connectedAgents?: ConnectedAgentSummary[];
   selectedPoolId?: string | null;
+  selectedAgentId?: string | null;
   availablePlans: CockpitPlanOption[];
   bottleneck?: BottleneckSummary | null;
   activeOverrides: ManualRouteOverrideDto[];

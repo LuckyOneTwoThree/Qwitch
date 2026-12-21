@@ -62,4 +62,9 @@ export const cockpitMessages = {
   "cockpit.capsule.actionSwitchedBack": "已切回 {account}",
   "cockpit.capsule.actionPaused": "已暂停 {agent}",
   "cockpit.capsule.actionResumed": "已恢复 {agent}",
+  "cockpit.capsule.tempPinnedBadge": "临时指定",
+  "cockpit.capsule.tempPinnedHint": "仅本次运行优先使用，不影响原方案配置；退出或点「恢复默认」即还原。",
+  "cockpit.capsule.tempPinnedRecoveredHint": "原出口 {previous} 已恢复可用，可随时恢复默认调度。",
+  "cockpit.capsule.restoreDefaultBtn": "恢复默认",
+  "cockpit.capsule.actionRestoredDefault": "已恢复默认调度规则",
 } as const;

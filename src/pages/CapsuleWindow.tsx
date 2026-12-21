@@ -140,6 +140,7 @@ export function CapsuleWindow({
   const dragStartRef = useRef<{ x: number; y: number; startedDrag: boolean } | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
+  const lastSyncedContextRef = useRef<string | null>(null);
   const expandedHeaderRef = useRef<HTMLDivElement | null>(null);
   const expandedErrorRef = useRef<HTMLDivElement | null>(null);
   const expandedBodyRef = useRef<HTMLDivElement | null>(null);
@@ -188,6 +189,21 @@ export function CapsuleWindow({
     }
 
     let disposed = false;
+    let refreshTimer: number | null = null;
+    const scheduleRefresh = () => {
+      if (disposed) return;
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        if (disposed) return;
+        void cockpitGetSnapshot()
+          .then((snap) => {
+            if (!disposed) setSnapshot(snap);
+          })
+          .catch(() => {});
+      }, 200);
+    };
+
     void cockpitGetSnapshot()
       .then((snap) => {
         if (!disposed) setSnapshot(snap);
@@ -199,6 +215,8 @@ export function CapsuleWindow({
     let unlistenSnap: (() => void) | undefined;
     let unlistenAlert: (() => void) | undefined;
     let unlistenMode: (() => void) | undefined;
+    let unlistenWorkspace: (() => void) | undefined;
+    let unlistenAccount: (() => void) | undefined;
 
     void listen<CockpitSnapshot>("cockpit://snapshot", (event) => {
       if (!disposed) setSnapshot(event.payload);
@@ -226,11 +244,24 @@ export function CapsuleWindow({
       else unlistenMode = fn;
     });
 
+    void listen("qwitch://pool-workspace-updated", scheduleRefresh).then((fn) => {
+      if (disposed) fn();
+      else unlistenWorkspace = fn;
+    });
+
+    void listen("qwitch://account-updated", scheduleRefresh).then((fn) => {
+      if (disposed) fn();
+      else unlistenAccount = fn;
+    });
+
     return () => {
       disposed = true;
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
       unlistenSnap?.();
       unlistenAlert?.();
       unlistenMode?.();
+      unlistenWorkspace?.();
+      unlistenAccount?.();
     };
   }, [initialSnapshot, isTauri]);
 
@@ -250,6 +281,11 @@ export function CapsuleWindow({
 
   useEffect(() => {
     if (mode !== "expanded") return;
+    if (isTauri && initialSnapshot === undefined) {
+      void cockpitGetSnapshot()
+        .then((snap) => setSnapshot(snap))
+        .catch(() => {});
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         void applyMode("collapsed");
@@ -257,7 +293,7 @@ export function CapsuleWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [applyMode, mode]);
+  }, [applyMode, mode, isTauri, initialSnapshot]);
 
   const connectedAgents = useMemo(
     () => snapshot?.connectedAgents ?? [],
@@ -331,14 +367,28 @@ export function CapsuleWindow({
     (agent: ConnectedAgentSummary) => {
       setExplicitFocus(agent.agentId);
       setShowAllAccounts(false);
-      if (agent.activePoolId && agent.activePoolId !== snapshot?.selectedPoolId) {
-        void runSnapshotAction(`plan:${agent.activePoolId}`, () =>
-          cockpitSelectPlan(agent.activePoolId ?? null)
-        );
-      }
+      lastSyncedContextRef.current = `${agent.activePoolId ?? ""}::${agent.agentId}`;
+      void runSnapshotAction(`plan:${agent.agentId}:${agent.activePoolId ?? ""}`, () =>
+        cockpitSelectPlan(agent.activePoolId ?? null, agent.agentId)
+      );
     },
-    [runSnapshotAction, snapshot?.selectedPoolId]
+    [runSnapshotAction]
   );
+
+  // 打开展开态时自动把当前聚焦 Agent（及其方案）同步给后端，避免首次打开或共享方案时读到旧模型。
+  useEffect(() => {
+    if (mode !== "expanded" || !isTauri || !focusedAgent || !snapshot) return;
+    const targetPoolId = focusedAgent.activePoolId ?? null;
+    const syncKey = `${targetPoolId ?? ""}::${focusedAgent.agentId}`;
+    const alreadySynced =
+      snapshot.selectedAgentId === focusedAgent.agentId &&
+      (!targetPoolId || snapshot.selectedPoolId === targetPoolId);
+    if (alreadySynced || lastSyncedContextRef.current === syncKey) return;
+    lastSyncedContextRef.current = syncKey;
+    void cockpitSelectPlan(targetPoolId, focusedAgent.agentId)
+      .then((next) => setSnapshot(next))
+      .catch(() => {});
+  }, [mode, isTauri, focusedAgent, snapshot]);
 
   const handleOpenMain = useCallback(
     async (target?: { nav?: string; agentId?: string }) => {
@@ -475,6 +525,34 @@ export function CapsuleWindow({
     if (effectiveFocus === "all" || !activePoolId) return list;
     return list.filter((a) => !a.poolId || a.poolId === activePoolId);
   }, [snapshot?.activeAlerts, effectiveFocus, activePoolId]);
+
+  // 主卡正在显示的账号如果正是生效中的临时指定，合并进主卡展示，避免上方重复挂一条提示条。
+  const heroOverride = useMemo(() => {
+    if (!focusedAgent || !heroBottleneck) return null;
+    return (
+      visibleOverrides.find(
+        (ov) =>
+          ov.effective &&
+          ov.poolId === heroBottleneck.poolId &&
+          ov.modelId === heroBottleneck.modelId &&
+          ov.pinnedAccountId === heroBottleneck.accountId
+      ) ?? null
+    );
+  }, [focusedAgent, heroBottleneck, visibleOverrides]);
+
+  const standaloneOverrides = useMemo(
+    () =>
+      heroOverride
+        ? visibleOverrides.filter(
+            (ov) =>
+              !(
+                ov.poolId === heroOverride.poolId &&
+                ov.modelId === heroOverride.modelId
+              )
+          )
+        : visibleOverrides,
+    [visibleOverrides, heroOverride]
+  );
 
   // 贴边竖条态
   if (mode === "docked_left" || mode === "docked_right") {
@@ -1002,10 +1080,10 @@ export function CapsuleWindow({
             </div>
           )}
 
-          {/* Active Manual Overrides */}
-          {visibleOverrides.length > 0 && (
+          {/* Active Manual Overrides (non-hero or ineffective overrides only; hero override lives inside the Hero Card) */}
+          {standaloneOverrides.length > 0 && (
             <div className="space-y-1">
-              {visibleOverrides.map((ov) => {
+              {standaloneOverrides.map((ov) => {
                 const key = `clear:${ov.poolId}:${ov.modelId}`;
                 return (
                   <div
@@ -1013,23 +1091,29 @@ export function CapsuleWindow({
                     className="flex items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] text-sky-900 dark:border-sky-900/50 dark:bg-sky-950/40 dark:text-sky-100"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium">
-                        {t("cockpit.banner.overrideLabel", {
-                          model: ov.modelId,
-                          pinned: ov.pinnedAccountLabel,
-                        })}
+                      <div className="flex items-center gap-1.5">
+                        <span className="shrink-0 rounded bg-sky-200/70 px-1 py-0 text-[10px] font-medium text-sky-900 dark:bg-sky-900/70 dark:text-sky-200">
+                          {t("cockpit.capsule.tempPinnedBadge")}
+                        </span>
+                        <span className="truncate font-medium">
+                          {formatModelDisplayName(ov.modelId)} → {ov.pinnedAccountLabel}
+                        </span>
                       </div>
                       {ov.previousRecovered ? (
-                        <div className="truncate text-[10px] text-emerald-700 dark:text-emerald-300">
-                          {t("cockpit.banner.overrideRecovered", {
+                        <div className="mt-0.5 truncate text-[10px] text-emerald-700 dark:text-emerald-300">
+                          {t("cockpit.capsule.tempPinnedRecoveredHint", {
                             previous: ov.previousAccountLabel,
                           })}
                         </div>
                       ) : !ov.effective ? (
-                        <div className="truncate text-[10px] text-amber-700 dark:text-amber-300">
+                        <div className="mt-0.5 truncate text-[10px] text-amber-700 dark:text-amber-300">
                           {t("cockpit.banner.overrideIneffective")}
                         </div>
-                      ) : null}
+                      ) : (
+                        <div className="mt-0.5 truncate text-[10px] text-sky-700/90 dark:text-sky-300/80">
+                          {t("cockpit.capsule.tempPinnedHint")}
+                        </div>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -1042,17 +1126,13 @@ export function CapsuleWindow({
                               poolId: ov.poolId,
                               modelId: ov.modelId,
                             }),
-                          t("cockpit.capsule.actionSwitchedBack", {
-                            account: ov.previousAccountLabel,
-                          })
+                          t("cockpit.capsule.actionRestoredDefault")
                         )
                       }
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-sky-300 bg-white px-2 py-1 text-[11px] font-medium text-sky-800 hover:bg-sky-100 dark:border-sky-700 dark:bg-zinc-900 dark:text-sky-200"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-sky-300 bg-white px-2 py-1 text-[11px] font-medium text-sky-800 hover:bg-sky-100 disabled:opacity-60 dark:border-sky-700 dark:bg-zinc-900 dark:text-sky-200"
                     >
                       <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                      {t("cockpit.banner.switchBack", {
-                        previous: ov.previousAccountLabel,
-                      })}
+                      {t("cockpit.capsule.restoreDefaultBtn")}
                     </button>
                   </div>
                 );
@@ -1184,8 +1264,15 @@ export function CapsuleWindow({
                       <div className="flex min-w-0 flex-1 items-center gap-2">
                         <UpstreamMemberIcon toolId={heroBottleneck.toolId} size="sm" />
                         <div className="min-w-0 flex-1">
-                          <div className="truncate font-semibold">
-                            {heroBottleneck.accountLabel}
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate font-semibold">
+                              {heroBottleneck.accountLabel}
+                            </span>
+                            {heroOverride && (
+                              <span className="shrink-0 rounded-full bg-sky-100 px-1.5 py-0 text-[10px] font-medium text-sky-700 dark:bg-sky-950/70 dark:text-sky-300">
+                                {t("cockpit.capsule.tempPinnedBadge")}
+                              </span>
+                            )}
                           </div>
                           {heroBottleneck.bucketLabel && (
                             <div className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">
@@ -1231,6 +1318,46 @@ export function CapsuleWindow({
                             width: `${Math.max(0, Math.min(100, heroBottleneck.remainingPercent!))}%`,
                           }}
                         />
+                      </div>
+                    )}
+
+                    {heroOverride && (
+                      <div
+                        className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[10px] ${
+                          heroOverride.previousRecovered
+                            ? "bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200"
+                            : "bg-sky-50 text-sky-800 dark:bg-sky-950/50 dark:text-sky-200"
+                        }`}
+                      >
+                        <span className="min-w-0 leading-snug">
+                          {heroOverride.previousRecovered
+                            ? t("cockpit.capsule.tempPinnedRecoveredHint", {
+                                previous: heroOverride.previousAccountLabel,
+                              })
+                            : t("cockpit.capsule.tempPinnedHint")}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={
+                            busyKey ===
+                            `clear:${heroOverride.poolId}:${heroOverride.modelId}`
+                          }
+                          onClick={() =>
+                            void runSnapshotAction(
+                              `clear:${heroOverride.poolId}:${heroOverride.modelId}`,
+                              () =>
+                                cockpitClearOverride({
+                                  poolId: heroOverride.poolId,
+                                  modelId: heroOverride.modelId,
+                                }),
+                              t("cockpit.capsule.actionRestoredDefault")
+                            )
+                          }
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-current/25 bg-white/80 px-1.5 py-0.5 text-[10px] font-medium hover:bg-white disabled:opacity-60 dark:bg-zinc-900/80 dark:hover:bg-zinc-900"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+                          {t("cockpit.capsule.restoreDefaultBtn")}
+                        </button>
                       </div>
                     )}
 

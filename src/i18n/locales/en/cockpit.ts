@@ -62,4 +62,9 @@ export const cockpitMessages = {
   "cockpit.capsule.actionSwitchedBack": "Switched back to {account}",
   "cockpit.capsule.actionPaused": "Paused {agent}",
   "cockpit.capsule.actionResumed": "Resumed {agent}",
+  "cockpit.capsule.tempPinnedBadge": "Pinned",
+  "cockpit.capsule.tempPinnedHint": "Session-only priority (original plan unchanged). Resets on quit or Restore default.",
+  "cockpit.capsule.tempPinnedRecoveredHint": "Original exit {previous} is available again. Restore default anytime.",
+  "cockpit.capsule.restoreDefaultBtn": "Restore default",
+  "cockpit.capsule.actionRestoredDefault": "Restored default routing",
 } as const;

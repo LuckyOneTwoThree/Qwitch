@@ -117,12 +117,23 @@ export async function cockpitDismissAlert(alertId: string): Promise<CockpitSnaps
   return invoke<CockpitSnapshot>("cockpit_dismiss_alert", { alertId });
 }
 
-export async function cockpitSelectPlan(poolId: string | null): Promise<CockpitSnapshot> {
+export async function cockpitSelectPlan(
+  poolId: string | null,
+  agentId?: string | null
+): Promise<CockpitSnapshot> {
   if (!isTauri()) {
-    mockSnapshot = { ...mockSnapshot, selectedPoolId: poolId, generatedAtMs: Date.now() };
+    mockSnapshot = {
+      ...mockSnapshot,
+      selectedPoolId: poolId,
+      selectedAgentId: agentId ?? null,
+      generatedAtMs: Date.now(),
+    };
     return mockSnapshot;
   }
-  return invoke<CockpitSnapshot>("cockpit_select_plan", { poolId });
+  return invoke<CockpitSnapshot>("cockpit_select_plan", {
+    poolId,
+    agentId: agentId ?? null,
+  });
 }
 
 let mockCapsuleExcludeCapture = false;

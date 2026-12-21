@@ -122,14 +122,15 @@ pub async fn cockpit_dismiss_alert(
         .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))?
 }
 
-/// 手动切换驾驶舱观察的路由计划。
+/// 手动切换驾驶舱观察的路由计划与聚焦 Agent。
 #[tauri::command]
 pub async fn cockpit_select_plan(
     state: State<'_, AppState>,
     pool_id: Option<String>,
+    agent_id: Option<String>,
 ) -> Result<CockpitSnapshot, String> {
     let gateway = Arc::clone(&state.gateway);
-    gateway.set_selected_cockpit_pool(pool_id);
+    gateway.set_selected_cockpit_context(pool_id, agent_id);
     tokio::task::spawn_blocking(move || gateway.build_cockpit_snapshot())
         .await
         .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))?

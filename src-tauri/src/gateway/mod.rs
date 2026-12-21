@@ -156,6 +156,8 @@ struct GatewayInner {
     active_alerts: Vec<cockpit::CockpitAlertDto>,
     /// 用户手动指定观察的计划 ID
     selected_pool_id: Option<String>,
+    /// 用户当前聚焦的接入 Agent ID（用于多 Agent 共享方案时消歧模型）
+    selected_agent_id: Option<String>,
 }
 
 pub struct GatewayRuntime {
@@ -370,6 +372,7 @@ impl GatewayRuntime {
                 passive_refresh_last_ms: HashMap::new(),
                 active_alerts: Vec::new(),
                 selected_pool_id: None,
+                selected_agent_id: None,
             }),
             lifecycle_lock: tokio::sync::Mutex::new(()),
             lifecycle_gen: std::sync::atomic::AtomicU64::new(0),
@@ -1016,12 +1019,17 @@ impl GatewayRuntime {
         self.notify_cockpit_changed();
     }
 
-    pub fn set_selected_cockpit_pool(&self, pool_id: Option<String>) {
+    pub fn set_selected_cockpit_context(&self, pool_id: Option<String>, agent_id: Option<String>) {
         {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.selected_pool_id = pool_id.filter(|s| !s.trim().is_empty());
+            g.selected_agent_id = agent_id.filter(|s| !s.trim().is_empty());
         }
         self.notify_cockpit_changed();
+    }
+
+    pub fn set_selected_cockpit_pool(&self, pool_id: Option<String>) {
+        self.set_selected_cockpit_context(pool_id, None);
     }
 
     pub fn build_cockpit_snapshot(&self) -> Result<cockpit::CockpitSnapshot, String> {
@@ -1032,6 +1040,7 @@ impl GatewayRuntime {
                 gateway_port: self.port(),
                 connected_agents: Vec::new(),
                 selected_pool_id: None,
+                selected_agent_id: None,
                 available_plans: Vec::new(),
                 bottleneck: None,
                 active_overrides: Vec::new(),
@@ -1066,6 +1075,7 @@ impl GatewayRuntime {
             recent_agent_activity,
             active_alerts,
             selected_pool_id,
+            selected_agent_id,
         ) = {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             (
@@ -1083,6 +1093,7 @@ impl GatewayRuntime {
                 g.recent_agent_activity.clone(),
                 g.active_alerts.clone(),
                 g.selected_pool_id.clone(),
+                g.selected_agent_id.clone(),
             )
         };
         let rt_view = cockpit::CockpitRuntimeView {
@@ -1098,6 +1109,7 @@ impl GatewayRuntime {
             recent_agent_activity: &recent_agent_activity,
             active_alerts: &active_alerts,
             selected_pool_id: selected_pool_id.as_deref(),
+            selected_agent_id: selected_agent_id.as_deref(),
             running_clients: None,
         };
         Ok(cockpit::compute_cockpit_snapshot(

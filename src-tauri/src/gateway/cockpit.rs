@@ -220,6 +220,8 @@ pub struct CockpitSnapshot {
     #[serde(default)]
     pub connected_agents: Vec<ConnectedAgentSummary>,
     pub selected_pool_id: Option<String>,
+    #[serde(default)]
+    pub selected_agent_id: Option<String>,
     pub available_plans: Vec<CockpitPlanOption>,
     pub bottleneck: Option<BottleneckSummary>,
     pub active_overrides: Vec<ManualRouteOverrideDto>,
@@ -508,6 +510,7 @@ pub struct CockpitRuntimeView<'a> {
     pub recent_agent_activity: &'a HashMap<String, AgentActivityRecord>,
     pub active_alerts: &'a [CockpitAlertDto],
     pub selected_pool_id: Option<&'a str>,
+    pub selected_agent_id: Option<&'a str>,
     pub running_clients: Option<&'a HashSet<String>>,
 }
 
@@ -552,13 +555,37 @@ fn pick_model_for_pool(
     bindings: &[StoredAgentBinding],
     rt: &CockpitRuntimeView<'_>,
 ) -> Option<String> {
+    let prefix = format!("{}::", pool.id);
+    // 优先使用当前聚焦 Agent 的模型上下文，避免多 Agent 共享方案时互相覆盖。
+    if let Some(aid) = rt.selected_agent_id {
+        if let Some(req) = rt
+            .in_flight
+            .iter()
+            .find(|r| r.agent_id == aid && r.pool_id == pool.id)
+        {
+            return Some(req.model.clone());
+        }
+        if let Some(act) = rt.recent_agent_activity.get(aid) {
+            if act.pool_id == pool.id && !act.model_id.trim().is_empty() {
+                return Some(act.model_id.clone());
+            }
+        }
+        if let Some(b) = bindings.iter().find(|b| b.agent_id.as_str() == aid) {
+            if let Some(key) = b.default_model_key.as_deref() {
+                if let Some(model) = key.strip_prefix(&prefix) {
+                    if !model.trim().is_empty() {
+                        return Some(model.to_string());
+                    }
+                }
+            }
+        }
+    }
     if let Some(req) = rt.in_flight.iter().find(|r| r.pool_id == pool.id) {
         return Some(req.model.clone());
     }
     if let Some(m) = rt.recent_model_by_pool.get(&pool.id) {
         return Some(m.clone());
     }
-    let prefix = format!("{}::", pool.id);
     for b in bindings {
         if let Some(key) = b.default_model_key.as_deref() {
             if let Some(model) = key.strip_prefix(&prefix) {
@@ -689,40 +716,74 @@ pub fn compute_cockpit_snapshot(
             all_enabled_members
         };
 
-        let scored = candidate_members.into_iter().map(|m| {
-            let acc = accounts_by_id.get(m.account_id.as_str()).copied();
-            let bucket = pick_account_bottleneck_bucket(acc.and_then(|a| a.latest_quota.as_ref()));
-            let fails = effective_failure_count(rt.consecutive_failures, &m.account_id, now_ms);
-            let cool = [
-                rt.cooldowns.get(&m.account_id).copied(),
-                m.cooldown_until_ms,
-            ]
+        let scored_vec: Vec<_> = candidate_members
             .into_iter()
-            .flatten()
-            .max();
-            let lvl = account_health_level(&bucket, fails, cool, now_ms, threshold_pct);
-            (m, acc, bucket, fails, cool, lvl)
-        });
+            .map(|m| {
+                let acc = accounts_by_id.get(m.account_id.as_str()).copied();
+                let bucket =
+                    pick_account_bottleneck_bucket(acc.and_then(|a| a.latest_quota.as_ref()));
+                let fails = effective_failure_count(rt.consecutive_failures, &m.account_id, now_ms);
+                let cool = [
+                    rt.cooldowns.get(&m.account_id).copied(),
+                    m.cooldown_until_ms,
+                ]
+                .into_iter()
+                .flatten()
+                .max();
+                let lvl = account_health_level(&bucket, fails, cool, now_ms, threshold_pct);
+                (m, acc, bucket, fails, cool, lvl)
+            })
+            .collect();
 
-        let picked = scored.max_by(|a, b| {
-            // 优先最严重健康等级；同等级内按剩余百分比更低 / 重置更早排序。
-            a.5.cmp(&b.5)
-                .then_with(|| match (a.2.remaining_percent, b.2.remaining_percent) {
-                    (Some(pa), Some(pb)) => pb.cmp(&pa),
-                    (Some(_), None) => std::cmp::Ordering::Greater,
-                    (None, Some(_)) => std::cmp::Ordering::Less,
-                    (None, None) => std::cmp::Ordering::Equal,
+        // 若该 (pool, model) 存在仍然合法生效的临时指定（manual_override），
+        // 主卡直接显示实际正在优先使用的出口账号，而不是继续显示被切走的旧账号。
+        let pinned_override_id = model_id
+            .as_deref()
+            .and_then(|mid| rt.manual_overrides.get(&(pool.id.clone(), mid.to_string())))
+            .filter(|ov| {
+                model_id.as_deref().is_some_and(|mid| {
+                    collect_same_model_alternatives(
+                        pool,
+                        mid,
+                        "",
+                        rt.cooldowns,
+                        now_ms,
+                        rt.running_clients,
+                    )
+                    .iter()
+                    .any(|m| m.account_id == ov.pinned_account_id)
                 })
-                .then_with(
-                    || match (a.2.reset_at.as_deref(), b.2.reset_at.as_deref()) {
-                        (Some(ra), Some(rb)) => rb.cmp(ra),
-                        (Some(_), None) => std::cmp::Ordering::Greater,
-                        (None, Some(_)) => std::cmp::Ordering::Less,
-                        (None, None) => std::cmp::Ordering::Equal,
-                    },
-                )
-                .then_with(|| b.0.priority.cmp(&a.0.priority))
-        });
+            })
+            .map(|ov| ov.pinned_account_id.as_str());
+
+        let picked = pinned_override_id
+            .and_then(|pid| {
+                scored_vec
+                    .iter()
+                    .find(|item| item.0.account_id == pid)
+                    .cloned()
+            })
+            .or_else(|| {
+                scored_vec.into_iter().max_by(|a, b| {
+                    // 优先最严重健康等级；同等级内按剩余百分比更低 / 重置更早排序。
+                    a.5.cmp(&b.5)
+                        .then_with(|| match (a.2.remaining_percent, b.2.remaining_percent) {
+                            (Some(pa), Some(pb)) => pb.cmp(&pa),
+                            (Some(_), None) => std::cmp::Ordering::Greater,
+                            (None, Some(_)) => std::cmp::Ordering::Less,
+                            (None, None) => std::cmp::Ordering::Equal,
+                        })
+                        .then_with(
+                            || match (a.2.reset_at.as_deref(), b.2.reset_at.as_deref()) {
+                                (Some(ra), Some(rb)) => rb.cmp(ra),
+                                (Some(_), None) => std::cmp::Ordering::Greater,
+                                (None, Some(_)) => std::cmp::Ordering::Less,
+                                (None, None) => std::cmp::Ordering::Equal,
+                            },
+                        )
+                        .then_with(|| b.0.priority.cmp(&a.0.priority))
+                })
+            });
 
         if let Some((m, acc, bucket, fails, cool, lvl)) = picked {
             health_level = lvl;
@@ -1022,6 +1083,26 @@ pub fn compute_cockpit_snapshot(
                         .filter(|m| !m.trim().is_empty())
                 });
 
+            let effective_override_member = active_pool_id
+                .as_deref()
+                .zip(active_model_id.as_deref())
+                .and_then(|(pid, mid)| {
+                    let ov = rt
+                        .manual_overrides
+                        .get(&(pid.to_string(), mid.to_string()))?;
+                    let pool = pools_by_id.get(pid).copied()?;
+                    collect_same_model_alternatives(
+                        pool,
+                        mid,
+                        "",
+                        rt.cooldowns,
+                        now_ms,
+                        rt.running_clients,
+                    )
+                    .into_iter()
+                    .find(|m| m.account_id == ov.pinned_account_id)
+                });
+
             let (active_account_id, active_account_label, active_tool_id) = if let Some(req) =
                 matching_in_flight
                     .first()
@@ -1032,6 +1113,8 @@ pub fn compute_cockpit_snapshot(
                     Some(req.account_label.clone()),
                     Some(req.tool_id.clone()),
                 )
+            } else if let Some(ov_m) = effective_override_member {
+                (Some(ov_m.account_id), Some(ov_m.label), Some(ov_m.tool_id))
             } else if let Some(act) = activity.filter(|a| !a.account_id.is_empty()) {
                 (
                     Some(act.account_id.clone()),
@@ -1172,6 +1255,7 @@ pub fn compute_cockpit_snapshot(
         gateway_port: rt.gateway_port,
         connected_agents,
         selected_pool_id: selected_pool.map(|p| p.id.clone()),
+        selected_agent_id: rt.selected_agent_id.map(str::to_string),
         available_plans,
         bottleneck,
         active_overrides,
@@ -1493,6 +1577,7 @@ mod tests {
             recent_agent_activity: &agent_activity,
             active_alerts: &[],
             selected_pool_id: None,
+            selected_agent_id: None,
             running_clients: None,
         };
         let snap = compute_cockpit_snapshot(
@@ -1807,6 +1892,7 @@ mod tests {
             recent_agent_activity: &activity,
             active_alerts: &[],
             selected_pool_id: None,
+            selected_agent_id: None,
             running_clients: None,
         };
         let snap = compute_cockpit_snapshot(
@@ -1965,6 +2051,7 @@ mod tests {
             recent_agent_activity: &activity,
             active_alerts: &[],
             selected_pool_id: Some("p1"),
+            selected_agent_id: None,
             running_clients: None,
         };
         let snap = compute_cockpit_snapshot(
@@ -1984,5 +2071,290 @@ mod tests {
             .map(|a| a.account_id.as_str())
             .collect();
         assert_eq!(alt_ids, vec!["mm-2"]);
+    }
+
+    #[test]
+    fn effective_manual_override_updates_hero_bottleneck_and_agent_active_account() {
+        use crate::domain::{AgentBindingOptions, AgentId};
+
+        let now_ms = 1_766_300_000_000_i64;
+        let pool = AccountPool {
+            id: "p1".into(),
+            slug: "coding".into(),
+            name: "Coding".into(),
+            description: String::new(),
+            scene_tag: "coding".into(),
+            enabled: true,
+            strategy: PoolStrategy::Order,
+            affinity_mode: AffinityMode::Session,
+            skip_active_client_account: false,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: true,
+            fallback_api_key_enabled: false,
+            model_policies: Vec::new(),
+            members: vec![
+                PoolMember {
+                    id: "m1".into(),
+                    account_id: "a1".into(),
+                    tool_id: "minimax_code_cn".into(),
+                    label: "Main-01".into(),
+                    uid_masked: "u***".into(),
+                    supported_models: vec!["minimax_code_cn/minimax-m3.1-flash".into()],
+                    tier: MemberTier::T1Primary,
+                    channel: crate::domain::UpstreamChannel::RustNative,
+                    enabled: true,
+                    priority: 0,
+                    quota_percent: 20,
+                    quota_text: "20%".into(),
+                    quota_sort_value: 20.0,
+                    cooldown_until_ms: None,
+                    is_active_on_client: Some(false),
+                    account_status: Some("active".into()),
+                    code_arts_mode: None,
+                    last_latency_ms: None,
+                },
+                PoolMember {
+                    id: "m2".into(),
+                    account_id: "a2".into(),
+                    tool_id: "minimax_code_cn".into(),
+                    label: "Backup-02".into(),
+                    uid_masked: "u***".into(),
+                    supported_models: vec!["minimax_code_cn/minimax-m3.1-flash".into()],
+                    tier: MemberTier::T2Backup,
+                    channel: crate::domain::UpstreamChannel::RustNative,
+                    enabled: true,
+                    priority: 1,
+                    quota_percent: 90,
+                    quota_text: "90%".into(),
+                    quota_sort_value: 90.0,
+                    cooldown_until_ms: None,
+                    is_active_on_client: Some(false),
+                    account_status: Some("active".into()),
+                    code_arts_mode: None,
+                    last_latency_ms: None,
+                },
+            ],
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: "2026-12-01T00:00:00Z".into(),
+        };
+        let accounts = vec![
+            make_account(
+                "a1",
+                "minimax_code_cn",
+                "Main-01",
+                vec![make_bucket("5h", 20.0, 100.0, None, true)],
+            ),
+            make_account(
+                "a2",
+                "minimax_code_cn",
+                "Backup-02",
+                vec![make_bucket("5h", 90.0, 100.0, None, true)],
+            ),
+        ];
+        let bindings = vec![StoredAgentBinding {
+            agent_id: AgentId::new("claude_code").unwrap(),
+            mounted_pool_ids: vec!["p1".into()],
+            default_model_key: Some("p1::minimax_code_cn/minimax-m3.1-flash".into()),
+            options: AgentBindingOptions::default(),
+            status: AgentBindingStatus::Bound,
+            last_hit_at: None,
+        }];
+        let mut overrides = HashMap::new();
+        overrides.insert(
+            ("p1".into(), "minimax_code_cn/minimax-m3.1-flash".into()),
+            ManualRouteOverride {
+                pool_id: "p1".into(),
+                model_id: "minimax_code_cn/minimax-m3.1-flash".into(),
+                pinned_account_id: "a2".into(),
+                previous_account_id: "a1".into(),
+                pinned_at_ms: now_ms - 2_000,
+                previous_reset_at_at_switch: None,
+                previous_bucket_key: Some("5h".into()),
+                previous_recovered: false,
+                recovery_reason: None,
+            },
+        );
+        let cooldowns = HashMap::new();
+        let failures = HashMap::new();
+        let traffic = HashMap::new();
+        let models = HashMap::new();
+        let activity = HashMap::new();
+        let paused = HashSet::new();
+        let rt = CockpitRuntimeView {
+            gateway_running: true,
+            gateway_port: 8187,
+            cooldowns: &cooldowns,
+            manual_overrides: &overrides,
+            in_flight: &[],
+            paused_agents: &paused,
+            consecutive_failures: &failures,
+            recent_pool_traffic: &traffic,
+            recent_model_by_pool: &models,
+            recent_agent_activity: &activity,
+            active_alerts: &[],
+            selected_pool_id: Some("p1"),
+            selected_agent_id: Some("claude_code"),
+            running_clients: None,
+        };
+        let snap = compute_cockpit_snapshot(
+            &[pool],
+            &bindings,
+            &accounts,
+            &AppSettingsDto::default(),
+            &rt,
+            now_ms,
+        );
+        let bn = snap.bottleneck.expect("bottleneck present");
+        assert_eq!(bn.account_id, "a2");
+        assert_eq!(bn.account_label, "Backup-02");
+        let alt_ids: Vec<&str> = bn
+            .same_model_alternatives
+            .iter()
+            .map(|a| a.account_id.as_str())
+            .collect();
+        assert_eq!(alt_ids, vec!["a1"]);
+        assert_eq!(
+            snap.connected_agents[0].active_account_id.as_deref(),
+            Some("a2")
+        );
+    }
+
+    #[test]
+    fn selected_agent_id_disambiguates_model_on_shared_pool() {
+        use crate::domain::{AgentBindingOptions, AgentId};
+
+        let now_ms = 1_766_300_000_000_i64;
+        let pool = AccountPool {
+            id: "p1".into(),
+            slug: "shared".into(),
+            name: "Shared".into(),
+            description: String::new(),
+            scene_tag: "coding".into(),
+            enabled: true,
+            strategy: PoolStrategy::Order,
+            affinity_mode: AffinityMode::Session,
+            skip_active_client_account: false,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: true,
+            fallback_api_key_enabled: false,
+            model_policies: Vec::new(),
+            members: vec![
+                PoolMember {
+                    id: "m1".into(),
+                    account_id: "t1".into(),
+                    tool_id: "trae_cn".into(),
+                    label: "Trae-1".into(),
+                    uid_masked: "u***".into(),
+                    supported_models: vec!["trae_cn/glm-4.6".into()],
+                    tier: MemberTier::T1Primary,
+                    channel: crate::domain::UpstreamChannel::RustNative,
+                    enabled: true,
+                    priority: 0,
+                    quota_percent: 50,
+                    quota_text: "50%".into(),
+                    quota_sort_value: 50.0,
+                    cooldown_until_ms: None,
+                    is_active_on_client: Some(false),
+                    account_status: Some("active".into()),
+                    code_arts_mode: None,
+                    last_latency_ms: None,
+                },
+                PoolMember {
+                    id: "m2".into(),
+                    account_id: "mm1".into(),
+                    tool_id: "minimax_code_cn".into(),
+                    label: "MM-1".into(),
+                    uid_masked: "u***".into(),
+                    supported_models: vec!["minimax_code_cn/minimax-m3.1-flash".into()],
+                    tier: MemberTier::T1Primary,
+                    channel: crate::domain::UpstreamChannel::RustNative,
+                    enabled: true,
+                    priority: 1,
+                    quota_percent: 80,
+                    quota_text: "80%".into(),
+                    quota_sort_value: 80.0,
+                    cooldown_until_ms: None,
+                    is_active_on_client: Some(false),
+                    account_status: Some("active".into()),
+                    code_arts_mode: None,
+                    last_latency_ms: None,
+                },
+            ],
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: "2026-12-01T00:00:00Z".into(),
+        };
+        let accounts = vec![
+            make_account(
+                "t1",
+                "trae_cn",
+                "Trae-1",
+                vec![make_bucket("5h", 50.0, 100.0, None, true)],
+            ),
+            make_account(
+                "mm1",
+                "minimax_code_cn",
+                "MM-1",
+                vec![make_bucket("5h", 80.0, 100.0, None, true)],
+            ),
+        ];
+        let bindings = vec![
+            StoredAgentBinding {
+                agent_id: AgentId::new("claude_code").unwrap(),
+                mounted_pool_ids: vec!["p1".into()],
+                default_model_key: Some("p1::trae_cn/glm-4.6".into()),
+                options: AgentBindingOptions::default(),
+                status: AgentBindingStatus::Bound,
+                last_hit_at: None,
+            },
+            StoredAgentBinding {
+                agent_id: AgentId::new("opencode").unwrap(),
+                mounted_pool_ids: vec!["p1".into()],
+                default_model_key: Some("p1::minimax_code_cn/minimax-m3.1-flash".into()),
+                options: AgentBindingOptions::default(),
+                status: AgentBindingStatus::Bound,
+                last_hit_at: None,
+            },
+        ];
+        let cooldowns = HashMap::new();
+        let overrides = HashMap::new();
+        let failures = HashMap::new();
+        let traffic = HashMap::new();
+        let models = HashMap::new();
+        let activity = HashMap::new();
+        let paused = HashSet::new();
+        let rt = CockpitRuntimeView {
+            gateway_running: true,
+            gateway_port: 8187,
+            cooldowns: &cooldowns,
+            manual_overrides: &overrides,
+            in_flight: &[],
+            paused_agents: &paused,
+            consecutive_failures: &failures,
+            recent_pool_traffic: &traffic,
+            recent_model_by_pool: &models,
+            recent_agent_activity: &activity,
+            active_alerts: &[],
+            selected_pool_id: Some("p1"),
+            selected_agent_id: Some("opencode"),
+            running_clients: None,
+        };
+        let snap = compute_cockpit_snapshot(
+            &[pool],
+            &bindings,
+            &accounts,
+            &AppSettingsDto::default(),
+            &rt,
+            now_ms,
+        );
+        let bn = snap.bottleneck.expect("bottleneck present");
+        assert_eq!(bn.account_id, "mm1");
+        assert_eq!(
+            bn.model_id.as_deref(),
+            Some("minimax_code_cn/minimax-m3.1-flash")
+        );
     }
 }

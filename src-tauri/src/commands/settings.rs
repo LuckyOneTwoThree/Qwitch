@@ -746,6 +746,8 @@ pub async fn save_app_settings(
                 crate::capsule::destroy_capsule(&app_c);
             }
         });
+        // 托盘菜单按胶囊启用状态显隐入口，启用开关变化后需重建。
+        crate::refresh_tray_locale(&app, &settings.locale);
     } else if settings.capsule_exclude_from_capture != prev_capsule_exclude {
         crate::capsule::apply_capsule_content_protection(
             &app,

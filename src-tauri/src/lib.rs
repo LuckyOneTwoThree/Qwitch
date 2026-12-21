@@ -19,7 +19,7 @@ mod probe_support;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem},
+    menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager, PhysicalPosition, Position, WindowEvent,
 };
@@ -77,13 +77,22 @@ fn build_tray_menu(
     let show_main = MenuItem::with_id(app, "show_main", strings.show_main, true, None::<&str>)?;
     let open_agents =
         MenuItem::with_id(app, "open_agents", strings.open_agents, true, None::<&str>)?;
-    let toggle_capsule = MenuItem::with_id(
-        app,
-        "toggle_capsule",
-        strings.toggle_capsule,
-        true,
-        None::<&str>,
-    )?;
+    // 胶囊功能未启用时不展示该项，避免在设置页仍为关闭时被托盘直接拉起且状态不一致。
+    let capsule_enabled = app
+        .try_state::<AppState>()
+        .map(|state| commands::load_app_settings(&state.db).capsule_enabled)
+        .unwrap_or(false);
+    let toggle_capsule = if capsule_enabled {
+        Some(MenuItem::with_id(
+            app,
+            "toggle_capsule",
+            strings.toggle_capsule,
+            true,
+            None::<&str>,
+        )?)
+    } else {
+        None
+    };
     let toggle_gateway = MenuItem::with_id(
         app,
         "toggle_gateway",
@@ -93,17 +102,14 @@ fn build_tray_menu(
     )?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", strings.quit, true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &show_main,
-            &open_agents,
-            &toggle_capsule,
-            &toggle_gateway,
-            &sep,
-            &quit,
-        ],
-    )?;
+    let mut items: Vec<&dyn IsMenuItem<tauri::Wry>> = vec![&show_main, &open_agents];
+    if let Some(item) = toggle_capsule.as_ref() {
+        items.push(item);
+    }
+    items.push(&toggle_gateway);
+    items.push(&sep);
+    items.push(&quit);
+    let menu = Menu::with_items(app, &items)?;
     Ok((menu, strings.tooltip))
 }
 
@@ -1364,7 +1370,10 @@ pub fn run() {
                             .try_state::<AppState>()
                             .map(|s| commands::load_app_settings(&s.db))
                             .unwrap_or_default();
-                        if let Err(err) = capsule::toggle_capsule_visible(app, &settings) {
+                        if !settings.capsule_enabled {
+                            // 陈旧菜单兜底：功能未启用时只刷新菜单，不隐式拉起胶囊。
+                            crate::refresh_tray_locale(app, &settings.locale);
+                        } else if let Err(err) = capsule::toggle_capsule_visible(app, &settings) {
                             runtime_log::warn("capsule", &format!("tray toggle failed: {err}"));
                         }
                     }

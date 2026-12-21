@@ -5562,15 +5562,36 @@ pub fn send_os_notification(title: &str, body: &str) {
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
+            // 未在开始菜单注册 AppUserModelID 的 unpackaged 进程调用 WinRT Toast 可能抛错或
+            // 静默不显示；失败时退回 NotifyIcon 气泡，至少保证提醒可见（不静默丢通知）。
             let script = r#"
-[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-$t = [System.Security.SecurityElement]::Escape($env:QWITCH_NOTIFY_TITLE)
-$b = [System.Security.SecurityElement]::Escape($env:QWITCH_NOTIFY_BODY)
-$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-$xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>")
-$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Qwitch').Show($toast)
+$title = $env:QWITCH_NOTIFY_TITLE
+$body = $env:QWITCH_NOTIFY_BODY
+$shown = $false
+try {
+  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+  $t = [System.Security.SecurityElement]::Escape($title)
+  $b = [System.Security.SecurityElement]::Escape($body)
+  $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+  $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>")
+  $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Qwitch').Show($toast)
+  $shown = $true
+} catch { }
+if (-not $shown) {
+  try {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $icon = New-Object System.Windows.Forms.NotifyIcon
+    $icon.Icon = [System.Drawing.SystemIcons]::Information
+    $icon.Visible = $true
+    $icon.ShowBalloonTip(6000, $title, $body, [System.Windows.Forms.ToolTipIcon]::Info)
+    Start-Sleep -Milliseconds 6500
+    $icon.Visible = $false
+    $icon.Dispose()
+  } catch { }
+}
 "#;
             let mut cmd = Command::new("powershell");
             cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
@@ -5579,7 +5600,7 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
                 .creation_flags(CREATE_NO_WINDOW)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            let _ = run_command_with_timeout(cmd, Duration::from_secs(5));
+            let _ = run_command_with_timeout(cmd, Duration::from_secs(15));
         }
     });
 }

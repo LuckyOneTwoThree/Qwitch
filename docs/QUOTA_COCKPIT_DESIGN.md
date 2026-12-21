@@ -162,31 +162,26 @@ M1 与 M2 共享 Rust 侧单一真相源模块，推荐落位：`src-tauri/src/g
 
 ## 5. 悬浮胶囊交互与跨平台窗口工程（M2）
 
-### 5.1 四态窗口状态机
-| 状态 | 建议尺寸 | 展示内容 | 交互转换 |
-| :--- | :--- | :--- | :--- |
-| **折叠胶囊态** | `248–280 × 38px` | 健康色点 + 瓶颈账号/剩余量 + 恢复/数据时间 + 实时活动脉冲/故障红标 | 单击 → 展开驾驶舱；拖拽 >4px → 移动；拖至屏幕左右边缘 → 吸附为贴边态 |
-| **贴边收起态** | `12 × 56px` | 状态色竖条 + 在途活动微脉冲 | 鼠标悬停或单击 → 滑出折叠胶囊 |
-| **展开驾驶舱态** | `336 × 自适应（≤420px）` | ① 实时活动与一键暂停/恢复；② 瓶颈与同模型快捷切换/一键切回；③ 各账号迷你条与可领积分跳转 | 点击窗口外失焦 → 自动收回折叠态；点积分提示 → 拉起主窗口 |
-| **隐藏 / 防窥态** | 不可见 | 会议共享临时隐藏（`hide()`，托盘/快捷键秒恢复）；彻底关闭（`destroy()`，零内存） | 开启防截屏后共享屏幕时对观众隐身 |
+### 5.1 双窗口预热状态机（零 Resize）
+| 窗口 / 状态 | 作用与内容 | 交互转换 |
+| :--- | :--- | :--- |
+| **贴边把手窗（`capsule`）** | 固定尺寸极简贴边半圆角把手（状态色竖条 + 方向箭头 + 在途脉冲），永不改变尺寸 | 单击 → 直接呼出抽屉窗（不做悬停展开）；拖拽越过屏幕中线 → 松手防抖吸附至最近边缘 |
+| **展开驾驶舱窗（`capsule-drawer`）** | 预热常驻固定尺寸，面板自身自适应内容高度不留底空：① 网关状态与一键启停；② Agent 聚焦条与一键暂停/恢复；③ 实测速度（`lastOutputTps` / `lastTtftMs`）；④ 瓶颈出口、同模型快切与恢复默认；⑤ 本方案其他账号折叠图标组与单层滚动 | 点击面板外透明区 / 收起按钮 / `Esc` / 失焦 → 平滑收起并切回贴边把手 |
+| **隐藏 / 防窥态** | 会议共享临时隐藏（双窗同步 `hide()`，托盘一键恢复）；彻底关闭（双窗同时 `destroy()`，零内存） | 开启防截屏后双窗同步对共享屏幕隐身 |
 
 ### 5.2 Tauri v2 跨平台实现硬点（基于当前 `Cargo.toml`）
-1. **按需创建，入口彻底隔离，默认关闭零内存开销**
-   - **不要**将 `capsule` 写死在 `src-tauri/tauri.conf.json` 的 `app.windows` 中；改为在 Rust 侧通过 `WebviewWindowBuilder::new(app, "capsule", WebviewUrl::App("index.html?view=capsule".into()))` 按需构建，关闭时 `.destroy()` 彻底释放 WebView2 / WKWebView 进程。
-   - **入口隔离**：在 `src/App.tsx` 最外层先判断 `?view=capsule`，绕过 `QwitchProvider` 与 `PoolPrototypeProvider`，只挂轻量 `I18nProvider` 并订阅 `cockpit://snapshot` / `cockpit://alert`，配合最小权限 `capabilities/capsule.json`（避免像托盘一样被迫开放全量命令白名单）。
-2. **折叠态无激活、展开态可激活 + 跨平台 PoC 先行**
-   - 折叠/贴边态保持无激活（不抢编辑器焦点）；展开驾驶舱态切换为可激活窗口，从而原生接收 `WindowEvent::Focused(false)` 失焦收回与 `Esc` 关闭。
-   - M2 开工前先完成 macOS `NSPanel` 全屏 Space（含 `acceptsFirstMouse`）与 Windows `WS_EX_NOACTIVATE` + 自定义拖拽/多屏混排 DPI 的最小 PoC 验证。
+1. **双窗口按需创建，入口彻底隔离，默认关闭零内存开销**
+   - **不要**将 `capsule` / `capsule-drawer` 写死在 `src-tauri/tauri.conf.json` 的 `app.windows` 中；改为在 Rust 侧通过 `WebviewWindowBuilder` 按需创建（URL 区分 `role=handle` 与 `role=drawer`），关闭时同时 `.destroy()` 释放 WebView 进程。
+   - **入口隔离**：在 `src/App.tsx` 最外层先判断 `?view=capsule`，绕过 `QwitchProvider` 与 `PoolPrototypeProvider`，只挂轻量 `I18nProvider` 并订阅 `cockpit://snapshot` / `cockpit://alert`，配合最小权限 `capabilities/capsule.json`（启停网关走只返回布尔值的 `capsule_toggle_gateway`）。
+2. **把手无焦点、抽屉可聚焦 + 零闪烁动效**
+   - 把手窗始终保持 `set_focusable(false)` 不抢焦点；抽屉窗仅展开态切为可聚焦，接收 `WindowEvent::Focused(false)` 与 `Esc` 收起。
+   - **macOS**：`build_drawer_window` 追加 `&nativeAnim=1`，由 `NSAnimationContext` + `NSWindow.animator()` 驱动窗口级双向滑入/淡出（展开与收起期间零 React 重渲染、零 WebKit 失焦降频）；关闭完成后同步复位 `frame` 与 `alphaValue`。
+   - **Windows / Linux**：保留纯 GPU CSS `translate3d` + `opacity` 双向动画，严禁 `backdrop-filter`、`blur-2xl`、重阴影与布局过渡，确保 `npm run audit:ui` 通过。
 3. **macOS 全屏 Space 覆盖且不切回桌面**
-   - 复用 `Cargo.toml` 已有的 `objc2 = "0.6"` 与 `objc2-app-kit = "0.3"`（补开 `NSWindow` / `NSPanel` features；`tauri.conf.json` 已开启 `macOSPrivateApi: true`）。
-   - 配置 `NSFloatingWindowLevel`、`NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary` 与 `NonactivatingPanel` 语义，确保在全屏 IDE/终端上方点击按钮**不把 macOS 切回主桌面**；防截屏调用 `NSWindow::setSharingType(NSWindowSharingNone)`。
-4. **Windows 防抢焦点 + WebView2 性能红线**
-   - 在 `[target.'cfg(target_os = "windows")'.dependencies]` 仅新增轻量 `windows-sys`（只启用 `Win32_UI_WindowsAndMessaging`），折叠态设置 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`；防截屏调用 `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)`。
-   - **WebView2 性能红线（对齐 `docs/UI_SYSTEM.md`）**：胶囊内严禁 `backdrop-filter`、`blur-2xl`、重阴影与高频重排；统一使用实色/高不透明度表面 + 1px 描边 + 纯 `transform / opacity` 过渡，确保 `npm run audit:ui` 100% 通过。
-5. **展开方向自适应、多屏断开回正与托盘找回入口**
-   - 展开前通过当前所在显示器 `work_area` 计算象限：靠下向上展开，靠右向左展开。
-   - 启动或显示器变化时校验 `(x, y)` 是否落入活跃显示器可见工作区；越界时回正至主屏右下角安全区；拖动坐标以 `500ms` 防抖写入 `app_settings`。
-   - 隐藏态（`hide()`）必须在托盘右键菜单提供「显示 / 隐藏悬浮胶囊」开关（三语同步 `src-tauri/src/i18n.rs`）。
+   - 复用 `Cargo.toml` 已有的 `objc2` 与 `objc2-app-kit`（`tauri.conf.json` 已开启 `macOSPrivateApi: true`），配置 `NSFloatingWindowLevel` 与 `CanJoinAllSpaces | FullScreenAuxiliary`。
+4. **工作区钳制、多屏断开回正与托盘找回入口**
+   - `WorkArea::from_monitor` 使用显示器 `work_area()`（自动避让菜单栏 / Dock / 任务栏），拖动坐标以防抖任务校验模式与抑制窗后吸附持久化；断连或越界时回正至主屏默认高度。
+   - 隐藏态（`hide()`）在托盘右键菜单提供「显示 / 隐藏悬浮胶囊」开关（三语同步 `src-tauri/src/i18n.rs`）。
 
 ---
 

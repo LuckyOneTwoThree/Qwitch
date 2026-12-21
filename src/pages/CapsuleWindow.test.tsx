@@ -553,4 +553,59 @@ describe("CapsuleWindow", () => {
     expect(onModeChange).toHaveBeenCalledWith("docked_right");
     expect(container.querySelector(".capsule-surface")).toBeTruthy();
   });
+
+  it("omits CSS slide classes in nativeAnim drawer mode and collapses immediately", () => {
+    const onModeChange = vi.fn();
+    const { container } = render(
+      <CapsuleWindow
+        initialSnapshot={singleAgentSnapshot()}
+        windowRole="drawer"
+        initialDockSide="right"
+        nativeAnim
+        previewMode
+        onModeChange={onModeChange}
+      />
+    );
+
+    const surface = container.querySelector(".capsule-surface");
+    expect(surface).toBeTruthy();
+    expect(surface?.className).not.toContain("capsule-drawer-motion");
+    expect(surface?.className).not.toContain("capsule-drawer-closed-r");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onModeChange).toHaveBeenCalledWith("docked_right");
+  });
+
+  it("supports left-docked drawer closed state and backdrop click collapse", () => {
+    const onModeChange = vi.fn();
+    const { container } = render(
+      <CapsuleWindow
+        initialSnapshot={singleAgentSnapshot()}
+        windowRole="drawer"
+        initialDockSide="left"
+        previewMode
+        onModeChange={onModeChange}
+      />
+    );
+
+    const surface = container.querySelector(".capsule-surface");
+    expect(surface?.className).toContain("capsule-drawer-closed-l");
+    fireEvent.click(surface!.parentElement!);
+    expect(onModeChange).toHaveBeenCalledWith("docked_left");
+  });
+
+  it("displays and dismisses inline error banner when an action fails", async () => {
+    apiMocks.cockpitToggleGateway.mockRejectedValueOnce(new Error("ERR_BACKGROUND_TASK_FAILED|boom"));
+    render(
+      <CapsuleWindow initialSnapshot={singleAgentSnapshot()} initialMode="expanded" previewMode />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /停止网关/i }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /关闭/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+  });
 });

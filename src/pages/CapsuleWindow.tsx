@@ -162,6 +162,10 @@ export function CapsuleWindow({
   const [drawerRevealed, setDrawerRevealed] = useState(
     windowRole === "drawer" ? nativeAnim : initialMode === "expanded"
   );
+  // 区分「抽屉窗口真实可见」与初始占位 mode="expanded"，防止隐藏预热窗触发自动同步、Escape 拦截与常驻脉冲动画。
+  const [isDrawerVisible, setIsDrawerVisible] = useState(
+    windowRole === "drawer" ? previewMode : initialMode === "expanded"
+  );
   const [excludeCapture, setExcludeCapture] = useState<boolean>(initialExcludeCapture);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -178,6 +182,10 @@ export function CapsuleWindow({
   const rafInnerRef = useRef<number | null>(null);
   const lastSyncedContextRef = useRef<string | null>(null);
   const lastSnapshotAtRef = useRef<number>(0);
+  const snapshotInFlightRef = useRef<boolean>(false);
+  const selectPlanSeqRef = useRef<number>(0);
+  const captureSeqRef = useRef<number>(0);
+  const isClosingRef = useRef<boolean>(false);
   const isTauri =
     !previewMode && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -269,28 +277,55 @@ export function CapsuleWindow({
     let unlistenWorkspace: (() => void) | undefined;
     let unlistenAccount: (() => void) | undefined;
 
+    const refreshSnapshotIfStale = () => {
+      if (
+        disposed ||
+        snapshotInFlightRef.current ||
+        Date.now() - lastSnapshotAtRef.current <= 2000
+      ) {
+        return;
+      }
+      snapshotInFlightRef.current = true;
+      lastSnapshotAtRef.current = Date.now();
+      void cockpitGetSnapshot()
+        .then((snap) => {
+          if (!disposed) applySnapshot(snap);
+        })
+        .catch(() => {})
+        .finally(() => {
+          snapshotInFlightRef.current = false;
+        });
+    };
+
     void listen<CockpitSnapshot>("cockpit://snapshot", (event) => {
       if (!disposed) applySnapshot(event.payload);
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlistenSnap = fn;
-    });
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenSnap = fn;
+      })
+      .catch(() => {});
 
-    void listen<CockpitAlertDto>("cockpit://alert", (event) => {
-      if (disposed) return;
-      setSnapshot((prev) => {
-        if (!prev) return prev;
-        const deduped = prev.activeAlerts.filter((a) => a.dedupKey !== event.payload.dedupKey);
-        return { ...prev, activeAlerts: [event.payload, ...deduped].slice(0, 10) };
-      });
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlistenAlert = fn;
-    });
+    if (windowRole !== "handle") {
+      void listen<CockpitAlertDto>("cockpit://alert", (event) => {
+        if (disposed) return;
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          const deduped = prev.activeAlerts.filter((a) => a.dedupKey !== event.payload.dedupKey);
+          return { ...prev, activeAlerts: [event.payload, ...deduped].slice(0, 10) };
+        });
+      })
+        .then((fn) => {
+          if (disposed) fn();
+          else unlistenAlert = fn;
+        })
+        .catch(() => {});
+    }
 
     void listen<CapsuleMode>("capsule://mode", (event) => {
       if (disposed) return;
       dragStartRef.current = null;
+      isClosingRef.current = false;
       if (closeTimerRef.current !== null) {
         window.clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
@@ -323,26 +358,15 @@ export function CapsuleWindow({
 
       setMode(next);
       if (next === "expanded") {
+        setIsDrawerVisible(true);
         setIsTransitioning(false);
         if (useNativeDrawerAnim) {
-          if (Date.now() - lastSnapshotAtRef.current > 2000) {
-            void cockpitGetSnapshot()
-              .then((snap) => {
-                if (!disposed) applySnapshot(snap);
-              })
-              .catch(() => {});
-          }
+          refreshSnapshotIfStale();
           return;
         }
         setDrawerRevealed(false);
         if (windowRole === "drawer") {
-          if (Date.now() - lastSnapshotAtRef.current > 2000) {
-            void cockpitGetSnapshot()
-              .then((snap) => {
-                if (!disposed) applySnapshot(snap);
-              })
-              .catch(() => {});
-          }
+          refreshSnapshotIfStale();
           // 预尺寸抽屉窗无需等待视口 Resize，双 rAF 直接以 GPU 合成层 120fps 滑入。
           rafRef.current = window.requestAnimationFrame(() => {
             rafRef.current = null;
@@ -371,6 +395,7 @@ export function CapsuleWindow({
           rafRef.current = window.requestAnimationFrame(waitViewportAndReveal);
         }
       } else {
+        setIsDrawerVisible(false);
         if (useNativeDrawerAnim) {
           setIsTransitioning(false);
           return;
@@ -385,14 +410,20 @@ export function CapsuleWindow({
           });
         }
       }
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlistenMode = fn;
-    });
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenMode = fn;
+      })
+      .catch(() => {});
 
     if (windowRole === "drawer" && !nativeAnim) {
       void listen("capsule://drawer-closing", () => {
         if (disposed) return;
+        if (closeTimerRef.current !== null) {
+          window.clearTimeout(closeTimerRef.current);
+          closeTimerRef.current = null;
+        }
         if (rafRef.current !== null) {
           window.cancelAnimationFrame(rafRef.current);
           rafRef.current = null;
@@ -401,22 +432,31 @@ export function CapsuleWindow({
           window.cancelAnimationFrame(rafInnerRef.current);
           rafInnerRef.current = null;
         }
+        setIsDrawerVisible(false);
         setDrawerRevealed(false);
-      }).then((fn) => {
-        if (disposed) fn();
-        else unlistenClosing = fn;
-      });
+      })
+        .then((fn) => {
+          if (disposed) fn();
+          else unlistenClosing = fn;
+        })
+        .catch(() => {});
     }
 
-    void listen("qwitch://pool-workspace-updated", scheduleRefresh).then((fn) => {
-      if (disposed) fn();
-      else unlistenWorkspace = fn;
-    });
+    if (windowRole !== "handle") {
+      void listen("qwitch://pool-workspace-updated", scheduleRefresh)
+        .then((fn) => {
+          if (disposed) fn();
+          else unlistenWorkspace = fn;
+        })
+        .catch(() => {});
 
-    void listen("qwitch://account-updated", scheduleRefresh).then((fn) => {
-      if (disposed) fn();
-      else unlistenAccount = fn;
-    });
+      void listen("qwitch://account-updated", scheduleRefresh)
+        .then((fn) => {
+          if (disposed) fn();
+          else unlistenAccount = fn;
+        })
+        .catch(() => {});
+    }
 
     return () => {
       disposed = true;
@@ -443,6 +483,7 @@ export function CapsuleWindow({
         }
         if (windowRole === "drawer") {
           setDrawerRevealed(nextMode === "expanded");
+          setIsDrawerVisible(nextMode === "expanded");
         } else if (windowRole === "handle") {
           if (nextMode === "docked_left" || nextMode === "docked_right") {
             setMode(nextMode);
@@ -450,6 +491,7 @@ export function CapsuleWindow({
         } else {
           setMode(nextMode);
           setDrawerRevealed(nextMode === "expanded");
+          setIsDrawerVisible(nextMode === "expanded");
         }
         setIsTransitioning(false);
         onModeChange?.(nextMode);
@@ -466,15 +508,18 @@ export function CapsuleWindow({
       }
       if (windowRole === "drawer") {
         if (!useNativeDrawerAnim) setDrawerRevealed(false);
+        setIsDrawerVisible(false);
         try {
           await capsuleSetMode(nextMode, expandedHeight);
         } catch (err) {
+          isClosingRef.current = false;
           setErrorMsg(localizeBackendError(String(err)));
         }
         return;
       }
       setIsTransitioning(true);
       setDrawerRevealed(false);
+      setIsDrawerVisible(nextMode === "expanded");
       try {
         await capsuleSetMode(nextMode, expandedHeight);
       } catch (err) {
@@ -489,6 +534,8 @@ export function CapsuleWindow({
     const target: CapsuleMode =
       dockSideRef.current === "left" ? "docked_left" : "docked_right";
     if (useNativeDrawerAnim && isTauri) {
+      if (isClosingRef.current) return Promise.resolve();
+      isClosingRef.current = true;
       return applyMode(target);
     }
     if (windowRole === "drawer" && isTauri) {
@@ -504,6 +551,7 @@ export function CapsuleWindow({
         window.cancelAnimationFrame(rafInnerRef.current);
         rafInnerRef.current = null;
       }
+      setIsDrawerVisible(false);
       setDrawerRevealed(false);
       closeTimerRef.current = window.setTimeout(() => {
         closeTimerRef.current = null;
@@ -517,16 +565,7 @@ export function CapsuleWindow({
   }, [applyMode, isTauri, useNativeDrawerAnim, windowRole]);
 
   useEffect(() => {
-    if (mode !== "expanded") return;
-    if (
-      isTauri &&
-      initialSnapshot === undefined &&
-      Date.now() - lastSnapshotAtRef.current > 2000
-    ) {
-      void cockpitGetSnapshot()
-        .then((snap) => applySnapshot(snap))
-        .catch(() => {});
-    }
+    if (!isDrawerVisible) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         void collapseToEdge();
@@ -534,7 +573,7 @@ export function CapsuleWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [applySnapshot, collapseToEdge, mode, isTauri, initialSnapshot]);
+  }, [collapseToEdge, isDrawerVisible]);
 
   const connectedAgents = useMemo(
     () => snapshot?.connectedAgents ?? [],
@@ -567,13 +606,19 @@ export function CapsuleWindow({
   );
 
   const runSnapshotAction = useCallback(
-    async (key: string, fn: () => Promise<CockpitSnapshot>, successMsg?: string) => {
+    async (
+      key: string,
+      fn: () => Promise<CockpitSnapshot>,
+      successMsg?: string | ((next: CockpitSnapshot) => string)
+    ) => {
       setBusyKey(key);
       setErrorMsg(null);
       try {
         const next = await fn();
         applySnapshot(next);
-        if (successMsg) flashFeedback(successMsg);
+        if (successMsg) {
+          flashFeedback(typeof successMsg === "function" ? successMsg(next) : successMsg);
+        }
       } catch (err) {
         setErrorMsg(localizeBackendError(String(err)));
       } finally {
@@ -583,22 +628,25 @@ export function CapsuleWindow({
     [applySnapshot, flashFeedback]
   );
 
-  // 乐观切换聚焦 Agent：立即更新本地视图并后台同步上下文，避免锁定按钮与窗口抖动。
+  // 乐观切换聚焦 Agent：立即更新本地视图并后台同步上下文，使用单调序号丢弃乱序旧响应。
   const handleSelectAgent = useCallback(
     (agent: ConnectedAgentSummary) => {
       setExplicitFocus(agent.agentId);
       setShowAllAccounts(false);
       lastSyncedContextRef.current = `${agent.activePoolId ?? ""}::${agent.agentId}`;
+      const seq = (selectPlanSeqRef.current += 1);
       void cockpitSelectPlan(agent.activePoolId ?? null, agent.agentId)
-        .then((next) => applySnapshot(next))
+        .then((next) => {
+          if (selectPlanSeqRef.current === seq) applySnapshot(next);
+        })
         .catch(() => {});
     },
     [applySnapshot]
   );
 
-  // 打开展开态时自动把当前聚焦 Agent（及其方案）同步给后端，避免首次打开或共享方案时读到旧模型。
+  // 抽屉真正可见时自动把当前聚焦 Agent（及其方案）同步给后端，避免隐藏预热窗改写状态或读到旧模型。
   useEffect(() => {
-    if (mode !== "expanded" || !isTauri || !focusedAgent || !snapshot) return;
+    if (!isDrawerVisible || !isTauri || !focusedAgent || !snapshot) return;
     const targetPoolId = focusedAgent.activePoolId ?? null;
     const syncKey = `${targetPoolId ?? ""}::${focusedAgent.agentId}`;
     const alreadySynced =
@@ -606,10 +654,17 @@ export function CapsuleWindow({
       (!targetPoolId || snapshot.selectedPoolId === targetPoolId);
     if (alreadySynced || lastSyncedContextRef.current === syncKey) return;
     lastSyncedContextRef.current = syncKey;
+    const seq = (selectPlanSeqRef.current += 1);
+    let cancelled = false;
     void cockpitSelectPlan(targetPoolId, focusedAgent.agentId)
-      .then((next) => setSnapshot(next))
+      .then((next) => {
+        if (!cancelled && selectPlanSeqRef.current === seq) applySnapshot(next);
+      })
       .catch(() => {});
-  }, [mode, isTauri, focusedAgent, snapshot]);
+    return () => {
+      cancelled = true;
+    };
+  }, [applySnapshot, isDrawerVisible, isTauri, focusedAgent, snapshot]);
 
   const handleOpenMain = useCallback(
     async (target?: { nav?: string; agentId?: string }) => {
@@ -628,12 +683,13 @@ export function CapsuleWindow({
 
   const handleToggleCapture = useCallback(async () => {
     const next = !excludeCapture;
+    const seq = (captureSeqRef.current += 1);
     setExcludeCapture(next);
     setErrorMsg(null);
     try {
       await capsuleSetExcludeCapture(next);
     } catch (err) {
-      setExcludeCapture(!next);
+      if (captureSeqRef.current === seq) setExcludeCapture(!next);
       setErrorMsg(localizeBackendError(String(err)));
     }
   }, [excludeCapture]);
@@ -825,7 +881,9 @@ export function CapsuleWindow({
         >
           <span
             className={`h-7 w-[3px] rounded-full transition-transform duration-150 group-hover:scale-y-110 ${barColor} ${
-              hasInFlight && gatewayRunning && pausedCount === 0 ? "animate-pulse" : ""
+              hasInFlight && gatewayRunning && pausedCount === 0 && mode !== "expanded"
+                ? "animate-pulse"
+                : ""
             }`}
             aria-hidden="true"
           />
@@ -882,16 +940,22 @@ export function CapsuleWindow({
           <div className="flex min-w-0 items-center gap-1.5">
             <span
               className={`h-2 w-2 shrink-0 rounded-full ${
-                gatewayRunning ? dotClass : "bg-zinc-400 dark:bg-zinc-600"
-              } ${hasInFlight && gatewayRunning ? "animate-pulse" : ""}`}
+                snapshot === null
+                  ? "bg-zinc-300 dark:bg-zinc-600"
+                  : gatewayRunning
+                    ? dotClass
+                    : "bg-zinc-400 dark:bg-zinc-600"
+              } ${hasInFlight && gatewayRunning && isDrawerVisible ? "animate-pulse" : ""}`}
               aria-hidden="true"
             />
             <span className="truncate font-semibold tabular-nums text-zinc-800 dark:text-zinc-100">
-              {gatewayRunning
-                ? t("cockpit.capsule.gatewayRunning", { port: gatewayPort })
-                : t("cockpit.capsule.gatewayStopped")}
+              {snapshot === null
+                ? "--"
+                : gatewayRunning
+                  ? t("cockpit.capsule.gatewayRunning", { port: gatewayPort })
+                  : t("cockpit.capsule.gatewayStopped")}
             </span>
-            {!gatewayRunning && (
+            {snapshot !== null && !gatewayRunning && (
               <button
                 type="button"
                 disabled={busyKey === "gateway:toggle"}
@@ -899,7 +963,10 @@ export function CapsuleWindow({
                   void runSnapshotAction(
                     "gateway:toggle",
                     () => cockpitToggleGateway(),
-                    t("cockpit.capsule.actionGatewayStarted", { port: gatewayPort })
+                    (next) =>
+                      t("cockpit.capsule.actionGatewayStarted", {
+                        port: next.gatewayPort ?? gatewayPort,
+                      })
                   )
                 }
                 className="inline-flex shrink-0 items-center gap-1 rounded-full bg-brand-600 px-2.5 py-0.5 text-[10px] font-medium text-white transition-colors hover:bg-brand-700 disabled:opacity-60 dark:bg-brand-400 dark:text-zinc-950 dark:hover:bg-brand-300"
@@ -961,7 +1028,9 @@ export function CapsuleWindow({
               title={t("cockpit.capsule.hideTitle")}
               onClick={() => {
                 if (isTauri) {
-                  void capsuleHide().catch(() => {});
+                  void capsuleHide().catch((err) => {
+                    setErrorMsg(localizeBackendError(String(err)));
+                  });
                 } else {
                   void collapseToEdge();
                 }
@@ -1001,7 +1070,9 @@ export function CapsuleWindow({
             role="alert"
             className="flex shrink-0 items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/60 dark:text-rose-200"
           >
-            <span className="truncate">{errorMsg}</span>
+            <span className="truncate" title={errorMsg}>
+              {errorMsg}
+            </span>
             <button
               type="button"
               aria-label={t("cockpit.capsule.dismissError")}
@@ -1057,7 +1128,9 @@ export function CapsuleWindow({
                     <span className="max-w-[84px] truncate">{agent.agentName}</span>
                     {agent.inFlightCount > 0 ? (
                       <span
-                        className={`h-1.5 w-1.5 animate-pulse rounded-full ${
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          isDrawerVisible ? "animate-pulse" : ""
+                        } ${
                           selected ? "bg-white dark:bg-zinc-950" : "bg-brand-500"
                         }`}
                       />
@@ -1071,7 +1144,7 @@ export function CapsuleWindow({
           )}
 
           {/* Zone 3A: Empty State (no connected Agents) */}
-          {connectedAgents.length === 0 && (
+          {snapshot !== null && connectedAgents.length === 0 && (
             <div className="space-y-2.5">
               <div className="rounded-xl border border-dashed border-zinc-200 bg-zinc-50/70 p-3 text-center dark:border-zinc-800 dark:bg-zinc-900/50">
                 <PlugZap
@@ -1150,7 +1223,7 @@ export function CapsuleWindow({
                   }
                   className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-60 ${
                     focusedAgent.paused
-                      ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                      ? "border-brand-300 bg-brand-50 text-brand-700 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/60 dark:text-brand-300"
                       : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
                   }`}
                 >
@@ -1316,7 +1389,7 @@ export function CapsuleWindow({
                           {t("cockpit.banner.overrideIneffective")}
                         </div>
                       ) : (
-                        <div className="mt-0.5 truncate text-[10px] text-brand-700/90 dark:text-brand-300/85">
+                        <div className="mt-0.5 leading-snug text-[10px] text-brand-700/90 dark:text-brand-300/85">
                           {t("cockpit.capsule.tempPinnedHint")}
                         </div>
                       )}
@@ -1433,7 +1506,7 @@ export function CapsuleWindow({
                         }}
                         className={`flex h-6 w-6 items-center justify-center rounded-md border transition-colors ${
                           agent.paused
-                            ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                            ? "border-brand-300 bg-brand-50 text-brand-700 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/60 dark:text-brand-300"
                             : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
                         }`}
                       >
@@ -1775,13 +1848,13 @@ export function CapsuleWindow({
                           {scopedUniqueToolIds.slice(0, 5).map((tid) => (
                             <span
                               key={tid}
-                              className="inline-flex rounded-full bg-white p-[1px] ring-1 ring-zinc-200 dark:bg-[#16181f] dark:ring-white/15"
+                              className="inline-flex rounded-full bg-[var(--surface-card)] p-[1px] ring-1 ring-zinc-200 dark:ring-white/15"
                             >
                               <UpstreamMemberIcon toolId={tid} size="xs" />
                             </span>
                           ))}
                           {scopedUniqueToolIds.length > 5 && (
-                            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-zinc-200 px-1 font-mono text-[9px] font-semibold text-zinc-700 ring-1 ring-white dark:bg-zinc-700 dark:text-zinc-200 dark:ring-[#16181f]">
+                            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-zinc-200 px-1 font-mono text-[9px] font-semibold text-zinc-700 ring-1 ring-[var(--surface-card)] dark:bg-zinc-700 dark:text-zinc-200">
                               +{scopedUniqueToolIds.length - 5}
                             </span>
                           )}

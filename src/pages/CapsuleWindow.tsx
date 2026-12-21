@@ -126,6 +126,7 @@ export interface CapsuleWindowProps {
   windowRole?: CapsuleWindowRole;
   initialDockSide?: "left" | "right";
   initialExcludeCapture?: boolean;
+  nativeAnim?: boolean;
   previewMode?: boolean;
   onModeChange?: (mode: CapsuleMode) => void;
   onOpenMainPreview?: (target?: { nav?: string; agentId?: string }) => void;
@@ -137,11 +138,13 @@ export function CapsuleWindow({
   windowRole = "combined",
   initialDockSide,
   initialExcludeCapture = false,
+  nativeAnim = false,
   previewMode = false,
   onModeChange,
   onOpenMainPreview,
 }: CapsuleWindowProps) {
   const { t } = useI18n();
+  const useNativeDrawerAnim = windowRole === "drawer" && nativeAnim;
   const resolvedInitialSide: "left" | "right" =
     initialDockSide ?? (initialMode === "docked_left" ? "left" : "right");
   const [snapshot, setSnapshot] = useState<CockpitSnapshot | null>(initialSnapshot ?? null);
@@ -157,7 +160,7 @@ export function CapsuleWindow({
   const [dockSide, setDockSide] = useState<"left" | "right">(resolvedInitialSide);
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [drawerRevealed, setDrawerRevealed] = useState(
-    windowRole === "drawer" ? false : initialMode === "expanded"
+    windowRole === "drawer" ? nativeAnim : initialMode === "expanded"
   );
   const [excludeCapture, setExcludeCapture] = useState<boolean>(initialExcludeCapture);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -320,8 +323,18 @@ export function CapsuleWindow({
 
       setMode(next);
       if (next === "expanded") {
-        setDrawerRevealed(false);
         setIsTransitioning(false);
+        if (useNativeDrawerAnim) {
+          if (Date.now() - lastSnapshotAtRef.current > 2000) {
+            void cockpitGetSnapshot()
+              .then((snap) => {
+                if (!disposed) applySnapshot(snap);
+              })
+              .catch(() => {});
+          }
+          return;
+        }
+        setDrawerRevealed(false);
         if (windowRole === "drawer") {
           if (Date.now() - lastSnapshotAtRef.current > 2000) {
             void cockpitGetSnapshot()
@@ -358,6 +371,10 @@ export function CapsuleWindow({
           rafRef.current = window.requestAnimationFrame(waitViewportAndReveal);
         }
       } else {
+        if (useNativeDrawerAnim) {
+          setIsTransitioning(false);
+          return;
+        }
         setDrawerRevealed(false);
         if (windowRole === "drawer") {
           setIsTransitioning(false);
@@ -373,7 +390,7 @@ export function CapsuleWindow({
       else unlistenMode = fn;
     });
 
-    if (windowRole === "drawer") {
+    if (windowRole === "drawer" && !nativeAnim) {
       void listen("capsule://drawer-closing", () => {
         if (disposed) return;
         if (rafRef.current !== null) {
@@ -411,7 +428,7 @@ export function CapsuleWindow({
       unlistenWorkspace?.();
       unlistenAccount?.();
     };
-  }, [applySnapshot, initialSnapshot, isTauri, windowRole]);
+  }, [applySnapshot, initialSnapshot, isTauri, nativeAnim, useNativeDrawerAnim, windowRole]);
 
   const applyMode = useCallback(
     async (nextMode: CapsuleMode, expandedHeight?: number) => {
@@ -448,7 +465,7 @@ export function CapsuleWindow({
         return;
       }
       if (windowRole === "drawer") {
-        setDrawerRevealed(false);
+        if (!useNativeDrawerAnim) setDrawerRevealed(false);
         try {
           await capsuleSetMode(nextMode, expandedHeight);
         } catch (err) {
@@ -465,12 +482,15 @@ export function CapsuleWindow({
         setErrorMsg(localizeBackendError(String(err)));
       }
     },
-    [isTauri, onModeChange, windowRole]
+    [isTauri, onModeChange, useNativeDrawerAnim, windowRole]
   );
 
   const collapseToEdge = useCallback(() => {
     const target: CapsuleMode =
       dockSideRef.current === "left" ? "docked_left" : "docked_right";
+    if (useNativeDrawerAnim && isTauri) {
+      return applyMode(target);
+    }
     if (windowRole === "drawer" && isTauri) {
       if (closeTimerRef.current !== null) {
         window.clearTimeout(closeTimerRef.current);
@@ -494,7 +514,7 @@ export function CapsuleWindow({
       return Promise.resolve();
     }
     return applyMode(target);
-  }, [applyMode, isTauri, windowRole]);
+  }, [applyMode, isTauri, useNativeDrawerAnim, windowRole]);
 
   useEffect(() => {
     if (mode !== "expanded") return;
@@ -826,8 +846,11 @@ export function CapsuleWindow({
   }
 
   const isDockedLeft = dockSide === "left";
-  const isDrawerOpen =
-    windowRole === "drawer" ? drawerRevealed : drawerRevealed && !isTransitioning;
+  const isDrawerOpen = useNativeDrawerAnim
+    ? true
+    : windowRole === "drawer"
+      ? drawerRevealed
+      : drawerRevealed && !isTransitioning;
 
   // 展开驾驶舱态（窗口固定高度防缩放卡顿，面板自身自适应内容高度不留底空；点击面板外透明区自动收起）
   return (
@@ -838,12 +861,16 @@ export function CapsuleWindow({
       }}
     >
       <div
-        className={`capsule-surface capsule-drawer-motion flex max-h-full w-full flex-col overflow-hidden rounded-2xl text-xs text-zinc-900 dark:text-zinc-100 ${
-          isDrawerOpen
-            ? "capsule-drawer-open"
-            : isDockedLeft
-              ? "capsule-drawer-closed-l pointer-events-none"
-              : "capsule-drawer-closed-r pointer-events-none"
+        className={`capsule-surface flex max-h-full w-full flex-col overflow-hidden rounded-2xl text-xs text-zinc-900 dark:text-zinc-100 ${
+          useNativeDrawerAnim
+            ? ""
+            : `capsule-drawer-motion ${
+                isDrawerOpen
+                  ? "capsule-drawer-open"
+                  : isDockedLeft
+                    ? "capsule-drawer-closed-l pointer-events-none"
+                    : "capsule-drawer-closed-r pointer-events-none"
+              }`
         }`}
       >
         {/* Zone 1: Header (Gateway Status + Window Actions, draggable) */}

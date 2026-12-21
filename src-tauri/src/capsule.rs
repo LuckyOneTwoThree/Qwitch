@@ -20,6 +20,9 @@ pub const CAPSULE_LABEL: &str = "capsule";
 pub const CAPSULE_DRAWER_LABEL: &str = "capsule-drawer";
 pub const CAPSULE_URL: &str = "index.html?view=capsule";
 pub const DRAWER_CLOSE_ANIM_MS: u64 = 185;
+pub const MACOS_DRAWER_OPEN_MS: f64 = 200.0;
+pub const MACOS_DRAWER_CLOSE_MS: f64 = 150.0;
+pub const MACOS_DRAWER_SLIDE_PT: f64 = 18.0;
 
 pub const COLLAPSED_W: f64 = 284.0;
 pub const COLLAPSED_H: f64 = 44.0;
@@ -244,6 +247,128 @@ pub fn apply_macos_capsule_behavior(win: &WebviewWindow) {
 #[cfg(not(target_os = "macos"))]
 pub fn apply_macos_capsule_behavior(_win: &WebviewWindow) {}
 
+#[cfg(target_os = "macos")]
+fn macos_drawer_slide_offset(side: u8) -> f64 {
+    if side == DOCK_SIDE_LEFT {
+        -MACOS_DRAWER_SLIDE_PT
+    } else {
+        MACOS_DRAWER_SLIDE_PT
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_prepare_drawer_open(win: &WebviewWindow, side: u8) -> Option<objc2_foundation::NSRect> {
+    use objc2_app_kit::NSWindow;
+
+    let ptr = win.ns_window().ok()?;
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: Caller runs on the main thread for a live WebviewWindow.
+    unsafe {
+        let ns_win: &NSWindow = &*(ptr as *const NSWindow);
+        let end_frame = ns_win.frame();
+        let mut start_frame = end_frame;
+        start_frame.origin.x += macos_drawer_slide_offset(side);
+        ns_win.setAlphaValue(0.0);
+        ns_win.setFrame_display(start_frame, false);
+        Some(end_frame)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_run_window_animation(
+    win: &WebviewWindow,
+    target_frame: objc2_foundation::NSRect,
+    target_alpha: f64,
+    duration_secs: f64,
+) {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject, MessageReceiver, Sel};
+    use objc2_app_kit::NSWindow;
+
+    let Ok(ptr) = win.ns_window() else {
+        return;
+    };
+    if ptr.is_null() {
+        return;
+    }
+    let Some(ctx_cls) = AnyClass::get(c"NSAnimationContext") else {
+        // SAFETY: Caller runs on the main thread for a live WebviewWindow.
+        unsafe {
+            let ns_win: &NSWindow = &*(ptr as *const NSWindow);
+            ns_win.setFrame_display(target_frame, false);
+            ns_win.setAlphaValue(target_alpha);
+        }
+        return;
+    };
+    // SAFETY: Caller runs on the main thread; NSAnimationContext / CAMediaTimingFunction / animator
+    // selectors match AppKit's Objective-C signatures.
+    unsafe {
+        let ns_win: &NSWindow = &*(ptr as *const NSWindow);
+        let _: () = msg_send![ctx_cls, beginGrouping];
+        let ctx: *mut AnyObject = msg_send![ctx_cls, currentContext];
+        if !ctx.is_null() {
+            let _: () = msg_send![ctx, setDuration: duration_secs];
+            let _: () = msg_send![ctx, setAllowsImplicitAnimation: true];
+            if let Some(tf_cls) = AnyClass::get(c"CAMediaTimingFunction") {
+                let sel = Sel::register(c"functionWithControlPoints::::");
+                let tf: *mut AnyObject =
+                    tf_cls.send_message(sel, (0.22_f32, 1.0_f32, 0.36_f32, 1.0_f32));
+                if !tf.is_null() {
+                    let _: () = msg_send![ctx, setTimingFunction: tf];
+                }
+            }
+        }
+        let animator: *mut AnyObject = msg_send![ns_win, animator];
+        if !animator.is_null() {
+            let _: () = msg_send![animator, setAlphaValue: target_alpha];
+            let _: () = msg_send![animator, setFrame: target_frame, display: false];
+        } else {
+            ns_win.setFrame_display(target_frame, false);
+            ns_win.setAlphaValue(target_alpha);
+        }
+        let _: () = msg_send![ctx_cls, endGrouping];
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_animate_drawer_close(win: &WebviewWindow, side: u8) {
+    use objc2_app_kit::NSWindow;
+
+    let Ok(ptr) = win.ns_window() else {
+        return;
+    };
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: Caller runs on the main thread for a live WebviewWindow.
+    let end_frame = unsafe {
+        let ns_win: &NSWindow = &*(ptr as *const NSWindow);
+        let mut frame = ns_win.frame();
+        frame.origin.x += macos_drawer_slide_offset(side);
+        frame
+    };
+    macos_run_window_animation(win, end_frame, 0.0, MACOS_DRAWER_CLOSE_MS / 1000.0);
+}
+
+#[cfg(target_os = "macos")]
+fn macos_reset_drawer_alpha(win: &WebviewWindow, alpha: f64) {
+    use objc2_app_kit::NSWindow;
+
+    let Ok(ptr) = win.ns_window() else {
+        return;
+    };
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: Caller runs on the main thread for a live WebviewWindow.
+    unsafe {
+        let ns_win: &NSWindow = &*(ptr as *const NSWindow);
+        ns_win.setAlphaValue(alpha);
+    }
+}
+
 fn find_monitor_area_for_window(app: &AppHandle, win: &WebviewWindow) -> Option<WorkArea> {
     if let Ok(Some(m)) = win.current_monitor() {
         return Some(WorkArea::from_monitor(&m));
@@ -433,7 +558,11 @@ fn build_drawer_window(
     } else {
         "right"
     };
-    let url = format!("{CAPSULE_URL}&role=drawer&side={side_str}");
+    let url = if cfg!(target_os = "macos") {
+        format!("{CAPSULE_URL}&role=drawer&side={side_str}&nativeAnim=1")
+    } else {
+        format!("{CAPSULE_URL}&role=drawer&side={side_str}")
+    };
     let drawer = WebviewWindowBuilder::new(app, CAPSULE_DRAWER_LABEL, WebviewUrl::App(url.into()))
         .title("Qwitch Capsule Drawer")
         .inner_size(EXPANDED_W, EXPANDED_DEFAULT_H)
@@ -492,12 +621,16 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
 
         suppress_capsule_blur_and_save(app, RESIZE_SUPPRESS_MS);
         if mode == MODE_EXPANDED {
+            #[cfg(target_os = "macos")]
+            macos_reset_drawer_alpha(&drawer, 1.0);
             let _ = drawer.set_focusable(true);
             let _ = drawer.show();
             let _ = handle.hide();
         } else {
             let _ = drawer.set_focusable(false);
             let _ = drawer.hide();
+            #[cfg(target_os = "macos")]
+            macos_reset_drawer_alpha(&drawer, 0.0);
             let _ = handle.set_focusable(false);
             let _ = handle.show();
         }
@@ -606,6 +739,8 @@ pub fn hide_capsule(app: &AppHandle) {
     if let Some(drawer) = app.get_webview_window(CAPSULE_DRAWER_LABEL) {
         let _ = drawer.hide();
         let _ = drawer.set_focusable(false);
+        #[cfg(target_os = "macos")]
+        macos_reset_drawer_alpha(&drawer, 0.0);
     }
     if let Some(handle) = app.get_webview_window(CAPSULE_LABEL) {
         let _ = handle.hide();
@@ -716,10 +851,16 @@ pub fn set_capsule_mode(
         if let Some((tx, ty)) = target_pos {
             let _ = drawer.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
         }
+        #[cfg(target_os = "macos")]
+        let end_frame = macos_prepare_drawer_open(&drawer, next_side);
         let _ = drawer.set_focusable(true);
         let _ = drawer.show();
         let _ = drawer.set_focus();
         let _ = handle.hide();
+        #[cfg(target_os = "macos")]
+        if let Some(frame) = end_frame {
+            macos_run_window_animation(&drawer, frame, 1.0, MACOS_DRAWER_OPEN_MS / 1000.0);
+        }
 
         let mode_str = "expanded".to_string();
         let _ = app.emit("capsule://mode", &mode_str);
@@ -759,9 +900,83 @@ pub fn set_capsule_mode(
         )
     });
 
+    #[cfg(target_os = "macos")]
+    if prev_code == MODE_EXPANDED {
+        if let Some(drawer) = existing_drawer {
+            let gen = bump_close_gen(app);
+            macos_animate_drawer_close(&drawer, next_side);
+            let app_bg = app.clone();
+            let close_gen_ref = app
+                .try_state::<AppState>()
+                .map(|s| std::sync::Arc::clone(&s.capsule_close_gen));
+            let monitor_name = area.as_ref().and_then(|a| a.name.clone());
+            let mode_str = mode_str_from_code(next_code).to_string();
+            let mode_str_ret = mode_str.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(
+                    (MACOS_DRAWER_CLOSE_MS as u64).saturating_add(10),
+                ))
+                .await;
+                if let Some(ref g) = close_gen_ref {
+                    if g.load(Ordering::SeqCst) != gen {
+                        return;
+                    }
+                }
+                let app_c = app_bg.clone();
+                let _ = app_bg.run_on_main_thread(move || {
+                    let still_valid = app_c
+                        .try_state::<AppState>()
+                        .map(|s| s.capsule_close_gen.load(Ordering::SeqCst) == gen)
+                        .unwrap_or(false);
+                    if !still_valid {
+                        return;
+                    }
+                    if let Some(d) = app_c.get_webview_window(CAPSULE_DRAWER_LABEL) {
+                        let _ = d.hide();
+                        let _ = d.set_focusable(false);
+                        macos_reset_drawer_alpha(&d, 0.0);
+                    }
+                    if let Some(h) = app_c.get_webview_window(CAPSULE_LABEL) {
+                        let mut moved = false;
+                        if let Some((tx, ty)) = target_pos {
+                            let cur_pos = h.outer_position().ok().map(|p| (p.x, p.y));
+                            if cur_pos != Some((tx, ty)) {
+                                let _ = h.set_position(Position::Physical(PhysicalPosition::new(
+                                    tx, ty,
+                                )));
+                                moved = true;
+                            }
+                        }
+                        let _ = h.set_focusable(false);
+                        let _ = h.show();
+                        if moved {
+                            if let Some((tx, ty)) = target_pos {
+                                persist_capsule_dock_state(
+                                    &app_c,
+                                    tx,
+                                    ty,
+                                    Some(if next_side == DOCK_SIDE_LEFT {
+                                        "left"
+                                    } else {
+                                        "right"
+                                    }),
+                                    monitor_name.clone(),
+                                );
+                            }
+                        }
+                    }
+                    let _ = app_c.emit("capsule://mode", &mode_str);
+                });
+            });
+            return Ok(mode_str_ret);
+        }
+    }
+
     if let Some(drawer) = existing_drawer {
         let _ = drawer.hide();
         let _ = drawer.set_focusable(false);
+        #[cfg(target_os = "macos")]
+        macos_reset_drawer_alpha(&drawer, 0.0);
     }
     if let Some((tx, ty)) = target_pos {
         let cur_pos = handle.outer_position().ok().map(|p| (p.x, p.y));
@@ -803,34 +1018,41 @@ pub fn collapse_if_expanded(app: &AppHandle) {
         return;
     }
     let side = state.capsule_dock_side.load(Ordering::SeqCst);
-    let gen = bump_close_gen(app);
-    let _ = app.emit("capsule://drawer-closing", ());
+    #[cfg(target_os = "macos")]
+    {
+        let _ = set_capsule_mode(app, dock_side_mode_str(side), None);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let gen = bump_close_gen(app);
+        let _ = app.emit("capsule://drawer-closing", ());
 
-    let app_bg = app.clone();
-    let close_gen_ref = std::sync::Arc::clone(&state.capsule_close_gen);
-    let mode_ref = std::sync::Arc::clone(&state.capsule_mode);
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(DRAWER_CLOSE_ANIM_MS)).await;
-        if close_gen_ref.load(Ordering::SeqCst) != gen {
-            return;
-        }
-        if mode_ref.load(Ordering::SeqCst) != MODE_EXPANDED {
-            return;
-        }
-        let app_c = app_bg.clone();
-        let _ = app_bg.run_on_main_thread(move || {
-            let still_same = app_c
-                .try_state::<AppState>()
-                .map(|s| {
-                    s.capsule_close_gen.load(Ordering::SeqCst) == gen
-                        && s.capsule_mode.load(Ordering::SeqCst) == MODE_EXPANDED
-                })
-                .unwrap_or(false);
-            if still_same {
-                let _ = set_capsule_mode(&app_c, dock_side_mode_str(side), None);
+        let app_bg = app.clone();
+        let close_gen_ref = std::sync::Arc::clone(&state.capsule_close_gen);
+        let mode_ref = std::sync::Arc::clone(&state.capsule_mode);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(DRAWER_CLOSE_ANIM_MS)).await;
+            if close_gen_ref.load(Ordering::SeqCst) != gen {
+                return;
             }
+            if mode_ref.load(Ordering::SeqCst) != MODE_EXPANDED {
+                return;
+            }
+            let app_c = app_bg.clone();
+            let _ = app_bg.run_on_main_thread(move || {
+                let still_same = app_c
+                    .try_state::<AppState>()
+                    .map(|s| {
+                        s.capsule_close_gen.load(Ordering::SeqCst) == gen
+                            && s.capsule_mode.load(Ordering::SeqCst) == MODE_EXPANDED
+                    })
+                    .unwrap_or(false);
+                if still_same {
+                    let _ = set_capsule_mode(&app_c, dock_side_mode_str(side), None);
+                }
+            });
         });
-    });
+    }
 }
 
 fn persist_capsule_dock_state(

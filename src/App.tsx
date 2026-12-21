@@ -43,6 +43,7 @@ function CapsuleAppRoot() {
   const rawMode = searchParams?.get("mode") ?? null;
   const rawRole = searchParams?.get("role") ?? null;
   const rawSide = searchParams?.get("side") ?? null;
+  const nativeAnim = searchParams?.get("nativeAnim") === "1";
   const windowRole =
     rawRole === "handle" || rawRole === "drawer" ? rawRole : "combined";
   const initialMode: CapsuleMode =
@@ -106,6 +107,7 @@ function CapsuleAppRoot() {
         windowRole={windowRole}
         initialDockSide={initialDockSide}
         initialExcludeCapture={excludeCapture}
+        nativeAnim={nativeAnim}
       />
     </Suspense>
   );

@@ -21,11 +21,12 @@ pub const CAPSULE_URL: &str = "index.html?view=capsule";
 
 pub const COLLAPSED_W: f64 = 284.0;
 pub const COLLAPSED_H: f64 = 44.0;
-pub const DOCKED_W: f64 = 14.0;
-pub const DOCKED_H: f64 = 68.0;
-pub const EXPANDED_W: f64 = 356.0;
+pub const DOCKED_W: f64 = 28.0;
+pub const DOCKED_H: f64 = 88.0;
+pub const EXPANDED_W: f64 = 352.0;
+pub const EXPANDED_DEFAULT_H: f64 = 480.0;
 pub const EXPANDED_MIN_H: f64 = 220.0;
-pub const EXPANDED_MAX_H: f64 = 460.0;
+pub const EXPANDED_MAX_H: f64 = 520.0;
 
 pub const MODE_COLLAPSED: u8 = 0;
 pub const MODE_DOCKED_LEFT: u8 = 1;
@@ -35,7 +36,7 @@ pub const MODE_EXPANDED: u8 = 3;
 pub const DOCK_SIDE_RIGHT: u8 = 0;
 pub const DOCK_SIDE_LEFT: u8 = 1;
 
-pub const WORK_AREA_MARGIN_LOGICAL: f64 = 8.0;
+pub const WORK_AREA_MARGIN_LOGICAL: f64 = 6.0;
 pub const DEFAULT_DOCK_Y_RATIO: f64 = 0.42;
 pub const DEFAULT_BOTTOM_MARGIN_LOGICAL: f64 = 24.0;
 pub const DEFAULT_RIGHT_MARGIN_LOGICAL: f64 = 20.0;
@@ -533,6 +534,11 @@ pub fn set_capsule_mode(
         return Ok(mode_str_from_code(next_code).to_string());
     };
 
+    let prev_code = current_capsule_mode(app);
+    if prev_code == MODE_EXPANDED && next_code == MODE_EXPANDED && expanded_height.is_none() {
+        return Ok("expanded".to_string());
+    }
+
     let area = find_monitor_area_for_window(app, &win);
     let scale = area
         .as_ref()
@@ -545,7 +551,7 @@ pub fn set_capsule_mode(
         MODE_DOCKED_LEFT | MODE_DOCKED_RIGHT => (DOCKED_W, DOCKED_H),
         _ => {
             let h = expanded_height
-                .unwrap_or(360.0)
+                .unwrap_or(EXPANDED_DEFAULT_H)
                 .clamp(EXPANDED_MIN_H, EXPANDED_MAX_H);
             (EXPANDED_W, h)
         }
@@ -791,10 +797,11 @@ mod tests {
             std::slice::from_ref(&main),
             Some(&main),
         );
-        // win_w_px = 544, margin = 16 -> max_x = 1440 - 544 - 16 = 880
-        // win_h_px = 88, margin = 16 -> max_y = 900 - 88 - 16 = 796
-        assert_eq!(x, 880);
-        assert_eq!(y, 796);
+        // win_w_px = 544, margin = 12 (6px logical * 2.0 scale) -> max_x = 1440 - 544 - 12 = 884
+        // win_h_px = 88, margin = 12 -> max_y = 900 - 88 - 12 = 800
+        let margin = (WORK_AREA_MARGIN_LOGICAL * main.scale_factor).round() as i32;
+        assert_eq!(x, 1440 - 544 - margin);
+        assert_eq!(y, 900 - 88 - margin);
     }
 
     #[test]
@@ -818,9 +825,10 @@ mod tests {
     fn compute_resized_position_clamps_to_work_area_margin() {
         let main = area("Main", 0.0, 0.0, 1920.0, 1080.0, 1.0);
         let (x, y) = compute_resized_position(1910.0, 1070.0, 16.0, 60.0, 356.0, 460.0, &main);
-        // Should clamp inside [8, 1920 - 356 - 8] and [8, 1080 - 460 - 8]
-        assert!((8..=1920 - 356 - 8).contains(&x));
-        assert!((8..=1080 - 460 - 8).contains(&y));
+        // Should clamp inside [margin, 1920 - 356 - margin] and [margin, 1080 - 460 - margin]
+        let m = WORK_AREA_MARGIN_LOGICAL as i32;
+        assert!((m..=1920 - 356 - m).contains(&x));
+        assert!((m..=1080 - 460 - m).contains(&y));
     }
 
     #[test]
@@ -861,17 +869,20 @@ mod tests {
             (1080.0 * DEFAULT_DOCK_Y_RATIO - DOCKED_H / 2.0).round() as i32
         );
 
-        // Left side expanded drawer anchors 8px inside left edge, vertically centered on handle.
+        // Left side expanded drawer anchors 6px inside left edge, vertically centered on handle.
         let (ex_l, ey_l) =
             compute_expanded_drawer_position(&main, 400.0, EXPANDED_W, 360.0, DOCK_SIDE_LEFT);
-        assert_eq!(ex_l, 8);
+        assert_eq!(ex_l, WORK_AREA_MARGIN_LOGICAL as i32);
         assert_eq!(ey_l, 220);
 
-        // Right side expanded drawer anchors 8px inside right edge, clamped at bottom.
+        // Right side expanded drawer anchors 6px inside right edge, clamped at bottom.
         let (ex_r, ey_r) =
             compute_expanded_drawer_position(&main, 1060.0, EXPANDED_W, 360.0, DOCK_SIDE_RIGHT);
-        assert_eq!(ex_r, 1920 - EXPANDED_W as i32 - 8);
-        assert_eq!(ey_r, 1080 - 360 - 8);
+        assert_eq!(
+            ex_r,
+            1920 - EXPANDED_W as i32 - WORK_AREA_MARGIN_LOGICAL as i32
+        );
+        assert_eq!(ey_r, 1080 - 360 - WORK_AREA_MARGIN_LOGICAL as i32);
 
         // Nearest horizontal edge selection splits at monitor midpoint.
         assert_eq!(nearest_dock_side(100.0, DOCKED_W, &main), DOCK_SIDE_LEFT);

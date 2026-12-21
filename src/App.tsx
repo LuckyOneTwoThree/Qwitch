@@ -235,8 +235,8 @@ function PrototypeShell() {
           <div
             className={
               previewCapsuleMode === "expanded"
-                ? "h-[400px] w-[356px]"
-                : "h-[68px] w-[14px]"
+                ? "h-[480px] w-[352px]"
+                : "h-[88px] w-[28px]"
             }
           >
             <Suspense fallback={<div className="h-full w-full" aria-busy="true" />}>

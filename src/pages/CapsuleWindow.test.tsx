@@ -393,7 +393,7 @@ describe("CapsuleWindow", () => {
     );
   });
 
-  it("scopes accounts to focused plan, avoids fake progress bar for balance-only, and opens accounts for claimable", async () => {
+  it("collapses other plan accounts by default, expands into compact rows without extra progress bars, and excludes other plans", async () => {
     const onOpenMainPreview = vi.fn();
     render(
       <CapsuleWindow
@@ -404,17 +404,29 @@ describe("CapsuleWindow", () => {
       />
     );
 
-    // Hero account acc-1 has total quota (1 progressbar); balance-only acc-lobster has NO progressbar;
-    // acc-other-plan belongs to pool-2 and must be hidden in pool-1 scope.
+    // Collapsed by default: only the Hero Card has a progressbar, Lobster-Balance is tucked away,
+    // and provider icon stack summary is shown.
+    expect(screen.getAllByRole("progressbar")).toHaveLength(1);
+    expect(screen.getByTestId("scoped-provider-icon-stack")).toBeTruthy();
+    expect(screen.queryByText("4200 pts")).toBeNull();
+    expect(screen.queryByText("OtherPlan-Acc")).toBeNull();
+
+    // Expand compact summary row.
+    const toggle = screen.getByRole("button", { name: /本方案其他账号/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+    // Still only 1 progressbar (no bars on compact rows), Lobster-Balance visible, OtherPlan-Acc excluded.
     expect(screen.getAllByRole("progressbar")).toHaveLength(1);
     expect(screen.getByText("4200 pts")).toBeTruthy();
     expect(screen.queryByText("OtherPlan-Acc")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /可领/ }));
+    fireEvent.click(screen.getByRole("button", { name: "可领" }));
     await waitFor(() => expect(onOpenMainPreview).toHaveBeenCalledWith({ nav: "accounts" }));
   });
 
-  it("expands directly from edge handle on hover after 180ms and shows speed and timestamps in hero card", () => {
+  it("expands directly from edge handle on hover after 220ms and shows speed and timestamps in hero card", () => {
     vi.useFakeTimers();
     const onModeChange = vi.fn();
     try {
@@ -429,7 +441,7 @@ describe("CapsuleWindow", () => {
 
       const handle = screen.getByRole("button", { name: /展开网关驾驶舱/i });
       fireEvent.mouseEnter(handle);
-      vi.advanceTimersByTime(190);
+      vi.advanceTimersByTime(230);
       expect(onModeChange).toHaveBeenCalledWith("expanded");
       unmount();
     } finally {

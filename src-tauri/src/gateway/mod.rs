@@ -1524,13 +1524,12 @@ impl GatewayRuntime {
         };
         let now_ms = chrono::Utc::now().timestamp_millis();
         {
-            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(last) = g.passive_refresh_last_ms.get(&account_id).copied() {
                 if now_ms.saturating_sub(last) < cockpit::PASSIVE_REFRESH_COOLDOWN_MS {
                     return;
                 }
             }
-            g.passive_refresh_last_ms.insert(account_id.clone(), now_ms);
         }
         let rt = Arc::clone(self);
         tokio::spawn(async move {
@@ -1571,6 +1570,19 @@ impl GatewayRuntime {
                 return;
             };
             let _tool_guard = scheduler.acquire_tool_guard(&tool_id).await;
+            // 冷却时间戳只在全部前置条件通过并拿到单飞锁后登记，避免关闭提醒 /
+            // 迁移冻结 / 备份占用等提前返回也白吃 10 分钟冷却窗。
+            let now_check = chrono::Utc::now().timestamp_millis();
+            {
+                let mut g = rt.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(last) = g.passive_refresh_last_ms.get(&account_id).copied() {
+                    if now_check.saturating_sub(last) < cockpit::PASSIVE_REFRESH_COOLDOWN_MS {
+                        return;
+                    }
+                }
+                g.passive_refresh_last_ms
+                    .insert(account_id.clone(), now_check);
+            }
             let Ok((_, cred)) = db.get_account_credential(&master_key, &account_id) else {
                 return;
             };

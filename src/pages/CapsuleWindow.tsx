@@ -138,6 +138,8 @@ export function CapsuleWindow({
   const { t } = useI18n();
   const [snapshot, setSnapshot] = useState<CockpitSnapshot | null>(initialSnapshot ?? null);
   const [mode, setMode] = useState<CapsuleMode>(initialMode);
+  const [isTransitioning, setIsTransitioning] = useState(false);
+  const [drawerRevealed, setDrawerRevealed] = useState(initialMode === "expanded");
   const [excludeCapture, setExcludeCapture] = useState<boolean>(initialExcludeCapture);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -148,13 +150,20 @@ export function CapsuleWindow({
   const dockSideRef = useRef<"left" | "right">(
     initialMode === "docked_left" ? "left" : "right"
   );
+  const onModeChangeRef = useRef(onModeChange);
   const dragStartRef = useRef<{ x: number; y: number; startedDrag: boolean } | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const rafInnerRef = useRef<number | null>(null);
   const lastSyncedContextRef = useRef<string | null>(null);
   const lastSnapshotAtRef = useRef<number>(0);
   const isTauri =
     !previewMode && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  useEffect(() => {
+    onModeChangeRef.current = onModeChange;
+  }, [onModeChange]);
 
   useEffect(() => {
     return () => {
@@ -165,6 +174,14 @@ export function CapsuleWindow({
       if (feedbackTimerRef.current !== null) {
         window.clearTimeout(feedbackTimerRef.current);
         feedbackTimerRef.current = null;
+      }
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (rafInnerRef.current !== null) {
+        window.cancelAnimationFrame(rafInnerRef.current);
+        rafInnerRef.current = null;
       }
     };
   }, []);
@@ -257,9 +274,37 @@ export function CapsuleWindow({
           window.clearTimeout(hoverTimerRef.current);
           hoverTimerRef.current = null;
         }
-        if (event.payload === "docked_left") dockSideRef.current = "left";
-        else if (event.payload === "docked_right") dockSideRef.current = "right";
-        setMode(event.payload);
+        if (rafRef.current !== null) {
+          window.cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
+        if (rafInnerRef.current !== null) {
+          window.cancelAnimationFrame(rafInnerRef.current);
+          rafInnerRef.current = null;
+        }
+        const next = event.payload;
+        if (next === "docked_left") dockSideRef.current = "left";
+        else if (next === "docked_right") dockSideRef.current = "right";
+        setMode(next);
+        onModeChangeRef.current?.(next);
+        if (next === "expanded") {
+          setDrawerRevealed(false);
+          setIsTransitioning(false);
+          // 双 rAF 确保首帧以 opacity-0 + 位移状态绘制完成后再触发 GPU 滑入过渡，避免窗口缩放瞬间的闪烁与掉帧。
+          rafRef.current = window.requestAnimationFrame(() => {
+            rafRef.current = null;
+            rafInnerRef.current = window.requestAnimationFrame(() => {
+              rafInnerRef.current = null;
+              if (!disposed) setDrawerRevealed(true);
+            });
+          });
+        } else {
+          setDrawerRevealed(false);
+          rafRef.current = window.requestAnimationFrame(() => {
+            rafRef.current = null;
+            if (!disposed) setIsTransitioning(false);
+          });
+        }
       }
     }).then((fn) => {
       if (disposed) fn();
@@ -298,14 +343,22 @@ export function CapsuleWindow({
     async (nextMode: CapsuleMode, expandedHeight?: number) => {
       dragStartRef.current = null;
       cancelHoverExpand();
-      if (nextMode === "docked_left") dockSideRef.current = "left";
-      else if (nextMode === "docked_right") dockSideRef.current = "right";
-      setMode(nextMode);
-      onModeChange?.(nextMode);
-      if (!isTauri) return;
+      if (!isTauri) {
+        if (nextMode === "docked_left") dockSideRef.current = "left";
+        else if (nextMode === "docked_right") dockSideRef.current = "right";
+        setMode(nextMode);
+        setDrawerRevealed(nextMode === "expanded");
+        setIsTransitioning(false);
+        onModeChange?.(nextMode);
+        return;
+      }
+      // Tauri 模式下先隐藏当前内容，等 Rust 完成 set_position + set_size 并回发 capsule://mode 后再渲染与滑入。
+      setIsTransitioning(true);
+      setDrawerRevealed(false);
       try {
         await capsuleSetMode(nextMode, expandedHeight);
       } catch (err) {
+        setIsTransitioning(false);
         setErrorMsg(localizeBackendError(String(err)));
       }
     },
@@ -635,7 +688,9 @@ export function CapsuleWindow({
                 ? t("cockpit.capsule.pausedCount", { count: pausedCount })
                 : t("cockpit.capsule.edgeHandleAria")
           }
-          className={`capsule-edge-tab group flex h-[72px] w-[20px] cursor-pointer select-none flex-col items-center justify-center gap-1.5 opacity-95 transition-opacity hover:opacity-100 ${
+          className={`capsule-edge-tab group flex h-[72px] w-[20px] cursor-pointer select-none flex-col items-center justify-center gap-1.5 transition-opacity duration-150 ${
+            isTransitioning ? "pointer-events-none opacity-0" : "opacity-95 hover:opacity-100"
+          } ${
             isLeft
               ? "capsule-edge-tab-left rounded-r-xl rounded-l-none"
               : "rounded-l-xl rounded-r-none"
@@ -674,8 +729,12 @@ export function CapsuleWindow({
       }}
     >
       <div
-        className={`capsule-surface flex max-h-full w-full flex-col overflow-hidden rounded-2xl text-xs text-zinc-900 dark:text-zinc-100 ${
-          isDockedLeft ? "capsule-drawer-in-l" : "capsule-drawer-in-r"
+        className={`capsule-surface flex max-h-full w-full flex-col overflow-hidden rounded-2xl text-xs text-zinc-900 transition-[transform,opacity] duration-200 ease-out dark:text-zinc-100 ${
+          drawerRevealed && !isTransitioning
+            ? "translate-x-0 opacity-100"
+            : isDockedLeft
+              ? "-translate-x-3 opacity-0"
+              : "translate-x-3 opacity-0"
         }`}
       >
         {/* Zone 1: Header (Gateway Status + Window Actions, draggable) */}

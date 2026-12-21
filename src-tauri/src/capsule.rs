@@ -389,6 +389,111 @@ fn set_dock_side_flag(app: &AppHandle, side: u8) {
     }
 }
 
+/// 纯函数判定全局鼠标坐标（物理像素）是否落在贴边把手的窗口矩形内。
+pub fn cursor_hits_docked_handle(
+    cursor_x: f64,
+    cursor_y: f64,
+    win_x: f64,
+    win_y: f64,
+    win_w: f64,
+    win_h: f64,
+) -> bool {
+    cursor_x >= win_x && cursor_x <= win_x + win_w && cursor_y >= win_y && cursor_y <= win_y + win_h
+}
+
+/// 停止当前运行中的贴边悬停监听任务（递增世代号使其立即退出）。
+pub fn stop_docked_hover_watcher(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.capsule_hover_gen.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// 启动全局光标贴边悬停监听（80ms 节流，仅贴边可见态运行，展开/隐藏/销毁立即退出）。
+///
+/// 解决 macOS/Windows 非聚焦悬浮窗在用户当前处于其他应用（IDE/浏览器）时收不到
+/// WebView `mouseenter`/`pointerenter` 事件的问题。
+pub fn spawn_docked_hover_watcher(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let my_gen = state
+        .capsule_hover_gen
+        .fetch_add(1, Ordering::SeqCst)
+        .saturating_add(1);
+    let gen_ref = std::sync::Arc::clone(&state.capsule_hover_gen);
+    let mode_ref = std::sync::Arc::clone(&state.capsule_mode);
+    let suppress_ref = std::sync::Arc::clone(&state.capsule_blur_suppress_until_ms);
+    let app_bg = app.clone();
+
+    tauri::async_runtime::spawn(async move {
+        let mut armed = false;
+        let mut hover_ticks: u8 = 0;
+        let mut last_win_pos: Option<(i32, i32)> = None;
+
+        loop {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            if gen_ref.load(Ordering::SeqCst) != my_gen {
+                break;
+            }
+            let mode = mode_ref.load(Ordering::SeqCst);
+            if !matches!(mode, MODE_DOCKED_LEFT | MODE_DOCKED_RIGHT) {
+                break;
+            }
+            let Some(win) = app_bg.get_webview_window(CAPSULE_LABEL) else {
+                break;
+            };
+            if !win.is_visible().unwrap_or(false) {
+                break;
+            }
+            if now_ms() < suppress_ref.load(Ordering::SeqCst) {
+                hover_ticks = 0;
+                continue;
+            }
+            let (Ok(pos), Ok(size), Ok(cursor)) = (
+                win.outer_position(),
+                win.outer_size(),
+                app_bg.cursor_position(),
+            ) else {
+                hover_ticks = 0;
+                continue;
+            };
+            let cur_pos = (pos.x, pos.y);
+            if let Some(prev) = last_win_pos {
+                if prev != cur_pos {
+                    last_win_pos = Some(cur_pos);
+                    hover_ticks = 0;
+                    continue;
+                }
+            }
+            last_win_pos = Some(cur_pos);
+
+            let inside = cursor_hits_docked_handle(
+                cursor.x,
+                cursor.y,
+                pos.x as f64,
+                pos.y as f64,
+                size.width as f64,
+                size.height as f64,
+            );
+            if !inside {
+                armed = true;
+                hover_ticks = 0;
+            } else if armed {
+                hover_ticks = hover_ticks.saturating_add(1);
+                if hover_ticks >= 2 {
+                    let app_c = app_bg.clone();
+                    let _ = app_bg.run_on_main_thread(move || {
+                        if current_capsule_mode(&app_c) != MODE_EXPANDED {
+                            let _ = set_capsule_mode(&app_c, "expanded", None);
+                        }
+                    });
+                    break;
+                }
+            }
+        }
+    });
+}
+
 /// 按需创建并显示悬浮胶囊窗口；若窗口已存在则更新防护与行为并显示。
 pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(CAPSULE_LABEL) {
@@ -403,6 +508,9 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
         apply_macos_capsule_behavior(&win);
         suppress_capsule_blur_and_save(app, RESIZE_SUPPRESS_MS);
         let _ = win.show();
+        if mode != MODE_EXPANDED {
+            spawn_docked_hover_watcher(app);
+        }
         return Ok(());
     }
 
@@ -464,12 +572,14 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
     let _ = win.set_content_protected(settings.capsule_exclude_from_capture);
     apply_macos_capsule_behavior(&win);
     let _ = win.show();
+    spawn_docked_hover_watcher(app);
     let _ = app.emit("capsule://mode", mode_str_from_code(initial_mode));
     Ok(())
 }
 
 /// 销毁悬浮胶囊窗口以彻底释放 WebView 内存。
 pub fn destroy_capsule(app: &AppHandle) {
+    stop_docked_hover_watcher(app);
     if let Some(win) = app.get_webview_window(CAPSULE_LABEL) {
         let _ = win.destroy();
     }
@@ -478,10 +588,12 @@ pub fn destroy_capsule(app: &AppHandle) {
 
 /// 隐藏悬浮胶囊（会议/演示场景一键隐藏，不改动启用开关）。
 pub fn hide_capsule(app: &AppHandle) {
+    stop_docked_hover_watcher(app);
     if current_capsule_mode(app) == MODE_EXPANDED {
         let side = current_dock_side(app);
         let _ = set_capsule_mode(app, dock_side_mode_str(side), None);
     }
+    stop_docked_hover_watcher(app);
     if let Some(win) = app.get_webview_window(CAPSULE_LABEL) {
         let _ = win.hide();
     }
@@ -584,16 +696,23 @@ pub fn set_capsule_mode(
     }
     set_capsule_mode_flag(app, next_code);
 
-    let _ = win.set_size(Size::Logical(LogicalSize::new(next_w_log, next_h_log)));
-    if let Some((tx, ty)) = target_pos {
-        let _ = win.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
-    }
-
     if next_code == MODE_EXPANDED {
+        stop_docked_hover_watcher(app);
+        // 先移入屏幕内再放大，避免右侧展开瞬间窗口短暂越界引发合成器抖动。
+        if let Some((tx, ty)) = target_pos {
+            let _ = win.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
+        }
+        let _ = win.set_size(Size::Logical(LogicalSize::new(next_w_log, next_h_log)));
         let _ = win.set_focusable(true);
         let _ = win.set_focus();
     } else {
+        // 先缩小再贴边，确保贴边坐标按新尺寸精准对齐。
+        let _ = win.set_size(Size::Logical(LogicalSize::new(next_w_log, next_h_log)));
+        if let Some((tx, ty)) = target_pos {
+            let _ = win.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
+        }
         let _ = win.set_focusable(false);
+        spawn_docked_hover_watcher(app);
     }
 
     if matches!(next_code, MODE_DOCKED_LEFT | MODE_DOCKED_RIGHT) {
@@ -909,5 +1028,21 @@ mod tests {
             fy,
             (1080.0 * DEFAULT_DOCK_Y_RATIO - DOCKED_H / 2.0).round() as i32
         );
+    }
+
+    #[test]
+    fn cursor_hit_test_matches_docked_handle_bounds() {
+        assert!(cursor_hits_docked_handle(
+            1900.0, 420.0, 1892.0, 400.0, 28.0, 88.0
+        ));
+        assert!(cursor_hits_docked_handle(
+            1892.0, 400.0, 1892.0, 400.0, 28.0, 88.0
+        ));
+        assert!(!cursor_hits_docked_handle(
+            1891.0, 420.0, 1892.0, 400.0, 28.0, 88.0
+        ));
+        assert!(!cursor_hits_docked_handle(
+            1900.0, 489.0, 1892.0, 400.0, 28.0, 88.0
+        ));
     }
 }

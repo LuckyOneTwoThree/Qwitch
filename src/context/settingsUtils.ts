@@ -26,6 +26,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   quotaRecoveryAlertEnabled: true,
   capsuleEnabled: false,
   capsuleExcludeFromCapture: false,
+  capsulePinned: false,
   capsulePosition: null,
 };
 
@@ -103,6 +104,7 @@ export function normalizeAppSettings(
     capsuleEnabled: raw?.capsuleEnabled ?? fallback.capsuleEnabled ?? false,
     capsuleExcludeFromCapture:
       raw?.capsuleExcludeFromCapture ?? fallback.capsuleExcludeFromCapture ?? false,
+    capsulePinned: raw?.capsulePinned ?? fallback.capsulePinned ?? false,
     capsulePosition:
       raw?.capsulePosition !== undefined
         ? raw.capsulePosition

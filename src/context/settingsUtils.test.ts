@@ -101,6 +101,7 @@ describe("settingsUtils", () => {
     expect(defaults.quotaRecoveryAlertEnabled).toBe(true);
     expect(defaults.capsuleEnabled).toBe(false);
     expect(defaults.capsuleExcludeFromCapture).toBe(false);
+    expect(defaults.capsulePinned).toBe(false);
     expect(defaults.capsulePosition).toBeNull();
 
     const low = normalizeAppSettings({ quotaAlertThresholdPercent: 1 });
@@ -110,6 +111,32 @@ describe("settingsUtils", () => {
 
     const patch = sanitizeAppSettingsPatch({ quotaAlertThresholdPercent: 80 });
     expect(patch.quotaAlertThresholdPercent).toBe(50);
+  });
+
+  it("carries capsule runtime fields through unrelated save payloads", () => {
+    const persisted = normalizeAppSettings({
+      ...DEFAULT_APP_SETTINGS,
+      capsuleEnabled: true,
+      capsulePinned: true,
+      capsulePosition: {
+        x: 120,
+        y: 240,
+        edgeDocked: "left",
+        monitorName: "Built-in",
+      },
+    });
+    expect(persisted.capsulePinned).toBe(true);
+
+    const payload = buildSettingsSavePayload({ theme: "dark" }, persisted);
+    expect(payload.theme).toBe("dark");
+    expect(payload.capsuleEnabled).toBe(true);
+    expect(payload.capsulePinned).toBe(true);
+    expect(payload.capsulePosition).toEqual({
+      x: 120,
+      y: 240,
+      edgeDocked: "left",
+      monitorName: "Built-in",
+    });
   });
 
   it("preserves trustedAdapterHashes across unrelated partial saves", () => {

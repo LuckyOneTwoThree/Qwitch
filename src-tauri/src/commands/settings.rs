@@ -601,6 +601,13 @@ fn resolve_trusted_client_paths(
     Ok((resolved, resolved_hashes))
 }
 
+/// 悬浮胶囊的运行期自管字段：仅由胶囊/托盘命令维护，主窗口的普通设置保存
+/// 不得覆盖它们，否则会冲掉固定置顶状态与持久化坐标。
+fn preserve_capsule_runtime_settings(settings: &mut AppSettingsDto, latest_prev: &AppSettingsDto) {
+    settings.capsule_pinned = latest_prev.capsule_pinned;
+    settings.capsule_position = latest_prev.capsule_position.clone();
+}
+
 #[tauri::command]
 pub async fn save_app_settings(
     app: AppHandle,
@@ -681,6 +688,7 @@ pub async fn save_app_settings(
                     .unwrap_or_else(|| previous.clone());
                 // 事务内以最新 gateway_port 为准，避免并发修改端口被本次保存覆盖
                 settings.gateway_port = latest_prev.gateway_port.max(1024);
+                preserve_capsule_runtime_settings(&mut settings, &latest_prev);
                 let json = serde_json::to_string(&settings)?;
                 Ok(Some(json))
             })
@@ -1738,5 +1746,48 @@ mod local_sync_tests {
             payload: CredentialPayload::LocalSnapshot { files },
         };
         assert_eq!(credential_expires_at_ms(&cred), Some(1_800_000_000_000));
+    }
+}
+
+#[cfg(test)]
+mod capsule_runtime_settings_tests {
+    use super::preserve_capsule_runtime_settings;
+    use crate::domain::{AppSettingsDto, CapsuleWindowPos};
+
+    #[test]
+    fn unrelated_settings_save_preserves_capsule_pin_and_position() {
+        let mut latest_prev = AppSettingsDto::default();
+        latest_prev.capsule_pinned = true;
+        latest_prev.capsule_enabled = true;
+        latest_prev.capsule_exclude_from_capture = true;
+        latest_prev.capsule_position = Some(CapsuleWindowPos {
+            x: 12,
+            y: 34,
+            edge_docked: Some("left".into()),
+            monitor_name: Some("Main".into()),
+        });
+
+        let mut incoming = AppSettingsDto::default();
+        incoming.theme = "dark".into();
+        incoming.capsule_pinned = false;
+        incoming.capsule_position = Some(CapsuleWindowPos {
+            x: 999,
+            y: 888,
+            edge_docked: None,
+            monitor_name: None,
+        });
+
+        preserve_capsule_runtime_settings(&mut incoming, &latest_prev);
+
+        assert!(incoming.capsule_pinned);
+        let pos = incoming
+            .capsule_position
+            .as_ref()
+            .expect("position preserved");
+        assert_eq!((pos.x, pos.y), (12, 34));
+        assert_eq!(pos.edge_docked.as_deref(), Some("left"));
+        // 其余胶囊设置仍由设置页 / 胶囊命令正常写入，不应被本函数拦截
+        assert!(!incoming.capsule_enabled);
+        assert!(!incoming.capsule_exclude_from_capture);
     }
 }

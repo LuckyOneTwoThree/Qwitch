@@ -34,7 +34,7 @@ export const cockpitMessages = {
   "cockpit.capsule.overridesTitle": "手动锁定",
   "cockpit.capsule.bottleneckTitle": "当前瓶颈出口",
   "cockpit.capsule.failuresCount": "连续失败 {count} 次",
-  "cockpit.capsule.alternativesTitle": "同模型备用出口",
+  "cockpit.capsule.alternativesTitle": "同模型备用 · 点击切换",
   "cockpit.capsule.accountsTitle": "账号状态",
   "cockpit.capsule.claimable": "可领",
   "cockpit.capsule.dismissError": "关闭错误提示",
@@ -57,4 +57,9 @@ export const cockpitMessages = {
   "cockpit.capsule.planLabel": "方案：{plan}",
   "cockpit.capsule.modelLabel": "模型：{model}",
   "cockpit.capsule.moreCount": "+{count}",
+  "cockpit.capsule.startGatewayBtn": "前往启动",
+  "cockpit.capsule.actionSwitched": "已切换至 {account}",
+  "cockpit.capsule.actionSwitchedBack": "已切回 {account}",
+  "cockpit.capsule.actionPaused": "已暂停 {agent}",
+  "cockpit.capsule.actionResumed": "已恢复 {agent}",
 } as const;

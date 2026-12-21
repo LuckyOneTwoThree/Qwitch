@@ -34,7 +34,7 @@ export const cockpitMessages = {
   "cockpit.capsule.overridesTitle": "Manual overrides",
   "cockpit.capsule.bottleneckTitle": "Bottleneck account",
   "cockpit.capsule.failuresCount": "{count} consecutive failures",
-  "cockpit.capsule.alternativesTitle": "Same-model backups",
+  "cockpit.capsule.alternativesTitle": "Same-model backups · Click to switch",
   "cockpit.capsule.accountsTitle": "Accounts",
   "cockpit.capsule.claimable": "Claim",
   "cockpit.capsule.dismissError": "Dismiss error",
@@ -57,4 +57,9 @@ export const cockpitMessages = {
   "cockpit.capsule.planLabel": "Plan: {plan}",
   "cockpit.capsule.modelLabel": "Model: {model}",
   "cockpit.capsule.moreCount": "+{count}",
+  "cockpit.capsule.startGatewayBtn": "Start",
+  "cockpit.capsule.actionSwitched": "Switched to {account}",
+  "cockpit.capsule.actionSwitchedBack": "Switched back to {account}",
+  "cockpit.capsule.actionPaused": "Paused {agent}",
+  "cockpit.capsule.actionResumed": "Resumed {agent}",
 } as const;

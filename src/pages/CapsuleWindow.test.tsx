@@ -234,10 +234,25 @@ describe("CapsuleWindow", () => {
     expect(screen.getByText(/运行中 :8187/)).toBeTruthy();
   });
 
-  it("shows gateway stopped state cleanly in collapsed and expanded views", () => {
+  it("shows gateway stopped state cleanly in collapsed and expanded views", async () => {
+    const onOpenMainPreview = vi.fn();
     const snap = { ...singleAgentSnapshot(), gatewayRunning: false };
-    render(<CapsuleWindow initialSnapshot={snap} initialMode="collapsed" previewMode />);
+    const { unmount } = render(
+      <CapsuleWindow initialSnapshot={snap} initialMode="collapsed" previewMode />
+    );
     expect(screen.getByText("网关未启动")).toBeTruthy();
+    unmount();
+
+    render(
+      <CapsuleWindow
+        initialSnapshot={snap}
+        initialMode="expanded"
+        previewMode
+        onOpenMainPreview={onOpenMainPreview}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "前往启动" }));
+    await waitFor(() => expect(onOpenMainPreview).toHaveBeenCalledWith({ nav: "agents" }));
   });
 
   it("shows empty state CTA when no agents are connected", async () => {
@@ -296,7 +311,10 @@ describe("CapsuleWindow", () => {
     fireEvent.click(await screen.findByRole("button", { name: "恢复放行" }));
     await waitFor(() => expect(apiMocks.cockpitResumeAgent).toHaveBeenCalledWith("claude_code"));
 
-    fireEvent.click(screen.getByRole("button", { name: /切到 Backup-A2/ }));
+    expect(screen.getByText("18%")).toBeTruthy();
+    expect(screen.getByText("18 / 100")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Backup-A2/ }));
     await waitFor(() =>
       expect(apiMocks.cockpitQuickSwitch).toHaveBeenCalledWith({
         poolId: "pool-1",
@@ -305,6 +323,7 @@ describe("CapsuleWindow", () => {
         previousAccountId: "acc-1",
       })
     );
+    expect(await screen.findByText("已切换至 Backup-A2")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /切回 Primary-A1/ }));
     await waitFor(() =>

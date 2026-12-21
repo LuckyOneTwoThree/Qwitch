@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
-  ArrowLeftRight,
+  Check,
   ChevronDown,
   ChevronUp,
   ExternalLink,
@@ -74,6 +74,25 @@ function progressBarColor(pct: number): string {
   return "bg-emerald-500";
 }
 
+function quotaTextColor(pct?: number | null): string {
+  if (pct === undefined || pct === null) return "text-zinc-700 dark:text-zinc-200";
+  if (pct <= 15) return "text-rose-600 dark:text-rose-400";
+  if (pct <= 35) return "text-amber-600 dark:text-amber-400";
+  return "text-emerald-600 dark:text-emerald-400";
+}
+
+function splitQuotaParts(quotaText: string): { primary: string; secondary: string | null } {
+  const trimmed = quotaText.trim();
+  const match = trimmed.match(/^(\d+%)\s*\(([^)]+)\)$/);
+  if (match) {
+    return {
+      primary: match[1],
+      secondary: match[2].replace(/\s*\/\s*/, " / "),
+    };
+  }
+  return { primary: trimmed, secondary: null };
+}
+
 function compactQuota(text?: string | null): string | null {
   if (!text) return null;
   const trimmed = text.trim();
@@ -114,11 +133,13 @@ export function CapsuleWindow({
   const [excludeCapture, setExcludeCapture] = useState<boolean>(initialExcludeCapture);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   const [explicitFocus, setExplicitFocus] = useState<string | null>(null);
   const [showAllAccounts, setShowAllAccounts] = useState(false);
 
   const dragStartRef = useRef<{ x: number; y: number; startedDrag: boolean } | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
   const expandedHeaderRef = useRef<HTMLDivElement | null>(null);
   const expandedErrorRef = useRef<HTMLDivElement | null>(null);
   const expandedBodyRef = useRef<HTMLDivElement | null>(null);
@@ -132,7 +153,22 @@ export function CapsuleWindow({
         window.clearTimeout(hoverTimerRef.current);
         hoverTimerRef.current = null;
       }
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+        feedbackTimerRef.current = null;
+      }
     };
+  }, []);
+
+  const flashFeedback = useCallback((msg: string) => {
+    setFeedbackMsg(msg);
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
+    feedbackTimerRef.current = window.setTimeout(() => {
+      feedbackTimerRef.current = null;
+      setFeedbackMsg(null);
+    }, 1800);
   }, []);
 
   useEffect(() => {
@@ -275,19 +311,20 @@ export function CapsuleWindow({
   }, [mode, isTauri, snapshot, errorMsg, effectiveFocus, showAllAccounts]);
 
   const runSnapshotAction = useCallback(
-    async (key: string, fn: () => Promise<CockpitSnapshot>) => {
+    async (key: string, fn: () => Promise<CockpitSnapshot>, successMsg?: string) => {
       setBusyKey(key);
       setErrorMsg(null);
       try {
         const next = await fn();
         setSnapshot(next);
+        if (successMsg) flashFeedback(successMsg);
       } catch (err) {
         setErrorMsg(localizeBackendError(String(err)));
       } finally {
         setBusyKey(null);
       }
     },
-    []
+    [flashFeedback]
   );
 
   const handleSelectAgent = useCallback(
@@ -329,6 +366,13 @@ export function CapsuleWindow({
       setErrorMsg(localizeBackendError(String(err)));
     }
   }, [excludeCapture]);
+
+  const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isTauri || (e.target as HTMLElement).closest("button, a, select, input")) return;
+    void import("@tauri-apps/api/window")
+      .then(({ getCurrentWindow }) => getCurrentWindow().startDragging())
+      .catch(() => {});
+  };
 
   const handlePillPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest("button")) return;
@@ -398,7 +442,17 @@ export function CapsuleWindow({
     const filtered = activePoolId
       ? all.filter((acc) => !acc.poolIds || acc.poolIds.length === 0 || acc.poolIds.includes(activePoolId))
       : all;
-    return filtered.filter((acc) => acc.accountId !== heroId);
+    return filtered
+      .filter((acc) => acc.accountId !== heroId)
+      .sort((a, b) => {
+        const aClaim = a.claimStatus === "available" ? 0 : 1;
+        const bClaim = b.claimStatus === "available" ? 0 : 1;
+        if (aClaim !== bClaim) return aClaim - bClaim;
+        const aPct = a.hasTotal && a.remainingPercent != null ? a.remainingPercent : 101;
+        const bPct = b.hasTotal && b.remainingPercent != null ? b.remainingPercent : 101;
+        if (aPct !== bPct) return aPct - bPct;
+        return a.label.localeCompare(b.label);
+      });
   }, [snapshot?.miniAccounts, activePoolId, heroBottleneck?.accountId, focusedAgent?.activeAccountId]);
 
   const displayedScopedAccounts = showAllAccounts
@@ -525,15 +579,24 @@ export function CapsuleWindow({
             )}
           </div>
           {pillMetric && (
-            <span
-              className={`shrink-0 font-mono text-[11px] font-semibold ${
-                pausedCount > 0
-                  ? "text-rose-600 dark:text-rose-400"
-                  : "text-zinc-700 dark:text-zinc-200"
-              }`}
-            >
-              {pillMetric}
-            </span>
+            <>
+              <span className="h-3 w-px shrink-0 bg-zinc-200 dark:bg-zinc-700/80" aria-hidden="true" />
+              <span
+                className={`shrink-0 font-mono text-[11px] font-semibold tabular-nums ${
+                  pausedCount > 0
+                    ? "text-rose-600 dark:text-rose-400"
+                    : quotaTextColor(
+                        leadAgent?.activeHasTotal
+                          ? leadAgent.activeRemainingPercent
+                          : bottleneck?.hasTotal
+                            ? bottleneck.remainingPercent
+                            : null
+                      )
+                }`}
+              >
+                {pillMetric}
+              </span>
+            </>
           )}
           <button
             type="button"
@@ -556,10 +619,11 @@ export function CapsuleWindow({
   return (
     <div className="h-screen w-screen bg-transparent p-1.5">
       <div className="capsule-surface flex h-full w-full flex-col overflow-hidden rounded-2xl text-xs text-zinc-900 dark:text-zinc-100">
-        {/* Zone 1: Header (Gateway Status + Window Actions) */}
+        {/* Zone 1: Header (Gateway Status + Window Actions, draggable) */}
         <div
           ref={expandedHeaderRef}
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-200/80 px-3 py-2 dark:border-zinc-800"
+          onPointerDown={handleHeaderPointerDown}
+          className="flex shrink-0 cursor-grab select-none items-center justify-between gap-2 border-b border-zinc-200/80 px-3 py-2 active:cursor-grabbing dark:border-zinc-800"
         >
           <div className="flex min-w-0 items-center gap-1.5">
             <span
@@ -568,11 +632,20 @@ export function CapsuleWindow({
               } ${hasInFlight && gatewayRunning ? "animate-pulse" : ""}`}
               aria-hidden="true"
             />
-            <span className="truncate font-semibold text-zinc-800 dark:text-zinc-100">
+            <span className="truncate font-semibold tabular-nums text-zinc-800 dark:text-zinc-100">
               {gatewayRunning
                 ? t("cockpit.capsule.gatewayRunning", { port: gatewayPort })
                 : t("cockpit.capsule.gatewayStopped")}
             </span>
+            {!gatewayRunning && (
+              <button
+                type="button"
+                onClick={() => void handleOpenMain({ nav: "agents" })}
+                className="shrink-0 rounded-full bg-zinc-900 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+              >
+                {t("cockpit.capsule.startGatewayBtn")}
+              </button>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
@@ -662,9 +735,20 @@ export function CapsuleWindow({
           ref={expandedBodyRef}
           className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3 py-2.5"
         >
+          {/* Transient action feedback */}
+          {feedbackMsg && (
+            <div
+              role="status"
+              className="flex items-center justify-center gap-1 rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+            >
+              <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">{feedbackMsg}</span>
+            </div>
+          )}
+
           {/* Zone 2: Agent Focus Rail */}
           {connectedAgents.length > 1 && (
-            <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+            <div className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5">
               <button
                 type="button"
                 aria-pressed={effectiveFocus === "all"}
@@ -740,65 +824,133 @@ export function CapsuleWindow({
             </div>
           )}
 
-          {/* Zone 3B: Single-Agent Identity Bar (when focused) */}
-          {focusedAgent && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200/80 bg-zinc-50/80 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-900/70">
-              <div className="flex min-w-0 flex-1 items-center gap-2">
-                <AgentBrandIcon agentId={focusedAgent.agentId} size="sm" />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className="truncate font-semibold">{focusedAgent.agentName}</span>
-                    <span
-                      className={`shrink-0 rounded-full px-1.5 py-0 text-[10px] font-medium ${
-                        AGENT_STATUS_BADGE_CLASS[focusedAgent.status]
-                      }`}
-                    >
-                      {agentStatusLabel(focusedAgent)}
-                    </span>
-                  </div>
+          {/* Zone 3B: Focused Agent Identity / Context Strip */}
+          {focusedAgent &&
+            (connectedAgents.length > 1 ? (
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    className={`shrink-0 rounded-full px-1.5 py-0 text-[10px] font-medium ${
+                      AGENT_STATUS_BADGE_CLASS[focusedAgent.status]
+                    }`}
+                  >
+                    {agentStatusLabel(focusedAgent)}
+                  </span>
                   {focusedAgent.activePoolName && (
-                    <div className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">
+                    <span className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
                       {t("cockpit.capsule.planLabel", {
                         plan: focusedAgent.activePoolName,
                       })}
-                    </div>
+                    </span>
                   )}
                 </div>
-              </div>
-              <button
-                type="button"
-                disabled={
-                  busyKey === `${focusedAgent.paused ? "resume" : "pause"}:${focusedAgent.agentId}`
-                }
-                onClick={() =>
-                  void runSnapshotAction(
-                    `${focusedAgent.paused ? "resume" : "pause"}:${focusedAgent.agentId}`,
-                    () =>
+                <button
+                  type="button"
+                  disabled={
+                    busyKey ===
+                    `${focusedAgent.paused ? "resume" : "pause"}:${focusedAgent.agentId}`
+                  }
+                  onClick={() =>
+                    void runSnapshotAction(
+                      `${focusedAgent.paused ? "resume" : "pause"}:${focusedAgent.agentId}`,
+                      () =>
+                        focusedAgent.paused
+                          ? cockpitResumeAgent(focusedAgent.agentId)
+                          : cockpitPauseAgent(focusedAgent.agentId),
                       focusedAgent.paused
-                        ? cockpitResumeAgent(focusedAgent.agentId)
-                        : cockpitPauseAgent(focusedAgent.agentId)
-                  )
-                }
-                className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
-                  focusedAgent.paused
-                    ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-                    : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-                }`}
-              >
-                {focusedAgent.paused ? (
-                  <>
-                    <Play className="h-3 w-3" aria-hidden="true" />
-                    {t("cockpit.banner.resume")}
-                  </>
-                ) : (
-                  <>
-                    <PauseCircle className="h-3 w-3" aria-hidden="true" />
-                    {t("cockpit.capsule.pauseAgent")}
-                  </>
-                )}
-              </button>
-            </div>
-          )}
+                        ? t("cockpit.capsule.actionResumed", {
+                            agent: focusedAgent.agentName,
+                          })
+                        : t("cockpit.capsule.actionPaused", {
+                            agent: focusedAgent.agentName,
+                          })
+                    )
+                  }
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-60 ${
+                    focusedAgent.paused
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                      : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                  }`}
+                >
+                  {focusedAgent.paused ? (
+                    <>
+                      <Play className="h-3 w-3" aria-hidden="true" />
+                      {t("cockpit.banner.resume")}
+                    </>
+                  ) : (
+                    <>
+                      <PauseCircle className="h-3 w-3" aria-hidden="true" />
+                      {t("cockpit.capsule.pauseAgent")}
+                    </>
+                  )}
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200/80 bg-zinc-50/80 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-900/70">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <AgentBrandIcon agentId={focusedAgent.agentId} size="sm" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate font-semibold">{focusedAgent.agentName}</span>
+                      <span
+                        className={`shrink-0 rounded-full px-1.5 py-0 text-[10px] font-medium ${
+                          AGENT_STATUS_BADGE_CLASS[focusedAgent.status]
+                        }`}
+                      >
+                        {agentStatusLabel(focusedAgent)}
+                      </span>
+                    </div>
+                    {focusedAgent.activePoolName && (
+                      <div className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">
+                        {t("cockpit.capsule.planLabel", {
+                          plan: focusedAgent.activePoolName,
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={
+                    busyKey ===
+                    `${focusedAgent.paused ? "resume" : "pause"}:${focusedAgent.agentId}`
+                  }
+                  onClick={() =>
+                    void runSnapshotAction(
+                      `${focusedAgent.paused ? "resume" : "pause"}:${focusedAgent.agentId}`,
+                      () =>
+                        focusedAgent.paused
+                          ? cockpitResumeAgent(focusedAgent.agentId)
+                          : cockpitPauseAgent(focusedAgent.agentId),
+                      focusedAgent.paused
+                        ? t("cockpit.capsule.actionResumed", {
+                            agent: focusedAgent.agentName,
+                          })
+                        : t("cockpit.capsule.actionPaused", {
+                            agent: focusedAgent.agentName,
+                          })
+                    )
+                  }
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-60 ${
+                    focusedAgent.paused
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                      : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                  }`}
+                >
+                  {focusedAgent.paused ? (
+                    <>
+                      <Play className="h-3 w-3" aria-hidden="true" />
+                      {t("cockpit.banner.resume")}
+                    </>
+                  ) : (
+                    <>
+                      <PauseCircle className="h-3 w-3" aria-hidden="true" />
+                      {t("cockpit.capsule.pauseAgent")}
+                    </>
+                  )}
+                </button>
+              </div>
+            ))}
 
           {/* Priority Alerts */}
           {visibleAlerts.length > 0 && (
@@ -883,10 +1035,15 @@ export function CapsuleWindow({
                       type="button"
                       disabled={busyKey === key}
                       onClick={() =>
-                        void runSnapshotAction(key, () =>
-                          cockpitClearOverride({
-                            poolId: ov.poolId,
-                            modelId: ov.modelId,
+                        void runSnapshotAction(
+                          key,
+                          () =>
+                            cockpitClearOverride({
+                              poolId: ov.poolId,
+                              modelId: ov.modelId,
+                            }),
+                          t("cockpit.capsule.actionSwitchedBack", {
+                            account: ov.previousAccountLabel,
                           })
                         )
                       }
@@ -946,7 +1103,11 @@ export function CapsuleWindow({
 
                     <div className="flex shrink-0 items-center gap-1.5">
                       {agent.activeQuotaText && (
-                        <span className="font-mono text-[11px] font-semibold text-zinc-700 dark:text-zinc-200">
+                        <span
+                          className={`font-mono text-[11px] font-semibold tabular-nums ${quotaTextColor(
+                            agent.activeHasTotal ? agent.activeRemainingPercent : null
+                          )}`}
+                        >
                           {compactQuota(agent.activeQuotaText)}
                         </span>
                       )}
@@ -965,10 +1126,15 @@ export function CapsuleWindow({
                         disabled={busyKey === actionKey}
                         onClick={(e) => {
                           e.stopPropagation();
-                          void runSnapshotAction(actionKey, () =>
+                          void runSnapshotAction(
+                            actionKey,
+                            () =>
+                              agent.paused
+                                ? cockpitResumeAgent(agent.agentId)
+                                : cockpitPauseAgent(agent.agentId),
                             agent.paused
-                              ? cockpitResumeAgent(agent.agentId)
-                              : cockpitPauseAgent(agent.agentId)
+                              ? t("cockpit.capsule.actionResumed", { agent: agent.agentName })
+                              : t("cockpit.capsule.actionPaused", { agent: agent.agentName })
                           );
                         }}
                         className={`flex h-6 w-6 items-center justify-center rounded-md border transition-colors ${
@@ -1028,9 +1194,25 @@ export function CapsuleWindow({
                           )}
                         </div>
                       </div>
-                      <span className="shrink-0 font-mono text-sm font-semibold">
-                        {heroBottleneck.quotaText}
-                      </span>
+                      {(() => {
+                        const parts = splitQuotaParts(heroBottleneck.quotaText);
+                        return (
+                          <div className="shrink-0 text-right">
+                            <div
+                              className={`font-mono text-lg font-bold leading-none tracking-tight tabular-nums ${quotaTextColor(
+                                heroBottleneck.hasTotal ? heroBottleneck.remainingPercent : null
+                              )}`}
+                            >
+                              {parts.primary}
+                            </div>
+                            {parts.secondary && (
+                              <div className="mt-0.5 font-mono text-[10px] leading-none tabular-nums text-zinc-400 dark:text-zinc-500">
+                                {parts.secondary}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {heroBottleneck.hasTotal && heroBottleneck.remainingPercent !== null && (
@@ -1087,21 +1269,29 @@ export function CapsuleWindow({
                                   type="button"
                                   disabled={busyKey === key}
                                   onClick={() =>
-                                    void runSnapshotAction(key, () =>
-                                      cockpitQuickSwitch({
-                                        poolId: heroBottleneck.poolId!,
-                                        modelId: heroBottleneck.modelId!,
-                                        targetAccountId: alt.accountId,
-                                        previousAccountId: heroBottleneck.accountId,
+                                    void runSnapshotAction(
+                                      key,
+                                      () =>
+                                        cockpitQuickSwitch({
+                                          poolId: heroBottleneck.poolId!,
+                                          modelId: heroBottleneck.modelId!,
+                                          targetAccountId: alt.accountId,
+                                          previousAccountId: heroBottleneck.accountId,
+                                        }),
+                                      t("cockpit.capsule.actionSwitched", {
+                                        account: alt.label,
                                       })
                                     )
                                   }
-                                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2 py-1 text-[11px] font-medium text-zinc-800 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2 py-1 text-[11px] font-medium text-zinc-800 transition-colors hover:border-zinc-300 hover:bg-zinc-100 disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:border-zinc-600 dark:hover:bg-zinc-700"
                                 >
                                   <UpstreamMemberIcon toolId={alt.toolId} size="xs" />
-                                  <ArrowLeftRight className="h-2.5 w-2.5" aria-hidden="true" />
-                                  <span>{t("cockpit.banner.switchTo", { account: alt.label })}</span>
-                                  <span className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                                  <span>{alt.label}</span>
+                                  <span
+                                    className={`font-mono text-[10px] font-semibold tabular-nums ${quotaTextColor(
+                                      alt.hasTotal ? alt.remainingPercent : null
+                                    )}`}
+                                  >
                                     {compactQuota(alt.quotaText) ?? alt.quotaText}
                                   </span>
                                 </button>
@@ -1165,8 +1355,12 @@ export function CapsuleWindow({
                                   {t("cockpit.capsule.claimable")}
                                 </button>
                               )}
-                              <span className="font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
-                                {acc.quotaText}
+                              <span
+                                className={`font-mono text-[11px] font-medium tabular-nums ${quotaTextColor(
+                                  acc.hasTotal ? acc.remainingPercent : null
+                                )}`}
+                              >
+                                {compactQuota(acc.quotaText) ?? acc.quotaText}
                               </span>
                             </div>
                           </div>

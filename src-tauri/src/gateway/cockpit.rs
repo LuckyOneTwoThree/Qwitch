@@ -1384,6 +1384,27 @@ pub fn compute_cockpit_snapshot(
     }
 }
 
+/// 判断当前瓶颈是否需要发送低额度提醒。
+///
+/// 健康等级为 `Critical` 也可能来自冷却中（429 / 风控）或误触发，不能直接等同于低额度；
+/// 必须按单一出口的真实口径判定：
+/// - 有总量桶：剩余百分比 `<= 阈值`；
+/// - 无总量余额型桶（积分等）：仅在真正耗尽（`Critical`）且非冷却、非连续失败导致时提醒。
+pub fn bottleneck_needs_low_quota_alert(
+    level: CockpitHealthLevel,
+    bn: &BottleneckSummary,
+    threshold_pct: u8,
+    now_ms: i64,
+) -> bool {
+    let threshold = threshold_pct.clamp(5, 50);
+    if bn.has_total {
+        return bn.remaining_percent.is_some_and(|pct| pct <= threshold);
+    }
+    level == CockpitHealthLevel::Critical
+        && bn.consecutive_failures < CONSECUTIVE_FAILURE_ERROR_THRESHOLD
+        && !bn.cooldown_until_ms.is_some_and(|until| until > now_ms)
+}
+
 /// 检查手动切走的原账号是否已通过额度刷新恢复（`reset_at` 变更或剩余回到安全阈值 + 15% 以上）。
 pub fn has_quota_recovered(
     ov: &ManualRouteOverride,
@@ -1725,6 +1746,99 @@ mod tests {
             extract_quota_hint_from_headers("custom", &headers),
             Some((18.0, Some(100.0), None))
         );
+    }
+
+    fn make_bottleneck_for_alert(
+        has_total: bool,
+        remaining_percent: Option<u8>,
+        consecutive_failures: u32,
+        cooldown_until_ms: Option<i64>,
+    ) -> BottleneckSummary {
+        BottleneckSummary {
+            pool_id: Some("p1".into()),
+            pool_name: Some("Default".into()),
+            model_id: Some("gpt-5".into()),
+            account_id: "a1".into(),
+            tool_id: "trae_cn".into(),
+            account_label: "A1".into(),
+            bucket_key: Some("5h".into()),
+            bucket_label: Some("5h".into()),
+            has_total,
+            remaining_percent,
+            quota_text: "85%".into(),
+            reset_at: None,
+            fetched_at: None,
+            consecutive_failures,
+            cooldown_until_ms,
+            same_model_alternatives: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn low_quota_alert_requires_actual_low_quota_not_cooldown_critical() {
+        let now = 1_000_000_i64;
+        let healthy_cooling = make_bottleneck_for_alert(true, Some(85), 0, Some(now + 60_000));
+        assert!(!bottleneck_needs_low_quota_alert(
+            CockpitHealthLevel::Critical,
+            &healthy_cooling,
+            20,
+            now
+        ));
+
+        let healthy = make_bottleneck_for_alert(true, Some(21), 0, None);
+        assert!(!bottleneck_needs_low_quota_alert(
+            CockpitHealthLevel::Warn,
+            &healthy,
+            20,
+            now
+        ));
+
+        let low = make_bottleneck_for_alert(true, Some(12), 0, None);
+        assert!(bottleneck_needs_low_quota_alert(
+            CockpitHealthLevel::Warn,
+            &low,
+            20,
+            now
+        ));
+        let edge = make_bottleneck_for_alert(true, Some(20), 0, None);
+        assert!(bottleneck_needs_low_quota_alert(
+            CockpitHealthLevel::Critical,
+            &edge,
+            20,
+            now
+        ));
+
+        // 无总量余额桶：冷却 / 连续失败触发的 Critical 不误判，真正耗尽才提醒
+        let no_total_cooling = make_bottleneck_for_alert(false, None, 0, Some(now + 1));
+        assert!(!bottleneck_needs_low_quota_alert(
+            CockpitHealthLevel::Critical,
+            &no_total_cooling,
+            20,
+            now
+        ));
+        let no_total_failing =
+            make_bottleneck_for_alert(false, None, CONSECUTIVE_FAILURE_ERROR_THRESHOLD, None);
+        assert!(!bottleneck_needs_low_quota_alert(
+            CockpitHealthLevel::Critical,
+            &no_total_failing,
+            20,
+            now
+        ));
+        let no_total_exhausted = make_bottleneck_for_alert(false, None, 0, None);
+        assert!(bottleneck_needs_low_quota_alert(
+            CockpitHealthLevel::Critical,
+            &no_total_exhausted,
+            20,
+            now
+        ));
+
+        // 阈值按 5..=50 钳制
+        assert!(bottleneck_needs_low_quota_alert(
+            CockpitHealthLevel::Warn,
+            &healthy,
+            90,
+            now
+        ));
     }
 
     #[test]

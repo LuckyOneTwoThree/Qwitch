@@ -1364,25 +1364,34 @@ impl GatewayRuntime {
                 ))
             }
             cockpit::CockpitHealthLevel::Warn | cockpit::CockpitHealthLevel::Critical => {
-                let dk = cockpit::low_quota_dedup_key(
-                    &bn.account_id,
-                    bn.bucket_key.as_deref(),
-                    bn.reset_at.as_deref(),
+                if !cockpit::bottleneck_needs_low_quota_alert(
+                    snap.health_level,
+                    &bn,
+                    threshold_pre,
                     now_ms,
-                );
-                let alt = bn.same_model_alternatives.first();
-                Some((
-                    dk,
-                    "low_quota",
-                    crate::i18n::cockpit_low_quota_notification(
-                        locale,
-                        &bn.account_label,
-                        &bn.quota_text,
-                        bn.bucket_label.as_deref(),
-                        alt.map(|a| a.label.as_str()),
-                    ),
-                    alt.map(|a| (a.account_id.clone(), a.label.clone())),
-                ))
+                ) {
+                    None
+                } else {
+                    let dk = cockpit::low_quota_dedup_key(
+                        &bn.account_id,
+                        bn.bucket_key.as_deref(),
+                        bn.reset_at.as_deref(),
+                        now_ms,
+                    );
+                    let alt = bn.same_model_alternatives.first();
+                    Some((
+                        dk,
+                        "low_quota",
+                        crate::i18n::cockpit_low_quota_notification(
+                            locale,
+                            &bn.account_label,
+                            &bn.quota_text,
+                            bn.bucket_label.as_deref(),
+                            alt.map(|a| a.label.as_str()),
+                        ),
+                        alt.map(|a| (a.account_id.clone(), a.label.clone())),
+                    ))
+                }
             }
             _ => None,
         };

@@ -77,8 +77,22 @@ export function CapsuleWindow({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const dragStartRef = useRef<{ x: number; y: number; startedDrag: boolean } | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+  const expandedHeaderRef = useRef<HTMLDivElement | null>(null);
+  const expandedErrorRef = useRef<HTMLDivElement | null>(null);
+  const expandedBodyRef = useRef<HTMLDivElement | null>(null);
+  const lastRequestedHeightRef = useRef<number>(360);
   const isTauri =
     !previewMode && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setExcludeCapture(initialExcludeCapture);
@@ -168,6 +182,28 @@ export function CapsuleWindow({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [applyMode, mode]);
 
+  useEffect(() => {
+    if (mode !== "expanded" || !isTauri) return;
+    const headerEl = expandedHeaderRef.current;
+    const errorEl = expandedErrorRef.current;
+    const bodyEl = expandedBodyRef.current;
+    if (!bodyEl) return;
+
+    const timer = window.setTimeout(() => {
+      const headerH = headerEl?.offsetHeight ?? 40;
+      const errorH = errorEl?.offsetHeight ?? 0;
+      const bodyH = bodyEl.scrollHeight;
+      // p-1.5 outer padding = 12px + 2px border safety
+      const desiredH = Math.max(220, Math.min(440, Math.ceil(headerH + errorH + bodyH + 14)));
+      if (Math.abs(desiredH - lastRequestedHeightRef.current) > 12) {
+        lastRequestedHeightRef.current = desiredH;
+        void capsuleSetMode("expanded", desiredH).catch(() => {});
+      }
+    }, 80);
+
+    return () => window.clearTimeout(timer);
+  }, [mode, isTauri, snapshot, errorMsg]);
+
   const runSnapshotAction = useCallback(
     async (key: string, fn: () => Promise<CockpitSnapshot>) => {
       setBusyKey(key);
@@ -246,6 +282,7 @@ export function CapsuleWindow({
   const hasInFlight = (snapshot?.inFlightRequests.length ?? 0) > 0;
   const bottleneck = snapshot?.bottleneck ?? null;
   const resetShort = formatShortTime(bottleneck?.resetAt);
+  const fetchedShort = formatShortTime(bottleneck?.fetchedAt);
 
   if (mode === "docked_left" || mode === "docked_right") {
     const isLeft = mode === "docked_left";
@@ -253,7 +290,28 @@ export function CapsuleWindow({
       <div className="flex h-screen w-screen items-center justify-center bg-transparent p-0.5">
         <button
           type="button"
-          onClick={() => void applyMode("collapsed")}
+          onMouseEnter={() => {
+            if (hoverTimerRef.current !== null) {
+              window.clearTimeout(hoverTimerRef.current);
+            }
+            hoverTimerRef.current = window.setTimeout(() => {
+              hoverTimerRef.current = null;
+              void applyMode("collapsed");
+            }, 250);
+          }}
+          onMouseLeave={() => {
+            if (hoverTimerRef.current !== null) {
+              window.clearTimeout(hoverTimerRef.current);
+              hoverTimerRef.current = null;
+            }
+          }}
+          onClick={() => {
+            if (hoverTimerRef.current !== null) {
+              window.clearTimeout(hoverTimerRef.current);
+              hoverTimerRef.current = null;
+            }
+            void applyMode("collapsed");
+          }}
           aria-label={t("cockpit.capsule.restoreAria")}
           title={t("cockpit.capsule.restoreAria")}
           className={`capsule-surface flex h-[56px] w-[12px] cursor-pointer items-center justify-center transition-opacity hover:opacity-100 ${
@@ -332,7 +390,10 @@ export function CapsuleWindow({
     <div className="h-screen w-screen bg-transparent p-1.5">
       <div className="capsule-surface flex h-full w-full flex-col overflow-hidden rounded-2xl text-xs text-zinc-900 dark:text-zinc-100">
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between gap-1.5 border-b border-zinc-200/80 px-3 py-2 dark:border-zinc-800">
+        <div
+          ref={expandedHeaderRef}
+          className="flex shrink-0 items-center justify-between gap-1.5 border-b border-zinc-200/80 px-3 py-2 dark:border-zinc-800"
+        >
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <span
               className={`h-2 w-2 shrink-0 rounded-full ${dotClass} ${
@@ -429,6 +490,7 @@ export function CapsuleWindow({
         {/* Inline error feedback */}
         {errorMsg && (
           <div
+            ref={expandedErrorRef}
             role="alert"
             className="flex shrink-0 items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/60 dark:text-rose-200"
           >
@@ -445,7 +507,10 @@ export function CapsuleWindow({
         )}
 
         {/* Body */}
-        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3 py-2.5">
+        <div
+          ref={expandedBodyRef}
+          className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3 py-2.5"
+        >
           {/* Active alerts */}
           {snapshot && snapshot.activeAlerts.length > 0 && (
             <div className="space-y-1.5">
@@ -648,6 +713,16 @@ export function CapsuleWindow({
                     {t("cockpit.capsule.failuresCount", {
                       count: bottleneck.consecutiveFailures,
                     })}
+                  </div>
+                )}
+                {(fetchedShort || resetShort) && (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+                    {fetchedShort && (
+                      <span>{t("cockpit.banner.fetchedAt", { time: fetchedShort })}</span>
+                    )}
+                    {resetShort && (
+                      <span>{t("cockpit.banner.resetAt", { time: resetShort })}</span>
+                    )}
                   </div>
                 )}
                 {bottleneck.poolId &&

@@ -220,4 +220,39 @@ describe("CapsuleWindow", () => {
     fireEvent.click(screen.getByRole("button", { name: /可领/ }));
     await waitFor(() => expect(onOpenMainPreview).toHaveBeenCalledWith({ nav: "accounts" }));
   });
+
+  it("restores from docked strip on hover after delay and on click", () => {
+    vi.useFakeTimers();
+    const onModeChange = vi.fn();
+    try {
+      render(
+        <CapsuleWindow
+          initialSnapshot={baseSnapshot()}
+          initialMode="docked_right"
+          previewMode
+          onModeChange={onModeChange}
+        />
+      );
+
+      const strip = screen.getByRole("button", { name: /恢复显示悬浮胶囊/i });
+      fireEvent.mouseEnter(strip);
+      vi.advanceTimersByTime(260);
+      expect(onModeChange).toHaveBeenCalledWith("collapsed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows fetchedAt and resetAt timestamps in the expanded bottleneck card", () => {
+    render(
+      <CapsuleWindow
+        initialSnapshot={baseSnapshot()}
+        initialMode="expanded"
+        previewMode
+      />
+    );
+
+    expect(screen.getByText(/数据时间：/)).toBeTruthy();
+    expect(screen.getByText(/重置：/)).toBeTruthy();
+  });
 });

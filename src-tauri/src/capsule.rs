@@ -37,6 +37,7 @@ pub const DEFAULT_BOTTOM_MARGIN_LOGICAL: f64 = 24.0;
 pub const DEFAULT_RIGHT_MARGIN_LOGICAL: f64 = 20.0;
 pub const RESIZE_SUPPRESS_MS: u64 = 350;
 pub const POS_SAVE_DEBOUNCE_MS: u64 = 500;
+pub const EDGE_DOCK_THRESHOLD_LOGICAL: f64 = 12.0;
 
 /// 显示器工作区（物理像素坐标）。
 #[derive(Debug, Clone, PartialEq)]
@@ -193,6 +194,18 @@ pub fn compute_resized_position(
     };
 
     clamp_position_in_area(area, raw_x, raw_y, next_w, next_h)
+}
+
+/// 判断折叠胶囊是否拖到显示器左右边缘阈值内，返回目标贴边模式。
+pub fn detect_edge_dock(x: f64, win_w: f64, area: &WorkArea) -> Option<&'static str> {
+    let thresh = EDGE_DOCK_THRESHOLD_LOGICAL * area.scale_factor;
+    if x <= area.x + thresh {
+        Some("docked_left")
+    } else if x + win_w >= area.x + area.width - thresh {
+        Some("docked_right")
+    } else {
+        None
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -567,10 +580,28 @@ pub fn schedule_persist_capsule_position(app: &AppHandle, x: i32, y: i32) {
         _ => None,
     };
 
+    let app_bg = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(POS_SAVE_DEBOUNCE_MS)).await;
         if gen_ref.load(Ordering::SeqCst) != gen {
             return;
+        }
+        if mode == MODE_COLLAPSED {
+            if let Some(win) = app_bg.get_webview_window(CAPSULE_LABEL) {
+                if let Some(area) = find_monitor_area_for_window(&app_bg, &win) {
+                    let win_w = win
+                        .outer_size()
+                        .map(|s| s.width as f64)
+                        .unwrap_or(COLLAPSED_W * area.scale_factor);
+                    if let Some(dock_mode) = detect_edge_dock(x as f64, win_w, &area) {
+                        let app_c = app_bg.clone();
+                        let _ = app_bg.run_on_main_thread(move || {
+                            let _ = set_capsule_mode(&app_c, dock_mode, None);
+                        });
+                        return;
+                    }
+                }
+            }
         }
         let _ = crate::storage::db_call(&db, move |db| {
             db.update_json_setting(SETTINGS_KEY, move |raw| {
@@ -685,5 +716,25 @@ mod tests {
         // Should clamp inside [8, 1920 - 344 - 8] and [8, 1080 - 440 - 8]
         assert!((8..=1920 - 344 - 8).contains(&x));
         assert!((8..=1080 - 440 - 8).contains(&y));
+    }
+
+    #[test]
+    fn detect_edge_dock_left() {
+        let main = area("Main", 0.0, 0.0, 1920.0, 1080.0, 1.0);
+        assert_eq!(detect_edge_dock(10.0, 272.0, &main), Some("docked_left"));
+        assert_eq!(detect_edge_dock(0.0, 272.0, &main), Some("docked_left"));
+    }
+
+    #[test]
+    fn detect_edge_dock_right() {
+        let main = area("Main", 0.0, 0.0, 1440.0, 900.0, 2.0);
+        // thresh = 24px -> right edge trigger when x + win_w >= 1416
+        assert_eq!(detect_edge_dock(1145.0, 272.0, &main), Some("docked_right"));
+    }
+
+    #[test]
+    fn detect_edge_dock_middle_none() {
+        let main = area("Main", 0.0, 0.0, 1920.0, 1080.0, 1.0);
+        assert_eq!(detect_edge_dock(800.0, 272.0, &main), None);
     }
 }

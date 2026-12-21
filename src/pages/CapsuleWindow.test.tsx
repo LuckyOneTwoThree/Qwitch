@@ -688,6 +688,23 @@ describe("CapsuleWindow", () => {
     expect(container.querySelector(".capsule-surface")).toBeTruthy();
   });
 
+  it("collapses to docked edge from the temporary hide entry in preview mode", () => {
+    const onModeChange = vi.fn();
+    render(
+      <CapsuleWindow
+        initialSnapshot={singleAgentSnapshot()}
+        initialMode="expanded"
+        previewMode
+        onModeChange={onModeChange}
+      />
+    );
+
+    const hideBtn = screen.getByRole("button", { name: "临时隐藏（会议模式）" });
+    expect(hideBtn.getAttribute("title")).toBe("临时隐藏（会议模式）");
+    fireEvent.click(hideBtn);
+    expect(onModeChange).toHaveBeenCalledWith("docked_right");
+  });
+
   it("reveals pinned drawer on startup even when the early mode event is lost", () => {
     const onModeChange = vi.fn();
     const { container, rerender } = render(

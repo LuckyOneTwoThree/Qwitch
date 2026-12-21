@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  MonitorOff,
   PanelLeftClose,
   PanelRightClose,
   PauseCircle,
@@ -27,6 +28,7 @@ import { localizeBackendError } from "../i18n/backendErrors";
 import { getToolBrandMeta, getToolDisplayOrder } from "../domain/toolRegistry";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../components/AgentBrandIcon";
 import {
+  capsuleHide,
   capsuleOpenMainTarget,
   capsuleSetExcludeCapture,
   capsuleSetMode,
@@ -1175,6 +1177,23 @@ export function CapsuleWindow({
               ) : (
                 <Eye className="h-3.5 w-3.5" aria-hidden="true" />
               )}
+            </button>
+            <button
+              type="button"
+              aria-label={t("cockpit.capsule.hideTitle")}
+              title={t("cockpit.capsule.hideTitle")}
+              onClick={() => {
+                if (isTauri) {
+                  void capsuleHide().catch((err) => {
+                    setErrorMsg(localizeBackendError(String(err)));
+                  });
+                } else {
+                  void collapseToEdge();
+                }
+              }}
+              className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            >
+              <MonitorOff className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
             <button
               type="button"

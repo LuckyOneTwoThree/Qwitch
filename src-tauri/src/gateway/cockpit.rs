@@ -559,6 +559,28 @@ fn pool_disabled_models(pool: &AccountPool) -> HashSet<&str> {
         .collect()
 }
 
+/// 汇总启用方案中受「跳过桌面端活跃账号」约束、需要探测桌面客户端运行态的出口工具 ID。
+/// 胶囊快照与 `cockpit_quick_switch` 校验复用同一套探测口径，避免把真实可用的活跃账号误跳过。
+pub fn active_desktop_client_tool_ids(pools: &[AccountPool]) -> HashSet<String> {
+    let mut tools = HashSet::new();
+    for pool in pools
+        .iter()
+        .filter(|p| p.enabled && p.skip_active_client_account)
+    {
+        for m in &pool.members {
+            if m.enabled
+                && m.is_active_on_client.unwrap_or(false)
+                && !crate::plugins::registry::global_egress_concurrent_with_desktop_client(
+                    &m.tool_id,
+                )
+            {
+                tools.insert(m.tool_id.clone());
+            }
+        }
+    }
+    tools
+}
+
 fn member_has_active_model(m: &PoolMember, disabled_models: &HashSet<&str>) -> bool {
     m.enabled
         && m.supported_models
@@ -577,6 +599,12 @@ fn pool_urgency_rank(
     let mut worst = CockpitHealthLevel::Idle;
     for m in &pool.members {
         if !member_has_active_model(m, &disabled_models) {
+            continue;
+        }
+        if matches!(
+            m.account_status.as_deref(),
+            Some("disabled") | Some("expired") | Some("risk_paused")
+        ) {
             continue;
         }
         let acc = accounts_by_id.get(m.account_id.as_str()).copied();
@@ -1839,6 +1867,177 @@ mod tests {
             90,
             now
         ));
+    }
+
+    #[test]
+    fn active_desktop_client_tools_respects_pool_switch_member_flags_and_capability() {
+        fn member(id: &str, tool_id: &str, active: bool, enabled: bool) -> PoolMember {
+            PoolMember {
+                id: id.into(),
+                account_id: format!("acc-{id}"),
+                tool_id: tool_id.into(),
+                label: id.into(),
+                uid_masked: "u***".into(),
+                supported_models: vec!["gpt-5".into()],
+                tier: MemberTier::T1Primary,
+                channel: crate::domain::UpstreamChannel::RustNative,
+                enabled,
+                priority: 0,
+                quota_percent: 50,
+                quota_text: "50%".into(),
+                quota_sort_value: 50.0,
+                cooldown_until_ms: None,
+                is_active_on_client: Some(active),
+                account_status: Some("active".into()),
+                code_arts_mode: None,
+                last_latency_ms: None,
+            }
+        }
+        fn pool(id: &str, enabled: bool, skip: bool, members: Vec<PoolMember>) -> AccountPool {
+            AccountPool {
+                id: id.into(),
+                slug: id.into(),
+                name: id.into(),
+                description: String::new(),
+                scene_tag: "coding".into(),
+                enabled,
+                strategy: PoolStrategy::Order,
+                affinity_mode: AffinityMode::Session,
+                skip_active_client_account: skip,
+                cooldown_seconds: 60,
+                auto_refresh_on_401: true,
+                fallback_api_key_enabled: false,
+                model_policies: Vec::new(),
+                members,
+                today_requests: 0,
+                today_failovers: 0,
+                cache_hit_rate: 0,
+                created_at: "2026-12-01T00:00:00Z".into(),
+            }
+        }
+        let pools = vec![
+            pool(
+                "p1",
+                true,
+                true,
+                vec![
+                    member("m1", "trae_cn", true, true),
+                    // 具备并发能力，不受跳过约束
+                    member("m2", "github_copilot", true, true),
+                    member("m3", "workbuddy", true, true),
+                    member("m4", "trae_cn", false, true),
+                    member("m5", "claude_sub", true, false),
+                ],
+            ),
+            // 未开启跳过开关的方案不参与探测
+            pool(
+                "p2",
+                true,
+                false,
+                vec![member("m6", "workbuddy_ai", true, true)],
+            ),
+            // 已停用方案不参与探测
+            pool(
+                "p3",
+                false,
+                true,
+                vec![member("m7", "minimax_code_cn", true, true)],
+            ),
+        ];
+        let tools = active_desktop_client_tool_ids(&pools);
+        assert_eq!(
+            tools,
+            HashSet::from(["trae_cn".to_string(), "workbuddy".to_string()])
+        );
+    }
+
+    #[test]
+    fn urgency_rank_ignores_expired_or_disabled_members_like_bottleneck() {
+        let now_ms = 1_766_300_000_000_i64;
+        let mut member = PoolMember {
+            id: "m1".into(),
+            account_id: "a1".into(),
+            tool_id: "trae_cn".into(),
+            label: "A1".into(),
+            uid_masked: "u***".into(),
+            supported_models: vec!["gpt-5".into()],
+            tier: MemberTier::T1Primary,
+            channel: crate::domain::UpstreamChannel::RustNative,
+            enabled: true,
+            priority: 0,
+            quota_percent: 5,
+            quota_text: "5%".into(),
+            quota_sort_value: 5.0,
+            cooldown_until_ms: None,
+            is_active_on_client: Some(false),
+            account_status: Some("expired".into()),
+            code_arts_mode: None,
+            last_latency_ms: None,
+        };
+        let mut pool = AccountPool {
+            id: "p1".into(),
+            slug: "p1".into(),
+            name: "P1".into(),
+            description: String::new(),
+            scene_tag: "coding".into(),
+            enabled: true,
+            strategy: PoolStrategy::Order,
+            affinity_mode: AffinityMode::Session,
+            skip_active_client_account: false,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: true,
+            fallback_api_key_enabled: false,
+            model_policies: Vec::new(),
+            members: vec![member.clone()],
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: "2026-12-01T00:00:00Z".into(),
+        };
+        let account = make_account(
+            "a1",
+            "trae_cn",
+            "A1",
+            vec![make_bucket("5h", 5.0, 100.0, None, true)],
+        );
+        let accounts_by_id: HashMap<&str, &AccountSummary> = HashMap::from([("a1", &account)]);
+        let cooldowns = HashMap::new();
+        let overrides = HashMap::new();
+        let failures = HashMap::new();
+        let traffic = HashMap::new();
+        let models = HashMap::new();
+        let activity = HashMap::new();
+        let paused = HashSet::new();
+        let rt = CockpitRuntimeView {
+            gateway_running: true,
+            gateway_port: 8187,
+            cooldowns: &cooldowns,
+            manual_overrides: &overrides,
+            in_flight: &[],
+            paused_agents: &paused,
+            consecutive_failures: &failures,
+            recent_pool_traffic: &traffic,
+            recent_model_by_pool: &models,
+            recent_agent_activity: &activity,
+            active_alerts: &[],
+            selected_pool_id: None,
+            selected_agent_id: None,
+            running_clients: None,
+            running_agents: None,
+            fallback_agent_speeds: None,
+        };
+
+        assert_eq!(
+            pool_urgency_rank(&pool, &accounts_by_id, &rt, now_ms, 20),
+            CockpitHealthLevel::Idle
+        );
+
+        member.account_status = Some("active".into());
+        pool.members = vec![member];
+        assert_eq!(
+            pool_urgency_rank(&pool, &accounts_by_id, &rt, now_ms, 20),
+            CockpitHealthLevel::Warn
+        );
     }
 
     #[test]

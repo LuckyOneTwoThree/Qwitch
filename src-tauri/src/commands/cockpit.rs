@@ -37,8 +37,15 @@ pub async fn cockpit_quick_switch(
             .find(|p| p.id == pool_id)
             .ok_or_else(|| "ERR_COCKPIT_OVERRIDE_INVALID_CANDIDATE".to_string())?;
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let eligible =
-            collect_same_model_alternatives(pool, &model_id, "", &cooldowns, now_ms, None);
+        let running_clients = gateway.running_clients_for_pool_sync(pool);
+        let eligible = collect_same_model_alternatives(
+            pool,
+            &model_id,
+            "",
+            &cooldowns,
+            now_ms,
+            Some(&running_clients),
+        );
         if !eligible.iter().any(|m| m.account_id == target_account_id) {
             return Err("ERR_COCKPIT_OVERRIDE_INVALID_CANDIDATE".to_string());
         }

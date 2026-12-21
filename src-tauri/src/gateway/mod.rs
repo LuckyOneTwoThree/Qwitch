@@ -490,10 +490,8 @@ impl GatewayRuntime {
         &self,
         pool: &AccountPool,
     ) -> std::collections::HashSet<String> {
-        use crate::platform::{NativePlatformHost, PlatformHost};
-        let mut result = std::collections::HashSet::new();
         if !pool.skip_active_client_account {
-            return result;
+            return std::collections::HashSet::new();
         }
         let target_tools: std::collections::HashSet<String> = pool
             .members
@@ -507,6 +505,16 @@ impl GatewayRuntime {
             })
             .map(|m| m.tool_id.clone())
             .collect();
+        self.running_clients_for_tools_sync(target_tools)
+    }
+
+    /// 批量同步探测指定出口工具的桌面客户端运行态（5s 缓存）。
+    fn running_clients_for_tools_sync(
+        &self,
+        target_tools: std::collections::HashSet<String>,
+    ) -> std::collections::HashSet<String> {
+        use crate::platform::{NativePlatformHost, PlatformHost};
+        let mut result = std::collections::HashSet::new();
         let now_ms = chrono::Utc::now().timestamp_millis();
         for tid in target_tools {
             let cached = {
@@ -1177,6 +1185,12 @@ impl GatewayRuntime {
                 set
             }
         };
+        let desktop_active_tools = cockpit::active_desktop_client_tool_ids(&pools);
+        let running_client_tools = if desktop_active_tools.is_empty() {
+            std::collections::HashSet::new()
+        } else {
+            self.running_clients_for_tools_sync(desktop_active_tools)
+        };
         let rt_view = cockpit::CockpitRuntimeView {
             gateway_running,
             gateway_port,
@@ -1191,7 +1205,7 @@ impl GatewayRuntime {
             active_alerts: &active_alerts,
             selected_pool_id: selected_pool_id.as_deref(),
             selected_agent_id: selected_agent_id.as_deref(),
-            running_clients: None,
+            running_clients: Some(&running_client_tools),
             running_agents: Some(&running_agents),
             fallback_agent_speeds: Some(&fallback_agent_speeds),
         };

@@ -83,6 +83,14 @@ function compactQuota(text?: string | null): string | null {
   return trimmed.length > 12 ? `${trimmed.slice(0, 12)}…` : trimmed;
 }
 
+function formatModelDisplayName(modelId: string): string {
+  const slashIdx = modelId.indexOf("/");
+  if (slashIdx > 0 && slashIdx < modelId.length - 1) {
+    return modelId.slice(slashIdx + 1);
+  }
+  return modelId;
+}
+
 export interface CapsuleWindowProps {
   initialSnapshot?: CockpitSnapshot | null;
   initialMode?: CapsuleMode;
@@ -928,7 +936,9 @@ export function CapsuleWindow({
                           )}
                           <span className="truncate">
                             {agent.activeAccountLabel ?? agent.activePoolName ?? "--"}
-                            {agent.activeModelId ? ` · ${agent.activeModelId}` : ""}
+                            {agent.activeModelId
+                              ? ` · ${formatModelDisplayName(agent.activeModelId)}`
+                              : ""}
                           </span>
                         </div>
                       </div>
@@ -984,15 +994,22 @@ export function CapsuleWindow({
           {focusedAgent && (
             <>
               <div className="space-y-2 rounded-xl border border-zinc-200/80 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900">
-                <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
-                  <span>{t("cockpit.capsule.currentRouteTitle")}</span>
-                  {(focusedAgent.activeModelId ?? heroBottleneck?.modelId) && (
-                    <span className="truncate font-mono normal-case text-zinc-600 dark:text-zinc-300">
-                      {t("cockpit.capsule.modelLabel", {
-                        model: (focusedAgent.activeModelId ?? heroBottleneck?.modelId)!,
-                      })}
-                    </span>
-                  )}
+                <div className="flex items-center justify-between gap-2 text-[10px] font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                  <span className="shrink-0 whitespace-nowrap">
+                    {t("cockpit.capsule.currentRouteTitle")}
+                  </span>
+                  {(() => {
+                    const rawModel = heroBottleneck?.modelId ?? focusedAgent.activeModelId;
+                    if (!rawModel) return null;
+                    return (
+                      <span
+                        title={rawModel}
+                        className="min-w-0 truncate rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] normal-case text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                      >
+                        {formatModelDisplayName(rawModel)}
+                      </span>
+                    );
+                  })()}
                 </div>
 
                 {heroBottleneck ? (

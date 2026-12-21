@@ -95,6 +95,19 @@ fn is_fallback_api_key_member(m: &PoolMember) -> bool {
     crate::domain::is_fallback_api_key_member(&m.tool_id, m.tier)
 }
 
+/// 判断号池成员是否匹配目标模型（兼容 `tool_id/model` 作用域前缀）。
+pub fn member_matches_model(m: &PoolMember, target_model: &str) -> bool {
+    let (scoped_tid, bare_target) = crate::domain::split_scoped_model_id(target_model);
+    if let Some(tid) = scoped_tid {
+        if m.tool_id != tid {
+            return false;
+        }
+    }
+    m.supported_models
+        .iter()
+        .any(|id| id == target_model || crate::domain::split_scoped_model_id(id).1 == bare_target)
+}
+
 fn collect_for_model(
     pool: &AccountPool,
     target_model: &str,
@@ -107,17 +120,9 @@ fn collect_for_model(
     let mut t1 = Vec::new();
     let mut t2 = Vec::new();
     let mut t3 = Vec::new();
-    let (scoped_tid, bare_target) = crate::domain::split_scoped_model_id(target_model);
 
     for m in &pool.members {
-        if let Some(tid) = scoped_tid {
-            if m.tool_id != tid {
-                continue;
-            }
-        }
-        if !m.supported_models.iter().any(|id| {
-            id == target_model || crate::domain::split_scoped_model_id(id).1 == bare_target
-        }) {
+        if !member_matches_model(m, target_model) {
             continue;
         }
         if !m.enabled {

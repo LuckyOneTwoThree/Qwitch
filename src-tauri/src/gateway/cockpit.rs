@@ -12,7 +12,7 @@ use crate::domain::{
     AccountPool, AccountStatus, AccountSummary, AgentBindingStatus, AppSettingsDto, ClaimStatus,
     MemberTier, PoolMember, QuotaBucket, QuotaSnapshot,
 };
-use crate::gateway::scheduler::collect_same_model_alternatives;
+use crate::gateway::scheduler::{collect_same_model_alternatives, member_matches_model};
 use crate::scheduler::AntiRiskScheduler;
 use crate::storage::pools::StoredAgentBinding;
 use crate::storage::QwitchDatabase;
@@ -547,17 +547,28 @@ fn pool_urgency_rank(
     worst
 }
 
-fn pick_model_for_pool(pool: &AccountPool, rt: &CockpitRuntimeView<'_>) -> Option<String> {
+fn pick_model_for_pool(
+    pool: &AccountPool,
+    bindings: &[StoredAgentBinding],
+    rt: &CockpitRuntimeView<'_>,
+) -> Option<String> {
     if let Some(req) = rt.in_flight.iter().find(|r| r.pool_id == pool.id) {
         return Some(req.model.clone());
     }
     if let Some(m) = rt.recent_model_by_pool.get(&pool.id) {
         return Some(m.clone());
     }
-    pool.members
-        .iter()
-        .find(|m| m.enabled)
-        .and_then(|m| m.supported_models.first().cloned())
+    let prefix = format!("{}::", pool.id);
+    for b in bindings {
+        if let Some(key) = b.default_model_key.as_deref() {
+            if let Some(model) = key.strip_prefix(&prefix) {
+                if !model.trim().is_empty() {
+                    return Some(model.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 fn member_to_quick_switch(
@@ -650,8 +661,8 @@ pub fn compute_cockpit_snapshot(
 
     let mut health_level = CockpitHealthLevel::Idle;
     let bottleneck: Option<BottleneckSummary> = if let Some(pool) = selected_pool {
-        let model_id = pick_model_for_pool(pool, rt);
-        let candidate_members: Vec<&PoolMember> = pool
+        let mut model_id = pick_model_for_pool(pool, bindings, rt);
+        let all_enabled_members: Vec<&PoolMember> = pool
             .members
             .iter()
             .filter(|m| m.enabled)
@@ -662,6 +673,21 @@ pub fn compute_cockpit_snapshot(
                 )
             })
             .collect();
+        let candidate_members: Vec<&PoolMember> = if let Some(mid) = model_id.as_deref() {
+            let matched: Vec<&PoolMember> = all_enabled_members
+                .iter()
+                .copied()
+                .filter(|m| member_matches_model(m, mid))
+                .collect();
+            if matched.is_empty() {
+                model_id = None;
+                all_enabled_members
+            } else {
+                matched
+            }
+        } else {
+            all_enabled_members
+        };
 
         let scored = candidate_members.into_iter().map(|m| {
             let acc = accounts_by_id.get(m.account_id.as_str()).copied();
@@ -700,7 +726,8 @@ pub fn compute_cockpit_snapshot(
 
         if let Some((m, acc, bucket, fails, cool, lvl)) = picked {
             health_level = lvl;
-            let same_model_alternatives = if let Some(mid) = model_id.as_deref() {
+            let effective_model_id = model_id.or_else(|| m.supported_models.first().cloned());
+            let same_model_alternatives = if let Some(mid) = effective_model_id.as_deref() {
                 collect_same_model_alternatives(
                     pool,
                     mid,
@@ -718,7 +745,7 @@ pub fn compute_cockpit_snapshot(
             Some(BottleneckSummary {
                 pool_id: Some(pool.id.clone()),
                 pool_name: Some(pool.name.clone()),
-                model_id,
+                model_id: effective_model_id,
                 account_id: m.account_id.clone(),
                 tool_id: m.tool_id.clone(),
                 account_label: m.label.clone(),
@@ -1016,7 +1043,7 @@ pub fn compute_cockpit_snapshot(
                 .and_then(|pid| pools_by_id.get(pid))
                 .copied()
             {
-                let tightest = pool
+                let enabled_members: Vec<&PoolMember> = pool
                     .members
                     .iter()
                     .filter(|m| m.enabled)
@@ -1026,40 +1053,55 @@ pub fn compute_cockpit_snapshot(
                             Some("disabled") | Some("expired") | Some("risk_paused")
                         )
                     })
-                    .max_by(|a, b| {
-                        let ba = pick_account_bottleneck_bucket(
-                            accounts_by_id
-                                .get(a.account_id.as_str())
-                                .and_then(|acc| acc.latest_quota.as_ref()),
-                        );
-                        let bb = pick_account_bottleneck_bucket(
-                            accounts_by_id
-                                .get(b.account_id.as_str())
-                                .and_then(|acc| acc.latest_quota.as_ref()),
-                        );
-                        let la = account_health_level(
-                            &ba,
-                            effective_failure_count(rt.consecutive_failures, &a.account_id, now_ms),
-                            rt.cooldowns.get(&a.account_id).copied(),
-                            now_ms,
-                            threshold_pct,
-                        );
-                        let lb = account_health_level(
-                            &bb,
-                            effective_failure_count(rt.consecutive_failures, &b.account_id, now_ms),
-                            rt.cooldowns.get(&b.account_id).copied(),
-                            now_ms,
-                            threshold_pct,
-                        );
-                        la.cmp(&lb).then_with(|| {
-                            match (ba.remaining_percent, bb.remaining_percent) {
-                                (Some(pa), Some(pb)) => pb.cmp(&pa),
-                                (Some(_), None) => std::cmp::Ordering::Greater,
-                                (None, Some(_)) => std::cmp::Ordering::Less,
-                                (None, None) => std::cmp::Ordering::Equal,
-                            }
+                    .collect();
+                let scoped_members: Vec<&PoolMember> = if let Some(mid) = active_model_id.as_deref()
+                {
+                    let matched: Vec<&PoolMember> = enabled_members
+                        .iter()
+                        .copied()
+                        .filter(|m| member_matches_model(m, mid))
+                        .collect();
+                    if matched.is_empty() {
+                        enabled_members
+                    } else {
+                        matched
+                    }
+                } else {
+                    enabled_members
+                };
+                let tightest = scoped_members.into_iter().max_by(|a, b| {
+                    let ba = pick_account_bottleneck_bucket(
+                        accounts_by_id
+                            .get(a.account_id.as_str())
+                            .and_then(|acc| acc.latest_quota.as_ref()),
+                    );
+                    let bb = pick_account_bottleneck_bucket(
+                        accounts_by_id
+                            .get(b.account_id.as_str())
+                            .and_then(|acc| acc.latest_quota.as_ref()),
+                    );
+                    let la = account_health_level(
+                        &ba,
+                        effective_failure_count(rt.consecutive_failures, &a.account_id, now_ms),
+                        rt.cooldowns.get(&a.account_id).copied(),
+                        now_ms,
+                        threshold_pct,
+                    );
+                    let lb = account_health_level(
+                        &bb,
+                        effective_failure_count(rt.consecutive_failures, &b.account_id, now_ms),
+                        rt.cooldowns.get(&b.account_id).copied(),
+                        now_ms,
+                        threshold_pct,
+                    );
+                    la.cmp(&lb)
+                        .then_with(|| match (ba.remaining_percent, bb.remaining_percent) {
+                            (Some(pa), Some(pb)) => pb.cmp(&pa),
+                            (Some(_), None) => std::cmp::Ordering::Greater,
+                            (None, Some(_)) => std::cmp::Ordering::Less,
+                            (None, None) => std::cmp::Ordering::Equal,
                         })
-                    });
+                });
                 if let Some(m) = tightest {
                     (
                         Some(m.account_id.clone()),
@@ -1795,5 +1837,152 @@ mod tests {
             snap.connected_agents[3].active_model_id.as_deref(),
             Some("gpt-5")
         );
+    }
+
+    #[test]
+    fn bottleneck_and_alternatives_stay_scoped_to_active_model_provider() {
+        let now_ms = 1_766_300_000_000_i64;
+        let pool = AccountPool {
+            id: "p1".into(),
+            slug: "coding".into(),
+            name: "Coding".into(),
+            description: String::new(),
+            scene_tag: "coding".into(),
+            enabled: true,
+            strategy: PoolStrategy::Order,
+            affinity_mode: AffinityMode::Session,
+            skip_active_client_account: false,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: true,
+            fallback_api_key_enabled: false,
+            model_policies: Vec::new(),
+            members: vec![
+                PoolMember {
+                    id: "m_trae".into(),
+                    account_id: "trae-1".into(),
+                    tool_id: "trae_cn".into(),
+                    label: "Trae-Main".into(),
+                    uid_masked: "u***".into(),
+                    supported_models: vec!["trae_cn/glm-4.6".into()],
+                    tier: MemberTier::T1Primary,
+                    channel: crate::domain::UpstreamChannel::RustNative,
+                    enabled: true,
+                    priority: 0,
+                    quota_percent: 14,
+                    quota_text: "14%".into(),
+                    quota_sort_value: 14.0,
+                    cooldown_until_ms: None,
+                    is_active_on_client: Some(false),
+                    account_status: Some("active".into()),
+                    code_arts_mode: None,
+                    last_latency_ms: None,
+                },
+                PoolMember {
+                    id: "m_mm_1".into(),
+                    account_id: "mm-1".into(),
+                    tool_id: "minimax_code_cn".into(),
+                    label: "MM-Main".into(),
+                    uid_masked: "u***".into(),
+                    supported_models: vec!["minimax_code_cn/minimax-m3.1-flash".into()],
+                    tier: MemberTier::T1Primary,
+                    channel: crate::domain::UpstreamChannel::RustNative,
+                    enabled: true,
+                    priority: 1,
+                    quota_percent: 33,
+                    quota_text: "33%".into(),
+                    quota_sort_value: 33.0,
+                    cooldown_until_ms: None,
+                    is_active_on_client: Some(false),
+                    account_status: Some("active".into()),
+                    code_arts_mode: None,
+                    last_latency_ms: None,
+                },
+                PoolMember {
+                    id: "m_mm_2".into(),
+                    account_id: "mm-2".into(),
+                    tool_id: "minimax_code_cn".into(),
+                    label: "MM-Backup".into(),
+                    uid_masked: "u***".into(),
+                    supported_models: vec!["minimax_code_cn/minimax-m3.1-flash".into()],
+                    tier: MemberTier::T2Backup,
+                    channel: crate::domain::UpstreamChannel::RustNative,
+                    enabled: true,
+                    priority: 2,
+                    quota_percent: 100,
+                    quota_text: "100%".into(),
+                    quota_sort_value: 100.0,
+                    cooldown_until_ms: None,
+                    is_active_on_client: Some(false),
+                    account_status: Some("active".into()),
+                    code_arts_mode: None,
+                    last_latency_ms: None,
+                },
+            ],
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: "2026-12-01T00:00:00Z".into(),
+        };
+        let accounts = vec![
+            make_account(
+                "trae-1",
+                "trae_cn",
+                "Trae-Main",
+                vec![make_bucket("5h", 14.0, 100.0, None, true)],
+            ),
+            make_account(
+                "mm-1",
+                "minimax_code_cn",
+                "MM-Main",
+                vec![make_bucket("5h", 33.0, 100.0, None, true)],
+            ),
+            make_account(
+                "mm-2",
+                "minimax_code_cn",
+                "MM-Backup",
+                vec![make_bucket("5h", 100.0, 100.0, None, true)],
+            ),
+        ];
+        let cooldowns = HashMap::new();
+        let overrides = HashMap::new();
+        let failures = HashMap::new();
+        let mut traffic = HashMap::new();
+        traffic.insert("p1".into(), now_ms - 1_000);
+        let mut models = HashMap::new();
+        models.insert("p1".into(), "minimax_code_cn/minimax-m3.1-flash".into());
+        let activity = HashMap::new();
+        let paused = HashSet::new();
+        let rt = CockpitRuntimeView {
+            gateway_running: true,
+            gateway_port: 8187,
+            cooldowns: &cooldowns,
+            manual_overrides: &overrides,
+            in_flight: &[],
+            paused_agents: &paused,
+            consecutive_failures: &failures,
+            recent_pool_traffic: &traffic,
+            recent_model_by_pool: &models,
+            recent_agent_activity: &activity,
+            active_alerts: &[],
+            selected_pool_id: Some("p1"),
+            running_clients: None,
+        };
+        let snap = compute_cockpit_snapshot(
+            &[pool],
+            &[],
+            &accounts,
+            &AppSettingsDto::default(),
+            &rt,
+            now_ms,
+        );
+        let bn = snap.bottleneck.expect("bottleneck present");
+        assert_eq!(bn.account_id, "mm-1");
+        assert_eq!(bn.tool_id, "minimax_code_cn");
+        let alt_ids: Vec<&str> = bn
+            .same_model_alternatives
+            .iter()
+            .map(|a| a.account_id.as_str())
+            .collect();
+        assert_eq!(alt_ids, vec!["mm-2"]);
     }
 }

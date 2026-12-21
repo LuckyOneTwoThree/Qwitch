@@ -39,6 +39,33 @@ describe("CockpitActionBanner", () => {
     expect(container.firstChild).toBeNull();
   });
 
+  it("shows the connected agent display name for paused agents and falls back to raw id", () => {
+    const snap: CockpitSnapshot = {
+      healthLevel: "idle",
+      connectedAgents: [
+        {
+          agentId: "claude_code",
+          agentName: "Claude Code",
+          status: "paused",
+          paused: true,
+          inFlightCount: 0,
+          mountedPoolIds: [],
+          activeHasTotal: false,
+        },
+      ],
+      availablePlans: [],
+      activeOverrides: [],
+      inFlightRequests: [],
+      pausedAgents: ["claude_code", "unknown_agent"],
+      miniAccounts: [],
+      activeAlerts: [],
+      generatedAtMs: 1,
+    };
+    renderBanner(snap);
+    expect(screen.getByText("已暂停：Claude Code")).toBeTruthy();
+    expect(screen.getByText("已暂停：unknown_agent")).toBeTruthy();
+  });
+
   it("renders paused agent, recovered override, and low-quota alert actions", async () => {
     const snap: CockpitSnapshot = {
       healthLevel: "warn",

@@ -91,6 +91,10 @@ export function CockpitActionBanner({ initialSnapshot }: { initialSnapshot?: Coc
   const hasAlerts = snapshot.activeAlerts.length > 0;
   if (!hasPaused && !hasOverrides && !hasAlerts) return null;
 
+  const agentDisplayName = (agentId: string): string =>
+    snapshot.connectedAgents?.find((agent) => agent.agentId === agentId)?.agentName ||
+    agentId;
+
   return (
     <section
       role="region"
@@ -105,7 +109,7 @@ export function CockpitActionBanner({ initialSnapshot }: { initialSnapshot?: Coc
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <PauseCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="font-medium">
-              {t("cockpit.banner.pausedLabel", { agent: agentId })}
+              {t("cockpit.banner.pausedLabel", { agent: agentDisplayName(agentId) })}
             </span>
             <span className="text-[11px] opacity-80">{t("cockpit.banner.pausedHint")}</span>
           </div>

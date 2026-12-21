@@ -104,19 +104,13 @@ fn allowed_oauth_hosts(tool_id: &str) -> &'static [&'static str] {
             "weixin.qq.com",
             "work.weixin.qq.com",
             // 国际版登录页的社交登录由 Keycloak iframe 触发整页跳转到第三方 IdP，
-            // 缺了这些域名会在点击 GitHub / Google 等入口时被导航白名单拦截。
+            // 仅放行需要发生顶层导航的登录域；资源域（githubassets/gstatic 等）
+            // 不需要出现在顶层导航白名单里，避免把用户内容域暴露给 OAuth 弹窗。
             "github.com",
-            "githubassets.com",
-            "githubusercontent.com",
             "google.com",
-            "gstatic.com",
-            "googleapis.com",
-            "googleusercontent.com",
             "apple.com",
-            "icloud.com",
             "x.com",
             "twitter.com",
-            "twimg.com",
         ],
         "qoder_cn" => &[
             "qoder.cn",
@@ -2051,6 +2045,21 @@ mod tests {
         ));
         assert!(!is_allowed_oauth_url(
             &"https://github.com.evil.example/login".parse().unwrap(),
+            hosts
+        ));
+        // 资源域 / 用户内容域不进入顶层导航白名单
+        assert!(!is_allowed_oauth_url(
+            &"https://raw.githubusercontent.com/user/repo/main/page.html"
+                .parse()
+                .unwrap(),
+            hosts
+        ));
+        assert!(!is_allowed_oauth_url(
+            &"https://githubassets.com/foo.png".parse().unwrap(),
+            hosts
+        ));
+        assert!(!is_allowed_oauth_url(
+            &"https://accounts.googleusercontent.com/x".parse().unwrap(),
             hosts
         ));
     }

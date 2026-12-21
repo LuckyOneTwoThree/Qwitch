@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
+import { getToolBrandMeta, getToolDisplayOrder } from "../domain/toolRegistry";
 import { AgentBrandIcon, UpstreamMemberIcon } from "../components/AgentBrandIcon";
 import {
   capsuleOpenMainTarget,
@@ -866,6 +867,44 @@ export function CapsuleWindow({
     () => Array.from(new Set(scopedAccounts.map((acc) => acc.toolId))),
     [scopedAccounts]
   );
+
+  const scopedAccountGroups = useMemo(() => {
+    const orderList = getToolDisplayOrder();
+    const orderIndex = new Map(orderList.map((id, idx) => [id, idx]));
+    const map = new Map<string, typeof scopedAccounts>();
+    for (const acc of scopedAccounts) {
+      const bucket = map.get(acc.toolId);
+      if (bucket) {
+        bucket.push(acc);
+      } else {
+        map.set(acc.toolId, [acc]);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([toolId, accounts]) => {
+        const hasClaimable = accounts.some((a) => a.claimStatus === "available");
+        const minRemainingPct = accounts.reduce(
+          (min, a) =>
+            a.hasTotal && a.remainingPercent != null ? Math.min(min, a.remainingPercent) : min,
+          101
+        );
+        return {
+          toolId,
+          toolName: getToolBrandMeta(toolId).name,
+          accounts,
+          hasClaimable,
+          minRemainingPct,
+        };
+      })
+      .sort((a, b) => {
+        if (a.hasClaimable !== b.hasClaimable) return a.hasClaimable ? -1 : 1;
+        if (a.minRemainingPct !== b.minRemainingPct) return a.minRemainingPct - b.minRemainingPct;
+        const oa = orderIndex.get(a.toolId) ?? Number.MAX_SAFE_INTEGER;
+        const ob = orderIndex.get(b.toolId) ?? Number.MAX_SAFE_INTEGER;
+        if (oa !== ob) return oa - ob;
+        return a.toolName.localeCompare(b.toolName);
+      });
+  }, [scopedAccounts]);
 
   // 过滤当前视角相关的 Override / Alert
   const visibleOverrides = useMemo(() => {
@@ -2010,36 +2049,53 @@ export function CapsuleWindow({
                     </span>
                   </button>
                   {showAllAccounts && (
-                    <div className="capsule-expand-in divide-y divide-zinc-200/60 dark:divide-white/[0.05]">
-                      {scopedAccounts.map((acc) => (
+                    <div className="capsule-expand-in divide-y divide-zinc-200/60 dark:divide-white/[0.06]">
+                      {scopedAccountGroups.map((group) => (
                         <div
-                          key={acc.accountId}
-                          className="flex items-center justify-between gap-2 px-2.5 py-1.5"
+                          key={group.toolId}
+                          data-testid={`scoped-account-group-${group.toolId}`}
                         >
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <UpstreamMemberIcon toolId={acc.toolId} size="xs" />
-                            <span className="truncate text-[11px] font-medium text-zinc-700 dark:text-zinc-200">
-                              {acc.label}
+                          <div className="flex items-center justify-between gap-2 bg-zinc-50/80 px-2.5 py-1 dark:bg-white/[0.025]">
+                            <span className="inline-flex min-w-0 items-center gap-1.5">
+                              <UpstreamMemberIcon toolId={group.toolId} size="xs" />
+                              <span className="truncate text-[10px] font-semibold text-zinc-600 dark:text-zinc-300">
+                                {group.toolName}
+                              </span>
+                            </span>
+                            <span className="shrink-0 font-mono text-[10px] tabular-nums text-zinc-400 dark:text-zinc-500">
+                              {group.accounts.length}
                             </span>
                           </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {acc.claimStatus === "available" && (
-                              <button
-                                type="button"
-                                onClick={() => void handleOpenMain({ nav: "accounts" })}
-                                className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0 text-[10px] font-medium text-amber-800 transition-colors hover:bg-amber-200 dark:bg-amber-900/50 dark:text-amber-200 dark:hover:bg-amber-900"
+                          <div className="divide-y divide-zinc-200/40 dark:divide-white/[0.04]">
+                            {group.accounts.map((acc) => (
+                              <div
+                                key={acc.accountId}
+                                className="flex items-center justify-between gap-2 py-1.5 pl-6 pr-2.5"
                               >
-                                <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
-                                {t("cockpit.capsule.claimable")}
-                              </button>
-                            )}
-                            <span
-                              className={`font-mono text-[11px] font-medium tabular-nums ${quotaTextColor(
-                                acc.hasTotal ? acc.remainingPercent : null
-                              )}`}
-                            >
-                              {compactQuota(acc.quotaText) ?? acc.quotaText}
-                            </span>
+                                <span className="truncate text-[11px] font-medium text-zinc-700 dark:text-zinc-200">
+                                  {acc.label}
+                                </span>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  {acc.claimStatus === "available" && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleOpenMain({ nav: "accounts" })}
+                                      className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0 text-[10px] font-medium text-amber-800 transition-colors hover:bg-amber-200 dark:bg-amber-900/50 dark:text-amber-200 dark:hover:bg-amber-900"
+                                    >
+                                      <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
+                                      {t("cockpit.capsule.claimable")}
+                                    </button>
+                                  )}
+                                  <span
+                                    className={`font-mono text-[11px] font-medium tabular-nums ${quotaTextColor(
+                                      acc.hasTotal ? acc.remainingPercent : null
+                                    )}`}
+                                  >
+                                    {compactQuota(acc.quotaText) ?? acc.quotaText}
+                                  </span>
+                                </div>
+                              </div>
+                            ))}
                           </div>
                         </div>
                       ))}

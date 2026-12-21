@@ -456,6 +456,19 @@ describe("CapsuleWindow", () => {
       miniAccounts: [
         ...base.miniAccounts,
         {
+          accountId: "acc-trae-backup",
+          toolId: "trae_cn",
+          label: "Backup-A2",
+          status: "active",
+          hasTotal: true,
+          remainingPercent: 85,
+          quotaText: "85%",
+          resetAt: null,
+          fetchedAt: null,
+          claimStatus: "claimed",
+          poolIds: ["pool-1"],
+        },
+        {
           accountId: "acc-unpooled-empty",
           toolId: "trae_cn",
           label: "Unpooled-Empty-Acc",
@@ -507,10 +520,16 @@ describe("CapsuleWindow", () => {
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
 
-    // Still only 1 progressbar (no bars on compact rows), Lobster-Balance visible,
+    // Still only 1 progressbar (no bars on compact rows), accounts grouped by provider,
     // OtherPlan-Acc and unpooled accounts strictly excluded.
     expect(screen.getAllByRole("progressbar")).toHaveLength(1);
-    expect(screen.getByText("4200 pts")).toBeTruthy();
+    const lobsterGroup = screen.getByTestId("scoped-account-group-lobsterai");
+    const traeGroup = screen.getByTestId("scoped-account-group-trae_cn");
+    expect(lobsterGroup.textContent).toContain("Lobster-Balance");
+    expect(lobsterGroup.textContent).toContain("4200 pts");
+    expect(traeGroup.textContent).toContain("Backup-A2");
+    expect(traeGroup.textContent).toContain("85%");
+    expect(traeGroup.textContent).not.toContain("OtherPlan-Acc");
     expect(screen.queryByText("OtherPlan-Acc")).toBeNull();
     expect(screen.queryByText("Unpooled-Empty-Acc")).toBeNull();
     expect(screen.queryByText("Unpooled-Missing-Acc")).toBeNull();

@@ -1,7 +1,7 @@
 # Qwitch 额度常驻感知与网关驾驶舱：需求与技术设计
 
 > **文档状态**：现行（M1 与 M2 已实现，2026-12-21）
-> **基线代码版本**：`v0.12.3`（`SCHEMA_VERSION` 见 `src-tauri/src/storage/mod.rs`，`tauri v2`）
+> **基线代码版本**：`v0.13.0`（`SCHEMA_VERSION` 见 `src-tauri/src/storage/mod.rs`，`tauri v2`）
 > **关联文档**：`docs/POOL_GATEWAY_DESIGN.md`、`docs/ARCHITECTURE.md`、`docs/UI_SYSTEM.md`、`docs/I18N_GUIDE.md`
 
 ---

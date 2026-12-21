@@ -6,7 +6,7 @@
 
 ### Local-First AI Subscription Vault & Multi-Agent Gateway.
 
-Track 5h/7d & monthly quotas, switch desktop/CLI logins safely, and route subscriptions + API keys with automatic 429 failover to Claude Code CLI, Codex, OpenCode, MiniMax Code, and Zed.<br>
+Track 5h/7d & monthly quotas, switch desktop/CLI logins safely, keep an eye on bottlenecks & live throughput with an optional floating cockpit, and route subscriptions + API keys with automatic 429 failover to Claude Code CLI, Codex, OpenCode, MiniMax Code, and Zed.<br>
 Accounts, credentials, usage metrics, and logs stay on your machine—encrypted locally, never uploaded to the cloud.
 
 [![Release](https://img.shields.io/github/v/release/LuckyOneTwoThree/Qwitch?label=release&color=111111)](https://github.com/LuckyOneTwoThree/Qwitch/releases/latest)
@@ -52,6 +52,7 @@ Qwitch brings multi-tool account assets, a local multi-protocol gateway, and Age
 
 - **Local Vault**: Accounts, AES-256-GCM encrypted credentials, quota snapshots, usage metrics, and action logs live in local SQLite; the master key prefers your OS keychain, with encrypted full-asset backup and cross-machine migration.
 - **Local Gateway**: Listens only on `127.0.0.1:8187` (off by default), translates bidirectionally between OpenAI Chat, OpenAI Responses, and Anthropic Messages with long-stream keepalive, and routes via per-tool pools with per-agent tokens—never silently substituting tools or swapping models.
+- **Floating Cockpit**: An optional edge handle + drawer cockpit (off by default) that shows the current bottleneck outlet, live per-Agent speed, and in-flight state at a glance, with in-place same-model quick switching, Agent pause, and gateway toggle.
 - **Agent Wiring**: Writes config transactionally for built-in desktop/CLI Agents (Claude Code CLI, Codex CLI & Desktop, OpenCode, Claude Desktop, DeepSeek Harness, MiMo Code, MiniMax Code, ZCode, Hermes Agent) plus declarative plugins (e.g. Zed, Qoder) with encrypted backups, post-write self-checks, and clean restore.
 - **Plugin Architecture V2**: Built-in subscription tools and built-in Agents share one manifest and compatibility engine and can be added, disabled, removed, or reordered in the Plugin Center; external plugins (directory / `.zip` / declarative `.json`) stay disabled by default.
 
@@ -109,6 +110,15 @@ Desktop switching is transactional: stop client → encrypt & back up current se
   <br><sub>Gateway pipeline · Inbound auth, 3-protocol IR bridge, pool selection, and automated 429 / 401 / 5xx recovery</sub>
 </p>
 
+### Floating Capsule Cockpit (Quota Awareness at a Glance)
+
+- **Off by default, opt-in**: Enable it under **Settings → General → Desktop & startup → Floating cockpit** and an edge handle appears on screen; single-click opens the drawer, while `Esc`, focus loss, or clicking the transparent backdrop collapses it. Supports snapping to the nearest left/right edge and clamping to the active monitor's work area (resets when a monitor disconnects).
+- **Pinned always-on mode**: Pin the drawer and drag it freely; its position persists across restarts, stays above all Spaces and full-screen apps without stealing focus from the main window, and returns to the edge handle when unpinned.
+- **At-a-glance awareness**: Shows gateway status with a one-click start/stop control, the focused Agent's bottleneck outlet (remaining quota, reset time, data timestamp), per-Agent measured output speed (`tok/s` and time to first token), and in-flight request count—scoped to the active routing plan and a single outlet, never aggregating percentages across tools.
+- **One-step actions**: Manual same-model quick switch and one-click restore default (runtime override without touching pool config); pause/resume an Agent and abort its in-flight SSE stream (session-only, no local client config writes); switch-back hints after the original account recovers; claimable badges jump to the matching accounts view in the main window.
+- **Expanded overview**: Other accounts in the same plan are grouped by provider and collapsed by default, with claimable markers; when multiple Agents are active you can focus one or view all, with idle Agents tucked into a collapsible section.
+- **Privacy & restraint**: Content protection (`set_content_protected`) hides the capsule from screen share/capture, and meeting mode temporarily hides both windows (restore from the tray menu); disabling the feature destroys both windows to release memory. The always-on surface only shows cached quota snapshots with their timestamps—**no default background polling**; low-quota / recovery / upstream-error notifications are off by default and can be enabled with a threshold under **Settings → Automation & Logs**.
+
 ### Agent Wiring & Restore
 
 - **Model plans**: Select models per tool, set defaults and priority order, and copy/sync plans across subscriptions.
@@ -164,7 +174,7 @@ Export and import full-asset encrypted `.qwitch-backup` archives from **Settings
 
 ### System Tray
 
-Closing the main window minimizes to the system tray by default. Left-click opens the popover; right-click opens the native menu. The popover has two tabs—**Accounts & Check-in** (check quotas, claim, switch) and **Agent Wiring** (gateway status, start/stop, hot-switch models, fix drift, launch/restart client, or unbind).
+Closing the main window minimizes to the system tray by default. Left-click opens the popover; right-click opens the native menu. The popover has two tabs—**Accounts & Check-in** (check quotas, claim, switch) and **Agent Wiring** (gateway status, start/stop, hot-switch models, fix drift, launch/restart client, or unbind). The right-click menu can open the main panel, Agent Wiring, toggle the gateway, or quit; once the floating cockpit is enabled it also offers **Show / Hide Floating Capsule** (also the restore path after meeting-mode hide).
 
 | Accounts & Check-in (Light) | Accounts & Check-in (Dark) | Agent Wiring (Dark) |
 | :---: | :---: | :---: |
@@ -172,11 +182,11 @@ Closing the main window minimizes to the system tray by default. Left-click open
 
 ### Settings & Environment
 
-Organized into 5 tabs (**General**, **Automation**, **Client Environment**, **Plugins**, **About & Updates**) with clear instant-effect vs. explicit-save badges: language (Simplified Chinese / Traditional Chinese / English / Follow System—covering UI, 604 structured backend error codes, audit logs, native tray menu, and OS dialogs), theme, close behavior, launch at login, encrypted backup & migration, gateway port, auto-refresh, auto check-in (dedicated Danger Zone confirmation), log retention, custom client paths, Plugin Center, and updates. Changing the gateway port checks port availability first and syncs all wired Agents.
+Organized into 5 tabs (**General**, **Automation & Logs**, **Client Environment**, **Plugins**, **About & Updates**) with clear instant-effect vs. explicit-save badges: language (Simplified Chinese / Traditional Chinese / English / Follow System—covering UI, structured backend error codes (see `docs/ERROR_CODES.md`), audit logs, tray, and OS dialogs), theme, close behavior, floating cockpit (enable + content protection), launch at login, encrypted backup & migration, gateway port, auto-refresh, low-quota alerts & cockpit notifications (toggle and 5%–50% threshold), auto check-in (dedicated Danger Zone confirmation), log retention, custom client paths, Plugin Center, and updates. Changing the gateway port checks port availability first and syncs all wired Agents.
 
 <p align="center">
-  <img src="docs/assets/screenshots/settings-dark.png?v=3" alt="Settings & Environment: General & Appearance section with theme, language, and close-window behavior" />
-  <br><sub>Settings &amp; Environment · Five sections (General, Automation, Client Environment, Plugins, About &amp; Updates); shown: General &amp; Appearance</sub>
+  <img src="docs/assets/screenshots/settings-dark.png?v=3" alt="Settings & Environment: General section with theme, language, and close-window behavior" />
+  <br><sub>Settings &amp; Environment · Five sections (General, Automation &amp; Logs, Client Environment, Plugins, About &amp; Updates); shown: General</sub>
 </p>
 
 <details>
@@ -374,7 +384,7 @@ npm run tauri dev    # Desktop app dev mode
 npm run build        # Type check + production bundle
 npm run lint         # ESLint (--max-warnings=0)
 npm test             # Frontend unit, i18n & component tests
-npm run audit:i18n   # Trilingual dictionary & 604 error-code consistency audit
+npm run audit:i18n   # Trilingual dictionary & error-code consistency audit
 npm run audit:ui     # UI system & design token audit
 npm run verify       # Run build + lint + test + audit:ui + audit:i18n
 cd src-tauri && cargo test   # Backend unit & ACL integration tests
@@ -403,7 +413,7 @@ Qwitch/
 │  ├─ components/            # Account ledger & drawer, onboarding/, usage/, backup/, Plugin Center, ui/
 │  ├─ context/               # Accounts / API assets / Logs / Settings / Feedback / Pool gateway workspace
 │  ├─ domain/                # Stats & tool registry
-│  ├─ i18n/                  # Trilingual engine & dictionaries (zh-CN / zh-TW / en, incl. 604 error codes)
+│  ├─ i18n/                  # Trilingual engine & dictionaries (zh-CN / zh-TW / en, incl. backend error-code mappings)
 │  └─ data/                  # Browser dev mock
 ├─ src-tauri/                # Rust backend
 │  └─ src/
@@ -444,11 +454,13 @@ Every backend IPC command is declared in `lib.rs` (`generate_handler!`) and expl
 | [Core Contracts & Schema](docs/CORE_DESIGN.md) | Domain state machines, rate-limit flows, and pointers to source-of-truth code |
 | [Built-in Adapter Spec](docs/ADAPTER_SPEC.md) | Local paths, encryption formats, upstream APIs, and idempotency rules |
 | [Pool & Gateway Architecture](docs/POOL_GATEWAY_DESIGN.md) | Account pools, protocol translation, upstream auth, and Agent wiring |
+| [Quota Cockpit Design](docs/QUOTA_COCKPIT_DESIGN.md) | Low-quota / recovery notifications shared base, runtime quick switching & pause breaker, cross-platform floating capsule window engineering |
 | [Archive](docs/archive/) | Release audits, diagnostics, optimization roadmaps, and UI reviews |
 
 ## Current Limitations
 
-- UI screenshots are from the current version's browser mock preview; accounts, quotas, and routing data are all sample data. Interactive flows such as first-run onboarding and backup &amp; migration are not captured separately.
+- UI screenshots are from the current version's browser mock preview; accounts, quotas, and routing data are all sample data. Interactive flows such as first-run onboarding, backup &amp; migration, and the floating capsule are not captured separately.
+- The floating cockpit is off by default—enable it under **Settings → General → Desktop & startup**. Low-quota / recovery notifications are also off by default—enable them under **Settings → Automation & Logs**. The always-on surface shows only cached quota snapshots with timestamps and performs no default background polling.
 - macOS and Windows installers are unsigned; first launch requires manual approval.
 - Cross-protocol incremental streaming for OpenAI Responses is **on by default** (so Codex Desktop receives the body chunk by chunk instead of one buffered dump at the end); set `QWITCH_GATEWAY_RESPONSES_STREAMING=0` to temporarily fall back to buffered mode.
 - The private SSE upstreams of Trae CN / Qoder CN are likewise **converted frame by frame by default**: the gateway turns upstream events into standard chunks as they arrive, so the body streams incrementally. Set `QWITCH_GATEWAY_PRIV_STREAMING=0` to temporarily fall back to buffered mode if the upstream protocol changes.

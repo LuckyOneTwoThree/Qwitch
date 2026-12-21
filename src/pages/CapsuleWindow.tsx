@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   ExternalLink,
   Eye,
   EyeOff,
@@ -991,13 +990,15 @@ export function CapsuleWindow({
   // 展开驾驶舱态（窗口固定高度防缩放卡顿，面板自身自适应内容高度不留底空；点击面板外透明区自动收起）
   return (
     <div
-      className="flex h-screen w-screen flex-col justify-center bg-transparent p-1.5"
+      className="flex h-screen w-screen flex-col justify-start bg-transparent p-1.5"
       onClick={(e) => {
         if (e.target === e.currentTarget && !pinned) void collapseToEdge();
       }}
     >
       <div
         className={`capsule-surface flex max-h-full w-full flex-col overflow-hidden rounded-2xl text-xs text-zinc-900 dark:text-zinc-100 ${
+          connectedAgents.length > 0 ? "min-h-[280px]" : ""
+        } ${
           useNativeDrawerAnim
             ? ""
             : `capsule-drawer-motion ${
@@ -1186,7 +1187,7 @@ export function CapsuleWindow({
                   type="button"
                   aria-pressed={effectiveFocus === "all"}
                   onClick={() => setExplicitFocus("all")}
-                  className={`chip chip-outline shrink-0 px-2.5 py-1 text-[11px] ${
+                  className={`chip chip-outline shrink-0 px-2.5 py-1 text-[11px] transition-transform duration-100 active:scale-[0.97] ${
                     effectiveFocus === "all" ? "chip-active" : ""
                   }`}
                 >
@@ -1200,7 +1201,7 @@ export function CapsuleWindow({
                       type="button"
                       aria-pressed={selected}
                       onClick={() => handleSelectAgent(agent)}
-                      className={`chip chip-outline shrink-0 gap-1.5 px-2 py-0.5 text-[11px] ${
+                      className={`chip chip-outline shrink-0 gap-1.5 px-2 py-0.5 text-[11px] transition-transform duration-100 active:scale-[0.97] ${
                         selected ? "chip-active" : ""
                       }`}
                     >
@@ -1266,6 +1267,10 @@ export function CapsuleWindow({
           )}
 
           {/* Zone 3B: Focused Agent Identity / Context Strip */}
+          {(connectedAgents.length > 0 ||
+            visibleAlerts.length > 0 ||
+            standaloneOverrides.length > 0) && (
+            <div key={effectiveFocus} className="capsule-tab-panel-in space-y-2">
           {focusedAgent &&
             (connectedAgents.length > 1 ? (
               <div className="flex items-center justify-between gap-2 px-0.5">
@@ -1628,14 +1633,19 @@ export function CapsuleWindow({
                             ))}
                           </span>
                         )}
-                        {showOfflineAgents ? (
-                          <ChevronUp className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
-                        ) : (
-                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
-                        )}
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform duration-150 ${
+                            showOfflineAgents ? "rotate-180" : ""
+                          }`}
+                          aria-hidden="true"
+                        />
                       </span>
                     </button>
-                    {showOfflineAgents && collapsedList.map(renderAgentRow)}
+                    {showOfflineAgents && (
+                      <div className="capsule-expand-in space-y-1.5">
+                        {collapsedList.map(renderAgentRow)}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1979,15 +1989,16 @@ export function CapsuleWindow({
                           )}
                         </span>
                       )}
-                      {showAllAccounts ? (
-                        <ChevronUp className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
-                      ) : (
-                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
-                      )}
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform duration-150 ${
+                          showAllAccounts ? "rotate-180" : ""
+                        }`}
+                        aria-hidden="true"
+                      />
                     </span>
                   </button>
                   {showAllAccounts && (
-                    <div className="divide-y divide-zinc-200/60 dark:divide-white/[0.05]">
+                    <div className="capsule-expand-in divide-y divide-zinc-200/60 dark:divide-white/[0.05]">
                       {scopedAccounts.map((acc) => (
                         <div
                           key={acc.accountId}
@@ -2025,6 +2036,8 @@ export function CapsuleWindow({
                 </div>
               )}
             </>
+          )}
+          </div>
           )}
         </div>
       </div>

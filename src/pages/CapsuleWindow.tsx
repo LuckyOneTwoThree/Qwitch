@@ -250,6 +250,15 @@ export function CapsuleWindow({
     setPinned(initialPinned);
   }, [initialPinned]);
 
+  // 抽屉窗被后端以固定置顶态直接显示时（冷启动 / 关闭胶囊后重开），Rust 侧提前
+  // emit 的 `capsule://mode` 可能早于前端监听注册而丢失：用 initialPinned 兜底
+  // 同步揭示与可见状态，避免 Windows/Linux 停在 closed 类（透明且不可点击）。
+  useEffect(() => {
+    if (windowRole !== "drawer" || !initialPinned) return;
+    setIsDrawerVisible(true);
+    setDrawerRevealed(true);
+  }, [initialPinned, windowRole]);
+
   const applySnapshot = useCallback((next: CockpitSnapshot | null) => {
     if (next) lastSnapshotAtRef.current = Date.now();
     setSnapshot(next);

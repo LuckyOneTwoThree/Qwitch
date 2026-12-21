@@ -688,6 +688,40 @@ describe("CapsuleWindow", () => {
     expect(container.querySelector(".capsule-surface")).toBeTruthy();
   });
 
+  it("reveals pinned drawer on startup even when the early mode event is lost", () => {
+    const onModeChange = vi.fn();
+    const { container, rerender } = render(
+      <CapsuleWindow
+        initialSnapshot={singleAgentSnapshot()}
+        windowRole="drawer"
+        initialDockSide="right"
+        previewMode
+        onModeChange={onModeChange}
+      />
+    );
+
+    const surface = container.querySelector(".capsule-surface");
+    expect(surface?.className).toContain("capsule-drawer-closed-r");
+
+    // 模拟冷启动：后端已按置顶态 show 抽屉窗，异步读到设置后 initialPinned 才变 true
+    rerender(
+      <CapsuleWindow
+        initialSnapshot={singleAgentSnapshot()}
+        windowRole="drawer"
+        initialDockSide="right"
+        initialPinned
+        previewMode
+        onModeChange={onModeChange}
+      />
+    );
+
+    const revealed = container.querySelector(".capsule-surface");
+    expect(revealed?.className).toContain("capsule-drawer-open");
+    expect(revealed?.className).not.toContain("capsule-drawer-closed-r");
+    expect(revealed?.className).not.toContain("pointer-events-none");
+    expect(onModeChange).not.toHaveBeenCalled();
+  });
+
   it("omits CSS slide classes in nativeAnim drawer mode and collapses immediately", () => {
     const onModeChange = vi.fn();
     const { container } = render(

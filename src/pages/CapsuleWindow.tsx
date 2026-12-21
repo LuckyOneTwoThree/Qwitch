@@ -490,7 +490,7 @@ export function CapsuleWindow({
         void capsuleSetMode(target).catch((err) => {
           setErrorMsg(localizeBackendError(String(err)));
         });
-      }, 145);
+      }, 160);
       return Promise.resolve();
     }
     return applyMode(target);

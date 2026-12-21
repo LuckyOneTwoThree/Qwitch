@@ -19,7 +19,7 @@ use crate::domain::{AppSettingsDto, CapsuleWindowPos};
 pub const CAPSULE_LABEL: &str = "capsule";
 pub const CAPSULE_DRAWER_LABEL: &str = "capsule-drawer";
 pub const CAPSULE_URL: &str = "index.html?view=capsule";
-pub const DRAWER_CLOSE_ANIM_MS: u64 = 145;
+pub const DRAWER_CLOSE_ANIM_MS: u64 = 185;
 
 pub const COLLAPSED_W: f64 = 284.0;
 pub const COLLAPSED_H: f64 = 44.0;
@@ -604,8 +604,8 @@ pub fn destroy_capsule(app: &AppHandle) {
 pub fn hide_capsule(app: &AppHandle) {
     bump_close_gen(app);
     if let Some(drawer) = app.get_webview_window(CAPSULE_DRAWER_LABEL) {
-        let _ = drawer.set_focusable(false);
         let _ = drawer.hide();
+        let _ = drawer.set_focusable(false);
     }
     if let Some(handle) = app.get_webview_window(CAPSULE_LABEL) {
         let _ = handle.hide();
@@ -760,11 +760,14 @@ pub fn set_capsule_mode(
     });
 
     if let Some(drawer) = existing_drawer {
-        let _ = drawer.set_focusable(false);
         let _ = drawer.hide();
+        let _ = drawer.set_focusable(false);
     }
     if let Some((tx, ty)) = target_pos {
-        let _ = handle.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
+        let cur_pos = handle.outer_position().ok().map(|p| (p.x, p.y));
+        if cur_pos != Some((tx, ty)) {
+            let _ = handle.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
+        }
     }
     let _ = handle.set_focusable(false);
     let _ = handle.show();

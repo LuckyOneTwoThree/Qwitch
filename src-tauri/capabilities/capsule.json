@@ -3,7 +3,8 @@
   "identifier": "capsule",
   "description": "Minimal-privilege capabilities for the isolated floating capsule cockpit window (?view=capsule bypasses QwitchProvider and AppPoolBridge).",
   "windows": [
-    "capsule"
+    "capsule",
+    "capsule-drawer"
   ],
   "permissions": [
     "core:default",

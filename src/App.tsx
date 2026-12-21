@@ -38,14 +38,21 @@ function applyDocumentTheme(themePref: string | undefined) {
  */
 function CapsuleAppRoot() {
   const [excludeCapture, setExcludeCapture] = useState(false);
-  const rawMode =
-    typeof window !== "undefined"
-      ? new URLSearchParams(window.location.search).get("mode")
-      : null;
+  const searchParams =
+    typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+  const rawMode = searchParams?.get("mode") ?? null;
+  const rawRole = searchParams?.get("role") ?? null;
+  const rawSide = searchParams?.get("side") ?? null;
+  const windowRole =
+    rawRole === "handle" || rawRole === "drawer" ? rawRole : "combined";
   const initialMode: CapsuleMode =
-    rawMode === "docked_left" || rawMode === "docked_right" || rawMode === "expanded"
-      ? rawMode
-      : "docked_right";
+    windowRole === "drawer"
+      ? "expanded"
+      : rawMode === "docked_left" || rawMode === "docked_right" || rawMode === "expanded"
+        ? rawMode
+        : "docked_right";
+  const initialDockSide: "left" | "right" =
+    rawSide === "left" || rawMode === "docked_left" ? "left" : "right";
 
   useEffect(() => {
     document.documentElement.classList.add("capsule-window");
@@ -94,7 +101,12 @@ function CapsuleAppRoot() {
 
   return (
     <Suspense fallback={null}>
-      <CapsuleWindow initialMode={initialMode} initialExcludeCapture={excludeCapture} />
+      <CapsuleWindow
+        initialMode={initialMode}
+        windowRole={windowRole}
+        initialDockSide={initialDockSide}
+        initialExcludeCapture={excludeCapture}
+      />
     </Suspense>
   );
 }

@@ -1,23 +1,25 @@
 //! 悬浮胶囊驾驶舱窗口生命周期与跨平台定位/行为封装（M2）。
 //!
 //! 设计原则：
-//! - **按需创建/销毁**：默认关闭时不创建 `capsule` WebView 窗口；开启后创建，关闭后 `destroy()` 释放内存。
+//! - **双窗口预热（零 Resize）**：`capsule` 贴边把手窗（`28×88`）与 `capsule-drawer` 抽屉窗（`352×480`）各自固定尺寸、永不缩放；开启时按需创建，关闭时双窗同时 `destroy()` 释放内存。
 //! - **纯函数定位**：显示器工作区钳制、断连重置、四象限锚定缩放均抽为纯函数，便于单测验证。
-//! - **无焦点打扰**：收起与贴边态保持 `set_focusable(false)`；仅展开态切为可聚焦，配合 `Focused(false)` 与 `Esc` 收起。
-//! - **防闪烁与防误存**：模式切换期间设置 `capsule_blur_suppress_until_ms`（350ms），避免程序化 resize 触发 blur 或把临时缩放坐标写回 `app.settings`。
+//! - **无焦点打扰**：把手窗保持 `set_focusable(false)`；抽屉窗仅展开态切为可聚焦，配合 `Focused(false)` 与 `Esc` 先滑出再收起。
+//! - **防闪烁与防误存**：模式切换期间设置 `capsule_blur_suppress_until_ms`（350ms），避免程序化切窗触发 blur 或把临时坐标写回 `app.settings`。
 
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Position, Size, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, PhysicalPosition, Position, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
 };
 
 use crate::commands::{AppState, SETTINGS_KEY};
 use crate::domain::{AppSettingsDto, CapsuleWindowPos};
 
 pub const CAPSULE_LABEL: &str = "capsule";
+pub const CAPSULE_DRAWER_LABEL: &str = "capsule-drawer";
 pub const CAPSULE_URL: &str = "index.html?view=capsule";
+pub const DRAWER_CLOSE_ANIM_MS: u64 = 145;
 
 pub const COLLAPSED_W: f64 = 284.0;
 pub const COLLAPSED_H: f64 = 44.0;
@@ -239,26 +241,6 @@ pub fn apply_macos_capsule_behavior(win: &WebviewWindow) {
     });
 }
 
-#[cfg(target_os = "macos")]
-fn set_macos_window_alpha_now(win: &WebviewWindow, alpha: f64) {
-    use objc2_app_kit::NSWindow;
-
-    let Ok(ptr) = win.ns_window() else {
-        return;
-    };
-    if ptr.is_null() {
-        return;
-    }
-    // SAFETY: Caller runs on the main thread for a live WebviewWindow.
-    unsafe {
-        let ns_win: &NSWindow = &*(ptr as *const NSWindow);
-        ns_win.setAlphaValue(alpha);
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn set_macos_window_alpha_now(_win: &WebviewWindow, _alpha: f64) {}
-
 #[cfg(not(target_os = "macos"))]
 pub fn apply_macos_capsule_behavior(_win: &WebviewWindow) {}
 
@@ -409,20 +391,116 @@ fn set_dock_side_flag(app: &AppHandle, side: u8) {
     }
 }
 
-/// 按需创建并显示悬浮胶囊窗口；若窗口已存在则更新防护与行为并显示。
+fn bump_close_gen(app: &AppHandle) -> u64 {
+    app.try_state::<AppState>()
+        .map(|s| {
+            s.capsule_close_gen
+                .fetch_add(1, Ordering::SeqCst)
+                .saturating_add(1)
+        })
+        .unwrap_or(0)
+}
+
+fn load_capsule_settings_fallback(app: &AppHandle) -> AppSettingsDto {
+    let Some(state) = app.try_state::<AppState>() else {
+        return AppSettingsDto::default();
+    };
+    state
+        .db
+        .get_setting(SETTINGS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|j| serde_json::from_str::<AppSettingsDto>(&j).ok())
+        .unwrap_or_default()
+}
+
+fn sync_window_common_props(win: &WebviewWindow, exclude_from_capture: bool) {
+    let _ = win.set_content_protected(exclude_from_capture);
+    let _ = win.set_always_on_top(true);
+    let _ = win.set_visible_on_all_workspaces(true);
+    let _ = win.set_skip_taskbar(true);
+    apply_macos_capsule_behavior(win);
+}
+
+fn build_drawer_window(
+    app: &AppHandle,
+    settings: &AppSettingsDto,
+    side: u8,
+    init_pos: Option<(i32, i32)>,
+) -> Result<WebviewWindow, String> {
+    let side_str = if side == DOCK_SIDE_LEFT {
+        "left"
+    } else {
+        "right"
+    };
+    let url = format!("{CAPSULE_URL}&role=drawer&side={side_str}");
+    let drawer = WebviewWindowBuilder::new(app, CAPSULE_DRAWER_LABEL, WebviewUrl::App(url.into()))
+        .title("Qwitch Capsule Drawer")
+        .inner_size(EXPANDED_W, EXPANDED_DEFAULT_H)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .focused(false)
+        .visible(false)
+        .build()
+        .map_err(|e| format!("ERR_CAPSULE_CREATE_FAILED|{e}"))?;
+
+    if let Some((dx, dy)) = init_pos {
+        let _ = drawer.set_position(Position::Physical(PhysicalPosition::new(dx, dy)));
+    }
+    let _ = drawer.set_focusable(false);
+    sync_window_common_props(&drawer, settings.capsule_exclude_from_capture);
+    Ok(drawer)
+}
+
+/// 按需创建并预热双窗口（`capsule` 把手窗 + `capsule-drawer` 抽屉窗）；若已存在则同步防护属性并按当前模式显示。
 pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window(CAPSULE_LABEL) {
-        let _ = win.set_content_protected(settings.capsule_exclude_from_capture);
-        let _ = win.set_always_on_top(true);
-        let _ = win.set_visible_on_all_workspaces(true);
-        let _ = win.set_skip_taskbar(true);
+    let existing_handle = app.get_webview_window(CAPSULE_LABEL);
+    let existing_drawer = app.get_webview_window(CAPSULE_DRAWER_LABEL);
+
+    if let Some(handle) = existing_handle {
+        sync_window_common_props(&handle, settings.capsule_exclude_from_capture);
+        let side = current_dock_side(app);
         let mode = current_capsule_mode(app);
-        if mode != MODE_EXPANDED {
-            let _ = win.set_focusable(false);
-        }
-        apply_macos_capsule_behavior(&win);
+        let drawer = match existing_drawer {
+            Some(d) => {
+                sync_window_common_props(&d, settings.capsule_exclude_from_capture);
+                d
+            }
+            None => {
+                let init_pos = find_monitor_area_for_window(app, &handle).map(|area| {
+                    let cur_y = handle.outer_position().map(|p| p.y as f64).unwrap_or(0.0);
+                    let cur_h = handle
+                        .outer_size()
+                        .map(|s| s.height as f64)
+                        .unwrap_or(DOCKED_H * area.scale_factor);
+                    compute_expanded_drawer_position(
+                        &area,
+                        cur_y + cur_h / 2.0,
+                        EXPANDED_W * area.scale_factor,
+                        EXPANDED_DEFAULT_H * area.scale_factor,
+                        side,
+                    )
+                });
+                build_drawer_window(app, settings, side, init_pos)?
+            }
+        };
+
         suppress_capsule_blur_and_save(app, RESIZE_SUPPRESS_MS);
-        let _ = win.show();
+        if mode == MODE_EXPANDED {
+            let _ = drawer.set_focusable(true);
+            let _ = drawer.show();
+            let _ = handle.hide();
+        } else {
+            let _ = drawer.set_focusable(false);
+            let _ = drawer.hide();
+            let _ = handle.set_focusable(false);
+            let _ = handle.show();
+        }
         return Ok(());
     }
 
@@ -437,8 +515,11 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
     let initial_mode = dock_side_mode_code(initial_side);
     let (init_w, init_h) = (DOCKED_W, DOCKED_H);
 
-    let url = format!("{CAPSULE_URL}&mode={}", mode_str_from_code(initial_mode));
-    let builder = WebviewWindowBuilder::new(app, CAPSULE_LABEL, WebviewUrl::App(url.into()))
+    let url = format!(
+        "{CAPSULE_URL}&role=handle&mode={}",
+        mode_str_from_code(initial_mode)
+    );
+    let handle = WebviewWindowBuilder::new(app, CAPSULE_LABEL, WebviewUrl::App(url.into()))
         .title("Qwitch Capsule")
         .inner_size(init_w, init_h)
         .resizable(false)
@@ -449,13 +530,11 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
         .always_on_top(true)
         .visible_on_all_workspaces(true)
         .focused(false)
-        .visible(false);
-
-    let win = builder
+        .visible(false)
         .build()
         .map_err(|e| format!("ERR_CAPSULE_CREATE_FAILED|{e}"))?;
 
-    let monitors: Vec<WorkArea> = win
+    let monitors: Vec<WorkArea> = handle
         .available_monitors()
         .unwrap_or_default()
         .iter()
@@ -479,64 +558,100 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
     set_dock_side_flag(app, initial_side);
     set_capsule_mode_flag(app, initial_mode);
     suppress_capsule_blur_and_save(app, RESIZE_SUPPRESS_MS);
-    let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
-    let _ = win.set_focusable(false);
-    let _ = win.set_content_protected(settings.capsule_exclude_from_capture);
-    apply_macos_capsule_behavior(&win);
-    let _ = win.show();
+    let _ = handle.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+    let _ = handle.set_focusable(false);
+    sync_window_common_props(&handle, settings.capsule_exclude_from_capture);
+
+    let drawer_init_pos = find_monitor_area_for_window(app, &handle).map(|area| {
+        let anchor_cy = y as f64 + (init_h * area.scale_factor) / 2.0;
+        compute_expanded_drawer_position(
+            &area,
+            anchor_cy,
+            EXPANDED_W * area.scale_factor,
+            EXPANDED_DEFAULT_H * area.scale_factor,
+            initial_side,
+        )
+    });
+    if let Some(drawer) = existing_drawer {
+        if let Some((dx, dy)) = drawer_init_pos {
+            let _ = drawer.set_position(Position::Physical(PhysicalPosition::new(dx, dy)));
+        }
+        let _ = drawer.set_focusable(false);
+        let _ = drawer.hide();
+        sync_window_common_props(&drawer, settings.capsule_exclude_from_capture);
+    } else {
+        let _ = build_drawer_window(app, settings, initial_side, drawer_init_pos)?;
+    }
+
+    let _ = handle.show();
     let _ = app.emit("capsule://mode", mode_str_from_code(initial_mode));
     Ok(())
 }
 
-/// 销毁悬浮胶囊窗口以彻底释放 WebView 内存。
+/// 销毁悬浮胶囊双窗口以彻底释放 WebView 内存。
 pub fn destroy_capsule(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window(CAPSULE_LABEL) {
-        let _ = win.destroy();
+    bump_close_gen(app);
+    if let Some(drawer) = app.get_webview_window(CAPSULE_DRAWER_LABEL) {
+        let _ = drawer.destroy();
+    }
+    if let Some(handle) = app.get_webview_window(CAPSULE_LABEL) {
+        let _ = handle.destroy();
     }
     set_capsule_mode_flag(app, dock_side_mode_code(current_dock_side(app)));
 }
 
-/// 隐藏悬浮胶囊（会议/演示场景一键隐藏，不改动启用开关）。
+/// 隐藏悬浮胶囊双窗口（会议/演示场景一键隐藏，不改动启用开关）。
 pub fn hide_capsule(app: &AppHandle) {
-    if current_capsule_mode(app) == MODE_EXPANDED {
-        let side = current_dock_side(app);
-        let _ = set_capsule_mode(app, dock_side_mode_str(side), None);
+    bump_close_gen(app);
+    if let Some(drawer) = app.get_webview_window(CAPSULE_DRAWER_LABEL) {
+        let _ = drawer.set_focusable(false);
+        let _ = drawer.hide();
     }
-    if let Some(win) = app.get_webview_window(CAPSULE_LABEL) {
-        let _ = win.hide();
+    if let Some(handle) = app.get_webview_window(CAPSULE_LABEL) {
+        let _ = handle.hide();
     }
+    set_capsule_mode_flag(app, dock_side_mode_code(current_dock_side(app)));
 }
 
 /// 切换悬浮胶囊显示状态；返回切换后是否可见。
 pub fn toggle_capsule_visible(app: &AppHandle, settings: &AppSettingsDto) -> Result<bool, String> {
-    if let Some(win) = app.get_webview_window(CAPSULE_LABEL) {
-        if win.is_visible().unwrap_or(false) {
-            hide_capsule(app);
-            return Ok(false);
-        }
-        ensure_capsule_open(app, settings)?;
-        return Ok(true);
+    let handle_vis = app
+        .get_webview_window(CAPSULE_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    let drawer_vis = app
+        .get_webview_window(CAPSULE_DRAWER_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    if handle_vis || drawer_vis {
+        hide_capsule(app);
+        return Ok(false);
     }
     ensure_capsule_open(app, settings)?;
     Ok(true)
 }
 
-/// 动态更新防截屏保护标记（无需重建窗口）。
+/// 动态更新双窗口防截屏保护标记（无需重建窗口）。
 pub fn apply_capsule_content_protection(app: &AppHandle, exclude: bool) {
-    if let Some(win) = app.get_webview_window(CAPSULE_LABEL) {
-        let _ = win.set_content_protected(exclude);
+    if let Some(handle) = app.get_webview_window(CAPSULE_LABEL) {
+        let _ = handle.set_content_protected(exclude);
+    }
+    if let Some(drawer) = app.get_webview_window(CAPSULE_DRAWER_LABEL) {
+        let _ = drawer.set_content_protected(exclude);
     }
 }
 
 /// 切换胶囊窗口形态：`docked_left` | `docked_right` | `expanded`（`collapsed` 映射为当前记忆侧贴边）。
+/// 双窗口预热架构下全程零 `set_size`，仅执行 `set_position` + `show` / `hide`。
 pub fn set_capsule_mode(
     app: &AppHandle,
     mode: &str,
-    expanded_height: Option<f64>,
+    _expanded_height: Option<f64>,
 ) -> Result<String, String> {
     let Some(raw_code) = mode_code_from_str(mode) else {
         return Err(format!("ERR_CAPSULE_INVALID_MODE|{mode}"));
     };
+    bump_close_gen(app);
     let remembered_side = current_dock_side(app);
     let next_code = if raw_code == MODE_COLLAPSED {
         dock_side_mode_code(remembered_side)
@@ -548,7 +663,7 @@ pub fn set_capsule_mode(
         MODE_DOCKED_RIGHT => DOCK_SIDE_RIGHT,
         _ => remembered_side,
     };
-    let Some(win) = app.get_webview_window(CAPSULE_LABEL) else {
+    let Some(handle) = app.get_webview_window(CAPSULE_LABEL) else {
         if matches!(next_code, MODE_DOCKED_LEFT | MODE_DOCKED_RIGHT) {
             set_dock_side_flag(app, next_side);
         }
@@ -556,47 +671,9 @@ pub fn set_capsule_mode(
     };
 
     let prev_code = current_capsule_mode(app);
-    if prev_code == MODE_EXPANDED && next_code == MODE_EXPANDED && expanded_height.is_none() {
+    if prev_code == MODE_EXPANDED && next_code == MODE_EXPANDED {
         return Ok("expanded".to_string());
     }
-
-    let area = find_monitor_area_for_window(app, &win);
-    let scale = area
-        .as_ref()
-        .map(|a| a.scale_factor)
-        .or_else(|| win.scale_factor().ok())
-        .unwrap_or(1.0)
-        .max(0.5);
-
-    let (next_w_log, next_h_log) = match next_code {
-        MODE_DOCKED_LEFT | MODE_DOCKED_RIGHT => (DOCKED_W, DOCKED_H),
-        _ => {
-            let h = expanded_height
-                .unwrap_or(EXPANDED_DEFAULT_H)
-                .clamp(EXPANDED_MIN_H, EXPANDED_MAX_H);
-            (EXPANDED_W, h)
-        }
-    };
-
-    let (_cur_x, cur_y) = win
-        .outer_position()
-        .map(|p| (p.x as f64, p.y as f64))
-        .unwrap_or((0.0, 0.0));
-    let (_cur_w, cur_h) = win
-        .outer_size()
-        .map(|s| (s.width as f64, s.height as f64))
-        .unwrap_or((DOCKED_W * scale, DOCKED_H * scale));
-
-    let next_w_px = next_w_log * scale;
-    let next_h_px = next_h_log * scale;
-    let anchor_center_y = cur_y + cur_h / 2.0;
-
-    let target_pos = area.as_ref().map(|a| match next_code {
-        MODE_DOCKED_LEFT | MODE_DOCKED_RIGHT => {
-            compute_docked_position(a, Some(anchor_center_y), next_w_px, next_h_px, next_side)
-        }
-        _ => compute_expanded_drawer_position(a, anchor_center_y, next_w_px, next_h_px, next_side),
-    });
 
     suppress_capsule_blur_and_save(app, RESIZE_SUPPRESS_MS);
     if matches!(next_code, MODE_DOCKED_LEFT | MODE_DOCKED_RIGHT) {
@@ -604,63 +681,114 @@ pub fn set_capsule_mode(
     }
     set_capsule_mode_flag(app, next_code);
 
-    let mask_geometry_swap = (prev_code == MODE_EXPANDED) != (next_code == MODE_EXPANDED);
-    if mask_geometry_swap {
-        // 先将原生窗口置透明再改位置与尺寸，彻底消除贴边把手瞬间瞬移和展开窗口闪烁。
-        set_macos_window_alpha_now(&win, 0.0);
-    }
-
     if next_code == MODE_EXPANDED {
-        // 先移入屏幕内再放大，避免右侧展开瞬间窗口短暂越界引发合成器抖动。
+        let area = find_monitor_area_for_window(app, &handle);
+        let scale = area
+            .as_ref()
+            .map(|a| a.scale_factor)
+            .or_else(|| handle.scale_factor().ok())
+            .unwrap_or(1.0)
+            .max(0.5);
+        let cur_y = handle.outer_position().map(|p| p.y as f64).unwrap_or(0.0);
+        let cur_h = handle
+            .outer_size()
+            .map(|s| s.height as f64)
+            .unwrap_or(DOCKED_H * scale);
+        let anchor_center_y = cur_y + cur_h / 2.0;
+        let target_pos = area.as_ref().map(|a| {
+            compute_expanded_drawer_position(
+                a,
+                anchor_center_y,
+                EXPANDED_W * scale,
+                EXPANDED_DEFAULT_H * scale,
+                next_side,
+            )
+        });
+
+        let drawer = match app.get_webview_window(CAPSULE_DRAWER_LABEL) {
+            Some(d) => d,
+            None => {
+                let fallback_settings = load_capsule_settings_fallback(app);
+                build_drawer_window(app, &fallback_settings, next_side, target_pos)?
+            }
+        };
+
         if let Some((tx, ty)) = target_pos {
-            let _ = win.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
+            let _ = drawer.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
         }
-        let _ = win.set_size(Size::Logical(LogicalSize::new(next_w_log, next_h_log)));
-        let _ = win.set_focusable(true);
-        let _ = win.set_focus();
-    } else {
-        // 先缩小再贴边，确保贴边坐标按新尺寸精准对齐。
-        let _ = win.set_size(Size::Logical(LogicalSize::new(next_w_log, next_h_log)));
-        if let Some((tx, ty)) = target_pos {
-            let _ = win.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
-        }
-        let _ = win.set_focusable(false);
+        let _ = drawer.set_focusable(true);
+        let _ = drawer.show();
+        let _ = drawer.set_focus();
+        let _ = handle.hide();
+
+        let mode_str = "expanded".to_string();
+        let _ = app.emit("capsule://mode", &mode_str);
+        return Ok(mode_str);
     }
 
-    if matches!(next_code, MODE_DOCKED_LEFT | MODE_DOCKED_RIGHT) {
-        if let Some((tx, ty)) = target_pos {
-            persist_capsule_dock_state(
-                app,
-                tx,
-                ty,
-                Some(if next_side == DOCK_SIDE_LEFT {
-                    "left"
-                } else {
-                    "right"
-                }),
-                area.as_ref().and_then(|a| a.name.clone()),
-            );
-        }
+    let existing_drawer = app.get_webview_window(CAPSULE_DRAWER_LABEL);
+    let anchor_win = if prev_code == MODE_EXPANDED {
+        existing_drawer.as_ref().unwrap_or(&handle)
+    } else {
+        &handle
+    };
+    let area = find_monitor_area_for_window(app, anchor_win);
+    let scale = area
+        .as_ref()
+        .map(|a| a.scale_factor)
+        .or_else(|| anchor_win.scale_factor().ok())
+        .unwrap_or(1.0)
+        .max(0.5);
+    let cur_y = anchor_win
+        .outer_position()
+        .map(|p| p.y as f64)
+        .unwrap_or(0.0);
+    let cur_h = anchor_win
+        .outer_size()
+        .map(|s| s.height as f64)
+        .unwrap_or(DOCKED_H * scale);
+    let anchor_center_y = cur_y + cur_h / 2.0;
+
+    let target_pos = area.as_ref().map(|a| {
+        compute_docked_position(
+            a,
+            Some(anchor_center_y),
+            DOCKED_W * scale,
+            DOCKED_H * scale,
+            next_side,
+        )
+    });
+
+    if let Some(drawer) = existing_drawer {
+        let _ = drawer.set_focusable(false);
+        let _ = drawer.hide();
+    }
+    if let Some((tx, ty)) = target_pos {
+        let _ = handle.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
+    }
+    let _ = handle.set_focusable(false);
+    let _ = handle.show();
+
+    if let Some((tx, ty)) = target_pos {
+        persist_capsule_dock_state(
+            app,
+            tx,
+            ty,
+            Some(if next_side == DOCK_SIDE_LEFT {
+                "left"
+            } else {
+                "right"
+            }),
+            area.as_ref().and_then(|a| a.name.clone()),
+        );
     }
 
     let mode_str = mode_str_from_code(next_code).to_string();
     let _ = app.emit("capsule://mode", &mode_str);
-    if mask_geometry_swap {
-        let app_c = app.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(35)).await;
-            let app_m = app_c.clone();
-            let _ = app_c.run_on_main_thread(move || {
-                if let Some(w) = app_m.get_webview_window(CAPSULE_LABEL) {
-                    set_macos_window_alpha_now(&w, 1.0);
-                }
-            });
-        });
-    }
     Ok(mode_str)
 }
 
-/// 失焦时若处于展开态且不在防抖抑制窗内，自动收起为记忆侧贴边把手。
+/// 失焦时若处于展开态且不在防抖抑制窗内，先发滑出事件，待动画结束后收起为记忆侧贴边把手。
 pub fn collapse_if_expanded(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
@@ -672,7 +800,34 @@ pub fn collapse_if_expanded(app: &AppHandle) {
         return;
     }
     let side = state.capsule_dock_side.load(Ordering::SeqCst);
-    let _ = set_capsule_mode(app, dock_side_mode_str(side), None);
+    let gen = bump_close_gen(app);
+    let _ = app.emit("capsule://drawer-closing", ());
+
+    let app_bg = app.clone();
+    let close_gen_ref = std::sync::Arc::clone(&state.capsule_close_gen);
+    let mode_ref = std::sync::Arc::clone(&state.capsule_mode);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(DRAWER_CLOSE_ANIM_MS)).await;
+        if close_gen_ref.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        if mode_ref.load(Ordering::SeqCst) != MODE_EXPANDED {
+            return;
+        }
+        let app_c = app_bg.clone();
+        let _ = app_bg.run_on_main_thread(move || {
+            let still_same = app_c
+                .try_state::<AppState>()
+                .map(|s| {
+                    s.capsule_close_gen.load(Ordering::SeqCst) == gen
+                        && s.capsule_mode.load(Ordering::SeqCst) == MODE_EXPANDED
+                })
+                .unwrap_or(false);
+            if still_same {
+                let _ = set_capsule_mode(&app_c, dock_side_mode_str(side), None);
+            }
+        });
+    });
 }
 
 fn persist_capsule_dock_state(

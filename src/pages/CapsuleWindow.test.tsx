@@ -510,4 +510,48 @@ describe("CapsuleWindow", () => {
     expect(screen.getByText("实测速度")).toBeTruthy();
     expect(screen.getByText("-- tok/s")).toBeTruthy();
   });
+
+  it("keeps handle role mounted on edge click without swapping to drawer DOM", () => {
+    const onModeChange = vi.fn();
+    render(
+      <CapsuleWindow
+        initialSnapshot={singleAgentSnapshot()}
+        windowRole="handle"
+        initialDockSide="right"
+        previewMode
+        onModeChange={onModeChange}
+      />
+    );
+
+    const handle = screen.getByRole("button", { name: /展开网关驾驶舱/i });
+    fireEvent.pointerDown(handle, { screenX: 100, screenY: 300 });
+    fireEvent.pointerUp(handle, { screenX: 100, screenY: 300 });
+    expect(onModeChange).toHaveBeenCalledWith("expanded");
+    expect(screen.getByRole("button", { name: /展开网关驾驶舱/i })).toBeTruthy();
+    expect(screen.queryByText("实测速度")).toBeNull();
+  });
+
+  it("mounts drawer role pre-warmed in closed state and collapses without unmounting", () => {
+    const onModeChange = vi.fn();
+    const { container } = render(
+      <CapsuleWindow
+        initialSnapshot={singleAgentSnapshot()}
+        windowRole="drawer"
+        initialDockSide="right"
+        previewMode
+        onModeChange={onModeChange}
+      />
+    );
+
+    const surface = container.querySelector(".capsule-surface");
+    expect(surface).toBeTruthy();
+    expect(surface?.className).toContain("capsule-drawer-closed");
+    expect(surface?.className).toContain("translate-x-5");
+    expect(surface?.className).toContain("opacity-0");
+    expect(screen.getByText("实测速度")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /收起至边缘/i }));
+    expect(onModeChange).toHaveBeenCalledWith("docked_right");
+    expect(container.querySelector(".capsule-surface")).toBeTruthy();
+  });
 });

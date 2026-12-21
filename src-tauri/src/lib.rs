@@ -197,6 +197,10 @@ impl gateway::cockpit::CockpitEventSink for TauriCockpitSink {
                 .and_then(|w| w.is_visible().ok())
                 .unwrap_or(false)
                 || app
+                    .get_webview_window("capsule-drawer")
+                    .and_then(|w| w.is_visible().ok())
+                    .unwrap_or(false)
+                || app
                     .get_webview_window("main")
                     .and_then(|w| w.is_visible().ok())
                     .unwrap_or(false);
@@ -228,6 +232,11 @@ impl gateway::cockpit::CockpitEventSink for TauriCockpitSink {
             .get_webview_window("capsule")
             .and_then(|w| w.is_visible().ok())
             .unwrap_or(false)
+            || self
+                .app
+                .get_webview_window("capsule-drawer")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false)
             || self
                 .app
                 .get_webview_window("main")
@@ -584,6 +593,7 @@ pub fn run() {
                 )),
                 capsule_blur_suppress_until_ms: Arc::new(AtomicU64::new(0)),
                 capsule_pos_save_gen: Arc::new(AtomicU64::new(0)),
+                capsule_close_gen: Arc::new(AtomicU64::new(0)),
                 plugin_trust_tickets: Arc::new(std::sync::Mutex::new(
                     std::collections::HashMap::new(),
                 )),
@@ -1418,7 +1428,7 @@ pub fn run() {
                     let _ = window.hide();
                 }
             }
-            ("capsule", WindowEvent::Focused(false)) => {
+            ("capsule-drawer", WindowEvent::Focused(false)) => {
                 capsule::collapse_if_expanded(window.app_handle());
             }
             ("capsule", WindowEvent::Moved(pos)) => {

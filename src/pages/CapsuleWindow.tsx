@@ -118,9 +118,13 @@ function formatTtftSec(ms?: number | null): string | null {
   return (ms / 1000).toFixed(1);
 }
 
+export type CapsuleWindowRole = "combined" | "handle" | "drawer";
+
 export interface CapsuleWindowProps {
   initialSnapshot?: CockpitSnapshot | null;
   initialMode?: CapsuleMode;
+  windowRole?: CapsuleWindowRole;
+  initialDockSide?: "left" | "right";
   initialExcludeCapture?: boolean;
   previewMode?: boolean;
   onModeChange?: (mode: CapsuleMode) => void;
@@ -130,16 +134,31 @@ export interface CapsuleWindowProps {
 export function CapsuleWindow({
   initialSnapshot,
   initialMode = "docked_right",
+  windowRole = "combined",
+  initialDockSide,
   initialExcludeCapture = false,
   previewMode = false,
   onModeChange,
   onOpenMainPreview,
 }: CapsuleWindowProps) {
   const { t } = useI18n();
+  const resolvedInitialSide: "left" | "right" =
+    initialDockSide ?? (initialMode === "docked_left" ? "left" : "right");
   const [snapshot, setSnapshot] = useState<CockpitSnapshot | null>(initialSnapshot ?? null);
-  const [mode, setMode] = useState<CapsuleMode>(initialMode);
+  const [mode, setMode] = useState<CapsuleMode>(
+    windowRole === "handle"
+      ? resolvedInitialSide === "left"
+        ? "docked_left"
+        : "docked_right"
+      : windowRole === "drawer"
+        ? "expanded"
+        : initialMode
+  );
+  const [dockSide, setDockSide] = useState<"left" | "right">(resolvedInitialSide);
   const [isTransitioning, setIsTransitioning] = useState(false);
-  const [drawerRevealed, setDrawerRevealed] = useState(initialMode === "expanded");
+  const [drawerRevealed, setDrawerRevealed] = useState(
+    windowRole === "drawer" ? false : initialMode === "expanded"
+  );
   const [excludeCapture, setExcludeCapture] = useState<boolean>(initialExcludeCapture);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -147,12 +166,11 @@ export function CapsuleWindow({
   const [explicitFocus, setExplicitFocus] = useState<string | null>(null);
   const [showAllAccounts, setShowAllAccounts] = useState(false);
 
-  const dockSideRef = useRef<"left" | "right">(
-    initialMode === "docked_left" ? "left" : "right"
-  );
+  const dockSideRef = useRef<"left" | "right">(resolvedInitialSide);
   const onModeChangeRef = useRef(onModeChange);
   const dragStartRef = useRef<{ x: number; y: number; startedDrag: boolean } | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
   const rafInnerRef = useRef<number | null>(null);
   const lastSyncedContextRef = useRef<string | null>(null);
@@ -169,6 +187,10 @@ export function CapsuleWindow({
       if (feedbackTimerRef.current !== null) {
         window.clearTimeout(feedbackTimerRef.current);
         feedbackTimerRef.current = null;
+      }
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
       }
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current);
@@ -240,6 +262,7 @@ export function CapsuleWindow({
     let unlistenSnap: (() => void) | undefined;
     let unlistenAlert: (() => void) | undefined;
     let unlistenMode: (() => void) | undefined;
+    let unlistenClosing: (() => void) | undefined;
     let unlistenWorkspace: (() => void) | undefined;
     let unlistenAccount: (() => void) | undefined;
 
@@ -263,25 +286,59 @@ export function CapsuleWindow({
     });
 
     void listen<CapsuleMode>("capsule://mode", (event) => {
-      if (!disposed) {
-        dragStartRef.current = null;
-        if (rafRef.current !== null) {
-          window.cancelAnimationFrame(rafRef.current);
-          rafRef.current = null;
+      if (disposed) return;
+      dragStartRef.current = null;
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (rafInnerRef.current !== null) {
+        window.cancelAnimationFrame(rafInnerRef.current);
+        rafInnerRef.current = null;
+      }
+      const next = event.payload;
+      if (next === "docked_left") {
+        dockSideRef.current = "left";
+        setDockSide("left");
+      } else if (next === "docked_right") {
+        dockSideRef.current = "right";
+        setDockSide("right");
+      }
+      onModeChangeRef.current?.(next);
+
+      if (windowRole === "handle") {
+        if (next === "docked_left" || next === "docked_right") {
+          setMode(next);
         }
-        if (rafInnerRef.current !== null) {
-          window.cancelAnimationFrame(rafInnerRef.current);
-          rafInnerRef.current = null;
-        }
-        const next = event.payload;
-        if (next === "docked_left") dockSideRef.current = "left";
-        else if (next === "docked_right") dockSideRef.current = "right";
-        setMode(next);
-        onModeChangeRef.current?.(next);
-        if (next === "expanded") {
-          setDrawerRevealed(false);
-          setIsTransitioning(false);
-          // 等 WebView 真正提交展开后的视口宽度（最多 8 帧），再经过双 rAF 完成首帧 GPU 光栅化后触发平滑滑入。
+        setIsTransitioning(false);
+        return;
+      }
+
+      setMode(next);
+      if (next === "expanded") {
+        setDrawerRevealed(false);
+        setIsTransitioning(false);
+        if (windowRole === "drawer") {
+          if (Date.now() - lastSnapshotAtRef.current > 2000) {
+            void cockpitGetSnapshot()
+              .then((snap) => {
+                if (!disposed) applySnapshot(snap);
+              })
+              .catch(() => {});
+          }
+          // 预尺寸抽屉窗无需等待视口 Resize，双 rAF 直接以 GPU 合成层 120fps 滑入。
+          rafRef.current = window.requestAnimationFrame(() => {
+            rafRef.current = null;
+            rafInnerRef.current = window.requestAnimationFrame(() => {
+              rafInnerRef.current = null;
+              if (!disposed) setDrawerRevealed(true);
+            });
+          });
+        } else {
           let waited = 0;
           const waitViewportAndReveal = () => {
             if (disposed) return;
@@ -299,8 +356,12 @@ export function CapsuleWindow({
             });
           };
           rafRef.current = window.requestAnimationFrame(waitViewportAndReveal);
+        }
+      } else {
+        setDrawerRevealed(false);
+        if (windowRole === "drawer") {
+          setIsTransitioning(false);
         } else {
-          setDrawerRevealed(false);
           rafRef.current = window.requestAnimationFrame(() => {
             rafRef.current = null;
             if (!disposed) setIsTransitioning(false);
@@ -311,6 +372,24 @@ export function CapsuleWindow({
       if (disposed) fn();
       else unlistenMode = fn;
     });
+
+    if (windowRole === "drawer") {
+      void listen("capsule://drawer-closing", () => {
+        if (disposed) return;
+        if (rafRef.current !== null) {
+          window.cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
+        if (rafInnerRef.current !== null) {
+          window.cancelAnimationFrame(rafInnerRef.current);
+          rafInnerRef.current = null;
+        }
+        setDrawerRevealed(false);
+      }).then((fn) => {
+        if (disposed) fn();
+        else unlistenClosing = fn;
+      });
+    }
 
     void listen("qwitch://pool-workspace-updated", scheduleRefresh).then((fn) => {
       if (disposed) fn();
@@ -328,24 +407,55 @@ export function CapsuleWindow({
       unlistenSnap?.();
       unlistenAlert?.();
       unlistenMode?.();
+      unlistenClosing?.();
       unlistenWorkspace?.();
       unlistenAccount?.();
     };
-  }, [applySnapshot, initialSnapshot, isTauri]);
+  }, [applySnapshot, initialSnapshot, isTauri, windowRole]);
 
   const applyMode = useCallback(
     async (nextMode: CapsuleMode, expandedHeight?: number) => {
       dragStartRef.current = null;
       if (!isTauri) {
-        if (nextMode === "docked_left") dockSideRef.current = "left";
-        else if (nextMode === "docked_right") dockSideRef.current = "right";
-        setMode(nextMode);
-        setDrawerRevealed(nextMode === "expanded");
+        if (nextMode === "docked_left") {
+          dockSideRef.current = "left";
+          setDockSide("left");
+        } else if (nextMode === "docked_right") {
+          dockSideRef.current = "right";
+          setDockSide("right");
+        }
+        if (windowRole === "drawer") {
+          setDrawerRevealed(nextMode === "expanded");
+        } else if (windowRole === "handle") {
+          if (nextMode === "docked_left" || nextMode === "docked_right") {
+            setMode(nextMode);
+          }
+        } else {
+          setMode(nextMode);
+          setDrawerRevealed(nextMode === "expanded");
+        }
         setIsTransitioning(false);
         onModeChange?.(nextMode);
         return;
       }
-      // Tauri 模式下先隐藏当前内容，等 Rust 完成 set_position + set_size 并回发 capsule://mode 后再渲染与滑入。
+      if (windowRole === "handle") {
+        // 双窗口预热架构下把手窗无需先隐身，直接通知后端切换显示抽屉。
+        try {
+          await capsuleSetMode(nextMode, expandedHeight);
+        } catch (err) {
+          setErrorMsg(localizeBackendError(String(err)));
+        }
+        return;
+      }
+      if (windowRole === "drawer") {
+        setDrawerRevealed(false);
+        try {
+          await capsuleSetMode(nextMode, expandedHeight);
+        } catch (err) {
+          setErrorMsg(localizeBackendError(String(err)));
+        }
+        return;
+      }
       setIsTransitioning(true);
       setDrawerRevealed(false);
       try {
@@ -355,14 +465,36 @@ export function CapsuleWindow({
         setErrorMsg(localizeBackendError(String(err)));
       }
     },
-    [isTauri, onModeChange]
+    [isTauri, onModeChange, windowRole]
   );
 
   const collapseToEdge = useCallback(() => {
     const target: CapsuleMode =
       dockSideRef.current === "left" ? "docked_left" : "docked_right";
+    if (windowRole === "drawer" && isTauri) {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (rafInnerRef.current !== null) {
+        window.cancelAnimationFrame(rafInnerRef.current);
+        rafInnerRef.current = null;
+      }
+      setDrawerRevealed(false);
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
+        void capsuleSetMode(target).catch((err) => {
+          setErrorMsg(localizeBackendError(String(err)));
+        });
+      }, 145);
+      return Promise.resolve();
+    }
     return applyMode(target);
-  }, [applyMode]);
+  }, [applyMode, isTauri, windowRole]);
 
   useEffect(() => {
     if (mode !== "expanded") return;
@@ -627,8 +759,12 @@ export function CapsuleWindow({
   );
 
   // 贴边把手态（28×88 透明窗留足阴影呼吸区；20×72 贴边半圆角把手 + 清晰 3px 健康/品牌色竖条 + 方向箭头悬停微移）
-  if (mode === "docked_left" || mode === "docked_right" || mode === "collapsed") {
-    const isLeft = mode === "docked_left" || (mode === "collapsed" && dockSideRef.current === "left");
+  if (
+    windowRole === "handle" ||
+    (windowRole === "combined" &&
+      (mode === "docked_left" || mode === "docked_right" || mode === "collapsed"))
+  ) {
+    const isLeft = mode === "docked_left" || (mode === "collapsed" && dockSide === "left");
     const barColor = pausedCount > 0 ? "bg-rose-500" : dotClass;
     return (
       <div
@@ -658,7 +794,9 @@ export function CapsuleWindow({
                 : t("cockpit.capsule.edgeHandleAria")
           }
           className={`capsule-edge-tab group flex h-[72px] w-[20px] cursor-pointer select-none flex-col items-center justify-center gap-1.5 transition-opacity duration-150 ${
-            isTransitioning ? "pointer-events-none opacity-0" : "opacity-95 hover:opacity-100"
+            windowRole === "combined" && isTransitioning
+              ? "pointer-events-none opacity-0"
+              : "opacity-95 hover:opacity-100"
           } ${
             isLeft
               ? "capsule-edge-tab-left rounded-r-xl rounded-l-none"
@@ -687,7 +825,9 @@ export function CapsuleWindow({
     );
   }
 
-  const isDockedLeft = dockSideRef.current === "left";
+  const isDockedLeft = dockSide === "left";
+  const isDrawerOpen =
+    windowRole === "drawer" ? drawerRevealed : drawerRevealed && !isTransitioning;
 
   // 展开驾驶舱态（窗口固定高度防缩放卡顿，面板自身自适应内容高度不留底空；点击面板外透明区自动收起）
   return (
@@ -699,11 +839,11 @@ export function CapsuleWindow({
     >
       <div
         className={`capsule-surface capsule-drawer-motion flex max-h-full w-full flex-col overflow-hidden rounded-2xl text-xs text-zinc-900 dark:text-zinc-100 ${
-          drawerRevealed && !isTransitioning
-            ? "translate-x-0 opacity-100"
+          isDrawerOpen
+            ? "capsule-drawer-open translate-x-0 opacity-100"
             : isDockedLeft
-              ? "-translate-x-4 opacity-0"
-              : "translate-x-4 opacity-0"
+              ? "capsule-drawer-closed pointer-events-none -translate-x-5 opacity-0"
+              : "capsule-drawer-closed pointer-events-none translate-x-5 opacity-0"
         }`}
       >
         {/* Zone 1: Header (Gateway Status + Window Actions, draggable) */}

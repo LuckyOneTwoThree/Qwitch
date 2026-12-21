@@ -257,17 +257,33 @@ fn macos_drawer_slide_offset(side: u8) -> f64 {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_prepare_drawer_open(win: &WebviewWindow, side: u8) -> Option<objc2_foundation::NSRect> {
+fn macos_prepare_drawer_open(
+    app: &AppHandle,
+    win: &WebviewWindow,
+    target_pos: Option<(i32, i32)>,
+    scale: f64,
+    side: u8,
+) -> Option<objc2_foundation::NSRect> {
     use objc2_app_kit::NSWindow;
 
     let ptr = win.ns_window().ok()?;
     if ptr.is_null() {
         return None;
     }
+    let primary_h_pt = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.size().height as f64 / m.scale_factor().max(0.5));
     // SAFETY: Caller runs on the main thread for a live WebviewWindow.
     unsafe {
         let ns_win: &NSWindow = &*(ptr as *const NSWindow);
-        let end_frame = ns_win.frame();
+        let mut end_frame = ns_win.frame();
+        if let (Some((tx, ty)), Some(ph)) = (target_pos, primary_h_pt) {
+            let s = scale.max(0.5);
+            end_frame.origin.x = tx as f64 / s;
+            end_frame.origin.y = ph - (ty as f64 / s) - end_frame.size.height;
+        }
         let mut start_frame = end_frame;
         start_frame.origin.x += macos_drawer_slide_offset(side);
         ns_win.setAlphaValue(0.0);
@@ -333,27 +349,31 @@ fn macos_run_window_animation(
 }
 
 #[cfg(target_os = "macos")]
-fn macos_animate_drawer_close(win: &WebviewWindow, side: u8) {
+fn macos_animate_drawer_close(win: &WebviewWindow, side: u8) -> Option<objc2_foundation::NSRect> {
     use objc2_app_kit::NSWindow;
 
-    let Ok(ptr) = win.ns_window() else {
-        return;
-    };
+    let ptr = win.ns_window().ok()?;
     if ptr.is_null() {
-        return;
+        return None;
     }
     // SAFETY: Caller runs on the main thread for a live WebviewWindow.
-    let end_frame = unsafe {
+    let (pre_close_frame, end_frame) = unsafe {
         let ns_win: &NSWindow = &*(ptr as *const NSWindow);
-        let mut frame = ns_win.frame();
-        frame.origin.x += macos_drawer_slide_offset(side);
-        frame
+        let orig = ns_win.frame();
+        let mut end = orig;
+        end.origin.x += macos_drawer_slide_offset(side);
+        (orig, end)
     };
     macos_run_window_animation(win, end_frame, 0.0, MACOS_DRAWER_CLOSE_MS / 1000.0);
+    Some(pre_close_frame)
 }
 
 #[cfg(target_os = "macos")]
-fn macos_reset_drawer_alpha(win: &WebviewWindow, alpha: f64) {
+fn macos_reset_drawer_state(
+    win: &WebviewWindow,
+    alpha: f64,
+    restore_frame: Option<objc2_foundation::NSRect>,
+) {
     use objc2_app_kit::NSWindow;
 
     let Ok(ptr) = win.ns_window() else {
@@ -365,8 +385,16 @@ fn macos_reset_drawer_alpha(win: &WebviewWindow, alpha: f64) {
     // SAFETY: Caller runs on the main thread for a live WebviewWindow.
     unsafe {
         let ns_win: &NSWindow = &*(ptr as *const NSWindow);
+        if let Some(frame) = restore_frame {
+            ns_win.setFrame_display(frame, false);
+        }
         ns_win.setAlphaValue(alpha);
     }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_reset_drawer_alpha(win: &WebviewWindow, alpha: f64) {
+    macos_reset_drawer_state(win, alpha, None);
 }
 
 fn find_monitor_area_for_window(app: &AppHandle, win: &WebviewWindow) -> Option<WorkArea> {
@@ -848,11 +876,12 @@ pub fn set_capsule_mode(
             }
         };
 
+        #[cfg(not(target_os = "macos"))]
         if let Some((tx, ty)) = target_pos {
             let _ = drawer.set_position(Position::Physical(PhysicalPosition::new(tx, ty)));
         }
         #[cfg(target_os = "macos")]
-        let end_frame = macos_prepare_drawer_open(&drawer, next_side);
+        let end_frame = macos_prepare_drawer_open(app, &drawer, target_pos, scale, next_side);
         let _ = drawer.set_focusable(true);
         let _ = drawer.show();
         let _ = drawer.set_focus();
@@ -904,7 +933,7 @@ pub fn set_capsule_mode(
     if prev_code == MODE_EXPANDED {
         if let Some(drawer) = existing_drawer {
             let gen = bump_close_gen(app);
-            macos_animate_drawer_close(&drawer, next_side);
+            let pre_close_frame = macos_animate_drawer_close(&drawer, next_side);
             let app_bg = app.clone();
             let close_gen_ref = app
                 .try_state::<AppState>()
@@ -934,7 +963,7 @@ pub fn set_capsule_mode(
                     if let Some(d) = app_c.get_webview_window(CAPSULE_DRAWER_LABEL) {
                         let _ = d.hide();
                         let _ = d.set_focusable(false);
-                        macos_reset_drawer_alpha(&d, 0.0);
+                        macos_reset_drawer_state(&d, 0.0, pre_close_frame);
                     }
                     if let Some(h) = app_c.get_webview_window(CAPSULE_LABEL) {
                         let mut moved = false;

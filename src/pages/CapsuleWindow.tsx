@@ -2079,7 +2079,7 @@ export function CapsuleWindow({
                                   {acc.claimStatus === "available" && (
                                     <button
                                       type="button"
-                                      onClick={() => void handleOpenMain({ nav: "accounts" })}
+                                      onClick={() => void handleOpenMain({ nav: "all" })}
                                       className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0 text-[10px] font-medium text-amber-800 transition-colors hover:bg-amber-200 dark:bg-amber-900/50 dark:text-amber-200 dark:hover:bg-amber-900"
                                     >
                                       <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />

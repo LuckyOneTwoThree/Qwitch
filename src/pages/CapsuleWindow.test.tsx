@@ -535,7 +535,7 @@ describe("CapsuleWindow", () => {
     expect(screen.queryByText("Unpooled-Missing-Acc")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "可领" }));
-    await waitFor(() => expect(onOpenMainPreview).toHaveBeenCalledWith({ nav: "accounts" }));
+    await waitFor(() => expect(onOpenMainPreview).toHaveBeenCalledWith({ nav: "all" }));
   });
 
   it("hides other plan accounts section when focused agent has no activePoolId even if snapshot has selectedPoolId", () => {

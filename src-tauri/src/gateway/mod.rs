@@ -782,6 +782,7 @@ impl GatewayRuntime {
 
     /// 设置运行期手动切号 Override，同步清理该 `(pool_id, model_id)` 的粘性亲和，
     /// 并为处于冷却态或带 `previous_reset_at` 的原账号挂载零轮询的一次性恢复提示定时器。
+    #[allow(clippy::too_many_arguments)]
     pub fn set_manual_override(
         self: &Arc<Self>,
         pool_id: String,

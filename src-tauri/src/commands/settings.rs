@@ -1758,26 +1758,30 @@ mod capsule_runtime_settings_tests {
 
     #[test]
     fn unrelated_settings_save_preserves_capsule_pin_and_position() {
-        let mut latest_prev = AppSettingsDto::default();
-        latest_prev.capsule_pinned = true;
-        latest_prev.capsule_enabled = true;
-        latest_prev.capsule_exclude_from_capture = true;
-        latest_prev.capsule_position = Some(CapsuleWindowPos {
-            x: 12,
-            y: 34,
-            edge_docked: Some("left".into()),
-            monitor_name: Some("Main".into()),
-        });
+        let latest_prev = AppSettingsDto {
+            capsule_pinned: true,
+            capsule_enabled: true,
+            capsule_exclude_from_capture: true,
+            capsule_position: Some(CapsuleWindowPos {
+                x: 12,
+                y: 34,
+                edge_docked: Some("left".into()),
+                monitor_name: Some("Main".into()),
+            }),
+            ..Default::default()
+        };
 
-        let mut incoming = AppSettingsDto::default();
-        incoming.theme = "dark".into();
-        incoming.capsule_pinned = false;
-        incoming.capsule_position = Some(CapsuleWindowPos {
-            x: 999,
-            y: 888,
-            edge_docked: None,
-            monitor_name: None,
-        });
+        let mut incoming = AppSettingsDto {
+            theme: "dark".into(),
+            capsule_pinned: false,
+            capsule_position: Some(CapsuleWindowPos {
+                x: 999,
+                y: 888,
+                edge_docked: None,
+                monitor_name: None,
+            }),
+            ..Default::default()
+        };
 
         preserve_capsule_runtime_settings(&mut incoming, &latest_prev);
 

@@ -549,14 +549,25 @@
     will-change: transform, opacity;
   }
   .capsule-drawer-open {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
     transition:
-      transform 210ms cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 170ms cubic-bezier(0.22, 1, 0.36, 1);
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .capsule-drawer-closed {
+  .capsule-drawer-closed-r {
+    transform: translate3d(20px, 0, 0);
+    opacity: 0;
     transition:
-      transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 115ms ease-out;
+      transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 130ms ease-out;
+  }
+  .capsule-drawer-closed-l {
+    transform: translate3d(-20px, 0, 0);
+    opacity: 0;
+    transition:
+      transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 130ms ease-out;
   }
 
   .no-scrollbar {

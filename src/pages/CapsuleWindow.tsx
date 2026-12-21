@@ -490,7 +490,7 @@ export function CapsuleWindow({
         void capsuleSetMode(target).catch((err) => {
           setErrorMsg(localizeBackendError(String(err)));
         });
-      }, 160);
+      }, 170);
       return Promise.resolve();
     }
     return applyMode(target);
@@ -840,10 +840,10 @@ export function CapsuleWindow({
       <div
         className={`capsule-surface capsule-drawer-motion flex max-h-full w-full flex-col overflow-hidden rounded-2xl text-xs text-zinc-900 dark:text-zinc-100 ${
           isDrawerOpen
-            ? "capsule-drawer-open translate-x-0 opacity-100"
+            ? "capsule-drawer-open"
             : isDockedLeft
-              ? "capsule-drawer-closed pointer-events-none -translate-x-5 opacity-0"
-              : "capsule-drawer-closed pointer-events-none translate-x-5 opacity-0"
+              ? "capsule-drawer-closed-l pointer-events-none"
+              : "capsule-drawer-closed-r pointer-events-none"
         }`}
       >
         {/* Zone 1: Header (Gateway Status + Window Actions, draggable) */}

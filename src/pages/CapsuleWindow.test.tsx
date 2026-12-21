@@ -545,9 +545,8 @@ describe("CapsuleWindow", () => {
 
     const surface = container.querySelector(".capsule-surface");
     expect(surface).toBeTruthy();
-    expect(surface?.className).toContain("capsule-drawer-closed");
-    expect(surface?.className).toContain("translate-x-5");
-    expect(surface?.className).toContain("opacity-0");
+    expect(surface?.className).toContain("capsule-drawer-closed-r");
+    expect(surface?.className).toContain("pointer-events-none");
     expect(screen.getByText("实测速度")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /收起至边缘/i }));

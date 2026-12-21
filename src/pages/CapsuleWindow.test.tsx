@@ -397,9 +397,42 @@ describe("CapsuleWindow", () => {
 
   it("collapses other plan accounts by default, expands into compact rows without extra progress bars, and excludes other plans", async () => {
     const onOpenMainPreview = vi.fn();
+    const base = singleAgentSnapshot();
+    const snap: CockpitSnapshot = {
+      ...base,
+      miniAccounts: [
+        ...base.miniAccounts,
+        {
+          accountId: "acc-unpooled-empty",
+          toolId: "trae_cn",
+          label: "Unpooled-Empty-Acc",
+          status: "active",
+          hasTotal: true,
+          remainingPercent: 50,
+          quotaText: "50%",
+          resetAt: null,
+          fetchedAt: null,
+          claimStatus: "claimed",
+          poolIds: [],
+        },
+        {
+          accountId: "acc-unpooled-missing",
+          toolId: "trae_cn",
+          label: "Unpooled-Missing-Acc",
+          status: "active",
+          hasTotal: true,
+          remainingPercent: 60,
+          quotaText: "60%",
+          resetAt: null,
+          fetchedAt: null,
+          claimStatus: "claimed",
+          poolIds: undefined,
+        },
+      ],
+    };
     render(
       <CapsuleWindow
-        initialSnapshot={singleAgentSnapshot()}
+        initialSnapshot={snap}
         initialMode="expanded"
         previewMode
         onOpenMainPreview={onOpenMainPreview}
@@ -412,6 +445,8 @@ describe("CapsuleWindow", () => {
     expect(screen.getByTestId("scoped-provider-icon-stack")).toBeTruthy();
     expect(screen.queryByText("4200 pts")).toBeNull();
     expect(screen.queryByText("OtherPlan-Acc")).toBeNull();
+    expect(screen.queryByText("Unpooled-Empty-Acc")).toBeNull();
+    expect(screen.queryByText("Unpooled-Missing-Acc")).toBeNull();
 
     // Expand compact summary row.
     const toggle = screen.getByRole("button", { name: /本方案其他账号/ });
@@ -419,13 +454,36 @@ describe("CapsuleWindow", () => {
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
 
-    // Still only 1 progressbar (no bars on compact rows), Lobster-Balance visible, OtherPlan-Acc excluded.
+    // Still only 1 progressbar (no bars on compact rows), Lobster-Balance visible,
+    // OtherPlan-Acc and unpooled accounts strictly excluded.
     expect(screen.getAllByRole("progressbar")).toHaveLength(1);
     expect(screen.getByText("4200 pts")).toBeTruthy();
     expect(screen.queryByText("OtherPlan-Acc")).toBeNull();
+    expect(screen.queryByText("Unpooled-Empty-Acc")).toBeNull();
+    expect(screen.queryByText("Unpooled-Missing-Acc")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "可领" }));
     await waitFor(() => expect(onOpenMainPreview).toHaveBeenCalledWith({ nav: "accounts" }));
+  });
+
+  it("hides other plan accounts section when focused agent has no activePoolId even if snapshot has selectedPoolId", () => {
+    const base = singleAgentSnapshot();
+    const snap: CockpitSnapshot = {
+      ...base,
+      selectedPoolId: "pool-1",
+      connectedAgents: [
+        {
+          ...base.connectedAgents![0],
+          activePoolId: null,
+          activePoolName: null,
+        },
+      ],
+    };
+    render(<CapsuleWindow initialSnapshot={snap} initialMode="expanded" previewMode />);
+
+    expect(screen.queryByRole("button", { name: /本方案其他账号/ })).toBeNull();
+    expect(screen.queryByText("Lobster-Balance")).toBeNull();
+    expect(screen.queryByText("OtherPlan-Acc")).toBeNull();
   });
 
   it("does not expand on hover, only on click, and shows speed and timestamps in hero card", () => {

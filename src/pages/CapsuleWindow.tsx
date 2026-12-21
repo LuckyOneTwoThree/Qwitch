@@ -822,20 +822,25 @@ export function CapsuleWindow({
   const fetchedShort = formatShortTime(bottleneck?.fetchedAt);
 
   // 当前聚焦 Agent 的主卡信息（优先与该 Agent 绑定的方案瓶颈/实测出口对齐）
-  const activePoolId = focusedAgent?.activePoolId ?? snapshot?.selectedPoolId ?? null;
+  const activePoolId = focusedAgent
+    ? (focusedAgent.activePoolId ?? null)
+    : (snapshot?.selectedPoolId ?? null);
   const bottleneckMatchesFocus =
     bottleneck !== null && (!activePoolId || bottleneck.poolId === activePoolId);
   const heroBottleneck = bottleneckMatchesFocus ? bottleneck : null;
 
   const scopedAccounts = useMemo(() => {
+    if (!activePoolId) return [];
     const all = snapshot?.miniAccounts ?? [];
     const heroId =
       heroBottleneck?.accountId ?? focusedAgent?.activeAccountId ?? null;
-    const filtered = activePoolId
-      ? all.filter((acc) => !acc.poolIds || acc.poolIds.length === 0 || acc.poolIds.includes(activePoolId))
-      : all;
-    return filtered
-      .filter((acc) => acc.accountId !== heroId)
+    return all
+      .filter(
+        (acc) =>
+          acc.accountId !== heroId &&
+          Array.isArray(acc.poolIds) &&
+          acc.poolIds.includes(activePoolId)
+      )
       .sort((a, b) => {
         const aClaim = a.claimStatus === "available" ? 0 : 1;
         const bClaim = b.claimStatus === "available" ? 0 : 1;

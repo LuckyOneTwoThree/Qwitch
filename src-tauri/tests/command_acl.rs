@@ -106,6 +106,31 @@ fn tray_capabilities_are_a_subset_of_registered_commands() {
     );
 }
 
+#[test]
+fn capsule_capabilities_are_a_subset_of_registered_commands() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let registered = registered_commands(&read(root, "src/lib.rs"));
+    let capsule = allowed_commands(&read(root, "capabilities/capsule.json"));
+    let unknown: Vec<_> = capsule.difference(&registered).cloned().collect();
+    assert!(
+        unknown.is_empty(),
+        "capsule.json 授权了未注册的命令：{unknown:?}"
+    );
+    // 隔离窗口最小权限校验：严禁暴露备份/插件安装/删除账号等高危命令
+    for forbidden in [
+        "export_encrypted_backup",
+        "apply_encrypted_backup",
+        "delete_account",
+        "install_external_plugin_cmd",
+        "save_app_settings",
+    ] {
+        assert!(
+            !capsule.contains(forbidden),
+            "capsule.json 不应授权高危命令：{forbidden}"
+        );
+    }
+}
+
 /// 递归收集前端源码文件。
 fn collect_frontend_sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {

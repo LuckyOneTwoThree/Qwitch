@@ -62,6 +62,7 @@ export const miscMessages = {
   "app.previewGroupAria": "預覽檢視切換",
   "app.previewDashboard": "主視窗 Dashboard",
   "app.previewTray": "系統匣 Popover",
+  "app.previewCapsule": "懸浮膠囊駕駛艙",
 
   "account.autoLabel": "{tool} 帳號",
   // ---- 確認彈窗 / 錯誤邊界 / 視窗控制 ----

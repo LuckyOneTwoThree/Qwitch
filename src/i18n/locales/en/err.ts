@@ -647,4 +647,6 @@ export const errMessages = {
   "err.qoder_refresh_business_error": "Qoder refresh returned an unexpected business code: {detail}",
   "err.gateway_agent_paused": "This agent was paused manually (automatically resumed on app restart).",
   "err.cockpit_override_invalid_candidate": "The target account is not an eligible exit for the same model.",
+  "err.capsule_create_failed": "Failed to create floating capsule window: {detail}",
+  "err.capsule_invalid_mode": "Unsupported floating capsule mode: {detail}",
 } as const;

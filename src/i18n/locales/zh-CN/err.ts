@@ -647,4 +647,6 @@ export const errMessages = {
   "err.qoder_refresh_business_error": "Qoder 刷新响应返回异常业务码：{detail}",
   "err.gateway_agent_paused": "该 Agent 已被手动暂停（重启应用后自动恢复）",
   "err.cockpit_override_invalid_candidate": "目标账号不是该模型的可用同模型出口，无法切换",
+  "err.capsule_create_failed": "创建悬浮胶囊窗口失败：{detail}",
+  "err.capsule_invalid_mode": "不支持的悬浮胶囊形态：{detail}",
 } as const;

@@ -1,0 +1,28 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "capsule",
+  "description": "Minimal-privilege capabilities for the isolated floating capsule cockpit window (?view=capsule bypasses QwitchProvider and AppPoolBridge).",
+  "windows": [
+    "capsule"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-hide",
+    "core:window:allow-set-position",
+    "core:window:allow-set-size",
+    "core:event:default",
+    "allow-get-app-settings",
+    "allow-cockpit-get-snapshot",
+    "allow-cockpit-quick-switch",
+    "allow-cockpit-clear-override",
+    "allow-cockpit-pause-agent",
+    "allow-cockpit-resume-agent",
+    "allow-cockpit-dismiss-alert",
+    "allow-cockpit-select-plan",
+    "allow-capsule-set-mode",
+    "allow-capsule-hide",
+    "allow-capsule-set-exclude-capture",
+    "allow-capsule-open-main-target"
+  ]
+}

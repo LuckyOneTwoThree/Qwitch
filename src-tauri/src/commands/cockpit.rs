@@ -1,7 +1,8 @@
 use std::sync::Arc;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
-use crate::commands::AppState;
+use crate::commands::{load_app_settings, AppState, SETTINGS_KEY};
+use crate::domain::AppSettingsDto;
 use crate::gateway::cockpit::{pick_account_bottleneck_bucket, CockpitSnapshot};
 use crate::gateway::scheduler::collect_same_model_alternatives;
 
@@ -132,4 +133,102 @@ pub async fn cockpit_select_plan(
     tokio::task::spawn_blocking(move || gateway.build_cockpit_snapshot())
         .await
         .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))?
+}
+
+/// 切换悬浮胶囊形态：`collapsed` | `docked_left` | `docked_right` | `expanded`。
+#[tauri::command]
+pub async fn capsule_set_mode(
+    app: AppHandle,
+    mode: String,
+    expanded_height: Option<f64>,
+) -> Result<String, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let app_c = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(crate::capsule::set_capsule_mode(
+            &app_c,
+            &mode,
+            expanded_height,
+        ));
+    })
+    .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))?;
+    rx.await
+        .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))?
+}
+
+/// 临时隐藏悬浮胶囊（会议/演示场景一键隐藏，不改变启用开关）。
+#[tauri::command]
+pub async fn capsule_hide(app: AppHandle) -> Result<(), String> {
+    let app_c = app.clone();
+    app.run_on_main_thread(move || {
+        crate::capsule::hide_capsule(&app_c);
+    })
+    .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))
+}
+
+/// 切换悬浮胶囊可见性（托盘菜单与设置页快捷按钮调用）。
+#[tauri::command]
+pub async fn capsule_toggle_visible(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let settings = load_app_settings(&state.db);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let app_c = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(crate::capsule::toggle_capsule_visible(&app_c, &settings));
+    })
+    .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))?;
+    rx.await
+        .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))?
+}
+
+/// 动态开关悬浮胶囊防截屏/录屏保护（立即生效并持久化）。
+#[tauri::command]
+pub async fn capsule_set_exclude_capture(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    exclude: bool,
+) -> Result<AppSettingsDto, String> {
+    let db = Arc::clone(&state.db);
+    let updated = tokio::task::spawn_blocking(move || {
+        let mut out = load_app_settings(&db);
+        db.update_json_setting(SETTINGS_KEY, |raw| {
+            let mut cur = raw
+                .and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
+                .unwrap_or_default();
+            cur.capsule_exclude_from_capture = exclude;
+            out = cur.clone();
+            Ok(Some(serde_json::to_string(&cur)?))
+        })
+        .map_err(|e| e.to_string())?;
+        Ok::<_, String>(out)
+    })
+    .await
+    .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))??;
+
+    crate::capsule::apply_capsule_content_protection(&app, exclude);
+    let _ = app.emit("qwitch://settings-updated", &updated);
+    Ok(updated)
+}
+
+/// 从悬浮胶囊唤起主窗口并导航至指定页面/Agent。
+#[tauri::command]
+pub fn capsule_open_main_target(
+    app: AppHandle,
+    nav: Option<String>,
+    agent_id: Option<String>,
+) -> Result<(), String> {
+    crate::commands::present_main_window(&app);
+    if nav.is_some() || agent_id.is_some() {
+        let mut payload = serde_json::Map::new();
+        if let Some(n) = nav {
+            payload.insert("nav".to_string(), serde_json::Value::String(n));
+        }
+        if let Some(a) = agent_id {
+            payload.insert("agentId".to_string(), serde_json::Value::String(a));
+        }
+        let _ = app.emit("qwitch://navigate", serde_json::Value::Object(payload));
+    }
+    Ok(())
 }

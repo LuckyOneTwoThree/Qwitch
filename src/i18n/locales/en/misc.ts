@@ -62,6 +62,7 @@ export const miscMessages = {
   "app.previewGroupAria": "Preview mode switcher",
   "app.previewDashboard": "Main Dashboard",
   "app.previewTray": "System Tray Popover",
+  "app.previewCapsule": "Floating Capsule",
 
   "account.autoLabel": "{tool} account",
   // ---- Confirm Dialog / ErrorBoundary / Window Controls ----

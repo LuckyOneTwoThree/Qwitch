@@ -97,10 +97,9 @@ pub fn hide_main_window_to_tray(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.hide();
     }
-    let has_other_visible = app
-        .webview_windows()
-        .iter()
-        .any(|(label, w)| label != "main" && label != "tray" && w.is_visible().unwrap_or(false));
+    let has_other_visible = app.webview_windows().iter().any(|(label, w)| {
+        label != "main" && label != "tray" && label != "capsule" && w.is_visible().unwrap_or(false)
+    });
     if !has_other_visible {
         set_macos_dock_visible(app, false);
     }
@@ -201,6 +200,9 @@ pub struct AppState {
     pub close_to_tray_cached: Arc<AtomicBool>,
     pub last_reconcile_ms: Arc<AtomicU64>,
     pub tray_blur_suppress_until_ms: Arc<AtomicU64>,
+    pub capsule_mode: Arc<std::sync::atomic::AtomicU8>,
+    pub capsule_blur_suppress_until_ms: Arc<AtomicU64>,
+    pub capsule_pos_save_gen: Arc<AtomicU64>,
     /// 外部插件信任的一次性挑战票据：`adapter_id -> (challenge, 审批时 content_hash, 签发时间 ms)`。
     ///
     /// 信任决策不能只凭渲染进程的入参，否则一次前端污染即可自我批准插件加载。

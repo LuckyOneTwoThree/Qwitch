@@ -129,4 +129,12 @@ export const settingsMessages = {
   "settings.quotaAlert.thresholdDesc": "Notify when a single account's tightest quota bucket drops to or below this remaining percentage (balance-only accounts skip percentage thresholds).",
   "settings.quotaAlert.recoveryLabel": "Notify when switched-away account recovers",
   "settings.quotaAlert.recoveryDesc": "After a manual override, prompt once to switch back when cooldown ends, quota resets, or the reset window elapses.",
+  "settings.capsule.title": "Floating capsule cockpit",
+  "settings.capsule.desc": "Optional lightweight always-on-top capsule. Off by default with no extra window or memory overhead; disabling destroys the window completely.",
+  "settings.capsule.enabledLabel": "Enable floating capsule",
+  "settings.capsule.enabledDesc": "Shows the tightest quota bottleneck, in-flight requests, and quick actions across workspaces. Enabling activates throttled single-account passive checks (10-min cooldown).",
+  "settings.capsule.excludeCaptureLabel": "Exclude from screen capture",
+  "settings.capsule.excludeCaptureDesc": "Attempts to hide the capsule content during screen sharing or recording (OS-dependent, takes effect immediately).",
+  "settings.capsule.toggleNowBtn": "Show / hide capsule",
+  "settings.capsule.toggleNowDesc": "Temporarily hide or restore the capsule without turning off the setting.",
 } as const;

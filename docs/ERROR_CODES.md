@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 646 个错误码。
+共 648 个错误码。
 
 ## account
 
@@ -121,6 +121,13 @@
 | `batch_interrupted` | 批量任务异常中断：{detail} | Batch task was interrupted: {detail} |
 | `batch_terminated` | 批量任务异常终止，已中断 | Batch task terminated unexpectedly and was interrupted |
 | `batch_too_many_accounts` | 单次批量最多 {detail} 个账号 | At most {detail} accounts per batch |
+
+## capsule
+
+| Key | zh-CN | en |
+|---|---|---|
+| `capsule_create_failed` | 创建悬浮胶囊窗口失败：{detail} | Failed to create floating capsule window: {detail} |
+| `capsule_invalid_mode` | 不支持的悬浮胶囊形态：{detail} | Unsupported floating capsule mode: {detail} |
 
 ## claude
 

@@ -118,6 +118,11 @@
     "allow-cockpit-pause-agent",
     "allow-cockpit-resume-agent",
     "allow-cockpit-dismiss-alert",
-    "allow-cockpit-select-plan"
+    "allow-cockpit-select-plan",
+    "allow-capsule-set-mode",
+    "allow-capsule-hide",
+    "allow-capsule-toggle-visible",
+    "allow-capsule-set-exclude-capture",
+    "allow-capsule-open-main-target"
   ]
 }

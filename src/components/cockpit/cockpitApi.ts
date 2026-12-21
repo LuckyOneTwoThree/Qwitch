@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { CockpitSnapshot } from "../../types/qwitch";
+import type { AppSettings, CockpitSnapshot } from "../../types/qwitch";
+
+export type CapsuleMode = "collapsed" | "docked_left" | "docked_right" | "expanded";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -118,4 +120,50 @@ export async function cockpitSelectPlan(poolId: string | null): Promise<CockpitS
     return mockSnapshot;
   }
   return invoke<CockpitSnapshot>("cockpit_select_plan", { poolId });
+}
+
+let mockCapsuleExcludeCapture = false;
+
+export async function capsuleSetMode(
+  mode: CapsuleMode,
+  expandedHeight?: number
+): Promise<CapsuleMode> {
+  if (!isTauri()) return mode;
+  return invoke<CapsuleMode>("capsule_set_mode", {
+    mode,
+    expandedHeight: expandedHeight ?? null,
+  });
+}
+
+export async function capsuleHide(): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("capsule_hide");
+}
+
+export async function capsuleToggleVisible(): Promise<boolean> {
+  if (!isTauri()) return true;
+  return invoke<boolean>("capsule_toggle_visible");
+}
+
+export async function capsuleSetExcludeCapture(exclude: boolean): Promise<AppSettings | null> {
+  if (!isTauri()) {
+    mockCapsuleExcludeCapture = exclude;
+    return null;
+  }
+  return invoke<AppSettings>("capsule_set_exclude_capture", { exclude });
+}
+
+export function getMockCapsuleExcludeCapture(): boolean {
+  return mockCapsuleExcludeCapture;
+}
+
+export async function capsuleOpenMainTarget(target?: {
+  nav?: string;
+  agentId?: string;
+}): Promise<void> {
+  if (!isTauri()) return;
+  return invoke<void>("capsule_open_main_target", {
+    nav: target?.nav ?? null,
+    agentId: target?.agentId ?? null,
+  });
 }

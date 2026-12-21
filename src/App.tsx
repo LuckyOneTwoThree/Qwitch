@@ -1,28 +1,101 @@
 import { Suspense, lazy, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
-import { Monitor, PanelTop, Moon, Sun } from "lucide-react";
+import { Monitor, PanelTop, Moon, Sun, Activity } from "lucide-react";
 import { QwitchProvider, useQwitch, useToastActions } from "./context/QwitchContext";
 import { PoolPrototypeProvider } from "./context/usePoolPrototypeStore";
 import { ToastViewport } from "./components/ui/ToastViewport";
-import { useI18n } from "./i18n";
+import { listen } from "@tauri-apps/api/event";
+import { normalizeLocalePreference, setGlobalLocale, useI18n } from "./i18n";
+import type { AppSettings } from "./types/qwitch";
 import type { TrayNavigateTarget } from "./types/pool";
+import type { CapsuleMode } from "./components/cockpit/cockpitApi";
 
-// Dashboard 只在主窗口 / 预览模式用到，TrayPopover 只在托盘窗口 / 预览切到托盘时用到：
-// 按需加载避免互相解析对方整套依赖。
+// Dashboard 只在主窗口 / 预览模式用到，TrayPopover 只在托盘窗口 / 预览切到托盘时用到，
+// CapsuleWindow 只在独立悬浮胶囊窗口 / 预览切到胶囊时用到。
 const Dashboard = lazy(() =>
   import("./pages/Dashboard").then((m) => ({ default: m.Dashboard }))
 );
 const TrayPopover = lazy(() =>
   import("./pages/TrayPopover").then((m) => ({ default: m.TrayPopover }))
 );
+const CapsuleWindow = lazy(() =>
+  import("./pages/CapsuleWindow").then((m) => ({ default: m.CapsuleWindow }))
+);
+
+function applyDocumentTheme(themePref: string | undefined) {
+  const prefersDark =
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-color-scheme: dark)").matches;
+  const isDark = themePref === "dark" || (themePref !== "light" && prefersDark);
+  document.documentElement.classList.toggle("dark", isDark);
+}
+
+/**
+ * 隔离的悬浮胶囊入口：绕开 QwitchProvider 与 AppPoolBridge，
+ * 仅加载主题/语言设置与胶囊驾驶舱自身订阅。
+ */
+function CapsuleAppRoot() {
+  const [excludeCapture, setExcludeCapture] = useState(false);
+  const rawMode =
+    typeof window !== "undefined"
+      ? new URLSearchParams(window.location.search).get("mode")
+      : null;
+  const initialMode: CapsuleMode =
+    rawMode === "docked_left" || rawMode === "docked_right" || rawMode === "expanded"
+      ? rawMode
+      : "collapsed";
+
+  useEffect(() => {
+    document.documentElement.classList.add("capsule-window");
+    const isTauri = "__TAURI_INTERNALS__" in window;
+    let disposed = false;
+
+    const syncSettings = (settings: Partial<AppSettings>) => {
+      applyDocumentTheme(settings.theme);
+      setGlobalLocale(normalizeLocalePreference(settings.locale), false);
+      setExcludeCapture(Boolean(settings.capsuleExcludeFromCapture));
+    };
+
+    if (isTauri) {
+      void invoke<AppSettings>("get_app_settings")
+        .then((s) => {
+          if (!disposed) syncSettings(s);
+        })
+        .catch(() => {});
+    }
+
+    let unlisten: (() => void) | undefined;
+    if (isTauri) {
+      void listen<AppSettings>("qwitch://settings-updated", (event) => {
+        if (!disposed) syncSettings(event.payload);
+      }).then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      });
+    }
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+      document.documentElement.classList.remove("capsule-window");
+    };
+  }, []);
+
+  return (
+    <Suspense fallback={null}>
+      <CapsuleWindow initialMode={initialMode} initialExcludeCapture={excludeCapture} />
+    </Suspense>
+  );
+}
 
 function PrototypeShell() {
   const params = new URLSearchParams(window.location.search);
   const isTauriTrayWindow = params.get("view") === "tray";
   const isTauriRuntime = "__TAURI_INTERNALS__" in window;
 
-  const [previewMode, setPreviewMode] = useState<"dashboard" | "tray">("dashboard");
+  const [previewMode, setPreviewMode] = useState<"dashboard" | "tray" | "capsule">("dashboard");
+  const [previewCapsuleMode, setPreviewCapsuleMode] = useState<CapsuleMode>("collapsed");
   const [previewNavTarget, setPreviewNavTarget] = useState<TrayNavigateTarget | null>(null);
   const { theme, toggleTheme } = useQwitch();
   const { t } = useI18n();
@@ -93,6 +166,19 @@ function PrototypeShell() {
                 <PanelTop className="h-3 w-3" aria-hidden="true" />
                 {t("app.previewTray")}
               </button>
+              <button
+                type="button"
+                aria-pressed={previewMode === "capsule"}
+                onClick={() => setPreviewMode("capsule")}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-label-xs font-medium transition ${
+                  previewMode === "capsule"
+                    ? "bg-white text-zinc-900 shadow-card dark:bg-zinc-700 dark:text-zinc-100"
+                    : "text-zinc-500 transition hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
+                }`}
+              >
+                <Activity className="h-3 w-3" aria-hidden="true" />
+                {t("app.previewCapsule")}
+              </button>
             </div>
             <button
               type="button"
@@ -120,7 +206,7 @@ function PrototypeShell() {
           </div>
           <ToastViewport />
         </>
-      ) : (
+      ) : previewMode === "tray" ? (
         <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto bg-zinc-100 p-8 dark:bg-zinc-950">
           <div className="relative h-[500px] w-[384px] p-2 pt-1 pb-2.5">
             <Suspense fallback={<div className="h-full w-full" aria-busy="true" />}>
@@ -134,6 +220,30 @@ function PrototypeShell() {
             <ToastViewport compact contained />
           </div>
         </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto bg-zinc-100 p-8 dark:bg-zinc-950">
+          <div
+            className={
+              previewCapsuleMode === "expanded"
+                ? "h-[360px] w-[344px]"
+                : previewCapsuleMode === "collapsed"
+                  ? "h-[44px] w-[272px]"
+                  : "h-[60px] w-[16px]"
+            }
+          >
+            <Suspense fallback={<div className="h-full w-full" aria-busy="true" />}>
+              <CapsuleWindow
+                previewMode
+                initialMode={previewCapsuleMode}
+                onModeChange={setPreviewCapsuleMode}
+                onOpenMainPreview={(target) => {
+                  if (target) setPreviewNavTarget({ ...target } as TrayNavigateTarget);
+                  setPreviewMode("dashboard");
+                }}
+              />
+            </Suspense>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -145,6 +255,12 @@ function AppPoolBridge({ children }: { children: React.ReactNode }) {
 }
 
 export default function App() {
+  const isCapsuleWindow =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("view") === "capsule";
+  if (isCapsuleWindow) {
+    return <CapsuleAppRoot />;
+  }
   return (
     <QwitchProvider>
       <AppPoolBridge>

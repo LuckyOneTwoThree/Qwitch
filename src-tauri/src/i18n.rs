@@ -209,6 +209,7 @@ pub fn system_locale_tag() -> String {
 pub struct TrayStrings {
     pub show_main: &'static str,
     pub open_agents: &'static str,
+    pub toggle_capsule: &'static str,
     pub toggle_gateway: &'static str,
     pub quit: &'static str,
     pub tooltip: &'static str,
@@ -219,6 +220,7 @@ pub fn tray_strings(locale: ResolvedLocale) -> TrayStrings {
         ResolvedLocale::ZhCn => TrayStrings {
             show_main: "打开 Qwitch 主面板",
             open_agents: "Agent 接入与调度",
+            toggle_capsule: "显示 / 隐藏悬浮胶囊",
             toggle_gateway: "启动 / 停止本地网关",
             quit: "退出 Qwitch",
             tooltip: "Qwitch - AI 多账号与 Agent 网关",
@@ -226,6 +228,7 @@ pub fn tray_strings(locale: ResolvedLocale) -> TrayStrings {
         ResolvedLocale::ZhTw => TrayStrings {
             show_main: "開啟 Qwitch 主面板",
             open_agents: "Agent 接入與排程",
+            toggle_capsule: "顯示 / 隱藏懸浮膠囊",
             toggle_gateway: "啟動 / 停止本機閘道",
             quit: "結束 Qwitch",
             tooltip: "Qwitch - AI 多帳號與 Agent 閘道",
@@ -233,6 +236,7 @@ pub fn tray_strings(locale: ResolvedLocale) -> TrayStrings {
         ResolvedLocale::En => TrayStrings {
             show_main: "Open Qwitch",
             open_agents: "Agent Integrations",
+            toggle_capsule: "Show / Hide Floating Capsule",
             toggle_gateway: "Start / Stop Local Gateway",
             quit: "Quit Qwitch",
             tooltip: "Qwitch - AI Accounts & Agent Gateway",

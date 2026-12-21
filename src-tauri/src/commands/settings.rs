@@ -619,109 +619,132 @@ pub async fn save_app_settings(
     let client_path_tickets_store = Arc::clone(&state.client_path_trust_tickets);
     let close_to_tray_cached = Arc::clone(&state.close_to_tray_cached);
     let gateway_for_cockpit = Arc::clone(&state.gateway);
-    tokio::task::spawn_blocking(move || {
-        // 防风控抖动下限：不允许 0ms 连发
-        settings.jitter_min_ms = settings.jitter_min_ms.max(500);
-        settings.jitter_max_ms = settings.jitter_max_ms.max(settings.jitter_min_ms);
-        settings.quota_alert_threshold_percent =
-            settings.quota_alert_threshold_percent.clamp(5, 50);
-        let previous = load_app_settings(&db);
-        let locale_changed = settings.locale != previous.locale;
-        let next_locale = settings.locale.clone();
-        // 端口只能经由 update_gateway_port_cmd 变更；普通设置保存不得覆盖已持久化端口
-        settings.gateway_port = previous.gateway_port.max(1024);
-        // 自定义客户端路径：结构校验 + 白名单/用户显式信任判定（需票据的路径在
-        // resolve 内校验并消费票据）；trusted_client_paths 完全由后端重算。
-        for raw in settings.custom_client_paths.values_mut() {
-            *raw = crate::platform::normalize_client_path(raw).to_string();
-        }
-        let (resolved_client_paths, resolved_client_hashes) = resolve_trusted_client_paths(
-            &previous,
-            &settings.custom_client_paths,
-            trusted_client_path_tickets.as_ref(),
-            &client_path_tickets_store,
-            inspect_client_path_trust,
-        )?;
-        settings.trusted_client_paths = resolved_client_paths;
-        settings.trusted_client_path_hashes = resolved_client_hashes;
-        // 外部插件信任与内容哈希固定：规范化 trusted_adapters，并在首次信任或内容变更重签时强制票据校验
-        let mut disk_hashes = HashMap::new();
-        let has_non_empty_trusted = settings
-            .trusted_adapters
-            .iter()
-            .any(|id| !id.trim().is_empty());
-        if has_non_empty_trusted {
-            let data_dir = host.qwitch_data_dir().map_err(|e| e.to_string())?;
-            for (dir, m) in crate::adapter::external::scan_external_manifests(&data_dir) {
-                if let Ok(hash) = crate::adapter::external::adapter_content_hash_cached(&dir) {
-                    disk_hashes.insert(m.id, hash);
+    let app_for_emit = app.clone();
+    let (settings, prev_capsule_enabled, prev_capsule_exclude) =
+        tokio::task::spawn_blocking(move || {
+            // 防风控抖动下限：不允许 0ms 连发
+            settings.jitter_min_ms = settings.jitter_min_ms.max(500);
+            settings.jitter_max_ms = settings.jitter_max_ms.max(settings.jitter_min_ms);
+            settings.quota_alert_threshold_percent =
+                settings.quota_alert_threshold_percent.clamp(5, 50);
+            let previous = load_app_settings(&db);
+            let locale_changed = settings.locale != previous.locale;
+            let next_locale = settings.locale.clone();
+            // 端口只能经由 update_gateway_port_cmd 变更；普通设置保存不得覆盖已持久化端口
+            settings.gateway_port = previous.gateway_port.max(1024);
+            // 自定义客户端路径：结构校验 + 白名单/用户显式信任判定（需票据的路径在
+            // resolve 内校验并消费票据）；trusted_client_paths 完全由后端重算。
+            for raw in settings.custom_client_paths.values_mut() {
+                *raw = crate::platform::normalize_client_path(raw).to_string();
+            }
+            let (resolved_client_paths, resolved_client_hashes) = resolve_trusted_client_paths(
+                &previous,
+                &settings.custom_client_paths,
+                trusted_client_path_tickets.as_ref(),
+                &client_path_tickets_store,
+                inspect_client_path_trust,
+            )?;
+            settings.trusted_client_paths = resolved_client_paths;
+            settings.trusted_client_path_hashes = resolved_client_hashes;
+            // 外部插件信任与内容哈希固定：规范化 trusted_adapters，并在首次信任或内容变更重签时强制票据校验
+            let mut disk_hashes = HashMap::new();
+            let has_non_empty_trusted = settings
+                .trusted_adapters
+                .iter()
+                .any(|id| !id.trim().is_empty());
+            if has_non_empty_trusted {
+                let data_dir = host.qwitch_data_dir().map_err(|e| e.to_string())?;
+                for (dir, m) in crate::adapter::external::scan_external_manifests(&data_dir) {
+                    if let Ok(hash) = crate::adapter::external::adapter_content_hash_cached(&dir) {
+                        disk_hashes.insert(m.id, hash);
+                    }
                 }
             }
-        }
-        let (normalized_trusted, resolved_hashes) = resolve_trusted_adapters_and_hashes(
-            &previous,
-            &settings.trusted_adapters,
-            &settings.trusted_adapter_hashes,
-            &disk_hashes,
-            trusted_adapter_tickets.as_ref(),
-            &tickets_store,
-        )?;
-        settings.trusted_adapters = normalized_trusted;
-        settings.trusted_adapter_hashes = resolved_hashes;
-        // 运行时探测字段不落盘，仅在返回与广播时按真实系统状态填充
-        settings.launch_at_login_warning = None;
+            let (normalized_trusted, resolved_hashes) = resolve_trusted_adapters_and_hashes(
+                &previous,
+                &settings.trusted_adapters,
+                &settings.trusted_adapter_hashes,
+                &disk_hashes,
+                trusted_adapter_tickets.as_ref(),
+                &tickets_store,
+            )?;
+            settings.trusted_adapters = normalized_trusted;
+            settings.trusted_adapter_hashes = resolved_hashes;
+            // 运行时探测字段不落盘，仅在返回与广播时按真实系统状态填充
+            settings.launch_at_login_warning = None;
 
-        let prev_launch_at_login = previous.launch_at_login;
-        let next_launch_at_login = settings.launch_at_login;
-        db.update_json_setting(SETTINGS_KEY, |raw| {
-            let latest_prev = raw
-                .and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
-                .unwrap_or_else(|| previous.clone());
-            // 事务内以最新 gateway_port 为准，避免并发修改端口被本次保存覆盖
-            settings.gateway_port = latest_prev.gateway_port.max(1024);
-            let json = serde_json::to_string(&settings)?;
-            Ok(Some(json))
-        })
-        .map_err(|e| e.to_string())?;
+            let prev_launch_at_login = previous.launch_at_login;
+            let next_launch_at_login = settings.launch_at_login;
+            db.update_json_setting(SETTINGS_KEY, |raw| {
+                let latest_prev = raw
+                    .and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
+                    .unwrap_or_else(|| previous.clone());
+                // 事务内以最新 gateway_port 为准，避免并发修改端口被本次保存覆盖
+                settings.gateway_port = latest_prev.gateway_port.max(1024);
+                let json = serde_json::to_string(&settings)?;
+                Ok(Some(json))
+            })
+            .map_err(|e| e.to_string())?;
 
-        // 仅当全部校验与 DB 落库成功后，才触碰 OS 开机自启配置；
-        // 若 OS 配置失败，回滚 DB 内的 `launch_at_login` 以保持状态一致。
-        if next_launch_at_login != prev_launch_at_login {
-            if let Err(err) = host.set_launch_at_login(next_launch_at_login) {
-                let _ = db.update_json_setting(SETTINGS_KEY, |raw| {
-                    let mut cur = raw
-                        .and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
-                        .unwrap_or_else(|| settings.clone());
-                    cur.launch_at_login = prev_launch_at_login;
-                    Ok(Some(serde_json::to_string(&cur)?))
-                });
-                return Err(err);
+            // 仅当全部校验与 DB 落库成功后，才触碰 OS 开机自启配置；
+            // 若 OS 配置失败，回滚 DB 内的 `launch_at_login` 以保持状态一致。
+            if next_launch_at_login != prev_launch_at_login {
+                if let Err(err) = host.set_launch_at_login(next_launch_at_login) {
+                    let _ = db.update_json_setting(SETTINGS_KEY, |raw| {
+                        let mut cur = raw
+                            .and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
+                            .unwrap_or_else(|| settings.clone());
+                        cur.launch_at_login = prev_launch_at_login;
+                        Ok(Some(serde_json::to_string(&cur)?))
+                    });
+                    return Err(err);
+                }
             }
-        }
-        close_to_tray_cached.store(settings.close_to_tray, std::sync::atomic::Ordering::Relaxed);
-        let resolved_locale = crate::i18n::resolve_locale(&settings.locale);
-        settings.launch_at_login_warning = crate::i18n::localize_launch_at_login_warning(
-            resolved_locale,
-            host.inspect_launch_at_login_warning(settings.launch_at_login),
+            close_to_tray_cached
+                .store(settings.close_to_tray, std::sync::atomic::Ordering::Relaxed);
+            let resolved_locale = crate::i18n::resolve_locale(&settings.locale);
+            settings.launch_at_login_warning = crate::i18n::localize_launch_at_login_warning(
+                resolved_locale,
+                host.inspect_launch_at_login_warning(settings.launch_at_login),
+            );
+            crate::platform::sync_custom_client_paths(&settings.custom_client_paths);
+            crate::platform::sync_trusted_client_paths(&settings.trusted_client_paths);
+            crate::platform::sync_trusted_client_path_hashes(&settings.trusted_client_path_hashes);
+            let _ = db.apply_log_retention(
+                settings.log_archive_after_days,
+                settings.log_max_active_count,
+            );
+            let prev_capsule_enabled = previous.capsule_enabled;
+            let prev_capsule_exclude = previous.capsule_exclude_from_capture;
+            let _ = app_for_emit.emit("qwitch://settings-updated", &settings);
+            let _ = app_for_emit.emit("qwitch://logs-updated", ());
+            gateway_for_cockpit.notify_cockpit_changed();
+            // 原生托盘菜单不在 WebView 内，语言切换后需主动重建（内部会调度到主线程）。
+            if locale_changed {
+                crate::refresh_tray_locale(&app_for_emit, &next_locale);
+            }
+            Ok((settings, prev_capsule_enabled, prev_capsule_exclude))
+        })
+        .await
+        .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))??;
+
+    if settings.capsule_enabled != prev_capsule_enabled {
+        let app_c = app.clone();
+        let settings_c = settings.clone();
+        let _ = app.run_on_main_thread(move || {
+            if settings_c.capsule_enabled {
+                let _ = crate::capsule::ensure_capsule_open(&app_c, &settings_c);
+            } else {
+                crate::capsule::destroy_capsule(&app_c);
+            }
+        });
+    } else if settings.capsule_exclude_from_capture != prev_capsule_exclude {
+        crate::capsule::apply_capsule_content_protection(
+            &app,
+            settings.capsule_exclude_from_capture,
         );
-        crate::platform::sync_custom_client_paths(&settings.custom_client_paths);
-        crate::platform::sync_trusted_client_paths(&settings.trusted_client_paths);
-        crate::platform::sync_trusted_client_path_hashes(&settings.trusted_client_path_hashes);
-        let _ = db.apply_log_retention(
-            settings.log_archive_after_days,
-            settings.log_max_active_count,
-        );
-        let _ = app.emit("qwitch://settings-updated", &settings);
-        let _ = app.emit("qwitch://logs-updated", ());
-        gateway_for_cockpit.notify_cockpit_changed();
-        // 原生托盘菜单不在 WebView 内，语言切换后需主动重建（内部会调度到主线程）。
-        if locale_changed {
-            crate::refresh_tray_locale(&app, &next_locale);
-        }
-        Ok(settings)
-    })
-    .await
-    .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))?
+    }
+    Ok(settings)
 }
 
 #[tauri::command]

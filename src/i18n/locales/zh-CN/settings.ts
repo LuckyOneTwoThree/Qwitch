@@ -129,4 +129,12 @@ export const settingsMessages = {
   "settings.quotaAlert.thresholdDesc": "单账号最紧迫周期桶剩余比例低于或等于此阈值时触发提醒（无总量余额型账号不参与百分比判定）。",
   "settings.quotaAlert.recoveryLabel": "启用原账号恢复回切提示",
   "settings.quotaAlert.recoveryDesc": "手动切到备用出口后，当原账号冷却结束、刷新恢复或窗口已过重置时间时提示一次一键切回。",
+  "settings.capsule.title": "悬浮胶囊驾驶舱",
+  "settings.capsule.desc": "按需开启轻量置顶悬浮窗；默认关闭时不创建独立窗口、零额外内存开销。关闭时会自动销毁窗口释放资源。",
+  "settings.capsule.enabledLabel": "启用悬浮胶囊",
+  "settings.capsule.enabledDesc": "跨工作区常驻显示当前瓶颈额度、在飞请求与一键处置操作；开启后同时激活网关单账号被动查额（10 分钟冷却）。",
+  "settings.capsule.excludeCaptureLabel": "防截屏 / 录屏保护",
+  "settings.capsule.excludeCaptureDesc": "屏幕共享或录制会议时尽量隐藏悬浮胶囊内容（依赖系统窗口保护能力，即时生效）。",
+  "settings.capsule.toggleNowBtn": "显示 / 隐藏胶囊",
+  "settings.capsule.toggleNowDesc": "临时隐藏或唤回悬浮胶囊，不会关闭启用开关。",
 } as const;

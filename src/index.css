@@ -501,9 +501,24 @@
   }
 
   html.tray-window,
-  html.tray-window body {
+  html.tray-window body,
+  html.capsule-window,
+  html.capsule-window body {
     background: transparent !important;
     overflow: hidden;
+  }
+
+  .capsule-surface {
+    background-color: var(--surface-canvas);
+    box-shadow:
+      0 0 0 1px rgb(15 23 42 / 0.08),
+      0 1px 3px -1px rgb(15 23 42 / 0.18);
+  }
+  .dark .capsule-surface {
+    background-color: var(--surface-canvas);
+    box-shadow:
+      0 0 0 1px rgb(255 255 255 / 0.12),
+      0 1px 3px -1px rgb(0 0 0 / 0.55);
   }
 
   /* ---------------- 托盘浮层面板 ----------------

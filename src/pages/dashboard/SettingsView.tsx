@@ -23,6 +23,7 @@ import {
 import { ExportBackupModal } from "../../components/backup/ExportBackupModal";
 import { ImportBackupModal } from "../../components/backup/ImportBackupModal";
 import { PluginCenterCard } from "../../components/plugins/PluginCenterCard";
+import { capsuleToggleVisible } from "../../components/cockpit/cockpitApi";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useSlidingIndicator } from "../../components/ui/useSlidingIndicator";
 import { useRovingTablist } from "../../components/ui/useRovingTablist";
@@ -970,6 +971,63 @@ export function SettingsView({
                         void saveAppSettings({ quotaRecoveryAlertEnabled: next })
                       }
                     />
+                  )}
+                </div>
+              </SettingsCard>
+
+              <SettingsCard
+                title={t("settings.capsule.title")}
+                desc={t("settings.capsule.desc")}
+                action={
+                  <span className="badge badge-neutral shrink-0">
+                    {t("common.instantEffect")}
+                  </span>
+                }
+              >
+                <div className="settings-rows">
+                  <SettingToggleRow
+                    id="qwitch-capsule-enabled"
+                    label={t("settings.capsule.enabledLabel")}
+                    description={t("settings.capsule.enabledDesc")}
+                    checked={Boolean(appSettings.capsuleEnabled)}
+                    onChange={(next) =>
+                      void saveAppSettings({ capsuleEnabled: next })
+                    }
+                  />
+                  {Boolean(appSettings.capsuleEnabled) && (
+                    <>
+                      <SettingToggleRow
+                        id="qwitch-capsule-exclude-capture"
+                        label={t("settings.capsule.excludeCaptureLabel")}
+                        description={t("settings.capsule.excludeCaptureDesc")}
+                        checked={Boolean(appSettings.capsuleExcludeFromCapture)}
+                        onChange={(next) =>
+                          void saveAppSettings({ capsuleExcludeFromCapture: next })
+                        }
+                      />
+                      <div className="settings-row flex-wrap">
+                        <div className="min-w-0 flex-1">
+                          <div className="card-title">
+                            {t("settings.capsule.toggleNowBtn")}
+                          </div>
+                          <p className="mt-0.5 hint-text">
+                            {t("settings.capsule.toggleNowDesc")}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!isTauriRuntime}
+                          onClick={() =>
+                            void capsuleToggleVisible().catch((err) => {
+                              showToast(localizeBackendError(String(err)), "error");
+                            })
+                          }
+                          className="btn btn-sm btn-secondary shrink-0"
+                        >
+                          {t("settings.capsule.toggleNowBtn")}
+                        </button>
+                      </div>
+                    </>
                   )}
                 </div>
               </SettingsCard>

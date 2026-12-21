@@ -1,5 +1,6 @@
 pub mod adapter;
 pub mod agent_wiring;
+pub mod capsule;
 pub mod commands;
 pub mod domain;
 pub mod gateway;
@@ -76,6 +77,13 @@ fn build_tray_menu(
     let show_main = MenuItem::with_id(app, "show_main", strings.show_main, true, None::<&str>)?;
     let open_agents =
         MenuItem::with_id(app, "open_agents", strings.open_agents, true, None::<&str>)?;
+    let toggle_capsule = MenuItem::with_id(
+        app,
+        "toggle_capsule",
+        strings.toggle_capsule,
+        true,
+        None::<&str>,
+    )?;
     let toggle_gateway = MenuItem::with_id(
         app,
         "toggle_gateway",
@@ -87,7 +95,14 @@ fn build_tray_menu(
     let quit = MenuItem::with_id(app, "quit", strings.quit, true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
-        &[&show_main, &open_agents, &toggle_gateway, &sep, &quit],
+        &[
+            &show_main,
+            &open_agents,
+            &toggle_capsule,
+            &toggle_gateway,
+            &sep,
+            &quit,
+        ],
     )?;
     Ok((menu, strings.tooltip))
 }
@@ -177,7 +192,10 @@ impl gateway::cockpit::CockpitEventSink for TauriCockpitSink {
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             pending.store(false, Ordering::SeqCst);
-            let visible = app.get_webview_window("capsule").is_some()
+            let visible = app
+                .get_webview_window("capsule")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false)
                 || app
                     .get_webview_window("main")
                     .and_then(|w| w.is_visible().ok())
@@ -206,7 +224,10 @@ impl gateway::cockpit::CockpitEventSink for TauriCockpitSink {
     }
 
     fn has_visible_consumer(&self) -> bool {
-        self.app.get_webview_window("capsule").is_some()
+        self.app
+            .get_webview_window("capsule")
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false)
             || self
                 .app
                 .get_webview_window("main")
@@ -568,6 +589,9 @@ pub fn run() {
                 close_to_tray_cached: Arc::new(AtomicBool::new(initial_close_to_tray)),
                 last_reconcile_ms: Arc::new(AtomicU64::new(0)),
                 tray_blur_suppress_until_ms: Arc::new(AtomicU64::new(0)),
+                capsule_mode: Arc::new(std::sync::atomic::AtomicU8::new(capsule::MODE_COLLAPSED)),
+                capsule_blur_suppress_until_ms: Arc::new(AtomicU64::new(0)),
+                capsule_pos_save_gen: Arc::new(AtomicU64::new(0)),
                 plugin_trust_tickets: Arc::new(std::sync::Mutex::new(
                     std::collections::HashMap::new(),
                 )),
@@ -576,6 +600,12 @@ pub fn run() {
                 )),
             };
             app.manage(state);
+
+            if startup_settings.capsule_enabled {
+                if let Err(err) = capsule::ensure_capsule_open(app.handle(), &startup_settings) {
+                    runtime_log::warn("capsule", &format!("startup open failed: {err}"));
+                }
+            }
 
             // WAL 周期治理：每 5 分钟一次 PASSIVE checkpoint（不阻塞读者）。
             // 与 PRAGMA wal_autocheckpoint 互补——自动 checkpoint 在长读事务下可能
@@ -1297,6 +1327,15 @@ pub fn run() {
                         let _ =
                             app.emit("qwitch://navigate", serde_json::json!({ "nav": "agents" }));
                     }
+                    "toggle_capsule" => {
+                        let settings = app
+                            .try_state::<AppState>()
+                            .map(|s| commands::load_app_settings(&s.db))
+                            .unwrap_or_default();
+                        if let Err(err) = capsule::toggle_capsule_visible(app, &settings) {
+                            runtime_log::warn("capsule", &format!("tray toggle failed: {err}"));
+                        }
+                    }
                     "toggle_gateway" => {
                         let app_handle = app.clone();
                         tauri::async_runtime::spawn(async move {
@@ -1361,6 +1400,12 @@ pub fn run() {
                 if !suppress_blur {
                     let _ = window.hide();
                 }
+            }
+            ("capsule", WindowEvent::Focused(false)) => {
+                capsule::collapse_if_expanded(window.app_handle());
+            }
+            ("capsule", WindowEvent::Moved(pos)) => {
+                capsule::schedule_persist_capsule_position(window.app_handle(), pos.x, pos.y);
             }
             _ => {}
         })
@@ -1468,7 +1513,12 @@ pub fn run() {
             commands::cockpit_pause_agent,
             commands::cockpit_resume_agent,
             commands::cockpit_dismiss_alert,
-            commands::cockpit_select_plan
+            commands::cockpit_select_plan,
+            commands::capsule_set_mode,
+            commands::capsule_hide,
+            commands::capsule_toggle_visible,
+            commands::capsule_set_exclude_capture,
+            commands::capsule_open_main_target
         ])
         .build(tauri::generate_context!());
 
@@ -1522,6 +1572,7 @@ pub fn run() {
             // 退出前把 WAL 合并回主库并清空 -wal：避免残留大体积 -wal 占用磁盘，
             // 也让下次启动直接读主库。覆盖所有退出路径（菜单退出 / 关闭窗口 / exit()）。
             if let tauri::RunEvent::Exit = event {
+                capsule::destroy_capsule(app_handle);
                 // 退出前先回收外部插件的 daemon 常驻进程，避免遗留子进程。
                 crate::plugins::shutdown_daemon_pools(None);
                 if let Some(state) = app_handle.try_state::<commands::AppState>() {

@@ -1093,6 +1093,7 @@ impl GatewayRuntime {
             .map_err(|e| e.to_string())?;
         let bindings = db.get_stored_agent_bindings().map_err(|e| e.to_string())?;
         let accounts = db.list_accounts(None).map_err(|e| e.to_string())?;
+        let fallback_agent_speeds = db.latest_agent_speeds().unwrap_or_default();
         let settings = crate::commands::load_app_settings(&db);
         let now_ms = chrono::Utc::now().timestamp_millis();
 
@@ -1144,6 +1145,7 @@ impl GatewayRuntime {
             selected_pool_id: selected_pool_id.as_deref(),
             selected_agent_id: selected_agent_id.as_deref(),
             running_clients: None,
+            fallback_agent_speeds: Some(&fallback_agent_speeds),
         };
         Ok(cockpit::compute_cockpit_snapshot(
             &pools, &bindings, &accounts, &settings, &rt_view, now_ms,

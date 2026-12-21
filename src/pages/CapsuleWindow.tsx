@@ -13,9 +13,11 @@ import {
   PauseCircle,
   Play,
   PlugZap,
+  Power,
   RotateCcw,
   Sparkles,
   X,
+  Zap,
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { localizeBackendError } from "../i18n/backendErrors";
@@ -32,6 +34,7 @@ import {
   cockpitQuickSwitch,
   cockpitResumeAgent,
   cockpitSelectPlan,
+  cockpitToggleGateway,
   type CapsuleMode,
 } from "../components/cockpit/cockpitApi";
 import type {
@@ -670,15 +673,41 @@ export function CapsuleWindow({
             {!gatewayRunning && (
               <button
                 type="button"
-                onClick={() => void handleOpenMain({ nav: "agents" })}
-                className="shrink-0 rounded-full bg-zinc-900 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+                disabled={busyKey === "gateway:toggle"}
+                onClick={() =>
+                  void runSnapshotAction(
+                    "gateway:toggle",
+                    () => cockpitToggleGateway(),
+                    t("cockpit.capsule.actionGatewayStarted", { port: gatewayPort })
+                  )
+                }
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10px] font-medium text-white transition-colors hover:bg-emerald-700 disabled:opacity-60 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
               >
+                <Play className="h-2.5 w-2.5" aria-hidden="true" />
                 {t("cockpit.capsule.startGatewayBtn")}
               </button>
             )}
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
+            {gatewayRunning && (
+              <button
+                type="button"
+                aria-label={t("cockpit.capsule.stopGatewayAria")}
+                title={t("cockpit.capsule.stopGatewayAria")}
+                disabled={busyKey === "gateway:toggle"}
+                onClick={() =>
+                  void runSnapshotAction(
+                    "gateway:toggle",
+                    () => cockpitToggleGateway(),
+                    t("cockpit.capsule.actionGatewayStopped")
+                  )
+                }
+                className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-rose-100 hover:text-rose-700 disabled:opacity-60 dark:text-zinc-400 dark:hover:bg-rose-950/60 dark:hover:text-rose-300"
+              >
+                <Power className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
             <button
               type="button"
               aria-pressed={excludeCapture}
@@ -1145,7 +1174,8 @@ export function CapsuleWindow({
                           </span>
                         )}
                         {agent.lastOutputTps != null && agent.lastOutputTps > 0 && (
-                          <span className="font-mono text-[10px] tabular-nums text-zinc-500 dark:text-zinc-400">
+                          <span className="inline-flex items-center gap-0.5 font-mono text-[10px] font-medium tabular-nums text-sky-600 dark:text-sky-400">
+                            <Zap className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                             {t("cockpit.capsule.tpsUnit", { tps: agent.lastOutputTps })}
                           </span>
                         )}
@@ -1280,6 +1310,41 @@ export function CapsuleWindow({
                       </div>
                     )}
 
+                    {(() => {
+                      const heroTps =
+                        focusedAgent.lastOutputTps != null && focusedAgent.lastOutputTps > 0
+                          ? focusedAgent.lastOutputTps
+                          : null;
+                      const heroTtftSec = formatTtftSec(focusedAgent.lastTtftMs);
+                      return (
+                        <div className="flex items-center justify-between gap-2 rounded-lg bg-zinc-50 px-2.5 py-1.5 text-[11px] dark:bg-zinc-800/70">
+                          <span className="inline-flex items-center gap-1 text-zinc-600 dark:text-zinc-300">
+                            <Zap className="h-3 w-3 shrink-0 text-sky-500" aria-hidden="true" />
+                            {t("cockpit.capsule.speedLabel")}
+                          </span>
+                          <span className="font-mono tabular-nums">
+                            {heroTps !== null ? (
+                              <>
+                                <span className="font-semibold text-sky-700 dark:text-sky-300">
+                                  {t("cockpit.capsule.tpsUnit", { tps: heroTps })}
+                                </span>
+                                {heroTtftSec && (
+                                  <span className="text-zinc-500 dark:text-zinc-400">
+                                    {" · "}
+                                    {t("cockpit.capsule.ttftLabel", { sec: heroTtftSec })}
+                                  </span>
+                                )}
+                              </>
+                            ) : (
+                              <span className="text-zinc-400 dark:text-zinc-500">
+                                {t("cockpit.capsule.speedEmpty")}
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                      );
+                    })()}
+
                     {heroOverride && (
                       <div
                         className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[10px] ${
@@ -1328,36 +1393,16 @@ export function CapsuleWindow({
                       </div>
                     )}
 
-                    {(() => {
-                      const heroTps =
-                        focusedAgent.lastOutputTps != null && focusedAgent.lastOutputTps > 0
-                          ? focusedAgent.lastOutputTps
-                          : null;
-                      const heroTtftSec = formatTtftSec(focusedAgent.lastTtftMs);
-                      if (!fetchedShort && !resetShort && heroTps === null && !heroTtftSec) {
-                        return null;
-                      }
-                      return (
-                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] tabular-nums text-zinc-500 dark:text-zinc-400">
-                          {heroTps !== null && (
-                            <span className="font-mono font-medium text-zinc-700 dark:text-zinc-300">
-                              {t("cockpit.capsule.tpsUnit", { tps: heroTps })}
-                            </span>
-                          )}
-                          {heroTtftSec && (
-                            <span className="font-mono">
-                              {t("cockpit.capsule.ttftLabel", { sec: heroTtftSec })}
-                            </span>
-                          )}
-                          {fetchedShort && (
-                            <span>{t("cockpit.banner.fetchedAt", { time: fetchedShort })}</span>
-                          )}
-                          {resetShort && (
-                            <span>{t("cockpit.banner.resetAt", { time: resetShort })}</span>
-                          )}
-                        </div>
-                      );
-                    })()}
+                    {(fetchedShort || resetShort) && (
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] tabular-nums text-zinc-500 dark:text-zinc-400">
+                        {fetchedShort && (
+                          <span>{t("cockpit.banner.fetchedAt", { time: fetchedShort })}</span>
+                        )}
+                        {resetShort && (
+                          <span>{t("cockpit.banner.resetAt", { time: resetShort })}</span>
+                        )}
+                      </div>
+                    )}
 
                     {heroBottleneck.poolId &&
                       heroBottleneck.modelId &&
@@ -1408,18 +1453,54 @@ export function CapsuleWindow({
                       )}
                   </>
                 ) : focusedAgent.activeAccountLabel ? (
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      {focusedAgent.activeToolId && (
-                        <UpstreamMemberIcon toolId={focusedAgent.activeToolId} size="sm" />
-                      )}
-                      <span className="truncate font-semibold">
-                        {focusedAgent.activeAccountLabel}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        {focusedAgent.activeToolId && (
+                          <UpstreamMemberIcon toolId={focusedAgent.activeToolId} size="sm" />
+                        )}
+                        <span className="truncate font-semibold">
+                          {focusedAgent.activeAccountLabel}
+                        </span>
+                      </div>
+                      <span className="shrink-0 font-mono text-sm font-semibold">
+                        {focusedAgent.activeQuotaText ?? "--"}
                       </span>
                     </div>
-                    <span className="shrink-0 font-mono text-sm font-semibold">
-                      {focusedAgent.activeQuotaText ?? "--"}
-                    </span>
+                    {(() => {
+                      const heroTps =
+                        focusedAgent.lastOutputTps != null && focusedAgent.lastOutputTps > 0
+                          ? focusedAgent.lastOutputTps
+                          : null;
+                      const heroTtftSec = formatTtftSec(focusedAgent.lastTtftMs);
+                      return (
+                        <div className="flex items-center justify-between gap-2 rounded-lg bg-zinc-50 px-2.5 py-1.5 text-[11px] dark:bg-zinc-800/70">
+                          <span className="inline-flex items-center gap-1 text-zinc-600 dark:text-zinc-300">
+                            <Zap className="h-3 w-3 shrink-0 text-sky-500" aria-hidden="true" />
+                            {t("cockpit.capsule.speedLabel")}
+                          </span>
+                          <span className="font-mono tabular-nums">
+                            {heroTps !== null ? (
+                              <>
+                                <span className="font-semibold text-sky-700 dark:text-sky-300">
+                                  {t("cockpit.capsule.tpsUnit", { tps: heroTps })}
+                                </span>
+                                {heroTtftSec && (
+                                  <span className="text-zinc-500 dark:text-zinc-400">
+                                    {" · "}
+                                    {t("cockpit.capsule.ttftLabel", { sec: heroTtftSec })}
+                                  </span>
+                                )}
+                              </>
+                            ) : (
+                              <span className="text-zinc-400 dark:text-zinc-500">
+                                {t("cockpit.capsule.speedEmpty")}
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                      );
+                    })()}
                   </div>
                 ) : (
                   <div className="text-[11px] text-zinc-500 dark:text-zinc-400">

@@ -11,6 +11,7 @@ const apiMocks = vi.hoisted(() => ({
   cockpitClearOverride: vi.fn(),
   cockpitDismissAlert: vi.fn(),
   cockpitSelectPlan: vi.fn(),
+  cockpitToggleGateway: vi.fn(),
   capsuleSetMode: vi.fn(),
   capsuleHide: vi.fn(),
   capsuleSetExcludeCapture: vi.fn(),
@@ -27,6 +28,7 @@ vi.mock("../components/cockpit/cockpitApi", async (orig) => {
     cockpitClearOverride: apiMocks.cockpitClearOverride,
     cockpitDismissAlert: apiMocks.cockpitDismissAlert,
     cockpitSelectPlan: apiMocks.cockpitSelectPlan,
+    cockpitToggleGateway: apiMocks.cockpitToggleGateway,
     capsuleSetMode: apiMocks.capsuleSetMode,
     capsuleHide: apiMocks.capsuleHide,
     capsuleSetExcludeCapture: apiMocks.capsuleSetExcludeCapture,
@@ -233,11 +235,16 @@ describe("CapsuleWindow", () => {
     expect(onModeChange).toHaveBeenLastCalledWith("docked_left");
   });
 
-  it("shows gateway stopped state cleanly in docked handle tooltip and expanded view", async () => {
+  it("toggles gateway start and stop directly inside cockpit without jumping to main window", async () => {
     const onOpenMainPreview = vi.fn();
-    const snap = { ...singleAgentSnapshot(), gatewayRunning: false };
+    const stoppedSnap = { ...singleAgentSnapshot(), gatewayRunning: false };
+    const runningSnap = { ...singleAgentSnapshot(), gatewayRunning: true };
+    apiMocks.cockpitToggleGateway
+      .mockResolvedValueOnce(runningSnap)
+      .mockResolvedValueOnce(stoppedSnap);
+
     const { unmount } = render(
-      <CapsuleWindow initialSnapshot={snap} initialMode="docked_right" previewMode />
+      <CapsuleWindow initialSnapshot={stoppedSnap} initialMode="docked_right" previewMode />
     );
     expect(screen.getByRole("button", { name: /展开网关驾驶舱/i }).getAttribute("title")).toBe(
       "网关未启动"
@@ -246,14 +253,21 @@ describe("CapsuleWindow", () => {
 
     render(
       <CapsuleWindow
-        initialSnapshot={snap}
+        initialSnapshot={stoppedSnap}
         initialMode="expanded"
         previewMode
         onOpenMainPreview={onOpenMainPreview}
       />
     );
-    fireEvent.click(screen.getByRole("button", { name: "前往启动" }));
-    await waitFor(() => expect(onOpenMainPreview).toHaveBeenCalledWith({ nav: "agents" }));
+    fireEvent.click(screen.getByRole("button", { name: "启动网关" }));
+    await waitFor(() => expect(apiMocks.cockpitToggleGateway).toHaveBeenCalledTimes(1));
+    expect(onOpenMainPreview).not.toHaveBeenCalled();
+    expect(await screen.findByText("网关已启动 :8187")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "停止网关" }));
+    await waitFor(() => expect(apiMocks.cockpitToggleGateway).toHaveBeenCalledTimes(2));
+    expect(onOpenMainPreview).not.toHaveBeenCalled();
+    expect(await screen.findByText("网关已停止")).toBeTruthy();
   });
 
   it("shows empty state CTA when no agents are connected", async () => {
@@ -430,9 +444,26 @@ describe("CapsuleWindow", () => {
       />
     );
 
+    expect(screen.getByText("实测速度")).toBeTruthy();
     expect(screen.getByText("68 tok/s")).toBeTruthy();
-    expect(screen.getByText("首字 1.2s")).toBeTruthy();
+    expect(screen.getByText(/首字 1\.2s/)).toBeTruthy();
     expect(screen.getByText(/数据时间：/)).toBeTruthy();
     expect(screen.getByText(/重置：/)).toBeTruthy();
+  });
+
+  it("shows placeholder in speed strip when agent has no measured speed yet", () => {
+    const base = singleAgentSnapshot();
+    const noSpeedSnap: CockpitSnapshot = {
+      ...base,
+      connectedAgents: [
+        { ...base.connectedAgents![0], lastOutputTps: null, lastTtftMs: null },
+      ],
+    };
+    render(
+      <CapsuleWindow initialSnapshot={noSpeedSnap} initialMode="expanded" previewMode />
+    );
+
+    expect(screen.getByText("实测速度")).toBeTruthy();
+    expect(screen.getByText("-- tok/s")).toBeTruthy();
   });
 });

@@ -26,6 +26,19 @@ export async function cockpitGetSnapshot(): Promise<CockpitSnapshot> {
   return invoke<CockpitSnapshot>("cockpit_get_snapshot");
 }
 
+export async function cockpitToggleGateway(): Promise<CockpitSnapshot> {
+  if (!isTauri()) {
+    mockSnapshot = {
+      ...mockSnapshot,
+      gatewayRunning: !mockSnapshot.gatewayRunning,
+      generatedAtMs: Date.now(),
+    };
+    return mockSnapshot;
+  }
+  await invoke("toggle_gateway_server");
+  return cockpitGetSnapshot();
+}
+
 export async function cockpitQuickSwitch(params: {
   poolId: string;
   modelId: string;

@@ -27,10 +27,13 @@ pub const PASSIVE_REFRESH_COOLDOWN_MS: i64 = 10 * 60 * 1000;
 pub const RECENT_TRAFFIC_WINDOW_MS: i64 = 5 * 60 * 1000;
 /// Agent 最近活跃状态窗口（10 分钟内有过请求视为 `active`）。
 pub const AGENT_ACTIVE_WINDOW_MS: i64 = 10 * 60 * 1000;
-/// Agent 实测输出速度展示有效期（30 分钟无新有效样本自动隐藏）。
-pub const AGENT_SPEED_STALE_MS: i64 = 30 * 60 * 1000;
+/// Agent 实测输出速度展示有效期（24 小时无新有效样本自动隐藏）。
+pub const AGENT_SPEED_STALE_MS: i64 = 24 * 60 * 60 * 1000;
 /// 内存中保留的未关闭预警上限。
 pub const MAX_ACTIVE_ALERTS: usize = 10;
+
+/// 各 Agent 最近实测速度缓存：`agent_id -> (tps, ttft_ms, recorded_at_ms)`。
+pub type AgentSpeedMap = HashMap<String, (u32, Option<u64>, i64)>;
 
 /// 计算单次生成的输出 Token 速度（`tok/s`）。
 /// 过滤掉过短样本（`< 8` 输出 tokens 或 `< 200ms` 生成时长），避免瞬时毛刺误导用户。
@@ -534,6 +537,7 @@ pub struct CockpitRuntimeView<'a> {
     pub selected_pool_id: Option<&'a str>,
     pub selected_agent_id: Option<&'a str>,
     pub running_clients: Option<&'a HashSet<String>>,
+    pub fallback_agent_speeds: Option<&'a AgentSpeedMap>,
 }
 
 fn pool_is_bound(pool_id: &str, bindings: &[StoredAgentBinding]) -> bool {
@@ -1231,10 +1235,19 @@ pub fn compute_cockpit_snapshot(
 
             let (last_output_tps, last_ttft_ms) = activity
                 .filter(|a| {
-                    a.last_speed_ms
-                        .is_some_and(|ts| now_ms.saturating_sub(ts) <= AGENT_SPEED_STALE_MS)
+                    a.last_output_tps.is_some()
+                        && a.last_speed_ms
+                            .is_some_and(|ts| now_ms.saturating_sub(ts) <= AGENT_SPEED_STALE_MS)
                 })
                 .map(|a| (a.last_output_tps, a.last_ttft_ms))
+                .or_else(|| {
+                    rt.fallback_agent_speeds
+                        .and_then(|m| m.get(&agent_id))
+                        .filter(|(_, _, ts_ms)| {
+                            *ts_ms == 0 || now_ms.saturating_sub(*ts_ms) <= AGENT_SPEED_STALE_MS
+                        })
+                        .map(|(tps, ttft, _)| (Some(*tps), *ttft))
+                })
                 .unwrap_or((None, None));
 
             ConnectedAgentSummary {
@@ -1611,6 +1624,7 @@ mod tests {
             selected_pool_id: None,
             selected_agent_id: None,
             running_clients: None,
+            fallback_agent_speeds: None,
         };
         let snap = compute_cockpit_snapshot(
             &[pool],
@@ -1929,6 +1943,7 @@ mod tests {
             selected_pool_id: None,
             selected_agent_id: None,
             running_clients: None,
+            fallback_agent_speeds: None,
         };
         let snap = compute_cockpit_snapshot(
             &[pool],
@@ -2088,6 +2103,7 @@ mod tests {
             selected_pool_id: Some("p1"),
             selected_agent_id: None,
             running_clients: None,
+            fallback_agent_speeds: None,
         };
         let snap = compute_cockpit_snapshot(
             &[pool],
@@ -2232,6 +2248,7 @@ mod tests {
             selected_pool_id: Some("p1"),
             selected_agent_id: Some("claude_code"),
             running_clients: None,
+            fallback_agent_speeds: None,
         };
         let snap = compute_cockpit_snapshot(
             &[pool],
@@ -2376,6 +2393,7 @@ mod tests {
             selected_pool_id: Some("p1"),
             selected_agent_id: Some("opencode"),
             running_clients: None,
+            fallback_agent_speeds: None,
         };
         let snap = compute_cockpit_snapshot(
             &[pool],
@@ -2470,6 +2488,7 @@ mod tests {
             selected_pool_id: None,
             selected_agent_id: None,
             running_clients: None,
+            fallback_agent_speeds: None,
         };
         let snap =
             compute_cockpit_snapshot(&[], &bindings, &[], &AppSettingsDto::default(), &rt, now_ms);
@@ -2487,5 +2506,65 @@ mod tests {
         assert_eq!(fresh.last_ttft_ms, Some(1200));
         assert_eq!(stale.last_output_tps, None);
         assert_eq!(stale.last_ttft_ms, None);
+
+        // SQLite fallback hydrates speed for agents without in-memory speed without altering status/last_active_ms.
+        let mut fallback = HashMap::new();
+        fallback.insert("stale_agent".to_string(), (52, Some(950), now_ms - 60_000));
+        let bindings_with_db = vec![
+            StoredAgentBinding {
+                agent_id: AgentId::new("fresh_agent").unwrap(),
+                mounted_pool_ids: vec!["p1".into()],
+                default_model_key: None,
+                options: AgentBindingOptions::default(),
+                status: AgentBindingStatus::Bound,
+                last_hit_at: None,
+            },
+            StoredAgentBinding {
+                agent_id: AgentId::new("db_only_agent").unwrap(),
+                mounted_pool_ids: vec!["p1".into()],
+                default_model_key: None,
+                options: AgentBindingOptions::default(),
+                status: AgentBindingStatus::Bound,
+                last_hit_at: None,
+            },
+        ];
+        fallback.insert(
+            "db_only_agent".to_string(),
+            (77, Some(600), now_ms - 3_600_000),
+        );
+        let rt_fb = CockpitRuntimeView {
+            gateway_running: true,
+            gateway_port: 8187,
+            cooldowns: &cooldowns,
+            manual_overrides: &overrides,
+            in_flight: &[],
+            paused_agents: &paused,
+            consecutive_failures: &failures,
+            recent_pool_traffic: &traffic,
+            recent_model_by_pool: &models,
+            recent_agent_activity: &activity,
+            active_alerts: &[],
+            selected_pool_id: None,
+            selected_agent_id: None,
+            running_clients: None,
+            fallback_agent_speeds: Some(&fallback),
+        };
+        let snap_fb = compute_cockpit_snapshot(
+            &[],
+            &bindings_with_db,
+            &[],
+            &AppSettingsDto::default(),
+            &rt_fb,
+            now_ms,
+        );
+        let db_only = snap_fb
+            .connected_agents
+            .iter()
+            .find(|a| a.agent_id == "db_only_agent")
+            .unwrap();
+        assert_eq!(db_only.last_output_tps, Some(77));
+        assert_eq!(db_only.last_ttft_ms, Some(600));
+        assert_eq!(db_only.status, "idle");
+        assert_eq!(db_only.last_active_ms, None);
     }
 }

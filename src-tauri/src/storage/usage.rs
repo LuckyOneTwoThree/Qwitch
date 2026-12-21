@@ -842,6 +842,54 @@ impl QwitchDatabase {
         Ok(())
     }
 
+    /// 读取各 Agent 最近一条有效的实测输出速度与首字耗时（用于重启/空闲后回填驾驶舱）。
+    /// 返回 `agent_id -> (tps, ttft_ms, created_at_ms)`。
+    pub fn latest_agent_speeds(
+        &self,
+    ) -> Result<crate::gateway::cockpit::AgentSpeedMap, StorageError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT agent_id, output_tokens, duration_ms, ttft_ms, created_at
+             FROM gateway_request_logs
+             WHERE is_simulation = 0
+               AND status IN ('success', 'failover_success')
+               AND output_tokens >= 8
+               AND duration_ms > 0
+             ORDER BY id DESC
+             LIMIT 200",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?.max(0) as u64,
+                r.get::<_, i64>(2)?.max(0) as u64,
+                r.get::<_, i64>(3)?.max(0) as u64,
+                r.get::<_, String>(4)?,
+            ))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (agent_id, output_tokens, duration_ms, ttft_ms, created_at) = row?;
+            if agent_id.trim().is_empty() || out.contains_key(&agent_id) {
+                continue;
+            }
+            let gen_ms = if duration_ms > ttft_ms.saturating_add(200) {
+                duration_ms - ttft_ms
+            } else {
+                duration_ms
+            };
+            let Some(tps) = crate::gateway::cockpit::compute_output_tps(output_tokens, gen_ms)
+            else {
+                continue;
+            };
+            let ts_ms = chrono::DateTime::parse_from_rfc3339(&created_at)
+                .map(|dt| dt.timestamp_millis())
+                .unwrap_or(0);
+            out.insert(agent_id, (tps, (ttft_ms > 0).then_some(ttft_ms), ts_ms));
+        }
+        Ok(out)
+    }
+
     pub fn get_api_model_pricing(
         &self,
     ) -> Result<HashMap<String, ApiModelPriceEntry>, StorageError> {
@@ -2588,6 +2636,122 @@ mod tests {
         // 每次调用 input=10 tokens：USD 10/1M*10 = 0.0001，CNY 20/1M*10 = 0.0002
         assert!((account.estimated_costs["USD"] - 0.0001).abs() < 1e-9);
         assert!((account.estimated_costs["CNY"] - 0.0002).abs() < 1e-9);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn latest_agent_speeds_picks_newest_valid_real_trace_per_agent() {
+        let (db, _key, dir) = temp_db("latest-agent-speeds");
+        let make = |id: &str,
+                    agent: &str,
+                    status: RoutingTraceStatus,
+                    simulated: bool,
+                    out_tok: u64,
+                    dur_ms: u64,
+                    ttft_ms: u64| RoutingTraceItem {
+            id: id.into(),
+            timestamp: "12:00:00".into(),
+            agent_id: crate::domain::AgentId::new(agent).unwrap(),
+            pool_id: "pool-s".into(),
+            pool_name: "Default".into(),
+            incoming_protocol: WireProtocolKind::OpenaiChat,
+            upstream_protocol: WireProtocolKind::OpenaiChat,
+            requested_model: "gpt-5".into(),
+            final_account_label: "Acc".into(),
+            final_account_id: "acc-1".into(),
+            final_tool_id: "workbuddy".into(),
+            final_model: "gpt-5".into(),
+            status,
+            cache_affinity_hit: false,
+            ttft_ms,
+            total_tokens: out_tok,
+            input_tokens: 0,
+            output_tokens: out_tok,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            duration_ms: dur_ms,
+            usage_source: UsageSource::Measured,
+            cache_reported: false,
+            cache_unknown: false,
+            simulated,
+            attempts: vec![],
+        };
+
+        // Older valid trace for opencode: 100 tok over (2500 - 500)ms = 50 tok/s
+        db.append_routing_trace(&make(
+            "s-old",
+            "opencode",
+            RoutingTraceStatus::Success,
+            false,
+            100,
+            2500,
+            500,
+        ))
+        .unwrap();
+        // Newer valid trace for opencode: 160 tok over (2800 - 800)ms = 80 tok/s
+        db.append_routing_trace(&make(
+            "s-new",
+            "opencode",
+            RoutingTraceStatus::FailoverSuccess,
+            false,
+            160,
+            2800,
+            800,
+        ))
+        .unwrap();
+        // Ignored traces: simulated, failed, short output (<8)
+        db.append_routing_trace(&make(
+            "s-sim",
+            "opencode",
+            RoutingTraceStatus::Success,
+            true,
+            500,
+            1000,
+            100,
+        ))
+        .unwrap();
+        db.append_routing_trace(&make(
+            "s-fail",
+            "opencode",
+            RoutingTraceStatus::Failed,
+            false,
+            500,
+            1000,
+            100,
+        ))
+        .unwrap();
+        db.append_routing_trace(&make(
+            "s-short",
+            "opencode",
+            RoutingTraceStatus::Success,
+            false,
+            4,
+            1000,
+            100,
+        ))
+        .unwrap();
+        // Valid trace for claude_code with zero TTFT: 100 tok / 2000ms = 50 tok/s
+        db.append_routing_trace(&make(
+            "s-cc",
+            "claude_code",
+            RoutingTraceStatus::Success,
+            false,
+            100,
+            2000,
+            0,
+        ))
+        .unwrap();
+
+        let speeds = db.latest_agent_speeds().unwrap();
+        let (oc_tps, oc_ttft, oc_ts) = speeds["opencode"];
+        assert_eq!(oc_tps, 80);
+        assert_eq!(oc_ttft, Some(800));
+        assert!(oc_ts > 0);
+        let (cc_tps, cc_ttft, _) = speeds["claude_code"];
+        assert_eq!(cc_tps, 50);
+        assert_eq!(cc_ttft, None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -142,6 +142,8 @@ struct GatewayInner {
     rr_counters: HashMap<String, u64>,
     /// 桌面客户端进程运行态缓存（tool_id -> (is_running, fetched_at_ms)），避免每次路由都跑 ps/pgrep
     client_running_cache: HashMap<String, (bool, i64)>,
+    /// 接入 Agent 进程运行态缓存（(fetched_at_ms, running_agent_ids)），供驾驶舱快照 3s 复用
+    running_agents_cache: Option<(i64, std::collections::HashSet<String>)>,
     /// OpenAI Responses 协议跨协议增量流式开关（默认关闭，关闭时走缓冲+合成，保证 codex 稳定）
     responses_streaming: bool,
     /// 运行期手动切号 Override：`(pool_id, model_id) -> ManualRouteOverride`
@@ -358,6 +360,7 @@ impl GatewayRuntime {
                 server_task: None,
                 rr_counters: HashMap::new(),
                 client_running_cache: HashMap::new(),
+                running_agents_cache: None,
                 // OpenAI Responses 跨协议增量流式：**默认开启**。
                 //
                 // 历史背景：该能力自 v0.8 起以环境变量 `QWITCH_GATEWAY_RESPONSES_STREAMING=1`
@@ -1147,6 +1150,33 @@ impl GatewayRuntime {
         } else {
             HashMap::new()
         };
+        let running_agents: std::collections::HashSet<String> = if bindings.is_empty() {
+            std::collections::HashSet::new()
+        } else {
+            const RUNNING_AGENTS_TTL_MS: i64 = 3_000;
+            let cached = {
+                let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                g.running_agents_cache.as_ref().and_then(|(ts, set)| {
+                    (now_ms.saturating_sub(*ts) <= RUNNING_AGENTS_TTL_MS).then(|| set.clone())
+                })
+            };
+            if let Some(set) = cached {
+                set
+            } else {
+                let mut set = std::collections::HashSet::new();
+                if let Some(proc_snap) = crate::agent_wiring::take_process_snapshot() {
+                    for b in &bindings {
+                        if crate::agent_wiring::ingress_running_in_snapshot(&b.agent_id, &proc_snap)
+                        {
+                            set.insert(b.agent_id.as_str().to_string());
+                        }
+                    }
+                }
+                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                g.running_agents_cache = Some((now_ms, set.clone()));
+                set
+            }
+        };
         let rt_view = cockpit::CockpitRuntimeView {
             gateway_running,
             gateway_port,
@@ -1162,6 +1192,7 @@ impl GatewayRuntime {
             selected_pool_id: selected_pool_id.as_deref(),
             selected_agent_id: selected_agent_id.as_deref(),
             running_clients: None,
+            running_agents: Some(&running_agents),
             fallback_agent_speeds: Some(&fallback_agent_speeds),
         };
         Ok(cockpit::compute_cockpit_snapshot(

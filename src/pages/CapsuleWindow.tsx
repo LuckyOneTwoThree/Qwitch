@@ -65,6 +65,15 @@ const AGENT_STATUS_BADGE_CLASS: Record<ConnectedAgentSummary["status"], string> 
   idle: "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400",
 };
 
+function isAgentLive(agent: ConnectedAgentSummary): boolean {
+  return (
+    agent.inFlightCount > 0 ||
+    agent.paused ||
+    agent.status === "active" ||
+    Boolean(agent.clientRunning)
+  );
+}
+
 function formatShortTime(iso?: string | null): string | null {
   if (!iso) return null;
   const d = new Date(iso);
@@ -176,6 +185,7 @@ export function CapsuleWindow({
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   const [explicitFocus, setExplicitFocus] = useState<string | null>(null);
   const [showAllAccounts, setShowAllAccounts] = useState(false);
+  const [showOfflineAgents, setShowOfflineAgents] = useState(false);
   const [isDraggingHandle, setIsDraggingHandle] = useState(false);
 
   const dockSideRef = useRef<"left" | "right">(resolvedInitialSide);
@@ -590,10 +600,15 @@ export function CapsuleWindow({
     () => snapshot?.connectedAgents ?? [],
     [snapshot?.connectedAgents]
   );
+  const liveAgents = useMemo(() => connectedAgents.filter(isAgentLive), [connectedAgents]);
+  const offlineAgents = useMemo(
+    () => connectedAgents.filter((a) => !isAgentLive(a)),
+    [connectedAgents]
+  );
   const gatewayRunning = snapshot?.gatewayRunning ?? true;
   const gatewayPort = snapshot?.gatewayPort ?? 8187;
 
-  // 默认聚焦策略：并发在飞 >1 个时落在 "all" 总览；否则聚焦首个活跃/已接入 Agent；不覆盖用户手动选择。
+  // 默认聚焦策略：全部未启动/待命时落 "all"；仅 1 个运行中时直达该端；多个运行中时若唯一在飞则聚焦它，否则落 "all"。
   const effectiveFocus = useMemo(() => {
     if (connectedAgents.length === 0) return "none";
     if (
@@ -603,10 +618,12 @@ export function CapsuleWindow({
       return explicitFocus;
     }
     if (connectedAgents.length === 1) return connectedAgents[0].agentId;
-    const liveCount = connectedAgents.filter((a) => a.inFlightCount > 0).length;
-    if (liveCount > 1) return "all";
-    return connectedAgents[0].agentId;
-  }, [connectedAgents, explicitFocus]);
+    if (liveAgents.length === 0) return "all";
+    if (liveAgents.length === 1) return liveAgents[0].agentId;
+    const inFlightAgents = liveAgents.filter((a) => a.inFlightCount > 0);
+    if (inFlightAgents.length === 1) return inFlightAgents[0].agentId;
+    return "all";
+  }, [connectedAgents, explicitFocus, liveAgents]);
 
   const focusedAgent = useMemo(
     () =>
@@ -615,6 +632,14 @@ export function CapsuleWindow({
         : null,
     [connectedAgents, effectiveFocus]
   );
+
+  // 顶栏芯片只展示运行中/活跃 Agent（若用户从总览点进了某个未启动 Agent，则临时补入以便切回「全部」）。
+  const railAgents = useMemo(() => {
+    if (focusedAgent && !liveAgents.some((a) => a.agentId === focusedAgent.agentId)) {
+      return [...liveAgents, focusedAgent];
+    }
+    return liveAgents;
+  }, [focusedAgent, liveAgents]);
 
   const runSnapshotAction = useCallback(
     async (
@@ -774,8 +799,17 @@ export function CapsuleWindow({
       case "active":
         return t("cockpit.capsule.agentActive");
       default:
-        return t("cockpit.capsule.agentIdle");
+        return agent.clientRunning
+          ? t("cockpit.capsule.agentRunning")
+          : t("cockpit.capsule.agentIdle");
     }
+  };
+
+  const agentBadgeClass = (agent: ConnectedAgentSummary): string => {
+    if (agent.status === "idle" && agent.clientRunning) {
+      return AGENT_STATUS_BADGE_CLASS.active;
+    }
+    return AGENT_STATUS_BADGE_CLASS[agent.status];
   };
 
   const healthLevel: CockpitHealthLevel = !gatewayRunning
@@ -1144,49 +1178,56 @@ export function CapsuleWindow({
             </div>
           )}
 
-          {/* Zone 2: Agent Focus Rail */}
-          {connectedAgents.length > 1 && (
-            <div className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5">
-              <button
-                type="button"
-                aria-pressed={effectiveFocus === "all"}
-                onClick={() => setExplicitFocus("all")}
-                className={`chip chip-outline shrink-0 px-2.5 py-1 text-[11px] ${
-                  effectiveFocus === "all" ? "chip-active" : ""
-                }`}
-              >
-                {t("cockpit.capsule.allAgents", { count: connectedAgents.length })}
-              </button>
-              {connectedAgents.map((agent) => {
-                const selected = effectiveFocus === agent.agentId;
-                return (
-                  <button
-                    key={agent.agentId}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => handleSelectAgent(agent)}
-                    className={`chip chip-outline shrink-0 gap-1.5 px-2 py-0.5 text-[11px] ${
-                      selected ? "chip-active" : ""
-                    }`}
-                  >
-                    <AgentBrandIcon agentId={agent.agentId} size="xs" />
-                    <span className="max-w-[84px] truncate">{agent.agentName}</span>
-                    {agent.inFlightCount > 0 ? (
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          isDrawerVisible ? "animate-pulse" : ""
-                        } ${
-                          selected ? "bg-white dark:bg-zinc-950" : "bg-brand-500"
-                        }`}
-                      />
-                    ) : agent.paused ? (
-                      <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          {/* Zone 2: Agent Focus Rail (运行中/活跃优先；全未启动且在总览态时不堆冗余芯片) */}
+          {connectedAgents.length > 1 &&
+            (liveAgents.length > 0 || effectiveFocus !== "all") && (
+              <div className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5">
+                <button
+                  type="button"
+                  aria-pressed={effectiveFocus === "all"}
+                  onClick={() => setExplicitFocus("all")}
+                  className={`chip chip-outline shrink-0 px-2.5 py-1 text-[11px] ${
+                    effectiveFocus === "all" ? "chip-active" : ""
+                  }`}
+                >
+                  {t("cockpit.capsule.allAgents", { count: connectedAgents.length })}
+                </button>
+                {railAgents.map((agent) => {
+                  const selected = effectiveFocus === agent.agentId;
+                  return (
+                    <button
+                      key={agent.agentId}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => handleSelectAgent(agent)}
+                      className={`chip chip-outline shrink-0 gap-1.5 px-2 py-0.5 text-[11px] ${
+                        selected ? "chip-active" : ""
+                      }`}
+                    >
+                      <AgentBrandIcon agentId={agent.agentId} size="xs" />
+                      <span className="max-w-[84px] truncate">{agent.agentName}</span>
+                      {agent.inFlightCount > 0 ? (
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            isDrawerVisible ? "animate-pulse" : ""
+                          } ${
+                            selected ? "bg-white dark:bg-zinc-950" : "bg-brand-500"
+                          }`}
+                        />
+                      ) : agent.paused ? (
+                        <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+                      ) : agent.clientRunning ? (
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            selected ? "bg-white/90 dark:bg-zinc-950/80" : "bg-emerald-500"
+                          }`}
+                        />
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
           {/* Zone 3A: Empty State (no connected Agents) */}
           {snapshot !== null && connectedAgents.length === 0 && (
@@ -1230,9 +1271,7 @@ export function CapsuleWindow({
               <div className="flex items-center justify-between gap-2 px-0.5">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span
-                    className={`shrink-0 rounded-full px-1.5 py-0 text-[10px] font-medium ${
-                      AGENT_STATUS_BADGE_CLASS[focusedAgent.status]
-                    }`}
+                    className={`shrink-0 rounded-full px-1.5 py-0 text-[10px] font-medium ${agentBadgeClass(focusedAgent)}`}
                   >
                     {agentStatusLabel(focusedAgent)}
                   </span>
@@ -1295,9 +1334,7 @@ export function CapsuleWindow({
                         {focusedAgent.agentName}
                       </span>
                       <span
-                        className={`shrink-0 rounded-full px-1.5 py-0 text-[10px] font-medium ${
-                          AGENT_STATUS_BADGE_CLASS[focusedAgent.status]
-                        }`}
+                        className={`shrink-0 rounded-full px-1.5 py-0 text-[10px] font-medium ${agentBadgeClass(focusedAgent)}`}
                       >
                         {agentStatusLabel(focusedAgent)}
                       </span>
@@ -1464,109 +1501,146 @@ export function CapsuleWindow({
             </div>
           )}
 
-          {/* Zone 3C: Multi-Agent Overview ("All" mode) */}
-          {effectiveFocus === "all" && connectedAgents.length > 0 && (
-            <div className="space-y-1.5">
-              {connectedAgents.map((agent) => {
-                const actionKey = `${agent.paused ? "resume" : "pause"}:${agent.agentId}`;
-                return (
-                  <div
-                    key={agent.agentId}
-                    className="surface-card flex items-center justify-between gap-2 p-2.5 transition-colors hover:border-brand-300/60 dark:hover:border-brand-700/50"
+          {/* Zone 3C: Multi-Agent Overview ("All" mode; 有运行中端时未启动端折叠收纳到底部) */}
+          {effectiveFocus === "all" && connectedAgents.length > 0 && (() => {
+            const primaryList = liveAgents.length > 0 ? liveAgents : connectedAgents;
+            const collapsedList = liveAgents.length > 0 ? offlineAgents : [];
+            const renderAgentRow = (agent: ConnectedAgentSummary) => {
+              const actionKey = `${agent.paused ? "resume" : "pause"}:${agent.agentId}`;
+              return (
+                <div
+                  key={agent.agentId}
+                  className="surface-card flex items-center justify-between gap-2 p-2.5 transition-colors hover:border-brand-300/60 dark:hover:border-brand-700/50"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleSelectAgent(agent)}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
                   >
+                    <AgentBrandIcon agentId={agent.agentId} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate font-semibold">{agent.agentName}</span>
+                        <span
+                          className={`shrink-0 rounded-full px-1.5 py-0 text-[10px] font-medium ${agentBadgeClass(agent)}`}
+                        >
+                          {agentStatusLabel(agent)}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+                        {agent.activeToolId && (
+                          <UpstreamMemberIcon toolId={agent.activeToolId} size="xs" />
+                        )}
+                        <span className="truncate">
+                          {agent.activeAccountLabel ?? agent.activePoolName ?? "--"}
+                          {agent.activeModelId
+                            ? ` · ${formatModelDisplayName(agent.activeModelId)}`
+                            : ""}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex flex-col items-end leading-tight">
+                      {agent.activeQuotaText && (
+                        <span
+                          className={`font-mono text-[11px] font-semibold tabular-nums ${quotaTextColor(
+                            agent.activeHasTotal ? agent.activeRemainingPercent : null
+                          )}`}
+                        >
+                          {compactQuota(agent.activeQuotaText)}
+                        </span>
+                      )}
+                      {agent.lastOutputTps != null && agent.lastOutputTps > 0 && (
+                        <span className="inline-flex items-center gap-0.5 font-mono text-[10px] font-medium tabular-nums text-brand-700 dark:text-brand-300">
+                          <Zap className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                          {t("cockpit.capsule.tpsUnit", { tps: agent.lastOutputTps })}
+                        </span>
+                      )}
+                    </div>
                     <button
                       type="button"
-                      onClick={() => handleSelectAgent(agent)}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                    >
-                      <AgentBrandIcon agentId={agent.agentId} size="sm" />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate font-semibold">{agent.agentName}</span>
-                          <span
-                            className={`shrink-0 rounded-full px-1.5 py-0 text-[10px] font-medium ${
-                              AGENT_STATUS_BADGE_CLASS[agent.status]
-                            }`}
-                          >
-                            {agentStatusLabel(agent)}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-zinc-500 dark:text-zinc-400">
-                          {agent.activeToolId && (
-                            <UpstreamMemberIcon toolId={agent.activeToolId} size="xs" />
-                          )}
-                          <span className="truncate">
-                            {agent.activeAccountLabel ?? agent.activePoolName ?? "--"}
-                            {agent.activeModelId
-                              ? ` · ${formatModelDisplayName(agent.activeModelId)}`
-                              : ""}
-                          </span>
-                        </div>
-                      </div>
-                    </button>
-
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <div className="flex flex-col items-end leading-tight">
-                        {agent.activeQuotaText && (
-                          <span
-                            className={`font-mono text-[11px] font-semibold tabular-nums ${quotaTextColor(
-                              agent.activeHasTotal ? agent.activeRemainingPercent : null
-                            )}`}
-                          >
-                            {compactQuota(agent.activeQuotaText)}
-                          </span>
-                        )}
-                        {agent.lastOutputTps != null && agent.lastOutputTps > 0 && (
-                          <span className="inline-flex items-center gap-0.5 font-mono text-[10px] font-medium tabular-nums text-brand-700 dark:text-brand-300">
-                            <Zap className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                            {t("cockpit.capsule.tpsUnit", { tps: agent.lastOutputTps })}
-                          </span>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        aria-label={
-                          agent.paused
-                            ? t("cockpit.banner.resume")
-                            : t("cockpit.capsule.pauseAgent")
-                        }
-                        title={
-                          agent.paused
-                            ? t("cockpit.banner.resume")
-                            : t("cockpit.capsule.pauseAgent")
-                        }
-                        disabled={busyKey === actionKey}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void runSnapshotAction(
-                            actionKey,
-                            () =>
-                              agent.paused
-                                ? cockpitResumeAgent(agent.agentId)
-                                : cockpitPauseAgent(agent.agentId),
+                      aria-label={
+                        agent.paused
+                          ? t("cockpit.banner.resume")
+                          : t("cockpit.capsule.pauseAgent")
+                      }
+                      title={
+                        agent.paused
+                          ? t("cockpit.banner.resume")
+                          : t("cockpit.capsule.pauseAgent")
+                      }
+                      disabled={busyKey === actionKey}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void runSnapshotAction(
+                          actionKey,
+                          () =>
                             agent.paused
-                              ? t("cockpit.capsule.actionResumed", { agent: agent.agentName })
-                              : t("cockpit.capsule.actionPaused", { agent: agent.agentName })
-                          );
-                        }}
-                        className={`flex h-6 w-6 items-center justify-center rounded-md border transition-colors ${
+                              ? cockpitResumeAgent(agent.agentId)
+                              : cockpitPauseAgent(agent.agentId),
                           agent.paused
-                            ? "border-brand-300 bg-brand-50 text-brand-700 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/60 dark:text-brand-300"
-                            : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
-                        }`}
-                      >
-                        {agent.paused ? (
-                          <Play className="h-3 w-3" aria-hidden="true" />
-                        ) : (
-                          <PauseCircle className="h-3 w-3" aria-hidden="true" />
-                        )}
-                      </button>
-                    </div>
+                            ? t("cockpit.capsule.actionResumed", { agent: agent.agentName })
+                            : t("cockpit.capsule.actionPaused", { agent: agent.agentName })
+                        );
+                      }}
+                      className={`flex h-6 w-6 items-center justify-center rounded-md border transition-colors ${
+                        agent.paused
+                          ? "border-brand-300 bg-brand-50 text-brand-700 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/60 dark:text-brand-300"
+                          : "border-zinc-200 bg-zinc-50 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                      }`}
+                    >
+                      {agent.paused ? (
+                        <Play className="h-3 w-3" aria-hidden="true" />
+                      ) : (
+                        <PauseCircle className="h-3 w-3" aria-hidden="true" />
+                      )}
+                    </button>
                   </div>
-                );
-              })}
-            </div>
-          )}
+                </div>
+              );
+            };
+            return (
+              <div className="space-y-1.5">
+                {primaryList.map(renderAgentRow)}
+                {collapsedList.length > 0 && (
+                  <div className="space-y-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      aria-expanded={showOfflineAgents}
+                      onClick={() => setShowOfflineAgents((prev) => !prev)}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-200/70 bg-zinc-50/70 px-2.5 py-1.5 text-[11px] text-zinc-600 transition-colors hover:bg-zinc-100/80 dark:border-white/[0.06] dark:bg-white/[0.03] dark:text-zinc-400 dark:hover:bg-white/[0.06]"
+                    >
+                      <span className="font-medium">
+                        {t("cockpit.capsule.offlineAgentsTitle")} ({collapsedList.length})
+                      </span>
+                      <span className="inline-flex shrink-0 items-center gap-1.5">
+                        {!showOfflineAgents && (
+                          <span className="flex items-center -space-x-1.5" aria-hidden="true">
+                            {collapsedList.slice(0, 5).map((a) => (
+                              <span
+                                key={a.agentId}
+                                className="inline-flex rounded-full bg-[var(--surface-card)] p-[1px] ring-1 ring-zinc-200 dark:ring-white/15"
+                              >
+                                <AgentBrandIcon agentId={a.agentId} size="xs" />
+                              </span>
+                            ))}
+                          </span>
+                        )}
+                        {showOfflineAgents ? (
+                          <ChevronUp className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                        )}
+                      </span>
+                    </button>
+                    {showOfflineAgents && collapsedList.map(renderAgentRow)}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Zone 3D: Single-Agent Hero Route Card + Scoped Accounts */}
           {focusedAgent && (

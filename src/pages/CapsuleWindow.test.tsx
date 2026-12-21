@@ -644,4 +644,91 @@ describe("CapsuleWindow", () => {
     fireEvent.click(screen.getByRole("button", { name: /收起至边缘/i }));
     expect(onModeChange).toHaveBeenCalledWith("docked_right");
   });
+
+  it("defaults to All overview without redundant rail chips when all agents are idle/offline", () => {
+    const base = multiAgentSnapshot();
+    const idleSnap: CockpitSnapshot = {
+      ...base,
+      inFlightRequests: [],
+      connectedAgents: base.connectedAgents!.map((a) => ({
+        ...a,
+        status: "idle" as const,
+        inFlightCount: 0,
+        clientRunning: false,
+      })),
+    };
+    render(<CapsuleWindow initialSnapshot={idleSnap} initialMode="expanded" previewMode />);
+
+    expect(screen.queryByRole("button", { name: /^全部 \(/ })).toBeNull();
+    expect(screen.getByText("Claude Code")).toBeTruthy();
+    expect(screen.getByText("OpenCode")).toBeTruthy();
+    expect(screen.queryByText(/未启动的 Agent/)).toBeNull();
+  });
+
+  it("focuses the sole running agent, hides offline rail chips, and collapses offline agents in All view", () => {
+    const base = multiAgentSnapshot();
+    const snap: CockpitSnapshot = {
+      ...base,
+      inFlightRequests: [],
+      connectedAgents: [
+        {
+          ...base.connectedAgents![0],
+          status: "idle",
+          inFlightCount: 0,
+          clientRunning: true,
+        },
+        {
+          ...base.connectedAgents![1],
+          status: "idle",
+          inFlightCount: 0,
+          clientRunning: false,
+        },
+      ],
+    };
+    render(<CapsuleWindow initialSnapshot={snap} initialMode="expanded" previewMode />);
+
+    expect(screen.getByText("当前出口")).toBeTruthy();
+    expect(screen.getByText("运行中")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Claude Code/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /OpenCode/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "全部 (2)" }));
+    const toggle = screen.getByRole("button", { name: /未启动的 Agent \(1\)/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("OpenCode")).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("OpenCode")).toBeTruthy();
+  });
+
+  it("auto-focuses the sole in-flight agent when multiple agents are running", () => {
+    const base = multiAgentSnapshot();
+    const snap: CockpitSnapshot = {
+      ...base,
+      connectedAgents: [
+        {
+          ...base.connectedAgents![0],
+          status: "in_flight",
+          inFlightCount: 1,
+          clientRunning: true,
+        },
+        {
+          ...base.connectedAgents![1],
+          status: "idle",
+          inFlightCount: 0,
+          clientRunning: true,
+        },
+      ],
+    };
+    render(<CapsuleWindow initialSnapshot={snap} initialMode="expanded" previewMode />);
+
+    expect(screen.getByText("当前出口")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Claude Code/ }).getAttribute("aria-pressed")).toBe(
+      "true"
+    );
+    expect(screen.getByRole("button", { name: /OpenCode/ }).getAttribute("aria-pressed")).toBe(
+      "false"
+    );
+  });
 });

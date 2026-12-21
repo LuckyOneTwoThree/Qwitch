@@ -192,6 +192,8 @@ pub struct ConnectedAgentSummary {
     pub last_output_tps: Option<u32>,
     #[serde(default)]
     pub last_ttft_ms: Option<u64>,
+    #[serde(default)]
+    pub client_running: bool,
 }
 
 /// 进程内记录的 Agent 最近活动记录。
@@ -537,6 +539,7 @@ pub struct CockpitRuntimeView<'a> {
     pub selected_pool_id: Option<&'a str>,
     pub selected_agent_id: Option<&'a str>,
     pub running_clients: Option<&'a HashSet<String>>,
+    pub running_agents: Option<&'a HashSet<String>>,
     pub fallback_agent_speeds: Option<&'a AgentSpeedMap>,
 }
 
@@ -1250,6 +1253,7 @@ pub fn compute_cockpit_snapshot(
                 })
                 .unwrap_or((None, None));
 
+            let client_running = rt.running_agents.is_some_and(|set| set.contains(&agent_id));
             ConnectedAgentSummary {
                 agent_id,
                 agent_name,
@@ -1269,6 +1273,7 @@ pub fn compute_cockpit_snapshot(
                 last_active_ms,
                 last_output_tps,
                 last_ttft_ms,
+                client_running,
             }
         })
         .collect();
@@ -1279,7 +1284,7 @@ pub fn compute_cockpit_snapshot(
                 0
             } else if s.paused {
                 1
-            } else if s.status == "active" {
+            } else if s.status == "active" || s.client_running {
                 2
             } else if s.status == "drifted" {
                 3
@@ -1624,6 +1629,7 @@ mod tests {
             selected_pool_id: None,
             selected_agent_id: None,
             running_clients: None,
+            running_agents: None,
             fallback_agent_speeds: None,
         };
         let snap = compute_cockpit_snapshot(
@@ -1943,6 +1949,7 @@ mod tests {
             selected_pool_id: None,
             selected_agent_id: None,
             running_clients: None,
+            running_agents: None,
             fallback_agent_speeds: None,
         };
         let snap = compute_cockpit_snapshot(
@@ -1973,6 +1980,56 @@ mod tests {
             snap.connected_agents[3].active_model_id.as_deref(),
             Some("gpt-5")
         );
+    }
+
+    #[test]
+    fn client_running_agent_ranks_above_plain_idle_agent() {
+        use crate::domain::{AgentBindingOptions, AgentId};
+        let now_ms = 1_766_300_000_000_i64;
+        let bindings = vec![
+            StoredAgentBinding {
+                agent_id: AgentId::new("aaa_idle").unwrap(),
+                mounted_pool_ids: vec!["p1".into()],
+                default_model_key: None,
+                options: AgentBindingOptions::default(),
+                status: AgentBindingStatus::Bound,
+                last_hit_at: None,
+            },
+            StoredAgentBinding {
+                agent_id: AgentId::new("zzz_running").unwrap(),
+                mounted_pool_ids: vec!["p1".into()],
+                default_model_key: None,
+                options: AgentBindingOptions::default(),
+                status: AgentBindingStatus::Bound,
+                last_hit_at: None,
+            },
+        ];
+        let mut running_agents = HashSet::new();
+        running_agents.insert("zzz_running".to_string());
+        let rt = CockpitRuntimeView {
+            gateway_running: true,
+            gateway_port: 8187,
+            cooldowns: &HashMap::new(),
+            manual_overrides: &HashMap::new(),
+            in_flight: &[],
+            paused_agents: &HashSet::new(),
+            consecutive_failures: &HashMap::new(),
+            recent_pool_traffic: &HashMap::new(),
+            recent_model_by_pool: &HashMap::new(),
+            recent_agent_activity: &HashMap::new(),
+            active_alerts: &[],
+            selected_pool_id: None,
+            selected_agent_id: None,
+            running_clients: None,
+            running_agents: Some(&running_agents),
+            fallback_agent_speeds: None,
+        };
+        let snap =
+            compute_cockpit_snapshot(&[], &bindings, &[], &AppSettingsDto::default(), &rt, now_ms);
+        assert_eq!(snap.connected_agents[0].agent_id, "zzz_running");
+        assert!(snap.connected_agents[0].client_running);
+        assert_eq!(snap.connected_agents[1].agent_id, "aaa_idle");
+        assert!(!snap.connected_agents[1].client_running);
     }
 
     #[test]
@@ -2103,6 +2160,7 @@ mod tests {
             selected_pool_id: Some("p1"),
             selected_agent_id: None,
             running_clients: None,
+            running_agents: None,
             fallback_agent_speeds: None,
         };
         let snap = compute_cockpit_snapshot(
@@ -2248,6 +2306,7 @@ mod tests {
             selected_pool_id: Some("p1"),
             selected_agent_id: Some("claude_code"),
             running_clients: None,
+            running_agents: None,
             fallback_agent_speeds: None,
         };
         let snap = compute_cockpit_snapshot(
@@ -2393,6 +2452,7 @@ mod tests {
             selected_pool_id: Some("p1"),
             selected_agent_id: Some("opencode"),
             running_clients: None,
+            running_agents: None,
             fallback_agent_speeds: None,
         };
         let snap = compute_cockpit_snapshot(
@@ -2488,6 +2548,7 @@ mod tests {
             selected_pool_id: None,
             selected_agent_id: None,
             running_clients: None,
+            running_agents: None,
             fallback_agent_speeds: None,
         };
         let snap =
@@ -2547,6 +2608,7 @@ mod tests {
             selected_pool_id: None,
             selected_agent_id: None,
             running_clients: None,
+            running_agents: None,
             fallback_agent_speeds: Some(&fallback),
         };
         let snap_fb = compute_cockpit_snapshot(

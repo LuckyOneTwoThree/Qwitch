@@ -21,6 +21,12 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   trustedAdapters: [],
   trustedAdapterHashes: {},
   gatewayPort: 8187,
+  quotaAlertEnabled: false,
+  quotaAlertThresholdPercent: 20,
+  quotaRecoveryAlertEnabled: true,
+  capsuleEnabled: false,
+  capsuleExcludeFromCapture: false,
+  capsulePosition: null,
 };
 
 export function sanitizeNonNegativeInt(value: unknown, fallback = 0): number {
@@ -85,6 +91,22 @@ export function normalizeAppSettings(
     trustedAdapterHashes:
       raw?.trustedAdapterHashes ?? fallback.trustedAdapterHashes ?? {},
     gatewayPort,
+    quotaAlertEnabled:
+      raw?.quotaAlertEnabled ?? fallback.quotaAlertEnabled ?? false,
+    quotaAlertThresholdPercent:
+      typeof raw?.quotaAlertThresholdPercent === "number" &&
+      Number.isFinite(raw.quotaAlertThresholdPercent)
+        ? Math.min(50, Math.max(5, Math.floor(raw.quotaAlertThresholdPercent)))
+        : (fallback.quotaAlertThresholdPercent ?? 20),
+    quotaRecoveryAlertEnabled:
+      raw?.quotaRecoveryAlertEnabled ?? fallback.quotaRecoveryAlertEnabled ?? true,
+    capsuleEnabled: raw?.capsuleEnabled ?? fallback.capsuleEnabled ?? false,
+    capsuleExcludeFromCapture:
+      raw?.capsuleExcludeFromCapture ?? fallback.capsuleExcludeFromCapture ?? false,
+    capsulePosition:
+      raw?.capsulePosition !== undefined
+        ? raw.capsulePosition
+        : (fallback.capsulePosition ?? null),
   };
 }
 
@@ -113,6 +135,13 @@ export function sanitizeAppSettingsPatch(next: Partial<AppSettings>): Partial<Ap
       typeof next.gatewayPort === "number" && Number.isFinite(next.gatewayPort)
         ? Math.min(65535, Math.max(1024, Math.floor(next.gatewayPort)))
         : 8187;
+  }
+  if (next.quotaAlertThresholdPercent !== undefined) {
+    sanitized.quotaAlertThresholdPercent =
+      typeof next.quotaAlertThresholdPercent === "number" &&
+      Number.isFinite(next.quotaAlertThresholdPercent)
+        ? Math.min(50, Math.max(5, Math.floor(next.quotaAlertThresholdPercent)))
+        : 20;
   }
   return sanitized;
 }

@@ -645,4 +645,6 @@ export const errMessages = {
   "err.plugin_daemon_acquire_timeout": "等待外掛 daemon 並行槽位逾時",
   "err.plugin_daemon_backpressure": "外掛 daemon 回應背壓超限，已中止請求",
   "err.qoder_refresh_business_error": "Qoder 重新整理回應傳回異常業務碼：{detail}",
+  "err.gateway_agent_paused": "此 Agent 已被手動暫停（重新啟動應用程式後自動恢復）",
+  "err.cockpit_override_invalid_candidate": "目標帳號不是該模型的可用同模型出口，無法切換",
 } as const;

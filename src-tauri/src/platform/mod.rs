@@ -5533,3 +5533,53 @@ mod macos_process_detection_tests {
         );
     }
 }
+
+/// 跨平台尽力投递原生 OS 系统通知（零新增 crate，参数严格走 argv/环境变量防止脚本注入）。
+#[allow(unused_variables)]
+pub fn send_os_notification(title: &str, body: &str) {
+    let title = title.to_string();
+    let body = body.to_string();
+    std::thread::spawn(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let mut cmd = Command::new("osascript");
+            cmd.args([
+                "-e",
+                "on run argv",
+                "-e",
+                "display notification (item 2 of argv) with title (item 1 of argv)",
+                "-e",
+                "end run",
+                "--",
+                &title,
+                &body,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+            let _ = run_command_with_timeout(cmd, Duration::from_secs(5));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let script = r#"
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$t = [System.Security.SecurityElement]::Escape($env:QWITCH_NOTIFY_TITLE)
+$b = [System.Security.SecurityElement]::Escape($env:QWITCH_NOTIFY_BODY)
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>")
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Qwitch').Show($toast)
+"#;
+            let mut cmd = Command::new("powershell");
+            cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
+                .env("QWITCH_NOTIFY_TITLE", &title)
+                .env("QWITCH_NOTIFY_BODY", &body)
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let _ = run_command_with_timeout(cmd, Duration::from_secs(5));
+        }
+    });
+}

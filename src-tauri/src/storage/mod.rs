@@ -1,5 +1,6 @@
 pub mod api_providers;
 pub mod backup;
+pub mod cockpit;
 pub mod crypto;
 mod logs;
 pub use logs::log_params;
@@ -35,7 +36,7 @@ const ISOLATED_OAUTH_MARKER_FILE: &str = "isolated_oauth.json";
 ///  2. **降级保护**：版本高于本构建时拒绝打开，避免旧代码写坏新结构的数据；
 ///  3. **未来有序迁移的锚点**：新增表结构/索引/启动期数据迁移时 +1，并在此登记
 ///     对应步骤，不要再只靠「CREATE IF NOT EXISTS + 幂等加列」堆叠。
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 /// 升级前快照最多保留几份（按修改时间淘汰更旧的）。
 const SCHEMA_SNAPSHOT_KEEP: usize = 3;
 /// 快照文件名前缀，便于扫描与淘汰。
@@ -781,6 +782,18 @@ impl QwitchDatabase {
         exec_add_column(
             &conn,
             "ALTER TABLE gateway_usage_daily ADD COLUMN cache_unknown_tokens INTEGER NOT NULL DEFAULT 0",
+        )?;
+        // v6：额度预警与恢复回切通知的周期去重表（独立于主 DDL 块，避免扰动 i18n 基线哈希）。
+        conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS quota_alert_dedup (
+                dedup_key TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                triggered_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_quota_alert_dedup_triggered
+                ON quota_alert_dedup(triggered_at);
+            ",
         )?;
         if prior_version < 5 {
             // 归一化存量 quota_snapshots.fetched_at 为标准 UTC RFC3339（...Z），

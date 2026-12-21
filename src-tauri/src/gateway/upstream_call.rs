@@ -46,12 +46,32 @@ use crate::domain::{
 ///
 /// `guard` 存在时逐帧过一遍文本工具调用护栏（只对带 `tools` 的 OpenAI Chat 请求生效）；
 /// 不存在时输出字节与上游完全一致，只是按帧重组。两种情形都会顺手收集 `usage`。
+pub(super) async fn wait_for_cancel(cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    let Some(rx) = cancel_rx.as_mut() else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    if *rx.borrow() {
+        return;
+    }
+    loop {
+        if rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+            return;
+        }
+        if *rx.borrow() {
+            return;
+        }
+    }
+}
+
 pub(super) async fn relay_sse_stream(
     mut resp: reqwest::Response,
     stream: &mut TcpStream,
     protocol: WireProtocolKind,
     model: &str,
     mut guard: Option<textguard::TextCallGuard>,
+    mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> std::io::Result<StreamOutcome> {
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n";
     write_client_frame(stream, head.as_bytes()).await?;
@@ -66,6 +86,9 @@ pub(super) async fn relay_sse_stream(
     let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
     loop {
         let interrupted_msg = tokio::select! {
+            _ = wait_for_cancel(&mut cancel_rx) => {
+                Some("ERR_GATEWAY_AGENT_PAUSED".to_string())
+            }
             _ = tokio::time::sleep_until(idle_deadline) => {
                 Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string())
             }

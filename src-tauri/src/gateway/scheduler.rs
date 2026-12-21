@@ -263,6 +263,56 @@ pub fn select_candidates_for_request_with_context(
     features: Option<&RequestFeatures>,
     running_clients: Option<&HashSet<String>>,
 ) -> SchedulePlan {
+    select_candidates_for_request_with_override(
+        pool,
+        requested_model,
+        session_key,
+        cooldowns,
+        affinity_map,
+        now_ms,
+        features,
+        running_clients,
+        None,
+    )
+}
+
+/// 复用 `collect_for_model` 的完整硬过滤，返回同模型当前可用候选（排除指定账号）。
+/// 保证驾驶舱快捷切换列表与网关实际调度口径 100% 一致。
+pub fn collect_same_model_alternatives(
+    pool: &AccountPool,
+    model_id: &str,
+    exclude_account_id: &str,
+    cooldowns: &HashMap<String, i64>,
+    now_ms: i64,
+    running_clients: Option<&HashSet<String>>,
+) -> Vec<PoolMember> {
+    let mut skipped = Vec::new();
+    collect_for_model(
+        pool,
+        model_id,
+        cooldowns,
+        now_ms,
+        None,
+        running_clients,
+        &mut skipped,
+    )
+    .into_iter()
+    .filter(|m| m.account_id != exclude_account_id)
+    .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn select_candidates_for_request_with_override(
+    pool: &AccountPool,
+    requested_model: &str,
+    session_key: Option<&str>,
+    cooldowns: &HashMap<String, i64>,
+    affinity_map: &HashMap<String, String>,
+    now_ms: i64,
+    features: Option<&RequestFeatures>,
+    running_clients: Option<&HashSet<String>>,
+    manual_override_account_id: Option<&str>,
+) -> SchedulePlan {
     let mut skipped_attempts = Vec::new();
     let policy = find_model_policy(pool, requested_model);
     if policy.is_some_and(|p| !p.enabled) {
@@ -335,6 +385,18 @@ pub fn select_candidates_for_request_with_context(
                     candidates.insert(0, chosen);
                 }
             }
+        }
+    }
+
+    // 运行期手动 Override 仅在全部硬过滤完成后置顶，优先级高于 session_affinity 与 PoolStrategy；
+    // 若锁定账号自身已失效，自动回退常规排序而不绕过硬过滤或跨模型降级。
+    if let Some(pinned_id) = manual_override_account_id {
+        if let Some(idx) = candidates.iter().position(|c| c.account_id == pinned_id) {
+            if idx > 0 {
+                let chosen = candidates.remove(idx);
+                candidates.insert(0, chosen);
+            }
+            cache_affinity_hit = false;
         }
     }
 

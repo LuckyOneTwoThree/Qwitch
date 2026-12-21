@@ -638,6 +638,7 @@ pub async fn refresh_account_quota(
                 .db
                 .save_quota_snapshot(&summary.id, &snapshot)
                 .map_err(|e| format!("ERR_ACCOUNT_QUOTA_PERSIST_FAILED|{e}"))?;
+            state.gateway.evaluate_cockpit_alerts_async();
             if let Some((name, email)) = adapter.fetch_account_profile(&active_cred).await {
                 let _ = state.db.sync_account_profile(
                     &state.master_key,
@@ -927,6 +928,7 @@ pub async fn refresh_quota_batch(
         },
     );
 
+    let gateway_for_cockpit = Arc::clone(&state.gateway);
     tokio::spawn(async move {
         let _guard = guard;
         let total = account_ids.len();
@@ -948,6 +950,7 @@ pub async fn refresh_quota_batch(
         if let Some(reason) = terminal_needed(&outcome) {
             emit_batch_terminal(&app, "refresh", total, &reason);
         }
+        gateway_for_cockpit.evaluate_cockpit_alerts_async();
     });
 
     Ok(())

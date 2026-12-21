@@ -2555,3 +2555,48 @@ fn schema_v4_migration_from_v1_marks_non_trae_zero_cache_rows_unknown() {
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn quota_alert_dedup_is_idempotent_prunes_old_and_upgrades_v5_to_v6() {
+    let dir = std::env::temp_dir().join(format!("qwitch_dedup_test_{}", uuid::Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&dir);
+    let db_path = dir.join("qwitch.db");
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("seed v5");
+        raw.execute_batch("PRAGMA user_version = 5;")
+            .expect("set v5");
+    }
+    let db = QwitchDatabase::open(&db_path).expect("upgrade v5 -> v6");
+    let ver: i64 = db
+        .conn
+        .lock()
+        .expect("lock")
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(ver, SCHEMA_VERSION);
+
+    assert!(!db.has_quota_alert_dedup("k1").expect("has before"));
+    assert!(db
+        .record_quota_alert_dedup("k1", "low_quota")
+        .expect("first insert"));
+    assert!(!db
+        .record_quota_alert_dedup("k1", "low_quota")
+        .expect("duplicate insert"));
+    assert!(db.has_quota_alert_dedup("k1").expect("has after"));
+
+    let old_ts = (chrono::Utc::now() - chrono::Duration::days(45)).to_rfc3339();
+    db.conn
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO quota_alert_dedup (dedup_key, kind, triggered_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["old-key", "recovery", old_ts],
+        )
+        .expect("seed old row");
+    assert_eq!(db.prune_quota_alert_dedup(30).expect("prune"), 1);
+    assert!(!db.has_quota_alert_dedup("old-key").expect("old pruned"));
+    assert!(db.has_quota_alert_dedup("k1").expect("fresh kept"));
+
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}

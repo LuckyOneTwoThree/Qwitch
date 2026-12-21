@@ -94,6 +94,24 @@ describe("settingsUtils", () => {
     expect(normalized.trustedAdapterHashes).toEqual({});
   });
 
+  it("normalizes and clamps quota alert and capsule settings safely", () => {
+    const defaults = normalizeAppSettings({});
+    expect(defaults.quotaAlertEnabled).toBe(false);
+    expect(defaults.quotaAlertThresholdPercent).toBe(20);
+    expect(defaults.quotaRecoveryAlertEnabled).toBe(true);
+    expect(defaults.capsuleEnabled).toBe(false);
+    expect(defaults.capsuleExcludeFromCapture).toBe(false);
+    expect(defaults.capsulePosition).toBeNull();
+
+    const low = normalizeAppSettings({ quotaAlertThresholdPercent: 1 });
+    expect(low.quotaAlertThresholdPercent).toBe(5);
+    const high = normalizeAppSettings({ quotaAlertThresholdPercent: 90 });
+    expect(high.quotaAlertThresholdPercent).toBe(50);
+
+    const patch = sanitizeAppSettingsPatch({ quotaAlertThresholdPercent: 80 });
+    expect(patch.quotaAlertThresholdPercent).toBe(50);
+  });
+
   it("preserves trustedAdapterHashes across unrelated partial saves", () => {
     const persisted = normalizeAppSettings({
       ...DEFAULT_APP_SETTINGS,

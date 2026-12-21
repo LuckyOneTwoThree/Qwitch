@@ -1,0 +1,18 @@
+export const cockpitMessages = {
+  "cockpit.banner.ariaLabel": "网关驾驶舱轻处置栏",
+  "cockpit.banner.pausedLabel": "已暂停：{agent}",
+  "cockpit.banner.pausedHint": "仅本次运行有效（重启自动恢复）",
+  "cockpit.banner.resume": "恢复放行",
+  "cockpit.banner.overrideLabel": "已锁定：{model} → {pinned}",
+  "cockpit.banner.overrideRecovered": "原账号 {previous} 已恢复",
+  "cockpit.banner.overrideIneffective": "锁定账号暂不可用，已自动回退常规排序",
+  "cockpit.banner.switchBack": "切回 {previous}",
+  "cockpit.banner.alertLowQuota": "{account}{bucket} 剩余 {quota}",
+  "cockpit.banner.alertRecovery": "{account} 已恢复可用（{model}）",
+  "cockpit.banner.alertRecoveryWindow": "{account} 配额窗口已过重置时间（{model}），请刷新并切回",
+  "cockpit.banner.alertUpstreamError": "{account} 连续上游异常",
+  "cockpit.banner.fetchedAt": "数据时间：{time}",
+  "cockpit.banner.resetAt": "重置：{time}",
+  "cockpit.banner.switchTo": "切到 {account}",
+  "cockpit.banner.dismiss": "关闭提示",
+} as const;

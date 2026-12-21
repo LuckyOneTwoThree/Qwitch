@@ -121,4 +121,12 @@ export const settingsMessages = {
   "settings.group.gateway": "Local gateway",
   "settings.group.clients": "Client paths",
   "settings.group.about": "About & updates",
+  "settings.quotaAlert.title": "Quota alerts & cockpit notifications",
+  "settings.quotaAlert.desc": "Off by default with zero background polling. When enabled, alerts use existing snapshots plus throttled single-account passive checks (10-min cooldown) after gateway traffic.",
+  "settings.quotaAlert.enabledLabel": "Enable low-quota & upstream error alerts",
+  "settings.quotaAlert.enabledDesc": "Deduplicated per reset window (or CST day when reset time is missing). Enabling activates single-account passive checks, which may add light upstream query traffic.",
+  "settings.quotaAlert.thresholdTitle": "Low-quota threshold",
+  "settings.quotaAlert.thresholdDesc": "Notify when a single account's tightest quota bucket drops to or below this remaining percentage (balance-only accounts skip percentage thresholds).",
+  "settings.quotaAlert.recoveryLabel": "Notify when switched-away account recovers",
+  "settings.quotaAlert.recoveryDesc": "After a manual override, prompt once to switch back when cooldown ends, quota resets, or the reset window elapses.",
 } as const;

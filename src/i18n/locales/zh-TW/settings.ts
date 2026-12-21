@@ -121,4 +121,12 @@ export const settingsMessages = {
   "settings.group.gateway": "本機閘道",
   "settings.group.clients": "客戶端路徑",
   "settings.group.about": "關於與更新",
+  "settings.quotaAlert.title": "低額度預警與駕駛艙通知",
+  "settings.quotaAlert.desc": "預設關閉，絕不開啟背景預設輪詢；開啟後僅依據現有快照與閘道單帳號強節流被動查額（10 分鐘冷卻）發送提醒。",
+  "settings.quotaAlert.enabledLabel": "啟用低額度與故障通知",
+  "settings.quotaAlert.enabledDesc": "同一週期僅提醒一次；無重設時間依台北時間自然日去重。開啟後會啟動閘道單帳號被動查額，可能增加少量上游查詢頻率。",
+  "settings.quotaAlert.thresholdTitle": "低額度提醒門檻",
+  "settings.quotaAlert.thresholdDesc": "單帳號最緊迫週期桶剩餘比例低於或等於此門檻時觸發提醒（無總量餘額型帳號不參與百分比判定）。",
+  "settings.quotaAlert.recoveryLabel": "啟用原帳號恢復切回提示",
+  "settings.quotaAlert.recoveryDesc": "手動切到備用出口後，當原帳號冷卻結束、重新整理恢復或視窗已過重設時間時提示一次一鍵切回。",
 } as const;

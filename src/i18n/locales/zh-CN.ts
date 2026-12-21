@@ -26,6 +26,7 @@ import { usageMessages } from "./zh-CN/usage";
 import { onboardingMessages } from "./zh-CN/onboarding";
 import { miscMessages } from "./zh-CN/misc";
 import { compatMessages } from "./zh-CN/compat";
+import { cockpitMessages } from "./zh-CN/cockpit";
 
 export const zhCN = {
   ...commonMessages,
@@ -55,6 +56,7 @@ export const zhCN = {
   ...onboardingMessages,
   ...miscMessages,
   ...compatMessages,
+  ...cockpitMessages,
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

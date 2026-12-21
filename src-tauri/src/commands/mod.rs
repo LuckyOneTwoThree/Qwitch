@@ -1,6 +1,7 @@
 mod accounts;
 mod api_providers;
 mod backup;
+mod cockpit;
 mod logs;
 mod oauth;
 mod plugins;
@@ -13,6 +14,7 @@ mod usage;
 pub use accounts::*;
 pub use api_providers::*;
 pub use backup::*;
+pub use cockpit::*;
 pub use logs::*;
 pub use oauth::*;
 pub use plugins::*;

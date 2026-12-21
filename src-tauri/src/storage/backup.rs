@@ -1197,6 +1197,8 @@ fn sanitize_settings_for_export(mut settings: AppSettingsDto) -> AppSettingsDto 
     settings.trusted_adapter_hashes.clear();
     settings.launch_at_login = false;
     settings.launch_at_login_warning = None;
+    settings.capsule_position = None;
+    settings.capsule_enabled = false;
     settings
 }
 

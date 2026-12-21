@@ -121,4 +121,12 @@ export const settingsMessages = {
   "settings.group.gateway": "本地网关",
   "settings.group.clients": "客户端路径",
   "settings.group.about": "关于与更新",
+  "settings.quotaAlert.title": "低额度预警与驾驶舱通知",
+  "settings.quotaAlert.desc": "默认关闭，绝不开启后台默认轮询；开启后仅基于现有快照与网关单账号强节流被动查额（10 分钟冷却）发送提醒。",
+  "settings.quotaAlert.enabledLabel": "启用低额度与故障通知",
+  "settings.quotaAlert.enabledDesc": "同一周期仅提醒一次；无重置时间按北京时间自然日去重。开启后会激活网关单账号被动查额，可能增加少量上游查询频次。",
+  "settings.quotaAlert.thresholdTitle": "低额度提醒阈值",
+  "settings.quotaAlert.thresholdDesc": "单账号最紧迫周期桶剩余比例低于或等于此阈值时触发提醒（无总量余额型账号不参与百分比判定）。",
+  "settings.quotaAlert.recoveryLabel": "启用原账号恢复回切提示",
+  "settings.quotaAlert.recoveryDesc": "手动切到备用出口后，当原账号冷却结束、刷新恢复或窗口已过重置时间时提示一次一键切回。",
 } as const;

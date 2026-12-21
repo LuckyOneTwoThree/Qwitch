@@ -30,8 +30,10 @@ use super::routing::{
     record_session_affinity, resolve_target_pool_and_model, scoped_affinity_session_key,
     unmatched_model_body, COOLDOWN_GRACE_MS,
 };
-use super::scheduler::{select_candidates_for_request_with_context, RequestFeatures};
-use super::upstream_call::{call_upstream_member, parse_upstream_response_body, relay_sse_stream};
+use super::scheduler::{select_candidates_for_request_with_override, RequestFeatures};
+use super::upstream_call::{
+    call_upstream_member, parse_upstream_response_body, relay_sse_stream, wait_for_cancel,
+};
 use super::upstream_classify::{
     auth_expired_reason, is_account_unusable_message, is_auth_expired_response,
     is_concurrency_limit_response, is_doubao_moderation_block, is_risk_challenge_response,
@@ -426,6 +428,83 @@ pub(super) async fn handle_http_connection(
             "403 Forbidden",
             "application/json",
             br#"{"error":"Agent plugin is disabled"}"#,
+            &[],
+        )
+        .await;
+    }
+    // 运行期一键暂停熔断：返回 403（而非 429，防止主流 Coding Agent 自动指数退避重试），
+    // 并按入站协议返回对应标准错误体，同时记录轻量 Failed 轨迹。
+    if runtime.is_agent_paused(&caller_agent_id) {
+        let trace = RoutingTraceItem {
+            id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
+            timestamp: now_local_hms(),
+            agent_id: AgentId::new(caller_agent_id.clone())
+                .unwrap_or_else(|_| AgentId::from(TargetAgentId::Opencode)),
+            pool_id: String::new(),
+            pool_name: String::new(),
+            incoming_protocol: if path == "/v1/messages" {
+                WireProtocolKind::AnthropicMessages
+            } else if path.starts_with("/v1/responses") {
+                WireProtocolKind::OpenaiResponses
+            } else {
+                WireProtocolKind::OpenaiChat
+            },
+            upstream_protocol: WireProtocolKind::OpenaiChat,
+            requested_model: String::new(),
+            final_account_label: caller_agent_id.clone(),
+            final_account_id: String::new(),
+            final_tool_id: String::new(),
+            final_model: String::new(),
+            status: RoutingTraceStatus::Failed,
+            cache_affinity_hit: false,
+            ttft_ms: 0,
+            total_tokens: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            duration_ms: 0,
+            usage_source: crate::domain::UsageSource::Unmeasured,
+            cache_reported: false,
+            cache_unknown: false,
+            simulated: false,
+            attempts: vec![RoutingAttempt {
+                account_label: caller_agent_id.clone(),
+                tool_id: String::new(),
+                model: String::new(),
+                tier: None,
+                outcome: RoutingAttemptOutcome::HttpError,
+                latency_ms: 0,
+                detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
+            }],
+        };
+        db_best_effort(&db, "append_paused_trace", move |db| {
+            db.append_and_finalize_routing_trace(&trace)
+        })
+        .await;
+        let body = if path == "/v1/messages" {
+            json!({
+                "type": "error",
+                "error": {
+                    "type": "permission_error",
+                    "message": "ERR_GATEWAY_AGENT_PAUSED"
+                }
+            })
+        } else {
+            json!({
+                "error": {
+                    "message": "ERR_GATEWAY_AGENT_PAUSED",
+                    "type": "agent_paused_by_user",
+                    "code": "agent_paused_by_user"
+                }
+            })
+        };
+        return write_http_response(
+            stream_from_reader(reader),
+            "403 Forbidden",
+            "application/json",
+            body.to_string().as_bytes(),
             &[],
         )
         .await;
@@ -900,7 +979,8 @@ pub(super) async fn handle_http_connection(
         incoming_protocol: ir_req.incoming_protocol,
     };
     let running_clients = runtime.running_clients_for_pool(&pool).await;
-    let mut plan = select_candidates_for_request_with_context(
+    let manual_override_id = runtime.manual_override_for(&pool.id, &requested_model);
+    let mut plan = select_candidates_for_request_with_override(
         &pool,
         &requested_model,
         Some(&affinity_session_key),
@@ -909,6 +989,7 @@ pub(super) async fn handle_http_connection(
         now,
         Some(&req_features),
         Some(&running_clients),
+        manual_override_id.as_deref(),
     );
 
     // 冷却宽限：池内账号全在冷却时不立刻判死，而是等最早一个账号恢复再重排一次。
@@ -942,7 +1023,8 @@ pub(super) async fn handle_http_connection(
                     }
                 }
                 let running_clients_after = runtime.running_clients_for_pool(&pool).await;
-                plan = select_candidates_for_request_with_context(
+                let manual_override_after = runtime.manual_override_for(&pool.id, &requested_model);
+                plan = select_candidates_for_request_with_override(
                     &pool,
                     &requested_model,
                     Some(&affinity_session_key),
@@ -951,6 +1033,7 @@ pub(super) async fn handle_http_connection(
                     now_after,
                     Some(&req_features),
                     Some(&running_clients_after),
+                    manual_override_after.as_deref(),
                 );
             } else {
                 cooldown_retry_after_secs = Some(wait_ms.div_ceil(1000).max(1));
@@ -1081,9 +1164,52 @@ pub(super) async fn handle_http_connection(
     // 一次同号重试足以覆盖「概率性误拦、重发即过」，之后直接交给号池换号。
     let mut moderation_retries = 0u8;
 
+    let in_flight_id = format!("req-{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let (in_flight_guard, cancel_rx) =
+        runtime.register_in_flight(super::cockpit::InFlightRequestSummary {
+            request_id: in_flight_id,
+            agent_id: caller_agent_id.clone(),
+            pool_id: pool.id.clone(),
+            model: plan.effective_model.clone(),
+            account_id: plan
+                .candidates
+                .first()
+                .map(|c| c.account_id.clone())
+                .unwrap_or_default(),
+            account_label: plan
+                .candidates
+                .first()
+                .map(|c| c.label.clone())
+                .unwrap_or_default(),
+            tool_id: plan
+                .candidates
+                .first()
+                .map(|c| c.tool_id.clone())
+                .unwrap_or_default(),
+            started_at_ms: chrono::Utc::now().timestamp_millis(),
+        });
     let mut attempted_fallback = plan.used_explicit_fallback;
     'attempt_rounds: loop {
         for cand in &plan.candidates {
+            if *cancel_rx.borrow() {
+                attempts.push(RoutingAttempt {
+                    account_label: cand.label.clone(),
+                    tool_id: cand.tool_id.clone(),
+                    model: plan.effective_model.clone(),
+                    tier: Some(cand.tier),
+                    outcome: RoutingAttemptOutcome::HttpError,
+                    latency_ms: 0,
+                    detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
+                });
+                break 'attempt_rounds;
+            }
+            in_flight_guard.update_target(
+                &pool.id,
+                &plan.effective_model,
+                &cand.account_id,
+                &cand.label,
+                &cand.tool_id,
+            );
             let account_id = cand.account_id.clone();
             let Ok((_, mut cred)) = db_call(&db, move |db| {
                 db.get_account_credential(&master_key, &account_id)
@@ -1159,14 +1285,28 @@ pub(super) async fn handle_http_connection(
                         cand.tool_id.clone(),
                     )
                 });
-                let mut stream_res = send_upstream_stream(
-                    cand,
-                    &cred,
-                    &ir_req,
-                    &plan.effective_model,
-                    auth_patch_tx.as_ref(),
-                )
-                .await;
+                let mut cancel_wait_opt = Some(cancel_rx.clone());
+                let mut stream_res = tokio::select! {
+                    _ = wait_for_cancel(&mut cancel_wait_opt) => {
+                        attempts.push(RoutingAttempt {
+                            account_label: cand.label.clone(),
+                            tool_id: cand.tool_id.clone(),
+                            model: plan.effective_model.clone(),
+                            tier: Some(cand.tier),
+                            outcome: RoutingAttemptOutcome::HttpError,
+                            latency_ms: t_hop.elapsed().as_millis() as u64,
+                            detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
+                        });
+                        break 'attempt_rounds;
+                    }
+                    r = send_upstream_stream(
+                        cand,
+                        &cred,
+                        &ir_req,
+                        &plan.effective_model,
+                        auth_patch_tx.as_ref(),
+                    ) => r,
+                };
                 loop {
                     match stream_res {
                         Ok(resp) if resp.status().is_success() => {
@@ -1322,23 +1462,45 @@ pub(super) async fn handle_http_connection(
                                         ir_req.incoming_protocol,
                                         &ir_req.model,
                                         guard,
+                                        Some(cancel_rx.clone()),
                                     )
                                     .await
                                 }
                                 StreamKind::OpenAiClientAnthropicUpstream => {
-                                    relay_anthropic_to_openai_chat(resp, &ir_req.model, stream)
-                                        .await
+                                    relay_anthropic_to_openai_chat(
+                                        resp,
+                                        &ir_req.model,
+                                        stream,
+                                        Some(cancel_rx.clone()),
+                                    )
+                                    .await
                                 }
                                 StreamKind::AnthropicClientOpenAiUpstream => {
-                                    relay_openai_chat_to_anthropic(resp, &ir_req.model, stream)
-                                        .await
+                                    relay_openai_chat_to_anthropic(
+                                        resp,
+                                        &ir_req.model,
+                                        stream,
+                                        Some(cancel_rx.clone()),
+                                    )
+                                    .await
                                 }
                                 StreamKind::ResponsesFromOpenAi => {
-                                    relay_openai_chat_to_responses(resp, &ir_req.model, stream)
-                                        .await
+                                    relay_openai_chat_to_responses(
+                                        resp,
+                                        &ir_req.model,
+                                        stream,
+                                        Some(cancel_rx.clone()),
+                                    )
+                                    .await
                                 }
                                 StreamKind::ResponsesFromAnthropic => {
-                                    relay_anthropic_to_responses(resp, &ir_req.model, stream).await
+                                    relay_anthropic_to_responses(
+                                        resp,
+                                        &ir_req.model,
+                                        stream,
+                                        Some(cancel_rx.clone()),
+                                    )
+                                    .await
                                 }
                             };
                             let duration_ms = t_start.elapsed().as_millis() as u64;
@@ -1436,6 +1598,23 @@ pub(super) async fn handle_http_connection(
                                         )
                                     })
                                     .await;
+                                    if final_status != RoutingTraceStatus::Failed {
+                                        runtime.record_upstream_success(
+                                            &cand.account_id,
+                                            &pool.id,
+                                            &plan.effective_model,
+                                        );
+                                        runtime.maybe_spawn_passive_quota_refresh(
+                                            cand.account_id.clone(),
+                                            cand.tool_id.clone(),
+                                        );
+                                    } else if let Some(reason) = &outcome.interrupted {
+                                        runtime.record_upstream_failure(
+                                            &cand.account_id,
+                                            None,
+                                            reason,
+                                        );
+                                    }
                                     return Ok(());
                                 }
                                 Err(io_err) => {
@@ -1488,6 +1667,7 @@ pub(super) async fn handle_http_connection(
                                     chrono::Utc::now().timestamp_millis()
                                         + (cool_sec as i64) * 1000,
                                 );
+                                runtime.evaluate_cockpit_alerts_async();
                                 attempts.push(RoutingAttempt {
                                 account_label: cand.label.clone(),
                                 tool_id: cand.tool_id.clone(),
@@ -1514,6 +1694,7 @@ pub(super) async fn handle_http_connection(
                                     chrono::Utc::now().timestamp_millis()
                                         + (cool_sec as i64) * 1000,
                                 );
+                                runtime.evaluate_cockpit_alerts_async();
                                 attempts.push(RoutingAttempt {
                                 account_label: cand.label.clone(),
                                 tool_id: cand.tool_id.clone(),
@@ -1799,6 +1980,11 @@ pub(super) async fn handle_http_connection(
                                         redact_upstream_body(&body_txt, 120)
                                     ),
                                 });
+                                runtime.record_upstream_failure(
+                                    &cand.account_id,
+                                    Some(code),
+                                    &body_txt,
+                                );
                                 break;
                             }
                         }
@@ -1818,6 +2004,7 @@ pub(super) async fn handle_http_connection(
                             continue;
                         }
                         Err(e) => {
+                            runtime.record_upstream_failure(&cand.account_id, None, &e);
                             attempts.push(RoutingAttempt {
                                 account_label: cand.label.clone(),
                                 tool_id: cand.tool_id.clone(),
@@ -1853,14 +2040,28 @@ pub(super) async fn handle_http_connection(
             let mut auth_refresh_skipped_frozen = false;
             let mut auth_refresh_transient_err: Option<String> = None;
             let res = loop {
-                let mut attempt_res = call_upstream_member(
-                    cand,
-                    &cred,
-                    &ir_req,
-                    &plan.effective_model,
-                    auth_patch_tx.as_ref(),
-                )
-                .await;
+                let mut cancel_wait_opt = Some(cancel_rx.clone());
+                let mut attempt_res = tokio::select! {
+                    _ = wait_for_cancel(&mut cancel_wait_opt) => {
+                        attempts.push(RoutingAttempt {
+                            account_label: cand.label.clone(),
+                            tool_id: cand.tool_id.clone(),
+                            model: plan.effective_model.clone(),
+                            tier: Some(cand.tier),
+                            outcome: RoutingAttemptOutcome::HttpError,
+                            latency_ms: t_hop.elapsed().as_millis() as u64,
+                            detail: "ERR_GATEWAY_AGENT_PAUSED".into(),
+                        });
+                        break 'attempt_rounds;
+                    }
+                    r = call_upstream_member(
+                        cand,
+                        &cred,
+                        &ir_req,
+                        &plan.effective_model,
+                        auth_patch_tx.as_ref(),
+                    ) => r,
+                };
                 // 先还原 2xx 错误体，再判「是否需要单飞刷新」——顺序反了就会漏掉
                 // 「HTTP 200 + 鉴权错误体」这种上游（见 normalize_success_body_error 注释）。
                 normalize_success_body_error(&mut attempt_res);
@@ -2036,6 +2237,15 @@ pub(super) async fn handle_http_connection(
                         latency_ms: t_hop.elapsed().as_millis() as u64,
                         detail: format!("ERR_GATEWAY_ROUTE_OK|{code}"),
                     });
+                    runtime.record_upstream_success(
+                        &cand.account_id,
+                        &pool.id,
+                        &plan.effective_model,
+                    );
+                    runtime.maybe_spawn_passive_quota_refresh(
+                        cand.account_id.clone(),
+                        cand.tool_id.clone(),
+                    );
                     final_ir_resp = Some((ir_resp, cand.clone()));
                     break;
                 }
@@ -2138,6 +2348,7 @@ pub(super) async fn handle_http_connection(
                     continue;
                 }
                 Ok((code, err_body)) => {
+                    runtime.record_upstream_failure(&cand.account_id, Some(code), &err_body);
                     attempts.push(RoutingAttempt {
                         account_label: cand.label.clone(),
                         tool_id: cand.tool_id.clone(),
@@ -2149,6 +2360,7 @@ pub(super) async fn handle_http_connection(
                     });
                 }
                 Err(e) => {
+                    runtime.record_upstream_failure(&cand.account_id, None, &e);
                     attempts.push(RoutingAttempt {
                         account_label: cand.label.clone(),
                         tool_id: cand.tool_id.clone(),
@@ -2175,7 +2387,8 @@ pub(super) async fn handle_http_connection(
         };
         let cooldowns_fb = runtime.cooldown_snapshot();
         let running_fb = runtime.running_clients_for_pool(&pool).await;
-        let fb_plan = select_candidates_for_request_with_context(
+        let manual_override_fb = runtime.manual_override_for(&pool.id, fb);
+        let fb_plan = select_candidates_for_request_with_override(
             &pool,
             fb,
             Some(&affinity_session_key),
@@ -2184,6 +2397,7 @@ pub(super) async fn handle_http_connection(
             chrono::Utc::now().timestamp_millis(),
             Some(&req_features),
             Some(&running_fb),
+            manual_override_fb.as_deref(),
         );
         if fb_plan.candidates.is_empty() {
             attempts.extend(fb_plan.skipped_attempts);
@@ -2197,6 +2411,71 @@ pub(super) async fn handle_http_connection(
     }
 
     let Some((ir_resp, winner)) = final_ir_resp else {
+        // 若因用户点击一键暂停而在途取消退出循环，直接返回 403 协议标准错误体，避免误报 502。
+        if attempts
+            .last()
+            .is_some_and(|a| a.detail == "ERR_GATEWAY_AGENT_PAUSED")
+        {
+            let trace = RoutingTraceItem {
+                id: format!("tr-{}", &Uuid::new_v4().simple().to_string()[..8]),
+                timestamp: now_local_hms(),
+                agent_id: AgentId::new(caller_agent_id.clone())
+                    .unwrap_or_else(|_| AgentId::from(TargetAgentId::Opencode)),
+                pool_id: pool.id.clone(),
+                pool_name: pool.name.clone(),
+                incoming_protocol: ir_req.incoming_protocol,
+                upstream_protocol: WireProtocolKind::OpenaiChat,
+                requested_model,
+                final_account_label: caller_agent_id.clone(),
+                final_account_id: String::new(),
+                final_tool_id: infer_trace_tool_id(&ir_req.model, &attempts),
+                final_model: "—".into(),
+                status: RoutingTraceStatus::Failed,
+                cache_affinity_hit: false,
+                ttft_ms: t_start.elapsed().as_millis() as u64,
+                total_tokens: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                duration_ms: t_start.elapsed().as_millis() as u64,
+                usage_source: crate::domain::UsageSource::Unmeasured,
+                cache_reported: false,
+                cache_unknown: false,
+                simulated: false,
+                attempts,
+            };
+            db_best_effort(&db, "append_midflight_paused_trace", move |db| {
+                db.append_and_finalize_routing_trace(&trace)
+            })
+            .await;
+            let body = if path == "/v1/messages" {
+                json!({
+                    "type": "error",
+                    "error": {
+                        "type": "permission_error",
+                        "message": "ERR_GATEWAY_AGENT_PAUSED"
+                    }
+                })
+            } else {
+                json!({
+                    "error": {
+                        "message": "ERR_GATEWAY_AGENT_PAUSED",
+                        "type": "agent_paused_by_user",
+                        "code": "agent_paused_by_user"
+                    }
+                })
+            };
+            return write_http_response(
+                stream,
+                "403 Forbidden",
+                "application/json",
+                body.to_string().as_bytes(),
+                &[],
+            )
+            .await;
+        }
         // 而不是永远只有一句误导性的 "All pool candidates failed before first byte"。
         let first_detail = attempts
             .iter()

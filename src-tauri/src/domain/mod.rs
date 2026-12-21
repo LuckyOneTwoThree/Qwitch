@@ -154,6 +154,21 @@ fn default_log_max_active_count() -> u32 {
     200
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CapsuleWindowPos {
+    pub x: i32,
+    pub y: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_docked: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_name: Option<String>,
+}
+
+fn default_quota_alert_threshold_percent() -> u8 {
+    20
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettingsDto {
@@ -199,6 +214,18 @@ pub struct AppSettingsDto {
     pub trusted_adapter_hashes: HashMap<String, String>,
     #[serde(default = "default_gateway_port")]
     pub gateway_port: u16,
+    #[serde(default)]
+    pub quota_alert_enabled: bool,
+    #[serde(default = "default_quota_alert_threshold_percent")]
+    pub quota_alert_threshold_percent: u8,
+    #[serde(default = "default_true")]
+    pub quota_recovery_alert_enabled: bool,
+    #[serde(default)]
+    pub capsule_enabled: bool,
+    #[serde(default)]
+    pub capsule_exclude_from_capture: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capsule_position: Option<CapsuleWindowPos>,
 }
 
 fn default_jitter_min_ms() -> u64 {
@@ -239,6 +266,12 @@ impl Default for AppSettingsDto {
             trusted_adapters: Vec::new(),
             trusted_adapter_hashes: HashMap::new(),
             gateway_port: default_gateway_port(),
+            quota_alert_enabled: false,
+            quota_alert_threshold_percent: default_quota_alert_threshold_percent(),
+            quota_recovery_alert_enabled: true,
+            capsule_enabled: false,
+            capsule_exclude_from_capture: false,
+            capsule_position: None,
         }
     }
 }
@@ -828,6 +861,12 @@ mod tests {
         assert!(!parsed.auto_claim_daily);
         assert!(parsed.trusted_adapters.is_empty());
         assert!(parsed.trusted_adapter_hashes.is_empty());
+        assert!(!parsed.quota_alert_enabled);
+        assert_eq!(parsed.quota_alert_threshold_percent, 20);
+        assert!(parsed.quota_recovery_alert_enabled);
+        assert!(!parsed.capsule_enabled);
+        assert!(!parsed.capsule_exclude_from_capture);
+        assert!(parsed.capsule_position.is_none());
     }
 
     #[test]

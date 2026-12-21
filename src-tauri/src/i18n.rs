@@ -240,6 +240,130 @@ pub fn tray_strings(locale: ResolvedLocale) -> TrayStrings {
     }
 }
 
+/// 低额度原生通知文案（避免在业务模块硬编码中文）。
+pub fn cockpit_low_quota_notification(
+    locale: ResolvedLocale,
+    account_label: &str,
+    quota_text: &str,
+    bucket_label: Option<&str>,
+    recommended_label: Option<&str>,
+) -> (String, String) {
+    let bucket_part = bucket_label
+        .filter(|s| !s.trim().is_empty())
+        .map(|b| format!(" [{b}]"))
+        .unwrap_or_default();
+    match locale {
+        ResolvedLocale::ZhCn => {
+            let title = "Qwitch 低额度提醒".to_string();
+            let rec = recommended_label
+                .map(|r| format!("；可一键切到同模型备用出口 {r}"))
+                .unwrap_or_default();
+            (
+                title,
+                format!("{account_label}{bucket_part} 剩余 {quota_text}{rec}"),
+            )
+        }
+        ResolvedLocale::ZhTw => {
+            let title = "Qwitch 低額度提醒".to_string();
+            let rec = recommended_label
+                .map(|r| format!("；可一鍵切到同模型備用出口 {r}"))
+                .unwrap_or_default();
+            (
+                title,
+                format!("{account_label}{bucket_part} 剩餘 {quota_text}{rec}"),
+            )
+        }
+        ResolvedLocale::En => {
+            let title = "Qwitch Low Quota Alert".to_string();
+            let rec = recommended_label
+                .map(|r| format!("; switch to backup {r} (same model)"))
+                .unwrap_or_default();
+            (
+                title,
+                format!("{account_label}{bucket_part} has {quota_text} left{rec}"),
+            )
+        }
+    }
+}
+
+/// 恢复回切原生通知文案。
+pub fn cockpit_recovery_notification(
+    locale: ResolvedLocale,
+    previous_label: &str,
+    model_id: &str,
+    reason: &str,
+) -> (String, String) {
+    match locale {
+        ResolvedLocale::ZhCn => {
+            let title = "Qwitch 原账号已恢复".to_string();
+            let body = if reason == "window_elapsed" {
+                format!("{previous_label}（{model_id}）配额窗口已过重置时间，可刷新并切回")
+            } else {
+                format!("{previous_label}（{model_id}）已恢复可用，可一键切回")
+            };
+            (title, body)
+        }
+        ResolvedLocale::ZhTw => {
+            let title = "Qwitch 原帳號已恢復".to_string();
+            let body = if reason == "window_elapsed" {
+                format!("{previous_label}（{model_id}）配額視窗已過重設時間，可重新整理並切回")
+            } else {
+                format!("{previous_label}（{model_id}）已恢復可用，可一鍵切回")
+            };
+            (title, body)
+        }
+        ResolvedLocale::En => {
+            let title = "Qwitch Account Recovered".to_string();
+            let body = if reason == "window_elapsed" {
+                format!(
+                    "{previous_label} ({model_id}) reset window elapsed; refresh and switch back"
+                )
+            } else {
+                format!("{previous_label} ({model_id}) is available again; ready to switch back")
+            };
+            (title, body)
+        }
+    }
+}
+
+/// 连续上游故障原生通知文案。
+pub fn cockpit_error_notification(
+    locale: ResolvedLocale,
+    account_label: &str,
+    failure_count: u32,
+    recommended_label: Option<&str>,
+) -> (String, String) {
+    match locale {
+        ResolvedLocale::ZhCn => {
+            let rec = recommended_label
+                .map(|r| format!("；建议切到备用出口 {r}"))
+                .unwrap_or_default();
+            (
+                "Qwitch 上游连续异常".to_string(),
+                format!("{account_label} 已连续失败 {failure_count} 次{rec}"),
+            )
+        }
+        ResolvedLocale::ZhTw => {
+            let rec = recommended_label
+                .map(|r| format!("；建議切到備用出口 {r}"))
+                .unwrap_or_default();
+            (
+                "Qwitch 上游連續異常".to_string(),
+                format!("{account_label} 已連續失敗 {failure_count} 次{rec}"),
+            )
+        }
+        ResolvedLocale::En => {
+            let rec = recommended_label
+                .map(|r| format!("; consider switching to {r}"))
+                .unwrap_or_default();
+            (
+                "Qwitch Upstream Failures".to_string(),
+                format!("{account_label} failed {failure_count} times in a row{rec}"),
+            )
+        }
+    }
+}
+
 /// 插件信任确认对话框的标题与正文。
 pub fn plugin_trust_dialog(
     locale: ResolvedLocale,

@@ -138,6 +138,128 @@ export interface AppUpdateInfo {
   hint: string;
 }
 
+export interface CapsuleWindowPos {
+  x: number;
+  y: number;
+  edgeDocked?: string | null;
+  monitorName?: string | null;
+}
+
+export type CockpitHealthLevel = "idle" | "ok" | "warn" | "critical" | "error";
+
+export interface CockpitPlanOption {
+  poolId: string;
+  poolName: string;
+  enabled: boolean;
+  hasInFlight: boolean;
+  lastTrafficMs?: number | null;
+}
+
+export interface QuickSwitchCandidate {
+  accountId: string;
+  toolId: string;
+  label: string;
+  tier: "t1_primary" | "t2_backup" | "t3_fallback";
+  hasTotal: boolean;
+  remainingPercent?: number | null;
+  quotaText: string;
+  resetAt?: string | null;
+}
+
+export interface BottleneckSummary {
+  poolId?: string | null;
+  poolName?: string | null;
+  modelId?: string | null;
+  accountId: string;
+  toolId: string;
+  accountLabel: string;
+  bucketKey?: string | null;
+  bucketLabel?: string | null;
+  hasTotal: boolean;
+  remainingPercent?: number | null;
+  quotaText: string;
+  resetAt?: string | null;
+  fetchedAt?: string | null;
+  consecutiveFailures: number;
+  cooldownUntilMs?: number | null;
+  sameModelAlternatives: QuickSwitchCandidate[];
+}
+
+export interface ManualRouteOverrideDto {
+  poolId: string;
+  modelId: string;
+  pinnedAccountId: string;
+  pinnedAccountLabel: string;
+  pinnedToolId: string;
+  previousAccountId: string;
+  previousAccountLabel: string;
+  pinnedAtMs: number;
+  previousResetAtAtSwitch?: string | null;
+  previousRecovered: boolean;
+  recoveryReason?: string | null;
+  effective: boolean;
+}
+
+export interface InFlightRequestSummary {
+  requestId: string;
+  agentId: string;
+  poolId: string;
+  model: string;
+  accountId: string;
+  accountLabel: string;
+  toolId: string;
+  startedAtMs: number;
+}
+
+export interface MiniAccountItem {
+  accountId: string;
+  toolId: string;
+  label: string;
+  status: AccountStatus;
+  hasTotal: boolean;
+  remainingPercent?: number | null;
+  quotaText: string;
+  resetAt?: string | null;
+  fetchedAt?: string | null;
+  claimStatus: ClaimStatus;
+}
+
+export interface CockpitAlertDto {
+  id: string;
+  kind: "low_quota" | "recovery" | "upstream_error";
+  dedupKey: string;
+  poolId?: string | null;
+  poolName?: string | null;
+  modelId?: string | null;
+  accountId: string;
+  toolId: string;
+  accountLabel: string;
+  bucketLabel?: string | null;
+  remainingPercent?: number | null;
+  quotaText: string;
+  resetAt?: string | null;
+  fetchedAt?: string | null;
+  recommendedAccountId?: string | null;
+  recommendedAccountLabel?: string | null;
+  previousAccountId?: string | null;
+  previousAccountLabel?: string | null;
+  recoveryReason?: string | null;
+  createdAtMs: number;
+}
+
+export interface CockpitSnapshot {
+  healthLevel: CockpitHealthLevel;
+  selectedPoolId?: string | null;
+  availablePlans: CockpitPlanOption[];
+  bottleneck?: BottleneckSummary | null;
+  activeOverrides: ManualRouteOverrideDto[];
+  inFlightRequests: InFlightRequestSummary[];
+  pausedAgents: string[];
+  miniAccounts: MiniAccountItem[];
+  activeAlerts: CockpitAlertDto[];
+  generatedAtMs: number;
+}
+
 export interface AppSettings {
   jitterMinMs: number;
   jitterMaxMs: number;
@@ -158,6 +280,12 @@ export interface AppSettings {
   trustedAdapters?: string[];
   trustedAdapterHashes?: Record<string, string>;
   gatewayPort?: number;
+  quotaAlertEnabled?: boolean;
+  quotaAlertThresholdPercent?: number;
+  quotaRecoveryAlertEnabled?: boolean;
+  capsuleEnabled?: boolean;
+  capsuleExcludeFromCapture?: boolean;
+  capsulePosition?: CapsuleWindowPos | null;
 }
 
 export interface ProfileInspectResult {

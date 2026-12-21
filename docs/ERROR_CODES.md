@@ -2,7 +2,7 @@
 
 > 由 `npm run docs:i18n` 从三语词典自动生成，请勿手工编辑。
 
-共 644 个错误码。
+共 646 个错误码。
 
 ## account
 
@@ -176,6 +176,12 @@
 | `client_restart_task_interrupted` | 重启客户端任务异常中断：{detail} | Client restart task was interrupted: {detail} |
 | `client_status_probe_failed` | 探测客户端状态失败：{detail} | Failed to probe the client status: {detail} |
 
+## cockpit
+
+| Key | zh-CN | en |
+|---|---|---|
+| `cockpit_override_invalid_candidate` | 目标账号不是该模型的可用同模型出口，无法切换 | The target account is not an eligible exit for the same model. |
+
 ## codearts
 
 | Key | zh-CN | en |
@@ -337,6 +343,7 @@
 | Key | zh-CN | en |
 |---|---|---|
 | `gateway_account_missing_token` | 账号 {detail} 缺少有效 API Token | Account {detail} has no valid API token. |
+| `gateway_agent_paused` | 该 Agent 已被手动暂停（重启应用后自动恢复） | This agent was paused manually (automatically resumed on app restart). |
 | `gateway_auth_reuse` | 401 复用并发单飞已刷新的最新凭据重试 | Retried with the latest credential already refreshed by the concurrent single-flight on 401 |
 | `gateway_both_no_account` | 主模型与显式降级模型均无可用账号：{detail} | Neither the primary model nor the explicit fallback has an available account: {detail} |
 | `gateway_cache_affinity` | 同会话亲和命中 Prompt Cache（自动跳过已冷却号并粘住 {detail}） | Session affinity hit Prompt Cache (skipped cooled accounts and stuck to {detail}) |

@@ -106,6 +106,13 @@ fn main() {
         "delete_api_model_pricing_cmd",
         "purge_gateway_usage_cmd",
         "export_gateway_usage_csv_cmd",
+        "cockpit_get_snapshot",
+        "cockpit_quick_switch",
+        "cockpit_clear_override",
+        "cockpit_pause_agent",
+        "cockpit_resume_agent",
+        "cockpit_dismiss_alert",
+        "cockpit_select_plan",
     ];
 
     // 「已签名发布构建」标志：签名版的钥匙串 ACL 绑定签名身份，覆盖升级不会失效，

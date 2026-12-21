@@ -111,6 +111,13 @@
     "allow-save-api-model-pricing-cmd",
     "allow-delete-api-model-pricing-cmd",
     "allow-purge-gateway-usage-cmd",
-    "allow-export-gateway-usage-csv-cmd"
+    "allow-export-gateway-usage-csv-cmd",
+    "allow-cockpit-get-snapshot",
+    "allow-cockpit-quick-switch",
+    "allow-cockpit-clear-override",
+    "allow-cockpit-pause-agent",
+    "allow-cockpit-resume-agent",
+    "allow-cockpit-dismiss-alert",
+    "allow-cockpit-select-plan"
   ]
 }

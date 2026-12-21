@@ -1,4 +1,5 @@
 mod body_rewrite;
+pub mod cockpit;
 mod codex_signin;
 mod db_blocking;
 #[path = "../providers/doubaowork/protocol.rs"]
@@ -57,6 +58,50 @@ pub(crate) use upstream_send::{
 use urlguard::validate_custom_base_url;
 pub(crate) use urlguard::{is_denied_custom_header, is_lan_http_url, is_loopback_http_url};
 
+struct InFlightEntry {
+    summary: cockpit::InFlightRequestSummary,
+    cancel_tx: tokio::sync::watch::Sender<bool>,
+}
+
+/// RAII 守卫：确保网关请求无论正常结束、报错还是 panic，都会从在途表注销并刷新驾驶舱快照。
+pub struct InFlightGuard {
+    runtime: Arc<GatewayRuntime>,
+    request_id: String,
+}
+
+impl InFlightGuard {
+    pub fn update_target(
+        &self,
+        pool_id: &str,
+        model: &str,
+        account_id: &str,
+        account_label: &str,
+        tool_id: &str,
+    ) {
+        {
+            let mut g = self.runtime.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = g.in_flight.get_mut(&self.request_id) {
+                entry.summary.pool_id = pool_id.to_string();
+                entry.summary.model = model.to_string();
+                entry.summary.account_id = account_id.to_string();
+                entry.summary.account_label = account_label.to_string();
+                entry.summary.tool_id = tool_id.to_string();
+            }
+        }
+        self.runtime.notify_cockpit_changed();
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        {
+            let mut g = self.runtime.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.in_flight.remove(&self.request_id);
+        }
+        self.runtime.notify_cockpit_changed();
+    }
+}
+
 struct GatewayInner {
     running: bool,
     host: String,
@@ -75,6 +120,24 @@ struct GatewayInner {
     client_running_cache: HashMap<String, (bool, i64)>,
     /// OpenAI Responses 协议跨协议增量流式开关（默认关闭，关闭时走缓冲+合成，保证 codex 稳定）
     responses_streaming: bool,
+    /// 运行期手动切号 Override：`(pool_id, model_id) -> ManualRouteOverride`
+    manual_overrides: HashMap<(String, String), cockpit::ManualRouteOverride>,
+    /// 运行期手动暂停的 Agent ID 集合（重启自动清空，不写本地配置文件）
+    paused_agents: std::collections::HashSet<String>,
+    /// 当前在途网关请求表（用于驾驶舱实时活动展示与一键中止在途 SSE 流）
+    in_flight: HashMap<String, InFlightEntry>,
+    /// 账号连续真实上游失败计数：`account_id -> (count, last_failure_ms, last_reason)`
+    consecutive_failures: HashMap<String, (u32, i64, String)>,
+    /// 各号池最近流量时间戳（ms）
+    recent_pool_traffic: HashMap<String, i64>,
+    /// 各号池最近实际服务模型 ID
+    recent_model_by_pool: HashMap<String, String>,
+    /// 各账号最近一次被动查额时间戳（ms）
+    passive_refresh_last_ms: HashMap<String, i64>,
+    /// 未关闭的驾驶舱预警（有界环形上限 `MAX_ACTIVE_ALERTS`）
+    active_alerts: Vec<cockpit::CockpitAlertDto>,
+    /// 用户手动指定观察的计划 ID
+    selected_pool_id: Option<String>,
 }
 
 pub struct GatewayRuntime {
@@ -93,6 +156,8 @@ pub struct GatewayRuntime {
     routing_snapshot_gen: std::sync::atomic::AtomicU64,
     /// P0-A 备份/导入全局读写闸门：所有凭据刷新路径持读锁，导出/导入持写锁。
     backup_rwlock: std::sync::OnceLock<Arc<tokio::sync::RwLock<()>>>,
+    /// 驾驶舱事件/通知/后台资源回调（解耦 `tauri::AppHandle` 以便单测）
+    cockpit_sink: std::sync::OnceLock<Arc<dyn cockpit::CockpitEventSink>>,
 }
 
 /// 路由快照缓存条目；TTL 很短，仅用于吸收同一波并发请求的重复读取。
@@ -277,6 +342,15 @@ impl GatewayRuntime {
                 responses_streaming: std::env::var("QWITCH_GATEWAY_RESPONSES_STREAMING")
                     .map(|v| !matches!(v.as_str(), "0" | "false" | "FALSE" | "no" | "off"))
                     .unwrap_or(true),
+                manual_overrides: HashMap::new(),
+                paused_agents: std::collections::HashSet::new(),
+                in_flight: HashMap::new(),
+                consecutive_failures: HashMap::new(),
+                recent_pool_traffic: HashMap::new(),
+                recent_model_by_pool: HashMap::new(),
+                passive_refresh_last_ms: HashMap::new(),
+                active_alerts: Vec::new(),
+                selected_pool_id: None,
             }),
             lifecycle_lock: tokio::sync::Mutex::new(()),
             lifecycle_gen: std::sync::atomic::AtomicU64::new(0),
@@ -285,7 +359,12 @@ impl GatewayRuntime {
             routing_snapshot_refresh_lock: tokio::sync::Mutex::new(()),
             routing_snapshot_gen: std::sync::atomic::AtomicU64::new(0),
             backup_rwlock: std::sync::OnceLock::new(),
+            cockpit_sink: std::sync::OnceLock::new(),
         }
+    }
+
+    pub fn set_cockpit_sink(&self, sink: Arc<dyn cockpit::CockpitEventSink>) {
+        let _ = self.cockpit_sink.set(sink);
     }
 
     pub fn set_backup_rwlock(&self, lock: Arc<tokio::sync::RwLock<()>>) {
@@ -621,6 +700,12 @@ impl GatewayRuntime {
         {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.cooldowns.remove(account_id);
+            g.consecutive_failures.remove(account_id);
+            g.passive_refresh_last_ms.remove(account_id);
+            g.manual_overrides.retain(|_, ov| {
+                ov.pinned_account_id != account_id && ov.previous_account_id != account_id
+            });
+            g.active_alerts.retain(|a| a.account_id != account_id);
         }
         {
             // 锁条目本身持有 1 个强引用；若 >1 说明仍有 in-flight 任务（网关 401
@@ -638,6 +723,618 @@ impl GatewayRuntime {
         }
         crate::gateway::doubao::forget_account(account_id);
         self.invalidate_routing_snapshot();
+        self.notify_cockpit_changed();
+    }
+
+    pub fn manual_override_for(&self, pool_id: &str, model_id: &str) -> Option<String> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.manual_overrides
+            .get(&(pool_id.to_string(), model_id.to_string()))
+            .map(|ov| ov.pinned_account_id.clone())
+    }
+
+    fn purge_affinity_for_pool_model_locked(g: &mut GatewayInner, pool_id: &str, model_id: &str) {
+        let prefix = format!("{pool_id}::{model_id}::");
+        g.session_affinity.retain(|k, _| !k.starts_with(&prefix));
+        g.affinity_order.retain(|k| !k.starts_with(&prefix));
+    }
+
+    /// 设置运行期手动切号 Override，同步清理该 `(pool_id, model_id)` 的粘性亲和，
+    /// 并为处于冷却态或带 `previous_reset_at` 的原账号挂载零轮询的一次性恢复提示定时器。
+    pub fn set_manual_override(
+        self: &Arc<Self>,
+        pool_id: String,
+        model_id: String,
+        pinned_account_id: String,
+        previous_account_id: String,
+        previous_reset_at_at_switch: Option<String>,
+        previous_bucket_key: Option<String>,
+    ) {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let cooldown_until_ms = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            Self::purge_affinity_for_pool_model_locked(&mut g, &pool_id, &model_id);
+            let cool = g
+                .cooldowns
+                .get(&previous_account_id)
+                .copied()
+                .filter(|u| *u > now_ms);
+            g.manual_overrides.insert(
+                (pool_id.clone(), model_id.clone()),
+                cockpit::ManualRouteOverride {
+                    pool_id: pool_id.clone(),
+                    model_id: model_id.clone(),
+                    pinned_account_id,
+                    previous_account_id: previous_account_id.clone(),
+                    pinned_at_ms: now_ms,
+                    previous_reset_at_at_switch: previous_reset_at_at_switch.clone(),
+                    previous_bucket_key,
+                    previous_recovered: false,
+                    recovery_reason: None,
+                },
+            );
+            cool
+        };
+        self.notify_cockpit_changed();
+
+        // 零轮询一次性恢复提醒定时器：仅在冷却结束或配额窗口 reset_at 时点触发。
+        if let Some(until_ms) = cooldown_until_ms {
+            let rt = Arc::clone(self);
+            let pid = pool_id.clone();
+            let mid = model_id.clone();
+            let prev_id = previous_account_id.clone();
+            let wait_ms = (until_ms - now_ms).max(0) as u64 + 500;
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+                rt.mark_override_recovered(&pid, &mid, &prev_id, now_ms, "cooldown_ended");
+            });
+        } else if let Some(reset_str) = previous_reset_at_at_switch {
+            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(reset_str.trim()) {
+                let target_ms = dt.timestamp_millis() + 30_000;
+                if target_ms > now_ms {
+                    let wait_ms = ((target_ms - now_ms) as u64).min(7 * 24 * 3600 * 1000);
+                    let rt = Arc::clone(self);
+                    let pid = pool_id;
+                    let mid = model_id;
+                    let prev_id = previous_account_id;
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+                        rt.mark_override_recovered(&pid, &mid, &prev_id, now_ms, "window_elapsed");
+                    });
+                }
+            }
+        }
+    }
+
+    fn mark_override_recovered(
+        &self,
+        pool_id: &str,
+        model_id: &str,
+        previous_account_id: &str,
+        pinned_at_ms: i64,
+        reason: &str,
+    ) {
+        let should_notify = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let key = (pool_id.to_string(), model_id.to_string());
+            let Some(ov) = g.manual_overrides.get_mut(&key) else {
+                return;
+            };
+            if ov.previous_account_id != previous_account_id
+                || ov.pinned_at_ms != pinned_at_ms
+                || ov.previous_recovered
+            {
+                return;
+            }
+            ov.previous_recovered = true;
+            ov.recovery_reason = Some(reason.to_string());
+            true
+        };
+        if should_notify {
+            self.emit_recovery_alert(pool_id, model_id, previous_account_id, pinned_at_ms, reason);
+            self.notify_cockpit_changed();
+        }
+    }
+
+    /// 清除运行期手动切号 Override 并同步清理对应 `(pool_id, model_id)` 的粘性亲和，
+    /// 避免老会话继续被粘到备用账号。无需调用 `invalidate_routing_snapshot()`。
+    pub fn clear_manual_override(&self, pool_id: &str, model_id: &str) -> bool {
+        let removed = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let had = g
+                .manual_overrides
+                .remove(&(pool_id.to_string(), model_id.to_string()))
+                .is_some();
+            Self::purge_affinity_for_pool_model_locked(&mut g, pool_id, model_id);
+            g.active_alerts.retain(|a| {
+                !(a.kind == "recovery"
+                    && a.pool_id.as_deref() == Some(pool_id)
+                    && a.model_id.as_deref() == Some(model_id))
+            });
+            had
+        };
+        self.notify_cockpit_changed();
+        removed
+    }
+
+    pub fn pause_agent(&self, agent_id: &str) -> usize {
+        let aborted = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.paused_agents.insert(agent_id.to_string());
+            let mut count = 0usize;
+            for entry in g.in_flight.values() {
+                if entry.summary.agent_id == agent_id {
+                    let _ = entry.cancel_tx.send(true);
+                    count += 1;
+                }
+            }
+            count
+        };
+        self.notify_cockpit_changed();
+        aborted
+    }
+
+    pub fn resume_agent(&self, agent_id: &str) -> bool {
+        let removed = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.paused_agents.remove(agent_id)
+        };
+        self.notify_cockpit_changed();
+        removed
+    }
+
+    pub fn is_agent_paused(&self, agent_id: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .paused_agents
+            .contains(agent_id)
+    }
+
+    pub fn register_in_flight(
+        self: &Arc<Self>,
+        summary: cockpit::InFlightRequestSummary,
+    ) -> (InFlightGuard, tokio::sync::watch::Receiver<bool>) {
+        let request_id = summary.request_id.clone();
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.paused_agents.contains(&summary.agent_id) {
+                let _ = cancel_tx.send(true);
+            }
+            g.in_flight
+                .insert(request_id.clone(), InFlightEntry { summary, cancel_tx });
+        }
+        self.notify_cockpit_changed();
+        (
+            InFlightGuard {
+                runtime: Arc::clone(self),
+                request_id,
+            },
+            cancel_rx,
+        )
+    }
+
+    pub fn record_upstream_success(&self, account_id: &str, pool_id: &str, model_id: &str) {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.consecutive_failures.remove(account_id);
+            g.recent_pool_traffic.insert(pool_id.to_string(), now_ms);
+            g.recent_model_by_pool
+                .insert(pool_id.to_string(), model_id.to_string());
+        }
+        self.notify_cockpit_changed();
+    }
+
+    pub fn record_upstream_failure(
+        self: &Arc<Self>,
+        account_id: &str,
+        status_code: Option<u16>,
+        reason: &str,
+    ) {
+        if !cockpit::is_countable_upstream_failure(status_code, reason) {
+            return;
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let hit_threshold = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let prev =
+                cockpit::effective_failure_count(&g.consecutive_failures, account_id, now_ms);
+            let next = prev.saturating_add(1);
+            g.consecutive_failures.insert(
+                account_id.to_string(),
+                (next, now_ms, reason.chars().take(120).collect()),
+            );
+            next >= cockpit::CONSECUTIVE_FAILURE_ERROR_THRESHOLD
+        };
+        if hit_threshold {
+            self.evaluate_cockpit_alerts_async();
+        }
+        self.notify_cockpit_changed();
+    }
+
+    pub fn dismiss_cockpit_alert(&self, alert_id: &str) {
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.active_alerts.retain(|a| a.id != alert_id);
+        }
+        self.notify_cockpit_changed();
+    }
+
+    pub fn set_selected_cockpit_pool(&self, pool_id: Option<String>) {
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.selected_pool_id = pool_id.filter(|s| !s.trim().is_empty());
+        }
+        self.notify_cockpit_changed();
+    }
+
+    pub fn build_cockpit_snapshot(&self) -> Result<cockpit::CockpitSnapshot, String> {
+        let Some(sink) = self.cockpit_sink.get() else {
+            return Ok(cockpit::CockpitSnapshot {
+                health_level: cockpit::CockpitHealthLevel::Idle,
+                selected_pool_id: None,
+                available_plans: Vec::new(),
+                bottleneck: None,
+                active_overrides: Vec::new(),
+                in_flight_requests: Vec::new(),
+                paused_agents: Vec::new(),
+                mini_accounts: Vec::new(),
+                active_alerts: Vec::new(),
+                generated_at_ms: chrono::Utc::now().timestamp_millis(),
+            });
+        };
+        let (Some(db), Some(master_key)) = (sink.db(), sink.master_key()) else {
+            return Err("ERR_APP_STATE_NOT_READY".into());
+        };
+        let cooldowns = self.cooldown_snapshot();
+        let pools = db
+            .list_pools(&master_key, &cooldowns)
+            .map_err(|e| e.to_string())?;
+        let bindings = db.get_stored_agent_bindings().map_err(|e| e.to_string())?;
+        let accounts = db.list_accounts(None).map_err(|e| e.to_string())?;
+        let settings = crate::commands::load_app_settings(&db);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+
+        let (
+            manual_overrides,
+            in_flight,
+            paused_agents,
+            consecutive_failures,
+            recent_pool_traffic,
+            recent_model_by_pool,
+            active_alerts,
+            selected_pool_id,
+        ) = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                g.manual_overrides.clone(),
+                g.in_flight
+                    .values()
+                    .map(|e| e.summary.clone())
+                    .collect::<Vec<_>>(),
+                g.paused_agents.clone(),
+                g.consecutive_failures.clone(),
+                g.recent_pool_traffic.clone(),
+                g.recent_model_by_pool.clone(),
+                g.active_alerts.clone(),
+                g.selected_pool_id.clone(),
+            )
+        };
+        let rt_view = cockpit::CockpitRuntimeView {
+            cooldowns: &cooldowns,
+            manual_overrides: &manual_overrides,
+            in_flight: &in_flight,
+            paused_agents: &paused_agents,
+            consecutive_failures: &consecutive_failures,
+            recent_pool_traffic: &recent_pool_traffic,
+            recent_model_by_pool: &recent_model_by_pool,
+            active_alerts: &active_alerts,
+            selected_pool_id: selected_pool_id.as_deref(),
+            running_clients: None,
+        };
+        Ok(cockpit::compute_cockpit_snapshot(
+            &pools, &bindings, &accounts, &settings, &rt_view, now_ms,
+        ))
+    }
+
+    /// 通知宿主层按 200ms 防抖重新计算并广播最新 `cockpit://snapshot`（仅在有可见消费者时）。
+    pub fn notify_cockpit_changed(&self) {
+        let Some(sink) = self.cockpit_sink.get() else {
+            return;
+        };
+        if !sink.has_visible_consumer() {
+            return;
+        }
+        sink.schedule_snapshot_emit();
+    }
+
+    fn push_alert_and_notify(&self, alert: cockpit::CockpitAlertDto, title: &str, body: &str) {
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.active_alerts.retain(|a| a.dedup_key != alert.dedup_key);
+            g.active_alerts.insert(0, alert.clone());
+            g.active_alerts.truncate(cockpit::MAX_ACTIVE_ALERTS);
+        }
+        if let Some(sink) = self.cockpit_sink.get() {
+            sink.emit_alert(&alert);
+            sink.send_os_notification(title, body);
+        }
+    }
+
+    fn emit_recovery_alert(
+        &self,
+        pool_id: &str,
+        model_id: &str,
+        previous_account_id: &str,
+        pinned_at_ms: i64,
+        reason: &str,
+    ) {
+        let Some(sink) = self.cockpit_sink.get().cloned() else {
+            return;
+        };
+        let Some(db) = sink.db() else {
+            return;
+        };
+        let settings = crate::commands::load_app_settings(&db);
+        if !settings.quota_alert_enabled || !settings.quota_recovery_alert_enabled {
+            return;
+        }
+        let dedup_key =
+            cockpit::recovery_dedup_key(pool_id, model_id, previous_account_id, pinned_at_ms);
+        if !db
+            .record_quota_alert_dedup(&dedup_key, "recovery")
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let accounts = db.list_accounts(None).unwrap_or_default();
+        let prev_acc = accounts.iter().find(|a| a.id == previous_account_id);
+        let prev_label = prev_acc
+            .map(|a| a.label.clone())
+            .unwrap_or_else(|| previous_account_id.to_string());
+        let tool_id = prev_acc.map(|a| a.tool_id.clone()).unwrap_or_default();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let alert = cockpit::CockpitAlertDto {
+            id: format!("ck-{}", &Uuid::new_v4().simple().to_string()[..8]),
+            kind: "recovery".to_string(),
+            dedup_key,
+            pool_id: Some(pool_id.to_string()),
+            pool_name: None,
+            model_id: Some(model_id.to_string()),
+            account_id: previous_account_id.to_string(),
+            tool_id,
+            account_label: prev_label.clone(),
+            bucket_label: None,
+            remaining_percent: None,
+            quota_text: String::new(),
+            reset_at: None,
+            fetched_at: None,
+            recommended_account_id: None,
+            recommended_account_label: None,
+            previous_account_id: Some(previous_account_id.to_string()),
+            previous_account_label: Some(prev_label.clone()),
+            recovery_reason: Some(reason.to_string()),
+            created_at_ms: now_ms,
+        };
+        let locale = crate::i18n::resolve_locale(&settings.locale);
+        let (title, body) =
+            crate::i18n::cockpit_recovery_notification(locale, &prev_label, model_id, reason);
+        self.push_alert_and_notify(alert, &title, &body);
+    }
+
+    /// 评估当前瓶颈/恢复/连续故障告警（在手动查额、429、连续失败>=3 或被动查额后调用）。
+    /// 在 Tokio 运行时内自动将阻塞 SQLite 查询移至 `spawn_blocking`，避免卡住异步 worker。
+    pub fn evaluate_cockpit_alerts_async(self: &Arc<Self>) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let rt = Arc::clone(self);
+            handle.spawn_blocking(move || {
+                rt.evaluate_cockpit_alerts_blocking();
+            });
+        } else {
+            self.evaluate_cockpit_alerts_blocking();
+        }
+    }
+
+    fn evaluate_cockpit_alerts_blocking(&self) {
+        let Some(sink) = self.cockpit_sink.get().cloned() else {
+            return;
+        };
+        let Some(db) = sink.db() else {
+            return;
+        };
+        // 在调用前先检查并标记已恢复的 Override（配额重置分支）。
+        let mut recovered_events: Vec<(String, String, String, i64, String)> = Vec::new();
+        let accounts_pre = db.list_accounts(None).unwrap_or_default();
+        let settings_pre = crate::commands::load_app_settings(&db);
+        let threshold_pre = settings_pre.quota_alert_threshold_percent.clamp(5, 50);
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            for ov in g.manual_overrides.values_mut() {
+                if ov.previous_recovered {
+                    continue;
+                }
+                if let Some(acc) = accounts_pre.iter().find(|a| a.id == ov.previous_account_id) {
+                    if cockpit::has_quota_recovered(ov, acc.latest_quota.as_ref(), threshold_pre) {
+                        ov.previous_recovered = true;
+                        ov.recovery_reason = Some("quota_reset".to_string());
+                        recovered_events.push((
+                            ov.pool_id.clone(),
+                            ov.model_id.clone(),
+                            ov.previous_account_id.clone(),
+                            ov.pinned_at_ms,
+                            "quota_reset".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+        for (pid, mid, prev_id, pinned_ms, reason) in recovered_events {
+            self.emit_recovery_alert(&pid, &mid, &prev_id, pinned_ms, &reason);
+        }
+
+        if !settings_pre.quota_alert_enabled {
+            self.notify_cockpit_changed();
+            return;
+        }
+        let Ok(snap) = self.build_cockpit_snapshot() else {
+            return;
+        };
+        let Some(bn) = snap.bottleneck.clone() else {
+            return;
+        };
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let locale = crate::i18n::resolve_locale(&settings_pre.locale);
+        let maybe_alert = match snap.health_level {
+            cockpit::CockpitHealthLevel::Error => {
+                let dk = cockpit::upstream_error_dedup_key(&bn.account_id, now_ms);
+                let alt = bn.same_model_alternatives.first();
+                Some((
+                    dk,
+                    "upstream_error",
+                    crate::i18n::cockpit_error_notification(
+                        locale,
+                        &bn.account_label,
+                        bn.consecutive_failures,
+                        alt.map(|a| a.label.as_str()),
+                    ),
+                    alt.map(|a| (a.account_id.clone(), a.label.clone())),
+                ))
+            }
+            cockpit::CockpitHealthLevel::Warn | cockpit::CockpitHealthLevel::Critical => {
+                let dk = cockpit::low_quota_dedup_key(
+                    &bn.account_id,
+                    bn.bucket_key.as_deref(),
+                    bn.reset_at.as_deref(),
+                    now_ms,
+                );
+                let alt = bn.same_model_alternatives.first();
+                Some((
+                    dk,
+                    "low_quota",
+                    crate::i18n::cockpit_low_quota_notification(
+                        locale,
+                        &bn.account_label,
+                        &bn.quota_text,
+                        bn.bucket_label.as_deref(),
+                        alt.map(|a| a.label.as_str()),
+                    ),
+                    alt.map(|a| (a.account_id.clone(), a.label.clone())),
+                ))
+            }
+            _ => None,
+        };
+        if let Some((dedup_key, kind, (title, body), rec)) = maybe_alert {
+            let inserted = db
+                .record_quota_alert_dedup(&dedup_key, kind)
+                .unwrap_or(false);
+            if inserted {
+                let alert = cockpit::CockpitAlertDto {
+                    id: format!("ck-{}", &Uuid::new_v4().simple().to_string()[..8]),
+                    kind: kind.to_string(),
+                    dedup_key,
+                    pool_id: bn.pool_id.clone(),
+                    pool_name: bn.pool_name.clone(),
+                    model_id: bn.model_id.clone(),
+                    account_id: bn.account_id.clone(),
+                    tool_id: bn.tool_id.clone(),
+                    account_label: bn.account_label.clone(),
+                    bucket_label: bn.bucket_label.clone(),
+                    remaining_percent: bn.remaining_percent,
+                    quota_text: bn.quota_text.clone(),
+                    reset_at: bn.reset_at.clone(),
+                    fetched_at: bn.fetched_at.clone(),
+                    recommended_account_id: rec.as_ref().map(|r| r.0.clone()),
+                    recommended_account_label: rec.as_ref().map(|r| r.1.clone()),
+                    previous_account_id: None,
+                    previous_account_label: None,
+                    recovery_reason: None,
+                    created_at_ms: now_ms,
+                };
+                self.push_alert_and_notify(alert, &title, &body);
+            }
+        }
+        self.notify_cockpit_changed();
+    }
+
+    /// 三级顺带刷新第 3 级：仅在用户开启了低额度提醒或胶囊时激活，
+    /// 严格单账号、10 分钟冷却、走 `AntiRiskScheduler` 并发门禁与 `backup_rwlock.try_read()`。
+    pub fn maybe_spawn_passive_quota_refresh(
+        self: &Arc<Self>,
+        account_id: String,
+        tool_id: String,
+    ) {
+        let Some(sink) = self.cockpit_sink.get().cloned() else {
+            return;
+        };
+        let (Some(db), Some(master_key), Some(scheduler), Some(backup_rwlock)) = (
+            sink.db(),
+            sink.master_key(),
+            sink.scheduler(),
+            sink.backup_rwlock(),
+        ) else {
+            return;
+        };
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(last) = g.passive_refresh_last_ms.get(&account_id).copied() {
+                if now_ms.saturating_sub(last) < cockpit::PASSIVE_REFRESH_COOLDOWN_MS {
+                    return;
+                }
+            }
+            g.passive_refresh_last_ms.insert(account_id.clone(), now_ms);
+        }
+        let rt = Arc::clone(self);
+        tokio::spawn(async move {
+            let settings = crate::commands::load_app_settings(&db);
+            if !(settings.quota_alert_enabled || settings.capsule_enabled) {
+                return;
+            }
+            if crate::commands::is_migration_frozen(&db) {
+                return;
+            }
+            let Ok(backup_guard) = backup_rwlock.try_read() else {
+                return;
+            };
+            let accounts = db.list_accounts(None).unwrap_or_default();
+            let Some(acc) = accounts.iter().find(|a| a.id == account_id) else {
+                return;
+            };
+            if acc.status != crate::domain::AccountStatus::Active {
+                return;
+            }
+            if let Some(q) = &acc.latest_quota {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&q.fetched_at) {
+                    if now_ms.saturating_sub(dt.timestamp_millis())
+                        < cockpit::PASSIVE_REFRESH_COOLDOWN_MS
+                    {
+                        return;
+                    }
+                }
+            }
+            let Some(adapter) = crate::plugins::global_tool_adapter_handle(&tool_id) else {
+                return;
+            };
+            if !adapter.manifest().capabilities.supports_quota_query {
+                return;
+            }
+            let _acct_lock = rt.refresh_lock_for(&account_id);
+            let Ok(_single_flight) = _acct_lock.try_lock() else {
+                return;
+            };
+            let _tool_guard = scheduler.acquire_tool_guard(&tool_id).await;
+            let Ok((_, cred)) = db.get_account_credential(&master_key, &account_id) else {
+                return;
+            };
+            let Ok(snap) = adapter.inspect_quota(&cred).await else {
+                return;
+            };
+            let _ = db.save_quota_snapshot(&account_id, &snap);
+            drop(backup_guard);
+            rt.evaluate_cockpit_alerts_async();
+        });
     }
 
     fn lookup_affinity_subset(

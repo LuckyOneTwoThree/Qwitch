@@ -911,6 +911,70 @@ export function SettingsView({
               </SettingsCard>
 
               <SettingsCard
+                title={t("settings.quotaAlert.title")}
+                desc={t("settings.quotaAlert.desc")}
+                action={
+                  <span className="badge badge-neutral shrink-0">
+                    {t("common.instantEffect")}
+                  </span>
+                }
+              >
+                <div className="settings-rows">
+                  <SettingToggleRow
+                    id="qwitch-quota-alert-enabled"
+                    label={t("settings.quotaAlert.enabledLabel")}
+                    description={t("settings.quotaAlert.enabledDesc")}
+                    checked={Boolean(appSettings.quotaAlertEnabled)}
+                    onChange={(next) =>
+                      void saveAppSettings({ quotaAlertEnabled: next })
+                    }
+                  />
+                  <div className="settings-row flex-wrap">
+                    <div className="min-w-0 flex-1">
+                      <div className="card-title">
+                        {t("settings.quotaAlert.thresholdTitle")}
+                      </div>
+                      <p className="mt-0.5 hint-text">
+                        {t("settings.quotaAlert.thresholdDesc")}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-end gap-1">
+                      {[10, 15, 20, 30, 40].map((pct) => {
+                        const current = appSettings.quotaAlertThresholdPercent ?? 20;
+                        const selected = current === pct;
+                        return (
+                          <button
+                            key={pct}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() =>
+                              void saveAppSettings({
+                                quotaAlertThresholdPercent: pct,
+                              })
+                            }
+                            className={`chip ${selected ? "chip-active" : ""}`}
+                          >
+                            {pct}%
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  {Boolean(appSettings.quotaAlertEnabled) && (
+                    <SettingToggleRow
+                      id="qwitch-quota-recovery-alert-enabled"
+                      label={t("settings.quotaAlert.recoveryLabel")}
+                      description={t("settings.quotaAlert.recoveryDesc")}
+                      checked={appSettings.quotaRecoveryAlertEnabled ?? true}
+                      onChange={(next) =>
+                        void saveAppSettings({ quotaRecoveryAlertEnabled: next })
+                      }
+                    />
+                  )}
+                </div>
+              </SettingsCard>
+
+              <SettingsCard
                 title={t("settings.auto.jitterTitle")}
                 desc={t("settings.auto.jitterDesc")}
                 action={

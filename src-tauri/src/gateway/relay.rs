@@ -339,6 +339,7 @@ pub(super) async fn relay_openai_chat_to_anthropic(
     mut resp: reqwest::Response,
     model: &str,
     stream: &mut TcpStream,
+    mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> std::io::Result<StreamOutcome> {
     write_sse_head(stream).await?;
     let msg_id = format!("msg_{}", &Uuid::new_v4().simple().to_string()[..12]);
@@ -365,6 +366,10 @@ pub(super) async fn relay_openai_chat_to_anthropic(
     let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
     loop {
         tokio::select! {
+            _ = super::upstream_call::wait_for_cancel(&mut cancel_rx) => {
+                upstream_interrupted = Some("ERR_GATEWAY_AGENT_PAUSED".to_string());
+                break;
+            }
             _ = tokio::time::sleep_until(idle_deadline) => {
                 upstream_interrupted = Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string());
                 break;
@@ -650,6 +655,7 @@ pub(super) async fn relay_anthropic_to_openai_chat(
     mut resp: reqwest::Response,
     model: &str,
     stream: &mut TcpStream,
+    mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> std::io::Result<StreamOutcome> {
     write_sse_head(stream).await?;
     let id = format!("chatcmpl-{}", &Uuid::new_v4().simple().to_string()[..12]);
@@ -670,6 +676,10 @@ pub(super) async fn relay_anthropic_to_openai_chat(
     let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
     loop {
         tokio::select! {
+            _ = super::upstream_call::wait_for_cancel(&mut cancel_rx) => {
+                upstream_interrupted = Some("ERR_GATEWAY_AGENT_PAUSED".to_string());
+                break;
+            }
             _ = tokio::time::sleep_until(idle_deadline) => {
                 upstream_interrupted = Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string());
                 break;
@@ -1292,6 +1302,7 @@ pub(super) async fn relay_openai_chat_to_responses(
     mut resp: reqwest::Response,
     model: &str,
     stream: &mut TcpStream,
+    mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> std::io::Result<StreamOutcome> {
     write_sse_head(stream).await?;
     let mut st = new_responses_accum();
@@ -1308,6 +1319,10 @@ pub(super) async fn relay_openai_chat_to_responses(
     let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
     loop {
         tokio::select! {
+            _ = super::upstream_call::wait_for_cancel(&mut cancel_rx) => {
+                upstream_interrupted = Some("ERR_GATEWAY_AGENT_PAUSED".to_string());
+                break;
+            }
             _ = tokio::time::sleep_until(idle_deadline) => {
                 upstream_interrupted = Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string());
                 break;
@@ -1383,6 +1398,7 @@ pub(super) async fn relay_anthropic_to_responses(
     mut resp: reqwest::Response,
     model: &str,
     stream: &mut TcpStream,
+    mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> std::io::Result<StreamOutcome> {
     write_sse_head(stream).await?;
     let mut st = new_responses_accum();
@@ -1399,6 +1415,10 @@ pub(super) async fn relay_anthropic_to_responses(
     let mut idle_deadline = tokio::time::Instant::now() + SSE_RELAY_IDLE_TIMEOUT;
     loop {
         tokio::select! {
+            _ = super::upstream_call::wait_for_cancel(&mut cancel_rx) => {
+                upstream_interrupted = Some("ERR_GATEWAY_AGENT_PAUSED".to_string());
+                break;
+            }
             _ = tokio::time::sleep_until(idle_deadline) => {
                 upstream_interrupted = Some(SSE_IDLE_TIMEOUT_MESSAGE.to_string());
                 break;

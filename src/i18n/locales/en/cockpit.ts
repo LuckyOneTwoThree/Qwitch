@@ -1,0 +1,18 @@
+export const cockpitMessages = {
+  "cockpit.banner.ariaLabel": "Gateway cockpit quick actions",
+  "cockpit.banner.pausedLabel": "Paused: {agent}",
+  "cockpit.banner.pausedHint": "Runtime only (resets on restart)",
+  "cockpit.banner.resume": "Resume",
+  "cockpit.banner.overrideLabel": "Pinned: {model} → {pinned}",
+  "cockpit.banner.overrideRecovered": "{previous} recovered",
+  "cockpit.banner.overrideIneffective": "Pinned account unavailable; falling back to normal routing",
+  "cockpit.banner.switchBack": "Switch back to {previous}",
+  "cockpit.banner.alertLowQuota": "{account}{bucket} has {quota} left",
+  "cockpit.banner.alertRecovery": "{account} is available again ({model})",
+  "cockpit.banner.alertRecoveryWindow": "{account} reset window elapsed ({model}); refresh and switch back",
+  "cockpit.banner.alertUpstreamError": "{account} hit consecutive upstream errors",
+  "cockpit.banner.fetchedAt": "Fetched: {time}",
+  "cockpit.banner.resetAt": "Reset: {time}",
+  "cockpit.banner.switchTo": "Switch to {account}",
+  "cockpit.banner.dismiss": "Dismiss alert",
+} as const;

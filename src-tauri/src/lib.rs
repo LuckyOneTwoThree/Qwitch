@@ -154,6 +154,83 @@ fn install_panic_hook() {
     }));
 }
 
+struct TauriCockpitSink {
+    app: tauri::AppHandle,
+    db: Arc<QwitchDatabase>,
+    master_key: [u8; 32],
+    scheduler: Arc<AntiRiskScheduler>,
+    backup_rwlock: Arc<tokio::sync::RwLock<()>>,
+    emit_pending: Arc<AtomicBool>,
+}
+
+impl gateway::cockpit::CockpitEventSink for TauriCockpitSink {
+    fn schedule_snapshot_emit(&self) {
+        if self
+            .emit_pending
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let app = self.app.clone();
+        let pending = Arc::clone(&self.emit_pending);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            pending.store(false, Ordering::SeqCst);
+            let visible = app.get_webview_window("capsule").is_some()
+                || app
+                    .get_webview_window("main")
+                    .and_then(|w| w.is_visible().ok())
+                    .unwrap_or(false);
+            if !visible {
+                return;
+            }
+            let Some(state) = app.try_state::<AppState>() else {
+                return;
+            };
+            let gateway = Arc::clone(&state.gateway);
+            if let Ok(Ok(snap)) =
+                tokio::task::spawn_blocking(move || gateway.build_cockpit_snapshot()).await
+            {
+                let _ = app.emit("cockpit://snapshot", &snap);
+            }
+        });
+    }
+
+    fn emit_alert(&self, alert: &gateway::cockpit::CockpitAlertDto) {
+        let _ = self.app.emit("cockpit://alert", alert);
+    }
+
+    fn send_os_notification(&self, title: &str, body: &str) {
+        platform::send_os_notification(title, body);
+    }
+
+    fn has_visible_consumer(&self) -> bool {
+        self.app.get_webview_window("capsule").is_some()
+            || self
+                .app
+                .get_webview_window("main")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false)
+    }
+
+    fn db(&self) -> Option<Arc<QwitchDatabase>> {
+        Some(Arc::clone(&self.db))
+    }
+
+    fn master_key(&self) -> Option<[u8; 32]> {
+        Some(self.master_key)
+    }
+
+    fn scheduler(&self) -> Option<Arc<AntiRiskScheduler>> {
+        Some(Arc::clone(&self.scheduler))
+    }
+
+    fn backup_rwlock(&self) -> Option<Arc<tokio::sync::RwLock<()>>> {
+        Some(Arc::clone(&self.backup_rwlock))
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     install_panic_hook();
@@ -463,6 +540,16 @@ pub fn run() {
             // 批量签到/查额的凭据刷新与网关 401 刷新、保活循环共用按账号单飞锁，
             // 防止轮换型 refreshToken 被并发双消费（scheduler/mod.rs refresh_gate）。
             scheduler.set_refresh_gate(gateway.clone());
+            // 挂载驾驶舱事件/通知回调（200ms 防抖在 TauriCockpitSink 内执行）。
+            gateway.set_cockpit_sink(Arc::new(TauriCockpitSink {
+                app: app.handle().clone(),
+                db: Arc::clone(&db),
+                master_key,
+                scheduler: Arc::clone(&scheduler),
+                backup_rwlock: Arc::clone(&backup_rwlock),
+                emit_pending: Arc::new(AtomicBool::new(false)),
+            }));
+            let _ = db.prune_quota_alert_dedup(30);
             let initial_close_to_tray = commands::load_app_settings(&db).close_to_tray;
             let state = AppState {
                 db,
@@ -517,6 +604,7 @@ pub fn run() {
                                     s.log_archive_after_days,
                                     s.log_max_active_count,
                                 );
+                                let _ = db_ret.prune_quota_alert_dedup(30);
                             })
                             .await;
                         }
@@ -1373,7 +1461,14 @@ pub fn run() {
             commands::save_api_model_pricing_cmd,
             commands::delete_api_model_pricing_cmd,
             commands::purge_gateway_usage_cmd,
-            commands::export_gateway_usage_csv_cmd
+            commands::export_gateway_usage_csv_cmd,
+            commands::cockpit_get_snapshot,
+            commands::cockpit_quick_switch,
+            commands::cockpit_clear_override,
+            commands::cockpit_pause_agent,
+            commands::cockpit_resume_agent,
+            commands::cockpit_dismiss_alert,
+            commands::cockpit_select_plan
         ])
         .build(tauri::generate_context!());
 

@@ -91,6 +91,7 @@ import { AccountsListView } from "./dashboard/AccountsListView";
 import type { SettingsTabId } from "./dashboard/SettingsView";
 import { isApiProviderToolId } from "../types/apiProvider";
 import { PoolSimulationModal } from "../components/pool/PoolSimulationModal";
+import { CockpitActionBanner } from "../components/cockpit/CockpitActionBanner";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { useViewScene } from "../components/ui/gsap";
 import { usePoolPrototype } from "../context/usePoolPrototypeStore";
@@ -1850,6 +1851,8 @@ export function Dashboard({
             </div>
           )}
         </header>
+
+        <CockpitActionBanner />
 
         {nav === "logs" && (
           <LogsToolbar

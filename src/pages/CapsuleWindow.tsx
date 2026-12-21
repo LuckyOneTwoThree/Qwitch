@@ -192,7 +192,8 @@ export function CapsuleWindow({
 
   const dockSideRef = useRef<"left" | "right">(resolvedInitialSide);
   const onModeChangeRef = useRef(onModeChange);
-  const dragStartRef = useRef<{ x: number; y: number; startedDrag: boolean } | null>(null);
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const dragResetTimerRef = useRef<number | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -229,6 +230,10 @@ export function CapsuleWindow({
       if (rafInnerRef.current !== null) {
         window.cancelAnimationFrame(rafInnerRef.current);
         rafInnerRef.current = null;
+      }
+      if (dragResetTimerRef.current !== null) {
+        window.clearTimeout(dragResetTimerRef.current);
+        dragResetTimerRef.current = null;
       }
     };
   }, []);
@@ -359,6 +364,10 @@ export function CapsuleWindow({
       dragStartRef.current = null;
       isClosingRef.current = false;
       setIsDraggingHandle(false);
+      if (dragResetTimerRef.current !== null) {
+        window.clearTimeout(dragResetTimerRef.current);
+        dragResetTimerRef.current = null;
+      }
       if (closeTimerRef.current !== null) {
         window.clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
@@ -766,12 +775,12 @@ export function CapsuleWindow({
   };
 
   const handleEdgePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    dragStartRef.current = { x: e.screenX, y: e.screenY, startedDrag: false };
+    dragStartRef.current = { x: e.screenX, y: e.screenY };
   };
 
   const handleEdgePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const start = dragStartRef.current;
-    if (!start || start.startedDrag) return;
+    if (!start) return;
     const dx = Math.abs(e.screenX - start.x);
     const dy = Math.abs(e.screenY - start.y);
     if (dx > 4 || dy > 4) {
@@ -779,6 +788,15 @@ export function CapsuleWindow({
       // 悬浮握柄态保持到 capsule://mode 吸附事件返回再恢复耳片形态。
       dragStartRef.current = null;
       setIsDraggingHandle(true);
+      // 极端情况下（startDragging 失败或窗口未产生 Moved 事件）不会有吸附事件回来，
+      // 用安全兜底定时器恢复形态，避免握柄长期停在拖拽态。
+      if (dragResetTimerRef.current !== null) {
+        window.clearTimeout(dragResetTimerRef.current);
+      }
+      dragResetTimerRef.current = window.setTimeout(() => {
+        dragResetTimerRef.current = null;
+        setIsDraggingHandle(false);
+      }, 4000);
       if (isTauri) {
         void import("@tauri-apps/api/window")
           .then(({ getCurrentWindow }) => getCurrentWindow().startDragging())
@@ -789,13 +807,22 @@ export function CapsuleWindow({
 
   const handleEdgePointerCancel = () => {
     dragStartRef.current = null;
+    if (dragResetTimerRef.current !== null) {
+      window.clearTimeout(dragResetTimerRef.current);
+      dragResetTimerRef.current = null;
+    }
+    setIsDraggingHandle(false);
   };
 
   const handleEdgePointerUp = () => {
     const start = dragStartRef.current;
     dragStartRef.current = null;
+    if (dragResetTimerRef.current !== null) {
+      window.clearTimeout(dragResetTimerRef.current);
+      dragResetTimerRef.current = null;
+    }
     setIsDraggingHandle(false);
-    if (start && !start.startedDrag) {
+    if (start) {
       void applyMode("expanded");
     }
   };

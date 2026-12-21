@@ -381,19 +381,6 @@ pub fn run() {
                 }
             }
 
-            #[cfg(target_os = "windows")]
-            if let Some(main_win) = app.get_webview_window("main") {
-                // Windows 启用无原生标题栏的一体化顶栏（前端内嵌最小化/最大化/关闭按钮与顶栏拖拽）
-                let _ = main_win.set_decorations(false);
-            }
-
-            let launched_by_autostart = std::env::args().any(|a| a == "--autostart");
-            if !startup_settings.start_minimized && !launched_by_autostart {
-                commands::present_main_window(app.handle());
-            } else {
-                commands::set_macos_dock_visible(app.handle(), false);
-            }
-
             let adapters = Arc::new(create_all_adapters(
                 &data_dir,
                 &startup_settings.trusted_adapters,
@@ -600,6 +587,31 @@ pub fn run() {
                 )),
             };
             app.manage(state);
+
+            // 主窗口与托盘窗口延迟到 AppState 托管之后再创建。
+            // Tauri 默认会在 setup 回调之前就按 tauri.conf.json 创建窗口并开始加载前端，
+            // 前端首帧随即 invoke `get_pool_workspace_state` 等命令；而本函数在
+            // `app.manage(state)` 之前还有建库、安全迁移、适配器与插件扫描等耗时步骤，
+            // 新机首次启动 / 升级后冷启动时命令会先到一步，报
+            // "state not managed for field `state`"。
+            // `create: false` 让这些窗口由托管完成后的这里按原配置创建，保证前端
+            // 开始加载时后端状态已就绪。
+            for window_config in app.config().app.windows.iter().filter(|w| !w.create) {
+                tauri::WebviewWindowBuilder::from_config(app.handle(), window_config)?.build()?;
+            }
+
+            #[cfg(target_os = "windows")]
+            if let Some(main_win) = app.get_webview_window("main") {
+                // Windows 启用无原生标题栏的一体化顶栏（前端内嵌最小化/最大化/关闭按钮与顶栏拖拽）
+                let _ = main_win.set_decorations(false);
+            }
+
+            let launched_by_autostart = std::env::args().any(|a| a == "--autostart");
+            if !startup_settings.start_minimized && !launched_by_autostart {
+                commands::present_main_window(app.handle());
+            } else {
+                commands::set_macos_dock_visible(app.handle(), false);
+            }
 
             if startup_settings.capsule_enabled {
                 if let Err(err) = capsule::ensure_capsule_open(app.handle(), &startup_settings) {

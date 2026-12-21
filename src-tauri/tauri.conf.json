@@ -22,6 +22,7 @@
         "resizable": true,
         "fullscreen": false,
         "visible": false,
+        "create": false,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "trafficLightPosition": {
@@ -40,6 +41,7 @@
         "transparent": true,
         "shadow": false,
         "visible": false,
+        "create": false,
         "skipTaskbar": true,
         "alwaysOnTop": true
       }

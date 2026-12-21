@@ -189,11 +189,14 @@ export function CapsuleWindow({
   const [showAllAccounts, setShowAllAccounts] = useState(false);
   const [showOfflineAgents, setShowOfflineAgents] = useState(false);
   const [isDraggingHandle, setIsDraggingHandle] = useState(false);
+  const [contextRetryTick, setContextRetryTick] = useState(0);
 
   const dockSideRef = useRef<"left" | "right">(resolvedInitialSide);
   const onModeChangeRef = useRef(onModeChange);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
   const dragResetTimerRef = useRef<number | null>(null);
+  const contextRetryCountRef = useRef(0);
+  const contextRetryTimerRef = useRef<number | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -234,6 +237,10 @@ export function CapsuleWindow({
       if (dragResetTimerRef.current !== null) {
         window.clearTimeout(dragResetTimerRef.current);
         dragResetTimerRef.current = null;
+      }
+      if (contextRetryTimerRef.current !== null) {
+        window.clearTimeout(contextRetryTimerRef.current);
+        contextRetryTimerRef.current = null;
       }
     };
   }, []);
@@ -685,20 +692,45 @@ export function CapsuleWindow({
     [applySnapshot, flashFeedback]
   );
 
+  const scheduleContextSyncRetry = useCallback((syncKey: string, seq: number) => {
+    if (selectPlanSeqRef.current !== seq) return;
+    if (lastSyncedContextRef.current === syncKey) {
+      lastSyncedContextRef.current = null;
+    }
+    if (contextRetryCountRef.current >= 2) return;
+    contextRetryCountRef.current += 1;
+    if (contextRetryTimerRef.current !== null) {
+      window.clearTimeout(contextRetryTimerRef.current);
+    }
+    contextRetryTimerRef.current = window.setTimeout(() => {
+      contextRetryTimerRef.current = null;
+      setContextRetryTick((n) => n + 1);
+    }, 600);
+  }, []);
+
   // 乐观切换聚焦 Agent：立即更新本地视图并后台同步上下文，使用单调序号丢弃乱序旧响应。
   const handleSelectAgent = useCallback(
     (agent: ConnectedAgentSummary) => {
       setExplicitFocus(agent.agentId);
       setShowAllAccounts(false);
-      lastSyncedContextRef.current = `${agent.activePoolId ?? ""}::${agent.agentId}`;
+      const syncKey = `${agent.activePoolId ?? ""}::${agent.agentId}`;
+      contextRetryCountRef.current = 0;
+      if (contextRetryTimerRef.current !== null) {
+        window.clearTimeout(contextRetryTimerRef.current);
+        contextRetryTimerRef.current = null;
+      }
+      lastSyncedContextRef.current = syncKey;
       const seq = (selectPlanSeqRef.current += 1);
       void cockpitSelectPlan(agent.activePoolId ?? null, agent.agentId)
         .then((next) => {
-          if (selectPlanSeqRef.current === seq) applySnapshot(next);
+          if (selectPlanSeqRef.current === seq) {
+            contextRetryCountRef.current = 0;
+            applySnapshot(next);
+          }
         })
-        .catch(() => {});
+        .catch(() => scheduleContextSyncRetry(syncKey, seq));
     },
-    [applySnapshot]
+    [applySnapshot, scheduleContextSyncRetry]
   );
 
   // 抽屉真正可见时自动把当前聚焦 Agent（及其方案）同步给后端，避免隐藏预热窗改写状态或读到旧模型。
@@ -715,13 +747,26 @@ export function CapsuleWindow({
     let cancelled = false;
     void cockpitSelectPlan(targetPoolId, focusedAgent.agentId)
       .then((next) => {
-        if (!cancelled && selectPlanSeqRef.current === seq) applySnapshot(next);
+        if (!cancelled && selectPlanSeqRef.current === seq) {
+          contextRetryCountRef.current = 0;
+          applySnapshot(next);
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) scheduleContextSyncRetry(syncKey, seq);
+      });
     return () => {
       cancelled = true;
     };
-  }, [applySnapshot, isDrawerVisible, isTauri, focusedAgent, snapshot]);
+  }, [
+    applySnapshot,
+    contextRetryTick,
+    isDrawerVisible,
+    isTauri,
+    focusedAgent,
+    scheduleContextSyncRetry,
+    snapshot,
+  ]);
 
   const handleOpenMain = useCallback(
     async (target?: { nav?: string; agentId?: string }) => {

@@ -113,6 +113,8 @@ pub struct ManualRouteOverride {
     pub pinned_at_ms: i64,
     pub previous_reset_at_at_switch: Option<String>,
     pub previous_bucket_key: Option<String>,
+    /// 切走时原账号瓶颈桶的剩余百分比：仅当原账号当时确实偏低时，百分比回升才算恢复。
+    pub previous_remaining_percent: Option<u8>,
     pub previous_recovered: bool,
     pub recovery_reason: Option<String>,
 }
@@ -1465,8 +1467,12 @@ pub fn has_quota_recovered(
         }
     }
     if let Some(pct) = bucket_percent(bucket) {
-        let safe_line = threshold_pct.clamp(5, 50).saturating_add(15).min(100);
-        if pct >= safe_line {
+        let threshold = threshold_pct.clamp(5, 50);
+        let safe_line = threshold.saturating_add(15).min(100);
+        let was_low = ov
+            .previous_remaining_percent
+            .is_some_and(|prev| prev <= threshold);
+        if was_low && pct >= safe_line {
             return true;
         }
     }
@@ -1721,6 +1727,7 @@ mod tests {
                 pinned_at_ms: now_ms - 5_000,
                 previous_reset_at_at_switch: None,
                 previous_bucket_key: Some("5h".into()),
+                previous_remaining_percent: Some(10),
                 previous_recovered: false,
                 recovery_reason: None,
             },
@@ -2038,6 +2045,63 @@ mod tests {
             pool_urgency_rank(&pool, &accounts_by_id, &rt, now_ms, 20),
             CockpitHealthLevel::Warn
         );
+    }
+
+    #[test]
+    fn recovery_detection_requires_previous_low_quota_or_reset_change() {
+        let make_override = |prev_pct: Option<u8>| ManualRouteOverride {
+            pool_id: "p1".into(),
+            model_id: "gpt-5".into(),
+            pinned_account_id: "a2".into(),
+            previous_account_id: "a1".into(),
+            pinned_at_ms: 1_000,
+            previous_reset_at_at_switch: Some("2026-12-22T00:00:00Z".into()),
+            previous_bucket_key: Some("5h".into()),
+            previous_remaining_percent: prev_pct,
+            previous_recovered: false,
+            recovery_reason: None,
+        };
+        let snap_at = |reset: &str, rem: f64| QuotaSnapshot {
+            plan_name: None,
+            claim_status: ClaimStatus::Unknown,
+            buckets: vec![make_bucket("5h", rem, 100.0, Some(reset), true)],
+            fetched_at: "2026-12-21T03:00:00Z".into(),
+        };
+
+        let ov_low = make_override(Some(10));
+        // 原账号确实低额度且回升到安全线以上 → 恢复
+        assert!(has_quota_recovered(
+            &ov_low,
+            Some(&snap_at("2026-12-22T00:00:00Z", 40.0)),
+            20
+        ));
+        assert!(!has_quota_recovered(
+            &ov_low,
+            Some(&snap_at("2026-12-22T00:00:00Z", 25.0)),
+            20
+        ));
+        // 配额窗口重置时间变化 → 恢复
+        assert!(has_quota_recovered(
+            &ov_low,
+            Some(&snap_at("2026-12-23T00:00:00Z", 25.0)),
+            20
+        ));
+
+        // 切走时本来余量健康（如仅因冷却切走）→ 不因仍处高位而误报恢复
+        let ov_healthy = make_override(Some(85));
+        assert!(!has_quota_recovered(
+            &ov_healthy,
+            Some(&snap_at("2026-12-22T00:00:00Z", 90.0)),
+            20
+        ));
+
+        // 无切走时百分比记录 → 不靠百分比推断恢复
+        let ov_unknown = make_override(None);
+        assert!(!has_quota_recovered(
+            &ov_unknown,
+            Some(&snap_at("2026-12-22T00:00:00Z", 90.0)),
+            20
+        ));
     }
 
     #[test]
@@ -2661,6 +2725,7 @@ mod tests {
                 pinned_at_ms: now_ms - 2_000,
                 previous_reset_at_at_switch: None,
                 previous_bucket_key: Some("5h".into()),
+                previous_remaining_percent: Some(10),
                 previous_recovered: false,
                 recovery_reason: None,
             },

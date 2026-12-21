@@ -790,6 +790,7 @@ impl GatewayRuntime {
         previous_account_id: String,
         previous_reset_at_at_switch: Option<String>,
         previous_bucket_key: Option<String>,
+        previous_remaining_percent: Option<u8>,
     ) {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let cooldown_until_ms = {
@@ -810,6 +811,7 @@ impl GatewayRuntime {
                     pinned_at_ms: now_ms,
                     previous_reset_at_at_switch: previous_reset_at_at_switch.clone(),
                     previous_bucket_key,
+                    previous_remaining_percent,
                     previous_recovered: false,
                     recovery_reason: None,
                 },
@@ -847,14 +849,65 @@ impl GatewayRuntime {
         }
     }
 
+    fn previous_account_is_active(&self, account_id: &str) -> bool {
+        let Some(sink) = self.cockpit_sink.get().cloned() else {
+            return false;
+        };
+        let Some(db) = sink.db() else {
+            return false;
+        };
+        db.list_accounts(None)
+            .ok()
+            .and_then(|accounts| accounts.into_iter().find(|a| a.id == account_id))
+            .is_some_and(|acc| acc.status == crate::domain::AccountStatus::Active)
+    }
+
     fn mark_override_recovered(
-        &self,
+        self: &Arc<Self>,
         pool_id: &str,
         model_id: &str,
         previous_account_id: &str,
         pinned_at_ms: i64,
         reason: &str,
     ) {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        // 冷却结束定时器到点（或配额窗口到点）时必须确认原账号仍为 active；
+        // 冷却被后续 429 延长时，cooldown_ended 定时器顺延而不提前宣告恢复。
+        if !self.previous_account_is_active(previous_account_id) {
+            return;
+        }
+        let extended_cooldown_until = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let key = (pool_id.to_string(), model_id.to_string());
+            let Some(ov) = g.manual_overrides.get(&key) else {
+                return;
+            };
+            if ov.previous_account_id != previous_account_id
+                || ov.pinned_at_ms != pinned_at_ms
+                || ov.previous_recovered
+            {
+                return;
+            }
+            g.cooldowns
+                .get(previous_account_id)
+                .copied()
+                .filter(|until| *until > now_ms)
+        };
+        if let Some(until_ms) = extended_cooldown_until {
+            if reason == "cooldown_ended" {
+                let rt = Arc::clone(self);
+                let pid = pool_id.to_string();
+                let mid = model_id.to_string();
+                let prev_id = previous_account_id.to_string();
+                let reason_owned = reason.to_string();
+                let wait_ms = (until_ms - now_ms).max(0) as u64 + 500;
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+                    rt.mark_override_recovered(&pid, &mid, &prev_id, pinned_at_ms, &reason_owned);
+                });
+            }
+            return;
+        }
         let should_notify = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let key = (pool_id.to_string(), model_id.to_string());
@@ -1324,29 +1377,38 @@ impl GatewayRuntime {
         let accounts_pre = db.list_accounts(None).unwrap_or_default();
         let settings_pre = crate::commands::load_app_settings(&db);
         let threshold_pre = settings_pre.quota_alert_threshold_percent.clamp(5, 50);
-        {
-            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            for ov in g.manual_overrides.values_mut() {
-                if ov.previous_recovered {
-                    continue;
-                }
-                if let Some(acc) = accounts_pre.iter().find(|a| a.id == ov.previous_account_id) {
-                    if cockpit::has_quota_recovered(ov, acc.latest_quota.as_ref(), threshold_pre) {
-                        ov.previous_recovered = true;
-                        ov.recovery_reason = Some("quota_reset".to_string());
-                        recovered_events.push((
-                            ov.pool_id.clone(),
-                            ov.model_id.clone(),
-                            ov.previous_account_id.clone(),
-                            ov.pinned_at_ms,
-                            "quota_reset".to_string(),
-                        ));
+        if settings_pre.quota_alert_enabled && settings_pre.quota_recovery_alert_enabled {
+            {
+                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                for ov in g.manual_overrides.values_mut() {
+                    if ov.previous_recovered {
+                        continue;
+                    }
+                    if let Some(acc) = accounts_pre.iter().find(|a| a.id == ov.previous_account_id)
+                    {
+                        if acc.status == crate::domain::AccountStatus::Active
+                            && cockpit::has_quota_recovered(
+                                ov,
+                                acc.latest_quota.as_ref(),
+                                threshold_pre,
+                            )
+                        {
+                            ov.previous_recovered = true;
+                            ov.recovery_reason = Some("quota_reset".to_string());
+                            recovered_events.push((
+                                ov.pool_id.clone(),
+                                ov.model_id.clone(),
+                                ov.previous_account_id.clone(),
+                                ov.pinned_at_ms,
+                                "quota_reset".to_string(),
+                            ));
+                        }
                     }
                 }
             }
-        }
-        for (pid, mid, prev_id, pinned_ms, reason) in recovered_events {
-            self.emit_recovery_alert(&pid, &mid, &prev_id, pinned_ms, &reason);
+            for (pid, mid, prev_id, pinned_ms, reason) in recovered_events {
+                self.emit_recovery_alert(&pid, &mid, &prev_id, pinned_ms, &reason);
+            }
         }
 
         if !settings_pre.quota_alert_enabled {

@@ -49,7 +49,7 @@ pub async fn cockpit_quick_switch(
         if !eligible.iter().any(|m| m.account_id == target_account_id) {
             return Err("ERR_COCKPIT_OVERRIDE_INVALID_CANDIDATE".to_string());
         }
-        let (prev_bucket_key, prev_reset_at) = db
+        let (prev_bucket_key, prev_reset_at, prev_remaining_percent) = db
             .list_accounts(None)
             .ok()
             .and_then(|accounts| {
@@ -58,10 +58,10 @@ pub async fn cockpit_quick_switch(
                     .find(|a| a.id == previous_account_id)
                     .map(|a| {
                         let b = pick_account_bottleneck_bucket(a.latest_quota.as_ref());
-                        (b.bucket_key, b.reset_at)
+                        (b.bucket_key, b.reset_at, b.remaining_percent)
                     })
             })
-            .unwrap_or((None, None));
+            .unwrap_or((None, None, None));
         gateway.set_manual_override(
             pool_id,
             model_id,
@@ -69,6 +69,7 @@ pub async fn cockpit_quick_switch(
             previous_account_id,
             prev_reset_at,
             prev_bucket_key,
+            prev_remaining_percent,
         );
         gateway.build_cockpit_snapshot()
     })

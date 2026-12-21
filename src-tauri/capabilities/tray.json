@@ -68,6 +68,7 @@
     "allow-refresh-upstream-models-cmd",
     "allow-ensure-upstream-models-cmd",
     "allow-capsule-toggle-gateway",
+    "allow-capsule-set-pinned",
     "allow-toggle-gateway-server",
     "allow-update-gateway-port-cmd",
     "allow-check-gateway-port-available-cmd",

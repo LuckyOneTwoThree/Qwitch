@@ -224,6 +224,8 @@ pub struct AppSettingsDto {
     pub capsule_enabled: bool,
     #[serde(default)]
     pub capsule_exclude_from_capture: bool,
+    #[serde(default)]
+    pub capsule_pinned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capsule_position: Option<CapsuleWindowPos>,
 }
@@ -271,6 +273,7 @@ impl Default for AppSettingsDto {
             quota_recovery_alert_enabled: true,
             capsule_enabled: false,
             capsule_exclude_from_capture: false,
+            capsule_pinned: false,
             capsule_position: None,
         }
     }
@@ -866,6 +869,7 @@ mod tests {
         assert!(parsed.quota_recovery_alert_enabled);
         assert!(!parsed.capsule_enabled);
         assert!(!parsed.capsule_exclude_from_capture);
+        assert!(!parsed.capsule_pinned);
         assert!(parsed.capsule_position.is_none());
     }
 

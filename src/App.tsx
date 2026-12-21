@@ -38,6 +38,7 @@ function applyDocumentTheme(themePref: string | undefined) {
  */
 function CapsuleAppRoot() {
   const [excludeCapture, setExcludeCapture] = useState(false);
+  const [pinned, setPinned] = useState(false);
   const searchParams =
     typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
   const rawMode = searchParams?.get("mode") ?? null;
@@ -64,6 +65,7 @@ function CapsuleAppRoot() {
       applyDocumentTheme(settings.theme);
       setGlobalLocale(normalizeLocalePreference(settings.locale), false);
       setExcludeCapture(Boolean(settings.capsuleExcludeFromCapture));
+      setPinned(Boolean(settings.capsulePinned));
     };
 
     if (isTauri) {
@@ -107,6 +109,7 @@ function CapsuleAppRoot() {
         windowRole={windowRole}
         initialDockSide={initialDockSide}
         initialExcludeCapture={excludeCapture}
+        initialPinned={pinned}
         nativeAnim={nativeAnim}
       />
     </Suspense>

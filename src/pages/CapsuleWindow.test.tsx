@@ -15,6 +15,7 @@ const apiMocks = vi.hoisted(() => ({
   capsuleSetMode: vi.fn(),
   capsuleHide: vi.fn(),
   capsuleSetExcludeCapture: vi.fn(),
+  capsuleSetPinned: vi.fn(),
   capsuleOpenMainTarget: vi.fn(),
 }));
 
@@ -32,6 +33,7 @@ vi.mock("../components/cockpit/cockpitApi", async (orig) => {
     capsuleSetMode: apiMocks.capsuleSetMode,
     capsuleHide: apiMocks.capsuleHide,
     capsuleSetExcludeCapture: apiMocks.capsuleSetExcludeCapture,
+    capsuleSetPinned: apiMocks.capsuleSetPinned,
     capsuleOpenMainTarget: apiMocks.capsuleOpenMainTarget,
   };
 });
@@ -609,5 +611,37 @@ describe("CapsuleWindow", () => {
     await waitFor(() => {
       expect(screen.queryByRole("alert")).toBeNull();
     });
+  });
+
+  it("pins panel to block Escape and backdrop collapse while keeping explicit collapse button working", async () => {
+    const onModeChange = vi.fn();
+    apiMocks.capsuleSetPinned.mockResolvedValueOnce(null);
+    const { container } = render(
+      <CapsuleWindow
+        initialSnapshot={singleAgentSnapshot()}
+        windowRole="drawer"
+        initialDockSide="right"
+        initialPinned={false}
+        previewMode
+        onModeChange={onModeChange}
+      />
+    );
+
+    const pinBtn = screen.getByRole("button", { name: /固定面板/i });
+    fireEvent.click(pinBtn);
+    await waitFor(() => {
+      expect(apiMocks.capsuleSetPinned).toHaveBeenCalledWith(true);
+    });
+    expect(screen.getByRole("button", { name: /取消固定/i }).getAttribute("aria-pressed")).toBe(
+      "true"
+    );
+
+    const surface = container.querySelector(".capsule-surface");
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(surface!.parentElement!);
+    expect(onModeChange).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /收起至边缘/i }));
+    expect(onModeChange).toHaveBeenCalledWith("docked_right");
   });
 });

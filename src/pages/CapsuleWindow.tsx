@@ -14,6 +14,8 @@ import {
   PanelLeftClose,
   PanelRightClose,
   PauseCircle,
+  Pin,
+  PinOff,
   Play,
   PlugZap,
   Power,
@@ -30,6 +32,7 @@ import {
   capsuleOpenMainTarget,
   capsuleSetExcludeCapture,
   capsuleSetMode,
+  capsuleSetPinned,
   cockpitClearOverride,
   cockpitDismissAlert,
   cockpitGetSnapshot,
@@ -126,6 +129,7 @@ export interface CapsuleWindowProps {
   windowRole?: CapsuleWindowRole;
   initialDockSide?: "left" | "right";
   initialExcludeCapture?: boolean;
+  initialPinned?: boolean;
   nativeAnim?: boolean;
   previewMode?: boolean;
   onModeChange?: (mode: CapsuleMode) => void;
@@ -138,6 +142,7 @@ export function CapsuleWindow({
   windowRole = "combined",
   initialDockSide,
   initialExcludeCapture = false,
+  initialPinned = false,
   nativeAnim = false,
   previewMode = false,
   onModeChange,
@@ -164,9 +169,10 @@ export function CapsuleWindow({
   );
   // 区分「抽屉窗口真实可见」与初始占位 mode="expanded"，防止隐藏预热窗触发自动同步、Escape 拦截与常驻脉冲动画。
   const [isDrawerVisible, setIsDrawerVisible] = useState(
-    windowRole === "drawer" ? previewMode : initialMode === "expanded"
+    windowRole === "drawer" ? previewMode || initialPinned : initialMode === "expanded"
   );
   const [excludeCapture, setExcludeCapture] = useState<boolean>(initialExcludeCapture);
+  const [pinned, setPinned] = useState<boolean>(initialPinned);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
@@ -186,6 +192,7 @@ export function CapsuleWindow({
   const snapshotInFlightRef = useRef<boolean>(false);
   const selectPlanSeqRef = useRef<number>(0);
   const captureSeqRef = useRef<number>(0);
+  const pinSeqRef = useRef<number>(0);
   const isClosingRef = useRef<boolean>(false);
   const isTauri =
     !previewMode && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -229,6 +236,10 @@ export function CapsuleWindow({
   useEffect(() => {
     setExcludeCapture(initialExcludeCapture);
   }, [initialExcludeCapture]);
+
+  useEffect(() => {
+    setPinned(initialPinned);
+  }, [initialPinned]);
 
   const applySnapshot = useCallback((next: CockpitSnapshot | null) => {
     if (next) lastSnapshotAtRef.current = Date.now();
@@ -567,7 +578,7 @@ export function CapsuleWindow({
   }, [applyMode, isTauri, useNativeDrawerAnim, windowRole]);
 
   useEffect(() => {
-    if (!isDrawerVisible) return;
+    if (!isDrawerVisible || pinned) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         void collapseToEdge();
@@ -575,7 +586,7 @@ export function CapsuleWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [collapseToEdge, isDrawerVisible]);
+  }, [collapseToEdge, isDrawerVisible, pinned]);
 
   const connectedAgents = useMemo(
     () => snapshot?.connectedAgents ?? [],
@@ -695,6 +706,22 @@ export function CapsuleWindow({
       setErrorMsg(localizeBackendError(String(err)));
     }
   }, [excludeCapture]);
+
+  const handleTogglePin = useCallback(async () => {
+    const next = !pinned;
+    const seq = (pinSeqRef.current += 1);
+    setPinned(next);
+    setErrorMsg(null);
+    try {
+      await capsuleSetPinned(next);
+      flashFeedback(
+        t(next ? "cockpit.capsule.actionPinned" : "cockpit.capsule.actionUnpinned")
+      );
+    } catch (err) {
+      if (pinSeqRef.current === seq) setPinned(!next);
+      setErrorMsg(localizeBackendError(String(err)));
+    }
+  }, [flashFeedback, pinned, t]);
 
   const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isTauri || (e.target as HTMLElement).closest("button, a, select, input")) return;
@@ -934,7 +961,7 @@ export function CapsuleWindow({
     <div
       className="flex h-screen w-screen flex-col justify-center bg-transparent p-1.5"
       onClick={(e) => {
-        if (e.target === e.currentTarget) void collapseToEdge();
+        if (e.target === e.currentTarget && !pinned) void collapseToEdge();
       }}
     >
       <div
@@ -1015,6 +1042,24 @@ export function CapsuleWindow({
                 <Power className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             )}
+            <button
+              type="button"
+              aria-pressed={pinned}
+              aria-label={t(pinned ? "cockpit.capsule.pinOff" : "cockpit.capsule.pinOn")}
+              title={t(pinned ? "cockpit.capsule.pinOff" : "cockpit.capsule.pinOn")}
+              onClick={() => void handleTogglePin()}
+              className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
+                pinned
+                  ? "bg-brand-500/15 text-brand-600 dark:text-brand-300"
+                  : "text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+              }`}
+            >
+              {pinned ? (
+                <PinOff className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Pin className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
             <button
               type="button"
               aria-pressed={excludeCapture}

@@ -570,6 +570,7 @@ pub fn run() {
             let initial_settings = commands::load_app_settings(&db);
             let initial_close_to_tray = initial_settings.close_to_tray;
             let initial_capsule_exclude_capture = initial_settings.capsule_exclude_from_capture;
+            let initial_capsule_pinned = initial_settings.capsule_pinned;
             let state = AppState {
                 db,
                 master_key,
@@ -597,6 +598,7 @@ pub fn run() {
                 capsule_pos_save_gen: Arc::new(AtomicU64::new(0)),
                 capsule_close_gen: Arc::new(AtomicU64::new(0)),
                 capsule_exclude_capture: Arc::new(AtomicBool::new(initial_capsule_exclude_capture)),
+                capsule_pinned: Arc::new(AtomicBool::new(initial_capsule_pinned)),
                 plugin_trust_tickets: Arc::new(std::sync::Mutex::new(
                     std::collections::HashMap::new(),
                 )),
@@ -1434,6 +1436,9 @@ pub fn run() {
             ("capsule-drawer", WindowEvent::Focused(false)) => {
                 capsule::collapse_if_expanded(window.app_handle());
             }
+            ("capsule-drawer", WindowEvent::Moved(pos)) => {
+                capsule::schedule_persist_drawer_position(window.app_handle(), pos.x, pos.y);
+            }
             ("capsule", WindowEvent::Moved(pos)) => {
                 capsule::schedule_persist_capsule_position(window.app_handle(), pos.x, pos.y);
             }
@@ -1549,7 +1554,8 @@ pub fn run() {
             commands::capsule_toggle_visible,
             commands::capsule_set_exclude_capture,
             commands::capsule_open_main_target,
-            commands::capsule_toggle_gateway
+            commands::capsule_toggle_gateway,
+            commands::capsule_set_pinned
         ])
         .build(tauri::generate_context!());
 

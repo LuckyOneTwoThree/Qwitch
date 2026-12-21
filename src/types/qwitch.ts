@@ -312,6 +312,7 @@ export interface AppSettings {
   quotaRecoveryAlertEnabled?: boolean;
   capsuleEnabled?: boolean;
   capsuleExcludeFromCapture?: boolean;
+  capsulePinned?: boolean;
   capsulePosition?: CapsuleWindowPos | null;
 }
 

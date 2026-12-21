@@ -150,6 +150,7 @@ export async function cockpitSelectPlan(
 }
 
 let mockCapsuleExcludeCapture = false;
+let mockCapsulePinned = false;
 
 export async function capsuleSetMode(
   mode: CapsuleMode,
@@ -182,6 +183,18 @@ export async function capsuleSetExcludeCapture(exclude: boolean): Promise<AppSet
 
 export function getMockCapsuleExcludeCapture(): boolean {
   return mockCapsuleExcludeCapture;
+}
+
+export async function capsuleSetPinned(pinned: boolean): Promise<AppSettings | null> {
+  if (!isTauri()) {
+    mockCapsulePinned = pinned;
+    return null;
+  }
+  return invoke<AppSettings>("capsule_set_pinned", { pinned });
+}
+
+export function getMockCapsulePinned(): boolean {
+  return mockCapsulePinned;
 }
 
 export async function capsuleOpenMainTarget(target?: {

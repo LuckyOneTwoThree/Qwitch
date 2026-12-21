@@ -629,6 +629,68 @@ fn set_cached_exclude_capture(app: &AppHandle, exclude: bool) {
     }
 }
 
+fn is_capsule_pinned(app: &AppHandle) -> bool {
+    app.try_state::<AppState>()
+        .map(|s| s.capsule_pinned.load(Ordering::SeqCst))
+        .unwrap_or(false)
+}
+
+fn set_capsule_pinned_flag(app: &AppHandle, pinned: bool) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.capsule_pinned.store(pinned, Ordering::SeqCst);
+    }
+}
+
+fn persist_capsule_pinned_and_emit(app: &AppHandle, pinned: bool) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let db = std::sync::Arc::clone(&state.db);
+    let app_c = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Ok(updated) = crate::storage::db_call(&db, move |db| {
+            let mut out = AppSettingsDto::default();
+            db.update_json_setting(SETTINGS_KEY, |raw| {
+                let mut settings = raw
+                    .and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
+                    .unwrap_or_default();
+                settings.capsule_pinned = pinned;
+                out = settings.clone();
+                Ok(Some(serde_json::to_string(&settings)?))
+            })?;
+            Ok::<_, crate::storage::StorageError>(out)
+        })
+        .await
+        {
+            let _ = app_c.emit("qwitch://settings-updated", &updated);
+        }
+    });
+}
+
+/// 同步固定置顶状态；取消固定时按抽屉当前水平位置记忆最近侧边，开启固定时记录自由坐标。
+pub fn apply_capsule_pinned(app: &AppHandle, pinned: bool) {
+    set_capsule_pinned_flag(app, pinned);
+    let Some(drawer) = app.get_webview_window(CAPSULE_DRAWER_LABEL) else {
+        return;
+    };
+    let Some(area) = find_monitor_area_for_window(app, &drawer) else {
+        return;
+    };
+    if pinned {
+        if let Ok(pos) = drawer.outer_position() {
+            persist_capsule_dock_state(app, pos.x, pos.y, None, area.name);
+        }
+    } else if current_capsule_mode(app) == MODE_EXPANDED {
+        let cur_x = drawer.outer_position().map(|p| p.x as f64).unwrap_or(0.0);
+        let cur_w = drawer
+            .outer_size()
+            .map(|s| s.width as f64)
+            .unwrap_or(EXPANDED_W * area.scale_factor);
+        let side = nearest_dock_side(cur_x, cur_w, &area);
+        set_dock_side_flag(app, side);
+    }
+}
+
 fn sync_window_common_props(win: &WebviewWindow, exclude_from_capture: bool) {
     let _ = win.set_content_protected(exclude_from_capture);
     let _ = win.set_always_on_top(true);
@@ -679,13 +741,19 @@ fn build_drawer_window(
 /// 按需创建并预热双窗口（`capsule` 把手窗 + `capsule-drawer` 抽屉窗）；若已存在则同步防护属性并按当前模式显示。
 pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result<(), String> {
     set_cached_exclude_capture(app, settings.capsule_exclude_from_capture);
+    set_capsule_pinned_flag(app, settings.capsule_pinned);
     let existing_handle = app.get_webview_window(CAPSULE_LABEL);
     let existing_drawer = app.get_webview_window(CAPSULE_DRAWER_LABEL);
 
     if let Some(handle) = existing_handle {
         sync_window_common_props(&handle, settings.capsule_exclude_from_capture);
         let side = current_dock_side(app);
-        let mode = current_capsule_mode(app);
+        let mode = if settings.capsule_pinned {
+            set_capsule_mode_flag(app, MODE_EXPANDED);
+            MODE_EXPANDED
+        } else {
+            current_capsule_mode(app)
+        };
         let drawer = match existing_drawer {
             Some(d) => {
                 sync_window_common_props(&d, settings.capsule_exclude_from_capture);
@@ -717,6 +785,7 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
             let _ = drawer.set_focusable(true);
             let _ = drawer.show();
             let _ = handle.hide();
+            let _ = app.emit("capsule://mode", "expanded");
         } else {
             let _ = drawer.set_focusable(false);
             let _ = drawer.hide();
@@ -786,34 +855,59 @@ pub fn ensure_capsule_open(app: &AppHandle, settings: &AppSettingsDto) -> Result
     let _ = handle.set_focusable(false);
     sync_window_common_props(&handle, settings.capsule_exclude_from_capture);
 
-    let drawer_init_pos = find_monitor_area_for_window(app, &handle).map(|area| {
-        let anchor_cy = y as f64 + (init_h * area.scale_factor) / 2.0;
-        compute_expanded_drawer_position(
-            &area,
-            anchor_cy,
-            EXPANDED_W * area.scale_factor,
-            EXPANDED_DEFAULT_H * area.scale_factor,
-            initial_side,
-        )
-    });
-    if let Some(drawer) = existing_drawer {
+    let drawer_init_pos = if settings.capsule_pinned
+        && settings
+            .capsule_position
+            .as_ref()
+            .is_some_and(|p| p.edge_docked.is_none())
+    {
+        Some(clamp_or_reset_position(
+            settings.capsule_position.as_ref(),
+            EXPANDED_W,
+            EXPANDED_DEFAULT_H,
+            &monitors,
+            primary.as_ref(),
+        ))
+    } else {
+        find_monitor_area_for_window(app, &handle).map(|area| {
+            let anchor_cy = y as f64 + (init_h * area.scale_factor) / 2.0;
+            compute_expanded_drawer_position(
+                &area,
+                anchor_cy,
+                EXPANDED_W * area.scale_factor,
+                EXPANDED_DEFAULT_H * area.scale_factor,
+                initial_side,
+            )
+        })
+    };
+    let drawer = if let Some(drawer) = existing_drawer {
         if let Some((dx, dy)) = drawer_init_pos {
             let _ = drawer.set_position(Position::Physical(PhysicalPosition::new(dx, dy)));
         }
         let _ = drawer.set_focusable(false);
         let _ = drawer.hide();
         sync_window_common_props(&drawer, settings.capsule_exclude_from_capture);
+        drawer
     } else {
-        let _ = build_drawer_window(
+        build_drawer_window(
             app,
             settings.capsule_exclude_from_capture,
             initial_side,
             drawer_init_pos,
-        )?;
-    }
+        )?
+    };
 
-    let _ = handle.show();
-    let _ = app.emit("capsule://mode", mode_str_from_code(initial_mode));
+    if settings.capsule_pinned {
+        set_capsule_mode_flag(app, MODE_EXPANDED);
+        #[cfg(target_os = "macos")]
+        macos_reset_drawer_alpha(&drawer, 1.0);
+        let _ = drawer.set_focusable(true);
+        let _ = drawer.show();
+        let _ = app.emit("capsule://mode", "expanded");
+    } else {
+        let _ = handle.show();
+        let _ = app.emit("capsule://mode", mode_str_from_code(initial_mode));
+    }
     Ok(())
 }
 
@@ -841,7 +935,10 @@ pub fn hide_capsule(app: &AppHandle) {
     if let Some(handle) = app.get_webview_window(CAPSULE_LABEL) {
         let _ = handle.hide();
     }
-    set_capsule_mode_flag(app, dock_side_mode_code(current_dock_side(app)));
+    // 固定置顶态下临时隐藏不重置 capsule_mode，确保托盘恢复后直接回到置顶抽屉。
+    if !is_capsule_pinned(app) {
+        set_capsule_mode_flag(app, dock_side_mode_code(current_dock_side(app)));
+    }
 }
 
 /// 切换悬浮胶囊显示状态；返回切换后是否可见。
@@ -982,15 +1079,39 @@ pub fn set_capsule_mode(
         .or_else(|| anchor_win.scale_factor().ok())
         .unwrap_or(1.0)
         .max(0.5);
+    let cur_x = anchor_win
+        .outer_position()
+        .map(|p| p.x as f64)
+        .unwrap_or(0.0);
     let cur_y = anchor_win
         .outer_position()
         .map(|p| p.y as f64)
         .unwrap_or(0.0);
+    let cur_w = anchor_win
+        .outer_size()
+        .map(|s| s.width as f64)
+        .unwrap_or(DOCKED_W * scale);
     let cur_h = anchor_win
         .outer_size()
         .map(|s| s.height as f64)
         .unwrap_or(DOCKED_H * scale);
     let anchor_center_y = cur_y + cur_h / 2.0;
+
+    // 主动收起展开抽屉时，自动解除固定置顶并按抽屉当前水平位置就近吸附至左/右边缘。
+    let effective_side = if prev_code == MODE_EXPANDED {
+        if is_capsule_pinned(app) {
+            set_capsule_pinned_flag(app, false);
+            persist_capsule_pinned_and_emit(app, false);
+        }
+        area.as_ref()
+            .map(|a| nearest_dock_side(cur_x, cur_w, a))
+            .unwrap_or(next_side)
+    } else {
+        next_side
+    };
+    let effective_code = dock_side_mode_code(effective_side);
+    set_dock_side_flag(app, effective_side);
+    set_capsule_mode_flag(app, effective_code);
 
     let target_pos = area.as_ref().map(|a| {
         compute_docked_position(
@@ -998,7 +1119,7 @@ pub fn set_capsule_mode(
             Some(anchor_center_y),
             DOCKED_W * scale,
             DOCKED_H * scale,
-            next_side,
+            effective_side,
         )
     });
 
@@ -1006,13 +1127,13 @@ pub fn set_capsule_mode(
     if prev_code == MODE_EXPANDED {
         if let Some(drawer) = existing_drawer {
             let gen = _close_gen;
-            let pre_close_frame = macos_animate_drawer_close(&drawer, next_side);
+            let pre_close_frame = macos_animate_drawer_close(&drawer, effective_side);
             let app_bg = app.clone();
             let close_gen_ref = app
                 .try_state::<AppState>()
                 .map(|s| std::sync::Arc::clone(&s.capsule_close_gen));
             let monitor_name = area.as_ref().and_then(|a| a.name.clone());
-            let mode_str = mode_str_from_code(next_code).to_string();
+            let mode_str = mode_str_from_code(effective_code).to_string();
             let mode_str_ret = mode_str.clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(
@@ -1059,7 +1180,7 @@ pub fn set_capsule_mode(
                                     &app_c,
                                     tx,
                                     ty,
-                                    Some(if next_side == DOCK_SIDE_LEFT {
+                                    Some(if effective_side == DOCK_SIDE_LEFT {
                                         "left"
                                     } else {
                                         "right"
@@ -1101,7 +1222,7 @@ pub fn set_capsule_mode(
             app,
             tx,
             ty,
-            Some(if next_side == DOCK_SIDE_LEFT {
+            Some(if effective_side == DOCK_SIDE_LEFT {
                 "left"
             } else {
                 "right"
@@ -1110,16 +1231,19 @@ pub fn set_capsule_mode(
         );
     }
 
-    let mode_str = mode_str_from_code(next_code).to_string();
+    let mode_str = mode_str_from_code(effective_code).to_string();
     let _ = app.emit("capsule://mode", &mode_str);
     Ok(mode_str)
 }
 
-/// 失焦时若处于展开态且不在防抖抑制窗内，先发滑出事件，待动画结束后收起为记忆侧贴边把手。
+/// 失焦时若处于展开态且未固定置顶、不在防抖抑制窗内，自动收起为最近侧贴边把手。
 pub fn collapse_if_expanded(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
+    if state.capsule_pinned.load(Ordering::SeqCst) {
+        return;
+    }
     if state.capsule_mode.load(Ordering::SeqCst) != MODE_EXPANDED {
         return;
     }
@@ -1270,6 +1394,71 @@ pub fn schedule_persist_capsule_position(app: &AppHandle, x: i32, y: i32) {
                             y,
                             edge_docked: edge_docked.clone(),
                             monitor_name: monitor_name_c.clone(),
+                        });
+                        Ok(Some(serde_json::to_string(&settings)?))
+                    })
+                })
+                .await;
+            });
+        });
+    });
+}
+
+/// 固定置顶态下拖动驾驶舱抽屉后防抖持久化自由坐标（500ms，不吸边）。
+pub fn schedule_persist_drawer_position(app: &AppHandle, x: i32, y: i32) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if !state.capsule_pinned.load(Ordering::SeqCst) {
+        return;
+    }
+    if state.capsule_mode.load(Ordering::SeqCst) != MODE_EXPANDED {
+        return;
+    }
+    if now_ms() < state.capsule_blur_suppress_until_ms.load(Ordering::SeqCst) {
+        return;
+    }
+    let gen = state
+        .capsule_pos_save_gen
+        .fetch_add(1, Ordering::SeqCst)
+        .saturating_add(1);
+    let gen_ref = std::sync::Arc::clone(&state.capsule_pos_save_gen);
+    let db = std::sync::Arc::clone(&state.db);
+    let app_bg = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if gen_ref.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        let app_c = app_bg.clone();
+        let db_c = std::sync::Arc::clone(&db);
+        let _ = app_bg.run_on_main_thread(move || {
+            let Some(state) = app_c.try_state::<AppState>() else {
+                return;
+            };
+            if state.capsule_pos_save_gen.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            if !state.capsule_pinned.load(Ordering::SeqCst)
+                || state.capsule_mode.load(Ordering::SeqCst) != MODE_EXPANDED
+            {
+                return;
+            }
+            let monitor_name = app_c
+                .get_webview_window(CAPSULE_DRAWER_LABEL)
+                .and_then(|w| w.current_monitor().ok().flatten())
+                .and_then(|m| m.name().cloned());
+            tauri::async_runtime::spawn(async move {
+                let _ = crate::storage::db_call(&db_c, move |db| {
+                    db.update_json_setting(SETTINGS_KEY, move |raw| {
+                        let mut settings = raw
+                            .and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
+                            .unwrap_or_default();
+                        settings.capsule_position = Some(CapsuleWindowPos {
+                            x,
+                            y,
+                            edge_docked: None,
+                            monitor_name: monitor_name.clone(),
                         });
                         Ok(Some(serde_json::to_string(&settings)?))
                     })

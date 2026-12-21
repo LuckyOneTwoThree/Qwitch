@@ -75,4 +75,8 @@ export const cockpitMessages = {
   "cockpit.capsule.tempPinnedRecoveredHint": "Original account {previous} is available again. Restore default anytime.",
   "cockpit.capsule.restoreDefaultBtn": "Restore default",
   "cockpit.capsule.actionRestoredDefault": "Restored default routing",
+  "cockpit.capsule.pinOn": "Pin panel (keep on top)",
+  "cockpit.capsule.pinOff": "Unpin panel (auto-collapse on blur)",
+  "cockpit.capsule.actionPinned": "Panel pinned on top",
+  "cockpit.capsule.actionUnpinned": "Panel unpinned",
 } as const;

@@ -75,4 +75,8 @@ export const cockpitMessages = {
   "cockpit.capsule.tempPinnedRecoveredHint": "原出口 {previous} 已恢复可用，可随时恢复默认调度。",
   "cockpit.capsule.restoreDefaultBtn": "恢复默认",
   "cockpit.capsule.actionRestoredDefault": "已恢复默认调度规则",
+  "cockpit.capsule.pinOn": "固定面板（不自动收起）",
+  "cockpit.capsule.pinOff": "取消固定（恢复贴边自动收起）",
+  "cockpit.capsule.actionPinned": "已固定置顶",
+  "cockpit.capsule.actionUnpinned": "已取消固定",
 } as const;

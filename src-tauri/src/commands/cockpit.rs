@@ -213,6 +213,35 @@ pub async fn capsule_set_exclude_capture(
     Ok(updated)
 }
 
+/// 切换悬浮驾驶舱固定置顶常驻模式（立即生效并持久化）。
+#[tauri::command]
+pub async fn capsule_set_pinned(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pinned: bool,
+) -> Result<AppSettingsDto, String> {
+    let db = Arc::clone(&state.db);
+    let updated = tokio::task::spawn_blocking(move || {
+        let mut out = load_app_settings(&db);
+        db.update_json_setting(SETTINGS_KEY, |raw| {
+            let mut cur = raw
+                .and_then(|j| serde_json::from_str::<AppSettingsDto>(j).ok())
+                .unwrap_or_default();
+            cur.capsule_pinned = pinned;
+            out = cur.clone();
+            Ok(Some(serde_json::to_string(&cur)?))
+        })
+        .map_err(|e| e.to_string())?;
+        Ok::<_, String>(out)
+    })
+    .await
+    .map_err(|e| format!("ERR_BACKGROUND_TASK_FAILED|{e}"))??;
+
+    crate::capsule::apply_capsule_pinned(&app, pinned);
+    let _ = app.emit("qwitch://settings-updated", &updated);
+    Ok(updated)
+}
+
 /// 最小权限启停本地网关（供隔离悬浮驾驶舱窗口调用，不返回完整工作区状态）。
 #[tauri::command]
 pub async fn capsule_toggle_gateway(

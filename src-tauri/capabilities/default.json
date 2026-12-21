@@ -123,6 +123,7 @@
     "allow-capsule-toggle-visible",
     "allow-capsule-set-exclude-capture",
     "allow-capsule-open-main-target",
-    "allow-capsule-toggle-gateway"
+    "allow-capsule-toggle-gateway",
+    "allow-capsule-set-pinned"
   ]
 }

@@ -584,7 +584,6 @@ pub fn run() {
                 )),
                 capsule_blur_suppress_until_ms: Arc::new(AtomicU64::new(0)),
                 capsule_pos_save_gen: Arc::new(AtomicU64::new(0)),
-                capsule_hover_gen: Arc::new(AtomicU64::new(0)),
                 plugin_trust_tickets: Arc::new(std::sync::Mutex::new(
                     std::collections::HashMap::new(),
                 )),

@@ -152,7 +152,6 @@ export function CapsuleWindow({
   );
   const onModeChangeRef = useRef(onModeChange);
   const dragStartRef = useRef<{ x: number; y: number; startedDrag: boolean } | null>(null);
-  const hoverTimerRef = useRef<number | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
   const rafInnerRef = useRef<number | null>(null);
@@ -167,10 +166,6 @@ export function CapsuleWindow({
 
   useEffect(() => {
     return () => {
-      if (hoverTimerRef.current !== null) {
-        window.clearTimeout(hoverTimerRef.current);
-        hoverTimerRef.current = null;
-      }
       if (feedbackTimerRef.current !== null) {
         window.clearTimeout(feedbackTimerRef.current);
         feedbackTimerRef.current = null;
@@ -270,10 +265,6 @@ export function CapsuleWindow({
     void listen<CapsuleMode>("capsule://mode", (event) => {
       if (!disposed) {
         dragStartRef.current = null;
-        if (hoverTimerRef.current !== null) {
-          window.clearTimeout(hoverTimerRef.current);
-          hoverTimerRef.current = null;
-        }
         if (rafRef.current !== null) {
           window.cancelAnimationFrame(rafRef.current);
           rafRef.current = null;
@@ -342,17 +333,9 @@ export function CapsuleWindow({
     };
   }, [applySnapshot, initialSnapshot, isTauri]);
 
-  const cancelHoverExpand = useCallback(() => {
-    if (hoverTimerRef.current !== null) {
-      window.clearTimeout(hoverTimerRef.current);
-      hoverTimerRef.current = null;
-    }
-  }, []);
-
   const applyMode = useCallback(
     async (nextMode: CapsuleMode, expandedHeight?: number) => {
       dragStartRef.current = null;
-      cancelHoverExpand();
       if (!isTauri) {
         if (nextMode === "docked_left") dockSideRef.current = "left";
         else if (nextMode === "docked_right") dockSideRef.current = "right";
@@ -372,26 +355,7 @@ export function CapsuleWindow({
         setErrorMsg(localizeBackendError(String(err)));
       }
     },
-    [cancelHoverExpand, isTauri, onModeChange]
-  );
-
-  const scheduleHoverExpand = useCallback(
-    (e?: { buttons?: number }) => {
-      // Tauri 模式下统一由 Rust 全局光标监听（~420ms）作为唯一真相源，避免双定时器抢跑。
-      if (isTauri) return;
-      // 若鼠标键已松开却仍残留 dragStartRef（例如系统拖拽吞掉 pointerup），在此兜底清零。
-      if (dragStartRef.current && (e?.buttons ?? 0) === 0) {
-        dragStartRef.current = null;
-      }
-      if (dragStartRef.current || hoverTimerRef.current !== null) return;
-      hoverTimerRef.current = window.setTimeout(() => {
-        hoverTimerRef.current = null;
-        if (!dragStartRef.current) {
-          void applyMode("expanded");
-        }
-      }, 420);
-    },
-    [applyMode, isTauri]
+    [isTauri, onModeChange]
   );
 
   const collapseToEdge = useCallback(() => {
@@ -539,9 +503,8 @@ export function CapsuleWindow({
     const dx = Math.abs(e.screenX - start.x);
     const dy = Math.abs(e.screenY - start.y);
     if (dx > 4 || dy > 4) {
-      // startDragging() 会接管并吞掉后续 pointerup，必须立即清空拖拽标记，否则悬停展开会永久失效。
+      // startDragging() 会接管并吞掉后续 pointerup，必须立即清空拖拽标记。
       dragStartRef.current = null;
-      cancelHoverExpand();
       if (isTauri) {
         void import("@tauri-apps/api/window")
           .then(({ getCurrentWindow }) => getCurrentWindow().startDragging())
@@ -552,11 +515,9 @@ export function CapsuleWindow({
 
   const handleEdgePointerCancel = () => {
     dragStartRef.current = null;
-    cancelHoverExpand();
   };
 
   const handleEdgePointerUp = () => {
-    cancelHoverExpand();
     const start = dragStartRef.current;
     dragStartRef.current = null;
     if (start && !start.startedDrag) {
@@ -682,10 +643,6 @@ export function CapsuleWindow({
           onPointerMove={handleEdgePointerMove}
           onPointerUp={handleEdgePointerUp}
           onPointerCancel={handleEdgePointerCancel}
-          onMouseEnter={(e) => scheduleHoverExpand(e)}
-          onPointerEnter={(e) => scheduleHoverExpand(e)}
-          onMouseLeave={cancelHoverExpand}
-          onPointerLeave={cancelHoverExpand}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();

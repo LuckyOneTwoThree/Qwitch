@@ -426,7 +426,7 @@ describe("CapsuleWindow", () => {
     await waitFor(() => expect(onOpenMainPreview).toHaveBeenCalledWith({ nav: "accounts" }));
   });
 
-  it("expands directly from edge handle on hover after 420ms and shows speed and timestamps in hero card", () => {
+  it("does not expand on hover, only on click, and shows speed and timestamps in hero card", () => {
     vi.useFakeTimers();
     const onModeChange = vi.fn();
     try {
@@ -440,10 +440,13 @@ describe("CapsuleWindow", () => {
       );
 
       const handle = screen.getByRole("button", { name: /展开网关驾驶舱/i });
+      fireEvent.pointerEnter(handle);
       fireEvent.mouseEnter(handle);
-      vi.advanceTimersByTime(250);
+      vi.advanceTimersByTime(1000);
       expect(onModeChange).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(180);
+
+      fireEvent.pointerDown(handle, { screenX: 100, screenY: 300 });
+      fireEvent.pointerUp(handle, { screenX: 100, screenY: 300 });
       expect(onModeChange).toHaveBeenCalledWith("expanded");
       unmount();
     } finally {
@@ -465,37 +468,31 @@ describe("CapsuleWindow", () => {
     expect(screen.getByText(/重置：/)).toBeTruthy();
   });
 
-  it("keeps hover-to-expand working after a drag that never receives pointerUp", () => {
-    vi.useFakeTimers();
+  it("keeps click-to-expand working after a drag that never receives pointerUp", () => {
     const onModeChange = vi.fn();
-    try {
-      render(
-        <CapsuleWindow
-          initialSnapshot={singleAgentSnapshot()}
-          initialMode="docked_right"
-          previewMode
-          onModeChange={onModeChange}
-        />
-      );
+    render(
+      <CapsuleWindow
+        initialSnapshot={singleAgentSnapshot()}
+        initialMode="docked_right"
+        previewMode
+        onModeChange={onModeChange}
+      />
+    );
 
-      const handle = screen.getByRole("button", { name: /展开网关驾驶舱/i });
-      // Use MouseEvent because jsdom lacks PointerEvent (bare Event strips screenX/screenY).
-      fireEvent(
-        handle,
-        new MouseEvent("pointerdown", { screenX: 100, screenY: 300, bubbles: true })
-      );
-      fireEvent(
-        handle,
-        new MouseEvent("pointermove", { screenX: 100, screenY: 340, bubbles: true })
-      );
-      // No pointerUp fired (mirrors OS startDragging() stealing pointerUp).
-      fireEvent.pointerEnter(handle);
-      fireEvent.mouseEnter(handle);
-      vi.advanceTimersByTime(430);
-      expect(onModeChange).toHaveBeenCalledWith("expanded");
-    } finally {
-      vi.useRealTimers();
-    }
+    const handle = screen.getByRole("button", { name: /展开网关驾驶舱/i });
+    // Use MouseEvent because jsdom lacks PointerEvent (bare Event strips screenX/screenY).
+    fireEvent(
+      handle,
+      new MouseEvent("pointerdown", { screenX: 100, screenY: 300, bubbles: true })
+    );
+    fireEvent(
+      handle,
+      new MouseEvent("pointermove", { screenX: 100, screenY: 340, bubbles: true })
+    );
+    // No pointerUp fired (mirrors OS startDragging() stealing pointerUp); subsequent click still works.
+    fireEvent.pointerDown(handle, { screenX: 100, screenY: 340 });
+    fireEvent.pointerUp(handle, { screenX: 100, screenY: 340 });
+    expect(onModeChange).toHaveBeenCalledWith("expanded");
   });
 
   it("shows placeholder in speed strip when agent has no measured speed yet", () => {

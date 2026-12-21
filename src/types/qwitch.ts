@@ -246,6 +246,7 @@ export interface ConnectedAgentSummary {
   lastOutputTps?: number | null;
   lastTtftMs?: number | null;
   clientRunning?: boolean;
+  bottleneck?: BottleneckSummary | null;
 }
 
 export interface CockpitAlertDto {

@@ -194,6 +194,8 @@ pub struct ConnectedAgentSummary {
     pub last_ttft_ms: Option<u64>,
     #[serde(default)]
     pub client_running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottleneck: Option<BottleneckSummary>,
 }
 
 /// 进程内记录的 Agent 最近活动记录。
@@ -549,6 +551,21 @@ fn pool_is_bound(pool_id: &str, bindings: &[StoredAgentBinding]) -> bool {
         .any(|b| b.mounted_pool_ids.iter().any(|pid| pid == pool_id))
 }
 
+fn pool_disabled_models(pool: &AccountPool) -> HashSet<&str> {
+    pool.model_policies
+        .iter()
+        .filter(|p| !p.enabled)
+        .map(|p| p.model_id.as_str())
+        .collect()
+}
+
+fn member_has_active_model(m: &PoolMember, disabled_models: &HashSet<&str>) -> bool {
+    m.enabled
+        && m.supported_models
+            .iter()
+            .any(|mid| !disabled_models.contains(mid.as_str()))
+}
+
 fn pool_urgency_rank(
     pool: &AccountPool,
     accounts_by_id: &HashMap<&str, &AccountSummary>,
@@ -556,9 +573,10 @@ fn pool_urgency_rank(
     now_ms: i64,
     threshold_pct: u8,
 ) -> CockpitHealthLevel {
+    let disabled_models = pool_disabled_models(pool);
     let mut worst = CockpitHealthLevel::Idle;
     for m in &pool.members {
-        if !m.enabled {
+        if !member_has_active_model(m, &disabled_models) {
             continue;
         }
         let acc = accounts_by_id.get(m.account_id.as_str()).copied();
@@ -581,12 +599,13 @@ fn pool_urgency_rank(
 
 fn pick_model_for_pool(
     pool: &AccountPool,
+    agent_id: Option<&str>,
     bindings: &[StoredAgentBinding],
     rt: &CockpitRuntimeView<'_>,
 ) -> Option<String> {
     let prefix = format!("{}::", pool.id);
-    // 优先使用当前聚焦 Agent 的模型上下文，避免多 Agent 共享方案时互相覆盖。
-    if let Some(aid) = rt.selected_agent_id {
+    // 优先使用指定 Agent 的模型上下文，避免多 Agent 共享方案时互相覆盖。
+    if let Some(aid) = agent_id {
         if let Some(req) = rt
             .in_flight
             .iter()
@@ -647,6 +666,159 @@ fn member_to_quick_switch(
         },
         reset_at: bucket.reset_at,
     }
+}
+
+fn compute_pool_bottleneck(
+    pool: &AccountPool,
+    agent_id: Option<&str>,
+    bindings: &[StoredAgentBinding],
+    accounts_by_id: &HashMap<&str, &AccountSummary>,
+    rt: &CockpitRuntimeView<'_>,
+    now_ms: i64,
+    threshold_pct: u8,
+) -> Option<(BottleneckSummary, CockpitHealthLevel)> {
+    let disabled_models = pool_disabled_models(pool);
+    let mut model_id = pick_model_for_pool(pool, agent_id, bindings, rt);
+    let all_enabled_members: Vec<&PoolMember> = pool
+        .members
+        .iter()
+        .filter(|m| member_has_active_model(m, &disabled_models))
+        .filter(|m| {
+            !matches!(
+                m.account_status.as_deref(),
+                Some("disabled") | Some("expired") | Some("risk_paused")
+            )
+        })
+        .collect();
+    let candidate_members: Vec<&PoolMember> = if let Some(mid) = model_id.as_deref() {
+        let matched: Vec<&PoolMember> = all_enabled_members
+            .iter()
+            .copied()
+            .filter(|m| member_matches_model(m, mid))
+            .collect();
+        if matched.is_empty() {
+            model_id = None;
+            all_enabled_members
+        } else {
+            matched
+        }
+    } else {
+        all_enabled_members
+    };
+
+    let scored_vec: Vec<_> = candidate_members
+        .into_iter()
+        .map(|m| {
+            let acc = accounts_by_id.get(m.account_id.as_str()).copied();
+            let bucket = pick_account_bottleneck_bucket(acc.and_then(|a| a.latest_quota.as_ref()));
+            let fails = effective_failure_count(rt.consecutive_failures, &m.account_id, now_ms);
+            let cool = [
+                rt.cooldowns.get(&m.account_id).copied(),
+                m.cooldown_until_ms,
+            ]
+            .into_iter()
+            .flatten()
+            .max();
+            let lvl = account_health_level(&bucket, fails, cool, now_ms, threshold_pct);
+            (m, acc, bucket, fails, cool, lvl)
+        })
+        .collect();
+
+    // 若该 (pool, model) 存在仍然合法生效的临时指定（manual_override），
+    // 主卡直接显示实际正在优先使用的出口账号，而不是继续显示被切走的旧账号。
+    let pinned_override_id = model_id
+        .as_deref()
+        .and_then(|mid| rt.manual_overrides.get(&(pool.id.clone(), mid.to_string())))
+        .filter(|ov| {
+            model_id.as_deref().is_some_and(|mid| {
+                collect_same_model_alternatives(
+                    pool,
+                    mid,
+                    "",
+                    rt.cooldowns,
+                    now_ms,
+                    rt.running_clients,
+                )
+                .iter()
+                .any(|m| m.account_id == ov.pinned_account_id)
+            })
+        })
+        .map(|ov| ov.pinned_account_id.as_str());
+
+    let picked = pinned_override_id
+        .and_then(|pid| {
+            scored_vec
+                .iter()
+                .find(|item| item.0.account_id == pid)
+                .cloned()
+        })
+        .or_else(|| {
+            scored_vec.into_iter().max_by(|a, b| {
+                // 优先最严重健康等级；同等级内按剩余百分比更低 / 重置更早排序。
+                a.5.cmp(&b.5)
+                    .then_with(|| match (a.2.remaining_percent, b.2.remaining_percent) {
+                        (Some(pa), Some(pb)) => pb.cmp(&pa),
+                        (Some(_), None) => std::cmp::Ordering::Greater,
+                        (None, Some(_)) => std::cmp::Ordering::Less,
+                        (None, None) => std::cmp::Ordering::Equal,
+                    })
+                    .then_with(
+                        || match (a.2.reset_at.as_deref(), b.2.reset_at.as_deref()) {
+                            (Some(ra), Some(rb)) => rb.cmp(ra),
+                            (Some(_), None) => std::cmp::Ordering::Greater,
+                            (None, Some(_)) => std::cmp::Ordering::Less,
+                            (None, None) => std::cmp::Ordering::Equal,
+                        },
+                    )
+                    .then_with(|| b.0.priority.cmp(&a.0.priority))
+            })
+        });
+
+    let (m, acc, bucket, fails, cool, lvl) = picked?;
+    let effective_model_id = model_id.or_else(|| {
+        m.supported_models
+            .iter()
+            .find(|mid| !disabled_models.contains(mid.as_str()))
+            .cloned()
+    });
+    let same_model_alternatives = if let Some(mid) = effective_model_id.as_deref() {
+        collect_same_model_alternatives(
+            pool,
+            mid,
+            &m.account_id,
+            rt.cooldowns,
+            now_ms,
+            rt.running_clients,
+        )
+        .into_iter()
+        .map(|alt| member_to_quick_switch(&alt, accounts_by_id))
+        .collect()
+    } else {
+        Vec::new()
+    };
+    Some((
+        BottleneckSummary {
+            pool_id: Some(pool.id.clone()),
+            pool_name: Some(pool.name.clone()),
+            model_id: effective_model_id,
+            account_id: m.account_id.clone(),
+            tool_id: m.tool_id.clone(),
+            account_label: m.label.clone(),
+            bucket_key: bucket.bucket_key,
+            bucket_label: bucket.bucket_label,
+            has_total: bucket.has_total,
+            remaining_percent: bucket.remaining_percent,
+            quota_text: bucket.quota_text,
+            reset_at: bucket.reset_at,
+            fetched_at: acc
+                .and_then(|a| a.latest_quota.as_ref())
+                .map(|q| q.fetched_at.clone()),
+            consecutive_failures: fails,
+            cooldown_until_ms: cool.filter(|u| *u > now_ms),
+            same_model_alternatives,
+        },
+        lvl,
+    ))
 }
 
 /// 生成供主窗口轻处置条与 M2 悬浮胶囊共用的单一 `CockpitSnapshot`。
@@ -717,141 +889,17 @@ pub fn compute_cockpit_snapshot(
 
     let mut health_level = CockpitHealthLevel::Idle;
     let bottleneck: Option<BottleneckSummary> = if let Some(pool) = selected_pool {
-        let mut model_id = pick_model_for_pool(pool, bindings, rt);
-        let all_enabled_members: Vec<&PoolMember> = pool
-            .members
-            .iter()
-            .filter(|m| m.enabled)
-            .filter(|m| {
-                !matches!(
-                    m.account_status.as_deref(),
-                    Some("disabled") | Some("expired") | Some("risk_paused")
-                )
-            })
-            .collect();
-        let candidate_members: Vec<&PoolMember> = if let Some(mid) = model_id.as_deref() {
-            let matched: Vec<&PoolMember> = all_enabled_members
-                .iter()
-                .copied()
-                .filter(|m| member_matches_model(m, mid))
-                .collect();
-            if matched.is_empty() {
-                model_id = None;
-                all_enabled_members
-            } else {
-                matched
-            }
-        } else {
-            all_enabled_members
-        };
-
-        let scored_vec: Vec<_> = candidate_members
-            .into_iter()
-            .map(|m| {
-                let acc = accounts_by_id.get(m.account_id.as_str()).copied();
-                let bucket =
-                    pick_account_bottleneck_bucket(acc.and_then(|a| a.latest_quota.as_ref()));
-                let fails = effective_failure_count(rt.consecutive_failures, &m.account_id, now_ms);
-                let cool = [
-                    rt.cooldowns.get(&m.account_id).copied(),
-                    m.cooldown_until_ms,
-                ]
-                .into_iter()
-                .flatten()
-                .max();
-                let lvl = account_health_level(&bucket, fails, cool, now_ms, threshold_pct);
-                (m, acc, bucket, fails, cool, lvl)
-            })
-            .collect();
-
-        // 若该 (pool, model) 存在仍然合法生效的临时指定（manual_override），
-        // 主卡直接显示实际正在优先使用的出口账号，而不是继续显示被切走的旧账号。
-        let pinned_override_id = model_id
-            .as_deref()
-            .and_then(|mid| rt.manual_overrides.get(&(pool.id.clone(), mid.to_string())))
-            .filter(|ov| {
-                model_id.as_deref().is_some_and(|mid| {
-                    collect_same_model_alternatives(
-                        pool,
-                        mid,
-                        "",
-                        rt.cooldowns,
-                        now_ms,
-                        rt.running_clients,
-                    )
-                    .iter()
-                    .any(|m| m.account_id == ov.pinned_account_id)
-                })
-            })
-            .map(|ov| ov.pinned_account_id.as_str());
-
-        let picked = pinned_override_id
-            .and_then(|pid| {
-                scored_vec
-                    .iter()
-                    .find(|item| item.0.account_id == pid)
-                    .cloned()
-            })
-            .or_else(|| {
-                scored_vec.into_iter().max_by(|a, b| {
-                    // 优先最严重健康等级；同等级内按剩余百分比更低 / 重置更早排序。
-                    a.5.cmp(&b.5)
-                        .then_with(|| match (a.2.remaining_percent, b.2.remaining_percent) {
-                            (Some(pa), Some(pb)) => pb.cmp(&pa),
-                            (Some(_), None) => std::cmp::Ordering::Greater,
-                            (None, Some(_)) => std::cmp::Ordering::Less,
-                            (None, None) => std::cmp::Ordering::Equal,
-                        })
-                        .then_with(
-                            || match (a.2.reset_at.as_deref(), b.2.reset_at.as_deref()) {
-                                (Some(ra), Some(rb)) => rb.cmp(ra),
-                                (Some(_), None) => std::cmp::Ordering::Greater,
-                                (None, Some(_)) => std::cmp::Ordering::Less,
-                                (None, None) => std::cmp::Ordering::Equal,
-                            },
-                        )
-                        .then_with(|| b.0.priority.cmp(&a.0.priority))
-                })
-            });
-
-        if let Some((m, acc, bucket, fails, cool, lvl)) = picked {
+        if let Some((b, lvl)) = compute_pool_bottleneck(
+            pool,
+            rt.selected_agent_id,
+            bindings,
+            &accounts_by_id,
+            rt,
+            now_ms,
+            threshold_pct,
+        ) {
             health_level = lvl;
-            let effective_model_id = model_id.or_else(|| m.supported_models.first().cloned());
-            let same_model_alternatives = if let Some(mid) = effective_model_id.as_deref() {
-                collect_same_model_alternatives(
-                    pool,
-                    mid,
-                    &m.account_id,
-                    rt.cooldowns,
-                    now_ms,
-                    rt.running_clients,
-                )
-                .into_iter()
-                .map(|alt| member_to_quick_switch(&alt, &accounts_by_id))
-                .collect()
-            } else {
-                Vec::new()
-            };
-            Some(BottleneckSummary {
-                pool_id: Some(pool.id.clone()),
-                pool_name: Some(pool.name.clone()),
-                model_id: effective_model_id,
-                account_id: m.account_id.clone(),
-                tool_id: m.tool_id.clone(),
-                account_label: m.label.clone(),
-                bucket_key: bucket.bucket_key,
-                bucket_label: bucket.bucket_label,
-                has_total: bucket.has_total,
-                remaining_percent: bucket.remaining_percent,
-                quota_text: bucket.quota_text,
-                reset_at: bucket.reset_at,
-                fetched_at: acc
-                    .and_then(|a| a.latest_quota.as_ref())
-                    .map(|q| q.fetched_at.clone()),
-                consecutive_failures: fails,
-                cooldown_until_ms: cool.filter(|u| *u > now_ms),
-                same_model_alternatives,
-            })
+            Some(b)
         } else {
             None
         }
@@ -956,10 +1004,12 @@ pub fn compute_cockpit_snapshot(
     paused_agents.sort();
 
     // 构建账号 -> 已启用号池 ID 列表，供胶囊按聚焦 Agent 的方案筛选账号。
+    // 仅计入 enabled=true 且至少包含一个未禁用模型的成员（移出方案时仅清空 supported_models）。
     let mut account_pool_ids: HashMap<&str, Vec<String>> = HashMap::new();
     for pool in &active_pools {
+        let disabled_models = pool_disabled_models(pool);
         for m in &pool.members {
-            if !m.enabled {
+            if !member_has_active_model(m, &disabled_models) {
                 continue;
             }
             let entry = account_pool_ids.entry(m.account_id.as_str()).or_default();
@@ -1155,10 +1205,11 @@ pub fn compute_cockpit_snapshot(
                 .and_then(|pid| pools_by_id.get(pid))
                 .copied()
             {
+                let disabled_models = pool_disabled_models(pool);
                 let enabled_members: Vec<&PoolMember> = pool
                     .members
                     .iter()
-                    .filter(|m| m.enabled)
+                    .filter(|m| member_has_active_model(m, &disabled_models))
                     .filter(|m| {
                         !matches!(
                             m.account_status.as_deref(),
@@ -1254,6 +1305,21 @@ pub fn compute_cockpit_snapshot(
                 .unwrap_or((None, None));
 
             let client_running = rt.running_agents.is_some_and(|set| set.contains(&agent_id));
+            let agent_bottleneck = active_pool_id
+                .as_deref()
+                .and_then(|pid| pools_by_id.get(pid).copied())
+                .and_then(|pool| {
+                    compute_pool_bottleneck(
+                        pool,
+                        Some(&agent_id),
+                        bindings,
+                        &accounts_by_id,
+                        rt,
+                        now_ms,
+                        threshold_pct,
+                    )
+                    .map(|(b, _)| b)
+                });
             ConnectedAgentSummary {
                 agent_id,
                 agent_name,
@@ -1274,6 +1340,7 @@ pub fn compute_cockpit_snapshot(
                 last_output_tps,
                 last_ttft_ms,
                 client_running,
+                bottleneck: agent_bottleneck,
             }
         })
         .collect();
@@ -2628,5 +2695,318 @@ mod tests {
         assert_eq!(db_only.last_ttft_ms, Some(600));
         assert_eq!(db_only.status, "idle");
         assert_eq!(db_only.last_active_ms, None);
+    }
+
+    #[test]
+    fn empty_or_all_disabled_model_members_excluded_from_pool_ids_and_bottleneck() {
+        use crate::domain::{AgentBindingOptions, AgentId, PoolModelPolicy};
+        let now_ms = 1_766_300_000_000_i64;
+        let pool = AccountPool {
+            id: "p1".into(),
+            slug: "zcode".into(),
+            name: "Zcode".into(),
+            description: String::new(),
+            scene_tag: "coding".into(),
+            enabled: true,
+            strategy: PoolStrategy::Order,
+            affinity_mode: AffinityMode::Session,
+            skip_active_client_account: false,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: true,
+            fallback_api_key_enabled: false,
+            model_policies: vec![
+                PoolModelPolicy {
+                    model_id: "codearts/disabled-m".into(),
+                    enabled: false,
+                    fallback_model_id: None,
+                    claude_alias_id: None,
+                    default_thinking: None,
+                },
+                PoolModelPolicy {
+                    model_id: "trae_cn/active-m".into(),
+                    enabled: true,
+                    fallback_model_id: None,
+                    claude_alias_id: None,
+                    default_thinking: None,
+                },
+            ],
+            members: vec![
+                PoolMember {
+                    id: "m-empty".into(),
+                    account_id: "a-empty".into(),
+                    tool_id: "doubaowork".into(),
+                    label: "Empty".into(),
+                    uid_masked: "u***".into(),
+                    supported_models: vec![],
+                    tier: MemberTier::T1Primary,
+                    channel: crate::domain::UpstreamChannel::RustNative,
+                    enabled: true,
+                    priority: 0,
+                    quota_percent: 5,
+                    quota_text: "5%".into(),
+                    quota_sort_value: 5.0,
+                    cooldown_until_ms: None,
+                    is_active_on_client: Some(false),
+                    account_status: Some("active".into()),
+                    code_arts_mode: None,
+                    last_latency_ms: None,
+                },
+                PoolMember {
+                    id: "m-disabled-model".into(),
+                    account_id: "a-disabled-model".into(),
+                    tool_id: "codearts".into(),
+                    label: "DisabledModel".into(),
+                    uid_masked: "u***".into(),
+                    supported_models: vec!["codearts/disabled-m".into()],
+                    tier: MemberTier::T1Primary,
+                    channel: crate::domain::UpstreamChannel::RustNative,
+                    enabled: true,
+                    priority: 1,
+                    quota_percent: 1,
+                    quota_text: "1%".into(),
+                    quota_sort_value: 1.0,
+                    cooldown_until_ms: None,
+                    is_active_on_client: Some(false),
+                    account_status: Some("active".into()),
+                    code_arts_mode: None,
+                    last_latency_ms: None,
+                },
+                PoolMember {
+                    id: "m-active".into(),
+                    account_id: "a-active".into(),
+                    tool_id: "trae_cn".into(),
+                    label: "Active".into(),
+                    uid_masked: "u***".into(),
+                    supported_models: vec!["trae_cn/active-m".into()],
+                    tier: MemberTier::T1Primary,
+                    channel: crate::domain::UpstreamChannel::RustNative,
+                    enabled: true,
+                    priority: 2,
+                    quota_percent: 80,
+                    quota_text: "80%".into(),
+                    quota_sort_value: 80.0,
+                    cooldown_until_ms: None,
+                    is_active_on_client: Some(false),
+                    account_status: Some("active".into()),
+                    code_arts_mode: None,
+                    last_latency_ms: None,
+                },
+            ],
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: "2026-12-20T00:00:00Z".into(),
+        };
+        let accounts = vec![
+            make_account(
+                "a-empty",
+                "doubaowork",
+                "Empty",
+                vec![make_bucket("daily", 5.0, 100.0, None, true)],
+            ),
+            make_account(
+                "a-disabled-model",
+                "codearts",
+                "DisabledModel",
+                vec![make_bucket("daily", 1.0, 100.0, None, true)],
+            ),
+            make_account(
+                "a-active",
+                "trae_cn",
+                "Active",
+                vec![make_bucket("daily", 80.0, 100.0, None, true)],
+            ),
+        ];
+        let bindings = vec![StoredAgentBinding {
+            agent_id: AgentId::new("zcode").unwrap(),
+            mounted_pool_ids: vec!["p1".into()],
+            default_model_key: None,
+            options: AgentBindingOptions::default(),
+            status: AgentBindingStatus::Bound,
+            last_hit_at: None,
+        }];
+        let cooldowns = HashMap::new();
+        let overrides = HashMap::new();
+        let paused = HashSet::new();
+        let failures = HashMap::new();
+        let traffic = HashMap::new();
+        let models = HashMap::new();
+        let activity = HashMap::new();
+        let rt = CockpitRuntimeView {
+            gateway_running: true,
+            gateway_port: 8187,
+            cooldowns: &cooldowns,
+            manual_overrides: &overrides,
+            in_flight: &[],
+            paused_agents: &paused,
+            consecutive_failures: &failures,
+            recent_pool_traffic: &traffic,
+            recent_model_by_pool: &models,
+            recent_agent_activity: &activity,
+            active_alerts: &[],
+            selected_pool_id: Some("p1"),
+            selected_agent_id: Some("zcode"),
+            running_clients: None,
+            running_agents: None,
+            fallback_agent_speeds: None,
+        };
+        let snap = compute_cockpit_snapshot(
+            &[pool],
+            &bindings,
+            &accounts,
+            &AppSettingsDto::default(),
+            &rt,
+            now_ms,
+        );
+        let pool_ids_of = |id: &str| {
+            snap.mini_accounts
+                .iter()
+                .find(|a| a.account_id == id)
+                .unwrap()
+                .pool_ids
+                .clone()
+        };
+        assert!(pool_ids_of("a-empty").is_empty());
+        assert!(pool_ids_of("a-disabled-model").is_empty());
+        assert_eq!(pool_ids_of("a-active"), vec!["p1".to_string()]);
+        assert_eq!(snap.bottleneck.as_ref().unwrap().account_id, "a-active");
+        assert_eq!(
+            snap.connected_agents[0].active_account_id.as_deref(),
+            Some("a-active")
+        );
+    }
+
+    #[test]
+    fn connected_agents_precomputes_per_agent_bottleneck_across_pools() {
+        use crate::domain::{AgentBindingOptions, AgentId};
+        let now_ms = 1_766_300_000_000_i64;
+        let mk_pool = |id: &str, name: &str, acc_id: &str, label: &str, model: &str| AccountPool {
+            id: id.into(),
+            slug: id.into(),
+            name: name.into(),
+            description: String::new(),
+            scene_tag: "coding".into(),
+            enabled: true,
+            strategy: PoolStrategy::Order,
+            affinity_mode: AffinityMode::Session,
+            skip_active_client_account: false,
+            cooldown_seconds: 60,
+            auto_refresh_on_401: true,
+            fallback_api_key_enabled: false,
+            model_policies: Vec::new(),
+            members: vec![PoolMember {
+                id: format!("m-{acc_id}"),
+                account_id: acc_id.into(),
+                tool_id: "trae_cn".into(),
+                label: label.into(),
+                uid_masked: "u***".into(),
+                supported_models: vec![model.into()],
+                tier: MemberTier::T1Primary,
+                channel: crate::domain::UpstreamChannel::RustNative,
+                enabled: true,
+                priority: 0,
+                quota_percent: 60,
+                quota_text: "60%".into(),
+                quota_sort_value: 60.0,
+                cooldown_until_ms: None,
+                is_active_on_client: Some(false),
+                account_status: Some("active".into()),
+                code_arts_mode: None,
+                last_latency_ms: None,
+            }],
+            today_requests: 0,
+            today_failovers: 0,
+            cache_hit_rate: 0,
+            created_at: "2026-12-20T00:00:00Z".into(),
+        };
+        let pools = vec![
+            mk_pool("p1", "Plan 1", "a1", "Acc1", "trae_cn/m1"),
+            mk_pool("p2", "Plan 2", "a2", "Acc2", "trae_cn/m2"),
+        ];
+        let accounts = vec![
+            make_account(
+                "a1",
+                "trae_cn",
+                "Acc1",
+                vec![make_bucket("daily", 40.0, 100.0, None, true)],
+            ),
+            make_account(
+                "a2",
+                "trae_cn",
+                "Acc2",
+                vec![make_bucket("daily", 90.0, 100.0, None, true)],
+            ),
+        ];
+        let bindings = vec![
+            StoredAgentBinding {
+                agent_id: AgentId::new("dsh").unwrap(),
+                mounted_pool_ids: vec!["p1".into()],
+                default_model_key: Some("p1::trae_cn/m1".into()),
+                options: AgentBindingOptions::default(),
+                status: AgentBindingStatus::Bound,
+                last_hit_at: None,
+            },
+            StoredAgentBinding {
+                agent_id: AgentId::new("zcode").unwrap(),
+                mounted_pool_ids: vec!["p2".into()],
+                default_model_key: Some("p2::trae_cn/m2".into()),
+                options: AgentBindingOptions::default(),
+                status: AgentBindingStatus::Bound,
+                last_hit_at: None,
+            },
+        ];
+        let cooldowns = HashMap::new();
+        let overrides = HashMap::new();
+        let paused = HashSet::new();
+        let failures = HashMap::new();
+        let traffic = HashMap::new();
+        let models = HashMap::new();
+        let activity = HashMap::new();
+        let rt = CockpitRuntimeView {
+            gateway_running: true,
+            gateway_port: 8187,
+            cooldowns: &cooldowns,
+            manual_overrides: &overrides,
+            in_flight: &[],
+            paused_agents: &paused,
+            consecutive_failures: &failures,
+            recent_pool_traffic: &traffic,
+            recent_model_by_pool: &models,
+            recent_agent_activity: &activity,
+            active_alerts: &[],
+            selected_pool_id: Some("p1"),
+            selected_agent_id: Some("dsh"),
+            running_clients: None,
+            running_agents: None,
+            fallback_agent_speeds: None,
+        };
+        let snap = compute_cockpit_snapshot(
+            &pools,
+            &bindings,
+            &accounts,
+            &AppSettingsDto::default(),
+            &rt,
+            now_ms,
+        );
+        let dsh = snap
+            .connected_agents
+            .iter()
+            .find(|a| a.agent_id == "dsh")
+            .unwrap();
+        let zcode = snap
+            .connected_agents
+            .iter()
+            .find(|a| a.agent_id == "zcode")
+            .unwrap();
+        assert_eq!(dsh.bottleneck.as_ref().unwrap().account_id, "a1");
+        assert_eq!(
+            dsh.bottleneck.as_ref().unwrap().model_id.as_deref(),
+            Some("trae_cn/m1")
+        );
+        assert_eq!(zcode.bottleneck.as_ref().unwrap().account_id, "a2");
+        assert_eq!(
+            zcode.bottleneck.as_ref().unwrap().model_id.as_deref(),
+            Some("trae_cn/m2")
+        );
     }
 }

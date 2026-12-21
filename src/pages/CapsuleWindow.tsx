@@ -201,6 +201,7 @@ export function CapsuleWindow({
   const captureSeqRef = useRef<number>(0);
   const pinSeqRef = useRef<number>(0);
   const isClosingRef = useRef<boolean>(false);
+  const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const isTauri =
     !previewMode && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -827,7 +828,12 @@ export function CapsuleWindow({
     : (snapshot?.selectedPoolId ?? null);
   const bottleneckMatchesFocus =
     bottleneck !== null && (!activePoolId || bottleneck.poolId === activePoolId);
-  const heroBottleneck = bottleneckMatchesFocus ? bottleneck : null;
+  const heroBottleneck =
+    focusedAgent?.bottleneck ?? (bottleneckMatchesFocus ? bottleneck : null);
+
+  useEffect(() => {
+    bodyScrollRef.current?.scrollTo?.({ top: 0 });
+  }, [effectiveFocus]);
 
   const scopedAccounts = useMemo(() => {
     if (!activePoolId) return [];
@@ -1002,8 +1008,6 @@ export function CapsuleWindow({
     >
       <div
         className={`capsule-surface flex max-h-full w-full flex-col overflow-hidden rounded-2xl text-xs text-zinc-900 dark:text-zinc-100 ${
-          connectedAgents.length > 0 ? "min-h-[280px]" : ""
-        } ${
           useNativeDrawerAnim
             ? ""
             : `capsule-drawer-motion ${
@@ -1170,7 +1174,10 @@ export function CapsuleWindow({
         )}
 
         {/* Body */}
-        <div className="capsule-scroll min-h-0 flex-1 space-y-2 overflow-y-auto px-3 pb-2.5 pt-0">
+        <div
+          ref={bodyScrollRef}
+          className="capsule-scroll min-h-0 flex-1 space-y-2 overflow-y-auto px-3 pb-2.5 pt-0"
+        >
           {/* 顶部留白占位（配合 space-y-2 维持初始 10px 呼吸距，同时让 sticky top-0 严丝合缝贴齐顶栏无漏缝） */}
           <div className="h-0.5 shrink-0" aria-hidden="true" />
           {/* Transient action feedback */}

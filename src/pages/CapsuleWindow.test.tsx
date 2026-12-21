@@ -310,6 +310,59 @@ describe("CapsuleWindow", () => {
     expect(screen.getByText("当前出口")).toBeTruthy();
   });
 
+  it("renders target agent precomputed bottleneck synchronously before cockpitSelectPlan resolves", () => {
+    const base = multiAgentSnapshot();
+    const snap: CockpitSnapshot = {
+      ...base,
+      connectedAgents: [
+        base.connectedAgents![0],
+        {
+          ...base.connectedAgents![1],
+          bottleneck: {
+            poolId: "pool-2",
+            poolName: "Reasoning",
+            modelId: "claude-sonnet",
+            accountId: "acc-other-plan",
+            toolId: "trae_cn",
+            accountLabel: "OtherPlan-Acc",
+            bucketKey: "daily",
+            bucketLabel: "Daily",
+            hasTotal: true,
+            remainingPercent: 90,
+            quotaText: "90% (90/100)",
+            resetAt: "2026-12-22T02:00:00Z",
+            fetchedAt: "2026-12-21T05:00:00Z",
+            consecutiveFailures: 0,
+            cooldownUntilMs: null,
+            sameModelAlternatives: [
+              {
+                accountId: "acc-pool2-alt",
+                toolId: "trae_cn",
+                label: "Pool2-Alt",
+                tier: "t2_backup",
+                hasTotal: true,
+                remainingPercent: 72,
+                quotaText: "72% (72/100)",
+                resetAt: null,
+              },
+            ],
+          },
+        },
+      ],
+    };
+    // Keep cockpitSelectPlan pending so assertions strictly verify frame-0 rendering.
+    apiMocks.cockpitSelectPlan.mockReturnValue(new Promise(() => {}));
+    render(<CapsuleWindow initialSnapshot={snap} initialMode="expanded" previewMode />);
+
+    fireEvent.click(screen.getAllByRole("button", { name: /OpenCode/ })[0]);
+
+    expect(apiMocks.cockpitSelectPlan).toHaveBeenCalledWith("pool-2", "opencode");
+    expect(screen.getByText("当前出口")).toBeTruthy();
+    expect(screen.getByText("OtherPlan-Acc")).toBeTruthy();
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("90");
+    expect(screen.getByRole("button", { name: /Pool2-Alt/ })).toBeTruthy();
+  });
+
   it("supports pause, resume, quick switch, and switch back actions for focused agent", async () => {
     const snap = singleAgentSnapshot();
     const pausedSnap: CockpitSnapshot = {

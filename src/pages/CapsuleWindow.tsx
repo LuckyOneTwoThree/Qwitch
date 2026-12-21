@@ -252,6 +252,11 @@ export function CapsuleWindow({
 
     void listen<CapsuleMode>("capsule://mode", (event) => {
       if (!disposed) {
+        dragStartRef.current = null;
+        if (hoverTimerRef.current !== null) {
+          window.clearTimeout(hoverTimerRef.current);
+          hoverTimerRef.current = null;
+        }
         if (event.payload === "docked_left") dockSideRef.current = "left";
         else if (event.payload === "docked_right") dockSideRef.current = "right";
         setMode(event.payload);
@@ -282,8 +287,17 @@ export function CapsuleWindow({
     };
   }, [applySnapshot, initialSnapshot, isTauri]);
 
+  const cancelHoverExpand = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  }, []);
+
   const applyMode = useCallback(
     async (nextMode: CapsuleMode, expandedHeight?: number) => {
+      dragStartRef.current = null;
+      cancelHoverExpand();
       if (nextMode === "docked_left") dockSideRef.current = "left";
       else if (nextMode === "docked_right") dockSideRef.current = "right";
       setMode(nextMode);
@@ -295,7 +309,24 @@ export function CapsuleWindow({
         setErrorMsg(localizeBackendError(String(err)));
       }
     },
-    [isTauri, onModeChange]
+    [cancelHoverExpand, isTauri, onModeChange]
+  );
+
+  const scheduleHoverExpand = useCallback(
+    (e?: { buttons?: number }) => {
+      // 若鼠标键已松开却仍残留 dragStartRef（例如系统拖拽吞掉 pointerup），在此兜底清零。
+      if (dragStartRef.current && (e?.buttons ?? 0) === 0) {
+        dragStartRef.current = null;
+      }
+      if (dragStartRef.current || hoverTimerRef.current !== null) return;
+      hoverTimerRef.current = window.setTimeout(() => {
+        hoverTimerRef.current = null;
+        if (!dragStartRef.current) {
+          void applyMode("expanded");
+        }
+      }, 200);
+    },
+    [applyMode]
   );
 
   const collapseToEdge = useCallback(() => {
@@ -443,11 +474,9 @@ export function CapsuleWindow({
     const dx = Math.abs(e.screenX - start.x);
     const dy = Math.abs(e.screenY - start.y);
     if (dx > 4 || dy > 4) {
-      start.startedDrag = true;
-      if (hoverTimerRef.current !== null) {
-        window.clearTimeout(hoverTimerRef.current);
-        hoverTimerRef.current = null;
-      }
+      // startDragging() 会接管并吞掉后续 pointerup，必须立即清空拖拽标记，否则悬停展开会永久失效。
+      dragStartRef.current = null;
+      cancelHoverExpand();
       if (isTauri) {
         void import("@tauri-apps/api/window")
           .then(({ getCurrentWindow }) => getCurrentWindow().startDragging())
@@ -456,11 +485,13 @@ export function CapsuleWindow({
     }
   };
 
+  const handleEdgePointerCancel = () => {
+    dragStartRef.current = null;
+    cancelHoverExpand();
+  };
+
   const handleEdgePointerUp = () => {
-    if (hoverTimerRef.current !== null) {
-      window.clearTimeout(hoverTimerRef.current);
-      hoverTimerRef.current = null;
-    }
+    cancelHoverExpand();
     const start = dragStartRef.current;
     dragStartRef.current = null;
     if (start && !start.startedDrag) {
@@ -585,24 +616,11 @@ export function CapsuleWindow({
           onPointerDown={handleEdgePointerDown}
           onPointerMove={handleEdgePointerMove}
           onPointerUp={handleEdgePointerUp}
-          onMouseEnter={() => {
-            if (dragStartRef.current) return;
-            if (hoverTimerRef.current !== null) {
-              window.clearTimeout(hoverTimerRef.current);
-            }
-            hoverTimerRef.current = window.setTimeout(() => {
-              hoverTimerRef.current = null;
-              if (!dragStartRef.current) {
-                void applyMode("expanded");
-              }
-            }, 220);
-          }}
-          onMouseLeave={() => {
-            if (hoverTimerRef.current !== null) {
-              window.clearTimeout(hoverTimerRef.current);
-              hoverTimerRef.current = null;
-            }
-          }}
+          onPointerCancel={handleEdgePointerCancel}
+          onMouseEnter={(e) => scheduleHoverExpand(e)}
+          onPointerEnter={(e) => scheduleHoverExpand(e)}
+          onMouseLeave={cancelHoverExpand}
+          onPointerLeave={cancelHoverExpand}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
@@ -801,7 +819,9 @@ export function CapsuleWindow({
         )}
 
         {/* Body */}
-        <div className="capsule-scroll min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-2.5">
+        <div className="capsule-scroll min-h-0 flex-1 space-y-2 overflow-y-auto px-3 pb-2.5 pt-0">
+          {/* 顶部留白占位（配合 space-y-2 维持初始 10px 呼吸距，同时让 sticky top-0 严丝合缝贴齐顶栏无漏缝） */}
+          <div className="h-0.5 shrink-0" aria-hidden="true" />
           {/* Transient action feedback */}
           {feedbackMsg && (
             <div
@@ -1533,7 +1553,9 @@ export function CapsuleWindow({
                     onClick={() => setShowAllAccounts((prev) => !prev)}
                     style={{ backgroundColor: "var(--surface-card)" }}
                     className={`sticky top-0 z-10 flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-[11px] font-medium text-zinc-600 transition-colors hover:bg-zinc-100/70 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.04] dark:hover:text-zinc-100 ${
-                      showAllAccounts ? "rounded-t-xl" : "rounded-xl"
+                      showAllAccounts
+                        ? "rounded-t-xl border-b border-zinc-200/70 dark:border-white/[0.06]"
+                        : "rounded-xl"
                     }`}
                   >
                     <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -1578,7 +1600,7 @@ export function CapsuleWindow({
                     </span>
                   </button>
                   {showAllAccounts && (
-                    <div className="divide-y divide-zinc-200/60 border-t border-zinc-200/60 dark:divide-white/[0.05] dark:border-white/[0.06]">
+                    <div className="divide-y divide-zinc-200/60 dark:divide-white/[0.05]">
                       {scopedAccounts.map((acc) => (
                         <div
                           key={acc.accountId}

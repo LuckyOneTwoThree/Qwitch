@@ -234,6 +234,7 @@ pub fn apply_macos_capsule_behavior(win: &WebviewWindow) {
                     | NSWindowCollectionBehavior::FullScreenAuxiliary,
             );
             ns_win.setHidesOnDeactivate(false);
+            ns_win.setAcceptsMouseMovedEvents(true);
         }
     });
 }

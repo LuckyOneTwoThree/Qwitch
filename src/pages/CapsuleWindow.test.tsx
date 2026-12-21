@@ -426,7 +426,7 @@ describe("CapsuleWindow", () => {
     await waitFor(() => expect(onOpenMainPreview).toHaveBeenCalledWith({ nav: "accounts" }));
   });
 
-  it("expands directly from edge handle on hover after 220ms and shows speed and timestamps in hero card", () => {
+  it("expands directly from edge handle on hover after 200ms and shows speed and timestamps in hero card", () => {
     vi.useFakeTimers();
     const onModeChange = vi.fn();
     try {
@@ -441,7 +441,7 @@ describe("CapsuleWindow", () => {
 
       const handle = screen.getByRole("button", { name: /展开网关驾驶舱/i });
       fireEvent.mouseEnter(handle);
-      vi.advanceTimersByTime(230);
+      vi.advanceTimersByTime(210);
       expect(onModeChange).toHaveBeenCalledWith("expanded");
       unmount();
     } finally {
@@ -461,6 +461,39 @@ describe("CapsuleWindow", () => {
     expect(screen.getByText(/首字 1\.2s/)).toBeTruthy();
     expect(screen.getByText(/数据时间：/)).toBeTruthy();
     expect(screen.getByText(/重置：/)).toBeTruthy();
+  });
+
+  it("keeps hover-to-expand working after a drag that never receives pointerUp", () => {
+    vi.useFakeTimers();
+    const onModeChange = vi.fn();
+    try {
+      render(
+        <CapsuleWindow
+          initialSnapshot={singleAgentSnapshot()}
+          initialMode="docked_right"
+          previewMode
+          onModeChange={onModeChange}
+        />
+      );
+
+      const handle = screen.getByRole("button", { name: /展开网关驾驶舱/i });
+      // Use MouseEvent because jsdom lacks PointerEvent (bare Event strips screenX/screenY).
+      fireEvent(
+        handle,
+        new MouseEvent("pointerdown", { screenX: 100, screenY: 300, bubbles: true })
+      );
+      fireEvent(
+        handle,
+        new MouseEvent("pointermove", { screenX: 100, screenY: 340, bubbles: true })
+      );
+      // No pointerUp fired (mirrors OS startDragging() stealing pointerUp).
+      fireEvent.pointerEnter(handle);
+      fireEvent.mouseEnter(handle);
+      vi.advanceTimersByTime(210);
+      expect(onModeChange).toHaveBeenCalledWith("expanded");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows placeholder in speed strip when agent has no measured speed yet", () => {
